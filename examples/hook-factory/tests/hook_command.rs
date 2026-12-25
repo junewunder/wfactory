@@ -50,6 +50,10 @@ impl World {
         self.command(&self.state_dir(), &["hook", "claude-code"])
     }
 
+    fn hook_of_codex(&self) -> Command {
+        self.command(&self.state_dir(), &["hook", "codex"])
+    }
+
     fn hook_of(&self, handlers: &str) -> Command {
         let mut hook = self.hook();
         hook.env("HOOK_HANDLERS", handlers)
@@ -171,6 +175,55 @@ fn with_no_handler_every_moment_is_quiet_and_quick_and_a_lanes_leaves_no_state_d
             "{input} took {quickest:?} at best"
         );
     }
+}
+
+#[test]
+fn codex_gets_json_also_when_nobody_has_anything_to_say_or_its_input_cannot_be_read() {
+    let world = World::new();
+    let silent = || {
+        let mut hook = world.hook_of_codex();
+        hook.env_remove("HOOK_HANDLERS");
+        hook
+    };
+    let mut in_a_lane = silent();
+    in_a_lane.env("WF_UNIT", "7");
+    assert_eq!(told(in_a_lane, &stop(false)), json!({}));
+    assert_eq!(told(silent(), &stop(false)), json!({}));
+    assert_eq!(told(silent(), &json!("no moment")), json!({}));
+    let mut has_nothing_to_say = world.hook_of_codex();
+    has_nothing_to_say.env("HOOK_HANDLERS", "guards,sleeps");
+    assert_eq!(told(has_nothing_to_say, &stop(false)), json!({}));
+}
+
+#[test]
+fn a_handlers_refusal_and_text_reach_codex_as_they_reach_claude_code() {
+    let world = World::new();
+    let heard = |mut hook: Command, input: &Value| {
+        hook.env("HOOK_HANDLERS", "greets,guards,counts");
+        told(hook, input)
+    };
+    for input in [before("forbidden"), stop(false)] {
+        let codex = heard(world.hook_of_codex(), &input);
+        assert_eq!(codex, heard(world.hook(), &input));
+        assert!(codex.to_string().contains("greets s1"), "{codex}");
+    }
+    let refused = heard(world.hook_of_codex(), &before("forbidden"));
+    assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
+}
+
+#[test]
+fn a_guard_on_a_path_stops_a_codex_patch_that_names_it_after_another_file() {
+    let world = World::new();
+    let patch = "*** Begin Patch\n*** Add File: src/a.rs\n+a\n*** Delete File: generated/b.rs\n*** End Patch";
+    let mut hook = world.hook_of_codex();
+    hook.env_remove("HOOK_HANDLERS").env("HOOK_GUARDS", "1");
+    let call = json!({"tool_name": "apply_patch", "tool_input": {"command": patch}});
+    let heard = told(hook, &at("PreToolUse", call));
+    let warned = heard["hookSpecificOutput"]["additionalContext"].as_str();
+    assert!(
+        warned.is_some_and(|text| text.contains("The next build writes this file again.")),
+        "{heard}"
+    );
 }
 
 #[test]

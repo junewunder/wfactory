@@ -369,11 +369,17 @@ impl Install {
             self.plan_launcher(top, Which::Mcp)?,
         ];
         let hooks = [
-            self.plan_hook_settings(top)?,
+            self.claude_hooks().plan(top)?,
             self.plan_launcher(top, Which::Hook)?,
         ];
         let codex = self.plan_codex_config(top, named.contains(&App::Codex))?;
-        for planned in server.iter().chain(&hooks).chain(&codex) {
+        let codex_hooks = self.plan_codex_hooks(top)?;
+        for planned in server
+            .iter()
+            .chain(&hooks)
+            .chain(&codex)
+            .chain(&codex_hooks)
+        {
             planned.write()?;
         }
         Ok(McpInstalled {
@@ -385,6 +391,11 @@ impl Install {
                 done: done_with(&hooks),
                 launcher: self.hook_launcher_path(),
             },
+            codex_hooks: codex_hooks.map(|planned| CodexHooksInstalled {
+                path: planned.path,
+                done: planned.done,
+                launcher: self.hook_launcher_path(),
+            }),
             codex: codex.map(|planned| CodexInstalled {
                 path: planned.path,
                 done: planned.done,
@@ -680,6 +691,8 @@ pub struct McpInstalled {
     pub launcher: PathBuf,
     pub hooks: HooksInstalled,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_hooks: Option<CodexHooksInstalled>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub codex: Option<CodexInstalled>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked_line: Option<String>,
@@ -690,6 +703,34 @@ pub struct HooksInstalled {
     pub path: PathBuf,
     pub done: Written,
     pub launcher: PathBuf,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CodexHooksInstalled {
+    pub path: PathBuf,
+    pub done: Written,
+    pub launcher: PathBuf,
+}
+
+const CODEX_ASKS_FIRST: &str = "Codex runs these hooks only after you trust the project and the hooks: start codex in the checkout, trust the folder when it asks, then type /hooks there and trust each of wf's; until then it passes over them, and it asks again only when that file changes";
+
+impl CodexHooksInstalled {
+    fn line(&self) -> String {
+        let path = self.path.display();
+        let launcher = self.launcher.display();
+        let did = match self.done {
+            Written::Added => format!(
+                "added wf's hooks for Codex in {path}, answered by the same {launcher}: commit the file"
+            ),
+            Written::Updated => format!(
+                "updated wf's hooks for Codex in {path}, answered by the same {launcher}: commit the file"
+            ),
+            Written::Unchanged => {
+                format!("{path} already has wf's hooks for Codex: nothing changed")
+            }
+        };
+        format!("{did}\n{CODEX_ASKS_FIRST}\n")
+    }
 }
 
 impl HooksInstalled {
@@ -725,9 +766,11 @@ impl Render for McpInstalled {
             }
         };
         let codex = self.codex.as_ref().map(CodexInstalled::line);
+        let codex_hooks = self.codex_hooks.as_ref().map(CodexHooksInstalled::line);
         server
             + &self.hooks.line()
             + &codex.unwrap_or_default()
+            + &codex_hooks.unwrap_or_default()
             + self.checked_line.as_deref().unwrap_or_default()
     }
 }

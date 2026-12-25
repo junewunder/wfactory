@@ -4,13 +4,13 @@ use anyhow::Context;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::hooks::CODEX_HOOKS;
 use super::toml_in_place::{self, Unfit};
 use super::{Found, Install, MCP_SERVER, Planned, Written, drift_line};
 use crate::output::Render;
 
 pub const CODEX_FOLDER: &str = ".codex";
 pub const CODEX_CONFIG: &str = ".codex/config.toml";
-const CONFIG_FILE: &str = "config.toml";
 const ENTRY: [&str; 2] = ["mcp_servers", MCP_SERVER];
 const COMMAND: &str = "command";
 const ENV_VARS: &str = "env_vars";
@@ -89,12 +89,34 @@ impl Install {
             .collect()
     }
 
-    fn is_a_persons_own(&self, config: &Path) -> bool {
-        let config = where_it_is_or_would_be(config);
+    fn is_a_persons_own(&self, file: &Path) -> bool {
+        let there = where_it_is_or_would_be(file);
         self.codex_homes.iter().any(|home| {
-            config.starts_with(where_it_is_or_would_be(home))
-                || config == where_it_is_or_would_be(&home.join(CONFIG_FILE))
+            there.starts_with(where_it_is_or_would_be(home))
+                || file
+                    .file_name()
+                    .is_some_and(|name| there == where_it_is_or_would_be(&home.join(name)))
         })
+    }
+
+    fn has_a_codex_folder_for_more_than_wfs_hooks(&self, top: &Path) -> bool {
+        let folder = top.join(CODEX_FOLDER);
+        let hooks = top.join(CODEX_HOOKS);
+        let mut held = std::fs::read_dir(&folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|file| file.path());
+        let holds_only_hooks =
+            held.next().is_some_and(|first| first == hooks) && held.next().is_none();
+        folder.is_dir() && !(holds_only_hooks && self.codex_hooks().are_all_there_are_in(top))
+    }
+
+    pub(super) fn plan_codex_hooks(&self, top: &Path) -> anyhow::Result<Option<Planned>> {
+        if self.is_a_persons_own(&top.join(CODEX_HOOKS)) {
+            return Ok(None);
+        }
+        self.codex_hooks().plan(top).map(Some)
     }
 
     pub(super) fn plan_codex_config(
@@ -102,7 +124,7 @@ impl Install {
         top: &Path,
         named: bool,
     ) -> anyhow::Result<Option<Planned>> {
-        if !named && !top.join(CODEX_FOLDER).is_dir() {
+        if !named && !self.has_a_codex_folder_for_more_than_wfs_hooks(top) {
             return Ok(None);
         }
         let path = top.join(CODEX_CONFIG);
@@ -164,7 +186,7 @@ impl Install {
     pub fn codex_drift(&self, top: &Path) -> Option<CodexDrift> {
         self.checks_repo(top).ok()?;
         let path = top.join(CODEX_CONFIG);
-        if !top.join(CODEX_FOLDER).is_dir() || self.is_a_persons_own(&path) {
+        if !self.has_a_codex_folder_for_more_than_wfs_hooks(top) || self.is_a_persons_own(&path) {
             return None;
         }
         let found = match std::fs::read_to_string(&path) {

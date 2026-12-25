@@ -107,6 +107,33 @@ fn a_glob_is_read_from_the_top_of_the_checkout_and_an_absolute_one_from_the_root
 }
 
 #[test]
+fn a_patch_that_edits_several_files_is_stopped_for_any_of_them_and_the_log_names_all() {
+    let mut event = Example::edits("a.rs").event();
+    event.app = hook::App::Codex;
+    let patch = "*** Begin Patch\n*** Add File: a.rs\n+a\n*** Update File: b.rs\n*** Move to: deep/c.lock\n*** End Patch";
+    event.moment = Moment::BeforeTool(Call {
+        id: None,
+        tool: String::from("apply_patch"),
+        input: serde_json::json!({ "command": patch }),
+    });
+    let asked = Asked::of(&event, None).unwrap();
+    for (glob, stopped) in [
+        ("a.rs", true),
+        ("b.rs", true),
+        ("deep/*.lock", true),
+        ("c*", false),
+    ] {
+        let edits = Pattern::Edits(vec![glob.into()]);
+        assert_eq!(edits.matches(&asked).unwrap(), stopped, "{glob}");
+    }
+    let top = event.folder.display();
+    assert_eq!(
+        asked.in_words(),
+        Some(format!("{top}/a.rs, {top}/b.rs, {top}/deep/c.lock"))
+    );
+}
+
+#[test]
 fn one_answer_holds_every_reason_and_a_refusal_wins() {
     let wet = |name: &str, answer| guard(name, answer, runs("fold", &["--wet"]));
     let [warns, too, refuses] = [

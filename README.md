@@ -115,7 +115,7 @@ Then, once, from a checkout of the repo:
 
 ```bash
 cargo run --release --manifest-path harness/Cargo.toml -- install
-myfactory mcp --install   # writes .mcp.json, .claude/settings.json and their launchers; commit all four
+myfactory mcp --install   # writes .mcp.json, .claude/settings.json, .codex/hooks.json and two launchers; commit all five
 ```
 
 `install` puts a shim at `~/.local/bin/myfactory` that builds and runs
@@ -129,14 +129,16 @@ any remote but the factory's own, `origin` unless `Factory::remote` names
 another, counts as a stranger's, also when you added that remote yourself.
 `mcp --install` gives the sessions you start in the
 repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
-Where the repo has a `.codex` folder, or with `--app codex`, it also writes
-`.codex/config.toml`, which gives Codex sessions the same tools once you
-trust the project there.
-It also sets the Claude Code hooks that call what the factory registers
-with `on_hook` and `guard`, tell each session the lines it adds with
-`start_line`, and with `tells_of_named_issues` say where an issue stands
-when a prompt names it. With `tells_the_person_when_tools_are_missing` they
-tell you when wf's tools do not reach your session, and why.
+Where the repo has a `.codex` folder with more in it than wf's hooks, or
+with `--app codex`, it also writes `.codex/config.toml`, which gives Codex
+sessions the same tools once you trust the project there.
+It also sets the Claude Code and Codex hooks that call what the factory
+registers with `on_hook` and `guard`, tell each session the lines it adds
+with `start_line`, and with `tells_of_named_issues` say where an issue
+stands when a prompt names it. Codex runs them only after you trust the
+project and then each hook, with `/hooks` in a Codex session there.
+With `tells_the_person_when_tools_are_missing` the Claude Code hooks tell
+you when wf's tools do not reach your session, and why.
 The toy below is the exception: it works a repo of its own seeding, so it
 is installed with `cargo install`.
 

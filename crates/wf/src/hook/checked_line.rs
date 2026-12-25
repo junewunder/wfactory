@@ -39,7 +39,7 @@ pub fn where_it_shows() -> String {
         .collect();
     format!(
         "the line a person sees on what was checked when a session stops appears in {} only: another app has no hook of wf's that can show it, so there nothing appears\n",
-        shown_in.join(", ")
+        shown_in.join(" and ")
     )
 }
 

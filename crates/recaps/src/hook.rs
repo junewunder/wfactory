@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use os::{Apart, JobName};
-use wf::hook::{Answer, Event, Handler, Moment, StateDir};
+use wf::hook::{Answer, App, Event, Handler, Moment, StateDir};
 use wf::{Factory, Hand};
 
 use crate::command::{SESSIONS, WRITE};
@@ -23,6 +23,7 @@ pub fn register_hook(factory: Factory) -> Factory {
 fn is_concerned_by(event: &Event, _: &StateDir) -> bool {
     let of_a_lane = event.step.is_some() || std::env::var_os(lane::WF_UNIT).is_some();
     matches!(event.moment, Moment::Stops { .. } | Moment::SessionEnds)
+        && event.app == App::ClaudeCode
         && !of_a_lane
         && !event.session.is_empty()
 }

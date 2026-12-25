@@ -4,9 +4,9 @@ use machines::Machine;
 use machines::agent_call::{Event as Change, State};
 use os::Process;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use wf::hook::{Call, Ended, Event};
+use wf::hook::{App, Call, Ended, Event};
 
-use crate::command::place_of;
+use crate::command::{Edits, place_of};
 use crate::git::{Heads, baseline_of};
 use crate::index;
 use crate::kept::{Folder, Locked};
@@ -14,7 +14,6 @@ use crate::note::Session;
 use crate::path_text::AnyPath;
 
 const CALLS: &str = "calls.json";
-const CLAUDE_PROCESS_VAR: &str = "CLAUDE_PID";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotedCall {
@@ -23,7 +22,9 @@ pub struct NotedCall {
     pub subagent: Option<String>,
     process: Option<(u32, i64)>,
     pub work_tree: String,
-    pub only: Option<AnyPath>,
+    pub only_files: Option<Vec<AnyPath>>,
+    #[serde(default)]
+    pub removes: Vec<AnyPath>,
     #[serde(serialize_with = "as_word", deserialize_with = "from_word")]
     pub state: State,
     pub began: i64,
@@ -100,9 +101,17 @@ impl NotedCall {
     }
 }
 
-fn process_of_the_app() -> Option<(u32, i64)> {
-    let pid = std::env::var(CLAUDE_PROCESS_VAR).ok()?.parse().ok()?;
-    Process::running(pid).map(|process| (process.pid, process.started))
+fn process_of(app: App) -> Option<(u32, i64)> {
+    app.session_process()
+        .map(|process| (process.pid, process.started))
+}
+
+fn as_kept(only: Option<Edits>) -> (Option<Vec<AnyPath>>, Vec<AnyPath>) {
+    let kept = |files: Vec<PathBuf>| files.into_iter().map(AnyPath).collect();
+    match only {
+        Some(edits) => (Some(kept(edits.files)), kept(edits.removed)),
+        None => (None, Vec::new()),
+    }
 }
 
 impl Calls {
@@ -134,14 +143,16 @@ impl Calls {
             Some(_) => Some(Vec::new()),
             None => index::gone(&place.tree, baseline_of(&locked, &place.tree)?.as_ref())?,
         };
+        let (only_files, removes) = as_kept(place.only);
         calls.0.push(NotedCall {
             id: call.id.clone(),
             session: Session::of(event),
             subagent: event.subagent.clone(),
-            process: process_of_the_app(),
+            process: process_of(event.app),
             heads_before: Heads::of(&place.tree)?,
             work_tree: place.tree.top,
-            only: place.only.map(AnyPath),
+            only_files,
+            removes,
             state: State::INITIAL,
             began,
             ended: None,
@@ -174,17 +185,19 @@ impl Calls {
         &mut self,
         event: &Event,
         (call, ended): (&Call, &Ended),
-        (work_tree, only): (String, Option<PathBuf>),
+        (work_tree, only): (String, Option<Edits>),
         (after, heads_before): (i64, Heads),
         at: i64,
     ) -> anyhow::Result<()> {
+        let (only_files, removes) = as_kept(only);
         let mut noted = NotedCall {
             id: call.id.clone(),
             session: Session::of(event),
             subagent: event.subagent.clone(),
-            process: process_of_the_app(),
+            process: process_of(event.app),
             work_tree,
-            only: only.map(AnyPath),
+            only_files,
+            removes,
             state: State::INITIAL,
             began: after,
             ended: None,

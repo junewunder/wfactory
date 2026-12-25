@@ -19,7 +19,10 @@ impl When {
 
 impl NotedCall {
     fn surely_did(&self, path: &Path, when: When) -> Option<bool> {
-        let another_file = self.only.as_ref().is_some_and(|only| only.0 != path);
+        let another_file = self
+            .only_files
+            .as_ref()
+            .is_some_and(|only| !only.iter().any(|file| file.0 == path));
         let at = when.time();
         if another_file || at < self.began {
             return None;
@@ -28,7 +31,11 @@ impl NotedCall {
         let surely_ran = self.state.surely_ran();
         match when {
             When::At(_) => (!ended_before).then_some(surely_ran),
-            When::GoneBy(_) if self.only.is_some() => None,
+            When::GoneBy(_) if self.only_files.is_some() => self
+                .removes
+                .iter()
+                .any(|file| file.0 == path)
+                .then_some(surely_ran && !ended_before),
             When::GoneBy(_) => match &self.gone_before {
                 Some(gone) if gone.iter().any(|gone| gone.0 == path) => None,
                 Some(_) => Some(surely_ran && !ended_before),

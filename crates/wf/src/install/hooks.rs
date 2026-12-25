@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 use super::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK, Install, Planned, Written, read_json_object};
 
 pub const CLAUDE_SETTINGS: &str = ".claude/settings.json";
+pub const CODEX_HOOKS: &str = ".codex/hooks.json";
 const CLAUDE_EVENTS: [&str; 7] = [
     "SessionStart",
     "UserPromptSubmit",
@@ -14,6 +15,22 @@ const CLAUDE_EVENTS: [&str; 7] = [
     "Stop",
     "SessionEnd",
 ];
+const CODEX_EVENTS: [&str; 6] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "Stop",
+    CODEX_SESSION_ENDS,
+];
+const CODEX_SESSION_ENDS: &str = "SessionEnd";
+const LONGEST_CODEX_GIVES_THE_END: u64 = 3;
+
+pub(super) struct HookFile {
+    path: &'static str,
+    launcher: String,
+    hooks: Vec<(&'static str, Value)>,
+}
 
 impl Install {
     pub(super) fn hook_launcher_path(&self) -> PathBuf {
@@ -40,8 +57,49 @@ impl Install {
         })
     }
 
-    pub(super) fn plan_hook_settings(&self, top: &Path) -> anyhow::Result<Planned> {
-        let path = top.join(CLAUDE_SETTINGS);
+    pub(super) fn claude_hooks(&self) -> HookFile {
+        HookFile {
+            path: CLAUDE_SETTINGS,
+            launcher: self.claude_launcher(),
+            hooks: CLAUDE_EVENTS
+                .map(|event| (event, self.claude_hook()))
+                .to_vec(),
+        }
+    }
+
+    fn codex_launcher(&self) -> String {
+        format!(
+            "\"$(git rev-parse --show-toplevel)/{}\"",
+            self.hook_launcher_path().display()
+        )
+    }
+
+    pub(super) fn codex_hook(&self) -> Value {
+        json!({
+            "type": "command",
+            "command": format!("sh {} codex || echo '{{}}'", self.codex_launcher()),
+        })
+    }
+
+    pub(super) fn codex_hooks(&self) -> HookFile {
+        let hook_at = |event| {
+            let mut hook = self.codex_hook();
+            if event == CODEX_SESSION_ENDS {
+                hook["timeout"] = json!(LONGEST_CODEX_GIVES_THE_END);
+            }
+            (event, hook)
+        };
+        HookFile {
+            path: CODEX_HOOKS,
+            launcher: self.codex_launcher(),
+            hooks: CODEX_EVENTS.map(hook_at).to_vec(),
+        }
+    }
+}
+
+impl HookFile {
+    pub(super) fn plan(&self, top: &Path) -> anyhow::Result<Planned> {
+        let path = top.join(self.path);
         let mut file = read_json_object(&path, "{\"hooks\": {}}")?;
         let events = file
             .entry("hooks")
@@ -53,9 +111,9 @@ impl Install {
             );
         };
         let mut done = Vec::new();
-        for event in CLAUDE_EVENTS {
+        for (event, hook) in &self.hooks {
             let groups = events
-                .entry(event)
+                .entry(*event)
                 .or_insert_with(|| Value::Array(Vec::new()));
             let Value::Array(groups) = groups else {
                 anyhow::bail!(
@@ -63,7 +121,7 @@ impl Install {
                     path.display()
                 );
             };
-            done.push(self.put_hook_in(groups));
+            done.push(self.put_in(groups, hook));
         }
         let done = if done.iter().all(|one| *one == Written::Unchanged) {
             Written::Unchanged
@@ -75,19 +133,34 @@ impl Install {
         Planned::json(path, done, file)
     }
 
-    fn put_hook_in(&self, groups: &mut Vec<Value>) -> Written {
-        let group = json!({ "hooks": [self.claude_hook()] });
-        let launcher = self.claude_launcher();
-        let is_own = |hook: &Value| {
-            hook["command"]
-                .as_str()
-                .is_some_and(|command| command.contains(&launcher))
-        };
+    pub(super) fn are_all_there_are_in(&self, top: &Path) -> bool {
+        let file = read_json_object(&top.join(self.path), "{}").unwrap_or_default();
+        file.get("hooks")
+            .and_then(Value::as_object)
+            .is_some_and(|events| {
+                events
+                    .values()
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .filter_map(|group| group["hooks"].as_array())
+                    .flatten()
+                    .all(|hook| self.is_own(hook))
+            })
+    }
+
+    fn is_own(&self, hook: &Value) -> bool {
+        hook["command"]
+            .as_str()
+            .is_some_and(|command| command.contains(&self.launcher))
+    }
+
+    fn put_in(&self, groups: &mut Vec<Value>, hook: &Value) -> Written {
+        let group = json!({ "hooks": [hook] });
         let own = groups
             .iter()
             .filter_map(|group| group["hooks"].as_array())
             .flatten()
-            .filter(|hook| is_own(hook))
+            .filter(|hook| self.is_own(hook))
             .count();
         if own == 1 && groups.contains(&group) {
             return Written::Unchanged;
@@ -97,7 +170,7 @@ impl Install {
                 return true;
             };
             let before = hooks.len();
-            hooks.retain(|hook| !is_own(hook));
+            hooks.retain(|hook| !self.is_own(hook));
             hooks.len() == before || !hooks.is_empty()
         });
         groups.push(group);

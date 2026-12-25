@@ -680,7 +680,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      A change no call was running for, such as one by a person's editor, is in no note.
      A file is also kept with its content, as a SHA-256 that `together::content_of` makes for comparing.
      A file git ignores is noted only when an edit tool names it, and one that only came with a merge, a pull, a rebase or another branch is not noted.
-     A call is looked at in one work tree: that of the file it edits, else the one its command enters first, else the session's folder.
+     A call is looked at in one work tree: that of the first file it edits, else the one its command enters first, else the session's folder.
      What was changed before the session began is not in the note: ask `wf::first_look::changed_before`.
      The note's `looked_after` names each call after which a look was finished, the work tree it looked at, and whether the call was over by then.
      A call that is not in it may have changed files nobody saw: that there is a note does not show that somebody looked.
@@ -753,7 +753,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      The session gets the factory's `ground_rules` with it, without the sentences that name a tool.
      Each loss is told once: a server that comes up later is no fault, and one that ends after that is told again.
      A server has 30 seconds from the session's start, and as long as the launcher builds it.
-     A checkout whose `.mcp.json` does not name the factory's server is never told that it did not start, a lane's session is told nothing, and the hook repairs and restarts nothing.
+     A checkout whose `.mcp.json` does not name the factory's server is never told that it did not start, a lane's session and one in Codex are told nothing, and the hook repairs and restarts nothing.
    - facts about the checkout that sessions spend their first calls on → `Factory::start_line`, once for each line: `wf::start` has `BRANCH`, `UNCOMMITTED` and `DISTANCE`, and a factory can add a function of its own with a name and a rank.
      A new, resumed or compacted session is told them through the same hook, before any handler's answer.
      The lines are asked while the handlers run, and get no more time than `hook_limits` gives a session's start.
@@ -768,10 +768,14 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
      The same session hears of an issue again only when the line on it changed, and never of a unit it holds itself.
      A lane's own session is told nothing, since its unit brought it the issue.
 
-   `mcp --install` sets the hooks for Claude Code; other apps get none yet.
-   A session opened in Codex gets the tools and no hooks, from the `.codex/config.toml` that `mcp --install` writes where the repo has a `.codex` folder or `--app codex` asks for it.
+   `mcp --install` sets the hooks for Claude Code and for Codex, and the same handlers, guards and start lines answer both; other apps get none yet.
+   A Claude Code session started in a folder below the checkout's top gets none, since Claude Code reads no settings from above it; one that moves there later keeps them.
+   Codex runs them only after a person trusted the project, which it asks about when it starts there, and then each hook, with `/hooks` in that session.
+   It keeps that trust by the text of `.codex/hooks.json` and asks everybody again when it changes, so do not edit wf's entries there.
+   An edit in Codex is a patch that may touch many files: `wf::hook::App::edited_files` names them all for either app, and `wf::hook::App::removed_files` those a patch moves away or deletes.
+   A lane's Codex session starts with hooks off, and `recaps::register_hook` writes recaps of Claude Code sessions only, since it reads their transcript.
+   A session opened in Codex gets the tools from the `.codex/config.toml` that `mcp --install` writes where the repo's `.codex` folder holds more than wf's hooks or `--app codex` asks for it.
    A check or tool of the factory's own that reads a variable needs its name added to `env_vars` there, since Codex starts a server without the variables that list leaves out; a later install keeps it.
-   A session started in a folder below the checkout's top gets none either, since Claude Code reads no settings from above it; one that moves there later keeps them.
 
    Check the jobs and tools in a fresh session.
    When you try the first units in step 4, check that the session can start without reconstructing its assignment or deciding whether the machine has room for a job.

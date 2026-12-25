@@ -74,13 +74,28 @@ pub struct Asked<'a> {
     event: &'a Event,
     call: &'a Call,
     ran: OnceCell<Vec<Ran>>,
-    edits: OnceCell<Option<Edited>>,
+    edits: OnceCell<Vec<Edited>>,
     answer_by: Option<Instant>,
 }
 
 struct Edited {
     file: PathBuf,
     in_checkout: Option<PathBuf>,
+}
+
+impl Edited {
+    fn of(named: PathBuf, folder: &Path) -> Edited {
+        let file = resolved(named);
+        let top = file
+            .ancestors()
+            .skip(1)
+            .find(|above| above.join(".git").exists())
+            .map_or_else(|| resolved(folder.to_path_buf()), Path::to_path_buf);
+        Edited {
+            in_checkout: file.strip_prefix(top).ok().map(Path::to_path_buf),
+            file,
+        }
+    }
 }
 
 impl CommandLine {
@@ -178,36 +193,39 @@ impl<'a> Asked<'a> {
         })
     }
 
-    pub fn edited_file(&self) -> Option<&Path> {
-        self.edits().map(|edited| edited.file.as_path())
+    pub fn edited_files(&self) -> Vec<&Path> {
+        self.edits()
+            .iter()
+            .map(|edited| edited.file.as_path())
+            .collect()
     }
 
-    pub fn edited_path_in_checkout(&self) -> Option<&Path> {
-        self.edits()?.in_checkout.as_deref()
+    pub fn edited_paths_in_checkout(&self) -> Vec<&Path> {
+        self.edits()
+            .iter()
+            .filter_map(|edited| edited.in_checkout.as_deref())
+            .collect()
     }
 
-    fn edits(&self) -> Option<&Edited> {
-        self.edits
-            .get_or_init(|| {
-                let named = self.event.app.edited_file(self.call)?;
-                let file = resolved(self.event.folder.join(named));
-                let top = file
-                    .ancestors()
-                    .skip(1)
-                    .find(|folder| folder.join(".git").exists())
-                    .map_or_else(|| resolved(self.event.folder.clone()), Path::to_path_buf);
-                Some(Edited {
-                    in_checkout: file.strip_prefix(top).ok().map(Path::to_path_buf),
-                    file,
-                })
-            })
-            .as_ref()
+    fn edits(&self) -> &[Edited] {
+        self.edits.get_or_init(|| {
+            let named = self.event.app.edited_files(self.call);
+            named
+                .into_iter()
+                .map(|file| Edited::of(self.event.folder.join(file), &self.event.folder))
+                .collect()
+        })
     }
 
     fn in_words(&self) -> Option<String> {
-        self.command()
-            .map(str::to_owned)
-            .or_else(|| self.edited_file().map(|file| file.display().to_string()))
+        self.command().map(str::to_owned).or_else(|| {
+            let files: Vec<String> = self
+                .edits()
+                .iter()
+                .map(|edited| edited.file.display().to_string())
+                .collect();
+            (!files.is_empty()).then(|| files.join(", "))
+        })
     }
 }
 
@@ -219,21 +237,21 @@ impl Pattern {
                 .iter()
                 .any(|ran| commands.iter().any(|command| command.is_run_by(ran))),
             Pattern::Edits(globs) => {
-                let Some(file) = asked.edited_file() else {
+                if asked.edits().is_empty() {
                     return Ok(false);
-                };
+                }
                 for glob in globs {
                     let matcher = GlobBuilder::new(glob)
                         .literal_separator(true)
                         .build()
                         .with_context(|| format!("cannot read the glob {glob:?}"))?
                         .compile_matcher();
-                    let path = if Path::new(glob).is_absolute() {
-                        Some(file)
+                    let paths = if Path::new(glob).is_absolute() {
+                        asked.edited_files()
                     } else {
-                        asked.edited_path_in_checkout()
+                        asked.edited_paths_in_checkout()
                     };
-                    if path.is_some_and(|path| matcher.is_match(path)) {
+                    if paths.iter().any(|path| matcher.is_match(path)) {
                         return Ok(true);
                     }
                 }

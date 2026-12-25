@@ -6,10 +6,11 @@ use os::Process;
 use serde::{Deserialize, Serialize};
 
 use super::kept::KeptForSession;
-use super::{Answer, App, Event, Handler, Moment, StartedBy, StateDir, sent_by_a_program};
+use super::{
+    Answer, App, Event, Handler, Moment, StartedBy, StateDir, WayBackToTools, sent_by_a_program,
+};
 use crate::hand::Hand;
 use crate::install::MCP_JSON;
-use crate::opened::app_of_a_hook;
 use crate::session_server::{SessionServer, Stands};
 
 pub const NAME: &str = "missing tools";
@@ -43,8 +44,13 @@ pub fn concerns(event: &Event, state_dir: &StateDir) -> bool {
         }
 }
 
+fn watched(app: App) -> Option<(Process, WayBackToTools)> {
+    let way_back = app.way_back_to_its_tools()?;
+    Some((app.session_process()?, way_back))
+}
+
 fn may_have_changed(event: &Event, state_dir: &StateDir) -> anyhow::Result<bool> {
-    let Some(app) = app_of_a_hook(event.app) else {
+    let Some((app, _)) = watched(event.app) else {
         return Ok(false);
     };
     let state_dir = state_dir.find()?;
@@ -65,7 +71,7 @@ fn may_have_changed(event: &Event, state_dir: &StateDir) -> anyhow::Result<bool>
 }
 
 fn tell_the_person(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
-    let Some(app) = app_of_a_hook(event.app) else {
+    let Some((app, way_back)) = watched(event.app) else {
         return Ok(Answer::Nothing);
     };
     let now = hand.now();
@@ -86,7 +92,7 @@ fn tell_the_person(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer>
         kept.write(&watch, now)?;
     }
     Ok(missing.map_or(Answer::Nothing, |missing| {
-        let person = missing.line(event.app, &hand.offers.factory);
+        let person = missing.line(way_back, &hand.offers.factory);
         match hand.offers.rules_without_tools() {
             Some(agent) => Answer::ForBoth { person, agent },
             None => Answer::ForPerson(person),
@@ -171,12 +177,12 @@ impl Watch {
 }
 
 impl Missing {
-    fn line(self, app: App, factory: &str) -> String {
-        let back = app.how_to_get_its_tools_back();
+    fn line(self, way_back: WayBackToTools, factory: &str) -> String {
+        let back = way_back.after_a_loss;
         match self {
             Missing::NeverStarted => format!(
                 "This session has none of the tools of this repository's harness, {factory}: its tool server never started. Most likely it was not approved, and whether the approval was refused or never asked for cannot be told from here; it may also have failed as it started. {}.",
-                app.how_to_be_asked_for_approval()
+                way_back.to_be_asked_for_approval
             ),
             Missing::Ended => format!(
                 "This session has lost the tools of this repository's harness, {factory}: its tool server ended while the session went on. Most likely it crashed or was stopped. {back}."

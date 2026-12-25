@@ -16,7 +16,8 @@ pub fn trees(event: &Event, repository: Option<&str>) -> Vec<WorkTree> {
     }
     let edited = event
         .app
-        .edited_file(call)
+        .edited_files(call)
+        .into_iter()
         .map(|file| event.folder.join(file));
     let named = event
         .app

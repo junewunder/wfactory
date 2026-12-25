@@ -1,20 +1,26 @@
 pub(crate) mod checked_line;
 mod claude_code;
+mod codex;
 pub(crate) mod hearing;
 pub(crate) mod issue_news;
 pub(crate) mod kept;
 mod limits;
 pub(crate) mod missing_tools;
+pub(crate) mod reply;
 pub(crate) mod standing;
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use os::Process;
+use serde_json::{Map, Value};
 use tracker::UnitId;
 
 use crate::hand::Hand;
 
 pub use self::limits::Limits;
+
+const CLAUDE_PROCESS_VAR: &str = "CLAUDE_PID";
+const CODEX_PROGRAM: &str = "codex";
 
 const SENT_BY_A_PROGRAM: [&str; 4] = [
     "[T3 Code: ",
@@ -35,6 +41,13 @@ pub fn sent_by_a_program(prompt: &str) -> bool {
 #[non_exhaustive]
 pub enum App {
     ClaudeCode,
+    Codex,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WayBackToTools {
+    pub after_a_loss: &'static str,
+    pub to_be_asked_for_approval: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -134,66 +147,93 @@ impl App {
     pub(crate) fn call_that_runs(self, command: &str) -> Call {
         match self {
             App::ClaudeCode => claude_code::call_that_runs(command),
+            App::Codex => codex::call_that_runs(command),
         }
     }
 
     pub(crate) fn call_that_edits(self, file: &Path) -> Call {
         match self {
             App::ClaudeCode => claude_code::call_that_edits(file),
+            App::Codex => codex::call_that_edits(file),
         }
     }
 
     pub fn shell_command(self, call: &Call) -> Option<&str> {
         match self {
             App::ClaudeCode => claude_code::shell_command(call),
+            App::Codex => codex::shell_command(call),
         }
     }
 
     pub fn leaves_its_command_running(self, call: &Call, ended: &Ended) -> bool {
         match self {
             App::ClaudeCode => claude_code::leaves_its_command_running(call, ended),
+            App::Codex => false,
         }
     }
 
     pub(crate) fn only_reads(self, call: &Call) -> bool {
         match self {
             App::ClaudeCode => claude_code::only_reads(call),
+            App::Codex => codex::only_reads(call),
         }
     }
 
-    pub(crate) fn how_to_get_its_tools_back(self) -> &'static str {
+    pub(crate) fn way_back_to_its_tools(self) -> Option<WayBackToTools> {
         match self {
-            App::ClaudeCode => claude_code::HOW_TO_GET_ITS_TOOLS_BACK,
-        }
-    }
-
-    pub(crate) fn how_to_be_asked_for_approval(self) -> &'static str {
-        match self {
-            App::ClaudeCode => claude_code::HOW_TO_BE_ASKED_FOR_APPROVAL,
+            App::ClaudeCode => Some(claude_code::WAY_BACK_TO_ITS_TOOLS),
+            App::Codex => None,
         }
     }
 
     pub(crate) fn shows_the_person_a_line_at_a_stop(self) -> bool {
         match self {
-            App::ClaudeCode => true,
+            App::ClaudeCode | App::Codex => true,
         }
     }
 
-    pub fn edited_file(self, call: &Call) -> Option<&Path> {
+    pub fn edited_files(self, call: &Call) -> Vec<&Path> {
         match self {
-            App::ClaudeCode => claude_code::edited_file(call),
+            App::ClaudeCode => claude_code::edited_file(call).into_iter().collect(),
+            App::Codex => codex::edited_files(call),
+        }
+    }
+
+    pub fn removed_files(self, call: &Call) -> Vec<&Path> {
+        match self {
+            App::ClaudeCode => Vec::new(),
+            App::Codex => codex::removed_files(call),
+        }
+    }
+
+    pub fn session_process(self) -> Option<Process> {
+        match self {
+            App::ClaudeCode => std::env::var(CLAUDE_PROCESS_VAR)
+                .ok()
+                .and_then(|pid| pid.parse().ok())
+                .and_then(Process::running),
+            App::Codex => Process::nearest_ancestor_named(CODEX_PROGRAM),
+        }
+    }
+
+    pub(crate) fn reply_that_says_nothing(self) -> Option<Value> {
+        match self {
+            App::ClaudeCode => None,
+            App::Codex => Some(Value::Object(Map::new())),
         }
     }
 
     pub fn read_file(self, call: &Call) -> Option<&Path> {
         match self {
             App::ClaudeCode => claude_code::read_file(call),
+            App::Codex => None,
         }
     }
 
     pub fn has_a_tool_that_changes_no_file(self, call: &Call) -> bool {
         match self {
             App::ClaudeCode => claude_code::changes_no_file(call),
+            App::Codex => codex::changes_no_file(call),
         }
     }
 }
@@ -215,6 +255,7 @@ impl Event {
     pub(crate) fn read(app: App, input: &[u8], step: Option<Step>) -> Option<Event> {
         match app {
             App::ClaudeCode => claude_code::event(input, step),
+            App::Codex => codex::event(input, step),
         }
     }
 
@@ -222,6 +263,7 @@ impl Event {
         let heard = Heard::of(answers, &self.moment);
         match self.app {
             App::ClaudeCode => claude_code::reply(&self.moment, &heard),
+            App::Codex => codex::reply(&self.moment, &heard),
         }
     }
 }

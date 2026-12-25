@@ -129,7 +129,7 @@ fn codex_gets_its_entry_when_named_and_status_says_when_it_differs_but_never_a_p
     let config = repo.join(".codex/config.toml");
     let plain = toy(&repo, home.path(), &["mcp", "--install"]);
     assert!(
-        plain.status.success() && !said(&plain).contains("Codex"),
+        plain.status.success() && !said(&plain).contains(".codex/config.toml"),
         "{}",
         said(&plain)
     );
@@ -171,6 +171,7 @@ fn codex_gets_its_entry_when_named_and_status_says_when_it_differs_but_never_a_p
     std::fs::write(&own, "model = \"mine\"\n").unwrap();
     let beside = toy(home.path(), home.path(), &["mcp", "--install"]);
     assert!(beside.status.success(), "{}", said(&beside));
+    assert!(!own.with_file_name("hooks.json").exists());
     let refused = toy(
         home.path(),
         home.path(),

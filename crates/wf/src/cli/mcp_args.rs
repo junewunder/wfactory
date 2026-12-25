@@ -8,7 +8,7 @@ use crate::install::App;
 pub struct McpArgs {
     #[arg(
         long,
-        help = "Add or update the wf server in the .mcp.json, and in the .codex/config.toml if there is a .codex folder, and wf's hooks in the .claude/settings.json at the top of this checkout, instead of serving"
+        help = "Add or update the wf server in the .mcp.json, and in the .codex/config.toml if the .codex folder holds more than wf's hooks, and wf's hooks in the .claude/settings.json and the .codex/hooks.json at the top of this checkout, instead of serving"
     )]
     pub install: bool,
     #[arg(

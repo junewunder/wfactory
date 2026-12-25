@@ -35,6 +35,7 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
             ".mcp.json",
             ".codex/config.toml",
             ".claude/settings.json",
+            ".codex/hooks.json",
             "crates/harness/mcp.sh",
             "crates/harness/hook.sh",
         ],

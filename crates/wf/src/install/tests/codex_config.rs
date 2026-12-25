@@ -186,12 +186,16 @@ fn what_an_install_cannot_change_alone_is_refused_and_every_file_left() {
 #[test]
 fn codex_is_written_for_where_its_folder_is_or_it_is_named() {
     let repo = Repo::new();
-    assert_eq!(repo.installs(), None);
-    assert_eq!(repo.drift(), None);
-    assert!(!repo.top().join(".codex").exists());
+    for _ in 0..2 {
+        assert_eq!(repo.installs(), None);
+        assert_eq!(repo.drift(), None);
+        assert!(!repo.config().exists());
+    }
     let named = gbaa().write_entries(repo.top(), &[App::Codex]).unwrap();
     assert_eq!(named.codex.unwrap().done, Written::Added);
     std::fs::remove_file(repo.config()).unwrap();
+    assert_eq!(repo.drift(), None, "only wf's own hooks are left there");
+    std::fs::write(repo.top().join(".codex/theirs.md"), "").unwrap();
     assert_eq!(repo.drift(), Some(Found::NoFile));
     assert_eq!(repo.installs(), Some(Written::Added));
 }
@@ -214,6 +218,7 @@ fn a_persons_own_settings_are_left_when_the_checkout_reaches_them_by_a_link() {
         assert!(installed.codex.is_none());
         assert!(install.write_entries(repo.top(), &[App::Codex]).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "model = 'mine'\n");
+        assert!(!own.path().join("hooks.json").exists());
     }
 }
 

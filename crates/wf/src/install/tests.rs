@@ -8,7 +8,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 use test_services::MadeOnce;
 
-use super::hooks::CLAUDE_SETTINGS;
+use super::hooks::{CLAUDE_SETTINGS, CODEX_HOOKS};
 use super::{Found, Install, MCP_JSON, Written, a_worktrees_build};
 use crate::output::Render;
 
@@ -1321,7 +1321,8 @@ fn this_repos_own_mcp_json_and_launcher_are_the_ones_install_writes() {
         "run cargo run --bin wfactory -- mcp --install --app codex and commit what it writes"
     );
     for planned in [
-        own.plan_hook_settings(&top).unwrap(),
+        own.claude_hooks().plan(&top).unwrap(),
+        own.codex_hooks().plan(&top).unwrap(),
         own.plan_launcher(&top, super::Which::Hook).unwrap(),
     ] {
         assert_eq!(
@@ -1404,13 +1405,26 @@ const HAS_HOOKS: &str = "";
 
 impl Launched {
     fn hooked(&self, checkout: &Path, from: &Path, submit: Option<&str>) -> String {
+        self.hooked_as(&gbaa().claude_hook(), checkout, from, submit)
+    }
+
+    fn hooked_by_codex(&self, from: &Path, submit: Option<&str>) -> String {
+        self.hooked_as(&gbaa().codex_hook(), Path::new("/nowhere"), from, submit)
+    }
+
+    fn hooked_as(
+        &self,
+        hook: &Value,
+        checkout: &Path,
+        from: &Path,
+        submit: Option<&str>,
+    ) -> String {
         let cargo_ran = self.dir.path().join("cargo-ran");
         os::write_program(
             self.dir.path().join("bin/cargo"),
             format!("#!/bin/sh\necho \"$*\" >>'{}'\n", cargo_ran.display()),
         )
         .unwrap();
-        let hook = gbaa().claude_hook();
         let mut command = Command::new("sh");
         command
             .args(["-c", hook["command"].as_str().unwrap()])
@@ -1495,6 +1509,91 @@ fn a_hook_launcher_that_is_gone_or_in_conflict_refuses_no_call() {
     assert_eq!(launched.hooked(&main, &main, None), "");
     std::fs::remove_file(&launcher).unwrap();
     assert_eq!(launched.hooked(&main, &main, None), "");
+}
+
+#[test]
+fn a_codex_hook_finds_the_build_from_the_folder_codex_is_in_and_says_nothing_as_json() {
+    let launched = Launched::new();
+    let main = launched.main();
+    let below = main.join("harness");
+    let outside = launched.dir.path().join("bin");
+    let nothing = "{}\n";
+    assert_eq!(launched.hooked_by_codex(&below, None), nothing);
+    launched.built(RELEASE, FROM_BEFORE_HOOKS, 0);
+    assert_eq!(launched.hooked_by_codex(&below, None), nothing);
+    launched.built(RELEASE, HAS_HOOKS, 0);
+    let heard = format!("{RELEASE} hook codex heard hello\n");
+    for from in [&main, &below] {
+        assert_eq!(launched.hooked_by_codex(from, None), heard);
+    }
+    assert_eq!(launched.hooked_by_codex(&outside, None), nothing);
+    assert_eq!(launched.hooked_by_codex(&main, Some("gone")), nothing);
+    let launcher = main.join("harness/hook.sh");
+    std::fs::write(&launcher, "<<<<<<< HEAD\nif then\n").unwrap();
+    assert_eq!(launched.hooked_by_codex(&main, None), nothing);
+    std::fs::remove_file(&launcher).unwrap();
+    assert_eq!(launched.hooked_by_codex(&main, None), nothing);
+}
+
+fn codex_hooks_done(installed: &super::McpInstalled) -> Option<Written> {
+    installed.codex_hooks.as_ref().map(|hooks| hooks.done)
+}
+
+#[test]
+fn the_codex_definition_is_the_same_everywhere_since_a_change_asks_every_person_again() {
+    let hook = r#"sh "$(git rev-parse --show-toplevel)/harness/hook.sh" codex || echo '{}'"#;
+    let group = json!([{"hooks": [{"type": "command", "command": hook}]}]);
+    let at_the_end = json!([{"hooks": [{"type": "command", "command": hook, "timeout": 3}]}]);
+    let written = [(); 2].map(|()| {
+        let dir = tempfile::tempdir().unwrap();
+        repo_with_manifest(dir.path());
+        let installed = gbaa().write_mcp_json(dir.path()).unwrap();
+        assert_eq!(codex_hooks_done(&installed), Some(Written::Added));
+        let again = gbaa().write_mcp_json(dir.path()).unwrap();
+        assert_eq!(codex_hooks_done(&again), Some(Written::Unchanged));
+        for said in [installed.human(), again.human()] {
+            for step in [CODEX_HOOKS, "trust the project and the hooks", "/hooks"] {
+                assert!(said.contains(step), "say {step}: {said}");
+            }
+        }
+        std::fs::read_to_string(dir.path().join(CODEX_HOOKS)).unwrap()
+    });
+    assert_eq!(written[0], written[1]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&written[0]).unwrap(),
+        json!({"hooks": {
+            "SessionStart": group,
+            "UserPromptSubmit": group,
+            "PreToolUse": group,
+            "PostToolUse": group,
+            "Stop": group,
+            "SessionEnd": at_the_end,
+        }}),
+        "Codex keeps each person's approval by the hash of this definition: put what changes in hook_launcher.sh, and change the definition only when every person should be asked again"
+    );
+}
+
+#[test]
+fn someone_elses_codex_hooks_stay_and_a_file_that_cannot_take_wfs_leaves_every_file_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    repo_with_manifest(dir.path());
+    let hooks = dir.path().join(CODEX_HOOKS);
+    std::fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+    std::fs::write(&hooks, r#"{"hooks": []}"#).unwrap();
+    let why = gbaa().write_mcp_json(dir.path()).unwrap_err().to_string();
+    assert!(why.contains("mcp --install leaves it"), "{why}");
+    assert!(!dir.path().join(MCP_JSON).exists());
+    let theirs = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]});
+    let given = json!({"description": "ours", "hooks": {"PreToolUse": [theirs]}});
+    std::fs::write(&hooks, given.to_string()).unwrap();
+    let installed = gbaa().write_mcp_json(dir.path()).unwrap();
+    assert_eq!(codex_hooks_done(&installed), Some(Written::Added));
+    let written: Value = serde_json::from_slice(&std::fs::read(&hooks).unwrap()).unwrap();
+    assert_eq!(written["description"], "ours");
+    assert_eq!(
+        written["hooks"]["PreToolUse"],
+        json!([theirs, {"hooks": [gbaa().codex_hook()]}])
+    );
 }
 
 #[test]

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 const FIELDS_AFTER_THE_NAME: usize = 3;
 const STARTED: usize = 22 - FIELDS_AFTER_THE_NAME;
+const PARENT: usize = 4 - FIELDS_AFTER_THE_NAME;
 const INIT: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,9 +26,29 @@ impl Process {
             .and_then(Process::running)
     }
 
+    pub fn nearest_ancestor_named(program: &str) -> Option<Process> {
+        let mut pid = std::os::unix::process::parent_id();
+        while pid > INIT {
+            let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+            let (name, parent) = parse_name_and_parent(&String::from_utf8_lossy(&stat))?;
+            if name == program {
+                return Process::running(pid);
+            }
+            pid = parent;
+        }
+        None
+    }
+
     pub fn still_runs(&self) -> bool {
         Process::running(self.pid) == Some(*self)
     }
+}
+
+fn parse_name_and_parent(stat: &str) -> Option<(String, u32)> {
+    let (before, rest) = stat.rsplit_once(')')?;
+    let (_, name) = before.split_once('(')?;
+    let parent = rest.split_whitespace().nth(PARENT)?.parse().ok()?;
+    Some((name.to_owned(), parent))
 }
 
 fn parse_started(stat: &str) -> Option<i64> {
@@ -41,7 +62,7 @@ fn parse_started(stat: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Process, parse_started};
+    use super::{Process, parse_name_and_parent, parse_started};
 
     #[test]
     fn a_process_is_told_from_a_later_one_with_its_number() {
@@ -71,5 +92,23 @@ mod tests {
         assert_eq!(parse_started(&stat("S")), Some(5150));
         assert_eq!(parse_started(&stat("Z")), None);
         assert_eq!(parse_started("7 (cut"), None);
+        assert_eq!(
+            parse_name_and_parent(&stat("S")),
+            Some((String::from("a) b"), 1))
+        );
+        assert_eq!(parse_name_and_parent("7 (cut"), None);
+    }
+
+    #[test]
+    fn an_ancestor_is_found_by_its_programs_name_and_a_stranger_is_not() {
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        let (_, parent) = parse_name_and_parent(&stat).unwrap();
+        let of_parent = std::fs::read_to_string(format!("/proc/{parent}/stat")).unwrap();
+        let (name, _) = parse_name_and_parent(&of_parent).unwrap();
+        assert_eq!(
+            Process::nearest_ancestor_named(&name),
+            Process::running(parent)
+        );
+        assert_eq!(Process::nearest_ancestor_named("no such program"), None);
     }
 }

@@ -91,7 +91,7 @@ pub struct Evidence {
 }
 
 enum Awaited {
-    Edit(PathBuf),
+    Edits(Vec<PathBuf>),
     Shell(Ran),
     Check { name: String, starts_over: bool },
     JobStarts(String),
@@ -326,8 +326,10 @@ impl Reading<'_> {
         };
         let served = |tool: &str| call.tool == lane::served_name(tool);
         let named = |key: &str| call.input[key].as_str().unwrap_or_default();
-        let awaited = if let Some(file) = app.edited_file(&call) {
-            Awaited::Edit(cwd.unwrap_or_default().join(file))
+        let edited = app.edited_files(&call);
+        let awaited = if !edited.is_empty() {
+            let folder = cwd.unwrap_or_default();
+            Awaited::Edits(edited.into_iter().map(|file| folder.join(file)).collect())
         } else if let Some(command) = app.shell_command(&call) {
             Awaited::Shell(Ran {
                 command: command.to_owned(),
@@ -396,9 +398,10 @@ impl Reading<'_> {
             may_change.commits_told = commits_told_in(said);
         }
         match pending.awaited {
-            Awaited::Edit(file) => {
+            Awaited::Edits(files) => {
                 if !answer.failed {
-                    self.found.edited.push(Edited { at, file });
+                    let edited = files.into_iter().map(|file| Edited { at, file });
+                    self.found.edited.extend(edited);
                 }
                 return;
             }
