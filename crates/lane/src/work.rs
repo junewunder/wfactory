@@ -1058,6 +1058,7 @@ fn take_next(
         passed_over: Some((&mut setup.watched.passed_over, setup.clock)),
         listed: Listed::default(),
         passed_on_github: PassedOnGithub::default(),
+        passed_over_a_queued_issue: false,
     };
     let span = tracing::info_span!("take", kind = kind.name(), holder = setup.settings.holder);
     let _entered = span.enter();
@@ -1094,6 +1095,7 @@ fn take_next(
         _ => None,
     };
     let passed_on_github = std::mem::take(&mut take.passed_on_github);
+    let passed_over_a_queued_issue = take.passed_over_a_queued_issue;
     let found_nothing = read_everything
         && passed_on_github == PassedOnGithub::Nothing
         && matches!(&took, Ok(Took::Nothing(wait)) if leaves_nothing_to_take(wait));
@@ -1125,8 +1127,9 @@ fn take_next(
             return Ok(Looked::failed(NothingBecause::TakeFailed { error }));
         }
     };
-    setup.watched.found_nothing =
-        matches!(claimed, Err(Wait::Empty)) && held_elsewhere_until.is_none();
+    setup.watched.found_nothing = matches!(claimed, Err(Wait::Empty))
+        && held_elsewhere_until.is_none()
+        && !passed_over_a_queued_issue;
     let nothing_because = held_elsewhere_until.map_or(NothingBecause::NothingListed, |until| {
         NothingBecause::HeldElsewhere { until }
     });

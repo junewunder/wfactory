@@ -37,7 +37,8 @@ const EVENTS_THAT_SAY_WHY_A_COMMAND_WAITS: [&str; 3] = [
     "gh.waits_out_rate_limit",
 ];
 
-const WARNINGS_ONLY_THE_STEPS_SHOW: [&str; 1] = ["lane.take_failed"];
+const WARNINGS_ONLY_THE_STEPS_SHOW: &[&str] =
+    &["lane.take_failed", "take.queued_issue_passed_over"];
 
 impl Verbosity {
     pub fn stderr_level(self, command: &str) -> LevelFilter {
@@ -510,7 +511,8 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_look_for_work_is_a_step_beside_the_steps_and_a_warning_without_them() {
+    fn a_failed_look_and_a_queued_issue_passed_over_are_steps_beside_the_steps_and_warnings_without_them()
+     {
         let shown = |verbosity: Verbosity, terminal: bool| {
             let dir = tempfile::tempdir().unwrap();
             let shown = dir.path().join("stderr");
@@ -530,6 +532,7 @@ mod tests {
             test_log::captured_by(Layer::and_then(steps, layer), || {
                 for _ in 0..2 {
                     tracing::warn!(name: "lane.take_failed", error = "signed out", "failed");
+                    tracing::warn!(name: "take.queued_issue_passed_over", why = "signed out", "passed");
                     tracing::warn!(name: "lane.probe_failed", "probe");
                 }
             });
@@ -543,11 +546,13 @@ mod tests {
             verbose: 0,
             quiet: false,
         };
-        let warned = r#"WARN failed error="signed out""#;
+        let failed = r#"WARN failed error="signed out""#;
+        let passed = r#"WARN passed why="signed out""#;
         assert_eq!(
             shown(plain, true),
             [
                 "idle: looking for work failed: signed out",
+                "passed over a queued issue: signed out",
                 "WARN probe",
                 "WARN probe"
             ]
@@ -571,7 +576,7 @@ mod tests {
         ] {
             assert_eq!(
                 shown(verbosity, terminal),
-                [warned, "WARN probe", warned, "WARN probe"],
+                [failed, passed, "WARN probe", failed, passed, "WARN probe"],
                 "{verbosity:?}"
             );
         }
