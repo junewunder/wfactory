@@ -480,6 +480,7 @@ mod tests {
     fn way_out_beside(test: &str, library: &str, is_of_the_same_package: bool) -> Option<String> {
         let workspace = Workspace {
             tests: BTreeMap::new(),
+            targets: BTreeMap::new(),
             root: PathBuf::from("/checkout"),
             target_folder: PathBuf::from("/checkout/target"),
             needs: BTreeMap::new(),
@@ -531,6 +532,7 @@ mod tests {
         };
         let workspace = Workspace {
             tests: BTreeMap::new(),
+            targets: BTreeMap::new(),
             root: root.path().to_path_buf(),
             target_folder: root.path().join("target"),
             needs: BTreeMap::new(),

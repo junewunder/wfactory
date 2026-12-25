@@ -95,18 +95,20 @@ else
   chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'
 fi"#
     ));
+    factory.xtask_takes_several_targets();
     factory.works();
     factory.merge_check();
     factory.github.world.next_review_finds("choose quiet too");
     factory.works();
     let checks = factory.checks();
     assert_eq!(
-        checks[checks.len() - 2..],
+        checks[checks.len() - 3..],
         [
+            "xtask quick",
             "xtask test -p greets --test loud",
-            "xtask test -p greets --test quiet"
+            "xtask test -p greets --test loud -p greets --test quiet"
         ],
-        "{checks:?}"
+        "what failed the merge check is among the chosen, so it gets no job of its own: {checks:?}"
     );
     let reviews = factory.prompts_of("review");
     let [_, _, again] = &reviews[..] else {
@@ -199,18 +201,13 @@ fi"#
 #[test]
 fn a_new_test_file_chosen_beside_a_test_the_base_fails_too_does_not_make_that_failure_the_units() {
     let factory = Factory::whose_tests_and_sessions(
-        &format!(
-            r#"*"--test new"*)
-    if [ ! -f {EDITED} ]; then echo 'error: no test target named `new`'; exit 1; fi
-    case "$*" in *"--test quiet"*) ;; *) exit 0 ;; esac
-    echo 'failed test: tests/quiet.rs: whispers'; exit 1 ;;
-  *"--test quiet") echo 'failed test: tests/quiet.rs: whispers'; exit 1 ;;"#
-        ),
+        r#"*"--test quiet"*) echo 'failed test: tests/quiet.rs: whispers'; exit 1 ;;"#,
         &format!(
             r#"echo HELLO > {EDITED}
 chooses '{{"targets":["-p greets --test new","-p greets --test quiet"],"why":"one is new"}}'"#
         ),
     );
+    factory.xtask_takes_several_targets();
     let mut lane = factory.runs(&["lane", "--name", "t", "--once"]);
     lane.env("WFACTORY_RED_BASE", "compare");
     succeeds(lane);
@@ -223,11 +220,10 @@ chooses '{{"targets":["-p greets --test new","-p greets --test quiet"],"why":"on
         factory.checks(),
         [
             "xtask quick",
-            "xtask test -p greets --test new",
-            "xtask test -p greets --test quiet",
-            "xtask test -p greets --test quiet",
+            "xtask test -p greets --test new -p greets --test quiet",
+            "xtask test -p greets --test new -p greets --test quiet",
         ],
-        "only the failed target runs at the base"
+        "one job runs both, and one at the base"
     );
     let body = factory.github.pull_request_body();
     assert!(body.contains("one is new"), "{body}");

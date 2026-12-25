@@ -2,6 +2,7 @@ mod judged_elsewhere;
 
 use std::io::ErrorKind;
 use std::path::Path;
+use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use wf::{
@@ -29,6 +30,7 @@ pub const CHOSEN_NO_NEW_FAILURES: &str = "The lints and Clippy passed, and the t
 pub const NOTHING_CHOSEN: &str = "This change was not checked and not handed over, because the session that handed it in did not say which tests it needs. What an earlier session chose was for the files as they were then. Run the tests it can break, then call choose_tests with their targets and why they are enough. If it can break none, such as a change to prose only, call choose_tests with no target and say so in why.";
 pub const HOW: &str = "This unit is handed over after the lints, Clippy and the tests you choose. The whole cargo xtask check runs only at the merge, whatever AGENTS.md says of every commit, so it is not offered here: do not run it, or the whole test suite. Run xtask_check_but_tests with run_check for the lints and Clippy. Run the tests your change can break with start_job. Before you submit done, call choose_tests with those targets and why they are enough, and call it again when a later change can break others. What an earlier session chose does not count for what you change. The harness runs xtask_check_but_tests and the targets you chose on what you hand in, and a short test in another package that judges a file you changed, such as README.md. Fixing a pull request, choose each target whose test failed. Say in your report what you ran and why that is enough.";
 
+const TAKES_SEVERAL_TARGETS: &str = "xtask/src/test_run/targets.rs";
 const OFF: &str = "off";
 const HALF: &str = "half";
 const ALL: &str = "all";
@@ -152,6 +154,8 @@ pub struct Chosen {
     pub why: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brought: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_one_job: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -170,29 +174,57 @@ impl Kept {
     }
 }
 
-pub fn target_check(target: &str, red_base: &RedBase, run_as: &RunAs) -> RunCheck {
-    RunCheck {
-        name: TESTS.into(),
-        command: run_as
-            .a_target
-            .iter()
-            .map(String::as_str)
-            .chain(target.split_whitespace())
-            .map(String::from)
-            .collect(),
-        red_at_base: red_base.when_red(),
-        ..but_tests()
-    }
+pub fn target_checks(
+    targets: &[&str],
+    in_one_job: bool,
+    red_base: &RedBase,
+    run_as: &RunAs,
+) -> Vec<RunCheck> {
+    let targets_of_a_job = if in_one_job { targets.len() } else { 1 };
+    targets
+        .chunks(targets_of_a_job.max(1))
+        .map(|targets| RunCheck {
+            name: TESTS.into(),
+            command: run_as
+                .a_target
+                .iter()
+                .map(String::as_str)
+                .chain(targets.iter().flat_map(|target| target.split_whitespace()))
+                .map(String::from)
+                .collect(),
+            red_at_base: red_base.when_red(),
+            ..but_tests()
+        })
+        .collect()
+}
+
+pub fn takes_several_targets(tree: &Path) -> bool {
+    tree.join(TAKES_SEVERAL_TARGETS).is_file()
+}
+
+pub fn gated_here(tree: &Path) -> Vec<String> {
+    let head = Command::new("git")
+        .current_dir(tree)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .map(|asked| String::from_utf8_lossy(&asked.stdout).trim().to_owned())
+        .unwrap_or_default();
+    kept(tree)
+        .ok()
+        .flatten()
+        .filter(|kept| kept.gated.as_ref() == Some(&head))
+        .into_iter()
+        .flat_map(|kept| kept.chosen.targets)
+        .map(|chosen| chosen.target)
+        .collect()
 }
 
 impl Chosen {
     fn checks(&self, red_base: &RedBase, run_as: &RunAs) -> Vec<Check> {
         let chosen = self.targets.iter().map(|chosen| &chosen.target);
-        let one_each_as_the_base_may_lack_one = chosen
-            .chain(&self.brought)
-            .map(|target| target_check(target, red_base, run_as));
+        let targets: Vec<&str> = chosen.chain(&self.brought).map(String::as_str).collect();
         std::iter::once(run_as.but_tests.clone())
-            .chain(one_each_as_the_base_may_lack_one)
+            .chain(target_checks(&targets, self.in_one_job, red_base, run_as))
             .map(Check::Run)
             .collect()
     }
@@ -331,7 +363,11 @@ pub fn gate_chosen(
             .into_iter()
             .filter(|target| !chosen.runs(target))
             .collect();
-        Ok(Some(Chosen { brought, ..chosen }))
+        Ok(Some(Chosen {
+            brought,
+            in_one_job: takes_several_targets(&tree.path),
+            ..chosen
+        }))
     })?;
     tracing::info!(
         name: "handover.chosen",
@@ -475,6 +511,7 @@ fn chosen_by(work_tree: &Path, arguments: &Value) -> Result<Chosen, String> {
         targets,
         why,
         brought: Vec::new(),
+        in_one_job: false,
     })
 }
 

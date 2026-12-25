@@ -6,6 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use anyhow::bail;
 use sha2::{Digest, Sha256};
 
 use super::build::Executable;
@@ -129,6 +130,39 @@ pub fn of<'a>(
         .collect())
 }
 
+pub fn of_the_whole_checkout<'a>(
+    root: &Path,
+    executables: impl IntoIterator<Item = &'a Executable>,
+    digests: &mut Digests,
+) -> anyhow::Result<BTreeMap<PathBuf, String>> {
+    let executables: Vec<&Executable> = executables.into_iter().collect();
+    if executables.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let files = files_of_the_checkout(root)?;
+    let programs = executables.iter().flat_map(|executable| {
+        let handed = executable.programs.iter().map(|(_, path)| path);
+        handed.chain([&executable.path])
+    });
+    digests.read(programs.chain(&files).cloned().collect());
+    let mut in_the_checkout = Sha256::new();
+    for file in &files {
+        let Some(digest) = digests.of(file) else {
+            bail!("cannot read {}", file.display());
+        };
+        in_the_checkout.update(format!("file {file:?} {digest}\n"));
+    }
+    let in_the_checkout = format!("{:x}", in_the_checkout.finalize());
+    Ok(executables
+        .into_iter()
+        .filter_map(|executable| {
+            let mut sees = begun(root, executable, digests)?;
+            sees.update(format!("checkout {in_the_checkout}\n"));
+            Some((executable.path.clone(), format!("{:x}", sees.finalize())))
+        })
+        .collect())
+}
+
 pub fn of_files(root: &Path, test: &str, run_by: &str, read: &[&str]) -> anyhow::Result<String> {
     let read_by_it = |file: &PathBuf| read.iter().any(|read| file.starts_with(root.join(read)));
     let files: BTreeSet<PathBuf> = files_of_the_checkout(root)?
@@ -174,6 +208,20 @@ fn key(
     if files.is_empty() {
         return None;
     }
+    let mut sees = begun(root, executable, digests)?;
+    let mut add = |what: &str, name: &Path, digest: &str| {
+        sees.update(format!("{what} {name:?} {digest}\n"));
+    };
+    for file in files {
+        add("file", file, digests.of(file)?);
+    }
+    for file in written {
+        add("written", file, digests.of(file)?);
+    }
+    Some(format!("{:x}", sees.finalize()))
+}
+
+fn begun(root: &Path, executable: &Executable, digests: &Digests) -> Option<Sha256> {
     let mut sees = Sha256::new();
     let mut add = |what: &str, name: &Path, digest: &str| {
         sees.update(format!("{what} {name:?} {digest}\n"));
@@ -183,13 +231,7 @@ fn key(
     for (name, path) in &executable.programs {
         add("program", Path::new(name), digests.of(path)?);
     }
-    for file in files {
-        add("file", file, digests.of(file)?);
-    }
-    for file in written {
-        add("written", file, digests.of(file)?);
-    }
-    Some(format!("{:x}", sees.finalize()))
+    Some(sees)
 }
 
 fn digest(path: &Path) -> std::io::Result<Digested> {

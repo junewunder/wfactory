@@ -48,10 +48,12 @@ impl Shape {
         }
     }
 
-    pub fn of_one_target(cores: usize) -> Shape {
+    pub fn of_targets(cores: usize, targets: usize) -> Shape {
+        let threads = cores.clamp(1, MOST_THREADS);
+        let at_once = targets.clamp(1, 2).min(threads);
         Shape {
-            at_once: 1,
-            threads: cores.clamp(1, MOST_THREADS),
+            at_once,
+            threads: threads / at_once,
             limit: LONGER_THAN_ANY_TEST_PROGRAM,
         }
     }
@@ -132,7 +134,7 @@ enum End<'a> {
 
 pub fn run_all<'a>(
     executables: &'a [Executable],
-    args: &[&str],
+    words: &(dyn Fn(&'a Executable) -> Vec<&'a str> + Sync),
     docs: &(dyn Fn() -> Docs + Sync),
     shape: &Shape,
     managers: &Managers,
@@ -162,7 +164,7 @@ pub fn run_all<'a>(
                     let _ = sender.send(match entry {
                         Entry::Docs => End::Docs(docs()),
                         Entry::Tests(executable) => {
-                            End::Tests(run(executable, shape, managers, args))
+                            End::Tests(run(executable, shape, managers, &words(executable)))
                         }
                     });
                 }
@@ -497,9 +499,14 @@ mod tests {
      {
         for (cores, threads) in [(1, 1), (4, 4), (6, 6), (24, 6), (128, 6)] {
             assert_eq!(
-                Shape::of_one_target(cores).threads,
+                Shape::of_targets(cores, 1).threads,
                 threads,
                 "{cores} cores"
+            );
+            let several = Shape::of_targets(cores, 10);
+            assert!(
+                several.at_once * several.threads <= threads,
+                "ten targets get no more than one: {several:?}"
             );
         }
         assert!(

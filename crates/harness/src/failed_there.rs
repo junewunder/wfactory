@@ -3,7 +3,7 @@ use std::path::Path;
 use lane::STACK_LANDER_STATUS;
 use wf::{Check, Cx};
 
-use crate::chosen_tests::{CheckedBy, RunAs, but_tests, target_check};
+use crate::chosen_tests::{self, CheckedBy, RunAs, but_tests, target_checks};
 use crate::issue_work::gate;
 use crate::red_base::RedBase;
 use crate::{GATE_STATUS, STACK_QUICK_CHECK, test_target};
@@ -21,11 +21,11 @@ pub fn runs_again(cx: &mut Cx<'_>, by: CheckedBy, red_base: &RedBase) {
     let red_base = red_base.clone();
     cx.run_again_what_failed(move |tree, failure| match by {
         CheckedBy::WholeCheck => Vec::new(),
-        CheckedBy::ChosenTests => checks(tree, failure, &red_base),
+        CheckedBy::ChosenTests => checks(tree, failure, &red_base, &chosen_tests::gated_here(tree)),
     });
 }
 
-fn checks(tree: &Path, failure: &str, red_base: &RedBase) -> Vec<Check> {
+fn checks(tree: &Path, failure: &str, red_base: &RedBase, in_the_gate: &[String]) -> Vec<Check> {
     let (again, targets) = match what_failed(failure) {
         Again::Known { quick_check, files } if !files.is_empty() => {
             match test_target::of_files(tree, &files) {
@@ -51,16 +51,25 @@ fn checks(tree: &Path, failure: &str, red_base: &RedBase) -> Vec<Check> {
     );
     match again {
         Again::WholeCheck { .. } => vec![Check::Run(gate(red_base))],
-        Again::Known { quick_check, .. } => quick_check
-            .then(but_tests)
-            .into_iter()
-            .chain(
-                targets
-                    .iter()
-                    .map(|target| target_check(target, red_base, &RunAs::default())),
-            )
-            .map(Check::Run)
-            .collect(),
+        Again::Known { quick_check, .. } => {
+            let left_out: Vec<&str> = targets
+                .iter()
+                .filter(|target| !in_the_gate.contains(target))
+                .map(String::as_str)
+                .collect();
+            let in_one_job = chosen_tests::takes_several_targets(tree);
+            quick_check
+                .then(but_tests)
+                .into_iter()
+                .chain(target_checks(
+                    &left_out,
+                    in_one_job,
+                    red_base,
+                    &RunAs::default(),
+                ))
+                .map(Check::Run)
+                .collect()
+        }
     }
 }
 
@@ -230,8 +239,13 @@ mod tests {
     const MAIN: &str = "failed test: crates/harness/src/main.rs: b";
 
     fn commands(failure: &str) -> Vec<String> {
+        commands_beside(&[], failure)
+    }
+
+    fn commands_beside(in_the_gate: &[&str], failure: &str) -> Vec<String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        checks(&root, failure, &RedBase::Strict)
+        let in_the_gate: Vec<String> = in_the_gate.iter().copied().map(String::from).collect();
+        checks(&root, failure, &RedBase::Strict, &in_the_gate)
             .into_iter()
             .map(|check| match check {
                 Check::Run(run) => run.command.join(" "),
@@ -243,14 +257,14 @@ mod tests {
     #[test]
     fn the_targets_of_the_failed_tests_run_again_each_once() {
         let also_here = HERE.replace(": a", ": c");
+        let failure = format!(
+            "{HEADING}x failed\n\n…cut\nError: tests: 3 failed:\n{HERE}\n{also_here}\n{MAIN}\n"
+        );
+        assert_eq!(commands(&failure), [BOTH]);
         assert_eq!(
-            commands(&format!(
-                "{HEADING}x failed\n\n…cut\nError: tests: 3 failed:\n{HERE}\n{also_here}\n{MAIN}\n"
-            )),
-            [
-                "cargo xtask test -p wfactory --bin wfactory",
-                "cargo xtask test -p wfactory --test three_plans"
-            ]
+            commands_beside(&["-p wfactory --bin wfactory", "-p lane --lib"], &failure),
+            [THREE_PLANS],
+            "what the gate runs already is in no second job"
         );
         assert_eq!(
             what_failed(TWO_FAILED),
@@ -279,6 +293,7 @@ mod tests {
 
     const CHECK: &str = "cargo xtask check";
     const QUICK: &str = "cargo xtask quick";
+    const BOTH: &str = "cargo xtask test -p wfactory --bin wfactory -p wfactory --test three_plans";
     const THREE_PLANS: &str = "cargo xtask test -p wfactory --test three_plans";
     const DOES_NOT_COMPILE: &str = "error[E0063]: missing field `whole_file`";
 
@@ -395,13 +410,6 @@ mod tests {
         assert_eq!(commands(&cut), ["cargo xtask check"], "{cut}");
 
         let whole = comment_on(&failed[8..12]);
-        assert_eq!(
-            commands(&whole),
-            [
-                "cargo xtask test -p wfactory --bin wfactory",
-                "cargo xtask test -p wfactory --test three_plans"
-            ],
-            "{whole}"
-        );
+        assert_eq!(commands(&whole), [BOTH], "{whole}");
     }
 }
