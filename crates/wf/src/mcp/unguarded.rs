@@ -97,7 +97,9 @@ impl GuardsHere {
             serves_since,
             refusing: guards
                 .iter()
-                .filter(|InForce { guard, way }| *way == Way::Strict && guard.answer.refuses())
+                .filter(|InForce { guard, way }| {
+                    *way == Way::Strict && guard.answer.holds_the_call()
+                })
                 .map(|InForce { guard, .. }| Rule {
                     guard: guard.name.clone(),
                     stops: first_sentence(&guard.advice.reason),

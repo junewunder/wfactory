@@ -1,3 +1,4 @@
+pub(crate) mod asked_calls;
 mod by_name;
 pub(crate) mod packs;
 mod past;
@@ -41,6 +42,7 @@ pub(crate) const BROKE_EVENT: &str = "guard.broke";
 pub(crate) const WATCHED_CALL_ENDED_EVENT: &str = "guard.watched_call_ended";
 const SOFTENED: &str =
     "The call goes through: this guard would refuse it, but the factory has it only warn.";
+const SOFTENED_FROM_ASKING: &str = "The call goes through: this guard would have a person asked first, but the factory has it only warn.";
 const RAN_ALREADY: &str =
     "The app runs no hook of wf before a tool, so this is told after the call.";
 const UNDO_WHAT_CAN_BE: &str =
@@ -128,14 +130,26 @@ pub struct CommandLine {
 pub enum Answer {
     Refuse,
     RefuseOnce,
+    Ask,
     Warn,
 }
 
 impl Answer {
-    pub(crate) fn refuses(self) -> bool {
+    fn refuses(self) -> bool {
         match self {
             Answer::Refuse | Answer::RefuseOnce => true,
-            Answer::Warn => false,
+            Answer::Ask | Answer::Warn => false,
+        }
+    }
+
+    pub(crate) fn holds_the_call(self) -> bool {
+        self == Answer::Ask || self.refuses()
+    }
+
+    fn where_a_person(self, can_be_asked: bool) -> Answer {
+        match self {
+            Answer::Ask if !can_be_asked => Answer::Refuse,
+            answer => answer,
         }
     }
 }
@@ -252,6 +266,7 @@ impl Example {
             subagent: None,
             folder: PathBuf::from("/an-example-checkout"),
             step: None,
+            permission_mode: None,
             moment: Moment::BeforeTool(match self {
                 Example::Runs(command) => app.call_that_runs(command),
                 Example::Edits(path) => app.call_that_edits(path),
@@ -551,7 +566,7 @@ struct Fired<'g> {
     found: Found,
     script_line: Option<ScriptLine>,
     undo: Option<String>,
-    would_refuse_unsoftened: bool,
+    softened_from: Option<Answer>,
 }
 
 impl Fired<'_> {
@@ -575,12 +590,13 @@ impl Fired<'_> {
             Some(line) => format!("Found in {line}, a script this call runs. {reason}"),
             None => reason.clone(),
         };
-        if self.would_refuse_unsoftened && call_goes_through {
-            format!("{SOFTENED} {reason} {instead}")
-        } else if self.found.answer == Answer::RefuseOnce {
-            format!("{reason} {instead} {PASSES_AGAIN}")
-        } else {
-            format!("{reason} {instead}")
+        match self.softened_from.filter(|_| call_goes_through) {
+            Some(Answer::Ask) => format!("{SOFTENED_FROM_ASKING} {reason} {instead}"),
+            Some(_) => format!("{SOFTENED} {reason} {instead}"),
+            None if self.found.answer == Answer::RefuseOnce => {
+                format!("{reason} {instead} {PASSES_AGAIN}")
+            }
+            None => format!("{reason} {instead}"),
         }
     }
 }
@@ -705,6 +721,7 @@ pub(crate) struct Judging<'g> {
     asking: Asking<Option<Spoken>>,
     scripts: Arc<Scripts>,
     limit: Duration,
+    a_person_can_be_asked: bool,
 }
 
 impl<'g> Judging<'g> {
@@ -763,6 +780,14 @@ impl<'g> Judging<'g> {
             asking: Asking::all_at_once(asked, limit),
             scripts,
             limit,
+            a_person_can_be_asked: false,
+        }
+    }
+
+    pub(crate) fn where_a_person_can_be_asked(self, can: bool) -> Judging<'g> {
+        Judging {
+            a_person_can_be_asked: can,
+            ..self
         }
     }
 
@@ -775,20 +800,22 @@ impl<'g> Judging<'g> {
             scripts: self.scripts,
             limit: self.limit,
         };
+        let can_be_asked = self.a_person_can_be_asked;
         for (InForce { guard, way }, said) in self.guards.iter().zip(self.asking.said()) {
             match said.answer {
                 Ok(None) => {}
                 Ok(Some(Spoken {
-                    found,
+                    mut found,
                     script_line,
                     undo,
                 })) if *way == Way::Watching => {
+                    found.answer = found.answer.where_a_person(can_be_asked);
                     judged.watching.push(Fired {
                         guard,
                         found,
                         script_line,
                         undo,
-                        would_refuse_unsoftened: false,
+                        softened_from: None,
                     });
                 }
                 Ok(Some(Spoken {
@@ -796,16 +823,18 @@ impl<'g> Judging<'g> {
                     script_line,
                     undo,
                 })) => {
-                    let would_refuse_unsoftened = *way == Way::Softened && found.answer.refuses();
-                    if would_refuse_unsoftened {
-                        found.answer = Answer::Warn;
-                    }
+                    let softened_from = Some(found.answer)
+                        .filter(|answer| *way == Way::Softened && answer.holds_the_call());
+                    found.answer = match softened_from {
+                        Some(_) => Answer::Warn,
+                        None => found.answer.where_a_person(can_be_asked),
+                    };
                     judged.fired.push(Fired {
                         guard,
                         found,
                         script_line,
                         undo,
-                        would_refuse_unsoftened,
+                        softened_from,
                     });
                 }
                 Err(failure) => judged.broken.push(Broken {
@@ -888,8 +917,10 @@ impl Judged<'_> {
 
     pub(crate) fn answer(&self, settled: &Settled, factory: &str) -> hook::Answer {
         let is_refused = self.heard(settled).any(Fired::refuses);
+        let is_asked = !is_refused && self.asks(settled);
         let words: Vec<String> = self
             .heard(settled)
+            .filter(|fired| !is_asked || fired.found.answer == Answer::Ask)
             .map(|fired| fired.words(!is_refused))
             .chain(
                 settled
@@ -904,9 +935,40 @@ impl Judged<'_> {
         let words = words.join("\n\n");
         if is_refused {
             hook::Answer::Refusal(words)
+        } else if is_asked {
+            hook::Answer::Ask(words)
         } else {
             hook::Answer::ForAgent(words)
         }
+    }
+
+    fn asks(&self, settled: &Settled) -> bool {
+        self.heard(settled)
+            .any(|fired| fired.found.answer == Answer::Ask)
+    }
+
+    pub(crate) fn warnings_beside_a_question(&self, settled: &Settled) -> hook::Answer {
+        if !self.asks(settled) || self.heard(settled).any(Fired::refuses) {
+            return hook::Answer::Nothing;
+        }
+        let words: Vec<String> = self
+            .heard(settled)
+            .filter(|fired| fired.found.answer == Answer::Warn)
+            .map(|fired| fired.words(false))
+            .collect();
+        if words.is_empty() {
+            return hook::Answer::Nothing;
+        }
+        hook::Answer::ForAgent(words.join("\n\n"))
+    }
+
+    pub(crate) fn call_asked_about(
+        &self,
+        settled: &Settled,
+        is_refused: bool,
+        now: Timestamp,
+    ) -> Option<String> {
+        (!is_refused && self.asks(settled)).then(|| crate::uuid_v7(now).to_string())
     }
 
     pub(crate) fn told_after(&self, event: &Event) -> hook::Answer {
@@ -933,6 +995,7 @@ impl Judged<'_> {
         settled: &Settled,
         ran_already: bool,
         watched: Option<&WatchedCall>,
+        asked: Option<&str>,
         state_dir: &Path,
     ) {
         let keeps_words = lane::forgotten_on_request(state_dir, &event.session).is_none();
@@ -961,6 +1024,7 @@ impl Judged<'_> {
                 None if ran_already => TOLD_AFTER,
                 _ => found.answer.into(),
             };
+            let wanted_to_ask = watched.is_none() && found.answer == Answer::Ask;
             tracing::info!(
                 name: "guard.fired",
                 guard = guard.name,
@@ -975,7 +1039,10 @@ impl Judged<'_> {
                 instead = keeps_words.then_some(found.advice.instead.as_str()),
                 watching = watched.map(|_| true),
                 watched = watched.map(|call| call.id.as_str()),
-                refused_by_another = watched.map(|call| call.is_refused),
+                refused_by_another = watched
+                    .map(|call| call.is_refused)
+                    .or(wanted_to_ask.then_some(asked.is_none())),
+                asked = asked.filter(|_| wanted_to_ask),
                 "guard.fired"
             );
         }

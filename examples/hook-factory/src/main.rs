@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use ::guards::default_branch::{self, HeldBranches};
 use ::guards::generated::{Generated, GeneratedFiles, Made};
+use ::guards::no_way_back::{self, NoWayBack};
 use guides::{EveryGuide, ForUnits, Given, WithInstructions};
 use together::{Notes, Session};
 use wf::clap::{Arg, ArgMatches, Command};
@@ -159,6 +160,11 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_DEPLOYS").is_some() {
+        factory.guard(no_way_back::guard_for::<Deploys>())
+    } else {
+        factory
+    };
     let factory = match std::env::var("HOOK_PACKS") {
         Ok(packs) => with_packs(factory, &packs),
         Err(_) => factory,
@@ -201,6 +207,12 @@ fn main() -> ExitCode {
     } else {
         factory.main(wf::revision!())
     }
+}
+
+struct Deploys;
+
+impl NoWayBack for Deploys {
+    const COMMANDS: &'static [&'static str] = &["./deploy.sh prod"];
 }
 
 fn with_packs(factory: Factory, packs: &str) -> Factory {

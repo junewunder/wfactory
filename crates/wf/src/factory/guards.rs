@@ -23,6 +23,7 @@ use crate::output::{Output, Render};
 use crate::up::local_time;
 
 const FIRED_WITHIN: SignedDuration = SignedDuration::from_hours(30 * 24);
+const ASKS: &str = "ask a person, or refuse where the app cannot ask";
 const DROPPED: &str = "dropped";
 
 #[derive(Serialize)]
@@ -164,6 +165,8 @@ impl GuardShown {
             format!("{}, set by guards strict on this machine", self.answer)
         } else if self.softened {
             format!("{}, softened by the factory", self.answer)
+        } else if self.answer == Answer::Ask.to_string() {
+            String::from(ASKS)
         } else {
             self.answer.clone()
         }

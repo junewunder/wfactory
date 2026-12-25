@@ -12,6 +12,7 @@ fn event(id: Option<&str>, command: &str, ended: Option<Ended>) -> Event {
         subagent: None,
         folder: "/repo".into(),
         step: None,
+        permission_mode: None,
         moment: match ended {
             Some(ended) => Moment::AfterTool { call, ended },
             None => Moment::BeforeTool(call),

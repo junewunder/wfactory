@@ -862,6 +862,7 @@ field guard::Pattern::Writes::0: Vec<String>
 field guard::WhatRan::happened: String
 field guard::WhatRan::next_time: String
 field guard::WhatRan::undo: String
+field hook::Answer::Ask::0: String
 field hook::Answer::ForAgent::0: String
 field hook::Answer::ForBoth::agent: String
 field hook::Answer::ForBoth::person: String
@@ -875,6 +876,7 @@ field hook::Ended::Failed::0: String
 field hook::Event::app: hook::App
 field hook::Event::folder: std::path::PathBuf
 field hook::Event::moment: hook::Moment
+field hook::Event::permission_mode: Option<String>
 field hook::Event::session: String
 field hook::Event::step: Option<hook::Step>
 field hook::Event::subagent: Option<String>
@@ -6468,6 +6470,7 @@ variant first_look::ChangedBefore::No, open
 variant first_look::ChangedBefore::NotKnown, open
 variant guard::AfterTheCall::Looks(), open
 variant guard::AfterTheCall::Tells(), open
+variant guard::Answer::Ask, open
 variant guard::Answer::Refuse, open
 variant guard::Answer::RefuseOnce, open
 variant guard::Answer::Warn, open
@@ -6481,6 +6484,7 @@ variant guard::Pattern::Edits(), open
 variant guard::Pattern::Runs(), open
 variant guard::Pattern::Where(), open
 variant guard::Pattern::Writes(), open
+variant hook::Answer::Ask(), open
 variant hook::Answer::ForAgent(), open
 variant hook::Answer::ForBoth {}, open
 variant hook::Answer::ForPerson(), open

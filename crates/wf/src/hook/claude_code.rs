@@ -11,6 +11,7 @@ struct Input {
     session_id: String,
     cwd: PathBuf,
     agent_id: Option<String>,
+    permission_mode: Option<String>,
     #[serde(flatten)]
     at: At,
 }
@@ -85,6 +86,7 @@ pub const WAY_BACK_TO_ITS_TOOLS: WayBackToTools = WayBackToTools {
     after_a_loss: "Reconnect the server wf under /mcp, or start a new session",
     to_be_asked_for_approval: CLAUDE_CODE.after_a_no,
 };
+pub const ASKS_A_PERSON_IN: [&str; 4] = ["default", "acceptEdits", "plan", "auto"];
 const SHELL: &str = "Bash";
 const CHANGE_NOTHING_A_COMMAND_DOES: [&str; 2] = ["description", "timeout"];
 const WRITE: &str = "Write";
@@ -225,6 +227,7 @@ pub fn event(input: &[u8], step: Option<Step>) -> Option<Event> {
         subagent: input.agent_id,
         folder: input.cwd,
         step,
+        permission_mode: input.permission_mode,
         moment,
     })
 }
@@ -268,6 +271,12 @@ pub fn reply(moment: &Moment, heard: &Heard) -> Option<Value> {
             reply.insert("decision".into(), json!("block"));
             reply.insert("reason".into(), why);
         }
+    } else if !heard.asks.is_empty() {
+        of_event.insert("permissionDecision".into(), json!("ask"));
+        of_event.insert(
+            "permissionDecisionReason".into(),
+            json!(heard.asks.join("\n\n")),
+        );
     }
     if !of_event.is_empty() {
         of_event.insert("hookEventName".into(), json!(event_name(moment)));

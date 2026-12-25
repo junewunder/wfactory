@@ -284,6 +284,11 @@ fn recorded() -> Vec<Recorded> {
             Refuses("This loop never ends"),
         ),
         same(
+            "no-way-back",
+            |_| runs("cargo publish -p greeting"),
+            Refuses("cannot be taken back"),
+        ),
+        same(
             "allows-itself",
             |_| runs("wfactory guards allow k7qmx"),
             Refuses("Only a person"),

@@ -132,6 +132,7 @@ pub fn event(input: &[u8], step: Option<Step>) -> Option<Event> {
         subagent: None,
         folder,
         step,
+        permission_mode: None,
         moment,
     })
 }

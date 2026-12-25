@@ -19,7 +19,8 @@ use crate::guard::refusals::Settled;
 use crate::guard::standing::{self, Standings as GuardStandings, Tried};
 use crate::guard::ways::{self, MainsCode, Ways};
 use crate::guard::{
-    self, Asked as AskedOf, Guard, Judging, LooksAfter, LooksAgain, Pack, ToLog, watched_calls,
+    self, Asked as AskedOf, Guard, Judging, LooksAfter, LooksAgain, Pack, ToLog, asked_calls,
+    watched_calls,
 };
 use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
 use crate::hook::checked_line;
@@ -279,7 +280,11 @@ impl Factory {
             tools_heard::note(&event, &to_look_in, crate::now()).err()
         };
         guards.retain(|held| !guard_standings.leaves_out(&held.guard.name, crate::now()));
-        let judging = self.judge(&guards, (&event, ran_already), global, limit);
+        let opened = Opened::by_a_hook(&event);
+        let somebody_may_be_there = opened.is_some();
+        let judging = self
+            .judge(&guards, (&event, ran_already), global, limit)
+            .where_a_person_can_be_asked(somebody_may_be_there && event.can_ask_a_person());
         let judged = LazyCell::new(move || judging.judged());
         let tried = LazyCell::new(|| judged.tried(input_of));
         let standings_stay = || guard_standings.has_nothing_to_learn_from(&tried, crate::now());
@@ -298,17 +303,20 @@ impl Factory {
             && to_look_in
                 .find()
                 .is_ok_and(|state_dir| watched_calls::has_any(&state_dir, &event.session));
+        let may_settle_an_asked_call = !matches!(event.moment, Moment::BeforeTool(_))
+            && to_look_in
+                .find()
+                .is_ok_and(|state_dir| asked_calls::has_any(&state_dir, &event.session));
         let warning = not_opened
             .and_then(|not_opened| state_not_opened::Warning::due(not_opened, &event, &to_look_in));
         let asks_no_other = concerned.is_empty()
             && !ends_a_way
             && !may_end_a_watched_call
+            && !may_settle_an_asked_call
             && warning.is_none()
             && named.is_empty()
             && branch_work.is_none()
             && !self.tells_the_start(&event.moment);
-        let opened = Opened::by_a_hook(&event);
-        let somebody_may_be_there = opened.is_some();
         if asks_no_other && opened.is_none() && !is_followed && judged_nothing() {
             return Ok(());
         }
@@ -376,6 +384,7 @@ impl Factory {
             } else {
                 Settled::default()
             };
+            let beside_a_question = judged.warnings_beside_a_question(&settled);
             let of_the_guards = if ran_already {
                 judged.told_after(&event)
             } else {
@@ -387,7 +396,8 @@ impl Factory {
                     state_not_opened::text(not_opened, &self.name, build.as_deref())
                 })
             });
-            let answers: Vec<Answer> = std::iter::once(of_the_guards)
+            let answers: Vec<Answer> = [of_the_guards, beside_a_question]
+                .into_iter()
                 .chain(warned.clone())
                 .chain(told_at_the_start)
                 .chain(hearing.answers())
@@ -404,12 +414,19 @@ impl Factory {
                     watched_calls::begins(&watched.id, &event, state_dir, clock());
                 }
             }
+            let asked = judged.call_asked_about(&settled, is_refused, clock());
+            if let Some(asked) = &asked {
+                asked_calls::begins(asked, &event, state_dir, clock());
+            }
             reply.give_once(&told.lines());
             if let Some((warning, said)) = warning.as_ref().zip(warned.as_ref()) {
                 warning.say_again_what_was_untold(said, &told.untold, clock());
             }
             if may_end_a_watched_call {
                 watched_calls::ends(&event, state_dir, clock());
+            }
+            if may_settle_an_asked_call {
+                asked_calls::settles(&event, state_dir, clock());
             }
             let followed = (&*event, is_refused);
             for log in guard::follow_commands(&guards, &judged, followed, &surroundings.hand()) {
@@ -422,7 +439,14 @@ impl Factory {
             if let Some(start_text) = &start_text {
                 log_start_text(start_text);
             }
-            judged.log(&event, &settled, ran_already, watched.as_ref(), state_dir);
+            judged.log(
+                &event,
+                &settled,
+                ran_already,
+                watched.as_ref(),
+                asked.as_deref(),
+                state_dir,
+            );
             if let Some((app, Err(why))) = &tried.input_of {
                 log_unread(*app, why);
             }
