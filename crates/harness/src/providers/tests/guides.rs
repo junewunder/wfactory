@@ -50,9 +50,16 @@ fn offering(moment: Moment) -> Arm {
     }
 }
 
-fn worked(body: &str, moment: Option<Moment>, until: Until) -> Worked {
-    ARM.set(moment.map(offering));
+fn worked(body: &str, moment: Moment, until: Until) -> Worked {
+    worked_in_a_checkout_with(&[], body, offering(moment), until)
+}
+
+fn worked_in_a_checkout_with(files: &[(&str, &str)], body: &str, arm: Arm, until: Until) -> Worked {
+    ARM.set(Some(arm));
     let factory = Factory::new(&[], None);
+    for (file, text) in files {
+        support::push_elsewhere(&factory.harness.origin, file, text);
+    }
     let mut issue = raw_answer(&[]);
     issue["body"] = json!(body);
     std::fs::write(
@@ -118,15 +125,13 @@ fn worked(body: &str, moment: Option<Moment>, until: Until) -> Worked {
 }
 
 #[test]
-fn an_assignment_with_a_guides_word_gets_its_cue_and_its_file_outside_the_first_inputs_and_none_from_the_current_arm()
- {
-    assert_eq!(offering(Moment::Never), arm::named(None).unwrap());
-    let never = worked(CALLS, None, Until::TheFix);
+fn an_assignment_with_a_guides_word_gets_its_cue_and_its_file_outside_the_first_inputs() {
+    let never = worked(CALLS, Moment::Never, Until::TheFix);
     assert!(never.given.iter().all(|given| given["guides"] == ""));
     assert_eq!(never.step_named("observe", guide::OBSERVED), 0);
     assert_eq!(never.step_named("gather", "machine-first.md"), 0);
 
-    let cued = worked(CALLS, Some(Moment::Cue), Until::Landed);
+    let cued = worked(CALLS, Moment::Cue, Until::Landed);
     let cue = format!(
         "\n\nThis assignment may add or change a component with states. If so, read `{FILE}` first."
     );
@@ -161,8 +166,8 @@ fn an_assignment_with_a_guides_word_gets_its_cue_and_its_file_outside_the_first_
 
 #[test]
 fn an_assignment_without_a_guides_words_gets_the_prompt_of_an_arm_that_never_offers_it() {
-    let cued = worked(CALLS_FOR_NOTHING, Some(Moment::Cue), Until::TheFirstSession);
-    let never = worked(CALLS_FOR_NOTHING, None, Until::TheFirstSession);
+    let cued = worked(CALLS_FOR_NOTHING, Moment::Cue, Until::TheFirstSession);
+    let never = worked(CALLS_FOR_NOTHING, Moment::Never, Until::TheFirstSession);
     assert_eq!(cued.asks.len(), 1);
     assert_eq!(cued.asks, never.asks);
     assert!(cued.given.iter().all(|given| given["guides"] == ""));
@@ -172,12 +177,8 @@ fn an_assignment_without_a_guides_words_gets_the_prompt_of_an_arm_that_never_off
 
 #[test]
 fn a_guide_up_front_is_in_every_prompt_and_takes_no_step() {
-    let never = worked(CALLS_FOR_NOTHING, None, Until::TheFirstSession);
-    let up_front = worked(
-        CALLS_FOR_NOTHING,
-        Some(Moment::UpFront),
-        Until::TheFirstSession,
-    );
+    let never = worked(CALLS_FOR_NOTHING, Moment::Never, Until::TheFirstSession);
+    let up_front = worked(CALLS_FOR_NOTHING, Moment::UpFront, Until::TheFirstSession);
     for prompt in up_front.prompts() {
         assert!(
             prompt.contains("cargo xtask machines`. It writes"),
@@ -189,5 +190,65 @@ fn a_guide_up_front_is_in_every_prompt_and_takes_no_step() {
     assert_eq!(
         up_front.steps, never.steps,
         "a guide up front takes no step"
+    );
+}
+
+const WAVE: (&str, &str) = (
+    "guides/wave.md",
+    "+++\ncue = \"This may wave.\"\nwords = [\"greet the reader\"]\n+++\nWave with one hand.",
+);
+const BOW: (&str, &str) = (
+    "apps/a/guides/bow.md",
+    "+++\ncue = \"This may bow.\"\nwords = [\"state machine\"]\n+++\nBow once.",
+);
+const HELD_OUT: (&str, &str) = (
+    "guides/machine-first.md",
+    include_str!("../../../../../guides/machine-first.md"),
+);
+
+#[test]
+fn the_current_arm_points_to_each_guide_of_the_checkout_whose_words_are_said_but_the_one_held_out()
+{
+    let under = |arm: &str, files: &[(&str, &str)], body: &str| {
+        let arm = arm::named(Some(arm.to_owned())).unwrap();
+        worked_in_a_checkout_with(files, body, arm, Until::TheFirstSession)
+    };
+    let every = [HELD_OUT, WAVE, BOW];
+    for (files, body, given) in [
+        (&every[..1], CALLS, ""),
+        (&every[..2], CALLS, "wave"),
+        (&every, CALLS, "bow,wave"),
+        (&every, CALLS_FOR_NOTHING, "wave"),
+        (&every, "Say hello.", ""),
+    ] {
+        let worked = under(arm::CURRENT, files, body);
+        assert!(!worked.given.is_empty());
+        assert!(
+            worked.given.iter().all(|it| it["guides"] == given),
+            "{given:?}: {:?}",
+            worked.given
+        );
+        for (name, cue) in [("wave", "This may wave."), ("bow", "This may bow.")] {
+            let line = format!("{cue} If so, read `.wf-gathered/{name}.md` first.");
+            let is_given = given.split(',').any(|it| it == name);
+            for prompt in worked.prompts() {
+                assert_eq!(prompt.contains(&line), is_given, "{prompt}");
+            }
+            let gathered = worked.step_named("gather", &format!("{name}.md"));
+            assert_eq!(gathered, usize::from(is_given), "{name}");
+        }
+        assert_eq!(worked.step_named("gather", "machine-first.md"), 0);
+    }
+    let minimal = under(arm::MINIMAL, &every, CALLS);
+    assert!(minimal.given.iter().all(|it| it["guides"] == ""));
+    assert_eq!(minimal.step_named("observe", guide::OBSERVED), 0);
+    let placed = under("current+cue-machine-first", &every, CALLS);
+    assert!(
+        placed
+            .given
+            .iter()
+            .all(|it| it["guides"] == "machine-first,bow,wave"),
+        "{:?}",
+        placed.given
     );
 }

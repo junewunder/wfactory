@@ -76,7 +76,8 @@ fn each_part_of_current_is_shown_with_its_size() {
         "test  cargo test  limit 30m",
         "a work session: assignment.json, corrections.json, previous.json",
         "a fix session: assignment.json, corrections.json\n",
-        "machine-first  never given",
+        "machine-first  never given until junewunder/wfactory#654 is closed: ",
+        "every other guide of the checkout a session works in  at its own cue: ",
         crate::CLAUDE_MODEL,
         "Differences from current: none",
     ] {
@@ -171,8 +172,11 @@ fn minimal_differs_in_each_rule_and_job_it_lacks_and_in_its_first_inputs() {
         [
             "a work session's first inputs are assignment.json, not assignment.json, corrections.json, previous.json",
             "a fix session's first inputs are assignment.json, not assignment.json, corrections.json",
+            "guides: not the same, and no change says how",
         ]
     );
+    let human = shown(MINIMAL).human();
+    assert!(human.contains("machine-first  never given\n\n"), "{human}");
 }
 
 #[test]

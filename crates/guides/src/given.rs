@@ -25,6 +25,7 @@ static HELD_UNTIL_THE_HOOK_ENDS: Mutex<Option<File>> = Mutex::new(None);
 pub enum Given {
     Every,
     Only(BTreeSet<String>),
+    AllBut(BTreeSet<String>),
 }
 
 pub trait ForUnits {
@@ -56,6 +57,7 @@ impl Given {
         match self {
             Given::Every => true,
             Given::Only(names) => names.contains(name),
+            Given::AllBut(names) => !names.contains(name),
         }
     }
 }

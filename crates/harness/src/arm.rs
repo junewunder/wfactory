@@ -14,7 +14,7 @@ use wf::{
 
 use crate::arm::change::{Change, FORMS};
 use crate::chosen_tests::{self, CheckedBy};
-use crate::guide::{CalledFor, Guides, Moment};
+use crate::guide::{CalledFor, Guides, HELD_OUT};
 use crate::issue_work::ASSIGNMENT;
 use crate::plan_first::PlanFirst;
 use crate::retired::{RETIRED, Retired};
@@ -144,7 +144,7 @@ pub struct Session<'a> {
 struct Built {
     ask: Ask,
     rules: String,
-    guides: Vec<&'static str>,
+    guides: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -164,7 +164,7 @@ impl Catalog {
         Catalog {
             jobs: cargo_jobs(),
             rules: Rules::all(),
-            guides: Guides::all_at(Moment::Never),
+            guides: Guides::at_their_own_cues_but(HELD_OUT),
             retired: RETIRED,
         }
     }
@@ -208,6 +208,7 @@ impl Catalog {
             name: MINIMAL.to_owned(),
             rules: self.rules.no_check_can_hold(),
             jobs: Vec::new(),
+            guides: self.guides.none_given(),
             first_inputs: FirstInputs {
                 work: vec![Input::Issue],
                 fix: vec![Input::Issue],
@@ -477,7 +478,7 @@ impl Arm {
         Built {
             ask,
             rules: own_rules,
-            guides: offers.iter().map(|offer| offer.name).collect(),
+            guides: offers.into_iter().map(|offer| offer.name).collect(),
         }
     }
 
@@ -523,7 +524,7 @@ impl Arm {
             proves = names(ask.may_prove.iter().map(|run| run.name.as_str())),
             first_inputs = names(ask.read_first.iter().map(Gathered::name)),
             first_inputs_bytes = ask.read_first.iter().map(Gathered::bytes).sum::<usize>(),
-            guides = names(guides.into_iter()),
+            guides = names(guides.iter().map(String::as_str)),
             asks_once_for = names(ask.asks_once_for.iter().map(String::as_str)),
             rules_bytes = rules.len(),
             rules_sha256 = sha256(&rules),

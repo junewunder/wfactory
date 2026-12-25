@@ -4,7 +4,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use support::{hooked, logged, session_began};
+use support::{git, hooked, logged, session_began};
 use wf::{NewUnit, Value, json};
 
 const ON_EDIT: &str = "current+edit-machine-first";
@@ -21,6 +21,7 @@ fn root() -> PathBuf {
 struct Worked {
     state: tempfile::TempDir,
     unit: i64,
+    checkout: PathBuf,
 }
 
 impl Worked {
@@ -44,9 +45,20 @@ impl Worked {
         .unwrap()
         .id()
         .0;
-        let worked = Worked { state, unit };
+        let worked = Worked {
+            state,
+            unit,
+            checkout: root(),
+        };
         worked.session_begins(7);
         worked
+    }
+
+    fn in_a_checkout(self, checkout: &Path) -> Worked {
+        Worked {
+            checkout: checkout.canonicalize().unwrap(),
+            ..self
+        }
     }
 
     fn picked_for(arm: &str) -> Worked {
@@ -88,11 +100,11 @@ impl Worked {
         path: &Path,
     ) -> String {
         let output = hooked(
-            &root(),
+            &self.checkout,
             self.state.path(),
             step,
             &json!({
-                "cwd": root(),
+                "cwd": self.checkout,
                 "hook_event_name": "PostToolUse",
                 "session_id": conversation,
                 "tool_name": tool,
@@ -106,7 +118,7 @@ impl Worked {
     }
 
     fn edits(&self, effect: &str, conversation: &str, path: &str) -> String {
-        self.finishes(effect, conversation, "Edit", &root().join(path))
+        self.finishes(effect, conversation, "Edit", &self.checkout.join(path))
     }
 
     fn deliveries(&self) -> Vec<Value> {
@@ -209,4 +221,93 @@ fn a_session_with_no_unit_gets_the_text_a_lanes_session_gets_and_once() {
         worked.deliveries()[1],
         json!({"session": "opened", "guide": "machine-first", "path": MACHINE})
     );
+}
+
+fn guide(paths: &str, body: &str) -> String {
+    format!("+++\ncue = \"When it applies.\"\npaths = [\"{paths}\"]\n+++\n{body}\n")
+}
+
+fn fixture() -> tempfile::TempDir {
+    let checkout = tempfile::tempdir().unwrap();
+    git(checkout.path(), &["init", "-q"]);
+    for (file, text) in [
+        (
+            "crates/harness/hook.sh",
+            include_str!("../hook.sh").to_owned(),
+        ),
+        (
+            "guides/machine-first.md",
+            include_str!("../../../guides/machine-first.md").to_owned(),
+        ),
+        ("guides/greet.md", guide("greetings/**", "Greet everyone.")),
+    ] {
+        put(checkout.path(), file, &text);
+    }
+    checkout
+}
+
+fn put(checkout: &Path, file: &str, text: &str) {
+    let file = checkout.join(file);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+#[test]
+fn a_lane_under_the_current_arm_gets_each_guide_of_its_checkout_once_but_the_one_held_out() {
+    let checkout = fixture();
+    let worked = Worked::under(None).in_a_checkout(checkout.path());
+    assert_eq!(
+        context(&worked.edits("7", "one", "greetings/a.txt")),
+        "Greet everyone."
+    );
+    assert_eq!(worked.edits("7", "one", "greetings/b.txt"), "");
+    assert_eq!(worked.edits("7", "one", MACHINE), "");
+    assert_eq!(worked.edits("7", "one", "partings/a.txt"), "");
+
+    put(
+        checkout.path(),
+        "guides/part.md",
+        &guide("partings/**", "Part as friends."),
+    );
+    assert_eq!(
+        context(&worked.edits("7", "one", "partings/a.txt")),
+        "Part as friends."
+    );
+    let given = |guide: &str, path: &str| {
+        json!({
+            "unit": worked.unit,
+            "attempt": 2,
+            "effect": 7,
+            "session": "one",
+            "guide": guide,
+            "path": path,
+        })
+    };
+    assert_eq!(
+        worked.deliveries(),
+        [
+            given("greet", "greetings/a.txt"),
+            given("part", "partings/a.txt")
+        ]
+    );
+}
+
+#[test]
+fn an_arm_that_places_the_held_out_guide_gives_it_too_and_minimal_gives_none() {
+    let checkout = fixture();
+    let on_edit = Worked::under(Some(ON_EDIT)).in_a_checkout(checkout.path());
+    let printed = on_edit.edits("7", "one", MACHINE);
+    assert!(
+        context(&printed).contains("cargo xtask machines"),
+        "{printed}"
+    );
+    assert_eq!(
+        context(&on_edit.edits("7", "one", "greetings/a.txt")),
+        "Greet everyone."
+    );
+    let minimal = Worked::under(Some("minimal")).in_a_checkout(checkout.path());
+    for path in [MACHINE, "greetings/a.txt"] {
+        assert_eq!(minimal.edits("7", "one", path), "", "{path}");
+    }
+    assert_eq!(minimal.deliveries(), Vec::<Value>::new());
 }

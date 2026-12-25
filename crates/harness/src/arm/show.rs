@@ -6,7 +6,7 @@ use wf::{Ask, ClaudeCode, Effort, Factory, Gathered, Hand, Run, SignedDuration, 
 use crate::arm::change::{all_but_models, listed};
 use crate::arm::differences::Differences;
 use crate::arm::{Arm, Built, CURRENT, Catalog, Session, THEN, Task, bases, how_to_name, named};
-use crate::guide::Moment;
+use crate::guide::{HeldOut, Moment, OWN_CUE};
 use crate::issue_work::ASSIGNMENT;
 use crate::second_arm::compare::{self, Compare};
 use crate::three_plans::Plans;
@@ -29,7 +29,7 @@ enum ArmCommand {
 #[derive(Args)]
 #[command(
     about = "Show what an arm gives a session and how it differs from current",
-    after_help = format!("Use it before you approve a trial, to see what its arm changes. Use --fingerprint when the log or a trial's record holds a fingerprint and you want the arm behind it.\n\nIt starts nothing and logs no session. The prompt is the one a first attempt gets, with wf's own part at its end, for a made-up issue: a guide behind a cue is shown as if that issue called for it, and the issue's size is given as 0 bytes. A size beside a check, a job or the first inputs is what it adds to that prompt. The descriptions of wf's tools are not counted: tools.offered in the log has their size.\n\nWhere {} is set, a session of an arm that names no worker can go to Codex instead.", crate::providers::MODEL)
+    after_help = format!("Use it before you approve a trial, to see what its arm changes. Use --fingerprint when the log or a trial's record holds a fingerprint and you want the arm behind it.\n\nIt starts nothing and logs no session. The prompt is the one a first attempt gets, with wf's own part at its end, for a made-up issue: a guide behind a cue is shown as if that issue called for it, one given at its own cue is only listed, since its text is the checkout's, and the issue's size is given as 0 bytes. A size beside a check, a job or the first inputs is what it adds to that prompt. The descriptions of wf's tools are not counted: tools.offered in the log has their size.\n\nWhere {} is set, a session of an arm that names no worker can go to Codex instead.", crate::providers::MODEL)
 )]
 struct Show {
     #[arg(
@@ -161,6 +161,7 @@ struct Shown {
     first_inputs_bytes: usize,
     first_inputs: ShownInputs,
     guides: Vec<ShownGuide>,
+    other_guides: Moment,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_tool_bytes: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,6 +213,8 @@ struct ShownInputs {
 struct ShownGuide {
     name: &'static str,
     moment: Moment,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held_out: Option<HeldOut>,
     bytes: usize,
 }
 
@@ -347,12 +350,16 @@ impl Shown {
                 .map(|placed| ShownGuide {
                     name: &placed.guide.name,
                     moment: placed.moment,
+                    held_out: placed.held_out,
                     bytes: match placed.moment {
                         Moment::Never => 0,
-                        Moment::UpFront | Moment::Cue | Moment::Edit => placed.guide.body.len(),
+                        Moment::UpFront | Moment::Cue | Moment::Edit | Moment::OwnCue => {
+                            placed.guide.body.len()
+                        }
                     },
                 })
                 .collect(),
+            other_guides: arm.guides.others(),
             plan_tool_bytes: arm.plan_first.as_ref().map(|plan| {
                 let tool = plan.tool();
                 tool.description.len() + tool.input_schema.to_string().len()
@@ -403,7 +410,11 @@ impl Shown {
         ));
         parts.push(section(
             "Guides".to_owned(),
-            self.guides.iter().map(ShownGuide::human),
+            self.guides.iter().map(ShownGuide::human).chain(
+                (self.other_guides == Moment::OwnCue).then(|| {
+                    format!("every other guide of the checkout a session works in  {OWN_CUE}")
+                }),
+            ),
         ));
         if let Some(bytes) = self.plan_tool_bytes {
             parts.push(format!(
@@ -472,10 +483,18 @@ impl ShownRun {
 impl ShownGuide {
     fn human(&self) -> String {
         let moment = match self.moment {
-            Moment::Never => return format!("{}  never given", self.name),
+            Moment::Never => {
+                let why = self.held_out.map(
+                    |HeldOut {
+                         why, until_closed, ..
+                     }| { format!(" until {until_closed} is closed: {why}") },
+                );
+                return format!("{}  never given{}", self.name, why.unwrap_or_default());
+            }
             Moment::UpFront => "up front, in the prompt",
             Moment::Cue => "behind a cue, when the issue calls for it",
             Moment::Edit => "at the first edit under its paths",
+            Moment::OwnCue => OWN_CUE,
         };
         format!("{}  {moment}  ({} bytes)", self.name, self.bytes)
     }
