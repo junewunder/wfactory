@@ -31,17 +31,55 @@ pub fn warn_about_older_wf() {
     tracing::warn!(name: "up.older_wf", "{reason}. Upgrade wf with\n{install}\n");
 }
 
-pub fn unrunnable_requirement(command: &str, path: Option<&str>) -> Option<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Starting {
+    Run,
+    LaneByHand,
+}
+
+impl Starting {
+    fn command(self) -> &'static str {
+        match self {
+            Starting::Run => "up",
+            Starting::LaneByHand => "lane",
+        }
+    }
+
+    fn did_nothing(self) -> &'static str {
+        match self {
+            Starting::Run => "up started nothing",
+            Starting::LaneByHand => "the lane claimed nothing",
+        }
+    }
+
+    fn path_searched(self) -> &'static str {
+        match self {
+            Starting::Run => "the PATH the keeper gets",
+            Starting::LaneByHand => "the PATH the lane's sessions get",
+        }
+    }
+}
+
+pub fn unrunnable_requirement(
+    starting: Starting,
+    program: &str,
+    path: Option<&str>,
+) -> Option<String> {
     let shown_path = path.unwrap_or("<unset>");
-    Some(match os::find_program(Path::new(command), path) {
+    let (command, did_nothing, searched) = (
+        starting.command(),
+        starting.did_nothing(),
+        starting.path_searched(),
+    );
+    Some(match os::find_program(Path::new(program), path) {
         os::FoundProgram::Runnable => return None,
         os::FoundProgram::NotExecutable(found) => format!(
-            "up started nothing: the factory requires {command}, and {} on the PATH the keeper gets ({shown_path}) is not executable. Run chmod +x {}, or put an executable {command} earlier on that PATH",
+            "{did_nothing}: the factory requires {program}, and {} on {searched} ({shown_path}) is not executable. Run chmod +x {}, or put an executable {program} earlier on that PATH",
             found.display(),
             found.display()
         ),
         os::FoundProgram::Nowhere => format!(
-            "up started nothing: the factory requires {command}, and no executable {command} is on the PATH the keeper gets ({shown_path}). Run up from a shell whose PATH has it, such as a login shell, or give the factory .env(\"PATH\", ...) with the directory that holds {command}"
+            "{did_nothing}: the factory requires {program}, and no executable {program} is on {searched} ({shown_path}). Run {command} from a shell whose PATH has it, such as a login shell, or give the factory .env(\"PATH\", ...) with the directory that holds {program}"
         ),
     })
 }
@@ -67,6 +105,12 @@ pub fn no_manager_for(os: &dyn Os, command: &str, did: &str, would: &str) -> Opt
 mod tests {
     use std::path::Path;
 
+    use super::Starting;
+
+    fn unrunnable_requirement(program: &str, path: Option<&str>) -> Option<String> {
+        super::unrunnable_requirement(Starting::Run, program, path)
+    }
+
     #[test]
     fn a_required_command_counts_only_as_an_executable_file_on_the_path_given() {
         let dir = tempfile::tempdir().unwrap();
@@ -86,16 +130,16 @@ mod tests {
                 .join(":")
         };
 
-        let missing = super::unrunnable_requirement("fake-worker", Some(&path(&[&empty])));
+        let missing = unrunnable_requirement("fake-worker", Some(&path(&[&empty])));
         let missing = missing.expect("nothing on the path runs fake-worker");
         assert!(
             missing.contains("fake-worker") && missing.contains(".env(\"PATH\""),
             "{missing}"
         );
-        assert!(super::unrunnable_requirement("fake-worker", None).is_some());
-        assert!(super::unrunnable_requirement("worker-dir", Some(&path(&[&plain]))).is_some());
+        assert!(unrunnable_requirement("fake-worker", None).is_some());
+        assert!(unrunnable_requirement("worker-dir", Some(&path(&[&plain]))).is_some());
 
-        let unexecutable = super::unrunnable_requirement("fake-worker", Some(&path(&[&plain])))
+        let unexecutable = unrunnable_requirement("fake-worker", Some(&path(&[&plain])))
             .expect("a file without execute permission does not run");
         assert!(
             unexecutable.contains(&format!("chmod +x {}", plain.join("fake-worker").display())),
@@ -103,19 +147,15 @@ mod tests {
         );
 
         assert_eq!(
-            super::unrunnable_requirement("fake-worker", Some(&path(&[&plain, &runnable]))),
+            unrunnable_requirement("fake-worker", Some(&path(&[&plain, &runnable]))),
             None
         );
         assert_eq!(
-            super::unrunnable_requirement(
-                &runnable.join("fake-worker").to_string_lossy(),
-                Some("")
-            ),
+            unrunnable_requirement(&runnable.join("fake-worker").to_string_lossy(), Some("")),
             None
         );
         assert!(
-            super::unrunnable_requirement(&plain.join("fake-worker").to_string_lossy(), None)
-                .is_some()
+            unrunnable_requirement(&plain.join("fake-worker").to_string_lossy(), None).is_some()
         );
     }
 }

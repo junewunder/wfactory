@@ -2577,6 +2577,7 @@ fn Worker::latest_call(&self, &std::path::Path) -> Option<LatestCall>
 fn Worker::leaves_permission_mode_to_wf(&self) -> bool
 fn Worker::pinned_model(&self) -> Option<&str>
 fn Worker::plan(&self) -> Option<Plan>
+fn Worker::program(&self) -> Option<&str>
 fn Worker::provider(&self) -> &str
 fn Worker::provider_link(&self, &str) -> Option<lane::session::ProviderLink>
 fn Worker::rate_limits(&self, &str) -> lane::usage::RateLimits

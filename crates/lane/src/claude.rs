@@ -197,6 +197,8 @@ fn sign_in_answered(stdout: &str) -> Option<WorkerSignIn> {
     })
 }
 
+const PROGRAM: &str = "claude";
+
 impl Worker for ClaudeCode {
     fn accepts_legacy_step(&self, command: Option<&[String]>, _finished: bool) -> bool {
         command.is_none_or(legacy_claude_command)
@@ -205,13 +207,16 @@ impl Worker for ClaudeCode {
     fn plan(&self) -> Option<crate::Plan> {
         Some(crate::Plan::Claude)
     }
+    fn program(&self) -> Option<&str> {
+        Some(PROGRAM)
+    }
     fn sign_in(&self, dir: &Path, lanes_env: &BTreeMap<String, String>) -> Option<WorkerSignIn> {
         let mut args: Vec<&str> = CLAUDE_SIGN_IN_ENV
             .into_iter()
             .filter(|name| !lanes_env.contains_key(*name))
             .flat_map(|name| ["-u", name])
             .collect();
-        args.extend(["claude", "auth", "status", "--json"]);
+        args.extend([PROGRAM, "auth", "status", "--json"]);
         let env: Vec<(&str, &str)> = lanes_env
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -269,7 +274,7 @@ impl Worker for ClaudeCode {
         let mode = self.mode_for(&env.choice);
         let read_only = mode == PermissionMode::ReadOnly;
         let mut argv: Vec<String> = [
-            "claude",
+            PROGRAM,
             "-p",
             "--model",
             model,

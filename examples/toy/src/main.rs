@@ -13,6 +13,7 @@ fn main() -> ExitCode {
     let factory = Factory::new("toy")
         .env(LANDING_TESTS_ENV, &landing_tests_bin())
         .built_from("examples/toy/Cargo.toml", env!("CARGO_BIN_NAME"))
+        .requires("python3")
         .program("unit", solve)
         .program(toy::REVIEWED, solve_reviewed)
         .program(toy::GATED_BY_TESTS, solve_gated_by_tests)

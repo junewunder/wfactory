@@ -315,7 +315,7 @@ impl Factory {
             look.needs_an_open_run();
             return Ok(());
         }
-        if let Some(refused) = self.unrunnable_requirements() {
+        if let Some(refused) = self.unrunnable_requirements(crate::up::Starting::Run) {
             anyhow::bail!(refused);
         }
         if !args.keep_settings {

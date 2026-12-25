@@ -92,6 +92,10 @@ impl Worker for StandIn {
         self.0.provider()
     }
 
+    fn program(&self) -> Option<&str> {
+        self.0.program()
+    }
+
     fn command(&self, prompt: &str, env: &SessionEnv) -> Vec<String> {
         self.0.command(prompt, env)
     }

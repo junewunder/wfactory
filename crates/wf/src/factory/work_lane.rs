@@ -26,6 +26,13 @@ impl Factory {
             "a lane works the main git checkout of the directory it runs in, even from one of its worktrees",
         )?;
         check_tools(&self.tools).map_err(anyhow::Error::msg)?;
+        let started_by_hand = args.run.is_none();
+        if let Some(refused) = started_by_hand
+            .then(|| self.unrunnable_requirements(crate::up::Starting::LaneByHand))
+            .flatten()
+        {
+            anyhow::bail!(refused);
+        }
         if let Some(drift) = self.mcp_json_drift(Some(&root)) {
             out.show(&drift)?;
         }

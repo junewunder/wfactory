@@ -522,8 +522,8 @@ impl Factory {
                     binary: unprinted.setting(binary),
                 }),
             requires: self
-                .requires
-                .iter()
+                .required_programs()
+                .into_iter()
                 .map(|command| unprinted.setting(command))
                 .collect(),
             needs_github_sign_in: self.needs_github_sign_in,

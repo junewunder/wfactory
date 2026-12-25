@@ -170,7 +170,8 @@ can see no change since. `cargo xtask check --every-test` skips none.
 
 `examples/toy` is a small factory that writes five functions to pass their
 tests. Its sessions use Claude Code with Haiku, and its checks need
-`python3`.
+`python3`. A lane refuses to start while `claude` or `python3` is not on the
+PATH.
 
 ```bash
 cargo install --path examples/toy   # puts toy and toy-seed on the PATH
