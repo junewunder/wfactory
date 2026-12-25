@@ -89,6 +89,7 @@ machines! {
     pub mod landing_watch;
     pub mod overload_watch;
     pub mod keeper_watch;
+    pub mod manager_watch;
     pub mod room_wait;
     pub mod reservation;
     pub mod place_in_line;
