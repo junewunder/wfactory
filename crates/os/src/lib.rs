@@ -242,6 +242,9 @@ pub trait Os {
     fn runner_name(&self) -> &'static str;
     fn start(&self, spec: &JobSpec) -> Result<(), StartError>;
     fn observe(&self, name: &JobName) -> Observed;
+    fn find_program(&self, dir: &Path, program: &str, path: Option<&str>) -> FoundProgram {
+        find_program_from(dir, program, path)
+    }
     fn stop(&self, name: &JobName) -> Result<(), Unreachable>;
     fn forget(&self, name: &JobName, stop_timeout: Option<Duration>) -> Result<(), ForgetError>;
     fn names(&self, prefix: &str) -> Result<Vec<JobName>, Unreachable>;

@@ -1244,6 +1244,10 @@ fn every_machine_wide_cause_groups_its_units() {
         Cause::Disk,
         Cause::AnotherBuild,
         Cause::ProviderLimit,
+        Cause::MissingCheckProgram {
+            check: String::from("tests"),
+            program: String::from("carg0"),
+        },
     ] {
         let db = Db::new();
         let mut store = db.store();

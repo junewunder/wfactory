@@ -137,6 +137,7 @@ enum os::admits::Admits, unnamed
 enum os::build::ThisBuild, unnamed
 enum os::cores::Cores, unnamed
 enum os::memory::Memory, unnamed
+enum os::program::FoundProgram, unnamed
 enum os::promised::NotAdmitted, unnamed
 enum os::service::InstallError, unnamed
 enum os::service::Installed, unnamed
@@ -232,6 +233,8 @@ field CacheError::Store::0: store::error::Error
 field CacheError::WritesOutsideTree::path: String
 field CacheError::WritesOutsideTree::through: String
 field CandidateId::0: i64
+field Cause::MissingCheckProgram::check: String
+field Cause::MissingCheckProgram::program: String
 field Cause::Named::0: String
 field Check::MayChange::0: MayChange
 field Check::Run::0: RunCheck
@@ -592,6 +595,7 @@ field Stop::FromAnotherBuild::seq: u32
 field Stop::GatherFailed::cause: Cause
 field Stop::GatherFailed::name: String
 field Stop::GatherFailed::why: String
+field Stop::MissingCheckProgram::0: lane::missing_check_program::MissingCheckProgram
 field Stop::NoProgram::kind: String
 field Stop::ObserveFailed::name: String
 field Stop::ObserveFailed::why: String
@@ -1088,6 +1092,8 @@ field lane::lander::Entry::checks: Vec<Check>
 field lane::lander::Entry::commit: String
 field lane::lander::Entry::scope: Option<String>
 field lane::lander::Entry::unit: Unit
+field lane::missing_check_program::MissingCheckProgram::check: String
+field lane::missing_check_program::MissingCheckProgram::program: String
 field lane::owner_calls::UnitsSpan::from: jiff::Timestamp
 field lane::owner_calls::UnitsSpan::submitted: Option<jiff::Timestamp>
 field lane::pictures::Download::limit: std::time::Duration
@@ -1299,6 +1305,7 @@ field os::line::Ticket::wait: os::name::JobName
 field os::memory::Memory::Known::bytes: u64
 field os::memory::Memory::Unknown::why: String
 field os::name::BadName::0: String
+field os::program::FoundProgram::NotExecutable::0: std::path::PathBuf
 field os::promised::NotAdmitted::LockBusy::why: String
 field os::promised::NotAdmitted::Unreachable::0: os::Unreachable
 field os::promised::Promised::earlier_curve: Option<os::promised::Curve>
@@ -2603,6 +2610,7 @@ fn os::Os::cpu_used(&self, &os::name::JobName) -> Result<Option<std::time::Durat
 fn os::Os::cpu_used_by_all(&self) -> Result<std::time::Duration, String>
 fn os::Os::disk(&self, &std::path::Path) -> Result<os::disk::Disk, String>
 fn os::Os::environment(&self) -> Result<std::collections::BTreeMap<String, String>, os::Unreachable>
+fn os::Os::find_program(&self, &std::path::Path, &str, Option<&str>) -> os::program::FoundProgram
 fn os::Os::forget(&self, &os::name::JobName, Option<std::time::Duration>) -> Result<(), os::ForgetError>
 fn os::Os::held_peak(&self, &os::name::JobName) -> Option<os::held::HeldPeak>
 fn os::Os::install_service(&self, &os::service::Service) -> Result<os::service::Installed, os::service::InstallError>
@@ -2953,6 +2961,7 @@ impl Clone for lane::issues::IssueLabel
 impl Clone for lane::issues::Listing
 impl Clone for lane::journal::SessionsUsedUp
 impl Clone for lane::lander::Entry
+impl Clone for lane::missing_check_program::MissingCheckProgram
 impl Clone for lane::owner_calls::UnitsSpan
 impl Clone for lane::pictures::Download
 impl Clone for lane::pull_request::Author
@@ -3016,6 +3025,7 @@ impl Clone for os::line::Ticket
 impl Clone for os::memory::Memory
 impl Clone for os::name::BadName
 impl Clone for os::name::JobName
+impl Clone for os::program::FoundProgram
 impl Clone for os::promised::Curve
 impl Clone for os::promised::NotAdmitted
 impl Clone for os::promised::Promised
@@ -3426,6 +3436,7 @@ impl Eq for lane::issues::IssueLabel
 impl Eq for lane::issues::Listing
 impl Eq for lane::journal::SessionsUsedUp
 impl Eq for lane::lander::Entry
+impl Eq for lane::missing_check_program::MissingCheckProgram
 impl Eq for lane::owner_calls::UnitsSpan
 impl Eq for lane::pictures::Download
 impl Eq for lane::pull_request::Author
@@ -3484,6 +3495,7 @@ impl Eq for os::line::Ticket
 impl Eq for os::memory::Memory
 impl Eq for os::name::BadName
 impl Eq for os::name::JobName
+impl Eq for os::program::FoundProgram
 impl Eq for os::promised::Curve
 impl Eq for os::promised::NotAdmitted
 impl Eq for os::promised::Promised
@@ -3834,6 +3846,7 @@ impl PartialEq for lane::issues::IssueLabel
 impl PartialEq for lane::issues::Listing
 impl PartialEq for lane::journal::SessionsUsedUp
 impl PartialEq for lane::lander::Entry
+impl PartialEq for lane::missing_check_program::MissingCheckProgram
 impl PartialEq for lane::owner_calls::UnitsSpan
 impl PartialEq for lane::pictures::Download
 impl PartialEq for lane::pull_request::Author
@@ -3895,6 +3908,7 @@ impl PartialEq for os::line::Ticket
 impl PartialEq for os::memory::Memory
 impl PartialEq for os::name::BadName
 impl PartialEq for os::name::JobName
+impl PartialEq for os::program::FoundProgram
 impl PartialEq for os::promised::Curve
 impl PartialEq for os::promised::NotAdmitted
 impl PartialEq for os::promised::Promised
@@ -4103,6 +4117,7 @@ impl serde::Deserialize for jobs::types::Ending
 impl serde::Deserialize for lane::issues::Assignee
 impl serde::Deserialize for lane::issues::IssueLabel
 impl serde::Deserialize for lane::issues::Listing
+impl serde::Deserialize for lane::missing_check_program::MissingCheckProgram
 impl serde::Deserialize for lane::pull_request::Author
 impl serde::Deserialize for lane::pull_request::CheckState
 impl serde::Deserialize for lane::pull_request::Comment
@@ -4222,6 +4237,7 @@ impl serde::Serialize for lane::clean::InTheWay
 impl serde::Serialize for lane::issues::Assignee
 impl serde::Serialize for lane::issues::IssueLabel
 impl serde::Serialize for lane::issues::Listing
+impl serde::Serialize for lane::missing_check_program::MissingCheckProgram
 impl serde::Serialize for lane::usage::Window
 impl serde::Serialize for lane::usage::WindowName
 impl serde::Serialize for os::How
@@ -4311,6 +4327,7 @@ impl std::error::Error for jobs::error::Error
 impl std::error::Error for jobs::machine::BadMachineFile
 impl std::error::Error for lane::error::Error
 impl std::error::Error for lane::journal::SessionsUsedUp
+impl std::error::Error for lane::missing_check_program::MissingCheckProgram
 impl std::error::Error for logdb::error::Error
 impl std::error::Error for machines::Illegal
 impl std::error::Error for os::ForgetError
@@ -4517,6 +4534,7 @@ impl std::fmt::Debug for lane::issues::IssueLabel
 impl std::fmt::Debug for lane::issues::Listing
 impl std::fmt::Debug for lane::journal::SessionsUsedUp
 impl std::fmt::Debug for lane::lander::Entry
+impl std::fmt::Debug for lane::missing_check_program::MissingCheckProgram
 impl std::fmt::Debug for lane::owner_calls::UnitsSpan
 impl std::fmt::Debug for lane::owner_calls::UnitsSpans
 impl std::fmt::Debug for lane::pictures::Download
@@ -4585,6 +4603,7 @@ impl std::fmt::Debug for os::line::Ticket
 impl std::fmt::Debug for os::memory::Memory
 impl std::fmt::Debug for os::name::BadName
 impl std::fmt::Debug for os::name::JobName
+impl std::fmt::Debug for os::program::FoundProgram
 impl std::fmt::Debug for os::promised::Admission
 impl std::fmt::Debug for os::promised::Curve
 impl std::fmt::Debug for os::promised::NotAdmitted
@@ -4758,6 +4777,7 @@ impl std::fmt::Display for jobs::wait::Lacks
 impl std::fmt::Display for lane::clean::InTheWay
 impl std::fmt::Display for lane::error::Error
 impl std::fmt::Display for lane::journal::SessionsUsedUp
+impl std::fmt::Display for lane::missing_check_program::MissingCheckProgram
 impl std::fmt::Display for lane::usage::PauseLevel
 impl std::fmt::Display for lane::usage::WindowName
 impl std::fmt::Display for logdb::error::Error
@@ -5018,6 +5038,7 @@ struct lane::issues::Listing, unnamed
 struct lane::journal::SessionsUsedUp, unnamed
 struct lane::lander::Desk<'s, 'a>, unnamed
 struct lane::lander::Entry, unnamed
+struct lane::missing_check_program::MissingCheckProgram, unnamed
 struct lane::owner_calls::UnitsSpan, unnamed
 struct lane::owner_calls::UnitsSpans, unnamed
 struct lane::pictures::Download, unnamed
@@ -5238,6 +5259,7 @@ variant Cause::Disk, open
 variant Cause::FixRounds, open
 variant Cause::GithubRateLimit, open
 variant Cause::Harness, open
+variant Cause::MissingCheckProgram {}, open
 variant Cause::MovedBaseRounds, open
 variant Cause::Named(), open
 variant Cause::NeedsOwner, open
@@ -5384,6 +5406,7 @@ variant Stop::FenceLetGo {}, open
 variant Stop::FenceLost {}, open
 variant Stop::FromAnotherBuild {}, open
 variant Stop::GatherFailed {}, open
+variant Stop::MissingCheckProgram(), open
 variant Stop::NoProgram {}, open
 variant Stop::ObserveFailed {}, open
 variant Stop::OutsideScope {}, open
@@ -5701,6 +5724,9 @@ variant os::cores::Cores::Known {}
 variant os::cores::Cores::Unknown {}
 variant os::memory::Memory::Known {}
 variant os::memory::Memory::Unknown {}
+variant os::program::FoundProgram::NotExecutable()
+variant os::program::FoundProgram::Nowhere
+variant os::program::FoundProgram::Runnable
 variant os::promised::NotAdmitted::LockBusy {}
 variant os::promised::NotAdmitted::Unreachable()
 variant os::service::InstallError::EmptyCommand()

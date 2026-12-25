@@ -1069,6 +1069,8 @@ impl<'a> Cx<'a> {
         };
         let mut session = ask.clone();
         self.add_later_input(workspace, &mut session.read_first)?;
+        self.gate_never_launched = None;
+        self.unless_a_check_program_is_missing(&workspace.path, &session.may_run)?;
         let mut selected = self.selected(session, worker)?;
         if self.taken_by.is_some() || self.next_session_was_an_owners()? {
             selected.provider = None;

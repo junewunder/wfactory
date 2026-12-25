@@ -230,6 +230,15 @@ impl Os for AsksBriefly<'_> {
         self.os.memory_total()
     }
 
+    fn find_program(
+        &self,
+        dir: &std::path::Path,
+        program: &str,
+        path: Option<&str>,
+    ) -> os::FoundProgram {
+        self.os.find_program(dir, program, path)
+    }
+
     fn start(&self, spec: &JobSpec) -> Result<(), StartError> {
         self.os.start(spec)
     }
