@@ -3,9 +3,10 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::{SignedDuration, Timestamp};
-use os::{Disk, Scripted};
+use os::Disk;
 use rusqlite::Connection;
 use store::Store;
+use test_services::Scripted;
 use tracker::{Tracker, UnitId};
 
 use super::{ABOUT_FILE, About, BUNDLE_FILE, Backup, Made, MadeBy, about, partial_name};

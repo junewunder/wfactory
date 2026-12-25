@@ -570,6 +570,36 @@ fn a_note_is_its_owners_alone_and_can_be_deleted() {
 }
 
 #[test]
+fn the_state_is_opened_only_for_a_call_that_may_touch_files_or_one_still_awaited() {
+    let world = World::new();
+    let opens = |event: &str, fields: &Value| {
+        for file in ["log.db", "log.db-wal", "log.db-shm"] {
+            let _ = std::fs::remove_file(world.folder("state").join(file));
+        }
+        world.hook(ONE, event, fields);
+        world.folder("state/log.db").exists()
+    };
+    let prompt = json!({"prompt": "go on"});
+    let stop = json!({"stop_hook_active": false});
+    let make = shell("t", "make");
+    let lists = shell("l", "ls");
+    let reads = shell("r", "cat one");
+    world.starts(ONE);
+    assert!(!opens("UserPromptSubmit", &prompt));
+    assert!(!opens("PreToolUse", &lists));
+    assert!(!opens("PostToolUse", &lists));
+    assert!(!opens("PreToolUse", &reads));
+    assert!(opens("PostToolUse", &reads));
+    assert!(opens("PreToolUse", &make));
+    assert!(opens("PostToolUse", &make));
+    assert!(!opens("Stop", &stop));
+
+    assert!(opens("PreToolUse", &make));
+    assert!(opens("UserPromptSubmit", &prompt));
+    assert!(!opens("UserPromptSubmit", &prompt));
+}
+
+#[test]
 fn a_lanes_session_gets_no_note() {
     let world = World::new();
     let in_a_lane = |command: &mut Command| {

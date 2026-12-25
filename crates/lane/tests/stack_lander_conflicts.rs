@@ -605,20 +605,24 @@ fn a_merge_left_undone_never_takes_a_place_in_a_stack() {
             leaves_a_new_file_out,
         ),
     ];
-    for (says, way) in ways {
-        let queue = Queue::new();
-        queue.adds("one");
-        queue.adds("two");
-        let (mut lander, mut settler) = (queue.lander(), queue.settler());
-        queue.round(&mut lander, &mut || {
-            let Turn::LeftToItsLane { why, .. } = turn(&mut settler, way) else {
+    let queue = Queue::new();
+    queue.adds("one");
+    let left = ways.map(|(says, way)| {
+        let beside = queue.gh.pull_requests().len();
+        (queue.adds(&format!("beside-{beside}")).0, says, way)
+    });
+    let (mut lander, mut settler) = (queue.lander(), queue.settler());
+    queue.round(&mut lander, &mut || {
+        for (number, says, way) in left {
+            let Turn::LeftToItsLane { pull_request, why } = turn(&mut settler, way) else {
                 panic!("{says}: it was taken");
             };
+            assert_eq!(pull_request, number, "{says}");
             assert!(why.contains(says), "{says}: {why}");
-        });
-        queue.round(&mut lander, &mut || {});
-        assert_eq!(queue.landed(), [1], "{says}");
-    }
+        }
+    });
+    queue.round(&mut lander, &mut || {});
+    assert_eq!(queue.landed(), [1]);
 }
 
 #[test]

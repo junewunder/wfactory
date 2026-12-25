@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use os::{Apart, JobName, Systemd};
-use wf::hook::{Answer, Event, Handler, Moment};
+use wf::hook::{Answer, Event, Handler, Moment, StateDir};
 use wf::{Factory, Hand};
 
 use crate::command::{SESSIONS, WRITE};
@@ -17,7 +17,14 @@ const PASSED_ON: [&str; 3] = ["HOME", "PATH", lane::CONFIG_DIR_VAR];
 const LONGEST_SESSION_IN_A_NAME: usize = 64;
 
 pub fn register_hook(factory: Factory) -> Factory {
-    factory.on_hook(NAME, HANDLER)
+    factory.on_hook_where(NAME, is_concerned_by, HANDLER)
+}
+
+fn is_concerned_by(event: &Event, _: &StateDir) -> bool {
+    let of_a_lane = event.step.is_some() || std::env::var_os(lane::WF_UNIT).is_some();
+    matches!(event.moment, Moment::Stops { .. } | Moment::SessionEnds)
+        && !of_a_lane
+        && !event.session.is_empty()
 }
 
 fn write_apart(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
@@ -26,11 +33,7 @@ fn write_apart(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
         Moment::SessionEnds => LONGEST_START_AT_THE_END,
         _ => return Ok(Answer::Nothing),
     };
-    let of_a_lane = event.step.is_some() || std::env::var_os(lane::WF_UNIT).is_some();
-    if of_a_lane
-        || event.session.is_empty()
-        || lane::forgotten_on_request(hand.state_dir(), &event.session).is_some()
-    {
+    if lane::forgotten_on_request(hand.state_dir(), &event.session).is_some() {
         return Ok(Answer::Nothing);
     }
     Systemd::new().start_apart(&writer(event, hand)?, limit)?;

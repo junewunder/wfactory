@@ -15,10 +15,10 @@ mod whose;
 
 use std::sync::{Mutex, PoisonError};
 
-use wf::hook::{Answer, App, Call, Ended, Event, Handler, Moment, StartedBy};
+use wf::hook::{Answer, App, Call, Ended, Event, Handler, Moment, StartedBy, StateDir};
 use wf::{Factory, Hand};
 
-use crate::calls::Calls;
+use crate::calls::{Calls, Which};
 use crate::kept::Folder;
 use crate::look::Looker;
 
@@ -33,11 +33,37 @@ pub const NAME: &str = "together";
 pub const HANDLER: Handler = Handler::WithoutStore(note);
 
 pub fn register(factory: Factory) -> Factory {
-    factory.on_hook(NAME, HANDLER)
+    factory.on_hook_where(NAME, is_concerned_by, HANDLER)
 }
 
 pub fn may_change_files(app: App, call: &Call) -> bool {
     command::may_change_files(app, call)
+}
+
+fn is_concerned_by(event: &Event, state_dir: &StateDir) -> bool {
+    if is_of_a_lane(event) {
+        return false;
+    }
+    let may_give_up = |which| {
+        state_dir
+            .find()
+            .and_then(|dir| {
+                Calls::has_some_to_give_up(&Folder::of(&dir), &Session::of(event), which)
+            })
+            .unwrap_or(true)
+    };
+    match &event.moment {
+        Moment::SessionStarts(_) => true,
+        Moment::BeforeTool(call) => command::may_change_files(event.app, call),
+        Moment::AfterTool { call, ended } => {
+            command::may_change_files(event.app, call)
+                || !command::files_read(event, call, ended).is_empty()
+        }
+        Moment::PromptSent { .. } | Moment::Stops { .. } => {
+            may_give_up(Which::AwaitedByTheSessionItself)
+        }
+        Moment::SessionEnds => may_give_up(Which::Unfinished),
+    }
 }
 
 fn note(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
@@ -49,7 +75,7 @@ fn note(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     match &event.moment {
         Moment::SessionStarts(by) => {
             if *by != StartedBy::Compacted {
-                Calls::give_up_those_of(&folder, &session, |_| true)?;
+                Calls::give_up_those_of(&folder, &session, Which::Unfinished)?;
             }
             Looker::at_a_start(&folder, event)?;
         }
@@ -60,11 +86,9 @@ fn note(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
             changed_by_this_call(event, hand)?;
         }
         Moment::PromptSent { .. } | Moment::Stops { .. } => {
-            Calls::give_up_those_of(&folder, &session, |call| {
-                call.subagent.is_none() && call.state.awaits_its_answer()
-            })?;
+            Calls::give_up_those_of(&folder, &session, Which::AwaitedByTheSessionItself)?;
         }
-        Moment::SessionEnds => Calls::give_up_those_of(&folder, &session, |_| true)?,
+        Moment::SessionEnds => Calls::give_up_those_of(&folder, &session, Which::Unfinished)?,
         Moment::BeforeTool(_) => {}
     }
     Ok(Answer::Nothing)

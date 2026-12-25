@@ -244,7 +244,7 @@ fn entries(dir: &Path) -> anyhow::Result<Vec<std::fs::DirEntry>> {
 mod tests {
     use std::process::{Child, Command, Stdio};
 
-    use os::Scripted;
+    use test_services::Scripted;
     use tracker::UnitId;
 
     use super::*;

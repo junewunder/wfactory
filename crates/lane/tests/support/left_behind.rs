@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{Clock, VirtualClock};
-use os::Scripted;
 use rusqlite::types::ValueRef;
+use test_services::Scripted;
 
 use super::Harness;
 

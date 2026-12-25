@@ -538,6 +538,11 @@ field SessionTool::input_schema: serde_json::Value
 field SessionTool::name: String
 field SincePass::oldest_first: Vec<String>
 field SincePass::passed: String
+field Stage::clock: &'a dyn lane::clock::Clock
+field Stage::os: &'a dyn os::Os
+field Stage::root: &'a std::path::Path
+field Stage::state_dir: &'a std::path::Path
+field Stage::worker: std::sync::Arc<dyn Worker + Send + Sync>
 field Standing::on: On
 field Standing::stands: Stands
 field Standing::title: String
@@ -1746,6 +1751,12 @@ field tracker::priorities::KeptPriority::why: String
 field tracker::priorities::NewPriority::Exactly::0: i64
 field tracker::priorities::Prioritized::Issue::0: tracker::priorities::KeptPriority
 field tracker::priorities::Prioritized::Unit::0: Box<Unit>
+field tracker::probes::NextLook::arg: String
+field tracker::probes::NextLook::at: jiff::Timestamp
+field tracker::probes::NextLook::name: String
+field tracker::probes::ProbeRan::arg: String
+field tracker::probes::ProbeRan::name: String
+field tracker::probes::ProbeRan::probed: tracker::types::Probed
 field tracker::runs::RunId::0: i64
 field tracker::session_settings::SettingPlace::Kind::0: String
 field tracker::session_settings::SettingPlace::Run::0: tracker::runs::RunId
@@ -2020,6 +2031,7 @@ fn Factory::new(&str) -> Factory, in impl Factory
 fn Factory::news_tier(self, NewsKind, Tier) -> Factory, in impl Factory
 fn Factory::on_down(self, EveryFn) -> Factory, in impl Factory
 fn Factory::on_hook(self, &str, hook::Handler) -> Factory, in impl Factory
+fn Factory::on_hook_where(self, &str, hook::Concerns, hook::Handler) -> Factory, in impl Factory
 fn Factory::owner_check(self, impl Into<OwnerCheck>) -> Factory, in impl Factory
 fn Factory::owner_job(self, Run) -> Factory, in impl Factory
 fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
@@ -2031,6 +2043,7 @@ fn Factory::proves_new_tests(self) -> Factory, in impl Factory
 fn Factory::pull_requests(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
 fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory
+fn Factory::rehearsed(self) -> Result<Rehearsed, String>, in impl Factory
 fn Factory::remote(self, &str, &str) -> Factory, in impl Factory
 fn Factory::requires(self, &str) -> Factory, in impl Factory
 fn Factory::scope(self, Scope) -> Factory, in impl Factory
@@ -2204,6 +2217,13 @@ fn RedAtBase::describe(&self) -> String, in impl RedAtBase
 fn Refusal::describe(&self) -> String, in impl Refusal
 fn Refusal::is_verdict_on_the_work(&self) -> bool, in impl Refusal
 fn Refusal::name(&self) -> &'static str, in impl Refusal
+fn Rehearsed::asks_probes(&self, &Stage<'_>) -> anyhow::Result<Vec<tracker::probes::ProbeRan>>, in impl Rehearsed
+fn Rehearsed::branch(&self) -> (&str, &str), in impl Rehearsed
+fn Rehearsed::lands_once(&self, &Stage<'_>) -> anyhow::Result<Vec<String>>, in impl Rehearsed
+fn Rehearsed::lane_kinds(&self) -> Vec<String>, in impl Rehearsed
+fn Rehearsed::next_looks(&self, &Stage<'_>) -> anyhow::Result<Vec<tracker::probes::NextLook>>, in impl Rehearsed
+fn Rehearsed::program_kinds(&self) -> Vec<String>, in impl Rehearsed
+fn Rehearsed::works_once(&self, &str, &Stage<'_>) -> anyhow::Result<Vec<String>>, in impl Rehearsed
 fn Resolver::name(&self) -> &str, in impl Resolver
 fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, lane::error::Error>, in impl Resolver
 fn Resolver::numbers(impl Into<String>, impl AsRef<str>) -> Resolver, in impl Resolver
@@ -2448,6 +2468,7 @@ fn hook::App::has_a_tool_that_changes_no_file(self, &hook::Call) -> bool, in imp
 fn hook::App::leaves_its_command_running(self, &hook::Call, &hook::Ended) -> bool, in impl hook::App
 fn hook::App::read_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
 fn hook::App::shell_command(self, &hook::Call) -> Option<&str>, in impl hook::App
+fn hook::StateDir::find(&self) -> anyhow::Result<std::path::PathBuf>, in impl hook::StateDir
 fn hook::sent_by_a_program(&str) -> bool
 fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
 fn issue_key(&str, u64) -> String
@@ -2511,6 +2532,7 @@ fn machines::Machine::on(self, Self::Event) -> Option<Self>
 fn os::JobSpec::command_in_dir(&self) -> Vec<std::ffi::OsString>, in impl os::JobSpec
 fn os::JobSpec::promise_env(&self) -> Vec<(String, String)>, in impl os::JobSpec
 fn os::JobSpec::promises(&self) -> bool, in impl os::JobSpec
+fn os::JobSpec::tells_when_launched(&self) -> bool, in impl os::JobSpec
 fn os::Os::admission(&self) -> Result<os::promised::Admission, os::promised::NotAdmitted>
 fn os::Os::cores(&self) -> os::cores::Cores
 fn os::Os::cpu_used(&self, &os::name::JobName) -> Result<Option<std::time::Duration>, os::Unreachable>
@@ -2977,6 +2999,8 @@ impl Clone for tracker::priorities::ClosedIssue
 impl Clone for tracker::priorities::KeptPriority
 impl Clone for tracker::priorities::NewPriority
 impl Clone for tracker::priorities::Prioritized
+impl Clone for tracker::probes::NextLook
+impl Clone for tracker::probes::ProbeRan
 impl Clone for tracker::runs::RunId
 impl Clone for tracker::session_settings::SettingPlace
 impl Clone for tracker::take_unit::NotTaken
@@ -3408,6 +3432,8 @@ impl Eq for tracker::plan::PlannedUnit
 impl Eq for tracker::priorities::ClosedIssue
 impl Eq for tracker::priorities::KeptPriority
 impl Eq for tracker::priorities::NewPriority
+impl Eq for tracker::probes::NextLook
+impl Eq for tracker::probes::ProbeRan
 impl Eq for tracker::runs::RunId
 impl Eq for tracker::session_settings::SettingPlace
 impl Eq for tracker::take_unit::NotTaken
@@ -3812,6 +3838,8 @@ impl PartialEq for tracker::priorities::ClosedIssue
 impl PartialEq for tracker::priorities::KeptPriority
 impl PartialEq for tracker::priorities::NewPriority
 impl PartialEq for tracker::priorities::Prioritized
+impl PartialEq for tracker::probes::NextLook
+impl PartialEq for tracker::probes::ProbeRan
 impl PartialEq for tracker::runs::RunId
 impl PartialEq for tracker::session_settings::SettingPlace
 impl PartialEq for tracker::take_unit::NotTaken
@@ -4094,6 +4122,7 @@ impl serde::Serialize for tracker::left_running::LeftRunning
 impl serde::Serialize for tracker::plan::PlannedNeed
 impl serde::Serialize for tracker::plan::PlannedUnit
 impl serde::Serialize for tracker::priorities::KeptPriority
+impl serde::Serialize for tracker::probes::ProbeRan
 impl serde::Serialize for tracker::runs::RunId
 impl serde::Serialize for tracker::session_settings::SettingPlace
 impl serde::Serialize for tracker::told_messages::GivenIn
@@ -4486,6 +4515,8 @@ impl std::fmt::Debug for tracker::priorities::ClosedIssue
 impl std::fmt::Debug for tracker::priorities::KeptPriority
 impl std::fmt::Debug for tracker::priorities::NewPriority
 impl std::fmt::Debug for tracker::priorities::Prioritized
+impl std::fmt::Debug for tracker::probes::NextLook
+impl std::fmt::Debug for tracker::probes::ProbeRan
 impl std::fmt::Debug for tracker::runs::RunId
 impl std::fmt::Debug for tracker::session_settings::SettingPlace
 impl std::fmt::Debug for tracker::take_unit::NotTaken
@@ -4735,6 +4766,7 @@ struct QueueHeld, open
 struct Ran, open
 struct RedAtBase, open
 struct RefusedTry, open
+struct Rehearsed
 struct Resolver
 struct ReviewAsk, open
 struct Revision
@@ -4749,6 +4781,7 @@ struct SessionEnv, open
 struct SessionRef
 struct SessionTool, open
 struct SincePass, open
+struct Stage<'a>, open
 struct Standing, open
 struct Started, open
 struct SystemClock, open
@@ -4781,6 +4814,7 @@ struct guard::Guard, open
 struct hook::Call, open
 struct hook::Event, open
 struct hook::Limits, open
+struct hook::StateDir
 struct hook::Step, open
 struct jobs::line::PlaceFor, unnamed
 struct jobs::line::Standing, unnamed
@@ -4917,6 +4951,8 @@ struct tracker::plan::PlannedNeed, unnamed
 struct tracker::plan::PlannedUnit, unnamed
 struct tracker::priorities::ClosedIssue, unnamed
 struct tracker::priorities::KeptPriority, unnamed
+struct tracker::probes::NextLook, unnamed
+struct tracker::probes::ProbeRan, unnamed
 struct tracker::runs::RunId, unnamed
 struct tracker::told_messages::GivenTo, unnamed
 struct tracker::told_messages::ToldMessage, unnamed
@@ -4969,6 +5005,7 @@ type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
 type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Found>>
+type hook::Concerns = fn(&hook::Event, &hook::StateDir) -> bool
 type lane::NamedWorkers = std::collections::BTreeMap<String, std::sync::Arc<dyn Worker + Send + Sync>>, unnamed
 type lane::lander::Landing = Result<Result<Landed, Refusal>, Stop>, unnamed
 type machines::Machine::Event: 'static + Copy + Eq + std::fmt::Debug + std::fmt::Display + strum::IntoEnumIterator

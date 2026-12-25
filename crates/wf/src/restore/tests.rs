@@ -6,10 +6,11 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::Jobs;
 use machines::Machine;
 use machines::unit::State;
-use os::{Disk, Observed, Os, Scripted, TimedCommand};
+use os::{Disk, Observed, Os, TimedCommand};
 use rusqlite::Connection;
 use serde_json::json;
 use store::Store;
+use test_services::Scripted;
 use tracker::{Acting, HandOff, LanderTakes, OWNER_ACTOR, PlannedCommands, Runs, Tracker, UnitId};
 
 use super::{Restore, Restored};

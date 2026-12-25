@@ -36,6 +36,25 @@ pub struct NotedCall {
 #[serde(transparent)]
 pub struct Calls(pub Vec<NotedCall>);
 
+#[derive(Debug, Clone, Copy)]
+pub enum Which {
+    Unfinished,
+    AwaitedByTheSessionItself,
+}
+
+impl Which {
+    fn has(self, call: &NotedCall, session: &Session) -> bool {
+        call.session == *session
+            && !call.state.is_final()
+            && match self {
+                Which::Unfinished => true,
+                Which::AwaitedByTheSessionItself => {
+                    call.subagent.is_none() && call.state.awaits_its_answer()
+                }
+            }
+    }
+}
+
 fn as_word<S: Serializer>(state: &State, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_str(state)
 }
@@ -191,22 +210,28 @@ impl Calls {
         Ok(())
     }
 
+    pub fn has_some_to_give_up(
+        folder: &Folder,
+        session: &Session,
+        which: Which,
+    ) -> anyhow::Result<bool> {
+        let seen = Calls::under_way(folder)?;
+        Ok(seen.iter().any(|call| which.has(call, session)))
+    }
+
     pub fn give_up_those_of(
         folder: &Folder,
         session: &Session,
-        which: impl Fn(&NotedCall) -> bool,
+        which: Which,
     ) -> anyhow::Result<()> {
-        let is_one =
-            |call: &NotedCall| call.session == *session && !call.state.is_final() && which(call);
-        let seen: Calls = folder.read(CALLS)?.unwrap_or_default();
-        if !seen.0.iter().any(is_one) {
+        if !Calls::has_some_to_give_up(folder, session, which)? {
             return Ok(());
         }
         let locked = folder.lock()?;
         let mut calls = Calls::read(&locked)?;
         let at = locked.time_files_get_now()?;
         for call in &mut calls.0 {
-            if is_one(call) {
+            if which.has(call, session) {
                 call.moves(Change::GiveUp, at)?;
             }
         }

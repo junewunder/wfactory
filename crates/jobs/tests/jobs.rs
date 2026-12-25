@@ -19,11 +19,12 @@ use machines::Machine;
 use machines::job::State;
 use machines::room_wait;
 use os::{
-    Admission, AnotherLooksFirst, Call, Cores, EarlierPeak, End, ForgetError, HeldPeak, How,
-    InLine, InUse, JobName, JobSpec, LaunchLimits, Memory, NotAdmitted, Observed, Os, Promised,
-    ReadLimits, Reserved, Scripted, StartError, Systemd, Unreachable, WithFiles,
+    Admission, Cores, EarlierPeak, End, ForgetError, HeldPeak, How, InLine, InUse, JobName,
+    JobSpec, LaunchLimits, Memory, NotAdmitted, Observed, Os, Promised, ReadLimits, Reserved,
+    StartError, Systemd, Unreachable, WithFiles,
 };
 use store::Store;
+use test_services::{AnotherLooksFirst, Call, Scripted};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;

@@ -1255,7 +1255,10 @@ impl<'a> Cx<'a> {
             && jobs::launch_went_unanswered(self.store.sql()?, worked.waited.job.id)
                 .map_err(Error::from)?
         {
-            self.do_not_count(SESSION_NEVER_STARTED, Cause::Harness, ran)?;
+            if !self.asks_again_if_this_repair_is_lost() {
+                let why = self.with_the_repairs_lost_before(SESSION_NEVER_STARTED);
+                self.do_not_count(&why, Cause::Harness, ran)?;
+            }
         } else if let Some(since) = worked.served_since(ended_at) {
             self.served_since(worker.plan(), ran.launched_at);
             self.keep_in_usage_file(worker.plan(), |path| take_served(path, since, now));

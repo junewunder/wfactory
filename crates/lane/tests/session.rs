@@ -4,8 +4,9 @@ mod support;
 
 use jiff::SignedDuration;
 use lane::{Clock, Cx, Said, SessionRef, Submitted};
-use os::{AnotherLooksFirst, How, Observed};
+use os::{How, Observed};
 use support::{Harness, SessionPlan, ask, ended, exited, starts_of};
+use test_services::AnotherLooksFirst;
 
 fn said(plan: SessionPlan) -> (Said, Harness) {
     let harness = Harness::new();

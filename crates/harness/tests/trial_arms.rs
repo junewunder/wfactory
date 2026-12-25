@@ -110,3 +110,40 @@ fn an_arm_edited_after_its_first_recorded_trial_is_refused_before_a_repository_i
     std::fs::write(slipped_in, first["trial"].to_string()).unwrap();
     refuses_a_second();
 }
+
+#[test]
+fn an_arm_that_gives_a_guide_on_edit_works_only_a_case_whose_base_gives_it() {
+    let under_it = |case: &Case| {
+        let arm = "current+edit-machine-first";
+        let run = ["--json", "trial", "run", "--case", "greet", "--arm", arm];
+        answers(case.command(&run))["trial"].take()
+    };
+    let older = Case::new("development");
+    let asked_before = older.github.world.prompts().len();
+    let trial = under_it(&older);
+    assert_eq!(trial["verdict"]["is"], "no_verdict", "{trial:#}");
+    let reason = trial["verdict"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("base has no guides/machine-first.md"),
+        "{reason}"
+    );
+    assert_eq!(trial["sessions"], json!([]));
+    assert_eq!(older.github.world.prompts().len(), asked_before);
+
+    let gives_it = Case::whose_base_holds(
+        "development",
+        &[
+            (
+                "guides/machine-first.md",
+                include_str!("../../../guides/machine-first.md"),
+            ),
+            (
+                ".claude/settings.json",
+                include_str!("../../../.claude/settings.json"),
+            ),
+            ("crates/harness/hook.sh", include_str!("../hook.sh")),
+        ],
+    );
+    let trial = under_it(&gives_it);
+    assert_eq!(trial["ending"]["how"], "handed_in", "{trial:#}");
+}

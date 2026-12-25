@@ -621,7 +621,7 @@ fn a_review_after_a_conflict_resolved_as_git_left_it_shows_the_conflict_and_the_
     harness.plan(SessionPlan::says(Submitted::Pass, "right"));
     cx.review(&workspace, &first, &review_ask()).unwrap();
     support::push_elsewhere(&harness.origin, "other.txt", "brought by the branch");
-    let elsewhere = harness.origin.with_file_name("elsewhere");
+    let elsewhere = support::cloned_elsewhere(&harness.origin);
     support::git(&elsewhere, &["rm", "-q", GREETING]);
     support::git(&elsewhere, &["commit", "-q", "-m", "drop the greeting"]);
     support::git(&elsewhere, &["push", "-q", "origin", "main"]);

@@ -5,8 +5,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
-use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::layer::SubscriberExt;
+use tracing::Level;
+use tracing_subscriber::filter::{FilterExt, LevelFilter, filter_fn};
+use tracing_subscriber::layer::{Filter, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{Layer, fmt};
 
@@ -21,14 +22,34 @@ pub struct Verbosity {
     pub quiet: bool,
 }
 
+const COMMANDS_WHOSE_OUTPUT_FILE_IS_READ: [&str; 4] = ["lane", "lander", "stack-lander", "keep"];
+
+const EVENTS_THAT_SAY_WHY_A_COMMAND_WAITS: [&str; 3] = [
+    jobs::WAITS_FOR_ROOM_EVENT,
+    "up.waiting",
+    "gh.waits_out_rate_limit",
+];
+
 impl Verbosity {
-    pub fn stderr_level(self) -> LevelFilter {
+    pub fn stderr_level(self, command: &str) -> LevelFilter {
         match (self.quiet, self.verbose) {
             (true, _) => LevelFilter::WARN,
-            (false, 0) => LevelFilter::INFO,
-            (false, 1) => LevelFilter::DEBUG,
+            (false, 0) if COMMANDS_WHOSE_OUTPUT_FILE_IS_READ.contains(&command) => {
+                LevelFilter::INFO
+            }
+            (false, 0) => LevelFilter::WARN,
+            (false, 1) => LevelFilter::INFO,
+            (false, 2) => LevelFilter::DEBUG,
             (false, _) => LevelFilter::TRACE,
         }
+    }
+
+    fn stderr_filter<S>(self, command: &str) -> impl Filter<S> + use<S> {
+        self.stderr_level(command).or(filter_fn(move |event| {
+            !self.quiet
+                && *event.level() <= Level::INFO
+                && EVENTS_THAT_SAY_WHY_A_COMMAND_WAITS.contains(&event.name())
+        }))
     }
 }
 
@@ -340,7 +361,11 @@ impl Drop for LogGuard {
     }
 }
 
-pub fn init(state_dir: &Path, verbosity: Verbosity, invocation: &str) -> anyhow::Result<LogGuard> {
+pub fn init(
+    state_dir: &Path,
+    (verbosity, command): (Verbosity, &str),
+    invocation: &str,
+) -> anyhow::Result<LogGuard> {
     let path = log_path(state_dir);
     let shown = path.display().to_string();
     let (database_layer, database) = match logdb::open(&path, invocation.to_owned(), move |error| {
@@ -357,7 +382,7 @@ pub fn init(state_dir: &Path, verbosity: Verbosity, invocation: &str) -> anyhow:
         .compact()
         .with_ansi(std::io::stderr().is_terminal())
         .with_writer(std::io::stderr)
-        .with_filter(verbosity.stderr_level());
+        .with_filter(verbosity.stderr_filter(command));
 
     tracing_subscriber::registry()
         .with(database_layer)
@@ -374,17 +399,59 @@ pub fn init(state_dir: &Path, verbosity: Verbosity, invocation: &str) -> anyhow:
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use tracing_subscriber::filter::LevelFilter;
+    use tracing_subscriber::{Layer, fmt};
 
     use super::Verbosity;
 
+    fn shown_on_stderr(verbose: u8, quiet: bool, log: impl FnOnce()) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let shown = dir.path().join("stderr");
+        let layer = fmt::layer()
+            .with_ansi(false)
+            .with_writer(Mutex::new(std::fs::File::create(&shown).unwrap()))
+            .with_filter(Verbosity { verbose, quiet }.stderr_filter("up"));
+        test_log::captured_by(layer, log);
+        std::fs::read_to_string(shown).unwrap()
+    }
+
     #[test]
-    fn verbosity_picks_the_stderr_level() {
-        let level = |verbose, quiet| Verbosity { verbose, quiet }.stderr_level();
-        assert_eq!(level(0, false), LevelFilter::INFO);
-        assert_eq!(level(1, false), LevelFilter::DEBUG);
-        assert_eq!(level(2, false), LevelFilter::TRACE);
-        assert_eq!(level(0, true), LevelFilter::WARN);
+    fn why_a_command_waits_is_shown_once_without_a_flag_and_its_beats_and_other_info_are_not() {
+        let log = || {
+            tracing::info!(name: "job.waits_for_room", "room");
+            tracing::info!(name: "up.waiting", "quiet");
+            tracing::info!(name: "gh.waits_out_rate_limit", "limit");
+            tracing::debug!(name: "job.waits_for_room", "beat");
+            tracing::info!(name: "job.found_room", "found");
+        };
+        let count = |verbose, quiet| {
+            let shown = shown_on_stderr(verbose, quiet, log);
+            ["room", "quiet", "limit", "beat", "found"]
+                .map(|said| shown.lines().filter(|line| line.ends_with(said)).count())
+        };
+        assert_eq!(count(0, false), [1, 1, 1, 0, 0]);
+        assert_eq!(count(1, false), [1, 1, 1, 0, 1]);
+        assert_eq!(count(2, false), [1, 1, 1, 1, 1]);
+        assert_eq!(count(0, true), [0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn only_commands_whose_output_file_is_read_show_info_without_a_flag() {
+        let level = |command, verbose, quiet| Verbosity { verbose, quiet }.stderr_level(command);
+        for command in ["lane", "lander", "stack-lander", "keep"] {
+            assert_eq!(level(command, 0, false), LevelFilter::INFO, "{command}");
+        }
+        for command in ["status", "tracker add", "up", "goal-lane", "factory"] {
+            assert_eq!(level(command, 0, false), LevelFilter::WARN, "{command}");
+        }
+        for command in ["lane", "status"] {
+            assert_eq!(level(command, 1, false), LevelFilter::INFO, "{command}");
+            assert_eq!(level(command, 2, false), LevelFilter::DEBUG, "{command}");
+            assert_eq!(level(command, 3, false), LevelFilter::TRACE, "{command}");
+            assert_eq!(level(command, 0, true), LevelFilter::WARN, "{command}");
+        }
     }
 
     #[test]

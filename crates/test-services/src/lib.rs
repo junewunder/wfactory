@@ -1,8 +1,10 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod another_looks_first;
 #[cfg(false)]
 #[path = "../program/main.rs"]
 mod compiled_by_the_build_script;
+mod scripted;
 mod stand_in;
 mod wait;
 
@@ -10,6 +12,10 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+pub use another_looks_first::AnotherLooksFirst;
+pub use scripted::{
+    Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, SavedScript, Scripted,
+};
 pub use stand_in::{RUNTIME_DIR_ENV, StandIn};
 pub use wait::{PATIENCE, until};
 

@@ -509,7 +509,7 @@ fn a_new_attempt_that_takes_the_branch_from_a_lapsed_tree_keeps_the_work_left_in
 
 fn another_lane_and_the_lander_pass(
     db: &std::path::Path,
-    os: &os::Scripted,
+    os: &test_services::Scripted,
     clock: &dyn Clock,
     root: &std::path::Path,
     state_dir: &std::path::Path,

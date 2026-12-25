@@ -75,10 +75,13 @@ fn cited_in_code(path: &Path, source: &str) -> Vec<Range<usize>> {
 }
 
 fn is_guidance_doc(relative: &Path) -> bool {
-    docs_lint::ALLOWED
-        .iter()
-        .filter(|doc| **doc != DOC_FREE_TO_CITE)
-        .any(|doc| relative == Path::new(doc))
+    let is_guide =
+        relative.extension().is_some_and(|it| it == "md") && docs_lint::is_guide(relative);
+    is_guide
+        || docs_lint::ALLOWED
+            .iter()
+            .filter(|doc| **doc != DOC_FREE_TO_CITE)
+            .any(|doc| relative == Path::new(doc))
 }
 
 fn is_guidance_code(relative: &Path) -> bool {

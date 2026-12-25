@@ -1192,7 +1192,7 @@ fn a_lane_waiting_on_a_build_a_killed_lander_ran_at_the_tip_publishes_what_its_j
     assert_eq!(starts_of(&harness, MAKE_OTHER).len(), 2, "built twice");
 }
 
-fn starts_of_os(os: &os::Scripted, program: &str) -> usize {
+fn starts_of_os(os: &test_services::Scripted, program: &str) -> usize {
     os.starts()
         .iter()
         .filter(|spec| spec.command.first().map(String::as_str) == Some(program))

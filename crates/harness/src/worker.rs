@@ -2,8 +2,8 @@ use std::path::Path;
 
 use wf::{ClaudeCode, Factory, Script, SessionEnv, Transcript, Worker, json};
 
+use crate::CLAUDE_MODEL;
 use crate::effort::Efforts;
-use crate::{CLAUDE_MODEL, on_edit};
 
 const ALLOWED_AS_A_WHOLE: [&str; 4] = ["Bash", "WebFetch", "WebSearch", "Workflow"];
 
@@ -146,12 +146,6 @@ pub fn claude_with(efforts: Efforts) -> ClaudeCode {
         .collect();
     let settings = json!({
         "permissions": { "allow": ALLOWED_AS_A_WHOLE, "deny": denied },
-        "hooks": {
-            "PostToolUse": [{
-                "matcher": on_edit::TOOLS.join("|"),
-                "hooks": [{ "type": "command", "command": on_edit::hook() }],
-            }],
-        },
         "bashOutputMaxChars": SHELL_OUTPUT_SHOWN_WHOLE_UP_TO_CHARS,
         "env": { "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1" },
     });
@@ -245,28 +239,10 @@ mod tests {
     }
 
     #[test]
-    fn edits_are_shown_to_the_factory_binary_wf_submit_names_and_calls_are_left_to_the_guards()
-    -> wf::anyhow::Result<()> {
-        let hooks = &settings()?["hooks"];
+    fn a_work_sessions_settings_carry_no_hook_of_their_own() -> wf::anyhow::Result<()> {
         assert!(
-            hooks["PreToolUse"].is_null(),
-            "Refuse a call with a guard (Factory::guard): the repository's .claude/settings.json asks the guards in a lane's session too, so a hook here refuses and logs a call twice"
-        );
-        let after = &hooks["PostToolUse"][0];
-        assert_eq!(after["matcher"], "Edit|Write");
-        let command = after["hooks"][0]["command"].as_str().unwrap_or_default();
-        let dir = tempfile::tempdir()?;
-        let factory = dir.path().join("the owner's build");
-        os::write_program(&factory, "#!/bin/sh\necho \"$@\"\nexit 2\n")?;
-        let submit = [factory.display().to_string(), "submit".into()];
-        let ran = std::process::Command::new("sh")
-            .args(["-c", command])
-            .env(lane::WF_SUBMIT, lane::shell_join(&submit))
-            .output()?;
-        assert_eq!(ran.status.code(), Some(2), "{ran:?}");
-        assert_eq!(
-            String::from_utf8(ran.stdout)?.trim(),
-            format!("{} --quiet", on_edit::COMMAND)
+            settings()?["hooks"].is_null(),
+            "Refuse a call with a guard (Factory::guard) and tell a session something with Factory::on_hook: the repository's .claude/settings.json asks both in a lane's session too, so a hook here answers and logs a call twice"
         );
         Ok(())
     }

@@ -1,7 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod admits;
-mod another_looks_first;
 mod apart;
 mod awake;
 mod build;
@@ -31,7 +30,6 @@ mod promised;
 mod read;
 mod reservation;
 mod run;
-mod scripted;
 mod service;
 mod show;
 mod systemd;
@@ -47,7 +45,6 @@ use serde::{Deserialize, Serialize};
 pub use crate::admits::{
     ADMISSION_DIR_ENV, Admits, MEMINFO_IN_ITS_FOLDER, OTHER_FACTORIES_ENV, OTHER_FACTORIES_UNNAMED,
 };
-pub use crate::another_looks_first::AnotherLooksFirst;
 pub use crate::apart::Apart;
 pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, SLEEP_TARGET, sleep_is_masked, stay_awake};
 pub use crate::build::{
@@ -97,9 +94,6 @@ pub use crate::promised::{
 pub use crate::read::{READ_LIMITS, ReadLimits};
 pub use crate::reservation::{Reservation, Reserved};
 pub use crate::run::{call_began, run, version_of, version_on_path};
-pub use crate::scripted::{
-    Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, SavedScript, Scripted,
-};
 pub use crate::service::{
     InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS,
     RESTART_AT_MOST_AFTER_SECS, RESTART_STEPS, Service, WAIT_FOR_OWNER_EXIT, systemd_unit_env,

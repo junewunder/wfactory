@@ -295,7 +295,7 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     ReadEvent {
         name: "guide.delivered",
         fields: &["session", "guide"],
-        writer: Writer::PrivateCodeIn("crates/harness/src/on_edit.rs"),
+        writer: Writer::PrivateCodeIn("crates/guides/src/given.rs"),
         reader: FACTS,
     },
     reason_of_a_lane("lane.waiting", LANE_WORK),

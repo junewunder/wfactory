@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+use jiff::Timestamp;
 use logdb::Row;
 use serde_json::Value;
 
 use super::launches::{Launches, OfWhom};
+use super::refusals::{asked, tells_why_refused};
 use super::whose::Whose;
 use super::{Goes, Held, Opened, Place, open};
 use crate::logged::from_micros;
@@ -12,7 +14,7 @@ use crate::logged::from_micros;
 pub const LOGGED_WORDS: Place = Place {
     name: "logged-words",
     path: "log.db",
-    holds: "what the log quotes of a unit's sessions: the command each was started with, which ends in its prompt, and what each handed in, in commit messages, pull requests, notes and questions. Also the command of each other job, and why one could not start",
+    holds: "what the log quotes of a unit's sessions: the command each was started with, which ends in its prompt, and what each handed in, in commit messages, pull requests, notes and questions, and why the factory's sender refused a message about such a question. Also the command of each other job, and why one could not start",
     typed_by_a_person: true,
     count,
     remove,
@@ -49,6 +51,7 @@ pub const WORDS_IN_EVENTS: &[(&str, &[&str])] = &[
     ),
     ("plans.made", &["died"]),
     (PROBE_MET, &["detail"]),
+    ("pull_request.repair_asked_again", &["why"]),
     ("question.added", &["title", "options"]),
     ("question.resolved", &["chosen", "note"]),
     ("reading.ended", &["why"]),
@@ -227,7 +230,7 @@ fn bytes_quoted(name: &str, words: &[&str], fields: &Value) -> usize {
 
 fn quote(
     row: Row,
-    at: i64,
+    at: Timestamp,
     fields: &'static [&'static str],
     bytes: usize,
     of: Vec<OfWhom>,
@@ -235,7 +238,7 @@ fn quote(
     if of.is_empty() {
         return Ok(None);
     }
-    let at = Some(from_micros(at)?);
+    let at = Some(at);
     let mut bytes = bytes as u64;
     let held = of.into_iter().map(|(unit, sessions)| Held {
         sessions,
@@ -265,7 +268,7 @@ fn quotes_in_spans(opened: &Opened, launches: &Launches<'_>) -> anyhow::Result<V
         let bytes = bytes_quoted(name, words, &serde_json::from_str(fields)?);
         if bytes > 0 {
             let of = launches.of_whom(None, launches.around(span));
-            let at = at.as_i64().unwrap_or_default();
+            let at = from_micros(at.as_i64().unwrap_or_default())?;
             quotes.extend(quote(Row::Span(id), at, words, bytes, of)?);
         }
     }
@@ -278,6 +281,7 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
     };
     let whose = Whose::read(&opened)?;
     let launches = Launches::read(&opened, &whose)?;
+    let asked = asked(&opened)?;
     let mut asked_by: HashMap<i64, i64> = HashMap::new();
     let mut quotes = quotes_in_spans(&opened, &launches)?;
     for row in opened.reader.query(&rows_wanted())?.rows {
@@ -316,7 +320,11 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
             job_named_in(name, &fields)
         };
         let its_session = its_job.and_then(|job| whose.jobs.get(&job));
+        let refused = number(&fields, "id")
+            .filter(|_| tells_why_refused(&fields))
+            .and_then(|message| asked.get(&message));
         let unit = unit_named_in(&fields)
+            .or(refused.map(|asked| asked.by_unit))
             .or_else(|| asked_by.get(&question?).copied())
             .or_else(|| around.and_then(|around| around.unit))
             .or_else(|| {
@@ -359,17 +367,20 @@ fn quotes(state_dir: &Path) -> anyhow::Result<Vec<Quote>> {
         } else {
             launches.of_whom(fields.get("tag").and_then(Value::as_str), around)
         };
-        let at = at.as_i64().unwrap_or_default();
+        let at = match refused {
+            Some(asked) => asked.told_at,
+            None => from_micros(at.as_i64().unwrap_or_default())?,
+        };
         quotes.extend(quote(Row::Event(event), at, words, bytes, of)?);
     }
     Ok(quotes)
 }
 
-fn of_whom(held: &Held) -> OfWhom {
+pub(super) fn of_whom(held: &Held) -> OfWhom {
     (held.unit, held.sessions.clone())
 }
 
-fn together(quotes: impl IntoIterator<Item = Held>) -> Vec<Held> {
+pub(super) fn together(quotes: impl IntoIterator<Item = Held>) -> Vec<Held> {
     let mut units: BTreeMap<OfWhom, Held> = BTreeMap::new();
     for held in quotes {
         match units.get_mut(&of_whom(&held)) {

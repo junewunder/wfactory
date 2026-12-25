@@ -1,0 +1,2 @@
+What changed: A command prints only warnings and errors of its log on stderr, a factory's own commands included, and why it waits when it waits for room, for a quiet moment or for GitHub's limit on calls. -v shows info, -vv debug and -vvv trace, one step less than each showed before. lane, lander, stack-lander and the keeper still write info without a flag, and log.db holds what it held.
+What to do: Nothing, unless a script reads a command's log lines from its stderr: pass -v there, and one more v where it passed -v or -vv.

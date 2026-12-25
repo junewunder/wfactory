@@ -1,11 +1,12 @@
 use std::io::Write;
 use std::process::ExitCode;
 
+use guides::{ForUnits, Given};
 use together::{Notes, Session};
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::first_look::{self, changed_before};
 use wf::guard::{self, Advice, CommandLine, Example, Examples, Guard, Pattern};
-use wf::hook::{Answer, App, Event, Handler, Limits, Moment};
+use wf::hook::{Answer, App, Event, Handler, Limits, Moment, Step};
 use wf::start::{Says, Start, StartLine};
 use wf::{Cx, Factory, Hand, On, Outcome, RunCheck, SignedDuration, Stop, Unit, Wait, json};
 
@@ -74,6 +75,11 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = match std::env::var("HOOK_GUIDES").as_deref() {
+        Ok("one-for-units") => guides::register_for::<OneForUnits>(factory),
+        Ok(_) => guides::register(factory),
+        Err(_) => factory,
+    };
     let factory = if std::env::var_os("HOOK_START_LINES").is_some() {
         START_LINES.into_iter().fold(factory, Factory::start_line)
     } else {
@@ -122,6 +128,14 @@ fn main() -> ExitCode {
         factory.command(tally, count).main(wf::revision!())
     } else {
         factory.main(wf::revision!())
+    }
+}
+
+struct OneForUnits;
+
+impl ForUnits for OneForUnits {
+    fn given_in(_: &Step, _: &Hand<'_, ()>) -> wf::anyhow::Result<Given> {
+        Ok(Given::Only([String::from("top")].into()))
     }
 }
 

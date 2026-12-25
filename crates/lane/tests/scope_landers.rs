@@ -11,12 +11,13 @@ use lane::{
     Stop, Verdict, VirtualClock,
 };
 use machines::unit::State;
-use os::{Observed, Scripted};
+use os::Observed;
 use store::Store;
 use support::{
     GREETING, Harness, SessionPlan, ask, captured, check, exited, outcome_of, push_elsewhere,
     remote_file, remote_head, run_check, starts_of,
 };
+use test_services::Scripted;
 use tracker::{BranchTurns, CandidateId, Tracker, TurnAsked, TurnId, Unit, UnitId};
 
 const BRANCH: &str = "main";

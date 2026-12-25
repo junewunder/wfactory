@@ -113,7 +113,11 @@ pub(crate) fn job() -> Run {
     }
 }
 
-pub(crate) fn serving<'a>(session: Served, state_dir: &Path, os: &'a os::Scripted) -> Server<'a> {
+pub(crate) fn serving<'a>(
+    session: Served,
+    state_dir: &Path,
+    os: &'a test_services::Scripted,
+) -> Server<'a> {
     Server {
         gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
         factory: "f",
@@ -143,8 +147,8 @@ pub(crate) fn serving<'a>(session: Served, state_dir: &Path, os: &'a os::Scripte
     }
 }
 
-pub(crate) fn every_job_runs() -> os::Scripted {
-    let os = os::Scripted::new();
+pub(crate) fn every_job_runs() -> test_services::Scripted {
+    let os = test_services::Scripted::new();
     os.on_start(|_| {
         vec![os::Observed::Running {
             pid: 9,

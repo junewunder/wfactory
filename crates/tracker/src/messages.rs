@@ -1,4 +1,5 @@
 use jiff::{SignedDuration, Timestamp};
+use machines::Machine;
 use machines::message::{Event, State};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,9 @@ pub const LONGEST_MESSAGE_PAUSE: SignedDuration = SignedDuration::from_mins(15);
 const CURSOR_KEY: &str = "messages_cursor";
 const KEEPER_WENT: &str =
     "the keeper that sent it ended before it recorded an answer, so it is sent again";
+const BY_UNIT: &str = " by unit ";
+pub const REFUSAL_FORGOTTEN: &str =
+    "a reason that facts forget removed with the session whose question the message was about";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Message {
@@ -80,6 +84,17 @@ pub fn pause_after(tries: u32) -> SignedDuration {
         .min(LONGEST_MESSAGE_PAUSE)
 }
 
+fn kind_in_words(kind: NewsKind) -> String {
+    kind.name().replace('_', " ")
+}
+
+pub fn unit_whose_question_it_tells(line: &str) -> Option<UnitId> {
+    let by = line
+        .strip_prefix(&kind_in_words(NewsKind::QuestionAsked))?
+        .strip_prefix(BY_UNIT)?;
+    by.split(' ').next()?.parse().ok().map(UnitId)
+}
+
 fn on_one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -118,7 +133,7 @@ fn line_and_options(
     conn: &Connection,
     item: &NewsItem,
 ) -> Result<(String, Vec<MessageOption>), Error> {
-    let kind = item.kind.name().replace('_', " ");
+    let kind = kind_in_words(item.kind);
     let reference = item
         .question
         .as_deref()
@@ -366,6 +381,26 @@ impl<'store> Messages<'store> {
         Ok(change.commit()?)
     }
 
+    pub fn forget_why_refused(&mut self, messages: &[MessageId]) -> Result<(), Error> {
+        let change = self.store.change()?;
+        for id in messages {
+            change.sql().execute(
+                "UPDATE operator_message SET last_why = ?2 WHERE id = ?1 AND last_why IS NOT NULL",
+                params![id.0, REFUSAL_FORGOTTEN],
+            )?;
+            change.sql().execute(
+                "UPDATE transition SET note = ?4 WHERE machine = ?2 AND subject = ?1 AND event = ?3",
+                params![
+                    id.0,
+                    State::NAME,
+                    Event::Fail.to_string(),
+                    REFUSAL_FORGOTTEN
+                ],
+            )?;
+        }
+        Ok(change.commit()?)
+    }
+
     pub fn all_taken(&self) -> Result<bool, Error> {
         Ok(self.store.sql()?.query_row(
             "SELECT NOT EXISTS (SELECT 1 FROM operator_message WHERE state != ?1)",
@@ -379,7 +414,22 @@ impl<'store> Messages<'store> {
 mod tests {
     use jiff::SignedDuration;
 
-    use super::{LONGEST_MESSAGE_PAUSE, pause_after};
+    use super::{LONGEST_MESSAGE_PAUSE, pause_after, unit_whose_question_it_tells};
+    use crate::UnitId;
+
+    #[test]
+    fn a_kept_line_tells_which_unit_asked_the_question_it_is_about() {
+        for (line, unit) in [
+            (
+                "question asked by unit 12 \"Name the maps\": Which names?",
+                Some(UnitId(12)),
+            ),
+            ("question asked: by unit 12 \"Name the maps\"?", None),
+            ("unit stuck: unit 12 \"Name the maps\"", None),
+        ] {
+            assert_eq!(unit_whose_question_it_tells(line), unit, "{line}");
+        }
+    }
 
     #[test]
     fn the_pause_before_each_new_try_doubles_up_to_the_longest() {

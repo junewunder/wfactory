@@ -97,8 +97,13 @@ impl World {
     }
 
     fn hook(&self, event: &str, set: impl Fn(&mut Command)) {
-        let input =
-            json!({"session_id": SESSION, "cwd": self.at("repo"), "hook_event_name": event});
+        let input = json!({
+            "session_id": SESSION,
+            "cwd": self.at("repo"),
+            "hook_event_name": event,
+            "source": "startup",
+            "prompt": "go on",
+        });
         let mut command = self.command(&["hook", "claude-code"]);
         set(&mut command);
         let mut child = command.spawn().unwrap();
@@ -246,4 +251,22 @@ fn a_session_of_a_lane_starts_no_recap() {
             .env("WF_EFFECT", "1");
     });
     assert!(!world.at("asked-for").exists());
+}
+
+#[test]
+fn only_a_stop_and_the_end_of_a_session_open_the_state_for_its_recap() {
+    let world = World::new();
+    world.types(1, "greet the reader");
+    let opens = |event: &str| {
+        for file in ["log.db", "log.db-wal", "log.db-shm"] {
+            let _ = std::fs::remove_file(world.at("state").join(file));
+        }
+        world.hook(event, |_| {});
+        world.at("state/log.db").exists()
+    };
+    world.hook("SessionStart", |_| {});
+    assert!(!opens("UserPromptSubmit"));
+    assert!(opens("Stop"));
+    assert!(!opens("UserPromptSubmit"));
+    assert!(opens("SessionEnd"));
 }

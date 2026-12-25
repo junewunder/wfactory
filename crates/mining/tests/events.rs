@@ -467,6 +467,18 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("the soak test's own files"),
     ),
     (
+        "crates/test-factory/src/plans.rs",
+        Words::NotKept("what a planned command prints, in the temporary folder of a test"),
+    ),
+    (
+        "crates/test-factory/src/session.rs",
+        Words::NotKept("the files a planned session writes, in the temporary folder of a test"),
+    ),
+    (
+        "crates/test-factory/src/world.rs",
+        Words::NotKept("the repository a test makes, in its temporary folder"),
+    ),
+    (
         "crates/wf/src/factory/unapproved_tests.rs",
         Words::NotKept("a test's own files"),
     ),
@@ -1083,6 +1095,7 @@ fn a_source_is_read_for_every_form_of_field_and_not_for_its_tests() {
 }
 
 const NO_REASON_FOR_IDLING: &[&str] = &[
+    "lane.claims_nothing_now",
     "lane.handed_back_outside_labels",
     "lane.kind_wont_fit",
     "lane.pause_not_recorded",

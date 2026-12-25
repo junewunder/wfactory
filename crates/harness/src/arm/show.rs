@@ -333,7 +333,7 @@ impl Shown {
                 .guides
                 .iter()
                 .map(|placed| ShownGuide {
-                    name: placed.guide.name,
+                    name: &placed.guide.name,
                     moment: placed.moment,
                     bytes: match placed.moment {
                         Moment::Never => 0,

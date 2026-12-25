@@ -21,6 +21,14 @@ const EVER: &str = "36500d";
 const LANES_JOB: i64 = 70;
 const LANES_UNIT: i64 = 1;
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "facts forget reads the clock, so a refusal of just now is one of its now"
+)]
+fn now() -> Timestamp {
+    Timestamp::now()
+}
+
 struct Checkout {
     dir: tempfile::TempDir,
     config: tempfile::TempDir,
@@ -536,6 +544,7 @@ fn what_is_kept_is_listed_by_place_goes_by_itself_nowhere_and_an_unknown_session
         [
             ("copied-calls", 3, false),
             ("logged-words", 0, true),
+            ("refused-messages", 0, false),
             ("session-output", 1, false),
             ("job-output", 0, false),
             ("lane-output", 0, true),
@@ -882,6 +891,133 @@ fn what_a_unit_handed_in_leaves_with_a_session_known_only_by_its_thread_or_by_no
     assert_eq!(stays[2]["note"], "no session ran");
 }
 
+struct Refusals {
+    checkout: Checkout,
+    store: store::Store,
+}
+
+impl Refusals {
+    fn of_an_old_question_of_the_lanes_session_and_one_of_nobody() -> Refusals {
+        let checkout = Checkout::new();
+        let long_ago = "2020-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
+        let mut store = store::Store::open(
+            &checkout.state().join(wf::DATABASE_FILE),
+            uuid::Uuid::now_v7(),
+        )
+        .unwrap();
+        let mut asks = |title: String, asked_by| {
+            let question = tracker::NewQuestion {
+                title: &title,
+                asked_by,
+                ..tracker::NewQuestion::default()
+            };
+            tracker::Tracker::new(&mut store)
+                .add_question(&question, long_ago)
+                .unwrap();
+        };
+        let by_the_unit = tracker::AskedBy {
+            unit: UnitId(LANES_UNIT),
+            attempt: 1,
+        };
+        asks(format!("which {MARK}?"), Some(by_the_unit));
+        asks(format!("which {OTHERS_MARK}?"), None);
+        let told = long_ago + tracker::SETTLED_AFTER + SignedDuration::from_secs(1);
+        let news = tracker::news(
+            store.sql().unwrap(),
+            tracker::Cursor::START,
+            told,
+            lane::USAGE_LIMIT_ENDED,
+        )
+        .unwrap();
+        checkout.log(|| {
+            tracing::info!(name: "session.ended", unit = LANES_UNIT, attempt = 1, session = LANES, "session.ended");
+            tracker::Messages::new(&mut store)
+                .record(&news.items, news.cursor, told)
+                .unwrap();
+        });
+        Connection::open(wf::log_path(&checkout.state()))
+            .unwrap()
+            .execute("UPDATE event SET at = ?1", [long_ago.as_microsecond()])
+            .unwrap();
+        let mut refusals = Refusals { checkout, store };
+        refusals.come_again(told + tracker::LONGEST_MESSAGE_PAUSE);
+        refusals.come_again(now());
+        refusals
+    }
+
+    fn come_again(&mut self, at: Timestamp) {
+        let mut messages = tracker::Messages::new(&mut self.store);
+        self.checkout.log(|| {
+            while let Some(next) = messages.send_next("toy", at).unwrap() {
+                let repeats_it = Err(format!("no route for {:?}", next.message.line));
+                messages.answered(next.id, &repeats_it, at).unwrap();
+            }
+        });
+    }
+
+    fn in_the_store(&self, mark: &str) -> (i64, i64) {
+        let query = "SELECT (SELECT count(*) FROM operator_message WHERE instr(last_why, ?1)),
+                       (SELECT count(*) FROM transition WHERE instr(note, ?1))";
+        Connection::open(self.checkout.state().join(wf::DATABASE_FILE))
+            .unwrap()
+            .query_row(query, [mark], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+    }
+
+    fn are_in_the_log(&self, mark: &str) -> bool {
+        let files = self.checkout.files_with(mark);
+        files.iter().any(|file| !is_of_the_store(file))
+    }
+
+    fn places(&self) -> Vec<Value> {
+        self.checkout.kept()["places"].as_array().unwrap()[1..=2].to_vec()
+    }
+
+    fn only_those_of_nobody_are_left(&self) {
+        assert_eq!(self.in_the_store(MARK), (0, 0));
+        assert!(!self.are_in_the_log(MARK));
+        assert_eq!(self.in_the_store(OTHERS_MARK).0, 1);
+        assert!(self.are_in_the_log(OTHERS_MARK));
+        for place in self.places() {
+            assert_eq!(place["bytes"], 0, "{place}");
+        }
+    }
+}
+
+#[test]
+fn why_a_sender_refused_a_message_leaves_with_the_session_whose_question_it_repeats() {
+    let refusals = Refusals::of_an_old_question_of_the_lanes_session_and_one_of_nobody();
+    for mark in [MARK, OTHERS_MARK] {
+        assert_eq!(refusals.in_the_store(mark), (1, 2), "{mark}");
+        assert!(refusals.are_in_the_log(mark), "{mark}");
+    }
+    for place in refusals.places() {
+        assert_eq!(place["sessions"], 1, "{place}");
+        assert!(place["bytes"].as_u64().unwrap() > 0, "{place}");
+    }
+
+    refusals.checkout.forget(&["--session", LANES]);
+
+    refusals.only_those_of_nobody_are_left();
+    assert_eq!(refusals.in_the_store(OTHERS_MARK), (1, 2));
+}
+
+#[test]
+fn a_message_refused_just_now_keeps_no_old_session_from_going_by_age() {
+    let mut refusals = Refusals::of_an_old_question_of_the_lanes_session_and_one_of_nobody();
+
+    let forgot = refusals.checkout.forget(&["--older-than", "30d"]);
+
+    assert_eq!(forgot["sessions"], json!([LANES]));
+    refusals.only_those_of_nobody_are_left();
+
+    refusals.come_again(now() + tracker::LONGEST_MESSAGE_PAUSE);
+    assert_eq!(refusals.in_the_store(MARK), (1, 1));
+    refusals.checkout.forget(&["--older-than", "30d"]);
+
+    refusals.only_those_of_nobody_are_left();
+}
+
 #[test]
 fn what_a_lane_printed_goes_with_a_session_that_ran_meanwhile_once_the_lane_has_ended() {
     let checkout = Checkout::new();
@@ -1118,6 +1254,7 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
         tracing::warn!(name: "gather.failed", unit, attempt, gathered = "pieces", why = format!("gh api -f body={MARK} failed"), "gather.failed");
         tracing::warn!(name: "observe.failed", unit, attempt, observed = "split", why = format!("no valid split: {MARK}"), "observe.failed");
         tracing::warn!(name: "mcp.message_not_given", unit, attempt, effect = 3, why = format!("message 1 to a session: its record holds {MARK}"), "mcp.message_not_given");
+        tracing::warn!(name: "pull_request.repair_asked_again", unit, attempt, tries = 1, why = format!("submitted waits naming no job: {MARK}"), "pull_request.repair_asked_again");
         tracing::info!(name: "plans.made", unit, attempt, plans = 2, died = format!("planner 2: {MARK}"), "plans.made");
         tracing::info!(name: "handover.failed_tests_have_no_target", why = format!("no test target of this workspace is tests/{MARK}.rs"), "handover.failed_tests_have_no_target");
         tracing::debug!(name: "git.run", args = "rev-parse HEAD", code = 0, "git.run");
@@ -1156,6 +1293,10 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
     assert_eq!(
         of("mcp.message_not_given"),
         [json!({"unit": unit, "attempt": attempt, "effect": 3})]
+    );
+    assert_eq!(
+        of("pull_request.repair_asked_again"),
+        [json!({"unit": unit, "attempt": attempt, "tries": 1})]
     );
 }
 

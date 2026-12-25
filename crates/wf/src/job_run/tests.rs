@@ -6,8 +6,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, Jobs, Request};
-use os::{End, How, JobName, Memory, Observed, Scripted, StartError};
+use os::{End, How, JobName, Memory, Observed, StartError};
 use store::Store;
+use test_services::Scripted;
 
 use super::{Asked, FIRST_RUN_NEED, Gave, first_run_need, tag_of_every_run};
 use crate::output::Output;

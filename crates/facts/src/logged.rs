@@ -22,6 +22,7 @@ const REFUSED_BEFORE_THERE_WERE_GUARDS: &str = "shell.refused";
 const GUARD_THAT_REFUSES_IT_NOW: &str = "offered";
 const REFUSED: &str = "refusal";
 const TOLD_THE_AGENT: &str = "for_agent";
+const TELL_NO_GUIDE_BY_ANSWERING: [&str; 2] = [wf::start::START_TEXT, guides::NAME];
 const CLAUDE: &str = "claude";
 
 const HOOKS_HEARD: &str = "
@@ -231,7 +232,7 @@ impl Log {
             let heard = self.heard.entry(session.clone()).or_default();
             match answered.as_str() {
                 REFUSED => count(&mut heard.guards, handler),
-                TOLD_THE_AGENT if handler != wf::start::START_TEXT => {
+                TOLD_THE_AGENT if !TELL_NO_GUIDE_BY_ANSWERING.contains(&handler.as_str()) => {
                     count(&mut heard.guides, handler);
                 }
                 _ => {}

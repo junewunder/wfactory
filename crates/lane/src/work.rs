@@ -65,8 +65,15 @@ impl Programs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Once,
+    WithoutWaiting,
     UntilEmpty,
     Forever { idle: SignedDuration },
+}
+
+impl Mode {
+    pub(crate) fn takes_one(self) -> bool {
+        matches!(self, Mode::Once | Mode::WithoutWaiting)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -520,7 +527,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             .held_by(&setup.settings.holder)?;
         for claim in held {
             settled.push(work_one(setup, programs, &claim));
-            if mode == Mode::Once {
+            if mode.takes_one() {
                 return Ok(settled);
             }
         }
@@ -578,7 +585,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                     "lane.resumed"
                 );
                 settled.push(work_one(setup, programs, &claim));
-                if mode == Mode::Once {
+                if mode.takes_one() {
                     return Ok(settled);
                 }
                 continue;
@@ -599,7 +606,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 "lane.finishes_waits: the stop time passed, so it claims nothing and only resumes units whose wait ends within the grace period"
             );
             match mode {
-                Mode::Once => return Ok(settled),
+                Mode::Once | Mode::WithoutWaiting => return Ok(settled),
                 Mode::Forever { idle } => poll_after(setup, idle),
                 Mode::UntilEmpty => poll_after(setup, setup.settings.poll),
             }
@@ -621,7 +628,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             poll_after(setup, wake);
             match mode {
                 Mode::Forever { .. } => continue,
-                Mode::Once | Mode::UntilEmpty => return Ok(settled),
+                Mode::Once | Mode::WithoutWaiting | Mode::UntilEmpty => return Ok(settled),
             }
         }
         if let Some(wait) = crate::outage::wait(setup, now) {
@@ -685,8 +692,12 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
             return Ok(settled);
         }
         match (claimed, mode) {
-            (Ok(claim), Mode::Once) => {
+            (Ok(claim), Mode::Once | Mode::WithoutWaiting) => {
                 settled.push(work_one(setup, programs, &claim));
+                return Ok(settled);
+            }
+            (Err(wait), Mode::WithoutWaiting) => {
+                tracing::info!(name: "lane.claims_nothing_now", holder = setup.settings.holder, waits = %wait, "lane.claims_nothing_now");
                 return Ok(settled);
             }
             (Ok(claim), _) => settled.push(work_one(setup, programs, &claim)),
@@ -744,7 +755,7 @@ pub fn work(setup: &mut Setup<'_>, programs: &Programs, mode: Mode) -> Result<Ve
                 tracing::info!(name: "lane.left_running", holder = setup.settings.holder, waits = %wait, "lane.left_running");
                 let wait = match mode {
                     Mode::Forever { idle } => idle,
-                    Mode::Once | Mode::UntilEmpty => setup.settings.poll,
+                    Mode::Once | Mode::WithoutWaiting | Mode::UntilEmpty => setup.settings.poll,
                 };
                 poll_after(setup, wait);
             }
@@ -841,7 +852,7 @@ fn waits_out_the_hold(setup: &mut Setup<'_>, holds: &ClaimHolds, mode: Mode) -> 
         "lane.claims_held"
     );
     let wait = match mode {
-        Mode::Once => return false,
+        Mode::Once | Mode::WithoutWaiting => return false,
         Mode::UntilEmpty => setup.settings.poll,
         Mode::Forever { idle } => holds.look_again_after(idle, setup.clock.now()),
     };

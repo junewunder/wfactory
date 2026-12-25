@@ -1524,7 +1524,7 @@ impl Cx<'_> {
                 },
                 ..pull_request.fix.clone()
             };
-            let said = self.session_until_settled(workspace, &ask, pull_request.rounds)?;
+            let said = self.repair_until_settled(workspace, &ask, pull_request.rounds)?;
             let (candidate, session) = match said {
                 Said::Done {
                     candidate, session, ..
@@ -1532,6 +1532,11 @@ impl Cx<'_> {
                 Said::Cant { why, .. } => return Ok(Outcome::Cant { why }),
                 Said::Needs { question, .. } => return Ok(Outcome::Needs { question }),
                 Said::HandsBack { why, .. } => return Ok(Outcome::HandedBack { why }),
+                Said::Lost { how } => {
+                    return Ok(Outcome::HandedBack {
+                        why: format!("the fix session for {} was lost: {how}", opened.url),
+                    });
+                }
                 other => {
                     return Ok(Outcome::HandedBack {
                         why: format!("the fix session for {} ended {}", opened.url, other.name()),

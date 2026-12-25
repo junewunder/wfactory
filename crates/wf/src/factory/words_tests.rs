@@ -109,7 +109,7 @@ fn seen_by(
 }
 
 fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
-    let os = os::Scripted::new();
+    let os = test_services::Scripted::new();
     let mut server = Server {
         gh: factory.gh.impatient(),
         factory: &factory.name,

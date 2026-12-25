@@ -1,3 +1,4 @@
+mod edit_guides;
 mod older_base;
 
 use std::io::ErrorKind;
@@ -219,6 +220,13 @@ fn work(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
         return Ok(Outcome::HandedBack { why });
     }
     let workspace = cx.workspace()?;
+    if edit_guides::are_placed_by(&arm)
+        && let Some(why) = cx.observe(&workspace, edit_guides::OBSERVED, |tree| {
+            edit_guides::why_not_given(&arm, &tree.path, &tree.base)
+        })?
+    {
+        return Ok(Outcome::Cant { why });
+    }
     let by = arm
         .or_checked_by(chosen_tests.of_a_unit_of_no_half())
         .checked_by;

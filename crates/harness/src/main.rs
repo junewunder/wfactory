@@ -30,7 +30,6 @@ mod model_changes;
 mod no_change;
 mod observed;
 mod offered;
-mod on_edit;
 mod overlap;
 mod passing_faults;
 mod plan_first;
@@ -99,6 +98,7 @@ const GATE_STATUS: &str = "wfactory/xtask";
 const FULL_CHECK_SLOT: &str = "full-check";
 const STACK_GATE_MEMORY: u64 = 8 << 30;
 const MAX_SESSIONS: u32 = 40;
+const LONGEST_LOOK_FOR_GUIDES: SignedDuration = SignedDuration::from_secs(10);
 const PROOF_NO_VERDICT: u8 = 75;
 const START_LINES: [StartLine; 3] = [BRANCH, UNCOMMITTED, DISTANCE];
 const CLAUDE_MODEL: &str = "claude-opus-5-6";
@@ -137,7 +137,7 @@ fn factory_asked_for() -> Result<Factory, String> {
     factory = efforts.register(factory);
     factory = red_base.register(factory);
     factory = chosen_tests.register(factory);
-    factory = on_edit::register(factory);
+    factory = guides::register_for::<guide::ByArm>(factory);
     factory = guarded(factory);
     Ok(factory)
 }
@@ -145,6 +145,7 @@ fn factory_asked_for() -> Result<Factory, String> {
 fn guarded(factory: Factory) -> Factory {
     let factory = factory.hook_limits(Limits {
         before_tool: offered::LONGEST_LOOK,
+        after_tool: LONGEST_LOOK_FOR_GUIDES,
         ..Limits::default()
     });
     let factory = std::iter::once(offered::guard())
@@ -216,7 +217,6 @@ fn parts(mut factory: Factory) -> Factory {
     factory = follow_ups::register(factory);
     factory = goal_commands::register(factory);
     factory = request::register(factory);
-    factory = guide::used::register(factory);
     factory = mining::register(factory, &job_names);
     factory = experiment::register(factory);
     factory = migration::register(factory);

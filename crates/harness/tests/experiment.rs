@@ -971,8 +971,7 @@ fn every_outcome_closes_an_open_or_running_experiment_the_same_way() {
 
             let closed = checkout.runs(at, &closing_as(&outcome));
             let said = String::from_utf8(closed.stdout).unwrap();
-            let warned = String::from_utf8(closed.stderr).unwrap();
-            let (_time, warned) = warned.split_once(' ').unwrap();
+            assert_eq!(String::from_utf8(closed.stderr).unwrap(), "", "{outcome}");
             let listed = checkout.says(at, &["experiment", "list"]);
             assert!(listed.contains(&format!("closed as {outcome}")), "{listed}");
             let mut shown = checkout.json(at, &["experiment", "show", "E-001"]);
@@ -991,7 +990,6 @@ fn every_outcome_closes_an_open_or_running_experiment_the_same_way() {
             endings.push((
                 closed.status.code(),
                 said.replace(&outcome, "OUTCOME"),
-                warned.replace(&outcome, "OUTCOME"),
                 shown,
                 transition["level"].clone(),
                 transition["fields"].clone(),
@@ -999,8 +997,8 @@ fn every_outcome_closes_an_open_or_running_experiment_the_same_way() {
         }
         let first = &endings[0];
         assert_eq!(first.0, Some(0), "{first:?}");
-        assert_eq!(first.5["from"], from, "{first:?}");
-        assert_eq!(first.5["to"], "closed", "{first:?}");
+        assert_eq!(first.4["from"], from, "{first:?}");
+        assert_eq!(first.4["to"], "closed", "{first:?}");
         for ending in &endings {
             assert_eq!(ending, first);
         }

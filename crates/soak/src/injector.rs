@@ -504,7 +504,7 @@ pub(crate) mod tests {
         undo: None,
     };
 
-    fn no_kills(os: &os::Scripted) -> Kills<'_> {
+    fn no_kills(os: &test_services::Scripted) -> Kills<'_> {
         Kills {
             jobs: "wf-00000001-",
             os,
@@ -599,7 +599,7 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             let store = store_with_two_open_sessions(root);
-            let os = os::Scripted::new();
+            let os = test_services::Scripted::new();
             let run = run_in(root);
             let mut injector = Injector::new(
                 &plan,
@@ -647,7 +647,7 @@ pub(crate) mod tests {
         ]);
         let plan = options.plan().unwrap();
         let store = store_with_two_open_sessions(root);
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let run = run_in(root);
         let mut injector = Injector::new(
             &plan,
@@ -703,7 +703,7 @@ pub(crate) mod tests {
         let store = store_with_two_open_sessions(root);
         let remote = remote(root);
         let tip = lands(root, "one");
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let run = run_in(root);
         let passed = Cell::new(0);
         let wall = || wall() + SignedDuration::from_secs(passed.get());
@@ -780,7 +780,7 @@ pub(crate) mod tests {
         let root = dir.path();
         let plan = Plan::draw(1, &[LEAVES_A_MARK, LEAVES_A_MARK], &[1, 2]).unwrap();
         let store = store_with_two_open_sessions(root);
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let run = run_in(root);
         let mut injector = Injector::new(
             &plan,
@@ -830,7 +830,7 @@ pub(crate) mod tests {
             let root = dir.path();
             let store = store_with_two_open_sessions(root);
             let writer = Connection::open(root.join("state.db")).unwrap();
-            let os = os::Scripted::new();
+            let os = test_services::Scripted::new();
             let run = run_in(root);
             let passed = Cell::new(0);
             let wall = || wall() + SignedDuration::from_millis(passed.get());
@@ -975,7 +975,7 @@ pub(crate) mod tests {
         let store = store_with_a_step_open_and_no_job_yet(root, entry.first.trigger.step, landing);
         let mut writer = Connection::open(root.join("state.db")).unwrap();
         writer.busy_handler(Some(|_| false)).unwrap();
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         for name in [
             "wf-keeper-00000001",
             "wf-00000001-1",
@@ -1064,7 +1064,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let store = store_with_a_step_open_and_no_job_yet(root, "session", false);
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let run = run_in(root);
         let mut injector = Injector::new(
             &plan,
@@ -1095,7 +1095,7 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             let store = store_with_two_open_sessions(root);
-            let os = os::Scripted::new();
+            let os = test_services::Scripted::new();
             let run = run_in(root);
             let mut injector = Injector::new(
                 &plan,
@@ -1190,7 +1190,7 @@ pub(crate) mod tests {
         plan.entries[0].first.fault = LEAVES_A_MARK;
         plan.entries[0].second.as_mut().unwrap().trigger.unit = 3;
         let store = store_with_two_open_sessions(root);
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let run = run_in(root);
         let mut injector = Injector::new(
             &plan,
@@ -1220,7 +1220,7 @@ pub(crate) mod tests {
         let root = dir.path();
         let plan = Plan::draw(1, &[LEAVES_A_MARK], &[1]).unwrap();
         let store = store_with_two_open_sessions(root);
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let run = run_in(root);
         let mut injector = Injector::new(
             &plan,
@@ -1250,7 +1250,7 @@ pub(crate) mod tests {
         let root = dir.path();
         let plan = Plan::draw(1, &[LEAVES_A_MARK, LEAVES_A_MARK], &[2, 3]).unwrap();
         let store = store_with_two_open_sessions(root);
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let run = run_in(root);
         let mut injector = Injector::new(
             &plan,
@@ -1279,7 +1279,7 @@ pub(crate) mod tests {
         let root = dir.path();
         let plan = Plan::draw(1, &[KILLS, KILLS], &[1, 3]).unwrap();
         let store = store_with_two_open_sessions(root);
-        let os = os::Scripted::new();
+        let os = test_services::Scripted::new();
         let run = run_in(root);
         let mut injector = Injector::new(
             &plan,

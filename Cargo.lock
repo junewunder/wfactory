@@ -147,6 +147,7 @@ dependencies = [
  "store",
  "tempfile",
  "test-log",
+ "test-services",
  "toml",
  "tracing",
  "tracker",
@@ -326,15 +327,20 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "guides",
  "jiff",
  "jobs",
  "lane",
  "logdb",
+ "machines",
  "rusqlite",
  "serde",
  "serde_json",
+ "store",
  "tempfile",
  "tracing",
+ "tracker",
+ "uuid",
  "wf",
 ]
 
@@ -504,6 +510,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "guides"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "globset",
+ "jiff",
+ "lane",
+ "logdb",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "tracing",
+ "wf",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -532,6 +556,8 @@ name = "hook-factory"
 version = "0.1.0"
 dependencies = [
  "guards",
+ "guides",
+ "logdb",
  "os",
  "recaps",
  "rusqlite",
@@ -631,6 +657,7 @@ dependencies = [
  "strum",
  "tempfile",
  "test-log",
+ "test-services",
  "thiserror",
  "toml",
  "toml_edit",
@@ -1351,10 +1378,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-factory"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "lane",
+ "machines",
+ "os",
+ "rusqlite",
+ "serde_json",
+ "store",
+ "tempfile",
+ "test-github",
+ "test-services",
+ "tracing-subscriber",
+ "tracker",
+ "uuid",
+ "wf",
+]
+
+[[package]]
 name = "test-github"
 version = "0.1.0"
 dependencies = [
+ "jiff",
+ "lane",
  "os",
+ "serde_json",
  "tempfile",
 ]
 
@@ -1591,6 +1641,7 @@ dependencies = [
  "strum",
  "tempfile",
  "test-log",
+ "test-services",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -1605,6 +1656,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+ "test-factory",
  "test-services",
  "wf",
 ]
@@ -1814,6 +1866,7 @@ dependencies = [
  "follow-ups",
  "goals",
  "guards",
+ "guides",
  "jiff",
  "jobs",
  "lane",
