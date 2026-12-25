@@ -1,0 +1,286 @@
+use harness_file::{HarnessFile, Mistakes};
+
+const GOOD: &str = "\
+format = 1
+
+[check.lint]
+command = [\"make\", \"lint\"]
+time = \"10m\"
+slots = [\"heavy\"]
+
+[job.build]
+command = \"make | tee log\"
+time = \"1h 30m\"
+memory = \"2G\"
+env = { CI = \"1\" }
+";
+
+fn told(text: &str) -> Vec<String> {
+    match HarnessFile::parse(text) {
+        Ok(_) => Vec::new(),
+        Err(Mistakes(mistakes)) => mistakes.iter().map(ToString::to_string).collect(),
+    }
+}
+
+fn check(lines: &str) -> String {
+    format!("format = 1\n[check.lint]\n{lines}\n")
+}
+
+fn assert_told(text: &str, expected: &[&str]) {
+    let told = told(text);
+    let is_as_expected = told.len() == expected.len()
+        && told
+            .iter()
+            .zip(expected)
+            .all(|(told, starts)| told.starts_with(starts));
+    assert!(is_as_expected, "{text}\ngave {told:#?}, not {expected:#?}");
+}
+
+#[test]
+fn every_mistake_is_told_at_once_with_its_line_its_key_and_the_fix() {
+    let text = "\
+format = 1
+
+[check.lint]
+command = \"make lint\"
+time = 10
+
+[check.Lint]
+command = \"make lint\"
+time = \"5m\"
+retries = 3
+";
+    assert_eq!(
+        told(text),
+        [
+            "wf.toml:5: check.lint.time: 10 has no unit; write a number with its unit, such as time = \"90s\", \"10m\" or \"1h 30m\"",
+            "wf.toml:7: check.Lint: only upper and lower case tell this name from check.lint on line 3; rename one of the two",
+            "wf.toml:10: check.Lint.retries: there is no such key; the keys here are command, time, memory, slots, env",
+        ]
+    );
+}
+
+#[test]
+fn a_misspelt_key_is_told_once_with_the_key_that_was_meant() {
+    assert_eq!(
+        told(&check("command = \"make\"\ntiem = \"10m\"")),
+        ["wf.toml:4: check.lint.tiem: there is no such key; write time"]
+    );
+    assert_eq!(
+        told("format = 1\n[checks.lint]\ncommand = \"make\"\ntime = \"1m\"\n"),
+        ["wf.toml:2: checks: there is no such key; write check"]
+    );
+    assert_eq!(
+        told("format = 1\nrules = \"be kind\"\n"),
+        ["wf.toml:2: rules: there is no such key; the keys here are format, check, job"]
+    );
+}
+
+#[test]
+fn a_newer_format_is_the_only_mistake_told() {
+    for format in ["2", "99999999999999999999999"] {
+        let text = format!("format = {format}\nrules = 3\n[check.a]\ntime = ten\n[check.A]\n");
+        assert_eq!(
+            told(&text),
+            [
+                "wf.toml:1: format: a newer wf wrote this file: this one reads up to format = 1; install the newer wf"
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_format_that_is_missing_or_never_was_is_told() {
+    assert_told(
+        "",
+        &["wf.toml:1: format: this is missing; write format = 1"],
+    );
+    for format in ["0", "-1", "\"1\"", "1.0"] {
+        assert_told(
+            &format!("format = {format}\nrules = 3\n"),
+            &[
+                "wf.toml:1: format: this is no format that wf has had; write format = 1",
+                "wf.toml:2: rules: ",
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_value_that_cannot_be_used_is_told_at_its_line() {
+    let not_a_command = "wf.toml:3: check.lint.command: this names no program to run; ";
+    for command in ["\"\"", "\" \"", "[]", "[\"\", \"lint\"]"] {
+        let text = check(&format!("command = {command}\ntime = \"1m\""));
+        assert_told(&text, &[not_a_command]);
+    }
+    for (line, wrong) in [
+        ("time = \"10\"", "time: 10 has no unit"),
+        ("time = 1.5", "time: 1.5 has no unit"),
+        ("time = \"soon\"", "time: this is not a length of time"),
+        ("time = true", "time: this is not a length of time"),
+        ("time = \"0s\"", "time: a time limit is longer than nothing"),
+        (
+            "time = \"-5m\"",
+            "time: a time limit is longer than nothing",
+        ),
+        ("command = 3", "command: this is not a list of texts"),
+        (
+            "command = [\"make\", 3]",
+            "command: the list holds something that is not text",
+        ),
+    ] {
+        let other = if line.starts_with("time") {
+            "command = \"make\""
+        } else {
+            "time = \"1m\""
+        };
+        assert_told(
+            &check(&format!("{other}\n{line}")),
+            &[&format!("wf.toml:4: check.lint.{wrong}; ")],
+        );
+    }
+    for (line, wrong) in [
+        ("memory = 2", "memory: this is not an amount of memory"),
+        ("memory = \"0G\"", "memory: this is not an amount"),
+        ("memory = \"2GB\"", "memory: this is not an amount"),
+        (
+            "memory = \"99999999999999T\"",
+            "memory: this is not an amount",
+        ),
+        ("slots = \"heavy\"", "slots: this is not a list of texts"),
+        (
+            "slots = [\"Heavy\"]",
+            "slots: \"Heavy\" is not the name of a slot",
+        ),
+        ("env = [\"CI=1\"]", "env: this is not a table"),
+        ("env = { CI = 1 }", "env.CI: a variable holds text"),
+        (
+            "env = { \"A=B\" = \"1\" }",
+            "env.\"A=B\": this is not the name of a variable",
+        ),
+    ] {
+        assert_told(
+            &check(&format!("command = \"make\"\ntime = \"1m\"\n{line}")),
+            &[&format!("wf.toml:5: check.lint.{wrong}")],
+        );
+    }
+}
+
+#[test]
+fn an_item_of_a_list_is_told_at_its_own_line() {
+    assert_told(
+        &check("command = [\n  \"make\",\n  3,\n]\ntime = \"1m\""),
+        &["wf.toml:5: check.lint.command: the list holds something that is not text"],
+    );
+}
+
+#[test]
+fn a_table_that_is_empty_or_no_table_or_badly_named_is_told() {
+    assert_told(
+        "format = 1\n[job.build]\n",
+        &[
+            "wf.toml:2: job.build.command: this is missing; write command = ",
+            "wf.toml:2: job.build.time: this is missing; write a number with its unit",
+        ],
+    );
+    assert_told("format = 1\njob = 3\n", &["wf.toml:2: job: this is not"]);
+    assert_told(
+        "format = 1\n[check]\nlint = \"make\"\n",
+        &[
+            "wf.toml:3: check.lint: this is not a table; give each check a table of its own that starts with [check.NAME]",
+        ],
+    );
+    assert_told(
+        "format = 1\n[job.\"a b\"]\ncommand = \"make\"\ntime = \"1m\"\n",
+        &["wf.toml:2: job.\"a b\": a name is one word; "],
+    );
+}
+
+#[test]
+fn a_line_that_is_no_toml_is_told_beside_the_other_mistakes_and_causes_none() {
+    assert_told(
+        &check("command = make lint\ntiem = \"1m\"\n[job.build]\ncommand = \"make\"\ntime = 10m"),
+        &[
+            "wf.toml:3: check.lint.command: string values must be quoted",
+            "wf.toml:4: check.lint.tiem: there is no such key; write time",
+            "wf.toml:7: job.build.time: string values must be quoted",
+        ],
+    );
+    assert_told(
+        "format = 1\n[check.lint\ncommand = \"make\"\ntime = \"1m\"\n",
+        &["wf.toml:2: check.lint: unclosed table, expected `]`"],
+    );
+    assert_told(
+        &check("command\ntime = \"1m\""),
+        &["wf.toml:3: check.lint.command: key with no value, expected `=`"],
+    );
+}
+
+#[test]
+fn a_list_without_an_end_is_told_once_where_it_starts() {
+    let no_end = "wf.toml:3: check.lint.command: this list has no end; close it with ]";
+    for lines in [
+        "command = [\"make\", \"lint\"\ntime = \"1m\"\n[job.build]\ntime = \"1m\"",
+        "command = [\n\"make\",\n\ntime = \"1m\"",
+        "command = [\"make\"",
+    ] {
+        assert_eq!(told(&check(lines)), [no_end], "{lines}");
+    }
+}
+
+#[test]
+fn a_list_that_lacks_only_a_comma_or_quotes_is_not_told_to_have_no_end() {
+    for (list, line) in [
+        ("[\"make\" lint]", 3),
+        ("[\"make\" \"a=b\"]", 3),
+        ("[\n\"make\"\nlint\n]", 5),
+        ("[\n\"make\"\n\"a\"\n]", 5),
+    ] {
+        let text = check(&format!("command = {list}\ntime = 10m"));
+        let last = text.lines().count();
+        let told = told(&text);
+        assert!(!told.iter().any(|told| told.contains("no end")), "{told:?}");
+        for line in [line, last] {
+            let starts = format!("wf.toml:{line}: ");
+            assert!(
+                told.iter().any(|told| told.starts_with(&starts)),
+                "{told:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_is_given_twice_is_told_once_and_hides_no_other_mistake() {
+    let twice = "command = \"make\"\ntime = \"1m\"";
+    assert_told(
+        &check(&format!(
+            "{twice}\n[check.lint]\n{twice}\n[job.build]\n{twice}\n{twice}\n[job.b]\ntime = \"1m\""
+        )),
+        &[
+            "wf.toml:5: check.lint: this is given twice; keep one of the two",
+            "wf.toml:11: job.build.command: this is given twice; ",
+            "wf.toml:12: job.build.time: this is given twice; ",
+            "wf.toml:13: job.b.command: this is missing; ",
+        ],
+    );
+}
+
+#[test]
+fn a_good_file_with_any_one_character_gone_or_cut_short_names_only_lines_it_has() {
+    assert_eq!(told(GOOD), Vec::<String>::new());
+    for at in 0..GOOD.len() {
+        let without = format!("{}{}", &GOOD[..at], &GOOD[at + 1..]);
+        for text in [&without, &GOOD[..at]] {
+            let Err(Mistakes(mistakes)) = HarnessFile::parse(text) else {
+                continue;
+            };
+            let lines = 1..=text.lines().count().max(1);
+            assert!(!mistakes.is_empty(), "{text}");
+            assert!(
+                mistakes.iter().all(|mistake| lines.contains(&mistake.line)),
+                "{text}\ngave {mistakes:?}"
+            );
+        }
+    }
+}

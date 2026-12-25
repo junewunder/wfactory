@@ -98,6 +98,16 @@ fn every_directory_under_crates_and_examples_is_a_member() {
 }
 
 #[test]
+fn the_reader_of_wf_toml_needs_no_other_crate_of_the_workspace() {
+    let workspace = Workspace::of(&super::workspace_root().unwrap()).unwrap();
+    let manifest = workspace.root.join("crates/harness-file/Cargo.toml");
+    assert!(
+        workspace.needs[&manifest].is_empty(),
+        "crates/harness-file only turns text into values: move what needs another crate into the caller, and take the dependency out of its Cargo.toml"
+    );
+}
+
+#[test]
 fn a_new_crate_directory_is_a_member_with_the_root_manifest_untouched() {
     let root = throwaway_workspace(&this_workspace_members());
     assert_eq!(violations(root.path()), Vec::<String>::new());
