@@ -2411,6 +2411,7 @@ fn Factory::stack_lander_settles_conflicts_with(self, RunCheck) -> Factory, in i
 fn Factory::stack_lander_sorts_by_tests(self, FailureNames, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_takes_passes_of(self, RunCheck) -> Factory, in impl Factory
 fn Factory::stack_lander_toolchain(self, &[&str]) -> Factory, in impl Factory
+fn Factory::stack_lander_waits_for_company(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory

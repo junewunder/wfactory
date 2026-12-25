@@ -1282,6 +1282,7 @@ fn faults(fixture: &Fixture, now: Timestamp, key: &str) -> Vec<crate::status::Fa
     let landers = crate::status::Landers {
         branch: "main",
         scopes: None,
+        landing_limit: lane::LANDING_LIMIT,
     };
     let mut store = fixture.store();
     let shown = crate::status::status(&mut store, &fixture.os, now, None, &landers, None);
@@ -1433,6 +1434,7 @@ fn a_failed_group_wakes_a_wait_with_its_changes_and_test_and_its_parts_only_for_
         let landers = crate::status::Landers {
             branch: "main",
             scopes: None,
+            landing_limit: lane::LANDING_LIMIT,
         };
         crate::status::status(store, &fixture.os, now(), None, &landers, None)
             .unwrap()
@@ -1579,6 +1581,269 @@ fn a_lone_pull_request_starts_no_gate_when_a_check_the_factory_calls_the_same_pa
             "{command} {quick_check:?}"
         );
     }
+}
+
+const COMPANY: SignedDuration = SignedDuration::from_mins(10);
+
+fn claims(store: &mut Store, title: &str, holder: &str) -> tracker::Claim {
+    let mut tracker = tracker::Tracker::new(store);
+    tracker.add(title, "", "unit", now()).unwrap();
+    tracker
+        .claim(holder, SignedDuration::from_hours(2), now())
+        .unwrap()
+        .unwrap()
+}
+
+fn lanes_run(store: &mut Store) -> tracker::Run {
+    let up = Up {
+        lanes: Some(2),
+        ..Up::default()
+    };
+    Runs::new(store).up(&up, now()).unwrap().run
+}
+
+fn gates_the_tip(fixture: &Fixture, store: &mut Store, exit: i32) -> jobs::JobId {
+    std::fs::create_dir_all(fixture.path("jobs")).unwrap();
+    let tip = git(&fixture.path("repo"), &["rev-parse", "main"]);
+    let request = Request {
+        sandbox: None,
+        command: fixture.check.command.clone(),
+        dir: fixture.dir.path().to_path_buf(),
+        env: BTreeMap::new(),
+        output_dir: fixture.path("jobs"),
+        merge_check: false,
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+        time_limit: None,
+        tag: Some(lane::stack_gate_job_tag(None, tip.trim(), now())),
+    };
+    fixture
+        .os
+        .on_start(move |_| vec![ended(How::Exited { code: exit })]);
+    let job = Jobs::new(store, &fixture.os)
+        .launch(&request, "lander", now())
+        .unwrap();
+    Jobs::new(store, &fixture.os)
+        .observe(job.id, now())
+        .unwrap();
+    job.id
+}
+
+fn begins_a_step(store: &Store, claim: &tracker::Claim, kind: &str, input: &str) {
+    store
+        .sql()
+        .unwrap()
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, 1, ?3, ?4, 0)",
+            rusqlite::params![claim.unit.id.0, claim.attempt, kind, input],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_lone_change_waits_only_while_a_lane_works_on_another_and_the_run_goes_on() {
+    type Before = fn(&Fixture, &mut Store);
+    let lane_works = |store: &mut Store| {
+        lanes_run(store);
+        claims(store, "another", "lane-1");
+    };
+    let table: [(&str, bool, Before); 10] = [
+        ("nobody works", false, |_, store| {
+            lanes_run(store);
+        }),
+        ("a lane works", true, |_, _| {}),
+        ("only an owner's session works", false, |_, store| {
+            lanes_run(store);
+            claims(store, "another", "claude-session-1");
+        }),
+        ("the lane's unit landed", false, |_, store| {
+            lanes_run(store);
+            let claim = claims(store, "another", "lane-1");
+            begins_a_step(store, &claim, tracker::PULL_REQUEST_LANDED_STEP, "{}");
+            store
+                .sql()
+                .unwrap()
+                .execute(
+                    "UPDATE effect SET result = '{}', ended_at = 0 WHERE unit = ?1",
+                    [claim.unit.id.0],
+                )
+                .unwrap();
+        }),
+        (
+            "the lane's session waits on a job",
+            true,
+            |fixture, store| {
+                lanes_run(store);
+                let claim = claims(store, "another", "lane-1");
+                let on = tracker::WaitInput {
+                    on: vec![tracker::On::Job(gates_the_tip(fixture, store, 0))],
+                    wake_on_stalled: false,
+                    give_up_after: None,
+                };
+                let input = serde_json::to_string(&on).unwrap();
+                begins_a_step(store, &claim, tracker::WAIT_STEP, &input);
+                tracker::Tracker::new(store)
+                    .suspend(claim.unit.id, claim.attempt, "waits on a job", now())
+                    .unwrap();
+            },
+        ),
+        ("the run finishes what is in flight", false, |_, store| {
+            Runs::new(store).finish(None, now()).unwrap();
+        }),
+        ("the run is told to stop", false, |_, store| {
+            Runs::new(store).down(None, now()).unwrap();
+        }),
+        ("the branch fails its check", false, |fixture, store| {
+            gates_the_tip(fixture, store, 101);
+        }),
+        ("the branch passes its check", true, |fixture, store| {
+            gates_the_tip(fixture, store, 0);
+        }),
+        ("a check passed on the same files", false, |fixture, _| {
+            let files = git(&fixture.path("repo"), &["rev-parse", "wf/part-1^{tree}"]);
+            a_unit_passed(fixture, &fixture.check, files.trim());
+        }),
+    ];
+    for (case, waits, before) in table {
+        let fixture = Fixture::new();
+        let mut lander = lander_of_finished(&fixture, 1).a_lone_change_waits(Some(COMPANY));
+        let mut store = fixture.store();
+        if !["nobody", "only", "the lane's"]
+            .iter()
+            .any(|start| case.starts_with(start))
+        {
+            lane_works(&mut store);
+        }
+        before(&fixture, &mut store);
+        fixture
+            .os
+            .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+        let seconds = Cell::new(0);
+        let a_second_later = || {
+            seconds.set(seconds.get() + 1);
+            Timestamp::from_second(seconds.get()).unwrap()
+        };
+        let round = fixture
+            .jobs(&mut store, &a_second_later)
+            .round(&mut lander)
+            .unwrap();
+        assert_eq!(
+            round.waits_for_company.is_some(),
+            waits,
+            "{case}: {round:?}"
+        );
+        assert_eq!(round.landed.is_empty(), waits, "{case}: {round:?}");
+    }
+}
+
+#[test]
+fn a_lone_change_waits_for_nothing_while_up_moves_the_run() {
+    let fixture = Fixture::new();
+    let mut lander = lander_of_finished(&fixture, 1).a_lone_change_waits(Some(COMPANY));
+    let mut store = fixture.store();
+    lanes_run(&mut store);
+    claims(&mut store, "another", "lane-1");
+    let clock = lane::VirtualClock::new(now());
+    let hold =
+        lane::ClaimHold::begin(fixture.dir.path(), "a move", now() + COMPANY, &clock).unwrap();
+    fixture
+        .os
+        .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+    let round = fixture.jobs(&mut store, &now).round(&mut lander).unwrap();
+    assert_eq!(round.waits_for_company, None);
+    assert_eq!(round.landed.len(), 1, "{round:?}");
+    drop(hold);
+}
+
+#[test]
+fn a_change_another_machine_works_on_is_company_and_one_this_machine_left_is_not() {
+    for (worked_on_here, waits) in [(false, true), (true, false)] {
+        let fixture = Fixture::new();
+        let mut lander = lander_of_finished(&fixture, 2).a_lone_change_waits(Some(COMPANY));
+        let listed = fixture.path("listed.json");
+        let mut open: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&listed).unwrap()).unwrap();
+        open[1]["isDraft"] = true.into();
+        let mut store = fixture.store();
+        lanes_run(&mut store);
+        if worked_on_here {
+            let claim = claims(&mut store, "another", "lane-1");
+            open[1]["headRefName"] = lane::unit_branch(&store, claim.unit.id).unwrap().into();
+            tracker::Tracker::new(&mut store)
+                .release(claim.unit.id, claim.attempt, "not now", now())
+                .unwrap();
+        }
+        std::fs::write(&listed, open.to_string()).unwrap();
+        fixture
+            .os
+            .on_start(|_| vec![ended(How::Exited { code: 0 })]);
+        let round = fixture.jobs(&mut store, &now).round(&mut lander).unwrap();
+        assert_eq!(round.waits_for_company.is_some(), waits, "{round:?}");
+    }
+}
+
+#[test]
+fn a_lander_looks_again_the_moment_a_lone_change_waited_long_enough_and_status_says_until_when() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    lanes_run(&mut store);
+    claims(&mut store, "another", "lane-1");
+    let seconds = Arc::new(AtomicI64::new(0));
+    let started: Arc<Mutex<Vec<i64>>> = Arc::default();
+    let (at_start, starts) = (Arc::clone(&seconds), Arc::clone(&started));
+    let signals = fixture.signals.clone();
+    fixture.os.on_start(move |_| {
+        starts.lock().unwrap().push(at_start.load(Ordering::SeqCst));
+        signals.send(TERM).unwrap();
+        vec![running()]
+    });
+    let shown = RefCell::new(None);
+    let clock = || {
+        let second = seconds.fetch_add(STEP, Ordering::SeqCst) + STEP;
+        let at = Timestamp::from_second(second).unwrap();
+        if second >= COMPANY.as_secs() / 2 && shown.borrow().is_none() {
+            let landers = crate::status::Landers {
+                branch: "main",
+                scopes: None,
+                landing_limit: lane::LANDING_LIMIT,
+            };
+            let mut store = fixture.store();
+            let status =
+                crate::status::status(&mut store, &fixture.os, at, None, &landers, None).unwrap();
+            *shown.borrow_mut() = Some(status);
+        }
+        at
+    };
+    let read = Arc::clone(&seconds);
+    let mut lander = lander_of_finished(&fixture, 1)
+        .a_lone_change_waits(Some(COMPANY))
+        .reads_clock_with(move || Timestamp::from_second(read.load(Ordering::SeqCst)).unwrap());
+    let ended = land(
+        &mut lander,
+        &mut fixture.jobs(&mut store, &clock),
+        &StackLanderArgs {
+            once: false,
+            idle: MOMENT,
+            most: 16,
+            run: None,
+        },
+        Output::of(false),
+    );
+    assert_eq!(ended.unwrap(), ExitCode::from(143));
+    let started = started.lock().unwrap().clone();
+    let [started] = started.as_slice() else {
+        panic!("one check: {started:?}");
+    };
+    let waited = COMPANY.as_secs()..COMPANY.as_secs() + 20 * STEP;
+    assert!(waited.contains(started), "{started}");
+    let shown = shown.into_inner().unwrap();
+    let alone = shown.waits_for_company.clone().unwrap();
+    assert_eq!(alone.pull_request, 1);
+    let line = super::waits_in_words(&alone);
+    assert!(line.contains("#1 is finished and waits for company until "));
+    assert!(shown.human().contains(&line), "{}", shown.human());
 }
 
 #[test]

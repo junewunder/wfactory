@@ -211,6 +211,7 @@ impl Factory {
         let landers = crate::status::Landers {
             branch: "main",
             scopes: None,
+            landing_limit: lane::LANDING_LIMIT,
         };
         let now = self.clock.now();
         let mut shown =

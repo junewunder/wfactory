@@ -235,6 +235,7 @@ impl TurnLine {
 pub struct Landers<'a> {
     pub branch: &'a str,
     pub scopes: Option<&'a lane::Scopes>,
+    pub landing_limit: SignedDuration,
 }
 
 #[derive(Debug, Serialize)]
@@ -710,6 +711,8 @@ pub struct Status {
     pub landing_stalled: Option<tracker::StalledLanding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed_stack: Option<tracker::FailedStack>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits_for_company: Option<lane::WaitsForCompany>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<SessionLine>,
     pub may_sleep: Vec<MaySleep>,
@@ -1377,6 +1380,12 @@ impl Render for Status {
                 stalled.says
             ));
         }
+        if let Some(alone) = &self.waits_for_company {
+            text.push_str(&format!(
+                "  {}\n",
+                crate::stack_lander::waits_in_words(alone)
+            ));
+        }
         if let Some(failed) = &self.failed_stack {
             text.push_str(&format!("  {}: {}\n", clock_time(failed.at), failed.says));
         }
@@ -1971,7 +1980,15 @@ pub fn status(
         .collect();
     let queue = queue(store, now, &QueueSeen::default())?;
     let evidence = part("faults", || {
-        faults::Evidence::read(store, os, now, run.as_ref(), &needs_the_owner, &disk)
+        faults::Evidence::read(
+            store,
+            os,
+            now,
+            landers.landing_limit,
+            run.as_ref(),
+            &needs_the_owner,
+            &disk,
+        )
     })?;
     waits.folders = part("folders", || folder_waits(store, os, now))?;
     let mut shown = Status {
@@ -2009,6 +2026,7 @@ pub fn status(
             None => None,
         },
         failed_stack: tracker::last_failed_stack(store.sql()?)?,
+        waits_for_company: lane::waits_for_company(store.state_dir(), now),
         lingering: run.as_ref().map(|_| os.lingering()),
         sign_in_lost_at_reboot: None,
         claims_held: holds.by_up,

@@ -127,6 +127,7 @@ pub struct Factory {
     stack_lander_same_check: Vec<lane::RunCheck>,
     stack_lander_toolchain: Vec<String>,
     stack_lander_keeps: Chosen<u64>,
+    stack_lander_waits_for_company: Chosen<Option<SignedDuration>>,
     stack_lander_resolvers: Vec<lane::Resolver>,
     stack_lander_settles_with: Option<lane::RunCheck>,
     stack_lander_checks_reused_with: Option<lane::RunCheck>,
@@ -207,6 +208,7 @@ impl Factory {
             stack_lander_same_check: Vec::new(),
             stack_lander_toolchain: Vec::new(),
             stack_lander_keeps: Chosen::by_wf(lane::DEFAULT_MOST_IGNORED_BYTES),
+            stack_lander_waits_for_company: Chosen::by_wf(None),
             stack_lander_resolvers: Vec::new(),
             stack_lander_settles_with: None,
             stack_lander_checks_reused_with: None,
@@ -581,6 +583,11 @@ impl Factory {
 
     pub fn stack_lander_keeps_at_most(mut self, ignored_bytes: u64) -> Factory {
         self.stack_lander_keeps = Chosen::by_factory(ignored_bytes);
+        self
+    }
+
+    pub fn stack_lander_waits_for_company(mut self, at_most: SignedDuration) -> Factory {
+        self.stack_lander_waits_for_company = Chosen::by_factory(Some(at_most));
         self
     }
 

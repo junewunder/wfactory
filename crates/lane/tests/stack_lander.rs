@@ -322,6 +322,119 @@ fn eight_finished_pull_requests_land_in_one_push_after_one_gate() {
     assert_eq!(stacks.gates(), 1);
 }
 
+const COMPANY: SignedDuration = SignedDuration::from_mins(10);
+
+impl Stacks {
+    fn lander_that_waits(&self) -> StackLander {
+        self.lander().a_lone_change_waits(Some(COMPANY))
+    }
+
+    fn waits(&self, round: &StackRound) -> Option<u64> {
+        let alone = round.waits_for_company.as_ref();
+        let now = self.harness.clock.now();
+        let kept = lane::waits_for_company(&self.harness.state_dir, now);
+        assert_eq!(kept.as_ref(), alone, "status reads what the round said");
+        if let Some(alone) = alone {
+            assert_eq!(alone.until, alone.since + COMPANY);
+        }
+        alone.map(|alone| alone.pull_request)
+    }
+}
+
+#[test]
+fn a_lone_change_is_checked_with_the_next_that_finishes_or_once_it_waited_since_it_was_ready() {
+    for company_comes in [true, false] {
+        let stacks = Stacks::new();
+        let first = stacks.finishes("first.txt");
+        let ready = stacks.harness.clock.now();
+        stacks.harness.clock.advance(COMPANY / 2);
+        let mut lander = stacks.lander_that_waits();
+        let round = stacks.round_of(&mut lander);
+        assert_eq!(stacks.waits(&round), Some(first));
+        assert_eq!(round.waits_for_company.unwrap().since, ready);
+        assert_eq!(stacks.said_to_be_checked(), []);
+        stacks
+            .harness
+            .clock
+            .advance(COMPANY / 2 - SignedDuration::from_secs(1));
+        assert_eq!(stacks.waits(&stacks.round_of(&mut lander)), Some(first));
+        assert_eq!(stacks.gates(), 0);
+        let mut lands = vec![first];
+        if company_comes {
+            lands.push(stacks.finishes("second.txt"));
+        } else {
+            stacks.harness.clock.advance(SignedDuration::from_secs(1));
+        }
+        let round = stacks.round_of(&mut lander);
+        assert_eq!(landings(&round), [lands]);
+        assert_eq!(stacks.waits(&round), None);
+        assert_eq!(stacks.gates(), 1);
+    }
+}
+
+#[test]
+fn a_lone_change_waits_for_nothing_unless_told_to_and_when_no_company_may_come() {
+    let stacks = Stacks::new();
+    let first = stacks.finishes("first.txt");
+    assert_eq!(landings(&stacks.round()), [[first]]);
+    let second = stacks.finishes("second.txt");
+    let asked = RefCell::new(Vec::new());
+    let round = stacks
+        .lander_that_waits()
+        .round_in_company(
+            &mut |gate: &ToGate<'_>| Ok::<_, lane::Error>(stacks.gate(gate)),
+            &mut |alone| {
+                asked.borrow_mut().push(alone.gate.pull_requests.to_vec());
+                Ok(false)
+            },
+        )
+        .unwrap();
+    assert_eq!(landings(&round), [[second]]);
+    assert_eq!(*asked.borrow(), [[second]]);
+}
+
+#[test]
+fn a_change_that_conflicts_with_the_first_is_no_company_and_is_waited_for_no_longer_than_any() {
+    let stacks = Stacks::new();
+    stacks.starts_a_list();
+    let (first, head) = stacks.opens("wf/first", LIST, "first\nmine\n");
+    let (second, _) = stacks.finishes_adding("theirs");
+    stacks.harness.clock.advance(COMPANY / 2);
+    stacks.gh.has_status(&head, GATE, "success");
+    let mut lander = stacks.lander_that_waits();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(stacks.waits(&round), Some(first));
+    assert!(round.conflicts.contains_key(&second), "{round:?}");
+    stacks.harness.clock.advance(COMPANY / 2);
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(landings(&round), [[first]], "the second is ready that long");
+}
+
+#[test]
+fn a_change_judged_alone_after_its_group_failed_waits_for_no_company() {
+    let stacks = Stacks::new();
+    stacks.finishes_parts(2, Some(2));
+    let round = stacks.round_of(&mut stacks.lander_that_waits());
+    assert_eq!(landings(&round), [[1]]);
+    assert_eq!(round.sent_back, [2]);
+    assert_eq!(stacks.waits(&round), None);
+}
+
+#[test]
+fn a_lander_that_ends_leaves_no_change_said_to_wait() {
+    let stacks = Stacks::new();
+    let one = stacks.finishes("one.txt");
+    let mut lander = stacks.lander_that_waits();
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(stacks.waits(&round), Some(one));
+    lander.ends();
+    let now = stacks.harness.clock.now();
+    assert_eq!(
+        lane::waits_for_company(&stacks.harness.state_dir, now),
+        None
+    );
+}
+
 fn landings(round: &StackRound) -> Vec<&[u64]> {
     let landed = round.landed.iter();
     landed

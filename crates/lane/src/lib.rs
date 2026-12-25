@@ -29,6 +29,7 @@ mod codex;
 mod codex_hooks;
 mod command;
 mod commit_title;
+mod company;
 mod divergence;
 mod draft_close;
 mod ending;
@@ -232,6 +233,10 @@ pub use crate::closed_issues::{ClosedBy, FoundClosed};
 pub use crate::codex::{CODEX_SERVER_ENV, Codex};
 pub use crate::codex_hooks::CODEX_HOOK_EVENTS;
 pub use crate::command::{HowItRan, Ran, Run};
+pub use crate::company::{
+    COMPANY_WAIT_FILE, LoneChange, WaitsForCompany, branch_is_broken, company_may_come,
+    landing_limit, waits_for_company,
+};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,

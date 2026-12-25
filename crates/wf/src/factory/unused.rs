@@ -155,6 +155,7 @@ impl Factory {
             "stack_lander_keeps_at_most" => by_factory(&self.stack_lander_keeps),
             "stack_lander_quick_check" => self.stack_lander_quick_check.is_some(),
             "stack_lander_takes_passes_of" => !self.stack_lander_same_check.is_empty(),
+            "stack_lander_waits_for_company" => by_factory(&self.stack_lander_waits_for_company),
             "start_line" => !self.start_lines.is_empty(),
             "tells_of_named_issues" => self.tells_of_named_issues,
             "tells_the_person_what_was_checked" => self
@@ -310,6 +311,9 @@ mod tests {
         }),
         ("stack_lander_takes_passes_of", |f| {
             f.stack_lander_takes_passes_of(check())
+        }),
+        ("stack_lander_waits_for_company", |f| {
+            f.stack_lander_waits_for_company(SignedDuration::from_mins(10))
         }),
         ("start_line", |f| f.start_line(crate::start::BRANCH)),
         ("tells_of_named_issues", Factory::tells_of_named_issues),

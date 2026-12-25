@@ -237,11 +237,12 @@ fn reports_a_status(github: &GitHub, head: &str, words: &Words) -> Answer {
     let state = words.field("state").to_ascii_uppercase();
     let target = words.field("target_url");
     let folder = format!("statuses/{head}");
+    let now = github.now()?;
     github.makes_folder(&folder)?;
     github.write(
         &format!("{folder}/{}", context.replace('/', "-")),
         &format!(
-            r#"{{"__typename":"StatusContext","context":"{context}","state":"{state}","targetUrl":"{target}"}}"#
+            r#"{{"__typename":"StatusContext","context":"{context}","state":"{state}","targetUrl":"{target}","startedAt":"{now}"}}"#
         ),
     )
 }

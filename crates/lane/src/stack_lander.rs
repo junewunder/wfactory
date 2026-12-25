@@ -15,6 +15,7 @@ use crate::being_checked::{
 };
 use crate::brings_back::{Lost, lost_in};
 use crate::check_again::{DEFAULT_CHECKS_RUN_AGAIN, no_verdict_in};
+use crate::company::{CompanyWait, LoneChange, WaitsForCompany};
 use crate::git::{AUTHOR, Git, ToolError};
 use crate::hand_over::is_handed_over;
 use crate::ignored_files::IgnoredFiles;
@@ -30,6 +31,7 @@ use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{Error, Gh, Merges, Repo};
 
 mod by_named_tests;
+mod company;
 mod conflicts;
 mod finished_meanwhile;
 mod gives_back;
@@ -39,6 +41,7 @@ mod solved_before;
 mod to_try;
 
 use by_named_tests::{FailedAlone, FailedTests, Split, TestsPassed};
+use company::Readiness;
 pub use conflicts::{
     ConflictSettler, Conflicts, FAILED_LOOKS_BORNE, MOST_TRIES_AT_A_CONFLICT,
     STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
@@ -169,6 +172,8 @@ pub struct StackRound {
     pub without_a_verdict: BTreeMap<u64, String>,
     pub started_over: bool,
     pub no_verdict: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits_for_company: Option<WaitsForCompany>,
 }
 
 impl StackRound {
@@ -390,6 +395,9 @@ pub struct StackLander {
     tree_name: &'static str,
     conflicts: Option<Conflicts>,
     kept_still: KeptStill,
+    lone_change_waits: Option<SignedDuration>,
+    company_wait: CompanyWait,
+    readiness: Readiness,
 }
 
 impl StackLander {
@@ -435,6 +443,9 @@ impl StackLander {
             tree_name: STACK_LANDER_TREE,
             conflicts: None,
             kept_still,
+            lone_change_waits: None,
+            company_wait: CompanyWait::kept(state_dir),
+            readiness: Readiness::default(),
         }
     }
 
@@ -556,6 +567,7 @@ impl StackLander {
         if self.check.state() != State::INITIAL {
             self.check_moved(Event::LanderEnded, "");
         }
+        self.company_wait.lander_ended(&self.state_dir);
     }
 
     fn check_moved(&mut self, event: Event, why: &str) {
@@ -571,6 +583,27 @@ impl StackLander {
     pub fn round<E: From<Error>>(
         &mut self,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<StackRound, E> {
+        self.round_in_company(gate, &mut |_| Ok(true))
+    }
+
+    pub fn round_in_company<E: From<Error>>(
+        &mut self,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+        company_may_come: &mut dyn FnMut(&LoneChange<'_>) -> Result<bool, E>,
+    ) -> Result<StackRound, E> {
+        let round = self.round_or_wait(gate, company_may_come)?;
+        match &round.waits_for_company {
+            Some(alone) => self.company_wait.waits(alone, &self.state_dir),
+            None => self.company_wait.over(&self.state_dir),
+        }
+        Ok(round)
+    }
+
+    fn round_or_wait<E: From<Error>>(
+        &mut self,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+        company_may_come: &mut dyn FnMut(&LoneChange<'_>) -> Result<bool, E>,
     ) -> Result<StackRound, E> {
         let span = tracing::info_span!("stack_lander.round", branch = self.repo.branch);
         let _entered = span.enter();
@@ -598,14 +631,23 @@ impl StackLander {
         else {
             return Ok(round);
         };
+        let mut may_wait = pass_alone.is_empty();
         let mut to_try = ToTry::new(others, pass_alone);
         while let Some(asked) = to_try.next() {
             let mut judged_alone: Vec<Finished> = Vec::new();
             let stacked = self.stacked(&asked, &mut round, &mut judged_alone)?;
+            may_wait &= judged_alone.is_empty();
             to_try.try_each_alone_at_the_end(judged_alone);
             let Some(mut stack) = stacked else {
                 continue;
             };
+            if std::mem::take(&mut may_wait) {
+                round.waits_for_company =
+                    self.waits_for_company(&stack, &asked, &round, company_may_come)?;
+                if round.waits_for_company.is_some() {
+                    return Ok(round);
+                }
+            }
             let answer = self.answered(&stack, gate)?;
             if answer.gated.lands() {
                 if self.landed(&stack, &mut round, &mut to_try)? {
@@ -1187,7 +1229,7 @@ impl StackLander {
             .collect())
     }
 
-    fn finished_and_not(&self) -> Result<(Vec<Finished>, Vec<Finished>), Error> {
+    fn finished_and_not(&mut self) -> Result<(Vec<Finished>, Vec<Finished>), Error> {
         let mut open = self.open()?;
         if let Some(conflicts) = &self.conflicts {
             for one in &mut open {
@@ -1195,7 +1237,12 @@ impl StackLander {
             }
             conflicts.first_the_settled(&mut open);
         }
-        Ok(open.into_iter().partition(|one| self.may_land(one)))
+        let (finished, not_finished): (Vec<_>, Vec<_>) =
+            open.into_iter().partition(|one| self.may_land(one));
+        let now = (self.read_clock)();
+        self.readiness
+            .saw(&finished, &not_finished, &self.gate_status, now);
+        Ok((finished, not_finished))
     }
 
     fn may_land(&self, one: &Finished) -> bool {
@@ -1719,6 +1766,7 @@ impl StackLander {
         let span = tracing::info_span!("stack_lander.gate", pull_requests = ?pull_requests, commit = stack.commit, base = stack.base, check = check.name());
         let _entered = span.enter();
         tracing::info!(name: "stack_lander.gating", pull_requests = ?pull_requests, commit = stack.commit, check = check.name(), tests = ?tests, "stack_lander.gating");
+        self.company_wait.over(&self.state_dir);
         let tree = self.tree();
         self.unmeasured_since_a_gate = true;
         if !stack.on.is_empty() {

@@ -198,7 +198,7 @@ impl NewsKind {
                 "the run ends: with each unit it left waiting and on what, and how many it left ready to land, stuck and queued"
             }
             NewsKind::LandingStalled => {
-                "finished pull requests have waited 45 minutes for one to land and none has: told once, by a run without a stack lander of its own, and again only if it stalls again after one landed or no late one was left; one a lane has taken back to repair is still left"
+                "finished pull requests have waited 45 minutes, and the time the factory lets a lone one wait for company on top, for one to land and none has: told once, by a run without a stack lander of its own, and again only if it stalls again after one landed or no late one was left; one a lane has taken back to repair is still left"
             }
             NewsKind::StackCheckFailed => {
                 "a check of the stack lander fails on a group of pull requests or on one: told by the run that keeps the stack lander, with the pull requests in it, the tests that failed or the first error, and where its output is; the same failure is told once while the group is split, and again only when another test or error shows or once those pull requests passed, went back or changed"

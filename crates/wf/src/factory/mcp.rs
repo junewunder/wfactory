@@ -705,6 +705,7 @@ impl Factory {
         let passed_env = self.passed_env();
         let prepare = self.prepare;
         let scopes = self.scoped.clone();
+        let landing_limit = self.landing_limit();
         let branch = self.branch.clone();
         let (send, claims) = std::sync::mpsc::channel::<tracker::Claim>();
         std::thread::Builder::new()
@@ -765,6 +766,7 @@ impl Factory {
                     let landers = crate::status::Landers {
                         branch: &branch,
                         scopes: scopes.as_ref(),
+                        landing_limit,
                     };
                     let no_lander = no_lander_for_its_work(&mut store, &landers, &settled)
                         .map(|says| format!("{says} "))

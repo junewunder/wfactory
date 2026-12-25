@@ -1,0 +1,3 @@
+What it gives: Time a finished change waits for a second, so that one full check covers both.
+Worth it for: gates long enough that checks of single changes load the machine. A change then lands up to that much later. Nothing waits when no lane works on another, the branch is broken or the run ends.
+Shortest call: .stack_lander_waits_for_company(SignedDuration::from_mins(10))

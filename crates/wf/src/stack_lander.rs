@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, Jobs, Policy, Request};
 use lane::{
     CONFLICT_TAG, CONFLICTS_WAIT_FOR_THE_COMMAND, ConflictSettler, FailureNames, Gated, Judged,
-    LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, NOT_SETTLED_EXIT, NameGuard,
+    LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER, LoneChange, NOT_SETTLED_EXIT, NameGuard,
     QUICK_CHECK_PASSED_ON, RunCheck, STACK_GATE_TAG, Settling, StackChecks, StackGate, StackLander,
     StackLanderSeen, StackRound, ToGate, ToSettle, Turn,
 };
@@ -16,7 +16,8 @@ use machines::Machine;
 use os::Os;
 use store::Store;
 use tracker::{
-    FailedCheck, FailedStacks, RunEnvironment, RunId, Runs, STACK_LANDER_ACTOR, STACK_LANDER_SEAT,
+    FailedCheck, FailedStacks, Run, RunEnvironment, RunId, Runs, STACK_LANDER_ACTOR,
+    STACK_LANDER_SEAT,
 };
 
 use crate::cli::StackLanderArgs;
@@ -482,7 +483,11 @@ impl GateJobs<'_> {
         }
         self.round_failed = true;
         let look = tracker::Runs::new(self.store).begin_look((self.clock)())?;
-        let round = lander.round(&mut |asked: &ToGate<'_>| self.gate(asked));
+        let jobs = std::cell::RefCell::new(&mut *self);
+        let round = lander.round_in_company(
+            &mut |asked: &ToGate<'_>| jobs.borrow_mut().gate(asked),
+            &mut |alone: &LoneChange<'_>| jobs.borrow_mut().company_may_come(alone),
+        );
         self.says_it_looked();
         let round = round?;
         self.round_failed = false;
@@ -501,6 +506,26 @@ impl GateJobs<'_> {
             }
         }
         Ok(round)
+    }
+
+    fn company_may_come(&mut self, alone: &LoneChange<'_>) -> anyhow::Result<bool> {
+        let now = (self.clock)();
+        let runs = Runs::new(self.store);
+        let run = match &self.kept_by {
+            Some(kept_by) => Some(runs.get(kept_by.run)?),
+            None => runs.open_run()?,
+        };
+        if run.is_some_and(|run| drains(&run, self.store.state_dir(), now)) {
+            return Ok(false);
+        }
+        let checks = StackChecks {
+            full: self.check,
+            same_as_full: self.same_check,
+            quick: self.quick_check,
+        };
+        Ok(lane::company_may_come(self.store, alone, now)?
+            && !lane::branch_is_broken(self.store, self.os, &checks, alone)?
+            && lane::passed_before(self.store, self.os, &checks, &alone.gate)?.is_none())
     }
 
     fn judged(&self, job: &Job, check: &RunCheck, asked: StackGate) -> anyhow::Result<Gated> {
@@ -531,6 +556,20 @@ impl GateJobs<'_> {
             },
         )
     }
+}
+
+fn drains(run: &Run, state_dir: &Path, now: Timestamp) -> bool {
+    let moves = || {
+        let zone = jiff::tz::TimeZone::system();
+        lane::claim_holds(state_dir, Some(run), now, &zone)
+            .by_up
+            .is_some()
+    };
+    run.ended_at.is_some()
+        || run.past_until(now)
+        || run.finish.is_some()
+        || run.out_of_work_at.is_some()
+        || moves()
 }
 
 fn stop_every_job_of(
@@ -615,12 +654,14 @@ fn land_until_told(
         }
         let round = gate.round(lander);
         let until = round.as_ref().ok().and_then(|_| lander.waits_until());
+        let mut company_until = None;
         let again = match round {
             Ok(round) => {
                 if !round.did_nothing() && round != said {
                     out.show(&round)?;
                 }
                 let again = round.look_again_now();
+                company_until = round.waits_for_company.as_ref().map(|alone| alone.until);
                 said = round;
                 again
             }
@@ -633,7 +674,10 @@ fn land_until_told(
         let mut wait = if again {
             SignedDuration::ZERO
         } else {
-            args.idle
+            company_until.map_or(args.idle, |until| {
+                let left = until.duration_since((gate.clock)());
+                args.idle.min(left).max(SignedDuration::ZERO)
+            })
         };
         if let Some(signal) = gate.ended {
             return Ok(ended_by_signal(signal));
@@ -659,6 +703,14 @@ fn land_until_told(
             wait = args.idle.min(left);
         }
     }
+}
+
+pub fn waits_in_words(alone: &lane::WaitsForCompany) -> String {
+    format!(
+        "#{} is finished and waits for company until {}, so that one full check covers it and the next: it has not stalled",
+        alone.pull_request,
+        crate::up::local_time(alone.until)
+    )
 }
 
 fn named(pull_requests: &[u64]) -> String {
@@ -757,6 +809,7 @@ impl Render for StackRound {
                 "the branch moved or a stacked pull request was withdrawn while the gate ran, so it starts over",
             ));
         }
+        said.extend(self.waits_for_company.as_ref().map(waits_in_words));
         if let Some(why) = &self.no_verdict {
             said.push(format!("the gate gave no verdict: {why}"));
         }
