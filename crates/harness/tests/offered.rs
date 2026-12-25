@@ -15,7 +15,7 @@ const NAMES_THE_SESSION_AROUND: [&str; 3] =
     ["T3CODE_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID"];
 const BUILD: &str = "cargo build --workspace --all-targets";
 const CLIPPY: &str = "cargo clippy --workspace --all-targets -- -D warnings";
-const SKIPS_THE_HOOKS: &str = "cd a && git push --no-verify";
+const SKIPS_THE_HOOKS: &str = "cd a && git commit --no-verify -m a";
 
 fn job(name: &str, command: &str) -> Value {
     let command: Vec<&str> = command.split(' ').collect();

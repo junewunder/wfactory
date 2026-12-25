@@ -7,7 +7,7 @@ use crate::intake::defect::{CheckedDefect, Defect};
 use crate::intake::issues::Issues;
 use crate::intake::voice::Named;
 
-const TOOL: &str = "report_defect";
+pub const TOOL: &str = "report_defect";
 const LOCK_FILE: &str = "defect-reports.lock";
 const OPEN_ISSUES: &str = "issues?state=open&per_page=100";
 
