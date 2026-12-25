@@ -9,34 +9,37 @@ use super::build::{self, Workspace};
 use super::managers::Managers;
 use super::pool::{self, Docs, Ended, Ran, Shape};
 use super::rerun;
+use super::services::{Numbers, TOO_MANY};
 use super::silence::ManagerWasSilent;
 
 #[derive(Debug, Parser)]
 #[command(
     bin_name = "cargo xtask named-tests",
-    about = "Run only these tests, named as a failed check lists them",
-    after_help = "The stack lander runs this on the parts of a group whose check failed, to find the change that breaks a test. A test this checkout does not have cannot fail in it, so it is left out and the output says so. A test that fails and then passes alone counts as passed, as in cargo xtask check.\n\nExample: cargo xtask named-tests 'crates/lane/tests/check_runs.rs: a_test_by_its_whole_name'"
+    about = "Run only these tests and files, named as a failed check lists them",
+    after_help = "The stack lander runs this on the parts of a group whose check failed, to find the change that breaks a test or makes a file start too many services. A test this checkout does not have cannot fail in it, so it is left out and the output says so. A test that fails and then passes alone counts as passed, as in cargo xtask check. A file refused for its services runs whole, and once more alone if it starts too many again.\n\nExample: cargo xtask named-tests 'crates/lane/tests/check_runs.rs: a_test_by_its_whole_name' 'crates/wf/tests/jobs.rs: starts too many services'"
 )]
 struct Asked {
     #[arg(
         required = true,
         value_name = "FILE: NAME",
-        help = "A test as the check lists it after `failed test: `"
+        help = "A test as the check lists it after `failed test: `, or `FILE: starts too many services` for a file it refused for that"
     )]
     tests: Vec<String>,
 }
 
 pub fn run(root: &Path) -> anyhow::Result<()> {
     let asked = Asked::parse_from(std::env::args_os().skip(1));
+    let cores = std::thread::available_parallelism()?.get();
     let shape = Shape {
         at_once: 1,
-        threads: std::thread::available_parallelism()?.get(),
+        threads: cores,
         limit: pool::LONGER_THAN_ANY_TEST_PROGRAM,
     };
     run_them(
         root,
         &asked.tests,
         &shape,
+        &Shape::of(cores),
         super::now(),
         Managers::here,
         &mut |text| print!("{text}"),
@@ -47,6 +50,7 @@ pub fn run_them(
     root: &Path,
     tests: &[String],
     shape: &Shape,
+    shape_of_the_check: &Shape,
     now: Timestamp,
     managers: impl FnOnce() -> Managers,
     say: &mut dyn FnMut(&str),
@@ -54,6 +58,7 @@ pub fn run_them(
     let say = &mut |text: &str| say(&super::set_apart_from_the_list(text));
     let workspace = Workspace::of(root)?;
     let root = &workspace.root;
+    let numbers = Numbers::of(root)?;
     let mut names_in: BTreeMap<PathBuf, Vec<&str>> = BTreeMap::new();
     for test in tests {
         let (file, name) = test.split_once(": ").with_context(|| {
@@ -89,6 +94,9 @@ pub fn run_them(
     let managers = managers();
     let mut ran: Vec<Ran<'_>> = programs
         .map(|(program, names)| {
+            if names.contains(&TOO_MANY) {
+                return pool::run(program, shape_of_the_check, &managers, &[]);
+            }
             let args: Vec<&str> = std::iter::once("--exact")
                 .chain(names.iter().copied())
                 .collect();
@@ -110,7 +118,21 @@ pub fn run_them(
     };
     let failed_again =
         rerun::forgive_what_passes_alone(&mut ran, docs.passed, shape, &managers, say);
-    super::judge(root, &ran, &docs, &failed_again, Vec::new(), &[], say).map_err(|error| {
+    let counted: Vec<Ran<'_>> = ran
+        .extract_if(.., |ran| {
+            names_in
+                .get(&ran.executable.source)
+                .is_some_and(|names| names.contains(&TOO_MANY))
+        })
+        .collect();
+    let refused = numbers.refused(
+        root,
+        &counted,
+        |program| pool::run(program, shape_of_the_check, &managers, &[]),
+        say,
+    );
+    ran.extend(counted);
+    super::judge(root, &ran, &docs, &failed_again, refused, &[], say).map_err(|error| {
         if error.is::<ManagerWasSilent>() {
             error
         } else {

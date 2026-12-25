@@ -4,10 +4,12 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 
+use super::build::Executable;
 use super::in_the_workspace;
 use super::pool::{Ended, Ran};
 
 pub const LISTED_IN: &str = "xtask/test_services.toml";
+pub const TOO_MANY: &str = "starts too many services";
 const STARTED: &str = "     Started ";
 const WITH_NO_LINE: usize = 4;
 const NAMED_AS_STARTING_THE_MOST: usize = 10;
@@ -42,17 +44,52 @@ impl Numbers {
             .is_none_or(|started| self.allows(&in_the_workspace(root, ran.executable), started))
     }
 
-    pub fn refused(&self, root: &Path, ran: &[Ran<'_>]) -> Vec<String> {
+    pub fn refused<'a>(
+        &self,
+        root: &Path,
+        ran: &[Ran<'a>],
+        run_alone: impl Fn(&'a Executable) -> Ran<'a>,
+        say: &mut dyn FnMut(&str),
+    ) -> Vec<String> {
         ran.iter()
             .filter(|ran| ran.ended == Ended::Passed && !self.allow(root, ran))
             .filter_map(|ran| {
                 let test = in_the_workspace(root, ran.executable);
-                Some(self.told_of_a_jump(&test, ran.services?))
+                self.refused_again(&test, ran.services?, &run_alone(ran.executable), say)
             })
             .collect()
     }
 
-    fn told_of_a_jump(&self, test: &str, started: usize) -> String {
+    fn refused_again(
+        &self,
+        test: &str,
+        first: usize,
+        again: &Ran<'_>,
+        say: &mut dyn FnMut(&str),
+    ) -> Option<String> {
+        let counted = again.services.filter(|_| again.ended == Ended::Passed);
+        let Some(alone) = counted else {
+            say(&format!(
+                "{test} started {first} service(s), and run again alone it did not pass or was not counted, so its first count stands:\n{}",
+                super::in_full(again)
+            ));
+            return Some(self.told_of_a_jump(test, first, None));
+        };
+        if self.allows(test, alone) {
+            say(&format!(
+                "{test} is not refused: it started {first} service(s), more than its number allows, and {alone} when run again alone\n"
+            ));
+            return None;
+        }
+        Some(self.told_of_a_jump(test, first, Some(alone)))
+    }
+
+    fn told_of_a_jump(&self, test: &str, first: usize, alone: Option<usize>) -> String {
+        let number_to_write = alone.map_or(first, |alone| alone.max(first));
+        let alone = alone.map_or_else(
+            || String::from("with no count from a second run alone"),
+            |alone| format!("and {alone} when run again alone"),
+        );
         let number = self.number_of(test);
         let whose = if self.0.contains_key(test) {
             format!("its number in {LISTED_IN} is {number}")
@@ -60,7 +97,7 @@ impl Numbers {
             format!("a test file with no number in {LISTED_IN} gets {number}")
         };
         format!(
-            "{test}: started {started} services, and {whose}, which allows a quarter more. When several checks run at once, the services they start can keep the service manager from answering, and then all of them fail. {HOW_TO_AVOID_A_REAL_SERVICE}. If the test needs real ones, write \"{test}\" = {started} in {LISTED_IN}, sorted by path, and say why in the commit message"
+            "{test}: {TOO_MANY}: {first}, {alone}, and {whose}, which allows a quarter more. When several checks run at once, the services they start can keep the service manager from answering, and then all of them fail. {HOW_TO_AVOID_A_REAL_SERVICE}. If the test needs real ones, write \"{test}\" = {number_to_write} in {LISTED_IN}, sorted by path, and say why in the commit message"
         )
     }
 

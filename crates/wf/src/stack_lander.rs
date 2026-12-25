@@ -256,11 +256,15 @@ impl GateJobs<'_> {
         if asked.pull_requests.is_empty() {
             return Ok(());
         }
+        let listed = match self.named_tests {
+            Some(named) => tests_named_in(&job.spec.output, &named.failed)?,
+            None => Vec::new(),
+        };
         let failed = FailedCheck {
             check: check.to_owned(),
             quick: asked.check == StackGate::Quick,
             pull_requests: asked.pull_requests.to_vec(),
-            failures: lane::names_of_failures(&job.spec.output, why)?,
+            failures: lane::names_of_failures(&job.spec.output, &listed, why)?,
             job: job.id,
             output: job.spec.output.clone(),
         };

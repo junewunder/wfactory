@@ -189,7 +189,15 @@ fn settle(
         },
         say,
     );
-    over_their_budget.extend(kept.budgets.services.refused(root, &ran));
+    over_their_budget.extend(kept.budgets.services.refused(
+        root,
+        &ran,
+        |executable| {
+            let words = kept.words_for(executable);
+            pool::run(executable, shape_of_the_check, managers, &words)
+        },
+        say,
+    ));
     say(&pool::told_of_the_processor_time(root, &ran));
     say(&kept.budgets.services.told(root, &ran));
     let lacking = targets.map_or(&[][..], |targets| &targets.lacking);
@@ -1772,17 +1780,17 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn a_file_that_starts_six_services_is_refused_at_the_number_four_and_passes_at_five() {
+    fn a_file_that_starts_three_services_is_refused_at_the_number_two_and_passes_at_three() {
         let starts = |times: usize| "systemd-run --user --quiet true\n".repeat(times);
-        let six_one_of_them_by_a_job = format!(
+        let three_one_of_them_by_a_job = format!(
             "{}systemd-run --user --quiet sh -c 'systemd-run --user --quiet true; touch \"$0\"' \"$0.done\"\nfor _ in $(seq 600); do [ -e \"$0.done\" ] && break; sleep 0.1; done\nrm \"$0.done\"\n",
-            starts(4)
+            starts(1)
         );
         let mut programs = Programs::new()
-            .with("six", &six_one_of_them_by_a_job)
+            .with("three", &three_one_of_them_by_a_job)
             .with("two", &starts(2));
         programs.counts_jobs = true;
-        let six = String::from("six/tests/six.rs");
+        let three = String::from("three/tests/three.rs");
         let elsewhere = || {
             let started = std::process::Command::new("systemd-run")
                 .args(["--user", "--quiet", "--collect", "true"])
@@ -1793,28 +1801,90 @@ mod tests {
                 output: String::new(),
             }
         };
-        programs.services.insert(six.clone(), 4);
+        programs.services.insert(three.clone(), 2);
         for _ in 0..2 {
             let (judged, said) = programs.judged_while(false, NOON, &TWO_AT_ONCE, &elsewhere);
             let why = judged.unwrap_err().to_string();
             for part in [
-                "1 failed:\nrefused: six/tests/six.rs: started 6 services",
+                "1 failed:\nrefused: three/tests/three.rs: starts too many services: 3, and 3 when run again alone,",
                 "test_services::StandIn",
-                "write \"six/tests/six.rs\" = 6 in xtask/test_services.toml",
+                "write \"three/tests/three.rs\" = 3 in xtask/test_services.toml",
             ] {
                 assert!(why.contains(part), "{part}: {why}");
             }
             assert!(
-                said.contains("     Started 6 service(s), its number is 4: six/tests/six.rs\n"),
+                said.contains("     Started 3 service(s), its number is 2: three/tests/three.rs\n"),
                 "a refused file keeps no pass and is counted again: {said}"
             );
         }
-        programs.services.insert(six, 5);
+        programs.services.insert(three, 3);
         let (judged, said) = programs.judged_with_docs(&TWO_AT_ONCE, &elsewhere);
         judged.unwrap();
         assert!(
-            said.contains("     Started 8 service(s) in the 2 test file(s)"),
+            said.contains("     Started 5 service(s) in the 2 test file(s)"),
             "only what the two files started counts: {said}"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_file_that_starts_too_many_services_only_beside_others_passes_and_both_counts_are_told() {
+        let mut programs = Programs::new().with(
+            "varies",
+            "[ -e \"$0.ran\" ] && exit 0\ntouch \"$0.ran\"\nsystemd-run --user --quiet true\n",
+        );
+        programs.counts_jobs = true;
+        let varies = String::from("varies/tests/varies.rs");
+        programs.services.insert(varies, 0);
+        let (judged, said) = programs.judged(&TWO_AT_ONCE);
+        judged.unwrap();
+        assert!(
+            said.contains("varies/tests/varies.rs is not refused: it started 1 service(s), more than its number allows, and 0 when run again alone\n"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_file_named_for_its_services_is_judged_by_that_file_alone_and_passes_where_it_starts_few() {
+        const TEST: &str = "alone/tests/services.rs";
+        let checkout = Checkout::of_packages_that_depend_on_each_other(&["alone"]);
+        checkout.write(
+            TEST,
+            "#[test]\nfn starts() { for _ in 0..std::fs::read_to_string(\"times.txt\").unwrap().parse().unwrap() { assert!(std::process::Command::new(\"systemd-run\").args([\"--user\", \"--quiet\", \"true\"]).status().unwrap().success()) } }\n",
+        );
+        checkout.write(services::LISTED_IN, &format!("\"{TEST}\" = 0\n"));
+        let named = [
+            format!("{TEST}: {}", services::TOO_MANY),
+            format!("gone/tests/gone.rs: {}", services::TOO_MANY),
+        ];
+        let judged = |times: &str| {
+            checkout.write("alone/times.txt", times);
+            let mut said = String::new();
+            let judged = named::run_them(
+                checkout.0.path(),
+                &named,
+                &TWO_AT_ONCE,
+                &TWO_AT_ONCE,
+                NOON,
+                Managers::here,
+                &mut |text| said.push_str(text),
+            );
+            (judged.map_err(|error| format!("{error:#}")), said)
+        };
+        let (many, said) = judged("1");
+        let why = many.unwrap_err();
+        assert!(
+            why.starts_with(&format!(
+                "tests: 1 failed:\nrefused: {TEST}: starts too many services: 1, and 1 when run again alone,"
+            )),
+            "{why}\n{said}"
+        );
+        let (few, said) = judged("0");
+        assert_eq!(few, Ok(()), "{said}");
+        assert!(
+            said.contains("no test file gone/tests/gone.rs here"),
+            "{said}"
         );
     }
 
@@ -2057,6 +2127,7 @@ mod tests {
             let judged = named::run_them(
                 self.0.path(),
                 &tests,
+                &TWO_AT_ONCE,
                 &TWO_AT_ONCE,
                 NOON,
                 no_managers,
