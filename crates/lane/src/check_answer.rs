@@ -1,5 +1,6 @@
 const NAMES_ITS_JOB: &str = " Full output for job ";
 pub(crate) const NOT_COUNTED_STARTED_ON: &str = " started on ";
+pub(crate) const ABOUT_THE_TREE: &str = "About the work tree ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckAnswer {
@@ -28,7 +29,9 @@ impl CheckAnswer {
     }
 
     pub fn in_words(said: &str) -> Option<CheckAnswer> {
-        let (_, after_the_name) = said.strip_prefix("the check ")?.split_once(' ')?;
+        let (_, after_the_name) = after_the_tree(said)
+            .strip_prefix("the check ")?
+            .split_once(' ')?;
         let begins = |words: &str| after_the_name.starts_with(words);
         Some(if begins("passed.") {
             CheckAnswer::Passed
@@ -48,7 +51,10 @@ impl CheckAnswer {
     }
 
     pub fn job_in_words(said: &str) -> Option<&str> {
-        let (_, rest) = said.lines().next()?.split_once(NAMES_ITS_JOB)?;
+        let (_, rest) = after_the_tree(said)
+            .lines()
+            .next()?
+            .split_once(NAMES_ITS_JOB)?;
         rest.split_once(' ').map(|(job, _)| job)
     }
 
@@ -64,6 +70,13 @@ impl CheckAnswer {
             .filter(|line| CheckAnswer::in_words(line).is_some())
             .filter_map(|line| Some((line.strip_prefix("the check ")?.split_once(' ')?.0, line)))
             .collect()
+    }
+}
+
+fn after_the_tree(said: &str) -> &str {
+    match said.split_once('\n') {
+        Some((tree, answer)) if tree.starts_with(ABOUT_THE_TREE) => answer,
+        _ => said,
     }
 }
 
@@ -86,10 +99,19 @@ mod tests {
     use crate::owner_check::{EarlierRun, OwnerCheckRun};
     use crate::session_build::WrittenBy;
     use crate::tools::CheckRun;
+    use crate::tree_asked::TreeAsked;
 
     const JOB: JobId = JobId(7);
     const RAN: SignedDuration = SignedDuration::from_secs(5);
     const AT: Timestamp = Timestamp::UNIX_EPOCH;
+
+    fn about_a_tree(answer: &str) -> String {
+        TreeAsked {
+            tree: "/repo".into(),
+            maybe_meant: vec!["/tree".into()],
+        }
+        .before(answer)
+    }
 
     fn judged() -> [Judged; 3] {
         [
@@ -252,6 +274,8 @@ mod tests {
             let read = CheckAnswer::in_words(&words);
             assert!(read.is_some(), "{words}");
             assert_eq!(read, CheckAnswer::of_logged(verdict, job), "{words}");
+            let named = about_a_tree(&words);
+            assert_eq!(CheckAnswer::in_words(&named), read, "{named}");
         }
     }
 
@@ -290,6 +314,8 @@ mod tests {
         ]);
         for said in goes_on_or_ended {
             assert_eq!(CheckAnswer::job_in_words(&said), Some("7"), "{said}");
+            let named = about_a_tree(&said);
+            assert_eq!(CheckAnswer::job_in_words(&named), Some("7"), "{named}");
         }
         let names_none = format!(
             "the check gate is still running: it started\n {}",

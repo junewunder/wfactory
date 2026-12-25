@@ -50,6 +50,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "check.call_not_ended",
     "check.checkout_tree_unread",
     "check.kept_for_every_session",
+    "check.other_trees_unread",
     "check.tried_by_owner_session",
     "conflict.session_ended",
     "copy.made",

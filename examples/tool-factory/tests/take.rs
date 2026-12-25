@@ -1084,7 +1084,10 @@ fn a_session_with_checks_only_is_sent_to_run_check_and_not_to_a_tool_it_does_not
     assert!(
         told.starts_with(&format!(
             "This session's check has_notes (job {job}) has been running since 20"
-        )) && told.ends_with("call run_check with check has_notes to hear how it ends."),
+        )) && told.ends_with(&format!(
+            "call run_check with check has_notes and directory {} to hear how it ends.",
+            factory.root.display()
+        )),
         "{told}"
     );
     let followed = mcp.answered("run_check", check);

@@ -13,6 +13,7 @@ use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job, why_never_started};
 use crate::tools::{Budget, CheckRunner, SESSION_ACTOR, Unanswered, past_its_limit};
+use crate::tree_asked::tree_mark;
 use crate::{Error, JOBS_DIR};
 
 pub const OWNER_SESSION_ENDED: &str = "the owner's session that started it has ended";
@@ -21,6 +22,7 @@ pub const OWNER_SESSION_ENDED: &str = "the owner's session that started it has e
 pub struct OwnerJobTag {
     pub server: String,
     pub holder: Option<String>,
+    pub tree: Option<String>,
     pub offered: usize,
     pub run: u32,
     pub limit_ms: i64,
@@ -34,11 +36,21 @@ impl OwnerJobTag {
         let (server, rest) = rest.split_once('.')?;
         let (holder, rest) = match rest.strip_prefix('h') {
             Some(rest) => {
-                let (holder, rest) = rest.split_once(".j")?;
+                let (holder, rest) = rest.split_once('.')?;
                 (Some(holder_from_hex(holder)?), rest)
             }
-            None => (None, rest.strip_prefix('j')?),
+            None => (None, rest),
         };
+        let (tree, rest) = match rest.strip_prefix('w') {
+            Some(rest) => {
+                let (tree, rest) = rest.split_once('.')?;
+                let marks = !tree.is_empty() && tree.chars().all(|c| c.is_ascii_hexdigit());
+                marks.then_some(())?;
+                (Some(tree.to_owned()), rest)
+            }
+            None => (None, rest),
+        };
+        let rest = rest.strip_prefix('j')?;
         let (offered, rest) = rest.split_once(".r")?;
         let (run, limit_ms) = rest.split_once(".l")?;
         let plain = !server.is_empty() && server.chars().all(|c| c.is_ascii_alphanumeric());
@@ -46,6 +58,7 @@ impl OwnerJobTag {
         Some(OwnerJobTag {
             server: server.to_owned(),
             holder,
+            tree,
             offered: offered.parse().ok()?,
             run: run.parse().ok()?,
             limit_ms: limit_ms.parse().ok()?,
@@ -61,6 +74,13 @@ impl OwnerJobTag {
     pub fn time_limit(&self) -> SignedDuration {
         SignedDuration::from_millis(self.limit_ms)
     }
+
+    fn is_of_tree(&self, mark: &str, job: &Job) -> bool {
+        match &self.tree {
+            Some(tree) => tree == mark,
+            None => tree_mark(&job.spec.dir) == mark,
+        }
+    }
 }
 
 impl std::fmt::Display for OwnerJobTag {
@@ -69,9 +89,13 @@ impl std::fmt::Display for OwnerJobTag {
             .holder
             .as_deref()
             .map_or_else(String::new, |holder| format!("h{}.", holder_in_hex(holder)));
+        let tree = self
+            .tree
+            .as_deref()
+            .map_or_else(String::new, |tree| format!("w{tree}."));
         write!(
             f,
-            "{}{}.{holder}j{}.r{}.l{}",
+            "{}{}.{holder}{tree}j{}.r{}.l{}",
             OwnerJobTag::PREFIX,
             self.server,
             self.offered,
@@ -162,6 +186,14 @@ impl OwnerScope {
 
     pub(crate) fn offer_of_copies(&self) -> usize {
         self.may_start.len() + self.may_run.len()
+    }
+
+    fn offers_a_check_at(&self, offered: usize) -> bool {
+        (self.offer_of_check(0)..self.offer_of_copies()).contains(&offered)
+    }
+
+    pub(crate) fn is_of_this_tree(&self, tag: &OwnerJobTag, job: &Job) -> bool {
+        tag.is_of_tree(&tree_mark(&self.checkout), job)
     }
 
     pub fn job_names(&self) -> Vec<&str> {
@@ -257,6 +289,9 @@ impl OwnerScope {
             if earlier.live.is_some() || job.spec.command != run.command {
                 continue;
             }
+            if self.offers_a_check_at(offered) && !self.is_of_this_tree(&tag, &job) {
+                continue;
+            }
             let job = jobs.observe(job.id, now)?;
             if OwnerScope::live(&job) {
                 earlier.live = Some(job.id);
@@ -293,6 +328,7 @@ impl OwnerScope {
         let tag = OwnerJobTag {
             server: self.server.clone(),
             holder: self.holder.clone(),
+            tree: self.offers_a_check_at(offered).then(|| tree_mark(dir)),
             offered,
             run: nth,
             limit_ms: i64::try_from(run.time_limit.as_millis()).unwrap_or(i64::MAX),
@@ -553,7 +589,10 @@ fn launch(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::OwnerJobTag;
+    use crate::tree_asked::tree_mark;
     use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag};
 
     #[test]
@@ -561,6 +600,7 @@ mod tests {
         let tag = OwnerJobTag {
             server: String::from("0193abcdef"),
             holder: None,
+            tree: None,
             offered: 2,
             run: 3,
             limit_ms: 60_000,
@@ -601,6 +641,20 @@ mod tests {
                 "{holder}"
             );
         }
+        for holder in [None, Some(String::from("t3-thread-a1"))] {
+            let [one, other] = ["/repo", "/tree"].map(|tree| OwnerJobTag {
+                holder: holder.clone(),
+                tree: Some(tree_mark(Path::new(tree))),
+                ..tag.clone()
+            });
+            assert_ne!(one.to_string(), other.to_string());
+            for of_a_tree in [one, other] {
+                let shown = of_a_tree.to_string();
+                assert_eq!(OwnerJobTag::parse(&shown), Some(of_a_tree), "{shown}");
+            }
+        }
+        assert!(OwnerJobTag::parse("o0193abcdef.w.j2.r3.l60000").is_none());
+        assert!(OwnerJobTag::parse("o0193abcdef.wxyz.j2.r3.l60000").is_none());
         assert!(OwnerJobTag::parse("o0193abcdef.hzz.j2.r3.l60000").is_none());
         assert!(OwnerJobTag::parse("o0193abcdef.h.j2.r3.l60000").is_none());
     }

@@ -148,6 +148,7 @@ mod taken_in;
 mod text_as_of;
 mod told;
 mod tools;
+mod tree_asked;
 mod tries;
 mod unapproved;
 mod undo;
@@ -440,6 +441,7 @@ pub use crate::tools::{
     SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
     VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
 };
+pub use crate::tree_asked::TreeAsked;
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};

@@ -310,6 +310,11 @@ pub enum Error {
     ReviewDoesNotAsk,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
     NotMayRun { name: String, names: String },
+    #[error(
+        "run_check's directory is a work tree of this repository in which no unit is worked, and {} is not one: give one of {trees}",
+        given.display()
+    )]
+    NotATreeToCheck { given: PathBuf, trees: String },
     #[error("{name:?} is not a job this session may start: start_job's name is one of: {names}")]
     NotMayStart { name: String, names: String },
     #[error("job {job} was not started by this session: the jobs it started are {started}")]
