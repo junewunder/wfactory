@@ -587,6 +587,167 @@ fn guides_beside_the_notes_start_no_more_git_than_the_notes_alone() {
     assert_eq!(git_calls_of_a_shell_call(&[guides], "Share."), alone);
 }
 
+const WEB: &str = "apps/web/a.ts";
+const MOBILE: &str = "apps/mobile/a.ts";
+const REMINDER: &str = "The two apps look alike.";
+
+fn a_world_with_a_counterpart() -> World {
+    let world = World::new();
+    world.put(
+        "guides/counterpart.md",
+        &format!(
+            "+++\ncue = \"One app changed.\"\nfinished = {{ changed = [\"apps/web/**\"], untouched = [\"apps/mobile/**\"] }}\n+++\n{REMINDER}\n"
+        ),
+    );
+    world.put(WEB, "web");
+    world.put(MOBILE, "mobile");
+    world.commits();
+    world
+}
+
+impl World {
+    fn tells(&self, mut hook: Command, session: &str, mut input: Value) -> String {
+        input["session_id"] = json!(session);
+        input["cwd"] = json!(self.repo());
+        let mut child = hook.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        printed(child)
+    }
+
+    fn begins_its_session(&self, hook: Command, session: &str) {
+        let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
+        assert_eq!(self.tells(hook, session, start), "");
+    }
+
+    fn stops(&self, hook: Command, session: &str, held_before: bool) -> String {
+        let stop = json!({"hook_event_name": "Stop", "stop_hook_active": held_before});
+        self.tells(hook, session, stop)
+    }
+
+    fn submits(&self, hook: Command, session: &str, outcome: &str) -> String {
+        let submit = json!({
+            "hook_event_name": "PreToolUse", "tool_name": "mcp__wf__submit",
+            "tool_use_id": "submit", "tool_input": {"outcome": outcome, "report": "r"},
+        });
+        self.tells(hook, session, submit)
+    }
+
+    fn runs_in_a_lane(&self, session: &str, does: impl Fn()) {
+        for event in ["PreToolUse", "PostToolUse"] {
+            let hook = self.hook_in_a_lane(EVERY);
+            let told = self.hears_of_a_shell_call(hook, session, event, NAMES_NO_PATH);
+            assert_eq!(told, "", "{event}");
+            if event == "PreToolUse" {
+                does();
+            }
+        }
+    }
+}
+
+fn held_with(printed: &str) -> String {
+    let answer: Value = serde_json::from_str(printed).unwrap_or_else(|_| panic!("{printed:?}"));
+    assert_eq!(answer["decision"], "block");
+    answer["reason"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_session_that_left_the_counterpart_alone_is_held_at_its_stop_once() {
+    let world = a_world_with_a_counterpart();
+    world.begins_its_session(world.hook(), "s");
+    assert_eq!(
+        world.runs("s", NAMES_NO_PATH, || world.put(WEB, "changed")),
+        ""
+    );
+    assert_eq!(
+        world.stops(world.hook(), "s", true),
+        "",
+        "held by another before"
+    );
+    let told = world.stops(world.hook(), "s", false);
+    assert_eq!(held_with(&told), REMINDER);
+    assert_eq!(world.stops(world.hook(), "s", true), "");
+    world.runs("s", NAMES_NO_PATH, || world.put(WEB, "changed again"));
+    assert_eq!(world.stops(world.hook(), "s", false), "");
+    assert_eq!(
+        world.logged("guide.delivered"),
+        [json!({"session": "s", "guide": "counterpart", "path": WEB})]
+    );
+}
+
+#[test]
+fn a_session_that_changed_both_or_neither_ends_at_once() {
+    for files in [&[WEB, MOBILE][..], &[MOBILE], &["shared/other.txt"]] {
+        let world = a_world_with_a_counterpart();
+        std::fs::remove_file(world.repo().join("guides/top.md")).unwrap();
+        world.begins_its_session(world.hook(), "s");
+        for file in files {
+            let changes = || world.put(file, "changed");
+            assert_eq!(world.runs("s", NAMES_NO_PATH, changes), "", "{file}");
+        }
+        assert_eq!(world.stops(world.hook(), "s", false), "", "{files:?}");
+    }
+}
+
+#[test]
+fn a_file_modified_before_the_session_or_by_another_does_not_hold_it() {
+    let world = a_world_with_a_counterpart();
+    world.put(WEB, "a draft");
+    world.begins_its_session(world.hook(), "s");
+    assert_eq!(world.stops(world.hook(), "s", false), "", "only answered");
+    world.runs("s", NAMES_NO_PATH, || ());
+    assert_eq!(world.stops(world.hook(), "s", false), "", "changed nothing");
+    world.begins("s", NAMES_NO_PATH);
+    world.runs("another", NAMES_NO_PATH, || world.put(WEB, "by another"));
+    world.ends("s", NAMES_NO_PATH);
+    assert_eq!(world.stops(world.hook(), "s", false), "", "perhaps another");
+    assert_eq!(world.logged("guide.delivered"), [Value::Null; 0]);
+}
+
+#[test]
+fn the_reminder_and_what_others_say_at_the_stop_make_one_message() {
+    let world = a_world_with_a_counterpart();
+    world.runs("s", NAMES_NO_PATH, || world.put(WEB, "changed"));
+    let mut hook = world.hook();
+    hook.env("HOOK_HANDLERS", "counts");
+    let held = held_with(&world.stops(hook, "s", false));
+    assert!(held.contains("counts 0 units"), "{held}");
+    assert!(held.contains(REMINDER), "{held}");
+}
+
+#[test]
+fn a_lanes_session_is_reminded_before_its_work_is_handed_in_and_not_sent_back() {
+    let world = a_world_with_a_counterpart();
+    let hook = || world.hook_in_a_lane(EVERY);
+    world.put(WEB, "by an earlier session");
+    world.begins_its_session(hook(), "l");
+    assert_eq!(world.submits(hook(), "l", "done"), "", "changed nothing");
+    world.runs_in_a_lane("l", || world.put(WEB, "changed"));
+    assert_eq!(world.submits(hook(), "l", "cant"), "");
+    let told = world.submits(hook(), "l", "done");
+    let answer: Value = serde_json::from_str(&told).unwrap_or_else(|_| panic!("{told:?}"));
+    let answer = &answer["hookSpecificOutput"];
+    assert_eq!(answer["permissionDecision"], "deny");
+    let why = answer["permissionDecisionReason"].as_str().unwrap();
+    assert!(why.starts_with(REMINDER), "{why}");
+    assert!(why.contains("submit again"), "{why}");
+    assert_eq!(world.submits(hook(), "l", "done"), "");
+    assert_eq!(world.stops(hook(), "l", false), "");
+}
+
+#[test]
+fn a_lanes_session_that_changed_the_counterpart_too_or_never_submits_done_is_not_held() {
+    let world = a_world_with_a_counterpart();
+    let hook = || world.hook_in_a_lane(EVERY);
+    world.begins_its_session(hook(), "l");
+    world.runs_in_a_lane("l", || world.put(WEB, "changed"));
+    assert_eq!(world.submits(hook(), "l", "needs"), "");
+    assert_eq!(world.stops(hook(), "l", false), "");
+    world.runs_in_a_lane("l", || world.put(MOBILE, "changed"));
+    assert_eq!(world.submits(hook(), "l", "done"), "");
+}
+
 impl World {
     fn asks_a_server(&self, takes_corrections: bool, method: &str, params: &Value) -> Value {
         let mut command = self.command(&["mcp"]);

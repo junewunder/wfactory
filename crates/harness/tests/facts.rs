@@ -478,6 +478,7 @@ fn guards_and_guides_come_from_the_log_by_the_sessions_id() {
             ("no-stash", "refusal"),
             ("cheap-tests", "for_agent"),
             (wf::start::START_TEXT, "for_agent"),
+            ("guides", "refusal"),
         ] {
             let _hook = tracing::info_span!("hook", session = OPENED).entered();
             tracing::info!(name: "hook.answered", handler, answered, "hook.answered");
