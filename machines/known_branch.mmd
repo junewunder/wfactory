@@ -1,0 +1,7 @@
+stateDiagram-v2
+    [*] --> known
+    known --> switched_elsewhere: switch_elsewhere
+    known --> known: switch_itself
+    switched_elsewhere --> known: switch_itself
+    switched_elsewhere --> known: switch_back
+    switched_elsewhere --> known: tell
