@@ -50,6 +50,7 @@ fn fix_with_other_offers(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> 
             "prove",
             "cargo test --no-fail-fast",
         ))],
+        asks_once_for: vec![String::from("tell_owner")],
         ..ask(&unit.body)
     };
     land_what_was_said(cx, &workspace, &asked)
@@ -75,7 +76,7 @@ fn proving_session_then_crash(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, S
     std::panic::panic_any(CRASH);
 }
 
-const LEFT_OUT_AT_THEIR_DEFAULT: [&str; 8] = [
+const LEFT_OUT_AT_THEIR_DEFAULT: &[&str] = &[
     "memory_needed",
     "slots",
     "may_start",
@@ -84,6 +85,7 @@ const LEFT_OUT_AT_THEIR_DEFAULT: [&str; 8] = [
     "worker",
     "continues",
     "silent_after",
+    "asks_once_for",
 ];
 
 fn ask_naming_every_field(body: &str) -> lane::Ask {
@@ -100,6 +102,7 @@ fn ask_naming_every_field(body: &str) -> lane::Ask {
         worker: None,
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     }
 }
 
@@ -463,14 +466,16 @@ fn a_finished_session_replays_on_a_build_that_adds_a_setting_and_the_log_names_t
 
 #[test]
 fn a_finished_session_replays_whatever_commands_another_build_offers_and_the_log_names_them() {
-    for (moves_to, changed) in [
+    for (moves_to, changed, added) in [
         (
             fix_with_other_offers as Program,
             "may_prove, may_run, may_start",
+            Some("asks_once_for"),
         ),
         (
             fix_with_nothing_offered as Program,
             "may_prove, may_run, may_start",
+            None,
         ),
     ] {
         let harness = Harness::new();
@@ -486,7 +491,9 @@ fn a_finished_session_replays_whatever_commands_another_build_offers_and_the_log
         assert_eq!(session_input(&harness), began);
         assert_eq!(starts_of(&harness, "claude").len(), 1);
         assert_eq!(not_counted(&harness, &claim), None);
-        assert_eq!(log.named("step.kept_begun_input")[0]["changed"], changed);
+        let kept = &log.named("step.kept_begun_input")[0];
+        assert_eq!(kept["changed"], changed);
+        assert_eq!(kept.get("added").map(String::as_str), added);
     }
 }
 

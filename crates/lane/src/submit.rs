@@ -8,6 +8,7 @@ use crate::Error;
 use crate::ask_owner::{OwnerQuestion, ask_in, log_asked, open_step};
 use crate::findings::{Finding, as_one_list};
 use crate::session_jobs::{job_list, started_by_session};
+use crate::wanted_calls::asked_before_done;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Submitted {
@@ -329,7 +330,8 @@ fn record(
         [] => None,
         findings => Some(serde_json::to_string(findings)?),
     };
-    let change = store.change()?;
+    let sessions_from = store.sessions_from();
+    let mut change = store.change()?;
     refuse_once_acted_on(change.sql(), (unit, attempt, effect))?;
     let submitter = open_step(&change, unit, attempt, effect)?;
     let offered = offered_by(change.sql(), effect, submitter)?;
@@ -346,6 +348,15 @@ fn record(
             return Err(Error::NotStartedBySession {
                 job: job.0,
                 started: job_list(&started),
+            });
+        }
+    }
+    if outcome == Submitted::Done {
+        let uncalled = asked_before_done(&mut change, (unit, attempt, effect), sessions_from, now)?;
+        if !uncalled.is_empty() {
+            change.commit()?;
+            return Err(Error::AskedToCallFirst {
+                tools: uncalled.join(" and "),
             });
         }
     }

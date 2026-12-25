@@ -223,6 +223,7 @@ fn land_a_record(
             worker: None,
             continues: continues.take(),
             silent_after: None,
+            asks_once_for: Vec::new(),
         };
         let candidate = match cx.session_until_settled(workspace, &ask, 2)? {
             Said::Done {

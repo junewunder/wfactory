@@ -56,6 +56,7 @@ impl Kept for Ask {
             may_run: Offer,
             may_start: Offer,
             may_prove: Offer,
+            asks_once_for: Offer,
             time_limit: Setting,
             memory_max: Setting,
             memory_needed: Setting,

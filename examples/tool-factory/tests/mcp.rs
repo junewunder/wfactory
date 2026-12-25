@@ -120,6 +120,7 @@ impl Session {
             worker: None,
             continues: None,
             silent_after: None,
+            asks_once_for: Vec::new(),
         };
         let mut input = serde_json::to_value(&ask).unwrap();
         input["read_first"] = json!([{"name": "inputs.md", "bytes": 13}]);
@@ -1430,4 +1431,34 @@ fn read_inputs_says_where_a_picture_is_and_still_returns_the_texts() {
         text.ends_with("# .wf-gathered/inputs.md\n\n# the inputs\n\n"),
         "{text}"
     );
+}
+
+#[test]
+fn a_wanted_call_is_asked_for_once_before_done_and_only_an_accepted_one_counts() {
+    let session = Session::new();
+    session
+        .sql()
+        .execute(
+            "UPDATE effect SET input = json_set(input, '$.asks_once_for', json('[\"count_words\"]'))",
+            [],
+        )
+        .unwrap();
+    let done = json!({"outcome": "done", "report": "counted"});
+    let counts = json!({"path": "notes.txt"});
+    let mut mcp = session.mcp(1);
+    assert!(mcp.call("count_words", json!({"path": "missing.txt"})).0);
+    let (refused, asked) = mcp.call("submit", done.clone());
+    assert!(
+        refused && asked.contains("has not called count_words"),
+        "{asked}"
+    );
+    assert_eq!(session.submission(1), None);
+    let (refused, counted) = mcp.call("count_words", counts.clone());
+    assert!(!refused, "{counted}");
+    let (refused, taken) = mcp.call("submit", done.clone());
+    assert!(!refused, "{taken}");
+    let mut called_first = session.mcp(2);
+    assert!(!called_first.call("count_words", counts).0);
+    let (refused, taken) = called_first.call("submit", done);
+    assert!(!refused, "{taken}");
 }

@@ -103,6 +103,27 @@ impl Server<'_> {
         }
     }
 
+    pub(super) fn note_a_wanted_call(&mut self, tool: &str) {
+        let scope = match &self.session {
+            Served::Lane(scope) => Some((**scope).clone()),
+            Served::Owner(_) => self.held_scope(),
+        };
+        let Some(scope) = scope else {
+            return;
+        };
+        if let Err(error) = scope.called(&mut self.store, tool, self.clock.now()) {
+            tracing::warn!(
+                name: "mcp.wanted_call_not_noted",
+                unit = scope.unit.id.0,
+                attempt = scope.attempt,
+                effect = scope.effect,
+                tool,
+                why = %error,
+                "mcp.wanted_call_not_noted"
+            );
+        }
+    }
+
     pub(super) fn held_scope(&mut self) -> Option<SessionScope> {
         match &self.session {
             Served::Owner(owner) if owner.taking.is_some() => self.owners_unit_scope().ok(),

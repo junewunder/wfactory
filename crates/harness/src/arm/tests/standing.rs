@@ -17,7 +17,7 @@ const CHOSEN_TESTS: &str = "chosen-tests";
 const WHOLE_CHECK: &str = "whole-check";
 const ANOTHER_MODEL: &str = "claude-test-1";
 
-pub fn one_candidate_per_kind_of_change() -> [&'static str; 9] {
+pub fn one_candidate_per_kind_of_change() -> [&'static str; 10] {
     [
         "current+no-rule-machine-first",
         "current+no-rules",
@@ -28,6 +28,7 @@ pub fn one_candidate_per_kind_of_change() -> [&'static str; 9] {
         "current+cue-machine-first",
         "current+edit-machine-first",
         "current+model-claude-test-1",
+        "current+no-ask-before-done",
     ]
 }
 
@@ -128,6 +129,10 @@ fn declared(from: Ask, written: &str) -> Ask {
             worker: Some(WorkerChoice::model(model)),
             ..from
         },
+        Change::WithoutAskBeforeDone => Ask {
+            asks_once_for: Vec::new(),
+            ..from
+        },
         Change::PlanFirst | Change::ThreePlans | Change::CheckedBy(_) => from,
     }
 }
@@ -185,12 +190,16 @@ fn each_arm_differs_from_its_base_only_in_the_fields_its_changes_declare() {
         &["prompt"],
         &[],
         &["worker"],
+        &["asks_once_for"],
     ]) {
         let candidate = arm(name);
         for (from, given) in both_asks(&base).iter().zip(&both_asks(&candidate)) {
+            let declared = fields
+                .iter()
+                .filter(|field| **field != "asks_once_for" || !from.asks_once_for.is_empty());
             assert_eq!(
                 differing(from, given),
-                fields.iter().copied().map(String::from).collect(),
+                declared.copied().map(String::from).collect(),
                 "{name}"
             );
         }
@@ -225,6 +234,7 @@ fn each_kind_of_change_is_one_part_an_arm_differs_in() {
         "guide machine-first",
         "guide machine-first",
         "worker",
+        "ask before done for tell_owner",
         "tool plan",
         "planners",
         "checks it is handed over after",
@@ -479,6 +489,7 @@ fn every_single_removal_and_guide_has_a_name_that_gives_back_its_fingerprint() {
             PLAN_FIRST.into(),
             THREE_PLANS.into(),
             CHOSEN_TESTS.into(),
+            "no-ask-before-done".into(),
         ])
         .map(|change| format!("{CURRENT}{THEN}{change}"));
     let mut seen = BTreeSet::new();
@@ -591,6 +602,10 @@ fn a_name_that_spells_no_arm_is_refused_with_what_it_could_say() {
         (
             "current+chosen-tests+no-rule-check-at-every-commit",
             &["it has no rule"],
+        ),
+        (
+            "current+no-ask-before-done+no-ask-before-done",
+            &["asks for no tool before done"],
         ),
         ("current+model-opus", &["write a full model id"]),
         ("current+model-claude-a/../b-1", &["write a full model id"]),

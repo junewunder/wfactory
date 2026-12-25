@@ -185,6 +185,7 @@ field AnotherApproach::must_choose_after_fixes: u32
 field Answer::question: QuestionId
 field Answer::reply: Reply
 field Answer::title: String
+field Ask::asks_once_for: Vec<String>
 field Ask::continues: Option<SessionRef>
 field Ask::may_prove: Vec<Run>
 field Ask::may_run: Vec<RunCheck>
@@ -984,6 +985,7 @@ field lane::closed_issues::ClosedBy::PullRequest::0: u64
 field lane::closed_issues::FoundClosed::by: Option<lane::closed_issues::ClosedBy>
 field lane::closed_issues::FoundClosed::number: u64
 field lane::closed_issues::FoundClosed::reason: Option<String>
+field lane::error::Error::AskedToCallFirst::tools: String
 field lane::error::Error::BadCoveredPattern::check: String
 field lane::error::Error::BadCoveredPattern::pattern: String
 field lane::error::Error::BadCoveredPattern::why: String
@@ -5787,6 +5789,7 @@ variant lane::clean::InTheWay::Run {}
 variant lane::clean::InTheWay::Unit {}
 variant lane::closed_issues::ClosedBy::AnotherRepository
 variant lane::closed_issues::ClosedBy::PullRequest()
+variant lane::error::Error::AskedToCallFirst {}
 variant lane::error::Error::BadCoveredPattern {}
 variant lane::error::Error::BadFailuresPattern {}
 variant lane::error::Error::BadKeepsPattern {}

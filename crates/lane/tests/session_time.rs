@@ -32,6 +32,7 @@ fn ninety_minutes() -> Ask {
     Ask {
         time_limit: OWN_LIMIT,
         silent_after: Some(SignedDuration::from_hours(24)),
+        asks_once_for: Vec::new(),
         may_run: vec![RunCheck {
             time_limit: CHECK_LIMIT,
             memory_needed: Some(GIB),

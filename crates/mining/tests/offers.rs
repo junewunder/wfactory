@@ -61,6 +61,7 @@ fn ask(checks: &[&str], jobs: &[&str], inputs: &[&str]) -> Value {
         worker: None,
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     })
     .unwrap()
 }

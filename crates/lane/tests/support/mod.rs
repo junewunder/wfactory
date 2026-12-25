@@ -807,17 +807,22 @@ fn act(plan: &SessionPlan, spec: &JobSpec, acting: &Acting<'_>) {
     }
     for (outcome, report) in &plan.submits {
         let mut store = Store::open(db, Uuid::from_u128(STORE_ID)).unwrap();
-        lane::submit(
-            &mut store,
-            tracker::UnitId(var("WF_UNIT").parse().unwrap()),
-            var("WF_ATTEMPT").parse().unwrap(),
-            var("WF_EFFECT").parse().unwrap(),
-            *outcome,
-            report,
-            now,
-        )
-        .unwrap();
+        submit_until_taken(&mut store, session, (*outcome, report), now);
     }
+}
+
+fn submit_until_taken(
+    store: &mut Store,
+    (unit, attempt, effect): (tracker::UnitId, u32, i64),
+    (outcome, report): (Submitted, &str),
+    now: Timestamp,
+) {
+    let mut submits = || lane::submit(store, unit, attempt, effect, outcome, report, now);
+    match submits() {
+        Err(lane::Error::AskedToCallFirst { .. }) => submits(),
+        other => other,
+    }
+    .unwrap();
 }
 
 fn check_acts(spec: &JobSpec, checks: &Mutex<BTreeMap<String, CheckBehaviour>>) -> Vec<Observed> {
@@ -865,6 +870,7 @@ pub fn ask(prompt: &str) -> Ask {
         worker: None,
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     }
 }
 
@@ -1523,16 +1529,12 @@ impl Harness {
                     }
                     Some(Answer::Says(outcome)) => {
                         let mut store = Store::open(&db, Uuid::from_u128(STORE_ID)).unwrap();
-                        lane::submit(
+                        submit_until_taken(
                             &mut store,
-                            prompted.unit.id,
-                            prompted.attempt,
-                            prompted.effect,
-                            outcome,
-                            "the owner's session says so",
+                            (prompted.unit.id, prompted.attempt, prompted.effect),
+                            (outcome, "the owner's session says so"),
                             now,
-                        )
-                        .unwrap();
+                        );
                         return;
                     }
                     Some(Answer::WaitsOn(job)) => {

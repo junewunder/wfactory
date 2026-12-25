@@ -20,7 +20,7 @@ use crate::plan_first::PlanFirst;
 use crate::retired::{RETIRED, Retired};
 use crate::rules::Rules;
 use crate::three_plans::{Plans, ThreePlans};
-use crate::{PREVIOUS, cargo_jobs, check, corrections, runs_new_tests, worker};
+use crate::{PREVIOUS, cargo_jobs, check, corrections, runs_new_tests, tell_owner, worker};
 
 #[cfg(test)]
 pub use crate::arm::change::names_one_model;
@@ -56,6 +56,8 @@ pub struct Arm {
     pub checked_by: CheckedBy,
     #[serde(skip)]
     pub names_its_checks: Option<CheckedBy>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asks_once_for: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -197,6 +199,7 @@ impl Catalog {
             three_plans: None,
             checked_by: CheckedBy::WholeCheck,
             names_its_checks: None,
+            asks_once_for: vec![tell_owner::TOOL],
         }
     }
 
@@ -436,6 +439,15 @@ impl Arm {
                 worker,
             ),
         };
+        let asks_once_for = match task {
+            Task::Work { .. } => self
+                .asks_once_for
+                .iter()
+                .copied()
+                .map(String::from)
+                .collect(),
+            Task::Plan { .. } | Task::Fix { .. } => Vec::new(),
+        };
         let ask = Ask {
             prompt: prompt.trim_start().to_owned(),
             time_limit,
@@ -460,6 +472,7 @@ impl Arm {
             worker,
             continues: None,
             silent_after: None,
+            asks_once_for,
         };
         Built {
             ask,
@@ -511,6 +524,7 @@ impl Arm {
             first_inputs = names(ask.read_first.iter().map(Gathered::name)),
             first_inputs_bytes = ask.read_first.iter().map(Gathered::bytes).sum::<usize>(),
             guides = names(guides.into_iter()),
+            asks_once_for = names(ask.asks_once_for.iter().map(String::as_str)),
             rules_bytes = rules.len(),
             rules_sha256 = sha256(&rules),
             prompt_bytes = ask.prompt.len(),

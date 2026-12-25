@@ -165,6 +165,7 @@ struct Shown {
     plan_tool_bytes: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     planners: Option<ShownPlanners>,
+    asks_once_for: Vec<String>,
     differences_from_current: Differences,
     prompt_bytes: usize,
     sent_prompt_bytes: usize,
@@ -357,6 +358,7 @@ impl Shown {
                 tool.description.len() + tool.input_schema.to_string().len()
             }),
             planners,
+            asks_once_for: ask.asks_once_for,
             differences_from_current: Differences::between(&Catalog::offered().current(), arm),
             prompt_bytes: ask.prompt.len(),
             sent_prompt_bytes: sent_prompt.len(),
@@ -418,6 +420,10 @@ impl Shown {
                 planners.sent_prompt
             ));
         }
+        parts.push(format!(
+            "Tools a first work session is asked for once before done: {}",
+            listed(self.asks_once_for.iter().map(String::as_str))
+        ));
         let Differences {
             changes,
             no_change_names,

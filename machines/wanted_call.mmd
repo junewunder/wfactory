@@ -1,0 +1,9 @@
+stateDiagram-v2
+    [*] --> uncalled
+    uncalled --> called: call
+    uncalled --> asked_for: ask
+    asked_for --> called_once_asked: call
+    asked_for --> left_out: submit_again
+    left_out --> called_once_asked: call
+    called --> [*]
+    called_once_asked --> [*]

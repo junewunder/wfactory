@@ -209,6 +209,7 @@ mod tests {
             worker: None,
             continues: Some(crate::session::SessionRef::of(String::from("earlier"))),
             silent_after: None,
+            asks_once_for: Vec::new(),
         };
         assert!(with_answers(&ask, &[]).continues.is_some());
         let answered = with_answers(&ask, &[heard]);

@@ -199,7 +199,8 @@ cp "$WF_PROMPT_FILE" "{prompts}/$((count + 1))-$role"
 echo '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"'"$tool"'","input":{{}}}}]}}}}'
 says=--report
 if [ "$outcome" = fix ]; then says=--finding; fi
-eval "$WF_SUBMIT --outcome $outcome $says \"\$report\"""#,
+submits() {{ eval "$WF_SUBMIT --outcome $outcome $says \"\$report\""; }}
+submits || submits"#,
             edit = self.at("edit").display(),
             findings = self.at("findings").display(),
             once_found = self.at("once-found").display(),

@@ -163,7 +163,7 @@ fn each_session_after_a_refused_fix_is_told_to_read_the_plans_not_built() {
     }
 }
 
-const EACH_KIND_OF_CHANGE_AT_ONCE: &str = "current+cue-machine-first+model-claude-test-1+no-first-inputs+no-job-build+no-rule-machine-first+no-tool-job";
+const EACH_KIND_OF_CHANGE_AT_ONCE: &str = "current+cue-machine-first+model-claude-test-1+no-ask-before-done+no-first-inputs+no-job-build+no-rule-machine-first+no-tool-job";
 
 struct Landed {
     factory: Factory,

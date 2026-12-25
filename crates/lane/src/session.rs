@@ -63,6 +63,8 @@ pub struct Ask {
     pub continues: Option<SessionRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub silent_after: Option<SignedDuration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks_once_for: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1878,6 +1880,7 @@ mod tests {
             worker: None,
             continues: None,
             silent_after: None,
+            asks_once_for: Vec::new(),
         };
         let prompt = prompt_with_tools_footer("Fix it.", &ask);
         assert!(!prompt.contains("start_job"), "{prompt}");

@@ -193,6 +193,7 @@ fn write_notes(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
             worker: None,
             continues: None,
             silent_after: None,
+            asks_once_for: Vec::new(),
         };
         let candidate = match cx.session_until_settled(&workspace, &ask, 2)? {
             Said::Done { candidate, .. } => candidate,

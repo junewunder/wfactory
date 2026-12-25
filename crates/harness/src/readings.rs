@@ -303,6 +303,7 @@ fn ask(prompt: String, read_first: Vec<Gathered>) -> Ask {
         worker: Some(WorkerChoice::default().read_only()),
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     }
 }
 

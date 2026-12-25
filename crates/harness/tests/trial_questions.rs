@@ -145,7 +145,7 @@ fn a_question_filed_by_a_worker_that_then_claims_done_unchanged_keeps_the_no_cha
     let case = Case::new("development");
     case.records_an_answer();
     case.worker_asks(
-        r#"files_a_question 'Greet whom?' > "$saw.filed"; eval "$WF_SUBMIT --outcome done --report 'nothing to do'"; exit 0"#,
+        r#"files_a_question 'Greet whom?' > "$saw.filed"; for _ in asked taken; do eval "$WF_SUBMIT --outcome done --report 'nothing to do'" && break; done; exit 0"#,
         ":",
     );
     let trial = case.records(&[]);

@@ -19,6 +19,7 @@ const PLAN_FIRST: &str = "plan-first";
 const THREE_PLANS: &str = "three-plans";
 const CHOSEN_TESTS: &str = "chosen-tests";
 const WHOLE_CHECK: &str = "whole-check";
+const NO_ASK_BEFORE_DONE: &str = "no-ask-before-done";
 
 const GUIDE_FORMS: [(&str, Moment); 3] = [
     (UP_FRONT, Moment::UpFront),
@@ -26,7 +27,7 @@ const GUIDE_FORMS: [(&str, Moment); 3] = [
     (EDIT, Moment::Edit),
 ];
 
-pub const FORMS: &str = "no-rule-RULE, no-rules, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL, plan-first, three-plans, chosen-tests, whole-check";
+pub const FORMS: &str = "no-rule-RULE, no-rules, no-job-JOB, no-tool-TOOL, no-first-inputs, up-front-GUIDE, cue-GUIDE, edit-GUIDE, model-MODEL, plan-first, three-plans, chosen-tests, whole-check, no-ask-before-done";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change<'a> {
@@ -40,6 +41,7 @@ pub enum Change<'a> {
     PlanFirst,
     ThreePlans,
     CheckedBy(CheckedBy),
+    WithoutAskBeforeDone,
 }
 
 impl<'a> Change<'a> {
@@ -61,6 +63,9 @@ impl<'a> Change<'a> {
         }
         if written == WHOLE_CHECK {
             return Ok(Change::CheckedBy(CheckedBy::WholeCheck));
+        }
+        if written == NO_ASK_BEFORE_DONE {
+            return Ok(Change::WithoutAskBeforeDone);
         }
         let after = |form: &str| written.strip_prefix(form);
         after(NO_RULE)
@@ -175,6 +180,12 @@ impl<'a> Change<'a> {
                 *arm = arm.checked_by(by);
                 arm.names_its_checks = Some(by);
             }
+            Change::WithoutAskBeforeDone => {
+                if arm.asks_once_for.is_empty() {
+                    return Err("it asks for no tool before done".to_owned());
+                }
+                arm.asks_once_for.clear();
+            }
         }
         Ok(())
     }
@@ -199,6 +210,7 @@ pub fn all_but_models(arm: &Arm) -> Vec<String> {
                 PLAN_FIRST,
                 THREE_PLANS,
                 CHOSEN_TESTS,
+                NO_ASK_BEFORE_DONE,
             ]
             .map(String::from),
         )
@@ -244,6 +256,8 @@ pub fn between(from: &Arm, to: &Arm) -> Vec<String> {
         (to.plan_first.is_some() && from.plan_first.is_none()).then(|| PLAN_FIRST.to_owned());
     let three_plans =
         (to.three_plans.is_some() && from.three_plans.is_none()).then(|| THREE_PLANS.to_owned());
+    let no_ask = (to.asks_once_for.is_empty() && !from.asks_once_for.is_empty())
+        .then(|| NO_ASK_BEFORE_DONE.to_owned());
     let mut written: Vec<String> = rules
         .chain(jobs)
         .chain(tool)
@@ -252,6 +266,7 @@ pub fn between(from: &Arm, to: &Arm) -> Vec<String> {
         .chain(inputs)
         .chain(plan)
         .chain(three_plans)
+        .chain(no_ask)
         .chain(chooses_its_tests.then(|| CHOSEN_TESTS.to_owned()))
         .collect();
     written.sort_unstable();

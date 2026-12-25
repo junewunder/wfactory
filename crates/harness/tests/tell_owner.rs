@@ -40,6 +40,7 @@ fn open_a_session(state_dir: &Path, trial: &str) {
         worker: None,
         continues: None,
         silent_after: None,
+        asks_once_for: Vec::new(),
     };
     rusqlite::Connection::open(state_dir.join("state.db"))
         .unwrap()
