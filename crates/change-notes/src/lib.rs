@@ -1,3 +1,5 @@
+pub mod calls;
+
 use std::path::Path;
 
 use anyhow::{Context, bail};
@@ -27,11 +29,15 @@ pub fn file_name(number: u32, about: &str) -> String {
 }
 
 pub fn number_in(file_name: &str) -> Option<u32> {
+    number_and_subject(file_name).map(|(number, _)| number)
+}
+
+fn number_and_subject(file_name: &str) -> Option<(u32, &str)> {
     let (digits, about) = file_name.strip_suffix(EXTENSION)?.split_once('-')?;
     let named = digits.len() >= DIGITS
         && digits.bytes().all(|byte| byte.is_ascii_digit())
         && !about.is_empty();
-    named.then(|| digits.parse().ok()).flatten()
+    named.then(|| Some((digits.parse().ok()?, about))).flatten()
 }
 
 pub fn files_in(directory: &Path) -> anyhow::Result<Vec<File>> {

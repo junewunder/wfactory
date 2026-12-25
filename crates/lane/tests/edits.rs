@@ -3,10 +3,9 @@
 mod support;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::SignedDuration;
-use lane::{Clock, Cx, Mode, Outcome, Programs, Stop, Wait};
+use lane::{Clock, Cx, Mode, Outcome, Program, Programs, Stop, Wait};
 use machines::unit::State;
 use support::{CRASH, Harness, exited, quiet_crashes};
 use tracker::{Edited, NewQuestion, NewText, On, QuestionRef, Tracker, UnitId};
@@ -16,9 +15,7 @@ const NEW: &str = "Fold it twice.";
 const FOLD: &str = "fold";
 const WHICH_WAY: &str = "which-way";
 
-static DIES: AtomicBool = AtomicBool::new(false);
-
-fn folds_as_the_body_says(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
+fn fold(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<(), Stop> {
     let workspace = cx.workspace()?;
     cx.run(
         &workspace,
@@ -31,9 +28,16 @@ fn folds_as_the_body_says(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outco
             slots: Vec::new(),
         },
     )?;
-    if DIES.swap(false, Ordering::SeqCst) {
-        std::panic::panic_any(CRASH);
-    }
+    Ok(())
+}
+
+fn dies_once_it_has_folded(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
+    fold(cx, unit)?;
+    std::panic::panic_any(CRASH)
+}
+
+fn folds_as_the_body_says(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outcome, Stop> {
+    fold(cx, unit)?;
     let which_way = On::Question(QuestionRef::Name(String::from(WHICH_WAY)));
     cx.wait_on(Wait::on(vec![which_way]))?;
     Ok(Outcome::Finished {
@@ -42,9 +46,13 @@ fn folds_as_the_body_says(cx: &mut Cx<'_>, unit: &tracker::Unit) -> Result<Outco
 }
 
 fn work(harness: &Harness) -> Vec<lane::Settled> {
+    work_with(harness, folds_as_the_body_says)
+}
+
+fn work_with(harness: &Harness, program: Program) -> Vec<lane::Settled> {
     let mut store = harness.store();
     let mut setup = harness.setup(&mut store, &harness.worker);
-    let programs = Programs::new().with("unit", folds_as_the_body_says);
+    let programs = Programs::new().with("unit", program);
     lane::work(&mut setup, &programs, Mode::Once).unwrap()
 }
 
@@ -103,8 +111,10 @@ fn ended_on(settled: &[lane::Settled]) -> &str {
 fn an_attempt_that_is_replayed_after_a_crash_or_a_wait_has_the_text_it_began_with() {
     quiet_crashes();
     let (harness, id) = world();
-    DIES.store(true, Ordering::SeqCst);
-    assert!(catch_unwind(AssertUnwindSafe(|| work(&harness))).is_err());
+    let died = catch_unwind(AssertUnwindSafe(|| {
+        work_with(&harness, dies_once_it_has_folded)
+    }));
+    assert_eq!(died.unwrap_err().downcast_ref(), Some(&CRASH));
     let while_claimed = edit(&harness, id);
     let suspended = work(&harness);
     assert!(

@@ -5,10 +5,12 @@ use anyhow::Context;
 use jiff::Timestamp;
 use lane::{PauseLevel, PlanWithLevel};
 use store::Store;
+use tracker::HeldByLevel;
 
 use super::Factory;
 use crate::commands::open_store_to_show;
 use crate::output::Output;
+use crate::usage::Levels;
 
 impl Factory {
     pub(super) fn usage(
@@ -33,6 +35,25 @@ impl Factory {
         usage.other_plans = shown.collect();
         out.show(&usage)?;
         Ok(ExitCode::SUCCESS)
+    }
+
+    pub(super) fn levels(&self) -> Option<Levels> {
+        let named = self.named_workers.values().map(|worker| worker.plan());
+        let plan = lane::Plan::of_every_worker(std::iter::once(self.worker.plan()).chain(named))?;
+        Some(Levels {
+            plan,
+            usage_file: lane::usage_file()?,
+            pause_below: *self.pause_below,
+        })
+    }
+
+    pub(super) fn held_by_level(
+        &self,
+        store: &Store,
+        now: Timestamp,
+    ) -> anyhow::Result<HeldByLevel> {
+        self.levels()
+            .map_or_else(|| Ok(HeldByLevel::default()), |of| of.held(store, now))
     }
 
     pub(super) fn plans_with_levels(&self, store: &Store) -> anyhow::Result<Vec<PlanWithLevel>> {

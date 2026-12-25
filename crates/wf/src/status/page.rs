@@ -555,6 +555,9 @@ impl<'a> Page<'a> {
 
     fn session(&self, html: &mut Html, session: &SessionLine) {
         html.quiet(&session.without_its_input(self.now()));
+        for line in session.runs_at_lines("") {
+            html.quiet(&line);
+        }
         if let Some(input) = session.last_call.as_ref().and_then(|call| call.input()) {
             self.said(html, input);
         }
@@ -650,6 +653,8 @@ impl<'a> Page<'a> {
             && queue.waiting.is_empty()
             && queue.held_back.is_empty()
             && queue.held_elsewhere.is_empty()
+            && queue.under_their_level.is_empty()
+            && queue.to_land_under_their_level.is_empty()
             && queue.stale.is_empty()
             && queue.exempt.is_empty()
         {
@@ -693,6 +698,18 @@ impl<'a> Page<'a> {
         );
         group(
             html,
+            "Passed over for its pause level",
+            &queue.under_their_level,
+            |html, line| self.under_its_level(html, line),
+        );
+        group(
+            html,
+            "Waits to land, passed over for its pause level",
+            &queue.to_land_under_their_level,
+            |html, line| self.under_its_level(html, line),
+        );
+        group(
+            html,
             "Held elsewhere",
             &queue.held_elsewhere,
             |html, line| {
@@ -726,6 +743,21 @@ impl<'a> Page<'a> {
             self.said(html, &queue.unknown.join("\n"));
         }
         html.markup("</section>\n");
+    }
+
+    fn under_its_level(&self, html: &mut Html, line: &super::queue::UnderLevelLine) {
+        match (line.unit, &line.key) {
+            (Some(unit), _) => {
+                html.markup("<li>");
+                self.unit(html, unit, &line.title);
+                self.said(html, &line.why);
+                html.markup("</li>\n");
+            }
+            (None, key) => {
+                let key = key.as_deref().unwrap_or_default();
+                self.issue(html, key, &line.title, &line.why);
+            }
+        }
     }
 
     fn issue(&self, html: &mut Html, key: &str, title: &str, why: &str) {

@@ -1,4 +1,5 @@
 use std::fmt::Display;
+use std::num::NonZeroU32;
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
@@ -45,9 +46,33 @@ pub struct Unit {
     pub key: Option<String>,
     pub labels: Vec<String>,
     pub priority: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub requeued_at_work: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct QueuePlace {
+    pub priority: i64,
+    pub requeued_at_work: bool,
+}
+
+impl QueuePlace {
+    pub fn at_priority(priority: i64) -> QueuePlace {
+        QueuePlace {
+            priority,
+            requeued_at_work: false,
+        }
+    }
 }
 
 impl Unit {
+    pub fn queue_place(&self) -> QueuePlace {
+        QueuePlace {
+            priority: self.priority,
+            requeued_at_work: self.requeued_at_work,
+        }
+    }
+
     pub fn payload<T: DeserializeOwned>(&self) -> Result<T, PayloadMisfit> {
         serde_path_to_error::deserialize(&self.payload).map_err(|error| PayloadMisfit {
             unit: self.id,
@@ -312,6 +337,8 @@ pub struct Transition {
     pub actor: String,
     pub note: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub was: Option<EarlierText>,
 }
 
@@ -374,6 +401,10 @@ pub enum Wait {
     },
     NothingFits {
         queued: u32,
+    },
+    UnderTheirLevel {
+        queued: u32,
+        why: String,
     },
     RunMoves {
         to: os::Build,
@@ -457,6 +488,10 @@ impl Display for Wait {
             Wait::RunMoves { to } => write!(
                 f,
                 "the run moves to wf build {to}, and this process is of another: what it holds goes on, and the lanes and landers of that wf build take what is left"
+            ),
+            Wait::UnderTheirLevel { queued, why } => write!(
+                f,
+                "{queued} queued units or listed issues are passed over for their pause level: {why}. A lower level (settings set --pause-below, with --unit or --kind) lets them start"
             ),
             Wait::NothingFits { queued } => write!(
                 f,

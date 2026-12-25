@@ -35,8 +35,8 @@ use crate::workspace::Workspace;
 use crate::{Cx, Error, NamedWorkers, Stop};
 use jobs::JobId;
 use tracker::{
-    BeforeAttempt, Cause, DEFAULT_WORKER, Effort, EndedAttempt, QuestionId, SessionSettings,
-    Setting, SettingValue, Tried,
+    BeforeAttempt, Cause, DEFAULT_WORKER, Effort, EndedAttempt, FollowsSettings, ModelAndEffort,
+    QuestionId, SessionSettings, Setting, SettingValue, StartedAt, Stated, Tried,
 };
 
 const SESSION_NEVER_STARTED: &str = "the service manager did not start the job of its session in time, or gave no answer when asked to";
@@ -394,9 +394,37 @@ fn as_set(choice: &WorkerChoice, settings: &SessionSettings) -> WorkerChoice {
     }
 }
 
+fn stated(worker: &dyn Worker, choice: &WorkerChoice, set: &SessionSettings) -> ModelAndEffort {
+    let asked = as_set(choice, set);
+    ModelAndEffort {
+        model: Stated::of(
+            worker.asked_model(&asked),
+            set.model_setting(),
+            choice.model.as_deref(),
+        ),
+        effort: Stated::of(
+            worker.asked_effort(&asked).map(Effort::name),
+            set.effort_setting(),
+            choice.effort.map(Effort::name),
+        ),
+    }
+}
+
+fn follows_a_set_model(worker: &dyn Worker) -> bool {
+    const ANY: &str = "any-model";
+    worker.pinned_model().is_none() && worker.asked_model(&WorkerChoice::model(ANY)) == Some(ANY)
+}
+
+fn follows_a_set_effort(worker: &dyn Worker) -> bool {
+    Effort::ALL
+        .into_iter()
+        .all(|effort| worker.asked_effort(&WorkerChoice::default().effort(effort)) == Some(effort))
+}
+
 #[derive(Clone)]
 pub(crate) enum PickedBy {
     Program,
+    ConversationHeld,
     Settings(Option<Box<Setting>>),
 }
 
@@ -408,9 +436,16 @@ impl PickedBy {
         }
     }
 
+    pub(crate) fn who_held(session: &SessionRef, choice: &WorkerChoice) -> PickedBy {
+        match (&choice.name, session.worker_a_setting_gave_it_to()) {
+            (Some(_), None) => PickedBy::Program,
+            _ => PickedBy::ConversationHeld,
+        }
+    }
+
     fn setting(&self) -> Option<&Setting> {
         match self {
-            PickedBy::Program => None,
+            PickedBy::Program | PickedBy::ConversationHeld => None,
             PickedBy::Settings(setting) => setting.as_deref(),
         }
     }
@@ -446,6 +481,13 @@ impl<'a> Workers<'a> {
 
     fn has(self, name: &str) -> bool {
         name == DEFAULT_WORKER || self.named.contains_key(name)
+    }
+
+    fn names(self) -> Vec<String> {
+        std::iter::once(DEFAULT_WORKER)
+            .chain(self.named.keys().map(String::as_str))
+            .map(str::to_owned)
+            .collect()
     }
 }
 
@@ -1044,8 +1086,16 @@ impl<'a> Cx<'a> {
 
     fn worker_set_for(&self, picked_by: &PickedBy) -> Result<Option<Setting>, Error> {
         match picked_by {
-            PickedBy::Program => Ok(None),
+            PickedBy::Program | PickedBy::ConversationHeld => Ok(None),
             PickedBy::Settings(_) => self.worker_set(),
+        }
+    }
+
+    fn workers_a_setting_may_send_the_next_to(&self, picked_by: &PickedBy) -> Vec<String> {
+        match picked_by {
+            PickedBy::Program => Vec::new(),
+            _ if self.settings.keeps_worker_choice => Vec::new(),
+            PickedBy::Settings(_) | PickedBy::ConversationHeld => self.workers().names(),
         }
     }
 
@@ -1159,9 +1209,9 @@ impl<'a> Cx<'a> {
         let submit_command = self.settings.submit_command.clone();
         let worker_ask = WorkerAsk {
             worker,
-            picked_by: match never_resumed {
-                Some(_) => PickedBy::Program,
-                None => PickedBy::of(&choice),
+            picked_by: match (never_resumed, &ask.continues) {
+                (Some(_), Some(session)) => PickedBy::who_held(session, &choice),
+                _ => PickedBy::of(&choice),
             },
             prompt: &|tools| match tools {
                 true => ask.prompt_as_sent(),
@@ -1525,7 +1575,21 @@ impl<'a> Cx<'a> {
         if worker.pinned_model().is_some() {
             settings = settings.without_model();
         }
-        if settings != tracker::started_with(self.store.sql()?, effect).map_err(Error::from)? {
+        let started_at = StartedAt {
+            worker: name.to_owned(),
+            provider: worker.provider().to_owned(),
+            at: stated(worker, choice, &settings),
+            without_settings: stated(worker, choice, &SessionSettings::default()),
+            follows_settings: FollowsSettings {
+                to_workers: self.workers_a_setting_may_send_the_next_to(&ask.picked_by),
+                model: follows_a_set_model(worker),
+                effort: follows_a_set_effort(worker),
+            },
+        };
+        let conn = self.store.sql()?;
+        if settings != tracker::started_with(conn, effect).map_err(Error::from)?
+            || tracker::started_at(conn, effect).map_err(Error::from)? != Some(started_at.clone())
+        {
             let change = self.store.change().map_err(Error::from)?;
             crate::journal::refuse_unless_live(
                 self.fence,
@@ -1534,6 +1598,7 @@ impl<'a> Cx<'a> {
                 self.attempt,
             )?;
             tracker::keep_started_with(change.sql(), effect, &settings).map_err(Error::from)?;
+            tracker::keep_started_at(change.sql(), effect, &started_at).map_err(Error::from)?;
             change.commit().map_err(Error::from)?;
         }
         Ok(as_set(choice, &settings))

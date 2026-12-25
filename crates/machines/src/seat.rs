@@ -9,6 +9,8 @@ pub enum State {
     DownUntilRetry,
     Retrying,
     DownUntilUp,
+    Restarting,
+    Returning,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, EnumIter, IntoStaticStr)]
@@ -19,6 +21,9 @@ pub enum Event {
     Retry,
     Outlived,
     Up,
+    Restart,
+    Start,
+    Looked,
 }
 
 use Event as E;
@@ -38,6 +43,17 @@ impl Machine for State {
         (S::Retrying, E::Outlived, S::Kept),
         (S::Retrying, E::Up, S::Kept),
         (S::DownUntilUp, E::Up, S::Kept),
+        (S::Kept, E::Restart, S::Restarting),
+        (S::DownUntilRetry, E::Restart, S::Restarting),
+        (S::Retrying, E::Restart, S::Restarting),
+        (S::DownUntilUp, E::Restart, S::Restarting),
+        (S::Restarting, E::Restart, S::Restarting),
+        (S::Returning, E::Restart, S::Restarting),
+        (S::Restarting, E::Start, S::Returning),
+        (S::Restarting, E::BuildUnread, S::DownUntilUp),
+        (S::Returning, E::Looked, S::Kept),
+        (S::Returning, E::DiedFast, S::DownUntilRetry),
+        (S::Returning, E::BuildUnread, S::DownUntilUp),
     ];
 }
 
@@ -49,10 +65,32 @@ mod tests {
     use crate::Machine;
 
     #[test]
-    fn a_seat_whose_build_was_unread_comes_back_only_by_up() {
+    fn a_seat_whose_build_was_unread_comes_back_only_by_up_or_a_restart() {
         for event in Event::iter() {
-            let to = (event == Event::Up).then_some(State::Kept);
+            let to = match event {
+                Event::Up => Some(State::Kept),
+                Event::Restart => Some(State::Restarting),
+                _ => None,
+            };
             assert_eq!(State::DownUntilUp.on(event), to, "{event}");
+        }
+    }
+
+    #[test]
+    fn every_seat_can_be_restarted_and_is_kept_again_only_once_its_new_process_looked() {
+        for state in State::iter() {
+            assert_eq!(state.on(Event::Restart), Some(State::Restarting), "{state}");
+            assert_eq!(
+                state.on(Event::Looked).is_some(),
+                state == State::Returning,
+                "{state}"
+            );
+        }
+        assert_eq!(State::Restarting.on(Event::Start), Some(State::Returning));
+        for state in [State::Restarting, State::Returning] {
+            for event in Event::iter().filter(|event| *event != Event::Looked) {
+                assert_ne!(state.on(event), Some(State::Kept), "{state} on {event}");
+            }
         }
     }
 

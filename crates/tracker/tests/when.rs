@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
 use tracker::{
-    ClaimRules, Foreseen, LaneWaits, NewQuestion, On, Only, QuestionRef, Runs, StopTime, Tracker,
-    UnitId, Up, WaitInput, When,
+    ClaimRules, Foreseen, HandOff, HeldByLevel, LaneWaits, NewQuestion, On, Only, QuestionRef,
+    Runs, StopTime, Tracker, UnitId, Up, WaitInput, When,
 };
 use uuid::Uuid;
 
@@ -465,6 +465,88 @@ fn a_lane_paused_for_usage_claims_nothing_queued_until_its_pause_ends() {
             until: Some(at(NOW + 200))
         }
     );
+}
+
+fn at_levels(units: &[(UnitId, bool)]) -> HeldByLevel {
+    let why = |held: bool| held.then(|| String::from("5% is left, under the level"));
+    HeldByLevel {
+        every_other: why(true),
+        units: units
+            .iter()
+            .map(|(unit, held)| (*unit, why(*held)))
+            .collect(),
+        until: Some(at(NOW + 300)),
+        ..HeldByLevel::default()
+    }
+}
+
+#[test]
+fn a_unit_its_own_level_lets_start_does_not_wait_for_the_lanes_pause_unless_nothing_may_start() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let first = factory.queued("unit");
+    let urgent = factory.queued("unit");
+    factory.lanes(1);
+    let asked = [first, urgent];
+    let mut foreseen = |why: &str, held_by_level: &HeldByLevel| {
+        LaneWaits::new(&mut factory.store)
+            .paused_for_usage("lane-1", at(NOW + 300), why, || at(NOW))
+            .unwrap();
+        let rules = ClaimRules {
+            held_by_level: held_by_level.clone(),
+            ..ClaimRules::default()
+        };
+        let when = factory.when_under(&asked, rules);
+        when.units
+            .into_iter()
+            .map(|unit| unit.foreseen)
+            .collect::<Vec<_>>()
+    };
+    let under_the_level = format!("claude: 5{}8%", tracker::LEFT_UNDER_LEVEL);
+    let levels = at_levels(&[(urgent, false)]);
+    assert_eq!(
+        foreseen(&under_the_level, &levels),
+        [by(330, 330), by(30, 30)]
+    );
+    let both_wait = [by(330, 330), by(360, 360)];
+    let refused = HeldByLevel {
+        paused_at_any_level: true,
+        ..levels.clone()
+    };
+    assert_eq!(foreseen(&under_the_level, &refused), both_wait);
+    assert_eq!(foreseen("the provider is out", &levels), both_wait);
+}
+
+#[test]
+fn a_unit_held_by_its_level_starts_or_lands_once_the_window_resets_though_no_lane_is_paused() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let to_land = factory.queued("unit");
+    let (_, attempt) = factory.claimed("lane-2", NOW);
+    let hand_off = HandOff {
+        commit: String::from("c1"),
+        base: String::from("t0"),
+        checked: serde_json::json!({}),
+        checks: serde_json::json!([]),
+        scope: None,
+    };
+    factory
+        .tracker()
+        .hand_off(to_land, attempt, &hand_off, at(NOW))
+        .unwrap();
+    let held = factory.queued("slow");
+    let free = factory.queued("unit");
+    for _ in 0..5 {
+        factory.finished("slow", 30);
+    }
+    factory.lanes(1);
+    let mut held_by_level = at_levels(&[(to_land, true)]);
+    held_by_level.kinds = [(String::from("slow"), held_by_level.every_other.take())].into();
+    let rules = ClaimRules {
+        held_by_level,
+        ..ClaimRules::default()
+    };
+    let when = factory.when_under(&[to_land, held, free], rules);
+    let foreseen: Vec<_> = when.units.into_iter().map(|unit| unit.foreseen).collect();
+    assert_eq!(foreseen, [by(330, 330), by(330, 330), by(30, 30)]);
 }
 
 #[test]

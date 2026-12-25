@@ -1,0 +1,3 @@
+What it gives: `up` refuses to start lanes, with your reason, when your function gives one.
+Worth it for: factories that cannot run from some shells, such as one with an outdated variable set.
+Shortest call: .refuses_up_when(|| std::env::var_os("OLD_LAMP").map(|_| "Unset OLD_LAMP.".into()))

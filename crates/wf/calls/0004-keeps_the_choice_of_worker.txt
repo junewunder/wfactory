@@ -1,0 +1,3 @@
+What it gives: `settings set --use-worker` is refused with your words, which say how to choose a worker here.
+Worth it for: factories whose program picks workers by a rule, such as another provider for reviews.
+Shortest call: .keeps_the_choice_of_worker("Name the worker in reviewers.toml.")

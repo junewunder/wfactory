@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
+
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::lane_idle::{Event, State};
-use tracker::{Claim, LabelFilter, QueueCap, RunId, Wait};
+use tracker::{Claim, LabelFilter, PassedOverForLevel, QueueCap, RunId, Wait};
 
 use crate::Setup;
 use crate::claim_hold::ClaimHolds;
@@ -23,6 +25,7 @@ pub(crate) enum Idles<'w> {
     },
     Waiting(&'w Wait),
     NothingFits(&'w Wait),
+    UnderTheirLevel(&'w Wait),
     StopsClaiming {
         run: RunId,
         why: &'w str,
@@ -60,6 +63,7 @@ enum Kind {
     OnlyOtherLabels,
     Waiting,
     NothingFits,
+    UnderTheirLevel,
     StopsClaiming,
     FinishesWaits,
     RunMoves,
@@ -92,6 +96,7 @@ impl Idles<'_> {
             Idles::OnlyOtherLabels { .. } => (Kind::OnlyOtherLabels, None),
             Idles::Waiting(wait) => (Kind::Waiting, Some(wait)),
             Idles::NothingFits(wait) => (Kind::NothingFits, Some(wait)),
+            Idles::UnderTheirLevel(wait) => (Kind::UnderTheirLevel, Some(wait)),
             Idles::StopsClaiming { .. } => (Kind::StopsClaiming, None),
             Idles::FinishesWaits => (Kind::FinishesWaits, None),
             Idles::RunMoves(wait) => (Kind::RunMoves, Some(wait)),
@@ -167,6 +172,9 @@ impl Idles<'_> {
             }
             Idles::NothingFits(wait) => {
                 tracing::info!(name: "lane.nothing_fits", holder, idle_ms, waits = %wait, "lane.nothing_fits");
+            }
+            Idles::UnderTheirLevel(wait) => {
+                tracing::info!(name: "lane.under_their_level", holder, idle_ms, waits = %wait, "lane.under_their_level");
             }
             Idles::StopsClaiming { run, why } => tracing::info!(
                 name: "lane.stops_claiming",
@@ -247,6 +255,7 @@ pub(crate) struct IdleLog {
     began: Option<Timestamp>,
     reason: Beat<Reason>,
     ready_elsewhere: Beat<(LabelFilter, u32)>,
+    passed_over_for_level: Beat<Vec<String>>,
 }
 
 impl IdleLog {
@@ -271,6 +280,7 @@ impl IdleLog {
 }
 
 pub(crate) fn idles(setup: &mut Setup<'_>, why: Idles<'_>) {
+    crate::restart::says_it_looked(setup);
     let now = setup.clock.now();
     let log = &mut setup.watched.idle;
     log.took_nothing(now);
@@ -281,6 +291,7 @@ pub(crate) fn idles(setup: &mut Setup<'_>, why: Idles<'_>) {
 }
 
 pub(crate) fn idles_through_a_recorded_pause(setup: &mut Setup<'_>) {
+    crate::restart::says_it_looked(setup);
     let now = setup.clock.now();
     setup.watched.idle.took_nothing(now);
     setup.watched.idle.reason = Beat::default();
@@ -301,6 +312,39 @@ pub(crate) fn ready_under_other_labels(setup: &mut Setup<'_>, ready: u32) {
             labels = %labels,
             ready,
             "lane.ready_under_other_labels"
+        );
+    }
+}
+
+pub(crate) fn by_name(passed_over: Vec<PassedOverForLevel>) -> BTreeMap<String, String> {
+    passed_over
+        .into_iter()
+        .map(|passed| (format!("unit {}", passed.unit), passed.why))
+        .collect()
+}
+
+pub(crate) fn passed_over_for_level(setup: &mut Setup<'_>, passed_over: &BTreeMap<String, String>) {
+    let now = setup.clock.now();
+    let every: Vec<String> = passed_over.keys().cloned().collect();
+    let beat = &mut setup.watched.idle.passed_over_for_level;
+    if every.is_empty() {
+        *beat = Beat::default();
+        return;
+    }
+    if !beat.is_due(every, now) {
+        return;
+    }
+    let mut by_why: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (name, why) in passed_over {
+        by_why.entry(why).or_default().push(name);
+    }
+    for (why, names) in by_why {
+        tracing::info!(
+            name: "lane.passed_over_for_level",
+            holder = setup.settings.holder,
+            passed_over = names.join(", "),
+            why,
+            "lane.passed_over_for_level"
         );
     }
 }

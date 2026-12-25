@@ -614,6 +614,7 @@ fn a_grant_not_given_a_missing_program_and_an_unknown_kind_refuse_a_plan_at_once
     let needs_a_program = Factory::new("f")
         .env("PATH", "/no-worker-here")
         .requires("fake-worker");
+    let too_soon = (night.clock.now() + AN_HOUR / 2).to_string();
     for (words, says) in [
         (
             &["up", "--lanes", "1"][..],
@@ -621,6 +622,10 @@ fn a_grant_not_given_a_missing_program_and_an_unknown_kind_refuse_a_plan_at_once
         ),
         (&["resize", "1", "2", "0"], "at least one lane"),
         (&["machine", "set", "memory_reserve", "lots"], "lots"),
+        (
+            &["machine", "set", "slots.heavy", "1", "--until", &too_soon],
+            "is not later than",
+        ),
         (
             &[
                 "goal-lane",
@@ -673,6 +678,21 @@ fn a_grant_not_given_a_missing_program_and_an_unknown_kind_refuse_a_plan_at_once
     assert!(refused.contains("names no kind of lane"), "{refused}");
     assert!(night.os.timers().is_empty());
     assert_eq!(night.list(), "no command is planned");
+}
+
+#[test]
+fn a_planned_limit_for_a_while_is_judged_from_the_time_it_is_planned_for() {
+    let night = Night::new();
+    let later = (night.clock.now() + AN_HOUR * 2).to_string();
+    let in_between = (night.clock.now() + AN_HOUR / 2)
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime("%H:%M")
+        .to_string();
+    for until in ["10m", &in_between, &later] {
+        let set = ["machine", "set", "slots.heavy", "1", "--until", until];
+        night.plan(&[&["1h", "--"], &set[..]].concat()).unwrap();
+    }
+    assert_eq!(night.os.timers().len(), 3);
 }
 
 #[test]
@@ -1314,6 +1334,9 @@ fn exempt_unexempt_and_prioritize_take_an_issue_with_no_unit_and_refuse_what_no_
             .contains("unit 5 is there then")
     );
 
+    assert_eq!(plan(&["park", "o/r#7", "--for", "12h"]).unwrap(), "");
+    assert!(plan(&["unpark", "o/r#7"]).unwrap().contains("not parked"));
+
     let now = night.clock.now();
     let mut store = crate::commands::open_store(&night.state_dir(), now).unwrap();
     let owner = Acting::new("owner", "it cannot wait").unwrap();
@@ -1327,7 +1350,11 @@ fn exempt_unexempt_and_prioritize_take_an_issue_with_no_unit_and_refuse_what_no_
         kind: "unit",
         ..tracker::NewUnit::default()
     };
+    tracker.park_issue(&key, None, now).unwrap();
+    assert_eq!(plan(&["unpark", "o/r#7"]).unwrap(), "");
     let unit = tracker.ensure_outside(&key, &new, now).unwrap().id();
+    let refused = plan(&["park", "o/r#7", "--for", "12h"]).unwrap_err();
+    assert!(refused.contains("without --for"), "{refused}");
     let claim = tracker.claim("lane-1", AN_HOUR, now).unwrap().unwrap();
     tracker.finish(unit, claim.attempt, "done", now).unwrap();
     for name in ["o/r#7", "1"] {

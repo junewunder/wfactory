@@ -46,6 +46,7 @@ pub use planned::WentWrong;
 
 #[cfg(test)]
 pub use queue::HeldSeen;
+pub(crate) use queue::said_of_parked;
 pub use queue::{InLine, Listed, Queue, QueueSeen, RunsDry, held_in_log, queue};
 
 pub use sessions::{SessionLine, sessions};
@@ -59,6 +60,7 @@ pub struct AskedLine {
     pub asked_at: Timestamp,
     pub waiting: u32,
     pub above: Vec<Above>,
+    pub options: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub takes_default: Option<TakesDefault>,
     #[serde(skip)]
@@ -845,10 +847,12 @@ impl Status {
         let run = self.run.as_ref()?;
         let lanes = self.lanes_that_claim(run);
         let dry = self.queue.runs_dry.filter(|_| lanes > 0)?;
+        let labels = run.labels();
         Some(WorkForLanes {
             dry,
             lanes,
-            labels: run.labels(),
+            passed_over: self.queue.passed_over_under(&labels),
+            labels,
         })
     }
 
@@ -957,6 +961,7 @@ impl Status {
 struct WorkForLanes {
     dry: RunsDry,
     lanes: usize,
+    passed_over: usize,
     labels: tracker::LabelFilter,
 }
 
@@ -971,6 +976,13 @@ impl WorkForLanes {
             work
         } else {
             format!("{work} under the labels this run takes ({})", self.labels)
+        }
+    }
+
+    fn and_passed_over(&self) -> String {
+        match self.passed_over {
+            0 => String::new(),
+            n => format!(" and {n} passed over for their pause level"),
         }
     }
 
@@ -1351,6 +1363,7 @@ impl Render for Status {
             text.push_str(&format!("  {}{}\n", line.lane, line.does()));
             for session in self.sessions_of(line) {
                 text.push_str(&format!("    {}\n", session.says(self.evidence.now)));
+                session.add_runs_at(&mut text, "      ");
             }
         }
         if !self.goal_lanes.is_empty() {
@@ -1371,6 +1384,7 @@ impl Render for Status {
                 ));
                 for session in self.sessions_of(line) {
                     text.push_str(&format!("    {}\n", session.says(self.evidence.now)));
+                    session.add_runs_at(&mut text, "      ");
                 }
             }
         }
@@ -1381,6 +1395,7 @@ impl Render for Status {
                 session.attempt,
                 session.says(self.evidence.now)
             ));
+            session.add_runs_at(&mut text, "    ");
         }
         crate::awake::human(&self.may_sleep, &mut text);
         for turn in &self.turns {
@@ -1591,6 +1606,11 @@ fn needs_the_owner(
                 asked_at: question.created_at,
                 waiting: graph.count_above(blocker),
                 above: graph.above(blocker),
+                options: question
+                    .options
+                    .iter()
+                    .map(|option| option.key.clone())
+                    .collect(),
                 takes_default: question.takes_default.clone(),
                 full: question,
             }
@@ -2452,6 +2472,10 @@ pub fn parse_news_since(text: &str) -> Result<Since, String> {
 
 pub fn parse_filed_since(text: &str) -> Result<Since, String> {
     parse_past(text, "list the issues filed since")
+}
+
+pub fn parse_ended_since(text: &str) -> Result<Since, String> {
+    parse_past(text, "list the units that ended since")
 }
 
 fn parse_past(text: &str, to: &str) -> Result<Since, String> {

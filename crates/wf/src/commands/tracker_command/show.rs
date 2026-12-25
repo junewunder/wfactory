@@ -1,11 +1,12 @@
 use serde::Serialize;
 use tracker::{
-    Candidate, Child, Need, Parent, ToldMessage, Tracker, Transition, Unit, UnitId,
+    AttemptsLeft, Candidate, Child, Need, Parent, ToldMessage, Tracker, Transition, Unit, UnitId,
     Waiting as UnitWait,
 };
 
 use super::history::history;
 use super::needs::need_line;
+use super::sessions::SessionRan;
 use super::tell::told_line;
 use super::units::{child_line, describe, labels_cell};
 use crate::commands::{Call, open_store};
@@ -16,10 +17,16 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
     let now = call.now;
     let mut store = open_store(call.state_dir, now)?;
     let last_attempt = lane::last_attempt_steps(store.sql()?, id)?;
+    let sessions = lane::sessions_ran(store.sql()?, call.state_dir, id)?
+        .into_iter()
+        .map(SessionRan::from)
+        .collect();
+    let (unit, transitions) = Tracker::new(&mut store).show(id)?;
+    let attempts = AttemptsLeft::of(store.sql()?, &unit, call.factory.max_attempts)?;
     let tracker = Tracker::new(&mut store);
-    let (unit, transitions) = tracker.show(id)?;
     let shown = Shown {
         unit,
+        attempts,
         needs: tracker.needs(id, now)?,
         waiting: tracker.wait_of(id, now)?,
         parent: tracker.parent_of(id)?,
@@ -32,6 +39,7 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
         transitions,
         candidates: tracker.candidates(id)?,
         last_attempt,
+        sessions,
     };
     call.out.show(&shown)
 }
@@ -39,6 +47,8 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
 #[derive(Debug, Serialize)]
 struct Shown {
     unit: Unit,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempts: Option<AttemptsLeft>,
     needs: Vec<Need>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<UnitWait>,
@@ -60,6 +70,8 @@ struct Shown {
     candidates: Vec<Candidate>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     last_attempt: Vec<lane::AttemptStep>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sessions: Vec<SessionRan>,
 }
 
 fn candidate_line(candidate: &Candidate) -> String {
@@ -120,6 +132,9 @@ impl Render for Shown {
             format!("priority: {}", self.unit.priority),
             format!("labels: {}", labels_cell(&self.unit)),
         ];
+        if let Some(attempts) = &self.attempts {
+            lines.push(format!("attempts left: {attempts}"));
+        }
         if let Some(key) = &self.unit.key {
             lines.push(format!("key: {key}"));
         }
@@ -169,6 +184,11 @@ impl Render for Shown {
             lines.push(String::new());
             lines.push(format!("last attempt ({}):", self.unit.attempt));
             lines.extend(self.last_attempt.iter().map(|step| format!("  {step}")));
+        }
+        if !self.sessions.is_empty() {
+            lines.push(String::new());
+            lines.push(String::from("sessions:"));
+            lines.extend(self.sessions.iter().flat_map(SessionRan::lines));
         }
         lines.push(String::new());
         lines.push(history(&self.transitions));

@@ -21,7 +21,7 @@ pub struct Asked {
     pub all: bool,
 }
 
-fn kind_name(kind: StepKind) -> &'static str {
+pub(crate) fn kind_name(kind: StepKind) -> &'static str {
     match kind {
         StepKind::Session => "session",
         StepKind::Review => "review",

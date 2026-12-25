@@ -65,7 +65,7 @@ impl Display for NotTaken {
                 State::ReadyToLand | State::Landing | State::Recalling => {
                     write!(f, "it is {state}: its work is done and the lander has it")
                 }
-                State::Parking | State::Dropping => {
+                State::Parking | State::Dropping | State::Requeueing => {
                     write!(
                         f,
                         "it is {state}: its attempt was called off and is being stopped"
@@ -131,6 +131,7 @@ impl Tracker<'_> {
             }
             state @ (State::Parking
             | State::Dropping
+            | State::Requeueing
             | State::ReadyToLand
             | State::Landing
             | State::Recalling

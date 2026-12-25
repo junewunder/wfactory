@@ -184,6 +184,11 @@ enum AtTake {
     SetAside,
 }
 
+fn is_parked(store: &store::Store, key: &str, now: Timestamp) -> Result<bool, tracker::Error> {
+    let parked = tracker::parked_issues(store.sql()?, now)?;
+    Ok(parked.iter().any(|issue| issue.key == key))
+}
+
 fn settle_at_take(
     take: &mut Take<'_>,
     candidate: &Outside,
@@ -688,9 +693,12 @@ impl Issues {
                 }
                 Some(unit)
             }
+            None if !take.by_key() && is_parked(take.store, key, take.now)? => return Ok(None),
             None => None,
         };
-        if !take.may_claim(existing.as_ref().map(|unit| unit.id)) {
+        if !take.may_claim(existing.as_ref().map(|unit| unit.id))
+            || take.is_under_its_level(key, existing.as_ref(), &candidate.kind)
+        {
             return Ok(None);
         }
         if let Some(queue) = queue

@@ -3,9 +3,9 @@ use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{
-    FOUND_ROOM_EVENT, HeldForACheck, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, MARGIN_FLOOR,
-    PlaceFor, Promise, REFUSED_EVENT, RETURNS_HELD, Room, Slot, WAIT_HEARD_WITHIN,
-    WAITS_FOR_ROOM_EVENT, bytes_in_words,
+    EndsByItself, FOUND_ROOM_EVENT, HeldForACheck, LAUNCHED_EVENT, LEFT_WITHOUT_ROOM_EVENT, Limit,
+    MARGIN_FLOOR, PlaceFor, Promise, REFUSED_EVENT, RETURNS_HELD, Room, Slot, WAIT_HEARD_WITHIN,
+    WAITS_FOR_ROOM_EVENT, bytes_in_words, until_then_in_words,
 };
 use os::{ADMISSION_DIR_ENV, Admits, Cores, JobName, Memory, Processes, ProcessesUnread};
 use serde::Serialize;
@@ -307,6 +307,8 @@ pub struct RoomShown {
     disk: jobs::DiskSpace,
     available: Memory,
     reserve: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reserve_ends: Option<EndsByItself>,
     promised: Vec<Promise>,
     held_for_others: u64,
     margin: u64,
@@ -334,6 +336,8 @@ pub struct RoomShown {
 struct SlotShown {
     #[serde(flatten)]
     slot: Slot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capacity_ends: Option<EndsByItself>,
     in_line: usize,
 }
 
@@ -356,6 +360,9 @@ impl RoomShown {
             .iter()
             .map(|slot| SlotShown {
                 slot: slot.clone(),
+                capacity_ends: room
+                    .ends_by_itself(&Limit::Slot(slot.name.clone()))
+                    .cloned(),
                 in_line: room.waiting_for(&slot.name).len(),
             })
             .collect();
@@ -367,6 +374,7 @@ impl RoomShown {
             margin_line: margin_in_words(&room),
             left: room.left_beside_what_checks_wait_for(),
             held_for_merge_checks: room.memory_held_for_checks(),
+            reserve_ends: room.ends_by_itself(&Limit::MemoryReserve).cloned(),
             disk: room.disk,
             available: room.available,
             reserve: room.reserve,
@@ -499,13 +507,38 @@ fn places_in_words(places: &[PlaceFor]) -> String {
         .join(", ")
 }
 
+fn with_its_end(
+    value: String,
+    ends: Option<&EndsByItself>,
+    now: Timestamp,
+    in_words: impl Fn(Option<u64>) -> String,
+) -> String {
+    match ends {
+        Some(ends) => format!(
+            "{value} {}",
+            until_then_in_words(ends.until, now, &in_words(ends.then))
+        ),
+        None => value,
+    }
+}
+
+fn capacity_in_words(capacity: Option<u64>) -> String {
+    capacity.map_or_else(|| String::from("unset, admits all"), |c| c.to_string())
+}
+
 impl Render for RoomShown {
     fn human(&self) -> String {
+        let reserve = |reserve: Option<u64>| bytes_in_words(reserve.unwrap_or_default());
         let mut lines = vec![
             format!("available: {}", memory_in_words(&self.available)),
             format!(
                 "kept back for the rest of the machine: {}",
-                bytes_in_words(self.reserve)
+                with_its_end(
+                    bytes_in_words(self.reserve),
+                    self.reserve_ends.as_ref(),
+                    self.now,
+                    reserve
+                )
             ),
         ];
         if let Some(dir) = &self.admits_apart_in {
@@ -645,7 +678,12 @@ impl Render for RoomShown {
                 String::from("TAKEN BY"),
                 String::from("IN LINE"),
             ]];
-            for SlotShown { slot, in_line } in &self.slots {
+            for SlotShown {
+                slot,
+                capacity_ends,
+                in_line,
+            } in &self.slots
+            {
                 let holders: Vec<String> = slot
                     .held_by
                     .iter()
@@ -656,8 +694,12 @@ impl Render for RoomShown {
                     .collect();
                 rows.push([
                     slot.name.clone(),
-                    slot.capacity
-                        .map_or_else(|| String::from("unset, admits all"), |c| c.to_string()),
+                    with_its_end(
+                        capacity_in_words(slot.capacity.map(u64::from)),
+                        capacity_ends.as_ref(),
+                        self.now,
+                        capacity_in_words,
+                    ),
                     if holders.is_empty() {
                         String::from("-")
                     } else {
@@ -733,6 +775,7 @@ mod tests {
             }],
             line: Vec::new(),
             unseen: None,
+            end_by_themselves: Vec::new(),
         };
         let not_asked = || -> BTreeMap<String, String> { panic!("no other factory's job runs") };
         assert!(named_elsewhere(&room(vec![job("wf-1-4")]), "wf-1-", Some(not_asked)).is_empty());
@@ -866,6 +909,7 @@ mod tests {
                 in_line_for_heavy("4242-1800000000000-0", now - SignedDuration::from_mins(12)),
             ],
             unseen: None,
+            end_by_themselves: Vec::new(),
         };
         let cores = Cores::Known {
             count: 24,
@@ -959,6 +1003,7 @@ gpu    unset, admits all  -         0"#
                 ..in_line_for_heavy("77-1799999000000-0", since)
             }],
             unseen: None,
+            end_by_themselves: Vec::new(),
         };
         let shown = RoomShown::new(
             room,
@@ -1013,6 +1058,7 @@ gpu    unset, admits all  -         0"#
             slots: Vec::new(),
             line: Vec::new(),
             unseen: None,
+            end_by_themselves: Vec::new(),
         };
         let cores = Cores::Known {
             count: 24,
@@ -1066,6 +1112,7 @@ gpu    unset, admits all  -         0"#
             slots: Vec::new(),
             line: Vec::new(),
             unseen: None,
+            end_by_themselves: Vec::new(),
         }
         .holding_only_the_largest_returns();
         let cores = Cores::Known {
@@ -1153,6 +1200,7 @@ gpu    unset, admits all  -         0"#
                 }],
                 line,
                 unseen: unseen.map(str::to_owned),
+                end_by_themselves: Vec::new(),
             };
             let cores = Cores::Unknown {
                 why: String::from("made up"),
@@ -1296,6 +1344,7 @@ gpu    unset, admits all  -         0"#
             slots: Vec::new(),
             line: Vec::new(),
             unseen: None,
+            end_by_themselves: Vec::new(),
         };
         let cores = Cores::Unknown {
             why: String::from("made up"),

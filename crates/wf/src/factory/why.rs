@@ -6,7 +6,7 @@ use lane::{IssueQueue, IssueRef, LaneKind, Settings, Setup};
 use machines::unit::State;
 use os::Os;
 use store::Store;
-use tracker::{LabelFilter, Needed, On, QueueCap, Run, Runs, Tracker, Unit, UnitId};
+use tracker::{LabelFilter, Needed, On, QueueCap, QueuePlace, Run, Runs, Tracker, Unit, UnitId};
 
 use super::{Factory, SystemClock};
 use crate::commands::open_store_to_show;
@@ -37,7 +37,7 @@ struct Seat {
 struct Thing {
     unit: Option<Unit>,
     issue: Option<IssueRef>,
-    priority: i64,
+    place: QueuePlace,
     asked: String,
 }
 
@@ -116,7 +116,7 @@ fn over_or_in_hand(tracker: &Tracker<'_>, unit: &Unit) -> anyhow::Result<Option<
             format!("unit {id} is dropped{}", last_note(tracker, id)?),
             "someone adds it again as a new unit",
         ),
-        State::Claimed | State::Parking | State::Dropping => Held::new(
+        State::Claimed | State::Parking | State::Dropping | State::Requeueing => Held::new(
             Reason::Taken,
             Lasts::WhileOthersWork,
             format!(
@@ -313,7 +313,7 @@ fn not_in_its_listing(
         return None;
     }
     if !listing.complete {
-        if lane::is_read_past_the_listing(thing.priority) {
+        if lane::is_read_past_the_listing(thing.place) {
             return None;
         }
         return Some(Held::new(
@@ -335,6 +335,24 @@ fn not_in_its_listing(
         ),
         format!("it is open with the label, which {approve} gives it, and GitHub is listed again"),
     ))
+}
+
+fn parked_here(tracker: &Tracker<'_>, key: &str, now: Timestamp) -> anyhow::Result<Option<Held>> {
+    let mut all = tracker.parked_issues(now)?.into_iter();
+    Ok(all.find(|parked| parked.key == key).map(|parked| {
+        Held::new(
+            Reason::Parked,
+            parked.until.map_or(Lasts::UntilSomeoneActs, Lasts::Until),
+            format!("it is {}", crate::status::said_of_parked(&parked)),
+            match parked.until {
+                Some(until) => format!(
+                    "it is {}, or `tracker unpark {key}` before that",
+                    minute(until)
+                ),
+                None => format!("`tracker unpark {key}` gives it back to the lanes"),
+            },
+        )
+    }))
 }
 
 fn held_by_the_factorys_look(state_dir: &Path, key: &str) -> anyhow::Result<Vec<Held>> {
@@ -700,18 +718,18 @@ impl Factory {
             (Some(at), _) => format!("{}#{}", at.repo, at.number),
             (None, _) => which.to_string(),
         };
-        let priority = match (&unit, &issue) {
-            (Some(unit), _) => unit.priority,
-            (None, Some(at)) => lane::priorities_in_line(store, &at.repo)?
+        let place = match (&unit, &issue) {
+            (Some(unit), _) => unit.queue_place(),
+            (None, Some(at)) => lane::places_in_line(store, &at.repo)?
                 .get(&at.number)
                 .copied()
                 .unwrap_or_default(),
-            (None, None) => 0,
+            (None, None) => QueuePlace::default(),
         };
         Ok(Thing {
             unit,
             issue,
-            priority,
+            place,
             asked,
         })
     }
@@ -854,6 +872,9 @@ impl Factory {
             held.extend(held_by_the_factorys_look(asking.state_dir, &at.key())?);
         }
         if let Some(key) = thing.key() {
+            if unit.is_none() {
+                held.extend(parked_here(&Tracker::new(store), &key, now)?);
+            }
             held.extend(held_elsewhere(asking.seen, &key));
         }
         held.extend(run.is_none().then(no_run));
@@ -976,7 +997,7 @@ fn read_past_the_listing(thing: &Thing, taking: &Taking) -> Vec<String> {
     let Some(at) = thing
         .issue
         .as_ref()
-        .filter(|_| taking.only_from_listings && lane::is_read_past_the_listing(thing.priority))
+        .filter(|_| taking.only_from_listings && lane::is_read_past_the_listing(thing.place))
     else {
         return Vec::new();
     };
@@ -986,10 +1007,14 @@ fn read_past_the_listing(thing: &Thing, taking: &Taking) -> Vec<String> {
     });
     past.map(|listed| {
         format!(
-            "it is not among the oldest {} open issues labelled {}, but lanes read it by itself for its priority, {}; whether it is open with that label is not known here, and no lane takes it unless it is",
+            "it is not among the oldest {} open issues labelled {}, but lanes read it by itself {}; whether it is open with that label is not known here, and no lane takes it unless it is",
             listed.listing.issues.len(),
             listed.label,
-            thing.priority
+            if thing.place.requeued_at_work {
+                String::from("since it was requeued while a lane worked on it")
+            } else {
+                format!("for its priority, {}", thing.place.priority)
+            }
         )
     })
     .collect()

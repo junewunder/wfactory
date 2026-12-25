@@ -186,6 +186,7 @@ fn part_at(piece: &Piece<'_>) -> Part {
         | UnitState::Claimed
         | UnitState::Parking
         | UnitState::Dropping
+        | UnitState::Requeueing
         | UnitState::Landing
         | UnitState::Recalling => piece
             .waited_for()

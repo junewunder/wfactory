@@ -4,6 +4,7 @@ mod approach;
 mod arm;
 mod carried;
 mod chosen_tests;
+mod compiled_dependencies;
 mod corrections;
 mod culprit;
 mod defect_reports;
@@ -32,6 +33,7 @@ mod model_changes;
 mod no_change;
 mod observed;
 mod offered;
+mod over_budget;
 mod overlap;
 mod passing_faults;
 mod plan_first;
@@ -195,7 +197,7 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander_sorts_by_tests(red_base::failed_tests()?, stack_named_tests())
         .stack_lander_toolchain(&["rustc", "-vV"])
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
-    Ok(parts(factory))
+    Ok(parts(compiled_dependencies::register(factory)))
 }
 
 struct Keeping;
@@ -225,6 +227,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = cost::register(factory);
     factory = carried::register(factory);
     factory = flaky_tests::register(factory);
+    factory = over_budget::register(factory);
     factory = overlap::register(factory);
     factory = propose::register(factory);
     factory = readiness_command::register(factory);

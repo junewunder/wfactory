@@ -135,6 +135,16 @@ pub(crate) fn give_kept_priority(
     Ok((given > 0).then_some(priority))
 }
 
+pub(crate) fn unit_under(conn: &Connection, key: &str) -> Result<Option<UnitId>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM unit WHERE key = ?1 AND state != ?2 ORDER BY id DESC LIMIT 1",
+            params![key, unit::State::Dropped.to_string()],
+            |row| row.get(0).map(UnitId),
+        )
+        .optional()?)
+}
+
 fn above_all_that_waits(
     conn: &Connection,
     of_unit: Option<UnitId>,
@@ -273,15 +283,7 @@ impl Tracker<'_> {
     ) -> Result<Prioritized, Error> {
         let acting = self.acting.clone();
         let mut change = self.begin()?;
-        let unit = change
-            .sql()
-            .query_row(
-                "SELECT id FROM unit WHERE key = ?1 AND state != ?2 ORDER BY id DESC LIMIT 1",
-                params![key, unit::State::Dropped.to_string()],
-                |row| row.get(0).map(UnitId),
-            )
-            .optional()?;
-        if let Some(id) = unit {
+        if let Some(id) = unit_under(change.sql(), key)? {
             drop(change);
             let unit = self.prioritize_unit(id, new, now)?;
             return Ok(Prioritized::Unit(Box::new(unit)));

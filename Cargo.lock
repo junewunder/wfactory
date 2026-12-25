@@ -853,6 +853,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "jiff",
  "jobs",
  "logdb",
  "os",
@@ -865,6 +866,8 @@ dependencies = [
  "test-services",
  "toml",
  "tracing",
+ "tracker",
+ "uuid",
  "wf",
 ]
 

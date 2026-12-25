@@ -32,7 +32,7 @@ fn foreseen(
     factory: &FactoryKnows<'_>,
     now: Timestamp,
 ) -> anyhow::Result<WhenShown> {
-    let rules = claim_rules(store, factory)?;
+    let rules = claim_rules(store, factory, now)?;
     let asked = match asked {
         Asked::Units(ids) => {
             let mut once = Vec::new();
@@ -53,7 +53,11 @@ fn foreseen(
     Ok(WhenShown(Tracker::new(store).when(&asked, &rules, now)?))
 }
 
-fn claim_rules(store: &mut Store, factory: &FactoryKnows<'_>) -> anyhow::Result<ClaimRules> {
+fn claim_rules(
+    store: &mut Store,
+    factory: &FactoryKnows<'_>,
+    now: Timestamp,
+) -> anyhow::Result<ClaimRules> {
     let none = BTreeMap::new();
     let expects = factory.expects.unwrap_or(&none);
     let mut expected = BTreeMap::new();
@@ -73,7 +77,13 @@ fn claim_rules(store: &mut Store, factory: &FactoryKnows<'_>) -> anyhow::Result<
             }
         }
     }
+    let held_by_level = factory
+        .levels
+        .map(|of| of.held(store, now))
+        .transpose()?
+        .unwrap_or_default();
     Ok(ClaimRules {
+        held_by_level,
         held_back: crate::issue_needs::held_back(&crate::issue_needs::issue_waits(
             store.state_dir(),
         )?),
@@ -144,7 +154,7 @@ impl WhenShown {
                 state: State::Recalling,
             } => String::from("no time: it is being recalled"),
             Foreseen::AtRest {
-                state: State::Parking | State::Dropping,
+                state: State::Parking | State::Dropping | State::Requeueing,
             } => String::from("no time: its attempt was called off and is being stopped"),
             Foreseen::AtRest { state } => {
                 format!("no time: it is {state}, and waits on the owner to put it back")
@@ -204,7 +214,7 @@ mod tests {
     use store::Store;
     use tracker::{Runs, Tracker, Up};
 
-    use super::{Asked, WhenShown, foreseen, local};
+    use super::{Asked, WhenShown, claim_rules, foreseen, local};
     use crate::commands::FactoryKnows;
     use crate::output::Render;
 
@@ -275,5 +285,51 @@ mod tests {
         let shown = asked(&mut store, &unit, &reviews).human();
         assert_eq!(shown.lines().count(), 1, "{shown}");
         assert!(shown.contains("takes its kind and labels"), "{shown}");
+    }
+
+    #[test]
+    fn the_levels_of_the_plan_reach_the_estimate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store =
+            Store::open(&dir.path().join("state.db"), uuid::Uuid::from_u128(1)).unwrap();
+        let slow = Tracker::new(&mut store)
+            .add("next", "", "slow", at(0))
+            .unwrap();
+        let levels = crate::usage::Levels {
+            plan: lane::Plan::Claude,
+            usage_file: dir.path().join("usage.json"),
+            pause_below: 8,
+        };
+        let window = lane::Window {
+            used_percent: 80,
+            resets_at: at(1200),
+            refused: false,
+        };
+        let limits = lane::RateLimits {
+            five_hour: Some(window),
+            seven_day: None,
+        };
+        let now = at(1000);
+        lane::take_reading(levels.plan, &levels.usage_file, &limits, now, now).unwrap();
+        let level = tracker::NewSetting {
+            worker: None,
+            value: tracker::SettingValue::PauseBelow {
+                percent: 50,
+                provider: None,
+            },
+        };
+        Runs::new(&mut store)
+            .acting(&tracker::Acting::new("overseer-1", "a made-up reason").unwrap())
+            .set(tracker::SetFor::Kind("slow"), &[level], now)
+            .unwrap();
+        let factory = FactoryKnows {
+            levels: Some(&levels),
+            ..FactoryKnows::default()
+        };
+        let held = claim_rules(&mut store, &factory, now)
+            .unwrap()
+            .held_by_level;
+        assert_eq!(held.held_until(slow, "slow"), Some(at(1200)));
+        assert_eq!(held.held_until(slow, "unit"), None);
     }
 }

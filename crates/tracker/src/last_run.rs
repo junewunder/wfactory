@@ -126,6 +126,7 @@ fn as_a_last_run(conn: &Connection, id: RunId, store: &ThisStore) -> Result<Last
                 .as_ref()
                 .map_or(ran.grace, |with| SignedDuration::from_millis(with.grace_ms)),
             stack_lander: ran.stack_lander && ran_here,
+            restarts: Default::default(),
             goal_lanes: Vec::new(),
             ..ran
         },

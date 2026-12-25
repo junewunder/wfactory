@@ -1276,7 +1276,7 @@ impl StackLander {
 
     fn remove_ignored_files_if(&self, may_be_past_the_bound: bool) {
         if let Err(why) = self.remove_ignored_files(may_be_past_the_bound) {
-            tracing::warn!(name: "stack_lander.ignored_files_not_removed", why = %why, "stack_lander.ignored_files_not_removed");
+            tracing::warn!(name: "stack_lander.ignored_files_not_removed", tree = self.tree_name, why = %why, "stack_lander.ignored_files_not_removed");
         }
     }
 
@@ -1292,9 +1292,9 @@ impl StackLander {
             return Ok(());
         }
         let removed = ignored.remove();
-        tracing::info!(name: "stack_lander.removed_ignored_files", bytes_freed = removed.bytes_freed, low_on_disk, most_ignored_bytes = self.most_ignored_bytes, "stack_lander.removed_ignored_files");
+        tracing::info!(name: "stack_lander.removed_ignored_files", tree = self.tree_name, bytes_freed = removed.bytes_freed, low_on_disk, most_ignored_bytes = self.most_ignored_bytes, "stack_lander.removed_ignored_files");
         if let Some(why) = removed.failed {
-            tracing::warn!(name: "stack_lander.ignored_files_not_removed", why, "stack_lander.ignored_files_not_removed");
+            tracing::warn!(name: "stack_lander.ignored_files_not_removed", tree = self.tree_name, why, "stack_lander.ignored_files_not_removed");
         }
         Ok(())
     }

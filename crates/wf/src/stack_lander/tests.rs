@@ -19,7 +19,7 @@ use machines::job::State;
 use os::{End, How, Memory, Observed};
 use store::Store;
 use test_services::{AnotherLooksFirst, Scripted};
-use tracker::{RunId, Runs, Up};
+use tracker::{RunId, Runs, STACK_LANDER_ACTOR, STACK_LANDER_SEAT, Up};
 use uuid::Uuid;
 
 use super::{
@@ -943,6 +943,38 @@ fn a_run_told_during_a_gate_to_stop_merging_lets_it_finish_and_no_other_start() 
     );
 }
 
+fn restart(store: &mut Store) {
+    let mut runs = Runs::new(store);
+    let run = runs.open_run().unwrap().unwrap().id;
+    let stack_lander = BTreeMap::from([(STACK_LANDER_SEAT, String::from(STACK_LANDER_ACTOR))]);
+    runs.restart(run, &stack_lander, now()).unwrap();
+}
+
+#[test]
+fn a_stack_lander_asked_during_a_gate_to_restart_lets_it_finish_and_no_other_start() {
+    finishes_its_gate_and_starts_no_other(restart, "it was asked to restart");
+}
+
+#[test]
+fn a_restarted_stack_lander_says_so_once_its_first_round_is_over() {
+    let mut fixture = Fixture::new();
+    let kept_by = kept_on(&mut fixture.store(), &build('a'));
+    let run = kept_by.run;
+    fixture.kept_by = Some(kept_by);
+    let mut store = fixture.store();
+    let mut runs = Runs::new(&mut store);
+    let names = BTreeMap::from([(STACK_LANDER_SEAT, String::from(STACK_LANDER_ACTOR))]);
+    let asked = runs.restart(run, &names, now()).unwrap();
+    assert!(
+        runs.starts_after_a_restart(run, STACK_LANDER_SEAT, now())
+            .unwrap()
+    );
+    assert!(!runs.looked_since(&asked, STACK_LANDER_SEAT).unwrap());
+    assert_eq!(fixture.lands("[]", true).unwrap(), ExitCode::SUCCESS);
+    let runs = Runs::new(&mut store);
+    assert!(runs.looked_since(&asked, STACK_LANDER_SEAT).unwrap());
+}
+
 fn finishes_its_gate_and_starts_no_other(change: fn(&mut Store), says: &str) {
     let fixture = Fixture::new();
     let kept_by = kept_on(&mut fixture.store(), &build('a'));
@@ -980,9 +1012,11 @@ fn finishes_its_gate_and_starts_no_other(change: fn(&mut Store), says: &str) {
 }
 
 #[test]
-fn a_kept_stack_lander_ends_to_be_looked_at_again_once_its_run_moves_gives_it_up_or_closes() {
+fn a_kept_stack_lander_ends_to_be_looked_at_again_once_its_run_moves_restarts_it_gives_it_up_or_closes()
+ {
     let look_again = ExitCode::from(os::LOOK_AGAIN_EXIT);
-    let changes: [fn(&mut Store); 5] = [
+    let changes: [fn(&mut Store); 6] = [
+        restart,
         |store| move_to(store, &build('b')),
         |store| {
             let onto = tracker::Onto {
@@ -1530,6 +1564,7 @@ fn settles_by(fixture: &Fixture, clock: &dyn Fn() -> Timestamp) -> Settling {
             onto: FILES,
             conflicted: &[String::from("list.txt")],
             reused: &[],
+            free_a_low_disk_before_the_start: &|| {},
         })
         .unwrap()
 }
@@ -1572,6 +1607,7 @@ fn a_conflict_that_was_all_solved_before_is_judged_by_its_own_check() {
             onto: FILES,
             conflicted,
             reused,
+            free_a_low_disk_before_the_start: &|| {},
         });
         assert_eq!(settling.unwrap(), Settling::BothSidesKept);
     }
@@ -1770,6 +1806,39 @@ fn a_conflict_the_machine_has_no_room_for_waits_no_longer_than_it_says() {
     };
     assert!(why.contains("no room for it for 10m"), "{why}");
     assert!(fixture.os.starts().is_empty());
+}
+
+#[test]
+fn a_conflict_that_waits_for_disk_space_has_it_freed_and_never_once_it_is_being_settled() {
+    let fixture = Fixture::new();
+    fixture
+        .os
+        .on_start(|_| vec![running(), ended(How::Exited { code: 0 })]);
+    let disk = |free| {
+        let total = 1000 << 30;
+        fixture.os.set_disk(Ok(os::Disk { free, total }));
+    };
+    disk(1 << 30);
+    let looks = Cell::new(0);
+    let free = || {
+        assert_eq!(fixture.os.starts().len(), 0, "a session settles it");
+        looks.set(looks.get() + 1);
+        if looks.get() == 3 {
+            disk(500 << 30);
+        }
+    };
+    let settling = fixture.jobs(&mut fixture.store(), &now).settle(&ToSettle {
+        tree: fixture.dir.path(),
+        pull_request: 3,
+        head: COMMIT,
+        onto: FILES,
+        conflicted: &[String::from("list.txt")],
+        reused: &[],
+        free_a_low_disk_before_the_start: &free,
+    });
+    assert_eq!(settling.unwrap(), Settling::BothSidesKept);
+    assert_eq!(looks.get(), 3);
+    assert_eq!(fixture.os.starts().len(), 1);
 }
 
 #[test]

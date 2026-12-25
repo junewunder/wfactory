@@ -7,7 +7,7 @@ use machines::unit::State;
 use rusqlite::Connection;
 use serde::Deserialize;
 use store::Store;
-use tracker::{ClosedIssue, LabelFilter, Outside, Tracker, UnderKey, Unit, Wait};
+use tracker::{ClosedIssue, LabelFilter, Outside, QueuePlace, Tracker, UnderKey, Unit, Wait};
 
 use crate::issue_titles::Titles;
 use crate::issues::{KEEP_LISTING, issue_key, issue_of_key};
@@ -20,8 +20,8 @@ pub const TITLE_UNKNOWN: &str =
     "title left out: wf could not tell who wrote the issue, and its log says why";
 pub(crate) const ASKED_AT_ONCE: usize = 100;
 
-pub fn issue_order(priority: i64, number: u64) -> (Reverse<i64>, u64) {
-    (Reverse(priority), number)
+pub fn issue_order(place: QueuePlace, number: u64) -> (Reverse<QueuePlace>, u64) {
+    (Reverse(place), number)
 }
 
 pub fn in_lane_order(units: Vec<Unit>, issue_kinds: &[String]) -> Vec<Unit> {
@@ -36,7 +36,7 @@ pub fn in_lane_order(units: Vec<Unit>, issue_kinds: &[String]) -> Vec<Unit> {
         .filter_map(|unit| {
             let at = issue_of(unit)?;
             Some((
-                (Reverse(unit.priority), at.repo, at.number, unit.id),
+                (Reverse(unit.queue_place()), at.repo, at.number, unit.id),
                 unit.clone(),
             ))
         })
@@ -52,24 +52,36 @@ pub fn in_lane_order(units: Vec<Unit>, issue_kinds: &[String]) -> Vec<Unit> {
         .collect()
 }
 
-pub fn is_read_past_the_listing(priority: i64) -> bool {
-    priority > 0
+pub fn is_read_past_the_listing(place: QueuePlace) -> bool {
+    place > QueuePlace::default()
 }
 
-pub fn priorities_in_line(
+pub fn places_in_line(
     store: &mut Store,
     repo: &str,
-) -> Result<BTreeMap<u64, i64>, tracker::Error> {
+) -> Result<BTreeMap<u64, QueuePlace>, tracker::Error> {
     let tracker = Tracker::new(store);
     let kept = tracker.kept_priorities()?.into_iter();
     let queued = tracker.list(Some(State::Queued))?.into_iter();
     Ok(kept
-        .map(|kept| (Some(kept.key), kept.priority))
-        .chain(queued.map(|unit| (unit.key, unit.priority)))
-        .filter_map(|(key, priority)| {
+        .map(|kept| (Some(kept.key), QueuePlace::at_priority(kept.priority)))
+        .chain(queued.map(|unit| {
+            let place = unit.queue_place();
+            (unit.key, place)
+        }))
+        .filter_map(|(key, place)| {
             let at = issue_of_key(key.as_deref()?)?;
-            (at.repo == repo).then_some((at.number, priority))
+            (at.repo == repo).then_some((at.number, place))
         })
+        .collect())
+}
+
+fn parked_in(store: &Store, repo: &str, now: Timestamp) -> Result<BTreeSet<u64>, tracker::Error> {
+    Ok(tracker::parked_issues(store.sql()?, now)?
+        .iter()
+        .filter_map(|parked| issue_of_key(&parked.key))
+        .filter(|at| at.repo == repo)
+        .map(|at| at.number)
         .collect())
 }
 
@@ -594,7 +606,8 @@ impl IssueQueue {
             let took = self.take_among(take, &issues, &asked, &mut under_other_labels)?;
             return Ok(or_only_other_labels(took, under_other_labels));
         }
-        let mut priorities = priorities_in_line(take.store, &repo)?;
+        Tracker::new(take.store).end_parks_whose_time_is_up(take.now)?;
+        let mut places = places_in_line(take.store, &repo)?;
         let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
         let mut listing = IssueListing::default();
         let mut untried = BTreeSet::new();
@@ -605,10 +618,10 @@ impl IssueQueue {
             numbers.retain(|number| !listing.graph.contains_key(number));
             let mut more = self.read(&issues, &numbers, false)?;
             if pages.on_the_first() && !pages.complete() {
-                let past_the_page: Vec<u64> = priorities
+                let past_the_page: Vec<u64> = places
                     .iter()
-                    .filter(|(number, priority)| {
-                        is_read_past_the_listing(**priority) && !numbers.contains(number)
+                    .filter(|(number, place)| {
+                        is_read_past_the_listing(**place) && !numbers.contains(number)
                     })
                     .map(|(number, _)| *number)
                     .collect();
@@ -617,24 +630,26 @@ impl IssueQueue {
             let (closed_before, now) = (&more.closed_before, take.now);
             let mut tracker = Tracker::new(take.store);
             if !tracker.end_kept_priorities(closed_before, now)?.is_empty() {
-                priorities = priorities_in_line(take.store, &repo)?;
+                places = places_in_line(take.store, &repo)?;
             }
             untried.extend(self.takeable(&issues, take.store, &more, take.labels, take.now)?);
             listing.extend(more);
             listing.open.sort_by_key(|issue| {
-                let priority = priorities.get(&issue.number).copied().unwrap_or_default();
-                issue_order(priority, issue.number)
+                let place = places.get(&issue.number).copied().unwrap_or_default();
+                issue_order(place, issue.number)
             });
             loop {
                 let held = self
                     .held_by_factory(&issues, take.store, &listing, &untried)?
                     .unwrap_or_default();
+                let parked = parked_in(take.store, &repo, take.now)?;
                 let candidates: Vec<Issue> = listing
                     .open
                     .iter()
                     .filter(|issue| {
                         listing.waits_on_nothing(issue.number)
                             && !held.contains_key(&issue.number)
+                            && !parked.contains(&issue.number)
                             && !tried.contains(&issue.number)
                     })
                     .cloned()

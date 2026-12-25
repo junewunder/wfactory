@@ -2371,6 +2371,7 @@ fn a_unit_with_no_launch_time_holds_its_whole_need() {
         slots: Vec::new(),
         line: Vec::new(),
         unseen: None,
+        end_by_themselves: Vec::new(),
     };
     assert_eq!(room.margin(), 0);
     assert_eq!(room.left(), Some(17 * GIB - (7 * GIB - 500 * MIB)));
@@ -2496,6 +2497,7 @@ fn six_settled_jobs_hold_one_margin_and_the_two_largest_returns_between_them_not
         slots: Vec::new(),
         line: Vec::new(),
         unseen: None,
+        end_by_themselves: Vec::new(),
     }
     .holding_only_the_largest_returns();
     assert_eq!(room.held_for_others(), 2 * (PEAK - IN_USE));
@@ -2624,6 +2626,7 @@ fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps
         slots: Vec::new(),
         line: Vec::new(),
         unseen: None,
+        end_by_themselves: Vec::new(),
     }
     .holding_only_the_largest_returns();
     let held: Vec<(u64, u64)> = room
@@ -3642,6 +3645,213 @@ fn the_machine_file_sets_the_reserve_and_slot_capacities_over_the_factorys() {
     let refused = no_room(jobs.launch(&fixture.taking(&["heavy"]), "lane", at(2)));
     assert_eq!(refused.room.reserve, GIB);
     assert_eq!(refused.room.slot("heavy").capacity, Some(1));
+}
+
+const HOUR: i64 = 3_600;
+
+struct Limited {
+    fixture: Fixture,
+    machine_file: PathBuf,
+}
+
+impl Limited {
+    fn to(lasting: &str) -> Limited {
+        let fixture = Fixture::new();
+        fixture.os.set_available(gib(20));
+        let machine_file = fixture.dir.path().join("machine.toml");
+        std::fs::write(&machine_file, lasting).unwrap();
+        Limited {
+            fixture,
+            machine_file,
+        }
+    }
+
+    fn set(&self, limit: &jobs::Limit, new: jobs::NewLimit, second: i64) {
+        let by = ("owner", "a game");
+        jobs::change_limit(&self.machine_file, limit, new, by, at(second)).unwrap();
+    }
+
+    fn heavy_for_a_while(&self, value: u64, second: i64, until: i64) {
+        let until = at(until);
+        self.set(&heavy(), jobs::NewLimit::ForAWhile { value, until }, second);
+    }
+
+    fn policy(&self) -> jobs::Policy {
+        jobs::Policy {
+            machine_file: Some(self.machine_file.clone()),
+            ..jobs::Policy::default()
+        }
+    }
+
+    fn capacity_at(&self, second: i64) -> Option<u32> {
+        let mut store = self.fixture.store();
+        let jobs = Jobs::new(&mut store, &self.fixture.os).with_policy(self.policy());
+        jobs.room(at(second)).unwrap().slot("heavy").capacity
+    }
+
+    fn text(&self) -> String {
+        std::fs::read_to_string(&self.machine_file).unwrap()
+    }
+}
+
+fn heavy() -> jobs::Limit {
+    jobs::Limit::Slot(String::from("heavy"))
+}
+
+const TWO_FIT: &str = "# builds\n[slots]\nheavy = 2 # two fit\n";
+
+#[test]
+fn a_slot_limit_of_one_for_two_hours_holds_back_the_second_job_until_the_time_is_over() {
+    let limited = Limited::to(TWO_FIT);
+    limited.heavy_for_a_while(1, 0, 2 * HOUR);
+    let mut store = limited.fixture.store();
+    let mut jobs = Jobs::new(&mut store, &limited.fixture.os).with_policy(limited.policy());
+    let second = limited.fixture.taking(&["heavy"]);
+    jobs.launch(&second, "lane", at(1)).unwrap();
+    let refused = no_room(jobs.launch(&second, "lane", at(2 * HOUR - 1)));
+    assert_eq!(refused.room.slot("heavy").capacity, Some(1));
+    let ends = refused.room.ends_by_itself(&heavy()).unwrap();
+    assert_eq!((ends.until, ends.then), (at(2 * HOUR), Some(2)));
+
+    jobs.launch(&second, "lane", at(2 * HOUR)).unwrap();
+    assert!(
+        jobs.room(at(2 * HOUR))
+            .unwrap()
+            .end_by_themselves
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_limit_set_for_a_while_twice_returns_to_the_lasting_value() {
+    let limited = Limited::to(TWO_FIT);
+    limited.heavy_for_a_while(1, 0, HOUR);
+    limited.heavy_for_a_while(0, 60, 3 * HOUR);
+    assert_eq!(limited.capacity_at(2 * HOUR), Some(0));
+    assert_eq!(limited.capacity_at(3 * HOUR), Some(2));
+    limited.heavy_for_a_while(1, 4 * HOUR, 5 * HOUR);
+    assert_eq!(limited.capacity_at(5 * HOUR), Some(2));
+}
+
+#[test]
+fn a_limit_set_for_a_while_leaves_the_file_an_older_build_reads_and_is_over_after_days_without_a_command()
+ {
+    let limited = Limited::to(TWO_FIT);
+    limited.heavy_for_a_while(1, 0, HOUR);
+    assert_eq!(limited.text(), TWO_FIT);
+    assert!(jobs::MachineLimits::parse(&limited.text()).is_ok());
+    assert!(
+        jobs::last_changes(&limited.machine_file)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(limited.capacity_at(1), Some(1));
+    assert_eq!(limited.capacity_at(72 * HOUR), Some(2));
+}
+
+#[test]
+fn a_plain_change_replaces_the_lasting_value_and_the_one_for_a_while() {
+    for (new, holds) in [
+        (jobs::NewLimit::Lasting(3), Some(3)),
+        (jobs::NewLimit::Lasting(2), Some(2)),
+        (jobs::NewLimit::Unset, None),
+    ] {
+        let limited = Limited::to(TWO_FIT);
+        limited.heavy_for_a_while(1, 0, HOUR);
+        limited.set(&heavy(), new, 60);
+        for second in [61, 2 * HOUR] {
+            assert_eq!(limited.capacity_at(second), holds, "{new:?}");
+        }
+    }
+}
+
+#[test]
+fn the_log_names_who_replaced_a_limit_for_a_while_and_nobody_when_its_time_is_up() {
+    let limited = Limited::to(TWO_FIT);
+    let capture = Capture::default();
+    test_log::captured_by(capture.clone(), || {
+        for (new, set_at, second) in [
+            (jobs::NewLimit::Lasting(2), 0, 60),
+            (jobs::NewLimit::Unset, 61, 120),
+            (jobs::NewLimit::Lasting(2), 121, 2 * HOUR),
+        ] {
+            limited.heavy_for_a_while(1, set_at, HOUR);
+            let by = ("overseer-2", "builds wait");
+            jobs::change_limit(&limited.machine_file, &heavy(), new, by, at(second)).unwrap();
+        }
+    });
+    let logged: Vec<_> = capture
+        .named(jobs::LIMIT_FOR_A_WHILE_EVENT)
+        .into_iter()
+        .map(|fields| {
+            assert_eq!(fields["value"], "1");
+            assert_eq!(fields["until"], at(HOUR).to_string());
+            let said = |name: &str| fields.get(name).cloned().unwrap_or_default();
+            [said("event"), said("by"), said("why")]
+        })
+        .collect();
+    let set = ["set_for_a_while", "owner", "a game"];
+    let replaced = ["replace_both", "overseer-2", "builds wait"];
+    assert_eq!(
+        logged,
+        [set, replaced, set, replaced, set, ["time_is_up", "", ""]]
+    );
+}
+
+#[test]
+fn what_follows_a_limit_the_file_does_not_set_is_the_factorys_own() {
+    let limited = Limited::to("");
+    let reserve = jobs::Limit::MemoryReserve;
+    let new = |value| jobs::NewLimit::ForAWhile {
+        value,
+        until: at(HOUR),
+    };
+    limited.set(&reserve, new(8 * GIB), 0);
+    limited.heavy_for_a_while(1, 0, HOUR);
+    let mut store = limited.fixture.store();
+    let jobs = Jobs::new(&mut store, &limited.fixture.os).with_policy(jobs::Policy {
+        memory_reserve: 3 * GIB,
+        ..limited.policy()
+    });
+    let room = jobs.room(at(60)).unwrap();
+    assert_eq!(room.reserve, 8 * GIB);
+    assert_eq!(room.ends_by_itself(&reserve).unwrap().then, Some(3 * GIB));
+    assert_eq!(room.ends_by_itself(&heavy()).unwrap().then, None);
+    assert_eq!(jobs.room(at(HOUR)).unwrap().reserve, 3 * GIB);
+
+    limited.set(&heavy(), jobs::NewLimit::Unset, 61);
+    assert_eq!(limited.capacity_at(62), None);
+}
+
+#[test]
+fn a_time_that_is_over_or_a_value_the_file_could_not_hold_changes_nothing() {
+    let limited = Limited::to(TWO_FIT);
+    let until = at(HOUR);
+    for (limit, value, second) in [
+        (heavy(), 1, HOUR),
+        (heavy(), u64::from(u32::MAX) + 1, 0),
+        (jobs::Limit::Slot(String::from("a,b")), 1, 0),
+    ] {
+        let new = jobs::NewLimit::ForAWhile { value, until };
+        let by = ("owner", "");
+        jobs::change_limit(&limited.machine_file, &limit, new, by, at(second)).unwrap_err();
+        assert_eq!(limited.capacity_at(0), Some(2));
+    }
+}
+
+#[test]
+fn a_file_of_limits_for_a_while_that_cannot_be_read_is_named_with_what_it_holds() {
+    let limited = Limited::to(TWO_FIT);
+    let beside = limited.machine_file.with_extension("for-a-while.json");
+    std::fs::write(&beside, "{").unwrap();
+    let refused = jobs::MachineLimits::read(&limited.machine_file, at(0))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.starts_with(&format!("{}: ", beside.display()))
+            && refused.ends_with("as JSON; fix it or remove it"),
+        "{refused}"
+    );
 }
 
 #[test]

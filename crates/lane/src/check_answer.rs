@@ -107,6 +107,7 @@ mod tests {
                 slots: Vec::new(),
                 line: Vec::new(),
                 unseen: None,
+                end_by_themselves: Vec::new(),
             },
             standing: Standing::default(),
             lock_busy: None,

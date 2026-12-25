@@ -121,6 +121,8 @@ machines! {
     pub mod opened_session;
     pub mod hold_exemption;
     pub mod kept_priority;
+    pub mod parked_issue;
+    pub mod limit_for_a_while;
     pub mod held_watch;
     pub mod folder_wait;
     pub mod lane_idle;

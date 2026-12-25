@@ -104,7 +104,10 @@ fn way(from: State, to: &Settles) -> &'static [Event] {
     match (to, from) {
         (_, State::Done | State::Dropped) => &[],
         (Settles::Landed { .. }, State::Queued) => &[E::Claim, E::Finish],
-        (Settles::Landed { .. }, State::Claimed | State::Parking | State::Dropping) => &[E::Finish],
+        (
+            Settles::Landed { .. },
+            State::Claimed | State::Parking | State::Dropping | State::Requeueing,
+        ) => &[E::Finish],
         (Settles::Landed { .. }, State::Waiting) => &[E::Resume, E::Finish],
         (Settles::Landed { .. }, State::ReadyToLand) => &[E::Take, E::Land],
         (Settles::Landed { .. }, State::Landing | State::Recalling) => &[E::Land],
@@ -113,6 +116,9 @@ fn way(from: State, to: &Settles) -> &'static [Event] {
         (_, State::Parked | State::Stuck) => &[],
         (_, State::Recalling | State::Parking | State::Dropping) => &[E::Stop],
         (Settles::Resumes, State::Queued) => &[],
+        (Settles::Resumes, State::Requeueing) => &[E::Stop],
+        (Settles::SetAside, State::Requeueing) => &[E::Park, E::Stop],
+        (Settles::NeedsTheOwner, State::Requeueing) => &[E::Stop, E::Claim, E::Escalate],
         (Settles::Resumes, State::Claimed) => &[E::Release],
         (Settles::Resumes, State::Waiting) => &[E::Resume, E::Release],
         (Settles::Resumes, State::ReadyToLand) => &[E::Park, E::Unpark],

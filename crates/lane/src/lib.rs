@@ -111,6 +111,7 @@ mod remote_branches;
 mod repair_again;
 mod repair_note;
 mod resolver;
+mod restart;
 mod review;
 mod reviewed_before;
 mod roles;
@@ -156,6 +157,7 @@ mod verified;
 mod wait;
 mod wait_on;
 mod wanted_calls;
+mod wanted_members;
 mod what_else;
 mod what_failed;
 mod words;
@@ -265,10 +267,10 @@ pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_hold::{HeldByHand, go_on, hold_by_hand};
 pub use crate::hand_off::HandedOff;
 pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand_over};
-pub use crate::in_flight_sessions::{SessionInFlight, sessions_in_flight};
+pub use crate::in_flight_sessions::{RunsAt, SessionInFlight, sessions_in_flight};
 pub use crate::issue_queue::{
     HoldsFn, IssueHold, IssueListing, IssueQueue, ListedIssues, OpenPullRequest, TITLE_LEFT_OUT,
-    TITLE_UNKNOWN, in_lane_order, is_read_past_the_listing, issue_order, priorities_in_line,
+    TITLE_UNKNOWN, in_lane_order, is_read_past_the_listing, issue_order, places_in_line,
 };
 pub use crate::issues::{
     Assignee, BRANCH_HELD_ELSEWHERE_EVENT, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX,
@@ -352,6 +354,7 @@ pub use crate::repair_note::{
     NotedForRepair, REPAIR_NOTES_STEP, RepairDue, check_repair_note, note_for_repair,
 };
 pub use crate::resolver::{RESOLVE_STEP, ResolveFn, Resolver};
+pub use crate::restart::{Restarts, Returned, members_to_restart};
 pub use crate::review::{
     AnotherApproach, DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER,
     REVIEW_STEP, REVIEW_TOOLS_FOOTER, REVIEWS_DIR, ReviewAsk, ReviewChoice, ReviewEnded, Reviewed,

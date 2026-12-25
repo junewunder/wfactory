@@ -57,6 +57,9 @@ pub(crate) fn instead_of_an_edit(id: UnitId, state: State) -> String {
         State::Parking | State::Recalling => {
             format!("edit it once it is parked, and then `tracker unpark {id}`")
         }
+        State::Requeueing => {
+            String::from("edit it once its lane has stopped the attempt and it is queued")
+        }
         State::Dropping | State::Done | State::Dropped => format!(
             "it is not worked again. `tracker add --like {id}` adds a unit like it, and takes another title and --body"
         ),

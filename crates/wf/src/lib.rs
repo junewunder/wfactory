@@ -11,6 +11,7 @@ mod cli;
 mod commands;
 mod describe;
 mod disk_usage;
+mod every_machine;
 mod factories_here;
 mod factory;
 pub mod first_look;
@@ -122,7 +123,9 @@ pub use tracker::{
     Transition, Unit, UnitId,
 };
 pub use tracker::{EndedAttempt, Tried};
-pub use tracker::{Hours, Message, MessageKind, MessageOption, NewsKind, QuietHours, Tier};
+pub use tracker::{
+    Hours, Message, MessageKind, MessageOption, NewsKind, QuietHours, Replies, Tier,
+};
 pub use tracker::{ProbeFn, Probing};
 
 #[macro_export]

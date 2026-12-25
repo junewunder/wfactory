@@ -28,7 +28,7 @@ pub(super) fn history(transitions: &[Transition]) -> String {
                     actors[first.actor.as_str()].clone(),
                     format!("{} --{}--> {}", first.from, first.event, last.to),
                     if count == 1 {
-                        first.note.clone()
+                        note_of(first)
                     } else {
                         format!("{count} renewals, the last at {}", last.at)
                     },
@@ -38,6 +38,18 @@ pub(super) fn history(transitions: &[Transition]) -> String {
     let mut shown = vec![table(&rows)];
     shown.extend(transitions.iter().filter_map(text_before_an_edit));
     shown.join("\n\n")
+}
+
+fn note_of(moved: &Transition) -> String {
+    let Some(attempts) = moved.attempts else {
+        return moved.note.clone();
+    };
+    let given = format!("attempts given: {attempts}");
+    if moved.note.is_empty() {
+        given
+    } else {
+        format!("{given}. {}", moved.note)
+    }
 }
 
 fn text_before_an_edit(edit: &Transition) -> Option<String> {
@@ -113,6 +125,7 @@ mod tests {
             attempt,
             actor: String::from("lane-1"),
             note: String::new(),
+            attempts: None,
             was: None,
         }
     }

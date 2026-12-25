@@ -135,7 +135,7 @@ impl Preview {
         self.fate.holds_up_a_move()
             && match self.state {
                 State::Landing => self.session_begun || self.put_back == Some(PutBack::GetsStuck),
-                State::Recalling | State::Parking | State::Dropping => false,
+                State::Recalling | State::Parking | State::Dropping | State::Requeueing => false,
                 _ => true,
             }
     }
@@ -158,6 +158,7 @@ pub fn preview(
         State::Claimed,
         State::Parking,
         State::Dropping,
+        State::Requeueing,
         State::Waiting,
     ] {
         in_flight.extend(Tracker::new(setup.store).list(Some(state))?);

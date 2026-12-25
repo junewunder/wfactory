@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::branches::{NamedBy, name_by_key, record_branch};
 use crate::made_like::{log_made_like, record_made_like};
 use crate::needs::insert_need;
-use crate::priorities::give_kept_priority;
+use crate::parked_issues::give_what_its_issue_kept;
 use crate::{
     Ensured, Error, NewUnit, Tracker, Unit, UnitId, is_commit_id, is_label_name, load, set_labels,
 };
@@ -79,7 +79,7 @@ impl Tracker<'_> {
         }
         let id = insert_unit(change.sql(), new, key, named_by, now)?;
         if let Some(key) = key {
-            give_kept_priority(&mut change, key, id, now)?;
+            give_what_its_issue_kept(&mut change, key, id, now)?;
         }
         if let Some(earlier) = like {
             record_made_like(change.sql(), id, earlier)?;

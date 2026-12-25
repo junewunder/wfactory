@@ -5,10 +5,11 @@ use jobs::{Job, Jobs};
 use machines::Machine;
 use machines::job::State;
 use os::Os;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 use store::Store;
 use strum::IntoEnumIterator;
-use tracker::UnitId;
+use tracker::{ModelAndEffort, NextDiffers, StartedAt, UnitId};
 
 use crate::Error;
 use crate::preview::RefusesEveryChange;
@@ -23,6 +24,43 @@ pub struct SessionInFlight {
     pub step: String,
     pub job: Job,
     pub worker: Option<WorkerChoice>,
+    pub runs_at: Option<RunsAt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunsAt {
+    pub worker: String,
+    pub provider: String,
+    #[serde(flatten)]
+    pub at: ModelAndEffort,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<NextDiffers>,
+}
+
+impl RunsAt {
+    pub(crate) fn as_it_started(started: StartedAt) -> RunsAt {
+        RunsAt {
+            worker: started.worker,
+            provider: started.provider,
+            at: started.at,
+            next: None,
+        }
+    }
+
+    pub(crate) fn of(
+        conn: &Connection,
+        unit: UnitId,
+        effect: i64,
+    ) -> Result<Option<RunsAt>, Error> {
+        let Some(started) = tracker::started_at(conn, effect)? else {
+            return Ok(None);
+        };
+        let next = started.next_differs(conn, unit)?;
+        Ok(Some(RunsAt {
+            next,
+            ..RunsAt::as_it_started(started)
+        }))
+    }
 }
 
 fn worker_asked_for(kind: &str, input: &str) -> Option<WorkerChoice> {
@@ -37,7 +75,7 @@ fn worker_asked_for(kind: &str, input: &str) -> Option<WorkerChoice> {
 }
 
 pub(crate) fn worker_given(
-    conn: &rusqlite::Connection,
+    conn: &Connection,
     effect: i64,
     kind: &str,
     input: &str,
@@ -115,6 +153,7 @@ pub fn sessions_in_flight(
             unit: step.tag.unit,
             attempt: step.tag.attempt,
             worker: worker_given(store.sql()?, step.effect, &step.kind, &step.input)?,
+            runs_at: RunsAt::of(store.sql()?, step.tag.unit, step.effect)?,
             step: step.kind,
             job,
         });

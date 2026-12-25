@@ -63,6 +63,7 @@ fn words(action: OwnerAction) -> &'static [&'static str] {
         OwnerAction::StopMerging => &["stop-merging"],
         OwnerAction::Hold => &["hold", "--for", "1h"],
         OwnerAction::GoOn => &["go-on"],
+        OwnerAction::Restart => &["restart", "lane-1"],
         OwnerAction::RepairNote => &["repair-note", "7", "keep both names", "--send-back"],
         OwnerAction::StartGoalLane => &[
             "goal-lane",
@@ -169,6 +170,7 @@ fn stood(action: OwnerAction) -> Value {
             json!({"run": 1, "hold_until_after": until.to_string()})
         }
         OwnerAction::GoOn => json!({"run": 1, "hold_until_before": "go-on"}),
+        OwnerAction::Restart => json!({"run": 1, "restarted": "lane-1"}),
         OwnerAction::RepairNote => json!({
             "pull_request": 7, "head": "c0ffee", "comment": NOTED_AT,
             "repair_note": "keep both names", "sent_back": true,
@@ -363,6 +365,16 @@ fn execute(dir: &Path, words: &[&str]) -> anyhow::Result<()> {
             Runs::new(&mut store)
                 .acting(&acting)
                 .keep_stack_lander(true, now())?;
+            ExitCode::SUCCESS
+        }
+        FactoryCommand::Restart(args) => {
+            let mut store = open_store(&state_dir, now())?;
+            let run = Runs::new(&mut store).open_run()?.unwrap();
+            let named = |name: &String| (tracker::lane_of_holder(name).unwrap(), name.clone());
+            let lanes = args.names.iter().map(named).collect();
+            Runs::new(&mut store)
+                .acting(&acting)
+                .restart(run.id, &lanes, now())?;
             ExitCode::SUCCESS
         }
         FactoryCommand::GoalLane(command) => {

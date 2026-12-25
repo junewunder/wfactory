@@ -19,6 +19,7 @@ use super::{ANSWERS_WITHIN, Courier, LAST_ONES_WITHIN, LOOKS_FOR_NEWS_EVERY, Sen
 use crate::up::{KEEP_EVERY, OwnService, keep};
 
 mod quiet_hours;
+mod replies;
 
 const LEASE: SignedDuration = SignedDuration::from_hours(12);
 const A_MINUTE: SignedDuration = SignedDuration::from_mins(1);
@@ -265,9 +266,17 @@ fn a_question_reaches_the_sender_within_a_minute_while_the_only_lane_is_in_a_lon
     );
     let waited = sent[0].0.duration_since(asked_at);
     assert!(waited <= A_MINUTE, "the question waited {waited:#}");
-    let option = |key: &str, label: &str| MessageOption {
+    let replies: Vec<Option<String>> = sent[0]
+        .1
+        .options
+        .iter()
+        .map(|option| option.reply.clone())
+        .collect();
+    assert!(replies.iter().all(Option::is_some) && replies[0] != replies[1]);
+    let option = |place: usize, key: &str, label: &str| MessageOption {
         key: key.to_owned(),
         label: label.to_owned(),
+        reply: replies[place].clone(),
     };
     assert_eq!(
         sent[0].1,
@@ -275,7 +284,10 @@ fn a_question_reaches_the_sender_within_a_minute_while_the_only_lane_is_in_a_lon
             kind: MessageKind::News(NewsKind::QuestionAsked),
             factory: String::from("toy"),
             line: format!("question asked by unit {asker} \"Name the maps\": Which names?"),
-            options: vec![option("short", "Short ones"), option("long", "Long ones")],
+            options: vec![
+                option(0, "short", "Short ones"),
+                option(1, "long", "Long ones"),
+            ],
             held: Vec::new(),
         }
     );

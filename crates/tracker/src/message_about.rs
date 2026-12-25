@@ -10,7 +10,7 @@ use crate::{Cursor, Error, NewsItem, NewsKind, QuestionId, QuestionRef, RunId, U
 pub(crate) struct About {
     told_up_to: i64,
     at: i64,
-    question: Option<i64>,
+    pub(crate) question: Option<i64>,
     units: Vec<i64>,
     pub(crate) run: Option<RunId>,
     commit: Option<String>,
@@ -112,6 +112,7 @@ impl About {
                 crate::manager_watch::manager_still_slow(conn, 0, up_to)?.is_empty()
             }
             NewsKind::RunEnded
+            | NewsKind::BranchOverBudget
             | NewsKind::ConflictsAgain
             | NewsKind::Landed
             | NewsKind::Finished

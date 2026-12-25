@@ -14,6 +14,7 @@ use crate::logging::STATE_DIR_NAME;
 mod shown;
 
 pub use shown::show;
+pub(crate) use shown::{counted, on_one_line};
 
 const LIST: &str = "factories";
 const IN_THE_HOME: &str = ".local/state/wf";

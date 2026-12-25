@@ -2144,6 +2144,7 @@ fn five_gates_that_each_write_a_new_large_file_leave_the_tree_under_its_bound() 
     let removals = capture.named(REMOVED);
     assert_eq!(removals.len(), 2, "a build is kept while it fits");
     for removal in removals {
+        assert_eq!(removal["tree"], lane::STACK_LANDER_TREE);
         let freed: u64 = removal["bytes_freed"].parse().unwrap();
         assert!(freed >= 2 * BUILT, "{freed}");
     }

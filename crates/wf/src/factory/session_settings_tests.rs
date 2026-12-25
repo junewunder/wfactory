@@ -291,12 +291,32 @@ fn a_pause_level_is_set_for_the_open_run_and_listed_with_its_provider() {
 }
 
 #[test]
+fn a_pause_level_is_set_and_taken_back_at_each_place() {
+    let dir = state_dir();
+    let factory = one_worker();
+    for place in PLACES {
+        settings(
+            &factory,
+            dir.path(),
+            &set_at(place, &["--pause-below", "0"]),
+        )
+        .unwrap();
+        let shown: Vec<_> = listed(dir.path())
+            .iter()
+            .map(|setting| setting.value.shown())
+            .collect();
+        assert_eq!(shown, ["0%"], "{place:?}");
+        let clear = [&["clear", "--pause-below", "--note", "x"], place].concat();
+        settings(&factory, dir.path(), &clear).unwrap();
+        assert_eq!(listed(dir.path()), [], "{place:?}");
+    }
+}
+
+#[test]
 fn a_pause_level_that_would_pause_nothing_is_refused() {
     let dir = state_dir();
     for (words, says) in [
         (&["--pause-below", "101"][..], "0..=100"),
-        (&["--pause-below", "30", "--kind", "issue"], "--kind"),
-        (&["--pause-below", "30", "--unit", "1"], "--unit"),
         (&["--pause-below", "30", "--worker", "default"], "--worker"),
         (
             &["--effort", "low", "--provider", "claude"],

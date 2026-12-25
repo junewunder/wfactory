@@ -1,8 +1,9 @@
+mod earlier;
 mod moving;
 mod pins;
 
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::checks::short;
 use crate::output::Render;
 use crate::wf_source::{Manifests, PACKAGE, Pin, Source};
+pub use earlier::Earlier;
 pub use moving::{Interrupted, Moving};
 
 const KEPT_FILE: &str = "wf-behind.json";
@@ -70,6 +72,7 @@ struct History {
 }
 
 const NAMES_OF_THE_DEFAULT_BRANCH: [&str; 3] = ["--single-branch", "--no-tags", "--filter=tree:0"];
+const BARE: &str = "wf.git";
 const WHOLE: [&str; 0] = [];
 
 impl History {
@@ -85,12 +88,16 @@ impl History {
                 &[
                     &["clone", "--quiet", "--bare"],
                     how,
-                    &["--", repository, "wf.git"],
+                    &["--", repository, BARE],
                 ]
                 .concat(),
             )
             .with_context(|| format!("cannot read the history of {repository}"))?;
         Ok(history)
+    }
+
+    fn repository(&self) -> PathBuf {
+        self.dir.path().join(BARE)
     }
 
     fn lists(&self, args: &[&str]) -> anyhow::Result<String> {

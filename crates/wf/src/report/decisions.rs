@@ -133,6 +133,8 @@ impl Acted {
             format!("{command:?} at {at}")
         } else if let (Some(until), Some(run)) = (self.said("hold_until_after"), self.run) {
             format!("new claims held until {until} (run {run})")
+        } else if let (Some(names), Some(run)) = (self.said("restarted"), self.run) {
+            format!("{names} (run {run})")
         } else if let Some(run) = self.run {
             let lanes = |when: &str| self.stood.get(when).and_then(Value::as_i64);
             match (lanes("lanes_before"), lanes("lanes_after")) {

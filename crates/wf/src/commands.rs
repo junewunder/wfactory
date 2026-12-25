@@ -37,6 +37,7 @@ pub(crate) use tracker_command::{refuse_a_file_not_to_be_found_later, refuse_wha
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FactoryKnows<'a> {
     pub branch: Option<&'a str>,
+    pub max_attempts: Option<u32>,
     pub probes: Option<&'a [String]>,
     pub drafts: Option<&'a lane::Drafts>,
     pub gh: Option<&'a lane::Gh>,
@@ -48,6 +49,7 @@ pub struct FactoryKnows<'a> {
     pub names_within: Option<crate::room::NamesFactoriesWithin>,
     pub machine_file: Option<&'a Path>,
     pub scopes: Option<&'a lane::Scopes>,
+    pub levels: Option<&'a crate::usage::Levels>,
 }
 
 pub fn execute(

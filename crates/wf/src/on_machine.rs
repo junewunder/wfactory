@@ -2,11 +2,13 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::{Command, ExitCode, Output, Stdio};
+use std::time::Duration;
 
 use anyhow::Context;
 
-use crate::hosts::{Hosts, Reached, hosts_file, is_this_machine};
+use crate::hosts::{Hosts, Place, Reached, hosts_file, is_this_machine};
 
 pub const MACHINE: &str = "machine";
 pub const SENT_TO: &str = "sent-to-machine";
@@ -14,7 +16,7 @@ const FLAG: &str = "--machine";
 const FLAG_WITH_VALUE: &[u8] = b"--machine=";
 const SSH: &str = "ssh";
 const STATUS: &str = "status";
-const SSH_FAILED: i32 = 255;
+pub const SSH_FAILED: i32 = 255;
 const SSH_OPTIONS: [&str; 9] = [
     "-T",
     "-o",
@@ -74,11 +76,27 @@ pub fn run(
 
 fn over_ssh(reached: &Reached<'_>, arguments: &[OsString]) -> Command {
     let mut ssh = Command::new(SSH);
-    ssh.args(SSH_OPTIONS)
-        .arg("--")
-        .arg(reached.ssh)
-        .arg(shell_line(reached, arguments));
+    ssh.args(ssh_arguments(reached, arguments));
     ssh
+}
+
+fn ssh_arguments(reached: &Reached<'_>, arguments: &[OsString]) -> Vec<OsString> {
+    SSH_OPTIONS
+        .iter()
+        .chain(&["--", reached.ssh])
+        .map(OsString::from)
+        .chain([shell_line(reached, arguments)])
+        .collect()
+}
+
+pub fn ask_within(
+    ssh: &str,
+    place: &Place,
+    arguments: &[OsString],
+    limit: Duration,
+) -> Result<os::Ran, os::RunError> {
+    let arguments = ssh_arguments(&Reached { ssh, place }, arguments);
+    os::run(Path::new(SSH), &arguments, limit)
 }
 
 pub enum Heard {

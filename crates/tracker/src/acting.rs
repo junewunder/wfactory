@@ -5,8 +5,8 @@ use strum::{Display, EnumIter};
 use crate::session_settings::in_words;
 use crate::{
     Error, Exemption, FACTORY_ACTOR, GoalLane, Grantable, KEEPER_ACTOR, KeptPriority, LANDER_ACTOR,
-    OWNER_ACTOR, PlannedCommand, Question, Run, RunId, STACK_LANDER_ACTOR, SettingPlace,
-    SettingsChanged, TIMER_ACTOR, TRACKER_ACTOR, Unit, UnitId, lane_of_holder, load,
+    OWNER_ACTOR, ParkedIssue, PlannedCommand, Question, Run, RunId, STACK_LANDER_ACTOR,
+    SettingPlace, SettingsChanged, TIMER_ACTOR, TRACKER_ACTOR, Unit, UnitId, lane_of_holder, load,
 };
 
 pub const OWNER_ACTED_EVENT: &str = "owner.acted";
@@ -36,6 +36,7 @@ pub enum OwnerAction {
     MoveBack,
     MergeHere,
     StopMerging,
+    Restart,
     StartGoalLane,
     SetLaneGoal,
     ReadLaneGoal,
@@ -152,11 +153,16 @@ pub(crate) enum Stood<'a> {
     },
     Exemption(&'a Exemption),
     KeptPriority(&'a KeptPriority),
+    ParkedIssue(&'a ParkedIssue),
     PlannedCommand(&'a PlannedCommand),
     MachineLimit(&'a LimitChanged),
     ClaimHold(&'a HoldChanged),
     Settings(&'a SettingsChanged),
     Repair(&'a RepairNoted),
+    Restart {
+        run: RunId,
+        names: &'a str,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,8 +233,9 @@ pub(crate) fn log_owner_action(
     });
     let (mut unit, mut question, mut run, mut goal_lane, mut exemption, mut planned) =
         (None, None, None, None, None, None);
-    let (mut machine_limit, mut settings, mut hold, mut kept, mut repair) =
-        (None, None, None, None, None);
+    let (mut machine_limit, mut settings, mut hold, mut kept, mut parked, mut repair) =
+        (None, None, None, None, None, None);
+    let mut restart = None;
     match stood {
         Stood::Unit(stood) => unit = Some(*stood),
         Stood::Question(stood) => question = Some(*stood),
@@ -236,10 +243,12 @@ pub(crate) fn log_owner_action(
         Stood::GoalLane { before, after } => goal_lane = Some((*before, *after)),
         Stood::Exemption(stood) => exemption = Some(*stood),
         Stood::KeptPriority(stood) => kept = Some(*stood),
+        Stood::ParkedIssue(stood) => parked = Some(*stood),
         Stood::PlannedCommand(stood) => planned = Some(*stood),
         Stood::MachineLimit(changed) => machine_limit = Some(*changed),
         Stood::ClaimHold(changed) => hold = Some(*changed),
         Stood::Repair(noted) => repair = Some(*noted),
+        Stood::Restart { run, names } => restart = Some((*run, *names)),
         Stood::Settings(changed) => settings = Some(*changed),
     }
     let (run_set, unit_set) = match settings.map(|changed| &changed.place) {
@@ -275,13 +284,16 @@ pub(crate) fn log_owner_action(
             .map(|unit| unit.0),
         key = exemption
             .map(|exemption| exemption.key.as_str())
-            .or(kept.map(|kept| kept.key.as_str())),
+            .or(kept.map(|kept| kept.key.as_str()))
+            .or(parked.map(|parked| parked.key.as_str())),
         question = question.map(|question| question.id.0),
         run = after
             .map(|run| run.id.0)
             .or(goal_after.map(|lane| lane.run.0))
             .or(run_set.map(|run| run.0))
-            .or(hold.map(|hold| hold.run.0)),
+            .or(hold.map(|hold| hold.run.0))
+            .or(restart.map(|(run, _)| run.0)),
+        restarted = restart.map(|(_, names)| names),
         title = unit
             .map(|unit| unit.title.as_str())
             .or(question.map(|question| question.title.as_str()))

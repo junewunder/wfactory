@@ -192,6 +192,18 @@ impl ClearedSettings<'_> {
 pub struct SessionSettings(Vec<Setting>);
 
 impl SessionSettings {
+    pub fn model_setting(&self) -> Option<&Setting> {
+        self.0
+            .iter()
+            .find(|setting| matches!(setting.value, SettingValue::Model(_)))
+    }
+
+    pub fn effort_setting(&self) -> Option<&Setting> {
+        self.0
+            .iter()
+            .find(|setting| matches!(setting.value, SettingValue::Effort(_)))
+    }
+
     pub fn model(&self) -> Option<&str> {
         self.0.iter().find_map(|setting| match &setting.value {
             SettingValue::Model(model) => Some(model.as_str()),
@@ -331,16 +343,31 @@ pub fn worker_setting(conn: &Connection, unit: &Unit) -> Result<Option<Setting>,
         .max_by(|a, b| a.place.cmp(&b.place)))
 }
 
-pub fn pause_setting(conn: &Connection, provider: &str) -> Result<Option<Setting>, Error> {
+pub fn pause_settings(conn: &Connection, provider: &str) -> Result<Vec<Setting>, Error> {
     let mut settings = settings_in_force(conn)?;
     settings.retain(|setting| {
         matches!(setting.value, SettingValue::PauseBelow { .. })
-            && matches!(setting.place, SettingPlace::Run(_))
             && setting.value.provider().is_none_or(|of| of == provider)
     });
-    Ok(settings
+    settings.sort_by(|a, b| {
+        let rank = |setting: &Setting| setting.value.provider().is_some();
+        (&b.place, rank(b)).cmp(&(&a.place, rank(a)))
+    });
+    settings.dedup_by(|wider, narrower| wider.place == narrower.place);
+    Ok(settings)
+}
+
+pub fn pause_setting(
+    conn: &Connection,
+    provider: &str,
+    unit: Option<&Unit>,
+) -> Result<Option<Setting>, Error> {
+    Ok(pause_settings(conn, provider)?
         .into_iter()
-        .max_by_key(|setting| setting.value.provider().is_some()))
+        .find(|setting| match unit {
+            Some(unit) => setting.place.covers(unit),
+            None => matches!(setting.place, SettingPlace::Run(_)),
+        }))
 }
 
 fn started_with_key(effect: i64) -> String {

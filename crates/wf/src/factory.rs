@@ -21,6 +21,7 @@ mod news;
 mod planned_checks;
 mod rehearsed;
 mod remote_branches;
+mod restart;
 mod restore;
 mod run_changes;
 mod run_check;
@@ -32,6 +33,7 @@ mod stack_landing;
 mod stand_in;
 mod status;
 mod unapproved;
+mod unused;
 mod up;
 mod update;
 mod usage;
@@ -104,6 +106,7 @@ pub struct Factory {
     news_tiers: BTreeMap<tracker::NewsKind, tracker::Tier>,
     sends_messages_with: Option<crate::up::Sender>,
     quiet_hours: Option<crate::up::ReadsQuietHours>,
+    reads_replies_with: Option<crate::up::ReadsReplies>,
     builds_kept_unused: Chosen<SignedDuration>,
     job_outputs_whole_for: Chosen<SignedDuration>,
     job_outputs_at_most: Chosen<u64>,
@@ -180,6 +183,7 @@ impl Factory {
             news_tiers: BTreeMap::new(),
             sends_messages_with: None,
             quiet_hours: None,
+            reads_replies_with: None,
             builds_kept_unused: Chosen::by_wf(lane::DEFAULT_BUILDS_KEPT_UNUSED),
             job_outputs_whole_for: Chosen::by_wf(jobs::DEFAULT_OUTPUTS_KEPT.whole_for),
             job_outputs_at_most: Chosen::by_wf(jobs::DEFAULT_OUTPUTS_KEPT.at_most),
@@ -382,6 +386,14 @@ impl Factory {
         quiet_hours: impl Fn() -> Option<tracker::QuietHours> + Send + Sync + 'static,
     ) -> Factory {
         self.quiet_hours = Some(std::sync::Arc::new(quiet_hours));
+        self
+    }
+
+    pub fn reads_replies_with(
+        mut self,
+        reader: impl Fn(Option<&str>) -> Result<tracker::Replies, String> + Send + Sync + 'static,
+    ) -> Factory {
+        self.reads_replies_with = Some(std::sync::Arc::new(reader));
         self
     }
 
@@ -896,6 +908,8 @@ mod down_tests;
 mod dry_run_tests;
 #[cfg(test)]
 mod merging_tests;
+#[cfg(test)]
+mod restart_tests;
 
 #[cfg(test)]
 mod spelling_tests;

@@ -185,6 +185,16 @@ impl Listing {
         Ok(listing)
     }
 
+    pub fn functions_of(&self, owner: &str) -> BTreeSet<&str> {
+        self.items
+            .keys()
+            .filter(|name| name.kind == "fn")
+            .filter_map(|name| name.path.rsplit_once("::"))
+            .filter(|(of, _)| *of == owner)
+            .map(|(_, function)| function)
+            .collect()
+    }
+
     pub fn breaks_since(&self, before: &Listing) -> Vec<Break> {
         let before = &before.with_moves_to(self);
         let mut breaks = Vec::new();

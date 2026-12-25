@@ -1,12 +1,12 @@
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use clap::Subcommand;
 use jiff::SignedDuration;
-use machines::unit::State;
 use tracker::{LAST_FINISHED, LEAST_FINISHED, LabelChange, OwnerAction, QuestionRef};
 
-use super::parsers::{parse_duration, parse_json, parse_label, parse_state};
-use super::{OwnerAct, QuestionCommand};
+use super::parsers::{parse_duration, parse_json, parse_label};
+use super::{ListArgs, OwnerAct, QuestionCommand};
 use crate::unit_name::{Needed, SPELLINGS, UnitName, VALUE_NAME};
 
 const UNIT: &str = "The unit: its id, its key, OWNER/REPO#N or issue:N";
@@ -223,24 +223,13 @@ pub enum TrackerCommand {
         note: String,
     },
     #[command(
-        about = "List units in queue order: highest priority first, then oldest, or by issue number among the units of a factory's GitHub issue lanes"
+        about = "List the units that are not done or dropped, by what happens next: claimed and landing, waiting, stuck, queued in the order lanes claim them, then parked; the last line counts the done and dropped ones left out",
+        after_help = "Queued units a lane can claim now come before those that still wait on something.\n\n--json leaves out no unit unless --state, --kind, --label or --since does, and always lists in queue order, as --all does."
     )]
-    List {
-        #[arg(long, value_parser = parse_state, help = "Only units in this state, such as queued or stuck")]
-        state: Option<State>,
-        #[arg(
-            long = "label",
-            value_name = "LABEL",
-            value_parser = parse_label,
-            help = "Only units carrying this label; repeat to list units carrying any of them"
-        )]
-        labels: Vec<String>,
-        #[arg(long, hide = true, conflicts_with = "state")]
-        all: bool,
-    },
+    List(ListArgs),
     #[command(
-        about = "Show one unit, how each session, review and check of its last attempt ended and where its output is, and every transition it went through",
-        after_help = "Renewals of one claim with nothing between them are one row, at the time of the first, with their number and the time of the last. A long actor's name is clipped, and names that look the same once clipped are numbered. --json holds every transition as a row of its own, and the full names."
+        about = "Show one unit, how each session, review and check of its last attempt ended and where its output is, the model and effort each session of every attempt was started with, and every transition it went through",
+        after_help = "Renewals of one claim with nothing between them are one row, at the time of the first, with their number and the time of the last. A long actor's name is clipped, and names that look the same once clipped are numbered.\n\nUnder sessions, each model and effort is the one the session or review was started with, as recorded then, with where it came from: a setting for the unit, its kind or the run, the program, the worker's default, or the provider's default when the worker names none. When a setting has changed since the last one started, or since one that still runs did, a line says what the next one starts with. A worker that changes brings its own model and effort, which are not named.\n\n--json holds every transition as a row of its own, and the full names."
     )]
     Show {
         #[arg(value_name = VALUE_NAME, help = UNIT)]
@@ -264,7 +253,7 @@ pub enum TrackerCommand {
     },
     #[command(
         about = "Estimate when units will be done, from how long the last finished units of their kind took",
-        after_help = format!("Each answer is two times: by the first, half of such units would be done, and by the second, nine in ten. A length runs from a unit's first claim to its end, with every wait and repeat in it, over the last {LAST_FINISHED} units of the kind that finished; with fewer than {LEAST_FINISHED} there is no time. The queue is played forward many times over the lanes that run now, in the order they claim, with needs, a lane's pause for usage and the run's stop time respected. A queued unit that needs an answer, a probe or a unit with no time has no time either, and what it waits on is named. The same holds for a suspended session that only the owner or a unit with no time can wake. One suspended on a job or on any other probe has a time, from what is left of earlier lengths, since those count such waits too. Issues no unit exists for yet are not counted, though lanes may take them first. It is an estimate and changes nothing about what is claimed.")
+        after_help = format!("Each answer is two times: by the first, half of such units would be done, and by the second, nine in ten. A length runs from a unit's first claim to its end, with every wait and repeat in it, over the last {LAST_FINISHED} units of the kind that finished; with fewer than {LEAST_FINISHED} there is no time. The queue is played forward many times over the lanes that run now, in the order they claim, with needs, a lane's pause for usage, each kind's and unit's own pause level and the run's stop time respected. A unit held by its level starts once the plan's window resets. A queued unit that needs an answer, a probe or a unit with no time has no time either, and what it waits on is named. The same holds for a suspended session that only the owner or a unit with no time can wake. One suspended on a job or on any other probe has a time, from what is left of earlier lengths, since those count such waits too. Issues no unit exists for yet are not counted, though lanes may take them first. It is an estimate and changes nothing about what is claimed.")
     )]
     When {
         #[arg(
@@ -327,10 +316,19 @@ pub enum TrackerCommand {
         #[arg(long, help = "What the owner needs to decide")]
         reason: String,
     },
-    #[command(about = "Owner: put a stuck unit back in the queue")]
+    #[command(
+        about = "Owner: put a stuck unit back in the queue, or end the attempt a lane works on and have the unit begun again",
+        after_help = "A unit a lane works on is called off as by tracker park: it is requeueing until its lane has stopped the session and the unit's jobs and committed the work tree to the unit's branch. Then it is queued ahead of the others of its priority, the attempt does not count, and the next free lane begins it from its branch, with the note. A unit that finishes or lands first is done. The command returns once the call is recorded; --wait waits for the end. A unit whose work waits to land or is being landed is refused, and the refusal names the command that fits. To say something to a session and let it go on, use tracker tell."
+    )]
     Requeue {
         #[arg(value_name = VALUE_NAME, help = UNIT)]
         id: UnitName,
+        #[arg(
+            long,
+            value_name = "N",
+            help = "Give the unit this many attempts from now on, in place of what it had left. It may be more than the factory's limit. Without it the attempts already made still count, and a unit that used them up gets one more"
+        )]
+        attempts: Option<NonZeroU32>,
         #[arg(
             long,
             alias = "why",
@@ -338,6 +336,13 @@ pub enum TrackerCommand {
             help = "Why it goes back and what to do differently: Cx::previous_attempt gives it to the next attempt's program"
         )]
         note: String,
+        #[arg(
+            long,
+            value_name = "DURATION",
+            value_parser = parse_duration,
+            help = "When a lane works the unit, wait this long at most, such as 2m, for its attempt to end, and say how it did. Past it the command fails and the call stands"
+        )]
+        wait: Option<SignedDuration>,
     },
     #[command(
         about = "Owner: record what was tried on a queued, waiting, stuck or parked unit without moving it",
@@ -421,12 +426,23 @@ pub enum TrackerCommand {
         note: String,
     },
     #[command(
-        about = "Owner: set a queued, claimed, stuck or waiting-to-land unit aside until it is unparked; its work is kept for the next attempt",
-        after_help = "A unit a lane works on is called off: it is parking until its lane has stopped the session and the unit's jobs and committed the work tree to the unit's branch. Then it is parked, the attempt does not count, and the lane takes another unit. A unit that finishes or lands first is done. The command returns once the call is recorded; --wait waits for the end. A unit the lander is landing is recalled instead."
+        about = "Owner: set a queued, claimed, stuck or waiting-to-land unit aside until it is unparked, its work kept for the next attempt, or an issue no lane has taken yet",
+        after_help = "An issue with no unit is parked under its number, on this machine only: nothing is written to GitHub, so it keeps its label, lanes elsewhere can still take it, and status lists it among the issues held back, with who parked it and why. Lanes here pass over it until tracker unpark, or until the length given with --for has passed. Parking it again gives it a new note and length. Once it has a unit all the same, for example because a session took it by name, it is parked no more.\n\nA unit a lane works on is called off: it is parking until its lane has stopped the session and the unit's jobs and committed the work tree to the unit's branch. Then it is parked, the attempt does not count, and the lane takes another unit. A unit that finishes or lands first is done. The command returns once the call is recorded; --wait waits for the end. A unit the lander is landing is recalled instead."
     )]
     Park {
-        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        #[arg(
+            value_name = VALUE_NAME,
+            help = "The unit by its id or key, or the issue, which needs no unit yet, as OWNER/REPO#N or issue:N"
+        )]
         id: UnitName,
+        #[arg(
+            long = "for",
+            value_name = "LENGTH",
+            conflicts_with = "wait",
+            value_parser = parse_duration,
+            help = "Only for an issue with no unit: how long it stays parked, such as 12h, before lanes may take it again by themselves; without it, until tracker unpark"
+        )]
+        length: Option<SignedDuration>,
         #[arg(
             long,
             alias = "why",
@@ -457,9 +473,14 @@ pub enum TrackerCommand {
         )]
         note: String,
     },
-    #[command(about = "Owner: put a parked unit back in the queue")]
+    #[command(
+        about = "Owner: put a parked unit back in the queue, or let lanes take a parked issue again"
+    )]
     Unpark {
-        #[arg(value_name = VALUE_NAME, help = UNIT)]
+        #[arg(
+            value_name = VALUE_NAME,
+            help = "The unit by its id or key, or the parked issue as OWNER/REPO#N or issue:N"
+        )]
         id: UnitName,
         #[arg(
             long,
@@ -548,7 +569,7 @@ impl TrackerCommand {
     pub fn name(&self) -> &'static str {
         match self {
             TrackerCommand::Add { .. } => "tracker add",
-            TrackerCommand::List { .. } => "tracker list",
+            TrackerCommand::List(_) => "tracker list",
             TrackerCommand::Show { .. } => "tracker show",
             TrackerCommand::Steps { .. } => "tracker steps",
             TrackerCommand::When { .. } => "tracker when",

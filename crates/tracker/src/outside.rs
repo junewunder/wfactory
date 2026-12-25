@@ -8,7 +8,7 @@ use crate::added::{insert_unit, log_added, refuse_unfit};
 use crate::branches::NamedBy;
 use crate::fences::{NewFence, record_fence};
 use crate::needs::CLAIMABLE;
-use crate::priorities::give_kept_priority;
+use crate::parked_issues::{give_what_its_issue_kept, is_parked};
 use crate::run_move::held_for_a_move;
 use crate::{
     Claim, Error, Hold, Keeps, LabelFilter, NewUnit, Tracker, Unit, UnitId, Wait, apply,
@@ -63,6 +63,7 @@ enum Found {
     New,
     Again { id: UnitId, kind: String },
     Taken,
+    Parked,
     LeftRunning(crate::LeftRunning),
 }
 
@@ -99,17 +100,21 @@ impl Tracker<'_> {
         let queue_cap = self.queue_cap;
         let too_long = self.too_long.clone();
         let only_units = self.only_units.clone();
+        let held_by_level = self.held_by_level.clone();
         let works_on = self.works_on.clone();
+        let takes_parked_issues = self.takes_parked_issues;
         let mut change = self.begin()?;
         if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
             return Ok(Err(moves));
         }
         let mut wont_fit = 0u32;
+        let mut under_their_level: Option<(u32, String)> = None;
         let mut chosen = None;
         for candidate in candidates {
             let found = found_under(change.sql(), &candidate.key, now)?;
             let kind = match &found {
                 Found::Taken => continue,
+                Found::Parked if !takes_parked_issues => continue,
                 Found::LeftRunning(left) => {
                     tracing::info!(
                         name: "unit.left_running",
@@ -123,11 +128,11 @@ impl Tracker<'_> {
                     continue;
                 }
                 Found::Again { kind, .. } => kind,
-                Found::New => &candidate.kind,
+                Found::New | Found::Parked => &candidate.kind,
             };
             let may_claim = only_units.as_ref().is_none_or(|units| match &found {
                 Found::Again { id, .. } => units.contains(id),
-                Found::New | Found::Taken | Found::LeftRunning(_) => false,
+                Found::New | Found::Taken | Found::Parked | Found::LeftRunning(_) => false,
             });
             if !may_claim {
                 continue;
@@ -136,21 +141,24 @@ impl Tracker<'_> {
                 wont_fit = wont_fit.saturating_add(1);
                 continue;
             }
-            chosen = Some((
-                candidate,
-                match found {
-                    Found::Again { id, .. } => Some(id),
-                    Found::New | Found::Taken | Found::LeftRunning(_) => None,
-                },
-            ));
+            let unit = match &found {
+                Found::Again { id, .. } => Some(*id),
+                Found::New | Found::Taken | Found::Parked | Found::LeftRunning(_) => None,
+            };
+            if let Some(why) = held_by_level.why(unit, kind) {
+                let (passed_over, _) = under_their_level.get_or_insert((0, why.to_owned()));
+                *passed_over = passed_over.saturating_add(1);
+                continue;
+            }
+            chosen = Some((candidate, unit));
             break;
         }
         let Some((candidate, found)) = chosen else {
             change.commit()?;
-            return Ok(Err(if wont_fit > 0 {
-                Wait::NothingFits { queued: wont_fit }
-            } else {
-                Wait::Empty
+            return Ok(Err(match under_their_level {
+                Some((queued, why)) => Wait::UnderTheirLevel { queued, why },
+                None if wont_fit > 0 => Wait::NothingFits { queued: wont_fit },
+                None => Wait::Empty,
             }));
         };
         let waiting = waiting_to_land(change.sql())?;
@@ -169,7 +177,7 @@ impl Tracker<'_> {
                     NamedBy::OutsideKey(&candidate.key),
                     now,
                 )?;
-                give_kept_priority(&mut change, &candidate.key, id, now)?;
+                give_what_its_issue_kept(&mut change, &candidate.key, id, now)?;
                 (id, true)
             }
         };
@@ -214,7 +222,7 @@ pub fn under_key(conn: &Connection, key: &str, now: Timestamp) -> Result<UnderKe
     Ok(match found_under(conn, key, now)? {
         Found::New => UnderKey::NoUnit,
         Found::Again { id, .. } => UnderKey::Claimable(Box::new(load(conn, id)?)),
-        Found::Taken | Found::LeftRunning(_) => UnderKey::NotClaimable,
+        Found::Taken | Found::Parked | Found::LeftRunning(_) => UnderKey::NotClaimable,
     })
 }
 
@@ -240,6 +248,7 @@ fn found_under(conn: &Connection, key: &str, now: Timestamp) -> Result<Found, Er
         )
         .optional()?;
     Ok(match open {
+        None if is_parked(conn, key, now)? => Found::Parked,
         None => Found::New,
         Some((id, kind, true)) => Found::Again {
             id: UnitId(id),

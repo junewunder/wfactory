@@ -392,7 +392,7 @@ impl DiskUsage {
     }
 }
 
-fn age_in_words(seconds: u64) -> String {
+pub(crate) fn age_in_words(seconds: u64) -> String {
     match i64::try_from(seconds / 60) {
         Ok(0) => String::from("less than a minute ago"),
         Ok(minutes) => format!("{:#} ago", SignedDuration::from_mins(minutes)),

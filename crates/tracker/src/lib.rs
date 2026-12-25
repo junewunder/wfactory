@@ -4,6 +4,7 @@ mod acting;
 mod added;
 mod ahead;
 mod as_of;
+mod attempts_left;
 mod attendance;
 mod before_attempt;
 mod blocked;
@@ -24,6 +25,7 @@ mod first_looks;
 mod flaky_tests;
 mod goal_lanes;
 mod grants;
+mod held_by_level;
 mod held_watch;
 mod hours;
 mod incidents;
@@ -47,7 +49,9 @@ mod news;
 mod opened_sessions;
 mod out_of_work;
 mod outside;
+mod over_budget;
 mod overload_watch;
+mod parked_issues;
 mod plan;
 mod planned_commands;
 mod play;
@@ -58,6 +62,7 @@ mod questions;
 mod queue_cap;
 mod queued_drops;
 mod quiet_hours;
+mod replies;
 mod requeues;
 mod restored;
 mod run_finish;
@@ -69,6 +74,7 @@ mod seats;
 mod session_settings;
 mod session_used;
 mod settled;
+mod started_at;
 mod take_unit;
 mod told_messages;
 mod types;
@@ -77,21 +83,26 @@ mod wait_input;
 mod waits;
 mod when;
 
+use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::unit::{
-    Event, State, after_handback, after_refusal, holds_a_candidate, is_called_off, is_held,
+    Event, State, after_refusal, holds_a_candidate, is_called_off, is_held,
+    leaves_the_unit_where_it_is,
 };
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde_json::{Value, json};
 use store::{Change, Store};
 
 use crate::acting::{Stood, UnitStood, log_owner_action};
+use crate::attempts_left::{ATTEMPTS, event_after_attempt};
 use crate::grants::drop_grants_used;
+use crate::held_by_level::NOT_HELD_BY_LEVEL;
 use crate::labels::set_labels;
-use crate::lander_takes::TAKES;
+use crate::lander_takes::{NOT_ON_A_BROKEN_BASE, TAKES};
 use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
 use crate::run_move::held_for_a_move;
 use crate::waits::{moving_without_the_owner, waiting_taken};
@@ -100,6 +111,7 @@ pub use crate::acting::{
     Acting, HoldChanged, LimitChanged, NO_STOP_TIME, OWNER_ACTED_EVENT, OwnerAction, RepairNoted,
     log_hold_changed, log_limit_changed, log_repair_noted,
 };
+pub use crate::attempts_left::{AttemptsLeft, CountedSince};
 pub use crate::attendance::{
     Attendance, Attended, Attends, OverseerWait, UNATTENDED_AFTER, attended, superseded_by,
 };
@@ -138,6 +150,7 @@ pub use crate::goal_lanes::{
     goal_lanes_of, is_goal_seat,
 };
 pub use crate::grants::{Grant, Grantable, NotGranted, grants_used};
+pub use crate::held_by_level::{HeldByLevel, PassedOverForLevel};
 pub use crate::held_watch::HELD_LONG;
 pub use crate::hours::{ClaimHours, Closed, Hours};
 pub use crate::incidents::{INCIDENT_GAP, IncidentUnit};
@@ -156,7 +169,7 @@ pub use crate::lengths::{LAST_FINISHED, LEAST_FINISHED};
 pub use crate::manager_watch::{ManagerWatch, SlowManagerTold};
 pub use crate::messages::{
     Due, FIRST_MESSAGE_PAUSE, HandedOver, LONGEST_MESSAGE_PAUSE, Message, MessageId, MessageKind,
-    MessageOption, Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken,
+    MessageOption, Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken, pause_after,
     units_whose_questions_it_tells,
 };
 pub use crate::news::{
@@ -170,10 +183,12 @@ pub use crate::opened_sessions::{
 };
 pub use crate::out_of_work::{Look, OUT_OF_WORK_AFTER, why_it_stops};
 pub use crate::outside::{Outside, UnderKey, last_unit_under, under_key};
+pub use crate::over_budget::{BudgetOutput, OVER_AS_LONG_AS_SEEN_WITHIN};
 pub use crate::overload_watch::{
     LOAD_READ_EVERY, LOAD_READINGS_KEPT, LOAD_SHOWN_OVER, Load, LoadOver, LoadReading, Overload,
     OverloadWatch, load_over, load_readings, overload,
 };
+pub use crate::parked_issues::{ParkedIssue, UnitOrParkedIssue, parked_issues};
 pub use crate::plan::{
     DEFAULT_KIND, PLAN_NAME_RULE, PlanEntry, PlanFault, PlanNeed, PlannedNeed, PlannedUnit,
 };
@@ -193,6 +208,7 @@ pub use crate::questions::{
 pub use crate::queue_cap::{NewQueueCap, QueueCap};
 pub use crate::queued_drops::QueuedDrop;
 pub use crate::quiet_hours::{QuietHours, RINGS_ANYWAY};
+pub use crate::replies::{Replies, replies_read_up_to, take_replies};
 pub use crate::requeues::Requeued;
 pub use crate::restored::{HandedBack, settle_restored};
 pub use crate::run_finish::{InFlight, RunFinish, ToFinish};
@@ -210,14 +226,18 @@ pub use crate::schedule::{
 pub use crate::scope_seats::{
     SCOPE_SEATS_FROM, SHARED_SCOPE, STACK_LANDER_SEAT, ScopeSeats, lander_holder,
 };
-pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Retrying};
+pub use crate::seats::{FIRST_PAUSE, LONGEST_PAUSE, Restart, RestartsAsked, Retrying};
 pub use crate::session_settings::{
     ClearedSettings, DEFAULT_WORKER, NewSetting, SessionSettings, SetFor, Setting, SettingPlace,
-    SettingValue, SettingsChanged, keep_started_with, pause_setting, refuse_bad_settings,
-    session_settings, settings_in_force, started_with, worker_setting,
+    SettingValue, SettingsChanged, keep_started_with, pause_setting, pause_settings,
+    refuse_bad_settings, session_settings, settings_in_force, started_with, worker_setting,
 };
 pub use crate::session_used::{SessionUsed, UnitUsed, keep_session_used, used_since_requeue};
 pub use crate::settled::{ItsLanding, SetAsideOpened, last_tries_to_land, set_aside_opened};
+pub use crate::started_at::{
+    FollowsSettings, ModelAndEffort, NextDiffers, StartedAt, Stated, StatedBy, keep_started_at,
+    started_at,
+};
 pub use crate::take_unit::NotTaken;
 pub use crate::told_messages::{
     GivenIn, GivenTo, LONGEST_MESSAGE_BYTES, ToSession, ToldMessage, ToldMessages, check_message,
@@ -227,9 +247,9 @@ pub use crate::types::{
     Answer, AskedBy, Asking, Candidate, CandidateId, Cause, Claim, EVERY_LABEL, Ensured, HandOff,
     JOB_PREFIX, LABEL_NAME_RULE, LabelChange, LabelFilter, Need, Needed, NewQuestion, NewUnit,
     OPTION_KEY_RULE, On, PROBE_NAME_RULE, PROBE_PREFIX, PayloadMisfit, Probed, QUESTION_NAME_RULE,
-    QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, QueueHeld, Reply,
-    Resolution, Resolved, Settled, TIME_PREFIX, Taken, TakesDefault, Transition, Unit, UnitId,
-    Wait, is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
+    QUESTION_PREFIX, Question, QuestionId, QuestionOption, QuestionRef, QueueHeld, QueuePlace,
+    Reply, Resolution, Resolved, Settled, TIME_PREFIX, Taken, TakesDefault, Transition, Unit,
+    UnitId, Wait, is_commit_id, is_label_name, is_option_key, is_probe_name, is_question_name,
     is_spelled_as_no_unit,
 };
 pub use crate::undoes::newest_undo_of_each;
@@ -270,6 +290,8 @@ pub struct Tracker<'store> {
     only_kinds: Option<String>,
     only_units: Option<Vec<UnitId>>,
     works_on: Option<os::Build>,
+    takes_parked_issues: bool,
+    held_by_level: HeldByLevel,
     acting: Acting,
 }
 
@@ -283,6 +305,7 @@ enum Keeps {
     Nothing,
     Lease(Hold),
     Candidate(CandidateId),
+    Attempts(NonZeroU32),
 }
 
 impl<'store> Tracker<'store> {
@@ -299,6 +322,8 @@ impl<'store> Tracker<'store> {
             only_kinds: None,
             only_units: None,
             works_on: None,
+            takes_parked_issues: false,
+            held_by_level: HeldByLevel::default(),
             acting: Acting::default(),
         }
     }
@@ -328,6 +353,11 @@ impl<'store> Tracker<'store> {
         self
     }
 
+    pub fn with_parked_issues(mut self, takes_them: bool) -> Tracker<'store> {
+        self.takes_parked_issues = takes_them;
+        self
+    }
+
     fn only_units(&self) -> Option<String> {
         self.only_units
             .as_ref()
@@ -335,16 +365,17 @@ impl<'store> Tracker<'store> {
     }
 
     pub fn queued_unfenced(&self, prefix: &str, now: Timestamp) -> Result<Vec<Unit>, Error> {
+        let held = self.held_by_level.units_held(self.store.sql()?)?;
         let (only, not) = label_params(&self.labels);
         let too_long = json!(self.too_long).to_string();
         let rows: Vec<UnitRow> = self
             .store
             .sql()?
             .prepare(&format!(
-                "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
+                "SELECT {UNIT_COLUMNS} FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND {NOT_HELD_BY_LEVEL} AND {UNFENCED_UNDER} ORDER BY {QUEUE_ORDER}"
             ))?
             .query_map(
-                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": prefix, ":kinds": self.only_kinds, ":units": self.only_units()},
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": prefix, ":kinds": self.only_kinds, ":units": self.only_units(), ":held_by_level": held},
                 UnitRow::read,
             )?
             .collect::<Result<_, _>>()?;
@@ -512,24 +543,26 @@ impl<'store> Tracker<'store> {
         let kinds = self.only_kinds.clone();
         let units = self.only_units();
         let works_on = self.works_on.clone();
+        let held_by_level = self.held_by_level.clone();
         let mut change = self.begin()?;
         if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
             return Ok(Err(moves));
         }
+        let held = held_by_level.units_held(change.sql())?;
         let next: Option<i64> = change
             .sql()
             .query_row(
                 &format!(
-                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
+                    "SELECT id FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {FITS} AND {NOT_HELD_BY_LEVEL} AND (:fenced IS NULL OR NOT {UNFENCED_UNDER}) ORDER BY {QUEUE_ORDER} LIMIT 1"
                 ),
-                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": fenced, ":kinds": kinds, ":units": units},
+                named_params! {":only": only, ":not": not, ":too_long": too_long, ":now": now.as_millisecond(), ":fenced": fenced, ":kinds": kinds, ":units": units, ":held_by_level": held},
                 |row| row.get(0),
             )
             .optional()?;
         let wont_fit: i64 = if next.is_none() && fit_rule_applies {
             change.sql().query_row(
-                &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS}"),
-                named_params! {":only": only, ":not": not, ":now": now.as_millisecond(), ":kinds": kinds, ":units": units},
+                &format!("SELECT count(*) FROM unit WHERE {CLAIMABLE} AND {TAKEN} AND {OF_KINDS} AND {OF_UNITS} AND {NOT_HELD_BY_LEVEL}"),
+                named_params! {":only": only, ":not": not, ":now": now.as_millisecond(), ":kinds": kinds, ":units": units, ":held_by_level": held},
                 |row| row.get(0),
             )?
         } else {
@@ -831,21 +864,24 @@ impl<'store> Tracker<'store> {
         takes: &LanderTakes,
     ) -> Result<Result<Taken, Wait>, Error> {
         let works_on = self.works_on.clone();
+        let held_by_level = self.held_by_level.clone();
         let mut change = self.begin()?;
         if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
             tracing::info!(name: "lander.run_moves", waits = %moves, "lander.run_moves");
             return Ok(Err(moves));
         }
         let takes = takes.params();
+        let held = held_by_level.units_held(change.sql())?;
         let mut values = takes.named().to_vec();
         values.push((":tip", &tip));
+        values.push((":held_by_level", &held));
         let next: Option<(i64, i64, i64)> = change
             .sql()
             .query_row(
                 &format!(
                     "SELECT unit.id, unit.attempt, candidate.id FROM unit JOIN candidate ON candidate.id = unit.candidate
-                     WHERE unit.state = 'ready_to_land' AND {TAKES}
-                       AND (candidate.broken_base IS NULL OR (:tip IS NOT NULL AND candidate.broken_base != :tip))
+                     WHERE unit.state = 'ready_to_land' AND {TAKES} AND {NOT_HELD_BY_LEVEL}
+                       AND {NOT_ON_A_BROKEN_BASE}
                      ORDER BY candidate.id LIMIT 1"
                 ),
                 values.as_slice(),
@@ -853,8 +889,15 @@ impl<'store> Tracker<'store> {
             )
             .optional()?;
         let Some((id, attempt, candidate)) = next else {
+            let passed_over = held_by_level.candidates_held(change.sql(), &takes, tip)?;
             change.commit()?;
-            return Ok(Err(Wait::Empty));
+            return Ok(Err(match passed_over.first() {
+                Some(first) => Wait::UnderTheirLevel {
+                    queued: u32::try_from(passed_over.len()).unwrap_or(u32::MAX),
+                    why: first.why.clone(),
+                },
+                None => Wait::Empty,
+            }));
         };
         change.sql().execute(
             "UPDATE candidate SET steps_from = (
@@ -1189,6 +1232,7 @@ impl<'store> Tracker<'store> {
 
     pub fn requeue(&mut self, id: UnitId, note: &str, now: Timestamp) -> Result<Unit, Error> {
         self.owner(id, OwnerAction::Requeue, Event::Requeue, note, now)
+            .map_err(|error| not_requeued(id, error))
     }
 
     pub fn requeue_by_factory(
@@ -1246,6 +1290,17 @@ impl<'store> Tracker<'store> {
         note: &str,
         now: Timestamp,
     ) -> Result<Unit, Error> {
+        self.owner_keeping(id, (action, event), note, now, Keeps::Nothing)
+    }
+
+    fn owner_keeping(
+        &mut self,
+        id: UnitId,
+        (action, event): (OwnerAction, Event),
+        note: &str,
+        now: Timestamp,
+        keeps: Keeps,
+    ) -> Result<Unit, Error> {
         let acting = self.acting.clone();
         let mut change = self.begin()?;
         let stood = UnitStood::read(change.sql(), id)?;
@@ -1253,15 +1308,7 @@ impl<'store> Tracker<'store> {
             OwnerAction::Drop => drop_grants_used(change.sql(), &acting)?,
             _ => Vec::new(),
         };
-        let unit = apply(
-            &mut change,
-            id,
-            event,
-            acting.name(),
-            note,
-            now,
-            Keeps::Nothing,
-        )?;
+        let unit = apply(&mut change, id, event, acting.name(), note, now, keeps)?;
         change.commit()?;
         let reason = match action {
             OwnerAction::Note => acting.reason(),
@@ -1334,6 +1381,17 @@ impl<'store> Tracker<'store> {
         rows.into_iter().map(UnitRow::into_unit).collect()
     }
 
+    pub fn ended_since(&self, since: Timestamp) -> Result<BTreeSet<UnitId>, Error> {
+        Ok(self
+            .store
+            .sql()?
+            .prepare(
+                "SELECT subject FROM transition WHERE machine = 'unit' AND to_state IN ('done', 'dropped') AND at >= ?1",
+            )?
+            .query_map(params![since.as_millisecond()], |row| row.get(0).map(UnitId))?
+            .collect::<Result<_, _>>()?)
+    }
+
     pub fn held(&self) -> Result<Vec<Unit>, Error> {
         let rows: Vec<UnitRow> = self
             .store
@@ -1385,15 +1443,23 @@ fn label_params(labels: &LabelFilter) -> (String, String) {
 
 pub(crate) const TAKEN: &str = "(json_array_length(:only) = 0 OR id IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(:only)))) AND id NOT IN (SELECT unit FROM label WHERE name IN (SELECT value FROM json_each(:not)))";
 
+macro_rules! requeued_at_work {
+    () => {
+        "(state = 'queued' AND coalesce((SELECT moved.from_state FROM transition AS moved
+    WHERE moved.machine = 'unit' AND moved.subject = unit.id AND moved.event NOT IN ('note', 'edit')
+    ORDER BY moved.id DESC LIMIT 1) = 'requeueing', 0))"
+    };
+}
+
 const OF_KINDS: &str = "(:kinds IS NULL OR kind IN (SELECT value FROM json_each(:kinds)))";
 
 const OF_UNITS: &str = "(:units IS NULL OR id IN (SELECT value FROM json_each(:units)))";
 
 const FITS: &str = "kind NOT IN (SELECT value FROM json_each(:too_long))";
 
-pub(crate) const HELD: &str = "state IN ('claimed', 'parking', 'dropping')";
+pub(crate) const HELD: &str = "state IN ('claimed', 'parking', 'dropping', 'requeueing')";
 
-const QUEUE_ORDER: &str = "priority DESC, id";
+const QUEUE_ORDER: &str = concat!("priority DESC, ", requeued_at_work!(), " DESC, id");
 
 const UNFENCED_UNDER: &str = "(key IS NOT NULL AND substr(key, 1, length(:fenced)) = :fenced AND id NOT IN (SELECT unit FROM fence))";
 
@@ -1757,19 +1823,14 @@ pub fn recalled_while_settling(ended: &str) -> String {
     format!("recalled before the landing settled, which then ended: {ended}")
 }
 
-fn event_after_attempt(
-    conn: &Connection,
-    id: UnitId,
-    attempt: u32,
-    max_attempts: u32,
-) -> Result<Event, Error> {
-    if not_counted(conn, id, attempt)?.is_some() {
-        return Ok(Event::Release);
+fn not_requeued(id: UnitId, error: Error) -> Error {
+    match error {
+        Error::Illegal(refused) => match parse(id, "state", &refused.state) {
+            Ok(state) => Error::NotRequeued { id, state },
+            Err(corrupt) => corrupt,
+        },
+        other => other,
     }
-    Ok(after_handback(
-        counted_attempts(conn, id, attempt)?,
-        max_attempts,
-    ))
 }
 
 fn landed_before_called_off(ended: &str) -> String {
@@ -1854,6 +1915,10 @@ fn apply(
         Keeps::Cause(cause) => cause.clone(),
         _ => Cause::Unclassified,
     };
+    let given = match &keeps {
+        Keeps::Attempts(attempts) => Some(*attempts),
+        _ => None,
+    };
     let (holder, lease_until, candidate) = match (to, keeps) {
         (to, Keeps::Lease(hold)) if is_held(to) => (Some(hold.holder), Some(hold.until), None),
         (State::Claimed, _) => return Err(Error::ClaimWithoutLease { id, event }),
@@ -1872,6 +1937,9 @@ fn apply(
         _ => (None, None, None),
     };
     let mut detail = json!({ ATTEMPT: attempt });
+    if let Some(attempts) = given {
+        detail[ATTEMPTS] = json!(attempts);
+    }
     let pending = if is_held(before.state) && !is_held(to) && to != State::Waiting {
         runs::take_cause(change.sql(), id, attempt)?
     } else {
@@ -1904,6 +1972,10 @@ fn apply(
         holder,
         lease_until,
         candidate,
+        requeued_at_work: match before.state {
+            State::Requeueing => to == State::Queued,
+            _ => leaves_the_unit_where_it_is(event) && before.requeued_at_work,
+        },
         ..before
     })
 }
@@ -1911,8 +1983,11 @@ fn apply(
 const ATTEMPT: &str = "attempt";
 const CANDIDATE: &str = "candidate";
 
-const UNIT_COLUMNS: &str = "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate, starts_from, payload, key, priority,
-  (SELECT json_group_array(name) FROM (SELECT name FROM label WHERE label.unit = unit.id ORDER BY name))";
+const UNIT_COLUMNS: &str = concat!(
+    "id, title, body, kind, state, attempt, holder, lease_until, created_at, refusals, candidate, starts_from, payload, key, priority,
+  (SELECT json_group_array(name) FROM (SELECT name FROM label WHERE label.unit = unit.id ORDER BY name)), ",
+    requeued_at_work!()
+);
 
 const CANDIDATE_COLUMNS: &str = "id, unit, attempt, commit_sha, base, handed_at, checked, checks, refusal, landed, put_backs, steps_from, broken_base, scope";
 
@@ -2027,6 +2102,7 @@ struct UnitRow {
     key: Option<String>,
     priority: i64,
     labels: String,
+    requeued_at_work: bool,
 }
 
 impl UnitRow {
@@ -2048,6 +2124,7 @@ impl UnitRow {
             key: row.get(13)?,
             priority: row.get(14)?,
             labels: row.get(15)?,
+            requeued_at_work: row.get(16)?,
         })
     }
 
@@ -2077,6 +2154,7 @@ impl UnitRow {
             })?,
             key: self.key,
             priority: self.priority,
+            requeued_at_work: self.requeued_at_work,
         })
     }
 }
@@ -2114,6 +2192,11 @@ fn typed_transition(unit: UnitId, row: store::Transition) -> Result<Transition, 
         attempt: count(unit, "transition.detail", attempt)?,
         actor: row.actor,
         note: row.note,
+        attempts: row
+            .detail
+            .get(ATTEMPTS)
+            .map(|attempts| serde_json::from_value(attempts.clone()))
+            .transpose()?,
         was: row
             .detail
             .get(edits::WAS)

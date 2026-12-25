@@ -52,8 +52,11 @@ A session reaches the harness in one of two ways, through the same server, `<fac
   It reads its prompt from the file `WF_PROMPT_FILE` names, and hands in by running the shell command in `WF_SUBMIT` with `--outcome` and `--report`.
   A model alias such as `opus` lets the provider change the model between two sessions of one unit, so name a full model id when a change in quality or usage must have a commit behind it.
   `settings set` changes the model or effort for the open run, a kind of unit or one unit, over what the program and the worker name; each session reads it as it starts, and one that runs or has ended keeps its own.
+  `status` and `tracker show` name what a session was started with, never the setting as it stands now, and say when the next one will differ; `tracker show` adds where each value came from.
   `up --model` and `up --effort` set the same for the run they open or change, before its first lane claims.
-  `settings set --pause-below` changes the share of a plan's usage at which lanes pause, for the open run and if you like for one provider; lanes read it at each look, so it also ends a pause.
+  `settings set --pause-below` changes the share of a plan's usage at which lanes pause, for the open run, a kind of unit or one unit, and if you like for one provider; lanes read it at each look, so it also ends a pause.
+  A lane paused under the run's level still takes a unit whose own level lets it start, and passes over one whose own level is higher than what is left.
+  A provider's own refusal stops every unit.
   `settings set --use-worker` sends sessions for which the program names no worker to another registered one, reviews too; the unit keeps its branch and work tree, and its next session starts a fresh conversation.
   A program's `WorkerChoice` that gives a model and no worker's name means the default worker's model, so it is dropped when a setting gives the session to another.
   A factory whose program must pick workers itself calls `Factory::keeps_the_choice_of_worker` with how to choose one, and the command answers with those words.
@@ -293,6 +296,7 @@ Everything it promises nothing about is the factory's own Rust.
   It moves to another wf build between gates, unless a store migration ends it at once.
   Between gates, while one waits for room included, and never during one, it removes the ignored files of its tree, such as a build folder, once they pass 40 GiB (`Factory::stack_lander_keeps_at_most` sets another size) or free disk falls below the floor `status` warns at.
   The next gate then builds from nothing, so a size below what one gate leaves costs a full build every time.
+  The work tree where conflicts are settled has the same bound of its own, and loses its ignored files only while nothing settles or checks a conflict there; `stack_lander.removed_ignored_files` in the log names the tree.
   When its run closes or no longer keeps a stack lander, those files are removed whatever their size, once no process holds the stack lander's lock, and `stack_lander.gave_back_builds` in the log says how many bytes that freed.
   A stack lander killed before that leaves them to the next keeper of a run that keeps none.
   `merge-here --from NAME` moves the job to the machine it runs on, and changes nothing else on either.
@@ -344,6 +348,13 @@ Everything it promises nothing about is the factory's own Rust.
   A sender that fails, panics or gives no answer within 30 seconds is tried again after 10 seconds, and then after pauses that double up to 15 minutes, while `status` shows the standing fault `messages_not_taken` with what it last said.
   A sender that answers later than that has its message sent again, so give it a shorter time limit of its own.
   `ntfy::register(factory)` of `crates/ntfy` is a sender for an ntfy server the operator runs, and adds `ntfy test`, whose `--help` shows the file each operator writes for themselves.
+  Each option of a question in a `Message` carries a `reply`, a text with a code made for that message.
+  `Factory::reads_replies_with` sets a function that the same keeper calls about every ten seconds with the place it last read up to: it gives the texts sent back since and the new place.
+  A text that a message offered answers its question as the owner, with a note that names the message.
+  Any other changes nothing and is logged as `reply.refused`: a wrong code, the code of another question, an option not offered, a question already settled.
+  A reader that fails is asked again from the same place, with the pauses of a sender.
+  `ntfy::register` makes the first three options buttons and reads their replies once the operator's file names a `reply_topic`.
+  What was held in quiet hours is one message without options, so a question in it is answered at a terminal.
   A message can also come twice when the keeper was killed before it recorded the answer.
   `Factory::holds_messages_in` sets a function that gives the operator's quiet hours, read before each send; `ntfy::register` takes them from the operator's file.
   In those hours, by the machine's local time, a message whose kind is not among those that ring anyway stays in the store, and the first look after them sends all that was held as one: how many questions, stuck units and other things, and up to 8 titles in `Message::held`.
@@ -414,6 +425,7 @@ Everything it promises nothing about is the factory's own Rust.
   With `--hold-claims` lanes claim nothing new during that wait, except a queued unit that one in flight waits for, so a busy run gets to that moment.
   A run that stops during the wait stays stopped, and nothing moves.
   An attempt that ended on the store's lock, on GitHub's rate limit, on a server error, a failed connection or no answer in time from `gh`, a push or a fetch, on another wf build's journal, or on a session that submitted nothing and whose job the service manager did not start in time or gave no answer about, does not count toward the unit's attempts.
+  `tracker requeue --attempts N` gives a stuck unit, or one a lane works on, N attempts from then on, also more than `Factory::max_attempts`, in place of what an earlier requeue left; later requeues without a number go on counting from there.
   `Factory::max_sessions` bounds those too: once a unit has started that many sessions and reviews over all its attempts since it was added or last requeued, wf refuses the next one and the unit goes stuck.
   Asking a reviewer what else it would refuse belongs to its review and does not count.
   `Factory::max_tokens` and `Factory::max_session_time` bound what those sessions and reviews used, over the same attempts: once the unit has used that many tokens, or its sessions and reviews have run that long added up, wf refuses the next one and the unit goes stuck, with what it used and what a requeue allows as its reason.
@@ -481,6 +493,7 @@ Everything it promises nothing about is the factory's own Rust.
   Lanes, landers and keepers keep the usual weight, and where systemd refuses the slice jobs start without it.
   While the processor is contended, what a lander or the stack lander checks gets more of it than other jobs, as `merge_check_cpu_weight` in `machine.toml` sets.
   `machine set` changes a slot's limit or the reserve for every factory on the machine: a job that waits sees it at its next look, and a job that runs is never stopped for it.
+  With `--until` it holds for a while, and then the lasting value does again with nothing to run, as each start of a job judges the time.
   The output of a job stays whole for 14 days after the job ended (`Factory::job_outputs_whole_for`), and less when all outputs pass 2 GiB (`Factory::job_outputs_at_most`): the oldest are then cut first.
   A cut output keeps its path, and holds a line that says how much was taken out and when, and its last 4,000 bytes.
   Lanes and landers cut between units, and so does a tool server as it starts.
@@ -778,6 +791,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    The factory's command `why` takes one unit or issue and says everything that holds it back from the lanes, or how many are ahead of it.
    Its lanes take issues by their priority in this machine's store, highest first, then by number; `status` shows that order.
    `tracker prioritize` sets it, also for an issue that has no unit yet.
+   `tracker park` keeps this machine's lanes off such an issue, with `--for 12h` until that time and otherwise until `tracker unpark`, and changes nothing on GitHub: use it in place of taking the label away.
    A lane lists a hundred issues at a time, oldest first, and reads the next page only when the pages so far gave it nothing to take, up to `ISSUE_PAGES_LIMIT` pages.
    A listing that stops there logs `issues.listing_cut_short`, and `status` says it is not complete.
    Anyone or anything able to apply that label can admit work, so leave it off public issue forms.
@@ -866,6 +880,8 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
   When it fails, mend and commit in the work tree it names.
   `<factory> update --check` says how far the pin is behind, and `status` repeats its last answer while the pin stays behind.
   Once the new pin is on the branch, `status` on every machine that has fetched it names the command that moves its run, until the run is on it.
+  Then `<factory> unused --since REV`, with the revision it moved from, lists the calls on `Factory` added since that it does not make, with what each gives, for which factories, and how to write it.
+  A call that leaves no trace in a running factory, such as `rehearsed`, is listed too and says so.
   If the factory no longer compiles, run plain `wf` from the newer revision instead: it prints the same notes.
   A change that compiles but follows a new rule shows up only there.
 - `facts kept` lists every place that holds something of a person's or a lane's sessions, and `facts forget` removes it, by session, by age or all.

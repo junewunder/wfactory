@@ -88,8 +88,10 @@ impl Machine {
                 repo: &repo,
                 git_limit: DEFAULT_GIT_LIMIT,
                 gh,
+                held_by_level: &tracker::HeldByLevel::default(),
             },
         )
+        .map(claimed)
     }
 
     fn work(
@@ -107,6 +109,13 @@ impl Machine {
         setup.settings.gh = gh.clone();
         setup.kind = Some(issue_kind(gh, listed));
         lane::work(&mut setup, programs, mode).unwrap()
+    }
+}
+
+fn claimed(took: Took) -> Option<Claim> {
+    match took {
+        Took::Claimed(claim) => Some(*claim),
+        Took::Nothing(_) => None,
     }
 }
 
@@ -2821,8 +2830,10 @@ fn a_take_by_key_lists_afresh_even_when_lanes_share_an_empty_answer() {
             repo: &Repo::new(&harness.root),
             git_limit: DEFAULT_GIT_LIMIT,
             gh: &gh,
+            held_by_level: &tracker::HeldByLevel::default(),
         },
     )
+    .map(claimed)
     .unwrap()
     .expect("list afresh when taking by key");
     assert_eq!(claim.unit.key, Some(key(1)));
@@ -3817,6 +3828,7 @@ fn retry_and_owner_take_require_fresh_approval_and_completed_blockers() {
                 repo: &Repo::new(&harness.root),
                 git_limit: DEFAULT_GIT_LIMIT,
                 gh: &fake.gh(),
+                held_by_level: &tracker::HeldByLevel::default(),
             },
         )
         .unwrap_err()
@@ -4132,6 +4144,7 @@ fn an_owners_take_by_key_and_a_unit_queued_here_do_not_pass_the_hold_on_another_
                 repo: &Repo::new(&held.harness.root),
                 git_limit: DEFAULT_GIT_LIMIT,
                 gh: &gh,
+                held_by_level: &tracker::HeldByLevel::default(),
             },
         )
         .unwrap_err()
@@ -4195,8 +4208,10 @@ fn an_owner_takes_a_held_issue_by_key() {
             repo: &Repo::new(&held.harness.root),
             git_limit: DEFAULT_GIT_LIMIT,
             gh: &held.fake.gh(),
+            held_by_level: &tracker::HeldByLevel::default(),
         },
     )
+    .map(claimed)
     .unwrap();
     assert!(claim.is_some());
     assert_eq!(held.state_of(62), Some(State::Claimed));
@@ -4472,6 +4487,93 @@ fn work_ready_issues(
     lane::work(&mut setup, programs, mode).unwrap()
 }
 
+#[test]
+fn a_listed_issue_gets_a_unit_only_when_the_level_of_its_kind_lets_one_start() {
+    for (left, percent, takes) in [(20, 50, false), (5, 0, true)] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        ready_on_github(&fake, &[12], &[], &[]);
+        let usage = harness.dir.path().join("usage.json");
+        let now = harness.clock.now();
+        let window = lane::Window {
+            used_percent: 100 - left,
+            resets_at: now + SignedDuration::from_hours(3),
+            refused: false,
+        };
+        let limits = lane::RateLimits {
+            five_hour: Some(window),
+            seven_day: None,
+        };
+        lane::take_reading(lane::Plan::Claude, &usage, &limits, now, now).unwrap();
+        let level = tracker::NewSetting {
+            worker: None,
+            value: tracker::SettingValue::PauseBelow {
+                percent,
+                provider: None,
+            },
+        };
+        let mut store = harness.store();
+        tracker::Runs::new(&mut store)
+            .acting(&tracker::Acting::new("overseer-1", "a made-up reason").unwrap())
+            .set(tracker::SetFor::Kind(ISSUE_KIND), &[level], now)
+            .unwrap();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.gh = fake.gh();
+        setup.settings.usage_file = Some(usage);
+        setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
+        let settled = lane::work(&mut setup, &just_works(), Mode::Once).unwrap();
+        assert_eq!(settled.len(), usize::from(takes), "{settled:?}");
+        let unit = Machine::first(&harness).unit_under(12);
+        assert_eq!(unit.is_some(), takes, "{unit:?}");
+    }
+}
+
+#[test]
+fn a_take_by_key_judges_an_issue_with_no_unit_by_the_level_of_the_kind_it_would_get() {
+    let why = String::from("20% is left, under the 50%");
+    let over = |every_other: Option<&String>, kind: Option<&String>| tracker::HeldByLevel {
+        every_other: every_other.cloned(),
+        kinds: BTreeMap::from([(ISSUE_KIND.to_owned(), kind.cloned())]),
+        ..tracker::HeldByLevel::default()
+    };
+    for (levels, takes) in [
+        (over(None, Some(&why)), false),
+        (over(Some(&why), None), true),
+    ] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        ready_on_github(&fake, &[12], &[], &[]);
+        let took = lane::take_by_key(
+            &mut harness.store(),
+            &[LaneKind::issues("issues", READY_QUEUE), LaneKind::queue()],
+            &ByKey {
+                key: &key(12),
+                holder: "owner-session",
+                ttl: TTL,
+                now: harness.clock.now(),
+                max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+                repo: &Repo::new(&harness.root),
+                git_limit: DEFAULT_GIT_LIMIT,
+                gh: &fake.gh(),
+                held_by_level: &levels,
+            },
+        )
+        .unwrap();
+        match took {
+            Took::Claimed(claim) => assert!(takes, "{claim:?}"),
+            Took::Nothing(wait) => {
+                let queued = 1;
+                let why = why.clone();
+                assert_eq!(wait, tracker::Wait::UnderTheirLevel { queued, why });
+                assert!(!takes);
+                assert!(fake.pull_requests().is_empty());
+            }
+        }
+        let unit = Machine::first(&harness).unit_under(12);
+        assert_eq!(unit.is_some(), takes, "{unit:?}");
+    }
+}
+
 fn add_label(harness: &Harness, id: UnitId, label: &str) {
     Tracker::new(&mut harness.store())
         .label(id, &[tracker::LabelChange::Add(label.to_owned())])
@@ -4695,6 +4797,43 @@ fn a_prioritized_issue_past_the_listing_limit_is_still_taken_first() {
     );
 }
 
+fn requeued_at_work(harness: &Harness, number: u64) {
+    let now = harness.clock.now();
+    let machine = Machine::first(harness);
+    prioritized(&machine, number, 1, now);
+    let mut store = machine.store();
+    let mut tracker = Tracker::new(&mut store);
+    let claim = tracker.claim("lane", support::TTL, now).unwrap().unwrap();
+    assert_eq!(claim.unit.key, Some(key(number)));
+    tracker.prioritize(claim.unit.id, 0, now).unwrap();
+    tracker.requeue(claim.unit.id, "again", now).unwrap();
+    tracker.release(claim.unit.id, 1, "stopped", now).unwrap();
+}
+
+#[test]
+fn an_issue_requeued_at_work_is_taken_before_those_with_a_lower_number_also_past_the_listing() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    ready_on_github(&fake, &[71, 72, 73], &[], &[]);
+    requeued_at_work(&harness, 73);
+    assert_eq!(
+        taken_in_order(&harness, &fake.gh()),
+        [73, 71, 72].map(key),
+        "listed"
+    );
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let full: Vec<u64> = (1..=u64::from(lane::ISSUE_LIST_LIMIT)).collect();
+    ready_on_github(&fake, &full, &[], &[500]);
+    created_in_order(&fake, &full);
+    requeued_at_work(&harness, 500);
+    assert_eq!(
+        taken_in_order(&harness, &fake.gh()),
+        [500, 1, 2].map(key),
+        "past the listing"
+    );
+}
+
 fn put(harness: &Harness, number: u64, new: tracker::NewPriority) -> i64 {
     let mut store = harness.store();
     let set = Tracker::new(&mut store).prioritize_issue(&key(number), new, harness.clock.now());
@@ -4734,6 +4873,78 @@ fn the_highest_of_ten_listed_issues_is_taken_next_once_it_is_put_first() {
     );
     assert_eq!(machine.unit_under(80).unwrap().priority, later);
     assert_eq!(machine.unit_under(79).unwrap().priority, first);
+}
+
+fn park_issue(harness: &Harness, number: u64, length: Option<SignedDuration>) {
+    let now = harness.clock.now();
+    let until = length.map(|length| now + length);
+    let mut store = harness.store();
+    let parked = Tracker::new(&mut store).park_issue(&key(number), until, now);
+    let parked = parked.unwrap();
+    assert!(
+        matches!(parked, tracker::UnitOrParkedIssue::Issue(_)),
+        "{parked:?}"
+    );
+}
+
+#[test]
+fn a_parked_issue_is_passed_over_for_a_later_one_and_taken_in_its_place_once_unparked() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    ready_on_github(&fake, &[71, 72, 73, 74, 75, 76], &[], &[]);
+    park_issue(&harness, 71, None);
+    assert_eq!(
+        taken_in_order(&harness, &fake.gh()),
+        [key(72), key(73), key(74)]
+    );
+    assert!(Machine::first(&harness).unit_under(71).is_none());
+    assert_eq!(remote_tip(&harness, &issue_branch(71)), None);
+    Tracker::new(&mut harness.store())
+        .unpark_issue(&key(71), harness.clock.now())
+        .unwrap();
+    assert_eq!(
+        taken_in_order(&harness, &fake.gh()),
+        [key(71), key(75), key(76)]
+    );
+}
+
+#[test]
+fn an_issue_parked_for_a_length_is_taken_once_it_has_passed_with_nobody_there() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    ready_on_github(&fake, &[71], &[], &[]);
+    let length = SignedDuration::from_hours(12);
+    park_issue(&harness, 71, Some(length));
+    harness.clock.advance(length - SignedDuration::from_secs(1));
+    assert!(taken_in_order(&harness, &fake.gh()).is_empty());
+    harness.clock.advance(SignedDuration::from_secs(1));
+    assert_eq!(taken_in_order(&harness, &fake.gh()), [key(71)]);
+}
+
+#[test]
+fn a_lane_waiting_out_held_issues_looks_again_once_a_parked_issue_comes_back() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    hand_run_pull_request(&harness, &fake, 71);
+    ready_on_github(&fake, &[71, 72], &[], &[]);
+    park_issue(&harness, 72, Some(IDLE * 2));
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    setup.kind = Some(LaneKind::issues("issues", READY_QUEUE));
+    let mut takes_after_a_poll = || {
+        let taken = lane::work(&mut setup, &just_works(), Mode::Once).unwrap();
+        harness.clock.advance(IDLE);
+        (taken.len(), fake.called("issue list"))
+    };
+    assert_eq!(
+        [
+            takes_after_a_poll(),
+            takes_after_a_poll(),
+            takes_after_a_poll()
+        ],
+        [(0, 1), (0, 1), (1, 2)]
+    );
 }
 
 #[test]

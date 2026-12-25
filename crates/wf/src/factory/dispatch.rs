@@ -102,6 +102,7 @@ impl Factory {
                         *self.memory_reserve,
                         &crate::commands::FactoryKnows {
                             branch: Some(&tracked),
+                            max_attempts: Some(*self.max_attempts),
                             probes: Some(&self.probe_names()),
                             drafts: drafts.as_ref(),
                             gh: Some(&self.gh),
@@ -113,6 +114,7 @@ impl Factory {
                             machine_file: Some(&jobs::machine_file()),
                             undoes_with: self.undoes_with.as_deref(),
                             scopes: self.scoped.as_ref(),
+                            levels: self.levels().as_ref(),
                         },
                         &acting,
                         out,
@@ -138,6 +140,10 @@ impl Factory {
                 .map(|()| ExitCode::SUCCESS),
             FactoryCommand::DescribeForUp => Output::of(true)
                 .show(&self.compared())
+                .map(|()| ExitCode::SUCCESS),
+            FactoryCommand::Unused { since } => self
+                .unused(since.as_deref())
+                .and_then(|unused| Output::of(cli.global.json).show(&unused))
                 .map(|()| ExitCode::SUCCESS),
             FactoryCommand::Schedule(command) => crate::run_where(
                 no_state,
@@ -203,6 +209,11 @@ impl Factory {
             FactoryCommand::Down(args) => {
                 crate::run(&cli.global, "down", |state_dir, clock, out| {
                     self.answers_down(args, &acting, state_dir, clock, out)
+                })
+            }
+            FactoryCommand::Restart(args) => {
+                crate::run_where(no_state, &cli.global, "restart", |state_dir, _, out| {
+                    self.restart(args, &acting, state_dir, out)
                 })
             }
             FactoryCommand::Hold(args) => {

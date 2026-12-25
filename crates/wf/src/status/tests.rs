@@ -1299,6 +1299,22 @@ fn each_wake_kind_ends_a_wait_at_the_next_look() {
                 .see(Some(&slow), at(20))
                 .unwrap();
         }),
+        (NewsKind::BranchOverBudget, |store| {
+            store
+                .sql()
+                .unwrap()
+                .execute(
+                    "INSERT INTO job (id, name, state, spec, launched_at) VALUES (90, 'check', 'running', '{}', 0)",
+                    [],
+                )
+                .unwrap();
+            let over = BTreeMap::from([(String::from("a/tests/a.rs"), String::from("took 90.0s"))]);
+            assert!(
+                Tracker::new(store)
+                    .keep_files_over_budget(jobs::JobId(90), &over, at(20))
+                    .unwrap()
+            );
+        }),
         (NewsKind::AllWaitOnTheOwner, |store| {
             let key = ask(store, "which", "Which way?", 20);
             add(store, "deploy staging", &[key], 20);
@@ -1884,6 +1900,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
         ],
         issue_kinds: Vec::new(),
         from_earlier: false,
+        held_by_level: tracker::HeldByLevel::default(),
     };
     let queue = super::queue(&mut store, at(9), &seen).unwrap();
     assert_eq!(
@@ -1893,6 +1910,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
             waiting: 1,
             held_elsewhere: 1,
             stale: 2,
+            under_their_level: 0,
         }
     );
     assert_eq!(queue.takeable[0].unit, takeable);
@@ -2167,6 +2185,7 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
             key: lane::issue_key("o/r", 7),
             title: String::from("task 7"),
             why: String::from("other/x#2 (open)"),
+            parked: None,
             on: vec![String::from("other/x#2 (open)")],
         }]
     );
@@ -2184,6 +2203,72 @@ fn an_issue_held_back_by_its_blockers_is_not_called_takeable_and_leaves_a_lane_n
         ),
         "{text}"
     );
+}
+
+#[test]
+fn a_parked_issue_is_still_listed_and_shown_held_back_with_who_parked_it_and_why() {
+    let db = Db::new();
+    let mut store = db.store();
+    let waits: Vec<String> = (1..=5)
+        .map(|n| format!("o/r#{n} waits on #101 (open)"))
+        .collect();
+    std::fs::write(
+        store.state_dir().join(crate::issue_needs::ISSUE_WAITS),
+        json!(waits).to_string(),
+    )
+    .unwrap();
+    let acting = tracker::Acting::new("overseer-1", "it waits for tomorrow").unwrap();
+    let until = at(9) + SignedDuration::from_hours(12);
+    Tracker::new(&mut store)
+        .acting(&acting)
+        .park_issue(&lane::issue_key("o/r", 7), Some(until), at(8))
+        .unwrap();
+    let seen = super::QueueSeen {
+        listed: vec![listed_issues(&[1, 2, 3, 4, 5, 7, 8], 8)],
+        held: vec![super::HeldSeen {
+            key: lane::issue_key("o/r", 7),
+            pull_request: Some(70),
+            url: None,
+            head: None,
+            why: None,
+            by: String::from("lane-1"),
+            at: at(7),
+        }],
+        ..super::QueueSeen::default()
+    };
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    assert_eq!(queue.listed[0].open, 7, "it is still counted");
+    assert_eq!(queue.held_back.len(), 6);
+    let new: Vec<&str> = queue.new.iter().map(|line| line.key.as_str()).collect();
+    assert_eq!(new, ["github:o/r#8"]);
+    let mut text = String::new();
+    queue.human(&mut text);
+    let line = text
+        .lines()
+        .find(|line| line.contains("github:o/r#7"))
+        .unwrap_or_else(|| panic!("{text}"));
+    for says in [
+        "listed on GitHub, held back with no unit",
+        "\"task 7\" is parked on this machine by overseer-1",
+        "until ",
+        ": it waits for tomorrow",
+    ] {
+        assert!(line.contains(says), "{says:?} is not in {line}");
+    }
+    assert!(text.contains("Of all 5, 5 wait on #101"), "{text}");
+    let json = serde_json::to_value(&queue).unwrap();
+    assert_eq!(json["held_back"][5]["parked"]["by"], "overseer-1");
+    assert_eq!(json["held_back"][0].get("parked"), None);
+
+    assert!(queue.held_elsewhere.is_empty(), "{text}");
+
+    let seen = super::QueueSeen {
+        held: Vec::new(),
+        ..seen
+    };
+    let back = super::queue(&mut store, until, &seen).unwrap();
+    assert_eq!(back.held_back.len(), 5);
+    assert_eq!(back.new.len(), 2);
 }
 
 fn status_with_listed(store: &mut Store, numbers: &[u64]) -> super::Status {
@@ -2673,6 +2758,96 @@ fn idle_with_work_names_only_work_the_run_can_take() {
             .reason
             .contains(&format!(r#""Update guide" (unit {docs})"#)),
         "name the first unit matching --only docs"
+    );
+}
+
+#[test]
+fn work_passed_over_for_its_pause_level_is_shown_with_why_and_makes_no_lane_faulty() {
+    let db = Db::new();
+    let mut store = db.store();
+    let unit = add(&mut store, "Repair parser", &[], 0);
+    let one_lane = Up {
+        lanes: Some(1),
+        ..Up::default()
+    };
+    Runs::new(&mut store).up(&one_lane, at(1)).unwrap();
+    let mut shown = running_lanes(&mut store, 5000);
+    let faulty = |shown: &super::Status| !shown.faults.is_empty();
+    let mut seen = super::QueueSeen {
+        listed: vec![listed_issues(&[41], 4990)],
+        lists_all_work: true,
+        ..Default::default()
+    };
+    shown.with_queue(super::queue(&mut store, at(5000), &seen).unwrap());
+    assert!(faulty(&shown), "idle beside work it could take");
+
+    let why = Some(String::from("20% is left, under the 50%"));
+    seen.held_by_level.units.insert(unit, why.clone());
+    seen.held_by_level
+        .kinds
+        .insert(seen.listed[0].kind.clone(), why);
+    shown.with_queue(super::queue(&mut store, at(5000), &seen).unwrap());
+    assert!(!faulty(&shown), "{:?}", shown.faults);
+    let text = crate::output::Render::human(&shown);
+    for line in [
+        format!("unit {unit} \"Repair parser\": 20% is left, under the 50%"),
+        String::from("no unit here: 20% is left, under the 50%"),
+        String::from("nothing to take: 2 passed over for their pause level"),
+    ] {
+        assert!(text.contains(&line), "{line}: {text}");
+    }
+}
+
+#[test]
+fn work_passed_over_for_its_level_counts_as_held_by_the_queue_and_hides_no_short_one() {
+    let db = Db::new();
+    let mut store = db.store();
+    add(&mut store, "Repair parser", &[], 0);
+    let parked_low = add(&mut store, "Sweep the attic", &[], 0);
+    let mut seen = super::QueueSeen {
+        lists_all_work: true,
+        ..Default::default()
+    };
+    let why = Some(String::from("20% is left, under the 50%"));
+    seen.held_by_level.units.insert(parked_low, why);
+    let mut short_for = |lanes: u32| {
+        up_with_lanes(&mut store, lanes, 0);
+        let mut shown = running_lanes(&mut store, 5000);
+        shown.with_queue(super::queue(&mut store, at(5000), &seen).unwrap());
+        dry(&shown).map(|fault| fault.reason.clone())
+    };
+    assert_eq!(short_for(2), None, "the two would fill the lanes");
+    assert_eq!(
+        short_for(5).as_deref(),
+        Some(
+            "The queue holds 1 takeable unit or issue and 1 passed over for their pause level for 5 running lanes: approve or add work, or run fewer lanes."
+        )
+    );
+}
+
+#[test]
+fn a_unit_ready_to_land_that_its_level_holds_is_shown_with_why() {
+    let db = Db::new();
+    let mut store = db.store();
+    let (held, _) = ready_to_land(&mut store, "Sweep the attic", None, 1);
+    let (free, _) = ready_to_land(&mut store, "Repair parser", None, 2);
+    let why = "20% is left, under the 50%";
+    let mut seen = super::QueueSeen::default();
+    seen.held_by_level.units.insert(held, Some(why.to_owned()));
+    let queue = super::queue(&mut store, at(9), &seen).unwrap();
+    let mut text = String::new();
+    queue.human(&mut text);
+    assert_eq!(
+        text,
+        format!(
+            "  waits to land, passed over for its pause level: unit {held} \"Sweep the attic\": {why}\n"
+        ),
+        "unit {free} is not held"
+    );
+    let json = serde_json::to_value(&queue).unwrap();
+    assert_eq!(
+        json["to_land_under_their_level"],
+        json!([{"unit": held, "key": null, "title": "Sweep the attic", "why": why}])
     );
 }
 
@@ -5726,7 +5901,8 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
     let json = serde_json::to_value(&full).unwrap();
     assert_eq!(json["landing_queue_full"]["open_pull_requests"], 1);
     assert_eq!(json["landing_queue_full"]["lander_candidates"], 1);
-
+    assert_eq!(json["landing_queue_full"]["on_the_owner"], json!([]));
+    assert!(!text.contains("only the owner can empty it"), "{text}");
     assert_eq!(json["landing_queue_full"]["cap"], 2);
     assert_eq!(json["landing_queue_full"]["cap_is_the_runs"], false);
 
@@ -5755,6 +5931,35 @@ fn status_says_how_many_pull_requests_and_candidates_hold_the_lanes_at_the_cap()
             .unwrap()
             .contains("a lane takes one at its next look")
     );
+}
+
+#[test]
+fn status_says_when_only_the_owner_can_empty_the_full_landing_queue() {
+    let db = Db::new();
+    let mut store = db.store();
+    up_with_lanes(&mut store, 2, 0);
+    let (asks, _) = passes_and_waits(&mut store, "open a pull request", lane::OWNER_PR_PROBE, 1);
+    add(&mut store, "Repair parser", &[], 11);
+    let said = "held by 1 open pull request, and only the owner can empty it";
+    let waits = format!("unit {asks}: ");
+
+    let full = with_looks(&mut store, 700, 1);
+    let idle = full.lanes[0].idle.as_ref().unwrap();
+    assert!(idle.contains(said) && idle.contains(&waits), "{idle}");
+    let text = crate::output::Render::human(&full);
+    assert!(
+        text.contains(&format!(
+            "no lane takes new work: the landing queue is full at the factory's cap of 1, {said}: {waits}"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("at its next look"), "{text}");
+    let json = serde_json::to_value(&full).unwrap();
+    let on_the_owner = json["landing_queue_full"]["on_the_owner"]
+        .as_array()
+        .unwrap();
+    assert_eq!(on_the_owner.len(), 1, "{json}");
+    assert!(on_the_owner[0].as_str().unwrap().starts_with(&waits));
 }
 
 const THREADS: usize = 24;

@@ -154,7 +154,7 @@ impl<'a> Cx<'a> {
             dir,
             &WorkerAsk {
                 worker,
-                picked_by: PickedBy::Program,
+                picked_by: PickedBy::who_held(session, &step.choice()),
                 prompt: &|tools| {
                     format!(
                         "{}{}",

@@ -102,6 +102,11 @@ pub enum Error {
         crate::edits::instead_of_an_edit(*id, *state)
     )]
     TextInUse { id: UnitId, state: State },
+    #[error(
+        "unit {id} is {state}, so it was not requeued and nothing was changed: {}",
+        crate::requeues::instead_of_a_requeue(*id, *state)
+    )]
+    NotRequeued { id: UnitId, state: State },
     #[error(transparent)]
     Illegal(#[from] Illegal),
     #[error("unit {id}: attempt {attempt} no longer holds it (now at attempt {current}, {state})")]
@@ -261,6 +266,12 @@ pub enum Error {
     ExemptsNothing { id: UnitId, title: String },
     #[error("{key} is not exempt from the factory's hold; what is exempt: {has}")]
     NotExempt { key: String, has: String },
+    #[error("{key} has no unit and is not parked; the issues parked here: {parked}")]
+    IssueNotParked { key: String, parked: String },
+    #[error(
+        "unit {0} stays parked until `tracker unpark {0}`: --for is only for an issue that has no unit yet, so park it without --for"
+    )]
+    UnitParkedForALength(UnitId),
     #[error(
         "nobody attends run {run} yet, and a wait never makes an overseer: run `attend {name}` first, then wait again"
     )]

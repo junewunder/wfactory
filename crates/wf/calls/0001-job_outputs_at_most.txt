@@ -1,0 +1,3 @@
+What it gives: A cap in bytes on all job outputs together, in place of wf's 2 GiB. The oldest are cut first.
+Worth it for: factories with very long build logs, or on a small disk.
+Shortest call: .job_outputs_at_most(5 << 30)

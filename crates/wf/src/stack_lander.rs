@@ -15,7 +15,9 @@ use lane::{
 use machines::Machine;
 use os::Os;
 use store::Store;
-use tracker::{FailedCheck, FailedStacks, RunEnvironment, RunId, Runs, STACK_LANDER_ACTOR};
+use tracker::{
+    FailedCheck, FailedStacks, RunEnvironment, RunId, Runs, STACK_LANDER_ACTOR, STACK_LANDER_SEAT,
+};
 
 use crate::cli::StackLanderArgs;
 use crate::job::{Asking, ended_by_signal, interrupted_by, start_when_room};
@@ -26,6 +28,8 @@ mod settler;
 
 pub use gives_back::{LeftBuilds, give_back_what_was_left, land_and_give_back};
 pub use settler::SettlesConflicts;
+
+const LOOKS_WHETHER_TO_LET_GO_EVERY: SignedDuration = SignedDuration::from_secs(2);
 
 pub const NOT_SET_UP: &str = "this factory lands no stacks: add .stack_lander(gate, status) with the check that gates a stack and the commit status that says a pull request's head passed it, and give its pull requests Merges::StackLander";
 
@@ -45,6 +49,8 @@ impl KeptBy {
             Some("its run no longer keeps a stack lander")
         } else if run.leaves_behind(&self.build).is_some() {
             Some("its run moves to another wf build, which starts it again")
+        } else if run.asked_to_restart(STACK_LANDER_SEAT).is_some() {
+            Some("it was asked to restart, and its run starts it again")
         } else if self.started_before(run.environment.as_ref()) {
             Some("its run passes on another environment, and starts it again with that")
         } else {
@@ -171,7 +177,43 @@ impl GateJobs<'_> {
         }
     }
 
+    fn says_it_looked(&mut self) {
+        let Some(kept_by) = &self.kept_by else {
+            return;
+        };
+        let run = kept_by.run;
+        let looked = Runs::new(self.store).ran_its_first_look(
+            run,
+            STACK_LANDER_SEAT,
+            STACK_LANDER_ACTOR,
+            self.clock,
+        );
+        if let Err(why) = looked {
+            tracing::warn!(name: "stack_lander.first_look_not_recorded", run = run.0, why = %why, "stack_lander.first_look_not_recorded");
+        }
+    }
+
+    fn told_to_end_within(&mut self, wait: SignedDuration) -> anyhow::Result<Option<ExitCode>> {
+        let mut left = wait;
+        loop {
+            let slice = left.min(LOOKS_WHETHER_TO_LET_GO_EVERY);
+            if self.told_to_stop_within(slice)?
+                && let Some(signal) = self.ended
+            {
+                return Ok(Some(ended_by_signal(signal)));
+            }
+            left = left.saturating_sub(slice);
+            if !left.is_positive() {
+                return Ok(None);
+            }
+            if let Some(why) = self.let_go()? {
+                return Ok(Some(ended_between_gates(why)));
+            }
+        }
+    }
+
     pub fn gate(&mut self, asked: &ToGate<'_>) -> anyhow::Result<Gated> {
+        self.says_it_looked();
         if !asked.pull_requests.is_empty() {
             self.only_these_wait(asked.still_to_land)?;
         }
@@ -334,7 +376,7 @@ impl GateJobs<'_> {
             env: self.env.clone(),
             tag: format!("{CONFLICT_TAG}{}:{began}{tag_ends_with}", asked.head),
             before_the_merge: false,
-            before_each_try: &|| {},
+            before_each_try: asked.free_a_low_disk_before_the_start,
             at_each_look: &|| {},
         });
         let job = match ran {
@@ -436,7 +478,9 @@ impl GateJobs<'_> {
         }
         self.round_failed = true;
         let look = tracker::Runs::new(self.store).begin_look((self.clock)())?;
-        let round = lander.round(&mut |asked: &ToGate<'_>| self.gate(asked))?;
+        let round = lander.round(&mut |asked: &ToGate<'_>| self.gate(asked));
+        self.says_it_looked();
+        let round = round?;
         self.round_failed = false;
         if let Some(still_to_land) = lander.still_to_land() {
             self.only_these_wait(still_to_land)?;
@@ -597,10 +641,8 @@ fn land_until_told(
             return Ok(ExitCode::SUCCESS);
         }
         loop {
-            if gate.told_to_stop_within(wait)?
-                && let Some(signal) = gate.ended
-            {
-                return Ok(ended_by_signal(signal));
+            if let Some(ended) = gate.told_to_end_within(wait)? {
+                return Ok(ended);
             }
             let left = until.map(|until| until.duration_since((gate.clock)()));
             let Some(left) = left.filter(|left| left.is_positive()) else {

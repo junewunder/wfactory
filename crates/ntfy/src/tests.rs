@@ -7,6 +7,8 @@ use wf::{Message, MessageKind, MessageOption, NewsKind, QuietHours};
 use crate::operator_file::quiet_hours;
 use crate::sender::Sender;
 
+mod replies;
+
 const TOKEN: &str = "tk_synthetic/0123456789abcdef";
 const ACCEPTED: &str = r#"{"id":"m1","event":"message","topic":"maps"}"#;
 const RECORDS_ITS_ARGUMENTS: &str = r#"#!/bin/sh
@@ -53,6 +55,7 @@ impl Operator {
         let option = |key: &str, label: &str| MessageOption {
             key: key.to_owned(),
             label: label.to_owned(),
+            reply: None,
         };
         Sender::with(self.file(), self.curl()).send(&Message {
             kind: MessageKind::News(NewsKind::QuestionAsked),
@@ -197,6 +200,22 @@ fn a_file_that_cannot_be_used_is_named_with_what_to_change_and_quotes_no_token()
         (
             "server = \"https://ntfy.example.org\"\ntopic = \"maps\"\nquiet_hours = \"23:00-08:00\"\nring_anyway = [\"branch\"]",
             "\"branch\", which is no kind of news: use any of question_asked,",
+        ),
+        (
+            "server = \"https://ntfy.example.org\"\ntopic = \"maps\"\nreply_topic = \"maps\"",
+            "name a second one",
+        ),
+        (
+            "server = \"https://ntfy.example.org\"\ntopic = \"maps\"\nreply_topic = \"my maps\"",
+            "reply_topic is not a name",
+        ),
+        (
+            "server = \"https://ntfy.example.org\"\ntopic = \"maps\"\nreply_token_file = \"token\"",
+            "add reply_topic",
+        ),
+        (
+            "server = \"https://ntfy.example.org\"\ntopic = \"maps\"\ntoken_file = \"token\"\nreply_topic = \"replies\"\nreply_token_file = \"token\"",
+            "hold the same token",
         ),
         (
             "server = \"ntfy.example.org\"\ntopic = \"maps\"",

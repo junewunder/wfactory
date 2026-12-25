@@ -213,7 +213,7 @@ fn lanes(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
 fn machine(asked: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     let now = hand.now();
     let since = since(asked, now)?;
-    let limits = jobs::MachineLimits::read(&jobs::machine_file())?;
+    let limits = jobs::MachineLimits::read(&jobs::machine_file(), now)?;
     let memory = MachineMemory::of(
         os::job_runner().memory_total(),
         limits.memory_reserve.unwrap_or(hand.memory_reserve()),

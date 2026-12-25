@@ -1,0 +1,3 @@
+What it gives: Lanes delete the remote branches of done units once their work has landed.
+Worth it for: factories that open pull requests in a repository that does not delete merged branches itself.
+Shortest call: .deletes_landed_remote_branches_every(SignedDuration::from_hours(24))

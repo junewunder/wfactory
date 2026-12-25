@@ -17,6 +17,9 @@ pub(crate) const TAKES: &str = "(:takes = 'every'
    OR (:takes = 'shared' AND (candidate.scope IS NULL OR candidate.scope = :shared
        OR candidate.scope NOT IN (SELECT value FROM json_each(:named)))))";
 
+pub(crate) const NOT_ON_A_BROKEN_BASE: &str = "(candidate.broken_base IS NULL
+   OR (:tip IS NOT NULL AND candidate.broken_base != :tip))";
+
 pub(crate) struct TakesParams {
     takes: &'static str,
     scope: Option<String>,
