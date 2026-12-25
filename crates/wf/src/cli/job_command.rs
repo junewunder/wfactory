@@ -12,7 +12,7 @@ use super::parsers::{
 pub enum JobCommand {
     #[command(
         about = "Start a command as a detached job and print its id and name",
-        after_help = format!("Its stdout and stderr go to jobs/<id>.out in the state directory. From this shell the job gets {passed}, each if it is set and --env does not set it. It gets {unit} the same way, so a job started inside a unit is still known to be in it. No other variable of this shell is passed, and the job also sees the systemd user manager's own environment.\n\nRefused for room it exits 1 with the numbers and starts nothing. With --wait it waits in wf: job room lists it from its first refusal, and the log holds when the wait began, a beat every ten minutes, and how it ended with how long it took (job.waits_for_room, job.found_room, job.left_without_room). Ctrl-C, SIGTERM or SIGHUP while it waits ends the wait with nothing started and exits 128 plus the signal, unless the signal was ignored when wf started, as SIGHUP is under nohup. A signal that arrives once the job is admitted is too late: the job starts and is printed.\n\nA job run again and again whose result depends only on its inputs is worth keeping in the cache instead: see cache --help.", passed = crate::job::PASSED_THROUGH.join(", "), unit = lane::WF_UNIT)
+        after_help = format!("Its stdout and stderr go to jobs/<id>.out in the state directory. From this shell the job gets {passed}, each if it is set and --env does not set it. It gets {unit} the same way, so a job started inside a unit is still known to be in it. No other variable of this shell is passed, and the job also sees the systemd user manager's own environment.\n\nBefore you start a command again, job earlier -- COMMAND shows how long its earlier runs took, the memory they reached and what a start would count it at.\n\nRefused for room it exits 1 with the numbers and starts nothing. With --wait it waits in wf: job room lists it from its first refusal, and the log holds when the wait began, a beat every ten minutes, and how it ended with how long it took (job.waits_for_room, job.found_room, job.left_without_room). Ctrl-C, SIGTERM or SIGHUP while it waits ends the wait with nothing started and exits 128 plus the signal, unless the signal was ignored when wf started, as SIGHUP is under nohup. A signal that arrives once the job is admitted is too late: the job starts and is printed.\n\nA job run again and again whose result depends only on its inputs is worth keeping in the cache instead: see cache --help.", passed = crate::job::PASSED_THROUGH.join(", "), unit = lane::WF_UNIT)
     )]
     Start {
         #[arg(
@@ -24,7 +24,7 @@ pub enum JobCommand {
         env: Vec<(String, String)>,
         #[arg(long, value_parser = parse_size, help = "Kill the job past this much memory, such as 512M or 2G; no swap")]
         memory_max: Option<u64>,
-        #[arg(long, value_parser = parse_size, help = "The memory the job will hold at its most, such as 2G, without the files the system keeps in memory for it: a peak you measured (job show), or a guess you say is one, never the cap or another command's number. A first run starts only if that much is free after the reserve, what running jobs hold back and the one margin; once earlier runs of the same command recorded a peak, it is counted at the highest of the last five instead, and a running job at what it has shown after its first two minutes, above or below this. Refused otherwise, with the numbers")]
+        #[arg(long, value_parser = parse_size, help = "The memory the job will hold at its most, such as 2G, without the files the system keeps in memory for it: a peak you measured (job earlier -- COMMAND finds those of its earlier runs), or a guess you say is one, never the cap or another command's number. A first run starts only if that much is free after the reserve, what running jobs hold back and the one margin; once earlier runs of the same command recorded a peak, it is counted at the highest of the last five instead, and a running job at what it has shown after its first two minutes, above or below this. Refused otherwise, with the numbers")]
         memory_needed: Option<u64>,
         #[arg(long = "slot", value_name = "SLOT", value_parser = parse_slot, help = "Start the job only while this slot has room on this machine, counted over every factory's jobs, such as heavy; repeat for more")]
         slots: Vec<String>,
@@ -71,6 +71,19 @@ pub enum JobCommand {
     Show {
         #[arg(help = "The job's id")]
         id: i64,
+    },
+    #[command(
+        about = "Show a command's earlier runs: when, how long, how each ended, the memory it reached and declared, and the peak the next start would count it at",
+        after_help = format!("Given the whole command, exactly as job start takes it, it shows the latest {runs} runs, newest first, any older one the count is taken from, and the peak job start --memory-needed counts it at, whatever need it names. Given only the first words, it lists the commands that begin with them, the latest run first, each with its last job, how many runs it had, the highest peak of any of them and its longest good run: one that exited 0. Words are whole arguments, so cargo test finds cargo test -p toy and cargo te does not. When a command is itself the beginning of others, both are shown.\n\nPEAK leaves out the files the system keeps in memory for a job, and is known only for a run read closely enough: name a need from it. WITH FILES is all of it: name a cap from it. A peak that says at least is that of a run killed because memory ran out, at its cap if it had one: its real need is higher. RAN FOR and the longest good run leave out time spent waiting for a build folder.\n\nIt starts nothing and asks the OS nothing. It exits 0 for a command that never ran too, and says so. At most {commands} commands are listed. With --json it prints every one, whole, with peaks in bytes.", runs = crate::job::RUNS_SHOWN, commands = crate::job::COMMANDS_SHOWN)
+    )]
+    Earlier {
+        #[arg(
+            last = true,
+            required = true,
+            value_name = "COMMAND",
+            help = "The command and its arguments, or only its first words, after --"
+        )]
+        command: Vec<String>,
     },
     #[command(about = "Ask a job to stop; follow it with observe or wait")]
     Stop {
@@ -120,6 +133,7 @@ impl JobCommand {
             JobCommand::Run { .. } => "job run",
             JobCommand::List { .. } => "job list",
             JobCommand::Show { .. } => "job show",
+            JobCommand::Earlier { .. } => "job earlier",
             JobCommand::Stop { .. } => "job stop",
             JobCommand::Observe { .. } => "job observe",
             JobCommand::Wait { .. } => "job wait",

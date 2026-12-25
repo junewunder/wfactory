@@ -2,6 +2,7 @@
 
 mod decide;
 mod disk;
+mod earlier;
 mod error;
 mod folder_wait;
 mod follow;
@@ -32,6 +33,7 @@ use store::{Store, Transition};
 
 pub use crate::decide::next_event;
 pub use crate::disk::DiskSpace;
+pub use crate::earlier::CountedAt;
 pub use crate::error::Error;
 pub use crate::folder_wait::{FolderWait, command_in_brief};
 pub use crate::follow::{FOLLOWED_EVENT, FOLLOWING_LAPSES, Reads, SEEN_EVENT, memory_minute};
@@ -1280,6 +1282,7 @@ fn holders(counted: &Counted, slot: &str) -> Vec<JobName> {
 struct EarlierRuns {
     peak: Option<EarlierPeak>,
     curve: Option<Curve>,
+    looked_at: Vec<JobId>,
 }
 
 fn earlier_runs(conn: &Connection, command: &[String]) -> Result<EarlierRuns, Error> {
@@ -1342,6 +1345,7 @@ fn earlier_runs(conn: &Connection, command: &[String]) -> Result<EarlierRuns, Er
             counts_files,
         }),
         curve: Curve::of(minutes),
+        looked_at: runs.iter().map(|run| run.minutes.job).collect(),
     })
 }
 
