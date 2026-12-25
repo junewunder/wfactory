@@ -260,6 +260,18 @@ impl World {
         id
     }
 
+    fn waits_no_longer(&self, title: &str) -> UnitId {
+        let ended = self.unit("press", &[]);
+        Tracker::new(&mut self.store())
+            .park(ended, "", start())
+            .unwrap();
+        let id = self.waits(title, On::Unit(ended));
+        Tracker::new(&mut self.store())
+            .drop_unit(ended, "", start())
+            .unwrap();
+        id
+    }
+
     fn issue(&self, title: &str, body: &str, labels: &[&str]) -> String {
         let number = self.gh.issue_opened(title, body, labels);
         format!("{REPO}#{number}")
@@ -352,10 +364,20 @@ impl World {
         self.why_seeing(which, &self.seen()).unwrap()
     }
 
-    fn lanes_claim_at_once(&self, which: &str) -> bool {
+    fn a_lane_works(&self, run: &Run, lane: u32, mode: Mode) -> Vec<lane::Settled> {
         let (state, repo) = (self.state(), self.repo());
         let seen = QueueSeen::default();
         let asking = self.asking(&state, &repo, &seen);
+        let mut store = self.store();
+        let holder = format!("lane-{lane}");
+        let mut setup = self.factory.setup_to_ask(&mut store, &asking, &holder);
+        setup.settings.run = Some(run.id);
+        setup.settings.labels = run.labels_of(lane);
+        setup.kind = Some(self.factory.kind_named(run.kind_of(lane)).unwrap());
+        lane::work(&mut setup, &self.factory.programs, mode).unwrap()
+    }
+
+    fn lanes_claim_at_once(&self, which: &str) -> bool {
         let Some(run) = Runs::new(&mut self.store()).open_run().unwrap() else {
             return false;
         };
@@ -365,14 +387,8 @@ impl World {
                 continue;
             }
             loop {
-                let mut store = self.store();
-                let holder = format!("lane-{lane}");
-                let mut setup = self.factory.setup_to_ask(&mut store, &asking, &holder);
-                setup.settings.run = Some(run.id);
-                setup.settings.labels = run.labels_of(lane);
-                setup.kind = Some(self.factory.kind_named(run.kind_of(lane)).unwrap());
-                let settled = lane::work(&mut setup, &self.factory.programs, Mode::WithoutWaiting);
-                if settled.unwrap().is_empty() || self.clock.now() >= minutes(1) {
+                let settled = self.a_lane_works(&run, lane, Mode::WithoutWaiting);
+                if settled.is_empty() || self.clock.now() >= minutes(1) {
                     break;
                 }
             }
@@ -581,15 +597,32 @@ fn a_unit_is_held_for_every_reason_that_would_stop_a_lane_and_for_no_other() {
                 name: "its wait is over",
                 given: |world| {
                     world.up(Up::default());
-                    let ended = world.unit("press", &[]);
-                    Tracker::new(&mut world.store())
-                        .park(ended, "", start())
+                    world.waits_no_longer("fold").to_string()
+                },
+                held_by: &[],
+            },
+            Case {
+                name: "its wait is over and the lanes are down",
+                given: |world| {
+                    let run = world.up(Up::default());
+                    Runs::new(&mut world.store())
+                        .leave_down_until_up(run.id, 1, "its build is gone", start)
                         .unwrap();
-                    let id = world.waits("fold", On::Unit(ended));
-                    let mut store = world.store();
-                    let mut tracker = Tracker::new(&mut store);
-                    tracker.drop_unit(ended, "", start()).unwrap();
-                    id.to_string()
+                    world.waits_no_longer("fold").to_string()
+                },
+                held_by: &[(LanesDown, "`up` starts the lanes again")],
+            },
+            Case {
+                name: "its wait is over and one of two lanes is down",
+                given: |world| {
+                    let run = world.up(Up {
+                        lanes: Some(2),
+                        ..Up::default()
+                    });
+                    Runs::new(&mut world.store())
+                        .leave_down_until_up(run.id, 1, "its build is gone", start)
+                        .unwrap();
+                    world.waits_no_longer("fold").to_string()
                 },
                 held_by: &[],
             },
@@ -966,6 +999,83 @@ fn an_issue_listed_as_closed_or_without_the_label_is_told_so_and_one_past_the_li
     let why = world.why_seeing(&closed, &seen).unwrap();
     assert_eq!(told(&why), [ListingNotRead], "{why:#?}");
     assert_eq!(why.notes, ["GitHub did not answer"]);
+}
+
+#[test]
+fn a_waiting_unit_whose_lanes_are_down_is_told_when_one_is_tried_again() {
+    for (until, tried_at) in [
+        (StopTime::Clear, Some(start() + tracker::FIRST_PAUSE)),
+        (StopTime::At(minutes(1)), None),
+    ] {
+        let world = World::with_a_queue();
+        let run = world.up(Up {
+            until,
+            ..Up::default()
+        });
+        Runs::new(&mut world.store())
+            .leave_down(run.id, 1, "it died twice", start)
+            .unwrap();
+        let id = world.waits_no_longer("fold").to_string();
+        let why = world.why(&id);
+        assert_eq!(told(&why), [LanesDown], "{why:#?}");
+        assert_eq!(why.held_by[0].until, tried_at, "{why:#?}");
+        assert!(!world.lanes_claim_at_once(&id));
+    }
+}
+
+#[test]
+fn an_issue_past_the_listing_is_held_by_that_only_while_no_priority_has_lanes_read_it() {
+    for (with_a_unit, priority) in [(false, 0), (false, 5), (true, 0), (true, 5)] {
+        let world = World::with_issues();
+        let run = world.up(Up::default());
+        for _ in 0..lane::ISSUE_LIST_LIMIT {
+            world.issue("Press", "", &[READY]);
+        }
+        let past = world.issue("Fold", "", &[READY]);
+        let key = lane::issue_key(REPO, past.rsplit_once('#').unwrap().1.parse().unwrap());
+        let mut store = world.store();
+        let mut tracker = Tracker::new(&mut store);
+        if with_a_unit {
+            let new = NewUnit {
+                title: "Fold",
+                kind: "issue",
+                labels: &[READY.to_owned()],
+                ..NewUnit::default()
+            };
+            tracker.ensure_outside(&key, &new, start()).unwrap();
+        }
+        tracker
+            .prioritize_issue(&key, tracker::NewPriority::Exactly(priority), start())
+            .unwrap();
+        world.clock.advance(MINUTE);
+        let mut seen = world.seen();
+        let listing = &mut seen.listed[0].listing;
+        listing.issues.retain(|issue| issue.title != "Fold");
+        listing.complete = false;
+
+        let why = world.why_seeing(&past, &seen).unwrap();
+        let read_by_itself = priority > 0;
+        let expected: &[Reason] = if read_by_itself {
+            &[]
+        } else {
+            &[PastTheListing]
+        };
+        assert_eq!(told(&why), expected, "{why:#?}");
+        let noted = why
+            .notes
+            .iter()
+            .any(|note| note.contains("its priority, 5"));
+        assert_eq!(noted, read_by_itself, "{why:#?}");
+        world.a_lane_works(&run, 1, Mode::Once);
+        assert_eq!(
+            world
+                .moves_of(&past)
+                .iter()
+                .any(|(event, _)| *event == Event::Claim),
+            read_by_itself,
+            "the first lane and `why` disagree: {why:#?}"
+        );
+    }
 }
 
 #[test]

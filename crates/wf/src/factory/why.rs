@@ -37,6 +37,7 @@ struct Seat {
 struct Thing {
     unit: Option<Unit>,
     issue: Option<IssueRef>,
+    priority: i64,
     asked: String,
 }
 
@@ -261,10 +262,11 @@ fn unit_is_held(tracker: &Tracker<'_>, unit: &Unit, now: Timestamp) -> anyhow::R
 
 fn not_in_its_listing(
     at: &IssueRef,
-    unit: Option<&Unit>,
+    thing: &Thing,
     queue: &IssueQueue,
     listed: Option<&Listed>,
 ) -> Option<Held> {
+    let unit = thing.unit.as_ref();
     let label = queue.label;
     let approve = format!(
         "`gh issue edit {} --repo {} --add-label {}`",
@@ -311,6 +313,9 @@ fn not_in_its_listing(
         return None;
     }
     if !listing.complete {
+        if lane::is_read_past_the_listing(thing.priority) {
+            return None;
+        }
         return Some(Held::new(
             Reason::PastTheListing,
             Lasts::WhileOthersWork,
@@ -318,7 +323,7 @@ fn not_in_its_listing(
                 "lanes read the oldest {} open issues labelled {label}, and it is not among them",
                 listing.issues.len()
             ),
-            "older issues close, or `tracker prioritize` moves it forward; if it is closed or has no label, only opening it with the label does",
+            "older issues close, or `tracker prioritize` gives it a priority above 0; if it is closed or has no label, only opening it with the label does",
         ));
     }
     Some(Held::new(
@@ -439,12 +444,20 @@ fn no_seat_takes(taking: &Taking, run: Option<&Run>, now: Timestamp) -> Option<H
             "`up` gives the run a later stop time or starts a new one",
         ));
     }
-    let down: Vec<_> = fit
+    let lanes: Vec<u32> = fit.iter().filter_map(|seat| seat.number).collect();
+    all_are_down(run, &lanes, now)
+}
+
+fn all_are_down(run: &Run, lanes: &[u32], now: Timestamp) -> Option<Held> {
+    let down: Vec<_> = lanes
         .iter()
-        .filter_map(|seat| run.left_down.get(&seat.number?))
+        .filter_map(|lane| run.left_down.get(lane))
         .collect();
-    let first = down.first().filter(|_| down.len() == fit.len())?;
-    let retry = down.iter().filter_map(|down| down.retry_at).min();
+    let first = down.first().filter(|_| down.len() == lanes.len())?;
+    let retry = lanes
+        .iter()
+        .filter_map(|lane| run.next_try(*lane, now))
+        .min();
     Some(Held::new(
         Reason::LanesDown,
         retry.map_or(Lasts::UntilSomeoneActs, Lasts::Until),
@@ -652,6 +665,7 @@ impl Factory {
                 shown.ahead = Some(resumed_before(store, unit, run.as_ref(), now)?);
             }
         } else {
+            shown.notes.extend(read_past_the_listing(&thing, &taking));
             shown.held_by = self.held_from_a_claim(store, &thing, &taking, run.as_ref(), asking)?;
             if shown.held_by.is_empty() {
                 shown.ahead = ahead(store, &thing, &taking, asking)?;
@@ -686,7 +700,20 @@ impl Factory {
             (Some(at), _) => format!("{}#{}", at.repo, at.number),
             (None, _) => which.to_string(),
         };
-        Ok(Thing { unit, issue, asked })
+        let priority = match (&unit, &issue) {
+            (Some(unit), _) => unit.priority,
+            (None, Some(at)) => lane::priorities_in_line(store, &at.repo)?
+                .get(&at.number)
+                .copied()
+                .unwrap_or_default(),
+            (None, None) => 0,
+        };
+        Ok(Thing {
+            unit,
+            issue,
+            priority,
+            asked,
+        })
     }
 
     fn taking(
@@ -737,9 +764,10 @@ impl Factory {
             }
         }
         let admits = |queue: &&IssueQueue| {
-            thing.issue.as_ref().is_some_and(|at| {
-                not_in_its_listing(at, thing.unit.as_ref(), queue, listed_of(queue)).is_none()
-            })
+            thing
+                .issue
+                .as_ref()
+                .is_some_and(|at| not_in_its_listing(at, thing, queue, listed_of(queue)).is_none())
         };
         let queue = queues.iter().find(admits).or(queues.first());
         let kind = match (&thing.unit, queue) {
@@ -814,7 +842,7 @@ impl Factory {
                 .filter_map(|seat| seat.kind.issue_queue())
             {
                 let listed = taking.listed.iter().find(|listed| listed.is_of(&queue));
-                match not_in_its_listing(at, unit, &queue, listed) {
+                match not_in_its_listing(at, thing, &queue, listed) {
                     None => admitted = true,
                     Some(held) if not_listed.contains(&held) => {}
                     Some(held) => not_listed.push(held),
@@ -944,6 +972,29 @@ fn notes(thing: &Thing, taking: &Taking, run: Option<&Run>, asking: &Asking<'_>)
     notes
 }
 
+fn read_past_the_listing(thing: &Thing, taking: &Taking) -> Vec<String> {
+    let Some(at) = thing
+        .issue
+        .as_ref()
+        .filter(|_| taking.only_from_listings && lane::is_read_past_the_listing(thing.priority))
+    else {
+        return Vec::new();
+    };
+    let past = taking.listed.iter().filter(|listed| {
+        let mut issues = listed.listing.issues.iter();
+        !listed.listing.complete && !issues.any(|issue| issue.number == at.number)
+    });
+    past.map(|listed| {
+        format!(
+            "it is not among the oldest {} open issues labelled {}, but lanes read it by itself for its priority, {}; whether it is open with that label is not known here, and no lane takes it unless it is",
+            listed.listing.issues.len(),
+            listed.label,
+            thing.priority
+        )
+    })
+    .collect()
+}
+
 fn resumes_not(unit: &Unit, run: Option<&Run>, now: Timestamp) -> Vec<Held> {
     let Some(run) = run else {
         return vec![no_run()];
@@ -957,8 +1008,12 @@ fn resumes_not(unit: &Unit, run: Option<&Run>, now: Timestamp) -> Vec<Held> {
             "`up` gives the run a later stop time or starts a new one",
         ));
     }
-    let takes = |lane| run.labels_of(lane).takes(&unit.labels);
-    if !run.wanted_lanes().any(takes) {
+    let lanes: Vec<u32> = run
+        .wanted_lanes()
+        .filter(|lane| run.labels_of(*lane).takes(&unit.labels))
+        .collect();
+    held.extend(all_are_down(run, &lanes, now));
+    if lanes.is_empty() {
         held.push(Held::new(
             Reason::OtherLabels,
             Lasts::UntilSomeoneActs,

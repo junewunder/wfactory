@@ -265,7 +265,7 @@ pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand
 pub use crate::in_flight_sessions::{SessionInFlight, sessions_in_flight};
 pub use crate::issue_queue::{
     HoldsFn, IssueHold, IssueListing, IssueQueue, ListedIssues, OpenPullRequest, TITLE_LEFT_OUT,
-    TITLE_UNKNOWN, in_lane_order, issue_order,
+    TITLE_UNKNOWN, in_lane_order, is_read_past_the_listing, issue_order, priorities_in_line,
 };
 pub use crate::issues::{
     Assignee, BRANCH_HELD_ELSEWHERE_EVENT, FRESH_ISSUES_ENV, GITHUB_KEY_PREFIX,

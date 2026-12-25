@@ -52,7 +52,14 @@ pub fn in_lane_order(units: Vec<Unit>, issue_kinds: &[String]) -> Vec<Unit> {
         .collect()
 }
 
-fn priorities_in_line(store: &mut Store, repo: &str) -> Result<BTreeMap<u64, i64>, tracker::Error> {
+pub fn is_read_past_the_listing(priority: i64) -> bool {
+    priority > 0
+}
+
+pub fn priorities_in_line(
+    store: &mut Store,
+    repo: &str,
+) -> Result<BTreeMap<u64, i64>, tracker::Error> {
     let tracker = Tracker::new(store);
     let kept = tracker.kept_priorities()?.into_iter();
     let queued = tracker.list(Some(State::Queued))?.into_iter();
@@ -600,7 +607,9 @@ impl IssueQueue {
             if pages.on_the_first() && !pages.complete() {
                 let past_the_page: Vec<u64> = priorities
                     .iter()
-                    .filter(|(number, priority)| **priority > 0 && !numbers.contains(number))
+                    .filter(|(number, priority)| {
+                        is_read_past_the_listing(**priority) && !numbers.contains(number)
+                    })
                     .map(|(number, _)| *number)
                     .collect();
                 self.read_each_it_can(&issues, &past_the_page, &mut more)?;
