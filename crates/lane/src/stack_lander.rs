@@ -31,17 +31,19 @@ use crate::{Error, Gh, Merges, Repo};
 
 mod by_named_tests;
 mod conflicts;
+mod finished_meanwhile;
 mod gives_back;
 mod kept_still;
 mod moved;
 mod solved_before;
 mod to_try;
 
-use by_named_tests::{FailedTests, Split, TestsPassed};
+use by_named_tests::{FailedAlone, FailedTests, Split, TestsPassed};
 pub use conflicts::{
     ConflictSettler, Conflicts, FAILED_LOOKS_BORNE, MOST_TRIES_AT_A_CONFLICT,
     STACK_LANDER_CONFLICTS_TREE, Settling, ToSettle, Turn,
 };
+use finished_meanwhile::Joined;
 pub use gives_back::remove_stack_lander_builds;
 use kept_still::KeptStill;
 pub use kept_still::{KEPT_STILL_AT_MOST, KEPT_STILL_DIR};
@@ -381,6 +383,7 @@ pub struct StackLander {
     sent_back: BTreeSet<(u64, String)>,
     still_to_land: Option<BTreeMap<u64, String>>,
     left_out_and_not_judged: BTreeMap<(u64, String), Vec<String>>,
+    failed_alone_in_the_sort: BTreeMap<(u64, String), FailedAlone>,
     set_apart: BTreeMap<(u64, String), String>,
     told_of_lost: BTreeSet<(u64, String)>,
     not_fetchable: BTreeSet<String>,
@@ -425,6 +428,7 @@ impl StackLander {
             sent_back: BTreeSet::new(),
             still_to_land: None,
             left_out_and_not_judged: BTreeMap::new(),
+            failed_alone_in_the_sort: BTreeMap::new(),
             set_apart: BTreeMap::new(),
             told_of_lost: BTreeSet::new(),
             not_fetchable: BTreeSet::new(),
@@ -637,6 +641,14 @@ impl StackLander {
                             return Ok(round);
                         };
                         sorted.left_out = pass_alone;
+                        let passed = std::mem::take(&mut sorted.pass_together);
+                        match self.joined_by_what_finished_meanwhile(passed, &mut round, gate)? {
+                            Joined::Group(group) => sorted.pass_together = group,
+                            Joined::Stopped { why } => {
+                                round.no_verdict = Some(why);
+                                return Ok(round);
+                            }
+                        }
                         to_try.try_sorted(sorted);
                         continue;
                     }
@@ -881,6 +893,7 @@ impl StackLander {
         round: &mut StackRound,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Option<Sorted>, E> {
+        self.failed_alone_in_the_sort.clear();
         let mut pass_together: Vec<Finished> = Vec::new();
         let mut left_out = Vec::new();
         let mut judged_alone = Vec::new();
@@ -914,7 +927,13 @@ impl StackLander {
                             return Ok(None);
                         }
                     }
-                    Gated::NoVerdict { .. } | Gated::DiskFull { .. } | Gated::Failed { .. } => {}
+                    Gated::Failed { .. } => {
+                        if let [one] = stack.on.as_slice() {
+                            let failed = FailedAlone::new(&stack, names, by);
+                            self.failed_alone_in_the_sort.insert(one.key(), failed);
+                        }
+                    }
+                    Gated::NoVerdict { .. } | Gated::DiskFull { .. } => {}
                 }
             }
             if added.len() > 1 {
@@ -963,6 +982,7 @@ impl StackLander {
                 not_sent_back.push(one.clone());
             }
             self.left_out_and_not_judged.remove(&one.key());
+            self.failed_alone_in_the_sort.remove(&one.key());
         }
         Ok(Some(not_sent_back))
     }
@@ -973,13 +993,18 @@ impl StackLander {
         tests: &[String],
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Alone, E> {
-        let first = self.sorting_gated(stack, tests, gate)?;
-        match first.gated {
-            Gated::Failed { .. } => {}
-            Gated::Stopped { why } => return Ok(Alone::NotJudged { why }),
-            _ => return Ok(Alone::NotToBlame),
-        }
-        match self.branch_passes_what_sorts(&stack.base, first.by, tests, gate)? {
+        self.look_at_the_toolchain();
+        let failed_by = if let Some(by) = self.failed_alone_by(stack, tests) {
+            by
+        } else {
+            let first = self.sorting_gated(stack, tests, gate)?;
+            match first.gated {
+                Gated::Failed { .. } => first.by,
+                Gated::Stopped { why } => return Ok(Alone::NotJudged { why }),
+                _ => return Ok(Alone::NotToBlame),
+            }
+        };
+        match self.branch_passes_what_sorts(&stack.base, failed_by, tests, gate)? {
             Base::Passes => {}
             Base::Fails => return Ok(Alone::NotToBlame),
             Base::Moved => return Ok(Alone::BranchMoved),
@@ -990,7 +1015,7 @@ impl StackLander {
             .map_err(Error::from)?;
         let again = self.sorting_gated(stack, tests, gate)?;
         Ok(match again.gated {
-            Gated::Failed { why, output, .. } if again.by == first.by => {
+            Gated::Failed { why, output, .. } if again.by == failed_by => {
                 Alone::Fails { why, output }
             }
             Gated::Stopped { why } => Alone::NotJudged { why },
@@ -1077,6 +1102,7 @@ impl StackLander {
                 self.passed_this_round.clear();
                 self.files_that_passed_quickly.clear();
                 self.failed.clear();
+                self.failed_alone_in_the_sort.clear();
                 self.branch_passed_tests = None;
                 self.checked_whole_again.clear();
                 self.branch_failed_this_round = None;

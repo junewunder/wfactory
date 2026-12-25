@@ -1359,12 +1359,7 @@ fn a_move_that_leaves_the_stacks_files_the_same_is_gated_again_before_the_push()
     let mut lander = stacks.lander();
     let round = lander
         .round(&mut |asked: &ToGate<'_>| {
-            support::git(&stacks.writer, &["checkout", "-q", "main"]);
-            support::git(
-                &stacks.writer,
-                &["commit", "-q", "--allow-empty", "-m", "moves no file"],
-            );
-            support::git(&stacks.writer, &["push", "-q", "origin", "main"]);
+            stacks.moves_main_without_changing_a_file();
             Ok::<_, lane::Error>(stacks.gate(asked))
         })
         .unwrap();
@@ -3841,4 +3836,161 @@ fn one_left_out_by_a_test_before_the_branch_moved_is_judged_by_that_test_in_the_
     assert_eq!(round.sent_back, [3], "{round:?}");
     assert_eq!(landings(&round), [[1, 2]], "{round:?}");
     assert_eq!(stacks.gates(), 2, "no full check ran on the one left out");
+}
+
+impl Stacks {
+    fn runs_of_the_named_test_alone_on(&self, number: u64) -> usize {
+        let ran_on = self.ran_the_named_test_on.borrow();
+        ran_on.iter().filter(|on| **on == [number]).count()
+    }
+
+    fn moves_main_without_changing_a_file(&self) {
+        support::git(&self.writer, &["checkout", "-q", "main"]);
+        let commit = ["commit", "-q", "--allow-empty", "-m", "moves no file"];
+        support::git(&self.writer, &commit);
+        support::git(&self.writer, &["push", "-q", "origin", "main"]);
+    }
+}
+
+#[test]
+fn a_failure_the_sort_saw_on_one_alone_is_the_first_of_the_two_that_send_it_back() {
+    for (bad, tried_alone_by_the_sort) in [(1, true), (2, false), (3, false), (4, false)] {
+        let stacks = Stacks::that_name_the_failed_test();
+        stacks.finishes_parts(4, Some(bad));
+        let mut lander = stacks.lander_that_sorts_by_tests();
+        let runs_when_sorted = Cell::new(None);
+        let round = lander
+            .round(&mut |asked: &ToGate<'_>| {
+                if asked.check == StackGate::Quick && asked.pull_requests.len() == 3 {
+                    let runs = stacks.runs_of_the_named_test_alone_on(bad);
+                    runs_when_sorted.set(runs_when_sorted.get().or(Some(runs)));
+                }
+                Ok::<_, lane::Error>(stacks.gate(asked))
+            })
+            .unwrap();
+        assert_eq!(round.sent_back, [bad], "{round:?}");
+        assert_eq!(
+            runs_when_sorted.get(),
+            Some(usize::from(tried_alone_by_the_sort)),
+            "{bad} is bad"
+        );
+        assert_eq!(
+            stacks.runs_of_the_named_test_alone_on(bad),
+            2,
+            "{bad} is bad"
+        );
+    }
+}
+
+#[test]
+fn a_quick_failure_the_sort_saw_on_one_alone_is_the_first_of_the_two_that_send_it_back() {
+    for broken in 1..=4 {
+        let stacks = Stacks::new();
+        stacks.finishes_as_number(broken, DOES_NOT_COMPILE, 4);
+        let round = stacks.round_of(&mut stacks.quick_lander());
+        assert_eq!(round.sent_back, [broken], "{round:?}");
+        let checked = stacks.checked_quickly.borrow();
+        let alone = checked.iter().filter(|on| **on == [broken]);
+        assert_eq!(alone.count(), 2, "{broken} is broken: {checked:?}");
+    }
+}
+
+#[test]
+fn a_failure_the_sort_saw_before_the_branch_or_the_toolchain_changed_is_not_counted() {
+    let changes: [fn(&Stacks); 2] = [Stacks::moves_main_without_changing_a_file, |stacks| {
+        stacks.the_toolchain_is("2.0");
+    }];
+    for changes in changes {
+        let stacks = Stacks::that_name_the_failed_test();
+        stacks.finishes_parts(2, Some(1));
+        stacks.the_toolchain_is("1.0");
+        let mut lander = stacks
+            .lander_that_reads_the_toolchain()
+            .sorts_by_named_tests(true);
+        let changed = Cell::new(false);
+        let round = lander
+            .round(&mut |asked: &ToGate<'_>| {
+                let gated = stacks.gate(asked);
+                let alone = asked.check == StackGate::NamedTests && asked.pull_requests == [1];
+                if alone && !changed.replace(true) {
+                    changes(&stacks);
+                }
+                Ok::<_, lane::Error>(gated)
+            })
+            .unwrap();
+        assert_eq!(round.sent_back, [1], "{round:?}");
+        assert_eq!(stacks.runs_of_the_named_test_alone_on(1), 3);
+    }
+}
+
+fn round_in_which_one_finishes_during_the_sort(
+    stacks: &Stacks,
+    lander: &mut StackLander,
+    file: &str,
+) -> StackRound {
+    let finished = Cell::new(false);
+    lander
+        .round(&mut |asked: &ToGate<'_>| {
+            if asked.pull_requests.len() == 1 && !finished.replace(true) {
+                stacks.finishes(file);
+            }
+            Ok::<_, lane::Error>(stacks.gate(asked))
+        })
+        .unwrap()
+}
+
+#[test]
+fn one_that_finished_during_a_sort_lands_with_those_that_passed_it() {
+    for by_tests in [true, false] {
+        let stacks = Stacks::that_name_the_failed_test();
+        let bad = if by_tests { BAD } else { DOES_NOT_COMPILE };
+        stacks.finishes_as_number(1, bad, 3);
+        let mut lander = stacks.lander_that_sorts_by_tests();
+        let round = round_in_which_one_finishes_during_the_sort(&stacks, &mut lander, "late.txt");
+        assert_eq!(round.sent_back, [1], "{round:?}");
+        assert_eq!(landings(&round), [[2, 3, 4]], "{round:?}");
+        assert_eq!(stacks.gates(), 1 + usize::from(by_tests));
+        let checked = stacks.checked_quickly.borrow();
+        let together = checked.iter().filter(|on| **on == [2, 3, 4]);
+        assert_eq!(together.count(), 1, "{checked:?}");
+        assert!(lander.still_to_land().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn those_that_passed_a_sort_land_without_one_that_fails_the_quick_check_beside_them() {
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.finishes_parts(3, Some(1));
+    let mut lander = stacks.lander_that_sorts_by_tests();
+    let round = round_in_which_one_finishes_during_the_sort(&stacks, &mut lander, DOES_NOT_COMPILE);
+    assert_eq!(round.sent_back, [1], "{round:?}");
+    assert_eq!(landings(&round), [[2, 3]], "{round:?}");
+    assert_eq!(stacks.gates(), 2, "one failed and one passed");
+    assert!(lander.still_to_land().unwrap().contains_key(&4));
+    let round = stacks.round_of(&mut lander);
+    assert_eq!(round.sent_back, [4], "{round:?}");
+}
+
+#[test]
+fn one_that_finished_during_a_sort_waits_when_the_stack_is_full_or_nothing_checks_it_quickly() {
+    for (most, quick_first, lands) in [(4, true, &[2, 3, 4, 5][..]), (16, false, &[2, 3, 4])] {
+        let stacks = Stacks::that_name_the_failed_test();
+        stacks.finishes_parts(4, Some(1));
+        let mut lander = stacks
+            .lander()
+            .quick_check_first(quick_first)
+            .sorts_by_named_tests(true)
+            .most(most);
+        let finishes_two = Cell::new(false);
+        let round = lander
+            .round(&mut |asked: &ToGate<'_>| {
+                if asked.pull_requests.len() == 1 && !finishes_two.replace(true) {
+                    stacks.finishes("late.txt");
+                    stacks.finishes("later.txt");
+                }
+                Ok::<_, lane::Error>(stacks.gate(asked))
+            })
+            .unwrap();
+        assert_eq!(landings(&round), [lands], "{round:?}");
+    }
 }

@@ -159,10 +159,13 @@ Everything it promises nothing about is the factory's own Rust.
   A pull request that lands on an earlier pass of the full check skips the quick one too.
   When a stack of several fails it and the branch passes it, the quick check alone finds the changes that break the stack, and the full check then runs on all the others together.
   Before that full check starts, the quick check judges each one left out alone: one that fails twice there goes back to its unit at once.
+  A failure the search saw on that change alone, on the same files and the same branch tip, counts as the first of the two; one the search only met beside others is run twice.
   One that passes alone fails only together with another change: it waits until the others landed or went back, is tried again on what landed, and goes back only for failing twice alone there.
   `Factory::stack_lander_sorts_by_tests` names the pattern that reads the failed tests from the full check's output, and a check whose command runs only the tests put after it.
   When the full check then fails on a stack of several and names tests, wf runs those tests again on the whole stack, and after it on the branch.
   If the stack fails them again and the branch passes, the quick check and those tests find the changes that break them, as the quick check does alone: no other full check runs before the one on all the others together.
+  Changes that finished since the round began join those others when the quick check passes on all of them together, and `stack_lander.finished_during_the_sort` says whether they did.
+  When it does not pass, or the factory names no quick check, they wait for the next round.
   If the stack passes them, they fail only sometimes: `stack_lander.tests_fail_only_sometimes` names them, nothing is left out, and the full check runs once more on the whole stack.
   The stack is halved, with a full check for each part, when the full check names no test, when it hits its time limit, when the branch fails the tests too, when their run gives no verdict, or when a stack checked once more fails again on tests that then pass.
   The command has to pass a test the tree does not have, since the change that adds it may be in the other part.
