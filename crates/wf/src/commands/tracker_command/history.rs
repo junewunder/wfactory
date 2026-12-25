@@ -3,12 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use machines::unit::Event;
 use tracker::Transition;
 
+use super::local_times::LocalTimes;
 use crate::commands::table;
 use crate::report::cut;
 
 pub(super) const ACTOR_SHOWN: usize = 52;
 
-pub(super) fn history(transitions: &[Transition]) -> String {
+pub(super) fn history(transitions: &[Transition], mut times: LocalTimes) -> String {
     let actors = shown_actors(transitions);
     let mut rows = vec![[
         String::from("AT"),
@@ -22,21 +23,29 @@ pub(super) fn history(transitions: &[Transition]) -> String {
             .chunk_by(renewed_again)
             .filter_map(|run| Some((run.first()?, run.last()?, run.len())))
             .map(|(first, last, count)| {
+                let at = times.say_in_a_column(first.at);
                 [
-                    first.at.to_string(),
+                    at,
                     first.attempt.to_string(),
                     actors[first.actor.as_str()].clone(),
                     format!("{} --{}--> {}", first.from, first.event, last.to),
                     if count == 1 {
                         note_of(first)
                     } else {
-                        format!("{count} renewals, the last at {}", last.at)
+                        format!(
+                            "{count} renewals, the last at {}",
+                            times.clone().say(last.at)
+                        )
                     },
                 ]
             }),
     );
     let mut shown = vec![table(&rows)];
-    shown.extend(transitions.iter().filter_map(text_before_an_edit));
+    shown.extend(
+        transitions
+            .iter()
+            .filter_map(|moved| text_before_an_edit(moved, &mut times)),
+    );
     shown.join("\n\n")
 }
 
@@ -52,7 +61,7 @@ fn note_of(moved: &Transition) -> String {
     }
 }
 
-fn text_before_an_edit(edit: &Transition) -> Option<String> {
+fn text_before_an_edit(edit: &Transition, times: &mut LocalTimes) -> Option<String> {
     let was = edit.was.as_ref()?;
     let title = was.title.iter().map(|title| format!("title: {title}"));
     let body = was.body.iter().map(|body| {
@@ -65,7 +74,7 @@ fn text_before_an_edit(edit: &Transition) -> Option<String> {
     let lines: Vec<String> = title.chain(body).collect();
     Some(format!(
         "before the edit at {}:\n{}",
-        edit.at,
+        times.say(edit.at),
         lines.join("\n")
     ))
 }
@@ -108,10 +117,15 @@ fn shown_actors(transitions: &[Transition]) -> BTreeMap<&str, String> {
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
+    use jiff::tz::TimeZone;
     use machines::unit::{Event, State};
     use tracker::{Cause, Transition, UnitId};
 
-    use super::{ACTOR_SHOWN, history};
+    use super::{ACTOR_SHOWN, LocalTimes};
+
+    fn history(transitions: &[Transition]) -> String {
+        super::history(transitions, LocalTimes::new(TimeZone::UTC))
+    }
 
     fn step(second: i64, (from, event, to): (State, Event, State), attempt: u32) -> Transition {
         Transition {
@@ -156,9 +170,9 @@ mod tests {
         assert_eq!(
             rows(&all),
             [
-                "1970-01-01T00:00:00Z 1 lane-1 queued --claim--> claimed",
-                "1970-01-01T00:00:01Z 1 lane-1 claimed --renew--> claimed 5 renewals, the last at 1970-01-01T00:00:05Z",
-                "1970-01-01T00:00:06Z 1 lane-1 claimed --finish--> done",
+                "1970-01-01 00:00:00 UTC 1 lane-1 queued --claim--> claimed",
+                "00:00:01 1 lane-1 claimed --renew--> claimed 5 renewals, the last at 00:00:05",
+                "00:00:06 1 lane-1 claimed --finish--> done",
             ]
         );
     }
@@ -189,8 +203,8 @@ mod tests {
             by("lane-2", step(5, RENEW, 2)),
         ]);
         assert_eq!(shown.len(), 3, "{shown:?}");
-        assert!(shown[0].ends_with("2 renewals, the last at 1970-01-01T00:00:02Z"));
-        assert!(shown[1].ends_with("2 renewals, the last at 1970-01-01T00:00:04Z"));
+        assert!(shown[0].ends_with("2 renewals, the last at 00:00:02"));
+        assert!(shown[1].ends_with("2 renewals, the last at 00:00:04"));
         assert!(shown[2].ends_with("2 lane-2 claimed --renew--> claimed"));
     }
 

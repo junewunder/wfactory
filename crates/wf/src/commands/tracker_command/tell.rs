@@ -1,6 +1,7 @@
 use serde::Serialize;
 use tracker::{GivenIn, ToldMessage, ToldMessages, UnitId};
 
+use super::local_times::LocalTimes;
 use crate::commands::{Call, open_store};
 use crate::output::Render;
 
@@ -23,7 +24,8 @@ impl Render for Told {
     }
 }
 
-pub(super) fn told_line(message: &ToldMessage) -> String {
+pub(super) fn told_line(message: &ToldMessage, times: &mut LocalTimes) -> String {
+    let told_at = times.say(message.told_at);
     let given = match &message.given {
         None => String::from("not given yet"),
         Some(given) => {
@@ -33,23 +35,26 @@ pub(super) fn told_line(message: &ToldMessage) -> String {
             };
             format!(
                 "given to the session of attempt {} {place} at {}",
-                given.attempt, given.at
+                given.attempt,
+                times.say(given.at)
             )
         }
     };
     format!(
-        "told by {} at {}, {given}: {}",
-        message.told_by, message.told_at, message.text
+        "told by {} at {told_at}, {given}: {}",
+        message.told_by, message.text
     )
 }
 
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
+    use jiff::tz::TimeZone;
     use machines::told_message::State;
     use tracker::{GivenIn, GivenTo, ToldMessage, UnitId};
 
     use super::told_line;
+    use crate::commands::tracker_command::local_times::LocalTimes;
 
     #[test]
     fn show_says_whether_when_and_how_a_message_was_given() {
@@ -64,8 +69,8 @@ mod tests {
             given: None,
         };
         assert_eq!(
-            told_line(&message),
-            "told by owner at 1970-01-01T00:00:00Z, not given yet: leave the printer alone"
+            told_line(&message, &mut LocalTimes::new(TimeZone::UTC)),
+            "told by owner at 1970-01-01 00:00:00 UTC, not given yet: leave the printer alone"
         );
         for (given_in, place) in [
             (
@@ -84,9 +89,9 @@ mod tests {
                 given_in,
             });
             assert_eq!(
-                told_line(&message),
+                told_line(&message, &mut LocalTimes::new(TimeZone::UTC)),
                 format!(
-                    "told by owner at 1970-01-01T00:00:00Z, given to the session of attempt 2 {place} at 1970-01-01T00:01:00Z: leave the printer alone"
+                    "told by owner at 1970-01-01 00:00:00 UTC, given to the session of attempt 2 {place} at 00:01:00: leave the printer alone"
                 )
             );
         }

@@ -123,7 +123,8 @@ pub use crate::branches::{
 };
 pub use crate::carried::{
     CarriedUnit, LANDING_PUSH_STEP, Settles, becomes, bring_back_seats, carried_unit,
-    live_job_tags, log_moved_back, recorded_pull_requests, settle_carried, state_in_the_kept_store,
+    last_pull_request, live_job_tags, log_moved_back, recorded_pull_requests, settle_carried,
+    state_in_the_kept_store,
 };
 pub use crate::checks::{
     CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, OnTree, RunOnTree, VerdictRun,

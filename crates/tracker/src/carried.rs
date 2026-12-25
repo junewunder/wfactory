@@ -5,8 +5,8 @@ use store::Change;
 
 use crate::acting::{Stood, log_owner_action};
 use crate::{
-    Acting, Cause, Error, Hold, Keeps, OwnerAction, PULL_REQUEST_LANDED_STEP, PULL_REQUEST_STEP,
-    Run, RunId, TRACKER_ACTOR, Transition, Unit, UnitId, apply, load, runs,
+    Acting, Cause, Error, FencePullRequest, Hold, Keeps, OwnerAction, PULL_REQUEST_LANDED_STEP,
+    PULL_REQUEST_STEP, Run, RunId, TRACKER_ACTOR, Transition, Unit, UnitId, apply, load, runs,
 };
 
 pub const LANDING_PUSH_STEP: &str = "push";
@@ -44,6 +44,27 @@ pub fn recorded_pull_requests(conn: &Connection, id: UnitId) -> Result<Vec<u64>,
         .into_iter()
         .chain(opened.into_iter().flatten().map(u64::from))
         .collect())
+}
+
+pub fn last_pull_request(conn: &Connection, id: UnitId) -> Result<Option<FencePullRequest>, Error> {
+    if let Some(fenced) = crate::fence_of(conn, id)?.and_then(|fence| fence.pull_request) {
+        return Ok(Some(fenced));
+    }
+    let opened: Option<(u32, String)> = conn
+        .query_row(
+            "SELECT json_extract(result, '$.number'), json_extract(result, '$.url') FROM effect
+             WHERE unit = ?1 AND kind = ?2
+               AND json_extract(result, '$.number') IS NOT NULL
+               AND json_extract(result, '$.url') IS NOT NULL
+             ORDER BY id DESC LIMIT 1",
+            params![id.0, PULL_REQUEST_STEP],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(opened.map(|(number, url)| FencePullRequest {
+        number: u64::from(number),
+        url,
+    }))
 }
 
 pub(crate) fn last_sent_back_by_a_person(moves: &[Transition]) -> Option<Timestamp> {

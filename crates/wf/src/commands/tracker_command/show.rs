@@ -1,14 +1,17 @@
+use jiff::tz::TimeZone;
 use serde::Serialize;
 use tracker::{
-    AttemptsLeft, Candidate, Child, Need, Parent, ToldMessage, Tracker, Transition, Unit, UnitId,
-    Waiting as UnitWait,
+    AttemptsLeft, Candidate, Child, Need, Needed, On, Parent, Standing, Stands, TIME_PREFIX,
+    ToldMessage, Tracker, Transition, Unit, UnitId, Waiting as UnitWait,
 };
 
 use super::history::history;
-use super::needs::need_line;
+use super::local_times::LocalTimes;
+use super::needs::need_line_on;
 use super::sessions::SessionRan;
 use super::tell::told_line;
-use super::units::{child_line, describe, labels_cell};
+use super::units::{child_line, describe_with_time, labels_cell};
+use super::whereabouts::Whereabouts;
 use crate::commands::{Call, open_store};
 use crate::like::{made_from_line, made_like_line};
 use crate::output::Render;
@@ -17,15 +20,14 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
     let now = call.now;
     let mut store = open_store(call.state_dir, now)?;
     let last_attempt = lane::last_attempt_steps(store.sql()?, id)?;
-    let sessions = lane::sessions_ran(store.sql()?, call.state_dir, id)?
-        .into_iter()
-        .map(SessionRan::from)
-        .collect();
+    let sessions = lane::sessions_ran(store.sql()?, call.state_dir, id)?;
+    let whereabouts = Whereabouts::of(&store, call.state_dir, id, &sessions)?;
     let (unit, transitions) = Tracker::new(&mut store).show(id)?;
     let attempts = AttemptsLeft::of(store.sql()?, &unit, call.factory.max_attempts)?;
     let tracker = Tracker::new(&mut store);
     let shown = Shown {
         unit,
+        whereabouts,
         attempts,
         needs: tracker.needs(id, now)?,
         waiting: tracker.wait_of(id, now)?,
@@ -39,7 +41,7 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
         transitions,
         candidates: tracker.candidates(id)?,
         last_attempt,
-        sessions,
+        sessions: sessions.into_iter().map(SessionRan::from).collect(),
     };
     call.out.show(&shown)
 }
@@ -47,6 +49,8 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
 #[derive(Debug, Serialize)]
 struct Shown {
     unit: Unit,
+    #[serde(flatten)]
+    whereabouts: Whereabouts,
     #[serde(skip_serializing_if = "Option::is_none")]
     attempts: Option<AttemptsLeft>,
     needs: Vec<Need>,
@@ -93,19 +97,52 @@ fn candidate_line(candidate: &Candidate) -> String {
     )
 }
 
-fn wait_lines(waiting: &UnitWait) -> Vec<String> {
+fn on_locally(on: &On, times: &LocalTimes) -> String {
+    match on {
+        On::Time(at) => format!("{TIME_PREFIX}{}", times.as_a_need_is_written(*at)),
+        _ => on.to_string(),
+    }
+}
+
+fn needed_locally(needed: &Needed, times: &mut LocalTimes) -> String {
+    let on = on_locally(&needed.on(), times);
+    match needed {
+        Needed::Time { passed: true, .. } => format!("{on} (passed)"),
+        Needed::Time { passed: false, .. } => format!("{on} (not yet)"),
+        Needed::Probe { probed, .. } => {
+            format!("{on} ({})", times.first_time_in(&probed.to_string()))
+        }
+        Needed::Unit { .. } | Needed::Question { .. } => needed.to_string(),
+    }
+}
+
+fn standing_locally(thing: &Standing, times: &mut LocalTimes) -> Standing {
+    let mut thing = thing.clone();
+    if let Stands::Going { now } | Stands::GoesOnWithoutTheOwner { now } = &mut thing.stands {
+        *now = times.first_time_in(now);
+    }
+    thing
+}
+
+fn wait_lines(waiting: &UnitWait, times: &mut LocalTimes) -> Vec<String> {
     let mut lines = vec![format!(
         "waits since {} (attempt {}, step {}) on:",
-        waiting.since, waiting.attempt, waiting.effect
+        times.say(waiting.since),
+        waiting.attempt,
+        waiting.effect
     )];
-    lines.extend(waiting.things.iter().map(|thing| format!("  {thing}")));
+    for thing in &waiting.things {
+        let on = on_locally(&thing.on, times);
+        let Standing { title, stands, .. } = standing_locally(thing, times);
+        lines.push(format!("  {on} {title:?}: {stands}"));
+    }
     if waiting.wake_on_stalled {
         lines.push(String::from(
             "  wakes as soon as a unit it waits on is stuck or parked",
         ));
     }
     if let Some(at) = waiting.give_up_at {
-        lines.push(format!("  gives up waiting at {at}"));
+        lines.push(format!("  gives up waiting at {}", times.say(at)));
     }
     if waiting.over {
         lines.push(String::from("the wait is over: a lane resumes it next"));
@@ -114,7 +151,7 @@ fn wait_lines(waiting: &UnitWait) -> Vec<String> {
             "only the owner can move it: {}",
             owner
                 .iter()
-                .map(|thing| thing.for_the_owner())
+                .map(|thing| standing_locally(thing, times).for_the_owner())
                 .collect::<Vec<_>>()
                 .join("; ")
         ));
@@ -124,15 +161,20 @@ fn wait_lines(waiting: &UnitWait) -> Vec<String> {
 
 impl Render for Shown {
     fn human(&self) -> String {
+        let times = &mut LocalTimes::new(TimeZone::system());
         let mut lines = vec![
-            describe(&self.unit),
+            describe_with_time(&self.unit, |until| times.say(until)),
             format!("title: {}", self.unit.title),
+        ];
+        lines.extend(self.whereabouts.lines());
+        lines.extend([
             format!("kind: {}", self.unit.kind),
-            format!("created: {}", self.unit.created_at),
+            format!("created: {}", times.say(self.unit.created_at)),
             format!("priority: {}", self.unit.priority),
             format!("labels: {}", labels_cell(&self.unit)),
-        ];
+        ]);
         if let Some(attempts) = &self.attempts {
+            let attempts = times.first_time_in(&attempts.to_string());
             lines.push(format!("attempts left: {attempts}"));
         }
         if let Some(key) = &self.unit.key {
@@ -163,11 +205,15 @@ impl Render for Shown {
         if let Some(commit) = &self.unit.starts_from {
             lines.push(format!("starts from: {commit}"));
         }
-        lines.extend(self.needs.iter().map(need_line));
+        lines.extend(
+            self.needs
+                .iter()
+                .map(|need| need_line_on(need, &needed_locally(&need.on, times))),
+        );
         if let Some(waiting) = &self.waiting {
-            lines.extend(wait_lines(waiting));
+            lines.extend(wait_lines(waiting, times));
         }
-        lines.extend(self.told.iter().map(told_line));
+        lines.extend(self.told.iter().map(|message| told_line(message, times)));
         if !self.children.is_empty() {
             lines.push(format!("children ({}):", self.children.len()));
             lines.extend(self.children.iter().map(child_line));
@@ -191,7 +237,62 @@ impl Render for Shown {
             lines.extend(self.sessions.iter().flat_map(SessionRan::lines));
         }
         lines.push(String::new());
-        lines.push(history(&self.transitions));
+        lines.push(history(&self.transitions, times.starting_over()));
         lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+    use jiff::tz::{TimeZone, offset};
+    use tracker::{On, Standing, Stands, UnitId, Waiting};
+
+    use super::{LocalTimes, wait_lines};
+
+    #[test]
+    fn a_wait_tells_every_time_of_its_own_as_the_clock_does() {
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
+        let until = at("2026-12-01T12:00:00Z");
+        let thing = |on, title: &str, now: &str| Standing {
+            on,
+            title: String::from(title),
+            stands: Stands::Going {
+                now: String::from(now),
+            },
+        };
+        let dry = On::Probe {
+            name: String::from("dry"),
+            arg: String::from("paint"),
+        };
+        let waiting = Waiting {
+            unit: UnitId(1),
+            attempt: 1,
+            effect: 4,
+            since: at("2026-12-01T09:00:00.5Z"),
+            wake_on_stalled: false,
+            give_up_at: Some(at("2026-12-02T09:00:00Z")),
+            things: vec![
+                thing(
+                    dry,
+                    "dry",
+                    "not met when checked at 2026-12-01T10:00:00Z: wet at 2026-12-01T09:59:00Z",
+                ),
+                thing(On::Time(until), "the clock", &format!("until {until}")),
+            ],
+            over: false,
+            gave_up: false,
+            unread_from_another_build: false,
+        };
+        let mut times = LocalTimes::new(TimeZone::fixed(offset(1)));
+        assert_eq!(
+            wait_lines(&waiting, &mut times),
+            [
+                "waits since 2026-12-01 10:00:00 +01 (attempt 1, step 4) on:",
+                "  probe:dry:paint \"dry\": still going (not met when checked at 11:00:00: wet at 2026-12-01T09:59:00Z)",
+                "  after:2026-12-01T13:00:00+01:00 \"the clock\": still going (until 13:00:00)",
+                "  gives up waiting at 2026-12-02 10:00:00 +01",
+            ]
+        );
     }
 }

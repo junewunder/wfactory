@@ -71,6 +71,7 @@ impl Checkout {
             .args(args)
             .current_dir(&self.root)
             .env("WF_STATE_DIR", &self.state_dir)
+            .env("TZ", "UTC0")
             .env("HOOK_INTERVAL_SECS", self.interval_secs.to_string())
             .env_remove("HOOK_CLASH")
             .env_remove("HOOK_NO_ABOUT")
@@ -479,7 +480,7 @@ fn a_need_on_a_probe_is_refused_unless_registered_and_its_error_or_detail_shows_
     );
     let (passed, _) = text(&checkout.run(&["tracker", "show", "3"]));
     assert!(
-        passed.contains("needed after:2000-01-01T00:00:00Z (passed), met"),
+        passed.contains("needed after:2000-01-01T00:00:00+00:00 (passed), met"),
         "{passed}"
     );
     let claimed = checkout.json(&["tracker", "claim", "--holder", "a"]);
