@@ -14,6 +14,7 @@ use tracker::{Acting, LimitChanged, OwnerAction, log_limit_changed};
 use crate::cli::MachineCommand;
 use crate::commands::{table, with_the_store_or_an_empty_one_aside};
 use crate::output::{Output, Render};
+use crate::up::Until;
 
 pub fn execute(
     command: &MachineCommand,
@@ -35,16 +36,7 @@ pub fn execute(
             until,
             ..
         } => {
-            let value = limit.parse_value(value).map_err(anyhow::Error::msg)?;
-            let until = until
-                .map(|until| until.moment(now, &TimeZone::system()))
-                .transpose()
-                .context("cannot place the time the limit holds until")?
-                .flatten();
-            let new = match until {
-                Some(until) => NewLimit::ForAWhile { value, until },
-                None => NewLimit::Lasting(value),
-            };
+            let new = limit_to_set(limit, value, *until, now)?;
             out.show(&change(limit, OwnerAction::SetMachineLimit, new)?)
         }
         MachineCommand::Unset { limit, .. } => out.show(&change(
@@ -53,6 +45,26 @@ pub fn execute(
             NewLimit::Unset,
         )?),
     }
+}
+
+pub fn limit_to_set(
+    limit: &Limit,
+    value: &str,
+    until: Option<Until>,
+    set_at: Timestamp,
+) -> anyhow::Result<NewLimit> {
+    let value = limit.parse_value(value).map_err(anyhow::Error::msg)?;
+    let until = until
+        .map(|until| until.moment(set_at, &TimeZone::system()))
+        .transpose()
+        .context("cannot place the time the limit holds until")?
+        .flatten();
+    let new = match until {
+        Some(until) => NewLimit::ForAWhile { value, until },
+        None => NewLimit::Lasting(value),
+    };
+    new.check(limit, set_at)?;
+    Ok(new)
 }
 
 #[derive(Debug, Serialize)]
@@ -82,9 +94,10 @@ fn changed(
     let changed = jobs::change_limit(file, limit, new, by, now);
     let (change, unrecorded) = match changed {
         Ok(change) => (change, None),
-        Err(jobs::NotChanged::ChangedOnlyThere { ref change, .. }) => {
-            (Change::clone(change), changed.err())
-        }
+        Err(
+            jobs::NotChanged::ChangedOnlyThere { ref change, .. }
+            | jobs::NotChanged::ChangedUnrecorded { ref change, .. },
+        ) => (Change::clone(change), changed.err()),
         Err(refused) => return Err(refused),
     };
     if change.from != change.to {
@@ -314,13 +327,16 @@ impl LimitShown {
             return String::from("none on record");
         };
         let words = |value| value_in_words(&self.limit, value);
-        let mut said = format!(
-            "{:.0} by {}, {} to {}",
-            last.at,
-            last.by,
-            words(last.from),
-            words(last.to)
-        );
+        let to = words(last.to);
+        let changed = match last.ended_for_a_while.map(|value| words(Some(value))) {
+            Some(ended) if last.from == last.to => format!("{ended} for a while back to {to}"),
+            Some(ended) => format!(
+                "{} to {to}, also ending {ended} for a while",
+                words(last.from)
+            ),
+            None => format!("{} to {to}", words(last.from)),
+        };
+        let mut said = format!("{:.0} by {}, {changed}", last.at, last.by);
         said.push_str(&reason_in_words(&last.why));
         if self.differs_from_last_change {
             said.push_str(" (edited in the file since, with no record of who and why)");

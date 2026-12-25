@@ -160,13 +160,47 @@ fn a_limit_set_for_a_while_says_until_when_and_what_follows_until_a_plain_set_re
         "{decided}"
     );
 
-    let said = machine.said("b", &["machine", "set", "slots.heavy", "2"]);
+    let back = ["machine", "set", "slots.heavy", "2"];
+    let who = ["--by", "overseer-2", "--note", "builds wait"];
+    let said = machine.said("b", &[&back[..], &who].concat());
     assert!(said.contains(", then 2) to 2"), "{said}");
     assert_eq!(machine.text(), LIMITS);
     let heavy = machine.limits()[0].take();
     assert_eq!(
         (&heavy["value"], heavy.get("for_a_while")),
         (&json!(2), None)
+    );
+    let last = &heavy["last_change"];
+    assert_eq!(
+        [&last["by"], &last["why"], &last["ended_for_a_while"]],
+        [&json!("overseer-2"), &json!("builds wait"), &json!(1)]
+    );
+    assert_eq!(heavy["differs_from_last_change"], false);
+    let shown = machine.said("a", &["machine", "show"]);
+    assert!(
+        shown.contains("by overseer-2, 1 for a while back to 2: builds wait"),
+        "{shown}"
+    );
+
+    for args in [
+        &["set", "slots.heavy", "1", "--for", "2h"][..],
+        &["set", "slots.heavy", "3"],
+    ] {
+        machine.said("a", &[&["machine"], args].concat());
+    }
+    let shown = machine.said("b", &["machine", "show"]);
+    assert!(
+        shown.contains("by owner, 2 to 3, also ending 1 for a while"),
+        "{shown}"
+    );
+
+    let unset_in_the_file = ["machine", "set", "slots.gpu", "1", "--for", "2h"];
+    machine.said("a", &unset_in_the_file);
+    machine.said("b", &["machine", "unset", "slots.gpu"]);
+    let shown = machine.said("a", &["machine", "show"]);
+    assert!(
+        shown.contains("by owner, 1 for a while back to not set"),
+        "{shown}"
     );
 }
 
@@ -179,7 +213,7 @@ fn a_limit_holds_until_a_time_of_day_to_come_and_never_until_one_that_passed() {
     assert_eq!((&said["to"], &said["then"]), (&json!(1), &json!(2)));
     assert!(said["until"].is_string(), "{said}");
     for (until, names) in [
-        ("2020-01-01T00:00:00Z", "is not later than now"),
+        ("2020-01-01T00:00:00Z", "is not later than"),
         ("none", "leave --until out for a lasting limit"),
     ] {
         let refused = machine.refused(&[&set[1..], &[until]].concat());

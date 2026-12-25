@@ -123,7 +123,14 @@ pub(crate) struct Step {
     from: State,
     event: Event,
     to: State,
-    set: ForAWhile,
+    value: u64,
+    until: Timestamp,
+    made_by: Option<MadeBy>,
+}
+
+struct MadeBy {
+    name: String,
+    why: String,
 }
 
 impl SetForAWhile {
@@ -145,7 +152,7 @@ impl SetForAWhile {
             .map(|(limit, _)| limit.clone())
             .collect();
         over.iter()
-            .filter_map(|limit| self.step(limit, Event::TimeIsUp, None).transpose())
+            .filter_map(|limit| self.step(limit, Event::TimeIsUp, None, None).transpose())
             .collect()
     }
 
@@ -154,13 +161,18 @@ impl SetForAWhile {
         limit: &Limit,
         before: &LimitStands,
         set: Option<ForAWhile>,
+        (by, why): (&str, &str),
     ) -> Result<Option<Step>, Illegal> {
         let event = match (&set, before.state()) {
             (Some(_), _) => Event::SetForAWhile,
             (None, State::ForAWhile) => Event::ReplaceBoth,
             (None, State::Lasting) => return Ok(None),
         };
-        self.step(&limit.to_string(), event, set)
+        let made_by = MadeBy {
+            name: by.to_owned(),
+            why: why.to_owned(),
+        };
+        self.step(&limit.to_string(), event, set, Some(made_by))
     }
 
     fn step(
@@ -168,16 +180,19 @@ impl SetForAWhile {
         limit: &str,
         event: Event,
         set: Option<ForAWhile>,
+        made_by: Option<MadeBy>,
     ) -> Result<Option<Step>, Illegal> {
         let held = self.by_limit.get(limit);
         let from = held.map_or(State::INITIAL, |_| State::ForAWhile);
         let to = machines::step(from, event)?;
-        let step = set.as_ref().or(held).cloned().map(|set| Step {
+        let step = set.as_ref().or(held).map(|begun_or_ended| Step {
             limit: limit.to_owned(),
             from,
             event,
             to,
-            set,
+            value: begun_or_ended.value,
+            until: begun_or_ended.until,
+            made_by,
         });
         match set {
             Some(set) => self.by_limit.insert(limit.to_owned(), set),
@@ -189,6 +204,7 @@ impl SetForAWhile {
 
 impl Step {
     pub(crate) fn log(&self) {
+        let made_by = self.made_by.as_ref();
         tracing::info!(
             name: LIMIT_FOR_A_WHILE_EVENT,
             machine = State::NAME,
@@ -196,10 +212,10 @@ impl Step {
             from = %self.from,
             event = %self.event,
             to = %self.to,
-            value = self.set.value,
-            until = %self.set.until,
-            by = self.set.by,
-            why = self.set.why,
+            value = self.value,
+            until = %self.until,
+            by = made_by.map(|by| by.name.as_str()),
+            why = made_by.map(|by| by.why.as_str()),
             "machine.limit_for_a_while"
         );
     }

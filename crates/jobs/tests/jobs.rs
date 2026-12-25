@@ -3766,6 +3766,39 @@ fn a_plain_change_replaces_the_lasting_value_and_the_one_for_a_while() {
 }
 
 #[test]
+fn the_log_names_who_replaced_a_limit_for_a_while_and_nobody_when_its_time_is_up() {
+    let limited = Limited::to(TWO_FIT);
+    let capture = Capture::default();
+    test_log::captured_by(capture.clone(), || {
+        for (new, set_at, second) in [
+            (jobs::NewLimit::Lasting(2), 0, 60),
+            (jobs::NewLimit::Unset, 61, 120),
+            (jobs::NewLimit::Lasting(2), 121, 2 * HOUR),
+        ] {
+            limited.heavy_for_a_while(1, set_at, HOUR);
+            let by = ("overseer-2", "builds wait");
+            jobs::change_limit(&limited.machine_file, &heavy(), new, by, at(second)).unwrap();
+        }
+    });
+    let logged: Vec<_> = capture
+        .named(jobs::LIMIT_FOR_A_WHILE_EVENT)
+        .into_iter()
+        .map(|fields| {
+            assert_eq!(fields["value"], "1");
+            assert_eq!(fields["until"], at(HOUR).to_string());
+            let said = |name: &str| fields.get(name).cloned().unwrap_or_default();
+            [said("event"), said("by"), said("why")]
+        })
+        .collect();
+    let set = ["set_for_a_while", "owner", "a game"];
+    let replaced = ["replace_both", "overseer-2", "builds wait"];
+    assert_eq!(
+        logged,
+        [set, replaced, set, replaced, set, ["time_is_up", "", ""]]
+    );
+}
+
+#[test]
 fn what_follows_a_limit_the_file_does_not_set_is_the_factorys_own() {
     let limited = Limited::to("");
     let reserve = jobs::Limit::MemoryReserve;

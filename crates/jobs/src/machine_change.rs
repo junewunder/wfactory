@@ -127,6 +127,8 @@ pub struct LastChange {
     pub why: String,
     pub from: Option<u64>,
     pub to: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_for_a_while: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +136,19 @@ pub enum NewLimit {
     Lasting(u64),
     ForAWhile { value: u64, until: Timestamp },
     Unset,
+}
+
+impl NewLimit {
+    pub fn check(&self, limit: &Limit, set_at: Timestamp) -> Result<(), NotChanged> {
+        match *self {
+            NewLimit::ForAWhile { until, .. } if until <= set_at => Err(NotChanged::AlreadyOver {
+                limit: limit.clone(),
+                until,
+                set_at,
+            }),
+            NewLimit::ForAWhile { .. } | NewLimit::Lasting(_) | NewLimit::Unset => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,11 +167,13 @@ pub enum NotChanged {
         path: PathBuf,
         why: String,
     },
-    #[error("{limit} was not changed: {until} is not later than now, {now:.0}")]
+    #[error(
+        "{limit} is not set for a while that would be over at once: {until} is not later than {set_at:.0}, when it would be set"
+    )]
     AlreadyOver {
         limit: Limit,
         until: Timestamp,
-        now: Timestamp,
+        set_at: Timestamp,
     },
     #[error(transparent)]
     Illegal(#[from] machines::Illegal),
@@ -181,6 +198,12 @@ pub enum NotChanged {
     ChangedOnlyThere {
         limit: Limit,
         machine_file: PathBuf,
+        change: Box<Change>,
+        why: Box<NotChanged>,
+    },
+    #[error("{limit} is changed, but who changed it and why is not on record: {why}")]
+    ChangedUnrecorded {
+        limit: Limit,
         change: Box<Change>,
         why: Box<NotChanged>,
     },
@@ -217,6 +240,7 @@ pub fn change_limit(
     (by, why): (&str, &str),
     now: Timestamp,
 ) -> Result<Change, NotChanged> {
+    new.check(limit, now)?;
     let dir = machine_file.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(cannot("create", dir))?;
     let lock = machine_file.with_extension(LOCK);
@@ -238,13 +262,6 @@ pub fn change_limit(
             });
         }
         NewLimit::Unset => (None, None),
-        NewLimit::ForAWhile { until, .. } if until <= now => {
-            return Err(NotChanged::AlreadyOver {
-                limit: limit.clone(),
-                until,
-                now,
-            });
-        }
         NewLimit::ForAWhile { value, until } => {
             let set = ForAWhile {
                 value,
@@ -280,7 +297,12 @@ pub fn change_limit(
     if let Some(set) = &to.for_a_while {
         with(Some(set.value))?;
     }
-    let lasting_changed = if from.lasting == to.lasting {
+    let limits = if from.lasting == to.lasting {
+        None
+    } else {
+        Some(Prepared::beside(machine_file, &with(to.lasting)?)?)
+    };
+    let record = if to.for_a_while.is_some() {
         None
     } else {
         let change = LastChange {
@@ -289,14 +311,14 @@ pub fn change_limit(
             why: why.to_owned(),
             from: from.lasting,
             to: to.lasting,
+            ended_for_a_while: from.for_a_while.as_ref().map(|set| set.value),
         };
-        let limits = Prepared::beside(machine_file, &with(to.lasting)?)?;
-        Some((limits, recorded(machine_file, limit, change)?))
+        Some(recorded(machine_file, limit, change)?)
     };
 
     let mut set_for_a_while = SetForAWhile::read(machine_file)?;
     let mut steps = set_for_a_while.end_what_is_over(now)?;
-    steps.extend(set_for_a_while.change(limit, &from, to.for_a_while.clone())?);
+    steps.extend(set_for_a_while.change(limit, &from, to.for_a_while.clone(), (by, why))?);
     let for_a_while = if steps.is_empty() {
         None
     } else {
@@ -304,25 +326,27 @@ pub fn change_limit(
     };
 
     let change = Change { from, to };
-    let mut record = None;
-    let mut is_changed_there = false;
-    if let Some((limits, prepared)) = lasting_changed {
-        limits.replace()?;
-        is_changed_there = true;
-        record = Some(prepared);
+    let is_changed_there = limits.is_some();
+    limits.map_or(Ok(()), Prepared::replace)?;
+    match for_a_while.map_or(Ok(()), Prepared::replace) {
+        Err(why) if is_changed_there => {
+            return Err(NotChanged::ChangedOnlyThere {
+                limit: limit.clone(),
+                machine_file: machine_file.to_path_buf(),
+                change: Box::new(change),
+                why: Box::new(why),
+            });
+        }
+        beside => beside?,
     }
-    let beside = for_a_while
-        .map_or(Ok(()), Prepared::replace)
-        .inspect(|()| steps.iter().for_each(Step::log))
-        .and_then(|()| record.map_or(Ok(()), Prepared::replace));
-    match beside {
-        Err(why) if is_changed_there => Err(NotChanged::ChangedOnlyThere {
+    steps.iter().for_each(Step::log);
+    match record.map_or(Ok(()), Prepared::replace) {
+        Err(why) => Err(NotChanged::ChangedUnrecorded {
             limit: limit.clone(),
-            machine_file: machine_file.to_path_buf(),
             change: Box::new(change),
             why: Box::new(why),
         }),
-        beside => beside.map(|()| change),
+        Ok(()) => Ok(change),
     }
 }
 
