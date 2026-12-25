@@ -9,6 +9,7 @@ pub enum State {
     Running,
     Stopping,
     PastItsLimit,
+    PastItsMemoryCap,
     Ended,
     Gone,
 }
@@ -20,6 +21,7 @@ pub enum Event {
     CannotRun,
     Stop,
     PassLimit,
+    PassMemoryCap,
     End,
     Forget,
 }
@@ -36,9 +38,11 @@ impl Machine for State {
         (S::Starting, E::CannotRun, S::Gone),
         (S::Running, E::Stop, S::Stopping),
         (S::Running, E::PassLimit, S::PastItsLimit),
+        (S::Running, E::PassMemoryCap, S::PastItsMemoryCap),
         (S::Running, E::End, S::Ended),
         (S::Stopping, E::End, S::Ended),
         (S::PastItsLimit, E::End, S::Ended),
+        (S::PastItsMemoryCap, E::End, S::Ended),
         (S::Ended, E::Forget, S::Gone),
     ];
 }
@@ -58,6 +62,8 @@ mod tests {
     fn a_job_is_ended_for_one_reason_the_first_that_came() {
         assert_eq!(State::Stopping.on(Event::PassLimit), None);
         assert_eq!(State::PastItsLimit.on(Event::Stop), None);
+        assert_eq!(State::PastItsLimit.on(Event::PassMemoryCap), None);
+        assert_eq!(State::PastItsMemoryCap.on(Event::Stop), None);
     }
 
     #[test]
@@ -67,6 +73,7 @@ mod tests {
             State::Running,
             State::Stopping,
             State::PastItsLimit,
+            State::PastItsMemoryCap,
         ] {
             assert_eq!(state.on(Event::Forget), None, "{state}");
         }

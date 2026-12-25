@@ -1338,3 +1338,73 @@ fn the_wf_program_supervises_a_job_on_a_machine_without_systemd() {
     assert_eq!(std::fs::read_to_string(&spec.output).unwrap(), "ran\n");
     os.forget(&spec.name, None).unwrap();
 }
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test of a real job runner stamps its jobs with the real time"
+)]
+fn now() -> jiff::Timestamp {
+    jiff::Timestamp::now()
+}
+
+#[test]
+fn a_command_run_without_systemd_is_next_admitted_by_the_peak_its_supervisor_read() {
+    const MIB: u64 = 1 << 20;
+    let dir = tempfile::tempdir().unwrap();
+    let os = os::Supervised::new()
+        .by_the_program(env!("CARGO_BIN_EXE_wf"))
+        .admitting_apart_in(dir.path());
+    let available = |bytes: u64| {
+        let kib = bytes / 1024;
+        let meminfo = format!("MemTotal: {kib} kB\nMemAvailable: {kib} kB\n");
+        std::fs::write(dir.path().join(os::MEMINFO_IN_ITS_FOLDER), meminfo).unwrap();
+    };
+    let holds_60_mib = concat!(
+        "dd if=/dev/zero bs=62914560 count=1 2>/dev/null | { ",
+        test_services::wait_in_sh!(until "[ -e go ]", "the word to end"),
+        "; }"
+    );
+    let mut request = jobs::Request {
+        merge_check: false,
+        sandbox: None,
+        command: ["sh", "-c", holds_60_mib].map(String::from).to_vec(),
+        dir: dir.path().to_owned(),
+        env: std::collections::BTreeMap::new(),
+        output_dir: dir.path().to_owned(),
+        memory_max: Some(200 * MIB),
+        memory_needed: None,
+        slots: Vec::new(),
+        stop_timeout: Duration::from_secs(2),
+        time_limit: None,
+        tag: None,
+    };
+    let mut store = Store::open(&dir.path().join("state.db"), Uuid::now_v7()).unwrap();
+    let mut jobs = jobs::Jobs::new(&mut store, &os).with_policy(jobs::Policy {
+        memory_reserve: 0,
+        ..jobs::Policy::default()
+    });
+    let first = jobs.launch(&request, "test", now()).unwrap();
+    test_services::until("the job to hold what it asks for", || {
+        os.memory_held(&first.name).known() >= Some(60 * MIB)
+    });
+    std::fs::write(dir.path().join("go"), "").unwrap();
+    test_services::until("the job to end", || {
+        matches!(os.observe(&first.name), os::Observed::Ended(_))
+    });
+    let ending = jobs.observe(first.id, now()).unwrap().ending.unwrap();
+    assert_eq!(ending.ended, jobs::Ended::Exited { code: 0 });
+    let peak = ending.memory_peak.unwrap();
+    assert!((60 * MIB..90 * MIB).contains(&peak), "{peak}");
+    assert_eq!(ending.memory_held_peak, Some(peak));
+
+    request.memory_needed = Some(MIB);
+    available(30 * MIB);
+    let refused = jobs.launch(&request, "test", now()).unwrap_err();
+    let jobs::Error::NoRoom(no_room) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(no_room.expected.unwrap().size, peak);
+    request.command.push(String::from("never-ran"));
+    let let_in = jobs.launch(&request, "test", now());
+    assert!(!matches!(let_in, Err(jobs::Error::NoRoom(_))), "{let_in:?}");
+}

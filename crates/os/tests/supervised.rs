@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
-use os::{How, JobName, JobSpec, Observed, Os, Sandbox, StartError, Supervised};
+use os::{How, InUse, JobName, JobSpec, Memory, Observed, Os, Sandbox, StartError, Supervised};
 use rustix::process::{Pid, Signal, getpgid, getsid, kill_process, kill_process_group};
 use support::{Runner, until, until_output};
 use test_services::command_in_world;
@@ -133,10 +133,6 @@ fn what_a_later_change_adds_and_a_service_are_refused_and_nothing_is_started() {
         matches!(&refused, StartError::SandboxRefused { message, .. } if message.contains("fence")),
         "{refused:?}"
     );
-    let capped = JobSpec {
-        memory_max: Some(1 << 30),
-        ..asked()
-    };
     let declared = JobSpec {
         memory_needed: Some(1 << 30),
         ..asked()
@@ -145,11 +141,7 @@ fn what_a_later_change_adds_and_a_service_are_refused_and_nothing_is_started() {
         slots: vec![String::from("heavy")],
         ..asked()
     };
-    for (spec, says) in [
-        (capped, "memory cap"),
-        (declared, "memory a job declared"),
-        (slotted, "slot"),
-    ] {
+    for (spec, says) in [(declared, "memory a job declared"), (slotted, "slot")] {
         let refused = unit.os.start(&spec).unwrap_err();
         assert!(
             matches!(&refused, StartError::Refused { message, .. } if message.contains(says)),
@@ -447,4 +439,61 @@ fn what_a_daemon_leaves_by_forking_while_the_job_ends_is_gone_too() {
             assert!(!runs(left.parse().unwrap()), "{}: {left}", unit.name);
         }
     }
+}
+
+const HOLDS_60_MIB: &str = "dd if=/dev/zero bs=62914560 count=1 2>/dev/null";
+const HELD: u64 = 60 << 20;
+
+#[test]
+fn a_job_whose_children_pass_its_cap_only_together_is_out_of_memory_and_said_so_before_the_kill() {
+    let unit = Unit::new("overcap");
+    let record = format!("supervised-jobs/{}/record.json", unit.name);
+    let shell = format!(
+        "trap 'cat {record}; exit 0' TERM; {HOLDS_60_MIB} | sleep 60 & {HOLDS_60_MIB} | sleep 60 & wait; wait"
+    );
+    let cap = HELD + HELD / 2;
+    let spec = JobSpec {
+        memory_max: Some(cap),
+        ..unit.spec(&["sh", "-c", &shell])
+    };
+    unit.os.start(&spec).unwrap();
+    let end = unit.ended();
+    assert_eq!((end.how, end.timed_out), (How::OutOfMemory, false));
+    assert!(end.memory_peak.unwrap() > cap, "{end:?}");
+    let when_told_to_stop = std::fs::read_to_string(unit.output()).unwrap();
+    assert!(
+        when_told_to_stop.contains(r#""state":"past_its_memory_cap""#),
+        "{when_told_to_stop}"
+    );
+}
+
+#[test]
+fn a_job_below_its_cap_ends_by_itself_with_a_peak_near_what_it_held() {
+    let unit = Unit::new("belowcap");
+    let shell = format!(
+        "{HOLDS_60_MIB} | {{ {}; }}; {}; exit 3",
+        test_services::wait_in_sh!(until "[ -e let-go ]", "the word to let go"),
+        test_services::wait_in_sh!(until "[ -e go ]", "the word to end"),
+    );
+    let spec = JobSpec {
+        memory_max: Some(4 * HELD),
+        ..unit.spec(&["sh", "-c", &shell])
+    };
+    unit.os.start(&spec).unwrap();
+    let holds = |seen: &Observed, wanted: &dyn Fn(u64) -> bool| matches!(seen, Observed::Running { memory_in_use: Some(InUse { held: Some(held), .. }), .. } if wanted(*held));
+    unit.until(|seen| holds(seen, &|held| held >= HELD));
+    let held = unit.os.memory_held(&unit.name);
+    assert!(
+        matches!(held, Memory::Known { bytes } if bytes >= HELD),
+        "{held:?}"
+    );
+    std::fs::write(unit.dir.path().join("let-go"), "").unwrap();
+    unit.until(|seen| holds(seen, &|held| held < HELD));
+    std::fs::write(unit.dir.path().join("go"), "").unwrap();
+    let end = unit.ended();
+    assert_eq!(end.how, How::Exited { code: 3 });
+    let peak = end.memory_peak.unwrap();
+    assert!((HELD..HELD * 3 / 2).contains(&peak), "{peak}");
+    let held_peak = unit.os.held_peak(&unit.name).unwrap();
+    assert_eq!((held_peak.bytes, held_peak.had_gap), (peak, false));
 }

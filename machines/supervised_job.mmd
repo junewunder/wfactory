@@ -4,8 +4,10 @@ stateDiagram-v2
     starting --> gone: cannot_run
     running --> stopping: stop
     running --> past_its_limit: pass_limit
+    running --> past_its_memory_cap: pass_memory_cap
     running --> ended: end
     stopping --> ended: end
     past_its_limit --> ended: end
+    past_its_memory_cap --> ended: end
     ended --> gone: forget
     gone --> [*]

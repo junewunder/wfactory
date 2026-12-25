@@ -8,7 +8,6 @@ use std::time::Duration;
 use machines::supervised_job::{Event, State};
 
 use crate::cores::{LOADAVG, ONLINE, read_cores};
-use crate::held::{held_peaks_beside, read_held_peak, write_held_peak};
 use crate::launch::{ANSWERED, log_launch};
 use crate::line::{line_beside, read_line};
 use crate::memory::{read_meminfo, read_total};
@@ -26,7 +25,7 @@ use crate::{
 pub const JOB_SUPERVISOR: &str = "the job supervisor";
 
 const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(50);
-const UNREAD_BY_IT: &str = "wf's own job supervisor does not read what a job holds";
+const UNREAD_NOW: &str = "the last look at its processes did not say what they hold";
 
 #[derive(Debug, Clone)]
 pub struct Supervised {
@@ -75,10 +74,6 @@ impl Supervised {
 
     fn folder_of(&self, name: &JobName) -> Result<JobFolder, Unreachable> {
         Ok(JobFolder::of(&self.all_jobs()?, name))
-    }
-
-    fn held_peaks(&self) -> Result<PathBuf, Unreachable> {
-        Ok(held_peaks_beside(&self.admits.lock()?))
     }
 
     fn look(&self, folder: &JobFolder) -> Result<Option<Record>, Unreachable> {
@@ -198,7 +193,6 @@ fn cannot(why: &dyn std::fmt::Display) -> Unreachable {
 
 fn what_it_cannot_keep(spec: &JobSpec) -> Option<&'static str> {
     [
-        (spec.memory_max.is_some(), "hold a job to a memory cap"),
         (
             spec.memory_needed.is_some(),
             "hold memory a job declared it needs",
@@ -223,6 +217,7 @@ impl Order {
             env,
             output: std::path::absolute(&spec.output)?,
             time_limit: spec.time_limit,
+            memory_max: spec.memory_max,
         };
         Ok(serde_json::to_vec(&order)?)
     }
@@ -282,12 +277,14 @@ impl Os for Supervised {
         };
         match (record.state, record.command, record.end) {
             (State::Starting, _, _) => Observed::Starting,
-            (State::Running | State::Stopping | State::PastItsLimit, Some(command), _) => {
-                Observed::Running {
-                    pid: command.pid,
-                    memory_in_use: None,
-                }
-            }
+            (
+                State::Running | State::Stopping | State::PastItsLimit | State::PastItsMemoryCap,
+                Some(command),
+                _,
+            ) => Observed::Running {
+                pid: command.pid,
+                memory_in_use: record.memory.and_then(|memory| memory.in_use()),
+            },
             (State::Ended, _, Some(end)) => Observed::Ended(end),
             (State::Gone, _, _) => Observed::Absent,
             (state, _, _) => Observed::Unknown {
@@ -333,9 +330,6 @@ impl Os for Supervised {
                 });
             }
             std::thread::sleep(LOOKS_AGAIN_AFTER);
-        }
-        if let Err(error) = self.keep_held_peak(name, None) {
-            tracing::warn!(name: "os.held_peak_left", job = name.as_str(), why = error.why, "os.held_peak_left");
         }
         Ok(())
     }
@@ -386,10 +380,21 @@ impl Os for Supervised {
         read_cores(Path::new(ONLINE), Path::new(LOADAVG), DEFAULT_LIMIT)
     }
 
-    fn memory_held(&self, _name: &JobName) -> Memory {
-        Memory::Unknown {
-            why: String::from(UNREAD_BY_IT),
-        }
+    fn memory_held(&self, name: &JobName) -> Memory {
+        let why = match self.observe(name) {
+            Observed::Running {
+                memory_in_use: Some(in_use),
+                ..
+            } => {
+                return Memory::Known {
+                    bytes: in_use.with_files,
+                };
+            }
+            Observed::Running { .. } => String::from(UNREAD_NOW),
+            Observed::Unknown { why } => why,
+            _ => format!("{name} does not run"),
+        };
+        Memory::Unknown { why }
     }
 
     fn cpu_used(&self, _name: &JobName) -> Result<Option<Duration>, Unreachable> {
@@ -401,11 +406,12 @@ impl Os for Supervised {
     }
 
     fn held_peak(&self, name: &JobName) -> Option<HeldPeak> {
-        read_held_peak(&self.held_peaks().ok()?, name)
+        let record = self.folder_of(name).ok()?.read().ok()??;
+        record.memory.map(|memory| memory.held_peak())
     }
 
-    fn keep_held_peak(&self, name: &JobName, peak: Option<HeldPeak>) -> Result<(), Unreachable> {
-        write_held_peak(&self.held_peaks()?, name, peak)
+    fn keep_held_peak(&self, _name: &JobName, _peak: Option<HeldPeak>) -> Result<(), Unreachable> {
+        Ok(())
     }
 
     fn promised(&self) -> Result<Vec<Promised>, Unreachable> {

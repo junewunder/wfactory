@@ -19,6 +19,9 @@ thiserror.workspace = true
 tracing.workspace = true
 wait-timeout.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libproc.workspace = true
+
 [dev-dependencies]
 same-features.workspace = true
 test-log.workspace = true
