@@ -334,6 +334,9 @@ fn recorded() -> Vec<Recorded> {
         watched("forced-push", nothing, |_| {
             runs("git push origin +HEAD:main")
         }),
+        watched("pushed-commits", nothing, |_| {
+            runs("git commit --amend -m 'Greet'")
+        }),
         watched("removal", nothing, |world| {
             runs(&format!("rm -rf '{}'", world.repo().display()))
         }),

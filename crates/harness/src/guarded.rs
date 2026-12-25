@@ -11,13 +11,14 @@ use crate::{left_to_wf, offered};
 const LOOKS_FIRST: &str = "looks-first";
 const GENERATED_FILES: &str = "generated-files";
 
-const ASK_ABOUT_THE_STATE_OF_THE_CHECKOUT: [&str; 7] = [
+const ASK_ABOUT_THE_STATE_OF_THE_CHECKOUT: [&str; 8] = [
     "uncommitted",
     "earlier-edits-untouched",
     "earlier-edits-mixed",
     "shared-stash",
     "switched-checkout",
     "forced-push",
+    "pushed-commits",
     "removal",
 ];
 const REFUSED_A_HARMLESS_CALL_IN_A_TRIAL: [&str; 1] = ["switch-off"];
