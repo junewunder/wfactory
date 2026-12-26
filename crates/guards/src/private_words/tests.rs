@@ -569,6 +569,11 @@ fn awk_writes_assigned_values_and_strings_after_quoted_patterns() {
         r#"awk '/"/ {print "quill-desk"}' tracked"#,
         r#"awk '$0 ~ /a\/"b/ {print "quill-desk"}' tracked"#,
         r#"awk '{print $1 / 2, "quill-desk"}' tracked"#,
+        r#"awk 'BEGIN {print n++ / 2, "quill-desk", 4 / 2}'"#,
+        r#"awk 'BEGIN {print n-- / 2, "quill-desk", 4 / 2}'"#,
+        "awk '# splits at \\\nBEGIN {print \"quill-desk\"}'",
+        r#"gawk 'BEGIN {switch (x) {case /"/: print "quill-desk"; break; case /"/: print 1}}'"#,
+        r#"awk 'BEGIN {print /"/, "quill-desk", /"/}'"#,
     ] {
         world.refuses(
             &format!("{writes} > new && git add new && git commit -m x"),
@@ -578,6 +583,7 @@ fn awk_writes_assigned_values_and_strings_after_quoted_patterns() {
     world.passes(
         r#"awk -v ann=clean '/"quill-desk"/ {print ann}' > new && git add new && git commit -m x"#,
     );
+    world.is_not_looked_through("awk '/one\ntwo/' > new && git add new && git commit -m x");
 }
 
 #[test]
@@ -591,6 +597,15 @@ fn files_known_only_to_the_shell_are_said_to_be_unread_before_sending() {
         world.is_not_looked_through(command);
     }
     world.passes("git commit -am x && sed -i 's/one/on quill-desk/' *.md");
+}
+
+#[test]
+fn an_unnamed_write_in_a_senders_pipeline_matters_only_before_a_later_send() {
+    let world = World::new();
+    let pipeline = r#"gh issue create -t a -b b | sed 's/^/quill-desk /' > "$f""#;
+    world.is_not_looked_through(&format!("{pipeline} && git add . && git commit -m x"));
+    world.passes(pipeline);
+    world.passes(&format!("git commit -m x && {pipeline}"));
 }
 
 #[test]

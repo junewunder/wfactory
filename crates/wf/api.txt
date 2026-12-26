@@ -1949,6 +1949,7 @@ field report::shell::Unread::text: String
 field report::shell::WrittenAround::after: report::shell::FilesWritten
 field report::shell::WrittenAround::before: report::shell::FilesWritten
 field report::shell::WrittenAround::by_what_it_printed: report::shell::FilesWritten
+field report::shell::WrittenAround::unnamed_in_an_earlier_pipeline: bool
 field report::shell::WrittenInAFile::file: std::path::PathBuf
 field report::shell::WrittenInAFile::replaces_what_was_there: bool
 field report::shell::WrittenInAFile::text: Option<String>

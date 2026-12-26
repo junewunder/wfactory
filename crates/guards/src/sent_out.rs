@@ -143,7 +143,8 @@ impl Call {
             its_scripts,
             ran,
             written: named.map(|file| where_it_is_or_would_be(&file)).collect(),
-            something_not_named: writes.before.something_not_named,
+            something_not_named: writes.before.something_not_named
+                || writes.unnamed_in_an_earlier_pipeline,
             index: None,
             stops_by: None,
         }

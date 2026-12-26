@@ -122,6 +122,19 @@ fn skip_the_command(letters: &mut Peekable<Chars<'_>>) {
     {}
 }
 
+fn skip_awk_pattern(letters: &mut Peekable<Chars<'_>>) -> bool {
+    while let Some(letter) = letters.next_if(|&letter| letter != '\n') {
+        match letter {
+            '/' => return true,
+            '\\' => {
+                letters.next_if(|&letter| letter != '\n');
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 impl PutIn {
     fn takes_an_escape(&mut self, language: Language, letters: &mut Peekable<Chars<'_>>) {
         let escapes = language.escapes();
@@ -206,23 +219,37 @@ impl PutIn {
 
     fn by_awk(&mut self, mut letters: Peekable<Chars<'_>>) {
         let mut can_start_pattern = true;
+        let in_word = |letter: &char| letter.is_alphanumeric() || *letter == '_';
+        let mut word = String::new();
         while let Some(letter) = letters.next() {
             match letter {
-                '#' => {
-                    up_to('\n', &mut letters);
-                    can_start_pattern = true;
-                }
-                '"' | '/' if letter == '"' || can_start_pattern => {
-                    let mut text = String::new();
-                    self.is_understood &= read_up_to(letter, &mut letters, &mut text);
-                    if letter == '"' {
-                        self.takes_a_line(Language::Awk, &text);
-                    }
+                '#' => while letters.next_if(|&letter| letter != '\n').is_some() {},
+                '/' if can_start_pattern => {
+                    self.is_understood &= skip_awk_pattern(&mut letters);
                     can_start_pattern = false;
                 }
+                '"' => {
+                    let mut text = String::new();
+                    self.is_understood &= read_up_to('"', &mut letters, &mut text);
+                    self.takes_a_line(Language::Awk, &text);
+                    can_start_pattern = false;
+                }
+                '+' | '-' if letters.next_if_eq(&letter).is_some() => can_start_pattern = false,
+                _ if in_word(&letter) => {
+                    word.clear();
+                    word.push(letter);
+                    while let Some(next) = letters.next_if(in_word) {
+                        word.push(next);
+                    }
+                    can_start_pattern = matches!(
+                        word.as_str(),
+                        "case" | "do" | "else" | "exit" | "in" | "print" | "printf" | "return"
+                    );
+                }
+                '\\' if letters.next_if_eq(&'\n').is_some() => {}
                 '\n' => can_start_pattern = true,
                 space if space.is_whitespace() => {}
-                _ => can_start_pattern = !letter.is_alphanumeric() && !"_)]".contains(letter),
+                _ => can_start_pattern = !matches!(letter, ')' | ']' | '.'),
             }
         }
     }
@@ -297,6 +324,23 @@ mod tests {
     }
 
     #[test]
+    fn awk_distinguishes_keywords_before_patterns_from_operands_before_division() {
+        for script in [
+            r#"{print /"one"/, "two"}"#,
+            r#"{printf /"one"/, "two"}"#,
+            r#"function f() {return /"one"/} BEGIN {print "two"}"#,
+            r#"{if (x in /"one"/) print "two"}"#,
+            r#"{print blueprint / 2, "two", 4 / 2}"#,
+            r#"{print _print / 2, "two", 4 / 2}"#,
+            r#"{print 4 / 2, "two", 4 / 2}"#,
+        ] {
+            let read = Language::Awk.put_in_by(script);
+            assert_eq!(read.text, "two\n", "{script}");
+            assert!(read.is_understood, "{script}");
+        }
+    }
+
+    #[test]
     fn what_cannot_be_told_from_the_script_alone_is_said_to_be_not_understood() {
         for (language, script) in [
             (Language::Sed, "s/a/\\x2fb/"),
@@ -305,6 +349,8 @@ mod tests {
             (Language::Awk, "{print \"\\057b\"}"),
             (Language::Awk, r#"{print "unpaired}"#),
             (Language::Awk, r#"/unpaired {print "text"}"#),
+            (Language::Awk, "/one\ntwo/"),
+            (Language::Awk, "/one\\\ntwo/"),
             (Language::Perl, "s/a/\\x{2f}b/"),
         ] {
             assert!(!language.put_in_by(script).is_understood, "{script}");

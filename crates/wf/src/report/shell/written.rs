@@ -251,6 +251,7 @@ pub fn files_written(command: &str, folder: &Path) -> FilesWritten {
 pub struct WrittenAround {
     pub before: FilesWritten,
     pub by_what_it_printed: FilesWritten,
+    pub unnamed_in_an_earlier_pipeline: bool,
     pub after: FilesWritten,
 }
 
@@ -348,14 +349,14 @@ pub(crate) fn written_in_order(
     let mut now = Now::Before;
     let walked = walk_telling_its_folder(command, folder, sight);
     each_with_what_it_wrote(walked, folder, |found, wrote| {
-        now = now.then(
-            found.is_some_and(|found| is_the_one(&found.ran_in.ran)),
-            found.is_some_and(|found| matches!(found.input, Input::FromAPipe)),
-        );
-        if now == Now::InItsPipeline {
+        let matches = found.is_some_and(|found| is_the_one(&found.ran_in.ran));
+        let piped = found.is_some_and(|found| matches!(found.input, Input::FromAPipe));
+        if matches && !(now == Now::InItsPipeline && piped) {
+            around.unnamed_in_an_earlier_pipeline = around.by_what_it_printed.something_not_named;
             let after = std::mem::take(&mut around.after);
             around.before.add(after);
         }
+        now = now.then(matches, piped);
         around.add(now, wrote);
     });
     around
