@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -60,20 +62,16 @@ impl World {
         let usual = std::env::var_os("PATH").unwrap();
         let folders =
             std::iter::once(self.services.dir().to_path_buf()).chain(std::env::split_paths(&usual));
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path());
+        let mut command = support::hook_factory(&self.at(""));
         command
             .args(["hook", "claude-code"])
             .current_dir(self.at("repo"))
             .env("PATH", std::env::join_paths(folders).unwrap())
             .env(RUNTIME_DIR_ENV, self.services.runtime_dir())
             .env("HOME", self.at(""))
-            .env("WF_STATE_DIR", self.at("state"))
             .env("HOOK_LEAVES", self.kinds)
             .env("HOOK_LIMIT_MS", "60000")
             .env_remove("CLAUDE_PID")
-            .env_remove("WF_UNIT")
-            .env_remove("WF_ATTEMPT")
-            .env_remove("WF_EFFECT")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
