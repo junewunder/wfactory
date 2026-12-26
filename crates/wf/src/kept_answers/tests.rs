@@ -23,6 +23,7 @@ impl Here {
         crate::commands::open_store(&here.at(".wf"), jiff::Timestamp::UNIX_EPOCH).unwrap();
         here.write("notes/a.md", "lamp\n");
         here.write("notes/b.md", "moth\n");
+        here.write("runs", "");
         here
     }
 
@@ -123,6 +124,31 @@ fn a_changed_script_and_a_changed_declaration_each_run_it_again() {
 }
 
 #[test]
+fn an_open_session_keeps_nothing_while_its_declaration_is_not_the_one_on_disk() {
+    let here = Here::new();
+    let nothing = json!({});
+    let open = here.tool(DECLARED, LISTS);
+    here.calls(&open, &nothing).unwrap();
+    assert!(here.is_kept(&open, &nothing));
+
+    here.write("tools/list.toml", &format!("# a remark\n{DECLARED}"));
+    assert!(here.is_kept(&open, &nothing));
+
+    let corrected = DECLARED.replace("[\"", "[\"helper.sh\", \"");
+    for declared in [corrected.as_str(), "not a declaration"] {
+        here.write("tools/list.toml", declared);
+        assert!(!here.is_kept(&open, &nothing), "{declared}");
+        assert!(!here.is_kept(&open, &nothing), "{declared}");
+    }
+    let started_again = here.tool(&corrected, LISTS);
+    assert!(!here.is_kept(&started_again, &nothing));
+    assert!(here.is_kept(&started_again, &nothing));
+    here.write("tools/list.toml", DECLARED);
+    assert!(here.is_kept(&open, &nothing));
+    assert_eq!(here.runs(), 6);
+}
+
+#[test]
 fn what_a_session_asked_is_kept_only_as_a_hash() {
     let here = Here::new();
     let tool = here.tool(DECLARED, "cat notes/*.md");
@@ -158,17 +184,30 @@ fn a_file_that_changed_while_the_script_ran_leaves_nothing_under_either_state() 
         "echo new > notes/a.md",
         "echo new > notes/a.md; echo lamp > notes/a.md",
         "echo new > notes/new.md",
+        "echo new > notes/new.md; cat notes/*.md; rm notes/new.md",
+        "mkdir notes/new; echo new > notes/new/x.md; rm -r notes/new",
+        "echo new > other.md; rm other.md",
+        "echo '# more' >> tools/list.toml",
+        "sed -i s/20s/30s/ tools/list.toml",
+        "sed -i s/20s/30s/ tools/list.toml; sed -i s/30s/20s/ tools/list.toml",
         "echo '# more' >> tools/list.sh",
     ] {
         let here = Here::new();
         let script = format!("{LISTS}; [ -e quiet ] || {{ {changes}; }}");
-        let tool = here.tool(DECLARED, &script);
+        let tool = here.tool(&DECLARED.replace("[\"", "[\"other.md\", \""), &script);
         let read = |path: &str| std::fs::read_to_string(here.at(path)).ok();
-        let watched = ["notes/a.md", "notes/new.md", "tools/list.sh"];
+        let watched = [
+            "notes/a.md",
+            "notes/new.md",
+            "tools/list.sh",
+            "tools/list.toml",
+        ];
         let before = watched.map(read);
         assert!(!here.is_kept(&tool, &json!({})), "{changes}");
         here.write("quiet", "");
         assert!(!here.is_kept(&tool, &json!({})), "{changes}");
+        let is_the_state_just_kept =
+            watched.map(read) == before || changes.ends_with(">> tools/list.toml");
         for (path, text) in watched.iter().zip(before) {
             match text {
                 Some(text) if read(path).as_ref() != Some(&text) => here.write(path, &text),
@@ -176,7 +215,6 @@ fn a_file_that_changed_while_the_script_ran_leaves_nothing_under_either_state() 
                 _ => {}
             }
         }
-        let is_the_state_just_kept = changes.ends_with("lamp > notes/a.md");
         assert_eq!(
             here.is_kept(&tool, &json!({})),
             is_the_state_just_kept,
@@ -252,6 +290,49 @@ fn a_folder_counts_with_ignored_files_and_links_but_without_git_and_the_state() 
     assert!(is_kept(&through_the_link));
     here.write("behind/x.md", "three");
     assert!(!is_kept(&through_the_link));
+}
+
+#[test]
+fn a_linked_folder_is_no_matching_file_and_is_looked_behind_where_a_pattern_names_it() {
+    let here = Here::new();
+    for folder in ["behind", "links"] {
+        std::fs::create_dir(here.at(folder)).unwrap();
+    }
+    here.write("behind/x.md", "one");
+    std::os::unix::fs::symlink("../behind", here.at("links/a")).unwrap();
+    std::os::unix::fs::symlink("../.wf", here.at("links/state")).unwrap();
+    let tool = |reads: &str| {
+        let declared = DECLARED.replace("notes/**/*.md", reads);
+        here.tool(&declared, "cat links/*/x.md")
+    };
+    let is_kept = |tool: &SessionTool| here.is_kept(tool, &json!({}));
+
+    for finds_only_the_link in ["links/**", "links/**/*.md", "**/*.mdd", "links/*/y.md"] {
+        let tool = tool(finds_only_the_link);
+        assert!(!is_kept(&tool), "{finds_only_the_link}");
+        assert!(!is_kept(&tool), "{finds_only_the_link}");
+    }
+    for (n, through) in ["links/*/x.md", "links/*", "*/a/*.md", "links/a"]
+        .iter()
+        .enumerate()
+    {
+        let tool = tool(through);
+        assert!(!is_kept(&tool), "{through}");
+        here.write(".wf/more", through);
+        assert!(is_kept(&tool), "{through}");
+        here.write("behind/x.md", &format!("changed {n}"));
+        assert!(!is_kept(&tool), "{through}");
+        assert!(is_kept(&tool), "{through}");
+    }
+}
+
+#[test]
+fn a_link_that_leads_back_to_a_folder_above_it_is_gone_through_once() {
+    let here = Here::new();
+    std::os::unix::fs::symlink("..", here.at("notes/up")).unwrap();
+    let tool = here.tool(&DECLARED.replace("notes/**/*.md", "notes/*"), "echo yes");
+    assert!(!here.is_kept(&tool, &json!({})));
+    assert!(here.is_kept(&tool, &json!({})));
 }
 
 #[test]

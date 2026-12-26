@@ -9,7 +9,8 @@ use lane::ToolAnswer;
 use os::{EndWithInput, How, KeptOutput, RunsWithInput, WithInput};
 use serde_json::Value;
 
-use self::declaration::Declaration;
+pub(crate) use self::declaration::Declaration;
+use crate::kept_answers::DeclaredScript;
 use crate::mcp::{Checkout, SessionTool, ToolFn, tool_refused_beside};
 
 const DECLARATION: &str = "toml";
@@ -81,22 +82,19 @@ impl ScriptTools {
 impl SessionTool {
     pub(crate) fn of_a_script(
         name: String,
-        declared: Declaration,
-        script: PathBuf,
+        script: DeclaredScript,
         runs: RunsWithInput,
     ) -> SessionTool {
-        let reads = declared.reads.clone();
-        let as_declared = format!("{declared:?}");
-        let file = script.clone();
+        let DeclaredScript { file, declared, .. } = script.clone();
         let tool = SessionTool {
             name: name.clone(),
             description: declared.description.clone(),
             input_schema: declared.schema(),
             call: ToolFn::with_data(move |checkout, arguments| {
-                answer((&name, &declared, &script), &runs, checkout, arguments)
+                answer((&name, &declared, &file), &runs, checkout, arguments)
             }),
         };
-        tool.script_reads(reads, file, as_declared)
+        tool.script_reads(script)
     }
 }
 
@@ -126,8 +124,12 @@ fn tool_of(
     let text = std::fs::read_to_string(declared_in)
         .map_err(|error| format!("it cannot be read: {error}"))?;
     let declared = Declaration::parse(&text)?;
-    let script = script_beside(declared_in, files)?;
-    let tool = SessionTool::of_a_script(name_of(declared_in), declared, script, runs.clone());
+    let script = DeclaredScript {
+        file: script_beside(declared_in, files)?,
+        declared_in: declared_in.to_owned(),
+        declared,
+    };
+    let tool = SessionTool::of_a_script(name_of(declared_in), script, runs.clone());
     match tool_refused_beside(&tool, earlier.iter().copied()) {
         Some(refused) => Err(refused),
         None => Ok(tool),

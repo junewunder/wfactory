@@ -190,6 +190,7 @@ fn two_sessions_that_ask_at_once_run_a_script_once_and_an_uncommitted_edit_runs_
     let declared = FIND.replace("\n\n", "\nreads = [\"*.txt\"]\n\n");
     let script = "echo run >> runs; sleep 1; grep -F -- \"$INPUT_WORD\" notes.txt";
     repo.tool("find_word", &declared, script);
+    std::fs::write(repo.0.path().join("runs"), "").unwrap();
     for args in [
         &["add", "."][..],
         &[

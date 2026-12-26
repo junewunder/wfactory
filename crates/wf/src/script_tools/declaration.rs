@@ -198,6 +198,7 @@ mod tests {
             ("notes/", "!notes/", "only adds files"),
             ("notes/", ".git/", "git's own folder"),
             ("notes/", "[notes/", "unclosed character class"),
+            ("notes/", "{a,b/c}/", "write one pattern for each choice"),
             ("size", "sise", "line 3: unknown field `sise`"),
             (
                 "\"string\"",

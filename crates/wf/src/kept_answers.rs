@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 pub(crate) use self::files::Patterns;
 use self::files::{Files, Seen};
 use crate::mcp::{Checkout, SessionTool, ToolFn};
+use crate::script_tools::Declaration;
 
 const ANSWER_FILE: &str = "answer.json";
 pub(crate) const ANSWERED_FROM_THE_CACHE: &str =
@@ -29,13 +30,43 @@ pub struct KeptAnswers {
 #[derive(Debug, Clone)]
 enum MadeBy {
     ThisBuild,
-    Script { file: PathBuf, declared: String },
+    Script(Box<DeclaredScript>),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DeclaredScript {
+    pub(crate) file: PathBuf,
+    pub(crate) declared_in: PathBuf,
+    pub(crate) declared: Declaration,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct AsItStands {
     files: Files,
-    script: Option<Seen>,
+    script: Option<SeenScript>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SeenScript {
+    itself: Seen,
+    declaration: Seen,
+}
+
+impl DeclaredScript {
+    fn as_it_stands(&self) -> anyhow::Result<SeenScript> {
+        let seen = SeenScript {
+            itself: Seen::of(&self.file)?,
+            declaration: Seen::of(&self.declared_in)?,
+        };
+        let declared_in = self.declared_in.display();
+        let text = std::fs::read_to_string(&self.declared_in)
+            .with_context(|| format!("cannot read {declared_in}"))?;
+        anyhow::ensure!(
+            Declaration::parse(&text).as_ref() == Ok(&self.declared),
+            "{declared_in} has changed since this server started, which still runs the tool as it was declared then"
+        );
+        Ok(seen)
+    }
 }
 
 #[derive(Debug)]
@@ -64,7 +95,9 @@ impl SessionTool {
 let routes = routes.reads([\"src/routes/**/*.rs\", \"Cargo.lock\"]);
 ```
 
-A second call with the same input answers from the cache without calling the tool, and its last line says so, as long as the tool, the factory's build, and the names and contents of the matching files are the same. Uncommitted, untracked and ignored files count; the folder `.git` and wf's state folder do not. A link to a folder counts as where it points, not as what is behind it. A refusal is not kept, and neither is an answer during which a matching file changed, nor one for which no file matches. Without patterns nothing is kept.
+A second call with the same input answers from the cache without calling the tool, and its last line says so, as long as the tool, the factory's build, and the names and contents of the matching files are the same. Uncommitted, untracked and ignored files count; the folder `.git` and wf's state folder do not. A refusal is not kept, and neither is an answer for which no file matches, nor one during which a matching file changed or anything was added to or removed from a folder where matching files are looked for.
+
+What is behind a link to a folder counts only where a part of a pattern before its first `**` names the link: `links/*/x.md` and `links/a` look behind the link `links/a`, and `links/**/x.md` does not. Elsewhere such a link counts as where it points, and never as a file that matches. Without patterns nothing is kept.
 
 It is not meant for a tool that reads the network, a database, the clock or anything else no pattern can name: wf cannot see those change, and would go on giving the old answer. A kept answer is given in every checkout of the repository, so let the tool name files from the top of the checkout. A tool called on a unit cannot keep its answers."]
     #[must_use]
@@ -75,17 +108,11 @@ It is not meant for a tool that reads the network, a database, the clock or anyt
         )
     }
 
-    pub(crate) fn script_reads(
-        self,
-        patterns: Vec<String>,
-        script: PathBuf,
-        declared: String,
-    ) -> SessionTool {
-        let made_by = MadeBy::Script {
-            file: script,
-            declared,
-        };
-        self.reading(patterns, made_by)
+    pub(crate) fn script_reads(self, script: DeclaredScript) -> SessionTool {
+        self.reading(
+            script.declared.reads.clone(),
+            MadeBy::Script(Box::new(script)),
+        )
     }
 
     fn reading(self, mut reads: Vec<String>, made_by: MadeBy) -> SessionTool {
@@ -182,10 +209,10 @@ impl KeptAnswers {
             self.reads.join(", ")
         );
         let (declared, code) = match (&self.made_by, &before.script) {
-            (MadeBy::Script { declared, .. }, Some(script)) => {
-                (declared.as_str(), script.digest.clone())
+            (MadeBy::Script(script), Some(seen)) => {
+                (format!("{:?}", script.declared), seen.itself.digest.clone())
             }
-            _ => ("", os::Build::running()?.hex().to_owned()),
+            _ => (String::new(), os::Build::running()?.hex().to_owned()),
         };
         let declaration = json!([tool.description, tool.input_schema, self.reads, declared]);
         let mut input = arguments.clone();
@@ -209,7 +236,7 @@ impl KeptAnswers {
         Ok(AsItStands {
             files: patterns.files_in(checkout.root, checkout.state_dir)?,
             script: match &self.made_by {
-                MadeBy::Script { file, .. } => Some(Seen::of(file)?),
+                MadeBy::Script(script) => Some(script.as_it_stands()?),
                 MadeBy::ThisBuild => None,
             },
         })
@@ -227,7 +254,7 @@ impl KeptAnswers {
         write(&folder.join(ANSWER_FILE), &serde_json::to_vec(&parts)?)?;
         anyhow::ensure!(
             self.as_it_stands(checkout)? == *before,
-            "a file it depends on changed while it was made"
+            "a file it depends on, or a folder such files are looked for in, changed while it was made"
         );
         Ok(writer.commit(&folder)?)
     }
