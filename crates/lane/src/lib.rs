@@ -274,8 +274,8 @@ pub use crate::codex::{CODEX_SERVER_ENV, Codex};
 pub use crate::codex_hooks::CODEX_HOOK_EVENTS;
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::company::{
-    COMPANY_WAIT_FILE, LoneChange, WaitsForCompany, branch_is_broken, company_may_come,
-    landing_limit, waits_for_company,
+    A_SETTLING_IS_WAITED_FOR, COMPANY_WAIT_FILE, LoneChange, WaitsForCompany, WaitsForSettling,
+    branch_is_broken, company_may_come, landing_limit, waits_for_company, waits_for_settling,
 };
 pub use crate::deciding_files::DecidingFiles;
 pub use crate::dev_server::{
