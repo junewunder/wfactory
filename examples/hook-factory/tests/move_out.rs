@@ -12,14 +12,23 @@ use test_services::command_in_world;
 const ONE: &str = "session-one";
 const TWO: &str = "session-two";
 const BRANCH: &str = "moved-out-sessiont";
+const SWEEPS_AT_ONCE: usize = 3;
 const KILLED: Option<i32> = None;
 const GIT_THAT_MAY_KILL_ITS_PARENT: &str = r#"#!/bin/sh
 echo "$*" >> "$GIT_CALLS"
 nth=$(wc -l < "$GIT_CALLS")
+note_the_disk() {
+    if [ -z "$DISKS" ]; then return; fi
+    sum=$(cd "$WORLD" && tar cf - repo* state | cksum)
+    echo "$1 $((nth)) $sum" >> "$DISKS"
+}
+note_the_disk KILL_BEFORE
 if [ "$nth" -eq "${KILL_BEFORE:-0}" ]; then kill -9 $PPID; exit 1; fi
 "$REAL_GIT" "$@"
 code=$?
+note_the_disk KILL_AFTER
 if [ "$nth" -eq "${KILL_AFTER:-0}" ]; then kill -9 $PPID; fi
+case "$*" in *"${KILL_AFTER_CALL:-no such call}"*) kill -9 $PPID ;; esac
 exit $code
 "#;
 const FILES: &str = "git init -q -b main
@@ -115,7 +124,6 @@ impl World {
         };
         std::fs::create_dir(world.repo()).unwrap();
         sh(&world.repo(), FILES);
-        os::write_program(world.folder("bin/git"), GIT_THAT_MAY_KILL_ITS_PARENT).unwrap();
         world
     }
 
@@ -126,6 +134,17 @@ impl World {
         world.runs(ONE, CHANGES_OF_ONE);
         world.runs(TWO, CHANGES_OF_TWO);
         world
+    }
+
+    fn keep_a_copy(&self) {
+        sh(&self.folder(""), "mkdir kept; cp -a repo state kept");
+    }
+
+    fn put_the_copy_back(&self) {
+        sh(
+            &self.folder(""),
+            "rm -rf repo repo-moved-out* state git-calls; cp -a kept/repo kept/state .",
+        );
     }
 
     fn folder(&self, name: &str) -> PathBuf {
@@ -145,11 +164,6 @@ impl World {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let path = std::env::var("PATH").unwrap();
-        let real_git = std::env::split_paths(&path)
-            .map(|folder| folder.join("git"))
-            .find(|git| git.is_file())
-            .unwrap();
         let mut command = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path());
         named(&mut command)
             .args(args)
@@ -159,9 +173,6 @@ impl World {
             .env("HOOK_TOGETHER", "1")
             .env("HOOK_HANDLERS", "looks-first")
             .env("HOOK_LIMIT_MS", "60000")
-            .env("PATH", format!("{}:{path}", self.folder("bin").display()))
-            .env("REAL_GIT", real_git)
-            .env("GIT_CALLS", self.folder("git-calls"))
             .env_remove("CLAUDE_PID")
             .env_remove("WF_UNIT")
             .env_remove("WF_ATTEMPT")
@@ -205,28 +216,53 @@ impl World {
         self.hears(session, "PreToolUse", &call)
     }
 
-    fn moves_out(&self, more: &[&str]) -> Output {
-        self.moves_out_with(more, |_| {})
-    }
-
-    fn moves_out_with(&self, more: &[&str], set: impl Fn(&mut Command)) -> Output {
-        let _ = std::fs::remove_file(self.folder("git-calls"));
+    fn move_out(&self, more: &[&str]) -> Command {
         let mut command = self.command(&[&["sessions", "move-out", TWO], more].concat());
-        set(&mut command);
-        command.stdin(Stdio::null()).output().unwrap()
+        command.stdin(Stdio::null());
+        command
     }
 
-    fn git_calls(&self) -> Vec<String> {
-        let calls = std::fs::read_to_string(self.folder("git-calls")).unwrap();
-        calls.lines().map(str::to_owned).collect()
+    fn moves_out(&self, more: &[&str]) -> Output {
+        self.move_out(more).output().unwrap()
     }
 
-    fn call_of_git(&self, words: &str) -> usize {
-        let calls = self.git_calls();
-        1 + calls
-            .iter()
-            .position(|call| call.contains(words))
-            .unwrap_or_else(|| panic!("no {words} in {calls:#?}"))
+    fn moves_out_with_the_git_that_may_kill(&self, set: &[(&str, &str)]) -> Output {
+        let path = std::env::var("PATH").unwrap();
+        let real_git = std::env::split_paths(&path)
+            .map(|folder| folder.join("git"))
+            .find(|git| git.is_file())
+            .unwrap();
+        os::write_program(self.folder("bin/git"), GIT_THAT_MAY_KILL_ITS_PARENT).unwrap();
+        self.move_out(&[])
+            .env("PATH", format!("{}:{path}", self.folder("bin").display()))
+            .env("REAL_GIT", real_git)
+            .env("GIT_CALLS", self.folder("git-calls"))
+            .envs(set.iter().copied())
+            .output()
+            .unwrap()
+    }
+
+    fn moments_with_a_disk_of_their_own(&self) -> Vec<(String, String)> {
+        let disks = self.folder("disks");
+        let whole = self.moves_out_with_the_git_that_may_kill(&[
+            ("DISKS", disks.to_str().unwrap()),
+            ("WORLD", self.folder("").to_str().unwrap()),
+        ]);
+        assert!(whole.status.success(), "{whole:?}");
+        let noted = std::fs::read_to_string(&disks).unwrap();
+        let mut moments: Vec<(&str, &str, &str)> = noted
+            .lines()
+            .map(|line| {
+                let (variable, rest) = line.split_once(' ').unwrap();
+                let (nth, disk) = rest.split_once(' ').unwrap();
+                (variable, nth, disk)
+            })
+            .collect();
+        moments.dedup_by_key(|(.., disk)| *disk);
+        moments
+            .into_iter()
+            .map(|(variable, nth, _)| (variable.to_owned(), nth.to_owned()))
+            .collect()
     }
 
     fn changed_in_the_new_tree(&self) -> String {
@@ -507,37 +543,32 @@ fn a_move_nobody_was_told_of_goes_with_the_note_of_its_session() {
     assert_eq!(world.told_at_a_read(TWO, None), "");
 }
 
-fn killed_at(world: &World, variable: &str, nth: usize) {
-    let killed = world.moves_out_with(&[], |command| {
-        command.env(variable, nth.to_string());
-    });
-    assert_eq!(killed.status.code(), KILLED, "{variable} {nth}: {killed:?}");
+fn killed_at(world: &World, variable: &str, at: &str) {
+    let killed = world.moves_out_with_the_git_that_may_kill(&[(variable, at)]);
+    assert_eq!(killed.status.code(), KILLED, "{variable} {at}: {killed:?}");
 }
 
 #[test]
 fn killed_at_any_step_nothing_is_lost_and_a_second_run_finishes() {
-    let whole = World::mixed();
-    assert!(whole.moves_out(&[]).status.success());
-    let first = whole.call_of_git("commit-tree");
-    let last = whole.git_calls().len();
-    let kills: Vec<(&str, usize)> = (first..=last)
-        .flat_map(|nth| [("KILL_BEFORE", nth), ("KILL_AFTER", nth)])
-        .collect();
+    let kills = World::mixed().moments_with_a_disk_of_their_own();
+    assert!(kills.len() >= 10, "{kills:?}");
     std::thread::scope(|scope| {
-        for some in kills.chunks(kills.len().div_ceil(4)) {
+        for some in kills.chunks(kills.len().div_ceil(SWEEPS_AT_ONCE)) {
             scope.spawn(move || {
+                let world = World::mixed();
+                world.keep_a_copy();
                 for (variable, nth) in some {
-                    a_second_run_finishes(variable, *nth);
+                    world.put_the_copy_back();
+                    a_second_run_finishes(&world, variable, nth);
                 }
             });
         }
     });
 }
 
-fn a_second_run_finishes(variable: &str, nth: usize) {
-    let world = World::mixed();
+fn a_second_run_finishes(world: &World, variable: &str, nth: &str) {
     let (before, index) = (seen_in(&world.repo()), world.index());
-    killed_at(&world, variable, nth);
+    killed_at(world, variable, nth);
     let now = contents(&seen_in(&world.repo()));
     let had = contents(&before);
     for moved in MOVED {
@@ -567,9 +598,7 @@ fn a_second_run_finishes(variable: &str, nth: usize) {
 fn stopped_half_way_through_the_restore_a_second_run_restores_the_rest() {
     let world = World::mixed();
     let (before, index) = (seen_in(&world.repo()), world.index());
-    let whole = World::mixed();
-    assert!(whole.moves_out(&[]).status.success());
-    killed_at(&world, "KILL_AFTER", whole.call_of_git("checkout-index"));
+    killed_at(&world, "KILL_AFTER_CALL", "checkout-index");
     sh(
         &world.repo(),
         "rm new/link; echo first > two; test -d .wf-move-out",
@@ -581,9 +610,7 @@ fn stopped_half_way_through_the_restore_a_second_run_restores_the_rest() {
 #[test]
 fn a_file_changed_between_the_commit_and_the_restore_is_left_and_named() {
     let world = World::mixed();
-    let whole = World::mixed();
-    assert!(whole.moves_out(&[]).status.success());
-    killed_at(&world, "KILL_AFTER", whole.call_of_git("worktree add"));
+    killed_at(&world, "KILL_AFTER_CALL", "worktree add");
     sh(&world.repo(), "echo and-more >> two");
     let again = world.moves_out(&[]);
     assert!(again.status.success(), "{again:?}");
