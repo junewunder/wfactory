@@ -33,7 +33,7 @@ impl Verb for Show {
 
     fn answer(&self, checkout: &Checkout<'_>, _: &Merging) -> anyhow::Result<Said> {
         let mut shown = shown(checkout, self.number)?;
-        let last_shown = LastShown::to_this_session(checkout.state_dir, shown.number);
+        let last_shown = LastShown::to_this_session(checkout, shown.number);
         if let Err(error) = last_shown.keep(&shown) {
             shown.not_known.push(format!(
                 "whether a later merge sees commits pushed from now on, since this look could not be kept: {error:#}"

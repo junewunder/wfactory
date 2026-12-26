@@ -298,6 +298,7 @@ field CheckTarget::args: fn(&std::path::Path, &str) -> Result<Vec<String>, Strin
 field CheckTarget::description: String
 field Checkout::gh: &'a Gh
 field Checkout::root: &'a std::path::Path
+field Checkout::session: Option<&'a str>
 field Checkout::state_dir: &'a std::path::Path
 field ChecksAt::asked: String
 field ChecksAt::checks: Vec<LatestCheck>
@@ -3404,6 +3405,7 @@ fn lane::taken_by::Handover::waits_on_a_job_out_of_reach(&self, (UnitId, u32), O
 fn lane::taken_by::OutOfReach::is_still_out_of_reach_of(&self, &dyn os::Os) -> bool, in impl lane::taken_by::OutOfReach
 fn lane::taken_by::SessionIds::are_in_the_environment(&self) -> bool, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::holder(&self) -> Option<String>, in impl lane::taken_by::SessionIds
+fn lane::taken_by::SessionIds::name_both_its_commands_and_its_tools_give(&self) -> Option<String>, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::of_a_session_in(self, &str, &str) -> lane::taken_by::SessionIds, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::thread_it_speaks_for(&self) -> Option<&str>, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::wait_for_a_call_to_name_them(&self) -> bool, in impl lane::taken_by::SessionIds

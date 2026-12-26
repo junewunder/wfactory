@@ -168,6 +168,7 @@ impl World {
             root: self.root(),
             gh: &self.gh,
             state_dir: &self.root().join("state-dir"),
+            session: None,
         })
     }
 

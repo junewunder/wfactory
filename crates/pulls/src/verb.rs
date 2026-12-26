@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use clap::{ArgMatches, Args, Command};
-use lane::{KeptTexts, ToolAnswer};
+use lane::{KeptTexts, SessionIds, ToolAnswer};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use wf::{Checkout, Factory, Hand, Handler, SessionTool, ToolFn};
@@ -61,10 +61,13 @@ fn by_hand<V: Verb>(
     hand: &Hand<'_, ()>,
     merging: &Merging,
 ) -> anyhow::Result<ExitCode> {
+    let session = SessionIds::of_a_command(|name| std::env::var(name).ok())
+        .name_both_its_commands_and_its_tools_give();
     let checkout = Checkout {
         root: hand.root()?,
         gh: hand.gh(),
         state_dir: hand.state_dir(),
+        session: session.as_deref(),
     };
     let said = answered(&V::from_arg_matches(matches)?, &checkout, merging)?;
     hand.show(&said.human, &said.json)?;

@@ -2,7 +2,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use lane::SessionIds;
+use wf::Checkout;
 
 use crate::judged::Shown;
 
@@ -15,9 +15,8 @@ pub struct LastShown {
 }
 
 impl LastShown {
-    pub fn to_this_session(state_dir: &Path, number: u64) -> LastShown {
-        let session = SessionIds::of(|name| std::env::var(name).ok()).holder();
-        LastShown::to(session.as_deref(), state_dir, number)
+    pub fn to_this_session(checkout: &Checkout<'_>, number: u64) -> LastShown {
+        LastShown::to(checkout.session, checkout.state_dir, number)
     }
 
     fn to(session: Option<&str>, state_dir: &Path, number: u64) -> LastShown {

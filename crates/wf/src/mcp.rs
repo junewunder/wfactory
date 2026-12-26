@@ -332,7 +332,9 @@ impl Server<'_> {
         let answer = another
             .as_ref()
             .and_then(|another| another.refusal_of(&name))
-            .unwrap_or_else(|| self.answer_of(&name, arguments));
+            .unwrap_or_else(|| {
+                self.answer_of(&name, arguments, conversation::codex_thread_of(params))
+            });
         let explained = answer
             .failed()
             .and_then(|failed| self.explained(params, failed));

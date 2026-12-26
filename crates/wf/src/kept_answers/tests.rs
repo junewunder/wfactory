@@ -52,6 +52,7 @@ impl Here {
             root: self.0.path(),
             gh: &lane::Gh::on(crate::SystemClock),
             state_dir: &self.at(".wf"),
+            session: None,
         };
         kept.call(tool, &checkout, arguments)
     }

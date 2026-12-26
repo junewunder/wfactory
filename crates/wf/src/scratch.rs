@@ -94,10 +94,7 @@ fn session_named_in(
     if let Some((unit, attempt)) = step {
         return Some(format!("unit {unit}, attempt {attempt}"));
     }
-    let ids = SessionIds {
-        codex_thread: vars(lane::CODEX_THREAD_VAR).filter(|id| !id.trim().is_empty()),
-        ..SessionIds::of(vars)
-    };
+    let ids = SessionIds::of_a_command(vars);
     let is_named_itself = ids.session.is_some() || ids.codex_thread.is_some();
     SessionIds {
         thread: ids.thread.filter(|_| !is_named_itself),

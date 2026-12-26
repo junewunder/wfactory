@@ -131,6 +131,7 @@ impl World {
             root: self.root(),
             gh: &self.gh,
             state_dir: &state_dir,
+            session: None,
         };
         shown(&checkout, number).map_err(|error| format!("{error:#}"))
     }
@@ -149,6 +150,7 @@ impl World {
                 root: self.root(),
                 gh: &self.gh,
                 state_dir: &state_dir,
+                session: None,
             },
             &arguments,
         )

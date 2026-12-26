@@ -70,6 +70,7 @@ impl World {
             "WF_EFFECT",
             "T3CODE_THREAD_ID",
             "CLAUDE_CODE_SESSION_ID",
+            "CODEX_THREAD_ID",
         ] {
             command.env_remove(name);
         }
@@ -85,9 +86,19 @@ impl World {
         String::from_utf8(output.stdout).unwrap()
     }
 
+    fn head_moves_to(&self, head: &str) {
+        let file = self.dir.path().join("answer");
+        let mut answer: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        answer["data"]["repository"]["pullRequest"]["headRefOid"] = json!(head);
+        std::fs::write(file, answer.to_string()).unwrap();
+    }
+
     fn asked(&self, method: &str, params: Value, pulls: bool) -> Value {
-        let mut server = self
-            .command(&["mcp"], pulls)
+        World::asked_of(self.command(&["mcp"], pulls), method, params)
+    }
+
+    fn asked_of(mut server: Command, method: &str, params: Value) -> Value {
+        let mut server = server
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -200,4 +211,90 @@ fn one_call_lets_sessions_merge_and_never_one_that_works_a_unit() {
     );
     let refused = asked(Some("4"));
     assert!(refused.contains("leave the merge to wf"), "{refused}");
+}
+
+#[derive(Debug, Clone, Copy)]
+enum By {
+    Command,
+    Tool,
+}
+
+struct CodexSession<'a> {
+    world: &'a World,
+    thread: &'a str,
+    server_has: &'a [(&'a str, &'a str)],
+    shell_also_has: &'a [(&'a str, &'a str)],
+}
+
+impl CodexSession<'_> {
+    fn pr(&self, verb: &str, by: By) -> String {
+        let set = |args: &[&str]| {
+            let mut command = self.world.command(args, true);
+            command.env(MERGES_ENV, "1");
+            command.envs(self.server_has.iter().copied());
+            command
+        };
+        match by {
+            By::Command => {
+                let mut command = set(&["pr", verb, "7"]);
+                command.envs(self.shell_also_has.iter().copied());
+                command.env(lane::CODEX_THREAD_VAR, self.thread);
+                let ran = command.output().unwrap();
+                String::from_utf8([ran.stdout, ran.stderr].concat()).unwrap()
+            }
+            By::Tool => {
+                let call = json!({
+                    "name": "pr", "arguments": {"verb": verb, "number": 7},
+                    "_meta": {"threadId": self.thread},
+                });
+                let answer = World::asked_of(set(&["mcp"]), "tools/call", call);
+                answer["content"][0]["text"].as_str().unwrap().to_owned()
+            }
+        }
+    }
+}
+
+#[test]
+fn a_codex_session_merges_only_the_commit_it_was_shown_itself_by_command_or_tool() {
+    let in_t3 = [(lane::T3_THREAD_VAR, "t3")];
+    let below_claude = [(lane::CLAUDE_SESSION_VAR, "claude")];
+    for (server_has, shell_also_has) in [
+        (&[][..], &[][..]),
+        (&in_t3[..], &[][..]),
+        (&[][..], &below_claude[..]),
+        (&[][..], &in_t3[..]),
+    ] {
+        for (shown_by, merged_by) in [
+            (By::Command, By::Command),
+            (By::Command, By::Tool),
+            (By::Tool, By::Command),
+            (By::Tool, By::Tool),
+        ] {
+            let world = World::new();
+            let session = |thread| CodexSession {
+                world: &world,
+                thread,
+                server_has,
+                shell_also_has,
+            };
+            let (one, other) = (session("one"), session("other"));
+            one.pr("show", shown_by);
+            world.head_moves_to("c2");
+            other.pr("show", shown_by);
+            let by_hand = world.command(&["pr", "show", "7"], true).output().unwrap();
+            assert!(by_hand.status.success(), "{by_hand:?}");
+
+            let case = format!("{server_has:?} {shell_also_has:?} {shown_by:?} {merged_by:?}");
+            let refused = one.pr("merge", merged_by);
+            assert!(
+                refused.contains("commits were pushed since it was last shown to this session, and its head went from c1 to c2"),
+                "{case}: {refused}"
+            );
+            let goes_on = other.pr("merge", merged_by);
+            assert!(
+                goes_on.contains("it is a draft: mark it ready"),
+                "{case}: {goes_on}"
+            );
+        }
+    }
 }

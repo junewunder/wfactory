@@ -1,0 +1,2 @@
+What changed: Checkout has a new field, session: the name of the session that asks, or None where none is known, as for a person at a terminal. In Codex it comes from the thread the call names. lane::SessionIds::of_a_command(vars).name_both_its_commands_and_its_tools_give() gives a command run in the same session the same name.
+What to do: nothing where a tool only reads the Checkout it is given. Code that builds a Checkout itself, as a command or a test does, sets session: a command to the name above, a test to None.

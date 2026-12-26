@@ -144,7 +144,7 @@ enum Tried {
 
 impl Asked<'_> {
     fn merge(&self) -> anyhow::Result<Ended> {
-        let last_shown = LastShown::to_this_session(self.checkout.state_dir, self.number);
+        let last_shown = LastShown::to_this_session(&self.checkout, self.number);
         let shown = last_shown.head()?;
         let was_shown = shown.is_some();
         let mut head = shown;
