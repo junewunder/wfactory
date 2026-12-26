@@ -620,6 +620,7 @@ const READS_THROUGH_FACTS: &[&str] = &[
 
 const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/facts/src/lib.rs", None),
+    ("crates/facts/src/past.rs", None),
     ("crates/facts/src/sessions.rs", None),
     ("crates/facts/src/views.rs", None),
     ("crates/facts/src/views/forget.rs", None),
@@ -633,7 +634,6 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
         "crates/follow-ups/src/transcript.rs",
         Some(&follow_ups::FOLLOW_UPS),
     ),
-    ("crates/guards/src/tried/past_calls.rs", None),
     ("crates/guides/src/used/came.rs", None),
     ("crates/lane/src/claude.rs", None),
     ("crates/lane/src/claude_calls.rs", None),

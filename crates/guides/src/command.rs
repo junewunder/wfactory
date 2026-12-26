@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use crate::ask;
 use anyhow::bail;
-use clap::{ArgMatches, Command, FromArgMatches, Subcommand};
+use clap::{ArgGroup, ArgMatches, Command, FromArgMatches, Subcommand};
 use instructions::{App, beside_code};
 use jiff::SignedDuration;
 use serde_json::json;
@@ -12,6 +13,7 @@ use crate::checkout::{InCheckout, files_in, in_checkout, tree_around};
 use crate::given::ForUnits;
 use crate::guide::Guide;
 use crate::limits::{Limits, never_given_together};
+use crate::tried::{self, Tried};
 use crate::{NAME, names, used};
 
 const HISTORY_NOT_CHECKED: &str = "History was not checked, since this clone does not have all of it: a path that a commit moved or removed is listed as unsure. Get the rest with git fetch --unshallow, or in a workflow check out with fetch-depth: 0";
@@ -47,13 +49,51 @@ enum GuideCommand {
         )]
         since: Option<SignedDuration>,
     },
+    #[command(
+        about = "Show which guides an edit, a command or a request would bring, or how many past sessions each would have come to",
+        after_help = "Nothing is run or changed, and no guide is recorded as given.\n\nWith --edit, --command or --request it prints what a session someone opens now in this folder with Claude Code would get, word for word and within the limits guides list tells of, and then, for each other guide that such a thing can call for, why it does not. A path need not exist yet. Of a command, the files count that its words name as changed: what a script changes shows only once it ran. What it runs and reads is taken from its words too. A file git ignores does not count, though an edit of it does. An edit also brings the instructions kept beside the code, where the factory gives them.\n\nWith --since it holds today's guides, or the one of NAME, against the sessions that went on in that time: those someone opened, from Claude Code's transcripts of this checkout and its worktrees, and those of lanes from the log. Reviewers are left out. A session counts once, at the first thing in it that called for the guide. A subagent's calls count for its session, and are numbered apart. A guide only words call for is held against the sessions someone opened, since a lane's prompt brings none. A lane's session counts as though the factory gave it every guide, and only the files its editing tools changed call for one with paths there. Of a command that names a file which this checkout ignores today, that file does not count either. Whether a path it names is a file or a folder is looked up in this checkout where the one of then is gone. A guide the limits would only have named counts as one that came. finished is judged once, by what the whole session changed. failed is not tried, since what a check printed is not kept with a session.\n\nA session with a transcript, or a line of it, that cannot be read is counted apart, unless what could be read called for the guide. So is a lane's session where the log kept only the start of an edit or, for a guide with finished, commands or reads, of a command, since that call may have brought the guide. A guide that would have come to more than half of the sessions, or to none, is marked. Of what was said and done in a session only the path or command that matched is printed, or which of the guide's own words did.",
+        group(ArgGroup::new("what").required(true).args(["edit", "command", "request", "since"]))
+    )]
+    Try {
+        #[arg(
+            value_name = "NAME",
+            requires = "since",
+            help = "With --since, look only at this guide"
+        )]
+        name: Option<String>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Show what an edit of this file would bring"
+        )]
+        edit: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "TEXT",
+            help = "Show what this shell command would bring, without running it"
+        )]
+        command: Option<String>,
+        #[arg(
+            long,
+            value_name = "TEXT",
+            help = "Show what a message with this text would bring"
+        )]
+        request: Option<String>,
+        #[arg(
+            long,
+            value_name = "DURATION",
+            value_parser = wf::parse_report_window,
+            help = "Look at the past sessions of the last DURATION, such as 2h or 30d"
+        )]
+        since: Option<SignedDuration>,
+    },
 }
 
 pub fn register<U: ForUnits>(factory: Factory) -> Factory {
     factory.command(
         GuideCommand::augment_subcommands(
             Command::new(NAME)
-                .about("List and check the repository's guides, and report on their use"),
+                .about("List, check and try the repository's guides, and report on their use"),
         )
         .subcommand_required(true),
         run::<U>,
@@ -65,6 +105,23 @@ fn run<U: ForUnits>(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result
         GuideCommand::List => list(U::GIVES_INSTRUCTIONS, hand),
         GuideCommand::Check { instructions } => check(U::LIMITS, instructions, hand),
         GuideCommand::Used { since } => used::show(since, U::GIVES_INSTRUCTIONS, hand),
+        GuideCommand::Try {
+            name,
+            edit,
+            command,
+            request,
+            since,
+        } => {
+            let tried = edit
+                .map(Tried::Edit)
+                .or(command.map(Tried::Command))
+                .or(request.map(Tried::Request));
+            match (tried, since) {
+                (Some(tried), _) => tried::show::<U>(tried, hand),
+                (None, Some(since)) => tried::over_past_sessions(name.as_deref(), since, hand),
+                (None, None) => bail!("give one of --edit, --command, --request and --since"),
+            }
+        }
     }
 }
 
@@ -78,9 +135,7 @@ fn list(gives_instructions: bool, hand: &Hand<'_>) -> anyhow::Result<()> {
     };
     let mut human: Vec<String> = guides.iter().map(in_words).collect();
     if !faults.is_empty() {
-        human.push(String::from(
-            "Something is wrong with the guides here: guides check says what",
-        ));
+        human.push(String::from(tried::SOMETHING_IS_WRONG));
     }
     if !beside_code.is_empty() {
         human.push(String::from(

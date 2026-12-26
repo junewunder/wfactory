@@ -1,8 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use wf::first_look::{WorkTree, work_tree_holding};
+use wf::first_look::work_tree_holding;
 use wf::hook::{Event, Moment};
-use wf::report::shell::{RanIn, everything_ran_from, in_the_checkout_around};
+use wf::report::shell::{
+    RanIn, everything_ran_from, everything_ran_in_the_past_with_folders_as_named,
+    in_the_checkout_around,
+};
 
 use super::paths::own_tree;
 
@@ -16,9 +19,12 @@ pub struct Ran {
 }
 
 pub struct Below {
-    pub tree: WorkTree,
+    pub top: PathBuf,
     pub place: PathBuf,
+    pub seen_at: PathBuf,
 }
+
+pub type InATree<'t> = &'t dyn Fn(PathBuf) -> Option<Below>;
 
 pub fn by_this_call(event: &Event) -> Vec<Ran> {
     let Moment::AfterTool { call, .. } = &event.moment else {
@@ -34,9 +40,24 @@ pub fn by_this_call(event: &Event) -> Vec<Ran> {
     } else {
         everything_ran_from(command, started_in)
     };
+    each_in_its_folder(ran, &event.folder)
+}
+
+pub fn by_a_past_command(command: &str, folder: &Path) -> Vec<Ran> {
+    each_in_its_folder(
+        everything_ran_in_the_past_with_folders_as_named(command, folder),
+        folder,
+    )
+}
+
+fn each_in_its_folder(ran: Vec<RanIn>, where_none_is_known: &Path) -> Vec<Ran> {
     ran.into_iter()
         .map(|it| Ran {
-            folder: it.folder.clone().unwrap_or_else(|| event.folder.clone()),
+            folder: it
+                .folder
+                .clone()
+                .filter(|folder| folder.is_absolute())
+                .unwrap_or_else(|| where_none_is_known.to_path_buf()),
             it,
         })
         .collect()
@@ -80,8 +101,29 @@ pub fn placed(word: &str, folder: &Path) -> Option<PathBuf> {
 
 pub fn in_a_tree_of_ours(place: PathBuf) -> Option<Below> {
     let own = own_tree()?;
-    let (tree, place) = work_tree_holding(&place.canonicalize().unwrap_or(place))?;
-    (tree.repository == own.repository).then_some(Below { tree, place })
+    let seen_at = real(place);
+    let (tree, place) = work_tree_holding(&seen_at)?;
+    (tree.repository == own.repository).then(|| Below {
+        top: tree.folder().to_path_buf(),
+        place,
+        seen_at,
+    })
+}
+
+pub fn real(path: PathBuf) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| {
+        let mut plain = PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    plain.pop();
+                }
+                other => plain.push(other),
+            }
+        }
+        plain
+    })
 }
 
 pub fn any_file_in(folder: &Path) -> PathBuf {

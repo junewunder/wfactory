@@ -17,7 +17,7 @@ use crate::cues::{
 };
 use crate::document::words;
 use crate::guide::Guide;
-use crate::limits::{Limits, file_to_read, named};
+use crate::limits::{Limits, Room, file_to_read, named};
 use crate::nested;
 
 pub const DELIVERED: &str = "guide.delivered";
@@ -112,11 +112,77 @@ pub fn give_after_a_shell_call<U: ForUnits>(
 ) -> anyhow::Result<Answer> {
     let mut called = cues::called_for(event)?;
     let changed = together::changed_by_this_call(event, hand)?;
-    called.extend(cues::called_for_by_changes(&changed));
-    if U::GIVES_INSTRUCTIONS {
-        called.extend(nested::called_for_by_changes(event, &changed)?);
+    if let Some(top) = changed.first().map(|changed| &changed.work_tree) {
+        let paths: Vec<&Path> = changed.iter().map(|it| it.path.as_path()).collect();
+        called.extend(called_for_by_changes::<U>(event, top, &paths)?);
     }
     deliver(event, hand, called, U::LIMITS)
+}
+
+pub fn called_for_by_changes<U: ForUnits>(
+    event: &Event,
+    top: &Path,
+    changed: &[&Path],
+) -> anyhow::Result<Vec<Called>> {
+    let mut called = cues::called_for_by_changes(top, changed);
+    if U::GIVES_INSTRUCTIONS {
+        called.extend(nested::called_for_by_changes(event, top, changed)?);
+    }
+    Ok(called)
+}
+
+pub fn called_for_in_an_opened_session<U: ForUnits>(event: &Event) -> anyhow::Result<Vec<Called>> {
+    let mut called = cues::called_for_in_an_opened_session(event)?;
+    if U::GIVES_INSTRUCTIONS {
+        called.extend(nested::called_for(event)?);
+    }
+    Ok(called)
+}
+
+pub struct Chosen {
+    pub whole: Vec<Called>,
+    pub only_named: Vec<Called>,
+}
+
+impl Chosen {
+    pub fn for_a_new_session<U: ForUnits>(called: Vec<Called>) -> Chosen {
+        let new = new_ones_closest_first(called, &mut BTreeSet::new());
+        let room = U::LIMITS.room_for(new.iter().map(|(_, it)| &it.guide), 0);
+        Chosen::of(new, Some(room))
+    }
+
+    fn of(new: Vec<(usize, Called)>, mut room: Option<Room>) -> Chosen {
+        let (mut whole, only_named): (Vec<_>, Vec<_>) =
+            new.into_iter().partition(|(_, Called { guide, .. })| {
+                room.as_mut().is_none_or(|room| room.takes(&guide.body))
+            });
+        whole.sort_by_key(|(place, called)| match called.told {
+            Told::ClosestFirst => (called.told, 0),
+            Told::AfterThoseInTheOrderCalled => (called.told, *place),
+        });
+        let called = |all: Vec<(usize, Called)>| all.into_iter().map(|(_, it)| it).collect();
+        Chosen {
+            whole: called(whole),
+            only_named: called(only_named),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let whole = self.whole.iter().map(|it| it.guide.body.clone());
+        let only_named = self.only_named.iter().map(|it| named(&it.guide));
+        in_one_text(&whole.chain(only_named).collect::<Vec<_>>())
+    }
+}
+
+fn new_ones_closest_first(called: Vec<Called>, had: &mut BTreeSet<Key>) -> Vec<(usize, Called)> {
+    let mut called: Vec<(usize, Called)> = called.into_iter().enumerate().collect();
+    called.sort_by(|(_, one), (_, other)| how_far(one).cmp(&how_far(other)));
+    called.retain(|(_, called)| had.insert(key_of(&called.guide)));
+    called
+}
+
+fn in_one_text(told: &[String]) -> String {
+    told.join("\n\n")
 }
 
 pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
@@ -166,7 +232,7 @@ pub fn explain<U: ForUnits>(
     }
     wf::wait_until_logged(THE_LOG_IS_WRITTEN_WITHIN);
     drop(lock);
-    Ok(Some(told.join("\n\n")))
+    Ok(Some(in_one_text(&told)))
 }
 
 pub fn were_perhaps_asked_for(event: &Event, _: &StateDir) -> bool {
@@ -213,7 +279,7 @@ fn deliver(
     if told.is_empty() {
         return Ok(Answer::Nothing);
     }
-    Ok(Answer::ForAgent(told.join("\n\n")))
+    Ok(Answer::ForAgent(in_one_text(&told)))
 }
 
 fn tell_until_the_hook_ends(
@@ -251,9 +317,7 @@ fn tell_new_ones(
         mut guides,
         words: words_before,
     } = context.delivered(state_dir)?;
-    let mut called: Vec<(usize, Called)> = called.into_iter().enumerate().collect();
-    called.sort_by(|(_, one), (_, other)| how_far(one).cmp(&how_far(other)));
-    called.retain(|(_, called)| guides.insert(key_of(&called.guide)));
+    let mut called = new_ones_closest_first(called, &mut guides);
     if called.is_empty() {
         return Ok(Vec::new());
     }
@@ -261,23 +325,16 @@ fn tell_new_ones(
     if at.is_the_finish() {
         called.retain(|(_, called)| !named_before.contains(&key_of(&called.guide)));
     }
-    let mut room = match at {
+    let room = match at {
         At::Work(limits) | At::TheFinish(limits) => {
             Some(limits.room_for(called.iter().map(|(_, it)| &it.guide), words_before))
         }
         At::AnAnswer => None,
     };
-    let (mut given, held_back): (Vec<_>, Vec<_>) =
-        called.into_iter().partition(|(_, Called { guide, .. })| {
-            room.as_mut().is_none_or(|room| room.takes(&guide.body))
-        });
-    given.sort_by_key(|(place, called)| match called.told {
-        Told::ClosestFirst => (called.told, 0),
-        Told::AfterThoseInTheOrderCalled => (called.told, *place),
-    });
+    let Chosen { whole, only_named } = Chosen::of(called, room);
     let keeps_words = lane::forgotten_on_request(state_dir, context.session).is_none();
     let mut told = Vec::new();
-    for (_, Called { guide, by, .. }) in given {
+    for Called { guide, by, .. } in whole {
         let cue = by.kind();
         let Logged {
             path,
@@ -307,7 +364,7 @@ fn tell_new_ones(
         );
         told.push(guide.body);
     }
-    for (_, Called { guide, by, .. }) in held_back {
+    for Called { guide, by, .. } in only_named {
         if named_before.contains(&key_of(&guide)) {
             continue;
         }

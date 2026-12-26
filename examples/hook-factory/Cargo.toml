@@ -16,6 +16,7 @@ wf.workspace = true
 
 [dev-dependencies]
 jobs.workspace = true
+lane.workspace = true
 logdb.workspace = true
 os.workspace = true
 rusqlite.workspace = true
