@@ -78,6 +78,13 @@ impl Json {
         }
     }
 
+    pub fn plain(&self) -> String {
+        match self {
+            Json::Text(text) => text.clone(),
+            other => other.to_string(),
+        }
+    }
+
     pub fn is_number(&self, wanted: &str) -> bool {
         matches!(self, Json::Word(word) if word == wanted)
     }

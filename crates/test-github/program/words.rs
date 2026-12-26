@@ -2,6 +2,10 @@ use std::ffi::OsString;
 
 use crate::{Answer, Refused};
 
+const ASK_WITH_A_VALUE: [&str; 8] = [
+    "-X", "--method", "-f", "-F", "-H", "--cache", "--field", "--jq",
+];
+
 pub struct Words(Vec<String>);
 
 impl Words {
@@ -31,11 +35,28 @@ impl Words {
     }
 
     pub fn without_how_to_ask_the_api(self) -> Words {
-        if (self.get(0), self.get(1)) != ("api", "--silent") {
+        if self.get(0) != "api" {
             return self;
         }
-        let asked = self.after(if self.get(2) == "-X" { 4 } else { 2 });
-        Words([vec![String::from("api")], asked.0].concat())
+        let mut at = 1;
+        while let Some(word) = self.0.get(at).filter(|word| word.starts_with('-')) {
+            at += if ASK_WITH_A_VALUE.contains(&word.as_str()) {
+                2
+            } else {
+                1
+            };
+        }
+        let mut words = self.0;
+        if at < words.len() {
+            words[1..=at].rotate_right(1);
+        }
+        Words(words)
+    }
+
+    pub fn asks_to(&self, method: &str) -> bool {
+        ["-X", "--method"]
+            .iter()
+            .any(|flag| self.every(flag).any(|given| given == method))
     }
 
     pub fn flag(&self, name: &str) -> Answer<Option<&str>> {

@@ -336,8 +336,7 @@ impl<'f, 'h> Finishing<'f, 'h> {
 
     fn stays_in_use(&self) -> anyhow::Result<Option<String>> {
         let merged = self.merged;
-        let head = &merged.head_ref_name;
-        if head.starts_with(BRANCH_PREFIX) {
+        if self.here.head_is_of_a_unit(merged)? {
             return Ok(Some(String::from(
                 "is of a unit of the factory, which tidies up after itself",
             )));

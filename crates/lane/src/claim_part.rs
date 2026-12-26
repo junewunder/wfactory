@@ -71,6 +71,20 @@ fn place_of_part(body: &str) -> Option<Range<usize>> {
     Some(begins..ends)
 }
 
+pub fn without_the_claim(description: &str) -> String {
+    let Some(place) = place_of_part(description) else {
+        return description.to_owned();
+    };
+    [
+        description[..place.start].trim_end(),
+        description[place.end..].trim_start(),
+    ]
+    .into_iter()
+    .filter(|text| !text.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
+}
+
 fn said_after<'b>(part: &'b str, words: &str) -> Option<&'b str> {
     part.lines()
         .find_map(|line| line.trim().strip_prefix(words))

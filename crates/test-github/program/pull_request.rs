@@ -1,11 +1,14 @@
 use crate::github::{GitHub, MAIN};
 use crate::held_issues;
+use crate::json::Json;
 use crate::words::quoted;
 use crate::{Answer, Refused};
 
 const PROJECT_OWNER: &str = "o";
+const WENT_WELL: [&str; 3] = ["SUCCESS", "NEUTRAL", "SKIPPED"];
 const PASSED: &str = r#""state":"SUCCESS""#;
 
+#[derive(Clone)]
 pub struct PullRequest<'a> {
     github: &'a GitHub,
     pub number: String,
@@ -35,6 +38,41 @@ impl PullRequest<'_> {
 
     pub fn write(&self, name: &str, text: &str) -> Answer {
         self.github.write(&self.file(name), text)
+    }
+
+    pub fn base(&self) -> Answer<String> {
+        self.github.text_or(&self.file("base"), "main")
+    }
+
+    pub fn author(&self) -> Answer<String> {
+        self.github.text_or(&self.file("author"), "keeper")
+    }
+
+    pub fn merge_state(&self) -> Answer<String> {
+        let state = match self.mergeable()?.as_str() {
+            _ if !self.is_open()? => "UNKNOWN",
+            "UNKNOWN" => "UNKNOWN",
+            "CONFLICTING" => "DIRTY",
+            _ if self.has("draft") => "DRAFT",
+            _ if !self.is_reviewed_enough()? => "BLOCKED",
+            _ if self.has_checks_that_did_not_pass()? => "UNSTABLE",
+            _ => "CLEAN",
+        };
+        Ok(state.to_owned())
+    }
+
+    pub fn is_reviewed_enough(&self) -> Answer<bool> {
+        Ok(["", "APPROVED"].contains(&self.review_decision()?.as_str()))
+    }
+
+    fn has_checks_that_did_not_pass(&self) -> Answer<bool> {
+        let Json::List(checks) = Json::read(&self.checks(&self.head()?)?)? else {
+            return Ok(false);
+        };
+        Ok(checks.iter().any(|check| {
+            let ended = check.get("conclusion").or(check.get("state"));
+            ended.is_none_or(|ended| !WENT_WELL.contains(&ended.plain().as_str()))
+        }))
     }
 
     pub fn review_decision(&self) -> Answer<String> {

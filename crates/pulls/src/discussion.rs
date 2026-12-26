@@ -235,6 +235,13 @@ impl<'a> Discussion<'a> {
         Discussion { talks, left_out }
     }
 
+    pub fn has_settled(&self, remark: &Remark) -> bool {
+        self.talks
+            .iter()
+            .filter(|talk| !talk.is_open())
+            .any(|talk| talk.remarks.iter().any(|one| one.id == remark.id))
+    }
+
     pub fn open(&self) -> impl Iterator<Item = &Talk<'a>> {
         self.talks.iter().filter(|talk| talk.is_open())
     }

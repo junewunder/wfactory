@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 
 use lane::VirtualClock;
-use test_github::{FakeGh, Place};
+use test_github::{FakeGh, GoesWrong, Place};
 
 struct Fake {
     dir: tempfile::TempDir,
@@ -86,6 +86,132 @@ fn a_call_it_does_not_know_fails_and_names_the_call() {
         );
         assert!(answer.stdout.is_empty(), "{answer:?}");
     }
+}
+
+#[test]
+fn a_word_misspelled_anywhere_in_a_call_is_refused_and_named() {
+    let (_dir, gh) = with_a_pull_request();
+    let of_the_pull_request = |parts: &str| {
+        format!(
+            "query=query One($number:Int!){{repository(owner:\"o\",name:\"r\"){{pullRequest(number:$number){{{parts}}}}}}}"
+        )
+    };
+    let asks = |query: &str| {
+        let call = ["api", "graphql", "-f", query, "-F", "number=1"];
+        answer_of(&gh.program, &call)
+    };
+    let right =
+        "title reviewThreads(first:1){totalCount nodes{isResolved}} author{...on User{login}}";
+    let answer = asks(&of_the_pull_request(right));
+    assert!(answer.status.success(), "{answer:?}");
+    let answer: serde_json::Value = serde_json::from_slice(&answer.stdout).unwrap();
+    assert_eq!(
+        answer["data"]["repository"]["pullRequest"],
+        serde_json::json!({
+            "title": "Greet",
+            "reviewThreads": {"totalCount": 0, "nodes": []},
+            "author": {"login": "keeper"},
+        })
+    );
+    for (query, named) in [
+        (of_the_pull_request("titel"), "titel of PullRequest"),
+        (
+            of_the_pull_request("reviewThreads(frist:1){totalCount}"),
+            "frist for reviewThreads of PullRequest",
+        ),
+        (
+            of_the_pull_request("reviewThreads(first:1){total}"),
+            "total of reviewThreads of PullRequest",
+        ),
+        (
+            of_the_pull_request("author{...on Usr{login}}"),
+            "the kind Usr",
+        ),
+        (
+            of_the_pull_request("author"),
+            "author of PullRequest without a selection of its parts",
+        ),
+        (
+            String::from(
+                "query=query Any{repository(owner:\"o\",name:\"r\"){pullRequests(states:MERGD,first:1){totalCount}}}",
+            ),
+            "the pull request state MERGD",
+        ),
+        (
+            String::from(
+                "query=mutation Any{resolveThread(input:{threadId:\"1\"}){clientMutationId}}",
+            ),
+            "resolveThread of Mutation",
+        ),
+        (
+            String::from(
+                "query=mutation Any{resolveReviewThread(input:{thread:\"1\"}){clientMutationId}}",
+            ),
+            "thread for resolveReviewThread",
+        ),
+    ] {
+        refuses_as_unknown(&asks(&query), named);
+    }
+    for (call, named) in [
+        (&["pr", "merge", "1", "--sqush"][..], "pr merge --sqush"),
+        (&["pr", "edit", "1", "--titel", "x"], "pr edit --titel"),
+        (
+            &["pr", "view", "1", "--json", "number,stat"],
+            "pr view --json stat",
+        ),
+        (
+            &["issue", "view", "1", "--json", "isDraft"],
+            "issue view --json isDraft",
+        ),
+        (
+            &["api", "repos/{owner}/{repo}/pulls/1/requested_reviewers"],
+            "api repos/{owner}/{repo}/pulls/1/requested_reviewers",
+        ),
+    ] {
+        refuses_as_unknown(&answer_of(&gh.program, call), named);
+    }
+    assert_eq!(gh.pr_file(1, "state"), "OPEN");
+}
+
+#[test]
+fn a_fault_comes_at_its_call_once_and_a_lost_answer_leaves_the_change_made() {
+    let (_dir, gh) = with_a_pull_request();
+    let retitles = |title: &str| {
+        let ran = answer_of(&gh.program, &["pr", "edit", "1", "--title", title]);
+        (ran.status.success(), gh.pr_file(1, "title"))
+    };
+    let next = gh.times_asked() + 1;
+    gh.goes_wrong(GoesWrong::Refuses, next);
+    assert_eq!(retitles("Wave"), (false, String::from("Greet")));
+    assert_eq!(retitles("Wave"), (true, String::from("Wave")));
+    gh.goes_wrong(GoesWrong::LosesTheAnswer, next + 3);
+    assert_eq!(retitles("Bow"), (true, String::from("Bow")));
+    assert_eq!(retitles("Nod"), (false, String::from("Nod")));
+    assert_eq!(retitles("Nod"), (true, String::from("Nod")));
+    gh.run(&["pr", "view", "1", "--json", "title"]);
+    let changed = [next + 1, next + 2, next + 3, next + 4];
+    assert!(gh.calls_that_changed_something().ends_with(&changed));
+    assert_eq!(gh.times_asked(), next + 5);
+}
+
+fn refuses_as_unknown(answer: &Output, named: &str) {
+    assert_eq!(answer.status.code(), Some(2), "{named}: {answer:?}");
+    assert_eq!(
+        text(&answer.stderr),
+        format!("the fake gh does not know {named}\n")
+    );
+    assert!(answer.stdout.is_empty(), "{answer:?}");
+}
+
+fn with_a_pull_request() -> (tempfile::TempDir, FakeGh) {
+    let (dir, gh) = with_held_issues();
+    let tree = git(&gh, &["hash-object", "-t", "tree", "-w", "/dev/null"]);
+    let seed = git(&gh, &["commit-tree", &tree, "-m", "seed"]);
+    for branch in ["refs/heads/main", "refs/heads/greet"] {
+        git(&gh, &["update-ref", branch, &seed]);
+    }
+    gh.run(&["pr", "create", "--head", "greet", "--title", "Greet"]);
+    (dir, gh)
 }
 
 #[test]

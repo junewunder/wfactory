@@ -12,6 +12,7 @@ const SHOWN: &str = "PullRequestShown";
 const REQUIRED: &str = "RequiredChecks";
 const REPOSITORY: &str = "RepositoryAsks";
 const BRANCH_RULES: &str = "RulesOfTheBranch";
+const OF_BRANCH: &str = "PullRequestsOfBranch";
 const VIEWED: &str = "viewed";
 const PROTECTED: &str = "protected";
 const COMPARED: &str = "compared";
@@ -66,7 +67,7 @@ impl World {
         os::write_program(
             &program,
             format!(
-                "#!/bin/sh\ncd '{}'\nasked=unknown\nfor query in {STANDS} {SHOWN} {REQUIRED} {REPOSITORY} {BRANCH_RULES}; do\n  case \"$*\" in *\"query $query(\"*) asked=$query;; esac\ndone\ncase \"$*\" in\n  *compare/main...*) asked={COMPARED};;\n  *branches/main*) asked={PROTECTED};;\n  *'--jq .state') asked=state;;\n  'pr view'*) asked={VIEWED};;\n  'pr merge'*)\n    echo \"$*\" >> merges\n    after=after.$(wc -l < merges | tr -d ' ')\n    [ -d \"$after\" ] || after=after\n    cp \"$after\"/live/* .\n    cat \"$after/stderr\" >&2\n    exit \"$(cat \"$after/code\")\";;\nesac\nif [ ! -f \"$asked\" ]; then echo \"no answer to $*\" >&2; exit 1; fi\nexec cat \"$asked\"\n",
+                "#!/bin/sh\ncd '{}'\nasked=unknown\nfor query in {STANDS} {SHOWN} {OF_BRANCH} {REQUIRED} {REPOSITORY} {BRANCH_RULES}; do\n  case \"$*\" in *\"query $query(\"*) asked=$query;; esac\ndone\ncase \"$*\" in *state=MERGED*) asked=$asked.merged;; esac\ncase \"$*\" in\n  *compare/main...*) asked={COMPARED};;\n  *branches/main*) asked={PROTECTED};;\n  *'--jq .state') asked=state;;\n  'pr view'*) asked={VIEWED};;\n  'pr merge'*)\n    echo \"$*\" >> merges\n    after=after.$(wc -l < merges | tr -d ' ')\n    [ -d \"$after\" ] || after=after\n    cp \"$after\"/live/* .\n    cat \"$after/stderr\" >&2\n    exit \"$(cat \"$after/code\")\";;\nesac\nif [ ! -f \"$asked\" ]; then echo \"no answer to $*\" >&2; exit 1; fi\nexec cat \"$asked\"\n",
                 dir.path().display()
             ),
         )
@@ -98,14 +99,24 @@ impl World {
         self.dir.path()
     }
 
-    fn git(&self, args: &[&str]) {
+    fn commits(&self) {
+        self.git(&["commit", "-q", "--allow-empty", "-m", "more"]);
+    }
+
+    fn head(&self) -> String {
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    fn git(&self, args: &[&str]) -> String {
         let ran = Command::new("git")
             .arg("-C")
             .arg(self.root())
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
             .args(args)
             .output()
             .unwrap();
         assert!(ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap().trim().to_owned()
     }
 
     fn answers(&self, asked: &str, answer: &Value) {
@@ -384,6 +395,29 @@ fn one_merged_already_gives_its_commit_whoever_merges() {
         assert_eq!(world.asked(merging), landed("m1", true));
         assert!(world.merges().is_empty());
     }
+}
+
+#[test]
+fn asked_again_without_a_number_it_finds_the_one_that_merged_this_very_commit() {
+    let world = World::new();
+    world.commits();
+    let ended_at = |head: &str| json!({"number": 7, "headRefOid": head, "headRepository": {"nameWithOwner": "o/r"}});
+    let of_the_branch = |found: &[Value]| json!({"data": {"head": {"nameWithOwner": "o/r"}, "repository": {"pullRequests": page(found)}}});
+    let merged = format!("{OF_BRANCH}.merged");
+    world.answers(OF_BRANCH, &of_the_branch(&[]));
+    world.answers(&merged, &of_the_branch(&[ended_at(&world.head())]));
+    world.stands(merged_as("m1"));
+    let asked = || {
+        world
+            .checkout_with(|checkout| merge(checkout, ANY, None))
+            .map_err(|error| format!("{error:#}"))
+    };
+    assert_eq!(asked(), landed("m1", true));
+
+    world.commits();
+    let refused = asked().unwrap_err();
+    assert!(refused.contains("no open pull request"), "{refused}");
+    assert!(world.merges().is_empty());
 }
 
 #[test]

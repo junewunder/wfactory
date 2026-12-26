@@ -511,6 +511,49 @@ fn trees_and_branches_of_units_are_never_touched() {
     assert!(tree.exists() && world.has("wf/unit-1"));
 }
 
+fn claimed(tree: &Path, claim: &str) {
+    let message = format!("Start it\n\n{claim}");
+    let claim = ["commit", "-q", "--allow-empty", "-m", &message];
+    git(tree, &claim);
+}
+
+#[test]
+fn a_branch_a_session_started_is_tidied_up_like_any_other_branch_of_its_own() {
+    let by_a_session = "Wf-Claim: o/r#5\nWf-Claimed-By: claude-1 0\nWf-Started-By: ada";
+    let by_a_lane = "Wf-Claim: o/r#5\nWf-Claimed-By: lane-1 0";
+    let of_another = "Wf-Claim: o/r#6\nWf-Claimed-By: claude-1 0\nWf-Started-By: ada";
+    let branch = "wf/o-r-5";
+    for (claims, goes) in [
+        (&[by_a_session][..], true),
+        (&[by_a_session, of_another], true),
+        (&[by_a_lane], false),
+        (&[by_a_session, by_a_lane], false),
+        (&[of_another], false),
+    ] {
+        let world = World::new();
+        let (tree, _) = world.pushed(branch);
+        for claim in claims {
+            claimed(&tree, claim);
+        }
+        git(&tree, &["push", "-q", "origin", branch]);
+        let head = git(&tree, &["rev-parse", "HEAD"]);
+        world.squashes(branch);
+        world.pull_request(7, branch, &head, &[]);
+        world.answers(
+            "MergedOfBranches",
+            of_repository(json!({"b0": {"nodes": []}, "b1": {"nodes": [
+                {"number": 7, "headRefOid": head, "headRepository": null},
+            ]}})),
+        );
+        let listed = world.every(false).pull_requests;
+        assert_eq!(listed.len(), usize::from(goes), "{claims:?}");
+        let done = world.done(7);
+        assert_eq!(!tree.exists(), goes, "{claims:?}: {}", done.human());
+        assert_eq!(!world.has(branch), goes, "{claims:?}: {}", done.human());
+        assert_eq!(!world.hub_has(branch), goes, "{claims:?}: {}", done.human());
+    }
+}
+
 #[test]
 fn only_an_open_issue_the_pull_request_closes_is_closed() {
     let world = World::new();

@@ -284,7 +284,7 @@ pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,
     THE_MOVE_TAKES, claim_holds, claims_last_held_at,
 };
-pub use crate::claim_part::ClaimStands;
+pub use crate::claim_part::{ClaimStands, without_the_claim};
 pub use crate::claim_request::{
     ANSWER_WITHIN, AskedHolder, SILENT_FOR, Sign, SignKind, ask_holder,
 };
@@ -611,7 +611,9 @@ pub use crate::work::{
     holder_gone, lander_gone, sees_a_lander, session_is_served, stack_lander_gone, stops_claiming,
     tidy, too_long_kinds, unit_of_ref, usage_pause, work, work_one, work_tree_of,
 };
-pub use crate::work_start::{HeldBy, StartOn, StartRefused, Starting, WorkStart, WorkStarted};
+pub use crate::work_start::{
+    HeldBy, StartOn, StartRefused, Starting, WorkStart, WorkStarted, a_session_started,
+};
 pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};
 pub use tracker::{

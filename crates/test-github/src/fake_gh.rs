@@ -45,6 +45,13 @@ pub struct FakeGh {
     pub clock: Arc<VirtualClock>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoesWrong {
+    KillsTheCaller,
+    Refuses,
+    LosesTheAnswer,
+}
+
 pub fn fork_opens_from(gh_state: &Path, branch: &str, body: &str, checks: &str) -> u64 {
     let opened = gh_state.join("pr");
     let number = std::fs::read_dir(&opened).unwrap().count() as u64 + 1;
@@ -187,6 +194,86 @@ impl FakeGh {
             r#"[{{"id":"{id}","author":{{"login":"{login}"}},"body":"I looked","state":"{state}","commit":{{"oid":"{head}"}}}}]"#
         );
         std::fs::write(self.pr(number).join("reviews"), review).unwrap();
+    }
+
+    fn said_by(&self, login: &str, id: &str, body: &str) -> Value {
+        let author = json!({"login": login, "__typename": "User"});
+        let who = format!(r#""author":{author},"editor":null,"lastEditedAt":null"#);
+        self.written(id, &who);
+        let now = std::fs::read_to_string(self.state.join("now")).unwrap();
+        json!({
+            "id": id,
+            "body": body,
+            "url": format!("https://github.test/o/r/{id}"),
+            "state": "COMMENTED",
+            "createdAt": now,
+            "submittedAt": now,
+            "author": author,
+        })
+    }
+
+    pub fn list_of(&self, number: u64, file: &str) -> Vec<Value> {
+        match std::fs::read_to_string(self.pr(number).join(file)) {
+            Ok(list) => serde_json::from_str(&list).unwrap(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn adds(&self, number: u64, file: &str, one: Value) {
+        let mut list = self.list_of(number, file);
+        list.push(one);
+        std::fs::write(self.pr(number).join(file), Value::from(list).to_string()).unwrap();
+    }
+
+    pub fn comments_as(&self, login: &str, number: u64, body: &str) {
+        let nth = self.list_of(number, "comments").len();
+        let said = self.said_by(login, &format!("IC_{login}_{number}_{nth}"), body);
+        self.adds(number, "comments", said);
+    }
+
+    pub fn reviews_a_line_as(
+        &self,
+        login: &str,
+        number: u64,
+        (path, line): (&str, u64),
+        body: &str,
+    ) {
+        let nth = self.list_of(number, "threads").len();
+        let named = format!("{login}_{number}_{nth}");
+        let mut review = self.said_by(login, &format!("PRR_{named}"), "");
+        review["commit"] = json!({"oid": self.head_of(number)});
+        self.adds(number, "reviews", review);
+        let said = self.said_by(login, &format!("PRRC_{named}"), body);
+        let thread = json!({
+            "id": format!("PRRT_{named}"),
+            "isResolved": false,
+            "isOutdated": false,
+            "path": path,
+            "line": line,
+            "originalLine": line,
+            "subjectType": "LINE",
+            "comments": [said],
+        });
+        self.adds(number, "threads", thread);
+    }
+
+    pub fn goes_wrong(&self, how: GoesWrong, at_call: usize) {
+        let how = match how {
+            GoesWrong::KillsTheCaller => "kills the caller after call",
+            GoesWrong::Refuses => "refuses call",
+            GoesWrong::LosesTheAnswer => "loses the answer to call",
+        };
+        std::fs::write(self.state.join("fault"), format!("{how} {at_call}")).unwrap();
+    }
+
+    pub fn times_asked(&self) -> usize {
+        let asked = std::fs::metadata(self.state.join("known/asked"));
+        asked.map_or(0, |asked| usize::try_from(asked.len()).unwrap())
+    }
+
+    pub fn calls_that_changed_something(&self) -> Vec<usize> {
+        let changed = std::fs::read_to_string(self.state.join("known/changed")).unwrap_or_default();
+        changed.lines().map(|nth| nth.parse().unwrap()).collect()
     }
 
     pub fn holds_issues(&self) -> PathBuf {

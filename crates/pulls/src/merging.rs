@@ -3,7 +3,7 @@ use lane::{DEFAULT_GIT_LIMIT, Gh, Git, MergeAsk, MergeEnded, ToolError, UNDECIDE
 use serde::{Deserialize, Serialize};
 use wf::{Checkout, SignedDuration};
 
-use crate::branch::pull_request_meant;
+use crate::branch::one_to_merge;
 use crate::last_shown::LastShown;
 use crate::reading::{About, Commit, asked};
 use crate::rules::files::escaped;
@@ -117,7 +117,7 @@ pub fn merge(
     merging: Merging,
     number: Option<u64>,
 ) -> anyhow::Result<MergeOutcome> {
-    let number = pull_request_meant(checkout, number)?;
+    let number = one_to_merge(checkout, number)?;
     let gh = checkout.gh.asking_about(crate::NAME, [number]);
     Asked {
         checkout: *checkout,

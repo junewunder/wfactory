@@ -1,8 +1,28 @@
 use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{Answer, Refused, shows};
+
+pub const CALLS: &str = "calls";
+pub const KNOWN: &str = "known";
+pub const ASKED: &str = "known/asked";
+pub const CHANGED: &str = "known/changed";
+const IS_THE_FAKES_OWN: [&str; 2] = [CALLS, KNOWN];
+
+static A_CHANGE_WAS_MADE: AtomicBool = AtomicBool::new(false);
+
+pub fn a_change_was_made() -> bool {
+    A_CHANGE_WAS_MADE.load(Ordering::Relaxed)
+}
+
+fn is_changed(name: &str) {
+    let first = name.split('/').next().unwrap_or_default();
+    if !IS_THE_FAKES_OWN.contains(&first) {
+        A_CHANGE_WAS_MADE.store(true, Ordering::Relaxed);
+    }
+}
 
 pub struct State(pub PathBuf);
 
@@ -61,10 +81,12 @@ impl State {
     }
 
     pub fn write(&self, name: &str, text: &str) -> Answer {
+        is_changed(name);
         Ok(std::fs::write(self.at(name), text)?)
     }
 
     pub fn append(&self, name: &str, text: &str) -> Answer {
+        is_changed(name);
         let mut file = File::options()
             .append(true)
             .create(true)
@@ -75,7 +97,11 @@ impl State {
     pub fn remove(&self, name: &str) -> Answer {
         match std::fs::remove_file(self.at(name)) {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
-            _ => Ok(()),
+            Err(_) => Ok(()),
+            Ok(()) => {
+                is_changed(name);
+                Ok(())
+            }
         }
     }
 

@@ -317,6 +317,21 @@ fn after_a_push_the_old_heads_failure_and_the_sessions_own_comments_wake_nobody(
 }
 
 #[test]
+fn a_comment_this_account_answered_is_no_longer_told() {
+    let world = World::new();
+    let mut answer = comment("C_3", "ada");
+    answer["body"] = json!("<!-- wf answer: answered C_1 0 -->\nIt runs on power.");
+    says(
+        world.root(),
+        &[comment("C_1", "bob"), comment("C_2", "bob"), answer],
+    );
+    let waited = world.waits(0, HOUR);
+    let human = waited.human();
+    assert!(human.contains("C_2 by bob"), "{human}");
+    assert!(!human.contains("C_1 by bob"), "{human}");
+}
+
+#[test]
 fn two_things_between_two_looks_are_both_in_one_answer() {
     let world = World::new();
     world.after(minutes(2), |root| {

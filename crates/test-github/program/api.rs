@@ -1,5 +1,7 @@
 use crate::github::GitHub;
+use crate::graph;
 use crate::held_issues;
+use crate::json::{Json, object, text};
 use crate::pull_request::PullRequest;
 use crate::words::{Words, last_part, quoted};
 use crate::{Answer, Refused, says};
@@ -8,12 +10,15 @@ const OF_THIS_REPOSITORY: &str = "repos/{owner}/{repo}/";
 const PUSHED_BY_FORCE: &str = "activity?ref=refs/heads/main&activity_type=force_push&";
 const PUSHED_TO: &str = "activity?ref=refs/heads/";
 const ONLY_THE_LAST: &str = "&per_page=1";
+const THE_BASE_COMMIT_TOO: &str =
+    "{status, sha: .base_commit.sha, at: .base_commit.commit.committer.date}";
 const NAMED_REPOSITORY: &str = "repos/o/r/collaborators/";
 const OWN_PERMISSION: &str = "viewerPermission";
 const PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
 const FIRST_COMMENT: usize = 7000;
 const CHECKS_OF_A_COMMIT: &str = "object(oid:$commit)";
-const IN_THE_MERGE_QUEUE: &str = "isInMergeQueue";
+const IN_THE_MERGE_QUEUE: &str = "query InMergeQueue(";
+const WHO_WROTE: &str = "query Writers(";
 const MERGED_PULL_REQUESTS: &str = "query MergedPullRequests(";
 const EARLIER_LABELINGS: &str = "query IssueLabelings(";
 const ONLY_THE_VIEWER: &str = "{viewer{login __typename}}";
@@ -60,7 +65,12 @@ pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
             github.refuses_as_told_in("refuse-inline")?;
             github.shows_if_there("inline")
         }
+        ["pulls", number, "requested_reviewers"] if words.asks_to("POST") => {
+            asks_reviewers(github, number, words)
+        }
         ["pulls", number] => pull_request(github, number),
+        ["branches", ..] => says(r#"{"protected":false,"protection":{"enabled":false}}"#),
+        ["compare", ..] => compares(github, path, words),
         ["actions", "jobs", ..] => says("7"),
         ["actions", "runs", ..] if github.has("run") => github.shows("run"),
         ["actions", "runs", ..] => {
@@ -70,6 +80,53 @@ pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
             ))
         }
         _ => unknown(),
+    }
+}
+
+fn asks_reviewers(github: &GitHub, number: &str, words: &Words) -> Answer {
+    let pull_request = PullRequest::new(github, number);
+    let Json::List(mut asked) = Json::read(&pull_request.list("review_requests")?)? else {
+        return Err(not_found());
+    };
+    for login in words.fields("reviewers[]") {
+        let reviewer = object([("__typename", text("User")), ("login", text(login))]);
+        if !asked.contains(&reviewer) {
+            asked.push(reviewer);
+        }
+    }
+    pull_request.write("review_requests", &Json::List(asked).to_string())
+}
+
+fn compares(github: &GitHub, path: &str, words: &Words) -> Answer {
+    let compared = path.strip_prefix("compare/").unwrap_or(path);
+    let compared = compared.split('?').next().unwrap_or_default();
+    let (from, to) = compared.split_once("...").ok_or_else(not_found)?;
+    let [from, to] = [from, to].map(|named| format!("{named}^{{commit}}"));
+    let found = github.git_finds(&["rev-parse", &from, &to])?;
+    let found = found.ok_or_else(not_found)?;
+    let (from, to) = found.split_once('\n').ok_or_else(not_found)?;
+    let apart = format!("{from}...{to}");
+    let counted = github.git_says(&["rev-list", "--left-right", "--count", &apart])?;
+    let status = match counted.split_once('\t') {
+        Some(("0", "0")) => "identical",
+        Some(("0", _)) => "ahead",
+        Some((_, "0")) => "behind",
+        _ => "diverged",
+    };
+    match words.flag("--jq")? {
+        Some(".status") => says(status),
+        Some(THE_BASE_COMMIT_TOO) => {
+            let at = github.git_says(&["log", "-1", "--format=%cI", from])?;
+            let told = object([
+                ("status", text(status)),
+                ("sha", text(from)),
+                ("at", text(at)),
+            ]);
+            says(told.to_string())
+        }
+        other => Err(Refused::does_not_know(&format!(
+            "compare with --jq {other:?}"
+        ))),
     }
 }
 
@@ -125,7 +182,7 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
             r#"{{"data":{{"viewer":{viewer},"repository":{{"viewerPermission":"{own}"}}}}}}"#
         ));
     }
-    if asked.contains("nodes(ids") {
+    if asked.contains(WHO_WROTE) {
         let mut nodes = Vec::new();
         for id in words.fields("ids[]") {
             let who = match github.text(&format!("written/{id}"))? {
@@ -163,11 +220,14 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
     if asked.contains(CHECKS_OF_A_COMMIT) {
         return checks_of(github, words.field("commit"));
     }
-    github.shows(if asked.contains("--cache") {
-        "listing"
-    } else {
-        "fresh"
-    })
+    let told = match asked.contains("--cache") {
+        true => "listing",
+        false => "fresh",
+    };
+    match github.has(told) {
+        true => github.shows(told),
+        false => graph::answers(github, words),
+    }
 }
 
 fn merged_pull_requests(github: &GitHub, asked: &str) -> Answer {
@@ -208,6 +268,10 @@ fn merged_pull_requests(github: &GitHub, asked: &str) -> Answer {
 }
 
 fn checks_of(github: &GitHub, commit: &str) -> Answer {
+    says(rollup(github, commit)?)
+}
+
+pub fn rollup(github: &GitHub, commit: &str) -> Answer<String> {
     let told = format!("checks.{commit}");
     let mut asked = PullRequest::new(github, "");
     for pull_request in github.pull_requests()? {
@@ -215,7 +279,7 @@ fn checks_of(github: &GitHub, commit: &str) -> Answer {
             asked = pull_request;
         }
     }
-    says(asked.checks(commit)?)
+    asked.checks(commit)
 }
 
 fn comments(github: &GitHub, number: &str, words: &Words) -> Answer {

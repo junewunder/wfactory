@@ -41,7 +41,7 @@ fn open(github: &GitHub) -> Answer<Vec<String>> {
             pull_request.is_from_a_fork(),
             pull_request.head_owner()?,
             pull_request.branch()?,
-            github.text_or(&pull_request.file("base"), "main")?,
+            pull_request.base()?,
             pull_request.mergeable()?,
             pull_request.checks(&head)?,
             pull_request.review_decision()?,
@@ -65,13 +65,14 @@ fn on(github: &GitHub, branch: &str, wanted: &str) -> Answer<Vec<String>> {
             continue;
         }
         listed.push(format!(
-            r#"{{"number":{},"url":"{}","isDraft":{},"isCrossRepository":{},"headRepositoryOwner":{{"login":"{}"}},"state":"{}","baseRefName":"main","headRefOid":"{}","mergeCommit":{},"createdAt":"{}","closedAt":{}}}"#,
+            r#"{{"number":{},"url":"{}","isDraft":{},"isCrossRepository":{},"headRepositoryOwner":{{"login":"{}"}},"state":"{}","baseRefName":"{}","headRefOid":"{}","mergeCommit":{},"createdAt":"{}","closedAt":{}}}"#,
             pull_request.number,
             pull_request.url()?,
             pull_request.has("draft"),
             pull_request.is_from_a_fork(),
             pull_request.head_owner()?,
             pull_request.text("state")?,
+            pull_request.base()?,
             pull_request.head_once_merged()?,
             pull_request.merge()?,
             pull_request.created()?,
@@ -126,6 +127,9 @@ pub fn create(github: &GitHub, words: &Words) -> Answer {
         let text = words.flag(flag)?.map(|text| format!("{text}\n"));
         made.write(file, &text.unwrap_or_default())?;
     }
+    if let Some(base) = words.flag("--base")? {
+        made.write("base", &format!("{base}\n"))?;
+    }
     made.write("created", &format!("{}\n", github.now()?))?;
     if let Some(reviews) = github.bytes("reviews_on_opening")? {
         let reviews = String::from_utf8_lossy(&reviews);
@@ -139,12 +143,15 @@ pub fn create(github: &GitHub, words: &Words) -> Answer {
 
 pub fn edit(github: &GitHub, words: &Words) -> Answer {
     github.refuses_as_told_in("refuse_edit")?;
-    let body = words.flag("--body")?.unwrap_or_default();
-    let body = body.trim_end_matches('\n');
-    if body.is_empty() {
-        return Ok(());
+    let edited = named(github, words);
+    for (flag, file) in [("--body", "body"), ("--title", "title"), ("--base", "base")] {
+        let given = words.flag(flag)?.unwrap_or_default();
+        let given = given.trim_end_matches('\n');
+        if !given.is_empty() {
+            edited.write(file, &format!("{given}\n"))?;
+        }
     }
-    named(github, words).write("body", &format!("{body}\n"))
+    Ok(())
 }
 
 pub fn comment(github: &GitHub, words: &Words) -> Answer {
@@ -193,8 +200,8 @@ pub fn view(github: &GitHub, words: &Words) -> Answer {
         pull_request.head_owner()?,
         quoted(&pull_request.text("title")?),
         quoted(&pull_request.text("body")?),
-        github.text_or(&pull_request.file("base"), "main")?,
-        github.text_or(&pull_request.file("author"), "keeper")?,
+        pull_request.base()?,
+        pull_request.author()?,
     ))
 }
 
@@ -240,7 +247,7 @@ pub fn merge(github: &GitHub, words: &Words) -> Answer {
             "X Pull request #{number} is not mergeable: the merge commit cannot be cleanly created."
         )));
     }
-    if !["", "APPROVED"].contains(&pull_request.review_decision()?.as_str()) {
+    if !pull_request.is_reviewed_enough()? {
         return Err(Refused::because(format!(
             "X Pull request #{number} is not mergeable: the base branch policy prohibits the merge."
         )));

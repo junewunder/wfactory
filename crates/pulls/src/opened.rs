@@ -533,10 +533,15 @@ pub fn open(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<Opened> {
             with_new_texts(checkout, draft, title, &rules, existing)?
         }
     };
+    let was_draft = already.as_ref().is_some_and(|open| open.is_draft);
+    let body = match was_draft && !draft.ready {
+        true => body,
+        false => lane::without_the_claim(&body),
+    };
     let closes = closed_by(&body, &rules.repository);
     notes.extend(not_closed_by_github(&rules, &closes));
     head.push(root, &here.commit)?;
-    let (number, url, was_draft) = match &already {
+    let (number, url) = match &already {
         Some(open) => {
             let number = open.number.to_string();
             let mut args = vec!["pr", "edit", &number, "--body", &body];
@@ -552,7 +557,7 @@ pub fn open(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<Opened> {
             if title.as_ref().is_some_and(|title| *title != open.title) {
                 notes.push(String::from("it had another title before"));
             }
-            (open.number, open.url.clone(), open.is_draft)
+            (open.number, open.url.clone())
         }
         None => {
             let from = head.named_for(&rules.repository);
@@ -578,7 +583,7 @@ pub fn open(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<Opened> {
                     one_line(&said)
                 )
             })?;
-            (number, url.to_owned(), false)
+            (number, url.to_owned())
         }
     };
     if was_draft && draft.ready {

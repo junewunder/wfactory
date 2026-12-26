@@ -16,7 +16,7 @@ pub const NUMBER: &str =
 pub const DEFAULT_REMOTE: &str = "origin";
 const OF_BRANCH: &str = "query=query PullRequestsOfBranch($owner:String!,$name:String!,$headOwner:String!,$headName:String!,$branch:String!,$state:PullRequestState!,$found:String){\
     head:repository(owner:$headOwner,name:$headName){nameWithOwner} \
-    repository(owner:$owner,name:$name){pullRequests(headRefName:$branch,states:[$state],first:100,after:$found){totalCount pageInfo{hasNextPage endCursor} nodes{number baseRefName headRepository{nameWithOwner}}}}}";
+    repository(owner:$owner,name:$name){pullRequests(headRefName:$branch,states:[$state],first:100,after:$found){totalCount pageInfo{hasNextPage endCursor} nodes{number baseRefName headRefOid headRepository{nameWithOwner}}}}}";
 
 const OF_NUMBER: &str = "query=query BaseOfPullRequest($owner:String!,$name:String!,$number:Int!){\
     repository(owner:$owner,name:$name){pullRequest(number:$number){number baseRefName headRepository{nameWithOwner}}}}";
@@ -47,6 +47,7 @@ struct Named {
 struct Found {
     number: u64,
     base_ref_name: Option<String>,
+    head_ref_oid: Option<String>,
     head_repository: Option<Named>,
 }
 
@@ -271,6 +272,25 @@ pub fn merged_one_meant(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow:
     number.map_or_else(|| pull_request_of_the_branch(checkout, Which::Merged), Ok)
 }
 
+pub fn one_to_merge(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<u64> {
+    let root = checkout.root;
+    let by_its_branch = match (number, branch_here(root)?) {
+        (None, Some(branch)) if checked_out_by_number(root, &branch)?.is_none() => branch,
+        _ => return pull_request_meant(checkout, number),
+    };
+    let open = ones_from(checkout, Which::Open, &by_its_branch)
+        .context("give the pull request's number")?;
+    if open.found.is_empty() && open.cut.is_none() {
+        let commit = git(root, &["rev-parse", "HEAD"])?;
+        let merged = ones_from(checkout, Which::Merged, &by_its_branch)?;
+        let ended_here = |one: &&Found| commit.is_some() && one.head_ref_oid == commit;
+        if let Some(one) = merged.found.iter().find(ended_here) {
+            return Ok(one.number);
+        }
+    }
+    the_only(open, Which::Open, &by_its_branch)
+}
+
 fn pull_request_of_the_branch(checkout: &Checkout<'_>, which: Which) -> anyhow::Result<u64> {
     let root = checkout.root;
     let branch = branch_here(root)?
@@ -278,8 +298,12 @@ fn pull_request_of_the_branch(checkout: &Checkout<'_>, which: Which) -> anyhow::
     if let Some(number) = checked_out_by_number(root, &branch)? {
         return Ok(number);
     }
-    let ComingFrom { found, of, cut } =
-        ones_from(checkout, which, &branch).context("give the pull request's number")?;
+    let coming = ones_from(checkout, which, &branch).context("give the pull request's number")?;
+    the_only(coming, which, &branch)
+}
+
+fn the_only(coming: ComingFrom, which: Which, branch: &str) -> anyhow::Result<u64> {
+    let ComingFrom { found, of, cut } = coming;
     let word = which.word();
     let or_else = match which {
         Which::Open => "open one, or ",
