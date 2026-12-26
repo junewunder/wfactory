@@ -12,6 +12,8 @@ use crate::work::without_dots;
 
 const WORKTREES_OF_CLAUDE_CODE: &str = ".claude/worktrees";
 const OF_GIT: &str = ".git";
+const THE_TOP_FOLDER: &str = "the top folder";
+const FOLDERS_OF_A_PLACE: usize = 2;
 const A_JOB: &str = "job ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -103,6 +105,49 @@ fn part_of(file: &Path) -> String {
         (Some(top), Some(_)) => format!("{}/**/{kind}", top.as_os_str().to_string_lossy()),
         _ => kind,
     }
+}
+
+fn place_of(file: &Path) -> String {
+    let folders: Vec<_> = file
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .take(FOLDERS_OF_A_PLACE)
+        .map(|folder| folder.as_os_str().to_string_lossy())
+        .collect();
+    match folders.as_slice() {
+        [] => THE_TOP_FOLDER.to_owned(),
+        folders => folders.join("/"),
+    }
+}
+
+pub fn place_of_most_edits(
+    evidence: &Evidence,
+    named: &NamedChecks,
+    checkouts: &Checkouts,
+) -> Option<String> {
+    let checkouts = checkouts.with_the_one_it_started_in(evidence.folders.first());
+    let written_by_commands = evidence.used.iter().flat_map(|used| match used {
+        Used::ByACommand {
+            command, folder, ..
+        } => {
+            let written = files_written_around(command, folder, |ran| named.name(ran));
+            [written.before.named, written.after.named].concat()
+        }
+        Used::Read { .. } => Vec::new(),
+    });
+    let edited = evidence.edited.iter().map(|edited| edited.file.clone());
+    let mut edits: BTreeMap<String, usize> = BTreeMap::new();
+    for file in edited.chain(written_by_commands) {
+        if let Some(inside) = checkouts.inside(&without_dots(&file)) {
+            *edits.entry(place_of(inside)).or_default() += 1;
+        }
+    }
+    let most = edits.values().copied().max()?;
+    edits
+        .into_iter()
+        .find(|(_, count)| *count == most)
+        .map(|(place, _)| place)
 }
 
 impl Check {

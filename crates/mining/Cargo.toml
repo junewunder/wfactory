@@ -19,6 +19,7 @@ lane.workspace = true
 logdb.workspace = true
 machines.workspace = true
 os.workspace = true
+recaps.workspace = true
 regex.workspace = true
 repo-checks.workspace = true
 rusqlite.workspace = true
@@ -36,7 +37,6 @@ wf.workspace = true
 [dev-dependencies]
 follow-ups.workspace = true
 guides.workspace = true
-recaps.workspace = true
 together.workspace = true
 proc-macro2.workspace = true
 same-features.workspace = true

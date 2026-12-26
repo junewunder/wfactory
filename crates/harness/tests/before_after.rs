@@ -1,0 +1,443 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use support::{answers, git, make_an_empty_state, succeeds, wfactory};
+use wf::{Value, json};
+
+const GUIDE: &str = "guides/greet.md";
+const LINTS: &str = "clippy.toml";
+const CHECK: &str = "cargo xtask check";
+const SLEEPS: &str = "sleep 60; wfactory job show 7";
+const UNCHECKED: &str = "unchecked-last-edits";
+const SLEEP_POLL: &str = "detour:sleep-poll";
+
+#[derive(Clone, Copy)]
+struct Lane {
+    model: &'static str,
+    version: &'static str,
+    checks: bool,
+    reads: usize,
+    tokens: u64,
+    sleeps: bool,
+    has_a_transcript: bool,
+}
+
+const USUAL: Lane = Lane {
+    model: "model-a",
+    version: "1.0.0",
+    checks: false,
+    reads: 1,
+    tokens: 100,
+    sleeps: false,
+    has_a_transcript: true,
+};
+
+struct Checkout {
+    dir: tempfile::TempDir,
+    config: tempfile::TempDir,
+    before: String,
+    after: String,
+    lanes: Vec<(String, Lane)>,
+}
+
+impl Checkout {
+    fn new() -> Checkout {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join(".gitignore"), "/.wf\n").unwrap();
+        make_an_empty_state(&root.join(".wf"));
+        let before = lands(&root, "2026-01-01", LINTS, "");
+        let after = lands(&root, "2026-01-10", GUIDE, "Greet everyone.");
+        Checkout {
+            dir,
+            config: tempfile::tempdir().unwrap(),
+            before,
+            after,
+            lanes: Vec::new(),
+        }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.dir.path().canonicalize().unwrap()
+    }
+
+    fn state(&self) -> PathBuf {
+        self.root().join(".wf")
+    }
+
+    fn ran_before(mut self, count: usize, lane: Lane) -> Checkout {
+        let commit = self.before.clone();
+        self.lanes
+            .extend((0..count).map(|_| (commit.clone(), lane)));
+        self
+    }
+
+    fn ran_with_it(mut self, count: usize, lane: Lane) -> Checkout {
+        let commit = self.after.clone();
+        self.lanes
+            .extend((0..count).map(|_| (commit.clone(), lane)));
+        self
+    }
+
+    fn logged(self) -> Checkout {
+        let (layer, guard) = logdb::open(
+            &wf::log_path(&self.state()),
+            String::from("fixture"),
+            |error| panic!("{error}"),
+        )
+        .unwrap();
+        test_log::captured_by(layer, || {
+            for (n, (commit, lane)) in (1i64..).zip(&self.lanes) {
+                self.log_a_session(n, commit, lane);
+            }
+        });
+        drop(guard);
+        self
+    }
+
+    fn log_a_session(&self, unit: i64, commit: &str, lane: &Lane) {
+        let session = format!("session-{unit:03}");
+        let work_tree = lane::work_tree(&self.state(), wf::UnitId(unit), 1);
+        let job = 100 + unit;
+        tracing::info!(
+            name: "worker.selected",
+            unit, attempt = 1, effect = unit, job, session, provider = "claude",
+            commit, uncommitted_files = "[]", "worker.selected"
+        );
+        let command = if lane.sleeps { SLEEPS } else { "ls" };
+        lane::log_session_ended(&lane::SessionEnded {
+            unit: wf::UnitId(unit),
+            attempt: 1,
+            effect: unit,
+            job: jobs::JobId(job),
+            workspace: &work_tree,
+            submit_command: &[],
+            said: &lane::Said::Cant {
+                why: String::from("no greeting fits"),
+                session: serde_json::from_value(json!({"id": session})).unwrap(),
+            },
+            transcript: &lane::Transcript {
+                provider: String::from("claude"),
+                reported_model: Some(lane.model.to_owned()),
+                tools: vec![lane::ToolCall {
+                    name: String::from("Bash"),
+                    input: command.to_owned(),
+                    ..lane::ToolCall::default()
+                }],
+                ..lane::Transcript::default()
+            },
+        });
+        if lane.has_a_transcript {
+            let folder = self
+                .config
+                .path()
+                .join(lane::PROJECTS_DIR)
+                .join(lane::project_dir_name(&work_tree));
+            std::fs::create_dir_all(&folder).unwrap();
+            let text = transcript(&session, &work_tree, lane);
+            std::fs::write(folder.join(format!("{session}.jsonl")), text).unwrap();
+        }
+    }
+
+    fn facts(&self, args: &[&str]) -> Command {
+        let mut command = wfactory(self.dir.path());
+        command
+            .arg("facts")
+            .args(args)
+            .current_dir(self.dir.path())
+            .env(lane::CONFIG_DIR_VAR, self.config.path());
+        command
+    }
+
+    fn compared(&self, measures: &[&str], how: &[&str]) -> Command {
+        let mut args = vec!["before-after", GUIDE, "--since", "36500d"];
+        args.extend(measures.iter().flat_map(|measure| ["--measure", measure]));
+        args.extend(how);
+        self.facts(&args)
+    }
+
+    fn report(&self, measures: &[&str]) -> Value {
+        answers(self.compared(measures, &["--json"]))
+    }
+
+    fn words(&self, measures: &[&str]) -> String {
+        String::from_utf8(succeeds(self.compared(measures, &[])).stdout).unwrap()
+    }
+}
+
+fn lands(root: &Path, day: &str, file: &str, text: &str) -> String {
+    let path = root.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    git(root, &["add", "--all"]);
+    let mut commit = Command::new("git");
+    commit
+        .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+        .args(["-c", "commit.gpgsign=false", "commit", "-q", "-m", "land"])
+        .env("GIT_COMMITTER_DATE", format!("{day}T12:00:00Z"))
+        .current_dir(root);
+    succeeds(commit);
+    git(root, &["rev-parse", "HEAD"])
+}
+
+fn transcript(session: &str, work_tree: &Path, lane: &Lane) -> String {
+    let read = ("Read", json!({"file_path": work_tree.join("src/a.rs")}));
+    let edit = json!({
+        "file_path": work_tree.join("src/a.rs"), "old_string": "a", "new_string": "b"
+    });
+    let mut calls = vec![read; lane.reads];
+    calls.push(("Edit", edit));
+    if lane.checks {
+        calls.push(("Bash", json!({"command": CHECK})));
+    }
+    let mut lines = vec![json!({"type": "user", "message": {"content": "greet"}})];
+    for (n, (tool, input)) in calls.iter().enumerate() {
+        let id = format!("c{n}");
+        lines.push(json!({"type": "assistant", "message": {
+            "id": format!("r{n}"), "model": lane.model, "stop_reason": "tool_use",
+            "usage": {"input_tokens": 0, "output_tokens": 0},
+            "content": [{"type": "tool_use", "id": id, "name": tool, "input": input}]
+        }}));
+        lines.push(json!({
+            "type": "user",
+            "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id, "is_error": false, "content": "fine"}
+            ]},
+            "toolUseResult": {"stdout": "fine", "stderr": "", "interrupted": false}
+        }));
+    }
+    lines.push(json!({"type": "assistant", "message": {
+        "id": "last", "model": lane.model, "stop_reason": "end_turn",
+        "usage": {"input_tokens": lane.tokens, "output_tokens": 1},
+        "content": [{"type": "text", "text": "Done."}]
+    }}));
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(n, mut line)| {
+            line["uuid"] = json!(format!("line-{n}"));
+            line["sessionId"] = json!(session);
+            line["version"] = json!(lane.version);
+            line["cwd"] = json!(work_tree);
+            line["entrypoint"] = json!("sdk-cli");
+            line["timestamp"] = json!(format!("2026-01-10T00:{:02}:{:02}Z", n / 60, n % 60));
+            format!("{line}\n")
+        })
+        .collect()
+}
+
+fn verdict(report: &Value) -> Value {
+    report["looked"][0]["verdict"].clone()
+}
+
+#[test]
+fn a_gain_on_the_day_the_model_changed_too_cannot_be_told_from_the_models() {
+    let checkout = Checkout::new()
+        .ran_before(12, USUAL)
+        .ran_with_it(
+            12,
+            Lane {
+                model: "model-b",
+                checks: true,
+                ..USUAL
+            },
+        )
+        .logged();
+    let words = checkout.words(&[UNCHECKED]);
+    for said in [
+        "verdict: cannot tell: the model changed too\n",
+        "before: 12 of 12 sessions (100%)",
+        "with it: 0 of 12 sessions (0%)",
+        "model by sessions: before model-a (12); with it model-b (12)",
+    ] {
+        assert!(
+            format!("{words}\n").contains(said),
+            "{said:?} is not in: {words}"
+        );
+    }
+    let report = checkout.report(&[UNCHECKED]);
+    assert_eq!(
+        verdict(&report),
+        json!({"cannot_tell": {"reason": "changed_too", "what": ["model"]}})
+    );
+}
+
+#[test]
+fn both_models_on_both_sides_are_compared_within_each_model() {
+    let other = Lane {
+        model: "model-b",
+        ..USUAL
+    };
+    let checked = |lane| Lane {
+        checks: true,
+        ..lane
+    };
+    let checkout = Checkout::new()
+        .ran_before(6, USUAL)
+        .ran_before(6, other)
+        .ran_with_it(6, checked(USUAL))
+        .ran_with_it(6, checked(other))
+        .logged();
+    let report = checkout.report(&[UNCHECKED]);
+    assert_eq!(verdict(&report), json!("better"), "{report}");
+    let looked = &report["looked"][0];
+    assert_eq!(looked["compared_within_each"], json!(["model"]));
+    let models: Vec<&Value> = looked["alike"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|alike| &alike["what"]["model"])
+        .collect();
+    assert_eq!(models, ["model-a", "model-b"]);
+}
+
+#[test]
+fn a_difference_within_chance_gives_the_sessions_that_would_show_it() {
+    let checked = Lane {
+        checks: true,
+        ..USUAL
+    };
+    let checkout = Checkout::new()
+        .ran_before(6, USUAL)
+        .ran_before(4, checked)
+        .ran_with_it(5, USUAL)
+        .ran_with_it(5, checked)
+        .logged();
+    let report = checkout.report(&[UNCHECKED]);
+    assert_eq!(verdict(&report), json!("no_clear_difference"), "{report}");
+    let needed = &report["looked"][0]["sessions_that_would_show_it"];
+    assert!(needed.as_u64().unwrap() > 100, "{needed}");
+    let words = checkout.words(&[UNCHECKED]);
+    assert!(
+        words.contains(&format!("no clear difference: about {needed} sessions")),
+        "{words}"
+    );
+}
+
+#[test]
+fn every_measure_looked_at_for_the_change_is_counted_those_of_earlier_runs_too() {
+    let quicker = Lane {
+        reads: 2,
+        tokens: 900,
+        ..USUAL
+    };
+    let checkout = Checkout::new()
+        .ran_before(9, Lane { reads: 5, ..USUAL })
+        .ran_with_it(9, quicker)
+        .logged();
+    let report = checkout.report(&["calls-before-first-edit", "tokens"]);
+    assert_eq!(report["measures_looked_at"], 2);
+    let looked: Vec<(&Value, &Value, &Value, &Value)> = report["looked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|looked| {
+            let value = |side: &str| &looked[side]["value"];
+            (
+                &looked["measure"],
+                &looked["verdict"],
+                value("before"),
+                value("after"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        looked,
+        [
+            (
+                &json!("calls-before-first-edit"),
+                &json!("better"),
+                &json!(5.0),
+                &json!(2.0)
+            ),
+            (
+                &json!("tokens"),
+                &json!("worse"),
+                &json!(101.0),
+                &json!(901.0)
+            ),
+        ]
+    );
+    let words = checkout.words(&[UNCHECKED, "tokens"]);
+    assert!(
+        words.contains("measures looked at for this change, in all: 3, of them 2 now"),
+        "{words}"
+    );
+}
+
+#[test]
+fn a_friction_is_compared_and_sessions_with_unknown_facts_are_counted_with_the_reason() {
+    let sleeps = Lane {
+        sleeps: true,
+        ..USUAL
+    };
+    let gone = Lane {
+        has_a_transcript: false,
+        ..USUAL
+    };
+    let checkout = Checkout::new()
+        .ran_before(10, sleeps)
+        .ran_with_it(10, USUAL)
+        .ran_with_it(2, gone)
+        .logged();
+    let opened = checkout
+        .config
+        .path()
+        .join(lane::PROJECTS_DIR)
+        .join(lane::project_dir_name(&checkout.root()));
+    std::fs::create_dir_all(&opened).unwrap();
+    std::fs::write(
+        opened.join("opened.jsonl"),
+        transcript("opened", &checkout.root(), &USUAL),
+    )
+    .unwrap();
+    let report = checkout.report(&[SLEEP_POLL, "tokens"]);
+    assert_eq!(verdict(&report), json!("better"), "{report}");
+    assert_eq!(
+        (
+            &report["sessions"],
+            &report["sessions_before"],
+            &report["sessions_after"]
+        ),
+        (&json!(23), &json!(10), &json!(12))
+    );
+    assert_eq!(
+        report["on_neither_side"],
+        json!({"its harness is unknown: nothing recorded the commit it started at": 1})
+    );
+    assert_eq!(
+        report["looked"][1]["not_counted"],
+        json!([{
+            "why": "its transcript is gone or in a folder not given", "before": 0, "after": 2
+        }])
+    );
+}
+
+#[test]
+fn a_piece_that_is_not_there_or_a_measure_that_is_none_says_what_to_give() {
+    let checkout = Checkout::new();
+    for (args, said) in [
+        (["guides/great.md", "tokens"], GUIDE),
+        ([GUIDE, "speed"], "unchecked-last-edits"),
+    ] {
+        let output = checkout
+            .facts(&[
+                "before-after",
+                args[0],
+                "--since",
+                "36500d",
+                "--measure",
+                args[1],
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let words = String::from_utf8(output.stderr).unwrap();
+        assert!(words.contains(said), "{said:?} is not in: {words}");
+    }
+}

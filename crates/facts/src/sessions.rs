@@ -20,14 +20,15 @@ use crate::by_session::Folder;
 use crate::check::NamedChecks;
 use crate::codex;
 use crate::facts::{DerivedAs, Facts};
-use crate::harness::{Checkout, Harness, History, Parts};
+use crate::harness::{Around, Checkout, Harness, History, Parts};
 use crate::kept::Keeping;
 use crate::kept_facts::{KeptFacts, bring_up_to_date, is_gone};
 use crate::logged::Log;
 use crate::past::Of;
 use crate::read;
 use crate::time::{SessionTime, Timing};
-use crate::tip::tip_of_the_default_branch;
+use crate::tip::{Tip, tip_of_the_default_branch};
+use crate::worked::Worked;
 
 const SUBAGENTS_DIR: &str = "subagents";
 pub(crate) const SUBAGENTS_FILE_PREFIX: &str = "agent-";
@@ -188,21 +189,61 @@ impl Sessions {
         hand: &Hand<'_, ()>,
         since: Timestamp,
     ) -> anyhow::Result<History> {
-        let checkout = self
-            .checkout
-            .as_ref()
-            .context("ask these sessions for their harness with with_harness first")?;
+        let (checkout, tip) = self.landed_on(hand)?;
         let seen = self.since(Some(since))?;
         let met: Vec<&Harness> = seen
             .sessions
             .iter()
             .filter_map(|facts| facts.harness.as_ref())
             .collect();
-        let tip = tip_of_the_default_branch(hand, |args| checkout.git(args))?;
         Ok(History {
             sessions_derived_another_way: seen.derived_another_way,
             ..History::of(checkout, (&tip.reference, tip.shown_as), since, &met)?
         })
+    }
+
+    fn landed_on(&self, hand: &Hand<'_, ()>) -> anyhow::Result<(&Checkout, Tip)> {
+        let checkout = self
+            .checkout
+            .as_ref()
+            .context("ask these sessions for their harness with with_harness first")?;
+        let tip = tip_of_the_default_branch(hand, |args| checkout.git(args))?;
+        Ok((checkout, tip))
+    }
+
+    pub fn around(
+        &self,
+        hand: &Hand<'_, ()>,
+        since: Timestamp,
+        piece: &str,
+    ) -> anyhow::Result<Around> {
+        let (checkout, tip) = self.landed_on(hand)?;
+        let seen = self.since(Some(since))?;
+        let tip = (tip.reference.as_str(), tip.shown_as);
+        Ok(Around {
+            sessions_derived_another_way: seen.derived_another_way,
+            ..Around::of(checkout, tip, since, piece, seen.sessions)?
+        })
+    }
+
+    pub fn worked(&self, sessions: &BTreeSet<&str>) -> anyhow::Result<BTreeMap<String, Worked>> {
+        let mut worked = BTreeMap::new();
+        for found in self.transcripts_of(sessions)? {
+            worked.insert(found.session.clone(), Worked::in_transcripts(&found)?);
+        }
+        for session in sessions {
+            if !worked.contains_key(*session)
+                && let Some(history) = self.codex_histories.get(*session)
+            {
+                let read = Worked::in_codex_history(&history.path)?;
+                worked.insert((*session).to_owned(), read);
+            }
+        }
+        Ok(worked)
+    }
+
+    pub fn session_of_job(&self, job: i64) -> Option<&str> {
+        self.log.session_of_job(job)
     }
 
     fn met(&self, facts: &mut Facts, folder: Option<&Path>) -> anyhow::Result<()> {
