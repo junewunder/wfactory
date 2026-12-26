@@ -134,6 +134,7 @@ mod tests {
     use crate::check::Judged;
     use crate::check_wait::SharedRun;
     use crate::finished_check::{FinishedCheck, Reuse};
+    use crate::how_it_goes::of_a_first_run;
     use crate::owner_check::{EarlierRun, OwnerCheckRun};
     use crate::ready_first::{NotReady, WhatToDo};
     use crate::session_build::WrittenBy;
@@ -254,6 +255,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: String::new(),
+                goes: of_a_first_run(),
             },
             CheckRun::WaitingForRoom {
                 check: check(),
@@ -273,6 +275,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: String::new(),
+                goes: of_a_first_run(),
             },
             CheckRun::WaitingForBuild {
                 check: check(),
@@ -328,6 +331,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: String::new(),
+                goes: of_a_first_run(),
                 shared: None,
             },
             OwnerCheckRun::Running {
@@ -339,6 +343,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: String::new(),
+                goes: of_a_first_run(),
                 shared: Some(shared()),
             },
             OwnerCheckRun::WaitingForRoom {
@@ -402,6 +407,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: printed(),
+                goes: of_a_first_run(),
             }
             .in_words(),
             OwnerCheckRun::Running {
@@ -413,6 +419,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: printed(),
+                goes: of_a_first_run(),
                 shared: Some(shared()),
             }
             .in_words(),

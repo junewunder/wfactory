@@ -283,8 +283,9 @@ impl OwnerScope {
         runner: &mut CheckRunner<'_>,
         name: &str,
         wait_for_room: SignedDuration,
+        unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
-        self.start_job_with(runner, name, &[], wait_for_room)
+        self.start_job_with(runner, name, &[], wait_for_room, unanswered)
     }
 
     pub fn start_job_with(
@@ -293,6 +294,7 @@ impl OwnerScope {
         name: &str,
         more_args: &[String],
         wait_for_room: SignedDuration,
+        unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
         let Some((offered, run)) = self
             .may_start
@@ -311,15 +313,12 @@ impl OwnerScope {
         let now = runner.clock.now();
         let earlier = self.earlier_runs((runner.store, runner.os), now, offered, &run)?;
         if let Some(job) = earlier.live {
-            return Ok(JobStart::Started {
-                name: run.name,
-                job,
-                already_running: true,
-            });
+            let job = jobs::load_job(runner.store.sql()?, job)?;
+            return JobStart::of_running(runner, run.name, &job, unanswered);
         }
         let budget = Budget::start(runner.clock, wait_for_room);
         let launched = self.begin(runner, (offered, name), &run, earlier.last_run + 1, budget)?;
-        Ok(JobStart::of_launch(run.name, launched))
+        JobStart::of_launch(runner, run.name, launched)
     }
 
     pub(crate) fn earlier_runs(

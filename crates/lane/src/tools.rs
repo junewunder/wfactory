@@ -21,6 +21,7 @@ use crate::entries::take_entries;
 use crate::files_here::{a_commit_can_hold, files_as_they_stand};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::git::Git;
+use crate::how_it_goes::{HowItGoes, LastLook};
 use crate::keyed::{
     Keyed, KeyedPlace, Unreplaced, Walls, checkouts_of, remove_place_tree, sandbox_of, writes_into,
 };
@@ -340,6 +341,7 @@ pub fn no_room_within(patience: SignedDuration) -> String {
 pub struct Unanswered {
     open: BTreeSet<JobId>,
     pub(crate) ran: BTreeMap<JobId, Stopwatch>,
+    pub(crate) looks: BTreeMap<JobId, LastLook>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -398,6 +400,7 @@ pub enum CheckRun {
         time_limit: SignedDuration,
         output: PathBuf,
         output_tail: String,
+        goes: Box<HowItGoes>,
     },
     WaitingForRoom {
         check: String,
@@ -417,6 +420,7 @@ pub enum CheckRun {
         time_limit: SignedDuration,
         output: PathBuf,
         output_tail: String,
+        goes: Box<HowItGoes>,
     },
     WaitingForBuild {
         check: String,
@@ -449,10 +453,12 @@ impl CheckRun {
                 job,
                 output,
                 output_tail,
+                goes,
             } => format!(
-                "the check {check} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. Its output so far ends:\n{output_tail}",
+                "the check {check} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} Its output so far ends:\n{output_tail}",
                 whole_seconds(*ran),
-                output.display()
+                output.display(),
+                goes.in_words()
             ),
             CheckRun::WaitingForRoom { check, no_room } => format!(
                 "the check {check} has not started: {no_room}. Call run_check with the same check to keep waiting. A check that is also in the gate is run there after you submit, where waiting costs this session nothing."
@@ -470,10 +476,12 @@ impl CheckRun {
                 job,
                 output,
                 output_tail,
+                goes,
             } => format!(
-                "the check {check} has not started: the build {build} it uses is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for the build {build}; do not poll it with sleep in Bash. Full output for job {job} is in {}. Its output so far ends:\n{output_tail}",
+                "the check {check} has not started: the build {build} it uses is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for the build {build}; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} Its output so far ends:\n{output_tail}",
                 whole_seconds(*ran),
-                output.display()
+                output.display(),
+                goes.in_words()
             ),
             CheckRun::WaitingForBuild { check, build, by } => format!(
                 "the check {check} has not started: the build {build} it uses is being built by {by} for another step, and one key is built once. Call run_check with the same check to keep waiting."
@@ -628,7 +636,7 @@ impl SessionScope {
                         unanswered,
                     ));
                 }
-                let placed = match self.builds_for(runner, check, budget)? {
+                let placed = match self.builds_for(runner, check, budget, unanswered)? {
                     Ready::Placed(placed) => placed,
                     Ready::Answer(answer) => return Ok(self.answered(*answer, unanswered)),
                 };
@@ -1036,7 +1044,7 @@ fn follow(
 }
 
 fn running(
-    runner: &CheckRunner<'_>,
+    runner: &mut CheckRunner<'_>,
     check: &RunCheck,
     job: &Job,
     unanswered: &mut Unanswered,
@@ -1055,6 +1063,7 @@ fn running(
         time_limit: check.time_limit,
         output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
+        goes: Box::new(HowItGoes::look(runner, job, unanswered)?),
     })
 }
 

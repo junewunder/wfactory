@@ -5,7 +5,7 @@ mod support;
 use std::collections::BTreeMap;
 
 use jiff::SignedDuration;
-use lane::{CheckRunner, JobStart, OwnerScope, Run, StoppedOrLeft};
+use lane::{Began, CheckRunner, JobStart, OwnerScope, Run, StoppedOrLeft};
 use machines::Machine;
 use os::Observed;
 use support::owner_session::{
@@ -57,14 +57,15 @@ fn with_runner<T>(harness: &Harness, work: impl FnOnce(&mut CheckRunner<'_>) -> 
 fn start(harness: &Harness, scope: &OwnerScope) -> (jobs::JobId, bool) {
     match with_runner(harness, |runner| {
         scope
-            .start_job(runner, "serve", SignedDuration::ZERO)
+            .start_job(
+                runner,
+                "serve",
+                SignedDuration::ZERO,
+                &mut lane::Unanswered::new(),
+            )
             .unwrap()
     }) {
-        JobStart::Started {
-            job,
-            already_running,
-            ..
-        } => (job, already_running),
+        JobStart::Started { job, began, .. } => (job, matches!(began, Began::Before { .. })),
         other => panic!("{other:?}"),
     }
 }
@@ -99,7 +100,9 @@ fn start_job_refuses_low_disk_even_without_a_memory_need_or_slot() {
     }));
     for budget in [SignedDuration::ZERO, lane::DEFAULT_CHECK_WAIT] {
         let refused = with_runner(&harness, |runner| {
-            scope.start_job(runner, "serve", budget).unwrap_err()
+            scope
+                .start_job(runner, "serve", budget, &mut lane::Unanswered::new())
+                .unwrap_err()
         });
         let words = refused.to_string();
         assert!(
@@ -239,7 +242,12 @@ fn a_job_taken_over_is_matched_to_its_own_offer_when_two_offers_share_a_command(
     let first = scope(&offers);
     let long = with_runner(&harness, |runner| {
         first
-            .start_job(runner, "serve long", SignedDuration::ZERO)
+            .start_job(
+                runner,
+                "serve long",
+                SignedDuration::ZERO,
+                &mut lane::Unanswered::new(),
+            )
             .unwrap()
             .job()
             .unwrap()
@@ -247,14 +255,15 @@ fn a_job_taken_over_is_matched_to_its_own_offer_when_two_offers_share_a_command(
     let replaced = scope(&offers);
     let started = |name: &str| match with_runner(&harness, |runner| {
         replaced
-            .start_job(runner, name, SignedDuration::ZERO)
+            .start_job(
+                runner,
+                name,
+                SignedDuration::ZERO,
+                &mut lane::Unanswered::new(),
+            )
             .unwrap()
     }) {
-        JobStart::Started {
-            job,
-            already_running,
-            ..
-        } => (job, already_running),
+        JobStart::Started { job, began, .. } => (job, matches!(began, Began::Before { .. })),
         other => panic!("{other:?}"),
     };
     assert_eq!(started("serve long"), (long, true));
@@ -278,7 +287,13 @@ fn a_job_on_a_target_is_known_by_the_server_that_takes_it_over_and_another_targe
     let start_on = |scope: &OwnerScope, target: &str| {
         with_runner(&harness, |runner| {
             scope
-                .start_job_with(runner, "serve", &[target.to_owned()], SignedDuration::ZERO)
+                .start_job_with(
+                    runner,
+                    "serve",
+                    &[target.to_owned()],
+                    SignedDuration::ZERO,
+                    &mut lane::Unanswered::new(),
+                )
                 .unwrap()
         })
     };
@@ -289,13 +304,10 @@ fn a_job_on_a_target_is_known_by_the_server_that_takes_it_over_and_another_targe
     assert_eq!(logged[0]["run"], "serve", "the log leaves the target out");
     assert_eq!(logged[0]["span.job_name"], "serve");
     let replaced = server(&harness, true);
-    assert_eq!(
-        start_on(&replaced, "docs"),
-        JobStart::Started {
-            name: String::from("serve docs"),
-            job: docs,
-            already_running: true,
-        }
+    let again = start_on(&replaced, "docs");
+    assert!(
+        matches!(&again, JobStart::Started { name, job, began: Began::Before { .. } } if name == "serve docs" && *job == docs),
+        "{again:?}"
     );
     assert_ne!(start_on(&replaced, "site").job(), Some(docs));
     assert!(reaches(&harness, &replaced, docs));
@@ -316,7 +328,12 @@ fn an_owners_launch_the_service_manager_never_answered_is_not_called_started_and
     let (unanswered, log) = support::captured(|| {
         with_runner(&harness, |runner| {
             scope
-                .start_job(runner, "serve", SignedDuration::ZERO)
+                .start_job(
+                    runner,
+                    "serve",
+                    SignedDuration::ZERO,
+                    &mut lane::Unanswered::new(),
+                )
                 .unwrap()
         })
     });

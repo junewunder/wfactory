@@ -485,6 +485,7 @@ fn one_offered_job_runs_on_two_targets_at_once_and_on_the_same_target_once() {
                 "build",
                 &[target.to_owned()],
                 SignedDuration::ZERO,
+                &mut lane::Unanswered::new(),
             )
             .unwrap()
     };
@@ -499,13 +500,10 @@ fn one_offered_job_runs_on_two_targets_at_once_and_on_the_same_target_once() {
         assert_eq!(started["span.job_name"], "build");
     }
     assert_ne!(one, two);
-    assert_eq!(
-        start("one"),
-        lane::JobStart::Started {
-            name: String::from("build one"),
-            job: one,
-            already_running: true,
-        }
+    let again = start("one");
+    assert!(
+        matches!(&again, lane::JobStart::Started { name, job, began: lane::Began::Before { .. } } if name == "build one" && *job == one),
+        "{again:?}"
     );
     let now = scope
         .job(
@@ -825,7 +823,12 @@ fn a_launch_the_service_manager_never_answered_is_not_called_started_and_a_secon
     let mut start = || {
         support::captured(|| {
             scope
-                .start_job(&mut runner, "build", SignedDuration::ZERO)
+                .start_job(
+                    &mut runner,
+                    "build",
+                    SignedDuration::ZERO,
+                    &mut lane::Unanswered::new(),
+                )
                 .unwrap()
         })
     };
@@ -851,7 +854,7 @@ fn a_launch_the_service_manager_never_answered_is_not_called_started_and_a_secon
     let (started, log) = start();
     let lane::JobStart::Started {
         job,
-        already_running: false,
+        began: lane::Began::Now { .. },
         ..
     } = started
     else {

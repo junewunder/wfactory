@@ -166,12 +166,14 @@ impl AllNeededRun {
                 ran,
                 time_limit,
                 output,
+                goes,
                 shared,
                 ..
             })) => lines.push(format!(
-                "the check {check} is still running: {}. Full output for job {job} is in {}.",
+                "the check {check} is still running: {}. Full output for job {job} is in {}. {}",
                 how_long_it_goes_on(*since, *ran, *time_limit, shared.as_deref()),
-                output.display()
+                output.display(),
+                goes.in_words()
             )),
             Some(NeededWait::For(OwnerCheckRun::WaitingForRoom { check, no_room, .. })) => {
                 lines.push(format!("the check {check} has not started: {no_room}."));

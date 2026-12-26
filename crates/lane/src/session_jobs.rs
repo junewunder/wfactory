@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Ended, Job, JobId, Jobs, NoRoom};
+use jobs::{EarlierGoodRuns, Ended, Job, JobId, Jobs, NoRoom};
 use machines::Machine;
 use machines::job::{Event, State};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -11,6 +11,7 @@ use tracker::UnitId;
 use crate::check::{Judged, output_tail, verdict_of};
 use crate::clock::Stopwatch;
 use crate::command::{HowItRan, Ran, Run};
+use crate::how_it_goes::{HowItGoes, earlier_as_a_sentence};
 use crate::session::shell_join;
 use crate::tools::{
     Budget, CheckRunner, RunIn, SESSION_ACTOR, SessionScope, Unanswered, ended_job,
@@ -53,11 +54,36 @@ fn background_wait_with(wf: &[String], jobs: &BTreeSet<JobId>, more: Vec<String>
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Began {
+    Now {
+        earlier: EarlierGoodRuns,
+    },
+    Before {
+        since: Timestamp,
+        ran: SignedDuration,
+        goes: Box<HowItGoes>,
+    },
+}
+
+impl Began {
+    fn in_words(&self) -> String {
+        match self {
+            Began::Now { earlier } => earlier_as_a_sentence(earlier),
+            Began::Before { since, ran, goes } => format!(
+                "It started at {since}, {:#} ago. {}",
+                whole_seconds(*ran),
+                goes.in_words()
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobStart {
     Started {
         name: String,
         job: JobId,
-        already_running: bool,
+        began: Began,
     },
     WaitingForRoom {
         name: String,
@@ -80,12 +106,33 @@ pub(crate) fn why_never_started(job: &Job) -> Option<&str> {
 }
 
 impl JobStart {
-    pub(crate) fn of_launch(name: String, launched: Result<Job, Box<NoRoom>>) -> JobStart {
+    pub(crate) fn of_running(
+        runner: &mut CheckRunner<'_>,
+        name: String,
+        job: &Job,
+        unanswered: &mut Unanswered,
+    ) -> Result<JobStart, Error> {
+        Ok(JobStart::Started {
+            name,
+            job: job.id,
+            began: Began::Before {
+                since: job.launched_at,
+                ran: job.ran_so_far(runner.os, runner.clock.now()),
+                goes: Box::new(HowItGoes::look(runner, job, unanswered)?),
+            },
+        })
+    }
+
+    pub(crate) fn of_launch(
+        runner: &mut CheckRunner<'_>,
+        name: String,
+        launched: Result<Job, Box<NoRoom>>,
+    ) -> Result<JobStart, Error> {
         let job = match launched {
             Ok(job) => job,
-            Err(no_room) => return JobStart::WaitingForRoom { name, no_room },
+            Err(no_room) => return Ok(JobStart::WaitingForRoom { name, no_room }),
         };
-        match why_never_started(&job) {
+        Ok(match why_never_started(&job) {
             Some(why) => JobStart::NotStarted {
                 name,
                 why: why.to_owned(),
@@ -93,9 +140,11 @@ impl JobStart {
             None => JobStart::Started {
                 name,
                 job: job.id,
-                already_running: false,
+                began: Began::Now {
+                    earlier: runner.jobs().earlier_good_runs(&job)?,
+                },
             },
-        }
+        })
     }
 
     pub fn in_words(&self) -> String {
@@ -103,16 +152,18 @@ impl JobStart {
             JobStart::Started {
                 name,
                 job,
-                already_running: false,
+                began: began @ Began::Now { .. },
             } => format!(
-                "started the job {name} as job {job}. It runs on its own, under its time limit. Call `job` with id {job} to see how it is going, or, when there is nothing else to do until it ends, submit waits with job {job}: the session ends and the next one continues it with how the job ended."
+                "started the job {name} as job {job}. It runs on its own, under its time limit. {} Call `job` with id {job} to see how it is going, or, when there is nothing else to do until it ends, submit waits with job {job}: the session ends and the next one continues it with how the job ended.",
+                began.in_words()
             ),
             JobStart::Started {
                 name,
                 job,
-                already_running: true,
+                began: began @ Began::Before { .. },
             } => format!(
-                "not started again: the job {name} is still running as job {job}. Call `job` with id {job} to see how it is going, or submit waits with job {job}."
+                "not started again: the job {name} is still running as job {job}. {} Call `job` with id {job} to see how it is going, or submit waits with job {job}.",
+                began.in_words()
             ),
             JobStart::WaitingForRoom { name, no_room } => format!(
                 "the job {name} has not started: {no_room}. Make the same start_job call to try again."
@@ -133,19 +184,16 @@ impl JobStart {
 
     fn owner_words(&self, stop: &str, background_wait: &str) -> String {
         match self {
-            JobStart::Started {
-                name,
-                job,
-                already_running,
-            } => {
-                let started = match already_running {
-                    false => format!("started the job {name} as job {job}"),
-                    true => {
+            JobStart::Started { name, job, began } => {
+                let started = match began {
+                    Began::Now { .. } => format!("started the job {name} as job {job}"),
+                    Began::Before { .. } => {
                         format!("not started again: the job {name} is still running as job {job}")
                     }
                 };
+                let goes = began.in_words();
                 format!(
-                    "{started}. It runs on its own, under its time limit, and is stopped {stop}. To be woken when the first of this session's running jobs ends, run this command in the background, in place of any earlier one: `{background_wait}`. It says which job ended, how, and which still run: run it again without the ids that ended. After {BACKGROUND_WAIT:#} with none ended it exits 2 and the jobs keep running: run it again. Call `job` with id {job} to see how it is going; do not poll it with sleep in Bash."
+                    "{started}. It runs on its own, under its time limit, and is stopped {stop}. {goes} To be woken when the first of this session's running jobs ends, run this command in the background, in place of any earlier one: `{background_wait}`. It says which job ended, how, and which still run: run it again without the ids that ended. After {BACKGROUND_WAIT:#} with none ended it exits 2 and the jobs keep running: run it again. Call `job` with id {job} to see how it is going; do not poll it with sleep in Bash."
                 )
             }
             JobStart::WaitingForRoom { .. } | JobStart::NotStarted { .. } => self.in_words(),
@@ -176,6 +224,7 @@ pub enum JobNow {
         time_limit: SignedDuration,
         output: std::path::PathBuf,
         output_tail: String,
+        goes: Box<HowItGoes>,
     },
 }
 
@@ -200,10 +249,12 @@ impl JobNow {
                 time_limit,
                 output,
                 output_tail,
+                goes,
             } => format!(
-                "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Its output is in {}. Call `job` again to keep waiting, or submit waits with job {job} to end this session and continue when it ends; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
+                "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Its output is in {}. Call `job` again to keep waiting, or submit waits with job {job} to end this session and continue when it ends; do not poll it with sleep in Bash. {} Its output so far ends:\n{output_tail}",
                 whole_seconds(*ran),
-                output.display()
+                output.display(),
+                goes.in_words()
             ),
         }
     }
@@ -227,10 +278,12 @@ impl JobNow {
                 time_limit,
                 output,
                 output_tail,
+                goes,
             } => format!(
-                "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}, or {stop}. Its output is in {}. Call `job` again to keep waiting; do not poll it with sleep in Bash. Its output so far ends:\n{output_tail}",
+                "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}, or {stop}. Its output is in {}. Call `job` again to keep waiting; do not poll it with sleep in Bash. {} Its output so far ends:\n{output_tail}",
                 whole_seconds(*ran),
-                output.display()
+                output.display(),
+                goes.in_words()
             ),
         }
     }
@@ -536,8 +589,9 @@ impl SessionScope {
         runner: &mut CheckRunner<'_>,
         name: &str,
         wait_for_room: SignedDuration,
+        unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
-        self.start_job_with(runner, name, &[], wait_for_room)
+        self.start_job_with(runner, name, &[], wait_for_room, unanswered)
     }
 
     pub fn start_job_with(
@@ -546,6 +600,7 @@ impl SessionScope {
         name: &str,
         more_args: &[String],
         wait_for_room: SignedDuration,
+        unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
         let Some((offered, run)) = self
             .ask
@@ -583,11 +638,7 @@ impl SessionScope {
             let now = runner.clock.now();
             let job = Jobs::new(runner.store, runner.os).observe(job.id, now)?;
             if !job.state.is_final() && job.state != State::Stopping {
-                return Ok(JobStart::Started {
-                    name: run.name.clone(),
-                    job: job.id,
-                    already_running: true,
-                });
+                return JobStart::of_running(runner, run.name, &job, unanswered);
             }
         }
         let tag = SessionJobTag {
@@ -600,7 +651,7 @@ impl SessionScope {
         let budget = Budget::start(runner.clock, wait_for_room);
         let launched = self.start_run(runner, &run, tag.to_string(), budget, RunIn::WorkTree)?;
         self.log_if_started(name, &launched);
-        Ok(JobStart::of_launch(run.name, launched))
+        JobStart::of_launch(runner, run.name, launched)
     }
 
     pub fn job(
@@ -690,6 +741,7 @@ pub(crate) fn follow_job(
                 time_limit: run.time_limit,
                 output: job.spec.output.clone(),
                 output_tail: output_tail(&job.spec.output)?,
+                goes: Box::new(HowItGoes::look(runner, &job, unanswered)?),
             });
         }
         runner.clock.sleep(runner.poll.min(left));
