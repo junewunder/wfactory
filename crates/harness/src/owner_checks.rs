@@ -5,7 +5,7 @@ use crate::{check, test_target};
 const LINT: &str = "xtask_lint";
 const TESTS: &str = "tests";
 const PACKAGES: [&str; 3] = ["crates/**", "examples/**", "xtask/**"];
-const ALL_BUT_PROSE: [&str; 12] = [
+const ALL_BUT_PROSE: [&str; 13] = [
     ".*",
     ".*/**",
     "*.lock",
@@ -13,6 +13,7 @@ const ALL_BUT_PROSE: [&str; 12] = [
     "rust-toolchain",
     "README.md",
     "docs/harness.md",
+    "docs/overseer.md",
     "{cases,experiments,soak}/**",
     "guides/**",
     "machines/**",

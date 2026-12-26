@@ -10,7 +10,7 @@ use wf::{Value, json};
 
 const LINT: &str = "xtask_lint";
 const FULL: &str = "xtask_check";
-const PROSE: [&str; 4] = ["AGENTS.md", "CLAUDE.md", "LICENSE", "docs/overseer.md"];
+const PROSE: [&str; 3] = ["AGENTS.md", "CLAUDE.md", "LICENSE"];
 
 fn world() -> World {
     let world = World::new();
@@ -95,6 +95,7 @@ fn a_session_hears_which_of_the_three_checks_each_kind_of_file_calls_for() {
         ("crates/lane/src/lib.rs", &of_lane),
         ("crates/lane/Cargo.toml", &of_lane),
         ("docs/harness.md", &[LINT, FULL]),
+        ("docs/overseer.md", &[LINT, FULL]),
         ("README.md", &[LINT, FULL]),
         ("guides/greet.md", &[LINT, FULL]),
         ("xtask/src/lib.rs", &[LINT, "tests:xtask", FULL]),
