@@ -18,6 +18,7 @@ const BEGINS_A_COMMIT: u8 = 1;
 const BETWEEN_PARTS: char = '\u{1f}';
 const LOOKED_AT_FOR_A_NUL: usize = 8_000;
 const FILES_AND_LINES: [&str; 5] = ["-z", "--raw", "--numstat", "--no-abbrev", "--no-renames"];
+const COMMITS_ALONE: [&str; 1] = ["-z"];
 const HOLDS_THE_UNTRACKED: &str = "^3";
 const BEGINS_A_STASH_MESSAGE: [&str; 2] = ["WIP on ", "On "];
 const ON_NO_BRANCH: &str = "(no branch)";
@@ -323,7 +324,34 @@ fn lines_in(file: &Path) -> Option<u64> {
     Some(ended + u64::from(has_an_open_end))
 }
 
+pub struct StashName {
+    pub number: usize,
+    pub id: String,
+    pub says: String,
+}
+
+pub fn names_of_stashes(here: &WorkTree) -> anyhow::Result<Vec<StashName>> {
+    let lines = lines_on_stashes(here, "--format=%H%x1f%gs")?;
+    let named = lines.into_iter().enumerate().filter_map(|(number, line)| {
+        let (id, says) = line.split_once(BETWEEN_PARTS)?;
+        Some(StashName {
+            number,
+            id: id.to_owned(),
+            says: says.to_owned(),
+        })
+    });
+    Ok(named.collect())
+}
+
 pub fn stashes(here: &WorkTree) -> anyhow::Result<Vec<Stash>> {
+    lines_on_stashes(here, "--format=%H%x1f%P%x1f%ct%x1f%gs")?
+        .iter()
+        .enumerate()
+        .map(|(number, line)| stash(here, number, line))
+        .collect()
+}
+
+fn lines_on_stashes(here: &WorkTree, format: &str) -> anyhow::Result<Vec<String>> {
     let any = here.git(&["for-each-ref", STASH], None, None)?;
     if any.is_empty() {
         return Ok(Vec::new());
@@ -333,15 +361,14 @@ pub fn stashes(here: &WorkTree) -> anyhow::Result<Vec<Stash>> {
         "--walk-reflogs",
         "--no-patch",
         "-z",
-        "--format=%H%x1f%P%x1f%ct%x1f%gs",
+        format,
         STASH,
         "--",
     ];
     let answer = here.git(&asked, None, None)?;
-    fields(&answer)
-        .enumerate()
-        .map(|(number, line)| stash(here, number, &String::from_utf8_lossy(line)))
-        .collect()
+    Ok(fields(&answer)
+        .map(|line| String::from_utf8_lossy(line).into_owned())
+        .collect())
 }
 
 fn stash(here: &WorkTree, number: usize, line: &str) -> anyhow::Result<Stash> {
@@ -404,13 +431,41 @@ pub fn commits_on_no_remote(
         .iter()
         .filter(|tree| tree.branch.is_none())
         .filter_map(|tree| tree.head.as_deref());
-    let mut input: String = branches
-        .chain(on_no_branch)
-        .map(|revision| format!("{revision}\n"))
+    let tips: Vec<&str> = branches.chain(on_no_branch).collect();
+    commits_no_remote_has(here, &tips, default_without_a_remote, &FILES_AND_LINES)
+}
+
+pub fn unpushed_where_a_remote_is_followed(
+    here: &WorkTree,
+    left_out: &[&Tree],
+) -> anyhow::Result<Vec<Commit>> {
+    let there: HashSet<String> = refs_in(here, REMOTE_BRANCHES)?.into_iter().collect();
+    let asked = ["for-each-ref", "--format=%(refname) %(upstream)", BRANCHES];
+    let answer = here.git(&asked, None, None)?;
+    let answer = String::from_utf8_lossy(&answer);
+    let is_left_out = |name: &str| {
+        let branch = name.strip_prefix(BRANCHES);
+        left_out.iter().any(|tree| tree.branch.as_deref() == branch)
+    };
+    let tips: Vec<&str> = answer
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(name, followed)| there.contains(*followed) && !is_left_out(name))
+        .map(|(name, _)| name)
         .collect();
-    if input.is_empty() {
+    commits_no_remote_has(here, &tips, None, &COMMITS_ALONE)
+}
+
+fn commits_no_remote_has(
+    here: &WorkTree,
+    tips: &[&str],
+    default_without_a_remote: Option<&str>,
+    asked_of_each: &[&str],
+) -> anyhow::Result<Vec<Commit>> {
+    if tips.is_empty() {
         return Ok(Vec::new());
     }
+    let mut input: String = tips.iter().map(|tip| format!("{tip}\n")).collect();
     let remote = refs_in(here, REMOTE_BRANCHES)?;
     for known in remote
         .iter()
@@ -429,7 +484,7 @@ pub fn commits_on_no_remote(
         "--no-ext-diff",
         "--no-textconv",
     ];
-    asked.extend(FILES_AND_LINES);
+    asked.extend(asked_of_each);
     asked.push("--stdin");
     let answer = here.git(&asked, None, Some(given(input.as_bytes())?))?;
     let mut found: Vec<(Commit, Files)> = Vec::new();

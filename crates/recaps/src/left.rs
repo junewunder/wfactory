@@ -1,3 +1,4 @@
+mod at_a_stop;
 mod in_a_file;
 mod landed;
 mod noted;
@@ -16,6 +17,7 @@ use together::{Notes, Session};
 use wf::Hand;
 use wf::first_look::WorkTree;
 
+pub use self::at_a_stop::{EveryKind, Kind, LEAVING, ToldOf, tells_a_session_what_it_leaves};
 use self::landed::Landed;
 use self::noted::{Its, Noted};
 use self::reading::{

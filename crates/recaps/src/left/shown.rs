@@ -10,7 +10,7 @@ use super::reading::{Blob, Commit, FileLeft, Stash, Tree};
 use crate::recap::{Cut, Typed, counted, minute};
 
 const MOST_FILES: usize = 10;
-const LETTERS_OF_A_COMMIT: usize = 10;
+pub const LETTERS_OF_A_COMMIT: usize = 10;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ShownFile {
@@ -90,7 +90,7 @@ pub struct Left {
     pub units_under_way_left_out: usize,
 }
 
-fn on_one_line(text: &str) -> String {
+pub fn on_one_line(text: &str) -> String {
     text.replace(char::is_control, " ")
 }
 

@@ -131,7 +131,7 @@ impl<'a> Noted<'a> {
         makers(self.stashes.get(id))
     }
 
-    fn made(&self, commit: &Commit) -> Vec<Its<'a>> {
+    pub fn made(&self, commit: &Commit) -> Vec<Its<'a>> {
         match self.commits.get(commit.id.as_str()) {
             Some(made) => makers(Some(made)),
             None => makers_before_a_rewrite(self.commits_as_written.get(commit.written.as_str())),

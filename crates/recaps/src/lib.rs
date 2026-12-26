@@ -17,6 +17,7 @@ pub use crate::command::register;
 pub use crate::evidence::{CheckRun, Evidence, Verdict};
 pub use crate::hook::{HANDLER, NAME, register_hook};
 pub use crate::kept::{RECAPS, kept_of};
+pub use crate::left::{EveryKind, Kind, LEAVING, ToldOf, tells_a_session_what_it_leaves};
 pub use crate::make::{Asked, checks_to_know, recap_of};
 pub use crate::pointed::{LONGEST_TOLD, POINTED_AT, register_pointed_at};
 pub use crate::recap::{Cut, MOST_LINES, Made, Recap};
