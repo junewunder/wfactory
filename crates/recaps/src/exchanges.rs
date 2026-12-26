@@ -2,7 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
 use std::path::PathBuf;
 
-use facts::{Event, PersonsAnswers, RefusedByAPerson, What};
+use facts::{
+    ASKED_FOR_ANOTHER_ROUND, CLOSED_BY_A_CHAT_MESSAGE, Event, FROM_THE_APP, PersonsAnswers,
+    RefusedByAPerson, WANTS_TO_CLARIFY, What, was_stopped_while_it_ran,
+};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,11 +21,18 @@ const ANSWERS_TOLD: [(&str, &str); 2] = [
     ),
     ("The user answered: ", ". Read the answers carefully"),
 ];
-const WRITTEN_FOR_NO_ANSWER: [&str; 4] = [
-    "[No preference]",
-    "[User did not answer this question",
-    "[User dismissed",
-    "The user skipped this question",
+const WRITTEN_FOR_NO_ANSWER: [(&str, Unanswered); 5] = [
+    ("[No preference]", Unanswered::Skipped),
+    ("The user skipped this question", Unanswered::Skipped),
+    ("[User dismissed", Unanswered::Dismissed),
+    (
+        "[User did not answer this question",
+        Unanswered::NoAnswerSeen,
+    ),
+    (
+        "The user did not answer this question.",
+        Unanswered::NoAnswerSeen,
+    ),
 ];
 const NOBODY_ANSWERED: [(&str, Unanswered); 3] = [
     ("No response after ", Unanswered::RanOutOfTime),
@@ -32,7 +42,12 @@ const NOBODY_ANSWERED: [(&str, Unanswered); 3] = [
         Unanswered::NoAnswerSeen,
     ),
 ];
-const WRITTEN_BY_THE_APP_AS_A_REASON: &str = "The user wants to clarify these questions.";
+const WRITTEN_BY_THE_APP: [(&str, Unanswered); 4] = [
+    (CLOSED_BY_A_CHAT_MESSAGE, Unanswered::WroteAMessageInstead),
+    (FROM_THE_APP, Unanswered::NoAnswerSeen),
+    (ASKED_FOR_ANOTHER_ROUND, Unanswered::NoAnswerSeen),
+    (WANTS_TO_CLARIFY, Unanswered::Dismissed),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfferedOption {
@@ -85,6 +100,13 @@ pub struct RefusedCall {
     pub subagent: Option<String>,
     pub what: String,
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WithThePerson {
+    pub questions: Vec<Question>,
+    pub refused: Vec<RefusedCall>,
+    pub some_unread: bool,
 }
 
 #[derive(Debug, Default)]
@@ -170,17 +192,25 @@ fn choices_in(answer: &str, options: &[OfferedOption]) -> Option<Vec<String>> {
     })
 }
 
+fn why_among(written: &[(&str, Unanswered)], text: &str) -> Option<Unanswered> {
+    let text = text.trim_start();
+    written
+        .iter()
+        .find(|(start, _)| text.starts_with(start))
+        .map(|(_, why)| *why)
+}
+
 fn reply_in(answer: &str, options: &[OfferedOption], several: bool) -> Reply {
     let is_offered = |text: &str| options.iter().any(|option| option.label == text);
-    if answer.trim().is_empty()
-        || WRITTEN_FOR_NO_ANSWER
-            .iter()
-            .any(|none| answer.starts_with(none))
-    {
+    if answer.trim().is_empty() {
         return Reply::Unanswered(Unanswered::Skipped);
     }
     if is_offered(answer) {
         return Reply::Chose(vec![answer.to_owned()]);
+    }
+    let nobody = why_among(&WRITTEN_FOR_NO_ANSWER, answer);
+    if let Some(why) = nobody.or_else(|| why_among(&WRITTEN_BY_THE_APP, answer)) {
+        return Reply::Unanswered(why);
     }
     if !several {
         return Reply::Typed(answer.to_owned());
@@ -194,12 +224,12 @@ fn reply_in(answer: &str, options: &[OfferedOption], several: bool) -> Reply {
     }
 }
 
-fn why_unanswered(told: Option<&String>) -> Unanswered {
-    match told.map(String::as_str) {
-        Some("skipped") => Unanswered::Skipped,
-        Some("dismissed") => Unanswered::Dismissed,
-        Some("replied_in_chat") => Unanswered::WroteAMessageInstead,
-        _ => Unanswered::NoAnswerSeen,
+fn why_unanswered(told: &str) -> Option<Unanswered> {
+    match told {
+        "skipped" => Some(Unanswered::Skipped),
+        "dismissed" => Some(Unanswered::Dismissed),
+        "replied_in_chat" => Some(Unanswered::WroteAMessageInstead),
+        _ => None,
     }
 }
 
@@ -232,23 +262,30 @@ impl Question {
     }
 
     fn take_answers(&mut self, several: &[bool], answers: &PersonsAnswers) {
-        self.typed_instead.clone_from(&answers.typed_instead);
+        let instead = answers.typed_instead.as_deref();
+        let by_the_app = instead.and_then(|text| why_among(&WRITTEN_BY_THE_APP, text));
+        if by_the_app == Some(Unanswered::WroteAMessageInstead) {
+            self.is_unanswered_as(Unanswered::WroteAMessageInstead);
+            return;
+        }
+        if by_the_app.is_none() {
+            self.typed_instead.clone_from(&answers.typed_instead);
+        }
         for (part, several) in self.parts.iter_mut().zip(several) {
             part.note = answers.notes.get(&part.question).cloned();
             let told = answers.why_unanswered.get(&part.question);
+            let told = told.and_then(|told| why_unanswered(told));
             part.reply = match answers.to_each.get(&part.question) {
                 Some(answer) if told.is_none() => reply_in(answer, &part.options, *several),
-                _ => Reply::Unanswered(why_unanswered(told)),
+                _ => Reply::Unanswered(told.unwrap_or(Unanswered::NoAnswerSeen)),
             };
         }
     }
 
     fn take_words(&mut self, several: &[bool], said: &str) {
-        let nobody = NOBODY_ANSWERED
-            .iter()
-            .find(|(start, _)| said.starts_with(start));
-        if let Some((_, why)) = nobody {
-            self.is_unanswered_as(*why);
+        let nobody = why_among(&NOBODY_ANSWERED, said);
+        if let Some(why) = nobody.or_else(|| why_among(&WRITTEN_BY_THE_APP, said)) {
+            self.is_unanswered_as(why);
             return;
         }
         let answers: Option<Vec<String>> = answers_told_in(said, &self.parts)
@@ -367,10 +404,11 @@ impl Exchanges {
     }
 
     fn answered(&mut self, awaited: Awaited, answer: &Answer<'_>) {
-        let reason = answer
-            .refused
-            .and_then(|refused| refused.reason.clone())
-            .filter(|reason| !reason.starts_with(WRITTEN_BY_THE_APP_AS_A_REASON));
+        let given = answer.refused.and_then(|refused| refused.reason.clone());
+        let by_the_app = given
+            .as_deref()
+            .and_then(|reason| why_among(&WRITTEN_BY_THE_APP, reason));
+        let reason = given.filter(|_| by_the_app.is_none());
         match awaited {
             Awaited::Leave(call) => {
                 if answer.refused.is_some() {
@@ -383,9 +421,9 @@ impl Exchanges {
             } => {
                 question.ended_at = Some(answer.at);
                 if answer.refused.is_some() {
-                    question.is_unanswered_as(Unanswered::Dismissed);
+                    question.is_unanswered_as(by_the_app.unwrap_or(Unanswered::Dismissed));
                     question.typed_instead = reason;
-                } else if answer.never_ran {
+                } else if answer.never_ran && !was_stopped_while_it_ran(answer.said) {
                     return;
                 } else if let Some(answers) = answer.answers {
                     if answers.ran_out_of_time {
@@ -393,7 +431,7 @@ impl Exchanges {
                     } else {
                         question.take_answers(&several, answers);
                     }
-                } else if !answer.failed {
+                } else if !answer.failed || why_among(&WRITTEN_BY_THE_APP, answer.said).is_some() {
                     question.take_words(&several, answer.said);
                 }
                 self.questions.push(question);

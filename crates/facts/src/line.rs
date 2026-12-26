@@ -23,6 +23,13 @@ const REFUSED_SAYING: [&str; 2] = [
     "To tell you how to proceed, the user said:\n",
     "The user said:\n",
 ];
+pub const CLOSED_BY_A_CHAT_MESSAGE: &str =
+    "[From the app, not the user: a chat message closed these questions";
+pub const FROM_THE_APP: &str = "[From the app, not the user: ";
+pub const ASKED_FOR_ANOTHER_ROUND: &str =
+    "The user asked for more questions before answering; this is a request for another round";
+pub const WANTS_TO_CLARIFY: &str = "The user wants to clarify these questions.";
+const WRITTEN_BY_THE_APP: [&str; 3] = [FROM_THE_APP, ASKED_FOR_ANOTHER_ROUND, WANTS_TO_CLARIFY];
 const ADDED_AFTER_A_REASON: &str =
     "\n\nNote: The user's next message may contain a correction or preference.";
 const STOPPED_WHILE_IT_RAN: &str = "this call was stopped while running, not refused before it ran";
@@ -118,6 +125,10 @@ pub struct RefusedByAPerson {
     pub reason: Option<String>,
 }
 
+pub fn was_stopped_while_it_ran(said: &str) -> bool {
+    said.contains(STOPPED_WHILE_IT_RAN)
+}
+
 impl RefusedByAPerson {
     fn in_words(said: &str) -> Option<RefusedByAPerson> {
         let how = [REFUSED, REFUSED_TO_A_SUBAGENT, PLAN_REFUSED]
@@ -128,7 +139,7 @@ impl RefusedByAPerson {
             .filter_map(|saying| how.split_once(saying))
             .min_by_key(|(before, _)| before.len())
             .map(|(_, reason)| reason);
-        if reason.is_none() && how.contains(STOPPED_WHILE_IT_RAN) {
+        if reason.is_none() && was_stopped_while_it_ran(how) {
             return None;
         }
         let reason = reason
@@ -309,7 +320,9 @@ impl Content {
                 is_error: Some(true),
                 content: Some(content),
                 ..
-            } => RefusedByAPerson::in_words(&content.texts().join("\n"))?.reason,
+            } => RefusedByAPerson::in_words(&content.texts().join("\n"))?
+                .reason
+                .filter(|reason| !starts_with_any(reason, &WRITTEN_BY_THE_APP)),
             _ => None,
         })
     }

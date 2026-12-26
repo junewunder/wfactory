@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::evidence::Verdict;
-use crate::exchanges::{Question, RefusedCall};
+use crate::exchanges::WithThePerson;
 use crate::told_whole::told_whole;
 
 pub const MOST_LINES: usize = 60;
@@ -130,12 +130,7 @@ pub struct Recap {
     pub made: Made,
     pub unread_lines: u64,
     pub typed: Cut<Typed>,
-    #[serde(default)]
-    pub questions: Vec<Question>,
-    #[serde(default)]
-    pub refused: Vec<RefusedCall>,
-    #[serde(default)]
-    pub some_exchanges_unread: bool,
+    pub exchanges: Option<WithThePerson>,
     pub files: Cut<File>,
     pub more_files_may_have_changed: bool,
     pub commits: Cut<Commit>,

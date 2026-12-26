@@ -9,7 +9,9 @@ use wf::Hand;
 use wf::first_look::WorkTree;
 
 use crate::evidence::{CheckRun, Evidence, MayChange, RanIn, Verdict};
-use crate::exchanges::{Exchanges, OfferedOption, Part, Question, RefusedCall, Reply};
+use crate::exchanges::{
+    Exchanges, OfferedOption, Part, Question, RefusedCall, Reply, WithThePerson,
+};
 use crate::recap::{
     ChangedSince, Check, Commit, Cut, File, MOST_CHECKS, MOST_COMMITS, MOST_FILES, MOST_RUNNING,
     MOST_TYPED, MOST_UNCOMMITTED, Made, Open, Recap, Typed, Uncommitted, counted, on_one_line,
@@ -330,9 +332,11 @@ pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> 
         made: asked.made,
         unread_lines: evidence.unread_lines,
         typed: Cut::to_the_first_and_the_last(typed.collect(), MOST_TYPED),
-        questions: questions(&evidence.exchanges, &text),
-        refused: refused_calls(&evidence.exchanges, &text),
-        some_exchanges_unread: evidence.exchanges.some_unread,
+        exchanges: Some(WithThePerson {
+            questions: questions(&evidence.exchanges, &text),
+            refused: refused_calls(&evidence.exchanges, &text),
+            some_unread: evidence.exchanges.some_unread,
+        }),
         files: Cut::to(files.collect(), MOST_FILES),
         more_files_may_have_changed: changes.some_may_be_unseen(evidence, &trees),
         commits: Cut::to(made.collect(), MOST_COMMITS),

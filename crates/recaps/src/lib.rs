@@ -18,7 +18,7 @@ mod work;
 pub use crate::command::register;
 pub use crate::evidence::{CheckRun, Evidence, Verdict};
 pub use crate::exchanges::{
-    Exchanges, OfferedOption, Part, Question, RefusedCall, Reply, Unanswered,
+    Exchanges, OfferedOption, Part, Question, RefusedCall, Reply, Unanswered, WithThePerson,
 };
 pub use crate::hook::{HANDLER, NAME, register_hook};
 pub use crate::kept::{RECAPS, kept_of};

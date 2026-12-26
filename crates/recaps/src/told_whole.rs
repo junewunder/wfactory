@@ -8,6 +8,8 @@ const REFUSED: &str = "Calls a person refused";
 const SOME_UNREAD: &str =
     "- whether a subagent put more questions or was refused more calls is not known";
 
+const NOT_KEPT: &str = "Questions put to a person and calls they refused: not known, as this recap was written before recaps kept them";
+
 struct Told {
     at: Timestamp,
     lines: Vec<String>,
@@ -116,8 +118,13 @@ fn listed(heading: &str, every: &[Told], shown: impl Fn(&Told) -> bool) -> Vec<S
 }
 
 pub fn told_whole(recap: &Recap, within: Option<usize>) -> Vec<String> {
-    let questions: Vec<Told> = recap.questions.iter().map(told_question).collect();
-    let refused: Vec<Told> = recap.refused.iter().map(told_refusal).collect();
+    let Some(exchanges) = &recap.exchanges else {
+        let lines = vec![NOT_KEPT.to_owned()];
+        let fits = within.is_none_or(|letters| letters_in(&lines) <= letters);
+        return if fits { lines } else { Vec::new() };
+    };
+    let questions: Vec<Told> = exchanges.questions.iter().map(told_question).collect();
+    let refused: Vec<Told> = exchanges.refused.iter().map(told_refusal).collect();
     let mut latest_first: Vec<&Told> = questions.iter().chain(&refused).collect();
     latest_first.sort_by_key(|told| std::cmp::Reverse(told.at));
     let with_the_latest = |count: usize| {
@@ -125,7 +132,7 @@ pub fn told_whole(recap: &Recap, within: Option<usize>) -> Vec<String> {
         let shown = |told: &Told| latest.iter().any(|one| std::ptr::eq(*one, told));
         let mut lines = listed(QUESTIONS, &questions, shown);
         lines.extend(listed(REFUSED, &refused, shown));
-        lines.extend(recap.some_exchanges_unread.then(|| SOME_UNREAD.to_owned()));
+        lines.extend(exchanges.some_unread.then(|| SOME_UNREAD.to_owned()));
         lines
     };
     let all = latest_first.len();

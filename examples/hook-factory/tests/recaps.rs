@@ -229,6 +229,46 @@ fn a_question_put_by_a_subagent_is_found_in_its_own_transcript() {
 }
 
 #[test]
+fn a_recap_kept_before_questions_were_takes_them_from_the_transcript_while_it_is_there() {
+    let world = World::new();
+    world.types(1, "greet the reader");
+    let put = json!({"id": "r", "stop_reason": "tool_use", "content": [
+        {"type": "tool_use", "id": "asks", "name": "AskUserQuestion",
+            "input": {"questions": [{"question": "Which colour?", "options": [{"label": "Blue"}]}]}},
+        {"type": "tool_use", "id": "pushes", "name": "Bash", "input": {"command": "git push"}},
+    ]});
+    let given = json!({"content": [
+        {"type": "tool_result", "tool_use_id": "asks",
+            "content": "Your questions have been answered: \"Which colour?\"=\"Blue\". You can now continue"},
+        {"type": "tool_result", "tool_use_id": "pushes", "is_error": true,
+            "content": "The user doesn't want to proceed with this tool use. To tell you how to proceed, the user said:\nnot yet"},
+    ]});
+    let repo = world.at("repo");
+    let lines = line(2, "assistant", &put, &repo) + &line(3, "user", &given, &repo);
+    let transcript = world.projects().join(format!("{SESSION}.jsonl"));
+    let typed = std::fs::read_to_string(&transcript).unwrap();
+    std::fs::write(&transcript, typed + &lines).unwrap();
+    assert!(world.sessions(&["write", SESSION]).status.success());
+    let mut old: Value = serde_json::from_slice(&std::fs::read(world.kept()).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("exchanges").unwrap();
+    std::fs::write(world.kept(), old.to_string()).unwrap();
+
+    let shown = world.shown();
+    for told in [
+        "Written after its stop",
+        "- chose: Blue",
+        "- saying: not yet",
+    ] {
+        assert!(shown.contains(told), "{shown}");
+    }
+
+    std::fs::remove_file(&transcript).unwrap();
+    let shown = world.shown();
+    assert!(shown.contains("calls they refused: not known"), "{shown}");
+    assert!(shown.contains("- greet the reader"), "{shown}");
+}
+
+#[test]
 fn a_recap_is_never_written_over_by_one_that_began_earlier() {
     let world = World::new();
     world.types(1, "greet the reader");

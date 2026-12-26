@@ -5,7 +5,9 @@ use std::path::Path;
 use facts::NamedChecks;
 use jiff::SignedDuration;
 use lane::{JobNow, JobStop};
-use recaps::{Asked, Evidence, MOST_LINES, Made, Question, Recap, Reply, Unanswered, recap_of};
+use recaps::{
+    Asked, Evidence, MOST_LINES, Made, Question, Recap, Reply, Unanswered, WithThePerson, recap_of,
+};
 use serde_json::{Value, json};
 use test_services::command_in_world;
 use together::{Changed, Content, Likely, LookedAfter, Note, Session, Whose};
@@ -812,8 +814,8 @@ fn no_recap_is_longer_than_its_limit_and_what_was_cut_is_counted() {
             .left_in_the_background(&format!("cargo test --background {n}"), &format!("b{n}"));
     }
     let mut recap = session.asks().recap(Made::AtAStop, None);
-    assert_eq!(recap.questions.len(), 1);
-    recap.questions.clear();
+    assert_eq!(with_the_person(&recap).questions.len(), 1);
+    recap.exchanges = Some(WithThePerson::default());
     let lines = recap.lines();
     let shown = recap.to_string();
     assert!(lines.len() <= MOST_LINES, "{} lines:\n{shown}", lines.len());
@@ -933,6 +935,10 @@ fn colour_and_name() -> Value {
     ])
 }
 
+fn with_the_person(recap: &Recap) -> &WithThePerson {
+    recap.exchanges.as_ref().unwrap()
+}
+
 fn replies(question: &Question) -> Vec<Reply> {
     question
         .parts
@@ -963,7 +969,7 @@ fn a_question_with_two_parts_keeps_a_choice_and_free_words_unshortened() {
             "annotations": {"Which colour?": {"notes": "a dark one"}},
         }))
         .recap(Made::FromItsTranscript, None);
-    let [question] = recap.questions.as_slice() else {
+    let [question] = with_the_person(&recap).questions.as_slice() else {
         panic!("{recap}");
     };
     assert_eq!(
@@ -1014,7 +1020,11 @@ fn several_choices_are_told_apart_from_what_was_typed_beside_them() {
             .puts(&put)
             .given(json!({"answers": {"Which?": answer}}))
             .recap(Made::AtAStop, None);
-        assert_eq!(replies(&recap.questions[0]), [reply], "{answer}");
+        assert_eq!(
+            replies(&with_the_person(&recap).questions[0]),
+            [reply],
+            "{answer}"
+        );
     }
 }
 
@@ -1024,6 +1034,15 @@ fn a_question_nobody_answered_is_unanswered_whatever_the_tool_returned() {
     let stop = format!("{REFUSED} STOP what you are doing and wait");
     let half = json!({"Which colour?": "Green"});
     let placeholder = json!({"Which colour?": "[No preference]", "Which name?": "The user skipped this question"});
+    let left = json!({"Which colour?": "[User dismissed the question]", "Which name?": "[User did not answer this question]"});
+    let another_round = "The user asked for more questions before answering; this is a request for another round, not an answer.";
+    let asked_for_more = json!({"Which colour?": another_round, "Which name?": "The user did not answer this question."});
+    let by_the_app = "[From the app, not the user: a chat message closed these questions before their answers were submitted, nothing was refused. Chosen on the card so far: Green]";
+    let by_the_app_in_each = json!({"Which colour?": by_the_app, "Which name?": by_the_app});
+    let app_refuses = format!("{REFUSED} To tell you how to proceed, the user said:\n{by_the_app}");
+    let stopped = format!(
+        "{stop}. Correction to the text above: this call was stopped while running, not refused before it ran."
+    );
     let closed = json!({"Which colour?": {"unanswered": "dismissed"}, "Which name?": {"unanswered": "replied_in_chat"}});
     for (session, first, second) in [
         (put(), Unanswered::NoAnswerSeen, Unanswered::NoAnswerSeen),
@@ -1064,18 +1083,82 @@ fn a_question_nobody_answered_is_unanswered_whatever_the_tool_returned() {
             Unanswered::NoAnswerSeen,
             Unanswered::NoAnswerSeen,
         ),
+        (
+            put().given(json!({"answers": left})),
+            Unanswered::Dismissed,
+            Unanswered::NoAnswerSeen,
+        ),
+        (
+            put().given(json!({"answers": asked_for_more})),
+            Unanswered::NoAnswerSeen,
+            Unanswered::NoAnswerSeen,
+        ),
+        (
+            put().given(json!({"response": another_round})),
+            Unanswered::NoAnswerSeen,
+            Unanswered::NoAnswerSeen,
+        ),
+        (
+            put().refused(&app_refuses),
+            Unanswered::WroteAMessageInstead,
+            Unanswered::WroteAMessageInstead,
+        ),
+        (
+            put().given(json!({"answers": half, "response": by_the_app})),
+            Unanswered::WroteAMessageInstead,
+            Unanswered::WroteAMessageInstead,
+        ),
+        (
+            put().given(json!({"answers": by_the_app_in_each})),
+            Unanswered::WroteAMessageInstead,
+            Unanswered::WroteAMessageInstead,
+        ),
+        (
+            put().answered(by_the_app, false, Value::Null),
+            Unanswered::WroteAMessageInstead,
+            Unanswered::WroteAMessageInstead,
+        ),
+        (
+            put().refused(by_the_app),
+            Unanswered::WroteAMessageInstead,
+            Unanswered::WroteAMessageInstead,
+        ),
+        (
+            put().refused(&stopped),
+            Unanswered::NoAnswerSeen,
+            Unanswered::NoAnswerSeen,
+        ),
     ] {
         let recap = session.recap(Made::AtAStop, None);
         let expected = [first, second].map(Reply::Unanswered);
-        assert_eq!(replies(&recap.questions[0]), expected, "{recap}");
-        assert!(!recap.to_string().contains("replied to"), "{recap}");
-        assert!(recap.refused.is_empty(), "{recap}");
+        assert_eq!(
+            replies(&with_the_person(&recap).questions[0]),
+            expected,
+            "{recap}"
+        );
+        for never in [
+            "replied to",
+            "typed:",
+            "typed instead",
+            "From the app",
+            "another round",
+        ] {
+            assert!(!recap.to_string().contains(never), "{recap}");
+        }
+        assert!(with_the_person(&recap).refused.is_empty(), "{recap}");
     }
+    let of_an_unknown_kind = put()
+        .given(json!({"answers": half, "annotations": {"Which colour?": {"unanswered": "new"}}}))
+        .recap(Made::AtAStop, None);
+    assert_eq!(
+        replies(&with_the_person(&of_an_unknown_kind).questions[0])[0],
+        Reply::Chose(vec![String::from("Green")])
+    );
     let half_answered = put()
         .given(json!({"answers": half}))
         .recap(Made::AtAStop, None);
     assert_eq!(
-        replies(&half_answered.questions[0]),
+        replies(&with_the_person(&half_answered).questions[0]),
         [
             Reply::Chose(vec![String::from("Green")]),
             Reply::Unanswered(Unanswered::NoAnswerSeen)
@@ -1095,7 +1178,7 @@ fn what_was_typed_in_place_of_every_answer_is_kept() {
         let recap = session.recap(Made::AtAStop, None);
         has(&recap.to_string(), "  - typed instead: Ask me tomorrow");
         assert!(
-            replies(&recap.questions[0])
+            replies(&with_the_person(&recap).questions[0])
                 .iter()
                 .all(|reply| matches!(reply, Reply::Unanswered(_))),
             "{recap}"
@@ -1108,8 +1191,12 @@ fn a_question_that_was_never_put_is_not_told() {
     let recap = Transcript::new()
         .puts(&json!([]))
         .refused("<tool_use_error>InputValidationError: questions is empty</tool_use_error>")
+        .puts(&colour_and_name())
+        .refused("PreToolUse:AskUserQuestion hook error: decide it yourself")
+        .puts(&colour_and_name())
+        .refused("Permission to use AskUserQuestion has been denied.")
         .recap(Made::AtAStop, None);
-    assert!(recap.questions.is_empty(), "{recap}");
+    assert!(with_the_person(&recap).questions.is_empty(), "{recap}");
 }
 
 #[test]
@@ -1119,7 +1206,7 @@ fn a_question_in_plain_text_is_not_one_and_the_next_message_stays_a_message() {
         .says("Which colour? Blue or green?")
         .typed("green")
         .recap(Made::AtAStop, None);
-    assert!(recap.questions.is_empty());
+    assert!(with_the_person(&recap).questions.is_empty());
     let told = recap.to_string();
     has(&told, "Asked (2)");
     has(&told, "- green");
@@ -1145,7 +1232,7 @@ fn calls_a_person_refused_are_told_with_the_reason_they_gave_or_without_one() {
         .refused("This command requires approval")
         .recap(Made::AtAStop, None);
     assert_eq!(
-        recap.refused[0].reason.as_deref(),
+        with_the_person(&recap).refused[0].reason.as_deref(),
         Some("Never force it.\nUse a branch.")
     );
     assert_eq!(
@@ -1168,7 +1255,11 @@ fn one_question_asked_twice_keeps_both_answers_in_order() {
         .puts(&put)
         .given(json!({"answers": {"Which?": "Blue"}}))
         .recap(Made::AtAStop, None);
-    let chosen: Vec<Reply> = recap.questions.iter().flat_map(replies).collect();
+    let chosen: Vec<Reply> = with_the_person(&recap)
+        .questions
+        .iter()
+        .flat_map(replies)
+        .collect();
     assert_eq!(
         chosen,
         ["Green", "Blue"].map(|one| Reply::Chose(vec![one.to_owned()]))
@@ -1191,7 +1282,7 @@ fn a_question_and_a_refusal_of_a_subagent_name_it() {
     let recap = session.recap_with(Made::AtAStop, None, Some(&its_own));
     let told = recap.to_string();
     assert_eq!(
-        replies(&recap.questions[0]),
+        replies(&with_the_person(&recap).questions[0]),
         [
             Reply::Chose(vec![String::from("Green")]),
             Reply::Typed(String::from("Cy, of course"))
@@ -1210,11 +1301,19 @@ fn a_question_and_a_refusal_of_a_subagent_name_it() {
 
     let in_the_sessions_own = its_own.recap(Made::AtAStop, None);
     assert_eq!(
-        in_the_sessions_own.questions[0].subagent.as_deref(),
+        with_the_person(&in_the_sessions_own).questions[0]
+            .subagent
+            .as_deref(),
         Some("a1b2")
     );
     let copied = its_own.recap_with(Made::AtAStop, None, Some(&its_own));
-    assert_eq!((copied.questions.len(), copied.refused.len()), (1, 1));
+    assert_eq!(
+        (
+            with_the_person(&copied).questions.len(),
+            with_the_person(&copied).refused.len()
+        ),
+        (1, 1)
+    );
 }
 
 #[test]
@@ -1228,7 +1327,7 @@ fn an_answer_that_cannot_be_told_apart_from_the_tools_words_is_not_known() {
             .answered(said, false, Value::Null)
             .recap(Made::AtAStop, None);
         assert_eq!(
-            replies(&recap.questions[0]),
+            replies(&with_the_person(&recap).questions[0]),
             [Reply::NotKnown, Reply::NotKnown],
             "{said}"
         );
@@ -1298,11 +1397,18 @@ fn a_recap_shortened_to_fit_leaves_whole_questions_out_and_cuts_none() {
 }
 
 #[test]
-fn a_recap_kept_before_questions_were_is_still_read() {
+fn a_recap_kept_before_questions_were_calls_them_not_known() {
     let recap = Transcript::new().typed("go").recap(Made::AtAStop, None);
+    let not_known = "Questions put to a person and calls they refused: not known";
+    assert!(!recap.to_string().contains(not_known), "{recap}");
     let mut kept = serde_json::to_value(&recap).unwrap();
-    for name in ["questions", "refused", "some_exchanges_unread"] {
-        kept.as_object_mut().unwrap().remove(name).unwrap();
-    }
-    assert_eq!(serde_json::from_value::<Recap>(kept).unwrap(), recap);
+    kept.as_object_mut().unwrap().remove("exchanges").unwrap();
+    let old: Recap = serde_json::from_value(kept).unwrap();
+    assert_eq!(old.exchanges, None);
+    assert!(old.to_string().contains(not_known), "{old}");
+    let shortened = old.within(old.to_string().len() - 1).join("\n");
+    assert!(
+        !shortened.contains("Questions put to a person ("),
+        "{shortened}"
+    );
 }
