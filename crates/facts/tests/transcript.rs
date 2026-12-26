@@ -487,7 +487,10 @@ fn a_transcript_becomes_typed_events() {
                 {"type": "tool_result", "tool_use_id": "c1", "is_error": true, "content": "Exit code 2\nno"}
             ]}}),
         )
-        .line("system", json!({"subtype": "compact_boundary"}))
+        .line("system", json!({
+                "subtype": "compact_boundary",
+                "compactMetadata": {"trigger": "auto", "preTokens": 9000, "postTokens": 800}
+            }))
         .line(
             "user",
             json!({"isCompactSummary": true, "message": {"content": "what went before"}}),
@@ -515,7 +518,10 @@ fn a_transcript_becomes_typed_events() {
             exit: Some(2),
             ..
         },
-        What::Compaction,
+        What::Compaction {
+            tokens_before: Some(9000),
+            tokens_after: Some(800),
+        },
         What::Message {
             from: Sender::Program,
             text: notified,

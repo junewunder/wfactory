@@ -60,7 +60,7 @@ impl From<What> for Did {
                 ends_the_turn: true,
             } => Did::Failed,
             What::Tokens { reply: None, .. }
-            | What::Compaction
+            | What::Compaction { .. }
             | What::ProviderError {
                 ends_the_turn: false,
             } => Did::NothingOfItsOwn,

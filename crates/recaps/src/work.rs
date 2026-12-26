@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
+use facts::without_dots;
 use jiff::Timestamp;
 use together::{Content, LookedAfter, Note, Whose};
 use wf::first_look::WorkTree;
@@ -28,20 +29,6 @@ pub struct Made {
 pub struct Commits {
     pub made: Vec<Made>,
     pub some_unread: bool,
-}
-
-pub fn without_dots(path: &Path) -> PathBuf {
-    let mut found = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                found.pop();
-            }
-            other => found.push(other),
-        }
-    }
-    found
 }
 
 pub fn settled(file: &Path) -> PathBuf {

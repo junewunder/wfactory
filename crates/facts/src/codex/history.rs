@@ -366,7 +366,13 @@ impl History {
                 take(self.event(started, call));
                 take(self.event(at, result));
             }
-            Item::Compacted => take(self.event(at, What::Compaction)),
+            Item::Compacted => {
+                let compaction = What::Compaction {
+                    tokens_before: None,
+                    tokens_after: None,
+                };
+                take(self.event(at, compaction));
+            }
             Item::SaysNothing => {}
             Item::Unknown => self.unknown_items += 1,
         }

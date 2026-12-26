@@ -349,7 +349,7 @@ fn edits_server_calls_searches_subagents_and_compactions_are_items() {
                 said,
                 ..
             } => format!("failed {failed}, refused {refused}: {said}"),
-            What::Compaction => String::from("compaction"),
+            What::Compaction { .. } => String::from("compaction"),
             other => panic!("{other:?}"),
         })
         .collect();

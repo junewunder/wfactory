@@ -1,17 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use facts::{NamedChecks, Outcome};
+use facts::{Checkouts, NamedChecks, Outcome, without_dots};
 use jiff::Timestamp;
 use serde::Serialize;
 use wf::report::shell::{FilesWritten, files_written_around};
 
 use super::report::WhyUnknown;
 use crate::evidence::{CheckRun, Evidence, Used, Verdict};
-use crate::work::without_dots;
 
-const WORKTREES_OF_CLAUDE_CODE: &str = ".claude/worktrees";
-const OF_GIT: &str = ".git";
 const A_JOB: &str = "job ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -40,8 +37,6 @@ pub struct Order {
     pub by_part: BTreeMap<String, AfterTheLastEdit>,
 }
 
-pub struct Checkouts(BTreeSet<PathBuf>);
-
 struct Edit {
     at: Timestamp,
     after_the_check_of_its_command: bool,
@@ -53,44 +48,14 @@ struct Check {
     verdict: Verdict,
 }
 
-impl Checkouts {
-    pub fn new(work_trees: impl Iterator<Item = PathBuf>) -> Checkouts {
-        let as_named_and_as_found = work_trees.flat_map(|tree| {
-            let found = tree.canonicalize().ok();
-            [Some(tree), found].into_iter().flatten()
-        });
-        Checkouts(as_named_and_as_found.collect())
-    }
-
-    fn holds(&self, path: &Path) -> bool {
-        path.ancestors().any(|folder| self.0.contains(folder))
-    }
-
-    fn with_the_one_it_started_in(&self, folder: Option<&PathBuf>) -> Checkouts {
-        let gone = folder.filter(|folder| !self.holds(folder)).cloned();
-        Checkouts(self.0.iter().cloned().chain(gone).collect())
-    }
-
-    fn inside<'f>(&self, file: &'f Path) -> Option<&'f Path> {
-        let top = file.ancestors().skip(1).find(|folder| {
-            let is_a_work_tree_since_removed = || {
-                lane::state_dir_of(folder).is_some()
-                    || folder
-                        .parent()
-                        .is_some_and(|parent| parent.ends_with(WORKTREES_OF_CLAUDE_CODE))
-            };
-            self.0.contains(*folder) || (self.holds(folder) && is_a_work_tree_since_removed())
-        })?;
-        let inside = file.strip_prefix(top).ok()?;
-        (!inside.starts_with(OF_GIT)).then_some(inside)
-    }
-
-    fn parts_of<'f>(&self, files: impl IntoIterator<Item = &'f PathBuf>) -> BTreeSet<String> {
-        files
-            .into_iter()
-            .filter_map(|file| self.inside(&without_dots(file)).map(part_of))
-            .collect()
-    }
+fn parts_of<'f>(
+    checkouts: &Checkouts,
+    files: impl IntoIterator<Item = &'f PathBuf>,
+) -> BTreeSet<String> {
+    files
+        .into_iter()
+        .filter_map(|file| checkouts.inside(&without_dots(file)).map(part_of))
+        .collect()
 }
 
 fn part_of(file: &Path) -> String {
@@ -155,21 +120,22 @@ pub fn of(
     named: &NamedChecks,
     checkouts: &Checkouts,
 ) -> Option<Result<Order, WhyUnknown>> {
-    let checkouts = checkouts.with_the_one_it_started_in(evidence.folders.first());
+    let checkouts =
+        checkouts.with_the_one_it_started_in(evidence.folders.first().map(PathBuf::as_path));
     let mut edits: Vec<Edit> = Vec::new();
     let mut may_be_edits: Vec<Edit> = Vec::new();
     for edited in &evidence.edited {
         edits.push(Edit {
             at: edited.asked,
             after_the_check_of_its_command: false,
-            parts: checkouts.parts_of([&edited.file]),
+            parts: parts_of(&checkouts, [&edited.file]),
         });
     }
     for edited in &evidence.edits_with_no_answer {
         may_be_edits.push(Edit {
             at: edited.asked,
             after_the_check_of_its_command: false,
-            parts: checkouts.parts_of([&edited.file]),
+            parts: parts_of(&checkouts, [&edited.file]),
         });
     }
     may_be_edits.retain(|edit| !edit.parts.is_empty());
@@ -192,7 +158,7 @@ pub fn of(
                 after_the_check_of_its_command,
                 parts,
             };
-            let parts = checkouts.parts_of(&files.named);
+            let parts = parts_of(&checkouts, &files.named);
             if !parts.is_empty() {
                 let which = if is_settled {
                     &mut edits

@@ -2,7 +2,9 @@
 
 mod by_session;
 mod check;
+mod checkouts;
 pub mod codex;
+mod compactions;
 mod event;
 mod facts;
 mod formats;
@@ -25,6 +27,7 @@ mod view;
 mod views;
 
 pub use crate::check::{Checks, InShell, NamedChecks, Outcome};
+pub use crate::checkouts::{Checkouts, without_dots};
 pub use crate::event::{Event, What};
 pub use crate::facts::{DerivedAs, Ended, Facts, Source, StartedBy};
 pub use crate::formats::{Fact, Format, NAME_LIMIT_CHARS};

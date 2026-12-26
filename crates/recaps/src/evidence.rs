@@ -422,7 +422,7 @@ impl Reading<'_> {
             What::Message { .. }
             | What::Answer { .. }
             | What::Tokens { .. }
-            | What::Compaction
+            | What::Compaction { .. }
             | What::Interruption
             | What::ProviderError { .. } => {}
         }
