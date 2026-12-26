@@ -1439,6 +1439,18 @@ impl<'a> Cx<'a> {
             session,
             unserved,
         };
+        if worked.submitted.is_none()
+            && worked.unserved.is_none()
+            && worked.ended_well()
+            && crate::submit::take_held_done(
+                self.store,
+                (self.unit.id, self.attempt, in_flight.effect),
+                dir,
+                now,
+            )?
+        {
+            worked.submitted = self.take_submission(in_flight.effect)?;
+        }
         self.prompt_was_read(&worked, in_flight.effect, now)?;
         let ran = SessionRan {
             launched_at: worked.waited.job.launched_at,
