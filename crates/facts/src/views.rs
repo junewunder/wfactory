@@ -7,6 +7,7 @@ mod list;
 mod picked_up;
 mod rework;
 mod show;
+mod time;
 
 use std::path::PathBuf;
 
@@ -16,14 +17,16 @@ use jiff::{SignedDuration, Timestamp};
 use wf::Hand;
 
 use crate::kept::Keeping;
+use crate::sessions::Sessions;
 use crate::view::View;
 
 pub use self::forget::forget_the_old;
 
-pub const fn views<K: Keeping>() -> [View; 9] {
+pub const fn views<K: Keeping>() -> [View; 10] {
     [
         list::view::<K>(),
         show::view::<K>(),
+        time::view(),
         find::view(),
         harness::view::<K>(),
         formats::view(),
@@ -52,6 +55,33 @@ pub fn since(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Timestam
     hand.now()
         .checked_sub(*ago)
         .with_context(|| format!("--since {ago} reaches before any time wf can name"))
+}
+
+fn refuse_the_forgotten(sessions: &Sessions, session: &str) -> anyhow::Result<()> {
+    if let Some(since) = sessions.forgotten_since(session) {
+        anyhow::bail!(
+            "session {session} was forgotten on request at {since:.0}, so no facts of it are shown"
+        );
+    }
+    Ok(())
+}
+
+const LIMIT: &str = "limit";
+
+fn limit_arg(help: &'static str) -> Arg {
+    Arg::new(LIMIT)
+        .long(LIMIT)
+        .value_name("COUNT")
+        .default_value("20")
+        .value_parser(value_parser!(u32).range(1..))
+        .help(help)
+}
+
+fn and_more(all: usize, limit: usize) -> String {
+    match all.saturating_sub(limit) {
+        0 => String::new(),
+        more => format!("\nand {more} more: --limit {all} prints them"),
+    }
 }
 
 const TRANSCRIPTS: &str = "transcripts";

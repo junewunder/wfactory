@@ -1,11 +1,17 @@
 use std::fs::File;
 use std::io::{BufRead, Read as _, Seek, SeekFrom};
 
+use jiff::Timestamp;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
 use crate::event::{Event, events_of};
 use crate::formats::NotUnderstood;
 use crate::line::Line;
 
 pub const LINE_LIMIT_BYTES: usize = 64 << 20;
+const TIMESTAMP: &str = "timestamp";
+const NO_TIME: Timestamp = Timestamp::MIN;
 const LOOKED_AT_ONCE_BYTES: u64 = 64 << 10;
 
 pub(crate) enum Seen {
@@ -17,6 +23,12 @@ pub(crate) enum Read {
     Line,
     TooLong,
     End,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Lacks {
+    pub(crate) broken_lines: u64,
+    pub(crate) events_without_a_time: u64,
 }
 
 pub fn read(lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result<u64> {
@@ -44,33 +56,90 @@ pub(crate) fn end_of_the_last_line(file: &mut File, from: u64, to: u64) -> std::
     Ok(from)
 }
 
-pub(crate) fn read_lines(
+pub(crate) fn read_also_without_a_time(
+    lines: impl BufRead,
+    mut take: impl FnMut(Option<Timestamp>, Event),
+) -> std::io::Result<Lacks> {
+    let mut events_without_a_time = 0;
+    let broken_lines = each_line(lines, |line| {
+        let Some((line, has_a_time)) = parsed_also_without_a_time(line) else {
+            return false;
+        };
+        let events = events_of(line);
+        events_without_a_time += u64::from(!has_a_time && !events.is_empty());
+        for event in events {
+            take(time_of(&event), event);
+        }
+        true
+    })?;
+    Ok(Lacks {
+        broken_lines,
+        events_without_a_time,
+    })
+}
+
+pub(crate) fn time_of(event: &Event) -> Option<Timestamp> {
+    Some(event.at).filter(|at| *at != NO_TIME)
+}
+
+pub(crate) fn parsed_also_without_a_time<T: DeserializeOwned>(line: &[u8]) -> Option<(T, bool)> {
+    if let Ok(line) = serde_json::from_slice(line) {
+        return Some((line, true));
+    }
+    let mut line: Value = serde_json::from_slice(line).ok()?;
+    let has_a_time = line[TIMESTAMP]
+        .as_str()
+        .is_some_and(|at| at.parse::<Timestamp>().is_ok());
+    if has_a_time {
+        return None;
+    }
+    line.as_object_mut()?
+        .insert(TIMESTAMP.to_owned(), json!(NO_TIME));
+    Some((serde_json::from_value(line).ok()?, false))
+}
+
+pub(crate) fn read_lines(lines: impl BufRead, mut see: impl FnMut(Seen)) -> std::io::Result<u64> {
+    each_line_or_too_long(lines, |line| {
+        let Some(line) = line else {
+            see(Seen::NotUnderstood(NotUnderstood::Unreadable));
+            return false;
+        };
+        match serde_json::from_slice(line) {
+            Ok(Line::Other) => see(Seen::NotUnderstood(NotUnderstood::in_line(line))),
+            Ok(known) => {
+                if known.has_a_new_kind_of_block() {
+                    see(Seen::NotUnderstood(NotUnderstood::in_blocks_of(line)));
+                }
+                see(Seen::Line(Box::new(known)));
+            }
+            Err(_) => {
+                see(Seen::NotUnderstood(NotUnderstood::in_line(line)));
+                return false;
+            }
+        }
+        true
+    })
+}
+
+pub(crate) fn each_line(
+    lines: impl BufRead,
+    mut take: impl FnMut(&[u8]) -> bool,
+) -> std::io::Result<u64> {
+    each_line_or_too_long(lines, |line| line.is_some_and(&mut take))
+}
+
+fn each_line_or_too_long(
     mut lines: impl BufRead,
-    mut see: impl FnMut(Seen),
+    mut take: impl FnMut(Option<&[u8]>) -> bool,
 ) -> std::io::Result<u64> {
     let mut broken_lines = 0;
     let mut line = Vec::new();
     loop {
         match next_line(&mut lines, &mut line, LINE_LIMIT_BYTES)? {
             Read::End => return Ok(broken_lines),
-            Read::TooLong => {
-                broken_lines += 1;
-                see(Seen::NotUnderstood(NotUnderstood::Unreadable));
-            }
+            Read::TooLong => broken_lines += u64::from(!take(None)),
             Read::Line if line.trim_ascii().is_empty() => {}
-            Read::Line => match serde_json::from_slice(&line) {
-                Ok(Line::Other) => see(Seen::NotUnderstood(NotUnderstood::in_line(&line))),
-                Ok(known) => {
-                    if known.has_a_new_kind_of_block() {
-                        see(Seen::NotUnderstood(NotUnderstood::in_blocks_of(&line)));
-                    }
-                    see(Seen::Line(Box::new(known)));
-                }
-                Err(_) => {
-                    broken_lines += 1;
-                    see(Seen::NotUnderstood(NotUnderstood::in_line(&line)));
-                }
-            },
+            Read::Line => broken_lines += u64::from(!take(Some(&line))),
         }
     }
 }

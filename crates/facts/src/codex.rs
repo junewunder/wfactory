@@ -5,14 +5,17 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
+use jiff::Timestamp;
 use wf::hook::App;
 
-use self::history::History;
 pub(crate) use self::history::Meta;
+use self::history::{History, Line};
 use crate::check::NamedChecks;
 use crate::event::Event;
 use crate::facts::Facts;
-use crate::read::{LINE_LIMIT_BYTES, Read, next_line};
+use crate::read::{
+    LINE_LIMIT_BYTES, Lacks, Read, each_line, next_line, parsed_also_without_a_time, time_of,
+};
 use crate::reading::Reading;
 
 const ADDED_BY_AN_EDITOR: &str = "# Context from my IDE setup:";
@@ -24,27 +27,38 @@ pub struct NotRead {
     pub unknown_items: u64,
 }
 
-pub fn read(mut lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result<NotRead> {
+pub fn read(lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result<NotRead> {
     let mut history = History::default();
-    let mut broken_lines = 0;
-    let mut line = Vec::new();
-    loop {
-        match next_line(&mut lines, &mut line, LINE_LIMIT_BYTES)? {
-            Read::End => break,
-            Read::TooLong => broken_lines += 1,
-            Read::Line if line.trim_ascii().is_empty() => {}
-            Read::Line => {
-                let read = serde_json::from_slice(&line)
-                    .and_then(|line| history.take(line, &mut take))
-                    .is_ok();
-                broken_lines += u64::from(!read);
-            }
-        }
-    }
+    let broken_lines = each_line(lines, |line| {
+        serde_json::from_slice(line)
+            .and_then(|line| history.take(line, &mut take))
+            .is_ok()
+    })?;
     let unknown_items = history.end(&mut take);
     Ok(NotRead {
         broken_lines,
         unknown_items,
+    })
+}
+
+pub(crate) fn read_also_without_a_time(
+    lines: impl BufRead,
+    mut take: impl FnMut(Option<Timestamp>, Event),
+) -> std::io::Result<Lacks> {
+    let mut history = History::default();
+    let mut take = |event: Event| take(time_of(&event), event);
+    let mut events_without_a_time = 0;
+    let broken_lines = each_line(lines, |line| {
+        let Some((line, has_a_time)) = parsed_also_without_a_time::<Line>(line) else {
+            return false;
+        };
+        events_without_a_time += u64::from(!has_a_time && line.is_an_event());
+        history.take(line, &mut take).is_ok()
+    })?;
+    history.end(&mut take);
+    Ok(Lacks {
+        broken_lines,
+        events_without_a_time,
     })
 }
 

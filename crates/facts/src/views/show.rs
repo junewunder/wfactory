@@ -4,7 +4,7 @@ use anyhow::Context;
 use clap::{Arg, ArgMatches, Command};
 use wf::{Hand, json};
 
-use super::{derived_another_way, folders, transcripts_arg};
+use super::{derived_another_way, folders, refuse_the_forgotten, transcripts_arg};
 use crate::kept::Keeping;
 use crate::sessions::Sessions;
 use crate::view::View;
@@ -36,11 +36,7 @@ fn run<K: Keeping>(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Ex
         .get_one::<String>(SESSION)
         .context("facts show needs the id of a session: facts list shows them")?;
     let sessions = Sessions::find(hand, &folders(asked))?.with_harness::<K>(hand)?;
-    if let Some(since) = sessions.forgotten_since(session) {
-        anyhow::bail!(
-            "session {session} was forgotten on request at {since:.0}, so no facts of it are shown"
-        );
-    }
+    refuse_the_forgotten(&sessions, session)?;
     let facts = sessions
         .facts(session)?
         .with_context(|| {
