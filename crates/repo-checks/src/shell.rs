@@ -92,6 +92,7 @@ struct Standing {
     goes_no_further: bool,
     is_in_a_condition: bool,
     parentheses_opened: usize,
+    awaits_the_body_of_a_function: bool,
 }
 
 impl Standing {
@@ -106,6 +107,9 @@ impl Standing {
         let was_plain_before = self.is_plain();
         let (mut lead, rest) = Lead::of(&words);
         let role = Role::of(rest);
+        if std::mem::take(&mut self.awaits_the_body_of_a_function) {
+            lead.is_the_body_of_a_function();
+        }
         self.compounds += lead.opens;
         lead.opens += std::mem::take(&mut self.parentheses_opened);
         self.is_in_a_condition =
@@ -124,9 +128,10 @@ impl Standing {
         let reads_a_text = words
             .iter()
             .any(|word| word.starts_with("<<") && !word.starts_with("<<<"));
-        self.goes_no_further |= reads_a_text
-            || role.may_leave_without_failing(before)
-            || (always_runs && matches!(role, Role::Leaves(_)));
+        let may_end_the_text_without_failing =
+            reads_a_text || role.may_leave_without_failing(before);
+        self.goes_no_further |=
+            may_end_the_text_without_failing || (always_runs && matches!(role, Role::Leaves(_)));
         Command {
             role,
             lead,
@@ -134,6 +139,7 @@ impl Standing {
             was_plain_before,
             is_in_a_condition: self.is_in_a_condition,
             exits_on_error: self.exits_on_error,
+            may_end_the_text_without_failing,
             depth,
             parentheses: self.substitutions.len(),
             joint: Joint::Next,
@@ -171,6 +177,7 @@ pub fn commands(text: &str, directory: Option<&str>) -> Vec<Ran> {
     let mut around = Vec::new();
     let mut standing = Standing::default();
     let mut just_closed = false;
+    let mut just_opened_after_a_name = false;
     for part in parts(text) {
         if let Part::Word(word) = part {
             words.push(word);
@@ -178,6 +185,11 @@ pub fn commands(text: &str, directory: Option<&str>) -> Vec<Ran> {
         }
         let words = std::mem::take(&mut words);
         let is_a_substitution = words.last().is_some_and(|word| word.ends_with('$'));
+        let opens_after_a_name =
+            part == Part::Opens && words.last().is_some_and(|word| !word.ends_with(['$', '=']));
+        let defines_a_function =
+            just_opened_after_a_name && part == Part::Closes && words.is_empty();
+        just_opened_after_a_name = opens_after_a_name;
         let joint = match part {
             Part::Ends(joint) => joint,
             Part::Opens if !words.is_empty() => Joint::Loses,
@@ -207,7 +219,8 @@ pub fn commands(text: &str, directory: Option<&str>) -> Vec<Ran> {
             Part::Opens => {
                 around.push(directory.clone());
                 standing.parentheses_opened += 1;
-                standing.substitutions.push(is_a_substitution);
+                let is_a_body = std::mem::take(&mut standing.awaits_the_body_of_a_function);
+                standing.substitutions.push(is_a_substitution || is_a_body);
             }
             Part::Closes => {
                 standing.parentheses_opened = standing.parentheses_opened.saturating_sub(1);
@@ -215,6 +228,7 @@ pub fn commands(text: &str, directory: Option<&str>) -> Vec<Ran> {
                     directory = outer;
                 }
                 standing.follows_a_substitution = standing.substitutions.pop() == Some(true);
+                standing.awaits_the_body_of_a_function = defines_a_function;
             }
             Part::Ends(_) => standing.follows_a_substitution = false,
             Part::Word(_) => {}
@@ -297,6 +311,10 @@ mod tests {
             "lint || { echo bad; exit 1; }\na",
             "if ! lint; then echo bad; exit 1; fi\na",
             "if lint; then a; else exit 1; fi\na",
+            "lint || { [ -z \"$CI\" ] && echo here; exit 1; }",
+            "check() { a || exit 1; }\nlint || exit 1\nb",
+            "check() (a)\nlint",
+            "all=()\nlint",
         ] {
             assert!(keeps_the_failure(text), "{text}");
         }
@@ -333,6 +351,19 @@ mod tests {
             "a && lint || exit 1",
             "a && if ! lint; then exit 1; fi\nb",
             "if a; then b; elif lint; then exit 1; fi",
+            "check() { lint || exit 1; }\na",
+            "check() { if ! lint; then exit 1; fi; }\na",
+            "check()\n{ lint || exit 1; }\na",
+            "check() {\n  lint || exit 1\n}\na",
+            "function check { lint || exit 1; }\na",
+            "function check() { lint || exit 1; }\na",
+            "check() ( a; lint )",
+            "lint || { check() { exit 1; }; }\na",
+            "if ! lint; then check() { exit 1; }; fi\na",
+            "lint || { [ -z \"$CI\" ] && exit 0; exit 1; }",
+            "if ! lint; then [ -z \"$CI\" ] && exit 0; exit 1; fi",
+            "if ! lint; then if a; then exit; fi; exit 1; fi",
+            "lint || { cat <<END\nexit 1\nEND\n}\na",
         ] {
             assert!(!keeps_the_failure(text), "{text}");
         }

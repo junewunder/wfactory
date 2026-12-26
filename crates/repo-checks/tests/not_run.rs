@@ -178,6 +178,9 @@ fn a_check_that_may_not_cover_a_step_is_said_to_leave_it_open() {
         "[ -n \"$CI\" ] || exit 0\nnpm run lint",
         "if [ -z \"$CI\" ]; then exit 0; fi\nnpm run lint",
         "set -e\n[ -n \"$CI\" ] && npm run lint\necho done",
+        "lint() { npm run lint || exit 1; }\n[ -z \"$CI\" ] || lint",
+        "npm run lint || { [ -z \"$CI\" ] && exit 0; exit 1; }",
+        "if ! npm run lint; then [ -z \"$CI\" ] && exit 0; exit 1; fi",
     ] {
         let found = doubts("npm run lint", check);
         assert!(

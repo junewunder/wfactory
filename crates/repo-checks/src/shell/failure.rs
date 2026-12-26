@@ -55,6 +55,10 @@ impl Lead {
         (lead, rest)
     }
 
+    pub fn is_the_body_of_a_function(&mut self) {
+        self.may_not_run_once = true;
+    }
+
     fn opens_with(&mut self, head: Head) {
         self.opens += 1;
         self.may_not_run_once |= head != Head::If;
@@ -138,6 +142,7 @@ pub struct Command {
     pub was_plain_before: bool,
     pub is_in_a_condition: bool,
     pub exits_on_error: bool,
+    pub may_end_the_text_without_failing: bool,
     pub depth: usize,
     pub parentheses: usize,
 }
@@ -234,6 +239,9 @@ fn surely_fails_the_text(commands: &[Command], failure: usize, decided: &Decided
         && command.parentheses == 0
         && !decided.may_not_be_reached
         && commands[*by].was_plain_before
+        && !commands[*by + 1..failure]
+            .iter()
+            .any(|between| between.may_end_the_text_without_failing)
         && !by
             .checked_sub(1)
             .is_some_and(|before| matches!(commands[before].joint, Joint::And | Joint::Or))
