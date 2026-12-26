@@ -106,20 +106,31 @@ impl<'a> Approvers<'a> {
         )))
     }
 
+    pub(crate) fn applied_by(
+        &self,
+        issue: u64,
+        latest: Option<Labelings>,
+    ) -> Result<Option<String>, TakeFailed> {
+        Ok(match self.latest(issue, latest)? {
+            Latest::Applied(applied) => applied.actor.map(Account::login_to_ask_about),
+            Latest::Unknown(_) => None,
+        })
+    }
+
     fn judged(&mut self, issue: u64, latest: Option<Labelings>) -> Result<Approval, TakeFailed> {
-        let anyone = self.issues.gh.labels_from == LabelsFrom::Anyone;
+        if self.issues.gh.labels_from == LabelsFrom::Anyone {
+            return Ok(Approval::By(
+                self.applied_by(issue, latest)?.unwrap_or_default(),
+            ));
+        }
         let applied = match self.latest(issue, latest)? {
             Latest::Applied(applied) => applied,
-            Latest::Unknown(_) if anyone => return Ok(Approval::By(String::new())),
             Latest::Unknown(why) => return Ok(Approval::Held(unknown(why))),
         };
         let login = applied
             .actor
             .map(Account::login_to_ask_about)
             .unwrap_or_default();
-        if anyone {
-            return Ok(Approval::By(login));
-        }
         let role = self.role(login)?;
         Ok(if role.may_approve() {
             Approval::By(role.login)

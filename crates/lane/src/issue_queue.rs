@@ -139,7 +139,7 @@ enum ReadFor<'a> {
     Listing,
     Verify,
     Take,
-    WithoutApproval(&'a str),
+    OptionalApproval(&'a str),
 }
 
 impl ReadFor<'_> {
@@ -496,8 +496,7 @@ impl IssueQueue {
         let mut people = None;
         let with_labelings = match read_for {
             ReadFor::Listing | ReadFor::Verify => issues.gh.labels_from != LabelsFrom::Anyone,
-            ReadFor::Take => true,
-            ReadFor::WithoutApproval(_) => false,
+            ReadFor::Take | ReadFor::OptionalApproval(_) => true,
         };
         let mut approvers = with_labelings.then(|| Approvers::of(issues, self.label, fresh));
         for batch in numbers.chunks(ASKED_AT_ONCE) {
@@ -525,7 +524,7 @@ impl IssueQueue {
                             }),
                     );
                 match read_for {
-                    ReadFor::WithoutApproval(_) if !issue.is_open() => {
+                    ReadFor::OptionalApproval(_) if !issue.is_open() => {
                         return Err(format!(
                             "#{n} is closed, so there is nothing to take: reopen it on GitHub first"
                         )
@@ -548,20 +547,24 @@ impl IssueQueue {
                         .factory_holds
                         .insert(n, NOT_THE_FACTORYS_WORDS.to_owned().into());
                 }
-                let approved_by = if let Some(approvers) = &mut approvers {
-                    match approvers.approval(n, labelings)? {
+                let approved_by = match (&mut approvers, read_for) {
+                    (Some(approvers), ReadFor::OptionalApproval(operator)) => {
+                        if issue.has_label(self.label) {
+                            approvers.applied_by(n, labelings)?
+                        } else {
+                            Some(operator.to_owned())
+                        }
+                    }
+                    (Some(approvers), _) => match approvers.approval(n, labelings)? {
                         Approval::By(login) => Some(login),
                         Approval::Held(why) => {
                             listing.holds.entry(n).or_default().push(why);
                             None
                         }
-                    }
-                } else if let ReadFor::WithoutApproval(operator) = read_for {
-                    Some(operator.to_owned())
-                } else {
-                    None
+                    },
+                    (None, _) => None,
                 };
-                if matches!(read_for, ReadFor::Take | ReadFor::WithoutApproval(_)) {
+                if matches!(read_for, ReadFor::Take | ReadFor::OptionalApproval(_)) {
                     people = Some(crate::issues::issue_people(
                         author.map(Account::login_to_ask_about),
                         approved_by,
@@ -659,7 +662,7 @@ impl IssueQueue {
         n: u64,
         operator: Option<&str>,
     ) -> Result<(Issue, IssuePeople), TakeFailed> {
-        let read_for = operator.map_or(ReadFor::Take, ReadFor::WithoutApproval);
+        let read_for = operator.map_or(ReadFor::Take, ReadFor::OptionalApproval);
         let (listing, people) = self.read_with_people(issues, &[n], read_for)?;
         Tracker::new(take.store).end_kept_priorities(&listing.closed_before, take.now)?;
         let issue = waits_on_nothing_else(listing, n)?;

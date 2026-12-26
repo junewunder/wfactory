@@ -188,6 +188,28 @@ fn just_works() -> Programs {
     Programs::new().with(ISSUE_KIND, works)
 }
 
+#[test]
+fn a_lane_that_lists_its_own_issues_records_the_opener_without_guessing_an_approver() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let number = fake.issue_opened("fix the greeting", "", &["ready"]);
+    let mut opened = fake.issue(number);
+    opened["author"] = account("reporter");
+    std::fs::write(
+        fake.holds_issues().join(number.to_string()),
+        opened.to_string(),
+    )
+    .unwrap();
+    let machine = Machine::first(&harness);
+    machine.work(&harness, &fake.gh(), &[number], &just_works(), Mode::Once);
+    let unit = machine.unit_under(number).unwrap();
+    let people = tracker::issue_people_at(&harness.sql(), unit.id, Some(unit.attempt))
+        .unwrap()
+        .expect("Issues::take_first must keep the opener from the fresh issue view");
+    assert_eq!(people.asked_by, "reporter");
+    assert_eq!(people.approved_by, "unknown");
+}
+
 fn remote_tip(harness: &Harness, branch: &str) -> Option<String> {
     let listed = support::git(
         &harness.origin,
@@ -4441,6 +4463,63 @@ fn queue_that_asks_who_applied(
     held
 }
 
+fn take_by_key(held: &HeldQueue, number: u64) -> Claim {
+    let harness = &held.harness;
+    lane::take_by_key(
+        &mut harness.store(),
+        std::slice::from_ref(&held.kind),
+        &ByKey {
+            key: &key(number),
+            holder: "owner-session",
+            ttl: TTL,
+            now: harness.clock.now(),
+            max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+            repo: &Repo::new(&harness.root),
+            git_limit: DEFAULT_GIT_LIMIT,
+            gh: &held.gh(),
+            held_by_level: &tracker::HeldByLevel::default(),
+        },
+    )
+    .map(claimed)
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn a_session_taking_its_own_wish_records_who_last_applied_the_label() {
+    let by = || {
+        labelings(
+            &[
+                applied(READY, "first", "User"),
+                applied(READY, "mai", "User"),
+            ],
+            None,
+        )
+    };
+    let held = queue_that_asks_who_applied(LabelsFrom::WhoMayApprove, [by(), by(), by()]);
+    let mut store = held.harness.store();
+    let mut tracker = Tracker::new(&mut store);
+    let now = held.harness.clock.now();
+    tracker
+        .begin_to_file_a_wish("owner-session", "digest", now)
+        .unwrap();
+    let filed = tracker::FiledAs {
+        key: key(61),
+        shown: String::from("issue 61 (#61)"),
+    };
+    tracker
+        .wish_is_filed("owner-session", "digest", &filed, now)
+        .unwrap();
+    let claim = take_by_key(&held, 61);
+    let people = tracker::issue_people_at(&held.harness.sql(), claim.unit.id, Some(claim.attempt))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        people.approved_by, "mai",
+        "a label on a wish takes precedence over the session's login"
+    );
+}
+
 #[test]
 fn a_retry_keeps_each_claims_own_fresh_approval_even_after_github_is_gone() {
     let by = || labelings(&[applied(READY, "mai", "User")], None);
@@ -4455,24 +4534,7 @@ fn a_retry_keeps_each_claims_own_fresh_approval_even_after_github_is_gone() {
     );
     std::fs::write(&fresh, answer.to_string()).unwrap();
     let harness = &held.harness;
-    let first = lane::take_by_key(
-        &mut harness.store(),
-        std::slice::from_ref(&held.kind),
-        &ByKey {
-            key: &key(61),
-            holder: "owner-session",
-            ttl: TTL,
-            now: harness.clock.now(),
-            max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
-            repo: &Repo::new(&harness.root),
-            git_limit: DEFAULT_GIT_LIMIT,
-            gh: &held.gh(),
-            held_by_level: &tracker::HeldByLevel::default(),
-        },
-    )
-    .map(claimed)
-    .unwrap()
-    .unwrap();
+    let first = take_by_key(&held, 61);
     let id = first.unit.id;
     Tracker::new(&mut harness.store())
         .let_go(id, first.attempt, "retry", harness.clock.now())
@@ -4751,24 +4813,7 @@ fn a_factory_that_counts_every_label_asks_nothing_about_who_applied_it() {
 #[test]
 fn an_owner_takes_a_held_issue_by_key() {
     let held = HeldQueue::new("main fails the gate");
-    let claim = lane::take_by_key(
-        &mut held.harness.store(),
-        std::slice::from_ref(&held.kind),
-        &ByKey {
-            key: &key(62),
-            holder: "owner-session",
-            ttl: TTL,
-            now: held.harness.clock.now(),
-            max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
-            repo: &Repo::new(&held.harness.root),
-            git_limit: DEFAULT_GIT_LIMIT,
-            gh: &held.fake.gh(),
-            held_by_level: &tracker::HeldByLevel::default(),
-        },
-    )
-    .map(claimed)
-    .unwrap();
-    assert!(claim.is_some());
+    take_by_key(&held, 62);
     assert_eq!(held.state_of(62), Some(State::Claimed));
 }
 

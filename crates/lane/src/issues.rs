@@ -795,8 +795,9 @@ impl Issues {
         };
         let as_reader = matches!(offered, OfferedBy::Reader(_))
             || operator.as_ref().is_some_and(|role| !role.may_merge());
-        let recorded =
-            |author| people.or_else(|| operator.map(|role| issue_people(author, Some(role.login))));
+        let recorded = |author| {
+            Some(people.unwrap_or_else(|| issue_people(author, operator.map(|role| role.login))))
+        };
         if as_reader {
             if existing_fence.is_some() {
                 return Err(format!("{key} already has a GitHub claim here. Release it before taking the issue as a reader.").into());
