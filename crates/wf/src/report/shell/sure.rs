@@ -308,6 +308,11 @@ impl Follower {
             .zip(step.subshells)
             .take_while(|((id, _), now)| id == *now)
             .count();
+        let closed = self
+            .subshells
+            .get(still_open)
+            .filter(|_| step.follows == Joint::Group && still_open == step.subshells.len())
+            .map(|&(_, level)| self.levels[level].opened_at);
         self.leave_subshells(still_open);
         if let Some(redirect) = step.input_of_piped_subshell.filter(|s| s.redirects_input()) {
             self.stands
@@ -326,8 +331,10 @@ impl Follower {
         if step.commands.is_empty() {
             self.goes_on_after(&mut joint);
         }
-        let stand = self.stand();
-        self.stands.of_redirects_alone.push(stand);
+        self.stands.of_redirects_alone.push(Stand {
+            closes_what_opened_at: closed,
+            ..self.stand()
+        });
         let stands = (0..step.commands.len())
             .map(|at| self.command((nth, at), step, &mut joint))
             .collect();

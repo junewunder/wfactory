@@ -163,6 +163,7 @@ pub(super) struct Found {
 
 pub(super) struct Opened {
     pub(super) before_the_command: usize,
+    pub(super) subshell_ends_before: Option<usize>,
     pub(super) targets: Vec<Target>,
     pub(super) folder: Option<PathBuf>,
     pub(super) place: Place,
@@ -633,9 +634,17 @@ impl<'s> Walk<'s> {
             }
             for simple in step.redirects_alone {
                 scope.enter(simple);
-                let stand = sure.of_redirects_alone(nth);
+                let mut stand = sure.of_redirects_alone(nth);
                 scope.stands_in(folder.as_deref(), stand.folder_is_in_doubt);
-                let opened = opening(scope.clone(), folder.as_deref(), walked);
+                let mut opened = opening(scope.clone(), folder.as_deref(), walked);
+                if let Some((first, _)) = stand.closes_what_opened_at
+                    && !simple.is_fed_by_a_pipe
+                    && steps_began[first] < walked.found.len()
+                {
+                    opened.before_the_command = steps_began[first];
+                } else {
+                    stand.closes_what_opened_at = None;
+                }
                 self.opens(simple, &opened, stand, &sure, walked);
             }
             steps_began.push(walked.found.len());
@@ -757,6 +766,9 @@ impl<'s> Walk<'s> {
         }
         walked.opened.push(Opened {
             before_the_command: opening.before_the_command,
+            subshell_ends_before: (simple.words.is_empty()
+                && stand.closes_what_opened_at.is_some())
+            .then_some(walked.found.len()),
             targets,
             folder: opening.folder.clone(),
             place: self.around.place.clone(),
@@ -1595,7 +1607,7 @@ mod tests {
     #[test]
     fn redirects_keep_their_order_and_say_whose_output_they_take() {
         let ran = everything_ran_from(
-            "echo x >> a; { echo y; echo z; } > b; > c && git add .",
+            "echo x >> a; { echo y; echo z; } > b; > c && git add .; (cd /tmp && make) > d",
             Path::new("/"),
         );
         let opened: Vec<_> = ran
@@ -1617,6 +1629,7 @@ mod tests {
                 ("echo", Path::new("/a"), true, true),
                 ("echo", Path::new("/b"), false, false),
                 ("git", Path::new("/c"), false, false),
+                ("cd", Path::new("/d"), false, false),
             ]
         );
     }
