@@ -291,6 +291,7 @@ impl World {
             gh: self.factory.gh.clone(),
             scopes: None,
             owner_checks: Vec::new(),
+            checks_by_eye: Vec::new(),
             issue_queues: Vec::new(),
             default_branch: self.factory.default_branch(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,

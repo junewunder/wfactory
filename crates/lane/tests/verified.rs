@@ -30,7 +30,7 @@ fn verified_by(session: &OwnerSession<'_>, parts: &[VerifiedPart]) -> Verified {
 }
 
 fn verified(session: &OwnerSession<'_>) -> Verified {
-    verified_by(session, &VERIFIED_PARTS)
+    verified_by(session, VERIFIED_PARTS)
 }
 
 fn for_a_pull_request(session: &OwnerSession<'_>) -> String {
@@ -533,13 +533,13 @@ fn another_part_adds_its_lines_to_the_same_lists() {
             at: support::start(),
             took: None,
             run: None,
+            seen: None,
         })])
     }
     let harness = Harness::new();
     let session = OwnerSession::of(&harness);
     session.writes(NOTES, "one\n");
-    let [checks, uncovered] = VERIFIED_PARTS;
-    let said = verified_by(&session, &[checks, uncovered, looked_at]);
+    let said = verified_by(&session, &[VERIFIED_PARTS, &[looked_at]].concat());
     assert_eq!(listed(&said), [1, 0, 1]);
     let words = said.in_words();
     assert!(

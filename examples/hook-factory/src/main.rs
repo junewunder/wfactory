@@ -16,8 +16,8 @@ use wf::hook::{Answer, App, Event, Handler, Limits, Moment, Step};
 use wf::last_look;
 use wf::start::{LEFT, Says, Start, StartLine};
 use wf::{
-    Cx, Factory, Hand, On, Outcome, OwnerCheck, Run, RunCheck, Script, SignedDuration, Stop, Unit,
-    Wait, json,
+    CheckByEye, Cx, Factory, Hand, On, Outcome, OwnerCheck, Run, RunCheck, Script, SignedDuration,
+    Stop, Unit, Wait, WhatToLookAt, json,
 };
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
@@ -84,6 +84,12 @@ fn main() -> ExitCode {
             .tells_a_session_what_it_left_unchecked()
     } else {
         factory
+    };
+    let factory = match (std::env::var_os("HOOK_BY_EYE"), page_look()) {
+        (Some(_), Ok(look)) => factory
+            .owner_check(check_covering("types", "src/**"))
+            .check_by_eye(look),
+        _ => factory,
     };
     let factory = if std::env::var_os("HOOK_HIDDEN_BY_A_PIPE").is_some() {
         factory
@@ -691,6 +697,14 @@ fn check_of_the_checkout(name: &str) -> RunCheck {
 fn check_covering(name: &str, files: &str) -> OwnerCheck {
     let check = OwnerCheck::from(script_of_the_checkout(name));
     check.clone().covers([files]).unwrap_or(check)
+}
+
+fn page_look() -> wf::anyhow::Result<CheckByEye> {
+    let look = WhatToLookAt {
+        do_this: String::from("Open pages/index.html in a browser."),
+        should_see: String::from("The title is centred."),
+    };
+    Ok(CheckByEye::new("page look", look, ["pages/**"])?)
 }
 
 fn script_of_the_checkout(name: &str) -> RunCheck {

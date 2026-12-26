@@ -7,6 +7,7 @@ use machines::job::State;
 use os::Os;
 use store::Store;
 
+use crate::check_by_eye::CheckByEye;
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::files_copy::FilesCopy;
@@ -133,6 +134,7 @@ pub struct OwnerScope {
     pub checkout: PathBuf,
     pub may_start: Vec<Run>,
     pub may_run: Vec<OwnerCheck>,
+    pub by_eye: Vec<CheckByEye>,
 }
 
 pub(crate) struct EarlierRuns {
@@ -153,6 +155,7 @@ impl OwnerScope {
             checkout,
             may_start,
             may_run: Vec::new(),
+            by_eye: Vec::new(),
         }
     }
 
@@ -164,6 +167,14 @@ impl OwnerScope {
             may_run: checks.into_iter().map(Into::into).collect(),
             ..self
         }
+    }
+
+    pub fn with_checks_by_eye(self, by_eye: Vec<CheckByEye>) -> OwnerScope {
+        OwnerScope { by_eye, ..self }
+    }
+
+    pub fn names_a_check(&self) -> bool {
+        !self.may_run.is_empty() || !self.by_eye.is_empty()
     }
 
     pub fn taking_over_from(self, servers: Vec<String>) -> OwnerScope {

@@ -42,7 +42,10 @@ impl Factory {
                 .about(about.clone())
         };
         let command = named();
-        let words = std::env::args_os().collect();
+        let words: Vec<OsString> = std::env::args_os().collect();
+        if let Err(refused) = self.refuse_an_agent_that_saw(named, &words) {
+            return crate::exit_code(Err(refused));
+        }
         let words =
             match crate::on_machine::run(&self.name, || self.with_own_commands(named()), words) {
                 Ok(crate::on_machine::Runs::Here(words)) => words,
@@ -326,6 +329,11 @@ impl Factory {
                 "verified",
                 |state_dir, clock, out| self.verified(*pull_request, state_dir, clock, out),
             ),
+            FactoryCommand::Saw(args) => {
+                crate::run(&cli.global, lane::SAW_COMMAND, |state_dir, clock, out| {
+                    self.saw(args, state_dir, clock, out)
+                })
+            }
             FactoryCommand::RunCheck(args) => {
                 let ran = crate::run(&cli.global, "run-check", |state_dir, _, out| {
                     self.run_check(args, state_dir, out)
@@ -382,6 +390,7 @@ impl Factory {
         crate::schedule::check_own_help(&self.commands)?;
         self.scoped = self.checked_scopes()?;
         self.refused_owner_checks()?;
+        self.refused_checks_by_eye()?;
         self.checked_own_build()?;
         self.guards.checked()?;
         self.probes = self.all_probes();
@@ -445,6 +454,7 @@ impl Factory {
             gh: self.gh.clone(),
             scopes: self.scoped.clone(),
             owner_checks: self.owner_checks.clone(),
+            checks_by_eye: self.checks_by_eye.clone(),
             default_branch: self.default_branch(),
             memory_reserve: *self.memory_reserve,
             offers: self.tools_offered(),

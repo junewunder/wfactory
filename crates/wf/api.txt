@@ -820,6 +820,8 @@ field Verdict::Pass::0: Checked
 field Wait::give_up_after: Option<jiff::SignedDuration>
 field Wait::on: Vec<On>
 field Wait::wake_on_stalled: bool
+field WhatToLookAt::do_this: String
+field WhatToLookAt::should_see: String
 field WhenRedAtBase::NoNewFailures::0: FailureNames
 field Woke::gave_up: bool
 field Woke::things: Vec<Standing>
@@ -1132,6 +1134,11 @@ field lane::error::Error::BuildUnread::0: os::build::BuildUnread
 field lane::error::Error::BuildUsesItself::cycle: String
 field lane::error::Error::Cache::0: CacheError
 field lane::error::Error::CannotFence::why: String
+field lane::error::Error::CheckByEyeLacks::check: String
+field lane::error::Error::CheckByEyeLacks::needs: &'static str
+field lane::error::Error::CheckByEyeNotCalledFor::check: String
+field lane::error::Error::CheckByEyeNotCalledFor::checkout: std::path::PathBuf
+field lane::error::Error::CheckByEyeNotCalledFor::covers: String
 field lane::error::Error::CheckTakesNoTarget::name: String
 field lane::error::Error::CheckTargetIsTheWhole::name: String
 field lane::error::Error::CheckTargetIsTheWhole::target: String
@@ -1175,6 +1182,8 @@ field lane::error::Error::NameTaken::holder: String
 field lane::error::Error::NoScopeNamed::named: String
 field lane::error::Error::NoScopeNamed::names: String
 field lane::error::Error::NoSharedScope::names: String
+field lane::error::Error::NoSuchCheckByEye::name: String
+field lane::error::Error::NoSuchCheckByEye::names: String
 field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
 field lane::error::Error::NotATreeToCheck::trees: String
 field lane::error::Error::NotLandable::checked: String
@@ -1758,6 +1767,13 @@ field store::error::Error::SchemaTooNew::install: String
 field store::error::Error::SchemaTooNew::supported: i64
 field store::error::Error::Sqlite::0: rusqlite::Error
 field tracker::branch_turns::TurnId::0: i64
+field tracker::check_by_eye::AnsweredByEye::as_it_should_be: bool
+field tracker::check_by_eye::AnsweredByEye::at: jiff::Timestamp
+field tracker::check_by_eye::AnsweredByEye::said: String
+field tracker::check_by_eye::AskedByEye::check: String
+field tracker::check_by_eye::AskedByEye::do_this: String
+field tracker::check_by_eye::AskedByEye::files_under: String
+field tracker::check_by_eye::AskedByEye::should_see: String
 field tracker::checks::OnTree::files: Option<&'t str>
 field tracker::checks::OnTree::tree: &'t str
 field tracker::checks::RunOnTree::at: jiff::Timestamp
@@ -2362,6 +2378,10 @@ fn Cause::broken_base() -> Cause, in impl Cause
 fn Cause::is_machine_wide(&self) -> bool, in impl Cause
 fn Check::may_change(impl IntoIterator<Item = impl Into<String>>) -> Result<Check, lane::error::Error>, in impl Check
 fn Check::name(&self) -> &str, in impl Check
+fn CheckByEye::covered_patterns(&self) -> &[String], in impl CheckByEye
+fn CheckByEye::look(&self) -> &WhatToLookAt, in impl CheckByEye
+fn CheckByEye::name(&self) -> &str, in impl CheckByEye
+fn CheckByEye::new(&str, WhatToLookAt, impl IntoIterator<Item = impl Into<String>>) -> Result<CheckByEye, lane::error::Error>, in impl CheckByEye
 fn CheckVerdict::name(self) -> &'static str, in impl CheckVerdict
 fn Checked::checks(&self) -> &[String], in impl Checked
 fn Checked::commit(&self) -> &str, in impl Checked
@@ -2439,6 +2459,7 @@ fn Ensured::id(&self) -> UnitId, in impl Ensured
 fn Factory::backs_up_every(self, jiff::SignedDuration, impl Into<std::path::PathBuf>, u32) -> Factory, in impl Factory
 fn Factory::builds_kept_unused(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::built_from(self, &str, &str) -> Factory, in impl Factory
+fn Factory::check_by_eye(self, CheckByEye) -> Factory, in impl Factory
 fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
@@ -2783,6 +2804,8 @@ fn Tracker::add_undo(&mut self, UnitId, &NewUnit<'_>, jiff::Timestamp) -> Result
 fn Tracker::add_unit(&mut self, &NewUnit<'_>, jiff::Timestamp) -> Result<UnitId, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::all_needs(&self, jiff::Timestamp) -> Result<Vec<tracker::types::Need>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answer(&mut self, &QuestionRef, Option<&str>, &str, jiff::Timestamp) -> Result<tracker::types::Settled, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::answer_by_eye(&mut self, tracker::check_by_eye::AskedByEye, &str, &tracker::check_by_eye::AnsweredByEye) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::answered_by_eye(&self, &tracker::check_by_eye::AskedByEye) -> Result<Option<tracker::check_by_eye::AnsweredByEye>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::any_waiting_to_finish(&self, &tracker::runs::Run, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
@@ -3363,6 +3386,7 @@ impl Clone for Candidate
 impl Clone for CandidateId
 impl Clone for Cause
 impl Clone for Check
+impl Clone for CheckByEye
 impl Clone for CheckTarget
 impl Clone for CheckVerdict
 impl Clone for Checked
@@ -3498,6 +3522,7 @@ impl Clone for ValueMisfit
 impl Clone for ValueRefused
 impl Clone for Verdict
 impl Clone for Wait
+impl Clone for WhatToLookAt
 impl Clone for WhenRedAtBase
 impl Clone for Woke
 impl Clone for WordsFrom
@@ -3713,6 +3738,8 @@ impl Clone for store::Transition
 impl Clone for store::Unlogged
 impl Clone for tracker::acting::Acting
 impl Clone for tracker::branch_turns::TurnId
+impl Clone for tracker::check_by_eye::AnsweredByEye
+impl Clone for tracker::check_by_eye::AskedByEye
 impl Clone for tracker::checks::OnTree
 impl Clone for tracker::checks::RunOnTree
 impl Clone for tracker::checks::VerdictRun
@@ -3970,6 +3997,7 @@ impl Eq for Candidate
 impl Eq for CandidateId
 impl Eq for Cause
 impl Eq for Check
+impl Eq for CheckByEye
 impl Eq for CheckTarget
 impl Eq for CheckVerdict
 impl Eq for Checked
@@ -4094,6 +4122,7 @@ impl Eq for ValueMisfit
 impl Eq for ValueRefused
 impl Eq for Verdict
 impl Eq for Wait
+impl Eq for WhatToLookAt
 impl Eq for WhenRedAtBase
 impl Eq for Woke
 impl Eq for WordsFrom
@@ -4277,6 +4306,8 @@ impl Eq for store::Moved
 impl Eq for store::Unlogged
 impl Eq for tracker::acting::Acting
 impl Eq for tracker::branch_turns::TurnId
+impl Eq for tracker::check_by_eye::AnsweredByEye
+impl Eq for tracker::check_by_eye::AskedByEye
 impl Eq for tracker::checks::OnTree
 impl Eq for tracker::checks::RunOnTree
 impl Eq for tracker::checks::VerdictRun
@@ -4451,6 +4482,7 @@ impl PartialEq for Candidate
 impl PartialEq for CandidateId
 impl PartialEq for Cause
 impl PartialEq for Check
+impl PartialEq for CheckByEye
 impl PartialEq for CheckTarget
 impl PartialEq for CheckVerdict
 impl PartialEq for Checked
@@ -4576,6 +4608,7 @@ impl PartialEq for ValueMisfit
 impl PartialEq for ValueRefused
 impl PartialEq for Verdict
 impl PartialEq for Wait
+impl PartialEq for WhatToLookAt
 impl PartialEq for WhenRedAtBase
 impl PartialEq for Woke
 impl PartialEq for WordsFrom
@@ -4774,6 +4807,8 @@ impl PartialEq for store::Transition
 impl PartialEq for store::Unlogged
 impl PartialEq for tracker::acting::Acting
 impl PartialEq for tracker::branch_turns::TurnId
+impl PartialEq for tracker::check_by_eye::AnsweredByEye
+impl PartialEq for tracker::check_by_eye::AskedByEye
 impl PartialEq for tracker::checks::OnTree
 impl PartialEq for tracker::checks::RunOnTree
 impl PartialEq for tracker::checks::VerdictRun
@@ -4980,6 +5015,7 @@ impl serde::Deserialize for os::manager_calls::SlowManager
 impl serde::Deserialize for os::manager_calls::UnitsHeld
 impl serde::Deserialize for os::name::JobName
 impl serde::Deserialize for os::process::Process
+impl serde::Deserialize for tracker::check_by_eye::AskedByEye
 impl serde::Deserialize for tracker::grants::Grantable
 impl serde::Deserialize for tracker::plan::PlanEntry
 impl serde::Deserialize for tracker::runs::RunId
@@ -5130,6 +5166,7 @@ impl serde::Serialize for report::checkout::WorktreeFolder
 impl serde::Serialize for report::decisions::Decisions
 impl serde::Serialize for store::Transition
 impl serde::Serialize for tracker::branch_turns::TurnId
+impl serde::Serialize for tracker::check_by_eye::AskedByEye
 impl serde::Serialize for tracker::exemptions::Exemption
 impl serde::Serialize for tracker::find::Found
 impl serde::Serialize for tracker::find::Place
@@ -5233,6 +5270,7 @@ impl std::fmt::Debug for Candidate
 impl std::fmt::Debug for CandidateId
 impl std::fmt::Debug for Cause
 impl std::fmt::Debug for Check
+impl std::fmt::Debug for CheckByEye
 impl std::fmt::Debug for CheckTarget
 impl std::fmt::Debug for CheckVerdict
 impl std::fmt::Debug for Checked
@@ -5371,6 +5409,7 @@ impl std::fmt::Debug for ValueMisfit
 impl std::fmt::Debug for ValueRefused
 impl std::fmt::Debug for Verdict
 impl std::fmt::Debug for Wait
+impl std::fmt::Debug for WhatToLookAt
 impl std::fmt::Debug for WhenRedAtBase
 impl std::fmt::Debug for Woke
 impl std::fmt::Debug for WordsFrom
@@ -5596,6 +5635,8 @@ impl std::fmt::Debug for store::Unlogged
 impl std::fmt::Debug for store::error::Error
 impl std::fmt::Debug for tracker::acting::Acting
 impl std::fmt::Debug for tracker::branch_turns::TurnId
+impl std::fmt::Debug for tracker::check_by_eye::AnsweredByEye
+impl std::fmt::Debug for tracker::check_by_eye::AskedByEye
 impl std::fmt::Debug for tracker::checks::OnTree
 impl std::fmt::Debug for tracker::checks::RunOnTree
 impl std::fmt::Debug for tracker::checks::VerdictRun
@@ -5872,6 +5913,7 @@ struct BuiltEntry, open
 struct Cache
 struct Candidate
 struct CandidateId, open
+struct CheckByEye
 struct CheckTarget, open
 struct Checked
 struct Checkout<'a>, open
@@ -5979,6 +6021,7 @@ struct UnitId, open
 struct UnitName
 struct ValueMisfit, open
 struct Wait, open
+struct WhatToLookAt, open
 struct Woke, open
 struct WorkerChoice, open
 struct Workspace, open
@@ -6148,6 +6191,8 @@ struct store::Store, unnamed
 struct store::Transition, unnamed
 struct tracker::acting::Acting, unnamed
 struct tracker::branch_turns::TurnId, unnamed
+struct tracker::check_by_eye::AnsweredByEye, unnamed
+struct tracker::check_by_eye::AskedByEye, unnamed
 struct tracker::checks::OnTree<'t>, unnamed
 struct tracker::checks::RunOnTree, unnamed
 struct tracker::checks::VerdictRun, unnamed
@@ -6667,6 +6712,8 @@ variant lane::error::Error::BuildUnread()
 variant lane::error::Error::BuildUsesItself {}
 variant lane::error::Error::Cache()
 variant lane::error::Error::CannotFence {}
+variant lane::error::Error::CheckByEyeLacks {}
+variant lane::error::Error::CheckByEyeNotCalledFor {}
 variant lane::error::Error::CheckTakesNoTarget {}
 variant lane::error::Error::CheckTargetIsTheWhole {}
 variant lane::error::Error::CheckTargetRefused {}
@@ -6700,6 +6747,7 @@ variant lane::error::Error::NameTaken {}
 variant lane::error::Error::NoLandingToWorkIn
 variant lane::error::Error::NoScopeNamed {}
 variant lane::error::Error::NoSharedScope {}
+variant lane::error::Error::NoSuchCheckByEye {}
 variant lane::error::Error::NotATreeToCheck {}
 variant lane::error::Error::NotHeldByHand
 variant lane::error::Error::NotLandable {}
@@ -6708,6 +6756,7 @@ variant lane::error::Error::NotMayStart {}
 variant lane::error::Error::NotReadyToRebase {}
 variant lane::error::Error::NotStartedBySession {}
 variant lane::error::Error::NotThisStepsOutcome {}
+variant lane::error::Error::NothingSaidOfWhatWasSeen
 variant lane::error::Error::OwnersCheckoutOnTheUnitsBranch {}
 variant lane::error::Error::PrepareFailed {}
 variant lane::error::Error::PullRequestBranchKeptMoving {}

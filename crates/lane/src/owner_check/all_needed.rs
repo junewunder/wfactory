@@ -11,6 +11,7 @@ use tracker::{CheckVerdict, Tracker};
 use super::{OwnerCheckRun, OwnerChecks, files_of, whole_seconds};
 use crate::check::{Judged, RunCheck};
 use crate::check_answer::NOT_COUNTED_STARTED_ON;
+use crate::check_by_eye::NeededByEye;
 use crate::finished_check::FinishedCheck;
 use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles};
 use crate::owner::OwnerScope;
@@ -179,6 +180,10 @@ impl AllNeededRun {
             ),
         }];
         told.extend(self.lines().into_iter().map(|line| format!("- {line}")));
+        if !self.needed.checks.is_empty() && !self.needed.by_eye.is_empty() {
+            told.push(String::from("These no command can judge, so none was run:"));
+            told.extend(self.needed.by_eye.iter().map(NeededByEye::in_words));
+        }
         let uncovered = &self.needed.covered_by_no_check;
         if !self.needed.checks.is_empty() && !uncovered.is_empty() {
             told.push(format!("No check covers: {}.", uncovered.join(", ")));

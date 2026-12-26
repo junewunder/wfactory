@@ -9,11 +9,11 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     name: NEEDED_CHECKS_TOOL,
     says: "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand.",
     lanes_sessions: false,
-    owners_sessions: |owners| owners.has_checks,
+    owners_sessions: |owners| owners.has_checks || owners.has_checks_by_eye,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(_) => None,
-        Served::Owner(owner) => (!owner.scope.may_run.is_empty()).then(tool),
+        Served::Owner(owner) => owner.scope.names_a_check().then(tool),
     },
     call: |server, _| server.needed_checks(),
 };
@@ -27,7 +27,7 @@ impl Render for NeededChecks {
 fn tool() -> Value {
     json!({
         "name": NEEDED_CHECKS_TOOL,
-        "description": "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand. run_check with needed runs those that are left. The change is every file that differs from where this branch left the default branch: committed, uncommitted and untracked ones, deleted ones, and both names of a renamed one. It names the changed files no check covers. It runs nothing.",
+        "description": "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand. run_check with needed runs those that are left. The change is every file that differs from where this branch left the default branch: committed, uncommitted and untracked ones, deleted ones, and both names of a renamed one. It names the changed files no check covers. A check only a person can do is listed with what to do and what should be seen: tell the person, who alone can answer it. It runs nothing.",
         "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
     })
 }

@@ -96,6 +96,7 @@ impl FactoryCommand {
             | FactoryCommand::FetchBranch
             | FactoryCommand::CopyCalls { .. }
             | FactoryCommand::RunCheck(_)
+            | FactoryCommand::Saw(_)
             | FactoryCommand::NewTestsInACopy { .. }
             | FactoryCommand::BuildItself
             | FactoryCommand::StandIn(_)
