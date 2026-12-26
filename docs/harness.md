@@ -64,14 +64,22 @@ Everything it promises nothing about is the factory's own Rust.
   So a merged change is not yet in use.
 - A factory can keep the main checkout's build current by itself, and a new build takes over only once it opens the state and answers.
 - A crash loses nothing: programs replay from the journal, and a work tree is committed to its unit's branch before it is removed.
+- `hold` keeps lanes from claiming a unit none has started, and everything started goes on and lands.
+- `up --hours 22:00-08:00` has the run's lanes start new units only between those times, and finish what they started outside them.
+- `up --until-empty` has the run end as after `down` once it is out of work.
+- `down --once-landed` ends the run by itself, without a grace period, once nothing is in flight.
 - An attempt has one title and body from its claim to its end.
+- `tracker wait UNIT...` ends when one of the units ends in any way or needs somebody, and tells which.
+- `tracker tell UNIT TEXT` reaches the session or review running on a unit, or else its next one, once.
 - An attempt that ends without landing keeps a cause beside its note, and `status` lists units stuck for the same one together.
 - A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
   wf counts one machine.
 - A branch on the remote is deleted only where the factory asked for it or the owner did, and only while it holds nothing but what wf landed.
+- `status --machine`, with no name after it, changes no file of any factory it shows.
 - A command that answers from the state, such as `status`, `news` or `job list`, makes nothing where there is none, and says where it looked.
 - Git ignores the state directory, wherever in the repository it is, but `git clean -x` still removes it.
-- Uncommitted work is in no backup.
+- A backup has its name only once it is whole.
+  Uncommitted work is in no backup.
 - A restored factory goes on from its backup.
   wf stops no factory on another machine, and two that go on from one backup work the same units.
 - Text on GitHub reaches a session only from the accounts `Gh::words_from` names, by default everyone.
@@ -86,7 +94,7 @@ Everything it promises nothing about is the factory's own Rust.
 
 Suggest one when the repo shows these signs:
 
-- **Scripts are piling up**, each reconstructing the same context or enforcing the same rule its own way.
+- **Scripts are piling up**, each enforcing the same rule its own way.
 - **Merging is getting slower.**
   Branches wait on each other, checks run again after every rebase, or landed work breaks the branch.
 - **Changes cost more tokens than they used to**, because sessions spend more calls finding out what is true before the first edit.
@@ -95,21 +103,18 @@ Suggest one when the repo shows these signs:
 - **Sessions get in each other's way**: two work one issue, or their builds take the machine's memory together.
 
 What it costs: a Rust crate in the repo that the repo then owns, a Rust toolchain wherever it is built, and Linux with a systemd user session.
-Steps 1 and 2 below are the small part, one crate that serves tools, and a repo can stop there.
+Steps 1 and 2 below are the small part, one crate that serves tools to the owner's sessions with no lanes or units, and a repo can stop there.
 Programs, checks and lanes are code to maintain, and a check that fails good work holds the lanes up.
 Leave it out where no command can judge the work, or where there are too few sessions for anything to recur.
 
 ## Starting a harness
 
-The harness serves sessions before it runs any.
-Steps 1 and 2 need no lanes and no units: they improve the sessions the owner already runs.
-
 1. **Mine.**
    `wf report tools --checkout DIR` ranks what past Claude Code sessions in the repo spent their calls on, and `wf report instructions --checkout DIR` lists the instructions every session carries.
    Plain `wf` comes from `cargo install --path crates/wf` in a checkout of wfactory.
-   Read a sample of the surrounding calls: what was the agent trying to learn or arrange, and how much of that could the factory do before asking it?
+   Read a sample of the surrounding calls: what was the agent after, and could the factory do that before asking it?
 2. **Remove work from the session.**
-   Leave exploration of the checkout to the agent: repeated searches for different symbols are often useful work.
+   Leave exploration of the checkout to the agent.
    Start with what is missing from the checkout and with decisions that depend on other sessions.
    Create the crate with `cargo run -p starter --bin write-factory -- REPO NAME --git URL --rev REV` in a checkout of wfactory, run the `install` and `mcp --install` it prints, keep its everyday guards, and replace its other samples with the repo's own:
    - an assignment spread across a tracker and its discussion → `cx.gather`, given to sessions through `Ask::read_first`;
@@ -162,8 +167,6 @@ To move a factory to a newer wf later, run `<factory> update`.
 
 ### Whether a rule is a guard, a check or a guide
 
-Ask when the mistake can be seen, and what it costs by then.
-
 - **A guard** is for a call that does its harm as it runs, such as one that discards uncommitted work.
   The call, or a quick look at the state, must tell wrong from right, and the refusal must name a way that works.
   Let it warn where the call is sometimes right, and refuse where it hardly ever is.
@@ -197,8 +200,7 @@ Its `--help` says how to install and configure it, and `docs/overseer.md` is the
 
 ### An outside check
 
-The overseer's waits, its backstop, the daily report and often the stack lander run on one machine.
-If it sleeps or loses its network, they all stop together, and only something off that machine can tell the owner.
+All that watches a run is on one machine, so when that machine sleeps or loses its network, only something off it can tell the owner.
 That is a dead man's switch: a service that expects a ping at intervals and alerts when none comes.
 Setting it up is the owner's choice: an agent signs up for no service and sends no pings unless they ask.
 
