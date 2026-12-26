@@ -13,6 +13,7 @@ use crate::declared_names::ReadFromFiles;
 use crate::file_trust::{FileTrust, Stands, WhyHeldBack};
 
 const PLAIN_WF: &str = "wf";
+const HOW_IT_IS_ACCEPTED: &str = "A person has to look at its commands and accept them, by running this in a terminal of their own";
 
 pub(super) enum Loaded {
     Whole(OfTheFile),
@@ -29,6 +30,24 @@ pub(super) struct HeldBack {
 pub(super) struct OfTheFile {
     checks: Range<usize>,
     jobs: Range<usize>,
+}
+
+impl HeldBack {
+    pub(super) fn what(&self) -> String {
+        format!(
+            "The checks and jobs of this repository's {FILE} are held back: {}",
+            self.why
+        )
+    }
+
+    pub(super) fn how_it_is_accepted(&self) -> Option<String> {
+        match self.why {
+            WhyHeldBack::NeverAccepted | WhyHeldBack::RemoteChanged | WhyHeldBack::OtherVersion => {
+                Some(format!("{HOW_IT_IS_ACCEPTED}: {}", line_to_type(&self.top)))
+            }
+            WhyHeldBack::Unreadable(_) => None,
+        }
+    }
 }
 
 impl Factory {
@@ -71,19 +90,24 @@ impl Factory {
         }
     }
 
+    pub(super) fn held_back(&self) -> Option<&HeldBack> {
+        match &self.harness_file {
+            Some(Loaded::HeldBack(held_back)) => Some(held_back),
+            Some(Loaded::Whole(_) | Loaded::Refused(_)) | None => None,
+        }
+    }
+
     pub(super) fn held_back_file(&self) -> Option<String> {
-        let Some(Loaded::HeldBack(held_back)) = &self.harness_file else {
-            return None;
-        };
+        let held_back = self.held_back()?;
         Some(format!(
-            "The checks and jobs of this repository's {FILE} are held back: {}. A person has to look at its commands and accept them, by running this in a terminal of their own:\n\n{}\n\nA session cannot do it for them: show them that line as it is. A session started after that has the checks and jobs.",
-            held_back.why,
+            "{}. {HOW_IT_IS_ACCEPTED}:\n\n{}\n\nA session cannot do it for them: show them that line as it is. A session started after that has the checks and jobs.",
+            held_back.what(),
             line_to_type(&held_back.top)
         ))
     }
 
     pub(super) fn held_back_commands(&self) -> Vec<(&str, Vec<String>)> {
-        let Some(Loaded::HeldBack(held_back)) = &self.harness_file else {
+        let Some(held_back) = self.held_back() else {
             return Vec::new();
         };
         let HarnessFile { checks, jobs } = &held_back.file;

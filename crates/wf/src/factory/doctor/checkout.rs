@@ -35,6 +35,12 @@ impl Finding for Checkout {
                 ),
             }];
         }
+        if let Some(held_back) = here.factory.held_back() {
+            return vec![match held_back.how_it_is_accepted() {
+                Some(how) => Stands::mended_by_hand(held_back.what(), how),
+                None => Stands::unknown(held_back.what()),
+            }];
+        }
         vec![match &here.factory.built {
             Built::NotHere => Stands::working(format!(
                 "{at} has the harness its {} describes",

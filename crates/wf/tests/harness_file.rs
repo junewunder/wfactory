@@ -1,12 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+mod terminal;
+
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::{Value, json};
+use terminal::{Shown, in_a_terminal};
 use test_services::command_in_world;
 
 const CHECKS_AND_JOBS: &str = r#"format = 1
@@ -117,28 +118,9 @@ impl Checkout {
         typed: &str,
         set: &[(&str, &str)],
     ) -> Shown {
-        let master =
-            openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).unwrap();
-        grantpt(&master).unwrap();
-        unlockpt(&master).unwrap();
-        let name = ptsname(&master, Vec::new()).unwrap();
-        let screen = || {
-            let mut options = File::options();
-            options.read(true).write(true);
-            options.open(name.to_str().unwrap()).unwrap()
-        };
-        let mut person = File::from(master);
         let mut command = self.command_in(folder, args);
-        command.stdin(screen()).stdout(screen()).stderr(screen());
-        let mut child = command.envs(set.iter().copied()).spawn().unwrap();
-        drop(command);
-        writeln!(person, "{typed}").unwrap();
-        let mut shown = Vec::new();
-        let _fails_once_the_last_screen_closed = person.read_to_end(&mut shown);
-        Shown {
-            code: child.wait().unwrap().code(),
-            shown: String::from_utf8(shown).unwrap().replace("\r\n", "\n"),
-        }
+        command.envs(set.iter().copied());
+        in_a_terminal(command, typed)
     }
 
     fn accepts_in(&self, folder: &Path) -> String {
@@ -202,11 +184,6 @@ impl Checkout {
         mcp.instructions = serde_json::from_value(started["instructions"].take()).unwrap();
         mcp
     }
-}
-
-struct Shown {
-    code: Option<i32>,
-    shown: String,
 }
 
 fn commit(folder: &Path, file: &str) {

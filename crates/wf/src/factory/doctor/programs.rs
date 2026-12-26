@@ -84,6 +84,12 @@ impl Finding for Programs {
                 harness_file::FILE
             )));
         }
+        if factory.held_back().is_some() {
+            seen.push(Stands::unknown(format!(
+                "the programs that the checks and jobs of {} start are not looked for while it is held back",
+                harness_file::FILE
+            )));
+        }
         if seen.is_empty() {
             seen.push(Stands::working(match count {
                 0 => String::from("no check, job or tool needs another program"),

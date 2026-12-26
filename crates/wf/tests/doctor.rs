@@ -1,9 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod terminal;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
+use terminal::in_a_terminal;
 use test_services::command_in_world;
 
 const RUNS_NOTHING_MISSING: &str =
@@ -42,17 +45,48 @@ impl World {
         self.dir.path().join(path)
     }
 
+    fn accepted(file: &str) -> World {
+        let world = World::with(file);
+        let wf = lane::shell_join(&[String::from(env!("CARGO_BIN_EXE_wf"))]);
+        world.a_person_types(&format!("{wf} trust"));
+        std::fs::remove_dir_all(world.at("repo/.wf")).unwrap();
+        world
+    }
+
+    fn a_person_types(&self, line: &str) {
+        let mut command = self.command("sh");
+        command.args(["-c", line]);
+        let ran = in_a_terminal(command, "yes");
+        assert_eq!(ran.code, Some(0), "{line}: {}", ran.shown);
+    }
+
     fn wf(&self, args: &[&str]) -> Output {
+        let mut command = self.command(env!("CARGO_BIN_EXE_wf"));
+        command.args(args).output().unwrap()
+    }
+
+    fn doctor(&self) -> (Option<i32>, Value) {
+        let ran = self.wf(&["--json", "doctor"]);
+        let told = serde_json::from_slice(&ran.stdout);
+        (
+            ran.status.code(),
+            told.unwrap_or_else(|_| panic!("{ran:?}")),
+        )
+    }
+
+    fn command(&self, program: &str) -> Command {
         let path = std::env::var("PATH").unwrap();
-        command_in_world(env!("CARGO_BIN_EXE_wf"), &self.at("machine"))
-            .args(args)
+        let mut command = command_in_world(program, &self.at("machine"));
+        command
             .current_dir(self.at("repo"))
             .env("HOME", self.at("home"))
             .env("TMPDIR", self.at("tmp"))
             .env("PATH", format!("{}:{path}", self.at("bin").display()))
-            .env_remove("XDG_CONFIG_HOME")
-            .output()
-            .unwrap()
+            .env_remove("XDG_CONFIG_HOME");
+        for name in wf::SET_BY_AN_AGENT_APP {
+            command.env_remove(name);
+        }
+        command
     }
 
     fn pin_wf(&self) {
@@ -83,7 +117,7 @@ fn names_below(folder: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn a_working_harness_is_one_line_and_the_repository_gets_no_state() {
-    let world = World::with(RUNS_NOTHING_MISSING);
+    let world = World::accepted(RUNS_NOTHING_MISSING);
     world.pin_wf();
     let before = names_below(world.dir.path());
     let ran = world.wf(&["doctor"]);
@@ -97,7 +131,7 @@ fn a_working_harness_is_one_line_and_the_repository_gets_no_state() {
 
 #[test]
 fn three_faults_are_told_in_one_run_where_status_stops_at_the_store() {
-    let world = World::with(MISSES_A_PROGRAM);
+    let world = World::accepted(MISSES_A_PROGRAM);
     std::fs::create_dir(world.at("repo/.wf")).unwrap();
     std::fs::write(world.at("repo/.wf/state.db"), "no store ".repeat(999)).unwrap();
     std::fs::write(world.at("repo/.mcp.json"), "{,").unwrap();
@@ -139,4 +173,52 @@ fn a_harness_file_with_a_mistake_is_told_beside_the_rest() {
     ] {
         assert!(said.contains(part), "{part}: {said}");
     }
+}
+
+fn about<'a>(told: &'a Value, about: &str) -> &'a Value {
+    let mut findings = told["findings"].as_array().unwrap().iter();
+    findings.find(|finding| finding["about"] == about).unwrap()
+}
+
+#[test]
+fn a_file_held_back_is_broken_until_a_person_types_the_line_doctor_names() {
+    for file in [RUNS_NOTHING_MISSING, MISSES_A_PROGRAM] {
+        let world = World::with(file);
+        world.pin_wf();
+        let before = names_below(world.dir.path());
+        let (code, told) = world.doctor();
+        assert_eq!(code, Some(1), "{told}");
+        let checkout = about(&told, "checkout");
+        assert_eq!(checkout["stands"], "broken", "{told}");
+        let evidence = checkout["evidence"].as_str().unwrap();
+        assert!(evidence.contains("held back: nobody"), "{evidence}");
+        assert_eq!(about(&told, "programs")["stands"], "unknown", "{told}");
+        assert_eq!(names_below(world.dir.path()), before);
+
+        let how = checkout["fix"]["by_hand"].as_str().unwrap();
+        let (who, line) = how.split_once(": ").unwrap();
+        assert!(who.starts_with("A person has to"), "{how}");
+        world.a_person_types(line);
+        let (_, told) = world.doctor();
+        assert_eq!(about(&told, "checkout")["stands"], "working", "{told}");
+        let is_missing = file == MISSES_A_PROGRAM;
+        let programs = if is_missing { "broken" } else { "working" };
+        assert_eq!(about(&told, "programs")["stands"], programs, "{told}");
+    }
+}
+
+#[test]
+fn a_file_whose_acceptance_cannot_be_read_is_unknown_and_no_line_is_named_that_would_fail() {
+    let world = World::accepted(RUNS_NOTHING_MISSING);
+    for record in names_below(&world.at("machine/trusted")) {
+        std::fs::write(record, "{,").unwrap();
+    }
+    let (_, told) = world.doctor();
+    let checkout = about(&told, "checkout");
+    assert_eq!(checkout["stands"], "unknown", "{told}");
+    let evidence = checkout["evidence"].as_str().unwrap();
+    for part in ["held back", "cannot read "] {
+        assert!(evidence.contains(part), "{part}: {evidence}");
+    }
+    assert_eq!(about(&told, "programs")["stands"], "unknown", "{told}");
 }
