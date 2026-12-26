@@ -7,6 +7,7 @@ use regex::Regex;
 use wf::first_look::WorkTree;
 
 use crate::checkout::is_a_guides_file;
+use crate::retired;
 
 const MARK: &str = "guides from-notes marked this line:";
 const IN_A_HOME: &str = "a home directory path";
@@ -191,7 +192,8 @@ pub fn faults(tree: &WorkTree, files: &[PathBuf]) -> anyhow::Result<Vec<String>>
     let committed: BTreeSet<&[u8]> = committed.split(|byte| *byte == 0).collect();
     let here = ThisMachine::read();
     let mut faults = Vec::new();
-    for file in files.iter().filter(|file| is_a_guides_file(file)) {
+    let is_for_everyone = |file: &Path| is_a_guides_file(file) || file == retired::file();
+    for file in files.iter().filter(|file| is_for_everyone(file)) {
         let bytes = std::fs::read(tree.folder().join(file))
             .with_context(|| format!("cannot read {}", file.display()))?;
         let is_new = !committed.contains(file.as_os_str().as_encoded_bytes());

@@ -243,15 +243,18 @@ fn change_one_of(doubled: &[&Guide]) -> String {
     )
 }
 
-pub fn write_new(top: &Path, file: &Path, text: &str) -> anyhow::Result<()> {
+pub fn make_the_folder(top: &Path) -> anyhow::Result<()> {
     let folder = top.join(checkout::FOLDER);
     anyhow::ensure!(
         !folder.is_symlink(),
         "{} is a link, and git sees no file behind it: make it a folder",
         folder.display()
     );
-    std::fs::create_dir_all(&folder)
-        .with_context(|| format!("cannot make {}", folder.display()))?;
+    std::fs::create_dir_all(&folder).with_context(|| format!("cannot make {}", folder.display()))
+}
+
+pub fn write_new(top: &Path, file: &Path, text: &str) -> anyhow::Result<()> {
+    make_the_folder(top)?;
     let path = top.join(file);
     let mut made = File::create_new(&path).map_err(|error| match error.kind() {
         ErrorKind::AlreadyExists => anyhow::anyhow!(
@@ -271,7 +274,7 @@ pub fn write_new(top: &Path, file: &Path, text: &str) -> anyhow::Result<()> {
     kept
 }
 
-fn is_seen_by_git(top: &Path, file: &Path) -> anyhow::Result<()> {
+pub fn is_seen_by_git(top: &Path, file: &Path) -> anyhow::Result<()> {
     let tree = checkout::tree_around(top)?;
     anyhow::ensure!(
         checkout::files_in(&tree)?.iter().any(|seen| seen == file),

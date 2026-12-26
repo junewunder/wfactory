@@ -9,7 +9,7 @@ use wf::hook::Step;
 use wf::{Cx, Gathered, Hand, Stop, Tracker, Workspace, anyhow};
 
 use crate::intake::Assignment;
-use crate::{offered, second_arm};
+use crate::{offered, retired, second_arm};
 
 pub const OBSERVED: &str = "guides-and-their-text-called-for";
 pub const OWN_CUE: &str =
@@ -117,6 +117,8 @@ impl guides::Docs for Docs {
 pub struct ByArm;
 
 impl ForUnits for ByArm {
+    const RETIRED_ONES_ARE_KEPT_IN: Option<&'static str> = Some(retired::LIST);
+
     fn given_in(step: &Step, hand: &Hand<'_, ()>) -> anyhow::Result<Given> {
         if offered::session(hand.state_dir(), step.effect)?.is_none() {
             return Ok(Given::Only(BTreeSet::new()));

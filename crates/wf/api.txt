@@ -2554,6 +2554,7 @@ fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error:
 fn Gh::trusted_among<'t>(&self, &std::path::Path, &str, impl IntoIterator<Item = (u64, &'t str)>) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>, in impl Gh
 fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_>
+fn Hand::default_branch(&self) -> anyhow::Result<lane::Repo>, in impl<S> Hand<'_, S>
 fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
 fn Hand::gh(&self) -> &Gh, in impl<S> Hand<'_, S>
 fn Hand::guards(&self) -> &[guard::Guard], in impl<S> Hand<'_, S>

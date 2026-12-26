@@ -1,4 +1,5 @@
 mod came;
+pub mod since;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,7 +30,7 @@ pub fn show(
             ..Default::default()
         })
     };
-    let given = events("arm.given")?;
+    let given = events(OFFERED)?;
     let mut offers = offered_by_guide(&given);
     let of_the_repos_guides = |name: &str| -> anyhow::Result<Vec<logdb::EventRow>> {
         let mut rows = events(name)?;
@@ -82,6 +83,7 @@ pub fn show(
     hand.show(&human, &json!({ "guides": guides }))
 }
 
+const OFFERED: &str = "arm.given";
 const NOT_HERE: &str = "No guide of this checkout.";
 const GONE: &str = "Gone: its file is no longer in this checkout.";
 
@@ -108,11 +110,10 @@ struct Attempt {
 fn offered_by_guide(given: &[logdb::EventRow]) -> BTreeMap<&str, BTreeMap<SessionKey, Attempt>> {
     let mut offers = BTreeMap::new();
     for row in given {
-        if let Some(names) = row.fields["guides"].as_str()
-            && let Some(session @ SessionKey::OfUnit { unit, attempt, .. }) =
-                report::session_of(&row.fields)
+        if let Some(session @ SessionKey::OfUnit { unit, attempt, .. }) =
+            report::session_of(&row.fields)
         {
-            for name in names.split(',').filter(|name| !name.is_empty()) {
+            for name in guides_offered(row) {
                 offers.entry(name).or_insert_with(BTreeMap::new).insert(
                     session.without_job(),
                     Attempt {
@@ -125,6 +126,11 @@ fn offered_by_guide(given: &[logdb::EventRow]) -> BTreeMap<&str, BTreeMap<Sessio
         }
     }
     offers
+}
+
+fn guides_offered(row: &logdb::EventRow) -> impl Iterator<Item = &str> {
+    let names = row.fields["guides"].as_str().unwrap_or_default();
+    names.split(',').filter(|name| !name.is_empty())
 }
 
 fn guide_of(row: &logdb::EventRow) -> Option<&str> {

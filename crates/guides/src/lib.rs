@@ -8,6 +8,7 @@ mod cues;
 mod document;
 mod given;
 mod guide;
+mod idle;
 mod limits;
 mod names;
 mod nested;
@@ -17,6 +18,7 @@ mod personal;
 mod private;
 mod quotes;
 mod ranking;
+mod retired;
 mod tried;
 mod used;
 

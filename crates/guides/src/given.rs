@@ -41,6 +41,7 @@ pub enum Given {
 pub trait ForUnits {
     const GIVES_INSTRUCTIONS: bool = false;
     const LIMITS: Limits = Limits::USUAL;
+    const RETIRED_ONES_ARE_KEPT_IN: Option<&'static str> = None;
 
     fn given_in(step: &Step, hand: &Hand<'_, ()>) -> anyhow::Result<Given>;
 }
@@ -58,6 +59,7 @@ pub struct WithInstructions<U>(PhantomData<U>);
 impl<U: ForUnits> ForUnits for WithInstructions<U> {
     const GIVES_INSTRUCTIONS: bool = true;
     const LIMITS: Limits = U::LIMITS;
+    const RETIRED_ONES_ARE_KEPT_IN: Option<&'static str> = U::RETIRED_ONES_ARE_KEPT_IN;
 
     fn given_in(step: &Step, hand: &Hand<'_, ()>) -> anyhow::Result<Given> {
         U::given_in(step, hand)

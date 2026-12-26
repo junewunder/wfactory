@@ -58,6 +58,10 @@ struct Asked<'t> {
     missing: Missing,
 }
 
+pub fn history_is_whole(tree: &WorkTree) -> anyhow::Result<bool> {
+    Ok(History::of(tree)?.is_whole)
+}
+
 pub fn of_guides(tree: &WorkTree, guides: &[Guide]) -> anyhow::Result<Vec<Text>> {
     let mut texts = BTreeSet::new();
     for guide in guides {
