@@ -76,23 +76,23 @@ impl Files {
             if locks.is_empty() {
                 continue;
             }
-            let package = folders()
-                .take_while(|its| its.starts_with(folder))
-                .find_map(|its| {
+            let importers: Vec<Importer<'_>> = folders()
+                .filter_map(|its| Some((its, its.strip_prefix(folder).ok()?)))
+                .map(|(its, within)| {
                     let manifest = its.join(manifests::file_of(language));
-                    let text = std::fs::read_to_string(self.top.join(manifest)).ok()?;
-                    manifests::name_in(language, &text)
-                });
-            let importer = Importer {
-                folder: file
-                    .parent()
-                    .and_then(|its| its.strip_prefix(folder).ok())
-                    .unwrap_or(Path::new("")),
-                package: package.as_deref(),
-            };
+                    let text = std::fs::read_to_string(self.top.join(&manifest)).ok();
+                    Importer {
+                        folder: within,
+                        package: text.and_then(|text| manifests::name_in(language, &text)),
+                        asks_for_it: self
+                            .names_in(&manifest, When::Now)
+                            .contains(&language.same_name(name)),
+                    }
+                })
+                .collect();
             return locks
                 .iter()
-                .map(|lock| lock.versions_for(&importer, name))
+                .map(|lock| lock.versions_for(&importers, name))
                 .find(|versions| !versions.is_empty())
                 .unwrap_or_default();
         }

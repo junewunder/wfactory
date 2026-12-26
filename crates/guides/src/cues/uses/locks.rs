@@ -10,6 +10,7 @@ const CARGO: &str = "Cargo.lock";
 const NPM: &str = "package-lock.json";
 const PNPM: &str = "pnpm-lock.yaml";
 const UV: &str = "uv.lock";
+const UV_ROOT_WITH_NO_NAME: &str = "";
 const NPM_FOLDER: &str = "node_modules/";
 const PNPM_TABLES: [&str; 3] = ["dependencies", "devDependencies", "optionalDependencies"];
 const NPM_TABLES: [&str; 4] = [
@@ -29,7 +30,8 @@ pub fn files_of(language: Language) -> &'static [&'static str] {
 
 pub struct Importer<'i> {
     pub folder: &'i Path,
-    pub package: Option<&'i str>,
+    pub package: Option<String>,
+    pub asks_for_it: bool,
 }
 
 pub struct Lock {
@@ -72,10 +74,40 @@ impl Lock {
         versions
     }
 
-    pub fn versions_for(&self, importer: &Importer<'_>, name: &str) -> Vec<String> {
+    pub fn versions_for(&self, nearest_first: &[Importer<'_>], name: &str) -> Vec<String> {
+        let may_import_from = match self.language {
+            Language::Rust => {
+                let its_crate = nearest_first.iter().position(|it| it.package.is_some());
+                its_crate.map_or(&[][..], |at| &nearest_first[at..=at])
+            }
+            Language::JavaScript | Language::Python => nearest_first,
+        };
+        for importer in may_import_from {
+            let versions = self.versions_named_by(importer, name).unwrap_or_default();
+            if !versions.is_empty() {
+                return versions;
+            }
+            if importer.asks_for_it {
+                break;
+            }
+        }
+        let is_listed = |importer| self.versions_named_by(importer, name).is_some();
+        if may_import_from.iter().any(is_listed) {
+            Vec::new()
+        } else {
+            self.every_version_of(name)
+        }
+    }
+
+    fn versions_named_by(&self, importer: &Importer<'_>, name: &str) -> Option<Vec<String>> {
         let wanted = self.same_name(name);
-        let used: Option<Vec<String>> = match &self.used {
-            Used::ByPackage(used) => importer.package.and_then(|package| {
+        match &self.used {
+            Used::ByPackage(used) => {
+                let is_the_root = importer.folder == Path::new("");
+                let package = importer
+                    .package
+                    .as_deref()
+                    .or(is_the_root.then_some(UV_ROOT_WITH_NO_NAME))?;
                 let versions = used
                     .get(package)?
                     .iter()
@@ -85,17 +117,13 @@ impl Lock {
                         None => self.every_version_of(name),
                     });
                 Some(versions.collect())
-            }),
-            Used::ByFolder(used) => importer
-                .folder
-                .ancestors()
-                .find_map(|folder| used.get(folder.to_str()?))
-                .map(|used| {
-                    let its = used.iter().filter(|(its, _)| *its == wanted);
-                    its.map(|(_, version)| version.clone()).collect()
-                }),
-        };
-        used.unwrap_or_else(|| self.every_version_of(name))
+            }
+            Used::ByFolder(used) => {
+                let used = used.get(importer.folder.to_str()?)?.iter();
+                let its = used.filter(|(its, _)| *its == wanted);
+                Some(its.map(|(_, version)| version.clone()).collect())
+            }
+        }
     }
 
     fn same_name(&self, name: &str) -> String {
@@ -126,23 +154,36 @@ fn of_named_packages(language: Language, lock: &Value) -> Option<Lock> {
             .chain(of_groups)
             .filter_map(Value::as_array)
             .flatten()
-            .filter_map(|used| match used.as_str() {
-                Some(words) => {
-                    let mut words = words.split(' ');
-                    Some((same(words.next()?), words.next().map(str::to_owned)))
-                }
-                None => Some((
-                    same(used["name"].as_str()?),
-                    used["version"].as_str().map(str::to_owned),
-                )),
-            });
+            .filter_map(|used| used_by_a_package(language, used));
         used.entry(name).or_default().extend(uses);
+    }
+    if let Some(groups) = lock["manifest"]["dependency-groups"].as_object() {
+        let uses = groups
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|used| used_by_a_package(language, used));
+        used.insert(UV_ROOT_WITH_NO_NAME.to_owned(), uses.collect());
     }
     Some(Lock {
         language,
         packages,
         used: Used::ByPackage(used),
     })
+}
+
+fn used_by_a_package(language: Language, used: &Value) -> Option<(String, Option<String>)> {
+    match used.as_str() {
+        Some(words) => {
+            let mut words = words.split(' ');
+            let name = language.same_name(words.next()?);
+            Some((name, words.next().map(str::to_owned)))
+        }
+        None => Some((
+            language.same_name(used["name"].as_str()?),
+            used["version"].as_str().map(str::to_owned),
+        )),
+    }
 }
 
 fn of_npm(lock: &Value) -> Lock {
@@ -268,11 +309,15 @@ mod tests {
 
     fn versions(file: &str, text: &str, folder: &str, package: &str, name: &str) -> Vec<String> {
         let lock = Lock::read(Path::new(file), text).unwrap();
-        let importer = Importer {
-            folder: Path::new(folder),
-            package: Some(package),
-        };
-        lock.versions_for(&importer, name)
+        let importers: Vec<Importer<'_>> = Path::new(folder)
+            .ancestors()
+            .map(|its| Importer {
+                folder: its,
+                package: (its == Path::new(folder)).then(|| package.to_owned()),
+                asks_for_it: false,
+            })
+            .collect();
+        lock.versions_for(&importers, name)
     }
 
     #[test]

@@ -362,6 +362,95 @@ fn a_package_just_added_to_a_manifest_has_no_version_from_what_another_package_l
 }
 
 #[test]
+fn a_package_only_the_workspace_root_names_has_the_version_of_the_root_in_a_member() {
+    let npm = |version: &str| {
+        json!({"lockfileVersion": 3, "packages": {
+            "": {"workspaces": ["packages/a"], "devDependencies": {"tests": "*"}},
+            "packages/a": {}, "node_modules/tests": {"version": version},
+        }})
+        .to_string()
+    };
+    let pnpm = |version: &str| {
+        format!(
+            "importers:\n  .:\n    devDependencies:\n      tests:\n        specifier: '*'\n        version: {version}\n  packages/a: {{}}\npackages:\n  tests@{version}:\n    resolution: {{}}\n"
+        )
+    };
+    let uv_member =
+        "[[package]]\nname = \"a\"\nversion = \"0.1.0\"\nsource = { editable = \"packages/a\" }\n";
+    let uv_tests = |version: &str| {
+        format!(
+            "[[package]]\nname = \"tests\"\nversion = \"{version}\"\nsource = {{ registry = \"x\" }}\n"
+        )
+    };
+    let uv = |version: &str| {
+        format!(
+            "{uv_member}{}[[package]]\nname = \"top\"\nsource = {{ virtual = \".\" }}\n[package.dev-dependencies]\ndev = [{{ name = \"tests\" }}]\n",
+            uv_tests(version)
+        )
+    };
+    let uv_with_no_root_project = |version: &str| {
+        format!(
+            "[manifest]\nmembers = [\"a\"]\n[manifest.dependency-groups]\ndev = [{{ name = \"tests\" }}]\n{uv_member}{}",
+            uv_tests(version)
+        )
+    };
+    let node_root = "{\"name\": \"top\", \"devDependencies\": {\"tests\": \"*\"}}";
+    let node = ("package.json", "{\"name\": \"a\"}");
+    let node_asks = "{\"name\": \"a\", \"dependencies\": {\"tests\": \"2\"}}";
+    let script = ("packages/a/a.test.ts", "import { it } from \"tests\";\n");
+    let python_groups = "[dependency-groups]\ndev = [\"tests\"]\n";
+    let python_root = format!("[project]\nname = \"top\"\n{python_groups}");
+    let python = ("pyproject.toml", "[project]\nname = \"a\"\n");
+    let python_asks = "[project]\nname = \"a\"\ndependencies = [\"tests>=2\"]\n";
+    let module = ("packages/a/test_a.py", "import tests\n");
+    type LockedAt<'l> = &'l dyn Fn(&str) -> String;
+    type File<'t> = (&'t str, &'t str);
+    type Case<'t> = (&'t str, LockedAt<'t>, &'t str, File<'t>, &'t str, File<'t>);
+    let cases: [Case<'_>; 4] = [
+        (
+            "package-lock.json",
+            &npm,
+            node_root,
+            node,
+            node_asks,
+            script,
+        ),
+        ("pnpm-lock.yaml", &pnpm, node_root, node, node_asks, script),
+        ("uv.lock", &uv, &python_root, python, python_asks, module),
+        (
+            "uv.lock",
+            &uv_with_no_root_project,
+            python_groups,
+            python,
+            python_asks,
+            module,
+        ),
+    ];
+    for (lock, locked_at, root, (manifest, member), asks, (code, imports)) in cases {
+        let in_the_member = format!("packages/a/{manifest}");
+        let world = World::of(&[
+            ("guides/tests.md", &guide_on("tests@2")),
+            (lock, &locked_at("3.0.0")),
+            (manifest, root),
+            (&in_the_member, member),
+            (code, imports),
+        ]);
+        assert_eq!(world.edited("s", code), "", "{lock}: another version");
+        world.put(lock, &locked_at("2.1.0"));
+        assert_eq!(world.edited("s", code), BODY, "{lock}: that version");
+        world.put(lock, &locked_at("3.0.0"));
+        world.put(&in_the_member, asks);
+        for file in [in_the_member.as_str(), code] {
+            let told = world.edited(file, file);
+            assert!(
+                told.starts_with(BODY) && told.contains("written for tests@2"),
+                "{lock} {file}, once the member asks for its own: {told}"
+            );
+        }
+    }
+}
+
+#[test]
 fn with_no_lock_file_a_guide_with_a_version_says_which_it_was_written_for() {
     let world = World::of(&[
         ("guides/serde.md", &guide_on("serde@1")),
