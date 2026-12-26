@@ -380,6 +380,12 @@ fn held_by_the_factorys_look(state_dir: &Path, key: &str) -> anyhow::Result<Vec<
                 lane::NOT_THE_FACTORYS_WORDS,
                 "an issue of your own has its text and the label",
             ),
+            KeptHold::LabelNotCounted(why) => Held::new(
+                Reason::LabelNotCounted,
+                Lasts::UntilSomeoneActs,
+                format!("it waits on {why}"),
+                "an account that may approve work removes the label and applies it again, or `Gh::labels_from` names the app that applied it",
+            ),
             KeptHold::Factorys { why, since } => Held::new(
                 Reason::FactoryHold,
                 Lasts::WhileOthersWork,

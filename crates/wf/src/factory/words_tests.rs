@@ -161,6 +161,31 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
     String::from_utf8(answered).unwrap()
 }
 
+fn imports(factory: &Factory, dir: &Path, store: &mut store::Store) {
+    Hand {
+        store,
+        state_dir: &dir.join("state"),
+        clock: &|| Timestamp::UNIX_EPOCH,
+        root: Some(dir.to_path_buf()),
+        gh: factory.gh.clone(),
+        scopes: None,
+        owner_checks: Vec::new(),
+        checks_by_eye: Vec::new(),
+        issue_queues: Vec::new(),
+        owner_jobs: Vec::new(),
+        default_worker: None,
+        stack_gates: Vec::new(),
+        default_branch: crate::hand::DefaultBranch::default(),
+        memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+        offers: crate::mcp::ToolsOffered::default(),
+        answer_by: None,
+        guards: Vec::new(),
+        out: crate::output::Output::of(false),
+    }
+    .issue_needs(QUEUE)
+    .unwrap();
+}
+
 #[test]
 fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
     for (words_from, heard) in [(SignedInAccount, false), (Everyone, true)] {
@@ -189,28 +214,7 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
         assert_eq!(status.contains(STRANGER_SAYS), heard, "{status}");
         assert_eq!(status.contains(lane::TITLE_LEFT_OUT), !heard, "{status}");
 
-        Hand {
-            store: &mut store,
-            state_dir: &state_dir,
-            clock: &|| now,
-            root: Some(dir.path().to_path_buf()),
-            gh: factory.gh.clone(),
-            scopes: None,
-            owner_checks: Vec::new(),
-            checks_by_eye: Vec::new(),
-            issue_queues: Vec::new(),
-            owner_jobs: Vec::new(),
-            default_worker: None,
-            stack_gates: Vec::new(),
-            default_branch: crate::hand::DefaultBranch::default(),
-            memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
-            offers: crate::mcp::ToolsOffered::default(),
-            answer_by: None,
-            guards: Vec::new(),
-            out: crate::output::Output::of(false),
-        }
-        .issue_needs(QUEUE)
-        .unwrap();
+        imports(&factory, dir.path(), &mut store);
         let units = tracker::Tracker::new(&mut store).list(None).unwrap();
         assert_eq!(units.len(), if heard { 3 } else { 2 }, "{units:?}");
         assert_eq!(format!("{units:?}").contains(STRANGER_SAYS), heard);
@@ -265,6 +269,56 @@ fn the_tool_answers_a_long_diff_with_its_files_whole_and_a_trial_with_neither_li
         assert!(refused.contains("never reaches GitHub"), "{refused}");
         assert!(refused.contains(r#""isError":true"#), "{refused}");
     }
+}
+
+#[test]
+fn status_names_the_account_whose_label_does_not_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let factory = factory(dir.path(), Everyone);
+    let gh = Gh {
+        labels_from: lane::LabelsFrom::WhoMayApprove,
+        ..factory.gh.clone()
+    };
+    let factory = factory.gh(gh);
+    let graph = dir.path().join("api graphql");
+    let mut answer: Value = serde_json::from_slice(&std::fs::read(&graph).unwrap()).unwrap();
+    for (issue, login) in [("i1", "mai"), ("i2", "mai"), ("i3", "tri")] {
+        answer["data"]["repository"][issue]["labelings"] = json!({
+            "pageInfo": {"hasPreviousPage": false, "startCursor": null},
+            "nodes": [{
+                "createdAt": "2026-02-03T04:05:06Z",
+                "actor": account(login),
+                "label": {"name": "ready"},
+            }],
+        });
+    }
+    std::fs::write(&graph, answer.to_string()).unwrap();
+    for (login, role, can_push) in [("mai", "maintain", true), ("tri", "triage", false)] {
+        let at = dir
+            .path()
+            .join(format!("api repos/o/r/collaborators/{login}"));
+        std::fs::create_dir_all(&at).unwrap();
+        let permission = json!({
+            "permission": "read", "role_name": role, "user": {"permissions": {"push": can_push}},
+        });
+        std::fs::write(at.join("permission"), permission.to_string()).unwrap();
+    }
+    let state_dir = dir.path().join("state");
+    let now = Timestamp::UNIX_EPOCH;
+    let mut store = crate::commands::open_store(&state_dir, now).unwrap();
+    imports(&factory, dir.path(), &mut store);
+    let units = tracker::Tracker::new(&mut store).list(None).unwrap();
+    assert_eq!(units.len(), 2, "{units:?}");
+    let (seen, _) = seen_by(&factory, &state_dir, now);
+    let mut status = String::new();
+    crate::status::queue(&mut store, now, &seen)
+        .unwrap()
+        .human(&mut status);
+    assert!(
+        status.contains("tri has the role triage in o/r"),
+        "{status}"
+    );
+    assert!(!status.contains("mai has"), "{status}");
 }
 
 #[test]

@@ -25,7 +25,7 @@ pub enum WordsFrom {
 }
 
 #[derive(Debug, Deserialize)]
-struct Account {
+pub(crate) struct Account {
     login: String,
     #[serde(rename = "__typename", alias = "type")]
     kind: String,
@@ -48,6 +48,15 @@ struct Repository {
 }
 
 impl Account {
+    pub(crate) fn login_to_ask_about(self) -> String {
+        match self.kind.as_str() {
+            "User" => self.login,
+            "Bot" if self.login.ends_with(BOT_SUFFIX) => self.login,
+            "Bot" => format!("{}{BOT_SUFFIX}", self.login),
+            _ => String::new(),
+        }
+    }
+
     fn name(&self) -> Option<String> {
         let login = self.login.trim().to_ascii_lowercase();
         if login.is_empty() || login == GITHUBS_NAME_FOR_A_DELETED_ACCOUNT {

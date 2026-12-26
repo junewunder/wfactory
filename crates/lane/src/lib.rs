@@ -86,6 +86,7 @@ mod kept_input;
 mod kept_out;
 mod kept_texts;
 mod keyed;
+mod labels_from;
 mod land;
 mod landed_change;
 mod lander;
@@ -365,6 +366,7 @@ pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
     TREE_MADE_FOR,
 };
+pub use crate::labels_from::{LabelsFrom, WAITS_FOR_AN_APPROVER};
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
 pub use crate::landed_change::landed_heads;
 pub use crate::lander::{

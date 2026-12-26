@@ -5,10 +5,10 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::Issues;
 use crate::github::{hold_github, write_github};
 use crate::issue_queue::{ASKED_AT_ONCE, Record, records};
 use crate::issues::HELD_ELSEWHERE_RELOOK;
+use crate::{Issues, LabelsFrom};
 
 const BATCHES_TOGETHER: usize = 8;
 
@@ -113,7 +113,7 @@ impl<'a> Titles<'a> {
 
     fn ask(&self, batch: &[u64]) -> Known {
         let asked_at = self.issues.gh.clock.now();
-        match records(self.issues, batch, false) {
+        match records(self.issues, batch, false, LabelsFrom::Anyone) {
             Ok(read) => vetted(asked_at, &read).collect(),
             Err(error) => {
                 tracing::warn!(name: "issues.writers_unknown", repo = self.issues.repo(), why = %error, "issues.writers_unknown");
@@ -220,7 +220,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let gh = answers_only_once_every_batch_is_asked(dir.path(), 1);
         let issues = Issues::new(&gh, dir.path(), "o/r");
-        assert!(crate::issue_queue::records(&issues, &[1, 2], true).is_ok());
+        assert!(
+            crate::issue_queue::records(&issues, &[1, 2], true, crate::LabelsFrom::Anyone).is_ok()
+        );
         let titles = Titles::of(&issues).among(&[1, 2], KEPT);
         assert_eq!(titles[&2].as_deref(), Some("issue 2"));
         assert_eq!(

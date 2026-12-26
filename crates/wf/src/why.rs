@@ -26,6 +26,7 @@ pub enum Reason {
     ListingNotRead,
     Prerequisite,
     OthersWords,
+    LabelNotCounted,
     FactoryHold,
     HeldElsewhere,
     ClosingDraft,

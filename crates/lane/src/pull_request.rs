@@ -19,6 +19,7 @@ use crate::ending::EndedBy;
 use crate::fence::closes_line;
 use crate::git::{AUTHOR, Ran, Tool, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
+use crate::labels_from::LabelsFrom;
 use crate::latest_checks::{holding_a_landing, latest_of};
 use crate::repair_note::{is_a_repair_note, shown_to_the_repair};
 use crate::resolver::{CleanMerge, Resolver, mend_a_clean_merge, number_after_the_base};
@@ -54,6 +55,7 @@ pub struct Gh {
     pub limit: Duration,
     pub backoff: Backoff,
     pub words_from: WordsFrom,
+    pub labels_from: LabelsFrom,
     pub about: Option<String>,
     pub factory: Option<String>,
     pub clock: SharedClock,
@@ -66,6 +68,7 @@ impl Gh {
             limit: DEFAULT_GH_LIMIT,
             backoff: Backoff::default(),
             words_from: WordsFrom::default(),
+            labels_from: LabelsFrom::default(),
             about: None,
             factory: None,
             clock: SharedClock::new(clock),
