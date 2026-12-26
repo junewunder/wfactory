@@ -2,7 +2,6 @@ mod reuse;
 
 use std::path::PathBuf;
 
-use failures::WhatFailed;
 use jiff::SignedDuration;
 use jobs::JobId;
 
@@ -12,7 +11,9 @@ use crate::check_wait::SharedRun;
 use crate::owner_check::target;
 use crate::tests_ran::{self, TestsRan};
 use crate::unsteady::UnsteadyTest;
-use crate::what_failed::{failures_then_tail, last_lines_of_a_pass, shown_though_it_passed};
+use crate::what_failed::{
+    ReadForASession, failures_then_tail, last_lines_of_a_pass, shown_though_it_passed,
+};
 
 pub use reuse::{GATE_TAKES_THIS_PASS, Reuse};
 
@@ -44,7 +45,7 @@ pub struct FinishedCheck {
     pub judged: Judged,
     pub ran: SignedDuration,
     pub output: PathBuf,
-    pub what_failed: Option<Box<WhatFailed>>,
+    pub what_failed: Option<Box<ReadForASession>>,
     pub unsteady: Vec<UnsteadyTest>,
     pub output_tail: String,
     pub tests_ran: TestsRan,

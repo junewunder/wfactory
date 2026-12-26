@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader, BufWriter, Seek, Write};
 use std::path::Path;
 
-use failures::{Failure, WhatFailed};
+use failures::{Failure, Verdict, WhatFailed};
 
 use crate::Error;
 use crate::check::{Judged, OUTPUT_TAIL_BYTES, output_tail};
@@ -55,22 +55,32 @@ pub(crate) fn what_failed(judged: &Judged, output: &Path) -> Result<Option<WhatF
     read_from(output)
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadForASession {
+    what_failed: WhatFailed,
+    verdict: Option<Verdict>,
+}
+
 pub(crate) fn shown_to_a_session(
     passed: bool,
     output: &Path,
-) -> Result<Option<Box<WhatFailed>>, Error> {
-    let read = read_from(output)?;
-    let names_a_failure = read.as_ref().is_some_and(|read| !read.failures.is_empty());
-    if passed || names_a_failure {
-        return Ok(read.map(Box::new));
+) -> Result<Option<Box<ReadForASession>>, Error> {
+    let (what_failed, verdict) = read_with(output, |output| {
+        failures::read_with_verdict(output).map(Some)
+    })?
+    .unwrap_or_default();
+    let mut what_failed = what_failed.unwrap_or_default();
+    let a_passing_test_may_have_panicked = passed && what_failed.tests_ran.is_some();
+    if what_failed.failures.is_empty() && !a_passing_test_may_have_panicked {
+        what_failed
+            .failures
+            .extend(read_with(output, failures::first_panic)?);
     }
-    let Some(panic) = read_with(output, failures::first_panic)? else {
-        return Ok(read.map(Box::new));
+    let read = ReadForASession {
+        what_failed,
+        verdict,
     };
-    Ok(Some(Box::new(WhatFailed {
-        failures: vec![panic],
-        ..read.unwrap_or_default()
-    })))
+    Ok((read != ReadForASession::default()).then(|| Box::new(read)))
 }
 
 fn read_from(output: &Path) -> Result<Option<WhatFailed>, Error> {
@@ -189,11 +199,22 @@ pub fn output_of_a_failure_with_each_line(
     output_of_a_failure(copy.path())
 }
 
-pub(crate) fn shown_though_it_passed(what_failed: Option<&WhatFailed>) -> Option<String> {
-    let read = what_failed.filter(|read| !read.failures.is_empty())?;
+pub(crate) fn shown_though_it_passed(read: Option<&ReadForASession>) -> Option<String> {
+    let ReadForASession {
+        what_failed,
+        verdict,
+    } = read?;
+    let named = Some(count_of(&what_failed.failures)).filter(|named| *named > 0);
+    let failures = match verdict {
+        Some(Verdict::Failed { failures }) => failures.or(named),
+        Some(Verdict::TestsPassed | Verdict::Built) | None => Some(named?),
+    };
+    let shown = failures.map_or_else(
+        || String::from("a failure"),
+        |failures| counted(failures, what_failed),
+    );
     Some(format!(
-        "Its output shows {}, though it ended with code 0.",
-        counted(read)
+        "Its output shows {shown}, though it ended with code 0."
     ))
 }
 
@@ -220,11 +241,11 @@ pub(crate) fn last_lines_of_a_pass(output_tail: &str) -> String {
 }
 
 pub(crate) fn failures_then_tail(
-    what_failed: Option<&WhatFailed>,
+    read: Option<&ReadForASession>,
     unsteady: &[UnsteadyTest],
     output_tail: &str,
 ) -> String {
-    let shown = what_failed.and_then(|read| in_short(read, unsteady));
+    let shown = read.and_then(|read| in_short(&read.what_failed, unsteady));
     shown_then_tail(shown.as_deref(), output_tail)
 }
 
@@ -242,8 +263,8 @@ pub(crate) fn shown_then_tail(shown: Option<&str>, output_tail: &str) -> String 
     said
 }
 
-pub(crate) fn failures_in_short(what_failed: Option<&WhatFailed>) -> Option<String> {
-    what_failed.and_then(|read| in_short(read, &[]))
+pub(crate) fn failures_in_short(read: Option<&ReadForASession>) -> Option<String> {
+    read.and_then(|read| in_short(&read.what_failed, &[]))
 }
 
 fn in_short(read: &WhatFailed, unsteady: &[UnsteadyTest]) -> Option<String> {
@@ -263,11 +284,18 @@ fn in_short(read: &WhatFailed, unsteady: &[UnsteadyTest]) -> Option<String> {
 }
 
 fn headline(read: &WhatFailed) -> String {
-    format!("The output shows {}:\n", counted(read))
+    format!(
+        "The output shows {}:\n",
+        counted(count_of(&read.failures), read)
+    )
 }
 
-fn counted(read: &WhatFailed) -> String {
-    let failures = match read.failures.len() {
+fn count_of(failures: &[Failure]) -> u64 {
+    u64::try_from(failures.len()).unwrap_or(u64::MAX)
+}
+
+fn counted(failures: u64, read: &WhatFailed) -> String {
+    let failures = match failures {
         1 => String::from("1 failure"),
         several => format!("{several} failures"),
     };
@@ -363,10 +391,17 @@ mod tests {
     use jiff::Timestamp;
 
     use super::{
-        ANSWER_BYTES, CUT_SHORT, TAIL_KEEPS_BYTES, TAIL_OF_A_PASS_BYTES, failures_then_tail,
-        last_lines_of_a_pass, names_of_failures,
+        ANSWER_BYTES, CUT_SHORT, ReadForASession, TAIL_KEEPS_BYTES, TAIL_OF_A_PASS_BYTES,
+        failures_then_tail, last_lines_of_a_pass, names_of_failures,
     };
     use crate::unsteady::{HowOften, NOTE_BYTES, UnsteadyTest, note};
+
+    fn for_a_session(what_failed: &WhatFailed) -> ReadForASession {
+        ReadForASession {
+            what_failed: what_failed.clone(),
+            verdict: None,
+        }
+    }
 
     fn unsteady(name: String, binary: Option<String>) -> UnsteadyTest {
         let seen = Some(HowOften {
@@ -401,7 +436,10 @@ mod tests {
             ..WhatFailed::default()
         };
         assert_eq!(failures_then_tail(None, &[], &tail), tail);
-        assert_eq!(failures_then_tail(Some(&nothing_failed), &[], &tail), tail);
+        assert_eq!(
+            failures_then_tail(Some(&for_a_session(&nothing_failed)), &[], &tail),
+            tail
+        );
     }
 
     #[test]
@@ -480,7 +518,7 @@ mod tests {
             tests_skipped: 2,
         };
         assert_eq!(
-            failures_then_tail(Some(&read), &[], "the end\n"),
+            failures_then_tail(Some(&for_a_session(&read)), &[], "the end\n"),
             "The output shows 1 failure (the test results in it count 4 run and 2 skipped):\n- t at src/a.rs:3\n    why\n      left: 1\nStarted and not finished: slow, stuck.\nThe output ends:\nthe end\n"
         );
         let only_stopped = WhatFailed {
@@ -488,7 +526,7 @@ mod tests {
             ..read
         };
         assert_eq!(
-            failures_then_tail(Some(&only_stopped), &[], "the end\n"),
+            failures_then_tail(Some(&for_a_session(&only_stopped)), &[], "the end\n"),
             "Started and not finished: slow, stuck.\nThe output ends:\nthe end\n"
         );
     }
@@ -552,7 +590,7 @@ mod tests {
                 tests_ran: Some(u64::MAX),
                 tests_skipped: u64::MAX,
             };
-            let said = failures_then_tail(Some(&read), noted, &tail);
+            let said = failures_then_tail(Some(&for_a_session(&read)), noted, &tail);
             assert!(said.len() <= ANSWER_BYTES, "{count}: {}", said.len());
             let (before, end) = said.split_once("The output ends:\n").unwrap();
             let kept = end.strip_prefix(CUT_SHORT).unwrap();

@@ -8,7 +8,9 @@ use jiff::SignedDuration;
 use lane::{CheckRunner, JobStart, OwnerScope, Run, StoppedOrLeft};
 use machines::Machine;
 use os::Observed;
-use support::owner_session::{GATE, OwnerSession, RUNNING};
+use support::owner_session::{
+    FAILURES_BEHIND_CODE_0, GATE, OwnerSession, PANICS_OF_A_PASSING_TEST, RUNNING,
+};
 use support::{Harness, exited, run_check};
 
 const THREAD: &str = "t3-thread-mcp:launch:0193b3c4";
@@ -512,4 +514,12 @@ fn a_job_that_ended_with_code_0_is_answered_in_a_few_lines_that_say_if_its_outpu
         shows.ends_with(&format!(" Its output shows 1 failure (the test results in it count 1 run), though it ended with code 0.{last}")),
         "{shows}"
     );
+    for (printed, said) in FAILURES_BEHIND_CODE_0 {
+        let (words, _) = job_told_of(format!("{printed}{more}"), 0);
+        assert!(words.contains(" succeeded (exit 0), after "), "{words}");
+        assert!(words.ends_with(&format!(" {said}{last}")), "{words}");
+    }
+    let (words, _) = job_told_of(format!("{}{more}", PANICS_OF_A_PASSING_TEST), 0);
+    assert!(!words.contains("shows"), "{words}");
+    assert!(words.ends_with(&last), "{words}");
 }

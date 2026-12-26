@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use failures::WhatFailed;
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Ended, Job, JobId, Jobs, NoRoom};
 use machines::Machine;
@@ -19,8 +18,8 @@ use crate::tools::{
 };
 use crate::wait::run_ms;
 use crate::what_failed::{
-    failures_in_short, last_lines_of_a_pass, shown_then_tail, shown_though_it_passed,
-    shown_to_a_session,
+    ReadForASession, failures_in_short, last_lines_of_a_pass, shown_then_tail,
+    shown_though_it_passed, shown_to_a_session,
 };
 use crate::work::SessionJobTag;
 use crate::{Error, LANE_ACTOR};
@@ -166,7 +165,7 @@ pub enum JobNow {
     Ended {
         ran: Ran,
         judged: Judged,
-        what_failed: Option<Box<WhatFailed>>,
+        what_failed: Option<Box<ReadForASession>>,
         output_tail: String,
     },
     Running {
@@ -244,7 +243,7 @@ impl JobNow {
     }
 }
 
-fn ended_in_words(ran: &Ran, what_failed: Option<&WhatFailed>, output_tail: &str) -> String {
+fn ended_in_words(ran: &Ran, what_failed: Option<&ReadForASession>, output_tail: &str) -> String {
     let how = ran_in_words(ran);
     if ran.succeeded() {
         let shown = shown_though_it_passed(what_failed)
