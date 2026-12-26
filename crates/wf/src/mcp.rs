@@ -384,6 +384,12 @@ impl Server<'_> {
         }
     }
 
+    pub(crate) fn lets_calls_that_wait_begin(&self) {
+        if let Some(call) = &self.this_call {
+            call.lets_calls_that_wait_begin();
+        }
+    }
+
     fn is_to_be_answered(&self) -> bool {
         self.this_call.as_ref().is_none_or(ThisCall::ends)
     }
@@ -421,10 +427,19 @@ impl<'a> Server<'a> {
         mut input: impl Iterator<Item = std::io::Result<String>>,
         output: impl Write + Send,
     ) -> anyhow::Result<Ended> {
+        self.serve_in_threads(&mut input, output, std::thread::Builder::new)
+    }
+
+    fn serve_in_threads(
+        &mut self,
+        input: &mut impl Iterator<Item = std::io::Result<String>>,
+        output: impl Write + Send,
+        thread: fn() -> std::thread::Builder,
+    ) -> anyhow::Result<Ended> {
         let output = Mutex::new(output);
         let calls = Calls::default();
         let ended = std::thread::scope(|scope| {
-            let ended = self.serve_beside(scope, &mut input, &output, &calls);
+            let ended = self.serve_beside((scope, thread), input, &output, &calls);
             if !matches!(ended, Ok(Ended::InputClosed)) {
                 calls.all_answer_now();
             }
@@ -449,7 +464,10 @@ impl<'a> Server<'a> {
 
     fn serve_beside<'scope, 'env, W: Write + Send>(
         &mut self,
-        scope: &'scope std::thread::Scope<'scope, 'env>,
+        (scope, thread): (
+            &'scope std::thread::Scope<'scope, 'env>,
+            fn() -> std::thread::Builder,
+        ),
         input: &mut impl Iterator<Item = std::io::Result<String>>,
         output: &'env Mutex<W>,
         calls: &Calls,
@@ -511,7 +529,7 @@ impl<'a> Server<'a> {
                 }));
             }
             self.opened_session_was(ServerWas::Called);
-            self.begin_call(scope, message, output, calls)?;
+            self.begin_call((scope, thread()), message, output, calls)?;
         }
         Ok(Ended::InputClosed)
     }
@@ -522,7 +540,10 @@ impl<'a> Server<'a> {
     )]
     fn begin_call<'scope, 'env, W: Write + Send>(
         &mut self,
-        scope: &'scope std::thread::Scope<'scope, 'env>,
+        (scope, thread): (
+            &'scope std::thread::Scope<'scope, 'env>,
+            std::thread::Builder,
+        ),
         message: Value,
         output: &'env Mutex<W>,
         calls: &Calls,
@@ -549,7 +570,9 @@ impl<'a> Server<'a> {
         self.instructions_unheard |= calls.left_instructions_unheard();
         let offered = self.offers(&tool);
         let named = offered.then_some(tool.as_str());
-        let this_call = calls.arrives(id, &self.session, (named, self.beside(&tool)));
+        let this_call = calls.arrives(id.clone(), &self.session, (named, self.beside(&tool)));
+        let leaves = this_call.leaves_when_dropped();
+        let instructions_unheard = self.instructions_unheard;
         let server = self.for_a_call(store, this_call.clone());
         let calls = calls.clone();
         let (span, logs) = (
@@ -557,7 +580,7 @@ impl<'a> Server<'a> {
             tracing::dispatcher::get_default(Clone::clone),
         );
         let answers = move || {
-            let _leaves = this_call.leaves_when_dropped();
+            let _leaves = leaves;
             let clock = UntilTold {
                 clock: server.clock,
                 call: &this_call,
@@ -582,12 +605,19 @@ impl<'a> Server<'a> {
             }
             calls.is_done_with(server.store, server.instructions_unheard);
         };
-        std::thread::Builder::new()
+        let started = thread
             .name(String::from("answers-a-call"))
             .spawn_scoped(scope, move || {
                 tracing::dispatcher::with_default(&logs, || span.in_scope(answers));
-            })
-            .context("cannot start the thread that answers a call")?;
+            });
+        if let Err(error) = started {
+            self.instructions_unheard = instructions_unheard;
+            tracing::warn!(name: "mcp.call_not_begun", why = %error, "mcp.call_not_begun");
+            let why = format!(
+                "Nothing was done: the thread that answers this call cannot be started: {error}. Make the same call again."
+            );
+            send_in_turn(output, &refusal(id, &why))?;
+        }
         Ok(())
     }
 

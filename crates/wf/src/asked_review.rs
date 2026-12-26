@@ -351,6 +351,9 @@ fn in_words(now: &ReviewNow) -> String {
         ReviewNow::WaitingForRoom { no_room } => {
             format!("No review has started: {no_room}. Call {REVIEW_TOOL} again to try again.")
         }
+        ReviewNow::StartedByAnotherCall { since } => format!(
+            "The review has not started yet: another call of this session asked for it at {since} and waits for room for its reviewer. Call {REVIEW_TOOL} again to keep waiting; that starts no second one."
+        ),
         ReviewNow::Paused { pause } => format!(
             "No review has started: the reviewer's plan is paused. {pause}. Call {REVIEW_TOOL} again after that."
         ),

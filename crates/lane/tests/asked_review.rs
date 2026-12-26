@@ -3,6 +3,7 @@
 mod support;
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
 use lane::{
@@ -21,6 +22,10 @@ struct Asks<'a> {
 
 impl Asks<'_> {
     fn waits(&mut self, wait: SignedDuration) -> ReviewNow {
+        self.asks(wait, false)
+    }
+
+    fn asks(&mut self, wait: SignedDuration, restart: bool) -> ReviewNow {
         let Asks { session, copies } = self;
         let repo = Repo::new(&session.harness.root);
         let settings = Settings {
@@ -51,7 +56,7 @@ impl Asks<'_> {
                     &ReviewAsked {
                         change_is_for: Some("A greeting."),
                         wait,
-                        restart: false,
+                        restart,
                     },
                     copies,
                     unanswered,
@@ -174,4 +179,78 @@ fn a_reviewer_that_hands_nothing_in_gives_no_verdict_and_its_exit_is_named() {
     let why = why_none(&Harness::new(), |_| {}, 3);
     assert!(why.contains("without submitting pass or fix"), "{why}");
     assert!(why.contains("exit 3"), "{why}");
+}
+
+fn asked_again_while_the_first_call_waits_for_room(
+    restart: bool,
+) -> (Arc<Harness>, ReviewNow, ReviewNow) {
+    let harness = Arc::new(Harness::new());
+    harness.os.on_start(|_| vec![RUNNING]);
+    harness.os.set_available(os::Memory::Known { bytes: 0 });
+    let mut first = asks_about_a_change(&harness);
+    let other_call = Mutex::new(Some((first.session.scope.clone(), first.copies.clone())));
+    let answered = Arc::new(Mutex::new(None));
+    let (hooked, heard) = (Arc::downgrade(&harness), Arc::clone(&answered));
+    harness.clock.on_sleep(move |_| {
+        let (Some(harness), Some((scope, copies))) =
+            (hooked.upgrade(), other_call.lock().unwrap().take())
+        else {
+            return;
+        };
+        let has_room = || {
+            harness
+                .os
+                .set_available(os::Memory::Known { bytes: 1 << 40 })
+        };
+        if restart {
+            has_room();
+        }
+        let mut session = OwnerSession::of(&harness);
+        session.scope = scope;
+        let mut second = Asks { session, copies };
+        *heard.lock().unwrap() = Some(second.asks(SignedDuration::ZERO, restart));
+        has_room();
+    });
+    let waited = first.waits(SignedDuration::from_secs(90));
+    drop(first);
+    harness.clock.clear_on_sleep();
+    let second = answered.lock().unwrap().take().unwrap();
+    (harness, waited, second)
+}
+
+#[test]
+fn a_call_made_while_another_waits_for_room_for_the_reviewer_leaves_that_review_to_start() {
+    let (harness, first, second) = asked_again_while_the_first_call_waits_for_room(false);
+    assert!(
+        !matches!(second, ReviewNow::Ended { .. } | ReviewNow::Running { .. }),
+        "the second call has no verdict and no reviewer to tell of: {second:?}"
+    );
+    let ReviewNow::Running { review, .. } = first else {
+        panic!("{first:?}");
+    };
+    assert_eq!(harness.os.starts().len(), 1);
+    let passed = HandedIn::Pass {
+        report: String::from("read it"),
+        answers: Vec::new(),
+    };
+    hand_in_review(&mut harness.store(), review.id, passed, support::start()).unwrap();
+}
+
+#[test]
+fn a_review_started_over_while_it_waits_for_room_never_starts_its_reviewer() {
+    let (harness, first, second) = asked_again_while_the_first_call_waits_for_room(true);
+    let ReviewNow::Running { review, .. } = second else {
+        panic!("{second:?}");
+    };
+    let ReviewNow::Ended {
+        review: set_aside,
+        reviewed: Reviewed::NoVerdict { why },
+        ..
+    } = first
+    else {
+        panic!("{first:?}");
+    };
+    assert_ne!(set_aside.id, review.id);
+    assert!(why.contains("started the review over"), "{why}");
+    assert_eq!(harness.os.starts().len(), 1);
 }

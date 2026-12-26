@@ -1545,3 +1545,142 @@ fn a_build_or_a_kept_folder_held_by_a_job_of_the_other_runner_is_refused_with_th
     let refused = refused_under_the_supervisor(&harness, &session, &at_once("text"));
     names_the_runner(&refused, job);
 }
+
+const MAKE_OTHER: &str = "make-other";
+const USE_OTHER: &str = "use-other";
+
+fn uses_other() -> RunCheck {
+    let build = lane::Build {
+        name: String::from("other"),
+        command: vec![String::from(MAKE_OTHER)],
+        keyed: Keyed::reads(["notes.txt"]).unwrap(),
+        ..out_build()
+    };
+    RunCheck {
+        keyed: Some(Keyed::reads(["notes.txt"]).unwrap().uses([build]).unwrap()),
+        ..run_check("uses other", USE_OTHER)
+    }
+}
+
+fn session_with_two_builds(harness: &Harness) -> Arc<Session> {
+    passes_if_it_finds_the_build(harness);
+    harness.check_does(MAKE_OTHER, |spec: &JobSpec| {
+        std::fs::create_dir_all(spec.dir.join("out")).unwrap();
+        std::fs::write(spec.dir.join("out/lib.a"), "the other").unwrap();
+        vec![exited(0)]
+    });
+    harness.check_ends(USE_OTHER, vec![exited(0)]);
+    let session = open_session(harness, vec![needs_a_gib(), uses_other()]);
+    std::fs::write(session.workspace.join("greeting.txt"), "hello, world").unwrap();
+    std::fs::write(session.workspace.join("notes.txt"), "notes").unwrap();
+    Arc::new(session)
+}
+
+fn during_its_first_sleep(
+    harness: &Arc<Harness>,
+    call: impl FnOnce(&Harness) -> CheckRun + Send + 'static,
+) -> Arc<Mutex<Option<CheckRun>>> {
+    let answered = Arc::new(Mutex::new(None));
+    let (hooked, heard) = (Arc::downgrade(harness), Arc::clone(&answered));
+    let call = Mutex::new(Some(call));
+    harness.clock.on_sleep(move |_| {
+        let due = call.lock().unwrap().take();
+        if let (Some(harness), Some(call)) = (hooked.upgrade(), due) {
+            let answer = call(&harness);
+            *heard.lock().unwrap() = Some(answer);
+        }
+    });
+    answered
+}
+
+fn notes_of_entries(harness: &Harness) -> Vec<(String, String)> {
+    entries_in_claim_order(harness)
+        .iter()
+        .flat_map(|(key, ..)| entry_notes(harness, key))
+        .collect()
+}
+
+#[test]
+fn a_build_that_waits_for_room_keeps_its_claim_and_its_tree_when_another_call_wants_another_build()
+{
+    let harness = Arc::new(Harness::new());
+    builds(&harness, vec![exited(0)]);
+    harness.os.set_available(os::Memory::Known { bytes: 0 });
+    let session = session_with_two_builds(&harness);
+    let mut unanswered = Unanswered::new();
+    let (other, mut followed) = (Arc::clone(&session), unanswered.clone());
+    let second = during_its_first_sleep(&harness, move |harness| {
+        let at_once = Asked {
+            wait: SignedDuration::ZERO,
+            ..Asked::of("uses other")
+        };
+        let answer = run(harness, &other, &at_once, &mut followed);
+        harness
+            .os
+            .set_available(os::Memory::Known { bytes: 100 * GIB });
+        answer
+    });
+    let first = run(&harness, &session, &Asked::of("uses out"), &mut unanswered);
+    assert!(passed(&first), "{first:?}");
+    let second = second.lock().unwrap().take().unwrap();
+    assert_eq!(second.verdict(), "waiting_for_build_place", "{second:?}");
+    assert!(
+        second
+            .in_words()
+            .contains("has yet to start the build out."),
+        "{}",
+        second.in_words()
+    );
+    assert_eq!(starts_of(&harness, MAKE).len(), 1);
+    let events: Vec<String> = notes_of_entries(&harness)
+        .into_iter()
+        .map(|(event, _)| event)
+        .collect();
+    assert_eq!(events, ["claim", "publish"]);
+    let later = run(
+        &harness,
+        &session,
+        &Asked::of("uses other"),
+        &mut unanswered,
+    );
+    assert!(passed(&later), "{later:?}");
+    let states: Vec<_> = entries_in_claim_order(&harness)
+        .into_iter()
+        .map(|(_, state, content)| (state, content))
+        .collect();
+    let published = |content: &str| (String::from("published"), Some(String::from(content)));
+    assert_eq!(states, [published("built"), published("the other")]);
+}
+
+#[test]
+fn a_build_that_ends_while_its_call_sleeps_is_published_by_the_call_that_takes_its_place() {
+    let harness = Arc::new(Harness::new());
+    builds(
+        &harness,
+        vec![Observed::Running {
+            pid: 3,
+            memory_in_use: None,
+        }],
+    );
+    harness
+        .os
+        .set_available(os::Memory::Known { bytes: 100 * GIB });
+    let session = session_with_two_builds(&harness);
+    let mut unanswered = Unanswered::new();
+    let (other, mut followed) = (Arc::clone(&session), unanswered.clone());
+    let second = during_its_first_sleep(&harness, move |harness| {
+        let made = starts_of(harness, MAKE)[0].name.clone();
+        harness.os.set(&made, exited(0));
+        run(harness, &other, &Asked::of("uses other"), &mut followed)
+    });
+    let first = run(&harness, &session, &Asked::of("uses out"), &mut unanswered);
+    let second = second.lock().unwrap().take().unwrap();
+    assert!(passed(&second), "{second:?}");
+    assert!(passed(&first), "{first:?}");
+    assert_eq!(starts_of(&harness, MAKE).len(), 1);
+    let kept: Vec<_> = entries_in_claim_order(&harness)
+        .into_iter()
+        .map(|(_, _, content)| content.unwrap_or_default())
+        .collect();
+    assert_eq!(kept, ["built", "the other"]);
+}

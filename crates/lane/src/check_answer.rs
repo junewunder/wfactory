@@ -30,9 +30,11 @@ impl CheckAnswer {
             "no_verdict" => CheckAnswer::NoVerdict,
             "already_passed" => CheckAnswer::AlreadyPassed,
             "running" => CheckAnswer::Running,
-            "waiting_for_room" | "waiting_for_kept" | "waiting_for_build" | "building" => {
-                CheckAnswer::NotStarted
-            }
+            "waiting_for_room"
+            | "waiting_for_kept"
+            | "waiting_for_build"
+            | "waiting_for_build_place"
+            | "building" => CheckAnswer::NotStarted,
             _ => return None,
         })
     }
@@ -284,6 +286,10 @@ mod tests {
                 build: build(),
                 by: WrittenBy::Job(JOB),
             },
+            CheckRun::WaitingForBuildPlace {
+                check: check(),
+                build: build(),
+            },
             CheckRun::NotRun {
                 check: check(),
                 why: String::from("no tree"),
@@ -461,6 +467,7 @@ mod tests {
                     | CheckRun::WaitingForRoom { .. }
                     | CheckRun::WaitingForKept { .. }
                     | CheckRun::WaitingForBuild { .. }
+                    | CheckRun::WaitingForBuildPlace { .. }
             );
             let words = run.in_words();
             assert_eq!(

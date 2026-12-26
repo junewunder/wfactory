@@ -30,7 +30,7 @@ use crate::keyed::{
 };
 use crate::review::ReviewStep;
 use crate::session::{Ask, SessionStart, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT, fresh_session_id};
-use crate::session_build::Ready;
+use crate::session_build::{BuildsOfCalls, Ready};
 use crate::session_time::CheckCall;
 use crate::submit::Submitter;
 use crate::unsteady::unsteady_among;
@@ -389,6 +389,7 @@ struct Followed {
     open: BTreeSet<JobId>,
     ran: BTreeMap<JobId, Stopwatch>,
     looks: BTreeMap<JobId, LastLook>,
+    builds: BuildsOfCalls,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -488,6 +489,10 @@ impl Unanswered {
 
     pub fn follows_nothing(&self) -> bool {
         *self.lock() == Followed::default()
+    }
+
+    pub(crate) fn with_builds<T>(&self, change: impl FnOnce(&mut BuildsOfCalls) -> T) -> T {
+        change(&mut self.lock().builds)
     }
 
     fn is_open(&self, check_run: JobId) -> bool {
@@ -596,6 +601,10 @@ pub enum CheckRun {
         build: String,
         by: crate::session_build::WrittenBy,
     },
+    WaitingForBuildPlace {
+        check: String,
+        build: String,
+    },
     NotRun {
         check: String,
         why: String,
@@ -655,6 +664,9 @@ impl CheckRun {
             CheckRun::WaitingForBuild { check, build, by } => format!(
                 "the check {check} has not started: the build {build} it uses is being built by {by} for another step, and one key is built once. Call run_check with the same check to keep waiting."
             ),
+            CheckRun::WaitingForBuildPlace { check, build } => format!(
+                "the check {check} has not started: the builds of this session start one at a time, and another call has yet to start the build {build}. Call run_check with the same check to keep waiting."
+            ),
             CheckRun::NotRun { check, why } => {
                 format!("the check {check} gave no verdict and did not run: {why}")
             }
@@ -670,6 +682,7 @@ impl CheckRun {
             CheckRun::WaitingForRoom { .. } => "waiting_for_room",
             CheckRun::WaitingForKept { .. } => "waiting_for_kept",
             CheckRun::WaitingForBuild { .. } => "waiting_for_build",
+            CheckRun::WaitingForBuildPlace { .. } => "waiting_for_build_place",
             CheckRun::NotRun { .. } => "no_verdict",
         }
     }
@@ -1024,6 +1037,7 @@ impl SessionScope {
             | CheckRun::WaitingForKept { .. }
             | CheckRun::Building { .. }
             | CheckRun::WaitingForBuild { .. }
+            | CheckRun::WaitingForBuildPlace { .. }
             | CheckRun::NotRun { .. } => {}
         }
         let job = match &answer {
@@ -1033,6 +1047,7 @@ impl SessionScope {
             CheckRun::WaitingForBuild { by, .. } => by.job().map(|job| job.0),
             CheckRun::WaitingForRoom { .. }
             | CheckRun::WaitingForKept { .. }
+            | CheckRun::WaitingForBuildPlace { .. }
             | CheckRun::NotRun { .. } => None,
         };
         let check = match &answer {
@@ -1043,6 +1058,7 @@ impl SessionScope {
             | CheckRun::WaitingForKept { check, .. }
             | CheckRun::Building { check, .. }
             | CheckRun::WaitingForBuild { check, .. }
+            | CheckRun::WaitingForBuildPlace { check, .. }
             | CheckRun::NotRun { check, .. } => check.clone(),
         };
         tracing::info!(
@@ -1148,6 +1164,20 @@ impl SessionScope {
         patience: impl Into<Patience<'p>>,
         run_in: RunIn,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        self.start_run_if(runner, run, tag, (patience, |_: &Store| Ok(())), run_in)
+    }
+
+    pub(crate) fn start_run_if<'p>(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        run: &Run,
+        tag: String,
+        (patience, still_wanted): (
+            impl Into<Patience<'p>>,
+            impl Fn(&Store) -> Result<(), Error>,
+        ),
+        run_in: RunIn,
+    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let output_dir = runner.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
             what: "create",
@@ -1186,6 +1216,7 @@ impl SessionScope {
         };
         let patience = patience.into();
         runner.launch_within(&request, patience, |store| {
+            still_wanted(store)?;
             not_begun_meanwhile(store, &tag)?;
             match patience.later {
                 Some(_) => self.still_open_and_not_submitted(store),

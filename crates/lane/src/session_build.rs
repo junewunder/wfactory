@@ -13,11 +13,13 @@ use crate::build::{
 use crate::check::{Judged, RunCheck, output_tail};
 use crate::clock::Stopwatch;
 use crate::command::Run;
-use crate::entries::{Builder, EntryChange, change_entry, entry_of, take_entries};
+use crate::entries::{self, Builder, EntryChange, change_entry, entry_of, take_entries};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::git::Git;
 use crate::how_it_goes::HowItGoes;
-use crate::keyed::{KeyedPlace, Selected, Unreplaced, UsedKey, Walls, checkouts_of, key_of};
+use crate::keyed::{
+    KeyedPlace, Selected, Unreplaced, UsedKey, Walls, checkouts_of, key_of, made_for,
+};
 use crate::tests_ran::TestsRan;
 use crate::tools::{
     Budget, CheckRun, CheckRunner, OwnTree, RunIn, SESSION_ACTOR, SessionScope, Unanswered,
@@ -111,6 +113,70 @@ enum Got {
     Answer(Box<CheckRun>),
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct BuildsOfCalls {
+    wanted: BTreeMap<u64, BTreeMap<String, Build>>,
+    place_held_for: Option<String>,
+}
+
+impl BuildsOfCalls {
+    fn wanted_as(&self, key: &str) -> Option<Build> {
+        self.wanted.values().find_map(|keys| keys.get(key)).cloned()
+    }
+}
+
+#[must_use]
+struct WantsBuilds {
+    unanswered: Unanswered,
+    call: u64,
+}
+
+impl WantsBuilds {
+    fn of(unanswered: &Unanswered, wanted: &BTreeMap<String, Wanted<'_>>) -> WantsBuilds {
+        let keys = wanted
+            .values()
+            .map(|found| (found.key.clone(), found.build.clone()))
+            .collect();
+        let call = unanswered.with_builds(|builds| {
+            let last = builds.wanted.last_key_value().map_or(0, |(call, _)| *call);
+            builds.wanted.insert(last + 1, keys);
+            last + 1
+        });
+        WantsBuilds {
+            unanswered: unanswered.clone(),
+            call,
+        }
+    }
+}
+
+impl Drop for WantsBuilds {
+    fn drop(&mut self) {
+        self.unanswered
+            .with_builds(|builds| builds.wanted.remove(&self.call));
+    }
+}
+
+#[must_use]
+struct HoldsBuildPlace(Unanswered);
+
+impl HoldsBuildPlace {
+    fn unless_held(unanswered: &Unanswered, build: &str) -> Result<HoldsBuildPlace, String> {
+        unanswered.with_builds(|builds| match &builds.place_held_for {
+            Some(other) => Err(other.clone()),
+            None => {
+                builds.place_held_for = Some(build.to_owned());
+                Ok(HoldsBuildPlace(unanswered.clone()))
+            }
+        })
+    }
+}
+
+impl Drop for HoldsBuildPlace {
+    fn drop(&mut self) {
+        self.0.with_builds(|builds| builds.place_held_for = None);
+    }
+}
+
 impl Got {
     fn answer(run: CheckRun) -> Got {
         Got::Answer(Box::new(run))
@@ -149,7 +215,8 @@ impl SessionScope {
         for build in keyed.used() {
             self.want(runner, &place, build, &mut wanted)?;
         }
-        self.settle_own_builds(runner, &wanted, None)?;
+        let _wants = WantsBuilds::of(unanswered, &wanted);
+        self.settle_own_builds(runner, unanswered, None)?;
         let building = Building {
             check,
             wanted: &wanted,
@@ -242,7 +309,7 @@ impl SessionScope {
     fn settle_own_builds(
         &self,
         runner: &mut CheckRunner<'_>,
-        wanted: &BTreeMap<String, Wanted<'_>>,
+        unanswered: &Unanswered,
         launching: Option<&str>,
     ) -> Result<(), Error> {
         let held: Vec<String> = runner
@@ -259,10 +326,10 @@ impl SessionScope {
             if job.as_ref().is_some_and(|job| !job.state.is_final()) {
                 continue;
             }
-            let still_wanted = wanted.values().find(|found| found.key == key);
+            let still_wanted = unanswered.with_builds(|builds| builds.wanted_as(&key));
             let now = runner.clock.now();
             match (job, still_wanted) {
-                (Some(job), Some(found)) => {
+                (Some(job), Some(build)) => {
                     finish_entry(
                         runner.store,
                         runner.state_dir,
@@ -270,7 +337,7 @@ impl SessionScope {
                             key: &key,
                             builder: self.effect,
                             job: &job,
-                            build: found.build,
+                            build: &build,
                         },
                         now,
                     )?;
@@ -302,7 +369,7 @@ impl SessionScope {
         unanswered: &mut Unanswered,
     ) -> Result<Got, Error> {
         let key = building.wanted[&build.name].key.clone();
-        if crate::entries::state_of(runner.store.sql()?, &key)? != State::Published {
+        if entries::state_of(runner.store.sql()?, &key)? != State::Published {
             for used in build.keyed.used() {
                 if let Got::Answer(answer) = self.got(runner, building, used, unanswered)? {
                     return Ok(Got::Answer(answer));
@@ -318,15 +385,19 @@ impl SessionScope {
                 Some((State::Building, Some(Builder::Step(builder)))) if builder == self.effect => {
                     match self.job_of_its_claim(runner, &key)? {
                         Some(job) => {
-                            return self.follow_build(
-                                runner,
-                                building,
-                                (build, &key, &job),
-                                unanswered,
-                            );
+                            let followed = (build, key.as_str(), &job);
+                            if let Some(got) =
+                                self.follow_build(runner, building, followed, unanswered)?
+                            {
+                                return Ok(got);
+                            }
                         }
                         None => {
-                            return self.launch_build(runner, building, (build, &key), unanswered);
+                            if let Some(got) =
+                                self.launch_build(runner, building, (build, &key), unanswered)?
+                            {
+                                return Ok(got);
+                            }
                         }
                     }
                 }
@@ -424,8 +495,11 @@ impl SessionScope {
                         now,
                     )?;
                     change.commit()?;
-                    if claimed.is_some() {
-                        return self.launch_build(runner, building, (build, &key), unanswered);
+                    if claimed.is_some()
+                        && let Some(got) =
+                            self.launch_build(runner, building, (build, &key), unanswered)?
+                    {
+                        return Ok(got);
                     }
                 }
             }
@@ -438,19 +512,33 @@ impl SessionScope {
         building: &Building<'_, '_>,
         (build, key): (&Build, &str),
         unanswered: &mut Unanswered,
-    ) -> Result<Got, Error> {
+    ) -> Result<Option<Got>, Error> {
+        let held = match HoldsBuildPlace::unless_held(unanswered, &build.name) {
+            Ok(held) => held,
+            Err(starting) => {
+                let left = building.budget.left(runner.clock);
+                if left.is_zero() {
+                    return Ok(Some(Got::answer(CheckRun::WaitingForBuildPlace {
+                        check: building.check.name.clone(),
+                        build: starting,
+                    })));
+                }
+                runner.clock.sleep(runner.poll.min(left));
+                return Ok(None);
+            }
+        };
         let place = &building.place;
         let tree = resolve(place.tree())?;
         let kept = resolve(place.kept().to_path_buf())?;
         let prefix = SessionBuildTag::of_key(self.unit.id, self.attempt, self.effect, key);
         if let Some(still) = runs_not_ended(runner, &prefix, (&tree, &kept), building.budget)? {
-            return Ok(Got::answer(CheckRun::WaitingForKept {
+            return Ok(Some(Got::answer(CheckRun::WaitingForKept {
                 check: building.check.name.clone(),
                 job: still.id,
                 kept,
-            }));
+            })));
         }
-        self.settle_own_builds(runner, building.wanted, Some(key))?;
+        self.settle_own_builds(runner, unanswered, Some(key))?;
         let found = &building.wanted[&build.name];
         let git = Git::limited_to(DEFAULT_GIT_LIMIT);
         let sandbox = crate::keyed::sandbox_of(
@@ -499,10 +587,10 @@ impl SessionScope {
             Err(why) => {
                 place.remove_tree()?;
                 self.fail_own(runner, key, &why)?;
-                return Ok(Got::answer(CheckRun::NotRun {
+                return Ok(Some(Got::answer(CheckRun::NotRun {
                     check: building.check.name.clone(),
                     why: format!("the build {} it uses gave no verdict: {why}", build.name),
-                }));
+                })));
             }
         };
         self.prepared(runner, &tree, &kept)?;
@@ -515,12 +603,13 @@ impl SessionScope {
         )? {
             Ok(job) => job,
             Err(no_room) => {
-                return Ok(Got::answer(CheckRun::WaitingForRoom {
+                return Ok(Some(Got::answer(CheckRun::WaitingForRoom {
                     check: building.check.name.clone(),
                     no_room,
-                }));
+                })));
             }
         };
+        drop(held);
         tracing::info!(
             name: "build.started",
             unit = self.unit.id.0,
@@ -565,7 +654,7 @@ impl SessionScope {
         building: &Building<'_, '_>,
         (build, key, job): (&Build, &str, &Job),
         unanswered: &mut Unanswered,
-    ) -> Result<Got, Error> {
+    ) -> Result<Option<Got>, Error> {
         let watch = Stopwatch::of_a_job(runner.clock, runner.os, job);
         loop {
             let now = runner.clock.now();
@@ -582,7 +671,8 @@ impl SessionScope {
                     },
                     now,
                 )?;
-                if let Err(error) = building.place.remove_tree() {
+                let is_its_tree = made_for(&job.spec.dir)? == job.tag;
+                if is_its_tree && let Err(error) = building.place.remove_tree() {
                     tracing::warn!(name: "build.tree_kept", unit = self.unit.id.0, attempt = self.attempt, build = build.name, why = %error, "build.tree_kept");
                 }
                 tracing::info!(
@@ -596,9 +686,15 @@ impl SessionScope {
                     job = job.id.0,
                     "build.ended"
                 );
+                let is_there = entries::state_of(runner.store.sql()?, key)? == State::Published;
                 return Ok(match judged {
-                    Judged::Pass => Got::There,
-                    judged => Got::answer(build_ended(building.check, build, &job, judged)?),
+                    Judged::Pass => is_there.then_some(Got::There),
+                    judged => Some(Got::answer(build_ended(
+                        building.check,
+                        build,
+                        &job,
+                        judged,
+                    )?)),
                 });
             }
             runner.jobs().refuse_one_under_another_runner(&job)?;
@@ -614,7 +710,7 @@ impl SessionScope {
             }
             let left = building.budget.left(runner.clock);
             if left.is_zero() {
-                return Ok(Got::answer(CheckRun::Building {
+                return Ok(Some(Got::answer(CheckRun::Building {
                     check: building.check.name.clone(),
                     build: build.name.clone(),
                     job: job.id,
@@ -624,7 +720,7 @@ impl SessionScope {
                     output: job.spec.output.clone(),
                     output_tail: output_tail(&job.spec.output)?,
                     goes: Box::new(HowItGoes::look(runner, &job, unanswered)?),
-                }));
+                })));
             }
             runner.clock.sleep(runner.poll.min(left));
         }

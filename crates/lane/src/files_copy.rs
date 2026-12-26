@@ -9,6 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, NoRoom};
 use machines::Machine;
 use serde::{Deserialize, Serialize};
+use store::Store;
 use tracker::UnitId;
 
 use crate::asked_review::{ReviewReader, settle_reviews_left};
@@ -117,6 +118,7 @@ pub struct CopyAsk<'a> {
 #[derive(Debug)]
 pub(crate) enum CopyStart {
     Started(Box<Job>),
+    Joined(JobId),
     WaitingForRoom { no_room: Box<NoRoom> },
     NotPrepared { why: String },
 }
@@ -454,9 +456,11 @@ impl CopiedFor {
         runner: &mut CheckRunner<'_>,
         tree: PathBuf,
         (called, run): (&str, &Run),
-        budget: Budget,
+        (budget, still_wanted): (Budget, &dyn Fn(&Store) -> Result<(), Error>),
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
-        unless_begun_meanwhile(|| self.begin_numbered(runner, &tree, (called, run), budget))
+        unless_begun_meanwhile(|| {
+            self.begin_numbered(runner, &tree, (called, run), (budget, still_wanted))
+        })
     }
 
     fn begin_numbered(
@@ -464,7 +468,7 @@ impl CopiedFor {
         runner: &mut CheckRunner<'_>,
         tree: &Path,
         (called, run): (&str, &Run),
-        budget: Budget,
+        (budget, still_wanted): (Budget, &dyn Fn(&Store) -> Result<(), Error>),
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         match self {
             CopiedFor::Owner(owner) => {
@@ -476,7 +480,13 @@ impl CopiedFor {
                     .map(|(tag, _)| tag.run)
                     .max();
                 let nth = last.unwrap_or(0) + 1;
-                owner.begin_in(runner, tree, (offered, nth), (called, run), budget)
+                owner.begin_in(
+                    runner,
+                    tree,
+                    (offered, nth),
+                    (called, run),
+                    (budget, still_wanted),
+                )
             }
             CopiedFor::Unit(session) => {
                 let last = self
@@ -492,7 +502,8 @@ impl CopiedFor {
                     run: last.unwrap_or(0) + 1,
                 };
                 let copy = RunIn::Copy(tree.to_path_buf());
-                let began = session.start_run(runner, run, tag.to_string(), budget, copy)?;
+                let tag = tag.to_string();
+                let began = session.start_run_if(runner, run, tag, (budget, still_wanted), copy)?;
                 session.log_if_started(called, &began);
                 Ok(began)
             }
@@ -641,6 +652,9 @@ impl CopiedFor {
             CopyStart::Started(job) => {
                 self.follow_copy_within(runner, copies, job.id, (ask.run, budget), unanswered)
             }
+            CopyStart::Joined(job) => {
+                self.follow_copy_within(runner, copies, job, (ask.run, budget), unanswered)
+            }
             CopyStart::WaitingForRoom { no_room } => Ok(CopyRun::WaitingForRoom { no_room }),
             CopyStart::NotPrepared { why } => Ok(CopyRun::NotPrepared { why }),
         }
@@ -666,7 +680,11 @@ impl CopiedFor {
                 },
             },
         };
-        match self.start_in(runner, (&held, of), ask.run, budget) {
+        let not_made_meanwhile = |_: &Store| match copies.made_for(ask.asked) {
+            Some(job) => Err(Error::JoinedARun { job: job.0 }),
+            None => Ok(()),
+        };
+        match self.start_in(runner, (&held, of), ask.run, (budget, &not_made_meanwhile)) {
             Ok(Ok(job)) => {
                 copies.hold(job.id, held);
                 Ok(CopyStart::Started(Box::new(job)))
@@ -679,6 +697,7 @@ impl CopiedFor {
                 held.copy.remove_or_warn(self.files_in());
                 match error {
                     Error::PrepareFailed { why, .. } => Ok(CopyStart::NotPrepared { why }),
+                    Error::JoinedARun { job } => Ok(CopyStart::Joined(JobId(job))),
                     other => Err(other),
                 }
             }
@@ -690,12 +709,12 @@ impl CopiedFor {
         runner: &mut CheckRunner<'_>,
         (held, of): (&HeldCopy, CopyOf<'_>),
         run: &Run,
-        budget: Budget,
+        within: (Budget, &dyn Fn(&Store) -> Result<(), Error>),
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         self.write_copy(held, of)?;
         let tree = held.copy.tree();
         prepare_tree(runner, self.files_in(), &tree, &held.copy.kept())?;
-        self.begin_in(runner, tree, (of.asked_with(), run), budget)
+        self.begin_in(runner, tree, (of.asked_with(), run), within)
     }
 
     fn write_copy(&self, held: &HeldCopy, of: CopyOf<'_>) -> Result<(), Error> {

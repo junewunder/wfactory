@@ -867,6 +867,7 @@ impl Server<'_> {
         if outcome == Submitted::Waits {
             return match self.submit_owners_waits(&scope, args.job.as_ref(), &args.report) {
                 Ok(job) => {
+                    self.lets_calls_that_wait_begin();
                     let answer = self.progress(&claim, wait, Some(scope.effect));
                     let wakes = self
                         .wakes_when_it_ends(&claim, scope.effect, job)
@@ -910,6 +911,7 @@ impl Server<'_> {
         ) {
             return Answer::refused(error.to_string());
         }
+        self.lets_calls_that_wait_begin();
         Answer::ok(self.progress(&claim, wait, Some(scope.effect)))
     }
 

@@ -291,6 +291,14 @@ impl ThisCall {
         rested
     }
 
+    pub(super) fn lets_calls_that_wait_begin(&self) {
+        self.calls.0.change(|in_flight| {
+            if let Some(call) = in_flight.call(self.number) {
+                call.beside = Beside::CallsThatWait;
+            }
+        });
+    }
+
     fn waits_no_longer(&self) -> bool {
         let state = self.calls.0.lock().state_of(self.number);
         state.is_none_or(waits_no_longer)
@@ -312,14 +320,14 @@ impl ThisCall {
         !self.is_cancelled()
     }
 
-    pub(super) fn leaves_when_dropped(&self) -> Leaves<'_> {
-        Leaves(self)
+    pub(super) fn leaves_when_dropped(&self) -> Leaves {
+        Leaves(self.clone())
     }
 }
 
-pub(super) struct Leaves<'c>(&'c ThisCall);
+pub(super) struct Leaves(ThisCall);
 
-impl Drop for Leaves<'_> {
+impl Drop for Leaves {
     fn drop(&mut self) {
         let number = self.0.number;
         self.0.calls.0.change(|in_flight| {

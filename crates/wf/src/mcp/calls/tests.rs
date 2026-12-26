@@ -134,3 +134,14 @@ fn a_submit_does_not_wait_for_a_call_that_only_reads() {
     assert!(!reads.waits_no_longer());
     reads.lets_others_work_during(|| assert_eq!(next(&calls), Some(submit.number)));
 }
+
+#[test]
+fn a_submit_that_has_recorded_its_outcome_and_only_waits_lets_calls_that_wait_begin() {
+    let calls = Calls::default();
+    let submit = arrives(&calls, 1, SUBMITS);
+    assert!(submit.begins());
+    let writes = arrives(&calls, 2, WRITES);
+    submit.lets_others_work_during(|| assert_eq!(next(&calls), None));
+    submit.lets_calls_that_wait_begin();
+    submit.lets_others_work_during(|| assert_eq!(next(&calls), Some(writes.number)));
+}

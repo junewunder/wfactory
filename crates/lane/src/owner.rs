@@ -533,14 +533,19 @@ impl OwnerScope {
         dir: &Path,
         (offered, nth): (usize, u32),
         (called, run): (&str, &Run),
-        patience: impl Into<Patience<'p>>,
+        (patience, still_wanted): (
+            impl Into<Patience<'p>>,
+            impl Fn(&Store) -> Result<(), Error>,
+        ),
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let launched = self.begin_once(
             runner,
             dir,
             (offered, nth),
             (called, run),
-            (patience, |_: &mut CheckRunner<'_>| Ok(())),
+            (patience, |runner: &mut CheckRunner<'_>| {
+                still_wanted(runner.store)
+            }),
         )?;
         Ok(launched.map(|(job, ())| job))
     }
@@ -598,7 +603,14 @@ impl OwnerScope {
             &self.checkout,
             &tag,
             (&run.name, run),
-            (budget, |_: &mut CheckRunner<'_>| Ok(())),
+            (budget, |runner: &mut CheckRunner<'_>| {
+                let now = runner.clock.now();
+                let earlier = self.earlier_runs((runner.store, runner.os), now, offered, run)?;
+                match earlier.live.is_some() || earlier.last_run >= nth {
+                    true => Err(Error::BegunMeanwhile),
+                    false => Ok(()),
+                }
+            }),
         )?;
         Ok(launched.map(|(job, ())| job))
     }
