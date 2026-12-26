@@ -29,6 +29,7 @@ pub struct RanIn {
     pub folder: Option<PathBuf>,
     pub place: Place,
     pub redirected_into: Vec<String>,
+    pub opened_for_writing: Vec<OutputFile>,
     pub filled_in_later: Vec<String>,
     pub(crate) fed_by: Vec<RanIn>,
     pub given_on_its_input: Option<String>,
@@ -38,6 +39,14 @@ pub struct RanIn {
     pub runs_output_of: Vec<Ran>,
     pub variables: Variables,
     pub shell_script_is_read_whole: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OutputFile {
+    pub file: PathBuf,
+    pub appends: bool,
+    pub takes_this_commands_output: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +131,7 @@ pub(super) struct Opened {
     pub(super) is_only_sometimes: bool,
     pub(super) is_sure: bool,
     pub(super) by_no_command: bool,
+    takes_this_commands_output: bool,
 }
 
 struct Opening {
@@ -355,7 +365,24 @@ struct InputLeft {
 
 impl Walked {
     fn reading(self) -> Reading {
-        let ran: Vec<RanIn> = self.found.into_iter().map(|found| found.ran_in).collect();
+        let mut ran: Vec<RanIn> = self.found.into_iter().map(|found| found.ran_in).collect();
+        for opened in self.opened {
+            let Some(command) = ran.get_mut(opened.before_the_command) else {
+                continue;
+            };
+            if opened.place != command.place {
+                continue;
+            }
+            if let Some(folder) = opened.folder {
+                for target in opened.targets {
+                    command.opened_for_writing.push(OutputFile {
+                        file: folder.join(target.word),
+                        appends: target.keeps_what_was_there,
+                        takes_this_commands_output: opened.takes_this_commands_output,
+                    });
+                }
+            }
+        }
         Reading {
             loops: self
                 .loops
@@ -586,6 +613,7 @@ impl<'s> Walk<'s> {
             is_only_sometimes: stand.is_only_sometimes,
             is_sure: sure.is_sure_of(simple),
             by_no_command,
+            takes_this_commands_output: !by_no_command && stand.closes_what_opened_at.is_none(),
         });
     }
 
@@ -619,6 +647,7 @@ impl<'s> Walk<'s> {
                     folder: its_folder.clone(),
                     place: self.around.place.clone(),
                     redirected_into: scope.redirected_into(simple),
+                    opened_for_writing: Vec::new(),
                     filled_in_later: scope
                         .filled_in_later
                         .iter()
@@ -1273,6 +1302,35 @@ mod tests {
             let ran = everything_ran_from(command, Path::new("/"));
             assert_eq!(ran[0].redirected_into, files, "{command}");
         }
+    }
+
+    #[test]
+    fn redirects_keep_their_order_and_say_whose_output_they_take() {
+        let ran = everything_ran_from(
+            "echo x >> a; { echo y; echo z; } > b; > c && git add .",
+            Path::new("/"),
+        );
+        let opened: Vec<_> = ran
+            .iter()
+            .flat_map(|command| {
+                command.opened_for_writing.iter().map(|output| {
+                    (
+                        command.ran.program.as_str(),
+                        output.file.as_path(),
+                        output.appends,
+                        output.takes_this_commands_output,
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(
+            opened,
+            [
+                ("echo", Path::new("/a"), true, true),
+                ("echo", Path::new("/b"), false, false),
+                ("git", Path::new("/c"), false, false),
+            ]
+        );
     }
 
     #[test]

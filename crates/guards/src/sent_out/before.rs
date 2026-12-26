@@ -14,9 +14,10 @@ use super::tree::{
 use super::{Place, Sending};
 use crate::git::Git;
 
-pub const CHANGES_WHAT_IS_SENT: [&str; 17] = [
+pub const CHANGES_WHAT_IS_SENT: &[&str] = &[
     "add",
     "stage",
+    "stash",
     "reset",
     "restore",
     "rm",
@@ -37,6 +38,7 @@ const ASKS_FOR_HELP: [&str; 2] = ["-h", "--help"];
 const PICKS_LINES: [&str; 6] = ["-p", "--patch", "-i", "--interactive", "-e", "--edit"];
 const PICKS_PATCHES: [&str; 2] = ["-p", "--patch"];
 const ENDS_THE_FLAGS: &str = "--";
+const IGNORED_NOW: &str = "git add may include files that are ignored now because this call changes .gitignore. Run git add in a separate call to check the staged files at commit";
 
 const STAGES: Flags = Flags {
     text: &[],
@@ -169,6 +171,13 @@ impl Sending<'_> {
         }
         match at.name {
             "add" | "stage" => self.adds(at, does, tree),
+            "stash" => {
+                tree.restores_a_stash |= matches!(
+                    at.args.first().map(String::as_str),
+                    Some("pop" | "apply" | "branch")
+                );
+                Ok(())
+            }
             "rm" => removes(at, does, tree),
             "reset" => self.resets(at, does, tree),
             "restore" => self.restores(at, does, tree),
@@ -197,6 +206,9 @@ impl Sending<'_> {
         named: &[PathBuf],
     ) -> anyhow::Result<bool> {
         if is_ignored(&tree.top, file)? {
+            if by_then.is_some_and(|rules| rules.may_expose(file)) {
+                self.leaves_out(IGNORED_NOW);
+            }
             return Ok(true);
         }
         if named.contains(&tree.top.join(file)) {
@@ -235,12 +247,21 @@ impl Sending<'_> {
             self.leaves_out("which files it stages is known only when it runs");
             return Ok(());
         };
-        let ran_before = self
-            .call
-            .ran
-            .iter()
-            .take_while(|found| !std::ptr::eq(*found, at.found));
-        let by_then = IgnoredByThen::after(&tree.top, ran_before)?;
+        let folder = if read.operands.is_empty() {
+            tree.top.clone()
+        } else {
+            at.folder.to_owned()
+        };
+        let by_then = if only_tracked || forced {
+            None
+        } else {
+            IgnoredByThen::before(&tree.top, &self.call.ran, at.found)?
+        };
+        if let Some(rules) = &by_then
+            && rules.may_expose_ignored(&folder, &read.operands)?
+        {
+            self.leaves_out(IGNORED_NOW);
+        }
         let named: Vec<PathBuf> = read
             .operands
             .iter()
@@ -274,12 +295,7 @@ impl Sending<'_> {
         if only_tracked || tree.let_go.is_empty() {
             return Ok(());
         }
-        let folder = if read.operands.is_empty() {
-            &tree.top
-        } else {
-            at.folder
-        };
-        let taken = tracked_names(folder, &read.operands)?;
+        let taken = tracked_names(&folder, &read.operands)?;
         let back: Vec<PathBuf> = tree.let_go.intersection(&taken).cloned().collect();
         for file in back {
             if *tree.on_disk(&file) != Content::Nowhere

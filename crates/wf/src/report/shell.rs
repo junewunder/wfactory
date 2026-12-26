@@ -31,8 +31,9 @@ pub(crate) use public::normal;
 pub use public::{PublicCommand, PublicShell};
 pub use readers::{command_only_reads, only_reads};
 pub use reading::{
-    Place, RanIn, Reading, Unread, WHERE_THE_CHECKOUT_BEGINS, WhyUnread, WrittenInAFile,
-    everything_ran, everything_ran_from, everything_ran_in_the_past_through_scripts_the_call_wrote,
+    OutputFile, Place, RanIn, Reading, Unread, WHERE_THE_CHECKOUT_BEGINS, WhyUnread,
+    WrittenInAFile, everything_ran, everything_ran_from,
+    everything_ran_in_the_past_through_scripts_the_call_wrote,
     everything_ran_in_the_past_with_folders_as_named, everything_ran_with_folders_as_named,
     in_the_checkout_around, read_command, texts_written_in_the_past,
 };

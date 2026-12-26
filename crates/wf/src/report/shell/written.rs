@@ -246,6 +246,15 @@ pub fn files_written(command: &str, folder: &Path) -> FilesWritten {
     files_written_seen(command, folder, Sight::of_the_call_alone())
 }
 
+impl RanIn {
+    pub fn files_written_by_program(&self, folder: &Path) -> FilesWritten {
+        let mut writes = Writes::from(folder);
+        let at = At::new(self.folder.as_deref(), &self.filled_in_later, false);
+        writes.by_program(self, &at, self.given_on_its_input.clone());
+        writes.files
+    }
+}
+
 pub(crate) fn files_written_seen(command: &str, folder: &Path, sight: Sight<'_>) -> FilesWritten {
     written_in_order(command, folder, sight, |_| false).before
 }
@@ -544,20 +553,23 @@ impl<'a> Writes<'a> {
     }
 
     fn ran(&mut self, found: &Found, input: Option<String>) {
+        self.by_program(&found.ran_in, &At::of(found), input);
+    }
+
+    fn by_program(&mut self, found: &RanIn, at: &At, input: Option<String>) {
         let Ran {
             program,
             args_as_sh_splits_them: args,
             code,
             read_from,
             ..
-        } = &found.ran_in.ran;
-        let at = &At::of(found);
+        } = &found.ran;
         if args.iter().all(|arg| ONLY_TELLS.contains(&arg.as_str())) && !args.is_empty() {
             return;
         }
-        let filled_in = |text: &String| with_what_is_filled_in(text, &found.ran_in.filled_in_later);
+        let filled_in = |text: &String| with_what_is_filled_in(text, &found.filled_in_later);
         let args: Vec<String> = args.iter().map(filled_in).collect();
-        let home = match found.ran_in.variables.get(scope::HOME) {
+        let home = match found.variables.get(scope::HOME) {
             Some(home) => Some(filled_in(home)),
             None => std::env::home_dir().map(|home| home.to_string_lossy().into_owned()),
         };
@@ -605,7 +617,7 @@ impl<'a> Writes<'a> {
                 let has_only_short_options = words.iter().all(|word| word.len() <= 2);
                 if let Some(code) = input(self) {
                     self.script(&code, interpreter, home, at);
-                } else if found.input == Input::FromAPipe && has_only_short_options {
+                } else if found.is_fed_by_a_pipe && has_only_short_options {
                     self.cannot_name();
                 }
             }

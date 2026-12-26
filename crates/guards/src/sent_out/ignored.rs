@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 use wf::guard::where_it_is_or_would_be;
 use wf::report::shell::{RanIn, with_escapes_undone};
 
-use crate::git::Git;
+use crate::git::{Git, fields, path_of};
 
 const IGNORES: &str = ".gitignore";
 const A_VALUE: &str = "%s";
@@ -14,35 +14,89 @@ const FLAGS_OF_ECHO: [char; 3] = ['n', 'e', 'E'];
 pub struct IgnoredByThen {
     git_dir: String,
     work_tree: TempDir,
+    may_expose: BTreeSet<PathBuf>,
+    unknown_output: BTreeSet<PathBuf>,
+}
+
+fn each_write_before(
+    top: &Path,
+    ran: &[RanIn],
+    add: &RanIn,
+    mut write: impl FnMut(&Path, bool, Option<&str>),
+) {
+    let mut passed_on = None;
+    for found in ran {
+        let program = found.ran.program.as_str();
+        let tee = program == "tee";
+        let passes_input = tee || (program == "cat" && found.ran.paths_named.is_empty());
+        let text = if passes_input && found.is_fed_by_a_pipe {
+            passed_on.take()
+        } else {
+            text_it_writes(found)
+        };
+        for output in &found.opened_for_writing {
+            write(
+                &output.file,
+                output.appends,
+                text.as_deref()
+                    .filter(|_| output.takes_this_commands_output),
+            );
+        }
+        if std::ptr::eq(found, add) {
+            break;
+        }
+        let appends = tee
+            && found
+                .ran
+                .args
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "-a" | "--append"));
+        for file in found.files_written_by_program(top).named {
+            write(&file, appends, if tee { text.as_deref() } else { Some("") });
+        }
+        passed_on = text.filter(|_| found.redirected_into.is_empty());
+    }
 }
 
 impl IgnoredByThen {
-    pub fn after<'a>(
-        top: &Path,
-        ran: impl Iterator<Item = &'a RanIn>,
-    ) -> anyhow::Result<Option<IgnoredByThen>> {
+    pub fn before(top: &Path, ran: &[RanIn], add: &RanIn) -> anyhow::Result<Option<IgnoredByThen>> {
         let mut patterns: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
-        for found in ran {
-            let (Some(folder), Some(text)) = (&found.folder, text_it_writes(found)) else {
-                continue;
-            };
-            let into = match found.ran.program.as_str() {
-                "tee" => &found.ran.paths_named,
-                _ => &found.redirected_into,
-            };
-            for file in into {
-                let file = where_it_is_or_would_be(&folder.join(file));
-                let Ok(inside) = file.strip_prefix(top) else {
-                    continue;
-                };
-                if inside.ends_with(IGNORES) {
-                    patterns
-                        .entry(inside.to_owned())
-                        .or_insert_with(|| std::fs::read(&file).unwrap_or_default())
-                        .extend(text.as_bytes());
-                }
+        let mut may_expose = BTreeSet::new();
+        let mut unknown_output = BTreeSet::new();
+        each_write_before(top, ran, add, |file, appends, output| {
+            if !file.ends_with(IGNORES) {
+                return;
             }
-        }
+            let file = where_it_is_or_would_be(file);
+            let Ok(inside) = file.strip_prefix(top) else {
+                return;
+            };
+            let Some(folder) = inside.parent() else {
+                return;
+            };
+            let rules = patterns.entry(inside.to_owned()).or_insert_with(|| {
+                if appends {
+                    std::fs::read(&file).unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            });
+            if !appends {
+                rules.clear();
+                unknown_output.remove(folder);
+            }
+            if !appends
+                || !rules.ends_with(b"\n")
+                || output.is_none_or(|text| text.lines().any(|line| line.starts_with('!')))
+            {
+                may_expose.insert(folder.to_owned());
+            }
+            if let Some(output) = output {
+                rules.extend(output.as_bytes());
+            } else {
+                unknown_output.insert(folder.to_owned());
+            }
+        });
         if patterns.is_empty() {
             return Ok(None);
         }
@@ -57,21 +111,81 @@ impl IgnoredByThen {
         Ok(Some(IgnoredByThen {
             git_dir: Git::new(top, &["rev-parse", "--absolute-git-dir"]).text()?,
             work_tree,
+            may_expose,
+            unknown_output,
         }))
     }
 
-    pub fn holds(&self, file: &Path) -> anyhow::Result<bool> {
-        let args = [
-            "--git-dir",
-            &self.git_dir,
-            "--work-tree",
-            ".",
-            "check-ignore",
-            "--quiet",
-            "--no-index",
+    fn check_ignore(&self) -> Git<'_> {
+        Git::new(
+            self.work_tree.path(),
+            &[
+                "--git-dir",
+                &self.git_dir,
+                "--work-tree",
+                ".",
+                "check-ignore",
+                "--no-index",
+                "-z",
+                "--stdin",
+            ],
+        )
+    }
+
+    pub fn may_expose(&self, file: &Path) -> bool {
+        file.ancestors().any(|dir| self.may_expose.contains(dir))
+    }
+
+    pub fn may_expose_ignored(&self, folder: &Path, paths: &[String]) -> anyhow::Result<bool> {
+        if self.may_expose.is_empty() {
+            return Ok(false);
+        }
+        let mut args = vec![
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--full-name",
+            "-z",
+            "--",
         ];
-        Ok(Git::new(self.work_tree.path(), &args)
-            .path(file)
+        args.extend(paths.iter().map(String::as_str));
+        let ignored = Git::new(folder, &args).bytes()?;
+        let mut affected = Vec::new();
+        for path in fields(&ignored) {
+            let file = path_of(path);
+            if self.output_is_unknown(&file) {
+                return Ok(true);
+            }
+            if self.may_expose(&file) {
+                affected.extend_from_slice(path);
+                affected.push(0);
+            }
+        }
+        if affected.is_empty() {
+            return Ok(false);
+        }
+        let still_ignored = self
+            .check_ignore()
+            .told(&affected)?
+            .bytes_or_none_at_exit_1()?;
+        Ok(still_ignored.as_ref() != Some(&affected))
+    }
+
+    fn output_is_unknown(&self, file: &Path) -> bool {
+        file.ancestors()
+            .any(|dir| self.unknown_output.contains(dir))
+    }
+
+    pub fn holds(&self, file: &Path) -> anyhow::Result<bool> {
+        if self.output_is_unknown(file) {
+            return Ok(true);
+        }
+        let mut path = file.as_os_str().as_encoded_bytes().to_owned();
+        path.push(0);
+        Ok(self
+            .check_ignore()
+            .told(&path)?
             .bytes_or_none_at_exit_1()?
             .is_some())
     }

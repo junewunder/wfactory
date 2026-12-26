@@ -129,6 +129,9 @@ impl Sending<'_> {
         for why in &tree.now.unread {
             self.leaves_out(why);
         }
+        if tree.restores_a_stash {
+            self.leaves_out("the changes restored from the stash were not read. Run git commit in a separate call to check them");
+        }
         self.tells_the_branch(tree);
         let amends = read.has(&["--amend"]);
         self.tells_the_message(at, &read, amends, tree)?;

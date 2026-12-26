@@ -1879,6 +1879,9 @@ field report::shell::Loop::place: report::shell::Place
 field report::shell::Loop::ran_in_body: Vec<report::shell::RanIn>
 field report::shell::Loop::ran_in_condition: Vec<report::shell::RanIn>
 field report::shell::Loop::shells_around_hold: Vec<String>
+field report::shell::OutputFile::appends: bool
+field report::shell::OutputFile::file: std::path::PathBuf
+field report::shell::OutputFile::takes_this_commands_output: bool
 field report::shell::Pipeline::commands: Vec<report::shell::Simple>
 field report::shell::Pipeline::text: String
 field report::shell::Place::Container::0: String
@@ -1901,6 +1904,7 @@ field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::given_on_its_input: Option<String>
 field report::shell::RanIn::is_fed_by_a_pipe: bool
 field report::shell::RanIn::is_run_by_sudo: bool
+field report::shell::RanIn::opened_for_writing: Vec<report::shell::OutputFile>
 field report::shell::RanIn::place: report::shell::Place
 field report::shell::RanIn::program_as_typed: String
 field report::shell::RanIn::ran: report::shell::Ran
@@ -3654,6 +3658,7 @@ fn report::shell::Ran::changes_directory_to(&self) -> Option<&str>, in impl repo
 fn report::shell::Ran::file_given_to_a_shell_and_its_args(&self) -> Option<(&str, &[String])>, in impl report::shell::Ran
 fn report::shell::Ran::reads(&self) -> Vec<String>, in impl report::shell::Ran
 fn report::shell::Ran::searches_in(&self) -> Vec<String>, in impl report::shell::Ran
+fn report::shell::RanIn::files_written_by_program(&self, &std::path::Path) -> report::shell::FilesWritten, in impl report::shell::RanIn
 fn report::shell::Scope::enter(&mut self, &report::shell::Simple), in impl report::shell::Scope
 fn report::shell::Scope::follow(&mut self, &report::shell::Simple), in impl report::shell::Scope
 fn report::shell::Scope::given_to(&self, &report::shell::Simple) -> report::shell::Scope, in impl report::shell::Scope
@@ -4187,6 +4192,7 @@ impl Clone for report::shell::GoesOn
 impl Clone for report::shell::InlineScript
 impl Clone for report::shell::Joint
 impl Clone for report::shell::Loop
+impl Clone for report::shell::OutputFile
 impl Clone for report::shell::Pipeline
 impl Clone for report::shell::Place
 impl Clone for report::shell::Placed
@@ -4835,6 +4841,7 @@ impl Eq for report::shell::GoesOn
 impl Eq for report::shell::InlineScript
 impl Eq for report::shell::Joint
 impl Eq for report::shell::Loop
+impl Eq for report::shell::OutputFile
 impl Eq for report::shell::Pipeline
 impl Eq for report::shell::Place
 impl Eq for report::shell::Placed
@@ -5386,6 +5393,7 @@ impl PartialEq for report::shell::GoesOn
 impl PartialEq for report::shell::InlineScript
 impl PartialEq for report::shell::Joint
 impl PartialEq for report::shell::Loop
+impl PartialEq for report::shell::OutputFile
 impl PartialEq for report::shell::Pipeline
 impl PartialEq for report::shell::Place
 impl PartialEq for report::shell::Placed
@@ -6288,6 +6296,7 @@ impl std::fmt::Debug for report::shell::GoesOn
 impl std::fmt::Debug for report::shell::InlineScript
 impl std::fmt::Debug for report::shell::Joint
 impl std::fmt::Debug for report::shell::Loop
+impl std::fmt::Debug for report::shell::OutputFile
 impl std::fmt::Debug for report::shell::Pipeline
 impl std::fmt::Debug for report::shell::Place
 impl std::fmt::Debug for report::shell::Placed
@@ -6923,6 +6932,7 @@ struct report::shell::Called
 struct report::shell::FilesWritten
 struct report::shell::InlineScript, open
 struct report::shell::Loop
+struct report::shell::OutputFile
 struct report::shell::Pipeline, open
 struct report::shell::Placed, open
 struct report::shell::PublicCommand, open
