@@ -69,7 +69,7 @@ impl Factory {
         let now = clock();
         let mut look = self.looks_outside(began, OUTSIDE_LIMIT);
         let mut store = part("open_the_store", || open_store_to_show(state_dir, now))?;
-        let runner = jobs::job_runner_read_within(crate::status::SERVICE_READS)?;
+        let (runner, picked) = jobs::job_runner_and_why(crate::status::SERVICE_READS)?;
         let keepers_service = crate::up::KeepersService::read_within(crate::status::SERVICE_READS);
         let os = AsksBriefly::of(&*runner, &keepers_service);
         let since = args
@@ -101,6 +101,7 @@ impl Factory {
             },
             build.as_ref(),
         )?;
+        shown.job_runner = Some(picked);
         shown.sessions = part("sessions", || {
             crate::status::sessions(
                 &mut store,

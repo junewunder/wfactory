@@ -2511,6 +2511,7 @@ fn a_unit_with_no_launch_time_holds_its_whole_need() {
         "a job counted at its declared need asks for no margin over it"
     );
     let room = Room {
+        memory_limit: None,
         disk: os::Disk {
             free: 40 * GIB,
             total: 100 * GIB,
@@ -2638,6 +2639,7 @@ fn settled(id: u32) -> Promise {
 #[test]
 fn six_settled_jobs_hold_one_margin_and_the_two_largest_returns_between_them_not_one_each() {
     let room = Room {
+        memory_limit: None,
         disk: os::Disk {
             free: 40 * GIB,
             total: 100 * GIB,
@@ -2762,6 +2764,7 @@ fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps
     };
     let curve = format!("0:{},90:0", 5 * GIB);
     let room = Room {
+        memory_limit: None,
         disk: os::Disk {
             free: 40 * GIB,
             total: 100 * GIB,

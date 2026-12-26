@@ -17,6 +17,7 @@ use crate::line::{line_beside, read_line};
 use crate::mac::{ENV, MacPrograms};
 use crate::machine_folder::{System, create_for_owner_alone};
 use crate::memory::{read_meminfo, read_total};
+use crate::memory_limit::{AllowedOrNot, no_more_than};
 use crate::promised::{ADMISSION_WAIT, PROMISE_ENV};
 use crate::reservation::{read_reservations, reservations_beside};
 use crate::run::{call_began, call_ended};
@@ -107,6 +108,13 @@ impl Supervised {
 
     fn folder_of(&self, name: &JobName) -> Result<JobFolder, Unreachable> {
         Ok(JobFolder::of(&self.all_jobs()?, name))
+    }
+
+    fn memory_allowed(&self) -> AllowedOrNot {
+        match (&self.mac, self.admits.given_meminfo()) {
+            (Some(_), None) => Ok(None),
+            _ => self.admits.memory_allowed_to_this_process(),
+        }
     }
 
     fn boot(&self) -> Result<String, Unreachable> {
@@ -615,12 +623,24 @@ impl Os for Supervised {
     fn memory_available(&self) -> Memory {
         match (&self.mac, self.admits.given_meminfo()) {
             (Some(mac), None) => mac.memory_available(DEFAULT_LIMIT),
-            _ => read_meminfo(&self.admits.meminfo(), DEFAULT_LIMIT),
+            _ => no_more_than(
+                read_meminfo(&self.admits.meminfo(), DEFAULT_LIMIT),
+                self.memory_allowed(),
+                |allowed| allowed.left,
+            ),
         }
     }
 
     fn memory_total(&self) -> Memory {
-        read_total(&self.admits.meminfo(), DEFAULT_LIMIT)
+        no_more_than(
+            read_total(&self.admits.meminfo(), DEFAULT_LIMIT),
+            self.memory_allowed(),
+            |allowed| allowed.limit,
+        )
+    }
+
+    fn memory_limit(&self) -> Option<u64> {
+        Some(self.memory_allowed().ok()??.limit)
     }
 
     fn cores(&self) -> Cores {

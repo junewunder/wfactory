@@ -16,6 +16,7 @@ use crate::line::{line_beside, read_line};
 use crate::locks::read_job_of_process;
 use crate::manager_calls::ManagerCalls;
 use crate::memory::{read_meminfo, read_total, read_within};
+use crate::memory_limit::{AllowedOrNot, OF_THE_MOUNT_ALONE, allowed_in, no_more_than};
 use crate::program::{FoundProgram, find_program};
 use crate::promised::{
     ADMISSION_WAIT, ADMITTED_IN_ENV, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
@@ -132,6 +133,12 @@ impl Systemd {
         self.meminfo
             .clone()
             .unwrap_or_else(|| self.admits.meminfo())
+    }
+
+    fn memory_allowed_to_every_service(&self) -> AllowedOrNot {
+        self.admits
+            .memory_allowed_to_a_given_world()
+            .unwrap_or_else(|| allowed_in(&self.cgroups, OF_THE_MOUNT_ALONE))
     }
 
     pub fn with_meminfo(mut self, path: impl Into<PathBuf>) -> Systemd {
@@ -604,7 +611,15 @@ impl Os for Systemd {
     }
 
     fn memory_total(&self) -> Memory {
-        read_total(&self.meminfo(), self.limit)
+        no_more_than(
+            read_total(&self.meminfo(), self.limit),
+            self.memory_allowed_to_every_service(),
+            |allowed| allowed.limit,
+        )
+    }
+
+    fn memory_limit(&self) -> Option<u64> {
+        Some(self.memory_allowed_to_every_service().ok()??.limit)
     }
 
     fn names_other_factories(&self) -> bool {
@@ -718,7 +733,11 @@ impl Os for Systemd {
     }
 
     fn memory_available(&self) -> Memory {
-        read_meminfo(&self.meminfo(), self.limit)
+        no_more_than(
+            read_meminfo(&self.meminfo(), self.limit),
+            self.memory_allowed_to_every_service(),
+            |allowed| allowed.left,
+        )
     }
 
     fn cores(&self) -> Cores {
