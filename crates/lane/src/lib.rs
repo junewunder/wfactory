@@ -99,6 +99,7 @@ mod landing_watch;
 mod latest_call;
 mod latest_checks;
 mod left_behind;
+mod left_out;
 mod left_to_ci;
 mod look_outside;
 mod looks;
@@ -403,6 +404,10 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::landing_watch::{base_last_moved, last_landing_of_any};
 pub use crate::latest_call::{INPUT_START_CHARS, LatestCall, STREAM_END_BYTES, start_of_input};
+pub use crate::left_out::{
+    AddedBy, BY_A_RESOLVER, FunctionLeftOut, LEFT_OUT_OF_MERGES, LeftOut, LeftOutUnread,
+    LineLeftOut, LinesLeftOut, MergeSide, MergeToRead, SettledBefore, settled_by_resolvers,
+};
 pub use crate::left_to_ci::{LeftToCi, OfCi};
 pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
@@ -979,6 +984,7 @@ pub struct Cx<'a> {
     attempt: u32,
     next_seq: u32,
     later_inputs: Vec<gather::LaterInput>,
+    reviews_read_what_merges_left_out: bool,
     gates_fixes: Option<pull_request::GatesFixes>,
     runs_again: Option<open_failure::RunsAgain>,
     files_further: Option<further_findings::FilesFurther>,
@@ -1018,6 +1024,7 @@ impl<'a> Cx<'a> {
             attempt: claim.attempt,
             next_seq: 0,
             later_inputs: Vec::new(),
+            reviews_read_what_merges_left_out: false,
             gates_fixes: None,
             runs_again: None,
             files_further: None,
@@ -1065,6 +1072,7 @@ impl<'a> Cx<'a> {
             attempt: entry.attempt,
             next_seq: entry.steps_from,
             later_inputs: Vec::new(),
+            reviews_read_what_merges_left_out: false,
             gates_fixes: None,
             runs_again: None,
             files_further: None,

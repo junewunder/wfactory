@@ -131,6 +131,10 @@ impl EarlierReview {
         }
     }
 
+    pub(crate) fn commit(&self) -> &str {
+        &self.commit
+    }
+
     pub(crate) fn section(
         &self,
         git: &Git<'_>,

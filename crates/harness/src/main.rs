@@ -28,6 +28,7 @@ mod intake;
 mod issue_work;
 mod judge_changes;
 mod landings;
+mod left_out;
 mod left_to_wf;
 mod lists;
 mod lock;
@@ -247,6 +248,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = settle_conflict::register(factory);
     factory = culprit::register(factory);
     factory = landings::register(factory);
+    factory = left_out::register(factory);
     factory = gate_time::register(factory);
     factory = handed_over::register(factory);
     factory = START_LINES
