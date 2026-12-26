@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use lane::{
     ALL_NEEDED, AllNeededAsk, Became, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, NeededWait, OwnerCheck,
-    OwnerCheckRun, OwnerScope, RUN_CHECK_TOOL, Restart, RunAsk, SessionScope, TreeAsked,
+    OwnerCheckRun, OwnerScope, RUN_CHECK_TOOL, Repo, Restart, RunAsk, SessionScope, TreeAsked,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -79,11 +79,20 @@ impl Server<'_> {
         match ran {
             Ok(run) => {
                 let mut failed = None;
+                let mut said = run.in_words();
                 if let lane::CheckRun::Ended(finished) = &run {
                     self.session_heard_the_end_of(finished.job);
                     failed = FailedRun::of_check(finished);
+                    let repo = Repo {
+                        root: scope.workspace.clone(),
+                        remote: self.proving.remote.clone(),
+                        branch: self.proving.branch.clone(),
+                    };
+                    if let Some(since) = scope.since_its_pass(&mut self.store, &repo, finished) {
+                        said = format!("{}\n\n{}", said.trim_end(), since.in_words());
+                    }
                 }
-                Answer::ok(run.in_words()).with_failed(scope.workspace, failed)
+                Answer::ok(said).with_failed(scope.workspace, failed)
             }
             Err(error) => Answer::refused(error.to_string()),
         }
@@ -149,7 +158,12 @@ impl Server<'_> {
                     OwnerCheckRun::Ended(finished) => {
                         self.session_heard_the_end_of(finished.job);
                         failed = FailedRun::of_check(finished);
-                        said.push_str(&self.failed_before_words(&scope, &repo, &tree, [finished]));
+                        said.push_str(&self.earlier_verdicts_words(
+                            &scope,
+                            &repo,
+                            &tree,
+                            [finished],
+                        ));
                         said.push_str(&fix_there_words(&tree, finished.fix.is_some()));
                     }
                     _ => {}
@@ -192,7 +206,7 @@ impl Server<'_> {
         }
         let failed = ran.ended.iter().filter_map(FailedRun::of_check);
         let mut said = ran.in_words();
-        said.push_str(&self.failed_before_words(&scope, &repo, &tree, &ran.ended));
+        said.push_str(&self.earlier_verdicts_words(&scope, &repo, &tree, &ran.ended));
         said.push_str(&fix_there_words(&tree, ran.names_a_fix()));
         Answer::ok(tree.before(&said)).with_failed(scope.checkout, failed)
     }
@@ -478,6 +492,8 @@ fn with_what_owners_add(mut tool: Value, scope: &OwnerScope) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use lane::{CheckTarget, EachPackage, OwnerCheck, Restart, RunCheck, Submitter};
     use serde_json::{Value, json};
 
@@ -612,6 +628,98 @@ mod tests {
                 says.contains("also answers after an edit in other packages"),
                 is_said,
                 "{says}"
+            );
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ran = std::process::Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "git {args:?}: {ran:?}");
+    }
+
+    fn fails_where_broken() -> test_services::Scripted {
+        let os = test_services::Scripted::new();
+        os.on_start(|spec| {
+            vec![os::Observed::Ended(os::End {
+                how: os::How::Exited {
+                    code: i32::from(spec.dir.join("broken").exists()),
+                },
+                ended_at: None,
+                memory_peak: None,
+                cpu_ns: None,
+                timed_out: false,
+                asleep: None,
+            })]
+        });
+        os
+    }
+
+    fn hold_its_unit(server: &Server<'_>) {
+        server
+            .store
+            .sql()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO unit (title, state, attempt, holder, lease_until, created_at) VALUES ('a unit', 'claimed', 1, 'lane-1', 9000000000000, 0);
+                 INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'session', '{}', 0);",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_failed_check_names_the_files_changed_since_its_pass_to_a_unit_and_to_an_owner() {
+        let os = fails_where_broken();
+        for of_a_lane in [true, false] {
+            let made = tempfile::tempdir().unwrap();
+            let [tree, state] = ["tree", "state"].map(|name| made.path().join(name));
+            for dir in [&tree, &state] {
+                std::fs::create_dir(dir).unwrap();
+            }
+            git(&tree, &["init", "-q", "-b", "main"]);
+            git(&tree, &["commit", "-q", "--allow-empty", "-m", "first"]);
+            git(&tree, &["checkout", "-q", "-b", "work"]);
+            let mut session = match of_a_lane {
+                true => lane_session(Submitter::Session, Vec::new()),
+                false => owner_session(false),
+            };
+            match &mut session {
+                Served::Lane(scope) => scope.workspace.clone_from(&tree),
+                Served::Owner(owner) => {
+                    owner.scope.checkout.clone_from(&tree);
+                    owner.repo.root.clone_from(&tree);
+                }
+            }
+            let mut server = serving(session, &state, &os);
+            server.proving.branch = String::from("main");
+            if of_a_lane {
+                hold_its_unit(&server);
+            }
+            let mut runs = || {
+                let answer = server
+                    .answer_of("run_check", json!({"check": "gate"}))
+                    .within_limit();
+                assert!(!answer.refused, "{}", answer.text);
+                answer.text
+            };
+            std::fs::write(tree.join("a.rs"), "one").unwrap();
+            let passed = runs();
+            assert!(passed.contains("the check gate passed."), "{passed}");
+            std::fs::write(tree.join("a.rs"), "two").unwrap();
+            git(&tree, &["add", "-A"]);
+            git(&tree, &["commit", "-q", "-m", "second"]);
+            std::fs::write(tree.join("broken"), "").unwrap();
+            let failed = runs();
+            assert!(
+                failed.contains("the check gate failed: exit 1.")
+                    && failed.contains("\n\nBefore this failure, gate passed at ")
+                    && failed.contains("Changed between that pass and this failure: a.rs, broken."),
+                "{failed}"
             );
         }
     }

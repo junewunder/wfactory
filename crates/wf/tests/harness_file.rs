@@ -10,7 +10,7 @@ use test_services::command_in_world;
 const CHECKS_AND_JOBS: &str = r#"format = 1
 
 [check.passes]
-command = "test \"$LAMP\" = 'on now'"
+command = "test \"$LAMP\" = 'on now' && test ! -e broken"
 time = "1m"
 env = { LAMP = "on now" }
 
@@ -185,6 +185,15 @@ fn a_repository_with_only_the_file_serves_its_checks_and_jobs_and_no_units() {
     let last = last.max_by_key(|id| id.as_i64()).unwrap().to_string();
     let ended = checkout.wf(&["job", "wait", &last]);
     assert!(ended.status.success(), "{ended:?}");
+
+    std::fs::write(checkout.root.join("broken"), "").unwrap();
+    let failed = checkout.wf(&["run-check", "passes"]);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    let shown = String::from_utf8(failed.stdout).unwrap();
+    assert!(
+        shown.contains("Changed between that pass and this failure: broken."),
+        "{shown}"
+    );
 }
 
 #[test]
@@ -223,12 +232,10 @@ fn a_session_that_lost_the_id_of_its_job_finds_it_and_stops_it_with_its_children
 }
 
 #[test]
-fn the_exit_of_run_check_tells_a_failed_check_from_a_file_that_cannot_be_read() {
-    let checkout = Checkout::holding(CHECKS_AND_JOBS);
-    let exit = |check| checkout.wf(&["run-check", check]).status.code();
-    assert_eq!(exit("fails"), Some(1));
-    checkout.write(TWO_MISTAKES);
-    assert_eq!(exit("fails"), Some(2));
+fn run_check_with_a_file_that_cannot_be_read_does_not_exit_as_a_failed_check_does() {
+    let checkout = Checkout::holding(TWO_MISTAKES);
+    let ran = checkout.wf(&["run-check", "fails"]);
+    assert_eq!(ran.status.code(), Some(2), "{ran:?}");
 }
 
 #[test]

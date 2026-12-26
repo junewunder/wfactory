@@ -1894,9 +1894,11 @@ fn a_check_run_by_name_exits_with_its_verdict_which_checks_and_the_sessions_tool
     assert_eq!(code, Some(1), "{said}");
     assert!(
         said.contains("the check has_notes failed: exit 1.")
+            && said.contains("\nonly this\n\nBefore this failure, has_notes passed at ")
             && said.contains(
-                "\nonly this\n\nThe files has_notes failed on are exactly those of commit "
+                ", as job 1, on this branch or in this work tree. Nothing changed between "
             )
+            && said.contains("\n\nThe files has_notes failed on are exactly those of commit ")
             && said.contains(
                 "A file git ignores, or something outside this checkout, still may have."
             ),

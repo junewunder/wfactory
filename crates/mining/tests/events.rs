@@ -52,6 +52,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "check.checkout_tree_unread",
     "check.compared_with_before",
     "check.kept_for_every_session",
+    "check.changes_since_its_pass_unread",
     "check.not_compared_with_before",
     "check.other_trees_unread",
     "check.packages_unread",

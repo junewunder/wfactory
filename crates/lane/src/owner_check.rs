@@ -592,6 +592,15 @@ impl OwnerScope {
         })
     }
 
+    pub(crate) fn run_asked_for(
+        &self,
+        name: &str,
+        target: Option<&str>,
+    ) -> Result<RunCheck, Error> {
+        let (_, check) = self.check_asked_for(name)?;
+        Ok(ToRun::of(&check, target, &self.checkout)?.check)
+    }
+
     pub fn run_check(
         &self,
         runner: &mut CheckRunner<'_>,

@@ -92,6 +92,7 @@ pub struct VerdictRun {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunOnTree {
     pub effect: i64,
+    pub unit: UnitId,
     pub tree: String,
     pub files: Option<String>,
     pub verdict: Option<CheckVerdict>,
@@ -307,7 +308,7 @@ impl Tracker<'_> {
             "SELECT check_run.effect, check_run.tree_id, check_run.verdict,
                json_extract(effect.result, '$.why'), json_extract(effect.result, '$.job'),
                {ended_at} AS run_ended_at, json_extract(effect.result, '$.failures'),
-               json_extract(effect.result, '$.files')
+               json_extract(effect.result, '$.files'), check_run.unit
              FROM check_run JOIN effect ON effect.id = check_run.effect
              WHERE check_run.check_name = ?1
                AND json_extract(effect.input, '$.command') = json(?2)
@@ -326,12 +327,14 @@ impl Tracker<'_> {
                 row.get::<_, i64>(5)?,
                 row.get::<_, Option<String>>(6)?,
                 row.get::<_, Option<String>>(7)?,
+                row.get::<_, i64>(8)?,
             ))
         })?;
         rows.map(|row| {
-            let (effect, tree, verdict, why, job, ended_at, failures, files) = row?;
+            let (effect, tree, verdict, why, job, ended_at, failures, files, unit) = row?;
             Ok(RunOnTree {
                 effect,
+                unit: UnitId(unit),
                 tree,
                 files,
                 verdict: match verdict.as_str() {

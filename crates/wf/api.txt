@@ -1931,6 +1931,7 @@ field tracker::checks::RunOnTree::failures: Vec<String>
 field tracker::checks::RunOnTree::files: Option<String>
 field tracker::checks::RunOnTree::job: Option<i64>
 field tracker::checks::RunOnTree::tree: String
+field tracker::checks::RunOnTree::unit: UnitId
 field tracker::checks::RunOnTree::verdict: Option<CheckVerdict>
 field tracker::checks::RunOnTree::why: Option<String>
 field tracker::checks::RunUnderKey::at: jiff::Timestamp
