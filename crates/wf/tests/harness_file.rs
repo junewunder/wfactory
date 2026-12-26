@@ -481,6 +481,8 @@ fn an_example_of_a_tool_in_the_file_runs_with_its_script_in_a_copy_of_its_folder
     let tools: String = [
         ("words", "[\"sh\", \"bin/show\", \"notes\"]"),
         ("by_a_shell", "\"true && 'bin/show' notes\""),
+        ("piped", "\"bin/show notes|cat\""),
+        ("substituted", "'echo \"$(bin/show notes)\"'"),
     ]
     .map(|(name, command)| in_the_file(name, command, "") + &example(name))
     .concat();
@@ -488,14 +490,14 @@ fn an_example_of_a_tool_in_the_file_runs_with_its_script_in_a_copy_of_its_folder
     checkout.put("bin/show", "#!/bin/sh\ncat \"$1\"\n");
     checkout.put("notes", "a lamp\n");
     checkout.put("lamps/other", "nothing\n");
-    let (code, said) = checkout.try_tools(&["words", "by_a_shell"]);
+    let (code, said) = checkout.try_tools(&["words", "by_a_shell", "piped", "substituted"]);
     assert_eq!(code, Some(1), "{said}");
-    assert!(said.contains("0 passed, 2 failed"), "{said}");
+    assert!(said.contains("0 passed, 4 failed"), "{said}");
     checkout.put("lamps/notes", "a lamp\n");
     checkout.put("notes", "a moth\n");
-    let (code, said) = checkout.try_tools(&["words", "by_a_shell"]);
+    let (code, said) = checkout.try_tools(&["words", "by_a_shell", "piped", "substituted"]);
     assert_eq!(code, Some(0), "{said}");
-    assert!(said.contains("2 passed, 0 failed"), "{said}");
+    assert!(said.contains("4 passed, 0 failed"), "{said}");
 }
 
 #[test]
@@ -521,5 +523,41 @@ fn a_kept_answer_of_a_tool_in_the_file_is_made_again_once_its_script_changes() {
     checkout.write(&file.replace("bin/show\"]", "bin/show\", \"more\"]"));
     for _ in 0..2 {
         assert_eq!(call(), "two\na lamp\n");
+    }
+}
+
+#[test]
+fn a_kept_answer_is_made_again_however_the_command_names_its_script() {
+    let checkout = Checkout::holding("");
+    let in_full = checkout.root.join("bin/show");
+    let commands = [
+        ("piped", String::from("\"bin/show|cat\"")),
+        ("then", String::from("\"bin/show;true\"")),
+        ("redirected", String::from("\"bin/show 2>&1>/dev/stdout\"")),
+        ("substituted", String::from("'echo \"$(bin/show)\"'")),
+        ("in_backticks", String::from("\"echo `bin/show`\"")),
+        ("moved", String::from("\"cd bin&&./show\"")),
+        ("in_full", format!("[\"sh\", {in_full:?}]")),
+        ("in_full_piped", format!("\"{}|cat\"", in_full.display())),
+    ];
+    let tools = commands
+        .iter()
+        .map(|(name, command)| in_the_file(name, command, "reads = [\"notes\"]\n"));
+    checkout.write(&format!("format = 1\n{}", tools.collect::<String>()));
+    checkout.put("notes", "a lamp\n");
+    checkout.put("bin/show", "#!/bin/sh\necho one\n");
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let mut call = |name: &str| mcp.call(name, &json!({"word": "a"}));
+    for (name, _) in &commands {
+        assert_eq!(call(name), "one\n", "{name}");
+        let kept = call(name);
+        assert!(
+            kept.contains("wf answered from its cache"),
+            "{name}: {kept}"
+        );
+    }
+    checkout.put("bin/show", "#!/bin/sh\necho two\n");
+    for (name, _) in &commands {
+        assert_eq!(call(name), "two\n", "{name}");
     }
 }

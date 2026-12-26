@@ -48,6 +48,10 @@ pub use written::{
     files_written, files_written_around,
 };
 
+const ENDS_A_PATH_INSIDE_A_WORD: &[char] = &[
+    ' ', '\t', '\n', '"', '\'', '`', ';', '|', '&', '<', '>', '(', ')', '{', '}', '=', ':', ',',
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     Word(Word),
@@ -891,6 +895,38 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
         .map(|part| part.pipeline)
         .filter(|pipeline| !pipeline.commands.is_empty())
         .collect()
+}
+
+pub(crate) fn words_at_any_depth(command: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    add_words_at_any_depth(command, &mut found);
+    found
+}
+
+fn add_words_at_any_depth(command: &str, found: &mut Vec<String>) {
+    let mut lexer = Lexer::new(command.chars().collect(), 0);
+    lexer.scan_all();
+    let words = lexer.tokens.into_iter().filter_map(|token| match token {
+        Token::Word(word) => Some(word),
+        _ => None,
+    });
+    for word in words.chain(lexer.bodies) {
+        if found.contains(&word.text) {
+            continue;
+        }
+        found.push(word.text.clone());
+        for inside in &word.substitutions {
+            add_words_at_any_depth(inside, found);
+        }
+        if word.text != command {
+            add_words_at_any_depth(&word.text, found);
+        }
+        for piece in word.text.split(ENDS_A_PATH_INSIDE_A_WORD) {
+            if !piece.is_empty() && !found.iter().any(|known| known == piece) {
+                found.push(piece.to_owned());
+            }
+        }
+    }
 }
 
 fn parts(command: &str) -> Parts {
