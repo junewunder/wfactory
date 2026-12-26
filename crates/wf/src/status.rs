@@ -279,7 +279,22 @@ pub struct WaitingLine {
     pub since: Timestamp,
     pub ready: bool,
     pub only_the_owner_moves: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_for_session: Option<String>,
     pub on: Vec<String>,
+}
+
+impl WaitingLine {
+    fn kept_after_its_wait(&self) -> Option<String> {
+        self.kept_for_session
+            .as_deref()
+            .filter(|_| self.ready)
+            .map(|session| crate::wish::kept_after_its_wait(self.unit, session))
+    }
+
+    fn waits_for_a_person(&self) -> bool {
+        self.only_the_owner_moves || (self.ready && self.kept_for_session.is_some())
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1540,7 +1555,9 @@ impl Render for Status {
             ));
         }
         for line in &waits.waiting {
-            let state = if line.ready {
+            let state = if let Some(kept) = line.kept_after_its_wait() {
+                format!("is done waiting: {kept}")
+            } else if line.ready {
                 String::from("is done waiting: a lane resumes it next")
             } else if line.only_the_owner_moves {
                 format!("only the owner can move it: {}", line.on.join("; "))
@@ -1727,6 +1744,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
                 .push(need.on.to_string());
         }
     }
+    let mut kept_for = tracker.kept_for_their_sessions()?;
     let waiting = tracker
         .waits(now)?
         .into_iter()
@@ -1747,6 +1765,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
                 since: waiting.since,
                 ready: waiting.over,
                 only_the_owner_moves: owner.is_some(),
+                kept_for_session: kept_for.remove(&waiting.unit),
                 on,
             }
         })

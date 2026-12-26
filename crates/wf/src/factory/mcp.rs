@@ -1042,6 +1042,7 @@ impl Factory {
             git_limit: lane::DEFAULT_GIT_LIMIT,
             gh: self.gh.clone(),
             probes: self.probes.clone(),
+            wishes: *self.takes_wishes,
         });
         Ok(OwnerSession {
             ids,

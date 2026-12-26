@@ -55,10 +55,10 @@ struct RequestArgs {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Request<'a> {
-    title: &'a str,
-    why: &'a str,
-    words: &'a str,
+pub struct Request<'a> {
+    pub title: &'a str,
+    pub why: &'a str,
+    pub words: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +130,7 @@ fn owners_words(from: Option<&Path>) -> Result<String> {
 }
 
 impl Request<'_> {
-    fn body(&self) -> Result<String> {
+    pub fn body(&self) -> Result<String> {
         ensure!(
             !self.words.trim().is_empty(),
             "the request is empty: give the owner's words with --from or on standard input, beside their reason in --why"
@@ -147,7 +147,7 @@ impl Request<'_> {
         Ok(body)
     }
 
-    fn file(&self, issues: &Issues<'_>) -> Result<Filed> {
+    pub fn file(&self, issues: &Issues<'_>) -> Result<Filed> {
         ensure!(
             self.title.lines().count() == 1 && !self.title.trim().is_empty(),
             "--title must be one line with a word in it"

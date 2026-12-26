@@ -1,4 +1,5 @@
 use jiff::tz::TimeZone;
+use machines::unit::State;
 use serde::Serialize;
 use tracker::{
     AttemptsLeft, Candidate, Child, Need, Needed, On, Parent, Standing, Stands, TIME_PREFIX,
@@ -25,8 +26,12 @@ pub(super) fn show(id: UnitId, call: Call<'_>) -> anyhow::Result<()> {
     let (unit, transitions) = Tracker::new(&mut store).show(id)?;
     let attempts = AttemptsLeft::of(store.sql()?, &unit, call.factory.max_attempts)?;
     let tracker = Tracker::new(&mut store);
+    let kept_for_session = tracker
+        .kept_for_the_session_that_asked(id)?
+        .filter(|_| matches!(unit.state, State::Queued | State::Waiting));
     let shown = Shown {
         unit,
+        kept_for_session,
         whereabouts,
         attempts,
         needs: tracker.needs(id, now)?,
@@ -53,6 +58,8 @@ struct Shown {
     whereabouts: Whereabouts,
     #[serde(skip_serializing_if = "Option::is_none")]
     attempts: Option<AttemptsLeft>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept_for_session: Option<String>,
     needs: Vec<Need>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<UnitWait>,
@@ -127,7 +134,11 @@ fn standing_locally(thing: &Standing, times: &mut LocalTimes) -> Standing {
     thing
 }
 
-fn wait_lines(waiting: &UnitWait, times: &mut LocalTimes) -> Vec<String> {
+fn wait_lines(
+    waiting: &UnitWait,
+    kept_for_session: Option<&str>,
+    times: &mut LocalTimes,
+) -> Vec<String> {
     let mut lines = vec![format!(
         "waits since {} (attempt {}, step {}) on:",
         times.say(waiting.since),
@@ -148,7 +159,15 @@ fn wait_lines(waiting: &UnitWait, times: &mut LocalTimes) -> Vec<String> {
         lines.push(format!("  gives up waiting at {}", times.say(at)));
     }
     if waiting.over {
-        lines.push(String::from("the wait is over: a lane resumes it next"));
+        lines.push(kept_for_session.map_or_else(
+            || String::from("the wait is over: a lane resumes it next"),
+            |session| {
+                format!(
+                    "the wait is over: {}",
+                    crate::wish::kept_after_its_wait(waiting.unit, session)
+                )
+            },
+        ));
     } else if let Some(owner) = waiting.only_the_owner_moves() {
         lines.push(format!(
             "only the owner can move it: {}",
@@ -214,7 +233,9 @@ impl Render for Shown {
                 .map(|need| need_line_on(need, &needed_locally(&need.on, times))),
         );
         if let Some(waiting) = &self.waiting {
-            lines.extend(wait_lines(waiting, times));
+            lines.extend(wait_lines(waiting, self.kept_for_session.as_deref(), times));
+        } else if let Some(session) = &self.kept_for_session {
+            lines.push(crate::wish::kept_in_the_queue(self.unit.id, session));
         }
         lines.extend(self.told.iter().map(|message| told_line(message, times)));
         if !self.children.is_empty() {
@@ -289,7 +310,7 @@ mod tests {
         };
         let mut times = LocalTimes::new(TimeZone::fixed(offset(1)));
         assert_eq!(
-            wait_lines(&waiting, &mut times),
+            wait_lines(&waiting, None, &mut times),
             [
                 "waits since 2026-12-01 10:00:00 +01 (attempt 1, step 4) on:",
                 "  probe:dry:paint \"dry\": still going (not met when checked at 11:00:00: wet at 2026-12-01T09:59:00Z)",

@@ -394,6 +394,13 @@ impl<'a> Take<'a> {
         self.only_key.is_some()
     }
 
+    pub fn is_of_a_wish(&mut self) -> Result<bool, tracker::Error> {
+        match self.only_key {
+            Some(key) => Tracker::new(self.store).is_a_wish_of(self.holder, key),
+            None => Ok(false),
+        }
+    }
+
     pub fn holder(&self) -> &str {
         self.holder
     }
