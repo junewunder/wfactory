@@ -1190,6 +1190,7 @@ field lane::error::Error::FindingsNotAnswered::left: String
 field lane::error::Error::GhAnswer::answer: String
 field lane::error::Error::GhAnswer::asked: String
 field lane::error::Error::GhAnswer::why: String
+field lane::error::Error::HolderNotAsked::why: String
 field lane::error::Error::InUse::by: Vec<lane::clean::InTheWay>
 field lane::error::Error::Io::path: std::path::PathBuf
 field lane::error::Error::Io::source: std::io::Error
@@ -2048,6 +2049,13 @@ field tracker::exemptions::Exemption::key: String
 field tracker::exemptions::Exemption::title: Option<String>
 field tracker::exemptions::Exemption::unit: Option<UnitId>
 field tracker::exemptions::Exemption::why: String
+field tracker::fences::Fence::branch: String
+field tracker::fences::Fence::claim: String
+field tracker::fences::Fence::issue: u64
+field tracker::fences::Fence::key: Option<String>
+field tracker::fences::Fence::pull_request: Option<tracker::fences::FencePullRequest>
+field tracker::fences::Fence::repo: String
+field tracker::fences::Fence::unit: UnitId
 field tracker::fences::FencePullRequest::number: u64
 field tracker::fences::FencePullRequest::url: String
 field tracker::fences::NewFence::claim: String
@@ -2949,6 +2957,7 @@ fn Tracker::let_go_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timesta
 fn Tracker::list(&self, Option<UnitState>) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::list_labelled(&self, Option<UnitState>, &[String]) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::lose(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::lose_at_rest(&mut self, &tracker::fences::Fence, &str, jiff::Timestamp) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::lose_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::made_from(&self, UnitId) -> Result<Vec<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::made_like(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
@@ -3847,6 +3856,7 @@ impl Clone for tracker::edits::Edited
 impl Clone for tracker::edits::NewText
 impl Clone for tracker::effort::UnknownEffort
 impl Clone for tracker::exemptions::Exemption
+impl Clone for tracker::fences::Fence
 impl Clone for tracker::fences::FencePullRequest
 impl Clone for tracker::fences::NewFence
 impl Clone for tracker::find::Found
@@ -4428,6 +4438,7 @@ impl Eq for tracker::checks::VerdictRun
 impl Eq for tracker::edits::NewText
 impl Eq for tracker::effort::UnknownEffort
 impl Eq for tracker::exemptions::Exemption
+impl Eq for tracker::fences::Fence
 impl Eq for tracker::fences::FencePullRequest
 impl Eq for tracker::fences::NewFence
 impl Eq for tracker::find::Found
@@ -4939,6 +4950,7 @@ impl PartialEq for tracker::edits::Edited
 impl PartialEq for tracker::edits::NewText
 impl PartialEq for tracker::effort::UnknownEffort
 impl PartialEq for tracker::exemptions::Exemption
+impl PartialEq for tracker::fences::Fence
 impl PartialEq for tracker::fences::FencePullRequest
 impl PartialEq for tracker::fences::NewFence
 impl PartialEq for tracker::find::Found
@@ -5783,6 +5795,7 @@ impl std::fmt::Debug for tracker::effort::UnknownEffort
 impl std::fmt::Debug for tracker::error::Error
 impl std::fmt::Debug for tracker::error::KeyMisfit
 impl std::fmt::Debug for tracker::exemptions::Exemption
+impl std::fmt::Debug for tracker::fences::Fence
 impl std::fmt::Debug for tracker::fences::FencePullRequest
 impl std::fmt::Debug for tracker::fences::NewFence
 impl std::fmt::Debug for tracker::find::Found
@@ -6347,6 +6360,7 @@ struct tracker::edits::NewText<'a>, unnamed
 struct tracker::effort::UnknownEffort, unnamed
 struct tracker::error::KeyMisfit, unnamed
 struct tracker::exemptions::Exemption, unnamed
+struct tracker::fences::Fence, unnamed
 struct tracker::fences::FencePullRequest, unnamed
 struct tracker::fences::NewFence, unnamed
 struct tracker::find::Found, unnamed
@@ -6887,6 +6901,7 @@ variant lane::error::Error::FindingsNotAnswered {}
 variant lane::error::Error::FixAsksForNothing
 variant lane::error::Error::FixWithoutFindings
 variant lane::error::Error::GhAnswer {}
+variant lane::error::Error::HolderNotAsked {}
 variant lane::error::Error::InUse {}
 variant lane::error::Error::Io {}
 variant lane::error::Error::IssueByOthers {}

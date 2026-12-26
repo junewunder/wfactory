@@ -2964,7 +2964,7 @@ pub(crate) fn still_held(
         "fence.lost_before_push"
     );
     Err(Error::FenceLost {
-        why: crate::fence::not_held(&key, &fence.branch, tip),
+        why: crate::fence::not_held(git, path, &key, &fence.branch, tip),
     })
 }
 

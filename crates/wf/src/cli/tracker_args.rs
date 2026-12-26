@@ -391,6 +391,15 @@ pub struct UnparkArgs {
 }
 
 #[derive(Debug, clap::Args)]
+pub struct AskHolderArgs {
+    #[arg(
+        value_name = VALUE_NAME,
+        help = "The issue somebody else holds, as OWNER/REPO#N or issue:N, or this factory's own unit of it by its id or key"
+    )]
+    pub which: UnitName,
+}
+
+#[derive(Debug, clap::Args)]
 pub struct UndoArgs {
     #[arg(value_name = VALUE_NAME, help = format!("The landed unit: {SPELLINGS}"))]
     pub id: UnitName,

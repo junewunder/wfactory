@@ -125,6 +125,7 @@ pub fn edit(github: &GitHub, words: &Words) -> Answer {
 }
 
 pub fn comment(github: &GitHub, words: &Words) -> Answer {
+    github.refuses_as_told_in("refuse_comment")?;
     let said = words.flag("--body")?.map(|text| format!("{text}\n"));
     github.append(
         &named(github, words).file("said"),
