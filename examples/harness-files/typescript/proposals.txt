@@ -1,0 +1,14 @@
+# 1. From package.json
+[check.typecheck]
+command = ["npm", "run", "typecheck"]
+time = "10m" # a guess
+
+# 2. From packages/units/package.json
+[check.test]
+command = "cd ./packages/units && npm run test"
+time = "30m" # a guess
+
+# 3. From package.json
+[job.build]
+command = ["npm", "run", "build"]
+time = "30m" # a guess

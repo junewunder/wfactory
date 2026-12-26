@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --strict --noEmit duration.ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0"
+  }
+}

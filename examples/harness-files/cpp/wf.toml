@@ -1,0 +1,6 @@
+format = 1
+
+# CTest needs a fresh build, even on the first run in a new checkout.
+[check.debug]
+command = "cmake --preset debug && cmake --build --preset debug && ctest --preset debug"
+time = "3m"

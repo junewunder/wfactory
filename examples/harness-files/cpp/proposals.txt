@@ -1,0 +1,4 @@
+# 1. From CMakePresets.json
+[check.ctest]
+command = ["ctest", "--preset", "debug"]
+time = "30m" # a guess

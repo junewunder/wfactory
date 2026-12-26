@@ -1,0 +1,14 @@
+format = 1
+
+[check.types]
+command = ["npm", "run", "typecheck"]
+time = "1m"
+
+[check.units]
+command = "cd ./packages/units && npm run test"
+time = "2m"
+for = ["packages/units/**", "package.json", "tsconfig.json"]
+
+[job.build]
+command = ["npm", "run", "build"]
+time = "3m"
