@@ -27,6 +27,7 @@ pub fn guard() -> Guard {
         looks_again: Some(names_the_projects_way),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Looks(tells_what_was_installed)),
+        at_git: None,
     }
 }
 

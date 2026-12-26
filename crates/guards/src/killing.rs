@@ -85,6 +85,7 @@ pub fn guard() -> Guard {
                 "See whose a process is with ps -o pid,ppid,lstart,args -p ID, and kill only the session's own, each by its id.",
             ),
         })),
+        at_git: None,
     }
 }
 

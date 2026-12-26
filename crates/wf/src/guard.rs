@@ -1,4 +1,5 @@
 pub(crate) mod asked_calls;
+pub(crate) mod at_git;
 mod by_name;
 pub(crate) mod packs;
 mod past;
@@ -20,8 +21,9 @@ use globset::GlobBuilder;
 use jiff::Timestamp;
 use secrets::Secrets;
 
+use self::at_git::ActIn;
 use self::packs::{InForce, Way};
-use self::refusals::{RefusedCall, Settled};
+use self::refusals::{AskedBy, RefusedCall, Settled};
 use self::script_line::ScriptLine;
 use self::standing::Tried;
 use crate::hand::Hand;
@@ -33,6 +35,7 @@ use crate::report::shell::{
     read_through, was_there,
 };
 
+pub use self::at_git::{AtGit, GitAct, InGit, LooksAtGit, RefSent};
 pub use self::packs::Pack;
 pub use self::past::{CheckoutsThen, InThePast};
 pub use self::refusals::{DIR as REFUSALS_DIR, KeptRefusals, forget_refusals, kept_refusals};
@@ -54,6 +57,7 @@ const OF_A_CALL_STILL_TO_COME: [&str; 5] = ["would", "will", "refuse", "refuses"
 const LETTERS_OF_A_CALL_SHOWN: usize = 100;
 const PASSES_AGAIN: &str = "Sent again, the same call passes.";
 pub(crate) const ALLOWS_ITSELF: &str = "allows-itself";
+pub(crate) const INSTALLS_GIT_HOOKS: &str = "install-git-hooks";
 const GIT_FOUND_NO_REPOSITORY: &str = "not a git repository";
 
 pub type FollowsCommands = fn(&Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<ToLog>>;
@@ -114,6 +118,7 @@ pub struct Guard {
     pub looks_again: Option<LooksAgain>,
     pub follows_commands: Option<FollowsCommands>,
     pub after_the_call: Option<AfterTheCall>,
+    pub at_git: Option<AtGit>,
 }
 
 #[derive(Debug, Clone)]
@@ -668,14 +673,17 @@ fn how_a_person_allows(code: &str, factory: &str) -> String {
 }
 
 pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
-    let commands = ["allow", "watch"]
+    let loosens: [&[&str]; 3] = [&["allow"], &["watch"], &[INSTALLS_GIT_HOOKS, "--remove"]];
+    let commands = loosens
         .into_iter()
         .flat_map(|loosens| {
-            let by_cargo = CommandLine::new("cargo", &["run", "--", "guards", loosens]);
-            programs
+            let words = [&["guards"], loosens].concat();
+            let by_cargo = CommandLine::new("cargo", &[&["run", "--"], &words[..]].concat());
+            let by_name = programs
                 .iter()
-                .map(move |program| CommandLine::new(program, &["guards", loosens]))
-                .chain([by_cargo])
+                .map(|program| CommandLine::new(program, &words))
+                .collect::<Vec<_>>();
+            by_name.into_iter().chain([by_cargo])
         })
         .collect();
     let program = programs.first().copied().unwrap_or_default();
@@ -691,7 +699,7 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
         answer: Answer::Refuse,
         advice: Advice {
             reason: String::from(
-                "Only a person lets a refused call through or has a guard only watch, never a session the guard holds.",
+                "Only a person lets a refused call through, has a guard only watch or takes the git hooks away, never a session the guard holds.",
             ),
             instead: String::from(
                 "Ask the person to type this command in a terminal of their own, or do what the refusal named in place of the call.",
@@ -705,10 +713,12 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
                 "cargo run -q -p harness -- guards allow k7qmx",
                 "PROGRAM guards watch no-fold --why 'in the way'",
                 "cargo run -q -p harness -- guards watch no-fold",
+                "PROGRAM guards install-git-hooks --remove",
             ]),
             let_through: each(&[
                 "PROGRAM guards allow-list",
                 "PROGRAM guards watched",
+                "PROGRAM guards install-git-hooks",
                 "PROGRAM status",
                 "echo 'PROGRAM guards allow k7qmx'",
                 "git commit -m 'Say when to type PROGRAM guards allow'",
@@ -719,7 +729,7 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Tells(WhatRan {
             happened: String::from(
-                "This may have let a stopped call through or had a guard only watch, which only a person does, never the session itself.",
+                "This may have let a stopped call through, had a guard only watch or taken the git hooks away, which only a person does, never the session itself.",
             ),
             undo: String::from(
                 "Tell the person that the session did this by itself, and leave any call it lets through alone until they answer.",
@@ -728,6 +738,7 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
                 "Ask the person to type this command in a terminal of their own.",
             ),
         })),
+        at_git: None,
     }
 }
 
@@ -806,6 +817,30 @@ impl<'g> Judging<'g> {
         Judging::asks(guards, limit, |guard, answer_by, scripts| {
             let (event, look_back) = (Arc::clone(event), look_back.clone());
             Box::new(move || guard.finds_what_ran(&event, &scripts, answer_by, look_back))
+        })
+    }
+
+    pub(crate) fn at_git(
+        guards: &'g [InForce],
+        in_git: &Arc<InGit>,
+        is_a_person: bool,
+        limit: Duration,
+    ) -> Judging<'g> {
+        Judging::asks(guards.iter().collect(), limit, |guard, answer_by, _| {
+            let in_git = InGit {
+                answer_by: Some(answer_by),
+                ..InGit::clone(in_git)
+            };
+            Box::new(move || {
+                let Some(at_git) = guard.at_git else {
+                    return Ok(None);
+                };
+                Ok((at_git.looks)(&in_git)?.map(|found| Spoken {
+                    found: at_git.tells(found, is_a_person),
+                    script_line: None,
+                    undo: None,
+                }))
+            })
         })
     }
 
@@ -943,6 +978,34 @@ impl Judged<'_> {
     }
 
     pub(crate) fn settled(&self, event: &Event, state_dir: &Path, now: Timestamp) -> Settled {
+        let will_do_in_git = || {
+            Asked::of(event, None)
+                .map(|asked| ActIn::each_of(&asked.opening(&self.scripts).ran_in_folders()))
+                .unwrap_or_default()
+        };
+        let asked_by = AskedBy::TheApp {
+            will_do_in_git: &will_do_in_git,
+        };
+        self.settled_as_asked(asked_by, event, state_dir, now)
+    }
+
+    pub(crate) fn settled_in_git(
+        &self,
+        in_git: &InGit,
+        event: &Event,
+        state_dir: &Path,
+        now: Timestamp,
+    ) -> Settled {
+        self.settled_as_asked(AskedBy::Git(in_git.act_here()), event, state_dir, now)
+    }
+
+    fn settled_as_asked(
+        &self,
+        asked_by: AskedBy<'_>,
+        event: &Event,
+        state_dir: &Path,
+        now: Timestamp,
+    ) -> Settled {
         let refused_by = self
             .fired
             .iter()
@@ -950,6 +1013,7 @@ impl Judged<'_> {
             .map(|fired| fired.guard.name.clone())
             .collect();
         let call = RefusedCall {
+            asked_by,
             event,
             refused_by,
             words: words_kept(event, state_dir),

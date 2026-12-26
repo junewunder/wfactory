@@ -140,6 +140,7 @@ pub fn guard() -> Guard {
         looks_again: Some(looks_at_the_entries),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Looks(says_whose_entry_it_took)),
+        at_git: None,
     }
 }
 

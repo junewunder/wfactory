@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use globset::GlobMatcher;
-use wf::guard::Advice;
+use wf::guard::{Advice, GitAct, InGit, RefSent};
 use wf::report::shell::git::{
     Act, Does, Force, GitCall, Push, PushedRef, RefChange, what_git_would_do,
 };
@@ -13,6 +13,7 @@ use super::HeldBranches;
 use super::moves::{may_leave_the_branch, starts_at};
 use crate::forced_push::clone::{BRANCHES, CloneHere, DefaultOf, REMOTE_BRANCHES};
 use crate::generated::matcher;
+use crate::git::{Git, fields, git_folder_of, path_of};
 use crate::git_words::subcommand;
 
 const GIT: &str = "git";
@@ -70,6 +71,33 @@ enum MadeInThisCall {
     Nothing,
     OnlyWhatMayGoDirectly,
     Commits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Adds {
+    Rewrites,
+    SinceWhatIsTracked,
+    Since { there: String, source: String },
+}
+
+impl Adds {
+    fn by(sent: &RefSent, clone: &CloneHere<'_>) -> anyhow::Result<Adds> {
+        let (Some(there), Some(source)) = (&sent.remote, &sent.local) else {
+            return Ok(Adds::SinceWhatIsTracked);
+        };
+        let drops_commits = clone.commit(there)?.is_none()
+            || !clone
+                .commits(there, std::slice::from_ref(source))?
+                .is_empty();
+        Ok(if drops_commits {
+            Adds::Rewrites
+        } else {
+            Adds::Since {
+                there: there.clone(),
+                source: source.clone(),
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -131,6 +159,58 @@ pub fn judged(
         }
     }
     Ok(None)
+}
+
+pub fn judged_in_git(in_git: &InGit, rules: &Rules) -> anyhow::Result<Option<Advice>> {
+    let top = in_git.folder.clone();
+    let git_dir = git_folder_of(&top, "--git-dir")?;
+    let here = Followed::from_now(rules, top.clone(), git_dir, &top, &[])?;
+    match &in_git.act {
+        GitAct::Commit { index } => {
+            let held = here
+                .on
+                .branch
+                .as_deref()
+                .and_then(|branch| Some((here.held_as(branch, None)?, branch)));
+            let Some((held_as, branch)) = held else {
+                return Ok(None);
+            };
+            let mut staged = Git::new(
+                &top,
+                &[
+                    "diff",
+                    "--cached",
+                    "--name-only",
+                    "--no-renames",
+                    "--no-relative",
+                    "-z",
+                ],
+            );
+            if let Some(index) = index {
+                staged = staged.env("GIT_INDEX_FILE", index);
+            }
+            let staged: Vec<PathBuf> = fields(&staged.bytes()?).map(path_of).collect();
+            Ok((!rules.lets_be_committed(&staged))
+                .then(|| here.would_land_on(&held_as, branch, "commit")))
+        }
+        GitAct::Push { remote, refs } => {
+            let clone = here.clone_here();
+            let remotes = clone.remotes_at(remote)?;
+            for sent in refs {
+                let from = sent.local.as_ref().map(|_| sent.local_name.as_str());
+                let advice = here.writes(
+                    (remotes.as_slice(), remote.as_str()),
+                    &sent.remote_name,
+                    from,
+                    &Adds::by(sent, &clone)?,
+                )?;
+                if advice.is_some() {
+                    return Ok(advice);
+                }
+            }
+            Ok(None)
+        }
+    }
 }
 
 pub fn makes_a_commit(name: &str, args: &[String]) -> bool {
@@ -311,12 +391,16 @@ impl Followed<'_> {
             }
             return None;
         }
-        Some(Advice {
+        Some(self.would_land_on(&held_as, &branch, name))
+    }
+
+    fn would_land_on(&self, held_as: &str, branch: &str, name: &str) -> Advice {
+        Advice {
             reason: format!(
                 "This git {name} would land on {held_as}, and this project takes changes there only by pull request."
             ),
-            instead: self.how_to_make_a_branch(&branch),
-        })
+            instead: self.how_to_make_a_branch(branch),
+        }
     }
 
     fn may_go_directly(&self, does: &Does) -> bool {
@@ -428,55 +512,82 @@ impl Followed<'_> {
 
     fn pushes(&self, push: &Push, args: &[String]) -> anyhow::Result<Option<Advice>> {
         let remotes = self.clone_here().remotes_at(&push.remote)?;
-        let remote = remotes.first().unwrap_or(&push.remote);
         for pushed in &push.refs {
             let Some(pushed) = self.after_the_switches(pushed, args) else {
                 continue;
             };
-            let Some(branch) = pushed.on_the_remote.strip_prefix(BRANCHES) else {
-                continue;
+            let (from, adds) = match &pushed.change {
+                RefChange::Updates { from, force } if *force != Force::No => {
+                    (Some(from.as_str()), Adds::Rewrites)
+                }
+                RefChange::Updates { from, .. } => (Some(from.as_str()), Adds::SinceWhatIsTracked),
+                _ => (None, Adds::SinceWhatIsTracked),
             };
-            let Some(held_as) = self.held_as(branch, Some(&remotes)) else {
-                continue;
-            };
-            let RefChange::Updates { from, force } = &pushed.change else {
-                return Ok(Some(Advice {
-                    reason: format!("This push would delete {held_as}."),
-                    instead: String::from(
-                        "Leave it there. To take a change out of it, open a pull request that reverts the change.",
-                    ),
-                }));
-            };
-            if *force == Force::No
-                && self.pushes_only_what_may_go_directly(remote, &pushed, from)?
-            {
-                continue;
+            let to = (remotes.as_slice(), push.remote.as_str());
+            let advice = self.writes(to, &pushed.on_the_remote, from, &adds)?;
+            if advice.is_some() {
+                return Ok(advice);
             }
-            return Ok(Some(Advice {
-                reason: format!(
-                    "This push would write to {held_as}, and this project takes changes there only by pull request."
-                ),
-                instead: self.how_to_push_a_branch(remote, from)?,
-            }));
         }
         Ok(None)
+    }
+
+    fn writes(
+        &self,
+        (remotes, named): (&[String], &str),
+        on_the_remote: &str,
+        from: Option<&str>,
+        adds: &Adds,
+    ) -> anyhow::Result<Option<Advice>> {
+        let remote = remotes.first().map_or(named, String::as_str);
+        let held_as = on_the_remote
+            .strip_prefix(BRANCHES)
+            .and_then(|branch| self.held_as(branch, Some(remotes)));
+        let Some(held_as) = held_as else {
+            return Ok(None);
+        };
+        let Some(from) = from else {
+            return Ok(Some(Advice {
+                reason: format!("This push would delete {held_as}."),
+                instead: String::from(
+                    "Leave it there. To take a change out of it, open a pull request that reverts the change.",
+                ),
+            }));
+        };
+        if self.pushes_only_what_may_go_directly(remote, on_the_remote, from, adds)? {
+            return Ok(None);
+        }
+        Ok(Some(Advice {
+            reason: format!(
+                "This push would write to {held_as}, and this project takes changes there only by pull request."
+            ),
+            instead: self.how_to_push_a_branch(remote, from)?,
+        }))
     }
 
     fn pushes_only_what_may_go_directly(
         &self,
         remote: &str,
-        pushed: &PushedRef,
+        on_the_remote: &str,
         from: &str,
+        adds: &Adds,
     ) -> anyhow::Result<bool> {
         if self.rules.committed_directly.is_empty() || self.made == MadeInThisCall::Commits {
             return Ok(false);
         }
         let clone = self.clone_here();
-        let tracked = clone.tracked(remote, &pushed.on_the_remote)?;
-        let (Some(tracked), Some(source)) = (tracked, clone.commit(from)?) else {
-            return Ok(false);
+        let (there, source) = match adds {
+            Adds::Rewrites => return Ok(false),
+            Adds::Since { there, source } => (there.clone(), source.clone()),
+            Adds::SinceWhatIsTracked => {
+                let tracked = clone.tracked(remote, on_the_remote)?;
+                let (Some(tracked), Some(source)) = (tracked, clone.commit(from)?) else {
+                    return Ok(false);
+                };
+                (tracked.tip, source)
+            }
         };
-        let files = clone.files_changed_between(&tracked.tip, &source)?;
+        let files = clone.files_changed_between(&there, &source)?;
         Ok(if files.is_empty() {
             self.made == MadeInThisCall::OnlyWhatMayGoDirectly
         } else {

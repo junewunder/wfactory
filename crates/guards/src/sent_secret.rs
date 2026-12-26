@@ -3,11 +3,14 @@ use std::path::{Path, PathBuf};
 use secrets::{Secrets, sure_secrets_in};
 use wf::Hand;
 use wf::guard::{
-    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+    Advice, AfterTheCall, Answer, Asked, AtGit, Example, Examples, Found, Guard, InGit, Pattern,
+    WhatRan,
 };
 
 use crate::in_time::in_time;
-use crate::sent_out::{Call, Moment, Place, Text, each_text_sent_out, may_send_out};
+use crate::sent_out::{
+    Call, Moment, Place, Text, each_text_git_sends, each_text_sent_out, may_send_out,
+};
 
 const NAMED_AT_MOST: usize = 5;
 const FILES_OF_SECRETS: [&str; 7] = [
@@ -80,11 +83,34 @@ pub fn guard_knowing<V: TestValues>() -> Guard {
         looks_again: Some(looks::<V>),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Looks(looks_after::<V>)),
+        at_git: Some(AtGit {
+            looks: looks_at_git::<V>,
+            refuses_a_person: true,
+        }),
     }
 }
 
 fn looks<V: TestValues>(asked: &Asked<'_>, _: &Hand<'_, ()>) -> anyhow::Result<Option<Found>> {
     let looked = within_the_time(asked, |call| looked(call, V::KNOWN));
+    Ok(looked.unwrap_or_else(|error| Some(not_fully_read(&[format!("{error:#}")]))))
+}
+
+fn looks_at_git<V: TestValues>(in_git: &InGit) -> anyhow::Result<Option<Found>> {
+    let look = {
+        let in_git = in_git.clone();
+        move |stops_by| {
+            found_in(told_by(V::KNOWN, |take| {
+                each_text_git_sends(&in_git, stops_by, take)
+            }))
+        }
+    };
+    let looked = match in_git.answer_by {
+        Some(by) => in_time(
+            by.saturating_duration_since(os::call_began()),
+            move |stops_by| look(Some(stops_by)),
+        ),
+        None => look(None),
+    };
     Ok(looked.unwrap_or_else(|error| Some(not_fully_read(&[format!("{error:#}")]))))
 }
 
@@ -113,6 +139,7 @@ fn within_the_time<T: Send + 'static>(
             .into_iter()
             .map(Path::to_path_buf)
             .collect(),
+        index: None,
         stops_by: None,
     };
     match asked.time_left() {
@@ -142,7 +169,12 @@ impl Told {
 }
 
 fn looked(call: &Call, known: &[&str]) -> anyhow::Result<Option<Found>> {
-    let (told, not_read) = told_of(call, known);
+    found_in(told_of(call, known))
+}
+
+fn found_in(
+    (told, not_read): (Vec<Told>, anyhow::Result<Vec<String>>),
+) -> anyhow::Result<Option<Found>> {
     if !told.is_empty() {
         return Ok(Some(refused(&told)));
     }
@@ -165,8 +197,15 @@ fn looked_after(call: &mut Call, known: &[&str]) -> anyhow::Result<Option<WhatRa
 }
 
 fn told_of(call: &Call, known: &[&str]) -> (Vec<Told>, anyhow::Result<Vec<String>>) {
+    told_by(known, |take| each_text_sent_out(call, take))
+}
+
+fn told_by(
+    known: &[&str],
+    each_text: impl FnOnce(&mut dyn FnMut(Text)) -> anyhow::Result<Vec<String>>,
+) -> (Vec<Told>, anyhow::Result<Vec<String>>) {
     let mut told: Vec<Told> = Vec::new();
-    let not_read = each_text_sent_out(call, &mut |text| {
+    let not_read = each_text(&mut |text| {
         for found in secrets_told(&text, known) {
             if !told.contains(&found) {
                 told.push(found);

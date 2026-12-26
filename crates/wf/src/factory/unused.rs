@@ -300,6 +300,7 @@ mod tests {
                 looks_again: None,
                 follows_commands: None,
                 after_the_call: None,
+                at_git: None,
             })
         }),
         ("hook_limits", |f| {

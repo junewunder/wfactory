@@ -223,6 +223,7 @@ fn guard(name: &str) -> Guard {
         looks_again: None,
         follows_commands: None,
         after_the_call: None,
+        at_git: None,
     }
 }
 

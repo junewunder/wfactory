@@ -108,6 +108,7 @@ pub fn guard_for<G: Generated>() -> Guard {
         looks_again: Some(names_what_writes_it::<G>),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Looks(says_what_writes_it::<G>)),
+        at_git: None,
     }
 }
 

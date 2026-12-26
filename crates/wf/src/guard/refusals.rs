@@ -10,12 +10,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::at_git::ActIn;
 use crate::hook::kept::KeptForSession;
 use crate::hook::{Event, Moment};
 use crate::up::local_time;
 
 pub const DIR: &str = "guard-refusals";
 pub const HOLDS_FOR: SignedDuration = SignedDuration::from_mins(30);
+const A_CALL_MAY_COMMIT_WITHIN: SignedDuration = SignedDuration::from_mins(10);
 const NAMED_AFTER_ITS_END_FOR: SignedDuration = SignedDuration::from_hours(24);
 const LETTERS: &[u8; 31] = b"abcdefghjkmnpqrstuvwxyz23456789";
 const LETTERS_IN_A_CODE: usize = 5;
@@ -29,6 +31,8 @@ pub struct Refusal {
     pub words: Option<String>,
     #[serde(with = "super::by_name")]
     state: State,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    waits_for: BTreeSet<ActIn>,
     pub until: Timestamp,
 }
 
@@ -44,7 +48,15 @@ pub struct AllowedBy<'a> {
     pub why: &'a str,
 }
 
-pub struct RefusedCall<'a> {
+pub(crate) enum AskedBy<'a> {
+    TheApp {
+        will_do_in_git: &'a dyn Fn() -> BTreeSet<ActIn>,
+    },
+    Git(ActIn),
+}
+
+pub(crate) struct RefusedCall<'a> {
+    pub asked_by: AskedBy<'a>,
     pub event: &'a Event,
     pub refused_by: BTreeSet<String>,
     pub words: Option<String>,
@@ -74,8 +86,35 @@ impl Refusal {
         self.state == State::Quiet && self.guards.contains(guard)
     }
 
-    fn lets_through(&self, call: &str, guard: &str) -> bool {
-        self.state == State::AllowedOnce && self.call == call && self.guards.contains(guard)
+    fn lets_through(&self, call: &str, asked_by: &AskedBy<'_>, guard: &str) -> bool {
+        let is_the_one_allowed = match (self.state, asked_by) {
+            (State::AllowedOnce, _) => self.call == call,
+            (State::WaitsForGit, AskedBy::Git(act)) => self.waits_for.contains(act),
+            _ => false,
+        };
+        is_the_one_allowed && self.guards.contains(guard)
+    }
+
+    fn is_used_by(
+        &mut self,
+        asked_by: &AskedBy<'_>,
+        now: Timestamp,
+    ) -> Result<(), machines::Illegal> {
+        match asked_by {
+            AskedBy::TheApp { will_do_in_git } => {
+                self.waits_for = will_do_in_git();
+                if !self.waits_for.is_empty() {
+                    return self.moves(Change::RunGit, now + A_CALL_MAY_COMMIT_WITHIN);
+                }
+            }
+            AskedBy::Git(act) => {
+                self.waits_for.remove(act);
+                if !self.waits_for.is_empty() {
+                    return self.moves(Change::PassOneHook, self.until);
+                }
+            }
+        }
+        self.moves(Change::Use, now)
     }
 
     pub fn call_in_short(&self) -> String {
@@ -190,7 +229,7 @@ fn new_code(taken: &[Refusal], now: Timestamp) -> String {
     }
 }
 
-pub fn settle(call: RefusedCall<'_>, state_dir: &Path, now: Timestamp) -> Settled {
+pub(crate) fn settle(call: RefusedCall<'_>, state_dir: &Path, now: Timestamp) -> Settled {
     let kept = kept_for(state_dir, &call.event.session);
     if call.refused_by.is_empty() && !kept.file.exists() {
         return Settled::default();
@@ -221,8 +260,9 @@ fn settle_under_the_lock(
         .collect();
     let is_let_through = |guard: &String| {
         let mut refusals = refusals.iter();
-        refusals
-            .any(|refusal| refusal.keeps_quiet(guard) || refusal.lets_through(&same_call, guard))
+        refusals.any(|refusal| {
+            refusal.keeps_quiet(guard) || refusal.lets_through(&same_call, &call.asked_by, guard)
+        })
     };
     let (let_through, still_refused): (BTreeSet<String>, BTreeSet<String>) =
         call.refused_by.into_iter().partition(is_let_through);
@@ -231,9 +271,9 @@ fn settle_under_the_lock(
         for guard in let_through.difference(&silent) {
             let allowance = refusals
                 .iter_mut()
-                .find(|refusal| refusal.lets_through(&same_call, guard));
+                .find(|refusal| refusal.lets_through(&same_call, &call.asked_by, guard));
             if let Some(refusal) = allowance {
-                refusal.moves(Change::Use, now)?;
+                refusal.is_used_by(&call.asked_by, now)?;
             }
         }
     } else if !still_refused.contains(super::ALLOWS_ITSELF) {
@@ -246,6 +286,7 @@ fn settle_under_the_lock(
                 call: same_call,
                 words: call.words,
                 state: State::INITIAL,
+                waits_for: BTreeSet::new(),
                 until: now + HOLDS_FOR,
             },
             || Ok(new_code(&of_every_session(state_dir)?, now)),
@@ -312,6 +353,7 @@ pub fn allow(
         let why = match refusal.state {
             State::Expired => format!("the code {code} expired at {ended}"),
             State::Used => format!("the code {code} let its call through at {ended}, once"),
+            State::WaitsForGit => format!("the code {code} let its call through already, once"),
             State::AllowedOnce => bail!(
                 "the code {code} is allowed already: its call goes through once until {ended}"
             ),
