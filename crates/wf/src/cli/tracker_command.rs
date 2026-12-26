@@ -5,8 +5,8 @@ use clap::Subcommand;
 use jiff::SignedDuration;
 use tracker::{LAST_FINISHED, LEAST_FINISHED, LabelChange, OwnerAction, QuestionRef};
 
-use super::parsers::{parse_duration, parse_json, parse_label};
-use super::{ListArgs, OwnerAct, QuestionCommand};
+use super::parsers::parse_duration;
+use super::{AddArgs, ListArgs, OwnerAct, QuestionCommand};
 use crate::commands::{NEEDS_SOMEBODY_EXIT, TIME_OVER_EXIT};
 use crate::unit_name::{Needed, SPELLINGS, UnitName, VALUE_NAME};
 
@@ -18,83 +18,7 @@ pub enum TrackerCommand {
         about = "Queue a new unit at the back of the line, with --like an earlier one again, or with --file a whole plan of units that need one another",
         after_help = "With --like, the title, body, kind, payload, labels and priority come from the earlier unit, and each one given here replaces its own, except that --label adds to them. The new unit starts from the branch as it is now, with no attempts, needs, key or --from commit of the earlier one. Use it for work that repeats, or to bring back a dropped unit.\n\nA plan is JSON Lines: one JSON object a line, one line a unit, such as {\"name\":\"api\",\"title\":\"Write the API\"} and {\"title\":\"Call it\",\"needs\":[\"api\",4]}. Only title is required. The fields body, kind, needs, payload, key, labels (a list) and priority mean what the arguments here do, and start is --from. name is the entry's own within the file: needs takes such names, in any order, next to everything --needs takes. The whole plan is checked and written in one transaction, so no lane sees part of it, and one bad line refuses all of it. An entry whose key is on a unit that is still open adds nothing and stands for that unit, which keeps the needs it has. So the same file can be added again, but its entries without a key are then added twice. The answer gives each entry's unit id, and with --json ids maps each name to its id."
     )]
-    Add {
-        #[arg(
-            required_unless_present_any = ["like", "file"],
-            help = "A short title for the unit; with --like, the earlier unit's if left out"
-        )]
-        title: Option<String>,
-        #[arg(
-            long,
-            value_name = "PLAN",
-            conflicts_with_all = ["title", "like", "body", "kind", "needs", "from", "payload", "key", "labels", "priority", "pictures"],
-            help = "Add every unit in this JSON Lines file and the needs between them, or none of them if a line is refused"
-        )]
-        file: Option<PathBuf>,
-        #[arg(
-            long,
-            requires = "file",
-            conflicts_with_all = ["title", "like"],
-            help = "Check the plan and print it in the order it could be worked, and add nothing"
-        )]
-        dry_run: bool,
-        #[arg(
-            long,
-            value_name = VALUE_NAME,
-            help = "Make the unit like this earlier one, whatever its state, with only the differences given; a unit made from a GitHub issue is refused"
-        )]
-        like: Option<UnitName>,
-        #[arg(long, help = "What the unit asks for, in full")]
-        body: Option<String>,
-        #[arg(
-            long,
-            help = "Which program works the unit, such as unit or review; a factory refuses a kind it has no program for. If neither this nor --like is given, it is unit, or the factory's only kind if it does not work unit; a factory with several kinds and no unit refuses and lists them"
-        )]
-        kind: Option<String>,
-        #[arg(
-            long = "needs",
-            value_name = "UNIT|q:QUESTION|probe:NAME:ARG|after:TIME",
-            help = "A unit (its id, its key, OWNER/REPO#N or issue:N) that must be done, a question (q:<name> or q:<id>) that must be answered or withdrawn, a probe the factory registers (probe:<name>:<argument>) that must say met, or a time (after:2026-12-10T02:00:00Z) that must pass, before this unit can be claimed; repeat for more"
-        )]
-        needs: Vec<Needed>,
-        #[arg(
-            long,
-            value_name = "REV",
-            help = "Start the unit's first work tree at this commit of the factory's checkout, such as a branch an older harness left, instead of the remote branch's tip"
-        )]
-        from: Option<String>,
-        #[arg(
-            long,
-            value_name = "JSON",
-            value_parser = parse_json,
-            help = "Data the unit's program reads, as one JSON value such as '{\"function\":\"clamp\"}'; fixed once added"
-        )]
-        payload: Option<serde_json::Value>,
-        #[arg(
-            long,
-            help = "What the unit is about in the project's words, such as mage/fireball: added only when no unit with this key is still open, otherwise that unit is shown"
-        )]
-        key: Option<String>,
-        #[arg(
-            long = "label",
-            value_name = "LABEL",
-            value_parser = parse_label,
-            help = "A label for lanes to choose by with --only and --not; repeat for more"
-        )]
-        labels: Vec<String>,
-        #[arg(
-            long = "picture",
-            value_name = "FILE",
-            help = "A PNG, JPEG, GIF or WebP picture the unit's session should look at: copied into the state directory and linked at the end of the body under its file name, for a program that gathers the unit's pictures; repeat for more"
-        )]
-        pictures: Vec<PathBuf>,
-        #[arg(
-            long,
-            allow_negative_numbers = true,
-            help = "Claimed before every unit of lower priority, oldest first among equals; 0 if neither this nor --like is given"
-        )]
-        priority: Option<i64>,
-    },
+    Add(AddArgs),
     #[command(
         about = "Add labels to a unit and remove them, such as +gpu -small",
         after_help = "Lanes started with --only or --not choose units by their labels. Removing a label the unit does not carry does nothing. To remove a label that reads as one of this command's own flags, such as -v or -h, put -- before the changes: tracker label 3 -- -v"
@@ -593,7 +517,7 @@ impl TrackerCommand {
 
     pub fn name(&self) -> &'static str {
         match self {
-            TrackerCommand::Add { .. } => "tracker add",
+            TrackerCommand::Add(_) => "tracker add",
             TrackerCommand::List(_) => "tracker list",
             TrackerCommand::Show { .. } => "tracker show",
             TrackerCommand::Steps { .. } => "tracker steps",

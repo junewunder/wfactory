@@ -460,6 +460,30 @@ fn a_limit_hit_while_no_server_ran_or_before_a_restart_is_named_and_holds_the_ne
 }
 
 #[test]
+fn a_limit_hit_in_a_killed_sessions_review_is_read_when_another_asks_what_failed_before() {
+    let checkout = Checkout::with_a_change("echo the usage limit is reached; exit 1");
+    let mut other = Mcp::of(
+        checkout
+            .command(&["mcp"])
+            .env("CLAUDE_CODE_SESSION_ID", "0193b3c4-another"),
+    );
+    checkout.holds_the_reviewer();
+    let mut killed = checkout.mcp();
+    killed.asks(at_once());
+    checkout.waits_for_reviewers(1);
+    killed.kill_server();
+    checkout.lets_the_reviewer_go_on();
+    checkout.factory(&["job", "wait", "1"]);
+    assert_eq!(checkout.states(), ["reading"]);
+
+    let (_, said) = other.call("failed_before", json!({"check": "has_notes"}));
+    assert_eq!(checkout.states(), ["no_verdict"], "{said}");
+    let said = other.is_refused(asked());
+    assert!(said.contains("the reviewer's plan is paused"), "{said}");
+    assert_eq!(checkout.reviewers(), 1);
+}
+
+#[test]
 fn a_factory_that_does_not_offer_reviews_has_no_such_tool() {
     let checkout = Checkout::with_a_change(PASSES);
     let without = &mut checkout.command(&["mcp"]);

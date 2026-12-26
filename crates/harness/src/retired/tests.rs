@@ -47,7 +47,15 @@ const OFFERED_SO_FAR: &[(Kind, &[&str])] = &[
             "whole-suite-never-in-the-shell",
         ],
     ),
-    (Kind::Guide, &["machine-first"]),
+    (
+        Kind::Guide,
+        &[
+            "factory-in-a-test",
+            "log-schema",
+            "machine-first",
+            "unit-program",
+        ],
+    ),
 ];
 
 type Named = (Kind, String);

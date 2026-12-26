@@ -126,6 +126,12 @@ impl Worked {
     }
 }
 
+fn words_of_machine_first() -> usize {
+    let text = include_str!("../../../guides/machine-first.md");
+    let (_, body) = text.rsplit_once("+++").unwrap();
+    body.split_whitespace().count()
+}
+
 fn context(printed: &str) -> String {
     let answer: Value = serde_json::from_str(printed).unwrap_or_else(|_| panic!("{printed:?}"));
     let output = &answer["hookSpecificOutput"];
@@ -150,7 +156,9 @@ fn the_first_edit_under_a_guides_paths_prints_its_body_and_the_next_prints_nothi
                 "effect": 7,
                 "session": "one",
                 "guide": "machine-first",
+                "cue": "paths",
                 "path": MACHINE,
+                "body_words": words_of_machine_first(),
             })]
         );
     }
@@ -219,7 +227,7 @@ fn a_session_with_no_unit_gets_the_text_a_lanes_session_gets_and_once() {
     assert_eq!(worked.hears(None, "opened", "Edit", &edited), "");
     assert_eq!(
         worked.deliveries()[1],
-        json!({"session": "opened", "guide": "machine-first", "path": MACHINE})
+        json!({"session": "opened", "guide": "machine-first", "cue": "paths", "path": MACHINE, "body_words": words_of_machine_first()})
     );
 }
 
@@ -273,21 +281,23 @@ fn a_lane_under_the_current_arm_gets_each_guide_of_its_checkout_once_but_the_one
         context(&worked.edits("7", "one", "partings/a.txt")),
         "Part as friends."
     );
-    let given = |guide: &str, path: &str| {
+    let given = |guide: &str, path: &str, body_words: usize| {
         json!({
             "unit": worked.unit,
             "attempt": 2,
             "effect": 7,
             "session": "one",
             "guide": guide,
+            "cue": "paths",
             "path": path,
+            "body_words": body_words,
         })
     };
     assert_eq!(
         worked.deliveries(),
         [
-            given("greet", "greetings/a.txt"),
-            given("part", "partings/a.txt")
+            given("greet", "greetings/a.txt", 2),
+            given("part", "partings/a.txt", 3)
         ]
     );
 }
@@ -310,4 +320,68 @@ fn an_arm_that_places_the_held_out_guide_gives_it_too_and_minimal_gives_none() {
         assert_eq!(minimal.edits("7", "one", path), "", "{path}");
     }
     assert_eq!(minimal.deliveries(), Vec::<Value>::new());
+}
+
+struct About {
+    guide: &'static str,
+    given_for: &'static [&'static str],
+    not_for: &'static [&'static str],
+}
+
+const EACH_GUIDE: &[About] = &[
+    About {
+        guide: "factory-in-a-test",
+        given_for: &["crates/wf/tests/end_to_end.rs", "examples/toy/tests/up.rs"],
+        not_for: &[
+            "crates/harness/src/rules/tests.rs",
+            "crates/test-services/src/lib.rs",
+            "examples/toy/src/main.rs",
+        ],
+    },
+    About {
+        guide: "log-schema",
+        given_for: &["crates/logdb/src/schema.rs"],
+        not_for: &["crates/logdb/src/read.rs", "crates/store/src/schema.rs"],
+    },
+    About {
+        guide: "machine-first",
+        given_for: &["crates/machines/src/lib.rs"],
+        not_for: &["crates/tracker/src/lib.rs"],
+    },
+    About {
+        guide: "unit-program",
+        given_for: &[
+            "crates/harness/src/issue_work.rs",
+            "crates/harness/src/issue_work/rounds.rs",
+            "crates/lane/src/add_unit.rs",
+            "crates/lane/src/missing_check_program.rs",
+            "crates/lane/src/observe.rs",
+        ],
+        not_for: &["crates/harness/src/rules.rs", "crates/lane/src/clock.rs"],
+    },
+];
+
+#[test]
+fn each_guide_of_this_repo_is_given_for_a_path_it_is_about_and_none_for_a_neighbor() {
+    let guides = guides::in_checkout(&root()).unwrap().guides;
+    let there: Vec<&str> = guides.iter().map(|guide| guide.name.as_str()).collect();
+    let tried: Vec<&str> = EACH_GUIDE.iter().map(|about| about.guide).collect();
+    assert_eq!(
+        there, tried,
+        "Give each guide of the repo its place in EACH_GUIDE, by name: files it is about, and files beside them that it is not"
+    );
+    let worked = Worked::under(None);
+    let edits = |session: &str, path: &str| {
+        let file = root().join(path);
+        assert!(file.is_file(), "{path} is gone: name a file that is there");
+        worked.hears(None, session, "Edit", &file)
+    };
+    for (guide, about) in guides.iter().zip(EACH_GUIDE) {
+        for path in about.given_for {
+            assert_eq!(context(&edits(path, path)), guide.body, "{path}");
+        }
+        for path in about.not_for {
+            assert_eq!(edits("beside", path), "", "{path}");
+        }
+    }
 }

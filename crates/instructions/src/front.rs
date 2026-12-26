@@ -43,11 +43,15 @@ pub fn split(text: &str) -> (Option<Front>, &str) {
 }
 
 pub fn says_false(yaml: &str, key: &str) -> bool {
-    yaml.lines().any(|line| {
+    values_at_any_depth(yaml, key).any(|value| value.eq_ignore_ascii_case("false"))
+}
+
+pub fn values_at_any_depth(yaml: &str, key: &str) -> impl Iterator<Item = String> {
+    yaml.lines().filter_map(move |line| {
         line.trim()
             .strip_prefix(key)
             .and_then(|rest| rest.trim_start().strip_prefix(':'))
-            .is_some_and(|value| scalar(value).eq_ignore_ascii_case("false"))
+            .map(scalar)
     })
 }
 

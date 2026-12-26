@@ -6,9 +6,11 @@ mod copilot;
 mod cursor;
 mod gemini;
 pub(crate) mod hearing;
+pub(crate) mod hidden_by_a_pipe;
 mod in_claude_codes_words;
 pub(crate) mod issue_news;
 pub(crate) mod kept;
+pub(crate) mod left_unchecked;
 mod limits;
 pub(crate) mod missing_tools;
 pub(crate) mod reply;
@@ -28,6 +30,7 @@ use serde_json::{Map, Value};
 use tracker::UnitId;
 
 use crate::hand::Hand;
+use crate::report::shell::command_only_reads;
 
 pub use self::kept::KeptForSession;
 pub use self::limits::Limits;
@@ -89,10 +92,18 @@ pub struct Step {
 #[strum(serialize_all = "snake_case")]
 pub enum Moment {
     SessionStarts(StartedBy),
-    PromptSent { prompt: String },
+    PromptSent {
+        prompt: String,
+    },
     BeforeTool(Call),
-    AfterTool { call: Call, ended: Ended },
-    Stops { held_before: bool },
+    AfterTool {
+        call: Call,
+        ended: Ended,
+    },
+    Stops {
+        held_before: bool,
+        still_running: Option<Vec<String>>,
+    },
     SessionEnds,
 }
 
@@ -224,6 +235,24 @@ impl App {
         }
     }
 
+    pub(crate) fn task_left_running(self, ended: &Ended) -> Option<&str> {
+        match self {
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => {
+                claude_code::task_left_running(ended)
+            }
+            App::Codex => None,
+        }
+    }
+
+    pub(crate) fn tasks_told_ended(self, moment: &Moment) -> Vec<&str> {
+        match self {
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => {
+                claude_code::tasks_told_ended(moment)
+            }
+            App::Codex => Vec::new(),
+        }
+    }
+
     pub(crate) fn how_it_ended(self, call: &Call, ended: &Ended) -> CallEnd {
         let Ended::Answered(answer) = ended else {
             return CallEnd::Failed;
@@ -243,6 +272,18 @@ impl App {
         match code {
             None | Some(0) => CallEnd::Succeeded,
             Some(_) => CallEnd::Failed,
+        }
+    }
+
+    pub(crate) fn printed(self, ended: &Ended) -> Option<String> {
+        let Ended::Answered(answer) = ended else {
+            return None;
+        };
+        match self {
+            App::ClaudeCode | App::Cursor => claude_code::printed(answer),
+            App::Codex => codex::printed(answer),
+            App::Copilot => copilot::printed(answer),
+            App::Gemini => gemini::printed(answer),
         }
     }
 
@@ -333,6 +374,13 @@ impl App {
                 claude_code::read_file(call)
             }
             App::Codex => None,
+        }
+    }
+
+    pub fn may_change_files(self, call: &Call) -> bool {
+        match self.shell_command(call) {
+            Some(command) => !command_only_reads(command),
+            None => !self.has_a_tool_that_changes_no_file(call),
         }
     }
 
@@ -465,7 +513,12 @@ impl Heard {
                 self.add(&Answer::ForAgent(agent.clone()), moment);
             }
             (Answer::ForPerson(line), _) => self.for_person.push(line.clone()),
-            (_, Moment::Stops { held_before: true }) => {}
+            (
+                _,
+                Moment::Stops {
+                    held_before: true, ..
+                },
+            ) => {}
             (Answer::ForAgent(text), Moment::Stops { .. }) => self.refusals.push(text.clone()),
             (Answer::Refusal(why) | Answer::Ask(why), Moment::SessionStarts(_)) => {
                 self.for_agent.push(why.clone());

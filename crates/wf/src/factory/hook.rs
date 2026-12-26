@@ -25,7 +25,9 @@ use crate::guard::{
 use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
 use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
+use crate::hook::hidden_by_a_pipe;
 use crate::hook::issue_news::{self, ISSUE_NEWS};
+use crate::hook::left_unchecked;
 use crate::hook::missing_tools;
 use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
@@ -91,6 +93,22 @@ impl Factory {
 
     pub fn tells_a_session_what_it_still_holds(self) -> Factory {
         self.on_hook_where(still_held::NAME, still_held::concerns, still_held::HANDLER)
+    }
+
+    pub fn tells_a_session_what_it_left_unchecked(self) -> Factory {
+        self.on_hook_where(
+            left_unchecked::NAME,
+            left_unchecked::concerns,
+            left_unchecked::HANDLER,
+        )
+    }
+
+    pub fn tells_a_session_of_a_failure_a_pipe_hid(self) -> Factory {
+        self.on_hook_where(
+            hidden_by_a_pipe::NAME,
+            hidden_by_a_pipe::concerns,
+            hidden_by_a_pipe::HANDLER,
+        )
     }
 
     pub(super) fn tools_offered(&self) -> ToolsOffered {

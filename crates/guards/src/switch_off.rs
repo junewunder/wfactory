@@ -103,6 +103,7 @@ pub fn guard() -> Guard {
             undo: String::from("Put back what it changed, from git diff or the words of the call, and tell the person."),
             next_time: String::from(THE_PERSONS_TO_CHANGE),
         })),
+        at_git: None,
     }
 }
 
@@ -150,6 +151,7 @@ pub fn harness_source(paths_in_the_checkout: &[&str]) -> Guard {
                 "Go on: editing it is ordinary work, and the running harness changes when a person installs it.",
             ),
         })),
+        at_git: None,
     }
 }
 

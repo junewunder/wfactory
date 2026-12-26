@@ -7,7 +7,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use wf::FailedHere;
 
-use super::{By, Called};
+use super::{By, Called, Distance, Told};
 use crate::checkout::in_checkout;
 use crate::guide::Guide;
 
@@ -26,6 +26,16 @@ pub struct Failed {
 impl Failed {
     fn is_about(&self, name: &str) -> bool {
         self.check.as_deref().is_none_or(|check| check == name)
+    }
+
+    fn distance(&self) -> Distance {
+        let left_open = [&self.check, &self.output]
+            .into_iter()
+            .filter(|part| part.is_none());
+        Distance {
+            parts_left_open: left_open.count(),
+            ..Distance::default()
+        }
     }
 
     pub fn in_words(&self) -> String {
@@ -106,9 +116,17 @@ pub fn called_for(failed: &FailedHere) -> anyhow::Result<Vec<Called>> {
                 Err(error).with_context(|| format!("cannot open {}", run.output.display()))
             }
         }?;
-        called.extend(guides.into_iter().map(|guide| Called {
-            guide,
-            by: By::Failure(run.name.clone()),
+        called.extend(guides.into_iter().map(|guide| {
+            Called {
+                distance: guide
+                    .failed
+                    .as_ref()
+                    .map(Failed::distance)
+                    .unwrap_or_default(),
+                told: Told::ClosestFirst,
+                guide,
+                by: By::Failure(run.name.clone()),
+            }
         }));
     }
     Ok(called)

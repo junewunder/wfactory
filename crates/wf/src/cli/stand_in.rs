@@ -92,6 +92,7 @@ impl FactoryCommand {
             | FactoryCommand::Attend { .. }
             | FactoryCommand::Keep
             | FactoryCommand::Hook(_)
+            | FactoryCommand::GitHook(_)
             | FactoryCommand::FetchBranch
             | FactoryCommand::CopyCalls { .. }
             | FactoryCommand::RunCheck(_)
@@ -155,7 +156,7 @@ impl TrackerCommand {
                 QuestionCommand::List | QuestionCommand::Show { .. } => true,
                 QuestionCommand::Add { .. } => false,
             },
-            TrackerCommand::Add { .. }
+            TrackerCommand::Add(_)
             | TrackerCommand::Label { .. }
             | TrackerCommand::Prioritize { .. }
             | TrackerCommand::Exempt { .. }

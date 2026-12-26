@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use jobs::JobId;
 use lane::{FollowedWith, HasEnded, JobsOfSession, LeftWaiting, OwnerScope, SessionIds, StillRuns};
 use machines::unit::State;
+use store::Store;
 use tracker::Claim;
 
 use super::{Answer, App, Event, Handler, Moment, StartedBy, StateDir};
@@ -30,7 +32,7 @@ fn tell_the_agent(event: &Event, hand: &mut Hand<'_>) -> anyhow::Result<Answer> 
     let now = hand.now();
     let ServedAs {
         servers, holder, ..
-    } = served_as(event, hand)?;
+    } = served_as(event, hand.state_dir, hand.store)?;
     let scope = OwnerScope::new(
         hand.root.clone().unwrap_or_else(|| event.folder.clone()),
         hand.owner_jobs.clone(),
@@ -68,9 +70,9 @@ fn tell_the_agent(event: &Event, hand: &mut Hand<'_>) -> anyhow::Result<Answer> 
     Ok(told.map_or(Answer::Nothing, Answer::ForAgent))
 }
 
-fn served_as(event: &Event, hand: &Hand<'_>) -> anyhow::Result<ServedAs> {
+pub fn served_as(event: &Event, state_dir: &Path, store: &Store) -> anyhow::Result<ServedAs> {
     let by_its_server = match event.app.session_process() {
-        Some(app) => ServedAs::to_the_app(app, hand.state_dir)?,
+        Some(app) => ServedAs::to_the_app(app, state_dir)?,
         None => None,
     };
     let servers = match by_its_server {
@@ -80,7 +82,7 @@ fn served_as(event: &Event, hand: &Hand<'_>) -> anyhow::Result<ServedAs> {
         Some(served) => return Ok(served),
         None => Vec::new(),
     };
-    let ids = SessionIds::on_record(hand.store.sql()?, &event.app.to_string(), &event.session)?;
+    let ids = SessionIds::on_record(store.sql()?, &event.app.to_string(), &event.session)?;
     let session = match event.app {
         App::ClaudeCode => Some(event.session.clone()),
         App::Codex | App::Copilot | App::Cursor | App::Gemini => None,
@@ -167,15 +169,25 @@ fn running_line(
     waits: &Waits<'_>,
 ) -> String {
     match followed_with {
-        FollowedWith::Job | FollowedWith::RunOwnersCheck if waits.with_the_job_tool => format!(
-            "This session's job {name} (job {job}) has been running since {since}: call job with id {job} to see how it is going."
-        ),
+        FollowedWith::Job
+        | FollowedWith::RunOwnersCheck
+        | FollowedWith::RunOwnersCheckOnATarget
+            if waits.with_the_job_tool =>
+        {
+            format!(
+                "This session's job {name} (job {job}) has been running since {since}: call job with id {job} to see how it is going."
+            )
+        }
         FollowedWith::Job => format!(
             "This session's job {name} (job {job}) has been running since {since}. To be woken when it ends, run this command in the background: `{}`.",
             (waits.command)(*job)
         ),
         FollowedWith::RunOwnersCheck => format!(
             "This session's check {name} (job {job}) has been running since {since}: call run_check with check {name} and directory {} to hear how it ends.",
+            dir.display()
+        ),
+        FollowedWith::RunOwnersCheckOnATarget => format!(
+            "This session's check on a target alone, {name} (job {job}), has been running since {since}: call run_check with that check, the target it was started with and directory {} to hear how it ends.",
             dir.display()
         ),
         FollowedWith::RunUnitsCheck => format!(

@@ -30,7 +30,7 @@ pub enum ChangedBefore {
     NotKnown,
 }
 
-fn look_first(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
+pub(crate) fn look_first(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     let Some(opened) = Opened::by_a_hook(event) else {
         return Ok(Answer::Nothing);
     };

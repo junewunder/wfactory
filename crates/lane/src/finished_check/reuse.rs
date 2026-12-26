@@ -18,6 +18,11 @@ pub(super) fn note(finished: &FinishedCheck) -> Option<String> {
         Reuse::AdvisoryOnly => {
             "This run is advisory. If this check needs a fresh pass, the gate runs it again after you submit."
         }
+        Reuse::WhileFilesStay | Reuse::ByNoGateWithSubmodulesEdited
+            if finished.target.is_some() =>
+        {
+            "While the files stay as they are and no later run fails on them, run_check answers with this pass for the same target in every session and starts nothing."
+        }
         Reuse::WhileFilesStay => {
             "While the files stay as they are and no later run fails on them, run_check answers with this pass in every session and starts nothing, and a unit's gate can take it for the same check and command if its limits are no stricter."
         }

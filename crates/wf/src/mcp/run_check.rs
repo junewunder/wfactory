@@ -28,12 +28,15 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     call: |server, arguments| server.run_check(arguments),
 };
 
+const NO_TARGET_FOR_A_UNIT: &str = "run_check's target is for a session with no unit: a unit's checks run whole, so leave target out";
 const NO_DIRECTORY_FOR_A_UNIT: &str = "run_check's directory is for a session with no unit: a unit's checks run on the unit's own work tree, so leave directory out";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunCheckArgs {
     check: String,
+    #[serde(default)]
+    target: Option<String>,
     #[serde(default)]
     wait_seconds: Option<u64>,
     #[serde(default)]
@@ -60,8 +63,13 @@ impl Server<'_> {
             Err(text) => return Answer::refused(format!("run_check {text}")),
         };
         let ask = match run_ask(arguments, &scope.check_names()) {
-            Ok((ask, None)) => ask,
-            Ok((_, Some(_))) => return Answer::refused(String::from(NO_DIRECTORY_FOR_A_UNIT)),
+            Ok(asked) if asked.directory.is_some() => {
+                return Answer::refused(String::from(NO_DIRECTORY_FOR_A_UNIT));
+            }
+            Ok(asked) if asked.target.is_some() => {
+                return Answer::refused(String::from(NO_TARGET_FOR_A_UNIT));
+            }
+            Ok(asked) => asked.run,
             Err(text) => return Answer::refused(text),
         };
         let ran = self.lending_what_it_follows(|server, followed| {
@@ -84,14 +92,18 @@ impl Server<'_> {
         let Served::Owner(owner) = &self.session else {
             return Answer::refused(format!("run_check {NEEDS_A_UNIT}"));
         };
-        let scope = owner.scope.clone();
+        let (scope, repo) = (owner.scope.clone(), owner.repo.clone());
         let takes_units = owner.taking.is_some();
         if arguments["check"] == ALL_NEEDED {
             return self.run_all_needed(arguments);
         }
         let names = scope.check_names();
-        let (ask, directory) = match run_ask(arguments, &names) {
-            Ok(ask) => ask,
+        let Asked {
+            run: ask,
+            target,
+            directory,
+        } = match run_ask(arguments, &names) {
+            Ok(asked) => asked,
             Err(text) => return Answer::refused(text),
         };
         if takes_units && !names.contains(&ask.check.as_str()) {
@@ -110,22 +122,31 @@ impl Server<'_> {
             let Followed {
                 checks, unanswered, ..
             } = followed;
-            scope.run_check(&mut server.runner(), &ask, checks, unanswered)
+            let runner = &mut server.runner();
+            scope.run_check_on(runner, &ask, target.as_deref(), checks, unanswered)
         });
         match ran {
             Ok(run) => {
                 let mut failed = None;
+                let mut said = run.in_words();
                 match &run {
-                    OwnerCheckRun::Running { check, job, .. } => {
-                        self.remember_started(check, *job);
+                    OwnerCheckRun::Running {
+                        check, target, job, ..
+                    } => {
+                        let run = match target {
+                            Some(target) => format!("{check} {target}"),
+                            None => check.clone(),
+                        };
+                        self.remember_started(&run, *job);
                     }
                     OwnerCheckRun::Ended(finished) => {
                         self.session_heard_the_end_of(finished.job);
                         failed = FailedRun::of_check(finished);
+                        said.push_str(&self.failed_before_words(&scope, &repo, &tree, [finished]));
                     }
                     _ => {}
                 }
-                Answer::ok(tree.before(&run.in_words())).with_failed(scope.checkout, failed)
+                Answer::ok(tree.before(&said)).with_failed(scope.checkout, failed)
             }
             Err(error) => Answer::refused(tree.before(&error.to_string())),
         }
@@ -162,7 +183,9 @@ impl Server<'_> {
             self.session_heard_the_end_of(job);
         }
         let failed = ran.ended.iter().filter_map(FailedRun::of_check);
-        Answer::ok(tree.before(&ran.in_words())).with_failed(scope.checkout, failed)
+        let mut said = ran.in_words();
+        said.push_str(&self.failed_before_words(&scope, &repo, &tree, &ran.ended));
+        Answer::ok(tree.before(&said)).with_failed(scope.checkout, failed)
     }
 }
 
@@ -173,6 +196,11 @@ fn all_needed_ask(arguments: Value) -> Result<(AllNeededAsk, Option<PathBuf>), S
     );
     let args: RunCheckArgs =
         serde_json::from_value(arguments).map_err(|error| format!("{shape}: {error}"))?;
+    if args.target.is_some() {
+        return Err(format!(
+            "{shape}. A target is for one check: call run_check with the check's own name"
+        ));
+    }
     if args.restart {
         return Err(format!(
             "{shape}. To run a check again that passed or failed on these files, call run_check with its own name and restart"
@@ -185,7 +213,13 @@ fn all_needed_ask(arguments: Value) -> Result<(AllNeededAsk, Option<PathBuf>), S
     Ok((ask, args.directory))
 }
 
-fn run_ask(arguments: Value, names: &[&str]) -> Result<(RunAsk, Option<PathBuf>), String> {
+struct Asked {
+    run: RunAsk,
+    target: Option<String>,
+    directory: Option<PathBuf>,
+}
+
+fn run_ask(arguments: Value, names: &[&str]) -> Result<Asked, String> {
     let shape = format!(
         "run_check takes check, one of: {}; wait_seconds, from 0 to {}; and restart, true or false",
         names.join(", "),
@@ -198,12 +232,15 @@ fn run_ask(arguments: Value, names: &[&str]) -> Result<(RunAsk, Option<PathBuf>)
             "{shape}. go_on is for {ALL_NEEDED}, which only a session with no unit can ask for"
         ));
     }
-    let ask = RunAsk {
-        check: args.check,
-        wait: crate::owner_take::waited(args.wait_seconds, &shape)?,
-        restart: args.restart,
-    };
-    Ok((ask, args.directory))
+    Ok(Asked {
+        run: RunAsk {
+            check: args.check,
+            wait: crate::owner_take::waited(args.wait_seconds, &shape)?,
+            restart: args.restart,
+        },
+        target: args.target,
+        directory: args.directory,
+    })
 }
 
 fn unit_checks_words(checks: &str) -> String {
@@ -290,13 +327,14 @@ fn lanes_run_check_tool(scope: &SessionScope) -> Value {
 fn owners_run_check_tool(scope: &OwnerScope) -> Value {
     let mut names = scope.check_names();
     names.push(ALL_NEEDED);
-    with_what_owners_add(run_check_tool(
+    let tool = run_check_tool(
         &format!(
             "Run a named check on this checkout as it stands. {}",
             owner_checks_words(scope)
         ),
         Some(names),
-    ))
+    );
+    with_what_owners_add(tool, scope)
 }
 
 fn taking_run_check_tool(scope: &OwnerScope) -> Value {
@@ -316,11 +354,28 @@ fn taking_run_check_tool(scope: &OwnerScope) -> Value {
     );
     match scope.may_run.is_empty() {
         true => tool,
-        false => with_what_owners_add(tool),
+        false => with_what_owners_add(tool, scope),
     }
 }
 
-fn with_what_owners_add(mut tool: Value) -> Value {
+fn with_what_owners_add(mut tool: Value, scope: &OwnerScope) -> Value {
+    let take_one: Vec<String> = scope
+        .may_run
+        .iter()
+        .filter_map(|check| {
+            let target = check.target()?;
+            Some(format!("{} can: {}.", check.run.name, target.description))
+        })
+        .collect();
+    if !take_one.is_empty() {
+        tool["inputSchema"]["properties"]["target"] = json!({
+            "type": "string",
+            "description": format!(
+                "With no unit only: run the check on this alone and get a verdict for it. {} Any other check takes none. Its pass is reused for the same target and files, and never counts for the whole check, which is still to be run. If the whole check already passed on these files, nothing starts and the answer names that pass. Give it again to go on with a run",
+                take_one.join(" ")
+            )
+        });
+    }
     tool["inputSchema"]["properties"]["go_on"] = json!({
         "type": "boolean",
         "default": false,
@@ -331,4 +386,85 @@ fn with_what_owners_add(mut tool: Value) -> Value {
         "description": "With no unit only: the top of the work tree to check, when the change is in another work tree of this repository than this session's checkout. Give it again to go on with a run there. Any other place is refused with the ones that can be given"
     });
     tool
+}
+
+#[cfg(test)]
+mod tests {
+    use lane::{CheckTarget, OwnerCheck, RunCheck, Submitter};
+    use serde_json::{Value, json};
+
+    use super::super::for_tests::{every_job_runs, gate, lane_session, owner_session, serving};
+    use super::super::{Served, Server};
+
+    fn with_checks(takes_units: bool, checks: Vec<OwnerCheck>) -> Served {
+        let mut session = owner_session(takes_units);
+        if let Served::Owner(owner) = &mut session {
+            owner.scope.may_run = checks;
+        }
+        session
+    }
+
+    fn suite() -> OwnerCheck {
+        OwnerCheck::from(RunCheck {
+            name: String::from("suite"),
+            ..gate()
+        })
+        .on_a_target(CheckTarget {
+            description: String::from("one file"),
+            args: |_, target| Err(format!("{target} is no file here")),
+        })
+    }
+
+    fn target_offered(server: &Server<'_>) -> Value {
+        let tool = (super::TOOL.offer)(server).unwrap();
+        tool["inputSchema"]["properties"]["target"].clone()
+    }
+
+    #[test]
+    fn a_target_is_offered_only_where_a_check_has_a_function_for_it() {
+        let os = every_job_runs();
+        for takes_units in [false, true] {
+            let state = tempfile::tempdir().unwrap();
+            let none = with_checks(takes_units, vec![gate().into()]);
+            assert_eq!(
+                target_offered(&serving(none, state.path(), &os)),
+                Value::Null
+            );
+            let one = with_checks(takes_units, vec![gate().into(), suite()]);
+            let offered = target_offered(&serving(one, state.path(), &os));
+            let says = offered["description"].as_str().unwrap();
+            assert!(
+                says.contains("suite can: one file. Any other check takes none.")
+                    && !says.contains("gate can"),
+                "{says}"
+            );
+        }
+        let state = tempfile::tempdir().unwrap();
+        let of_a_lane = lane_session(Submitter::Session, Vec::new());
+        let server = serving(of_a_lane, state.path(), &os);
+        assert_eq!(target_offered(&server), Value::Null);
+    }
+
+    #[test]
+    fn a_target_that_cannot_be_run_is_refused_with_the_reason_and_starts_no_job() {
+        let os = every_job_runs();
+        let state = tempfile::tempdir().unwrap();
+        let session = with_checks(false, vec![gate().into(), suite()]);
+        let mut server = serving(session, state.path(), &os);
+        for (check, why) in [
+            ("suite", "gone.rs is no file here"),
+            ("gate", "the check gate takes no target"),
+            (lane::ALL_NEEDED, "A target is for one check"),
+        ] {
+            let answer = server
+                .answer_of("run_check", json!({"check": check, "target": "gone.rs"}))
+                .within_limit();
+            assert!(
+                answer.refused && answer.text.contains(why),
+                "{}",
+                answer.text
+            );
+        }
+        assert!(os.starts().is_empty());
+    }
 }

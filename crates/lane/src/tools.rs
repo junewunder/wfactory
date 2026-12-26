@@ -44,6 +44,7 @@ pub const JOB_TOOL: &str = "job";
 pub const GITHUB_READ_TOOL: &str = "github_read";
 pub const NEW_TESTS_TOOL: &str = "new_tests";
 pub const NEEDED_CHECKS_TOOL: &str = "needed_checks";
+pub const FAILED_BEFORE_TOOL: &str = "failed_before";
 pub const VERIFIED_TOOL: &str = "verified";
 pub const REVIEW_TOOL: &str = "ask_review";
 pub const HAND_OVER_TOOL: &str = "hand_over";
@@ -1066,6 +1067,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
     };
     Ok(CheckRun::Ended(FinishedCheck {
         check: check.name.clone(),
+        target: None,
         job: job.id,
         what_failed: what_failed(&judged, &job.spec.output)?,
         judged,

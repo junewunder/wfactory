@@ -154,6 +154,12 @@ in a Codex session there.
 With `tells_a_session_what_it_still_holds` a session whose conversation was
 compacted or resumed is told its unit, its running jobs and the jobs that
 ended unheard.
+With `tells_a_session_what_it_left_unchecked` a session that is about to stop
+goes on once if a check its own changes call for failed, still runs or never
+ran, and is told which and how to run it.
+With `tells_a_session_of_a_failure_a_pipe_hid` a session that pipes a check
+into a program such as `tail` is told when the output shows that the check
+failed, since the exit code is then `tail`'s.
 With `tells_the_person_when_tools_are_missing` the Claude Code hooks tell
 you when wf's tools do not reach your session, and why. With
 `fetches_the_branch_every` the hooks fetch the default branch

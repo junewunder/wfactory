@@ -11,7 +11,7 @@ use serde_json::json;
 use store::Store;
 
 use crate::command::Run;
-use crate::files_copy::{CopiedFor, FilesCopies, FilesCopy, FilesToCopy, HeldCopy};
+use crate::files_copy::{CopiedFor, CopyOf, FilesCopies, FilesCopy, FilesToCopy, HeldCopy};
 use crate::findings::{Finding, as_one_list};
 use crate::git::Git;
 use crate::owner::OwnerScope;
@@ -555,7 +555,7 @@ impl OwnerScope {
                 return Ok(ReviewNow::Paused { pause });
             }
         }
-        let commit = copied_for.commit_of(&files.tree)?;
+        let commit = copied_for.commit_of(CopyOf::Files(&files))?;
         let held = HeldCopy::of_a_review(
             copied_for.fresh_copy(runner.state_dir)?,
             &files.as_they_stand,

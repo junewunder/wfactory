@@ -1,3 +1,4 @@
+mod at_git;
 pub(crate) mod clone;
 pub(crate) mod fetched;
 pub(crate) mod judged;
@@ -5,8 +6,8 @@ pub(crate) mod words;
 
 use wf::Hand;
 use wf::guard::{
-    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, LooksAgain, Pattern,
-    WhatRan,
+    Advice, AfterTheCall, Answer, Asked, AtGit, Example, Examples, Found, Guard, LooksAgain,
+    LooksAtGit, Pattern, WhatRan,
 };
 
 use self::judged::{Refuses, is_set_to_force, judged, readings};
@@ -17,6 +18,7 @@ pub fn guard() -> Guard {
         "This forced push could drop commits that someone else pushed.",
         "This push may have overwritten or deleted a branch, and with it commits that someone else pushed.",
         refuses_what_could_drop_commits,
+        |in_git| at_git::judged(in_git, Refuses::WhatCouldDropCommits),
     )
 }
 
@@ -25,10 +27,11 @@ pub fn every_forced_push() -> Guard {
         "This repository allows no forced push.",
         "This push may have overwritten or deleted a branch, and this repository allows no forced push.",
         refuses_every_forced_push,
+        |in_git| at_git::judged(in_git, Refuses::EveryForcedPush),
     )
 }
 
-fn guard_that(reason: &str, happened: &str, looks_again: LooksAgain) -> Guard {
+fn guard_that(reason: &str, happened: &str, looks_again: LooksAgain, at_git: LooksAtGit) -> Guard {
     Guard {
         name: String::from("forced-push"),
         stops: Pattern::Where(may_overwrite_or_delete),
@@ -79,6 +82,10 @@ fn guard_that(reason: &str, happened: &str, looks_again: LooksAgain) -> Guard {
                 "Fetch the branch, merge what it brings and push without force.",
             ),
         })),
+        at_git: Some(AtGit {
+            looks: at_git,
+            refuses_a_person: false,
+        }),
     }
 }
 

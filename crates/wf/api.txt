@@ -117,6 +117,7 @@ enum first_look::ChangedBefore, open
 enum guard::AfterTheCall, open
 enum guard::Answer, open
 enum guard::Example, open
+enum guard::GitAct, open
 enum guard::InThePast, open
 enum guard::Pattern, open
 enum hook::Answer, open
@@ -271,6 +272,8 @@ field Cause::MissingCheckProgram::program: String
 field Cause::Named::0: String
 field Check::MayChange::0: MayChange
 field Check::Run::0: RunCheck
+field CheckTarget::args: fn(&std::path::Path, &str) -> Result<Vec<String>, String>
+field CheckTarget::description: String
 field Checkout::gh: &'a Gh
 field Checkout::root: &'a std::path::Path
 field Checkout::state_dir: &'a std::path::Path
@@ -841,6 +844,8 @@ field guard::Advice::reason: String
 field guard::AfterTheCall::Compares::0: guard::Compares
 field guard::AfterTheCall::Looks::0: guard::LooksAfter
 field guard::AfterTheCall::Tells::0: guard::WhatRan
+field guard::AtGit::looks: guard::LooksAtGit
+field guard::AtGit::refuses_a_person: bool
 field guard::ChangedFile::file: &'a std::path::Path
 field guard::ChangedFile::in_checkout: Option<&'a std::path::Path>
 field guard::CommandLine::arguments_in_order: Vec<String>
@@ -854,14 +859,21 @@ field guard::Followed::has_spoken: bool
 field guard::Followed::is_refused: bool
 field guard::Found::advice: guard::Advice
 field guard::Found::answer: guard::Answer
+field guard::GitAct::Commit::index: Option<std::path::PathBuf>
+field guard::GitAct::Push::refs: Vec<guard::RefSent>
+field guard::GitAct::Push::remote: String
 field guard::Guard::advice: guard::Advice
 field guard::Guard::after_the_call: Option<guard::AfterTheCall>
 field guard::Guard::answer: guard::Answer
+field guard::Guard::at_git: Option<guard::AtGit>
 field guard::Guard::examples: guard::Examples
 field guard::Guard::follows_commands: Option<guard::FollowsCommands>
 field guard::Guard::looks_again: Option<guard::LooksAgain>
 field guard::Guard::name: String
 field guard::Guard::stops: guard::Pattern
+field guard::InGit::act: guard::GitAct
+field guard::InGit::answer_by: Option<std::time::Instant>
+field guard::InGit::folder: std::path::PathBuf
 field guard::KeptRefusals::file: std::path::PathBuf
 field guard::KeptRefusals::session: String
 field guard::Pack::guards: Vec<guard::Guard>
@@ -870,6 +882,10 @@ field guard::Pattern::Edits::0: Vec<String>
 field guard::Pattern::Runs::0: Vec<guard::CommandLine>
 field guard::Pattern::Where::0: fn(&guard::Asked<'_>) -> bool
 field guard::Pattern::Writes::0: Vec<String>
+field guard::RefSent::local: Option<String>
+field guard::RefSent::local_name: String
+field guard::RefSent::remote: Option<String>
+field guard::RefSent::remote_name: String
 field guard::WhatRan::happened: String
 field guard::WhatRan::next_time: String
 field guard::WhatRan::undo: String
@@ -907,6 +923,7 @@ field hook::Moment::BeforeTool::0: hook::Call
 field hook::Moment::PromptSent::prompt: String
 field hook::Moment::SessionStarts::0: hook::StartedBy
 field hook::Moment::Stops::held_before: bool
+field hook::Moment::Stops::still_running: Option<Vec<String>>
 field hook::Step::attempt: u32
 field hook::Step::effect: i64
 field hook::Step::unit: UnitId
@@ -1118,6 +1135,11 @@ field lane::error::Error::BuildUnread::0: os::build::BuildUnread
 field lane::error::Error::BuildUsesItself::cycle: String
 field lane::error::Error::Cache::0: CacheError
 field lane::error::Error::CannotFence::why: String
+field lane::error::Error::CheckTakesNoTarget::name: String
+field lane::error::Error::CheckTargetIsTheWhole::name: String
+field lane::error::Error::CheckTargetIsTheWhole::target: String
+field lane::error::Error::CheckTargetRefused::name: String
+field lane::error::Error::CheckTargetRefused::why: String
 field lane::error::Error::ClaimHoldIllegal::0: machines::Illegal
 field lane::error::Error::Corrupt::column: &'static str
 field lane::error::Error::Corrupt::effect: i64
@@ -2503,6 +2525,8 @@ fn Factory::stack_lander_waits_for_company(self, jiff::SignedDuration) -> Factor
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
+fn Factory::tells_a_session_of_a_failure_a_pipe_hid(self) -> Factory, in impl Factory
+fn Factory::tells_a_session_what_it_left_unchecked(self) -> Factory, in impl Factory
 fn Factory::tells_a_session_what_it_still_holds(self) -> Factory, in impl Factory
 fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
@@ -2664,6 +2688,8 @@ fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
 fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
 fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
+fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
 fn Plan::file(self, &std::path::Path) -> std::path::PathBuf, in impl Plan
@@ -2991,6 +3017,7 @@ fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
 fn guard::Followed::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl guard::Followed<'_>
 fn guard::Guard::matches_example(&self, &guard::Example) -> anyhow::Result<bool>, in impl guard::Guard
 fn guard::Guard::on_a_past_call(&self, &hook::Event, &guard::CheckoutsThen) -> anyhow::Result<guard::InThePast>, in impl guard::Guard
+fn guard::RefSent::each_in(&str) -> anyhow::Result<Vec<guard::RefSent>>, in impl guard::RefSent
 fn guard::faults(&[guard::Guard]) -> Vec<String>
 fn guard::forget_refusals(&std::path::Path, impl Fn(&guard::KeptRefusals) -> anyhow::Result<bool>) -> anyhow::Result<()>
 fn guard::kept_refusals(&std::path::Path) -> anyhow::Result<Vec<guard::KeptRefusals>>
@@ -2999,6 +3026,7 @@ fn harness_tools() -> impl Iterator<Item = &'static str>
 fn hook::App::edited_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl hook::App
 fn hook::App::has_a_tool_that_changes_no_file(self, &hook::Call) -> bool, in impl hook::App
 fn hook::App::leaves_its_command_running(self, &hook::Call, &hook::Ended) -> bool, in impl hook::App
+fn hook::App::may_change_files(self, &hook::Call) -> bool, in impl hook::App
 fn hook::App::read_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
 fn hook::App::removed_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl hook::App
 fn hook::App::session_process(self) -> Option<os::process::Process>, in impl hook::App
@@ -3214,6 +3242,7 @@ fn report::shell::Simple::writes_file(&self, Option<&std::path::Path>) -> bool, 
 fn report::shell::SubmitCommand::as_logged(&str) -> Option<report::shell::SubmitCommand>, in impl report::shell::SubmitCommand
 fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, in impl report::shell::SubmitCommand
 fn report::shell::assigned_by(&str) -> Option<(&str, &str)>
+fn report::shell::command_only_reads(&str) -> bool
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
 fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_in_the_past_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
@@ -3228,6 +3257,7 @@ fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) 
 fn report::shell::git::with_home(&[String], Option<&std::path::Path>) -> Vec<String>
 fn report::shell::in_the_checkout_around(&std::path::Path, &str) -> Option<std::path::PathBuf>
 fn report::shell::is_complete(&str) -> bool
+fn report::shell::is_well_known(&str) -> bool
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::only_reads(&str, &[&str]) -> bool
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
@@ -3335,6 +3365,7 @@ impl Clone for Candidate
 impl Clone for CandidateId
 impl Clone for Cause
 impl Clone for Check
+impl Clone for CheckTarget
 impl Clone for CheckVerdict
 impl Clone for Checked
 impl Clone for Checkout
@@ -3481,6 +3512,7 @@ impl Clone for first_look::WorkTree
 impl Clone for guard::Advice
 impl Clone for guard::AfterTheCall
 impl Clone for guard::Answer
+impl Clone for guard::AtGit
 impl Clone for guard::ChangedFile
 impl Clone for guard::CheckoutsThen
 impl Clone for guard::CommandLine
@@ -3488,11 +3520,14 @@ impl Clone for guard::Example
 impl Clone for guard::Examples
 impl Clone for guard::Followed
 impl Clone for guard::Found
+impl Clone for guard::GitAct
 impl Clone for guard::Guard
+impl Clone for guard::InGit
 impl Clone for guard::InThePast
 impl Clone for guard::KeptRefusals
 impl Clone for guard::Pack
 impl Clone for guard::Pattern
+impl Clone for guard::RefSent
 impl Clone for guard::WhatRan
 impl Clone for hook::Answer
 impl Clone for hook::App
@@ -3806,6 +3841,7 @@ impl Copy for UnitState
 impl Copy for WordsFrom
 impl Copy for first_look::ChangedBefore
 impl Copy for guard::Answer
+impl Copy for guard::AtGit
 impl Copy for guard::ChangedFile
 impl Copy for guard::Followed
 impl Copy for guard::InThePast
@@ -3937,6 +3973,7 @@ impl Eq for Candidate
 impl Eq for CandidateId
 impl Eq for Cause
 impl Eq for Check
+impl Eq for CheckTarget
 impl Eq for CheckVerdict
 impl Eq for Checked
 impl Eq for ChecksAt
@@ -4076,8 +4113,11 @@ impl Eq for guard::CommandLine
 impl Eq for guard::Example
 impl Eq for guard::Examples
 impl Eq for guard::Found
+impl Eq for guard::GitAct
+impl Eq for guard::InGit
 impl Eq for guard::InThePast
 impl Eq for guard::KeptRefusals
+impl Eq for guard::RefSent
 impl Eq for guard::WhatRan
 impl Eq for hook::Answer
 impl Eq for hook::App
@@ -4415,6 +4455,7 @@ impl PartialEq for Candidate
 impl PartialEq for CandidateId
 impl PartialEq for Cause
 impl PartialEq for Check
+impl PartialEq for CheckTarget
 impl PartialEq for CheckVerdict
 impl PartialEq for Checked
 impl PartialEq for ChecksAt
@@ -4555,8 +4596,11 @@ impl PartialEq for guard::CommandLine
 impl PartialEq for guard::Example
 impl PartialEq for guard::Examples
 impl PartialEq for guard::Found
+impl PartialEq for guard::GitAct
+impl PartialEq for guard::InGit
 impl PartialEq for guard::InThePast
 impl PartialEq for guard::KeptRefusals
+impl PartialEq for guard::RefSent
 impl PartialEq for guard::WhatRan
 impl PartialEq for hook::Answer
 impl PartialEq for hook::App
@@ -5194,6 +5238,7 @@ impl std::fmt::Debug for Candidate
 impl std::fmt::Debug for CandidateId
 impl std::fmt::Debug for Cause
 impl std::fmt::Debug for Check
+impl std::fmt::Debug for CheckTarget
 impl std::fmt::Debug for CheckVerdict
 impl std::fmt::Debug for Checked
 impl std::fmt::Debug for Checkout
@@ -5343,6 +5388,7 @@ impl std::fmt::Debug for first_look::WorkTree
 impl std::fmt::Debug for guard::Advice
 impl std::fmt::Debug for guard::AfterTheCall
 impl std::fmt::Debug for guard::Answer
+impl std::fmt::Debug for guard::AtGit
 impl std::fmt::Debug for guard::ChangedFile
 impl std::fmt::Debug for guard::CheckoutsThen
 impl std::fmt::Debug for guard::CommandLine
@@ -5350,11 +5396,14 @@ impl std::fmt::Debug for guard::Example
 impl std::fmt::Debug for guard::Examples
 impl std::fmt::Debug for guard::Followed
 impl std::fmt::Debug for guard::Found
+impl std::fmt::Debug for guard::GitAct
 impl std::fmt::Debug for guard::Guard
+impl std::fmt::Debug for guard::InGit
 impl std::fmt::Debug for guard::InThePast
 impl std::fmt::Debug for guard::KeptRefusals
 impl std::fmt::Debug for guard::Pack
 impl std::fmt::Debug for guard::Pattern
+impl std::fmt::Debug for guard::RefSent
 impl std::fmt::Debug for guard::WhatRan
 impl std::fmt::Debug for hook::Answer
 impl std::fmt::Debug for hook::App
@@ -5829,6 +5878,7 @@ struct BuiltEntry, open
 struct Cache
 struct Candidate
 struct CandidateId, open
+struct CheckTarget, open
 struct Checked
 struct Checkout<'a>, open
 struct ChecksAt, open
@@ -5945,6 +5995,7 @@ struct executable::ExecutableUnknown, open
 struct first_look::WorkTree, open
 struct guard::Advice, open
 struct guard::Asked<'a>
+struct guard::AtGit, open
 struct guard::ChangedFile<'a>, open
 struct guard::CheckoutsThen
 struct guard::CommandLine, open
@@ -5952,8 +6003,10 @@ struct guard::Examples, open
 struct guard::Followed<'a>, open
 struct guard::Found, open
 struct guard::Guard, open
+struct guard::InGit, open
 struct guard::KeptRefusals, open
 struct guard::Pack, open
+struct guard::RefSent, open
 struct guard::WhatRan, open
 struct hook::Call, open
 struct hook::Event, open
@@ -6208,6 +6261,7 @@ type guard::Compares = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Op
 type guard::FollowsCommands = fn(&guard::Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<guard::ToLog>>
 type guard::LooksAfter = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::WhatRan>>
 type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Found>>
+type guard::LooksAtGit = fn(&guard::InGit) -> anyhow::Result<Option<guard::Found>>
 type guard::ToLog = Box<dyn FnOnce()>
 type hook::Concerns = fn(&hook::Event, &hook::StateDir) -> bool
 type lane::NamedWorkers = std::collections::BTreeMap<String, std::sync::Arc<dyn Worker + Send + Sync>>, unnamed
@@ -6525,6 +6579,8 @@ variant guard::Answer::RefuseOnce, open
 variant guard::Answer::Warn, open
 variant guard::Example::Edits(), open
 variant guard::Example::Runs(), open
+variant guard::GitAct::Commit {}, open
+variant guard::GitAct::Push {}, open
 variant guard::InThePast::DependsOnTheStateThen, open
 variant guard::InThePast::DependsOnWhichFoldersWereCheckouts, open
 variant guard::InThePast::LetsItThrough, open
@@ -6618,6 +6674,9 @@ variant lane::error::Error::BuildUnread()
 variant lane::error::Error::BuildUsesItself {}
 variant lane::error::Error::Cache()
 variant lane::error::Error::CannotFence {}
+variant lane::error::Error::CheckTakesNoTarget {}
+variant lane::error::Error::CheckTargetIsTheWhole {}
+variant lane::error::Error::CheckTargetRefused {}
 variant lane::error::Error::ClaimHoldIllegal()
 variant lane::error::Error::ClaimsAlreadyHeld
 variant lane::error::Error::Corrupt {}

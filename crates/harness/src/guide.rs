@@ -13,7 +13,7 @@ use crate::{offered, second_arm};
 
 pub const OBSERVED: &str = "guides-and-their-text-called-for";
 pub const OWN_CUE: &str =
-    "at its own cue: the first edit under its paths, or its words in the issue";
+    "at its own cue: the first edit, read or command it is about, or its words in the issue";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,10 +72,24 @@ pub struct Offer {
     pub text: String,
 }
 
-const FILES: &[(&str, &str)] = &[(
-    "guides/machine-first.md",
-    include_str!("../../../guides/machine-first.md"),
-)];
+const FILES: &[(&str, &str)] = &[
+    (
+        "guides/machine-first.md",
+        include_str!("../../../guides/machine-first.md"),
+    ),
+    (
+        "guides/factory-in-a-test.md",
+        include_str!("../../../guides/factory-in-a-test.md"),
+    ),
+    (
+        "guides/log-schema.md",
+        include_str!("../../../guides/log-schema.md"),
+    ),
+    (
+        "guides/unit-program.md",
+        include_str!("../../../guides/unit-program.md"),
+    ),
+];
 
 static GUIDES: LazyLock<Vec<Guide>> = LazyLock::new(|| {
     FILES

@@ -10,7 +10,7 @@ use crate::check::{Globs, RunCheck};
 use crate::files_here::{files_as_they_stand, git_tree_of};
 use crate::git::Git;
 use crate::owner::OwnerScope;
-use crate::owner_check::{EarlierRun, OwnerChecks, files_of};
+use crate::owner_check::{CheckTarget, EarlierRun, OwnerChecks, files_of};
 use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
 
 pub const PATHS_NAMED_PER_CHECK: usize = 10;
@@ -19,11 +19,16 @@ pub const PATHS_NAMED_PER_CHECK: usize = 10;
 pub struct OwnerCheck {
     pub run: RunCheck,
     covers: Option<Globs>,
+    target: Option<CheckTarget>,
 }
 
 impl From<RunCheck> for OwnerCheck {
     fn from(run: RunCheck) -> OwnerCheck {
-        OwnerCheck { run, covers: None }
+        OwnerCheck {
+            run,
+            covers: None,
+            target: None,
+        }
     }
 }
 
@@ -42,6 +47,17 @@ impl OwnerCheck {
             covers: Some(covers).filter(|covers| !covers.patterns().is_empty()),
             ..self
         })
+    }
+
+    pub fn on_a_target(self, target: CheckTarget) -> OwnerCheck {
+        OwnerCheck {
+            target: Some(target),
+            ..self
+        }
+    }
+
+    pub fn target(&self) -> Option<&CheckTarget> {
+        self.target.as_ref()
     }
 
     pub fn covered_patterns(&self) -> Option<&[String]> {
@@ -186,6 +202,17 @@ impl OwnerScope {
         known: &OwnerChecks,
     ) -> Result<NeededChecks, Error> {
         Ok(self.needed_on_files(store, os, now, repo, known)?.0)
+    }
+
+    pub fn needed_checks_and_tree(
+        &self,
+        store: &mut Store,
+        os: &dyn Os,
+        now: Timestamp,
+        repo: &Repo,
+    ) -> Result<(NeededChecks, String), Error> {
+        let (needed, files) = self.needed_on_files(store, os, now, repo, &OwnerChecks::new())?;
+        Ok((needed, git_tree_of(&files).to_owned()))
     }
 
     pub(crate) fn needed_on_files(

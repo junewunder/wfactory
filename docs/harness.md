@@ -124,12 +124,11 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - a lookup of something the agent cannot get locally → `Factory::tool`;
    - several `gh` calls to learn why a pull request is not merged → `pulls::register` of `crates/pulls`;
    - a command that judges work → a `RunCheck` in the program's gate and in `Ask::may_run`, and `Factory::owner_check` for an owner's session;
-   - reviews of its change → `Factory::offers_reviews`;
    - a heavy command → a `Run` in `Ask::may_start`, and `Factory::owner_job` for an owner's session;
    - a slow command whose result depends only on its inputs → `wf::Cache`, as in `examples/cache-factory`;
    - a mistake sessions repeat → a check whose message names the fix;
    - one kind of command or edit to stop before it runs → `Factory::guard_pack` with a pack of `guards::packs`, or `Factory::guard` for one of the repo's own;
-   - what a session must know when it changes certain files → a guide, with `guides::register` of `crates/guides`;
+   - what a session must know when it changes or reads certain files, or runs a certain command → a guide, with `guides::register` of `crates/guides`;
    - something to tell at a set moment in every session → `Factory::on_hook`, as in `examples/hook-factory`, or `Factory::start_line`;
    - which files each session changed, and what one did that nobody remembers → `crates/together` and `crates/recaps`;
    - what units cost and what sessions stumble over → `crates/cost` and `crates/mining`, as in `examples/toy`;

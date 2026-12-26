@@ -12,7 +12,7 @@ use super::fetched::{Fetch, Renewed};
 use super::words::PushWords;
 
 const GIT: &str = "git";
-const TAGS: &str = "refs/tags/";
+pub const TAGS: &str = "refs/tags/";
 const LAST_FETCHED: &str = "FETCH_HEAD";
 const NAMED_AT_MOST: usize = 10;
 const PLAINLY: &str = "Give git the checkout, the remote and the branch in plain words, as in `git -C CHECKOUT push origin BRANCH`, since this call's text does not say what it would overwrite.";
@@ -185,7 +185,7 @@ fn mirrors(remote: &str) -> Advice {
     }
 }
 
-fn deletes_the_default(branch: &str, remote: &str) -> Advice {
+pub fn deletes_the_default(branch: &str, remote: &str) -> Advice {
     Advice {
         reason: format!("This push would delete {branch}, the default branch of {remote}."),
         instead: String::from(

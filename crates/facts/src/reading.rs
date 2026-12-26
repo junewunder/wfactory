@@ -47,7 +47,7 @@ pub(crate) fn edits(tool: &str, command: Option<&str>, directory: Option<&Path>)
 
 fn check_asked_for(tool: &str, input: &Value) -> Option<Awaited> {
     (tool == lane::served_name(lane::RUN_CHECK_TOOL)).then(|| Awaited::Check {
-        name: input["check"].as_str().unwrap_or_default().to_owned(),
+        name: lane::check_asked_for(input),
         directory: input["directory"].as_str().map(PathBuf::from),
     })
 }

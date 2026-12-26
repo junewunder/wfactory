@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
 use crate::excerpt::Excerpt;
-use crate::{Failure, Format, Found, Place, Shown};
+use crate::{Failure, Format, Found, FoundIn, Named, Place, Shown};
 
 const AFTER_THE_NAME: [&str; 3] = [" - should panic", " - compile fail", " - compile"];
 const RUNNING_LONG: &str = " has been running for over ";
 const LIST_OF_FAILURES: &str = "failures:";
+const BUILD_HASH_CHARS: usize = 16;
 const LIST_OF_SUCCESSES: &str = "successes:";
 const NOT_FROM_THE_PANIC: [&str; 3] = [
     "note: run with `RUST_BACKTRACE",
@@ -23,6 +24,11 @@ pub struct CargoTest {
     printed_by_passing_tests: Vec<std::ops::RangeInclusive<usize>>,
     started_and_not_finished: Vec<String>,
     ran: u64,
+    failed_without_a_name: u64,
+    passed: Vec<Named>,
+    ignored: Vec<Named>,
+    binaries_run: Vec<String>,
+    ran_every_test: Vec<String>,
 }
 
 #[derive(Default)]
@@ -31,7 +37,9 @@ struct Binary {
     title: Option<String>,
     lists_tests: bool,
     finished: u64,
+    ignored: u64,
     failed: Vec<String>,
+    named_as_failed: HashSet<String>,
     begun_on_an_open_line: Option<String>,
     running_long: Vec<String>,
     panics: Vec<Panic>,
@@ -60,6 +68,7 @@ struct Listed {
 
 struct Failed {
     binary: String,
+    found_in: FoundIn,
     name: String,
     on: Vec<std::ops::RangeInclusive<usize>>,
     said: Option<Said>,
@@ -322,19 +331,29 @@ fn lists_tests(line: &str) -> bool {
 
 struct Totals {
     ran: u64,
+    ignored: Option<u64>,
+    filtered_out: Option<u64>,
+    tests_failed: u64,
     failed: bool,
 }
 
 fn totals(line: &str) -> Option<Totals> {
     let (verdict, counts) = line.strip_prefix("test result: ")?.split_once(". ")?;
-    let ran = counts
-        .split("; ")
-        .filter_map(|count| count.split_once(' '))
-        .filter(|(_, what)| ["passed", "failed", "measured"].contains(what))
-        .filter_map(|(count, _)| count.parse::<u64>().ok())
-        .sum();
+    let count_of = |wanted: &str| {
+        counts
+            .split("; ")
+            .filter_map(|count| count.split_once(' '))
+            .find(|(_, what)| what.trim_end() == wanted)
+            .and_then(|(count, _)| count.parse::<u64>().ok())
+    };
     Some(Totals {
-        ran,
+        ran: ["passed", "failed", "measured"]
+            .into_iter()
+            .filter_map(count_of)
+            .sum(),
+        ignored: count_of("ignored"),
+        filtered_out: count_of("filtered out"),
+        tests_failed: count_of("failed").unwrap_or(0),
         failed: verdict == "FAILED",
     })
 }
@@ -377,6 +396,36 @@ fn running_long(line: &str) -> Option<&str> {
     Some(name)
 }
 
+fn without_what_differs_between_builds(title: &str) -> String {
+    let Some((what, program)) = title
+        .strip_suffix(')')
+        .and_then(|title| title.rsplit_once(" ("))
+    else {
+        return title.to_owned();
+    };
+    let file = program.rsplit('/').next().unwrap_or(program);
+    let named = match file.rsplit_once('-') {
+        Some((named, hash)) if is_a_build_hash(hash) => named,
+        _ => file,
+    };
+    format!("{what} ({named})")
+}
+
+fn is_a_build_hash(text: &str) -> bool {
+    text.len() == BUILD_HASH_CHARS && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+impl Binary {
+    fn tests_in(&self) -> FoundIn {
+        FoundIn::Test {
+            binary: self
+                .title
+                .as_deref()
+                .map(without_what_differs_between_builds),
+        }
+    }
+}
+
 impl CargoTest {
     fn begin_binary(&mut self, title: Option<&str>) {
         self.end_binary();
@@ -406,8 +455,21 @@ impl CargoTest {
                 failed.said = Some(said);
             }
         }
+        let title = binary
+            .title
+            .as_deref()
+            .map(without_what_differs_between_builds);
+        self.binaries_run.extend(title.clone());
         match totals {
-            Some(totals) => self.ran += totals.ran,
+            Some(totals) => {
+                self.ran += totals.ran;
+                let named = u64::try_from(binary.named_as_failed.len()).unwrap_or(u64::MAX);
+                self.failed_without_a_name += totals.tests_failed.saturating_sub(named);
+                let names_all_it_left_out =
+                    totals.filtered_out == Some(0) && totals.ignored == Some(binary.ignored);
+                self.ran_every_test
+                    .extend(title.filter(|_| names_all_it_left_out));
+            }
             None => {
                 self.ran += binary.finished;
                 self.started_and_not_finished.extend(binary.running_long);
@@ -418,6 +480,7 @@ impl CargoTest {
     }
 
     fn failed(&mut self, name: &str, on: std::ops::RangeInclusive<usize>, said: Option<Said>) {
+        self.binary.named_as_failed.insert(name.to_owned());
         let known = self
             .failed
             .iter_mut()
@@ -434,6 +497,7 @@ impl CargoTest {
             }
             None => self.failed.push(Failed {
                 binary: self.binary.id.clone(),
+                found_in: self.binary.tests_in(),
                 name: name.to_owned(),
                 on: vec![on],
                 said,
@@ -443,13 +507,25 @@ impl CargoTest {
 
     fn finished(&mut self, number: usize, name: &str, verdict: Verdict) {
         self.binary.running_long.retain(|long| long != name);
-        if verdict != Verdict::Ignored {
-            self.binary.finished += 1;
-        }
-        if verdict == Verdict::Failed {
-            self.recognised = true;
-            self.binary.failed.push(name.to_owned());
-            self.failed(name, number..=number, None);
+        let named = Named {
+            name: name.to_owned(),
+            found_in: self.binary.tests_in(),
+        };
+        match verdict {
+            Verdict::Ignored => {
+                self.binary.ignored += 1;
+                self.ignored.push(named);
+            }
+            Verdict::Passed => {
+                self.binary.finished += 1;
+                self.passed.push(named);
+            }
+            Verdict::Failed => {
+                self.binary.finished += 1;
+                self.recognised = true;
+                self.binary.failed.push(name.to_owned());
+                self.failed(name, number..=number, None);
+            }
         }
     }
 
@@ -633,6 +709,7 @@ impl Format for CargoTest {
                     let said = failed.said.unwrap_or_default();
                     Shown {
                         on: failed.on,
+                        found_in: failed.found_in,
                         failure: Failure {
                             name: failed.name,
                             at: said.at,
@@ -643,7 +720,12 @@ impl Format for CargoTest {
                 .collect(),
             printed_by_passing_tests: self.printed_by_passing_tests,
             started_and_not_finished: self.started_and_not_finished,
+            failed_without_a_name: self.failed_without_a_name,
             tests_ran: Some(self.ran),
+            passed: self.passed,
+            ignored: self.ignored,
+            binaries_run: self.binaries_run,
+            ran_every_test: self.ran_every_test,
         })
     }
 }

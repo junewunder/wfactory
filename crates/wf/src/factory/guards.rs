@@ -280,6 +280,16 @@ impl Factory {
                 }
                 Ok(ExitCode::SUCCESS)
             }
+            GuardsCommand::InstallGitHooks(args) => {
+                let install = self.install()?;
+                let here = std::env::current_dir().context("cannot read the current directory")?;
+                out.show(&if args.remove {
+                    install.remove_git_hooks(&here)?
+                } else {
+                    install.write_git_hooks(&here)?
+                })?;
+                Ok(ExitCode::SUCCESS)
+            }
         }
     }
 

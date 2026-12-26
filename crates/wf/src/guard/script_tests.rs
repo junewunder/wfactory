@@ -123,6 +123,7 @@ fn no_forced_push() -> Guard {
         looks_again: None,
         follows_commands: None,
         after_the_call: None,
+        at_git: None,
     }
 }
 

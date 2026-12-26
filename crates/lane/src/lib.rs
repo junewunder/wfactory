@@ -38,6 +38,7 @@ mod entries;
 mod env_files;
 mod error;
 mod failed_at;
+mod failed_before;
 mod failed_check_steps;
 mod failing_keepers;
 mod fence;
@@ -221,7 +222,7 @@ pub use crate::check_again::{
     CHECK_PAUSE_STEP, DEFAULT_CHECKS_RUN_AGAIN, FIRST_CHECK_PAUSE, LONGEST_CHECK_PAUSE,
     check_pause_after, no_verdict_in,
 };
-pub use crate::check_answer::CheckAnswer;
+pub use crate::check_answer::{CheckAnswer, check_asked_for};
 pub use crate::checks_ran::{CheckRan, RanAs, checks_ran};
 pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,
@@ -251,6 +252,9 @@ pub use crate::entries::{
 pub use crate::env_files::secrets_near;
 pub use crate::error::Error;
 pub use crate::failed_at::{FailedAt, failed_at};
+pub use crate::failed_before::{
+    BeforeAsk, BeforeRun, BeforeTheChange, FailedBefore, NotRead, Unread,
+};
 pub use crate::failed_check_steps::{FailedCheckStep, failed_check_steps};
 pub use crate::failing_keepers::{
     FailingKeeper, KEEPER_RESTARTS_THAT_SHOW_A_FAILURE, KEEPER_RUNS_WELL_AFTER, failing_keepers,
@@ -271,7 +275,7 @@ pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
 };
-pub use crate::git::{AUTHOR, GIT_PROTOCOLS_ENV, Git, ToolError, held_by_another_git};
+pub use crate::git::{AUTHOR, GIT_PROTOCOLS_ENV, Git, ToolError, WFS_OWN_GIT, held_by_another_git};
 pub use crate::github::{
     Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
     REFUSALS_FORGOTTEN_AFTER, Refused, github_file, read_github, refused_for_rate_limit,
@@ -335,8 +339,8 @@ pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
 pub use crate::owner::{OwnerJobTag, OwnerScope};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
-    ALL_NEEDED, AllNeededAsk, AllNeededRun, EarlierRun, NeededWait, OwnerCheckRun, OwnerChecks,
-    RunNotCounted,
+    ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, NeededWait, OwnerCheckRun,
+    OwnerChecks, RunNotCounted,
 };
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
@@ -441,11 +445,12 @@ pub use crate::taken_by::{
 };
 pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
-    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, HAND_OVER_TOOL,
-    JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL,
-    READ_INPUTS_TOOL, RESTARTED, REVIEW_TOOL, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED,
-    SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
-    VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
+    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, FAILED_BEFORE_TOOL,
+    GITHUB_READ_TOOL, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
+    PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, REVIEW_TOOL, RUN_CHECK_TOOL, RunAsk,
+    SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope,
+    TOOLS_SERVER, Unanswered, VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit,
+    served_name, session_scope,
 };
 pub use crate::tree_asked::TreeAsked;
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};

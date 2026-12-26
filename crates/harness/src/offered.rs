@@ -70,6 +70,7 @@ pub fn guard() -> Guard {
         looks_again: Some(what_the_session_was_offered),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Looks(says_what_was_offered)),
+        at_git: None,
     }
 }
 

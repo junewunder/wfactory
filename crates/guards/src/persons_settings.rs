@@ -89,6 +89,7 @@ pub fn guard() -> Guard {
             ),
             next_time: String::from(ASK_FIRST),
         })),
+        at_git: None,
     }
 }
 

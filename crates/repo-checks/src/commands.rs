@@ -83,6 +83,8 @@ const NAME_A_BUILD: &[&str] = &[
     "variant",
 ];
 const DEEPEST: usize = 6;
+const ONLY_TELL: &[&str] = &["--help", "--version"];
+const LISTS_ITS_TESTS: &str = "--list";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Where {
@@ -125,6 +127,47 @@ pub fn read(texts: &[String], directory: &str, known: &dyn Known) -> Reading {
         reader.text(text, Some(directory), 0);
     }
     reader.reading
+}
+
+struct WhateverSaysItChecks;
+
+impl Known for WhateverSaysItChecks {
+    fn has(&self, call: &Call) -> bool {
+        call.runner != Runner::Cargo && call.name.as_deref().is_some_and(names::says_it_checks)
+    }
+
+    fn takes_arguments(&self, _: &Call) -> bool {
+        true
+    }
+}
+
+pub fn kind_of_check_run_by(words: &[String]) -> Option<Kind> {
+    let its_own = || words.iter().take_while(|word| *word != "--");
+    let only_tells = its_own().any(|word| ONLY_TELL.contains(&word.as_str()))
+        || words.iter().any(|word| word == LISTS_ITS_TESTS);
+    if only_tells {
+        return None;
+    }
+    let mut reader = Reader {
+        known: &WhateverSaysItChecks,
+        reading: Reading::default(),
+        is_a_dry_run: false,
+    };
+    reader.command(words, Some(paths::TOP), 0);
+    let Reading {
+        kinds, acts, calls, ..
+    } = reader.reading;
+    if !acts.is_empty() {
+        return None;
+    }
+    let by_name = |call: &Call| {
+        let said = call.name.as_deref().and_then(names::kind);
+        said.map_or(Kind::CannotTell, |(kind, _)| kind)
+    };
+    kinds
+        .first()
+        .map(|(kind, _)| *kind)
+        .or_else(|| calls.iter().find(|call| !call.is_a_dry_run).map(by_name))
 }
 
 struct Reader<'a> {
@@ -686,6 +729,40 @@ impl Reader<'_> {
             if let Some((kind, _)) = names::kind(stem) {
                 self.reading.kinds.push((kind, file.to_owned()));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kind_of_check_run_by;
+    use crate::Kind;
+
+    #[test]
+    fn a_command_is_a_check_by_its_program_or_by_the_script_it_names() {
+        let table = [
+            ("cargo test -p a", Some(Kind::Tests)),
+            ("cargo +nightly clippy --workspace", Some(Kind::Lint)),
+            ("uv run pytest -q", Some(Kind::Tests)),
+            ("npx tsc --noEmit", Some(Kind::Types)),
+            ("npm test", Some(Kind::Tests)),
+            ("pnpm run lint", Some(Kind::Lint)),
+            ("make check", Some(Kind::CannotTell)),
+            ("sh scripts/test.sh", Some(Kind::Tests)),
+            ("cargo test -- --list", None),
+            ("cargo test --help", None),
+            ("make -n check", None),
+            ("make install", None),
+            ("npm run start", None),
+            ("grep FAILED test.log", None),
+            ("cat test.log", None),
+            ("tail -5 check.log", None),
+            ("git log test", None),
+            ("cargo publish", None),
+        ];
+        for (text, kind) in table {
+            let words: Vec<String> = text.split(' ').map(str::to_owned).collect();
+            assert_eq!(kind_of_check_run_by(&words), kind, "{text}");
         }
     }
 }

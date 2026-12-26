@@ -1,6 +1,6 @@
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-use lane::{FilesCopies, OwnerChecks, OwnerScope, SessionScope, Unanswered};
+use lane::{FilesCopies, OwnerChecks, OwnerScope, ReviewReader, SessionScope, Unanswered};
 use os::Os;
 use tracker::ServerWas;
 
@@ -74,16 +74,27 @@ impl Server<'_> {
         }
     }
 
+    pub(crate) fn reading_reviews<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self, Option<&ReviewReader<'_>>) -> T,
+    ) -> T {
+        let reviewing = self.reviewing.take();
+        let reader = reviewing.as_ref().map(Reviewing::reader);
+        let ended = run(self, reader.as_ref());
+        self.reviewing = reviewing;
+        ended
+    }
+
     pub fn remove_copies_left(&mut self) {
         if let Served::Owner(owner) = &self.session {
             self.copies = FilesCopies::new();
             let scope = owner.scope.clone();
-            let reviewing = self.reviewing.take();
-            let reader = reviewing.as_ref().map(Reviewing::reader);
-            if let Err(error) = scope.remove_copies_left(&mut self.runner(), reader.as_ref()) {
+            let removed = self.reading_reviews(|server, reader| {
+                scope.remove_copies_left(&mut server.runner(), reader)
+            });
+            if let Err(error) = removed {
                 tracing::warn!(name: "mcp.copies_not_removed", error = %error, "mcp.copies_not_removed");
             }
-            self.reviewing = reviewing;
         }
     }
 

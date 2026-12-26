@@ -12,11 +12,18 @@ use wf::{FailedHere, Hand};
 
 use crate::ask;
 use crate::checkout;
-use crate::cues::{self, By, Called, failed, finished};
+use crate::cues::{
+    self, By, Called, Distance, Told, commands, failed, finished, paths, reads, words as said,
+};
+use crate::document::words;
+use crate::guide::Guide;
+use crate::limits::{Limits, Room, file_to_read, named};
 use crate::nested;
 
 pub const DELIVERED: &str = "guide.delivered";
+pub const HELD_BACK: &str = "guide.held_back";
 const COMPACTED: &str = "guide.context_compacted";
+const QUESTION: &str = "question";
 const LOCK: &str = "guides.lock";
 const NOT_HANDED_IN: &str = "Your work is not handed in yet: this is said once, before it is. Do what applies, or nothing if nothing does, then submit again.";
 
@@ -33,6 +40,7 @@ pub enum Given {
 
 pub trait ForUnits {
     const GIVES_INSTRUCTIONS: bool = false;
+    const LIMITS: Limits = Limits::USUAL;
 
     fn given_in(step: &Step, hand: &Hand<'_, ()>) -> anyhow::Result<Given>;
 }
@@ -49,6 +57,7 @@ pub struct WithInstructions<U>(PhantomData<U>);
 
 impl<U: ForUnits> ForUnits for WithInstructions<U> {
     const GIVES_INSTRUCTIONS: bool = true;
+    const LIMITS: Limits = U::LIMITS;
 
     fn given_in(step: &Step, hand: &Hand<'_, ()>) -> anyhow::Result<Given> {
         U::given_in(step, hand)
@@ -67,6 +76,7 @@ impl Given {
 
 pub fn is_called_for<U: ForUnits>(event: &Event, state_dir: &StateDir) -> bool {
     !event.session.is_empty()
+        && !may_be_called_for_by_a_shell_call(event, state_dir)
         && (is_after_a_compaction(event)
             || cues::may_call(event)
             || (U::GIVES_INSTRUCTIONS && nested::may_call(event))
@@ -100,12 +110,79 @@ pub fn give_after_a_shell_call<U: ForUnits>(
     event: &Event,
     hand: &Hand<'_, ()>,
 ) -> anyhow::Result<Answer> {
+    let mut called = cues::called_for(event)?;
     let changed = together::changed_by_this_call(event, hand)?;
-    let mut called = cues::called_for_by_changes(&changed);
-    if U::GIVES_INSTRUCTIONS {
-        called.extend(nested::called_for_by_changes(event, &changed)?);
+    if let Some(top) = changed.first().map(|changed| &changed.work_tree) {
+        let paths: Vec<&Path> = changed.iter().map(|it| it.path.as_path()).collect();
+        called.extend(called_for_by_changes::<U>(event, top, &paths)?);
     }
-    deliver(event, hand, called)
+    deliver(event, hand, called, U::LIMITS)
+}
+
+pub fn called_for_by_changes<U: ForUnits>(
+    event: &Event,
+    top: &Path,
+    changed: &[&Path],
+) -> anyhow::Result<Vec<Called>> {
+    let mut called = cues::called_for_by_changes(top, changed);
+    if U::GIVES_INSTRUCTIONS {
+        called.extend(nested::called_for_by_changes(event, top, changed)?);
+    }
+    Ok(called)
+}
+
+pub fn called_for_in_an_opened_session<U: ForUnits>(event: &Event) -> anyhow::Result<Vec<Called>> {
+    let mut called = cues::called_for_in_an_opened_session(event)?;
+    if U::GIVES_INSTRUCTIONS {
+        called.extend(nested::called_for(event)?);
+    }
+    Ok(called)
+}
+
+pub struct Chosen {
+    pub whole: Vec<Called>,
+    pub only_named: Vec<Called>,
+}
+
+impl Chosen {
+    pub fn for_a_new_session<U: ForUnits>(called: Vec<Called>) -> Chosen {
+        let new = new_ones_closest_first(called, &mut BTreeSet::new());
+        let room = U::LIMITS.room_for(new.iter().map(|(_, it)| &it.guide), 0);
+        Chosen::of(new, Some(room))
+    }
+
+    fn of(new: Vec<(usize, Called)>, mut room: Option<Room>) -> Chosen {
+        let (mut whole, only_named): (Vec<_>, Vec<_>) =
+            new.into_iter().partition(|(_, Called { guide, .. })| {
+                room.as_mut().is_none_or(|room| room.takes(&guide.body))
+            });
+        whole.sort_by_key(|(place, called)| match called.told {
+            Told::ClosestFirst => (called.told, 0),
+            Told::AfterThoseInTheOrderCalled => (called.told, *place),
+        });
+        let called = |all: Vec<(usize, Called)>| all.into_iter().map(|(_, it)| it).collect();
+        Chosen {
+            whole: called(whole),
+            only_named: called(only_named),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let whole = self.whole.iter().map(|it| it.guide.body.clone());
+        let only_named = self.only_named.iter().map(|it| named(&it.guide));
+        in_one_text(&whole.chain(only_named).collect::<Vec<_>>())
+    }
+}
+
+fn new_ones_closest_first(called: Vec<Called>, had: &mut BTreeSet<Key>) -> Vec<(usize, Called)> {
+    let mut called: Vec<(usize, Called)> = called.into_iter().enumerate().collect();
+    called.sort_by(|(_, one), (_, other)| how_far(one).cmp(&how_far(other)));
+    called.retain(|(_, called)| had.insert(key_of(&called.guide)));
+    called
+}
+
+fn in_one_text(told: &[String]) -> String {
+    told.join("\n\n")
 }
 
 pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
@@ -119,12 +196,14 @@ pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<A
     if U::GIVES_INSTRUCTIONS {
         called.extend(nested::called_for(event)?);
     }
-    Ok(match (deliver(event, hand, called)?, &event.moment) {
-        (Answer::ForAgent(bodies), Moment::BeforeTool(_)) => {
-            Answer::Refusal(format!("{bodies}\n\n{NOT_HANDED_IN}"))
-        }
-        (other, _) => other,
-    })
+    Ok(
+        match (deliver(event, hand, called, U::LIMITS)?, &event.moment) {
+            (Answer::ForAgent(bodies), Moment::BeforeTool(_)) => {
+                Answer::Refusal(format!("{bodies}\n\n{NOT_HANDED_IN}"))
+            }
+            (other, _) => other,
+        },
+    )
 }
 
 fn given_to<U: ForUnits>(step: Option<&Step>, hand: &Hand<'_, ()>) -> anyhow::Result<Given> {
@@ -147,13 +226,13 @@ pub fn explain<U: ForUnits>(
         subagent: None,
         step: failed.step,
     };
-    let bodies = note_new_ones(to, hand, called)?;
-    if bodies.is_empty() {
+    let told = tell_new_ones(to, hand, called, At::Work(U::LIMITS))?;
+    if told.is_empty() {
         return Ok(None);
     }
     wf::wait_until_logged(THE_LOG_IS_WRITTEN_WITHIN);
     drop(lock);
-    Ok(Some(bodies.join("\n\n")))
+    Ok(Some(in_one_text(&told)))
 }
 
 pub fn were_perhaps_asked_for(event: &Event, _: &StateDir) -> bool {
@@ -165,23 +244,49 @@ pub fn note_those_asked_for(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Resul
     let called = returned.map(|guide| Called {
         guide,
         by: By::Question,
+        distance: Distance::default(),
+        told: Told::ClosestFirst,
     });
-    note_until_the_hook_ends(event, hand, called.collect())?;
+    tell_until_the_hook_ends(event, hand, called.collect(), At::AnAnswer)?;
     Ok(Answer::Nothing)
 }
 
-fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::Result<Answer> {
-    let bodies = note_until_the_hook_ends(event, hand, called)?;
-    if bodies.is_empty() {
-        return Ok(Answer::Nothing);
-    }
-    Ok(Answer::ForAgent(bodies.join("\n\n")))
+#[derive(Clone, Copy)]
+enum At {
+    Work(Limits),
+    TheFinish(Limits),
+    AnAnswer,
 }
 
-fn note_until_the_hook_ends(
+impl At {
+    fn is_the_finish(self) -> bool {
+        matches!(self, At::TheFinish(_))
+    }
+}
+
+fn deliver(
     event: &Event,
     hand: &Hand<'_, ()>,
     called: Vec<Called>,
+    limits: Limits,
+) -> anyhow::Result<Answer> {
+    let at = if finished::is_the_moment(event) {
+        At::TheFinish(limits)
+    } else {
+        At::Work(limits)
+    };
+    let told = tell_until_the_hook_ends(event, hand, called, at)?;
+    if told.is_empty() {
+        return Ok(Answer::Nothing);
+    }
+    Ok(Answer::ForAgent(in_one_text(&told)))
+}
+
+fn tell_until_the_hook_ends(
+    event: &Event,
+    hand: &Hand<'_, ()>,
+    called: Vec<Called>,
+    at: At,
 ) -> anyhow::Result<Vec<String>> {
     if called.is_empty() {
         return Ok(Vec::new());
@@ -192,33 +297,52 @@ fn note_until_the_hook_ends(
         subagent: event.subagent.as_deref(),
         step: event.step,
     };
-    let bodies = note_new_ones(to, hand, called)?;
-    if !bodies.is_empty() {
+    let told = tell_new_ones(to, hand, called, at)?;
+    if !told.is_empty() {
         hold_until_the_hook_ends(lock);
     }
-    Ok(bodies)
+    Ok(told)
 }
 
-fn note_new_ones(
+fn tell_new_ones(
     to: Reader<'_>,
     hand: &Hand<'_, ()>,
     called: Vec<Called>,
+    at: At,
 ) -> anyhow::Result<Vec<String>> {
     let step = to.step;
-    let context = Context::of(to, hand.state_dir())?;
-    let mut had = context.delivered(hand.state_dir())?;
-    let keeps_words = lane::forgotten_on_request(hand.state_dir(), context.session).is_none();
-    let mut bodies = Vec::new();
-    for Called { guide, by } in called {
-        if !had.insert((guide.name.clone(), guide.from.clone())) {
-            continue;
+    let state_dir = hand.state_dir();
+    let context = Context::of(to, state_dir)?;
+    let Delivered {
+        mut guides,
+        words: words_before,
+    } = context.delivered(state_dir)?;
+    let mut called = new_ones_closest_first(called, &mut guides);
+    if called.is_empty() {
+        return Ok(Vec::new());
+    }
+    let named_before = context.named(state_dir, at)?;
+    if at.is_the_finish() {
+        called.retain(|(_, called)| !named_before.contains(&key_of(&called.guide)));
+    }
+    let room = match at {
+        At::Work(limits) | At::TheFinish(limits) => {
+            Some(limits.room_for(called.iter().map(|(_, it)| &it.guide), words_before))
         }
-        let (path, words, failed) = match by {
-            By::Path(path) => (Some(path.display().to_string()), None, None),
-            By::Words(words) => (None, Some(words), None),
-            By::Failure(name) => (None, None, Some(name)),
-            By::Question => (None, None, None),
-        };
+        At::AnAnswer => None,
+    };
+    let Chosen { whole, only_named } = Chosen::of(called, room);
+    let keeps_words = lane::forgotten_on_request(state_dir, context.session).is_none();
+    let mut told = Vec::new();
+    for Called { guide, by, .. } in whole {
+        let cue = by.kind();
+        let Logged {
+            path,
+            words: said,
+            command,
+            read,
+            failed,
+        } = by.logged(keeps_words);
         tracing::info!(
             name: DELIVERED,
             unit = step.map(|step| step.unit.0),
@@ -229,14 +353,106 @@ fn note_new_ones(
             compactions = (context.compactions > 0).then_some(context.compactions),
             guide = guide.name,
             from = guide.from,
-            path = path.filter(|_| keeps_words),
-            words = words.filter(|_| keeps_words),
+            cue,
+            path,
+            words = said,
+            command,
+            read,
             failed,
+            body_words = words(&guide.body),
             "guide.delivered"
         );
-        bodies.push(guide.body);
+        told.push(guide.body);
     }
-    Ok(bodies)
+    for Called { guide, by, .. } in only_named {
+        if named_before.contains(&key_of(&guide)) {
+            continue;
+        }
+        let cue = by.kind();
+        let Logged {
+            path,
+            words: said,
+            command,
+            read,
+            failed,
+        } = by.logged(keeps_words);
+        tracing::info!(
+            name: HELD_BACK,
+            unit = step.map(|step| step.unit.0),
+            attempt = step.map(|step| step.attempt),
+            effect = step.map(|step| step.effect),
+            session = context.session,
+            subagent = context.subagent,
+            compactions = (context.compactions > 0).then_some(context.compactions),
+            guide = guide.name,
+            from = guide.from,
+            cue,
+            path,
+            words = said,
+            command,
+            read,
+            failed,
+            body_words = words(&guide.body),
+            file = %file_to_read(&guide).display(),
+            at_the_finish = at.is_the_finish(),
+            "guide.held_back"
+        );
+        told.push(named(&guide));
+    }
+    Ok(told)
+}
+
+fn how_far(called: &Called) -> (Distance, &Path, Option<&str>) {
+    let guide = &called.guide;
+    (called.distance, guide.file(), guide.from.as_deref())
+}
+
+type Key = (String, Option<String>);
+
+fn key_of(guide: &Guide) -> Key {
+    (guide.name.clone(), guide.from.clone())
+}
+
+#[derive(Default)]
+struct Logged {
+    path: Option<String>,
+    words: Option<String>,
+    command: Option<String>,
+    read: Option<String>,
+    failed: Option<String>,
+}
+
+impl By {
+    fn kind(&self) -> &'static str {
+        match self {
+            By::Path(_) => paths::KIND.key,
+            By::Finish(_) => finished::KEY,
+            By::Words(_) => said::KIND.key,
+            By::Command(_) => commands::KIND.key,
+            By::Read(_) => reads::KIND.key,
+            By::Failure(_) => failed::KEY,
+            By::Question => QUESTION,
+        }
+    }
+
+    fn logged(self, keeps_words: bool) -> Logged {
+        let mut cue = Logged::default();
+        match self {
+            By::Path(path) | By::Finish(path) => cue.path = Some(path.display().to_string()),
+            By::Words(words) => cue.words = Some(words),
+            By::Command(command) => cue.command = Some(command),
+            By::Read(read) => cue.read = Some(read.display().to_string()),
+            By::Failure(name) => cue.failed = Some(name),
+            By::Question => {}
+        }
+        Logged {
+            path: cue.path.filter(|_| keeps_words),
+            words: cue.words.filter(|_| keeps_words),
+            command: cue.command.filter(|_| keeps_words),
+            read: cue.read.filter(|_| keeps_words),
+            failed: cue.failed,
+        }
+    }
 }
 
 fn note_the_compaction(event: &Event, state_dir: &Path) -> anyhow::Result<Answer> {
@@ -304,15 +520,45 @@ impl<'e> Context<'e> {
         row.fields["session"] == self.session && row.fields["subagent"].as_str() == self.subagent
     }
 
-    fn delivered(&self, state_dir: &Path) -> anyhow::Result<BTreeSet<(String, Option<String>)>> {
-        let text = |row: &EventRow, name: &str| row.fields[name].as_str().map(str::to_owned);
-        Ok(logged(state_dir, DELIVERED)?
+    fn delivered(&self, state_dir: &Path) -> anyhow::Result<Delivered> {
+        let rows = self.told(state_dir, DELIVERED)?;
+        let words = rows
             .iter()
-            .filter(|row| self.is_of_the_same_agent(row))
-            .filter(|row| row.fields["compactions"].as_u64().unwrap_or(0) == self.compactions)
-            .filter_map(|row| Some((text(row, "guide")?, text(row, "from"))))
+            .filter_map(|row| row.fields["body_words"].as_u64())
+            .sum::<u64>();
+        Ok(Delivered {
+            guides: rows.iter().filter_map(key_logged_in).collect(),
+            words: usize::try_from(words)?,
+        })
+    }
+
+    fn named(&self, state_dir: &Path, at: At) -> anyhow::Result<BTreeSet<Key>> {
+        Ok(self
+            .told(state_dir, HELD_BACK)?
+            .iter()
+            .filter(|row| row.fields["at_the_finish"] == at.is_the_finish())
+            .filter_map(key_logged_in)
             .collect())
     }
+
+    fn told(&self, state_dir: &Path, name: &str) -> anyhow::Result<Vec<EventRow>> {
+        let mut rows = logged(state_dir, name)?;
+        rows.retain(|row| {
+            self.is_of_the_same_agent(row)
+                && row.fields["compactions"].as_u64().unwrap_or(0) == self.compactions
+        });
+        Ok(rows)
+    }
+}
+
+struct Delivered {
+    guides: BTreeSet<Key>,
+    words: usize,
+}
+
+fn key_logged_in(row: &EventRow) -> Option<Key> {
+    let text = |name: &str| row.fields[name].as_str().map(str::to_owned);
+    Some((text("guide")?, text("from")))
 }
 
 fn logged(state_dir: &Path, name: &str) -> anyhow::Result<Vec<EventRow>> {

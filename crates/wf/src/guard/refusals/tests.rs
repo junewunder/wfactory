@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::guard::at_git::KindOfAct;
 use crate::hook::{App, Call};
 
 const BY: AllowedBy<'static> = AllowedBy {
@@ -26,7 +27,39 @@ impl World {
     }
 
     fn settles(&self, minute: i64, event: &Event, refused_by: &[&str]) -> Settled {
+        self.settles_doing(minute, event, refused_by, &[])
+    }
+
+    fn settles_doing(
+        &self,
+        minute: i64,
+        event: &Event,
+        refused_by: &[&str],
+        in_git: &[ActIn],
+    ) -> Settled {
+        let will_do_in_git = || in_git.iter().cloned().collect();
+        let asked_by = AskedBy::TheApp {
+            will_do_in_git: &will_do_in_git,
+        };
+        self.settles_as_asked(minute, asked_by, event, refused_by)
+    }
+
+    fn git_passes(&self, minute: i64, act: &ActIn, refused_by: &[&str]) -> bool {
+        let event = runs("s1", json!({"command": "git's own hook"}));
+        let asked_by = AskedBy::Git(act.clone());
+        let settled = self.settles_as_asked(minute, asked_by, &event, refused_by);
+        settled.code.is_none()
+    }
+
+    fn settles_as_asked(
+        &self,
+        minute: i64,
+        asked_by: AskedBy<'_>,
+        event: &Event,
+        refused_by: &[&str],
+    ) -> Settled {
         let call = RefusedCall {
+            asked_by,
             event,
             refused_by: refused_by.iter().map(|name| (*name).to_owned()).collect(),
             words: Some(String::from("fold --wet")),
@@ -166,6 +199,37 @@ fn no_code_is_given_for_a_call_that_would_allow_another() {
     let world = World::new();
     let settled = world.settles(0, &wet("s1"), &["g", crate::guard::ALLOWS_ITSELF]);
     assert_eq!(settled, Settled::default());
+}
+
+#[test]
+fn what_an_allowed_call_does_in_git_passes_one_hook_of_its_kind_in_its_checkout() {
+    let act = |kind, checkout: &str| ActIn::new(kind, Path::new(checkout));
+    let commit = act(KindOfAct::Commit, "/no-repo");
+    let push = act(KindOfAct::Push, "/no-repo");
+    let elsewhere = act(KindOfAct::Commit, "/no-other");
+    let world = World::new();
+    let lets_run = |minute, does: &[ActIn]| {
+        let code = world.code(minute, &wet("s1"), &["g", "h"]);
+        world.allows(minute, &code, Allowance::Once).unwrap();
+        let settled = world.settles_doing(minute, &wet("s1"), &["g", "h"], does);
+        assert_eq!(settled.code, None);
+        code
+    };
+    lets_run(0, &[]);
+    assert!(!world.git_passes(0, &commit, &["g"]));
+
+    let code = lets_run(1, &[commit.clone(), push.clone()]);
+    assert!(!world.git_passes(2, &elsewhere, &["g"]));
+    assert!(!world.git_passes(2, &commit, &["g", "i"]));
+    assert!(!world.passes(2, &wet("s1"), &["g"]));
+    assert!(world.git_passes(2, &commit, &["g", "h"]));
+    assert!(!world.git_passes(2, &commit, &["g"]));
+    assert!(world.refuses_to_allow(3, &code).contains("once"));
+    assert!(world.git_passes(3, &push, &["h"]));
+    assert!(!world.git_passes(3, &push, &["h"]));
+
+    lets_run(20, std::slice::from_ref(&push));
+    assert!(!world.git_passes(30, &push, &["g"]));
 }
 
 #[test]

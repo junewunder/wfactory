@@ -41,6 +41,23 @@ pub struct Surroundings {
 }
 
 impl Surroundings {
+    pub fn of(hand: &Hand<'_, ()>) -> Surroundings {
+        Surroundings {
+            state_dir: hand.state_dir.to_path_buf(),
+            root: hand.root.clone(),
+            gh: hand.gh.clone(),
+            scopes: hand.scopes.clone(),
+            owner_checks: hand.owner_checks.clone(),
+            issue_queues: hand.issue_queues.clone(),
+            owner_jobs: hand.owner_jobs.clone(),
+            default_branch: hand.default_branch.clone(),
+            memory_reserve: hand.memory_reserve,
+            offers: hand.offers.clone(),
+            guards: hand.guards.clone(),
+            answer_by: hand.answer_by,
+        }
+    }
+
     pub fn hand(&self) -> Hand<'_, ()> {
         Hand {
             store: (),
@@ -70,6 +87,16 @@ pub enum Failure {
     StateNotOpened(String),
     Panicked { at: String },
     OverTime,
+}
+
+impl Failure {
+    pub fn why(&self, limit: Duration) -> String {
+        match self {
+            Failure::Error(error) | Failure::StateNotOpened(error) => error.clone(),
+            Failure::Panicked { at } => format!("it panicked at {at}"),
+            Failure::OverTime => format!("it gave no answer within {limit:?}"),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

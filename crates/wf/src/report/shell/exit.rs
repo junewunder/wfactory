@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::reading::{Step, is_named_plainly, ran_in_steps};
+use super::reading::{Place, RanIn, Sight, Step, is_named_plainly, ran_in_steps, walk_with};
 use super::through::ExitOfTheWrapper;
 use super::{Joint, Part, Ran, Scope, Simple, parts, program_of};
 
@@ -59,6 +59,36 @@ pub fn told_by_exit(command: &str, folder: Option<&Path>) -> Vec<ToldByExit> {
     .collect()
 }
 
+const KEEPS_EACH_EXIT: [&str; 3] = ["pipefail", "PIPESTATUS", "pipestatus"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToldByAPipe {
+    pub(crate) ran_in: RanIn,
+    pub(crate) is_held_by_another: bool,
+    pub(crate) exit_given_instead_by: Option<String>,
+}
+
+pub(crate) fn told_by_pipes(command: &str, folder: &Path) -> Vec<ToldByAPipe> {
+    if !command.contains('|') || KEEPS_EACH_EXIT.iter().any(|word| command.contains(word)) {
+        return Vec::new();
+    }
+    walk_with(
+        command,
+        Scope::default(),
+        folder,
+        Sight::of_the_call_alone(),
+    )
+    .found
+    .into_iter()
+    .filter(|found| found.ran_in.place == Place::ThisMachine)
+    .map(|found| ToldByAPipe {
+        is_held_by_another: found.itself_in_step.is_none(),
+        ran_in: found.ran_in,
+        exit_given_instead_by: found.exit_given_instead_by,
+    })
+    .collect()
+}
+
 fn chained_before(before: &[Part]) -> impl Iterator<Item = &Part> {
     before
         .iter()
@@ -108,7 +138,7 @@ impl Simple {
 mod tests {
     use std::path::Path;
 
-    use super::told_by_exit;
+    use super::{told_by_exit, told_by_pipes};
 
     #[derive(Debug, PartialEq, Eq)]
     struct Tells {
@@ -175,6 +205,52 @@ mod tests {
             "cd sub && make check | tee out.txt",
         ] {
             assert_eq!(of_make(command), NOTHING, "{command}");
+        }
+    }
+
+    fn given_instead_of_make(command: &str) -> Vec<Option<String>> {
+        told_by_pipes(command, Path::new("/"))
+            .into_iter()
+            .filter(|told| told.ran_in.ran.program == "make")
+            .map(|told| told.exit_given_instead_by)
+            .collect()
+    }
+
+    #[test]
+    fn the_last_program_of_a_pipe_is_named_for_whatever_runs_before_it() {
+        for command in [
+            "make check | tail -5",
+            "make check |& tee out.txt | tail -5",
+            "cd /tmp && timeout 600 make check 2>&1 | tail -5; ls",
+            "(cd /tmp && make check) 2>&1 | tail -5",
+            "{ make check; ls; } | tail -5",
+            "for n in 1 2; do make check; done | tail -5",
+            "bash -c 'make check' | tail -5",
+            "bash -c 'make check | tail -5'",
+        ] {
+            let given = given_instead_of_make(command);
+            assert_eq!(given, [Some(String::from("tail"))], "{command}");
+        }
+        for command in [
+            "ls | tail -5; make check",
+            "yes | make check",
+            "make check || ls | tail -5",
+            "(ls) | tail -5 && make check",
+            "{ ls; } | tail -5; make check",
+        ] {
+            assert_eq!(given_instead_of_make(command), [None], "{command}");
+        }
+    }
+
+    #[test]
+    fn a_pipe_whose_shell_keeps_each_exit_hides_none() {
+        for command in [
+            "set -o pipefail; make check | tail -5",
+            "bash -euo pipefail -c 'make check | tail -5'",
+            "make check | tail -5; exit ${PIPESTATUS[0]}",
+            "echo 'make check | tail -5'",
+        ] {
+            assert_eq!(given_instead_of_make(command), [], "{command}");
         }
     }
 

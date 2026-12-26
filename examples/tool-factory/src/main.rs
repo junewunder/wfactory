@@ -31,6 +31,7 @@ pub const TELLS_HOLDINGS_ENV: &str = "TOOL_FACTORY_TELLS_HOLDINGS";
 pub const CHECKS_ONLY_ENV: &str = "TOOL_FACTORY_CHECKS_ONLY";
 pub const RUN_TESTS: &str = "run_tests";
 pub const STARTS_NOTHING: &str = "starts_nothing";
+pub const FAILS_SOME: &str = "fails_some";
 pub const PREPARED: &str = "prepared.txt";
 pub const NOTES_ROUNDS: usize = 3;
 
@@ -156,6 +157,7 @@ fn proves_new_tests(factory: Factory) -> Factory {
     factory
         .owner_check(runs(RUN_TESTS, "sh"))
         .owner_check(runs(STARTS_NOTHING, "no-such-program"))
+        .owner_check(shell_check(FAILS_SOME, "sh fails_some.sh"))
         .job_target(JobTarget {
             job: String::from(RUN_TESTS),
             description: String::from("the script that runs the tests"),

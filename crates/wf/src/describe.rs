@@ -113,6 +113,7 @@ pub struct CheckShown {
     pub time_limit: Time,
     pub run_by: Printable,
     pub covers: Option<Vec<Printable>>,
+    pub target: Option<Printable>,
     pub new_tests_target: Option<Printable>,
 }
 
@@ -401,6 +402,10 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 .new_tests_target
                 .as_ref()
                 .map(|target| format!("; new_tests needs a target: {target}"));
+            let may_take = check
+                .target
+                .as_ref()
+                .map(|target| format!("; run_check can take a target: {target}"));
             let covers = check
                 .covers
                 .as_ref()
@@ -410,9 +415,10 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 format!("limit {}", check.time_limit),
                 check.run_by.to_string(),
                 format!(
-                    "{}{}{}",
+                    "{}{}{}{}",
                     check.command,
                     covers.unwrap_or_default(),
+                    may_take.unwrap_or_default(),
                     target.unwrap_or_default()
                 ),
             ]

@@ -439,6 +439,7 @@ fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_
         "count_words",
         "show_file",
         "needed_checks",
+        "failed_before",
         "verified",
         "github_read",
     ];
@@ -1651,7 +1652,7 @@ fn a_check_run_by_name_exits_with_its_verdict_which_checks_and_the_sessions_tool
     );
     assert!(!said.contains("four five six"), "{said}");
     assert!(
-        checks().contains("  has_notes, run with no unit: pass on this commit (job 1)"),
+        checks().contains("  has_notes, run with no unit as sh -c 'cat notes.txt && grep -q two notes.txt': pass on this commit (job 1)"),
         "{}",
         checks()
     );
@@ -1675,11 +1676,16 @@ fn a_check_run_by_name_exits_with_its_verdict_which_checks_and_the_sessions_tool
     assert_eq!(code, Some(1), "{said}");
     assert!(
         said.contains("the check has_notes failed: exit 1.")
-            && said.trim_end().ends_with("only this"),
+            && said.contains(
+                "\nonly this\n\nThe files has_notes failed on are exactly those of commit "
+            )
+            && said.contains(
+                "A file git ignores, or something outside this checkout, still may have."
+            ),
         "{said}"
     );
     assert!(
-        checks().contains("  has_notes, run with no unit: fail on this commit (job 2)"),
+        checks().contains("  has_notes, run with no unit as sh -c 'cat notes.txt && grep -q two notes.txt': fail on this commit (job 2)"),
         "{}",
         checks()
     );

@@ -6,6 +6,7 @@ mod facts;
 mod kept;
 pub mod line;
 mod logged;
+pub mod past;
 mod read;
 mod reading;
 mod sessions;

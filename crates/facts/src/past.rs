@@ -1,22 +1,37 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::BufReader;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use facts::{OpenedTranscripts, Sessions, Threads, What};
 use jiff::Timestamp;
 use logdb::Reader;
 use serde::Serialize;
 use serde_json::{Value, json};
+use wf::first_look::WorkTree;
 use wf::guard::CheckoutsThen;
 use wf::hook::{App, Call, Event, Moment, Step};
 use wf::report::checkout::folders_of;
-use wf::report::{BASH_TOOL, EDIT_TOOLS, LoggedCall, SessionKey, Sources, read_path};
+use wf::report::{self, BASH_TOOL, EDIT_TOOLS, LoggedCall, SessionKey, Sources, read_path};
 use wf::{Hand, UnitId};
 
-use crate::git::{Git, fields, path_of};
+use crate::event::What;
+use crate::kept::Threads;
+use crate::line::Sender;
+use crate::read::read;
+use crate::sessions::{OpenedTranscripts, Sessions};
 
+const EVERY_FILE_EVER_ADDED: [&str; 7] = [
+    "log",
+    "--all",
+    "--no-renames",
+    "--diff-filter=A",
+    "--format=",
+    "--name-only",
+    "-z",
+];
 const APP: App = App::ClaudeCode;
 
 const SESSIONS_OF_JOBS: &str = "
@@ -44,6 +59,7 @@ pub enum End {
 pub enum Of {
     SomeoneOpened,
     ALane,
+    AReviewer,
 }
 
 pub enum Known<'a> {
@@ -65,20 +81,51 @@ pub fn known(event: &Event) -> Option<Known<'_>> {
 pub struct PastCall {
     pub asked_as: Vec<Event>,
     pub end: End,
+    pub was_refused: bool,
     pub at: Option<Timestamp>,
+}
+
+pub struct PastRequest {
+    pub typed: String,
+    pub calls_before: usize,
+    pub at: Timestamp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutShort {
+    Command,
+    Edit,
+    RefusedAnyway,
 }
 
 pub struct PastSession {
     pub id: String,
     pub of: Of,
     pub calls: Vec<PastCall>,
-    pub cut_short: usize,
+    pub requests: Vec<PastRequest>,
+    pub cut_short: Vec<CutShort>,
+    pub broken_lines: u64,
+    pub not_read: Option<anyhow::Error>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct NotRead {
-    pub broken_lines: u64,
-    pub forgotten_sessions: usize,
+impl PastSession {
+    fn new(id: String, of: Of) -> PastSession {
+        PastSession {
+            id,
+            of,
+            calls: Vec::new(),
+            requests: Vec::new(),
+            cut_short: Vec::new(),
+            broken_lines: 0,
+            not_read: None,
+        }
+    }
+
+    fn goes_on_since(&self, since: Timestamp) -> bool {
+        let calls = self.calls.iter().filter_map(|call| call.at);
+        let requests = self.requests.iter().map(|request| request.at);
+        calls.chain(requests).max().is_none_or(|last| last >= since)
+    }
 }
 
 pub struct Logged {
@@ -91,27 +138,27 @@ impl Logged {
         let log = wf::log_path(state_dir);
         let reader = Reader::open(&log, None)
             .with_context(|| format!("cannot read the log at {}", log.display()))?;
-        let sources = wf::report::load(&reader, false, state_dir, None)?;
+        let sources = report::load(&reader, false, state_dir, None)?;
         Ok(Logged { reader, sources })
     }
 }
 
-pub fn each_session(
-    hand: &Hand<'_, ()>,
+pub fn each_session<S>(
+    hand: &Hand<'_, S>,
     logged: &Logged,
-    mut take: impl FnMut(PastSession),
-) -> anyhow::Result<NotRead> {
+    since: Option<Timestamp>,
+    mut take: impl FnMut(PastSession) -> anyhow::Result<()>,
+) -> anyhow::Result<usize> {
     let sessions = Sessions::find(hand, &[])?;
-    let opened = sessions.opened(None)?;
-    let mut not_read = NotRead {
-        broken_lines: 0,
-        forgotten_sessions: sessions.left_out_on_request(),
-    };
-    let mut copied = HashSet::new();
+    let opened = sessions.opened(since)?;
+    let is_asked_for =
+        |session: &PastSession| since.is_none_or(|since| session.goes_on_since(since));
+    let mut copied = Copied::default();
     for found in &opened {
-        let (session, broken_lines) = read(found, &mut copied)?;
-        not_read.broken_lines += broken_lines;
-        take(session);
+        let session = in_transcripts(found, &mut copied);
+        if is_asked_for(&session) {
+            take(session)?;
+        }
     }
     let from_transcripts: HashSet<&str> =
         opened.iter().map(|found| found.session.as_str()).collect();
@@ -119,33 +166,27 @@ pub fn each_session(
         from_transcripts.contains(id) || sessions.forgotten_since(id).is_some()
     })?
     .into_iter()
-    .for_each(take);
-    Ok(not_read)
+    .filter(is_asked_for)
+    .try_for_each(take)?;
+    Ok(sessions.left_out_on_request())
 }
 
-pub fn checkouts_then(hand: &Hand<'_, ()>, logged: &Logged) -> anyhow::Result<CheckoutsThen> {
+pub fn checkouts_then<S>(hand: &Hand<'_, S>, logged: &Logged) -> anyhow::Result<CheckoutsThen> {
     let root = hand.root()?;
-    let added = Git::new(
-        root,
-        &[
-            "log",
-            "--all",
-            "--no-renames",
-            "--diff-filter=A",
-            "--format=",
-            "--name-only",
-            "-z",
-        ],
-    )
-    .bytes()?;
+    let tree = WorkTree::around(root)
+        .with_context(|| format!("{} is in no git checkout", root.display()))?;
+    let added = tree.git(&EVERY_FILE_EVER_ADDED, None, None)?;
     let of_units = logged.sources.workspaces.values().cloned();
     Ok(CheckoutsThen::new(
         listed_today(hand, root)?.into_iter().chain(of_units),
-        fields(&added).map(path_of),
+        added
+            .split(|byte| *byte == 0)
+            .filter(|file| !file.is_empty())
+            .map(|file| PathBuf::from(OsStr::from_bytes(file))),
     ))
 }
 
-fn listed_today(hand: &Hand<'_, ()>, root: &Path) -> anyhow::Result<Vec<PathBuf>> {
+fn listed_today<S>(hand: &Hand<'_, S>, root: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let Some(projects) = lane::default_projects_dir() else {
         return Ok(vec![root.to_path_buf()]);
     };
@@ -159,73 +200,103 @@ fn listed_today(hand: &Hand<'_, ()>, root: &Path) -> anyhow::Result<Vec<PathBuf>
         .collect())
 }
 
-fn read(
-    found: &OpenedTranscripts,
-    copied: &mut HashSet<String>,
-) -> anyhow::Result<(PastSession, u64)> {
-    let mut calls: Vec<PastCall> = Vec::new();
-    let mut broken_lines = 0;
+#[derive(Default)]
+struct Copied {
+    calls: HashSet<String>,
+    requests: HashSet<(Timestamp, String)>,
+}
+
+fn in_transcripts(found: &OpenedTranscripts, copied: &mut Copied) -> PastSession {
+    let mut session = PastSession::new(found.session.clone(), Of::SomeoneOpened);
     for path in found.files() {
-        let cannot_read = || format!("cannot read the transcript {}", path.display());
         let subagent = (path != found.own).then(|| {
             path.file_stem()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default()
         });
-        let mut by_id: HashMap<String, usize> = HashMap::new();
-        let lines = BufReader::new(File::open(path).with_context(cannot_read)?);
-        broken_lines += facts::read(lines, |event| match event.what {
-            What::Call {
-                id,
-                tool,
-                input,
-                cwd,
-            } => {
-                if let Some(id) = &id {
-                    if !copied.insert(id.clone()) {
-                        return;
-                    }
-                    by_id.insert(id.clone(), calls.len());
-                }
-                calls.push(PastCall {
-                    asked_as: vec![Event {
-                        app: APP,
-                        session: found.session.clone(),
-                        subagent: subagent.clone(),
-                        folder: cwd.or(event.folder).unwrap_or_default(),
-                        step: None,
-                        permission_mode: None,
-                        moment: Moment::BeforeTool(Call { id, tool, input }),
-                    }],
-                    end: End::NotRecorded,
-                    at: Some(event.at),
+        match add_transcript(path, subagent.as_deref(), &mut session, copied) {
+            Ok(broken_lines) => session.broken_lines += broken_lines,
+            Err(error) => {
+                let error = error.context(format!("cannot read the transcript {}", path.display()));
+                session.not_read.get_or_insert(error);
+            }
+        }
+    }
+    session
+}
+
+fn add_transcript(
+    path: &Path,
+    subagent: Option<&str>,
+    session: &mut PastSession,
+    copied: &mut Copied,
+) -> anyhow::Result<u64> {
+    let PastSession {
+        id: of_the_session,
+        calls,
+        requests,
+        ..
+    } = session;
+    let mut by_id: HashMap<String, usize> = HashMap::new();
+    let lines = BufReader::new(File::open(path)?);
+    Ok(read(lines, |event| match event.what {
+        What::Message {
+            from: Sender::Person,
+            text,
+        } if subagent.is_none() => {
+            if copied.requests.insert((event.at, text.clone())) {
+                requests.push(PastRequest {
+                    typed: text,
+                    calls_before: calls.len(),
+                    at: event.at,
                 });
             }
-            What::Result {
-                call: Some(call),
-                failed,
-                left_running,
-                ..
-            } => {
-                if let Some(made) = by_id.get(&call).and_then(|at| calls.get_mut(*at)) {
-                    made.end = match (failed, left_running) {
-                        (true, _) => End::Failed,
-                        (false, None) => End::Succeeded,
-                        (false, Some(_)) => End::NotRecorded,
-                    };
+        }
+        What::Call {
+            id,
+            tool,
+            input,
+            cwd,
+        } => {
+            if let Some(id) = &id {
+                if !copied.calls.insert(id.clone()) {
+                    return;
                 }
+                by_id.insert(id.clone(), calls.len());
             }
-            _ => {}
-        })
-        .with_context(cannot_read)?;
-    }
-    let session = PastSession {
-        id: found.session.clone(),
-        of: Of::SomeoneOpened,
-        calls,
-        cut_short: 0,
-    };
-    Ok((session, broken_lines))
+            calls.push(PastCall {
+                asked_as: vec![Event {
+                    app: APP,
+                    session: of_the_session.clone(),
+                    subagent: subagent.map(str::to_owned),
+                    folder: cwd.or(event.folder).unwrap_or_default(),
+                    step: None,
+                    permission_mode: None,
+                    moment: Moment::BeforeTool(Call { id, tool, input }),
+                }],
+                end: End::NotRecorded,
+                was_refused: false,
+                at: Some(event.at),
+            });
+        }
+        What::Result {
+            call: Some(call),
+            failed,
+            refused,
+            left_running,
+            ..
+        } => {
+            if let Some(made) = by_id.get(&call).and_then(|at| calls.get_mut(*at)) {
+                made.was_refused = refused;
+                made.end = match (failed, left_running) {
+                    (true, _) => End::Failed,
+                    (false, None) => End::Succeeded,
+                    (false, Some(_)) => End::NotRecorded,
+                };
+            }
+        }
+        _ => {}
+    })?)
 }
 
 #[derive(Default)]
@@ -274,14 +345,20 @@ fn in_the_log(
             let job = job.map(|job| format!(" job {job}")).unwrap_or_default();
             format!("unit {unit} attempt {attempt}{job}")
         });
-        let session = sessions.entry(id.clone()).or_insert_with(|| PastSession {
-            id: id.clone(),
-            of: Of::ALane,
-            calls: Vec::new(),
-            cut_short: 0,
-        });
+        let session = sessions
+            .entry(id.clone())
+            .or_insert_with(|| PastSession::new(id.clone(), Of::AReviewer));
+        if logged.step == report::Step::Session {
+            session.of = Of::ALane;
+        }
         let Some(calls) = calls_of(logged) else {
-            session.cut_short += 1;
+            session.cut_short.push(if told.refused {
+                CutShort::RefusedAnyway
+            } else if logged.tool == BASH_TOOL {
+                CutShort::Command
+            } else {
+                CutShort::Edit
+            });
             continue;
         };
         let step = u32::try_from(attempt).ok().map(|attempt| Step {
@@ -307,6 +384,7 @@ fn in_the_log(
             } else {
                 End::NotRecorded
             },
+            was_refused: told.refused,
             at: logged
                 .at_micros
                 .and_then(|micros| Timestamp::from_microsecond(micros).ok()),

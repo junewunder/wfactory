@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{App, Call, Ended, Event, Heard, Moment, StartedBy, Step, WayBackToTools};
+use super::{
+    App, Call, Ended, Event, Heard, Moment, StartedBy, Step, WayBackToTools, sent_by_a_program,
+};
 use crate::install::asks::CLAUDE_CODE;
 
 #[derive(Deserialize)]
@@ -40,6 +42,7 @@ enum At {
     Stop {
         #[serde(default)]
         stop_hook_active: bool,
+        background_tasks: Option<Vec<BackgroundTask>>,
     },
     SessionEnd,
 }
@@ -52,6 +55,11 @@ enum Source {
     Compact,
     #[serde(other)]
     New,
+}
+
+#[derive(Deserialize)]
+struct BackgroundTask {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -91,6 +99,12 @@ const SHELL: &str = "Bash";
 const CHANGE_NOTHING_A_COMMAND_DOES: [&str; 2] = ["description", "timeout"];
 const WRITE: &str = "Write";
 const RUNS_ON_WHILE_THE_SESSION_WORKS: &str = "Monitor";
+const NAMES_THE_TASK_IT_LEFT_RUNNING: [&str; 2] = ["backgroundTaskId", "taskId"];
+const ASKS_ABOUT_A_TASK: &str = "TaskOutput";
+const STOPS_A_TASK: [&str; 3] = ["TaskStop", "KillShell", "KillBash"];
+const NAMES_THE_TASK_TO_STOP: [&str; 2] = ["task_id", "shell_id"];
+const TASK_HAS_ENDED: [&str; 4] = ["completed", "failed", "killed", "stopped"];
+const NOTICE_OF_A_TASK: &str = "<task-notification>";
 const CHANGE_NO_FILE: [&str; 20] = [
     "Agent",
     "AskUserQuestion",
@@ -165,6 +179,67 @@ pub fn leaves_its_command_running(call: &Call, ended: &Ended) -> bool {
     }
 }
 
+pub fn printed(answer: &Value) -> Option<String> {
+    if let Some(text) = answer.as_str() {
+        return Some(text.to_owned());
+    }
+    let streams: Vec<&str> = ["stdout", "stderr"]
+        .iter()
+        .filter_map(|stream| answer[stream].as_str())
+        .collect();
+    (!streams.is_empty()).then(|| streams.join("\n"))
+}
+
+pub fn task_left_running(ended: &Ended) -> Option<&str> {
+    let Ended::Answered(answer) = ended else {
+        return None;
+    };
+    NAMES_THE_TASK_IT_LEFT_RUNNING
+        .iter()
+        .find_map(|name| answer[name].as_str())
+}
+
+pub fn tasks_told_ended(moment: &Moment) -> Vec<&str> {
+    match moment {
+        Moment::PromptSent { prompt } if sent_by_a_program(prompt) => prompt
+            .split(NOTICE_OF_A_TASK)
+            .skip(1)
+            .filter_map(ended_by_notice)
+            .collect(),
+        Moment::AfterTool {
+            call,
+            ended: Ended::Answered(answer),
+        } => ended_by_call(call, answer).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn ended_by_notice(notice: &str) -> Option<&str> {
+    let (about, _) = notice.split_once("<summary>").unwrap_or((notice, ""));
+    let told = |start: &str, end: &str| {
+        let (_, rest) = about.split_once(start)?;
+        rest.split_once(end).map(|(inside, _)| inside.trim())
+    };
+    let status = told("<status>", "</status>")?;
+    let task = told("<task-id>", "</task-id>")?;
+    TASK_HAS_ENDED.contains(&status).then_some(task)
+}
+
+fn ended_by_call<'a>(call: &'a Call, answer: &'a Value) -> Option<&'a str> {
+    if STOPS_A_TASK.contains(&call.tool.as_str()) {
+        return NAMES_THE_TASK_TO_STOP
+            .iter()
+            .find_map(|name| call.input[name].as_str());
+    }
+    let task = &answer["task"];
+    let has_ended = task["status"]
+        .as_str()
+        .is_some_and(|status| TASK_HAS_ENDED.contains(&status));
+    (call.tool == ASKS_ABOUT_A_TASK && has_ended)
+        .then(|| task["task_id"].as_str())
+        .flatten()
+}
+
 pub fn only_reads(call: &Call) -> bool {
     ONLY_READ.contains(&call.tool.as_str())
 }
@@ -216,8 +291,13 @@ pub fn event(input: &[u8], step: Option<Step>) -> Option<Event> {
             call: ran.into(),
             ended: Ended::Failed(error),
         },
-        At::Stop { stop_hook_active } => Moment::Stops {
+        At::Stop {
+            stop_hook_active,
+            background_tasks,
+        } => Moment::Stops {
             held_before: stop_hook_active,
+            still_running: background_tasks
+                .map(|tasks| tasks.into_iter().map(|task| task.id).collect()),
         },
         At::SessionEnd => Moment::SessionEnds,
     };
@@ -329,6 +409,43 @@ mod tests {
         assert_eq!(found, CallEnd::NotTold);
     }
 
+    #[test]
+    fn what_a_command_printed_is_read_from_the_answer_of_each_app() {
+        let streams = json!({"stdout": "a", "stderr": "b", "interrupted": false});
+        for (app, answer, printed) in [
+            (App::ClaudeCode, streams, Some("a\nb")),
+            (App::ClaudeCode, json!({"stdout": ""}), Some("")),
+            (App::ClaudeCode, json!({"interrupted": true}), None),
+            (
+                App::Cursor,
+                json!({"exitCode": 0, "stdout": "a"}),
+                Some("a"),
+            ),
+            (
+                App::Codex,
+                json!("Exit code: 0\nWall time: 1s\nOutput:\na\nb"),
+                Some("a\nb"),
+            ),
+            (
+                App::Copilot,
+                json!({"result_type": "success", "text_result_for_llm": "a"}),
+                Some("a"),
+            ),
+            (
+                App::Gemini,
+                json!({"llmContent": "Command: x\nOutput: a\nb"}),
+                Some("Command: x\na\nb"),
+            ),
+        ] {
+            let ended = Ended::Answered(answer.clone());
+            assert_eq!(app.printed(&ended).as_deref(), printed, "{app}: {answer}");
+        }
+        assert_eq!(
+            App::ClaudeCode.printed(&Ended::Failed(String::from("a"))),
+            None
+        );
+    }
+
     fn read(fields: Value) -> Option<Event> {
         let mut input = json!({"session_id": "s1", "cwd": "/repo/sub", "transcript_path": "/t"});
         input
@@ -374,6 +491,69 @@ mod tests {
         assert!(!runs_on(&plain, &answered(json!({"stdout": "done"}))));
         assert!(!runs_on(&plain, &answered(json!("done"))));
         assert!(!runs_on(&asked, &Ended::Failed(String::from("refused"))));
+    }
+
+    #[test]
+    fn a_task_is_told_ended_by_a_notice_a_call_that_stops_it_or_an_answer_about_it() {
+        let after = |tool: &str, input: Value, answer: Value| Moment::AfterTool {
+            call: Call {
+                id: None,
+                tool: tool.to_owned(),
+                input,
+            },
+            ended: Ended::Answered(answer),
+        };
+        let notice = |about: &str| {
+            let text = format!("<task-notification>\n<task-id>b1</task-id>\n{about}");
+            Moment::PromptSent { prompt: text }
+        };
+        let asked = |status: &str| {
+            let answer = json!({"task": {"task_id": "b1", "status": status}});
+            after("TaskOutput", json!({"task_id": "b1"}), answer)
+        };
+        for told in [
+            notice("<status>completed</status>\n<summary>it ended</summary>"),
+            after("TaskStop", json!({"task_id": "b1"}), json!({})),
+            after("KillShell", json!({"shell_id": "b1"}), json!({})),
+            asked("failed"),
+        ] {
+            assert_eq!(tasks_told_ended(&told), ["b1"], "{told:?}");
+        }
+        for told in [
+            notice("<summary>Monitor event: <status>completed</status></summary>"),
+            asked("running"),
+            after("Read", json!({"task_id": "b1"}), json!({})),
+            Moment::PromptSent {
+                prompt: String::from("what is <task-notification><task-id>b1</task-id>?"),
+            },
+        ] {
+            assert_eq!(tasks_told_ended(&told), [""; 0], "{told:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_tells_which_tasks_still_run_only_when_the_app_lists_them() {
+        let stops = |tasks: Value| {
+            let mut fields = json!({"hook_event_name": "Stop"});
+            fields
+                .as_object_mut()
+                .unwrap()
+                .extend(tasks.as_object().unwrap().clone());
+            moment(fields)
+        };
+        let still = |still_running| Moment::Stops {
+            held_before: false,
+            still_running,
+        };
+        assert_eq!(stops(json!({})), still(None));
+        assert_eq!(
+            stops(json!({"background_tasks": []})),
+            still(Some(Vec::new()))
+        );
+        assert_eq!(
+            stops(json!({"background_tasks": [{"id": "b1", "type": "shell"}]})),
+            still(Some(vec![String::from("b1")]))
+        );
     }
 
     #[test]

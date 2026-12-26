@@ -109,12 +109,16 @@ impl Factory {
             time_limit: Time::from(check.time_limit),
             run_by: unprinted.prose(run_by),
             covers: None,
+            target: None,
             new_tests_target: None,
         };
         let owners = self.owner_checks.iter().map(|check| CheckShown {
             covers: check
                 .covered_patterns()
                 .map(|paths| paths.iter().map(|path| unprinted.setting(path)).collect()),
+            target: check
+                .target()
+                .map(|target| unprinted.first_sentence(&target.description)),
             new_tests_target: self
                 .proves_new_tests
                 .then(|| self.target_shown(&check.run.name, unprinted))

@@ -49,7 +49,9 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "case.leaks",
     "check.call_not_ended",
     "check.checkout_tree_unread",
+    "check.compared_with_before",
     "check.kept_for_every_session",
+    "check.not_compared_with_before",
     "check.other_trees_unread",
     "check.tried_by_owner_session",
     "conflict.session_ended",
@@ -622,6 +624,7 @@ const READS_THROUGH_FACTS: &[&str] = &[
 
 const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/facts/src/lib.rs", None),
+    ("crates/facts/src/past.rs", None),
     ("crates/facts/src/sessions.rs", None),
     ("crates/facts/src/views.rs", None),
     ("crates/facts/src/views/forget.rs", None),
@@ -635,7 +638,8 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
         "crates/follow-ups/src/transcript.rs",
         Some(&follow_ups::FOLLOW_UPS),
     ),
-    ("crates/guards/src/tried/past_calls.rs", None),
+    ("crates/guides/src/notes.rs", None),
+    ("crates/guides/src/used/came.rs", None),
     ("crates/lane/src/claude.rs", None),
     ("crates/lane/src/claude_calls.rs", None),
     ("crates/lane/src/lib.rs", None),

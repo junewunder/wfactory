@@ -693,6 +693,21 @@ fn a_copy_that_cannot_be_made_is_told_and_does_not_refuse() {
 }
 
 #[test]
+fn a_clean_git_lists_only_in_part_gets_no_copy_that_looks_whole() {
+    let fixture = Fixture::with_untracked();
+    fixture.write("shut/loose", b"loose");
+    fixture.permit("shut", 0o444);
+    let answer = fixture.call("git clean -fd").answer();
+    fixture.permit("shut", 0o755);
+    let Err(error) = answer else {
+        panic!("the guard took a part for the whole");
+    };
+    let error = error.to_string();
+    assert!(error.contains("git does not say what a clean"), "{error}");
+    assert_eq!(fixture.copies("a"), []);
+}
+
+#[test]
 fn a_restore_writes_nothing_over_newer_uncommitted_changes() {
     let fixture = Fixture::dirty();
     fixture.told("git reset --hard");

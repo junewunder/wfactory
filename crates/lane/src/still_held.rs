@@ -11,6 +11,7 @@ use tracker::{Claim, On, Tracker, UnitId};
 
 use crate::Error;
 use crate::command::{HowItRan, Ran, Run};
+use crate::files_copy::FilesCopy;
 use crate::owner::{OwnerJobTag, OwnerScope};
 use crate::session::SESSION_STEP;
 use crate::session_jobs::{ran_in_words, run_as_recorded, why_stopped};
@@ -22,6 +23,7 @@ use crate::work::{CheckRunTag, SessionJobTag};
 pub enum FollowedWith {
     Job,
     RunOwnersCheck,
+    RunOwnersCheckOnATarget,
     RunUnitsCheck,
 }
 
@@ -127,15 +129,22 @@ impl OwnerScope {
             let by_its_server =
                 tag.server == self.server || self.took_over_from.contains(&tag.server);
             let by_its_holder = self.holder.is_some() && tag.holder == self.holder;
-            if !(by_its_server || by_its_holder) {
+            if !(by_its_server || by_its_holder) || FilesCopy::of_an_owner_is_worked_by(&job) {
                 continue;
             }
             let (run, followed_with) = match self.offer_of(&tag, &job) {
                 Some((offered, run)) if offered >= self.offer_of_check(0) => {
-                    (run, FollowedWith::RunOwnersCheck)
+                    let is_whole = self
+                        .may_run
+                        .get(offered - self.offer_of_check(0))
+                        .is_none_or(|check| check.run.command == job.spec.command);
+                    let followed_with = match is_whole {
+                        true => FollowedWith::RunOwnersCheck,
+                        false => FollowedWith::RunOwnersCheckOnATarget,
+                    };
+                    (run, followed_with)
                 }
                 Some((_, run)) => (run, FollowedWith::Job),
-                None if tag.offered >= self.offer_of_copies() => continue,
                 None => (run_as_recorded(store.sql()?, &job)?, FollowedWith::Job),
             };
             started.push(Started {

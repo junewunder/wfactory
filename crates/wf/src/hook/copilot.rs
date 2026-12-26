@@ -55,6 +55,10 @@ pub fn event(input: &[u8], step: Option<Step>) -> Option<Event> {
     })
 }
 
+pub fn printed(answer: &Value) -> Option<String> {
+    answer["text_result_for_llm"].as_str().map(str::to_owned)
+}
+
 fn in_claude_codes_words(call: Call) -> Call {
     match patch_in(&call.input) {
         Some(patch) => Call {

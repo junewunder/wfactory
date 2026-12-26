@@ -310,6 +310,14 @@ pub enum Error {
     ReviewDoesNotAsk,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
     NotMayRun { name: String, names: String },
+    #[error("the check {name} takes no target: call run_check with its name alone")]
+    CheckTakesNoTarget { name: String },
+    #[error("the check {name} was not started on that target: {why}")]
+    CheckTargetRefused { name: String, why: String },
+    #[error(
+        "the check {name} was not started on {target:?}: the factory turned that target into no arguments, which would run the whole check: call run_check with no target for that"
+    )]
+    CheckTargetIsTheWhole { name: String, target: String },
     #[error(
         "run_check's directory is a work tree of this repository in which no unit is worked, and {} is not one: give one of {trees}",
         given.display()

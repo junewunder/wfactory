@@ -116,6 +116,7 @@ pub fn guard() -> Guard {
         looks_again: Some(copies_what_is_lost),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Looks(says_what_it_may_have_discarded)),
+        at_git: None,
     }
 }
 

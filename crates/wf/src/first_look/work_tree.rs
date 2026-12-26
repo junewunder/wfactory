@@ -45,17 +45,34 @@ pub(crate) struct Made<'a> {
     pub head_then: Option<&'a str>,
 }
 
+pub(crate) struct HeadMove<'a> {
+    pub from: &'a str,
+    pub to: &'a str,
+    pub second: i64,
+    pub why: &'a str,
+}
+
+impl HeadMove<'_> {
+    pub(crate) fn all_in(log_of_head: &str) -> impl Iterator<Item = HeadMove<'_>> {
+        log_of_head.lines().filter_map(|line| {
+            let (moved, why) = line.split_once('\t')?;
+            let mut commits = moved.split(' ');
+            Some(HeadMove {
+                from: commits.next()?,
+                to: commits.next()?,
+                second: moved.rsplit(' ').nth(1)?.parse().ok()?,
+                why,
+            })
+        })
+    }
+}
+
 impl Made<'_> {
     fn here(&self, log_of_head: &str) -> BTreeSet<String> {
         let within = self.since.as_second()..=self.until.as_second();
-        log_of_head
-            .lines()
-            .filter_map(|line| {
-                let (moved, why) = line.split_once('\t')?;
-                let second: i64 = moved.rsplit(' ').nth(1)?.parse().ok()?;
-                let commit = moved.split(' ').nth(1)?;
-                (within.contains(&second) && makes_a_commit(why)).then(|| commit.to_owned())
-            })
+        HeadMove::all_in(log_of_head)
+            .filter(|moved| within.contains(&moved.second) && makes_a_commit(moved.why))
+            .map(|moved| moved.to.to_owned())
             .collect()
     }
 }
@@ -131,6 +148,13 @@ pub(crate) fn git_folder_of(top: &Path) -> Option<PathBuf> {
     }
     let pointer = std::fs::read_to_string(&git).ok()?;
     Some(top.join(pointer.strip_prefix(POINTS_TO)?.trim()))
+}
+
+pub(crate) fn is_in_no_repository(folder: &Path) -> bool {
+    let holds_none = |folder: &Path| matches!(folder.join(GIT).try_exists(), Ok(false));
+    folder
+        .canonicalize()
+        .is_ok_and(|real| real.ancestors().all(holds_none))
 }
 
 pub(crate) fn repository_of(top: &Path) -> Option<PathBuf> {
@@ -296,7 +320,7 @@ impl WorkTree {
         })
     }
 
-    fn log_of_head(&self) -> anyhow::Result<Option<Vec<u8>>> {
+    pub(crate) fn log_of_head(&self) -> anyhow::Result<Option<Vec<u8>>> {
         let file = self.git_folder()?.join(LOG_OF_HEAD);
         match std::fs::read(&file) {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),

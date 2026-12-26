@@ -133,6 +133,13 @@ pub fn is_a_guides_file(file: &Path) -> bool {
             .is_some_and(|folder| folder == FOLDER)
 }
 
+pub fn has_a_file_of(files: &[PathBuf], name: &str) -> bool {
+    files.iter().any(|file| {
+        file == Path::new(name)
+            || (is_a_guides_file(file) && file.file_stem().is_some_and(|stem| stem == name))
+    })
+}
+
 fn read(top: &Path, file: &Path, may_name: impl Fn(&Path) -> Result<(), String>) -> Read {
     match std::fs::read_to_string(top.join(file)) {
         Ok(text) => Guide::every_in(file, &text, |document| {

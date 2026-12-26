@@ -116,6 +116,7 @@ pub fn guard() -> Guard {
                 "Commit and push what a checkout holds before you remove it, and name the files or folders you mean, each by its own path.",
             ),
         })),
+        at_git: None,
     }
 }
 

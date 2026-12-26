@@ -4,7 +4,7 @@ use std::time::Duration;
 use wf::hook::{Event, Moment, sent_by_a_program};
 
 use super::paths::tree_of_ours_around;
-use super::{By, Called, Kind};
+use super::{By, Called, Distance, Heard, Judged, Kind, those_called_for};
 use crate::checkout::in_checkout;
 use crate::guide::Guide;
 
@@ -13,6 +13,10 @@ pub const KIND: Kind = Kind {
     fault,
     may_call,
     called_for,
+    reaches_a_lane: false,
+    is_called_for_by_edits: false,
+    is_called_for_by_commands_of_a_lane: false,
+    judge,
 };
 
 const LONGEST_LOOK_BEFORE_THE_STATE_IS_OPENED: Duration = Duration::from_millis(500);
@@ -83,18 +87,64 @@ fn is_part_of_a_longer_name(text: &str, (start, end): (usize, usize)) -> bool {
         || (goes_on.len() < after.len() && goes_on.starts_with(char::is_alphanumeric))
 }
 
-fn typed_in(event: &Event) -> Option<&str> {
-    let is_of_a_lane = event.step.is_some() || std::env::var_os(lane::WF_UNIT).is_some();
-    match &event.moment {
-        Moment::PromptSent { prompt } if !is_of_a_lane && !sent_by_a_program(prompt) => {
-            Some(prompt)
+pub struct Typed {
+    whole: String,
+    by_hand: String,
+    said: Vec<Word>,
+    is_by_a_program: bool,
+}
+
+impl Typed {
+    pub fn read(prompt: &str) -> Typed {
+        let by_hand = lane::typed_by_hand(prompt);
+        Typed {
+            whole: prompt.to_owned(),
+            said: words_of(&by_hand),
+            by_hand,
+            is_by_a_program: sent_by_a_program(prompt),
         }
-        _ => None,
+    }
+
+    fn calls_with(&self, written: &str) -> bool {
+        !self.is_by_a_program
+            && places_of(written, &self.said)
+                .any(|place| !is_part_of_a_longer_name(&self.by_hand, place))
     }
 }
 
+fn judge(guide: &Guide, heard: &Heard) -> Judged {
+    let words = guide.called_for_by(KIND.key);
+    let Heard::Request(typed) = heard else {
+        return Judged::HasNoSuchCue;
+    };
+    if words.is_empty() {
+        return Judged::HasNoSuchCue;
+    }
+    if let Some(written) = words.iter().find(|written| typed.calls_with(written)) {
+        return Judged::Calls {
+            by: By::Words(written.clone()),
+            distance: Distance::default(),
+        };
+    }
+    if typed.is_by_a_program {
+        return Judged::DoesNot(String::from(
+            "the request begins as one a program sends, and none of those brings a guide",
+        ));
+    }
+    let anywhere = words_of(&typed.whole);
+    let in_vain = words
+        .iter()
+        .find(|written| places_of(written, &anywhere).next().is_some());
+    Judged::DoesNot(match in_vain {
+        Some(written) => format!(
+            "the request has {written:?} only as part of a longer name, or in a code block, a quote or pasted text"
+        ),
+        None => format!("the request says none of its words: {}", words.join(", ")),
+    })
+}
+
 fn may_call(event: &Event) -> bool {
-    if typed_in(event).is_none() {
+    if !matches!(event.moment, Moment::PromptSent { .. }) {
         return false;
     }
     let (sender, calls) = mpsc::channel();
@@ -109,7 +159,13 @@ fn may_call(event: &Event) -> bool {
 }
 
 fn called_for(event: &Event) -> anyhow::Result<Vec<Called>> {
-    let Some((prompt, tree)) = typed_in(event).zip(tree_of_ours_around(&event.folder)) else {
+    let Moment::PromptSent { prompt } = &event.moment else {
+        return Ok(Vec::new());
+    };
+    if sent_by_a_program(prompt) {
+        return Ok(Vec::new());
+    }
+    let Some(tree) = tree_of_ours_around(&event.folder) else {
         return Ok(Vec::new());
     };
     let guides = in_checkout(tree.folder())?.guides;
@@ -117,24 +173,8 @@ fn called_for(event: &Event) -> anyhow::Result<Vec<Called>> {
 }
 
 fn called_for_by(prompt: &str, guides: Vec<Guide>) -> Vec<Called> {
-    let typed = lane::typed_by_hand(prompt);
-    let said = words_of(&typed);
-    guides
-        .into_iter()
-        .filter_map(|guide| {
-            let words = guide
-                .called_for_by(KIND.key)
-                .iter()
-                .find(|written| {
-                    places_of(written, &said).any(|place| !is_part_of_a_longer_name(&typed, place))
-                })?
-                .clone();
-            Some(Called {
-                guide,
-                by: By::Words(words),
-            })
-        })
-        .collect()
+    let heard = Heard::Request(Typed::read(prompt));
+    those_called_for(guides, |guide| judge(guide, &heard))
 }
 
 #[cfg(test)]
