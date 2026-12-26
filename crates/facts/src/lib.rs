@@ -7,7 +7,9 @@ pub mod harness;
 mod kept;
 pub mod line;
 mod logged;
+mod mentions;
 pub mod past;
+mod picked_up;
 mod read;
 mod reading;
 mod search;
@@ -29,6 +31,7 @@ pub use crate::line::{
     RefusedByAPerson, Sender, Usage, WANTS_TO_CLARIFY, was_stopped_while_it_ran,
 };
 pub use crate::logged::{GUIDES, GUIDES_AFTER_SHELL, GUIDES_NOTES_IN_A_LANE};
+pub use crate::mentions::{Mention, in_a_launched_chat, mentions_in};
 pub use crate::read::{LINE_LIMIT_BYTES, read};
 pub use crate::reading::{Reading, facts_of};
 pub use crate::search::{SEARCH_INDEX, find_tool};

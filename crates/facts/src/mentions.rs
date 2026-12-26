@@ -71,7 +71,7 @@ fn read(text: &str) -> Vec<Mention> {
     .collect()
 }
 
-fn is_a_uuid(text: &str) -> bool {
+pub(crate) fn is_a_uuid(text: &str) -> bool {
     text.len() == LETTERS_OF_A_UUID
         && text
             .bytes()
@@ -86,7 +86,7 @@ fn is_hex(byte: u8) -> bool {
     matches!(byte, b'0'..=b'9' | b'a'..=b'f')
 }
 
-fn uuids_in(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn uuids_in(text: &str) -> impl Iterator<Item = &str> {
     let bytes = text.as_bytes();
     let ends_a_word = |byte: Option<&u8>| !byte.is_some_and(u8::is_ascii_alphanumeric);
     (0..text.len()).filter_map(move |at| {
@@ -103,7 +103,7 @@ fn holds_the_id_of_a_launch(text: &str) -> bool {
         .any(|part| part.len() == LETTERS_OF_A_LAUNCH && part.bytes().all(is_hex))
 }
 
-fn percent_decoded(text: &str) -> String {
+pub(crate) fn percent_decoded(text: &str) -> String {
     let mut decoded = Vec::new();
     let mut rest = text.as_bytes();
     while let [first, after @ ..] = rest {

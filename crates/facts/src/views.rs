@@ -3,6 +3,7 @@ mod forget;
 mod harness;
 mod kept;
 mod list;
+mod picked_up;
 mod show;
 
 use std::path::PathBuf;
@@ -17,12 +18,13 @@ use crate::view::View;
 
 pub use self::forget::forget_the_old;
 
-pub const fn views<K: Keeping>() -> [View; 6] {
+pub const fn views<K: Keeping>() -> [View; 7] {
     [
         list::view::<K>(),
         show::view::<K>(),
         find::view(),
         harness::view::<K>(),
+        picked_up::view(),
         kept::view::<K>(),
         forget::view::<K>(),
     ]
