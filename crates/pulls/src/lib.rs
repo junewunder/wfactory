@@ -1,5 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod base_since;
+mod behind;
 mod body;
 mod branch;
 mod brought_in;
@@ -13,12 +15,15 @@ mod machine_paths;
 mod merging;
 mod opened;
 mod reading;
+mod resumed;
 mod rules;
 mod text;
 mod verb;
 mod verbs;
 mod waiting;
 
+pub use crate::base_since::{BaseSince, Landed};
+pub use crate::behind::{IssueBehind, MergedToo};
 pub use crate::body::{CHECKED_ENDS, CHECKED_STARTS};
 pub use crate::brought_in::{BaseTold, MergedBy};
 pub use crate::change::{
@@ -32,6 +37,7 @@ pub use crate::judged::{LeftOut, Line, Shown, Turn, Way};
 pub use crate::merging::{MergeOutcome, Merging, Which, merge};
 pub use crate::opened::{Draft, Opened, Section};
 pub use crate::reading::MOST_PAGES;
+pub use crate::resumed::{Resumed, Resuming, resumed};
 pub use crate::rules::files::{Contributing, Template};
 pub use crate::rules::release_notes::{AlsoTouched, ReleaseNotes};
 pub use crate::rules::titles::{TitleForm, Titles, WithForm};
@@ -46,6 +52,7 @@ pub use crate::verbs::change::change;
 pub use crate::verbs::issue::issue;
 pub use crate::verbs::open::opened;
 pub use crate::verbs::remarks::{Comment, MadeIn, OpenRemark, OpenRemarks, remarks};
+pub use crate::verbs::resume::NOT_PICKED_UP_EXIT;
 pub use crate::verbs::rules::rules;
 pub use crate::verbs::show::shown;
 pub use crate::verbs::wait::TIME_OVER_EXIT;

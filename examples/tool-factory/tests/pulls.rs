@@ -8,7 +8,7 @@ use test_services::command_in_world;
 
 const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
 const MERGES_ENV: &str = "TOOL_FACTORY_MERGES";
-const LISTED: &str = "  pr                Start the work on an issue, open a pull request of this repository, bring the base into the branch of one, settle the remarks on one, or ask about one or the issue behind it";
+const LISTED: &str = "  pr                Start the work on an issue, pick up an older pull request, open a pull request of this repository, bring the base into the branch of one, settle the remarks on one, or ask about one or the issue behind it";
 
 const ISSUE_URL: &str = "https://github.com/o/r/issues/42";
 
@@ -173,8 +173,8 @@ fn one_call_adds_one_command_and_one_tool_and_without_it_nothing_else_differs() 
     assert_eq!(
         pr["inputSchema"]["properties"]["verb"]["enum"],
         json!([
-            "show", "rules", "issue", "start", "change", "open", "base", "remarks", "answer",
-            "merge"
+            "show", "rules", "issue", "start", "resume", "change", "open", "base", "remarks",
+            "answer", "merge"
         ])
     );
     assert_eq!(tools, world.tools(false));

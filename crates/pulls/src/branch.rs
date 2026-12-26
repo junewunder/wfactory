@@ -124,7 +124,7 @@ pub fn a_push_from_here_replaced(
     Ok(just_now && pushed != head && moves.any(|earlier| earlier.starts_with(head)))
 }
 
-fn as_written(root: &Path, remote: &str) -> anyhow::Result<Option<String>> {
+pub fn as_written(root: &Path, remote: &str) -> anyhow::Result<Option<String>> {
     for key in ["pushurl", "url"] {
         let written = git(
             root,
@@ -241,18 +241,23 @@ fn branch_here(root: &Path) -> anyhow::Result<Option<String>> {
 }
 
 pub fn pull_request_meant(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<u64> {
-    number.map_or_else(|| pull_request_of_the_branch(checkout), Ok)
+    match number {
+        Some(number) => Ok(number),
+        None => pull_request_of(checkout, &branch_checked_out(checkout.root)?),
+    }
 }
 
-fn pull_request_of_the_branch(checkout: &Checkout<'_>) -> anyhow::Result<u64> {
+pub fn branch_checked_out(root: &Path) -> anyhow::Result<String> {
+    branch_here(root)?.context("HEAD is on no branch here, so give the pull request's number")
+}
+
+pub fn pull_request_of(checkout: &Checkout<'_>, branch: &str) -> anyhow::Result<u64> {
     let root = checkout.root;
-    let branch = branch_here(root)?
-        .context("HEAD is on no branch here, so give the pull request's number")?;
-    if let Some(number) = checked_out_by_number(root, &branch)? {
+    if let Some(number) = checked_out_by_number(root, branch)? {
         return Ok(number);
     }
     let OpenOnes { found, of, cut } =
-        open_ones_from(checkout, &branch).context("give the pull request's number")?;
+        open_ones_from(checkout, branch).context("give the pull request's number")?;
     match (found.as_slice(), cut) {
         ([one], None) => Ok(one.number),
         ([], None) => bail!(

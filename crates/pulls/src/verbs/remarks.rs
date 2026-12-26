@@ -263,7 +263,7 @@ impl OpenRemarks {
         lines.join("\n")
     }
 
-    fn texts(&self) -> String {
+    pub fn texts(&self) -> String {
         let texts: Vec<String> = self.open.iter().map(OpenRemark::text).collect();
         let whole: usize = texts.iter().map(String::len).sum();
         let share = match whole > ROOM_FOR_TEXTS {

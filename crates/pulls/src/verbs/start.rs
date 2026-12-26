@@ -11,7 +11,7 @@ use crate::verbs::{issue_property, title_property};
 const ISSUE: &str = "The number of the issue to start";
 pub const TITLE: &str =
     "What the work is, when there is no issue for it. It names the branch and the draft";
-const TREE: &str = "Work in a new work tree beside the main checkout, prepared as the factory prepares a lane's, and leave this checkout as it is";
+pub const TREE: &str = "Work in a new work tree beside the main checkout, prepared as the factory prepares a lane's, and leave this checkout as it is";
 const SHORT_COMMIT: usize = 9;
 
 #[derive(Debug, Args, Deserialize)]
