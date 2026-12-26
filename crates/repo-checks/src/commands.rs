@@ -842,6 +842,9 @@ impl<'a> Reader<'a> {
             selector = value_of(options, &["--workspace", "-w"]).or(selector);
             recursive |= options.iter().any(|word| word == "--workspaces");
         }
+        if manager == "npm" && execution.is_some() && selector.is_none() && !recursive {
+            at = directory.map(|directory| Where::Upward(directory.to_owned()));
+        }
         if let Some(name) = selector {
             let from = match &at {
                 Some(Where::Here(from) | Where::Upward(from)) => Some(from.as_str()),

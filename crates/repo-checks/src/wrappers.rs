@@ -178,7 +178,8 @@ fn inside<'a>(
         return None;
     }
     if *program == "npx" {
-        return Some(run_by_a_package_manager(given));
+        let (wrapped, _) = run_by_a_package_manager(given);
+        return Some((wrapped, None));
     }
     let changes_directory: &[&str] = match *program {
         "env" => &["-C", "--chdir"],
