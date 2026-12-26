@@ -199,36 +199,4 @@ A unit it takes is worked in that unit's own work tree: wf never switches, commi
 
 `tools/wf-t3/bridge.py` is a server that makes a chat thread the overseer of a run on one or more machines.
 Its `--help` says how to install and configure it, and `docs/overseer.md` is the guide it hands the thread.
-
-### An outside check
-
-All that watches a run is on one machine, so when that machine sleeps or loses its network, only something off it can tell the owner.
-That is a dead man's switch: a service that expects a ping at intervals and alerts when none comes.
-Setting it up is the owner's choice: an agent signs up for no service and sends no pings unless they ask.
-
-1. Make a check at a service such as Healthchecks.io, or host one on another machine that is always on.
-   Let it expect a ping every 10 minutes and alert after 90 without: any shorter, and a failed turn that the hourly backstop mends raises an alert.
-2. Send its alert somewhere the owner sees away from the desk.
-3. Put its ping URL in a file only the owner can read, such as `~/.config/wf/outside-check-url`, since whoever has it can keep the check quiet.
-4. Save this script, with ROOT, FACTORY and BRIDGE as they stand in the wait command.
-   It pings while the attending overseer waits or no run is open here, and needs `jq` and `curl`.
-
-   ```sh
-   #!/bin/sh
-   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-   cd ROOT || exit 1
-   status=$(FACTORY status --json) || exit 1
-   if [ "$(printf '%s' "$status" | jq -r '.run == null')" != true ]; then
-     name=$(printf '%s' "$status" | jq -r '.attended.by // empty')
-     [ -n "$name" ] || exit 1
-     python3 BRIDGE waiting ROOT FACTORY --attended-by "$name" | grep -q '^waiting:' || exit 1
-   fi
-   curl -fsS -m 20 -o /dev/null "$(cat ~/.config/wf/outside-check-url)"
-   ```
-5. Run it every 10 minutes from a timer, such as the crontab line `*/10 * * * * /bin/sh PATH-TO-SCRIPT`.
-6. Try it once: stop the timer until the alert arrives, then start it again.
-7. Say in the project's `docs/overseeing-a-run.md` that the check exists and on which machine its timer runs.
-   The timer moves with the overseer when another machine takes over.
-
-When the alert comes, the owner wakes the machine or asks a thread on another one to take over.
-If the stack lander went down with it, run `merge-here --from` with that machine's name too.
+All that watches a run is on one machine: `bridge.py outside-check` prints how to be told when that machine itself goes quiet.
