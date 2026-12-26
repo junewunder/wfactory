@@ -4,13 +4,15 @@ use wf::{Checkout, Timestamp};
 
 use crate::discussion::{Discussion, Who};
 use crate::issue::link::Link;
-use crate::issue::tried::{MOST_LISTED, Text, listed};
+use crate::issue::tried::{LEAST_OF_A_TEXT, MOST_LISTED, Text, listed};
 use crate::reading::{Account, List, MOST_PAGES, Nodes, OfRepository, Page, asked_of};
 use crate::rules::Known;
 use crate::text::one_line;
 use crate::verbs::remarks::{OpenRemark, SOMEONE, remarks_counted};
 
 const MOST_LOOKED_UP: usize = 3;
+const LEAST_OF_LAST_WORDS: usize = 1024;
+const NAMED_IN_ITS_LAST_WORDS: &str = "its last words name it";
 const MERGED: &str = "MERGED";
 const CLOSED: &str = "CLOSED";
 const NO_SUCH_NUMBER: &str = "Could not resolve to an issue or pull request";
@@ -162,7 +164,8 @@ pub struct ClosedUnmerged {
     pub title: Option<String>,
     pub said: Known<SaidOnIt>,
     pub may_be_replaced_by: Vec<MergedOne>,
-    pub not_looked_up: Vec<String>,
+    pub could_not_be_looked_up: Vec<String>,
+    pub over_the_limit_and_not_looked_up: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -213,14 +216,22 @@ impl Reading<'_> {
             .one()
             .and_then(|closing| closing.actor.as_ref());
         let closer = closer.map(Who::from);
-        let by_the_closer = closer.and_then(|closer| {
-            words.iter().rposition(|(remark, _)| {
-                remark.author.as_ref().map(Who::from).as_ref() == Some(&closer)
+        let closed_at = one.closed_at.unwrap_or(Timestamp::MAX);
+        let (until_closed, since): (Vec<usize>, Vec<usize>) = (0..words.len())
+            .filter(|place| {
+                let author = words[*place].0.author.as_ref().map(Who::from);
+                closer.is_some() && author == closer
             })
-        });
+            .partition(|place| words[*place].0.at <= closed_at);
+        let mut places: Vec<usize> = until_closed
+            .last()
+            .into_iter()
+            .chain(since.first())
+            .copied()
+            .collect();
+        places.sort_by_key(|place| words[*place].0.at.duration_since(closed_at).abs());
         let newest = words.len().checked_sub(1);
-        let mut places: Vec<usize> = by_the_closer.into_iter().chain(newest).collect();
-        places.dedup();
+        places.extend(newest.filter(|newest| !places.contains(newest)));
         let last_words: Vec<LastWords> = places
             .into_iter()
             .map(|place| words[place])
@@ -280,37 +291,57 @@ impl Reading<'_> {
                 "only those of the {MOST_LISTED} closed last are read"
             )),
         };
-        let mut not_looked_up = Vec::new();
+        let mut could_not_be_looked_up = Vec::new();
+        let mut over_the_limit_and_not_looked_up = Vec::new();
+        let mut looked_up = 0;
+        let naming_it: Vec<&Brief> = raw
+            .named_by
+            .nodes
+            .iter()
+            .flatten()
+            .filter_map(|naming| match &naming.source {
+                Some(Source::PullRequest(brief)) => Some(brief),
+                _ => None,
+            })
+            .filter(|brief| self.is_near(&brief.url))
+            .collect();
         let mut candidates: Vec<(Brief, &str)> = Vec::new();
         if let Known::Read(said) = &said {
             for at in self.named_in(&said.last_words, raw) {
-                let is_it = |other: &&NamesIt| {
-                    other
-                        .raw
-                        .url
-                        .parse::<Link>()
-                        .is_ok_and(|link| link.issue() == at)
+                let is_it = |url: &str| url.parse::<Link>().is_ok_and(|link| link.issue() == at);
+                let known = all
+                    .iter()
+                    .find(|other| is_it(&other.raw.url))
+                    .map(|other| other.raw.brief())
+                    .or_else(|| {
+                        let brief = naming_it.iter().find(|brief| is_it(&brief.url))?;
+                        Some((*brief).clone())
+                    });
+                if let Some(known) = known {
+                    candidates.push((known, NAMED_IN_ITS_LAST_WORDS));
+                    continue;
+                }
+                let name = match at.repo == self.at.repository() {
+                    true => format!("#{}", at.number),
+                    false => format!("{}#{}", at.repo, at.number),
                 };
-                match all.iter().find(is_it) {
-                    Some(other) => candidates.push((other.raw.brief(), "its last words name it")),
-                    None => match self.look_up(&at) {
-                        Ok(found) => {
-                            candidates.extend(found.map(|found| (found, "its last words name it")))
-                        }
-                        Err(_) => not_looked_up.push(at.number.to_string()),
-                    },
+                if looked_up == MOST_LOOKED_UP {
+                    over_the_limit_and_not_looked_up.push(name);
+                    continue;
+                }
+                looked_up += 1;
+                match self.look_up(&at) {
+                    Ok(found) => {
+                        candidates.extend(found.map(|found| (found, NAMED_IN_ITS_LAST_WORDS)));
+                    }
+                    Err(_) => could_not_be_looked_up.push(name),
                 }
             }
         }
-        let naming = raw.named_by.nodes.iter().flatten();
         candidates.extend(
-            naming
-                .filter_map(|naming| match &naming.source {
-                    Some(Source::PullRequest(brief)) => Some(brief.clone()),
-                    _ => None,
-                })
-                .filter(|brief| self.is_near(&brief.url))
-                .map(|brief| (brief, "it names the closed one")),
+            naming_it
+                .into_iter()
+                .map(|brief| (brief.clone(), "it names the closed one")),
         );
         if one.is_linked {
             candidates.extend(
@@ -340,7 +371,8 @@ impl Reading<'_> {
             title: None,
             said,
             may_be_replaced_by,
-            not_looked_up,
+            could_not_be_looked_up,
+            over_the_limit_and_not_looked_up,
         }
     }
 
@@ -369,7 +401,6 @@ impl Reading<'_> {
                 }
             }
         }
-        named.truncate(MOST_LOOKED_UP);
         named
     }
 }
@@ -490,6 +521,14 @@ pub fn read(
     })
 }
 
+fn first_of(names: &[String]) -> String {
+    let shown = names[..names.len().min(MOST_LISTED)].join(", ");
+    match names.len().saturating_sub(MOST_LISTED) {
+        0 => shown,
+        rest => format!("{shown} and {rest} more"),
+    }
+}
+
 impl MergedOne {
     fn human(&self) -> String {
         format!("{} {}, merged {}", self.name, self.url, self.merged_at)
@@ -527,10 +566,16 @@ impl ClosedUnmerged {
             let why = merged.why_named.as_deref().unwrap_or_default();
             says.push_str(&format!("; may be replaced by {} ({why})", merged.human()));
         }
-        if !self.not_looked_up.is_empty() {
+        if !self.could_not_be_looked_up.is_empty() {
             says.push_str(&format!(
                 "; its last words name {}, which could not be read",
-                self.not_looked_up.join(", ")
+                first_of(&self.could_not_be_looked_up)
+            ));
+        }
+        if !self.over_the_limit_and_not_looked_up.is_empty() {
+            says.push_str(&format!(
+                "; its last words also name {}, which GitHub was not asked about, since at most {MOST_LOOKED_UP} are looked up for each pull request",
+                first_of(&self.over_the_limit_and_not_looked_up)
             ));
         }
         says
@@ -562,6 +607,10 @@ impl ClosedUnmerged {
             ),
             text: all.join("\n"),
             how: format!("; the whole: {}", self.url),
+            least: match said.last_words.is_empty() {
+                true => LEAST_OF_A_TEXT,
+                false => LEAST_OF_LAST_WORDS,
+            },
         })
     }
 }

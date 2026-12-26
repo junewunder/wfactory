@@ -9,8 +9,8 @@ use store::Store;
 use tracker::{Cause, NewFence, Outside, Tracker};
 use uuid::Uuid;
 use wf::{
-    AnswerPart, CheckRecord, Checkout, Gh, SignedDuration, Starting, Timestamp, ToolAnswer,
-    WordsFrom,
+    ANSWER_LIMIT_BYTES, AnswerPart, CheckRecord, Checkout, Gh, SignedDuration, Starting, Timestamp,
+    ToolAnswer, WordsFrom,
 };
 
 const TRIES: &str = "tries";
@@ -144,7 +144,10 @@ impl World {
     }
 
     fn issue_is(&self, state: &str) {
-        let url = "https://github.com/o/r/issues/42";
+        self.issue_is_at("https://github.com/o/r/issues/42", state);
+    }
+
+    fn issue_is_at(&self, url: &str, state: &str) {
         let none = json!({"nodes": [], "totalCount": 0});
         self.answers(
             "issue",
@@ -298,9 +301,167 @@ fn a_comment_after_the_closing_one_does_not_hide_why_it_was_closed() {
 }
 
 #[test]
+fn a_later_comment_of_the_closer_does_not_hide_the_closing_one_or_the_replacement_it_names() {
+    let world = World::new();
+    let closed_at = json!("2026-01-05T00:00:00Z");
+    world.tries(
+        &[with(pull_request(7, "CLOSED"), "closedAt", closed_at)],
+        &[],
+    );
+    world.answers("named-12", &looked_up(12, "MERGED"));
+    for day_of_the_reason in [5, 6] {
+        world.said_on(
+            7,
+            &[
+                said("IC_1", "keeper", 2, "An early word."),
+                said("IC_2", "keeper", day_of_the_reason, "Replaced by #12."),
+                said("IC_3", "keeper", 8, "Deleted the branch."),
+            ],
+            &[],
+        );
+        let (own, outside) = world.told();
+        let reason = outside.find("Replaced by #12.").unwrap();
+        let newest = outside.find("Deleted the branch.").unwrap();
+        assert!(reason < newest, "{outside}");
+        assert!(
+            line(&own, "- #7 https").contains("may be replaced by #12 "),
+            "{own}"
+        );
+    }
+}
+
+#[test]
+fn numbers_in_the_last_words_over_the_limit_are_named_as_not_asked_about() {
+    let world = World::new();
+    let named_by = json!({"nodes": [{"source": pull_request(16, "MERGED")}]});
+    world.tries(
+        &[
+            with(pull_request(7, "CLOSED"), "namedBy", named_by),
+            pull_request(15, "MERGED"),
+        ],
+        &[],
+    );
+    let says = |text: &str| world.said_on(7, &[said("IC_1", "keeper", 2, text)], &[]);
+    for number in [5, 6] {
+        world.answers(&format!("named-{number}"), &looked_up(number, "OPEN"));
+    }
+    world.answers("named-14", &looked_up(14, "MERGED"));
+
+    says("The cause is in #15, #16, #5 and #6. Replaced by #14.");
+    let (own, _) = world.told();
+    let closed = line(&own, "- #7 https");
+    for number in [14, 15, 16] {
+        let says = format!("may be replaced by #{number} ");
+        assert!(closed.contains(&says), "{says}: {closed}");
+    }
+    assert!(!closed.contains("not asked about"), "{closed}");
+
+    world.answers("named-8", &looked_up(8, "OPEN"));
+    says("The cause is in #5, #6 and #8. Replaced by #14.");
+    let (own, _) = world.told();
+    let closed = line(&own, "- #7 https");
+    assert!(
+        closed.contains("also name #14, which GitHub was not asked about"),
+        "{closed}"
+    );
+    assert!(!closed.contains("could not be read"), "{closed}");
+    let shown = serde_json::to_value(world.shown_of("42")).unwrap();
+    assert!(
+        shown
+            .to_string()
+            .contains(r##""over_the_limit_and_not_looked_up":["#14"]"##),
+        "{shown}"
+    );
+}
+
+fn closed_ones(world: &World, words: &str) {
+    let closed: Vec<Value> = (1..=6).map(|n| pull_request(n, "CLOSED")).collect();
+    world.tries(&closed, &[]);
+    for number in 1..=6 {
+        let last = said("IC_1", "keeper", 2, &format!("{words} End of {number}."));
+        let remark = said("PRRC_1", "keeper", 1, &"r".repeat(400));
+        world.said_on(number, &[last], &[thread(&remark)]);
+    }
+}
+
+fn stuck_units(world: &World, count: u32, why: &str) {
+    let mut store = world.store();
+    let mut tracker = Tracker::new(&mut store);
+    for nth in 0..count {
+        let key = format!("{KEY}-{nth}");
+        let fence = NewFence {
+            repo: String::from("o/r"),
+            issue: 42,
+            claim: format!("{nth:040}"),
+        };
+        let outside = Outside::new(&key, "Say hello", "issue");
+        let lease = SignedDuration::from_mins(30);
+        let claim = tracker
+            .claim_outside_fenced("lane-1", lease, at(0), &outside, &fence)
+            .unwrap()
+            .unwrap_or_else(|wait| panic!("{wait}"));
+        tracker
+            .escalate_with_cause(claim.unit.id, claim.attempt, why, Cause::FixRounds, at(5))
+            .unwrap();
+    }
+}
+
+#[test]
+fn the_closing_comments_of_several_pull_requests_all_arrive_whole() {
+    let world = World::new();
+    closed_ones(&world, &"w".repeat(700));
+    stuck_units(&world, 1, "The lamp would not light.");
+    let shown = world.shown_of("42");
+    let (_, outside) = told(&shown.answer());
+    for number in 1..=6 {
+        assert!(outside.contains(&format!("End of {number}.")), "{outside}");
+    }
+    assert!(
+        shown
+            .texts_of_earlier_tries
+            .iter()
+            .all(|words| words.left_out_bytes == 0),
+        "{outside}"
+    );
+}
+
+#[test]
+fn in_a_crowded_answer_each_closing_comment_and_the_body_still_have_room() {
+    let world = World::new();
+    closed_ones(&world, &"w".repeat(700));
+    stuck_units(&world, 6, &"u".repeat(5000));
+    let comments: Vec<Value> = (1..=9)
+        .map(|n| {
+            json!({
+                "id": format!("IC_c{n}"), "body": "c".repeat(5000),
+                "url": format!("https://github.com/o/r/issues/42#issuecomment-{n}"),
+                "createdAt": "2026-01-05T00:00:00Z", "author": {"login": "keeper"},
+                "authorAssociation": "OWNER", "includesCreatedEdit": false,
+            })
+        })
+        .collect();
+    let file = world.dir.path().join("github/issue");
+    let issue: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let issue = with(issue, "body", json!("b".repeat(20_000)));
+    world.answers("issue", &with(issue, "comments", json!(comments)));
+    let shown = world.shown_of("42");
+    let (own, outside) = told(&shown.answer());
+    for number in 1..=6 {
+        assert!(outside.contains(&format!("End of {number}.")), "{outside}");
+    }
+    assert!(own.len() + outside.len() < ANSWER_LIMIT_BYTES);
+    let body = shown.body.unwrap().text.len();
+    assert!(body > 1024, "{body} bytes of the body");
+    assert!(!shown.comments.shown.is_empty());
+}
+
+fn looked_up(number: u64, state: &str) -> Value {
+    json!({"data": {"repository": {"issueOrPullRequest": pull_request(number, state)}}})
+}
+
+#[test]
 fn a_replaced_pull_request_names_the_merged_one_and_never_one_that_did_not_merge() {
     let world = World::new();
-    let brief = |number, state| json!({"data": {"repository": {"issueOrPullRequest": pull_request(number, state)}}});
     let named_by = json!({"nodes": [{"source": pull_request(14, "MERGED")}, {"source": {"__typename": "Issue"}}, {"source": null}]});
     world.tries(
         &[
@@ -319,8 +480,8 @@ fn a_replaced_pull_request_names_the_merged_one_and_never_one_that_did_not_merge
         )],
         &[],
     );
-    world.answers("named-12", &brief(12, "MERGED"));
-    world.answers("named-13", &brief(13, "OPEN"));
+    world.answers("named-12", &looked_up(12, "MERGED"));
+    world.answers("named-13", &looked_up(13, "OPEN"));
     let (own, _) = world.told();
     let closed = line(&own, "- #7 https");
     for (number, why) in [
@@ -336,7 +497,7 @@ fn a_replaced_pull_request_names_the_merged_one_and_never_one_that_did_not_merge
     }
     assert!(!closed.contains("#13"), "{closed}");
     assert!(
-        closed.contains("name 99, which could not be read"),
+        closed.contains("name #99, which could not be read"),
         "{closed}"
     );
 
@@ -523,6 +684,38 @@ fn with_nothing_found_the_answer_says_where_it_looked() {
             "Units for it: none in this machine's store",
         ]
     );
+}
+
+#[test]
+fn a_link_to_another_repository_says_that_its_branches_were_not_read() {
+    let world = World::new();
+    world.branches_off("fix-42", &[("Light it", "lit\n")]);
+    world.branches_off("wf/github-o-other-42", &[("Light it", "lit\n")]);
+    let link = "https://github.com/o/other/issues/42";
+    let not_read = "o/other: its branches were not read";
+    world.issue_is_at(link, "OPEN");
+    let shown = world.shown_of(link);
+    let (own, _) = told(&shown.answer());
+    assert!(
+        line(&own, not_read).contains("only the names wf gives"),
+        "{own}"
+    );
+    assert!(
+        own.contains("- wf/github-o-other-42 in this checkout"),
+        "{own}"
+    );
+    assert!(!own.contains("fix-42"), "{own}");
+    let tries = serde_json::to_value(&shown).unwrap()["earlier_tries"].clone();
+    let unread = tries["branches"]["unread"].to_string();
+    assert!(unread.contains(not_read), "{unread}");
+
+    let pushes_to = ["config", "remote.origin.pushurl", "https://github.com/o/r"];
+    git(&world.here(), &pushes_to);
+    let link = "https://github.com/o/r/issues/42";
+    world.issue_is_at(link, "OPEN");
+    let (own, _) = told(&world.shown_of(link).answer());
+    assert!(own.contains("- fix-42 in this checkout"), "{own}");
+    assert!(!own.contains("were not read"), "{own}");
 }
 
 #[test]

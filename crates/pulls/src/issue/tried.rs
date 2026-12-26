@@ -14,6 +14,7 @@ use crate::rules::Known;
 use crate::text::one_line;
 
 const MOST_LISTED: usize = 6;
+pub const LEAST_OF_A_TEXT: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Tries {
@@ -26,6 +27,7 @@ pub struct Text {
     pub source: String,
     pub text: String,
     pub how: String,
+    pub least: usize,
 }
 
 fn known<T>(read: anyhow::Result<T>) -> Known<T> {

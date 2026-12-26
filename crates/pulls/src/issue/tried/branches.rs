@@ -11,7 +11,7 @@ use wf::{Checkout, Timestamp};
 
 use crate::issue::link::{Asked, Link};
 use crate::issue::tried::pull_requests::Head;
-use crate::issue::tried::{Text, listed};
+use crate::issue::tried::{LEAST_OF_A_TEXT, Text, listed};
 use crate::text::one_line;
 
 const HEADS: &str = "refs/heads/";
@@ -358,6 +358,13 @@ impl Branches {
             unread: Vec::new(),
             subjects_left_out: false,
         };
+        if !is_here {
+            branches.unread.push(format!(
+                "{}: its branches were not read, since this checkout's remote {} is not known to be that repository; looked for here were only the names wf gives to branches for this issue and those of its units",
+                at.repository(),
+                repo.remote
+            ));
+        }
         let mut tips = Vec::new();
         let mut base = None;
         let mut remotes = vec![(repo.remote.as_str(), repo.remote.as_str())];
@@ -472,6 +479,7 @@ impl Branches {
             source: String::from("the title of the last commit on each of these branches"),
             text: subjects.join("\n"),
             how: String::from("; the whole: git log"),
+            least: LEAST_OF_A_TEXT,
         })
     }
 }

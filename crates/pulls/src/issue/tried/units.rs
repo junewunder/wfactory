@@ -6,7 +6,7 @@ use tracker::{Cause, Transition, UnitOfIssue, units_of_issue};
 use wf::{Checkout, DATABASE_FILE, Timestamp};
 
 use crate::issue::link::Link;
-use crate::issue::tried::Text;
+use crate::issue::tried::{LEAST_OF_A_TEXT, Text};
 use crate::text::one_line;
 
 const MOST_OF_A_NOTE: usize = 1500;
@@ -124,6 +124,7 @@ impl UnitTried {
                 "; the whole: the factory's command tracker show {}",
                 self.unit
             ),
+            least: LEAST_OF_A_TEXT,
         })
     }
 }

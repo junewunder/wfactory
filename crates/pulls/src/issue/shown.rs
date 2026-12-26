@@ -4,7 +4,7 @@ use serde::Serialize;
 use wf::{ANSWER_LIMIT_BYTES, Timestamp, ToolAnswer, Trusted};
 
 use crate::issue::link::Link;
-use crate::issue::tried::Tries;
+use crate::issue::tried::{LEAST_OF_A_TEXT, Text, Tries};
 use crate::issue::{InHands, LinkedPullRequest};
 use crate::rules::Known;
 use crate::text::one_line;
@@ -14,8 +14,8 @@ const ROOM_FOR_A_FRAME: usize = 320;
 const ROOM_FOR_ITS_OWN_WORDS: usize = 1024;
 const KEPT_FOR_COMMENTS: usize = 6 * 1024;
 const MOST_OF_THE_PARENT: usize = 4 * 1024;
+const LEAST_FOR_THE_PARENT: usize = 4 * ROOM_FOR_A_FRAME + 1;
 const MOST_OF_THE_TRIES: usize = 8 * 1024;
-const LEAST_OF_A_TEXT: usize = 256;
 const ESCAPED: usize = 10;
 const OPEN: &str = "open";
 const TITLES_AND_LABELS: &str =
@@ -418,6 +418,32 @@ impl Room {
     }
 }
 
+fn share_of_each(texts: &[Text], room: usize) -> Vec<usize> {
+    let needs: Vec<(usize, usize)> = texts
+        .iter()
+        .map(|text| {
+            let whole = ROOM_FOR_A_FRAME + text.source.len() + takes(&text.text);
+            let cut = 2 * ROOM_FOR_A_FRAME + text.source.len() + text.how.len() + text.least;
+            (cut.min(whole), whole)
+        })
+        .collect();
+    let shares = |level: usize| {
+        needs
+            .iter()
+            .map(move |(least, whole)| level.clamp(*least, *whole))
+    };
+    let mut low = 0;
+    let mut high = needs.iter().map(|(_, whole)| *whole).max().unwrap_or(0);
+    while low < high {
+        let level = (low + high).div_ceil(2);
+        match shares(level).sum::<usize>() <= room {
+            true => low = level,
+            false => high = level - 1,
+        }
+    }
+    shares(low).collect()
+}
+
 fn unix_lines(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
@@ -619,16 +645,27 @@ impl IssueShown {
             room.uses(&words);
         }
         if before.is_none() {
-            let texts: Vec<_> = shown.earlier_tries.iter().flat_map(Tries::texts).collect();
-            let share = MOST_OF_THE_TRIES / texts.len().max(1);
-            for text in texts {
-                let words = room.take(text.source, &unix_lines(&text.text), share, &text.how);
-                shown.texts_of_earlier_tries.push(words);
-            }
             let for_comments = match older.is_empty() {
                 true => 0,
                 false => KEPT_FOR_COMMENTS,
             };
+            let framed = |text: &str| 2 * ROOM_FOR_A_FRAME + takes(text);
+            let of_comments = older.iter().map(|(_, said)| framed(&said.comment.body));
+            let of_the_parent = parents_words.as_ref().map_or(0, |(body, _)| {
+                framed(body).clamp(LEAST_FOR_THE_PARENT, MOST_OF_THE_PARENT)
+            });
+            let for_the_others =
+                framed(&answer.body) + of_the_parent + of_comments.sum::<usize>().max(for_comments);
+            let for_the_tries = room.0.saturating_sub(for_the_others).max(MOST_OF_THE_TRIES);
+            let mut texts: Vec<_> = shown.earlier_tries.iter().flat_map(Tries::texts).collect();
+            for text in &mut texts {
+                text.text = unix_lines(&text.text);
+            }
+            let shares = share_of_each(&texts, for_the_tries);
+            for (text, share) in texts.into_iter().zip(shares) {
+                let words = room.take(text.source, &text.text, share, &text.how);
+                shown.texts_of_earlier_tries.push(words);
+            }
             if is_read && !answer.body.trim().is_empty() {
                 let source = format!("the body of issue {}, by {}", at.number, who(body_voice));
                 let most = room.0.saturating_sub(for_comments);
@@ -648,7 +685,7 @@ impl IssueShown {
                     .parse()
                     .map_or_else(|_| url.clone(), |parent: Link| api_of_issue(&parent));
                 let most = room.0.saturating_sub(for_comments).min(MOST_OF_THE_PARENT);
-                if most > 4 * ROOM_FOR_A_FRAME {
+                if most >= LEAST_FOR_THE_PARENT {
                     shown.parents_text =
                         Some(room.take(source, &unix_lines(&body), most, &read_whole(&whole_at)));
                 } else {
