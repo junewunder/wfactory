@@ -15,6 +15,7 @@ const FIRST_COMMENT: usize = 7000;
 const CHECKS_OF_A_COMMIT: &str = "object(oid:$commit)";
 const IN_THE_MERGE_QUEUE: &str = "isInMergeQueue";
 const MERGED_PULL_REQUESTS: &str = "query MergedPullRequests(";
+const EARLIER_LABELINGS: &str = "query IssueLabelings(";
 const ONLY_THE_VIEWER: &str = "{viewer{login __typename}}";
 
 pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
@@ -113,6 +114,9 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
     }
     if held_issues::are_held(github) && asked.contains(held_issues::ASKS_FOR_STATES) {
         return held_issues::states(github, &asked);
+    }
+    if asked.contains(EARLIER_LABELINGS) {
+        return github.shows(&format!("labelings-{}", words.field("before")));
     }
     if asked.contains(OWN_PERMISSION) {
         github.refuses_as_told_in("refuse-own-permission")?;

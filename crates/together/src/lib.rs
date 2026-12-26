@@ -11,6 +11,7 @@ mod note;
 mod on_disk;
 mod path_text;
 mod place;
+mod shared;
 mod whose;
 
 use std::sync::{Mutex, PoisonError};
@@ -23,11 +24,14 @@ use crate::kept::Folder;
 use crate::look::Looker;
 
 pub use crate::asked::{first_asked, transcript_of};
-pub use crate::git::{Commit, commits_made, uncommitted};
+pub use crate::git::{Commit, branch, commits_made, last_commit_of, uncommitted};
 pub use crate::kept::as_file_name;
-pub use crate::note::{Changed, Content, LookedAfter, Note, Notes, Read, Session, Whose};
+pub use crate::note::{
+    Changed, Content, Likely, LookedAfter, Note, Notes, Read, Session, Version, Whose,
+};
 pub use crate::on_disk::content_of;
 pub use crate::place::CHANGED_FILES;
+pub use crate::shared::{SHARED_FILES, tells_of_shared_files};
 
 pub const NAME: &str = "together";
 pub const HANDLER: Handler = Handler::WithoutStore(note);

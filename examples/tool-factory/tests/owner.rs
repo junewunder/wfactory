@@ -327,13 +327,15 @@ fn an_owners_session_is_told_what_to_use_then_the_factorys_ground_rules_then_wfs
                 "Lanes may be working right now, each in a work tree of its own: leave those, the state directory {} and the git refs under refs/wf/ alone.",
                 state_dir.display()
             ),
-            "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.",
+            "Read GitHub with `github_read`: issues and pull requests, lists of both, a pull request's changes and failed checks, and job logs. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.",
             "The jobs: count_notes, count_slowly, count_too_long.",
             "The checks: has_notes. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked.",
             "",
             GROUND_RULES,
             "",
-            &format!("The factory's own commands: run `{FACTORY} --help`."),
+            &format!(
+                "The factory's own commands: run `{FACTORY} --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes."
+            ),
             &format!(
                 "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{FACTORY} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{FACTORY} job start --wait 8h` waits for room itself: never write a loop around start."
             ),
@@ -342,6 +344,24 @@ fn an_owners_session_is_told_what_to_use_then_the_factorys_ground_rules_then_wfs
             ),
         ]
     );
+}
+
+#[test]
+fn a_tool_server_that_starts_tidies_scratch_and_leaves_a_folder_in_use() {
+    let checkout = Checkout::new();
+    let made = checkout.factory(&["scratch", "new", "data"]);
+    assert!(made.status.success(), "{made:?}");
+    let in_use = String::from_utf8(made.stdout).unwrap();
+    let left = checkout.state_dir().join("scratch/leaving/a");
+    std::fs::create_dir_all(left.join("data")).unwrap();
+    let mcp = checkout.mcp();
+    let is_gone = (0..1500).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        !left.exists()
+    });
+    assert!(is_gone, "{left:?} stays");
+    mcp.end_session();
+    assert!(Path::new(in_use.trim_end()).is_dir());
 }
 
 #[test]

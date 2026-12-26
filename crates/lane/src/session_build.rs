@@ -659,6 +659,7 @@ fn build_ended(
         output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
         reuse: Some(Reuse::AdvisoryOnly),
+        changed_since: None,
         fix: None,
         shared: None,
     }))

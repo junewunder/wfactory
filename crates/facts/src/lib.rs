@@ -3,6 +3,7 @@
 mod check;
 mod event;
 mod facts;
+pub mod harness;
 mod kept;
 pub mod line;
 mod logged;
@@ -16,6 +17,7 @@ mod views;
 pub use crate::check::{Checks, InShell, NamedChecks, Outcome};
 pub use crate::event::{Event, What};
 pub use crate::facts::{Ended, Facts, Source, StartedBy};
+pub use crate::harness::{Harness, INSTRUCTION_FILES, Kind, Part};
 pub use crate::kept::{
     COPIED_CALLS, COPIED_EVENTS, Goes, Held, JOB_OUTPUT, Keeping, LANE_OUTPUT, LOGGED_WORDS,
     PRINTED, PROMPTS, Place, REFUSALS, REFUSED_CALLS, SharedRow, Threads, WORDS_IN_EVENTS,

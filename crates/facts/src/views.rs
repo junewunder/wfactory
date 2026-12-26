@@ -1,24 +1,49 @@
 mod forget;
+mod harness;
 mod kept;
 mod list;
 mod show;
 
 use std::path::PathBuf;
 
+use anyhow::Context;
 use clap::{Arg, ArgAction, ArgMatches, value_parser};
+use jiff::{SignedDuration, Timestamp};
+use wf::Hand;
 
 use crate::kept::Keeping;
 use crate::view::View;
 
 pub use self::forget::forget_the_old;
 
-pub const fn views<K: Keeping>() -> [View; 4] {
+pub const fn views<K: Keeping>() -> [View; 5] {
     [
-        list::VIEW,
-        show::VIEW,
+        list::view::<K>(),
+        show::view::<K>(),
+        harness::view::<K>(),
         kept::view::<K>(),
         forget::view::<K>(),
     ]
+}
+
+const SINCE: &str = "since";
+
+fn since_arg(by_default: &'static str, help: &'static str) -> Arg {
+    Arg::new(SINCE)
+        .long(SINCE)
+        .value_name("AGO")
+        .default_value(by_default)
+        .value_parser(wf::parse_report_window)
+        .help(help)
+}
+
+fn since(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Timestamp> {
+    let ago = asked
+        .get_one::<SignedDuration>(SINCE)
+        .context("this view looks back over a period: give it as --since AGO")?;
+    hand.now()
+        .checked_sub(*ago)
+        .with_context(|| format!("--since {ago} reaches before any time wf can name"))
 }
 
 const TRANSCRIPTS: &str = "transcripts";

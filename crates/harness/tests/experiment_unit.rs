@@ -3,14 +3,16 @@
 mod support;
 
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use experiments::{Arm, Ending, Records, Slot, Trial, Trials, Usage, Verdict, Worker};
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use support::github::GitHub;
 use support::runner::{Runner, Waited, looks_until};
 use support::synthetic_case::{READY_GATE, adds_a_synthetic_case};
-use support::{answers, git, logged, succeeds};
+use support::{answers, git, issue, logged, succeeds};
 use wf::Timestamp;
 
 const CASES: [&str; 2] = ["greet", "salute"];
@@ -23,14 +25,7 @@ const LANE: [&str; 6] = [
     "--until-empty",
 ];
 const GREETS_THE_WORLD: &str = "echo 'hello, world' >> greeting.txt";
-const THE_CHANGED_ARM_GREETS_NOBODY_WE_KNOW: &str = r#"case "$WF_STATE_DIR" in
-  *.current-*) echo 'hello, moon' >> greeting.txt ;;
-  *.minimal-*) echo 'hello, world' >> greeting.txt ;;
-esac"#;
-const ONLY_THE_EASY_CASE_IS_GREETED: &str = r#"case "$WF_STATE_DIR" in
-  *.easy.*) echo 'hello, world' >> greeting.txt ;;
-  *) echo 'hello, moon' >> greeting.txt ;;
-esac"#;
+const GREETS_THE_MOON: &str = "echo 'hello, moon' >> greeting.txt";
 const GIVES_UP_AT_ONCE: &str = concat!(
     r#"echo started >> "$saw"
 if [ -f "$saw.waits" ] && [ "$(wc -l < "$saw")" -eq 2 ]; then
@@ -88,7 +83,7 @@ impl Checkout {
     }
 
     fn with_an_open_experiment_on(cases: &[&str], repeats: u32, limit: &str) -> Checkout {
-        let github = GitHub::with_a_ready_issue();
+        let github = GitHub::whose_stack_gate_never_runs(issue());
         for case in cases {
             adds_a_synthetic_case(&github.world, case, READY_GATE);
         }
@@ -147,7 +142,30 @@ impl Checkout {
     }
 
     fn lane(&self) -> Command {
+        self.just_ran_every_scheduled_function();
         self.github.runs(&LANE)
+    }
+
+    fn just_ran_every_scheduled_function(&self) {
+        static LISTED: OnceLock<Vec<String>> = OnceLock::new();
+        let names = LISTED.get_or_init(|| {
+            let listed = answers(self.github.runs(&["--json", "schedule", "list"]));
+            let functions = listed.as_array().unwrap().iter();
+            functions
+                .map(|function| function["function"].as_str().unwrap().to_owned())
+                .collect()
+        });
+        let state = self.github.world.at("state");
+        let database = Connection::open(state.join(wf::DATABASE_FILE)).unwrap();
+        let just_now = now().as_millisecond();
+        for name in names {
+            database
+                .execute(
+                    "INSERT OR IGNORE INTO schedule (name, run, holder, started_at, ended_run, ended_at) VALUES (?1, 1, 'the-test', ?2, 1, ?2)",
+                    params![name, just_now],
+                )
+                .unwrap();
+        }
     }
 
     fn works_it(&self) -> Worked {
@@ -178,12 +196,22 @@ impl Checkout {
     }
 
     fn has_recorded_with_a_model_worker(&self, experiment: Option<&str>, slots: &[Slot]) {
+        self.has_recorded(experiment, slots, |_| Verdict::Fail);
+    }
+
+    fn has_recorded(
+        &self,
+        experiment: Option<&str>,
+        slots: &[Slot],
+        verdict: impl Fn(&str) -> Verdict,
+    ) {
         let world = &self.github.world;
         let kept = Trials::of_state_dir(&world.at("state"));
         let records = Records::of_checkout(&world.repo());
         let just_now = now();
         for slot in slots.iter().cloned() {
             let trial = Trial {
+                verdict: verdict(&slot.case),
                 experiment: experiment.map(|id| id.parse().unwrap()),
                 case: slot.case,
                 case_fingerprint: None,
@@ -204,7 +232,6 @@ impl Checkout {
                     how: String::from("cant"),
                     why: None,
                 },
-                verdict: Verdict::Fail,
                 usage: Usage::UNREPORTED,
                 evidence: String::from("/made-up"),
                 facts: Default::default(),
@@ -357,15 +384,15 @@ fn the_37th_trial_with_a_model_worker_runs_with_41_in_seven_days_and_the_log_giv
 
 #[test]
 fn it_stops_once_its_session_budget_has_none_left() {
-    let checkout = Checkout::with_an_experiment("3", "");
+    let checkout = Checkout::with_an_experiment("2", "");
     checkout.workers_give_up_at_once();
     let worked = checkout.works_it();
     worked.ends_finished_saying(&[
-        "3 of its 4 planned trials recorded",
-        "its session budget has none left, with 3 of 3 sessions used",
+        "2 of its 4 planned trials recorded",
+        "its session budget has none left, with 2 of 2 sessions used",
     ]);
-    assert_eq!(worked.slots(), checkout.planned()[..3]);
-    assert_eq!(checkout.sessions_started(), 3);
+    assert_eq!(worked.slots(), checkout.planned()[..2]);
+    assert_eq!(checkout.sessions_started(), 2);
 }
 
 #[test]
@@ -374,10 +401,9 @@ fn it_stops_once_as_many_cases_flipped_to_fail_as_its_limit() {
         "9",
         "compare_cost_and_time = true\nmax_cases_flipped_to_fail = 1",
     );
-    checkout
-        .github
-        .world
-        .workers_edit_by(THE_CHANGED_ARM_GREETS_NOBODY_WE_KNOW);
+    let baseline = &checkout.planned_slots()[..CASES.len()];
+    checkout.has_recorded(Some("E-001"), baseline, |_| Verdict::Pass);
+    checkout.github.world.workers_edit_by(GREETS_THE_MOON);
     let worked = checkout.works_it();
     worked.ends_finished_saying(&[
         "3 of its 4 planned trials recorded",
@@ -440,10 +466,12 @@ fn the_second_arm_runs_only_on_the_cases_that_left_the_baseline_room() {
     let cases = [&["easy"][..], &hard].concat();
     let checkout = Checkout::with_an_open_experiment_on(&cases, 1, "");
     checkout.starts_it("99");
-    checkout
-        .github
-        .world
-        .workers_edit_by(ONLY_THE_EASY_CASE_IS_GREETED);
+    let baseline = &checkout.planned_slots()[..cases.len()];
+    checkout.has_recorded(Some("E-001"), baseline, |case| match case {
+        "easy" => Verdict::Pass,
+        _ => Verdict::Fail,
+    });
+    checkout.workers_give_up_at_once();
     let worked = checkout.works_it();
     worked.ends_finished_saying(&[
         "11 of its 12 planned trials recorded",
@@ -547,7 +575,7 @@ fn a_lane_started_with_no_kind_named_never_takes_an_experiment() {
 
 #[test]
 fn the_issue_that_asked_hears_once_how_the_experiment_ended_though_its_lane_died_telling_it() {
-    let checkout = Checkout::with_an_experiment("3", "");
+    let checkout = Checkout::with_an_experiment("1", "");
     checkout.workers_give_up_at_once();
     checkout.is_asked_for_by_an_issue();
     std::fs::write(checkout.github.world.at("gh/comment_waits"), "").unwrap();
@@ -559,20 +587,20 @@ fn the_issue_that_asked_hears_once_how_the_experiment_ended_though_its_lane_died
     std::fs::write(checkout.github.world.at("gh/comment_goes"), "").unwrap();
     succeeds(checkout.lane());
     let worked = checkout.worked();
-    worked.ends_finished_saying(&["3 of its 4 planned trials recorded"]);
+    worked.ends_finished_saying(&["1 of its 4 planned trials recorded"]);
     assert_eq!(worked.attempt, 1);
     let comments = checkout.github.comments_on_the_issue();
     let [comment] = &comments[..] else {
         panic!("{comments:#?}");
     };
     for part in [
-        "Made-up reminder (E-001) has 3 of its 4 planned trials recorded",
+        "Made-up reminder (E-001) has 1 of its 4 planned trials recorded",
         "it stopped because its session budget has none left",
-        "It used 3 of 3 sessions, and 0 cases flipped to fail.",
+        "It used 1 of 1 sessions, and 0 cases flipped to fail.",
     ] {
         assert!(comment.contains(part), "{part}: {comment}");
     }
-    assert_eq!(checkout.sessions_started(), 3);
+    assert_eq!(checkout.sessions_started(), 1);
     let ran = checkout.github.admits_experiments();
     assert!(ran.status.success(), "{ran:?}");
     assert_eq!(

@@ -11,7 +11,7 @@ use super::news::attend;
 use super::run_changes::{go_on, grant, hold, resize};
 use super::status::shows_every_factory;
 use crate::branch_fetch::FETCH_BRANCH;
-use crate::cli::{FactoryCli, FactoryCommand, Global};
+use crate::cli::{Command, FactoryCli, FactoryCommand, Global};
 use crate::hand::Hand;
 use crate::output::{self, Output};
 use crate::schedule::OwnCommand;
@@ -100,6 +100,13 @@ impl Factory {
         }
         let no_state = cli.command.where_no_state_is();
         let ran = match &cli.command {
+            FactoryCommand::Wf(Command::Remove(asked)) => crate::removal::remove(
+                asked,
+                cli.global.state_dir.as_deref(),
+                self.knows_for_its_removal(),
+                crate::now(),
+                Output::of(cli.global.json),
+            ),
             FactoryCommand::Wf(command) if self.is_plain_wf() => {
                 crate::run_as_plain_wf(&cli.global, command, &acting)
             }
@@ -373,6 +380,11 @@ impl Factory {
                 lane::ATTACH_PICTURE_COMMAND,
                 |state_dir, clock, out| self.attach_picture(args, state_dir, clock, out),
             ),
+            FactoryCommand::Trees(command) => {
+                crate::run(&cli.global, "trees", |state_dir, _, out| {
+                    self.trees(command, state_dir, out)
+                })
+            }
             FactoryCommand::RunCheck(args) => {
                 let ran = crate::run(&cli.global, "run-check", |state_dir, _, out| {
                     self.run_check(args, state_dir, out)

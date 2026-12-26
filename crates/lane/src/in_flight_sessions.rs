@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use jobs::{Job, Jobs};
 use machines::Machine;
 use machines::job::State;
-use os::Os;
+use os::{Observed, Os};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use store::Store;
@@ -159,4 +159,20 @@ pub fn sessions_in_flight(
         });
     }
     Ok(found)
+}
+
+pub fn count_sessions_running(store: &mut Store, os: &dyn Os) -> Result<usize, Error> {
+    let recorded = live_steps(store, os)?;
+    Ok(recorded
+        .iter()
+        .filter(|step| {
+            !matches!(
+                step.job.observed_by(os),
+                Observed::Absent
+                    | Observed::NotStarted
+                    | Observed::Ended(_)
+                    | Observed::Lost { .. }
+            )
+        })
+        .count())
 }

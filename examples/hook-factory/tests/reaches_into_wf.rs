@@ -263,6 +263,33 @@ fn the_state_directory_is_read_and_never_written() {
 }
 
 #[test]
+fn a_scratch_folder_is_the_agents_to_write_and_the_rest_of_scratch_is_not() {
+    let world = World::new();
+    for who in [Who::SomeoneOpened, Who::TheLaneOf(1)] {
+        for kind in ["new", "shared"] {
+            let made = world
+                .command(who, &[], &["scratch", kind, "data"])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+            let made = String::from_utf8(made.stdout).unwrap();
+            let folder = made.trim_end();
+            assert!(std::path::Path::new(folder).is_dir(), "{made}");
+            world.passes(who, &format!("echo a > {folder}/notes"));
+            world.passes(who, &format!("cd {folder} && sqlite3 calls.db 'vacuum'"));
+            world.passes(who, &format!("rm -r {folder}/old"));
+            let edit = edits(&std::path::Path::new(folder).join("run.sh"));
+            assert_eq!(world.hears(who, &[GUARDS], &edit), None);
+        }
+        let state = world.at(".wf");
+        let all = format!("rm -rf {}/scratch/new", state.display());
+        world.refuses(who, &all, "state directory");
+        let beside = format!("echo a > {}/notes", state.display());
+        world.refuses(who, &beside, " scratch new NAME`");
+    }
+}
+
+#[test]
 fn names_handed_on_by_find_or_xargs_are_held_to_the_same() {
     let world = World::new();
     std::fs::create_dir_all(world.at(".wf/jobs")).unwrap();

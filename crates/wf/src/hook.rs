@@ -479,6 +479,12 @@ impl Event {
         })
     }
 
+    pub fn agent_can_be_told_now(&self) -> bool {
+        self.tell(&[Answer::ForAgent(String::from("a word"))])
+            .reply
+            .is_some()
+    }
+
     pub(crate) fn tell(&self, answers: &[Answer]) -> Told {
         let heard = Heard::of(answers, self);
         match self.app {

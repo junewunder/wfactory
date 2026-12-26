@@ -5,6 +5,7 @@ mod command;
 mod evidence;
 mod hook;
 mod kept;
+mod listed;
 mod make;
 mod mentions;
 mod pointed;

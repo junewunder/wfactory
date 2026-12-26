@@ -1440,7 +1440,7 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
         let _run = run.enter();
         let step = tracing::info_span!("step", unit, attempt, seq = 3, kind = "session");
         step.in_scope(|| {
-            tracing::info!(name: "worker.selected", unit, attempt, job = LANES_JOB, session = LANES, "worker.selected");
+            tracing::info!(name: "worker.selected", unit, attempt, job = LANES_JOB, session = LANES, uncommitted_files = format!("[{MARK:?}]"), "worker.selected");
             tracing::debug!(name: "os.run", command = format!("systemd-run --user -- claude -- {MARK}"), code = 0, "os.run");
             tracing::info!(name: "job.refused", argv = format!("[\"claude\", \"{MARK}\"]"), why = "no room", "job.refused");
         });

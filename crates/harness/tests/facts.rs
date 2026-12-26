@@ -60,13 +60,18 @@ impl Checkout {
     }
 
     fn write_transcript(&self, folder: &Path, session: &str) {
+        let started_in = folder;
         let folder = self
             .config
             .path()
             .join(lane::PROJECTS_DIR)
             .join(lane::project_dir_name(folder));
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join(format!("{session}.jsonl")), transcript()).unwrap();
+        std::fs::write(
+            folder.join(format!("{session}.jsonl")),
+            transcript(started_in),
+        )
+        .unwrap();
     }
 
     fn log(&self, write: impl FnOnce()) {
@@ -167,6 +172,64 @@ impl Checkout {
         });
     }
 
+    fn write(&self, folder: &Path, files: &[(&str, &str)]) {
+        for (name, text) in files {
+            let file = folder.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+    }
+
+    fn lands(&self, day: &str, files: &[(&str, &str)]) -> String {
+        self.write(&self.root(), files);
+        self.commits(day)
+    }
+
+    fn commits(&self, day: &str) -> String {
+        let root = self.root();
+        git(&root, &["add", "--all"]);
+        let mut commit = Command::new("git");
+        commit
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(["commit", "-q", "-m", "land"])
+            .env("GIT_COMMITTER_DATE", format!("{day}T12:00:00Z"))
+            .current_dir(&root);
+        succeeds(commit);
+        git(&root, &["rev-parse", "HEAD"])
+    }
+
+    fn has_an_older_work_tree(&self) -> PathBuf {
+        let older = self.config.path().canonicalize().unwrap().join("older");
+        let path = older.display().to_string();
+        git(&self.root(), &["worktree", "add", "-q", "--detach", &path]);
+        older
+    }
+
+    fn opens(&self, folder: &Path, session: &str) {
+        let mut hook = wfactory(self.dir.path());
+        hook.args(["hook", "claude-code"])
+            .current_dir(folder)
+            .env("WF_STATE_DIR", self.state());
+        let started = json!({
+            "hook_event_name": "SessionStart",
+            "session_id": session,
+            "cwd": folder,
+            "source": "startup",
+        });
+        let output = told(hook, &started);
+        assert!(output.status.success(), "{output:?}");
+        self.write_transcript(folder, session);
+    }
+
+    fn harness_of(&self, session: &str) -> Value {
+        self.show(session)["harness"].clone()
+    }
+
+    fn harness_since(&self, ago: &str) -> Value {
+        answers(self.facts(&["harness", "--since", ago, "--json"]))
+    }
+
     fn facts(&self, args: &[&str]) -> Command {
         let mut command = wfactory(self.dir.path());
         command
@@ -186,7 +249,7 @@ fn printed(command: Command) -> String {
     String::from_utf8(succeeds(command).stdout).unwrap()
 }
 
-fn transcript() -> String {
+fn transcript(started_in: &Path) -> String {
     let lines = [
         json!({"type": "user", "message": {"content": PROMPT}}),
         json!({"type": "assistant", "message": {
@@ -214,6 +277,7 @@ fn transcript() -> String {
         .map(|(n, mut line)| {
             line["uuid"] = json!(format!("line-{n}"));
             line["sessionId"] = json!("a-session");
+            line["cwd"] = json!(started_in);
             line["entrypoint"] = json!("cli");
             line["timestamp"] = json!(format!("2026-01-01T00:00:{n:02}Z"));
             format!("{line}\n")
@@ -269,6 +333,14 @@ fn a_lanes_session_with_no_transcript_has_the_facts_of_the_log_and_the_rest_is_u
             "checks": {"run": 3, "passed": 1, "failed": 1, "unknown": 1},
             "guards": null,
             "guides": null,
+            "harness": {
+                "commit": null,
+                "server_build": null,
+                "fingerprint": null,
+                "pieces": null,
+                "untracked_folders": [],
+                "unknown": "start_not_recorded",
+            },
             "ended": "after_an_answer",
             "read_from": "log",
             "broken_lines": null,
@@ -526,4 +598,326 @@ fn a_session_that_is_nowhere_is_refused_with_where_to_look() {
     assert!(!output.status.success());
     let said = String::from_utf8(output.stderr).unwrap();
     assert!(said.contains("facts list"), "{said}");
+}
+
+const RULES: &str = "AGENTS.md";
+const LINTS: &str = "clippy.toml";
+const SEED: &[(&str, &str)] = &[(RULES, "Greet."), (LINTS, ""), ("src/a.rs", "")];
+const ALL: &str = "36500d";
+
+fn piece_in(history: &Value, piece: &str) -> Value {
+    let changed = history["changed"].as_array().unwrap();
+    let found = changed.iter().find(|changed| changed["piece"] == piece);
+    found
+        .unwrap_or_else(|| panic!("no {piece} in {history}"))
+        .clone()
+}
+
+fn is_known(fingerprint: &Value) -> bool {
+    fingerprint.as_str().is_some_and(|text| !text.is_empty())
+}
+
+#[test]
+fn two_sessions_of_one_day_differ_when_one_ran_in_an_older_work_tree() {
+    let checkout = Checkout::new();
+    checkout.lands("2026-01-01", SEED);
+    let older = checkout.has_an_older_work_tree();
+    let newest = checkout.lands("2026-01-02", &[(RULES, "Greet everyone.")]);
+    checkout.opens(&checkout.root(), "in-the-fresh-one");
+    checkout.opens(&older, "in-the-older-one");
+    let fresh = checkout.harness_of("in-the-fresh-one");
+    let old = checkout.harness_of("in-the-older-one");
+    assert_eq!(fresh["commit"], json!(newest));
+    for harness in [&fresh, &old] {
+        assert!(is_known(&harness["fingerprint"]), "{harness}");
+        assert!(is_known(&harness["pieces"][RULES]), "{harness}");
+        assert_eq!(harness["unknown"], json!(null));
+    }
+    assert_ne!(fresh["fingerprint"], old["fingerprint"]);
+    assert_ne!(fresh["pieces"][RULES], old["pieces"][RULES]);
+    assert_eq!(fresh["pieces"][LINTS], old["pieces"][LINTS]);
+}
+
+#[test]
+fn a_change_elsewhere_in_the_repository_leaves_the_harness_as_it_was() {
+    let checkout = Checkout::new();
+    let before = checkout.lands("2026-01-01", SEED);
+    checkout.opens(&checkout.root(), "before");
+    let after = checkout.lands("2026-01-02", &[("src/a.rs", "fn a() {}"), ("b.md", "")]);
+    checkout.opens(&checkout.root(), "after");
+    let (was, is) = (checkout.harness_of("before"), checkout.harness_of("after"));
+    assert_eq!(
+        (&was["commit"], &is["commit"]),
+        (&json!(before), &json!(after))
+    );
+    assert_eq!(was["fingerprint"], is["fingerprint"]);
+    assert_eq!(was["pieces"], is["pieces"]);
+}
+
+#[test]
+fn a_piece_with_uncommitted_changes_at_the_start_is_unknown_and_the_others_are_not() {
+    let checkout = Checkout::new();
+    let greet = ("guides/greet.md", "Greet.");
+    checkout.lands("2026-01-01", &[SEED, &[greet]].concat());
+    let root = checkout.root();
+    checkout.write(&root, &[(RULES, "Mine."), ("guides/new.md", "New.")]);
+    checkout.opens(&root, "changed-before");
+    git(&root, &["checkout", "-q", "--", RULES]);
+    std::fs::remove_file(root.join("guides/new.md")).unwrap();
+    let harness = checkout.harness_of("changed-before");
+    let pieces = &harness["pieces"];
+    assert_eq!(harness["fingerprint"], json!(null));
+    assert_eq!(pieces[RULES], json!(null));
+    assert_eq!(
+        pieces.as_object().unwrap().get("guides/new.md"),
+        Some(&json!(null))
+    );
+    for known in [LINTS, greet.0] {
+        assert!(is_known(&pieces[known]), "{known}: {harness}");
+    }
+    let words = printed(checkout.facts(&["show", "changed-before"]));
+    assert!(
+        words.contains("uncommitted changes: AGENTS.md, guides/new.md"),
+        "{words}"
+    );
+}
+
+#[test]
+fn an_untracked_folder_may_hold_more_so_only_the_whole_harness_is_unknown() {
+    let checkout = Checkout::new();
+    checkout.lands("2026-01-01", SEED);
+    checkout.write(&checkout.root(), &[("sub/AGENTS.md", "More.")]);
+    checkout.opens(&checkout.root(), OPENED);
+    let harness = checkout.harness_of(OPENED);
+    assert_eq!(harness["untracked_folders"], json!(["sub/"]));
+    assert_eq!(harness["fingerprint"], json!(null));
+    assert!(is_known(&harness["pieces"][RULES]), "{harness}");
+}
+
+#[test]
+fn a_piece_that_lands_from_a_folder_untracked_at_the_start_is_unknown_for_that_session() {
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    checkout.lands("2026-01-01", SEED);
+    checkout.opens(&root, "before-any-of-it");
+    let new = [
+        "sub/AGENTS.md",
+        ".claude/skills/greet/SKILL.md",
+        "crates/guards/src/greet/mod.rs",
+    ];
+    checkout.write(&root, &new.map(|piece| (piece, "More.")));
+    checkout.opens(&root, "had-them-untracked");
+    checkout.commits("2026-01-02");
+    checkout.opens(&root, "had-them-committed");
+    for piece in new {
+        std::fs::remove_file(root.join(piece)).unwrap();
+    }
+    checkout.commits("2026-01-03");
+    let history = checkout.harness_since(ALL);
+    for piece in new {
+        let changed = piece_in(&history, piece);
+        assert_eq!(
+            (
+                &changed["sessions_unknown"],
+                &changed["sessions_without_it"]
+            ),
+            (&json!(1), &json!(1)),
+            "{changed}"
+        );
+        let sessions: Vec<&Value> = changed["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|state| &state["sessions"])
+            .collect();
+        assert_eq!(sessions, [&json!(1), &json!(1)], "{changed}");
+    }
+    let words = printed(checkout.facts(&["harness", "--since", ALL]));
+    assert!(
+        words.contains("1 session unknown, for uncommitted changes to it or an untracked folder"),
+        "{words}"
+    );
+}
+
+#[test]
+fn a_changed_lint_of_the_workspace_changes_the_harness_and_a_changed_dependency_does_not() {
+    const MANIFEST: &str = "Cargo.toml";
+    const BEFORE: &str = "[workspace.lints.clippy]\ntodo = \"deny\"\n\n[workspace.dependencies]\nserde = \"1.0.1\"\n";
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    let first = checkout.lands("2026-01-01", &[SEED, &[(MANIFEST, BEFORE)]].concat());
+    checkout.opens(&root, "before");
+    let bumped = BEFORE.replace("1.0.1", "1.0.2");
+    checkout.lands("2026-01-02", &[(MANIFEST, &bumped)]);
+    checkout.opens(&root, "with-the-dependency");
+    let linted = bumped.replace("deny", "allow");
+    let third = checkout.lands("2026-01-03", &[(MANIFEST, &linted)]);
+    checkout.opens(&root, "with-the-lint");
+    let [before, dependency, lint] =
+        ["before", "with-the-dependency", "with-the-lint"].map(|id| checkout.harness_of(id));
+    assert!(is_known(&before["pieces"][MANIFEST]), "{before}");
+    assert_eq!(before["fingerprint"], dependency["fingerprint"]);
+    assert_ne!(dependency["pieces"][MANIFEST], lint["pieces"][MANIFEST]);
+    assert_ne!(dependency["fingerprint"], lint["fingerprint"]);
+    let changed = piece_in(&checkout.harness_since(ALL), MANIFEST);
+    let commits: Vec<&Value> = changed["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|state| &state["commit"])
+        .collect();
+    assert_eq!(changed["kind"], "check");
+    assert_eq!(commits, [&json!(first), &json!(third)]);
+}
+
+#[test]
+fn a_session_whose_commit_is_gone_is_unknown_and_takes_no_other_commits_harness() {
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    checkout.lands("2026-01-01", SEED);
+    let gone = checkout.lands("2026-01-02", &[("src/a.rs", "fn a() {}")]);
+    checkout.opens(&root, OPENED);
+    assert!(is_known(&checkout.harness_of(OPENED)["fingerprint"]));
+    git(&root, &["reset", "-q", "--hard", "HEAD~1"]);
+    git(&root, &["reflog", "expire", "--expire=now", "--all"]);
+    git(&root, &["update-ref", "-d", "ORIG_HEAD"]);
+    git(&root, &["gc", "-q", "--prune=now"]);
+    let harness = checkout.harness_of(OPENED);
+    assert_eq!(harness["commit"], json!(gone));
+    assert_eq!(harness["unknown"], json!("commit_gone"));
+    assert_eq!(
+        (&harness["fingerprint"], &harness["pieces"]),
+        (&json!(null), &json!(null))
+    );
+    let history = checkout.harness_since(ALL);
+    assert_eq!(
+        history["sessions_with_no_known_harness"],
+        json!({"commit_gone": 1})
+    );
+}
+
+#[test]
+fn a_session_nothing_saw_start_is_unknown_though_its_work_tree_is_there() {
+    let checkout = Checkout::new();
+    checkout.lands("2026-01-01", SEED);
+    checkout.write_transcript(&checkout.root(), OPENED);
+    assert_eq!(checkout.harness_of(OPENED)["unknown"], "start_not_recorded");
+}
+
+#[test]
+fn a_lanes_session_has_the_harness_of_the_commit_it_started_at_and_the_build_that_served_it() {
+    let checkout = Checkout::new();
+    let commit = checkout.lands("2026-01-01", SEED);
+    checkout.opens(&checkout.root(), OPENED);
+    checkout.log(|| {
+        for (build, uncommitted_files) in
+            [("aa11", r#"["src/a.rs"]"#), ("bb22", r#"["AGENTS.md"]"#)]
+        {
+            tracing::info!(
+                name: "tools.offered", unit = 3, attempt = 1, effect = 5, build, "tools.offered"
+            );
+            let job = if build == "aa11" { 70 } else { 71 };
+            tracing::info!(
+                name: "worker.selected",
+                unit = 3, attempt = 1, effect = 5, job, session = LANES, provider = "claude",
+                commit, uncommitted_files, "worker.selected"
+            );
+        }
+    });
+    let lanes = checkout.harness_of(LANES);
+    assert_eq!(lanes["server_build"], "aa11");
+    assert_eq!(
+        lanes["fingerprint"],
+        checkout.harness_of(OPENED)["fingerprint"]
+    );
+}
+
+#[test]
+fn an_opened_session_has_the_build_of_the_server_that_first_offered_it_tools() {
+    let checkout = Checkout::new();
+    checkout.lands("2026-01-01", SEED);
+    checkout.opens(&checkout.root(), OPENED);
+    checkout.log(|| {
+        for (owner_session, build) in [("one", "aa11"), ("two", "bb22")] {
+            tracing::info!(
+                name: "mcp.owner_session_started",
+                owner_session, opened_session = 1, "mcp.owner_session_started"
+            );
+            tracing::info!(name: "tools.offered", owner_session, build, "tools.offered");
+        }
+    });
+    assert_eq!(checkout.harness_of(OPENED)["server_build"], "aa11");
+}
+
+#[test]
+fn the_history_dates_each_change_and_counts_the_sessions_under_each_state() {
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    let first = checkout.lands("2026-01-01", SEED);
+    let older = checkout.has_an_older_work_tree();
+    let second = checkout.lands("2026-01-02", &[(RULES, "Greet all."), ("src/a.rs", "//")]);
+    checkout.opens(&older, "one");
+    checkout.opens(&root, "two");
+    checkout.opens(&root, "three");
+    std::fs::remove_file(root.join(LINTS)).unwrap();
+    let third = checkout.commits("2026-01-03");
+    checkout.opens(&root, "four");
+    let history = checkout.harness_since(ALL);
+    let states = |piece: &Value| -> Vec<Value> {
+        let states = piece["states"].as_array().unwrap();
+        let short = |state: &Value| {
+            json!([
+                state["change"],
+                state["at"],
+                state["commit"],
+                state["sessions"]
+            ])
+        };
+        states.iter().map(short).collect()
+    };
+    let (rules, lints) = (piece_in(&history, RULES), piece_in(&history, LINTS));
+    assert_eq!(
+        states(&rules),
+        [
+            json!(["added", "2026-01-01T12:00:00Z", first, 1]),
+            json!(["changed", "2026-01-02T12:00:00Z", second, 3]),
+        ]
+    );
+    assert_eq!(
+        (&rules["kind"], &lints["kind"]),
+        (&json!("instructions"), &json!("check"))
+    );
+    assert_eq!(
+        states(&lints),
+        [
+            json!(["added", "2026-01-01T12:00:00Z", first, 3]),
+            json!(["removed", "2026-01-03T12:00:00Z", third, 1]),
+        ]
+    );
+    assert_eq!(lints["sessions_without_it"], 1);
+    let words = printed(checkout.facts(&["harness", "--since", ALL]));
+    for said in [
+        "AGENTS.md (instructions)",
+        "changed  3 sessions",
+        "1 session without it",
+    ] {
+        assert!(words.contains(said), "{said:?} is not in: {words}");
+    }
+    assert!(!words.contains("Greet"), "{words}");
+}
+
+#[test]
+fn a_state_from_before_the_period_is_listed_with_the_change_that_ended_it() {
+    let checkout = Checkout::new();
+    checkout.lands("2026-01-01", SEED);
+    checkout.write(&checkout.root(), &[(RULES, "Greet everyone.")]);
+    git(&checkout.root(), &["commit", "-q", "-a", "-m", "land now"]);
+    let history = checkout.harness_since("48h");
+    let states = &history["changed"][0]["states"];
+    assert_eq!(history["changed"].as_array().unwrap().len(), 1, "{history}");
+    assert_eq!(
+        (&states[0]["change"], &states[1]["change"]),
+        (&json!("stood_before"), &json!("changed"))
+    );
+    assert_eq!(history["unchanged"], json!([LINTS]));
 }

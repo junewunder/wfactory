@@ -292,13 +292,14 @@ impl FakeGh {
     }
 
     pub fn head_of(&self, number: u64) -> String {
+        let branch = format!("refs/heads/{}", self.branch_of(number));
+        if let Ok(head) = std::fs::read_to_string(self.origin.join(&branch)) {
+            return head.trim().to_owned();
+        }
         let head = std::process::Command::new("git")
             .arg("--git-dir")
             .arg(&self.origin)
-            .args([
-                "rev-parse",
-                &format!("refs/heads/{}", self.branch_of(number)),
-            ])
+            .args(["rev-parse", &branch])
             .output()
             .unwrap();
         assert!(head.status.success(), "git rev-parse: {head:?}");

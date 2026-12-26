@@ -107,7 +107,11 @@ fn asks_for_the_check(harness: &Harness, wait: SignedDuration, restart: bool) ->
     let ask = RunAsk {
         check: String::from("tests"),
         wait,
-        restart,
+        restart: if restart {
+            lane::Restart::Always
+        } else {
+            lane::Restart::WhenFilesChanged
+        },
     };
     scope
         .run_check(&mut runner, &ask, &mut Unanswered::new())

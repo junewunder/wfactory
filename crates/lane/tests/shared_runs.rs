@@ -8,7 +8,9 @@ use std::sync::mpsc::channel;
 
 use jiff::SignedDuration;
 use jobs::JobId;
-use lane::{AllNeededAsk, FinishedCheck, NeededWait, OwnerCheckRun, Repo, Reuse, SharedRun};
+use lane::{
+    AllNeededAsk, Became, FinishedCheck, NeededWait, OwnerCheckRun, Repo, Restart, Reuse, SharedRun,
+};
 use os::{Memory, Observed};
 use support::owner_session::{GATE, NOTES, OwnerSession, RUNNING, passed};
 use support::{Harness, exited, git, run_check};
@@ -215,7 +217,8 @@ fn a_replaced_server_goes_on_with_the_run_its_session_joined() {
     });
     let running: Vec<_> = resumed.running.iter().map(|one| one.job).collect();
     assert_eq!(running, [job], "a session is told of the run it joined");
-    assert_eq!(job_of(&replaced.looks()), job);
+    let kept = replaced.answers(SignedDuration::ZERO, Restart::Never);
+    assert_eq!(job_of(&kept.run), job);
     assert_eq!(replaced.started(), 1);
     assert_eq!(ends(&mut replaced), [job]);
 }
@@ -276,6 +279,33 @@ fn a_check_started_again_after_an_edit_leaves_the_outdated_run_to_the_session_th
     assert_eq!(harness.os.stops(), []);
     a_run_ends(&harness, 0, 0);
     assert_eq!(passed(&second.looks()), (outdated, Reuse::FilesChanged));
+}
+
+#[test]
+fn a_call_after_an_edit_leaves_the_run_to_another_session_and_joins_it_again_once_undone() {
+    let harness = that_runs();
+    let elsewhere = another_work_tree(&harness);
+    let mut first = session(&harness, FIRST);
+    let mut second = session_in(&harness, &elsewhere, SECOND);
+    let shared_job = job_of(&first.looks());
+    assert_eq!(job_of(&second.looks()), shared_job);
+    first.writes(NOTES, "edited\n");
+    let answer = first.answers(SignedDuration::ZERO, Restart::WhenFilesChanged);
+    let own = job_of(&answer.run);
+    assert_ne!(own, shared_job);
+    assert_eq!(
+        answer.on_earlier_files.unwrap().became,
+        Became::LeftToOthers
+    );
+    assert_eq!(harness.os.stops(), []);
+    assert_eq!(job_of(&second.looks()), shared_job);
+
+    std::fs::remove_file(harness.root.join(NOTES)).unwrap();
+    let answer = first.answers(SignedDuration::ZERO, Restart::WhenFilesChanged);
+    assert_eq!(job_of(&answer.run), shared_job);
+    let outdated = answer.on_earlier_files.unwrap();
+    assert_eq!((outdated.job, outdated.became), (own, Became::Stopped));
+    assert_eq!(harness.os.starts().len(), 2);
 }
 
 #[test]

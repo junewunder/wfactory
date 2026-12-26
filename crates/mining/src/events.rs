@@ -25,7 +25,8 @@ const CALLS: &str = "StateLog::calls in crates/mining/src/calls.rs";
 const SESSIONS: &str = "StateLog::logged_sessions in crates/mining/src/offers.rs and StateLog::calls in crates/mining/src/calls.rs";
 const DETECTORS: &str = "any detector in crates/mining/src/detectors.rs that counts it";
 const CHECKS_TRIED: &str = "StateLog::check_reruns in crates/mining/src/check_reruns.rs, StateLog::looked_in_on_while_running in crates/mining/src/looks.rs and answers_of_checks in crates/facts/src/logged.rs";
-const FACTS: &str = "Log::open in crates/facts/src/logged.rs, for facts list and facts show";
+const FACTS: &str =
+    "Log::open in crates/facts/src/logged.rs, for facts list, facts show and facts harness";
 const KEPT: &str = "groups in crates/facts/src/kept/copied.rs and Whose::read in crates/facts/src/kept/whose.rs, for facts kept and facts forget";
 const LOOKS: &str = "StateLog::looked_in_on_while_running in crates/mining/src/looks.rs";
 const OWNER_SESSIONS: &str = "StateLog::owner_sessions in crates/mining/src/owners.rs";
@@ -249,8 +250,35 @@ pub const READ_EVENTS: &[ReadEvent] = &[
     },
     ReadEvent {
         name: "worker.selected",
-        fields: &["unit", "attempt", "job", "session", "provider"],
+        fields: &[
+            "unit",
+            "attempt",
+            "job",
+            "session",
+            "provider",
+            "effect",
+            "commit",
+            "uncommitted_files",
+        ],
         writer: Writer::PrivateCodeIn("crates/lane/src/session.rs"),
+        reader: FACTS,
+    },
+    ReadEvent {
+        name: "tools.offered",
+        fields: &["unit", "attempt", "effect", "build"],
+        writer: HARNESS_TOOLS,
+        reader: FACTS,
+    },
+    ReadEvent {
+        name: "tools.offered",
+        fields: &["owner_session", "build"],
+        writer: HARNESS_TOOLS,
+        reader: FACTS,
+    },
+    ReadEvent {
+        name: "mcp.owner_session_started",
+        fields: &["owner_session", "opened_session"],
+        writer: Writer::PrivateCodeIn(OWNER_SERVER),
         reader: FACTS,
     },
     ReadEvent {

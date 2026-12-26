@@ -45,7 +45,11 @@ impl FactoryCommand {
             | FactoryCommand::RemoteBranches { .. }
             | FactoryCommand::Backup { .. }
             | FactoryCommand::Wf(
-                Command::Tracker(_) | Command::Job(_) | Command::Cache(_) | Command::Submit { .. },
+                Command::Tracker(_)
+                | Command::Job(_)
+                | Command::Cache(_)
+                | Command::Scratch(_)
+                | Command::Submit { .. },
             ) => true,
             _ => self.only_reads_what_is_recorded(),
         }
@@ -127,6 +131,7 @@ impl FactoryCommand {
             | FactoryCommand::SettleFinding(_)
             | FactoryCommand::RunByPerson { .. }
             | FactoryCommand::AttachPicture(_)
+            | FactoryCommand::Trees(_)
             | FactoryCommand::NewTestsInACopy { .. }
             | FactoryCommand::SubmitReview(_)
             | FactoryCommand::BuildItself
@@ -148,12 +153,14 @@ impl Command {
             Command::Cache(CacheCommand::List | CacheCommand::Why { .. }) => true,
             Command::Tracker(command) => command.only_reads(),
             Command::Job(command) => command.only_reads(),
+            Command::Scratch(command) => command.only_reads(),
             Command::Machine(command) => matches!(command, MachineCommand::Show),
             Command::Submit { .. }
             | Command::Changes { .. }
             | Command::Machines
             | Command::TryChecks(_)
             | Command::WriteLauncher(_)
+            | Command::Remove(_)
             | Command::SuperviseJob { .. }
             | Command::HoldForProcess { .. } => false,
         }

@@ -29,6 +29,7 @@ pub enum Call {
     Services(String),
     StartService { name: JobName, restart: bool },
     DisableService(JobName),
+    RemoveService(JobName),
     SetTimer(TimedCommand),
     RemoveTimer(JobName),
     ManagerAnswers,
@@ -685,6 +686,14 @@ impl Os for Scripted {
 
     fn disable_service(&self, name: &JobName) -> Result<(), Unreachable> {
         let call = Call::DisableService(name.clone());
+        drop(self.record(call.clone())?);
+        self.service_refusal(&call)?;
+        self.script().enabled.remove(name);
+        Ok(())
+    }
+
+    fn remove_service(&self, name: &JobName) -> Result<(), InstallError> {
+        let call = Call::RemoveService(name.clone());
         drop(self.record(call.clone())?);
         self.service_refusal(&call)?;
         self.script().enabled.remove(name);

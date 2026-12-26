@@ -8,7 +8,7 @@ use test_services::command_in_world;
 
 const NO_STATE_EXIT: i32 = 4;
 
-const ONLY_READ: [&[&str]; 25] = [
+const ONLY_READ: &[&[&str]] = &[
     &["status"],
     &["status", "--disk"],
     &["news"],
@@ -32,6 +32,7 @@ const ONLY_READ: [&[&str]; 25] = [
     &["settings", "list"],
     &["at", "list"],
     &["cache", "list"],
+    &["scratch", "list"],
     &["report", "tools"],
     &["report", "decisions"],
 ];

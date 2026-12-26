@@ -4,6 +4,7 @@ mod carried;
 mod files;
 mod front;
 mod markdown;
+mod named;
 mod paths;
 mod reading;
 mod sentences;
@@ -16,6 +17,7 @@ use serde::Serialize;
 pub use crate::beside::{BesideCode, Session, beside_code, not_loaded};
 pub use crate::carried::{Carried, CarriedPart, Opens, carried_by_every_session};
 pub use crate::front::{split as split_front_matter, values_at_any_depth};
+pub use crate::named::{IMPORT_HOPS, imported_by, is_read_by_an_app, path_from};
 pub use crate::sentences::{InSentences, Sentence, Worded, in_sentences};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]

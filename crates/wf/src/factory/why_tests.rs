@@ -1096,6 +1096,14 @@ fn an_issue_in_another_accounts_words_says_that_and_one_of_no_lane_says_which_ki
     std::fs::write(waits, json!([line]).to_string()).unwrap();
     assert_eq!(told(&world.why(&issue)), [OthersWords]);
 
+    let approver = lane::WAITS_FOR_AN_APPROVER;
+    let line = format!("{issue} waits on {approver}{READY}: tri has the role triage");
+    let waits = world.state().join(crate::issue_needs::ISSUE_WAITS);
+    std::fs::write(waits, json!([line]).to_string()).unwrap();
+    let why = world.why(&issue);
+    assert_eq!(told(&why), [LabelNotCounted]);
+    assert!(why.held_by[0].why.contains("tri has the role triage"));
+
     let by_hand = world.unit("Pack", &[]);
     let why = world.why(&by_hand.to_string());
     assert_eq!(told(&why), [NoLane], "{why:#?}");
@@ -1191,7 +1199,7 @@ fn the_longest_reason_is_first_and_a_person_outlasts_every_known_time() {
 fn json_has_one_fixed_word_for_each_reason() {
     assert_eq!(
         Reason::words(),
-        "done, dropped, taken, waiting, stuck, parked, closed, unlabelled, not_listed, past_the_listing, listing_not_read, prerequisite, others_words, factory_hold, held_elsewhere, closing_draft, left_running, no_run, no_lane, other_labels, stop_time, lanes_down, held_by_hand, held_by_up, outside_hours, finishing, run_moves, landing_queue_full, wont_fit, usage_pause, github_outage, github_limit"
+        "done, dropped, taken, waiting, stuck, parked, closed, unlabelled, not_listed, past_the_listing, listing_not_read, prerequisite, others_words, label_not_counted, factory_hold, held_elsewhere, closing_draft, left_running, no_run, no_lane, other_labels, stop_time, lanes_down, held_by_hand, held_by_up, outside_hours, finishing, run_moves, landing_queue_full, wont_fit, usage_pause, github_outage, github_limit"
     );
     let world = World::with_a_queue();
     let id = world.unit("fold", &[]);

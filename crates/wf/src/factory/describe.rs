@@ -654,6 +654,21 @@ impl Factory {
                 &self.gh.words_from,
                 &lane::WordsFrom::default(),
             ),
+            counts_labels_from: match self.gh.labels_from {
+                lane::LabelsFrom::Anyone => Printable::of_wf("anyone"),
+                lane::LabelsFrom::WhoMayApprove => {
+                    Printable::of_wf("an account that may approve work")
+                }
+                lane::LabelsFrom::WhoMayApproveAnd(apps) => unprinted.prose(&format!(
+                    "an account that may approve work and {}",
+                    apps.join(", ")
+                )),
+            },
+            counts_labels_from_chosen_by: part_chosen_by(
+                self.gh.by(),
+                &self.gh.labels_from,
+                &lane::LabelsFrom::default(),
+            ),
             env: env
                 .into_iter()
                 .map(|name| Printable::name_of_a_variable(name))

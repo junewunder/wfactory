@@ -44,7 +44,7 @@ pub struct Asked<'a> {
     pub made: Made,
 }
 
-struct Text(Secrets);
+pub struct Text(Secrets);
 
 pub fn checks_to_know<S>(hand: &Hand<'_, S>) -> NamedChecks {
     let known = KNOWN_TO_CHECK
@@ -56,13 +56,21 @@ pub fn checks_to_know<S>(hand: &Hand<'_, S>) -> NamedChecks {
 }
 
 impl Text {
-    fn short(&self, text: &str, longest: usize) -> String {
-        let hidden = self.0.hide(text);
-        let line = hidden
+    pub fn near<'a>(folders: impl IntoIterator<Item = &'a Path>) -> Text {
+        Text(lane::secrets_near(folders))
+    }
+
+    pub fn on_one_line(&self, text: &str) -> String {
+        self.0
+            .hide(text)
             .split(|letter: char| letter.is_whitespace() || letter.is_control())
             .filter(|word| !word.is_empty())
             .collect::<Vec<_>>()
-            .join(" ");
+            .join(" ")
+    }
+
+    fn short(&self, text: &str, longest: usize) -> String {
+        let line = self.on_one_line(text);
         let letters = line.chars().count();
         if letters <= longest {
             return line;
@@ -226,9 +234,7 @@ pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> 
         .iter()
         .map(PathBuf::as_path)
         .filter(|folder| folder.is_dir());
-    let text = Text(lane::secrets_near(
-        near.chain(trees.iter().map(|tree| tree.folder())),
-    ));
+    let text = Text::near(near.chain(trees.iter().map(|tree| tree.folder())));
     let commits = commits(evidence, &trees);
     let checks = checks(evidence, &changes, folder, &text);
     let typed = evidence.typed.iter().map(|typed| Typed {

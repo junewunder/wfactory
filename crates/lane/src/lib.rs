@@ -66,6 +66,7 @@ mod gather;
 mod gh_log;
 mod git;
 mod github;
+mod github_ask;
 mod github_repository;
 mod give_back;
 mod hand_hold;
@@ -85,6 +86,7 @@ mod kept_input;
 mod kept_out;
 mod kept_texts;
 mod keyed;
+mod labels_from;
 mod land;
 mod landed_change;
 mod lander;
@@ -117,6 +119,7 @@ mod owner;
 mod owner_calls;
 mod owner_check;
 mod person_command;
+mod persons_trees;
 mod picture_links;
 mod pictures;
 mod places;
@@ -173,6 +176,7 @@ mod text_as_of;
 mod told;
 mod tools;
 mod tree_asked;
+mod tree_at_start;
 mod tries;
 mod unapproved;
 mod undo;
@@ -327,13 +331,16 @@ pub use crate::github::{
     REFUSALS_FORGOTTEN_AFTER, Refused, github_file, read_github, refused_for_rate_limit,
     share_github_file,
 };
+pub use crate::github_ask::{GithubAsk, ListedBy, WhichListed};
 pub use crate::github_repository::{github_repositories, github_repository};
 pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_hold::{HeldByHand, go_on, hold_by_hand};
 pub use crate::hand_off::HandedOff;
 pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand_over};
 pub use crate::how_it_goes::{HowItGoes, LastPrinted, ProcessorTime};
-pub use crate::in_flight_sessions::{RunsAt, SessionInFlight, sessions_in_flight};
+pub use crate::in_flight_sessions::{
+    RunsAt, SessionInFlight, count_sessions_running, sessions_in_flight,
+};
 pub use crate::issue_queue::{
     HoldsFn, IssueHold, IssueListing, IssueQueue, ListedIssues, OpenPullRequest, TITLE_LEFT_OUT,
     TITLE_UNKNOWN, in_lane_order, is_read_past_the_listing, issue_order, places_in_line,
@@ -363,7 +370,9 @@ pub use crate::keyed::{
     BUILD_KEY_ENCODING, HOME_PREFIX, KEY_ENCODING, KEYED_DIR, KEYED_TREE, Keyed, TREE_LOCK,
     TREE_MADE_FOR,
 };
+pub use crate::labels_from::{LabelsFrom, WAITS_FOR_AN_APPROVER};
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
+pub use crate::landed_change::landed_heads;
 pub use crate::lander::{
     Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,
     nothing_to_land, serial,
@@ -397,14 +406,16 @@ pub use crate::own_jobs::{
 pub use crate::owner::{OwnerJobTag, OwnerScope, StoppedOrLeft};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
-    ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, HoldsBy, NeededWait,
-    OwnerCheckRun, OwnerChecks, RunNotCounted, RunToHear,
+    ALL_NEEDED, AllNeededAsk, AllNeededRun, Became, ChangedFiles, CheckTarget, EarlierRun, HoldsBy,
+    NeededWait, OwnerCheckAnswer, OwnerCheckRun, OwnerChecks, RunNotCounted, RunOnEarlierFiles,
+    RunToHear,
 };
 pub use crate::person_command::{
     A_PERSON_ANSWERS_WITHIN, PersonCommand, PersonCommandEnd, PersonCommandStands,
     RUN_BY_PERSON_COMMAND, RUN_BY_PERSON_TOOL, person_command, person_command_ended,
     person_said_no, person_said_yes,
 };
+pub use crate::persons_trees::{MadeTree, NewTree, PersonsTrees, Prepared, TreeRefused};
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
     PICTURES_STEP, keep_picture, picture_link,
@@ -521,7 +532,7 @@ pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, DEV_SERVER_TOOL, FAILED_BEFORE_TOOL,
     GITHUB_READ_TOOL, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
-    PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, REVIEW_TOOL, RUN_CHECK_TOOL, RunAsk,
+    PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, REVIEW_TOOL, RUN_CHECK_TOOL, Restart, RunAsk,
     SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope,
     StartsLater, TOOLS_SERVER, Unanswered, VERIFIED_TOOL, all_served_tools, no_room_within,
     past_its_limit, served_name, session_scope,

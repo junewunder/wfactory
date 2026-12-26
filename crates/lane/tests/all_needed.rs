@@ -62,10 +62,13 @@ fn by_name(session: &mut OwnerSession<'_>, check: &str) -> OwnerCheckRun {
     let ask = RunAsk {
         check: check.to_owned(),
         wait: SignedDuration::from_mins(5),
-        restart: false,
+        restart: lane::Restart::WhenFilesChanged,
     };
     session.with_runner(|scope, runner, checks, unanswered| {
-        scope.run_check(runner, &ask, checks, unanswered).unwrap()
+        scope
+            .run_check(runner, &ask, checks, unanswered)
+            .unwrap()
+            .run
     })
 }
 
@@ -382,11 +385,14 @@ fn a_check_the_session_started_by_name_is_waited_for_before_another_starts() {
     let ask = RunAsk {
         check: String::from(SLOW),
         wait: SignedDuration::ZERO,
-        restart: false,
+        restart: lane::Restart::WhenFilesChanged,
     };
     let job = session
         .with_runner(|scope, runner, checks, unanswered| {
-            scope.run_check(runner, &ask, checks, unanswered).unwrap()
+            scope
+                .run_check(runner, &ask, checks, unanswered)
+                .unwrap()
+                .run
         })
         .job()
         .unwrap();

@@ -68,8 +68,11 @@ fn says(said: &str, facts: &[&str]) {
     for fact in facts {
         assert!(said.contains(fact), "{fact:?} is not in: {said}");
     }
-    for verdict in ["stuck", "hang", "hung"] {
-        assert!(!said.contains(verdict), "{verdict:?} is in: {said}");
+    for word in said.split(|letter: char| !letter.is_alphabetic()) {
+        assert!(
+            !["stuck", "hang", "hangs", "hanging", "hung"].contains(&word),
+            "{word:?} is in: {said}"
+        );
     }
 }
 

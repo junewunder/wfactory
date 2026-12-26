@@ -18,7 +18,7 @@ pub use branches::restore_branches;
 pub use command::register;
 pub use restore::restore;
 
-pub const REFS: &str = "refs/wf/kept/";
+pub const REFS: &str = wf::KEPT_REFS;
 pub const KEPT_FOR: SignedDuration = SignedDuration::from_hours(14 * 24);
 
 const COMMAND: &str = "kept";

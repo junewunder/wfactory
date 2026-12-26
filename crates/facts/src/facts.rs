@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::check::Checks;
+use crate::harness::{self, Harness};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +44,7 @@ pub struct Facts {
     pub checks: Option<Checks>,
     pub guards: Option<BTreeMap<String, u64>>,
     pub guides: Option<BTreeMap<String, u64>>,
+    pub harness: Option<Harness>,
     pub ended: Option<Ended>,
     pub read_from: Source,
     pub broken_lines: Option<u64>,
@@ -173,6 +175,18 @@ impl Facts {
             ("checks", or_unknown(self.checks)),
             ("guards fired", names_in_words(self.guards.as_ref())),
             ("guides given", names_in_words(self.guides.as_ref())),
+            (
+                "harness",
+                or_unknown(self.harness.as_ref().map(harness::in_words)),
+            ),
+            (
+                "server build",
+                or_unknown(
+                    self.harness
+                        .as_ref()
+                        .and_then(|harness| harness.server_build.as_deref()),
+                ),
+            ),
             ("ended", or_unknown(self.ended)),
             ("read from", read_from),
         ]

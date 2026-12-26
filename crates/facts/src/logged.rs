@@ -7,10 +7,14 @@ use lane::{CheckAnswer, CheckInTree};
 use logdb::{EventRow, Filter, Reader};
 use serde::Deserialize;
 use serde_json::Value;
+use wf::first_look::WorkTree;
+use wf::hook::App;
 use wf::report::{BASH_TOOL, SessionKey, session_of};
 
 use crate::check::{NamedChecks, Outcome, Tally};
 use crate::facts::{Ended, Facts, Source, StartedBy};
+use crate::harness::Start;
+use crate::kept::store_has;
 use crate::past::Of;
 use crate::reading::{CLAUDE_CODE, edits};
 
@@ -45,6 +49,34 @@ SELECT DISTINCT json_extract(input, '$.may_run') FROM state.effect
 WHERE kind IN ('session', 'review') AND json_valid(input)
   AND json_type(input, '$.may_run') = 'array'";
 
+const FIRST_LOOK: &str = "first_look";
+
+const FIRST_LOOKS: &str = "
+SELECT first_look.id, opened_session.session, first_look.work_tree, first_look.head,
+  first_look.may_miss_some
+FROM state.first_look JOIN state.opened_session
+  ON opened_session.id = first_look.opened_session
+WHERE opened_session.app = ";
+
+const FOUND_UNCOMMITTED: &str = "
+SELECT first_look, CAST(path AS TEXT) FROM state.found_changed ORDER BY first_look, path";
+
+const BUILDS_OF_LANES: &str = "
+SELECT json_extract(fields, '$.unit'), json_extract(fields, '$.attempt'),
+  json_extract(fields, '$.effect'), json_extract(fields, '$.build')
+FROM event WHERE name = 'tools.offered' AND json_extract(fields, '$.unit') IS NOT NULL
+  AND json_extract(fields, '$.build') IS NOT NULL ORDER BY id";
+
+const BUILDS_OF_OPENED: &str = "
+SELECT opened_session.session, json_extract(offered.fields, '$.build')
+FROM event AS offered
+JOIN event AS started ON started.name = 'mcp.owner_session_started'
+  AND json_extract(started.fields, '$.owner_session') = json_extract(offered.fields, '$.owner_session')
+JOIN state.opened_session
+  ON opened_session.id = json_extract(started.fields, '$.opened_session')
+WHERE offered.name = 'tools.offered' AND json_extract(offered.fields, '$.build') IS NOT NULL
+ORDER BY offered.id";
+
 #[derive(Deserialize)]
 struct Offered {
     command: Vec<String>,
@@ -56,6 +88,8 @@ struct Run {
     unit: i64,
     attempt: i64,
     effect: Option<i64>,
+    started_as: Option<i64>,
+    start: Option<Start>,
     app: Option<String>,
     model: Option<String>,
     workspace: Option<PathBuf>,
@@ -86,6 +120,8 @@ pub(crate) struct Log {
     lanes: BTreeMap<String, BTreeMap<i64, Run>>,
     heard: HashMap<String, Heard>,
     may_have_been_refused: HashSet<String>,
+    first_looks: HashMap<String, Vec<(PathBuf, Start)>>,
+    builds: HashMap<String, String>,
     pub(crate) checks_offered: Vec<Vec<String>>,
     pub(crate) lane_sessions_without_an_id: usize,
 }
@@ -144,8 +180,10 @@ impl Log {
         log.read_hooks(&reader)?;
         log.read_guards(&reader)?;
         log.read_refusals_before_there_were_guards(&reader)?;
+        log.read_builds_of_lanes(&reader)?;
         if store.is_some() {
             log.checks_offered = checks_offered(&reader)?;
+            log.read_first_looks(&reader)?;
         }
         log.reader = Some(reader);
         Ok(log)
@@ -178,6 +216,8 @@ impl Log {
                     .or(run.app.take());
                 if name == STARTED {
                     run.started_at = Some(at(&row)?);
+                    run.started_as = row.fields["effect"].as_i64();
+                    run.start = tree_at_start(&row.fields).or(run.start.take());
                     run.workspace = u32::try_from(attempt)
                         .ok()
                         .map(|attempt| lane::work_tree(&state_dir, wf::UnitId(unit), attempt));
@@ -303,6 +343,111 @@ impl Log {
         Ok(())
     }
 
+    fn read_builds_of_lanes(&mut self, reader: &Reader) -> anyhow::Result<()> {
+        let mut builds: HashMap<Step, String> = HashMap::new();
+        for row in reader.query(BUILDS_OF_LANES)?.rows {
+            if let [unit, attempt, effect, Value::String(build)] = row.as_slice()
+                && let (Some(unit), Some(attempt), Some(effect)) =
+                    (unit.as_i64(), attempt.as_i64(), effect.as_i64())
+            {
+                builds
+                    .entry((unit, attempt, effect))
+                    .or_insert_with(|| build.clone());
+            }
+        }
+        for (session, runs) in &self.lanes {
+            let first = runs.values().next();
+            let step = first.and_then(|run| {
+                let effect = run.started_as.or(run.effect)?;
+                Some((run.unit, run.attempt, effect))
+            });
+            if let Some(build) = step.and_then(|step| builds.get(&step)) {
+                self.builds.insert(session.clone(), build.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn read_first_looks(&mut self, reader: &Reader) -> anyhow::Result<()> {
+        if !store_has(reader, FIRST_LOOK)? {
+            return Ok(());
+        }
+        for row in reader.query(BUILDS_OF_OPENED)?.rows {
+            if let [Value::String(session), Value::String(build)] = row.as_slice() {
+                self.builds
+                    .entry(session.clone())
+                    .or_insert_with(|| build.clone());
+            }
+        }
+        let mut uncommitted: HashMap<i64, Vec<String>> = HashMap::new();
+        for row in reader.query(FOUND_UNCOMMITTED)?.rows {
+            if let [look, Value::String(path)] = row.as_slice()
+                && let Some(look) = look.as_i64()
+            {
+                uncommitted.entry(look).or_default().push(path.clone());
+            }
+        }
+        let looks = format!("{FIRST_LOOKS}'{}'", App::ClaudeCode);
+        for row in reader.query(&looks)?.rows {
+            if let [
+                look,
+                Value::String(session),
+                Value::String(work_tree),
+                head,
+                may_miss_some,
+            ] = row.as_slice()
+                && let Some(look) = look.as_i64()
+            {
+                let start = Start {
+                    commit: head.as_str().map(str::to_owned),
+                    uncommitted: uncommitted.remove(&look).unwrap_or_default(),
+                    may_miss_some: may_miss_some.as_i64() != Some(0),
+                };
+                self.first_looks
+                    .entry(session.clone())
+                    .or_default()
+                    .push((PathBuf::from(work_tree), start));
+            }
+        }
+        Ok(())
+    }
+
+    fn first_run(&self, session: &str) -> Option<&Run> {
+        self.lanes.get(session)?.values().next()
+    }
+
+    pub(crate) fn commits_started_at(&self) -> impl Iterator<Item = &str> {
+        let of_lanes = self
+            .lanes
+            .keys()
+            .filter_map(|session| self.first_run(session)?.start.as_ref());
+        let of_opened = self.first_looks.values().flatten().map(|(_, start)| start);
+        of_lanes
+            .chain(of_opened)
+            .filter_map(|start| start.commit.as_deref())
+    }
+
+    pub(crate) fn start_of(&self, session: &str, folder: Option<&Path>) -> Option<&Start> {
+        if let Some(run) = self.first_run(session) {
+            return run.start.as_ref();
+        }
+        let folder = folder?;
+        let still_there = folder.is_dir().then(|| WorkTree::around(folder)).flatten();
+        self.first_looks
+            .get(session)?
+            .iter()
+            .filter(|(work_tree, _)| match &still_there {
+                Some(tree) => tree.folder() == work_tree,
+                None => folder.starts_with(work_tree),
+            })
+            .max_by_key(|(work_tree, _)| work_tree.components().count())
+            .map(|(_, start)| start)
+    }
+
+    pub(crate) fn server_build_of(&self, session: &str) -> Option<String> {
+        self.builds.get(session).cloned()
+    }
+
     pub(crate) fn lane_sessions(&self) -> impl Iterator<Item = (&str, Vec<PathBuf>)> {
         self.lanes.iter().map(|(session, runs)| {
             let workspaces = runs.values().filter_map(|run| run.workspace.clone());
@@ -369,6 +514,14 @@ impl Log {
             })
             .collect())
     }
+}
+
+fn tree_at_start(fields: &Value) -> Option<Start> {
+    Some(Start {
+        commit: Some(text(fields, "commit")?),
+        uncommitted: serde_json::from_str(fields["uncommitted_files"].as_str()?).ok()?,
+        may_miss_some: false,
+    })
 }
 
 fn end_with_their_jobs(
@@ -560,6 +713,7 @@ fn facts_in_log(
         checks,
         guards: None,
         guides: None,
+        harness: None,
         ended: last.and_then(|run| match (run.ended_at, run.answered) {
             (None, _) => run.job_still_runs.then_some(Ended::StillOpen),
             (Some(_), true) => Some(Ended::AfterAnAnswer),

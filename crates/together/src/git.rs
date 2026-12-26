@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -10,6 +11,7 @@ use sha2::{Digest, Sha256};
 use wf::first_look::WorkTree;
 
 use crate::kept::Locked;
+use crate::note::Content;
 use crate::on_disk::Seen;
 use crate::path_text::AnyPath;
 
@@ -104,20 +106,22 @@ fn path_from(bytes: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(bytes.strip_suffix(b"/").unwrap_or(bytes)))
 }
 
+const STATUS: [&str; 7] = [
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "-z",
+    "--no-renames",
+    "--untracked-files=all",
+    "--ignore-submodules=dirty",
+];
+
 pub fn status(tree: &WorkTree) -> anyhow::Result<Status> {
-    let answer = tree.git(
-        &[
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-            "--ignore-submodules=dirty",
-        ],
-        None,
-        None,
-    )?;
+    status_as_asked(tree, &STATUS)
+}
+
+fn status_as_asked(tree: &WorkTree, asked: &[&str]) -> anyhow::Result<Status> {
+    let answer = tree.git(asked, None, None)?;
     let mut status = Status {
         head: None,
         uncommitted: Vec::new(),
@@ -131,7 +135,7 @@ pub fn status(tree: &WorkTree) -> anyhow::Result<Status> {
         let before_the_path = match entry.first() {
             Some(b'1') => FIELDS_BEFORE_A_PATH,
             Some(b'u') => FIELDS_BEFORE_AN_UNMERGED_PATH,
-            Some(b'?') => 1,
+            Some(b'?' | b'!') => 1,
             _ => continue,
         };
         let mut fields = entry.splitn(before_the_path + 1, |byte| *byte == b' ');
@@ -198,6 +202,130 @@ pub fn committed_here(
     Ok(listed)
 }
 
+const COMMITS_WITH_FILES: [&str; 8] = [
+    "log",
+    "--diff-merges=first-parent",
+    "-z",
+    "--raw",
+    "--no-abbrev",
+    "--no-renames",
+    "--no-show-signature",
+    "--format=//%ct %at",
+];
+const BEFORE_A_COMMITS_TIMES: &[u8] = b"//";
+const OF_A_SUBMODULE: &[u8] = b"160000";
+const NOT_THERE: &[u8] = b"000000";
+
+pub struct FileOfACommit {
+    pub committed_at: i64,
+    pub authored_at: i64,
+    path: PathBuf,
+    blob: Blob,
+}
+
+enum Blob {
+    Gone,
+    Submodule,
+    Named(String),
+}
+
+pub struct StillUncommitted {
+    pub path: PathBuf,
+    pub commits: Vec<FileOfACommit>,
+}
+
+impl FileOfACommit {
+    pub fn content(&self, tree: &WorkTree) -> anyhow::Result<Content> {
+        let id = match &self.blob {
+            Blob::Gone => return Ok(Content::Deleted),
+            Blob::Submodule => return Ok(Content::NotRead),
+            Blob::Named(id) => id,
+        };
+        let path = format!("--path={}", self.path.display());
+        let content = tree.git(&["cat-file", "--filters", &path, id], None, None)?;
+        Ok(Content::Sha256(format!("{:x}", Sha256::digest(content))))
+    }
+}
+
+pub fn uncommitted_among(
+    tree: &WorkTree,
+    files: &BTreeSet<&Path>,
+    changed_since: Timestamp,
+) -> anyhow::Result<Vec<StillUncommitted>> {
+    let named: Vec<&str> = files.iter().filter_map(|file| file.to_str()).collect();
+    if named.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut asked = STATUS.to_vec();
+    asked.extend(["--ignored", "--"]);
+    asked.extend(&named);
+    let status = status_as_asked(tree, &asked)?;
+    let is_listed = |file: &Path| {
+        let mut listed = status.uncommitted.iter();
+        listed.any(|listed| file.starts_with(&listed.path))
+    };
+    let mut still: Vec<StillUncommitted> = named
+        .iter()
+        .map(Path::new)
+        .filter(|file| is_listed(file))
+        .map(|file| StillUncommitted {
+            path: file.to_path_buf(),
+            commits: Vec::new(),
+        })
+        .collect();
+    if status.head.is_none() || still.is_empty() {
+        return Ok(still);
+    }
+    let since = format!("--max-age={}", changed_since.as_second());
+    let mut asked = COMMITS_WITH_FILES.to_vec();
+    asked.extend([&since, "HEAD", "--"]);
+    asked.extend(&named);
+    let answer = tree.git(&asked, None, None)?;
+    for commit in files_of_commits(&answer)? {
+        if let Some(file) = still.iter_mut().find(|file| file.path == commit.path) {
+            file.commits.push(commit);
+        }
+    }
+    Ok(still)
+}
+
+fn files_of_commits(answer: &[u8]) -> anyhow::Result<Vec<FileOfACommit>> {
+    let mut files = Vec::new();
+    let mut times = None;
+    let mut parts = answer.split(|byte| *byte == 0);
+    while let Some(part) = parts.next() {
+        let part = part.trim_ascii_start();
+        let unread = || {
+            let part = String::from_utf8_lossy(part);
+            format!("cannot read git's line on a commit {part:?}")
+        };
+        if let Some(line) = part.strip_prefix(BEFORE_A_COMMITS_TIMES) {
+            let line = String::from_utf8_lossy(line);
+            let (committed, authored) = line.trim().split_once(' ').with_context(unread)?;
+            times = Some((
+                committed.parse().with_context(unread)?,
+                authored.parse().with_context(unread)?,
+            ));
+        } else if let Some(line) = part.strip_prefix(b":") {
+            let mut fields = line.split(|byte| *byte == b' ').skip(1);
+            let (mode, blob) = fields.next().zip(fields.nth(1)).with_context(unread)?;
+            let path = parts.next().with_context(unread)?;
+            let (committed_at, authored_at) = times.with_context(unread)?;
+            files.push(FileOfACommit {
+                committed_at,
+                authored_at,
+                path: path_from(path),
+                blob: match mode {
+                    NOT_THERE => Blob::Gone,
+                    OF_A_SUBMODULE => Blob::Submodule,
+                    _ => Blob::Named(String::from_utf8_lossy(blob).into_owned()),
+                },
+            });
+        }
+    }
+    Ok(files)
+}
+
 fn files_of(tree: &WorkTree, commits: &[String]) -> anyhow::Result<Vec<u8>> {
     let mut input = tempfile::tempfile().context("cannot make a file of commits for git")?;
     input
@@ -262,6 +390,27 @@ pub fn uncommitted(tree: &WorkTree) -> anyhow::Result<Vec<PathBuf>> {
         .into_iter()
         .map(|listed| tree.folder().join(listed.path))
         .collect())
+}
+
+pub fn last_commit_of(tree: &WorkTree, path: &Path) -> anyhow::Result<Option<Timestamp>> {
+    let answer = tree.git(&["log", "-1", "--format=%ct"], Some(path), None)?;
+    let second = String::from_utf8_lossy(&answer);
+    if second.trim().is_empty() {
+        return Ok(None);
+    }
+    second
+        .trim()
+        .parse()
+        .ok()
+        .and_then(|second| Timestamp::from_second(second).ok())
+        .map(Some)
+        .with_context(|| format!("cannot read when {} was committed", path.display()))
+}
+
+pub fn branch(tree: &WorkTree) -> anyhow::Result<Option<String>> {
+    let answer = tree.git(&["branch", "--show-current"], None, None)?;
+    let name = String::from_utf8_lossy(&answer).trim().to_owned();
+    Ok((!name.is_empty()).then_some(name))
 }
 
 fn commits_made_in(log: &[u8]) -> Vec<String> {

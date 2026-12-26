@@ -23,6 +23,7 @@ mod goal_commands;
 mod guarded;
 mod guide;
 mod handed_over;
+mod harness_parts;
 mod intake;
 mod issue_work;
 mod judge_changes;
@@ -202,6 +203,7 @@ fn usual_factory() -> Result<Factory, String> {
 struct Keeping;
 
 impl facts::Keeping for Keeping {
+    const HARNESS: &'static [facts::Part] = harness_parts::PARTS;
     const ADDED: &'static [facts::Place] = &[
         follow_ups::FOLLOW_UPS,
         readings::READINGS,
@@ -233,7 +235,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = readings::register(factory);
     factory = recaps::register(factory);
     if std::env::var_os(lane::WF_UNIT).is_none() {
-        factory = recaps::register_hook(together::register(factory));
+        factory = recaps::register_hook(together::tells_of_shared_files(factory));
         factory = recaps::register_pointed_at(factory);
     }
     factory = settle_conflict::register(factory);

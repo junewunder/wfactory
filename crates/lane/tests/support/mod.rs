@@ -702,7 +702,7 @@ pub fn ran_checks(
                     &lane::RunAsk {
                         check: name.clone(),
                         wait: SignedDuration::from_mins(5),
-                        restart: false,
+                        restart: lane::Restart::WhenFilesChanged,
                     },
                     &mut unanswered,
                 )
@@ -1020,6 +1020,9 @@ pub fn fix_and_hand_back(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, 
 }
 
 pub fn remote_head(harness: &Harness) -> String {
+    if let Ok(head) = std::fs::read_to_string(harness.origin.join("refs/heads/main")) {
+        return head.trim_end().to_owned();
+    }
     git(&harness.origin, &["rev-parse", "main"])
 }
 
@@ -1053,6 +1056,7 @@ fn imports_commit(
     change: &str,
 ) -> String {
     let mut import = Command::new("git")
+        .args(["-c", "fastimport.unpackLimit=0"])
         .args(["fast-import", "--quiet", "--force"])
         .current_dir(repository)
         .stdin(Stdio::piped())

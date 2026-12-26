@@ -19,6 +19,7 @@ use lane::{
 };
 use support::fake_gh::{FakeGh, fork_opens_from};
 use support::{Harness, captured};
+use test_services::MadeOnce;
 
 const GATE: &str = "gate/passes";
 const LIST: &str = "list.txt";
@@ -55,10 +56,32 @@ fn keeps_both(asked: &ToSettle<'_>) -> Settling {
 
 impl Queue {
     fn new() -> Queue {
+        static MADE: MadeOnce = MadeOnce::new();
+        Queue::copied_from(&MADE, || {
+            let queue = Queue::with_no_list();
+            support::push_elsewhere(&queue.harness.origin, LIST, "first\n");
+            queue
+        })
+    }
+
+    fn copied_from(made: &MadeOnce, make: impl FnOnce() -> Queue) -> Queue {
+        let queue = Queue::with_no_list();
+        let folder_of = |queue: &Queue| queue.harness.origin.parent().unwrap().to_owned();
+        made.put_in(&folder_of(&queue), |kept| {
+            let made = make();
+            for whole in [&made.harness.origin, &made.gh.state] {
+                let name = whole.strip_prefix(folder_of(&made)).unwrap();
+                std::fs::rename(whole, kept.join(name)).unwrap();
+            }
+        })
+        .unwrap();
+        queue
+    }
+
+    fn with_no_list() -> Queue {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         gh.notices_pushed_merges();
-        support::push_elsewhere(&harness.origin, LIST, "first\n");
         Queue {
             harness,
             gh,
@@ -577,7 +600,7 @@ fn a_conflict_waits_for_a_command_that_cannot_run_and_goes_to_its_lane_only_afte
         queue.conflicts.clone(),
     );
     let mut tried_at = Vec::new();
-    for now in [0, 1, 2, 3, 6, 7, 9, 10, 14, 15, 20, 30, 45, 60, 75] {
+    for now in [0, 1, 2, 3, 7, 9, 10, 15, 20, 30, 45, 60, 75] {
         minute.store(now, Ordering::SeqCst);
         let ended = settler.turn(&mut |asked| {
             tried_at.push(now);
@@ -1029,12 +1052,19 @@ struct AboveOneThatLeaves {
 
 impl AboveOneThatLeaves {
     fn new() -> AboveOneThatLeaves {
+        static MADE: MadeOnce = MadeOnce::new();
+        let queue = Queue::copied_from(&MADE, AboveOneThatLeaves::makes_its_queue);
+        let below = queue.gh.head_of(1);
+        AboveOneThatLeaves { queue, below }
+    }
+
+    fn makes_its_queue() -> Queue {
         let queue = Queue::new();
         let origin = &queue.harness.origin;
         support::push_elsewhere(origin, "beside.txt", "beside\n");
         support::push_elsewhere(origin, "long.txt", TWELVE);
         let from = support::remote_head(&queue.harness);
-        let (_, below) = queue.finishes("below", "below.txt", "below\n");
+        queue.finishes("below", "below.txt", "below\n");
         let long = TWELVE
             .replace("1\n2\n", "two\n2\n")
             .replace("12\n", "two\n");
@@ -1044,7 +1074,7 @@ impl AboveOneThatLeaves {
         queue.gh.opened("wf/two", "two");
         support::push_elsewhere(origin, "below.txt", "main\n");
         support::push_elsewhere(origin, LIST, "first\none\n");
-        AboveOneThatLeaves { queue, below }
+        queue
     }
 
     fn settled_by(&self, command: Settles) -> (ConflictSettler, Asked) {
@@ -1093,6 +1123,9 @@ fn a_conflict_solved_before_is_solved_so_again_when_a_change_below_leaves_the_gr
         assert_eq!(asked.turn(&mut settler, keeps_both, compiles), TWO_SETTLED);
         assert_eq!(asked.of_the_command.len(), 0, "it was called again");
         assert_eq!(asked.of_the_check, [[LIST]]);
+        if !lander_starts_again {
+            continue;
+        }
         queue.round(&mut lander, &mut || {});
         assert_eq!(queue.landed(), [2]);
         assert_eq!(queue.file(LIST), "first\ntwo\none");

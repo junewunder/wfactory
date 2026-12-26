@@ -1,0 +1,3 @@
+What it gives: A command of your own that answers by itself and also has subcommands, each run with the store or without.
+Worth it for: a listing whose entries another subcommand shows or changes.
+Shortest call: .command_with_subcommands(command, 1, list, [(show, run)])

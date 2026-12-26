@@ -16,7 +16,7 @@ use crate::each_package::{
     CalledFor, Calls, EachPackage, ForPackages, OnePackage, PackagesUnread, calls_of,
     name_with_a_place, on_package, package_asked_for, readiness_on, started_as,
 };
-use crate::files_here::{files_as_they_stand, git_tree_of};
+use crate::files_here::{files_as_they_stand, git_tree_of, submodules_of};
 use crate::git::Git;
 use crate::left_to_ci::OfCi;
 use crate::owner::OwnerScope;
@@ -539,4 +539,28 @@ pub(crate) fn changed_files(
         .filter(|path| !path.is_empty())
         .map(String::from)
         .collect())
+}
+
+pub(crate) fn files_that_differ(
+    dir: &Path,
+    from: &str,
+    to: &str,
+) -> Result<Option<BTreeSet<String>>, Error> {
+    let tree = git_tree_of(from);
+    let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+    let kept = git.ran(dir, &["cat-file", "-e", &format!("{tree}^{{tree}}")])?;
+    if kept.code != Some(0) {
+        return Ok(None);
+    }
+    Ok(Some(
+        changed_files(&git, dir, tree, git_tree_of(to))?
+            .into_iter()
+            .chain(
+                submodules_of(from)
+                    .not_checked_out
+                    .symmetric_difference(&submodules_of(to).not_checked_out)
+                    .cloned(),
+            )
+            .collect(),
+    ))
 }

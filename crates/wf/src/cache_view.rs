@@ -41,7 +41,7 @@ impl Shown {
     }
 }
 
-fn day_time(at: Timestamp) -> String {
+pub(crate) fn day_time(at: Timestamp) -> String {
     at.to_zoned_datetime(TimeZone::system())
         .strftime("%Y-%m-%d %H:%M")
         .to_string()

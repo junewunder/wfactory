@@ -131,6 +131,13 @@ leaves, it runs the main checkout's build and nothing of the branch, or
 stops and says how to run the branch on purpose. A branch that follows
 any remote but the factory's own, `origin` unless `Factory::remote` names
 another, counts as a stranger's, also when you added that remote yourself.
+
+To take wf out again, `myfactory remove` lists what it put into the repo
+and on your machine for it, and `myfactory remove --yes` removes that:
+settings files nobody changed since get their former bytes back. Work that
+is on no other branch, an open run or a held unit stops it first, and the
+crate you wrote stays unless you add `--with-harness`.
+
 `mcp --install` gives the sessions you start in the
 repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
 Where the repo has a `.codex` folder with more in it than wf's hooks, or

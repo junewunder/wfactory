@@ -64,7 +64,7 @@ fn runs_in_its_unit(
     let asked = RunAsk {
         check: String::from(GATE),
         wait,
-        restart: false,
+        restart: lane::Restart::WhenFilesChanged,
     };
     let state_dir = &session.harness.state_dir;
     let answer = session.with_runner(|_, runner, _, unanswered| {
@@ -941,7 +941,7 @@ fn runs_the_check(session: &mut OwnerSession<'_>, name: &str) {
     let ask = RunAsk {
         check: name.to_owned(),
         wait: SignedDuration::from_mins(5),
-        restart: false,
+        restart: lane::Restart::WhenFilesChanged,
     };
     session.with_runner(|scope, runner, checks, unanswered| {
         scope.run_check(runner, &ask, checks, unanswered).unwrap();

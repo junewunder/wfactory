@@ -11,13 +11,14 @@ use newer_build::MovedStore;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use test_services::{MadeOnce, command_in_world};
+use uuid::Uuid;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 const SESSION: &str = "a-session";
 
 struct Factory {
-    _dir: tempfile::TempDir,
+    folder: Option<tempfile::TempDir>,
     origin: PathBuf,
     root: PathBuf,
 }
@@ -35,9 +36,65 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 impl Factory {
     fn new() -> Factory {
-        let dir = tempfile::tempdir().unwrap();
-        let origin = dir.path().join("origin.git");
-        let root = dir.path().join("repo");
+        static MADE: MadeOnce = MadeOnce::new();
+        Factory::copied_from(&MADE, |_| {})
+    }
+
+    fn with_notes_to_write() -> (Factory, i64) {
+        static MADE: MadeOnce = MadeOnce::new();
+        let factory = Factory::copied_from(&MADE, |made| {
+            assert_eq!(made.add_unit("notes", "Write done"), 1);
+        });
+        (factory, 1)
+    }
+
+    fn copied_from(made: &MadeOnce, holds: impl FnOnce(&Factory)) -> Factory {
+        let folder = tempfile::tempdir().unwrap();
+        made.put_in(folder.path(), |folder| {
+            Factory::makes_its_repositories(folder);
+            Factory::makes_its_store(&folder.join("repo"));
+            holds(&Factory::at(folder));
+        })
+        .unwrap();
+        let mut factory = Factory::at(folder.path());
+        factory.folder = Some(folder);
+        factory.has_a_store_id_no_other_has();
+        factory
+    }
+
+    fn at(folder: &Path) -> Factory {
+        Factory {
+            folder: None,
+            origin: folder.join("origin.git"),
+            root: folder.join("repo"),
+        }
+    }
+
+    fn makes_its_store(root: &Path) {
+        let state_dir = root.join(".wf");
+        std::fs::create_dir(&state_dir).unwrap();
+        store::Store::open(&state_dir.join("state.db"), Uuid::now_v7()).unwrap();
+    }
+
+    fn has_a_store_id_no_other_has(&self) {
+        let changed = self
+            .database()
+            .unwrap()
+            .execute(
+                "UPDATE meta SET value = ?1 WHERE key = 'store_id'",
+                [Uuid::now_v7().to_string()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1, "two factories of one id share their services");
+    }
+
+    fn database(&self) -> rusqlite::Result<rusqlite::Connection> {
+        rusqlite::Connection::open(self.root.join(".wf").join("state.db"))
+    }
+
+    fn makes_its_repositories(folder: &Path) {
+        let origin = folder.join("origin.git");
+        let root = folder.join("repo");
         std::fs::create_dir_all(&origin).unwrap();
         git(&origin, &["init", "-q", "--bare", "-b", "main"]);
         std::fs::create_dir_all(&root).unwrap();
@@ -53,11 +110,6 @@ impl Factory {
             &["remote", "add", "origin", origin.to_str().unwrap()],
         );
         git(&root, &["push", "-q", "-u", "origin", "main"]);
-        Factory {
-            _dir: dir,
-            origin,
-            root,
-        }
     }
 
     fn session_checkout(&self, name: &str) -> PathBuf {
@@ -139,7 +191,7 @@ impl Factory {
     }
 
     fn answered_question_of(&self, unit: i64) {
-        rusqlite::Connection::open(self.root.join(".wf").join("state.db"))
+        self.database()
             .unwrap()
             .execute(
                 "INSERT INTO question (title, asked_by_unit, asked_by_attempt, created_at) VALUES ('Which ending?', ?1, 1, 0)",
@@ -151,7 +203,7 @@ impl Factory {
     }
 
     fn not_counted(&self, id: i64) -> Vec<(i64, String)> {
-        let db = rusqlite::Connection::open(self.root.join(".wf").join("state.db")).unwrap();
+        let db = self.database().unwrap();
         db.prepare("SELECT attempt, why FROM attempt_not_counted WHERE unit = ?1 ORDER BY attempt")
             .unwrap()
             .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -160,8 +212,15 @@ impl Factory {
             .unwrap()
     }
 
+    fn jobs(&self) -> rusqlite::Result<Vec<(i64, bool)>> {
+        self.database()?
+            .prepare("SELECT id, ended_at IS NOT NULL FROM job")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
+
     fn lapse_lease(&self, id: i64) {
-        let db = rusqlite::Connection::open(self.root.join(".wf").join("state.db")).unwrap();
+        let db = self.database().unwrap();
         let changed = db
             .execute(
                 "UPDATE unit SET lease_until = 1 WHERE id = ?1 AND state = 'claimed'",
@@ -174,20 +233,22 @@ impl Factory {
 
 impl Drop for Factory {
     fn drop(&mut self) {
-        let jobs = self
-            .command(&["--json", "job", "list"])
-            .output()
-            .ok()
-            .and_then(|listed| serde_json::from_slice::<Value>(&listed.stdout).ok())
-            .unwrap_or(Value::Null);
-        for job in jobs.as_array().into_iter().flatten() {
-            let id = job["id"].to_string();
+        if self.folder.is_none() {
+            return;
+        }
+        let Ok(jobs) = self.jobs() else {
+            return;
+        };
+        for (id, _) in jobs.iter().filter(|(_, has_ended)| !has_ended) {
+            let id = id.to_string();
             let _ = self.command(&["job", "stop", &id]).output();
             let _ = self
                 .command(&["job", "wait", &id, "--timeout", "15s"])
                 .output();
         }
-        let _ = self.command(&["job", "sweep"]).output();
+        if !jobs.is_empty() {
+            let _ = self.command(&["job", "sweep"]).output();
+        }
     }
 }
 
@@ -412,8 +473,7 @@ fn a_test_that_panics_leaves_no_service_of_its_factorys_running_or_failed_jobs()
 
 #[test]
 fn a_tool_for_opened_sessions_gets_the_checkout_and_then_the_work_tree_of_the_unit_it_holds() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let checkout = factory.session_checkout("session");
     let vars = [
         ("CLAUDE_CODE_SESSION_ID", SESSION),
@@ -429,8 +489,7 @@ fn a_tool_for_opened_sessions_gets_the_checkout_and_then_the_work_tree_of_the_un
 
 #[test]
 fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let checkout = factory.session_checkout("session");
     let before = Checkout::dirtied(&checkout);
     let mut mcp = mcp_in(&checkout, Some(SESSION));
@@ -699,8 +758,7 @@ fn a_wrapped_tools_exit_1_is_a_failure_whose_output_reaches_the_next_session() {
 
 #[test]
 fn a_wrapped_tools_exit_for_a_broken_setup_is_no_verdict_and_starts_no_second_session() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let scripted = Scripted::beside(&factory).with_a_tool_to_wrap();
 
     let worked = scripted
@@ -809,8 +867,7 @@ fn a_pipe_its_job_never_opens_fails_the_test_within_the_limit_and_names_the_job(
 
 #[test]
 fn an_owners_session_waits_on_a_job_holding_nothing_then_takes_the_unit_again_and_lands_it() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let checkout = factory.session_checkout("session");
     let mut mcp = mcp_in(&checkout, Some(SESSION));
     let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
@@ -947,8 +1004,7 @@ fn job_named_in(told: &str) -> i64 {
 #[test]
 fn a_session_compacted_while_its_unit_waits_on_its_job_hears_of_the_job_and_to_take_the_unit_again()
 {
-    let factory = Factory::new();
-    let unit = factory.add_notes();
+    let (factory, unit) = Factory::with_notes_to_write();
     let mut mcp = mcp_in(&factory.root, Some(SESSION));
     let asked = mcp.answered("take", json!({"unit": unit, "wait_seconds": 60}));
     let notes = work_tree_asked(&asked).join("notes.txt");
@@ -1009,8 +1065,7 @@ fn a_session_compacted_while_its_unit_waits_on_its_job_hears_of_the_job_and_to_t
 #[test]
 fn a_compacted_session_hears_of_the_check_of_its_unit_as_run_check_knows_it_and_once_how_it_ended()
 {
-    let factory = Factory::new();
-    let unit = factory.add_notes();
+    let (factory, unit) = Factory::with_notes_to_write();
     let mut mcp = mcp_in(&factory.root, Some(SESSION));
     let asked = mcp.answered("take", json!({"unit": unit, "wait_seconds": 60}));
     let notes = work_tree_asked(&asked).join("notes.txt");
@@ -1264,8 +1319,7 @@ fn how_a_job_ended_is_not_told_again_to_a_codex_session_with_no_holder_that_wait
 
 #[test]
 fn a_compacted_session_hears_of_its_unit_and_its_own_jobs_until_it_no_longer_has_them() {
-    let factory = Factory::new();
-    let unit = factory.add_notes();
+    let (factory, unit) = Factory::with_notes_to_write();
     let mut other = mcp_in(&factory.root, Some("another-session"));
     let others = job_started(&other.answered("start_job", json!({"name": "count_slowly"})));
     let mut mcp = mcp_in(&factory.root, Some(SESSION));
@@ -1399,8 +1453,7 @@ fn a_compacted_session_hears_of_a_failed_check_unless_an_answer_already_told_it(
 
 #[test]
 fn the_command_that_wakes_a_session_leaves_the_unit_to_the_lane_that_took_it_first() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let checkout = factory.session_checkout("session");
     let mut mcp = mcp_in(&checkout, Some(SESSION));
     let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
@@ -1467,8 +1520,7 @@ eval "$WF_SUBMIT --outcome done --report 'wrote done'"
 #[test]
 fn an_owners_refused_waits_says_which_condition_failed_and_leaves_the_unit_and_the_job_as_they_were()
  {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let checkout = factory.session_checkout("session");
     let mut mcp = mcp_in(&checkout, Some(SESSION));
     let mut unlocked = mcp_in(&checkout, Some(SESSION));
@@ -1552,8 +1604,7 @@ fn an_owners_waits_is_refused_when_the_units_prompt_offers_no_jobs() {
 
 #[test]
 fn an_owners_submit_of_waits_knows_the_jobs_the_units_earlier_prompts_started() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let checkout = factory.session_checkout("session");
     let mut mcp = mcp_in(&checkout, Some(SESSION));
     let waits = json!({"outcome": "waits", "report": "then I read the count"});
@@ -1607,8 +1658,7 @@ fn an_owners_submit_of_waits_knows_the_jobs_the_units_earlier_prompts_started() 
 
 #[test]
 fn a_unit_one_session_holds_is_refused_to_another_and_handing_it_back_does_not_count() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let first_tree = factory.session_checkout("first");
     let second_tree = factory.session_checkout("second");
     let mut first = mcp_in(&first_tree, Some("first"));
@@ -1655,8 +1705,7 @@ fn a_unit_one_session_holds_is_refused_to_another_and_handing_it_back_does_not_c
 
 #[test]
 fn a_session_with_no_id_cannot_take_and_a_lapsed_lease_moves_the_unit_on() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let tree = factory.session_checkout("session");
     let mut nameless = mcp_in(&tree, None);
     assert!(
@@ -1698,8 +1747,7 @@ fn a_session_with_no_id_cannot_take_and_a_lapsed_lease_moves_the_unit_on() {
 
 #[test]
 fn a_second_server_for_the_same_session_leaves_the_units_program_to_the_first() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let tree = factory.session_checkout("session");
     let mut first = mcp_in(&tree, Some(SESSION));
     let mut second = mcp_in(&tree, Some(SESSION));
@@ -1719,8 +1767,7 @@ fn a_second_server_for_the_same_session_leaves_the_units_program_to_the_first() 
 
 #[test]
 fn a_take_from_the_main_checkout_works_in_the_units_own_tree_and_leaves_main_as_it_was() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     commit_notes(&factory.root, "ahead of origin\n");
     let before = Checkout::dirtied(&factory.root);
     let mut mcp = mcp_in(&factory.root, Some(SESSION));
@@ -1745,8 +1792,7 @@ fn a_take_from_the_main_checkout_works_in_the_units_own_tree_and_leaves_main_as_
 
 #[test]
 fn a_unit_taken_after_another_was_handed_back_gets_a_work_tree_of_its_own() {
-    let factory = Factory::new();
-    let first = factory.add_notes();
+    let (factory, first) = Factory::with_notes_to_write();
     let second = factory.add_notes_titled("Write done again");
     let checkout = factory.session_checkout("session");
     let before = Checkout::dirtied(&checkout);
@@ -1819,8 +1865,7 @@ fn t3_store_recording(home: &Path, before_take: jiff::Timestamp, after_take: jif
 
 #[test]
 fn a_t3_threads_calls_while_it_held_the_unit_count_in_the_report_under_the_units_kind() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let tree = factory.session_checkout("thread");
     let t3_home = factory.root.parent().unwrap().join("t3");
     let mut mcp = mcp_with(
@@ -1887,8 +1932,7 @@ fn a_t3_threads_calls_while_it_held_the_unit_count_in_the_report_under_the_units
 
 #[test]
 fn a_t3_thread_with_no_store_to_read_leaves_a_warning_and_its_unit_lands() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let tree = factory.session_checkout("thread");
     let t3_home = factory.root.parent().unwrap().join("no-t3");
     let mut mcp = mcp_with(
@@ -2518,8 +2562,7 @@ fn a_server_with_no_session_id_logs_once_that_it_had_nothing_to_read() {
 #[test]
 fn an_owners_session_whose_unit_another_build_began_hears_at_its_next_take_that_it_was_handed_back_uncounted()
  {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let tree = factory.session_checkout("session");
     let mut mcp = mcp_in(&tree, Some(SESSION));
     let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
@@ -2592,8 +2635,7 @@ fn mcp_reading(tree: &Path, usage: &Path, setting: Option<(&str, &str)>) -> Mcp 
 #[test]
 fn a_factory_that_holds_takes_refuses_one_while_its_lanes_are_paused_and_claims_once_there_is_room()
 {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let tree = factory.session_checkout("session");
     let usage = factory.root.parent().unwrap().join("usage.json");
     let mut mcp = mcp_reading(&tree, &usage, Some(HOLDS_TAKES));
@@ -2620,8 +2662,7 @@ fn a_factory_that_holds_takes_refuses_one_while_its_lanes_are_paused_and_claims_
 
 #[test]
 fn a_session_that_took_its_unit_before_the_pause_checks_submits_and_lands_it() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let next = factory.add_notes_titled("Write done again");
     let tree = factory.session_checkout("session");
     let usage = factory.root.parent().unwrap().join("usage.json");
@@ -2746,8 +2787,7 @@ impl Mcp {
 
 #[test]
 fn a_codex_thread_takes_a_unit_and_lands_it_through_the_server_that_replaced_the_first() {
-    let factory = Factory::new();
-    let id = factory.add_notes();
+    let (factory, id) = Factory::with_notes_to_write();
     let checkout = factory.session_checkout("session");
     let mut first = mcp_in(&checkout, None);
     let asked = first.answered_in_codex("take", json!({"unit": id, "wait_seconds": 60}));
@@ -2884,8 +2924,7 @@ fn a_server_that_takes_over_works_for_the_codex_thread_of_the_one_before() {
 
 #[test]
 fn a_resumed_codex_session_hears_of_its_unit_and_job_before_and_after_its_next_server_starts() {
-    let factory = Factory::new();
-    let unit = factory.add_notes();
+    let (factory, unit) = Factory::with_notes_to_write();
     let mut mcp = mcp_in(&factory.root, None);
     mcp.answered_in_codex("take", json!({"unit": unit, "wait_seconds": 60}));
     let slow = job_started(&mcp.answered_in_codex("start_job", json!({"name": "count_slowly"})));

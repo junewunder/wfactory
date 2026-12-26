@@ -11,6 +11,7 @@ use tracker::{ClosedIssue, LabelFilter, Outside, QueuePlace, Tracker, UnderKey, 
 
 use crate::issue_titles::Titles;
 use crate::issues::{KEEP_LISTING, issue_key, issue_of_key};
+use crate::labels_from::{Approvers, Labelings, LabelsFrom};
 use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WRITTEN_FIELDS, WordsFrom};
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Listing, Take, TakeFailed, Took};
 
@@ -234,6 +235,8 @@ pub(crate) struct Record {
     closing: Closing,
     #[serde(default, rename = "timelineItems")]
     closings: Closings,
+    #[serde(default)]
+    labelings: Option<Labelings>,
     #[serde(rename = "blockedBy")]
     links: Links,
     #[serde(skip)]
@@ -271,16 +274,18 @@ pub(crate) fn records(
     issues: &Issues,
     batch: &[u64],
     fresh: bool,
+    labels_from: LabelsFrom,
 ) -> Result<Vec<Record>, TakeFailed> {
     let asked_at = issues.gh.clock.now();
     let (owner, name) = issues
         .repo()
         .split_once('/')
         .ok_or_else(|| "expected owner/repo".to_owned())?;
+    let labelings = labels_from.asked_with_each_issue();
     let fields: String = batch.iter().map(|n| format!(
         "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {WRITTEN_FIELDS} \
         blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}} \
-        timelineItems(itemTypes:[CLOSED_EVENT],last:1){{nodes{{... on ClosedEvent{{createdAt}}}}}} \
+        timelineItems(itemTypes:[CLOSED_EVENT],last:1){{nodes{{... on ClosedEvent{{createdAt}}}}}} {labelings}\
         closedByPullRequestsReferences(first:20){{nodes{{number state headRefName isCrossRepository repository{{nameWithOwner}}}}}}}} "
     )).collect();
     let query = format!(
@@ -459,12 +464,14 @@ impl IssueQueue {
         fresh: bool,
     ) -> Result<IssueListing, TakeFailed> {
         let mut listing = IssueListing::default();
+        let mut approvers = Approvers::of(issues, self.label, fresh);
         for batch in numbers.chunks(ASKED_AT_ONCE) {
-            for record in records(issues, batch, fresh)? {
+            for record in records(issues, batch, fresh, issues.gh.labels_from)? {
                 let Record {
                     issue,
                     closing,
                     closings,
+                    labelings,
                     links,
                     trusted,
                 } = record;
@@ -497,6 +504,11 @@ impl IssueQueue {
                     listing
                         .factory_holds
                         .insert(n, NOT_THE_FACTORYS_WORDS.to_owned().into());
+                }
+                if let Some(approvers) = &mut approvers
+                    && let Some(why) = approvers.hold(n, labelings)?
+                {
+                    listing.holds.entry(n).or_default().push(why);
                 }
                 listing.pull_requests.extend(
                     closing

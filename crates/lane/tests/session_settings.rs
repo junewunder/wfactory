@@ -877,3 +877,28 @@ fn a_review_whose_second_question_was_skipped_tells_of_the_next_itself() {
     assert_eq!((&skipped.output, &skipped.runs_at), (&None, &None));
     assert_eq!(skipped.recorded.as_ref().unwrap().outcome, "fix");
 }
+
+#[test]
+fn a_sessions_start_is_logged_with_its_commit_and_the_names_of_uncommitted_files() {
+    let harness = with_run();
+    let claim = harness.claim("fix the greeting");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    let mut cx = Cx::new(&mut setup, &claim);
+    let tree = cx.workspace().unwrap();
+    let mut started_with = |name: &str| {
+        std::fs::write(tree.path.join(name), "private words").unwrap();
+        harness.plan(SessionPlan::done("hello"));
+        let (_, capture) = captured(|| cx.session(&tree, &ask(name)).unwrap());
+        capture.named("worker.selected")[0].clone()
+    };
+    let first = started_with("a b.txt");
+    assert_eq!(first["commit"], tree.head);
+    assert_eq!(first["uncommitted_files"], r#"["a b.txt"]"#);
+    let after_the_first_was_committed = started_with("c.txt");
+    assert_ne!(after_the_first_was_committed["commit"], tree.head);
+    assert_eq!(
+        after_the_first_was_committed["uncommitted_files"],
+        r#"["c.txt"]"#
+    );
+}

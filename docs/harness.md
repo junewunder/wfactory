@@ -120,7 +120,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    Create the crate with `cargo run -p starter --bin write-factory -- REPO NAME --git URL --rev REV` in a checkout of wfactory, run the `install` and `mcp --install` it prints, keep its everyday guards, and replace its other samples with the repo's own:
    - an assignment spread across a tracker and its discussion → `cx.gather`, given to sessions through `Ask::read_first`;
    - a lookup of something the agent cannot get locally → `Factory::tool`;
-   - several `gh` calls to learn why a pull request is not merged → `pulls::register` of `crates/pulls`;
+   - several `gh` calls to learn why a pull request is not merged, or what the repo asks of one → `pulls::register` of `crates/pulls`;
    - a command that judges work → a `RunCheck` in the program's gate and in `Ask::may_run`, and `Factory::owner_check` for an owner's session (a formatter: `OwnerCheck::fixed_by`);
    - a heavy command → a `Run` in `Ask::may_start`, and `Factory::owner_job` for an owner's session (one that must outlive the session: `Factory::checkout_job`);
    - one test file run in the shell → `Factory::job_target` with the function of `crates/test-targets` for Cargo, pytest, Vitest, Jest or a `go test` with no flag of its own;
@@ -130,6 +130,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    - what a session must know when it touches certain files, commands or libraries → a guide, with `guides::register` of `crates/guides`;
    - something to tell at a set moment in every session → `Factory::on_hook`, as in `examples/hook-factory`, or `Factory::start_line`;
    - which files each session changed, and what one did that nobody remembers → `crates/together` and `crates/recaps`;
+   - two sessions changing one uncommitted file of one checkout → `together::tells_of_shared_files`;
    - what units cost and what sessions stumble over → `crates/cost` and `crates/mining`, as in `examples/toy`;
    - a rule no check can hold → a line of `Factory::ground_rules`.
      Every session pays for those, so keep them few.
@@ -155,6 +156,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    - Keep the name given to `cx.name_cause` short and the same each time, since `status` groups by it.
 5. **Say where work comes from.**
    Keep wf's queue, use `Factory::issue_lane` for GitHub issues with a label and schedule `Hand::issue_needs` beside it, or name a kind of lane whose function lists the owner's tracker.
+   Set `Gh::labels_from` where people with only triage access, issue forms or workflows can apply that label.
    Done when a take claims the item the owner expects.
 6. **Start lanes.**
    `up --dry-run` says what is missing.

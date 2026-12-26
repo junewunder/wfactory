@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use lane::{
-    ALL_NEEDED, AllNeededAsk, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, NeededWait, OwnerCheck,
-    OwnerCheckRun, OwnerScope, RUN_CHECK_TOOL, RunAsk, SessionScope, TreeAsked,
+    ALL_NEEDED, AllNeededAsk, Became, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, NeededWait, OwnerCheck,
+    OwnerCheckRun, OwnerScope, RUN_CHECK_TOOL, Restart, RunAsk, SessionScope, TreeAsked,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ struct RunCheckArgs {
     #[serde(default)]
     wait_seconds: Option<u64>,
     #[serde(default)]
-    restart: bool,
+    restart: Option<bool>,
     #[serde(default)]
     go_on: bool,
     #[serde(default)]
@@ -128,10 +128,15 @@ impl Server<'_> {
             scope.run_check_on(runner, &ask, target.as_deref(), checks, unanswered)
         });
         match ran {
-            Ok(run) => {
+            Ok(answer) => {
                 let mut failed = None;
-                let mut said = run.in_words();
-                match &run {
+                let mut said = answer.in_words();
+                if let Some(earlier) = &answer.on_earlier_files
+                    && earlier.became != Became::GoesOn
+                {
+                    self.session_heard_the_end_of(earlier.job);
+                }
+                match &answer.run {
                     OwnerCheckRun::Running {
                         check, target, job, ..
                     } => {
@@ -215,7 +220,7 @@ fn all_needed_ask(arguments: Value) -> Result<(AllNeededAsk, Option<PathBuf>), S
             "{shape}. A target is for one check: call run_check with the check's own name"
         ));
     }
-    if args.restart {
+    if args.restart == Some(true) {
         return Err(format!(
             "{shape}. To run a check again that passed or failed on these files, call run_check with its own name and restart"
         ));
@@ -250,7 +255,7 @@ fn run_ask(arguments: Value, names: &[&str]) -> Result<Asked, String> {
         run: RunAsk {
             check: args.check,
             wait: crate::owner_take::waited(args.wait_seconds, &shape)?,
-            restart: args.restart,
+            restart: Restart::from(args.restart),
         },
         target: args.target,
         directory: args.directory,
@@ -277,7 +282,7 @@ fn owner_checks_words(scope: &OwnerScope) -> String {
         None => String::new(),
     };
     format!(
-        "Checks: {}.{each_package} Each runs as a job of its own under its time limit, is stopped when this session ends unless another waits for it, and answers passed, failed or no verdict. While another session runs the check on the same files, this one waits for that run in place of a second. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. In place of a name, {ALL_NEEDED} runs every check the change calls for, as needed_checks lists them: one at a time, the quickest first by its earlier passes, leaving out those with a verdict on these files, and stopping at the first that does not pass. Call it again to go on, also after an edit: it reads the files anew, and stops a run that started on others. Never poll with sleep in Bash.",
+        "Checks: {}.{each_package} Each runs as a job of its own under its time limit, is stopped when this session ends unless another waits for it, and answers passed, failed or no verdict. While another session runs the check on the same files, this one waits for that run in place of a second. If still running, call run_check again with the same check to keep waiting. If the files changed since that run started, the call stops it, or leaves it to the other sessions that wait for it, and runs the check on the files as they stand; with restart false it keeps waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. In place of a name, {ALL_NEEDED} runs every check the change calls for, as needed_checks lists them: one at a time, the quickest first by its earlier passes, leaving out those with a verdict on these files, and stopping at the first that does not pass. Call it again to go on, also after an edit: it reads the files anew, and stops a run that started on others. Never poll with sleep in Bash.",
         listed_runs(&runs)
     )
 }
@@ -436,6 +441,10 @@ fn with_what_owners_add(mut tool: Value, scope: &OwnerScope) -> Value {
             )
         });
     }
+    tool["inputSchema"]["properties"]["restart"] = json!({
+        "type": "boolean",
+        "description": "true: stop an in-flight check, or leave it to the other sessions that wait for it, and start over, or run a check again that already passed on these files. false: keep waiting for a run in flight though files changed since it started; its pass then does not count for them. Left out with no unit, a run in flight is waited for if the files are as it started on, and otherwise the check runs on them as they stand. Left out for a unit, it is false"
+    });
     tool["inputSchema"]["properties"]["go_on"] = json!({
         "type": "boolean",
         "default": false,
@@ -450,7 +459,7 @@ fn with_what_owners_add(mut tool: Value, scope: &OwnerScope) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use lane::{CheckTarget, EachPackage, OwnerCheck, RunCheck, Submitter};
+    use lane::{CheckTarget, EachPackage, OwnerCheck, Restart, RunCheck, Submitter};
     use serde_json::{Value, json};
 
     use super::super::for_tests::{every_job_runs, gate, lane_session, owner_session, serving};
@@ -503,6 +512,38 @@ mod tests {
         let of_a_lane = lane_session(Submitter::Session, Vec::new());
         let server = serving(of_a_lane, state.path(), &os);
         assert_eq!(target_offered(&server), Value::Null);
+    }
+
+    #[test]
+    fn a_restart_left_out_is_told_apart_from_one_that_is_false() {
+        for (said, restart) in [
+            (json!({"check": "gate"}), Restart::WhenFilesChanged),
+            (json!({"check": "gate", "restart": false}), Restart::Never),
+            (json!({"check": "gate", "restart": true}), Restart::Always),
+        ] {
+            assert_eq!(
+                super::run_ask(said, &["gate"]).unwrap().run.restart,
+                restart
+            );
+        }
+        let os = every_job_runs();
+        let mut a_lanes = lane_session(Submitter::Session, Vec::new());
+        if let Served::Lane(scope) = &mut a_lanes {
+            scope.ask.may_run = vec![gate()];
+        }
+        let an_owners = |takes_units| with_checks(takes_units, vec![gate().into()]);
+        for (session, default) in [
+            (a_lanes, json!(false)),
+            (an_owners(false), Value::Null),
+            (an_owners(true), Value::Null),
+        ] {
+            let state = tempfile::tempdir().unwrap();
+            let tool = (super::TOOL.offer)(&serving(session, state.path(), &os)).unwrap();
+            assert_eq!(
+                tool["inputSchema"]["properties"]["restart"]["default"],
+                default
+            );
+        }
     }
 
     #[test]

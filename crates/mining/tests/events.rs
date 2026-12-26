@@ -48,6 +48,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "branch_fetch.failed",
     "case.leaks",
     "check.call_not_ended",
+    "check.changed_files_unread",
     "check.checkout_tree_unread",
     "check.compared_with_before",
     "check.kept_for_every_session",
@@ -98,9 +99,9 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "session.fresh_instead",
     "session.lost_its_tools",
     "together.call",
+    "together.shared_change",
     "tools.offered",
     "trial.leaks",
-    "worker.selected",
 ];
 
 const HOLD_WORDS_OF_NO_SESSION: &[&str] = &[
@@ -196,6 +197,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "issue.fence_lost",
     "issue.hold_not_shared",
     "issue.holds_failed",
+    "issue.label_unverified",
     "issue.prioritized_unread",
     "issue.settled_at_take",
     "issue.state_unread",
@@ -338,7 +340,10 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "schedule.between_polls_failed",
     "schedule.end_dropped: the run had already ended or was taken again",
     "schedule.failed",
+    "scratch.not_removed",
+    "scratch.pass_not_begun",
     "secrets.env_files_not_read",
+    "session.tree_at_start_unread",
     "settle_command.illegal",
     "settle_command.moved",
     "settle_command.not_kept",
@@ -399,6 +404,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "tidy.left_for_later",
     "tidy.not_given_back",
     "tidy.stopped",
+    "together.request_unread",
     "tool.change_not_undone",
     "tools_watch.unread",
     "tree.starts_empty",
@@ -659,6 +665,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/facts/src/sessions.rs", None),
     ("crates/facts/src/views.rs", None),
     ("crates/facts/src/views/forget.rs", None),
+    ("crates/facts/src/views/harness.rs", None),
     ("crates/facts/src/views/list.rs", None),
     ("crates/facts/src/views/show.rs", None),
     (

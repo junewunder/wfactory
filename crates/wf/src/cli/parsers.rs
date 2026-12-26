@@ -101,6 +101,23 @@ pub(super) fn parse_reading(text: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("{text:?} is not a number: give one such as 1475 or 0.82"))
 }
 
+const SCRATCH_NAME_BYTES_AT_MOST: usize = 100;
+
+pub(super) fn parse_scratch_name(text: &str) -> Result<String, String> {
+    let is_one_name = !text.trim().is_empty()
+        && text.len() <= SCRATCH_NAME_BYTES_AT_MOST
+        && !text.starts_with('.')
+        && !text.contains("..")
+        && !text.contains(|letter: char| letter == '/' || letter.is_control());
+    if is_one_name {
+        Ok(text.to_owned())
+    } else {
+        Err(format!(
+            "{text:?} does not name a scratch folder: give one name such as calls, of at most {SCRATCH_NAME_BYTES_AT_MOST} bytes, with no slash, no `..` and no dot at its start"
+        ))
+    }
+}
+
 pub(super) fn parse_label(text: &str) -> Result<String, String> {
     if tracker::is_label_name(text) {
         Ok(text.to_owned())

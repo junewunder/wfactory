@@ -385,6 +385,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "globset",
+ "instructions",
  "jiff",
  "jobs",
  "lane",
@@ -394,6 +396,7 @@ dependencies = [
  "same-features",
  "serde",
  "serde_json",
+ "sha2",
  "store",
  "tempfile",
  "tracing",
@@ -1226,6 +1229,7 @@ dependencies = [
  "clap",
  "lane",
  "os",
+ "pulldown-cmark",
  "same-features",
  "serde",
  "serde_json",
@@ -1898,6 +1902,7 @@ dependencies = [
  "machines",
  "os",
  "same-features",
+ "secrets",
  "serde",
  "serde_json",
  "sha2",
@@ -1905,6 +1910,7 @@ dependencies = [
  "store",
  "tempfile",
  "tracing",
+ "tracker",
  "wf",
 ]
 
@@ -1978,6 +1984,7 @@ dependencies = [
  "tempfile",
  "test-services",
  "toml",
+ "uuid",
  "wf",
 ]
 
@@ -1988,6 +1995,7 @@ dependencies = [
  "cases",
  "clap",
  "cost",
+ "guards",
  "jiff",
  "mining",
  "os",

@@ -38,6 +38,7 @@ mod processes;
 mod program;
 mod promised;
 mod read;
+mod removal;
 mod reservation;
 mod run;
 mod runner;
@@ -122,6 +123,7 @@ pub use crate::promised::{
     parse_promised,
 };
 pub use crate::read::{READ_LIMITS, ReadLimits};
+pub use crate::removal::remove_tree;
 pub use crate::reservation::{Reservation, Reserved};
 pub use crate::run::{
     Ran, RanInAGroup, RunError, call_began, run, run_given_only, run_in_a_group, version_of,
@@ -380,6 +382,12 @@ pub trait Os {
             runner: self.runner_name(),
             why: format!("{SERVICES_UNSUPPORTED}: cannot disable {name}"),
         })
+    }
+    fn remove_service(&self, name: &JobName) -> Result<(), InstallError> {
+        Err(InstallError::Unreachable(Unreachable {
+            runner: self.runner_name(),
+            why: format!("{SERVICES_UNSUPPORTED}: cannot remove {name}"),
+        }))
     }
     fn set_timer(&self, timed: &TimedCommand) -> Result<(), InstallError> {
         Err(InstallError::Unreachable(Unreachable {

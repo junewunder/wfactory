@@ -209,7 +209,7 @@ fn restart_of_a_run_left_under_the_other_runner_is_refused_and_stops_and_starts_
     let restart = RunAsk {
         check: String::from(GATE),
         wait: SignedDuration::ZERO,
-        restart: true,
+        restart: lane::Restart::Always,
     };
     let refused = session.refused_under_the_supervisor(|scope, runner, checks, unanswered| {
         scope.run_check(runner, &restart, checks, unanswered)
@@ -624,7 +624,7 @@ fn a_name_that_is_no_check_is_refused_with_the_names_that_are() {
     let ask = RunAsk {
         check: String::from("lint"),
         wait: SignedDuration::ZERO,
-        restart: false,
+        restart: lane::Restart::WhenFilesChanged,
     };
     let refused = session.with_runner(|scope, runner, checks, unanswered| {
         scope
@@ -981,7 +981,7 @@ fn a_check_called_off_answers_at_once_whether_it_waits_for_room_or_runs() {
         let ask = RunAsk {
             check: String::from(GATE),
             wait: SignedDuration::from_hours(8),
-            restart: false,
+            restart: lane::Restart::WhenFilesChanged,
         };
         let told = std::cell::Cell::new(0);
         let run = session.with_runner(|scope, runner, checks, unanswered| {
@@ -995,6 +995,7 @@ fn a_check_called_off_answers_at_once_whether_it_waits_for_room_or_runs() {
                     told.set(told.get() + 1);
                 })
                 .unwrap()
+                .run
         });
         assert_eq!(run.verdict(), verdict);
         assert_eq!(

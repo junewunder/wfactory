@@ -25,6 +25,7 @@ use crate::tools::{
     ASK_OWNER_TOOL, JOB_TOOL, PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RUN_CHECK_TOOL, START_JOB_TOOL,
     SUBMIT_TOOL, served_name,
 };
+use crate::tree_at_start::TreeAtStart;
 use crate::usage::{
     RateLimits, SessionRan, Unserved, take_last_reading, take_limit_hit, take_outage, take_served,
     take_sign_in_refused,
@@ -1323,6 +1324,10 @@ impl<'a> Cx<'a> {
     ) -> Result<Worked, Stop> {
         let found = self.found_by_tag(in_flight.seq)?;
         let resumed = found.is_some();
+        let tree = found
+            .is_none()
+            .then(|| TreeAtStart::of(&self.git(), dir))
+            .flatten();
         let (job, ask, pinned, prompt_bytes) = match found {
             Some(job) => {
                 let set = tracker::started_with(self.store.sql()?, in_flight.effect)
@@ -1362,6 +1367,8 @@ impl<'a> Cx<'a> {
                 .asked_permission_mode(&choice)
                 .map(PermissionMode::name),
             prompt_bytes,
+            commit = tree.as_ref().map(|tree| tree.commit.as_str()),
+            uncommitted_files = tree.as_ref().map(TreeAtStart::uncommitted),
             "worker.selected"
         );
         let is_a_try = self.session_is_a_try(worker.plan(), job.launched_at);

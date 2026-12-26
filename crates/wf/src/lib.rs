@@ -53,6 +53,7 @@ mod owner_take;
 mod page_names;
 mod panics;
 mod person_command;
+mod removal;
 mod repo_checks_view;
 pub mod report;
 mod restore;
@@ -63,6 +64,7 @@ mod run_copy;
 mod run_image;
 mod said_once;
 mod schedule;
+mod scratch;
 mod session_end;
 mod session_input;
 mod session_server;
@@ -94,6 +96,7 @@ use crate::no_state::{NoState, StateDirFound, WhereNoStateIs};
 use crate::output::Output;
 
 pub use crate::asked_review::FreshReviewer;
+pub use crate::backup::KEPT_REFS;
 pub use crate::checks::{ChecksAt, LatestOwnerCheck, LatestStackGate};
 pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};
@@ -127,17 +130,18 @@ pub use lane::{
     Checked, ClaudeCode, Codex, Cx, DecidingFiles, DevServer, EachPackage, Effort, FailedAt,
     FailureNames, Findings, FixGate, FixRound, GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh,
     HandedOff, HoldsFn, HowItRan, Issue, IssueHold, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR,
-    Keeps, Keyed, Landed, Lander, LanderOf, LaneKind, LatestCall, LeftToCi, ListedIssues,
-    MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod, MergedFiles, Merges, MustRunTests,
-    NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome, OwnerCheck, Pause,
-    PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program,
-    PullRequest, QUEUE_KIND, Ran, Readiness, ReadyWhen, Rebase, RedAtBase, Refusal, RefusedTry,
-    Remedy, ResolveFn, Resolver, ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, SaidOrDid,
-    Scope, ScopeOf, Scopes, Script, SessionEntry, SessionEnv, SessionRef, SessionStart, SincePass,
-    Standing, Stands, Started, Stop, Submitter, Take, TakeFailed, Took, ToolAnswer, ToolCall,
-    ToolError, Transcript, Trusted, Try, Verdict, Wait, WhatToLookAt, WhenRedAtBase, Woke,
-    WordsFrom, Worker, WorkerChoice, Workspace, as_one_list, fence_around, github_repository,
-    issue_in_output, issue_key, parse_issue, sent_prompt_path, shell_join,
+    Keeps, Keyed, LabelsFrom, Landed, Lander, LanderOf, LaneKind, LatestCall, LeftToCi,
+    ListedIssues, MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod, MergedFiles, Merges,
+    MustRunTests, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome,
+    OwnerCheck, Pause, PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt,
+    PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Readiness, ReadyWhen, Rebase,
+    RedAtBase, Refusal, RefusedTry, Remedy, ResolveFn, Resolver, ReviewAsk, Reviewed, Run,
+    RunCheck, SHARED_SCOPE, Said, SaidOrDid, Scope, ScopeOf, Scopes, Script, SessionEntry,
+    SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter,
+    Take, TakeFailed, Took, ToolAnswer, ToolCall, ToolError, Transcript, Trusted, Try, Verdict,
+    Wait, WhatToLookAt, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
+    as_one_list, fence_around, github_repository, issue_in_output, issue_key, parse_issue,
+    sent_prompt_path, shell_join,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
@@ -262,6 +266,11 @@ fn run_command(
     if let Command::WriteLauncher(asked) = command {
         Output::of(global.json).show(&install::write_pinned_launcher(asked)?)?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::Remove(asked) = command {
+        let factory = removal::OfTheFactory::default();
+        let state_dir = global.state_dir.as_deref();
+        return removal::remove(asked, state_dir, factory, now(), Output::of(global.json));
     }
     if let Command::SuperviseJob { folder, detached } = command {
         os::supervise_job(folder, *detached)?;

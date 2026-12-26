@@ -109,6 +109,7 @@ mod tests {
             &["job", "run", "--", "status"],
             &["tracker", "drop", "1"],
             &["tracker", "edit", "1", "--title", "x"],
+            &["trees", "prepare"],
             &["remote-branches"],
             &["remote-branches", "--yes"],
             &["changes", "--after", "3"],
