@@ -19,15 +19,16 @@ use crate::left::print_left;
 use crate::listed;
 use crate::make::{Asked, checks_to_know, recap_of};
 use crate::recap::{Made, Recap};
+use crate::word;
 
 pub const SESSIONS: &str = "sessions";
 pub const WRITE: &str = "write";
 pub const SHOW: &str = "show";
 const LEFT: &str = "left";
-const ID: &str = "id";
+pub const ID: &str = "id";
 const FAILED: u8 = 1;
 
-fn id() -> Arg {
+pub fn id() -> Arg {
     Arg::new(ID).value_name("ID").required(true)
 }
 
@@ -43,13 +44,14 @@ pub fn register(factory: Factory) -> Factory {
         .about("Write the recap of a session that has just stopped")
         .hide(true)
         .arg(id().help("The session's id"));
-    factory.command_with_subcommands(
+    word::brings_what_was_left(factory).command_with_subcommands(
         listed::declare(),
         FAILED,
         WithoutStore(listed::list),
         [
             (show, WithoutStore(print_recap)),
             (left, WithoutStore(print_left)),
+            (word::declare(), WithoutStore(word::tell)),
             (write, WithoutStore(write_recap)),
             together::move_out_command(),
         ],

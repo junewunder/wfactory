@@ -594,6 +594,7 @@ fn what_is_kept_is_listed_by_place_goes_by_itself_nowhere_and_an_unknown_session
             ("follow-ups", 2, true),
             ("readings", 0, false),
             ("recaps", 2, true),
+            ("words", 0, true),
             ("changed-files", 1, false)
         ]
     );

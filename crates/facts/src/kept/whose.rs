@@ -158,6 +158,13 @@ impl Whose {
         of_it.into_iter().cloned().collect()
     }
 
+    pub fn unit_of(&self, session: &str) -> Option<i64> {
+        self.attempts
+            .iter()
+            .rfind(|(_, sessions)| sessions.contains(session))
+            .map(|((unit, _), _)| *unit)
+    }
+
     pub fn of_thread(&self, thread: &str) -> Vec<String> {
         match all(self.threads.get(thread)) {
             unknown if unknown.is_empty() => vec![thread.to_owned()],

@@ -15,11 +15,13 @@ together.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+jiff.workspace = true
 jobs.workspace = true
 lane.workspace = true
 logdb.workspace = true
 os.workspace = true
 rusqlite.workspace = true
+rustix = { workspace = true, features = ["pty"] }
 same-features.workspace = true
 serde_json.workspace = true
 store = { workspace = true, features = ["older-stores"] }

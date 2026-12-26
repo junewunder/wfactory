@@ -119,6 +119,16 @@ impl Threads {
     }
 }
 
+pub fn unit_a_lanes_session_ran_for(
+    state_dir: &Path,
+    session: &str,
+) -> anyhow::Result<Option<i64>> {
+    match open(state_dir)? {
+        Some(opened) => Ok(whose::Whose::read(&opened)?.unit_of(session)),
+        None => Ok(None),
+    }
+}
+
 struct Opened {
     reader: Reader,
     has_store: bool,

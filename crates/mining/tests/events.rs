@@ -352,6 +352,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "scratch.pass_not_begun",
     "secrets.env_files_not_read",
     "session.tree_at_start_unread",
+    "session_word.old_not_dropped",
     "settle_command.illegal",
     "settle_command.moved",
     "settle_command.not_kept",

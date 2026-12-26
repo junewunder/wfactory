@@ -11,6 +11,7 @@ mod make;
 mod mentions;
 mod pointed;
 mod recap;
+mod word;
 mod work;
 
 pub use crate::command::register;
@@ -21,3 +22,4 @@ pub use crate::left::{EveryKind, Kind, LEAVING, ToldOf, tells_a_session_what_it_
 pub use crate::make::{Asked, checks_to_know, recap_of};
 pub use crate::pointed::{LONGEST_TOLD, POINTED_AT, register_pointed_at};
 pub use crate::recap::{Cut, MOST_LINES, Made, Recap};
+pub use crate::word::{KEPT_FOR, WORD_LEFT, WORDS};
