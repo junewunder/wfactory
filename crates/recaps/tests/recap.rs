@@ -194,6 +194,8 @@ fn note(tree: &Path, changed: &[(&str, usize)]) -> Note {
         read: Vec::new(),
         looked_after: Vec::new(),
         committed: Vec::new(),
+        stashes: Vec::new(),
+        commits: Vec::new(),
     }
 }
 

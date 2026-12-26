@@ -326,6 +326,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "recap.chats_unread",
     "recap.kept_unread",
     "recap.not_made",
+    "recap.not_read_for_what_was_left",
     "recap.not_written",
     "recap.state_unread",
     "recap.told_not_kept",

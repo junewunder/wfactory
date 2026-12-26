@@ -21,6 +21,7 @@ mod path_text;
 mod place;
 mod same_issue;
 mod shared;
+mod stashes;
 mod state_text;
 mod whose;
 mod words;
@@ -39,11 +40,15 @@ use crate::look::{Looker, SeenAfterACall};
 
 pub use crate::asked::{first_asked, transcript_of};
 pub use crate::beside::{Beside, Claim, Compared};
-pub use crate::git::{Commit, branch, commits_made, last_commit_of, uncommitted};
+pub use crate::git::{
+    AUTHOR_AND_SUBJECT, Commit, Moved, branch, commits_made, kept_when_rewritten, last_commit_of,
+    moves_of_head, uncommitted,
+};
 pub use crate::kept::as_file_name;
 pub use crate::move_out::{MOVED_OUT, move_out_command};
 pub use crate::note::{
-    Changed, Committed, Content, Likely, LookedAfter, Note, Notes, Read, Session, Version, Whose,
+    Changed, Committed, Content, Likely, LookedAfter, Made, Note, Notes, Read, Session, Version,
+    Whose,
 };
 pub use crate::on_disk::content_of;
 pub use crate::others::{Left, Others, Worked};
