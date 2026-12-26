@@ -114,6 +114,10 @@ impl Changed {
         self.work_tree.join(&self.path)
     }
 
+    fn has_the_same_maker_as(&self, other: &Changed) -> bool {
+        self.whose == other.whose && self.most_likely == other.most_likely
+    }
+
     pub(crate) fn is_by(&self, session: &Session, noted_for: &Session) -> bool {
         match &self.whose {
             Whose::OneOf(_) => self.most_likely.as_ref() == Some(session),
@@ -155,7 +159,7 @@ impl Note {
         for changed in added {
             let file = (changed.work_tree.clone(), changed.path.clone());
             match last.get(&file).and_then(|nth| self.changed.get_mut(*nth)) {
-                Some(known) if known.whose == changed.whose => *known = changed,
+                Some(known) if known.has_the_same_maker_as(&changed) => *known = changed,
                 _ => {
                     last.insert(file, self.changed.len());
                     self.changed.push(changed);

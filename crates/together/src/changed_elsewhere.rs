@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use wf::Hand;
@@ -6,7 +6,7 @@ use wf::hook::{Answer, Event, Handler, Moment, StateDir};
 
 use crate::calls::Calls;
 use crate::cause::{Cause, Judge, Judged};
-use crate::command;
+use crate::command::{self, WhenRead};
 use crate::kept::{Folder, Locked};
 use crate::known::{Differs, Here, KnownFiles, Settled};
 use crate::look::SeenAfterACall;
@@ -62,7 +62,7 @@ fn tell(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
 
 fn changed_elsewhere(
     event: &Event,
-    read: Vec<PathBuf>,
+    read: BTreeMap<PathBuf, WhenRead>,
     seen: &SeenAfterACall,
     (folder, locked): (&Folder, &Locked<'_>),
     here: &mut Here<'_>,
@@ -72,12 +72,16 @@ fn changed_elsewhere(
     let mut known = KnownFiles::of(folder, &session)?;
     let own_call = OwnCall::of(event, seen.began.clone());
     let mut read_at_the_end = BTreeSet::new();
-    for file in read {
+    for (file, when) in read {
         let began = own_call
             .as_ref()
+            .filter(|_| when != WhenRead::AtTheEnd)
             .and_then(|call| call.began_before_a_change_of(&file));
         match began {
-            Some(began) => known.take_as_it_was_before(subagent, file, began, here)?,
+            Some(began) => {
+                let saw_the_move = when == WhenRead::BeforeMoreButAfterAMove;
+                known.take_as_it_was_before(subagent, file, (began, saw_the_move), here)?;
+            }
             None => {
                 read_at_the_end.insert(file);
             }

@@ -172,6 +172,7 @@ fn after<S>(
     }
     let locked = folder.lock()?;
     if !read.is_empty() {
+        let read = read.into_keys().collect();
         note::add_reads(&locked, &Session::of(event), read, hand.now())?;
     }
     if !may_change {

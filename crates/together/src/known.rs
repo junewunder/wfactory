@@ -296,15 +296,15 @@ impl KnownFiles {
         &mut self,
         subagent: Option<&str>,
         file: PathBuf,
-        began: &Began,
+        (began, saw_the_move): (&Began, bool),
         here: &mut Here<'_>,
     ) -> anyhow::Result<()> {
         if here.is_kept_by_a_tool(&file) {
             return Ok(());
         }
         let log_bytes = match began.log_bytes_for(&file) {
-            Some(bytes) => bytes,
-            None => here.log_bytes_for(&file)?,
+            Some(bytes) if !saw_the_move => bytes,
+            _ => here.log_bytes_for(&file)?,
         };
         let agent = self.agent(subagent);
         let nth = agent.files.iter().position(|known| known.file == file);

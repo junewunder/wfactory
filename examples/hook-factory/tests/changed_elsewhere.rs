@@ -552,3 +552,74 @@ fn a_file_changed_while_the_command_that_read_it_ran_on_is_told() {
         told(&["By git merge: one (changed by this session too)."])
     );
 }
+
+#[test]
+fn a_file_the_command_read_after_it_changed_is_not_named_and_a_later_change_is() {
+    let world = World::new();
+    let later_is_told = |command: &str| {
+        world.runs(OTHER, "echo later >> one");
+        assert_eq!(
+            world.reads(ME, "ls"),
+            told(&[&format!("{BY_OTHER}: one.")]),
+            "{command}"
+        );
+        world.by_hand("git commit -qam later");
+        world.runs(THIRD, "true");
+    };
+    for known_before in [false, true] {
+        if known_before {
+            world.reads(ME, "cat one");
+        }
+        let makes_first = shell("t", "make; cat one");
+        world.before(ME, &makes_first);
+        world.runs(OTHER, "echo theirs >> one");
+        assert_eq!(world.after(ME, &makes_first), "", "{known_before}");
+        later_is_told("make; cat one");
+    }
+    for (nth, command) in [
+        "git pull && cat one",
+        "git merge side && sed -n 1,80p one",
+        "git pull && cat one && make",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        world.by_hand(&format!(
+            "git switch -qC side; echo {nth} >> one; git commit -qam side; git switch -q main"
+        ));
+        let brings = if command.contains("pull") {
+            "git pull -q . side"
+        } else {
+            "git merge -q side"
+        };
+        world.reads(ME, "cat one");
+        let call = shell("t", command);
+        world.before(ME, &call);
+        world.by_hand(brings);
+        assert_eq!(world.after(ME, &call), "", "{command}");
+        assert_eq!(world.reads(ME, "ls"), "", "{command}");
+        later_is_told(command);
+    }
+}
+
+#[test]
+fn a_change_of_another_session_is_told_after_an_own_one_though_both_left_a_server_running() {
+    let edits: [fn(&World) -> String; 2] = [
+        |world| world.runs(ME, "echo mine >> one"),
+        |world| world.writes(ME, "one"),
+    ];
+    for edits_it in edits {
+        let world = World::new();
+        world.leaves_a_server_running(ME);
+        world.leaves_a_server_running(OTHER);
+        world.reads(ME, "cat one");
+        world.runs(OTHER, "echo theirs >> one");
+        assert_eq!(
+            edits_it(&world),
+            told(&[
+                "By this session or by session session-other, first asked \"Fold the paper\", whose commands ran at the same time: one (changed by this session too)."
+            ])
+        );
+        assert_eq!(world.reads(ME, "ls"), "");
+    }
+}
