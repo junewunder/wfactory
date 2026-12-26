@@ -316,6 +316,27 @@ fn names_handed_on_by_find_or_xargs_are_held_to_the_same() {
 }
 
 #[test]
+fn a_for_loop_can_read_job_output_but_cannot_change_it() {
+    let world = World::new();
+    let who = Who::SomeoneOpened;
+    for command in [
+        r#"for f in .wf/jobs/*; do rm "$f"; done"#,
+        r#"for file in copy .wf/jobs/1.out; do sed -i s/a/b/ "${file}"; done"#,
+        r#"for dir in .wf/jobs; do echo x > "$dir/1.out"; done"#,
+    ] {
+        world.refuses(who, command, "state directory");
+    }
+    for command in [
+        r#"for f in .wf/jobs/*; do tail -n 3 "$f"; done"#,
+        r#"for f in .wf/jobs/*; do cp "$f" copy; done"#,
+        r#"for f in .wf/jobs/*; do rm '$f' "$file"; done"#,
+        r#"for f in .wf/jobs/*; do cat "$f"; done; for f in copies/*; do rm "$f"; done"#,
+    ] {
+        world.passes(who, command);
+    }
+}
+
+#[test]
 fn a_state_path_that_is_only_searched_for_is_no_file_handed_on() {
     let world = World::new();
     let who = Who::SomeoneOpened;
@@ -367,6 +388,24 @@ fn a_copy_of_another_lanes_work_is_taken_without_changing_its_tree() {
         let command = format!("git -C ../unit-2-a1 {writes}");
         world.refuses(lane, &command, "of unit 2");
     }
+}
+
+#[test]
+fn a_clean_without_paths_or_d_can_take_files_directly_in_the_jobs_folder() {
+    let world = with_state_ignored();
+    let who = Who::SomeoneOpened;
+    std::fs::create_dir_all(world.at(".wf/jobs/older")).unwrap();
+    std::fs::write(world.at(".wf/jobs/keep"), "tracked").unwrap();
+    world.git(&["add", "-f", ".wf/jobs/keep"]);
+    std::fs::write(world.at(".wf/jobs/older/1.out"), "a").unwrap();
+    let clean = "git -C .wf/jobs clean -fx";
+    world.passes(who, clean);
+    std::fs::write(world.at(".wf/jobs/2.out"), "b").unwrap();
+    world.refuses(who, clean, "state directory");
+    world.refuses(who, "cd .wf/jobs && git clean -fx", "state directory");
+    world.passes(who, "git -C .wf/jobs clean -fx -e 2.out");
+    world.passes(who, "git -C .wf/jobs clean -nfx");
+    assert!(world.at(".wf/jobs/2.out").exists());
 }
 
 #[test]

@@ -8,7 +8,7 @@ use crate::guard::{Asked, where_it_is_or_would_be};
 use crate::hook::{Event, Moment};
 use crate::report::shell::git::{self, GitWords, with_home};
 use crate::report::shell::{
-    FILLED_IN_LATER, Flags, RanIn, commands_find_runs, flags, normal, typed,
+    FILLED_IN_LATER, Flags, Loop, Place, RanIn, commands_find_runs, flags, normal, typed,
 };
 
 const SQLITE: &str = "sqlite3";
@@ -67,6 +67,7 @@ pub struct Cleaned {
     args: Vec<String>,
     folder: PathBuf,
     covers: Vec<Cover>,
+    only_here: bool,
     is_forced: bool,
     spares: Vec<String>,
 }
@@ -82,16 +83,10 @@ impl Cleaned {
         let cleaning = git::cleaning(args)?;
         let inside = folder_of_git(GitWords::of(args).before, Some(folder))?;
         let covers = if cleaning.paths.is_empty() {
-            cleaning
-                .goes_into_folders
-                .then(|| place(Some(&inside), "."))
-                .flatten()
-                .map(|under| Cover {
-                    under,
-                    matched_by: None,
-                })
-                .into_iter()
-                .collect()
+            vec![Cover {
+                under: place(Some(&inside), ".")?,
+                matched_by: None,
+            }]
         } else {
             let covered = |word: &String| Cover::of(word, &inside);
             cleaning.paths.iter().filter_map(covered).collect()
@@ -100,13 +95,17 @@ impl Cleaned {
             args: args.to_vec(),
             folder: folder.to_path_buf(),
             covers,
+            only_here: cleaning.paths.is_empty() && !cleaning.goes_into_folders,
             is_forced: cleaning.is_forced,
             spares: cleaning.spares,
         })
     }
 
-    pub fn covers(&self) -> impl Iterator<Item = &Path> {
-        self.covers.iter().map(|cover| cover.under.as_path())
+    pub fn may_take_state(&self) -> bool {
+        self.covers.iter().any(|cover| {
+            super::is_kept_by_some_factory(&cover.under)
+                || (!self.only_here && super::holds_a_state_dir(&cover.under))
+        })
     }
 
     pub fn goes_over<'a>(
@@ -116,7 +115,7 @@ impl Cleaned {
         self.covers.iter().filter_map(move |cover| {
             let there = if cover.under.starts_with(state_dir) {
                 cover.under.as_path()
-            } else if state_dir.starts_with(&cover.under) {
+            } else if !self.only_here && state_dir.starts_with(&cover.under) {
                 state_dir
             } else {
                 return None;
@@ -140,9 +139,11 @@ impl Cleaned {
     pub fn takes_from(&self, state_dir: &Path, is_still_to_run: bool) -> anyhow::Result<bool> {
         for (there, matched_by) in self.goes_over(state_dir) {
             let is_taken = if is_still_to_run {
-                let asked = matched_by
-                    .map_or_else(|| there.to_string_lossy().into_owned(), ToOwned::to_owned);
-                git::would_clean_from(state_dir, &self.args, &self.folder, &[asked])?
+                let asked = (!self.only_here).then(|| {
+                    matched_by
+                        .map_or_else(|| there.to_string_lossy().into_owned(), ToOwned::to_owned)
+                });
+                git::would_clean_from(state_dir, &self.args, &self.folder, asked.as_slice())?
             } else {
                 self.is_forced && self.spares.is_empty() && matched_by.is_none()
             };
@@ -642,7 +643,21 @@ fn reaches_filling_in(asked: &Asked<'_>, times_left: usize) -> Vec<Reach> {
         .flat_map(|found| reached_by(found, &whole))
         .collect();
     if let Some(times_left) = times_left.checked_sub(1) {
-        for FilledIn { command, folder } in ran.iter().flat_map(with_the_names_it_is_given) {
+        let in_loops = asked
+            .read()
+            .loops
+            .iter()
+            .filter(|each| each.place == Place::ThisMachine)
+            .flat_map(Loop::with_list_filled_in)
+            .map(|(found, command)| FilledIn {
+                command,
+                folder: found.folder.clone().unwrap_or_else(|| PathBuf::from("/")),
+            });
+        let filled = ran
+            .iter()
+            .flat_map(with_the_names_it_is_given)
+            .chain(in_loops);
+        for FilledIn { command, folder } in filled {
             let deeper = as_if_it_ran(asked, &command, &folder, |filled_in| {
                 reaches_filling_in(filled_in, times_left)
             });

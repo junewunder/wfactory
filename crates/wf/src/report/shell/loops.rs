@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use super::reading::{Place, RanIn};
-use super::{Joint, Part, Ran, Scope, Simple, is_keyword, parts};
+use super::through::as_one_word;
+use super::{Joint, Part, Ran, Scope, Simple, is_keyword, parts, typed};
 
 const NEGATES: &str = "!";
 const ENDS_A_LOOP: &str = "done";
@@ -22,9 +23,42 @@ pub struct Loop {
     pub condition: Vec<Asks>,
     pub ran_in_condition: Vec<RanIn>,
     pub ran_in_body: Vec<RanIn>,
+    uses_of_list: Vec<(usize, Simple)>,
     pub place: Place,
     pub shells_around_hold: Vec<String>,
     pub is_ended_by_timeout: bool,
+}
+
+impl Loop {
+    fn list(&self) -> Option<(&str, &[String])> {
+        let header = &self.ran_in_condition.first()?.ran;
+        let [variable, keyword, values @ ..] = header.args_as_sh_splits_them.as_slice() else {
+            return None;
+        };
+        (header.program == "for" && keyword == "in").then_some((variable, values))
+    }
+
+    pub(crate) fn with_list_filled_in(&self) -> impl Iterator<Item = (&RanIn, String)> {
+        let (variable, values) = self.list().unwrap_or_default();
+        self.uses_of_list.iter().flat_map(move |(at, simple)| {
+            let found = &self.ran_in_body[*at];
+            values.iter().filter_map(move |value| {
+                if found.variables.contains_key(variable) {
+                    return None;
+                }
+                let mut variables = found.variables.clone();
+                variables.insert(variable.to_owned(), value.clone());
+                let scope = Scope::from(variables);
+                let words = scope.words_run(simple)?;
+                let mut command = typed(&words.iter().map(String::as_str).collect::<Vec<_>>());
+                for target in scope.opened_to_write(simple) {
+                    command.push_str(" > ");
+                    command.push_str(&as_one_word(&target.word));
+                }
+                Some((found, command))
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +134,7 @@ pub(super) struct FoundLoop {
     condition: Vec<Asks>,
     condition_ran: Range<usize>,
     body_ran: Range<usize>,
+    uses_of_list: Vec<(usize, Simple)>,
     place: Place,
     shells_around_hold: Vec<String>,
     is_ended_by_timeout: bool,
@@ -112,6 +147,7 @@ impl FoundLoop {
             condition: self.condition,
             ran_in_condition: ran[self.condition_ran].to_vec(),
             ran_in_body: ran[self.body_ran].to_vec(),
+            uses_of_list: self.uses_of_list,
             place: self.place,
             shells_around_hold: self.shells_around_hold,
             is_ended_by_timeout: self.is_ended_by_timeout,
@@ -124,6 +160,8 @@ struct OpenLoop {
     condition: Vec<Asks>,
     condition_from: usize,
     body_from: Option<usize>,
+    variable: Option<String>,
+    uses_of_list: Vec<(usize, Simple)>,
 }
 
 #[derive(Default)]
@@ -153,8 +191,8 @@ impl OpenLoops {
         let mut opens = false;
         for word in keywords.clone() {
             match word.text.as_str() {
-                "while" => self.open(GoesOn::WhileItsConditionHolds, found),
-                "until" => self.open(GoesOn::UntilItsConditionHolds, found),
+                "while" => self.open(GoesOn::WhileItsConditionHolds, found, None),
+                "until" => self.open(GoesOn::UntilItsConditionHolds, found, None),
                 "do" => {
                     if let Some(open) = self.0.last_mut() {
                         open.body_from.get_or_insert(found);
@@ -165,11 +203,13 @@ impl OpenLoops {
             }
             opens = true;
         }
-        let first = simple.words.get(keywords.count());
+        let at = keywords.count();
+        let first = simple.words.get(at);
         let first = first.filter(|word| !word.quoted);
         let program = first.map_or("", |word| word.text.as_str());
         if COUNTS_THROUGH.contains(&program) {
-            self.open(GoesOn::ThroughAList, found);
+            let variable = simple.words.get(at + 1).map(|word| word.text.clone());
+            self.open(GoesOn::ThroughAList, found, variable);
             return None;
         }
         if program == ENDS_A_LOOP {
@@ -180,12 +220,41 @@ impl OpenLoops {
         None
     }
 
-    fn open(&mut self, goes_on: GoesOn, found: usize) {
+    pub(super) fn uses_in_body(&mut self, simple: &Simple, found: usize) {
+        if self.0.is_empty() {
+            return;
+        }
+        let redirects = simple
+            .redirects
+            .iter()
+            .filter_map(|(_, word)| word.as_ref());
+        for used in simple
+            .words
+            .iter()
+            .chain(redirects)
+            .flat_map(|word| &word.variables)
+        {
+            let binds = |open: &&mut OpenLoop| open.variable.as_ref() == Some(&used.name);
+            if let Some(open) = self.0.iter_mut().rev().find(binds)
+                && let Some(start) = open.body_from
+                && open
+                    .uses_of_list
+                    .last()
+                    .is_none_or(|(at, _)| *at != found - start)
+            {
+                open.uses_of_list.push((found - start, simple.clone()));
+            }
+        }
+    }
+
+    fn open(&mut self, goes_on: GoesOn, found: usize, variable: Option<String>) {
         self.0.push(OpenLoop {
             goes_on,
             condition: Vec::new(),
             condition_from: found,
             body_from: None,
+            variable,
+            uses_of_list: Vec::new(),
         });
     }
 
@@ -202,6 +271,7 @@ impl OpenLoops {
             condition: open.condition,
             condition_ran: open.condition_from..body_from,
             body_ran: body_from..found,
+            uses_of_list: open.uses_of_list,
             place,
             shells_around_hold: shells_hold,
             is_ended_by_timeout,
@@ -301,6 +371,33 @@ mod tests {
         assert_eq!(told(&substituted[0][0]), "a | b");
         let first = substituted[0][0].commands[0].ran.as_ref().unwrap();
         assert_eq!(first.args, ["x"]);
+    }
+
+    #[test]
+    fn each_word_of_a_for_list_goes_only_where_its_variable_is_used() {
+        let command = r#"
+            dir=jobs
+            for file in "$dir/a b" "$dir/c"; do
+                cat '$file' "$files"
+                cp "$file" "${file}.bak"
+                for file in copy; do rm "$file"; done
+            done
+            rm "$file"
+        "#;
+        let found = loops(command);
+        let calls: Vec<_> = found
+            .iter()
+            .flat_map(Loop::with_list_filled_in)
+            .map(|(_, command)| command)
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "rm copy",
+                "cp 'jobs/a b' 'jobs/a b.bak'",
+                "cp jobs/c jobs/c.bak"
+            ]
+        );
     }
 
     #[test]

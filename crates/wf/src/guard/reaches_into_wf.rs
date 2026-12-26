@@ -128,9 +128,7 @@ fn may_reach_into_wf(asked: &Asked<'_>) -> bool {
     let is_wfs = |reach: Reach| match reach {
         Reach::Service(_) | Reach::Ref(_) => true,
         Reach::Database(place) | Reach::Place(place) => is_kept_by_some_factory(&place),
-        Reach::Cleaned(cleaned) => cleaned
-            .covers()
-            .any(|place| is_kept_by_some_factory(place) || holds_a_state_dir(place)),
+        Reach::Cleaned(cleaned) => cleaned.may_take_state(),
     };
     with_the_state_dir_filled_in(asked, |asked| reaches(asked).into_iter().any(is_wfs))
 }

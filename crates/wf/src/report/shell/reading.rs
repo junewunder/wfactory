@@ -519,6 +519,7 @@ impl<'s> Walk<'s> {
                     .iter_mut()
                     .find(|found| found.itself_in_step == Some(nth));
                 if let Some(itself) = itself {
+                    open_loops.uses_in_body(simple, found_before);
                     let around = (&steps[..nth], (step, at), &steps[nth + 1..]);
                     itself.ran_in.runs_output_of =
                         whose_output_it_runs(&itself.ran_in, simple, around, &scope);
