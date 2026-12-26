@@ -6,7 +6,7 @@ use std::process::{Command, Output, Stdio};
 use serde_json::Value;
 use test_services::command_in_world;
 
-const SET_BY_AGENT_APPS: [&str; 11] = [
+const SET_BY_AGENT_APPS: &[&str] = &[
     "WF_UNIT",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDECODE",
