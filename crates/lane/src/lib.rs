@@ -3,6 +3,7 @@
 mod add_unit;
 mod allowance;
 mod already_passed;
+mod answer_parts;
 mod ask_owner;
 mod asked_review;
 mod at_down;
@@ -203,6 +204,7 @@ pub use crate::allowance::{AllowanceUsedUp, CachedInput, MaxTokens, SessionsUsed
 pub use crate::already_passed::{
     EarlierPass, JudgedOwnerCheck, StackChecks, judged_owner_checks, passed_before,
 };
+pub use crate::answer_parts::{AnswerPart, ToolAnswer};
 pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, SETTLED_WITHOUT_THE_OWNER, answer_in_words,
     ask_owner, past_answers, with_answers,

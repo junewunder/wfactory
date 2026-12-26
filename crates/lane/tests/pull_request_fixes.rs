@@ -715,7 +715,8 @@ fn the_log_of_a_run_another_account_started_or_wrote_is_left_out() {
         std::fs::write(gh.state.join("log"), "the failing test\n").unwrap();
         let read = lane::github_read(&gh.shared(), &harness.root, lane::GithubRead::Job, 99);
         assert_eq!(
-            read.is_ok_and(|log| log == "the failing test"),
+            read.is_ok_and(|log| log
+                == lane::ToolAnswer::new().outside("the failed log of job 99", "the failing test")),
             shown,
             "{run}"
         );

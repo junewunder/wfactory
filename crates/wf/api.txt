@@ -59,6 +59,7 @@ const start::LEFT: start::StartLine
 const start::START_TEXT: &str
 const start::UNCOMMITTED: start::StartLine
 const start::WORK: start::StartLine
+enum AnswerPart, open
 enum BaseMoved, open
 enum Built, open
 enum CacheError, open
@@ -74,6 +75,7 @@ enum Got, open
 enum Handler, open
 enum Holds, open
 enum HowItRan, open
+enum InParts, open
 enum InputKind, open
 enum Judged, open
 enum LanderOf, open
@@ -214,6 +216,9 @@ field AnotherApproach::must_choose_after_fixes: u32
 field Answer::question: QuestionId
 field Answer::reply: Reply
 field Answer::title: String
+field AnswerPart::Outside::source: String
+field AnswerPart::Outside::text: String
+field AnswerPart::Own::0: String
 field Ask::asks_once_for: Vec<String>
 field Ask::continues: Option<SessionRef>
 field Ask::may_prove: Vec<Run>
@@ -363,6 +368,10 @@ field Holds::CannotTell::why: String
 field HowItRan::Exited::code: i32
 field HowItRan::Lost::why: String
 field HowItRan::TimedOut::limit: jiff::SignedDuration
+field InParts::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<ToolAnswer, String>
+field InParts::InOpenedSessions::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<ToolAnswer, String>
+field InParts::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<ToolAnswer, String>
+field InParts::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<ToolAnswer, String>
 field Input::digest: String
 field Input::kind: InputKind
 field Input::name: String
@@ -763,6 +772,7 @@ field ToolError::TimedOut::limit: std::time::Duration
 field ToolError::TimedOut::program: String
 field ToolFn::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::InOpenedSessions::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
+field ToolFn::InParts::0: InParts
 field ToolFn::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolScope::answers: &'a [Answer]
@@ -2912,6 +2922,10 @@ fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a
 fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn TestFiles::new(impl IntoIterator<Item = impl Into<String>>) -> anyhow::Result<TestFiles>, in impl TestFiles
 fn TestFiles::patterns(&self) -> &[String], in impl TestFiles
+fn ToolAnswer::new() -> ToolAnswer, in impl ToolAnswer
+fn ToolAnswer::outside(self, impl Into<String>, impl Into<String>) -> ToolAnswer, in impl ToolAnswer
+fn ToolAnswer::own(self, impl Into<String>) -> ToolAnswer, in impl ToolAnswer
+fn ToolAnswer::parts(&self) -> &[AnswerPart], in impl ToolAnswer
 fn ToolCall::input_hiding(&self, &secrets::Secrets) -> String, in impl ToolCall
 fn ToolCall::input_shown(&self) -> String, in impl ToolCall
 fn ToolCall::made(String, &serde_json::Value) -> ToolCall, in impl ToolCall
@@ -3503,6 +3517,7 @@ fn wf::install::McpJsonDrift::line(&self) -> String, in impl wf::install::McpJso
 fn wf::install::codex_entry::CodexDrift::line(&self) -> String, in impl wf::install::codex_entry::CodexDrift
 impl Clone for AnotherApproach
 impl Clone for Answer
+impl Clone for AnswerPart
 impl Clone for Ask
 impl Clone for BaseMoved
 impl Clone for Build
@@ -3552,6 +3567,7 @@ impl Clone for HandedValue
 impl Clone for Holds
 impl Clone for Hours
 impl Clone for HowItRan
+impl Clone for InParts
 impl Clone for Input
 impl Clone for InputKind
 impl Clone for Install
@@ -3645,6 +3661,7 @@ impl Clone for TakeWait
 impl Clone for TestFiles
 impl Clone for Tier
 impl Clone for Took
+impl Clone for ToolAnswer
 impl Clone for ToolCall
 impl Clone for ToolFn
 impl Clone for ToolScope
@@ -3983,6 +4000,7 @@ impl Copy for CommitTree
 impl Copy for Effort
 impl Copy for Got
 impl Copy for Hours
+impl Copy for InParts
 impl Copy for InputKind
 impl Copy for IssueQueue
 impl Copy for JobId
@@ -4090,6 +4108,7 @@ impl Default for NewUnit
 impl Default for PermissionMode
 impl Default for QueueHeld
 impl Default for Replies
+impl Default for ToolAnswer
 impl Default for ToolCall
 impl Default for Transcript
 impl Default for Try
@@ -4135,6 +4154,7 @@ impl Drop for os::line::Place
 impl Drop for os::reservation::Reservation
 impl Eq for AnotherApproach
 impl Eq for Answer
+impl Eq for AnswerPart
 impl Eq for Ask
 impl Eq for BaseMoved
 impl Eq for Build
@@ -4265,6 +4285,7 @@ impl Eq for Submitter
 impl Eq for TakeWait
 impl Eq for Tier
 impl Eq for Took
+impl Eq for ToolAnswer
 impl Eq for ToolCall
 impl Eq for Transcript
 impl Eq for Transition
@@ -4562,6 +4583,7 @@ impl From<Run> for CheckFix
 impl From<RunCheck> for OwnerCheck
 impl From<String> for IssueHold
 impl From<String> for TakeFailed
+impl From<String> for ToolAnswer
 impl From<ToolError> for lane::error::Error
 impl From<Transition> for Tried
 impl From<ValueMisfit> for Stop
@@ -4634,6 +4656,7 @@ impl Ord for tracker::session_settings::SettingPlace
 impl Ord for tracker::types::QueuePlace
 impl PartialEq for AnotherApproach
 impl PartialEq for Answer
+impl PartialEq for AnswerPart
 impl PartialEq for Ask
 impl PartialEq for BaseMoved
 impl PartialEq for Build
@@ -4765,6 +4788,7 @@ impl PartialEq for Submitter
 impl PartialEq for TakeWait
 impl PartialEq for Tier
 impl PartialEq for Took
+impl PartialEq for ToolAnswer
 impl PartialEq for ToolCall
 impl PartialEq for Transcript
 impl PartialEq for Transition
@@ -5436,6 +5460,7 @@ impl std::error::Error for tracker::grants::NotGranted
 impl std::error::Error for tracker::plan::PlanFault
 impl std::fmt::Debug for AnotherApproach
 impl std::fmt::Debug for Answer
+impl std::fmt::Debug for AnswerPart
 impl std::fmt::Debug for Ask
 impl std::fmt::Debug for BaseMoved
 impl std::fmt::Debug for Build
@@ -5486,6 +5511,7 @@ impl std::fmt::Debug for HandedValue
 impl std::fmt::Debug for Holds
 impl std::fmt::Debug for Hours
 impl std::fmt::Debug for HowItRan
+impl std::fmt::Debug for InParts
 impl std::fmt::Debug for Input
 impl std::fmt::Debug for InputKind
 impl std::fmt::Debug for Install
@@ -5581,6 +5607,7 @@ impl std::fmt::Debug for TakeWait
 impl std::fmt::Debug for TestFiles
 impl std::fmt::Debug for Tier
 impl std::fmt::Debug for Took
+impl std::fmt::Debug for ToolAnswer
 impl std::fmt::Debug for ToolCall
 impl std::fmt::Debug for ToolError
 impl std::fmt::Debug for ToolFn
@@ -6214,6 +6241,7 @@ struct Started, open
 struct SystemClock, open
 struct Take<'a>
 struct TestFiles
+struct ToolAnswer
 struct ToolCall, open
 struct ToolScope<'a>, open
 struct Tracker<'store>
@@ -6520,6 +6548,8 @@ use Value from serde_json::Value
 use anyhow from anyhow
 use clap from clap
 use json from serde_json::json
+variant AnswerPart::Outside {}, open
+variant AnswerPart::Own(), open
 variant BaseMoved::MergesAsChecked, open
 variant BaseMoved::Rechecks {}, open
 variant Built::Failed(), open
@@ -6590,6 +6620,10 @@ variant Holds::NotHeld, open
 variant HowItRan::Exited {}, open
 variant HowItRan::Lost {}, open
 variant HowItRan::TimedOut {}, open
+variant InParts::Anywhere(), open
+variant InParts::InOpenedSessions(), open
+variant InParts::OnUnit(), open
+variant InParts::OnWork(), open
 variant InputKind::Content, open
 variant InputKind::Entry, open
 variant InputKind::Path, open
@@ -6764,6 +6798,7 @@ variant ToolError::Spawn {}, open
 variant ToolError::TimedOut {}, open
 variant ToolFn::Anywhere(), open
 variant ToolFn::InOpenedSessions(), open
+variant ToolFn::InParts(), open
 variant ToolFn::OnUnit(), open
 variant ToolFn::OnWork(), open
 variant Trust::Fenced, open
