@@ -202,7 +202,7 @@ fn is_variable_name(name: &str) -> bool {
             .all(|it| it.is_ascii_alphanumeric() || it == '_')
 }
 
-fn texts(entry: &Entry<'_>, fix: &str, found: &mut Found<'_>) -> Option<Vec<String>> {
+pub(crate) fn texts(entry: &Entry<'_>, fix: &str, found: &mut Found<'_>) -> Option<Vec<String>> {
     let Some(list) = entry.value.as_array() else {
         found.add(entry.at, &entry.path, "this is not a list of texts", fix);
         return None;

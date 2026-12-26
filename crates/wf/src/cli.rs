@@ -25,6 +25,7 @@ mod saw_args;
 mod schedule_command;
 mod scratch_command;
 mod settings_command;
+mod setup_args;
 mod stand_in;
 mod submit_outcome;
 #[cfg(test)]
@@ -71,6 +72,7 @@ pub use self::saw_args::*;
 pub use self::schedule_command::*;
 pub use self::scratch_command::*;
 pub use self::settings_command::*;
+pub use self::setup_args::*;
 pub use self::stand_in::{FOR_ITS_RUN, STAND_IN, StandInArgs};
 pub use self::submit_outcome::*;
 pub use self::tracker_args::*;
@@ -675,6 +677,11 @@ pub enum Command {
     )]
     TryChecks(TryChecksAsked),
     #[command(
+        about = "Propose checks and jobs for this repository's wf.toml from the commands it already has, and write those a person accepts",
+        after_help = crate::setup::HELP.as_str()
+    )]
+    Setup(SetupAsked),
+    #[command(
         about = "Write wf.sh at the top of this checkout: a script to commit that fetches the wf this repository pins, checks it and runs it",
         after_help = "It pins the release whose SHA256SUMS it is given: its version, and the checksum of its archive for each system. Commit wf.sh, and `sh wf.sh COMMAND` runs that wf for everyone who clones the repository, on Linux and macOS, with nothing installed by hand.\n\nThe first run on a machine fetches the archive from the project's releases into ~/.cache/wf, or wf in $XDG_CACHE_HOME, and later runs fetch nothing. An archive with another checksum than the one in wf.sh is refused, and nothing of it is unpacked or started. `sh wf.sh get` only fetches. Started as an agent app's server, `sh wf.sh mcp`, it fetches nothing: without the program it answers the app itself, and names `sh wf.sh get`.\n\nGiven another release, it writes its own wf.sh again. A wf.sh it did not write is left. It needs no factory and leaves no state directory behind."
     )]
@@ -771,6 +778,7 @@ impl Command {
             Command::Submit { .. } => "submit",
             Command::Checks(_) => "checks",
             Command::RepoChecks(_) => "repo-checks",
+            Command::Setup(_) => "setup",
             Command::TryChecks(_) => "try-checks",
             Command::WriteLauncher(_) => "write-launcher",
             Command::Remove(_) => "remove",

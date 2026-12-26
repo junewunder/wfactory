@@ -33,7 +33,14 @@ impl<'a> Index<'a> {
     }
 
     pub fn scripts_called(&self, text: &str, directory: Option<&str>) -> Vec<Called> {
-        let reading = commands::read(&[text.to_owned()], directory, self);
+        self.scripts_in(&commands::read(&[text.to_owned()], directory, self))
+    }
+
+    pub fn scripts_called_by_words(&self, words: &[String]) -> Vec<Called> {
+        self.scripts_in(&commands::read_words(words, Some(paths::TOP), self))
+    }
+
+    fn scripts_in(&self, reading: &Reading) -> Vec<Called> {
         let mut seen = BTreeSet::new();
         reading
             .calls
@@ -231,6 +238,8 @@ impl Judge<'_> {
     fn script(&self, at: usize) -> Script {
         let Judged { entry, calls, .. } = &self.judged[at];
         Script {
+            name: entry.declared.name.clone(),
+            runs: entry.declared.runs.clone(),
             command: entry.declared.command.clone(),
             directory: paths::shown(&entry.directory),
             file: entry.file.clone(),

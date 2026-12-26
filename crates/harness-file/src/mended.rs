@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use toml::de::{DeTable, DeValue, Error};
 
 use crate::open_value::{self, Entries};
-use crate::{check, job, runs};
+use crate::{check, job, runs, setup};
 
 const ENDS_THE_FILE_FOR_TOML: &[&str] = &[
     "key with no value",
@@ -269,7 +269,7 @@ fn starts_anew(written: &str, is_in_a_list: bool) -> bool {
     let starts_a_table = written.strip_prefix('[').is_some_and(|name| {
         let kind = split_key(name.trim_start_matches(['[', ' '])).map(|(name, _)| name);
         let kind = kind.and_then(|name| name.split('.').next());
-        is_in_a_list || kind.is_some_and(|kind| [check::KEY, job::KEY].contains(&kind))
+        is_in_a_list || kind.is_some_and(|kind| [check::KEY, job::KEY, setup::KEY].contains(&kind))
     });
     let starts_an_entry = split_key(written).is_some_and(|(key, rest)| {
         let is_known = runs::KEYS.contains(&key);

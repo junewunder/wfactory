@@ -117,6 +117,7 @@ pub fn execute(
             Ok(())
         }
         Command::RepoChecks(asked) => out.show(&repo_checks::list(&asked.folder)?),
+        Command::Setup(asked) => crate::setup::execute(asked, out),
         Command::TryChecks(asked) => {
             return crate::try_checks::execute(asked, state_dir, clock, memory_reserve, out);
         }

@@ -3,7 +3,7 @@ use repo_checks::{Called, Evidence, Job, Listing, Script, Step, Trigger, What};
 use crate::commands::table;
 use crate::output::Render;
 
-fn from(evidence: &Evidence) -> String {
+pub(crate) fn from(evidence: &Evidence) -> String {
     format!("{}: {}", evidence.by, evidence.words.join(", "))
 }
 

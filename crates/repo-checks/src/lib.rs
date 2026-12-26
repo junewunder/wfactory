@@ -69,6 +69,10 @@ pub struct Evidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Script {
+    #[serde(skip)]
+    pub name: String,
+    #[serde(skip)]
+    pub runs: Vec<String>,
     pub command: String,
     pub directory: String,
     pub file: String,
@@ -112,6 +116,19 @@ pub struct Listing {
     pub not_checks: Vec<NotACheck>,
     pub ci: Vec<Job>,
     pub not_read: Vec<NotRead>,
+}
+
+pub fn files_looked_for() -> impl Iterator<Item = &'static str> {
+    sources::file_names()
+}
+
+pub fn scripts_called_by(folder: &Path, commands: &[Vec<String>]) -> anyhow::Result<Vec<Called>> {
+    let found = sources::read(&files::Files::of(folder)?);
+    let index = judge::Index::of(&found.entries);
+    let called = commands.iter();
+    Ok(called
+        .flat_map(|words| index.scripts_called_by_words(words))
+        .collect())
 }
 
 pub fn list(folder: &Path) -> anyhow::Result<Listing> {

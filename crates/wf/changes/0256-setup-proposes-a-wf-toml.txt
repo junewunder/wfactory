@@ -1,0 +1,2 @@
+What changed: wf and every factory have the command setup, which proposes checks and jobs for wf.toml from the commands a repository already has, and runs none of them. setup --accept 1,3 writes those of the numbers into the file, and keeps the others that were shown in the list declined of its new table [setup], so that they are not proposed again.
+What to do: Nothing, unless your factory has a command of its own named setup: give it another name. A wf from before this one refuses a wf.toml that has a [setup] table, so update it where the file is shared.

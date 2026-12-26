@@ -1,5 +1,5 @@
 mod chosen;
-mod declared;
+pub(crate) mod declared;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

@@ -162,6 +162,7 @@ impl Command {
             Command::Submit { .. }
             | Command::Changes { .. }
             | Command::Machines
+            | Command::Setup(_)
             | Command::TryChecks(_)
             | Command::WriteLauncher(_)
             | Command::Remove(_)

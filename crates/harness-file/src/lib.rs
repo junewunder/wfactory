@@ -7,6 +7,7 @@ mod mended;
 mod mistake;
 mod open_value;
 mod runs;
+mod setup;
 mod table;
 
 use toml::de::DeTable;
@@ -22,12 +23,13 @@ use crate::mended::Mended;
 use crate::mistake::Found;
 use crate::table::Table;
 
-const KEYS: &[&str] = &[format::KEY, check::KEY, job::KEY];
+const KEYS: &[&str] = &[format::KEY, check::KEY, job::KEY, setup::KEY];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessFile {
     pub checks: Vec<Check>,
     pub jobs: Vec<Job>,
+    pub declined: Vec<String>,
 }
 
 impl HarnessFile {
@@ -43,6 +45,7 @@ impl HarnessFile {
         let read = HarnessFile {
             checks: check::read(&root, &mut found),
             jobs: job::read(&root, &mut found),
+            declined: setup::declined(&root, &mut found),
         };
         found.or(read)
     }

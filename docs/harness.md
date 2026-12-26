@@ -123,6 +123,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    Then open a fresh session and try the jobs and tools.
 3. **Name the checks.**
    `wf repo-checks` lists the repo's, and `wf try-checks` tries them.
+   `wf setup` proposes those worth having as tables of a `wf.toml`.
    Decide with the owner which commands say a unit is done.
    Done when each runs from a clean work tree and fails on work known wrong.
 4. **Write one kind's program and work it by hand.**

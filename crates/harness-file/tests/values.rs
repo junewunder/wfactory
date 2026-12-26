@@ -24,6 +24,9 @@ time = \"90s\"
 [check.build]
 command = [\"make\"]
 time = \"10m\"
+
+[setup]
+declined = [\"make docs\", \"npm run lint in web\"]
 ";
     let plain = |command, time_limit| Runs {
         command,
@@ -59,6 +62,7 @@ time = \"10m\"
                 SignedDuration::from_secs(90),
             ),
         }],
+        declined: vec!["make docs".to_owned(), "npm run lint in web".to_owned()],
     };
     assert_eq!(HarnessFile::parse(text)?, expected);
     assert_eq!(HarnessFile::parse(&text.replace('\n', "\r\n"))?, expected);

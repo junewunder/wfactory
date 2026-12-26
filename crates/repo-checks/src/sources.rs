@@ -134,6 +134,12 @@ const SOURCES: &[Source] = &[
     },
 ];
 
+pub fn file_names() -> impl Iterator<Item = &'static str> {
+    SOURCES
+        .iter()
+        .flat_map(|source| source.names_the_first_wins.iter().copied())
+}
+
 impl Source {
     fn directory_and_rank<'a>(&self, file: &'a str) -> Option<(&'a str, usize)> {
         self.names_the_first_wins

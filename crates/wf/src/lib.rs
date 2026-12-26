@@ -74,6 +74,7 @@ mod session_end;
 mod session_input;
 mod session_server;
 mod session_shown;
+mod setup;
 mod stack_lander;
 pub mod start;
 mod status;
@@ -275,6 +276,10 @@ fn run_command(
     }
     if let Command::RepoChecks(asked) = command {
         Output::of(global.json).show(&repo_checks::list(&asked.folder)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::Setup(asked) = command {
+        setup::execute(asked, Output::of(global.json))?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::WriteLauncher(asked) = command {

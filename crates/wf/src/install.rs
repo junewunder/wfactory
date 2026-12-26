@@ -34,6 +34,7 @@ pub use asks::Asks;
 pub(crate) use before::BeforeInstall;
 pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
 pub(crate) use hooks::have_claude_ask;
+pub(crate) use json_in_place::newline_of;
 pub(crate) use pinned::write_pinned_launcher;
 pub(crate) use taken_out::{TakenOut, What, take_out_of_a_checkout};
 pub(crate) use whose::withheld_from_a_session;

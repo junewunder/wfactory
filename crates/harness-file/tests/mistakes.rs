@@ -72,7 +72,7 @@ fn a_misspelt_key_is_told_once_with_the_key_that_was_meant() {
     );
     assert_eq!(
         told("format = 1\nrules = \"be kind\"\n"),
-        ["wf.toml:2: rules: there is no such key; the keys here are format, check, job"]
+        ["wf.toml:2: rules: there is no such key; the keys here are format, check, job, setup"]
     );
 }
 
@@ -588,4 +588,27 @@ fn a_good_file_with_any_one_character_gone_or_cut_short_names_only_lines_it_has(
             );
         }
     }
+}
+
+#[test]
+fn what_was_declined_is_a_list_of_texts_in_a_table_of_its_own() {
+    assert_told(
+        "format = 1\nsetup = true\n",
+        &["wf.toml:2: setup: this is not a table; start a table with [setup]"],
+    );
+    assert_told(
+        "format = 1\n[setup]\ndeclned = []\n",
+        &["wf.toml:3: setup.declned: there is no such key; write declined"],
+    );
+    assert_told(
+        "format = 1\n[setup]\ndeclined = \"make\"\n",
+        &["wf.toml:3: setup.declined: this is not a list of texts; write a list of the commands"],
+    );
+    assert_told(
+        "format = 1\n[check.lint]\ntime = \"1m\"\ncommand = \"\"\"\nmake\n[setup]\ndeclined = [1]\n",
+        &[
+            "wf.toml:4: check.lint.command: this text has no end",
+            "wf.toml:7: setup.declined: the list holds something that is not text",
+        ],
+    );
 }
