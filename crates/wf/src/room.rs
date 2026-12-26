@@ -307,6 +307,8 @@ pub struct RoomShown {
     admits_apart_in: Option<String>,
     disk: jobs::DiskSpace,
     available: Memory,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_pressure: Option<os::MemoryPressure>,
     reserve: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     reserve_ends: Option<EndsByItself>,
@@ -456,6 +458,7 @@ impl RoomShown {
             reserve_ends: room.ends_by_itself(&Limit::MemoryReserve).cloned(),
             disk: room.disk,
             available: room.available,
+            memory_pressure: room.memory_pressure,
             reserve: room.reserve,
             promised: room.promised,
             cores,
@@ -714,6 +717,14 @@ impl Render for RoomShown {
             ));
         }
         lines.push(left_in_words(self.left, self.margin));
+        if let Some(pressure) = self.memory_pressure {
+            let effect = if pressure.is_high() {
+                ", so jobs that declare a memory need cannot start"
+            } else {
+                ""
+            };
+            lines.push(format!("memory pressure: {pressure}{effect}"));
+        }
         lines.push(self.disk.to_string());
         lines.push(cores_in_words(&self.cores));
         if let Some(why) = &self.waiting_unread {
@@ -871,6 +882,7 @@ mod tests {
     fn a_job_of_a_factory_this_one_knows_is_named_and_the_names_are_asked_for_only_then() {
         let job = |name: &str| JobName::new(name).unwrap();
         let room = |held_by: Vec<JobName>| Room {
+            memory_pressure: None,
             memory_limit: None,
             disk: os::Disk {
                 free: 100 * GIB,
@@ -913,6 +925,55 @@ mod tests {
             shown.contains("wf-1-4, wf-2-7 (trial made-up), wf-3-9"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn job_room_shows_memory_pressure_only_for_a_runner_that_reports_it() {
+        use os::{MemoryPressure, Os};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = crate::commands::open_a_store_of_a_test(
+            &dir.path().join("state.db"),
+            uuid::Uuid::from_u128(1),
+        );
+        let os = test_services::Scripted::new();
+        os.set_available(Memory::Known { bytes: 9 * GIB });
+        let jobs = jobs::Jobs::new(&mut store, &os);
+        let now = Timestamp::UNIX_EPOCH;
+        let show = || {
+            RoomShown::new(
+                jobs.room(now).unwrap(),
+                os.cores(),
+                os.admits(),
+                Ok(Queue::default()),
+                "wf-1-",
+                now,
+            )
+        };
+        assert_eq!(os::Systemd::new().memory_pressure(), None);
+        let without = show();
+        assert!(!without.human().contains("memory pressure"));
+        assert!(json!(without).get("memory_pressure").is_none());
+        for (level, name) in [
+            (MemoryPressure::Warning, "warning"),
+            (MemoryPressure::Critical, "critical"),
+            (MemoryPressure::Unknown, "unknown"),
+            (MemoryPressure::Normal, "normal"),
+        ] {
+            os.set_memory_pressure(level);
+            let shown = show();
+            let human = shown.human();
+            assert!(
+                human.contains(&format!("memory pressure: {name}")),
+                "{human}"
+            );
+            assert_eq!(
+                human.contains("cannot start"),
+                matches!(name, "warning" | "critical"),
+                "{human}"
+            );
+            assert_eq!(json!(shown)["memory_pressure"], name);
+        }
     }
 
     #[test]
@@ -960,6 +1021,7 @@ mod tests {
             }
         };
         let room = Room {
+            memory_pressure: None,
             memory_limit: None,
             disk: os::Disk {
                 free: 14 * GIB,
@@ -1098,6 +1160,7 @@ gpu    unset, admits all  -         0"#
         let now = Timestamp::from_second(1_800_000_000).unwrap();
         let since = now - SignedDuration::from_secs(190);
         let room = Room {
+            memory_pressure: None,
             memory_limit: None,
             disk: os::Disk {
                 free: 90 * GIB,
@@ -1166,6 +1229,7 @@ gpu    unset, admits all  -         0"#
         };
         let now = launched + SignedDuration::from_mins(5);
         let room = Room {
+            memory_pressure: None,
             memory_limit: None,
             disk: os::Disk {
                 free: 90 * GIB,
@@ -1220,6 +1284,7 @@ gpu    unset, admits all  -         0"#
         };
         let now = launched + SignedDuration::from_mins(5);
         let room = Room {
+            memory_pressure: None,
             memory_limit: None,
             disk: os::Disk {
                 free: 90 * GIB,
@@ -1307,6 +1372,7 @@ gpu    unset, admits all  -         0"#
         };
         let shown = |line: Vec<Ticket>, logged: &[logdb::EventRow], unseen: Option<&str>| {
             let room = Room {
+                memory_pressure: None,
                 memory_limit: None,
                 disk: os::Disk {
                     free: 90 * GIB,
@@ -1457,6 +1523,7 @@ gpu    unset, admits all  -         0"#
         let unread = FakeProcesses::unread("ps exited with 1: no access");
         let queue = Queue::of(logged, Vec::new(), &unread);
         let room = Room {
+            memory_pressure: None,
             memory_limit: None,
             disk: os::Disk {
                 free: 90 * GIB,

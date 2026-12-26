@@ -211,6 +211,35 @@ fn a_first_run_needs_4_gib_or_a_quarter_of_a_smaller_machine() {
 }
 
 #[test]
+fn a_run_waits_through_memory_pressure_and_starts_once_it_is_normal() {
+    let shell = Shell::typing(&["make"]);
+    let os = machine_with(9 * GIB);
+    let mut store = shell.store();
+    let mut jobs = Jobs::new(&mut store, &os);
+    let tries = Cell::new(0);
+    let clock = || {
+        assert!(os.starts().is_empty());
+        os.set_memory_pressure(match tries.get() {
+            0 => os::MemoryPressure::Warning,
+            1 => os::MemoryPressure::Critical,
+            2 => os::MemoryPressure::Normal,
+            _ => panic!("start the waiting job once memory pressure is normal"),
+        });
+        tries.set(tries.get() + 1);
+        Timestamp::UNIX_EPOCH
+    };
+    let mut asked = shell.asked(&clock);
+    asked.first_run_need = 2 * GIB;
+    asked.start_or_join(&mut jobs).unwrap().unwrap();
+    assert_eq!(
+        tries.get(),
+        3,
+        "wait for normal memory pressure before starting"
+    );
+    assert_eq!(os.starts().len(), 1);
+}
+
+#[test]
 fn a_run_waiting_for_room_joins_the_same_command_once_another_shell_started_it() {
     let shell = Shell::typing(&["make"]);
     let os = machine_with(0);
