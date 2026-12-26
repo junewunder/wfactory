@@ -14,7 +14,7 @@ use crate::given::ForUnits;
 use crate::guide::Guide;
 use crate::limits::{Limits, never_given_together};
 use crate::tried::{self, Tried};
-use crate::{NAME, names, used};
+use crate::{NAME, names, notes, private, used};
 
 const HISTORY_NOT_CHECKED: &str = "History was not checked, since this clone does not have all of it: a path that a commit moved or removed is listed as unsure. Get the rest with git fetch --unshallow, or in a workflow check out with fetch-depth: 0";
 
@@ -27,7 +27,7 @@ enum GuideCommand {
     List,
     #[command(
         about = "Say what is wrong with this checkout's guides, also what they name that is gone, and fail if anything is",
-        after_help = "Run it in the gate: a session is given the other guides and hears nothing of one that is wrong. It warns, and does not fail, when the guides that apply to one file by their paths are too long to be given together.\n\nOf what a guide names, its code spans and links are checked, and no code block. Where from names a document, the whole of it is checked, or the whole section, also where a session is given only its first paragraph. A path fails when git's history held it and it is gone now, and the message gives the new path where git saw it move. A link to a file that is not here fails too, as does a quote whose words left their file. A path is looked for from the guide's folder and from each folder above it. A path that is not here and was never committed, or that git ignores now, is listed as unsure and fails nothing: it may be an output, an example or a placeholder. A clone without its whole history says so, and lists what it cannot tell as unsure. In a workflow, check out with fetch-depth: 0.\n\nOf commands, just RECIPE, cargo xtask VERB and a script run through npm, pnpm or yarn are checked, by reading the justfiles, the package.json files and the sources of xtask, and none is run. Every justfile and package.json of the repository counts. A verb counts as there while a source of xtask has it as a text or as the name of a variant. A recipe, a script or a verb whose whole file was removed, in any folder, fails when some commit had it there. Without run, a word after pnpm or yarn may be a program a package brings, so it fails only when it once was a script. In an instruction file, which may be copied from elsewhere, a recipe or a script fails only when this repository once had it. Other commands are not checked."
+        after_help = "Run it in the gate: a session is given the other guides and hears nothing of one that is wrong. It warns, and does not fail, when the guides that apply to one file by their paths are too long to be given together.\n\nOf what a guide names, its code spans and links are checked, and no code block. Where from names a document, the whole of it is checked, or the whole section, also where a session is given only its first paragraph. A path fails when git's history held it and it is gone now, and the message gives the new path where git saw it move. A link to a file that is not here fails too, as does a quote whose words left their file. A path is looked for from the guide's folder and from each folder above it. A path that is not here and was never committed, or that git ignores now, is listed as unsure and fails nothing: it may be an output, an example or a placeholder. A clone without its whole history says so, and lists what it cannot tell as unsure. In a workflow, check out with fetch-depth: 0.\n\nOf commands, just RECIPE, cargo xtask VERB and a script run through npm, pnpm or yarn are checked, by reading the justfiles, the package.json files and the sources of xtask, and none is run. Every justfile and package.json of the repository counts. A verb counts as there while a source of xtask has it as a text or as the name of a variant. A recipe, a script or a verb whose whole file was removed, in any folder, fails when some commit had it there. Without run, a word after pnpm or yarn may be a program a package brings, so it fails only when it once was a script. In an instruction file, which may be copied from elsewhere, a recipe or a script fails only when this repository once had it. Other commands are not checked.\n\nA guide is for everyone who has the repository, so one fails when a line holds a path in a person's home directory or an email address, except stand-ins such as /home/user and a@example.com. While no commit has the guide, it also fails when it holds this machine's own name or home directory, which no other machine could tell. A line that guides from-notes marked fails until the mark is gone."
     )]
     Check {
         #[arg(
@@ -35,6 +35,18 @@ enum GuideCommand {
             help = "Check in the same way what the instruction files name, such as AGENTS.md, CLAUDE.md, rules and skills. wf report instructions lists them"
         )]
         instructions: bool,
+    },
+    #[command(
+        about = "List the notes Claude Code keeps on this machine about this checkout, sorted by whether each could be a guide, or draft a guide from one",
+        after_help = "Claude Code writes what it learns about a repository into memory/ in a folder of its own on this machine. The folders looked in are those report tools --checkout reads transcripts from: of the main checkout and its worktrees, but not of worktrees in the state directory. MEMORY.md, the index of the notes, is left out, and so are folders inside memory/.\n\nEach note is listed once, by its title and file, under the first that holds: it is marked as being about the person (type: user); it names a file or folder git sees here, or a command, so a guide could have a cue; it names a path that git's history held and that is gone; or none of these. A path counts in a code span or a link, and one with a / also in plain text. A command counts in a code span, when it begins with a well-known program and says more than its name. The kind the app gives a note is the only sign of the person that is read, so a note under another heading may be about one too.\n\n--draft writes the note's whole text, uncommitted, with paths and commands filled in from what it names. It is a start to edit: guides check says what is still wrong with it, such as more than 200 words. Each line with a home directory path, an email address or this machine's name is marked, and guides check fails until those lines are reworded and the marks are gone. Names of people and anything else private are not recognised: read the draft before you commit it. No note is ever changed."
+    )]
+    FromNotes {
+        #[arg(
+            long,
+            value_name = "NOTE",
+            help = "Write this note, named by its file as the list shows it, to guides/NAME.md for a person to edit"
+        )]
+        draft: Option<String>,
     },
     #[command(
         about = "Show which sessions got each guide, which were only told of it and opened it, and which attempts were offered it",
@@ -104,6 +116,8 @@ fn run<U: ForUnits>(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result
     match GuideCommand::from_arg_matches(matches)? {
         GuideCommand::List => list(U::GIVES_INSTRUCTIONS, hand),
         GuideCommand::Check { instructions } => check(U::LIMITS, instructions, hand),
+        GuideCommand::FromNotes { draft: None } => notes::list(hand),
+        GuideCommand::FromNotes { draft: Some(note) } => notes::draft(&note, hand),
         GuideCommand::Used { since } => used::show(since, U::GIVES_INSTRUCTIONS, hand),
         GuideCommand::Try {
             name,
@@ -226,6 +240,7 @@ fn check(limits: Limits, with_instructions: bool, hand: &Hand<'_>) -> anyhow::Re
     let files_here = files_in(&tree)?;
     let found = names::judge(&tree, &files_here, &texts, &guides)?;
     faults.extend(found.stale);
+    faults.extend(private::faults(&tree, &files_here)?);
     let mut besides = Vec::new();
     if !found.history_is_whole {
         besides.push(String::from(HISTORY_NOT_CHECKED));

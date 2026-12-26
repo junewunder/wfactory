@@ -16,6 +16,7 @@ mod reading;
 mod scope;
 mod sure;
 mod through;
+mod well_known;
 mod written;
 
 pub(crate) use exit::{ToldByAPipe, told_by_pipes};
@@ -35,6 +36,7 @@ pub(crate) use reading::{Sight, ran_here, read_through, was_there};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
 pub(crate) use through::{FILLED_IN_LATER, Flags, commands_find_runs, flags, typed};
+pub use well_known::is_well_known;
 pub(crate) use written::files_written_seen;
 pub use written::{FilesWritten, files_written};
 

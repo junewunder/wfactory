@@ -3247,6 +3247,7 @@ fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) 
 fn report::shell::git::with_home(&[String], Option<&std::path::Path>) -> Vec<String>
 fn report::shell::in_the_checkout_around(&std::path::Path, &str) -> Option<std::path::PathBuf>
 fn report::shell::is_complete(&str) -> bool
+fn report::shell::is_well_known(&str) -> bool
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::only_reads(&str, &[&str]) -> bool
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
