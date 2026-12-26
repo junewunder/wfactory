@@ -192,6 +192,31 @@ impl Tracker<'_> {
         Ok(())
     }
 
+    pub fn lose_at_rest(
+        &mut self,
+        lost: &Fence,
+        note: &str,
+        now: Timestamp,
+    ) -> Result<Option<crate::Unit>, Error> {
+        let mut change = self.begin()?;
+        let state = crate::load(change.sql(), lost.unit)?.state;
+        let at_rest = matches!(state, State::Queued | State::Waiting | State::Stuck);
+        if !at_rest || fence_of(change.sql(), lost.unit)?.as_ref() != Some(lost) {
+            return Ok(None);
+        }
+        let unit = apply(
+            &mut change,
+            lost.unit,
+            Event::Drop,
+            crate::FACTORY_ACTOR,
+            note,
+            now,
+            Keeps::Nothing,
+        )?;
+        change.commit()?;
+        Ok(Some(unit))
+    }
+
     pub fn lose(
         &mut self,
         id: UnitId,

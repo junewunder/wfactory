@@ -21,10 +21,13 @@ mod check;
 mod check_again;
 mod check_answer;
 mod check_by_eye;
+mod check_fix;
 mod check_wait;
 mod checks_ran;
+mod claim_confirm;
 mod claim_hold;
 mod claim_part;
+mod claim_request;
 mod claude;
 mod claude_calls;
 mod clean;
@@ -36,6 +39,7 @@ mod command;
 mod commit_title;
 mod company;
 mod deciding_files;
+mod dev_server;
 mod divergence;
 mod draft_close;
 mod each_package;
@@ -65,6 +69,7 @@ mod give_back;
 mod hand_hold;
 mod hand_off;
 mod hand_over;
+mod how_it_goes;
 mod idle_log;
 mod ignored_files;
 mod in_flight_sessions;
@@ -86,6 +91,7 @@ mod landing_watch;
 mod latest_call;
 mod latest_checks;
 mod left_behind;
+mod left_to_ci;
 mod look_outside;
 mod looks;
 mod lost_tools;
@@ -115,6 +121,7 @@ mod posts_status;
 mod preview;
 mod pull_request;
 mod question_defaults;
+mod ready_first;
 mod recorded;
 mod red_at_base;
 mod references;
@@ -242,6 +249,7 @@ pub use crate::check_by_eye::{
     AnswerByEye, CheckByEye, NeededByEye, SAW_COMMAND, SaidByAPerson, SeenOnTheseFiles,
     WhatToLookAt,
 };
+pub use crate::check_fix::{ChangedByFix, CheckFix};
 pub use crate::check_wait::SharedRun;
 pub use crate::checks_ran::{CheckRan, RanAs, checks_ran};
 pub use crate::claim_hold::{
@@ -249,6 +257,9 @@ pub use crate::claim_hold::{
     THE_MOVE_TAKES, claim_holds, claims_last_held_at,
 };
 pub use crate::claim_part::ClaimStands;
+pub use crate::claim_request::{
+    ANSWER_WITHIN, AskedHolder, SILENT_FOR, Sign, SignKind, ask_holder,
+};
 pub use crate::claude::{
     BASH_COMMAND_CHARS, CLAUDE_SIGN_IN_ENV, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript,
     LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS,
@@ -267,6 +278,10 @@ pub use crate::company::{
     landing_limit, waits_for_company,
 };
 pub use crate::deciding_files::DecidingFiles;
+pub use crate::dev_server::{
+    DEV_COMMAND, DevServer, DevServerNow, DevServerRun, DevServers, StartedDevServer,
+    StoppedDevServer,
+};
 pub use crate::each_package::{DIRECTORY_PLACE, EachPackage, PACKAGE_PLACE, PackagesUnread};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
@@ -309,6 +324,7 @@ pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_hold::{HeldByHand, go_on, hold_by_hand};
 pub use crate::hand_off::HandedOff;
 pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand_over};
+pub use crate::how_it_goes::{HowItGoes, LastPrinted, ProcessorTime};
 pub use crate::in_flight_sessions::{RunsAt, SessionInFlight, sessions_in_flight};
 pub use crate::issue_queue::{
     HoldsFn, IssueHold, IssueListing, IssueQueue, ListedIssues, OpenPullRequest, TITLE_LEFT_OUT,
@@ -347,6 +363,7 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::landing_watch::{base_last_moved, last_landing_of_any};
 pub use crate::latest_call::{INPUT_START_CHARS, LatestCall, STREAM_END_BYTES, start_of_input};
+pub use crate::left_to_ci::{LeftToCi, OfCi};
 pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
 pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};
@@ -368,8 +385,8 @@ pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
 pub use crate::owner::{OwnerJobTag, OwnerScope, StoppedOrLeft};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
-    ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, NeededWait, OwnerCheckRun,
-    OwnerChecks, RunNotCounted, RunToHear,
+    ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, HoldsBy, NeededWait,
+    OwnerCheckRun, OwnerChecks, RunNotCounted, RunToHear,
 };
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
@@ -393,6 +410,9 @@ pub use crate::pull_request::{
     pull_request_probes, still_reports_earlier_head, unit_of_pr_arg,
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
+pub use crate::ready_first::{
+    NotReady, READY_LIMIT, READY_LIMIT_AT_MOST, Readiness, Remedy, WhatToDo,
+};
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
 pub use crate::remote_branches::{
@@ -435,8 +455,8 @@ pub use crate::session::{
 pub use crate::session_build::WrittenBy;
 pub use crate::session_entries::{CANNOT_READ_ITS_SESSIONS, SaidOrDid, SessionEntry};
 pub use crate::session_jobs::{
-    BACKGROUND_WAIT, JobNow, JobStart, background_wait, background_wait_then_take, how_it_ended,
-    ran_in_words,
+    BACKGROUND_WAIT, Began, JobNow, JobStart, background_wait, background_wait_then_take,
+    how_it_ended, ran_in_words,
 };
 pub use crate::session_time::{session_past_its_limit, whole_session_limit};
 pub use crate::sessions_ran::{Ending, PastSession, sessions_ran};
@@ -481,12 +501,12 @@ pub use crate::taken_by::{
 pub use crate::tests_ran::{MustRunTests, NO_TEST_RAN, TESTS_NOT_COUNTED, TestsRan};
 pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
-    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, FAILED_BEFORE_TOOL,
+    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, DEV_SERVER_TOOL, FAILED_BEFORE_TOOL,
     GITHUB_READ_TOOL, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
     PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, REVIEW_TOOL, RUN_CHECK_TOOL, RunAsk,
     SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope,
-    TOOLS_SERVER, Unanswered, VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit,
-    served_name, session_scope,
+    StartsLater, TOOLS_SERVER, Unanswered, VERIFIED_TOOL, all_served_tools, no_room_within,
+    past_its_limit, served_name, session_scope,
 };
 pub use crate::tree_asked::TreeAsked;
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
@@ -513,7 +533,7 @@ pub use crate::verified::{
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::what_else::{WhatElse, what_else_prompt};
 pub use crate::what_failed::{
-    names_of_failures, output_of_a_failure, output_of_a_failure_with_each_line,
+    ReadForASession, names_of_failures, output_of_a_failure, output_of_a_failure_with_each_line,
 };
 pub use crate::words::{
     GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, Trusted, WordsFrom, github_read,

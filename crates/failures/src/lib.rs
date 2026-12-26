@@ -21,7 +21,7 @@ pub use crate::clean::lines_in;
 pub use crate::excerpt::{MESSAGE_LINE_CHARS, MESSAGE_LINES};
 use crate::packages::Packages;
 pub use crate::results::{Before, FoundIn, Named, Results, Told};
-pub use crate::verdict::{Verdict, verdict};
+pub use crate::verdict::{Verdict, read_with_verdict, verdict};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Place {
@@ -186,12 +186,20 @@ fn found_in(formats: Vec<Box<dyn Format>>) -> Vec<Found> {
 }
 
 fn read_whole(output: impl BufRead) -> std::io::Result<Option<Whole>> {
+    read_whole_and_see(output, |_| {})
+}
+
+fn read_whole_and_see(
+    output: impl BufRead,
+    mut sees: impl FnMut(&str),
+) -> std::io::Result<Option<Whole>> {
     let mut unprefixed = formats();
     let mut packages = Packages::default();
     let mut of_packages: Vec<Vec<Box<dyn Format>>> = Vec::new();
     let mut number = 0;
     for raw in output.split(b'\n') {
         for line in clean::lines_in(&raw?) {
+            sees(&line);
             let (formats, line) = match packages.split(&line) {
                 Some((package, line)) => {
                     if package == of_packages.len() {
@@ -225,6 +233,16 @@ pub fn first_error(output: impl BufRead) -> std::io::Result<Option<String>> {
         }
     }
     Ok(None)
+}
+
+pub fn first_panic(output: impl BufRead) -> std::io::Result<Option<Failure>> {
+    let mut first = cargo_test::FirstPanic::default();
+    for raw in output.split(b'\n') {
+        for line in clean::lines_in(&raw?) {
+            first.line(&line);
+        }
+    }
+    Ok(first.into_failure())
 }
 
 #[derive(Default)]

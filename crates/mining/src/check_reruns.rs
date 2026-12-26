@@ -56,6 +56,8 @@ pub struct CheckRerun {
     pub attempt: u32,
     pub tree: String,
     pub took_ms: Option<i64>,
+    #[serde(skip)]
+    pub launched_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -210,6 +212,7 @@ impl StateLog {
                         tree: same.tree,
                         took_ms: ended_at_ms
                             .map(|ended| (ended - launched_at_ms - asleep_ms).max(0)),
+                        launched_at_ms,
                     });
                 }
             }

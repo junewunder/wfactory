@@ -13,7 +13,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use test_services::{RUNTIME_DIR_ENV, StandIn, command_in_world, is_a_factorys_setting};
+use test_services::{MadeOnce, RUNTIME_DIR_ENV, StandIn, command_in_world, is_a_factorys_setting};
 
 pub const COMMAND_TIME_LIMIT: Duration = Duration::from_secs(240);
 
@@ -86,6 +86,18 @@ pub fn issue() -> Value {
     })
 }
 
+static SEEDED_REPOSITORIES: MadeOnce = MadeOnce::new();
+
+fn makes_seeded_repositories(root: &Path) {
+    git(root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    git(root, &["init", "-q", "-b", "main", "repo"]);
+    let origin = root.join("origin.git").display().to_string();
+    let repo = root.join("repo");
+    git(&repo, &["remote", "add", "origin", &origin]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+}
+
 pub struct World {
     dir: tempfile::TempDir,
     pub stand_in: Option<StandIn>,
@@ -107,16 +119,9 @@ impl World {
         for made in ["bin", "prompts", "state"] {
             std::fs::create_dir(world.at(made)).unwrap();
         }
-        let root = world.at("");
-        git(&root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
-        git(&root, &["init", "-q", "-b", "main", "repo"]);
-        let origin = world.at("origin.git").display().to_string();
-        git(&world.repo(), &["remote", "add", "origin", &origin]);
-        git(
-            &world.repo(),
-            &["commit", "-q", "--allow-empty", "-m", "seed"],
-        );
-        git(&world.repo(), &["push", "-q", "-u", "origin", "main"]);
+        SEEDED_REPOSITORIES
+            .put_in(&world.at(""), makes_seeded_repositories)
+            .unwrap();
         world.installs("gh", &format!("{}\nexit 1", world.records("gh $*")));
         world.gate_needs_lines(1);
         world.workers_edit_by(&format!("echo hello >> {EDITED}"));
@@ -131,6 +136,19 @@ impl World {
 
     pub fn repo(&self) -> PathBuf {
         self.at("repo")
+    }
+
+    fn leaves_its_journal_in(&self, state: &Path) {
+        for kept in [wf::DATABASE_FILE, "prompts"] {
+            let kept = self.at("state").join(kept);
+            if kept.exists() {
+                succeeds({
+                    let mut copy = Command::new("cp");
+                    copy.arg("-R").args([&kept, state]);
+                    copy
+                });
+            }
+        }
     }
 
     pub fn installs(&self, program: &str, script: &str) {

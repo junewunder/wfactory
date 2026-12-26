@@ -3,13 +3,16 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use packages::{BothEnds, Files, Package, Reads, Workspace};
+use packages::{BothEnds, BuiltFrom, Files, Package, Reads, Workspace};
 use regex::Regex;
 use tempfile::TempDir;
 
+use crate::already_passed::OnFiles;
 use crate::check::{Globs, RunCheck};
+use crate::files_here::{git_tree_of, with_submodules_of};
 use crate::git::Git;
 use crate::needed_checks::OwnerCheck;
+use crate::ready_first::Readiness;
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
 pub const PACKAGE_PLACE: &str = "{package}";
@@ -22,6 +25,7 @@ const LINK_MODE: &str = "120000";
 pub struct EachPackage {
     workspace: Workspace,
     reached_from_outside_by: Option<Vec<String>>,
+    pass_holds_by_its_files: bool,
 }
 
 impl EachPackage {
@@ -37,6 +41,14 @@ impl EachPackage {
         EachPackage {
             workspace,
             reached_from_outside_by: None,
+            pass_holds_by_its_files: false,
+        }
+    }
+
+    pub fn pass_holds_by_its_files(self) -> EachPackage {
+        EachPackage {
+            pass_holds_by_its_files: true,
+            ..self
         }
     }
 
@@ -55,6 +67,33 @@ impl EachPackage {
 pub(crate) struct ForPackages {
     pub(crate) workspace: Workspace,
     from_outside: Option<Globs>,
+    pub(crate) pass_holds_by_its_files: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OnePackage {
+    workspace: Workspace,
+    directory: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PackageFiles<'a> {
+    pub(crate) files: OnFiles<'a>,
+    pub(crate) of: &'a OnePackage,
+    pub(crate) checkout: &'a Path,
+}
+
+impl PackageFiles<'_> {
+    pub(crate) fn may_be_those_in(&self, check: &RunCheck, ran_on: &str) -> Result<bool, Error> {
+        let tree = format!("{}^{{tree}}", git_tree_of(ran_on));
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+        let is_kept = git.ran(self.checkout, &["cat-file", "-e", &tree])?.code == Some(0);
+        if !is_kept {
+            return Ok(true);
+        }
+        let then = package_files_in(ran_on, self.checkout, check, self.of)?;
+        Ok(then.is_none_or(|then| self.files.may_be_those_of_a_run_on(&then)))
+    }
 }
 
 impl ForPackages {
@@ -80,6 +119,14 @@ impl ForPackages {
         Ok(ForPackages {
             workspace: each.workspace,
             from_outside,
+            pass_holds_by_its_files: each.pass_holds_by_its_files,
+        })
+    }
+
+    pub(crate) fn pass_holds_for(&self, package: &Package) -> Option<OnePackage> {
+        self.pass_holds_by_its_files.then(|| OnePackage {
+            workspace: self.workspace,
+            directory: package.directory().to_owned(),
         })
     }
 
@@ -110,27 +157,36 @@ pub(crate) fn package_asked_for<'n>(check: &RunCheck, name: &'n str) -> Option<&
         .strip_prefix(BEFORE_ITS_PACKAGE)
 }
 
+fn in_places(word: &str, package: &str, directory: &str) -> String {
+    let mut parts = word.split(PACKAGE_PLACE);
+    let first = parts.next().unwrap_or_default();
+    parts.fold(first.replace(DIRECTORY_PLACE, directory), |word, part| {
+        word + package + &part.replace(DIRECTORY_PLACE, directory)
+    })
+}
+
 fn filled(check: &RunCheck, package: &str, directory: &str) -> RunCheck {
     let called = match has_a_place_for_the_name(check) {
         true => package,
         false => directory,
     };
-    let fill = |word: &String| {
-        let mut parts = word.split(PACKAGE_PLACE);
-        let first = parts.next().unwrap_or_default();
-        parts.fold(first.replace(DIRECTORY_PLACE, directory), |word, part| {
-            word + package + &part.replace(DIRECTORY_PLACE, directory)
-        })
-    };
     RunCheck {
         name: format!("{}{BEFORE_ITS_PACKAGE}{called}", check.name),
-        command: check.command.iter().map(fill).collect(),
+        command: check
+            .command
+            .iter()
+            .map(|word| in_places(word, package, directory))
+            .collect(),
         ..check.clone()
     }
 }
 
 pub(crate) fn on_package(check: &RunCheck, package: &Package) -> RunCheck {
     filled(check, &package.name, package.directory())
+}
+
+pub(crate) fn readiness_on(readiness: &Readiness, package: &Package) -> Readiness {
+    readiness.with_each_word(|word| in_places(word, &package.name, package.directory()))
 }
 
 pub(crate) fn started_as(check: &RunCheck, command: &[String]) -> Option<RunCheck> {
@@ -162,8 +218,9 @@ fn in_its_place(word: &str, place: &str, started: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CalledFor {
     pub(crate) offered: usize,
-    pub(crate) check: RunCheck,
+    pub(crate) check: OwnerCheck,
     pub(crate) package: Option<String>,
+    pub(crate) package_files: Option<String>,
     pub(crate) covers: Option<Vec<String>>,
     pub(crate) by: Vec<String>,
 }
@@ -184,6 +241,20 @@ impl PackagesUnread {
     }
 }
 
+impl CalledFor {
+    pub(crate) fn files_of_its_package<'a>(
+        &'a self,
+        checkout: &'a Path,
+        on: fn(&'a str) -> OnFiles<'a>,
+    ) -> Option<PackageFiles<'a>> {
+        Some(PackageFiles {
+            files: on(self.package_files.as_deref()?),
+            of: self.check.pass_holds_for()?,
+            checkout,
+        })
+    }
+}
+
 pub(crate) struct Calls {
     pub(crate) checks: Vec<CalledFor>,
     pub(crate) unread: Vec<PackagesUnread>,
@@ -196,6 +267,7 @@ pub(crate) fn calls_of(
     changed: &[String],
 ) -> Result<Calls, Error> {
     let mut read: BTreeMap<Workspace, BothEnds> = BTreeMap::new();
+    let mut entries = None;
     let mut calls = Calls {
         checks: Vec::new(),
         unread: Vec::new(),
@@ -209,8 +281,9 @@ pub(crate) fn calls_of(
         let Some(packages) = check.packages() else {
             calls.checks.push(CalledFor {
                 offered,
-                check: check.run.clone(),
+                check: check.clone(),
                 package: None,
+                package_files: None,
                 covers,
                 by,
             });
@@ -221,34 +294,110 @@ pub(crate) fn calls_of(
             std::collections::btree_map::Entry::Occupied(ends) => ends.into_mut(),
             std::collections::btree_map::Entry::Vacant(unread) => {
                 let before = WrittenOut::of_tree(checkout, from, workspace)?;
-                let after = WrittenOut::of_tree(checkout, to, workspace)?;
+                let after = WrittenOut::of_tree(checkout, git_tree_of(to), workspace)?;
                 unread.insert(BothEnds::read(workspace, before.files(), after.files()))
             }
         };
         if let Some(why) = ends.unread() {
-            tracing::warn!(
-                name: "check.packages_unread",
-                check = check.run.name,
-                checkout = %checkout.display(),
-                "check.packages_unread"
-            );
+            warn_of_unread(&check.run, checkout);
             calls.unread.push(PackagesUnread {
                 check: check.run.name.clone(),
                 why: why.to_owned(),
             });
         }
         let reached = ends.reached_by(&by, |path| packages.is_reached_from_outside_by(path));
-        calls
-            .checks
-            .extend(reached.into_iter().map(|reached| CalledFor {
+        for reached in reached {
+            let on_it = check.on_one_package(reached.package);
+            let package_files = match (on_it.pass_holds_for(), ends.packages_now()) {
+                (Some(_), Some(now)) => {
+                    let entries = match &mut entries {
+                        Some(entries) => entries,
+                        unread => unread.insert(Entries::of(checkout, to)?),
+                    };
+                    entries.of_package(reached.package, now)?
+                }
+                _ => None,
+            };
+            calls.checks.push(CalledFor {
                 offered,
-                check: on_package(&check.run, reached.package),
+                check: on_it,
                 package: Some(reached.package.name.clone()),
+                package_files,
                 covers: covers.clone(),
                 by: reached.by,
-            }));
+            });
+        }
     }
     Ok(calls)
+}
+
+fn warn_of_unread(check: &RunCheck, checkout: &Path) {
+    tracing::warn!(
+        name: "check.packages_unread",
+        check = check.name,
+        checkout = %checkout.display(),
+        "check.packages_unread"
+    );
+}
+
+pub(crate) fn package_files_in(
+    files: &str,
+    checkout: &Path,
+    check: &RunCheck,
+    of: &OnePackage,
+) -> Result<Option<String>, Error> {
+    let written = WrittenOut::of_tree(checkout, git_tree_of(files), of.workspace)?;
+    let Ok(packages) = of.workspace.packages(written.files()) else {
+        warn_of_unread(check, checkout);
+        return Ok(None);
+    };
+    match packages
+        .iter()
+        .find(|package| package.directory() == of.directory)
+    {
+        Some(package) => Entries::of(checkout, files)?.of_package(package, &packages),
+        None => Ok(None),
+    }
+}
+
+struct Entries<'a> {
+    checkout: &'a Path,
+    files: &'a str,
+    listed: Vec<u8>,
+}
+
+impl<'a> Entries<'a> {
+    fn of(checkout: &'a Path, files: &'a str) -> Result<Entries<'a>, Error> {
+        let args = ["ls-tree", "-r", "-z", "--full-tree", git_tree_of(files)];
+        Ok(Entries {
+            checkout,
+            files,
+            listed: Git::limited_to(DEFAULT_GIT_LIMIT).bytes(checkout, &args, None)?,
+        })
+    }
+
+    fn of_package(&self, package: &Package, packages: &[Package]) -> Result<Option<String>, Error> {
+        let Some(built_from) = BuiltFrom::of(package, packages) else {
+            return Ok(None);
+        };
+        let mut kept = Vec::new();
+        for entry in self.listed.split_inclusive(|byte| *byte == 0) {
+            let path = entry.splitn(2, |byte| *byte == b'\t').nth(1);
+            let path = String::from_utf8_lossy(path.unwrap_or_default());
+            if built_from.or_no_package_holds(path.trim_end_matches('\0')) {
+                kept.extend_from_slice(entry);
+            }
+        }
+        let dir = tempfile::tempdir().map_err(io("make a folder in", &std::env::temp_dir()))?;
+        let index = dir.path().join("index").to_string_lossy().into_owned();
+        let env = [("GIT_INDEX_FILE", index.as_str())];
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+        let enter = ["update-index", "-z", "--index-info"];
+        git.bytes_with(self.checkout, &enter, &env, Some(&kept))?;
+        let written = git.bytes_with(self.checkout, &["write-tree", "--missing-ok"], &env, None)?;
+        let tree = String::from_utf8_lossy(&written).trim_end().to_owned();
+        Ok(Some(with_submodules_of(self.files, &tree)))
+    }
 }
 
 pub(crate) fn packages_in(

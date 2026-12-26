@@ -652,7 +652,12 @@ pub fn started_jobs(
         .iter()
         .map(|name| {
             scope
-                .start_job(&mut runner, name, SignedDuration::ZERO)
+                .start_job(
+                    &mut runner,
+                    name,
+                    SignedDuration::ZERO,
+                    &mut lane::Unanswered::new(),
+                )
                 .unwrap()
                 .job()
                 .unwrap()

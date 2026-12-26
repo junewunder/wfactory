@@ -6,6 +6,7 @@ use serde::Serialize;
 use wf::Timestamp;
 use wf::report::one_line;
 
+use crate::cost::OnceInUnit;
 use crate::finding_text::{Claim, Reader};
 use crate::friction::{Kind, name_of};
 use crate::sent_back::{SentBackExample, one_per_unit_first};
@@ -21,6 +22,8 @@ pub struct ReviewFinding {
     pub units: usize,
     pub findings: usize,
     pub examples: Vec<SentBackExample>,
+    #[serde(skip)]
+    pub(crate) times: Vec<OnceInUnit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -114,6 +117,15 @@ impl ReviewFinding {
             kind: Kind::ReviewFinding,
             units: units.len(),
             findings: group.behind.len(),
+            times: group
+                .behind
+                .iter()
+                .map(|found| OnceInUnit {
+                    unit: found.review.unit.0,
+                    at_micros: found.review.ended_at.as_microsecond(),
+                    waited_ms: None,
+                })
+                .collect(),
             examples: one_per_unit_first(&group.behind, |found| found.review.unit)
                 .into_iter()
                 .map(|found| SentBackExample {

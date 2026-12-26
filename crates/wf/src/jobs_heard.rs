@@ -73,15 +73,16 @@ impl JobsHeard {
         &self,
         ended: impl IntoIterator<Item = JobId>,
         now: Timestamp,
-    ) -> anyhow::Result<()> {
-        let mut ended = ended.into_iter().map(|job| job.0).peekable();
+    ) -> anyhow::Result<BTreeSet<JobId>> {
+        let mut ended = ended.into_iter().peekable();
         if ended.peek().is_none() {
-            return Ok(());
+            return Ok(BTreeSet::new());
         }
         let _locked = self.kept.lock()?;
         let mut heard = self.read().unwrap_or_default();
-        heard.extend(ended);
-        self.kept.write(&heard, now)
+        let first_heard_now = ended.filter(|job| heard.insert(job.0)).collect();
+        self.kept.write(&heard, now)?;
+        Ok(first_heard_now)
     }
 
     pub fn add_or_log(&self, ended: impl IntoIterator<Item = JobId>, now: Timestamp) {

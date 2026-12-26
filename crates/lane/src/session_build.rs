@@ -16,13 +16,14 @@ use crate::command::Run;
 use crate::entries::{Builder, EntryChange, change_entry, entry_of, take_entries};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::git::Git;
+use crate::how_it_goes::HowItGoes;
 use crate::keyed::{KeyedPlace, Selected, Unreplaced, UsedKey, Walls, checkouts_of, key_of};
 use crate::tests_ran::TestsRan;
 use crate::tools::{
-    Budget, CheckRun, CheckRunner, OwnTree, RunIn, SESSION_ACTOR, SessionScope, past_its_limit,
-    resolve, runs_not_ended,
+    Budget, CheckRun, CheckRunner, OwnTree, RunIn, SESSION_ACTOR, SessionScope, Unanswered,
+    past_its_limit, resolve, runs_not_ended,
 };
-use crate::what_failed::what_failed;
+use crate::what_failed::shown_to_a_session;
 use crate::{BUILDER_LOST, DEFAULT_GIT_LIMIT, Error, LANDER_HOLDER, PrepareTree};
 
 pub const SESSION_MOVED_ON: &str =
@@ -133,6 +134,7 @@ impl SessionScope {
         runner: &mut CheckRunner<'_>,
         check: &RunCheck,
         budget: Budget,
+        unanswered: &mut Unanswered,
     ) -> Result<Ready, Error> {
         let Some(keyed) = &check.keyed else {
             return Ok(Ready::Placed(Vec::new()));
@@ -155,7 +157,7 @@ impl SessionScope {
             budget,
         };
         for build in keyed.used() {
-            if let Got::Answer(answer) = self.got(runner, &building, build)? {
+            if let Got::Answer(answer) = self.got(runner, &building, build, unanswered)? {
                 return Ok(Ready::Answer(answer));
             }
         }
@@ -297,11 +299,12 @@ impl SessionScope {
         runner: &mut CheckRunner<'_>,
         building: &Building<'_, '_>,
         build: &Build,
+        unanswered: &mut Unanswered,
     ) -> Result<Got, Error> {
         let key = building.wanted[&build.name].key.clone();
         if crate::entries::state_of(runner.store.sql()?, &key)? != State::Published {
             for used in build.keyed.used() {
-                if let Got::Answer(answer) = self.got(runner, building, used)? {
+                if let Got::Answer(answer) = self.got(runner, building, used, unanswered)? {
                     return Ok(Got::Answer(answer));
                 }
             }
@@ -315,9 +318,16 @@ impl SessionScope {
                 Some((State::Building, Some(Builder::Step(builder)))) if builder == self.effect => {
                     match self.job_of_its_claim(runner, &key)? {
                         Some(job) => {
-                            return self.follow_build(runner, building, build, &key, &job);
+                            return self.follow_build(
+                                runner,
+                                building,
+                                (build, &key, &job),
+                                unanswered,
+                            );
                         }
-                        None => return self.launch_build(runner, building, build, &key),
+                        None => {
+                            return self.launch_build(runner, building, (build, &key), unanswered);
+                        }
                     }
                 }
                 Some((State::Building, Some(builder))) => {
@@ -415,7 +425,7 @@ impl SessionScope {
                     )?;
                     change.commit()?;
                     if claimed.is_some() {
-                        return self.launch_build(runner, building, build, &key);
+                        return self.launch_build(runner, building, (build, &key), unanswered);
                     }
                 }
             }
@@ -426,8 +436,8 @@ impl SessionScope {
         &self,
         runner: &mut CheckRunner<'_>,
         building: &Building<'_, '_>,
-        build: &Build,
-        key: &str,
+        (build, key): (&Build, &str),
+        unanswered: &mut Unanswered,
     ) -> Result<Got, Error> {
         let place = &building.place;
         let tree = resolve(place.tree())?;
@@ -521,7 +531,7 @@ impl SessionScope {
             job = job.id.0,
             "build.started"
         );
-        self.follow_build(runner, building, build, key, &job)
+        self.follow_build(runner, building, (build, key, &job), unanswered)
     }
 
     pub(crate) fn prepared(
@@ -553,9 +563,8 @@ impl SessionScope {
         &self,
         runner: &mut CheckRunner<'_>,
         building: &Building<'_, '_>,
-        build: &Build,
-        key: &str,
-        job: &Job,
+        (build, key, job): (&Build, &str, &Job),
+        unanswered: &mut Unanswered,
     ) -> Result<Got, Error> {
         let watch = Stopwatch::of_a_job(runner.clock, runner.os, job);
         loop {
@@ -614,6 +623,7 @@ impl SessionScope {
                     time_limit: build.time_limit,
                     output: job.spec.output.clone(),
                     output_tail: output_tail(&job.spec.output)?,
+                    goes: Box::new(HowItGoes::look(runner, &job, unanswered)?),
                 }));
             }
             runner.clock.sleep(runner.poll.min(left));
@@ -642,13 +652,14 @@ fn build_ended(
         tests_ran: TestsRan::NotAsked,
         target: None,
         job: job.id,
-        what_failed: what_failed(&judged, &job.spec.output)?.map(Box::new),
+        what_failed: shown_to_a_session(judged == Judged::Pass, &job.spec.output)?,
         unsteady: Vec::new(),
         judged,
         ran: job.ran().unwrap_or_default(),
         output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
         reuse: Some(Reuse::AdvisoryOnly),
+        fix: None,
         shared: None,
     }))
 }

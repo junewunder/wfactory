@@ -361,6 +361,14 @@ const HARMLESS: &[&str] = &[
     "which", "type", "hash", "export", "sleep", "wait", "fi", "done",
 ];
 
+const TESTS_OF_THE_SHELL: &[&str] = &["test", "[", "[["];
+
+const ONLY_SET_UP: &[&str] = &[
+    "cp", "mv", "ln", "tar", "zip", "unzip", "cat", "chmod", "touch", "ls", "cd", "pwd", "date",
+    "uname", "id", "head", "tail", "tee", "trap", "read", "local", "shift", "for", "case", "esac",
+    "function", "{", "}", "return", "unset", "pushd", "popd", ":",
+];
+
 const TAKE_FILE_NAMES: &[&str] = &[
     "cp", "mv", "ln", "tar", "zip", "unzip", "cat", "sed", "awk", "grep", "rg", "find", "chmod",
     "touch", "ls", "diff", "for", "jq",
@@ -368,6 +376,14 @@ const TAKE_FILE_NAMES: &[&str] = &[
 
 pub fn is_harmless(program: &str) -> bool {
     HARMLESS.contains(&program)
+}
+
+pub fn is_a_test(program: &str) -> bool {
+    TESTS_OF_THE_SHELL.contains(&program)
+}
+
+pub fn only_sets_up(program: &str) -> bool {
+    is_harmless(program) || ONLY_SET_UP.contains(&program)
 }
 
 pub fn takes_file_names(program: &str) -> bool {

@@ -69,6 +69,12 @@ pub(crate) fn detours(calls: &Calls, call: &Call) -> Vec<String> {
         .collect()
 }
 
+impl Calls {
+    pub fn offered_ones_used_by(&self, offered: &Offered, call: &Call) -> Vec<(OfferKind, String)> {
+        offered_and_used(self, offered, call)
+    }
+}
+
 pub(crate) fn offered_and_used(
     calls: &Calls,
     offered: &Offered,

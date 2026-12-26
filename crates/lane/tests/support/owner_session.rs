@@ -197,3 +197,30 @@ pub fn unit_judged(harness: &Harness, claim: &Claim, seq: i64, command: &[&str],
     )
     .unwrap();
 }
+
+pub const FAILURES_BEHIND_CODE_0: [(&str, &str); 4] = [
+    (
+        "thread 'main' (42) panicked at src/main.rs:3:5:\nno such port\n",
+        "Its output shows 1 failure, though it ended with code 0.",
+    ),
+    (
+        "test result: FAILED. 3 passed; 2 failed; 0 ignored\n",
+        "Its output shows 2 failures (the test results in it count 5 run), though it ended with code 0.",
+    ),
+    (
+        "error: test failed, to rerun pass `--lib`\n",
+        "Its output shows a failure, though it ended with code 0.",
+    ),
+    (
+        "error: could not compile `a` (lib) due to 3 previous errors\n",
+        "Its output shows 3 failures, though it ended with code 0.",
+    ),
+];
+
+pub const PANICS_OF_A_PASSING_TEST: &str = "running 1 test
+thread 'refuses' (42) panicked at src/lib.rs:7:9:
+as it should
+test refuses - should panic ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored
+";

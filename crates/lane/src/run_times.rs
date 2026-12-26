@@ -44,6 +44,7 @@ mod tests {
     use crate::check::Judged;
     use crate::command::{HowItRan, Ran};
     use crate::finished_check::FinishedCheck;
+    use crate::how_it_goes::of_a_first_run;
     use crate::session_jobs::JobNow;
     use crate::tests_ran::TestsRan;
     use crate::tools::CheckRun;
@@ -70,6 +71,7 @@ mod tests {
                     job: 7,
                 },
                 judged: Judged::Pass,
+                what_failed: None,
                 output_tail: String::from("done. It ran 1s. , after 2s"),
             }
             .in_words()
@@ -96,6 +98,7 @@ mod tests {
                     unsteady: Vec::new(),
                     output_tail: String::from("done. It ran 1s."),
                     reuse: None,
+                    fix: None,
                     shared: None,
                 }
                 .in_words()
@@ -120,6 +123,7 @@ mod tests {
             time_limit: RAN,
             output: "/out".into(),
             output_tail: String::new(),
+            goes: of_a_first_run(),
         };
         let check = CheckRun::Running {
             check: String::from("gate"),
@@ -129,6 +133,7 @@ mod tests {
             time_limit: RAN,
             output: "/out".into(),
             output_tail: String::new(),
+            goes: of_a_first_run(),
         };
         for said in [job.in_words(), check.in_words()] {
             let told = RunTimes {

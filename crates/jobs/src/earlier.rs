@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use jiff::SignedDuration;
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
@@ -18,6 +19,58 @@ pub struct RunBefore {
     pub held_peak: Option<u64>,
     pub peak_with_files: Option<u64>,
     pub succeeded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EarlierGoodRuns {
+    count: usize,
+    #[serde(flatten)]
+    took: Option<Took>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct Took {
+    shortest: SignedDuration,
+    longest: SignedDuration,
+}
+
+impl Took {
+    fn in_words(self) -> String {
+        let [shortest, longest] = [self.shortest, self.longest]
+            .map(|took| format!("{:#}", SignedDuration::from_secs(took.as_secs())));
+        if shortest == longest {
+            shortest
+        } else {
+            format!("{shortest} to {longest}")
+        }
+    }
+}
+
+impl EarlierGoodRuns {
+    pub fn of(lengths: &[SignedDuration]) -> EarlierGoodRuns {
+        let ends = lengths.iter().min().zip(lengths.iter().max());
+        EarlierGoodRuns {
+            count: lengths.len(),
+            took: ends.map(|(&shortest, &longest)| Took { shortest, longest }),
+        }
+    }
+
+    pub fn in_words(&self) -> String {
+        match (self.took, self.count) {
+            (None, _) => String::from("its command has no earlier good run"),
+            (Some(took), 1) => format!("its one earlier good run took {}", took.in_words()),
+            (Some(took), count) => {
+                format!("its last {count} good runs took {}", took.in_words())
+            }
+        }
+    }
+
+    pub fn in_brief(&self) -> String {
+        match self.took {
+            None => String::from("none"),
+            Some(took) => format!("{} took {}", self.count, took.in_words()),
+        }
+    }
 }
 
 const LONGEST_COMMAND_READ: u32 = 4096;
@@ -62,6 +115,10 @@ pub fn latest_runs_naming(
 }
 
 impl Jobs<'_> {
+    pub fn earlier_good_runs(&self, job: &Job) -> Result<EarlierGoodRuns, Error> {
+        Ok(EarlierGoodRuns::of(&self.lengths_of_good_runs_before(job)?))
+    }
+
     pub fn counted_at(&self, command: &[String]) -> Result<Option<CountedAt>, Error> {
         let earlier = earlier_runs(self.store.sql()?, command)?;
         Ok(earlier.peak.map(|peak| CountedAt {

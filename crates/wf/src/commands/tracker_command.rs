@@ -1,4 +1,5 @@
 mod add;
+mod ask_holder;
 mod call_off;
 mod claim;
 mod done;
@@ -32,14 +33,15 @@ use std::process::ExitCode;
 
 use super::Call;
 use crate::cli::{
-    AddArgs, AnswerArgs, ClaimArgs, DoneArgs, DropArgs, EditArgs, EscalateArgs, ExemptArgs,
-    FinishArgs, LabelArgs, NeedArgs, NoteArgs, ParkArgs, PrioritizeArgs, RecallArgs, ReleaseArgs,
-    RenewArgs, RequeueArgs, ShowArgs, StepsArgs, TellArgs, TrackerCommand, UndoArgs, UnexemptArgs,
-    UnneedArgs, UnparkArgs, WaitArgs, WhenArgs, WithdrawArgs,
+    AddArgs, AnswerArgs, AskHolderArgs, ClaimArgs, DoneArgs, DropArgs, EditArgs, EscalateArgs,
+    ExemptArgs, FinishArgs, LabelArgs, NeedArgs, NoteArgs, ParkArgs, PrioritizeArgs, RecallArgs,
+    ReleaseArgs, RenewArgs, RequeueArgs, ShowArgs, StepsArgs, TellArgs, TrackerCommand, UndoArgs,
+    UnexemptArgs, UnneedArgs, UnparkArgs, WaitArgs, WhenArgs, WithdrawArgs,
 };
 use crate::like::Given;
 use add::add;
 pub(crate) use add::{Start, pin_start};
+use ask_holder::ask_holder;
 use claim::{claim, escalate, finish, release, renew};
 use done::done;
 use drop::drop_unit;
@@ -120,6 +122,7 @@ pub(super) fn execute_tracker(
         }
         TrackerCommand::Exempt(ExemptArgs { which, .. }) => exempt(which, call),
         TrackerCommand::Unexempt(UnexemptArgs { which, .. }) => unexempt(which, call),
+        TrackerCommand::AskHolder(AskHolderArgs { which }) => ask_holder(which, call),
         TrackerCommand::List(args) => list(args, call),
         TrackerCommand::Show(ShowArgs { id }) => show(call.unit(id)?, call),
         TrackerCommand::Steps(StepsArgs { id, attempt, all }) => {

@@ -6,10 +6,14 @@ use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    Check, CheckRun, Clock, Cx, FilesOfRun, OnTheseFiles, Reuse, RunAsk, RunCheck, Said, Verdict,
+    Check, CheckRun, Clock, Cx, FilesOfRun, OnTheseFiles, OwnerCheckRun, Reuse, RunAsk, RunCheck,
+    Said, Verdict,
 };
 use os::{End, How, Observed};
-use support::owner_session::{GATE, NOTES, OwnerSession, RUNNING, passed, reused, unit_judged};
+use support::owner_session::{
+    FAILURES_BEHIND_CODE_0, GATE, NOTES, OwnerSession, PANICS_OF_A_PASSING_TEST, RUNNING, passed,
+    reused, unit_judged,
+};
 use support::{Harness, SessionPlan, exited, git, run_check, starts_of};
 
 fn session_in<'a>(harness: &'a Harness, checkout: &Path, holder: &str) -> OwnerSession<'a> {
@@ -586,7 +590,12 @@ fn a_job_of_the_same_command_is_never_taken_for_the_checks_run() {
     let job = session
         .with_runner(|scope, runner, _, _| {
             scope
-                .start_job(runner, "gate as a job", SignedDuration::ZERO)
+                .start_job(
+                    runner,
+                    "gate as a job",
+                    SignedDuration::ZERO,
+                    &mut lane::Unanswered::new(),
+                )
                 .unwrap()
         })
         .job()
@@ -819,6 +828,24 @@ fn a_units_verdict_on_these_files_answers_a_session_that_ran_nothing() {
     assert_ne!(passed(&session.runs()).0, job);
 }
 
+#[test]
+fn a_passing_check_with_a_long_output_answers_in_under_1000_bytes_and_names_the_file() {
+    let harness = Harness::new();
+    harness.check_does(GATE, |spec| {
+        std::fs::write(&spec.output, "test holds ... ok\n".repeat(6_000)).unwrap();
+        vec![exited(0)]
+    });
+    let run = session(&harness).runs();
+    let words = run.in_words();
+    assert!(words.len() < 1000, "{}: {words}", words.len());
+    let output = &harness.os.starts()[0].output;
+    assert!(words.contains(output.to_str().unwrap()), "{words}");
+    let OwnerCheckRun::Ended(finished) = run else {
+        panic!("{run:?}");
+    };
+    assert_eq!(finished.output_tail.len(), 4000);
+}
+
 const FAILS_AND_GOES_ON: &str = "running 2 tests
 test holds ... ok
 test tests::adds_up ... FAILED
@@ -863,8 +890,38 @@ fn a_failed_check_is_answered_with_the_failure_however_much_was_printed_after_it
     assert!(answer.len() <= 4000, "{}", answer.len());
     let passed = owner_told_of(output.clone(), 0);
     assert!(passed.starts_with("the check gate passed."), "{passed}");
-    assert!(passed.ends_with(&output[output.len() - 4000..]), "{passed}");
+    assert!(
+        passed.contains("Its output shows 1 failure (the test results in it count 2 run), though it ended with code 0."),
+        "{passed}"
+    );
+    assert!(
+        passed.ends_with(&format!("\nThe output ends:\n{}", "and more\n".repeat(5))),
+        "{passed}"
+    );
     assert!(!passed.contains("tests::adds_up"), "{passed}");
+}
+
+#[test]
+fn a_passed_check_says_that_its_output_shows_a_failure_no_test_is_named_for() {
+    let more = "test result: ok. 1 passed; 0 failed; 0 ignored\n";
+    let counted = format!(
+        "test result: FAILED. 3 passed; 1 failed; 0 ignored\n{}",
+        more.repeat(200)
+    );
+    let words = owner_told_of(counted, 0);
+    assert!(
+        words.contains("Its output shows 1 failure (the test results in it count 204 run), though it ended with code 0."),
+        "{words}"
+    );
+    assert!(!words.contains("FAILED"), "{words}");
+    let more = "and more\n".repeat(600);
+    for (printed, said) in FAILURES_BEHIND_CODE_0 {
+        let words = owner_told_of(format!("{printed}{more}"), 0);
+        assert!(words.starts_with("the check gate passed."), "{words}");
+        assert!(words.contains(&format!(" {said} ")), "{words}");
+    }
+    let words = owner_told_of(format!("{}{more}", PANICS_OF_A_PASSING_TEST), 0);
+    assert!(!words.contains("shows"), "{words}");
 }
 
 #[test]

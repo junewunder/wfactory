@@ -1,5 +1,7 @@
 mod crashing_tool;
+mod fixed_check;
 mod fresh_reviewer;
+mod needs_installing;
 mod opened_tool;
 mod wrapped_tool;
 
@@ -104,6 +106,7 @@ fn main() -> ExitCode {
     let factory = opened_tool::register(factory);
     let factory = crashing_tool::register(factory);
     let factory = fresh_reviewer::register(factory);
+    let factory = fixed_check::register(factory);
     let factory = match std::env::var(MORE_GROUND_RULES_ENV) {
         Ok(rules) => factory.ground_rules(&rules),
         Err(_) => factory,
@@ -132,6 +135,7 @@ fn main() -> ExitCode {
         Some(_) => factory.tells_a_session_what_it_still_holds(),
         None => factory,
     };
+    let factory = needs_installing::register(factory);
     let factory = match std::env::var_os(PULLS_ENV) {
         Some(_) => pulls::register(factory),
         None => factory,

@@ -1,0 +1,3 @@
+What it gives: A session hears once, with its next tool call, that a job it started has ended, how, and which call shows the output.
+Worth it for: sessions that start a build with start_job and go on with something else.
+Shortest call: .tells_a_session_when_its_job_ended()

@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> asking
+    asking --> asked: commented
+    asking --> answered: holder_showed_life
+    asking --> let_go: draft_gone
+    asked --> answered: holder_showed_life
+    asked --> let_go: draft_gone
+    asked --> taken: took_over
+    answered --> [*]
+    let_go --> [*]
+    taken --> [*]

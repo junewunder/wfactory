@@ -7,7 +7,7 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use lane::{
-    CheckRunner, Clock, Judged, OwnerCheckRun, OwnerChecks, OwnerScope, RunAsk, SharedRun,
+    CheckRunner, Clock, HoldsBy, Judged, OwnerCheckRun, OwnerChecks, OwnerScope, RunAsk, SharedRun,
     StoppedOrLeft, Unanswered,
 };
 use serde::Serialize;
@@ -93,7 +93,8 @@ impl Factory {
             prepare: self.prepare,
             max_attempts: settings.max_attempts,
         };
-        let scope = OwnerScope::new(checkout.clone(), Vec::new(), None)
+        let scope = OwnerScope::new(checkout.clone(), self.owner_jobs.clone(), None)
+            .where_no_job_is_started()
             .with_checks(self.owner_checks.clone());
         let run = run_to_its_end(&scope, &mut runner, args, out)?;
         let signal = clock.heard().filter(|_| {
@@ -243,6 +244,8 @@ struct Answered {
     job: Option<JobId>,
     exit_code: u8,
     in_words: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holds_by: Option<HoldsBy>,
 }
 
 impl Answered {
@@ -270,7 +273,9 @@ impl Answered {
                     "the check {check} gave no verdict and did not run: no room within {PATIENCE:#}: {no_room}"
                 ),
             ),
-            OwnerCheckRun::Running { .. } => (NO_VERDICT_EXIT, run.in_words()),
+            OwnerCheckRun::Running { .. } | OwnerCheckRun::NotReady { .. } => {
+                (NO_VERDICT_EXIT, run.in_words())
+            }
         };
         Answered {
             check: check.to_owned(),
@@ -278,6 +283,10 @@ impl Answered {
             job: run.job(),
             exit_code,
             in_words,
+            holds_by: match run {
+                OwnerCheckRun::AlreadyPassed { earlier, .. } => Some(earlier.holds_by),
+                _ => None,
+            },
         }
     }
 }
@@ -291,10 +300,34 @@ impl Render for Answered {
 #[cfg(test)]
 mod tests {
     use jobs::JobId;
-    use lane::StoppedOrLeft;
+    use lane::{EarlierRun, HoldsBy, OwnerCheckRun, StoppedOrLeft};
 
-    use super::CalledOff;
+    use super::{Answered, CalledOff};
     use crate::output::Render;
+
+    #[test]
+    fn json_says_by_which_files_an_earlier_pass_holds() {
+        for (holds_by, said) in [
+            (HoldsBy::ExactFiles, "exact_files"),
+            (HoldsBy::PackageFiles, "package_files"),
+        ] {
+            let run = OwnerCheckRun::AlreadyPassed {
+                check: String::from("tests:b"),
+                target: None,
+                by_the_whole: false,
+                earlier: EarlierRun {
+                    unit: None,
+                    job: JobId(1),
+                    at: jiff::Timestamp::UNIX_EPOCH,
+                    output: "/out".into(),
+                    holds_by,
+                },
+            };
+            let answered = serde_json::to_value(Answered::of("tests:b", &run)).unwrap();
+            assert_eq!(answered["verdict"], "already_passed");
+            assert_eq!(answered["holds_by"], said);
+        }
+    }
 
     #[test]
     fn a_check_called_off_says_its_job_goes_on_only_when_it_was_left_to_another_session() {

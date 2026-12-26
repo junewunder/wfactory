@@ -595,6 +595,7 @@ fn an_empty_input_is_a_check_and_a_check_run_again_unchanged_is_a_guide() {
             attempt: 1,
             tree: String::from("a"),
             took_ms: None,
+            launched_at_ms: 0,
         })
         .collect();
     let again = Fix::of_check_reruns(&calls, 3).unwrap();

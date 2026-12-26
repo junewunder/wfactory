@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, load_job};
 use os::Os;
@@ -6,6 +8,7 @@ use store::Store;
 use tracker::{CheckVerdict, OnTree, Tracker, UnitId, VerdictRun};
 
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
+use crate::each_package::PackageFiles;
 use crate::files_here::{a_commit_can_hold, any_checkout_of, git_tree_of, hold_submodules};
 use crate::git::Git;
 use crate::since_pass::stack_gate_runs;
@@ -67,6 +70,30 @@ pub(crate) enum OnFiles<'a> {
     Here(&'a str),
 }
 
+impl<'a> OnFiles<'a> {
+    pub(crate) fn as_kept(self) -> &'a str {
+        match self {
+            OnFiles::Commit(files) | OnFiles::Here(files) => files,
+        }
+    }
+
+    pub(crate) fn may_be_those_of_a_run_on(self, ran_on: &str) -> bool {
+        match self {
+            OnFiles::Commit(tree) => git_tree_of(ran_on) == tree,
+            OnFiles::Here(files) => {
+                ran_on == files || (!hold_submodules(ran_on) && ran_on == git_tree_of(files))
+            }
+        }
+    }
+
+    fn any_checkout(self) -> Option<String> {
+        match self {
+            OnFiles::Commit(tree) => Some(any_checkout_of(tree)),
+            OnFiles::Here(_) => None,
+        }
+    }
+}
+
 pub(crate) struct Verdict {
     pub(crate) passed: bool,
     by: RanBy,
@@ -84,6 +111,22 @@ impl VerdictsOnFiles {
         let mut verdicts = step_verdicts(store, check, files)?;
         verdicts.extend(session_verdicts(store, check, files)?);
         Ok(VerdictsOnFiles(verdicts))
+    }
+
+    pub(crate) fn of_package_files_and_for_no_gate(
+        store: &Store,
+        check: &RunCheck,
+        package_files: OnFiles<'_>,
+    ) -> Result<VerdictsOnFiles, Error> {
+        let rows = session_rows(
+            store,
+            check,
+            package_files,
+            "SELECT job, NULL, verdict IS 'pass' AND ended_on IS started_on, time_limit_ms, memory_max
+             FROM owner_check_run
+             WHERE check_name = ?1 AND command = ?2 AND (package_files = ?3 OR package_files GLOB ?4)",
+        )?;
+        Ok(VerdictsOnFiles(ended_verdicts(store, check, rows)?))
     }
 
     pub(crate) fn last_failed_at(&self) -> Option<Timestamp> {
@@ -149,6 +192,55 @@ pub(crate) fn already_passed(
         .latest()
         .filter(|latest| latest.passed)
         .map(|latest| latest.run))
+}
+
+pub(crate) fn failed_elsewhere_on_package_files(
+    store: &mut Store,
+    check: &RunCheck,
+    package: PackageFiles<'_>,
+    since: Timestamp,
+) -> Result<bool, Error> {
+    let mut ran_on = BTreeSet::new();
+    let sessions: Vec<(i64, String)> = store
+        .sql()?
+        .prepare(
+            "SELECT run.job, run.started_on FROM (
+               SELECT job, started_on, check_name, command FROM session_check_tree
+               WHERE passed_on IS NULL
+               UNION ALL
+               SELECT job, started_on, check_name, command FROM owner_check_run
+               WHERE package_files IS NULL AND started_on IS NOT NULL
+             ) AS run JOIN job ON job.id = run.job
+             WHERE run.check_name = ?1 AND run.command = ?2 AND job.ended_at >= ?3",
+        )?
+        .query_map(
+            params![
+                check.name,
+                serde_json::to_string(&check.command)?,
+                since.as_millisecond()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    for (job, files) in sessions {
+        let job = load_job(store.sql()?, JobId(job))?;
+        if let Some((_, Judged::Fail { .. }, _)) = check_ended_as(store, check, &job)? {
+            ran_on.insert(files);
+        }
+    }
+    let of_units = Tracker::new(store).runs_on_trees(&check.name, &check.command)?;
+    ran_on.extend(
+        of_units
+            .into_iter()
+            .filter(|run| run.verdict == Some(CheckVerdict::Fail) && run.at >= since)
+            .map(|run| run.files.unwrap_or(run.tree)),
+    );
+    for files in ran_on {
+        if package.may_be_those_in(check, &files)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub struct StackChecks<'a> {
@@ -320,23 +412,37 @@ fn session_verdicts(
     check: &RunCheck,
     files: OnFiles<'_>,
 ) -> Result<Vec<Verdict>, Error> {
-    let (files, any_checkout) = match files {
-        OnFiles::Commit(tree) => (tree, Some(any_checkout_of(tree))),
-        OnFiles::Here(files) => (files, None),
-    };
-    let rows: Vec<SessionRow> = store
-        .sql()?
-        .prepare(
-            "SELECT job, unit, passed_on IS NOT NULL, time_limit_ms, memory_max
+    let rows = session_rows(
+        store,
+        check,
+        files,
+        "SELECT job, unit, passed_on IS NOT NULL, time_limit_ms, memory_max
              FROM session_check_tree
              WHERE check_name = ?1 AND command = ?2 AND (started_on = ?3 OR started_on GLOB ?4)
              UNION ALL
              SELECT job, NULL, verdict IS 'pass' AND ended_on IS started_on, time_limit_ms, memory_max
              FROM owner_check_run
              WHERE check_name = ?1 AND command = ?2 AND (started_on = ?3 OR started_on GLOB ?4)",
-        )?
+    )?;
+    ended_verdicts(store, check, rows)
+}
+
+fn session_rows(
+    store: &Store,
+    check: &RunCheck,
+    files: OnFiles<'_>,
+    asked: &str,
+) -> Result<Vec<SessionRow>, Error> {
+    Ok(store
+        .sql()?
+        .prepare(asked)?
         .query_map(
-            params![check.name, serde_json::to_string(&check.command)?, files, any_checkout],
+            params![
+                check.name,
+                serde_json::to_string(&check.command)?,
+                files.as_kept(),
+                files.any_checkout()
+            ],
             |row| {
                 Ok(SessionRow {
                     job: JobId(row.get(0)?),
@@ -349,7 +455,14 @@ fn session_verdicts(
                 })
             },
         )?
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, _>>()?)
+}
+
+fn ended_verdicts(
+    store: &Store,
+    check: &RunCheck,
+    rows: Vec<SessionRow>,
+) -> Result<Vec<Verdict>, Error> {
     let mut verdicts = Vec::new();
     for row in rows {
         let job = load_job(store.sql()?, row.job)?;

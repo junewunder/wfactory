@@ -1,7 +1,7 @@
 use crate::arguments::{self, Arguments, Positional, Takes, row_for};
 use crate::names;
 use crate::paths;
-use crate::shell::{self, Ran};
+use crate::shell;
 use crate::sources::Runner;
 use crate::tools::{self, Meaning};
 use crate::wrappers::{self, Wrapped, is_assignment};
@@ -108,8 +108,23 @@ pub trait Known {
     fn takes_arguments(&self, call: &Call) -> bool;
 }
 
+#[derive(Debug)]
+pub struct Ran {
+    pub words: Vec<String>,
+    pub around: Vec<String>,
+    pub directory: Option<String>,
+    pub calls: Vec<Call>,
+    pub has_more: bool,
+    pub kinds: Vec<Kind>,
+    pub only_installs: bool,
+    pub is_unknown: bool,
+    pub fails_the_text: bool,
+    pub asserts: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Reading {
+    pub ran: Vec<Ran>,
     pub kinds: Vec<(Kind, String)>,
     pub acts: Vec<(Does, String)>,
     pub calls: Vec<Call>,
@@ -118,14 +133,26 @@ pub struct Reading {
 }
 
 pub fn read(texts: &[String], directory: Option<&str>, known: &dyn Known) -> Reading {
-    let mut reader = Reader {
-        known,
-        reading: Reading::default(),
-        is_a_dry_run: false,
-    };
+    read_with(&[], texts, directory, known)
+}
+
+pub fn read_with(
+    settings: &[String],
+    texts: &[String],
+    directory: Option<&str>,
+    known: &dyn Known,
+) -> Reading {
+    let mut reader = Reader::of(known);
     for text in texts {
+        reader.around = settings.to_vec();
         reader.text(text, directory, 0);
     }
+    reader.reading
+}
+
+pub fn read_words(words: &[String], directory: Option<&str>, known: &dyn Known) -> Reading {
+    let mut reader = Reader::of(known);
+    reader.command(words, directory, 0);
     reader.reading
 }
 
@@ -148,11 +175,7 @@ pub fn kind_of_check_run_by(words: &[String]) -> Option<Kind> {
     if only_tells {
         return None;
     }
-    let mut reader = Reader {
-        known: &WhateverSaysItChecks,
-        reading: Reading::default(),
-        is_a_dry_run: false,
-    };
+    let mut reader = Reader::of(&WhateverSaysItChecks);
     reader.command(words, Some(paths::TOP), 0);
     let Reading {
         kinds, acts, calls, ..
@@ -174,6 +197,206 @@ struct Reader<'a> {
     known: &'a dyn Known,
     reading: Reading,
     is_a_dry_run: bool,
+    fails_the_text: bool,
+    asserts: bool,
+    around: Vec<String>,
+}
+
+const MAY_PICK_SOME: &[char] = &['*', '[', '{', '!', '^'];
+const EXPORT: &str = "export";
+const NEGATED: &str = "!";
+
+struct OwnWords {
+    place_a_call: &'static [&'static str],
+    pick_packages: &'static [&'static str],
+    count_jobs: &'static [&'static str],
+    say_nothing_more: &'static [&'static str],
+    name_a_package: &'static [&'static str],
+    are_read_after_a_name: bool,
+}
+
+const OF_ANY_OTHER: OwnWords = OwnWords {
+    place_a_call: &[],
+    pick_packages: &[],
+    count_jobs: &[],
+    say_nothing_more: &[],
+    name_a_package: &[],
+    are_read_after_a_name: false,
+};
+const OF_NPM: OwnWords = OwnWords {
+    place_a_call: &["-C", "--prefix"],
+    pick_packages: &["--workspace", "-w"],
+    say_nothing_more: &[
+        "run",
+        "run-script",
+        "t",
+        "tst",
+        "--workspaces",
+        "-ws",
+        "-s",
+        "--silent",
+        "--if-present",
+    ],
+    are_read_after_a_name: true,
+    ..OF_ANY_OTHER
+};
+const OF_ANOTHER_PACKAGE_MANAGER: OwnWords = OwnWords {
+    place_a_call: &["-C", "--dir", "--prefix", "--cwd"],
+    pick_packages: &["--filter", "-F"],
+    say_nothing_more: &[
+        "run",
+        "run-script",
+        "t",
+        "tst",
+        "-r",
+        "--recursive",
+        "-w",
+        "--workspace-root",
+        "-s",
+        "--silent",
+        "--if-present",
+    ],
+    ..OF_ANY_OTHER
+};
+const OF_YARN: OwnWords = OwnWords {
+    name_a_package: &["workspace"],
+    ..OF_ANOTHER_PACKAGE_MANAGER
+};
+const OF_MAKE: OwnWords = OwnWords {
+    place_a_call: &["-C", "--directory", "-f", "--file", "--makefile"],
+    count_jobs: &["-j", "--jobs"],
+    say_nothing_more: &["-s", "--silent", "--quiet", "--no-print-directory"],
+    are_read_after_a_name: true,
+    ..OF_ANY_OTHER
+};
+const OF_JUST: OwnWords = OwnWords {
+    place_a_call: &["-f", "--justfile", "-d", "--working-directory"],
+    ..OF_ANY_OTHER
+};
+const OF_TURBO: OwnWords = OwnWords {
+    place_a_call: &["--cwd"],
+    pick_packages: &["--filter", "-F"],
+    say_nothing_more: &["run"],
+    are_read_after_a_name: true,
+    ..OF_ANY_OTHER
+};
+const OF_LERNA: OwnWords = OwnWords {
+    say_nothing_more: &["run"],
+    ..OF_ANY_OTHER
+};
+
+impl OwnWords {
+    fn of(program: &str) -> &'static OwnWords {
+        match program {
+            "npm" => &OF_NPM,
+            "pnpm" | "bun" => &OF_ANOTHER_PACKAGE_MANAGER,
+            "yarn" => &OF_YARN,
+            "make" | "gmake" => &OF_MAKE,
+            "just" => &OF_JUST,
+            "turbo" => &OF_TURBO,
+            "lerna" => &OF_LERNA,
+            _ => &OF_ANY_OTHER,
+        }
+    }
+}
+
+const SAY_NOTHING_MORE_AROUND: &[&str] = &[
+    "npx",
+    "bunx",
+    "uvx",
+    "exec",
+    "command",
+    "time",
+    "uv",
+    "run",
+    "tool",
+    "poetry",
+    "pdm",
+    "pipenv",
+    "rye",
+    "bundle",
+    "go",
+    "then",
+    "do",
+    "else",
+    "if",
+    "elif",
+    "while",
+    "until",
+    "{",
+    NEGATED,
+    "env",
+    "cross-env",
+    "--",
+    "-y",
+    "--yes",
+];
+
+fn is_a_number(word: &str) -> bool {
+    !word.is_empty() && word.chars().all(|c| c.is_ascii_digit())
+}
+
+fn has_more_than_the_names(
+    program: &str,
+    rest: &[String],
+    calls: &[Call],
+    known: &dyn Known,
+) -> bool {
+    let own = OwnWords::of(program);
+    let has = |words: &[&str], word: &str| words.contains(&word);
+    let mut has_named = false;
+    let mut takes_the_rest = false;
+    let mut at = 0;
+    while let Some(word) = rest.get(at) {
+        at += 1;
+        if word == "--" {
+            return at < rest.len();
+        }
+        let named = calls
+            .iter()
+            .find(|call| call.name.as_deref() == Some(word.as_str()));
+        if let Some(call) = named.filter(|_| !takes_the_rest) {
+            let takes_one_name = !matches!(program, "make" | "gmake" | "just" | "turbo");
+            has_named = true;
+            takes_the_rest = takes_one_name || known.takes_arguments(call);
+            continue;
+        }
+        if has_named && !(own.are_read_after_a_name && word.starts_with('-')) {
+            return true;
+        }
+        let (flag, joined) = match word.split_once('=') {
+            Some((flag, value)) if flag.starts_with('-') => (flag, Some(value)),
+            _ => (word.as_str(), None),
+        };
+        let next = rest.get(at).map(String::as_str);
+        if has(own.pick_packages, flag) {
+            at += usize::from(joined.is_none());
+            let picked = joined.or(next);
+            if picked.is_some_and(|value| value.contains(MAY_PICK_SOME) || value.contains("...")) {
+                return true;
+            }
+        } else if has(own.place_a_call, flag) || has(own.name_a_package, flag) {
+            at += usize::from(joined.is_none());
+        } else if has(own.count_jobs, flag) {
+            at += usize::from(joined.is_none() && next.is_some_and(is_a_number));
+        } else {
+            let counts_jobs = own
+                .count_jobs
+                .iter()
+                .any(|flag| word.strip_prefix(flag).is_some_and(is_a_number));
+            if !counts_jobs && !has(own.say_nothing_more, word) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn settings_first(around: &mut [String]) {
+    around.sort_by_key(|word| {
+        let is_a_setting = is_assignment(word);
+        (!is_a_setting, is_a_setting.then(|| word.clone()))
+    });
 }
 
 fn options_to_only_parse(program: &str) -> &'static [&'static str] {
@@ -275,14 +498,70 @@ fn act_in(program: &str, rest: &[String]) -> Option<(Does, String)> {
     None
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn of(known: &'a dyn Known) -> Reader<'a> {
+        Reader {
+            known,
+            reading: Reading::default(),
+            is_a_dry_run: false,
+            fails_the_text: true,
+            asserts: false,
+            around: Vec::new(),
+        }
+    }
+
     fn text(&mut self, text: &str, directory: Option<&str>, depth: usize) {
         if depth > DEEPEST {
             self.reading.ran_unknown = true;
+            self.reading.ran.push(Ran {
+                words: vec![text.to_owned()],
+                around: Vec::new(),
+                directory: None,
+                calls: Vec::new(),
+                has_more: true,
+                kinds: Vec::new(),
+                only_installs: false,
+                is_unknown: true,
+                fails_the_text: false,
+                asserts: false,
+            });
             return;
         }
-        for Ran { words, directory } in shell::commands(text, directory) {
-            self.command(&words, directory.as_deref(), depth);
+        let fails_the_text = self.fails_the_text;
+        let asserts = self.asserts;
+        let around = self.around.len();
+        for ran in shell::commands(text, directory) {
+            self.fails_the_text = fails_the_text && ran.fails_the_text;
+            self.asserts = ran.asserts;
+            let settings = self.around.len();
+            if ran.fails_when_it_passes {
+                self.around.push(NEGATED.to_owned());
+            }
+            self.command(&ran.words, ran.directory.as_deref(), depth);
+            self.around.truncate(settings);
+            self.exports(&ran.words);
+        }
+        self.around.truncate(around);
+        self.fails_the_text = fails_the_text;
+        self.asserts = asserts;
+    }
+
+    fn exports(&mut self, words: &[String]) {
+        let Some(at) = words.iter().position(|word| word == EXPORT) else {
+            return;
+        };
+        let is_the_command = words[..at]
+            .iter()
+            .all(|word| SAY_NOTHING_MORE_AROUND.contains(&word.as_str()));
+        if is_the_command {
+            let named = words[at + 1..].iter().filter(|word| !word.starts_with('-'));
+            self.around.extend(named.map(|word| {
+                if is_assignment(word) {
+                    word.clone()
+                } else {
+                    format!("{word}=${word}")
+                }
+            }));
         }
     }
 
@@ -293,22 +572,70 @@ impl Reader<'_> {
         }
     }
 
-    fn command(&mut self, words: &[String], directory: Option<&str>, depth: usize) {
-        let words = match wrappers::unwrapped(words) {
-            Wrapped::Text(text) => return self.text(&text, directory, depth + 1),
+    fn command(&mut self, given: &[String], directory: Option<&str>, depth: usize) {
+        let words = match wrappers::unwrapped(given) {
+            Wrapped::Text(text) => {
+                let settings = self.around.len();
+                let given = given.iter().filter(|word| is_assignment(word)).cloned();
+                self.around.extend(given);
+                self.text(&text, directory, depth + 1);
+                self.around.truncate(settings);
+                return;
+            }
             Wrapped::Command(words) => words,
         };
         let Some((first, rest)) = words.split_first() else {
             return;
         };
-        let is_a_dry_run = is_a_dry_run(unversioned(paths::file_name(first)), rest);
+        let settings = self.around.len();
+        self.around.extend(
+            given[..given.len() - words.len()]
+                .iter()
+                .filter(|word| !SAY_NOTHING_MORE_AROUND.contains(&word.as_str()))
+                .cloned(),
+        );
+        let program = unversioned(paths::file_name(first));
+        let is_a_dry_run = is_a_dry_run(program, rest);
         let around = std::mem::replace(&mut self.is_a_dry_run, is_a_dry_run);
-        let ran_unknown = self.reading.ran_unknown;
+        let ran_unknown = std::mem::take(&mut self.reading.ran_unknown);
+        let before = (
+            self.reading.ran.len(),
+            self.reading.calls.len(),
+            self.reading.kinds.len(),
+            self.reading.acts.len(),
+        );
         self.program(first, rest, directory, depth);
+        let (ran, calls, kinds, acts) = before;
+        if self.reading.ran.len() == ran {
+            let calls = self.reading.calls[calls..].to_vec();
+            let acts = &self.reading.acts[acts..];
+            let mut around = self.around.clone();
+            settings_first(&mut around);
+            self.reading.ran.push(Ran {
+                words: words.to_vec(),
+                around,
+                directory: directory.map(str::to_owned),
+                has_more: is_a_dry_run
+                    || has_more_than_the_names(program, rest, &calls, self.known),
+                kinds: self.reading.kinds[kinds..]
+                    .iter()
+                    .map(|(kind, _)| *kind)
+                    .collect(),
+                only_installs: calls.is_empty()
+                    && !acts.is_empty()
+                    && acts.iter().all(|(does, _)| *does == Does::Installs),
+                is_unknown: self.reading.ran_unknown,
+                calls,
+                fails_the_text: self.fails_the_text,
+                asserts: self.asserts,
+            });
+        }
+        self.around.truncate(settings);
         if is_a_dry_run {
             self.reading.ran_known = true;
-            self.reading.ran_unknown = ran_unknown;
+            self.reading.ran_unknown = false;
         }
+        self.reading.ran_unknown |= ran_unknown;
         self.is_a_dry_run = around;
     }
 
@@ -358,7 +685,10 @@ impl Reader<'_> {
     fn shell(&mut self, shell: &str, rest: &[String], directory: Option<&str>, depth: usize) {
         let (options, after) = arguments::leading(rest, Takes::by(shell));
         match after.split_first() {
-            Some((text, _)) if options.has(&["-c"]) => self.text(text, directory, depth + 1),
+            Some((text, _)) if options.has(&["-c"]) => {
+                let text = shell::exiting_on_error(text, options.has(&["-e"]));
+                self.text(&text, directory, depth + 1);
+            }
             _ if options.has(options_to_only_parse(shell)) => self.reading.ran_known = true,
             Some((file, given)) => self.file(file, given),
             None => self.reading.ran_unknown = true,

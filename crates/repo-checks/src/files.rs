@@ -74,6 +74,10 @@ impl Files {
         self.names.contains(name)
     }
 
+    pub fn is_there(&self, name: &str) -> bool {
+        self.has(name) || self.top.join(name).exists()
+    }
+
     pub fn text(&self, name: &str) -> Result<Option<String>, String> {
         let path = self.top.join(name);
         match path.symlink_metadata() {

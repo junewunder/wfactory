@@ -1,7 +1,8 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use super::{Contents, Declared, Place, expanded};
+use super::{Contents, Declared, Place, expanded, without_its_marks};
 use crate::shell;
 
 const OPENS_A_CONDITION: &[&str] = &["ifeq", "ifneq", "ifdef", "ifndef"];
@@ -20,12 +21,19 @@ struct Line {
 struct Rule {
     targets: String,
     prerequisites: String,
-    recipe: Vec<String>,
+    recipe: Vec<Recipe>,
+    may_be_skipped: bool,
+}
+
+struct Recipe {
+    line: String,
+    may_be_skipped: bool,
 }
 
 #[derive(Default)]
 struct Makefile {
     variables: BTreeMap<String, String>,
+    set_on_a_condition: BTreeSet<String>,
     rules: Vec<Rule>,
     included: Vec<(usize, String)>,
 }
@@ -69,6 +77,17 @@ fn outside_references(text: &str, wanted: &[char]) -> Option<usize> {
         before = Some(c);
     }
     None
+}
+
+fn words_outside_references(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut rest = text.trim_start();
+    while !rest.is_empty() {
+        let end = outside_references(rest, &[' ', '\t', '\n']).unwrap_or(rest.len());
+        words.push(rest[..end].to_owned());
+        rest = rest[end..].trim_start();
+    }
+    words
 }
 
 fn without_comment(text: &str) -> &str {
@@ -160,6 +179,21 @@ impl Makefile {
         expanded(text, |name| self.value_of(name), next_reference)
     }
 
+    fn expand_and_tell(&self, text: &str, target: &str) -> (String, bool) {
+        let is_set_on_a_condition = Cell::new(false);
+        let value_of = |name: &str| {
+            if name == "@" && !target.is_empty() {
+                return Some(target);
+            }
+            if self.set_on_a_condition.contains(name) {
+                is_set_on_a_condition.set(true);
+            }
+            self.value_of(name)
+        };
+        let expanded = expanded(text, value_of, next_reference);
+        (expanded, is_set_on_a_condition.get())
+    }
+
     fn default_goal(&self) -> Option<String> {
         let named = self.expand(self.value_of(DEFAULT_GOAL).unwrap_or_default());
         if !named.trim().is_empty() {
@@ -188,7 +222,10 @@ impl Makefile {
         while let Some(line) = lines.next() {
             if in_a_rule && let Some(command) = line.text.strip_prefix(recipe_prefix) {
                 if let Some(rule) = file.rules.last_mut() {
-                    rule.recipe.push(command.to_owned());
+                    rule.recipe.push(Recipe {
+                        line: command.to_owned(),
+                        may_be_skipped: !conditions.is_empty(),
+                    });
                 }
                 continue;
             }
@@ -233,6 +270,9 @@ impl Makefile {
             }
             if first == "define" {
                 let name = rest.trim_end_matches(['=', ':', '?', '+', '!', ' ']);
+                if !conditions.is_empty() {
+                    file.set_on_a_condition.insert(name.trim().to_owned());
+                }
                 file.variables
                     .insert(name.trim().to_owned(), defined(&mut lines, line.number)?);
                 continue;
@@ -257,9 +297,15 @@ impl Makefile {
                     name,
                     operator,
                     value,
-                } => file.assign(name, operator, value),
+                } => {
+                    if !conditions.is_empty() {
+                        file.set_on_a_condition.insert(name.to_owned());
+                    }
+                    file.assign(name, operator, value);
+                }
                 Says::Rule { targets, rest } => {
-                    file.rules.extend(rule(targets, rest));
+                    file.rules
+                        .extend(rule(targets, rest, !conditions.is_empty()));
                     in_a_rule = true;
                 }
                 Says::Neither if text.starts_with('$') => {}
@@ -295,7 +341,7 @@ fn defined(lines: &mut impl Iterator<Item = Line>, from: usize) -> Result<String
     Err(format!("line {from}: this define has no endef"))
 }
 
-fn rule(targets: &str, rest: &str) -> Option<Rule> {
+fn rule(targets: &str, rest: &str, may_be_skipped: bool) -> Option<Rule> {
     let (before, inline) = match outside_references(rest, &[';']) {
         Some(at) => (&rest[..at], Some(rest[at + 1..].to_owned())),
         None => (rest, None),
@@ -308,7 +354,14 @@ fn rule(targets: &str, rest: &str) -> Option<Rule> {
     Some(Rule {
         targets: targets.to_owned(),
         prerequisites: prerequisites.replace('|', " "),
-        recipe: inline.into_iter().collect(),
+        recipe: inline
+            .into_iter()
+            .map(|line| Recipe {
+                line,
+                may_be_skipped,
+            })
+            .collect(),
+        may_be_skipped,
     })
 }
 
@@ -318,11 +371,9 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
     let mut declared: Vec<Declared> = Vec::new();
     for rule in &file.rules {
         let targets = file.expand(&rule.targets);
-        let prerequisites: Vec<String> = file
-            .expand(&rule.prerequisites)
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
+        let (prerequisites, is_set_on_a_condition) = file.expand_and_tell(&rule.prerequisites, "");
+        let prerequisites = words_outside_references(&prerequisites);
+        let may_skip_the_prerequisites = rule.may_be_skipped || is_set_on_a_condition;
         for target in targets.split_whitespace() {
             if target == ".PHONY" {
                 phony.extend(prerequisites.iter().cloned());
@@ -342,27 +393,40 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
                     });
                     declared.len() - 1
                 });
-            let value_of = |name: &str| {
-                if name == "@" {
-                    Some(target)
-                } else {
-                    file.value_of(name)
-                }
-            };
-            declared[at].calls.extend(prerequisites.iter().cloned());
-            declared[at]
-                .runs
-                .extend(rule.recipe.iter().flat_map(|line| {
-                    by_their_names(&expanded(line, value_of, next_reference))
-                        .replace("$$", "$")
-                        .lines()
-                        .map(|line| {
-                            line.trim_start_matches(['@', '-', '+', ' ', '\t'])
-                                .to_owned()
-                        })
-                        .collect::<Vec<_>>()
-                }));
+            declared[at].adds(
+                Vec::new(),
+                prerequisites.clone(),
+                may_skip_the_prerequisites,
+            );
+            for recipe in &rule.recipe {
+                let (line, is_set_on_a_condition) = file.expand_and_tell(&recipe.line, target);
+                let runs = by_their_names(&line)
+                    .replace("$$", "$")
+                    .lines()
+                    .map(|line| without_its_marks(line, &['@', '-', '+', ' ', '\t']))
+                    .collect();
+                let may_be_skipped = recipe.may_be_skipped || is_set_on_a_condition;
+                declared[at].adds(runs, Vec::new(), may_be_skipped);
+            }
         }
+    }
+    let patterns: Vec<String> = file
+        .rules
+        .iter()
+        .flat_map(|rule| words_outside_references(&file.expand(&rule.targets)))
+        .filter(|target| target.contains('%'))
+        .collect();
+    for target in &mut declared {
+        let is_made_by = |pattern: &String| {
+            pattern.split_once('%').is_some_and(|(before, after)| {
+                target.name.len() > before.len() + after.len()
+                    && target.name.starts_with(before)
+                    && target.name.ends_with(after)
+            })
+        };
+        target.is_made_by_a_pattern = target.runs.is_empty()
+            && !phony.contains(&target.name)
+            && patterns.iter().any(is_made_by);
     }
     let default_goal = file.default_goal();
     for target in &mut declared {

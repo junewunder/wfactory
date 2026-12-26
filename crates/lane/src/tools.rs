@@ -21,6 +21,7 @@ use crate::entries::take_entries;
 use crate::files_here::{a_commit_can_hold, files_as_they_stand};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::git::Git;
+use crate::how_it_goes::{HowItGoes, LastLook};
 use crate::keyed::{
     Keyed, KeyedPlace, Unreplaced, Walls, checkouts_of, remove_place_tree, sandbox_of, writes_into,
 };
@@ -30,7 +31,7 @@ use crate::session_build::Ready;
 use crate::session_time::CheckCall;
 use crate::submit::Submitter;
 use crate::unsteady::unsteady_among;
-use crate::what_failed::what_failed;
+use crate::what_failed::shown_to_a_session;
 use crate::work::CheckRunTag;
 use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, Repo, work_tree};
 
@@ -49,6 +50,7 @@ pub const FAILED_BEFORE_TOOL: &str = "failed_before";
 pub const VERIFIED_TOOL: &str = "verified";
 pub const REVIEW_TOOL: &str = "ask_review";
 pub const HAND_OVER_TOOL: &str = "hand_over";
+pub const DEV_SERVER_TOOL: &str = "dev_server";
 pub const SESSION_ACTOR: &str = "session";
 pub const DEFAULT_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(540);
 pub const MAX_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(1200);
@@ -261,23 +263,25 @@ impl CheckRunner<'_> {
         Jobs::new(self.store, self.os).with_policy(policy)
     }
 
-    pub(crate) fn launch_within(
+    pub(crate) fn launch_within<'p>(
         &mut self,
         request: &Request,
-        budget: Budget,
+        patience: impl Into<Patience<'p>>,
         still_wanted: impl Fn(&Store) -> Result<(), Error>,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
-        let launched = self.launch_holding(request, budget, |runner| still_wanted(runner.store))?;
+        let launched =
+            self.launch_holding(request, patience, |runner| still_wanted(runner.store))?;
         Ok(launched.map(|(job, ())| job))
     }
 
-    pub(crate) fn launch_holding<Held>(
+    pub(crate) fn launch_holding<'p, Held>(
         &mut self,
         request: &Request,
-        budget: Budget,
+        patience: impl Into<Patience<'p>>,
         mut ready: impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
     ) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
-        if budget.of.is_zero() {
+        let Patience { budget, later } = patience.into();
+        if budget.of.is_zero() && later.is_none() {
             let held = ready(self)?;
             let now = self.clock.now();
             return match self.admitting().launch(request, SESSION_ACTOR, now) {
@@ -288,7 +292,10 @@ impl CheckRunner<'_> {
                 Err(other) => Err(other.into()),
             };
         }
-        let mut wait = WaitForRoom::new();
+        let mut wait = match later {
+            Some(later) => WaitForRoom::unless(later.withdrawn),
+            None => WaitForRoom::new(),
+        };
         loop {
             let held = match ready(self) {
                 Ok(held) => held,
@@ -313,12 +320,16 @@ impl CheckRunner<'_> {
                         return Ok(Err(no_room));
                     }
                     drop(held);
+                    if let Some(later) = later {
+                        (later.hears_no_room)(&no_room);
+                    }
                     let left = budget.left(self.clock);
                     if left.is_zero() {
-                        wait.leave_until_its_caller_asks_again(
-                            &no_room_within(budget.of),
-                            self.clock.now(),
-                        );
+                        let (why, now) = (no_room_within(budget.of), self.clock.now());
+                        match later {
+                            Some(_) => wait.leave(&why, now),
+                            None => wait.leave_until_its_caller_asks_again(&why, now),
+                        }
                         return Ok(Err(no_room));
                     }
                     let poll = wait.asks_again_in(self.room_poll.min(MAX_ROOM_POLL));
@@ -340,12 +351,64 @@ pub fn no_room_within(patience: SignedDuration) -> String {
 pub struct Unanswered {
     open: BTreeSet<JobId>,
     pub(crate) ran: BTreeMap<JobId, Stopwatch>,
+    pub(crate) looks: BTreeMap<JobId, LastLook>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Budget {
     spent: Stopwatch,
     of: SignedDuration,
+}
+
+#[derive(Clone, Copy)]
+pub struct StartsLater<'p> {
+    pub asked_at: Timestamp,
+    pub numbered_after: &'p dyn Fn(u32) -> u32,
+    pub hears_no_room: &'p dyn Fn(&NoRoom),
+    pub withdrawn: &'p dyn Fn() -> Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Patience<'p> {
+    budget: Budget,
+    later: Option<&'p StartsLater<'p>>,
+}
+
+impl From<Budget> for Patience<'_> {
+    fn from(budget: Budget) -> Self {
+        Patience {
+            budget,
+            later: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RoomWithin<'p> {
+    TheCall(SignedDuration),
+    TheJobsLimit(&'p StartsLater<'p>),
+}
+
+impl<'p> RoomWithin<'p> {
+    pub(crate) fn numbered_after(&self, last_run: u32) -> u32 {
+        match self {
+            RoomWithin::TheCall(_) => last_run + 1,
+            RoomWithin::TheJobsLimit(later) => (later.numbered_after)(last_run),
+        }
+    }
+
+    pub(crate) fn patience(&self, clock: &dyn Clock, run: &Run) -> Patience<'p> {
+        match self {
+            RoomWithin::TheCall(within) => Budget::start(clock, *within).into(),
+            RoomWithin::TheJobsLimit(later) => Patience {
+                budget: Budget {
+                    spent: Stopwatch::since(clock, later.asked_at),
+                    of: run.time_limit,
+                },
+                later: Some(later),
+            },
+        }
+    }
 }
 
 impl Budget {
@@ -398,6 +461,7 @@ pub enum CheckRun {
         time_limit: SignedDuration,
         output: PathBuf,
         output_tail: String,
+        goes: Box<HowItGoes>,
     },
     WaitingForRoom {
         check: String,
@@ -417,6 +481,7 @@ pub enum CheckRun {
         time_limit: SignedDuration,
         output: PathBuf,
         output_tail: String,
+        goes: Box<HowItGoes>,
     },
     WaitingForBuild {
         check: String,
@@ -449,10 +514,12 @@ impl CheckRun {
                 job,
                 output,
                 output_tail,
+                goes,
             } => format!(
-                "the check {check} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. Its output so far ends:\n{output_tail}",
+                "the check {check} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} Its output so far ends:\n{output_tail}",
                 whole_seconds(*ran),
-                output.display()
+                output.display(),
+                goes.in_words()
             ),
             CheckRun::WaitingForRoom { check, no_room } => format!(
                 "the check {check} has not started: {no_room}. Call run_check with the same check to keep waiting. A check that is also in the gate is run there after you submit, where waiting costs this session nothing."
@@ -470,10 +537,12 @@ impl CheckRun {
                 job,
                 output,
                 output_tail,
+                goes,
             } => format!(
-                "the check {check} has not started: the build {build} it uses is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for the build {build}; do not poll it with sleep in Bash. Full output for job {job} is in {}. Its output so far ends:\n{output_tail}",
+                "the check {check} has not started: the build {build} it uses is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for the build {build}; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} Its output so far ends:\n{output_tail}",
                 whole_seconds(*ran),
-                output.display()
+                output.display(),
+                goes.in_words()
             ),
             CheckRun::WaitingForBuild { check, build, by } => format!(
                 "the check {check} has not started: the build {build} it uses is being built by {by} for another step, and one key is built once. Call run_check with the same check to keep waiting."
@@ -628,7 +697,7 @@ impl SessionScope {
                         unanswered,
                     ));
                 }
-                let placed = match self.builds_for(runner, check, budget)? {
+                let placed = match self.builds_for(runner, check, budget, unanswered)? {
                     Ready::Placed(placed) => placed,
                     Ready::Answer(answer) => return Ok(self.answered(*answer, unanswered)),
                 };
@@ -895,6 +964,19 @@ impl SessionScope {
         Ok(())
     }
 
+    pub(crate) fn still_open_and_not_submitted(&self, store: &Store) -> Result<(), Error> {
+        self.still_open(store)?;
+        let submitted: bool = store.sql()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM submission WHERE effect = ?1)",
+            params![self.effect],
+            |row| row.get(0),
+        )?;
+        match submitted {
+            true => Err(Error::SubmittedMeanwhile),
+            false => Ok(()),
+        }
+    }
+
     fn keyed_place(&self, runner: &CheckRunner<'_>, tag: &CheckRunTag) -> KeyedPlace {
         let holder = self.unit.holder.as_deref().unwrap_or(LANDER_HOLDER);
         KeyedPlace::of(runner.state_dir, &session_place_name(tag), holder)
@@ -950,12 +1032,12 @@ impl SessionScope {
         Ok(Ok(OwnTree { tree, sandbox }))
     }
 
-    pub(crate) fn start_run(
+    pub(crate) fn start_run<'p>(
         &self,
         runner: &mut CheckRunner<'_>,
         run: &Run,
         tag: String,
-        budget: Budget,
+        patience: impl Into<Patience<'p>>,
         run_in: RunIn,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let output_dir = runner.state_dir.join(JOBS_DIR);
@@ -994,7 +1076,11 @@ impl SessionScope {
             time_limit: Some(run.time_limit),
             tag: Some(tag),
         };
-        runner.launch_within(&request, budget, |store| self.still_open(store))
+        let patience = patience.into();
+        runner.launch_within(&request, patience, |store| match patience.later {
+            Some(_) => self.still_open_and_not_submitted(store),
+            None => self.still_open(store),
+        })
     }
 }
 
@@ -1036,7 +1122,7 @@ fn follow(
 }
 
 fn running(
-    runner: &CheckRunner<'_>,
+    runner: &mut CheckRunner<'_>,
     check: &RunCheck,
     job: &Job,
     unanswered: &mut Unanswered,
@@ -1055,6 +1141,7 @@ fn running(
         time_limit: check.time_limit,
         output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
+        goes: Box::new(HowItGoes::look(runner, job, unanswered)?),
     })
 }
 
@@ -1131,7 +1218,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         check: check.name.clone(),
         target: None,
         job: job.id,
-        what_failed: what_failed(&judged, &job.spec.output)?.map(Box::new),
+        what_failed: shown_to_a_session(judged == Judged::Pass, &job.spec.output)?,
         unsteady: Vec::new(),
         judged,
         ran: job.ran().unwrap_or_default(),
@@ -1139,6 +1226,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         output_tail: output_tail(&job.spec.output)?,
         tests_ran,
         reuse: Some(Reuse::AdvisoryOnly),
+        fix: None,
         shared: None,
     }))
 }

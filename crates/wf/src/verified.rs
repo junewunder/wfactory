@@ -47,7 +47,7 @@ struct VerifiedArgs {
 fn tool() -> Value {
     json!({
         "name": VERIFIED_TOOL,
-        "description": "Say what was and was not verified about this checkout's change, from the harness's record. Call it before you tell anyone that the work is checked. It lists the checks that passed on exactly these files, those that failed, and what was not checked: checks that never ran, ran on earlier files or gave no verdict, those that wait for a person, and changed files no check covers. It then lists what the change itself loosened: tests removed or newly skipped, lints newly allowed, and changes to files that decide what the checks do. It runs nothing.",
+        "description": "Say what was and was not verified about this checkout's change, from the harness's record. Call it before you tell anyone that the work is checked. It lists the checks that passed, on exactly these files or, where the line says so, only on those of their package, of the packages it depends on and outside every package, those that failed, and what was not checked: checks that never ran, ran on earlier files or gave no verdict, those that wait for a person, and changed files no check covers. It then lists what the change itself loosened: tests removed or newly skipped, lints newly allowed, and changes to files that decide what the checks do. It runs nothing.",
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, bail, ensure};
 use jiff::Timestamp;
 use lane::{FailedCheckStep, FixAsked};
+use serde::Serialize;
 use wf::report::BASH_TOOL;
 
 use self::pieces::{Cue, DraftedGuard};
@@ -64,7 +65,14 @@ pub struct Fix {
     otherwise: Proposal,
     passed_over: Option<PassedOver>,
     refused: Option<Refused>,
+    advice_words: usize,
     piece: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct InSessions {
+    pub words_in_every_session: usize,
+    pub words_where_it_applies: usize,
 }
 
 struct OfUnits<'a> {
@@ -78,26 +86,29 @@ struct OfUnits<'a> {
     period: String,
 }
 
-impl Seen {
-    fn name_with(&self, between: char) -> String {
-        self.name
-            .chars()
-            .map(|letter| {
-                if letter.is_ascii_alphanumeric() {
-                    letter.to_ascii_lowercase()
-                } else {
-                    between
-                }
-            })
-            .collect()
-    }
+fn written_with(name: &str, between: char) -> String {
+    name.chars()
+        .map(|letter| {
+            if letter.is_ascii_alphanumeric() {
+                letter.to_ascii_lowercase()
+            } else {
+                between
+            }
+        })
+        .collect()
+}
 
+pub(crate) fn names_of_the_draft(name: &str) -> [String; 2] {
+    [written_with(name, '_'), written_with(name, '-')]
+}
+
+impl Seen {
     fn name_in_rust(&self) -> String {
-        self.name_with('_')
+        written_with(&self.name, '_')
     }
 
     fn name_of_a_file(&self) -> String {
-        self.name_with('-')
+        written_with(&self.name, '-')
     }
 }
 
@@ -151,6 +162,7 @@ impl Fix {
             otherwise: entry.otherwise,
             passed_over: None,
             refused: None,
+            advice_words: 0,
             piece,
         }
     }
@@ -186,6 +198,7 @@ impl Fix {
                     let piece = drafted.in_rust();
                     return Ok(Fix {
                         refused: Some(counted),
+                        advice_words: drafted.advice_words(),
                         ..Fix::first(entry, seen, piece)
                     });
                 }
@@ -207,6 +220,7 @@ impl Fix {
                 why: why_not,
             }),
             refused,
+            advice_words: 0,
             piece,
         })
     }
@@ -364,6 +378,24 @@ impl Fix {
 
     pub fn refused(&self) -> Option<Refused> {
         self.refused
+    }
+
+    pub fn they_do(&self) -> &str {
+        &self.seen.they_do
+    }
+
+    pub fn in_sessions(&self) -> InSessions {
+        let words = |text: &str| text.split_whitespace().count();
+        let (words_in_every_session, words_where_it_applies) = match self.remedy() {
+            Remedy::Check | Remedy::Job => (words(&self.seen.name_in_rust()), 0),
+            Remedy::Tool => (words(&pieces::description_of_a_tool(&self.seen)), 0),
+            Remedy::Guide => (0, words(pieces::body_of_a_guide(&self.piece))),
+            Remedy::Guard => (0, self.advice_words),
+        };
+        InSessions {
+            words_in_every_session,
+            words_where_it_applies,
+        }
     }
 
     pub fn piece(&self) -> &str {

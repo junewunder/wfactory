@@ -1,5 +1,5 @@
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, JobId, Jobs};
+use jobs::{EarlierGoodRuns, Job, JobId, Jobs};
 use machines::Machine;
 use serde::Serialize;
 
@@ -14,40 +14,6 @@ pub struct RunningFor {
     machine_slept: Option<SignedDuration>,
     #[serde(skip_serializing_if = "Option::is_none")]
     earlier_good_runs: Option<EarlierGoodRuns>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct EarlierGoodRuns {
-    count: usize,
-    #[serde(flatten)]
-    took: Option<Took>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-struct Took {
-    shortest: SignedDuration,
-    longest: SignedDuration,
-}
-
-impl Took {
-    fn in_words(self) -> String {
-        let [shortest, longest] = [self.shortest, self.longest].map(since_in_words);
-        if shortest == longest {
-            shortest
-        } else {
-            format!("{shortest} to {longest}")
-        }
-    }
-}
-
-impl EarlierGoodRuns {
-    fn of(lengths: &[SignedDuration]) -> EarlierGoodRuns {
-        let ends = lengths.iter().min().zip(lengths.iter().max());
-        EarlierGoodRuns {
-            count: lengths.len(),
-            took: ends.map(|(&shortest, &longest)| Took { shortest, longest }),
-        }
-    }
 }
 
 const SLEEP_WORTH_TELLING: SignedDuration = SignedDuration::from_mins(1);
@@ -75,7 +41,7 @@ impl RunningFor {
             earlier_good_runs: if runs_an_agent(jobs, job)? {
                 None
             } else {
-                Some(EarlierGoodRuns::of(&jobs.lengths_of_good_runs_before(job)?))
+                Some(jobs.earlier_good_runs(job)?)
             },
         }))
     }
@@ -94,25 +60,8 @@ impl RunningFor {
                 since_in_words(slept)
             ));
         }
-        match &self.earlier_good_runs {
-            None => {}
-            Some(EarlierGoodRuns { took: None, .. }) => {
-                text.push_str("; its command has no earlier good run");
-            }
-            Some(EarlierGoodRuns {
-                count: 1,
-                took: Some(took),
-            }) => text.push_str(&format!(
-                "; its one earlier good run took {}",
-                took.in_words()
-            )),
-            Some(EarlierGoodRuns {
-                count,
-                took: Some(took),
-            }) => text.push_str(&format!(
-                "; its last {count} good runs took {}",
-                took.in_words()
-            )),
+        if let Some(earlier) = &self.earlier_good_runs {
+            text.push_str(&format!("; {}", earlier.in_words()));
         }
         text
     }
@@ -131,11 +80,9 @@ impl RunningFor {
     }
 
     pub(super) fn earlier_cell(&self) -> Option<String> {
-        let earlier = self.earlier_good_runs.as_ref()?;
-        Some(match earlier.took {
-            None => String::from("none"),
-            Some(took) => format!("{} took {}", earlier.count, took.in_words()),
-        })
+        self.earlier_good_runs
+            .as_ref()
+            .map(EarlierGoodRuns::in_brief)
     }
 }
 

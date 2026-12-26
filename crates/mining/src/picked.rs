@@ -47,7 +47,16 @@ pub(crate) fn picked_calls(
     owner_jobs: &[String],
     hand: &Hand<'_>,
 ) -> anyhow::Result<Calls> {
-    let picked = picked(asked);
+    calls_of(picked(asked), log, since_micros, owner_jobs, hand)
+}
+
+pub(crate) fn calls_of(
+    picked: Picked,
+    log: &StateLog,
+    since_micros: Option<i64>,
+    owner_jobs: &[String],
+    hand: &Hand<'_>,
+) -> anyhow::Result<Calls> {
     if picked == Picked::Lanes {
         return log.calls(since_micros, owner_jobs);
     }

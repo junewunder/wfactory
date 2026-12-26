@@ -37,7 +37,7 @@ fn waited(trial: &Value) -> i64 {
 
 #[test]
 fn two_trials_and_a_lane_with_one_place_run_one_full_check_at_a_time() {
-    let case = Case::new("development");
+    let case = Case::whose_pull_request_waits_to_land("development");
     let world = &case.github.world;
     let [seen, go] = ["saw", "looked"].map(|name| world.at(name));
     std::fs::write(world.at("config/wf/machine.toml"), ONE_PLACE).unwrap();
