@@ -136,6 +136,22 @@ fn typed_in_the_shell(harness: &Harness, tag: Option<&str>) -> JobId {
         .id
 }
 
+fn dev_server(harness: &Harness) -> JobId {
+    let started = lane::DevServers {
+        named: &[lane::DevServer::new("web", ["serve"], 1 << 30)],
+        checkout: &harness.root,
+        store: &mut harness.store(),
+        os: &*harness.os,
+        clock: &*harness.clock,
+        state_dir: &harness.state_dir,
+        env: &BTreeMap::new(),
+        stop_timeout: std::time::Duration::from_secs(1),
+        actor: "session",
+    }
+    .start("web");
+    started.unwrap().now.last_run.unwrap().job
+}
+
 fn is_stopped(harness: &Harness, id: JobId) -> bool {
     let job = jobs::load_job(&harness.sql(), id).unwrap();
     job.state == machines::job::State::Stopped
@@ -170,7 +186,17 @@ fn a_units_session_lists_its_jobs_and_checks_with_the_live_ones_first() {
     });
     let said = of_the_check.unwrap().in_words();
     assert!(
-        said.starts_with(&format!("the job tests (job {check}) is still running")),
+        said.starts_with(&format!("the job tests (job {check}) is still running"))
+            && said.contains("Call `job` again, or the tool that started it,")
+            && !said.contains("waits"),
+        "submit takes no check to wait on: {said}"
+    );
+    let of_a_job = with_runner(&harness, |runner| {
+        scope.job(runner, two, SignedDuration::ZERO, &mut Unanswered::new())
+    });
+    let said = of_a_job.unwrap().in_words();
+    assert!(
+        said.contains(&format!("submit waits with job {two}")),
         "{said}"
     );
 }
@@ -278,8 +304,19 @@ fn no_session_lists_or_stops_a_job_that_is_not_its_own_and_the_refusal_says_whos
             "a lane started it for unit",
         ),
         (
+            typed_in_the_shell(
+                &harness,
+                Some(&format!("{}0123456789abcdef.1", lane::JOB_RUN_TAG)),
+            ),
+            "started with `job run` in a shell",
+        ),
+        (
+            dev_server(&harness),
+            "it is the dev server web, which runs on for every session of its checkout: stop it there with the `dev_server` tool",
+        ),
+        (
             typed_in_the_shell(&harness, Some("something-else")),
-            "no session started it",
+            "no tool of a session started it",
         ),
         (
             of_another_step,

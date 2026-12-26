@@ -1063,7 +1063,7 @@ fn a_compacted_session_hears_of_the_check_of_its_unit_as_run_check_knows_it_and_
 }
 
 #[test]
-fn a_session_with_checks_only_is_sent_to_run_check_and_not_to_a_tool_it_does_not_have() {
+fn a_session_with_checks_only_is_sent_to_job_with_the_id_of_its_running_check() {
     const CHECKS_ONLY: (&str, &str) = ("TOOL_FACTORY_CHECKS_ONLY", "1");
     let factory = Factory::new();
     let notes = factory.root.join("notes.txt");
@@ -1073,7 +1073,8 @@ fn a_session_with_checks_only_is_sent_to_run_check_and_not_to_a_tool_it_does_not
     );
     let tools = mcp.names();
     assert!(
-        tools.contains(&String::from("run_check")) && !tools.contains(&String::from("job")),
+        ["run_check", "job"].map(|tool| tools.iter().any(|name| name == tool)) == [true, true]
+            && !tools.iter().any(|name| name == "start_job"),
         "{tools:?}"
     );
     hold_open(&notes);
@@ -1084,12 +1085,16 @@ fn a_session_with_checks_only_is_sent_to_run_check_and_not_to_a_tool_it_does_not
     let job = job_named_in(&told);
     assert!(
         told.starts_with(&format!(
-            "This session's check has_notes (job {job}) has been running since 20"
-        )) && told.ends_with(&format!(
-            "call run_check with check has_notes and directory {} to hear how it ends.",
-            factory.root.display()
-        )),
+            "This session's job has_notes (job {job}) has been running since 20"
+        )) && told
+            .trim_end()
+            .ends_with(&format!("call job with id {job} to see how it is going.")),
         "{told}"
+    );
+    let looked = mcp.answered("job", json!({"id": job, "wait_seconds": 0}));
+    assert!(
+        looked.starts_with(&format!("the job has_notes (job {job}) is still running")),
+        "{looked}"
     );
     let followed = mcp.answered("run_check", check);
     assert!(

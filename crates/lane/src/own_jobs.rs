@@ -8,15 +8,22 @@ use store::Store;
 use crate::Error;
 use crate::check_wait::Leaves;
 use crate::command::{HowItRan, Run};
+use crate::dev_server::server_of_tag;
 use crate::owner::{OwnerJobTag, OwnerScope};
 use crate::owner_check::OwnerChecks;
 use crate::session_build::SessionBuildTag;
 use crate::session_jobs::{
     JobNow, JobStart, follow_job, how_in_words, run_as_recorded, whole_seconds, why_stopped,
 };
-use crate::tools::{Budget, CheckRunner, SESSION_ACTOR, SessionScope, Unanswered, ended_job};
+use crate::tools::{
+    Budget, CheckRunner, DEV_SERVER_TOOL, SESSION_ACTOR, SessionScope, Unanswered, ended_job,
+};
 use crate::work::{CheckRunTag, SessionCopyTag, SessionJobTag, StepTag, attempt_of_job};
 
+pub const JOB_RUN_TAG: &str = "run:";
+pub const HAD_ENDED_BEFORE_ITS_STOP: &str = "Nothing was stopped, it had already ended: ";
+pub const TOLD_TO_STOP: &str = "was told to stop";
+pub const LEFT_TO_OTHERS: &str = "was not stopped";
 const LAST_ENDED: usize = 5;
 const NO_JOB_YET: &str = "This session has started no job.";
 
@@ -179,17 +186,14 @@ impl JobStop {
     pub fn in_words(&self) -> String {
         match self {
             JobStop::HadEnded(now) => {
-                format!(
-                    "Nothing was stopped, it had already ended: {}",
-                    now.in_words()
-                )
+                format!("{HAD_ENDED_BEFORE_ITS_STOP}{}", now.in_words())
             }
             JobStop::Asked(JobNow::Running { name, job, .. }) => format!(
-                "the job {name} (job {job}) was told to stop and has not ended yet. Call `job` with id {job} to wait for its end."
+                "the job {name} (job {job}) {TOLD_TO_STOP} and has not ended yet. Call `job` with id {job} to wait for its end."
             ),
             JobStop::Asked(now) => now.in_words(),
             JobStop::LeftToOthers { name, job } => format!(
-                "the job {name} (job {job}) was not stopped: another session waits for the same run. This session no longer waits for it."
+                "the job {name} (job {job}) {LEFT_TO_OTHERS}: another session waits for the same run. This session no longer waits for it."
             ),
         }
     }
@@ -233,6 +237,16 @@ fn why_not_ours(sql: &Connection, id: JobId) -> Result<String, Error> {
             "it was started with `job start` in a shell, not by a tool of this session",
         ));
     };
+    if tag.starts_with(JOB_RUN_TAG) {
+        return Ok(String::from(
+            "it was started with `job run` in a shell, not by a tool of this session",
+        ));
+    }
+    if let Some(server) = server_of_tag(tag) {
+        return Ok(format!(
+            "it is the dev server {server}, which runs on for every session of its checkout: stop it there with the `{DEV_SERVER_TOOL}` tool and its name"
+        ));
+    }
     if let Some(step) = StepTag::parse(tag) {
         return Ok(format!("a lane started it for unit {}", step.unit));
     }
@@ -249,7 +263,7 @@ fn why_not_ours(sql: &Connection, id: JobId) -> Result<String, Error> {
     }
     Ok(String::from(match OwnerJobTag::parse(tag) {
         Some(_) => "another session started it",
-        None => "no session started it",
+        None => "no tool of a session started it",
     }))
 }
 

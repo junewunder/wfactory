@@ -245,6 +245,7 @@ pub enum JobNow {
         output: std::path::PathBuf,
         output_tail: String,
         goes: Box<HowItGoes>,
+        may_be_waited_on: bool,
     },
 }
 
@@ -275,12 +276,23 @@ impl JobNow {
                 output,
                 output_tail,
                 goes,
-            } => format!(
-                "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Its output is in {}. Call `job` again to keep waiting, or submit waits with job {job} to end this session and continue when it ends; do not poll it with sleep in Bash. {} Its output so far ends:\n{output_tail}",
-                whole_seconds(*ran),
-                output.display(),
-                goes.in_words()
-            ),
+                may_be_waited_on,
+            } => {
+                let go_on = match may_be_waited_on {
+                    true => format!(
+                        "Call `job` again to keep waiting, or submit waits with job {job} to end this session and continue when it ends"
+                    ),
+                    false => String::from(
+                        "Call `job` again, or the tool that started it, to keep waiting",
+                    ),
+                };
+                format!(
+                    "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Its output is in {}. {go_on}; do not poll it with sleep in Bash. {} Its output so far ends:\n{output_tail}",
+                    whole_seconds(*ran),
+                    output.display(),
+                    goes.in_words()
+                )
+            }
         }
     }
 
@@ -289,7 +301,13 @@ impl JobNow {
     }
 
     pub fn in_taken_unit_words(&self) -> String {
-        self.owner_words(WHEN_THE_UNIT_IS_SUBMITTED)
+        self.owner_words(match self {
+            JobNow::Running {
+                may_be_waited_on: false,
+                ..
+            } => "when you submit the unit",
+            JobNow::Running { .. } | JobNow::Ended { .. } => WHEN_THE_UNIT_IS_SUBMITTED,
+        })
     }
 
     fn owner_words(&self, stop: &str) -> String {
@@ -304,6 +322,7 @@ impl JobNow {
                 output,
                 output_tail,
                 goes,
+                may_be_waited_on: _,
             } => format!(
                 "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}, or {stop}. Its output is in {}. Call `job` again to keep waiting; do not poll it with sleep in Bash. {} Its output so far ends:\n{output_tail}",
                 whole_seconds(*ran),
@@ -831,6 +850,7 @@ pub(crate) fn follow_job(
                 output: job.spec.output.clone(),
                 output_tail: output_tail(&job.spec.output)?,
                 goes: Box::new(HowItGoes::look(runner, &job, unanswered)?),
+                may_be_waited_on: job.tag.as_deref().and_then(SessionJobTag::parse).is_some(),
             });
         }
         runner.clock.sleep(runner.poll.min(left));

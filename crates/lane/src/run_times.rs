@@ -125,6 +125,7 @@ mod tests {
             output: "/out".into(),
             output_tail: String::new(),
             goes: of_a_first_run(),
+            may_be_waited_on: true,
         };
         let check = CheckRun::Running {
             check: String::from("gate"),

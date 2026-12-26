@@ -851,6 +851,7 @@ impl OwnerScope {
                     output,
                     output_tail,
                     goes,
+                    may_be_waited_on: _,
                 } => {
                     checks
                         .unreported
