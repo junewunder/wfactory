@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use facts::OpenedTranscripts;
-use mining::{Calls, Draft, FrictionList, Picked, Reason, Sample, StateLog, friction};
+use mining::{
+    Calls, Draft, Friction, FrictionList, Kind, Picked, Reason, Sample, StateLog, friction,
+};
 use serde_json::{Value, json};
 
 const CHECK: &str = "just check";
@@ -695,4 +697,347 @@ fn a_draft_measures_again_the_sessions_it_measured() {
         let sample = Sample::of(&calls, &name, 1).unwrap();
         assert_eq!((sample.sessions(), sample.calls()), (2, 2));
     }
+}
+
+fn fails(second: u32, command: &str, said: &'static str) -> Made {
+    Made {
+        said: Some((said, true)),
+        ..bash(second, command)
+    }
+}
+
+fn works(second: u32, command: &str) -> Made {
+    Made {
+        said: Some(("done", false)),
+        ..bash(second, command)
+    }
+}
+
+fn failure_titles(calls: &[Made]) -> Vec<String> {
+    let list = Fixture::new().opens("s", calls, &[]).listed(Picked::Both);
+    list.friction
+        .into_iter()
+        .filter(|friction| friction.kind == Kind::CallFailure)
+        .map(|friction| friction.title)
+        .collect()
+}
+
+fn title_of_both(one: &'static str, other: &'static str) -> String {
+    let titles = failure_titles(&[fails(1, "deploy up", one), fails(2, "deploy up", other)]);
+    let [title] = titles.as_slice() else {
+        panic!("{one:?} and {other:?} must be one group, not {titles:#?}");
+    };
+    title.clone()
+}
+
+#[test]
+fn failures_that_differ_in_what_varies_are_one_group() {
+    for (one, other, title) in [
+        (
+            "Exit code 2\ncat: /w/a/one.txt: line 14 is not text",
+            "Exit code 2\ncat: /w/b/c/two.txt: line 9 is not text",
+            "Bash: cat: <path>: line <n> is not text",
+        ),
+        (
+            "Exit code 1\ncat: Makefile: No such file or directory",
+            "Exit code 1\ncat: src/a.rs: No such file or directory",
+            "Bash: cat: <path>: No such file or directory",
+        ),
+        (
+            "Exit code 1\nerror: run f47ac10b-58cc-4372-a567-0e02b2c3d479 is gone since 2026-01-02T03:04:05Z",
+            "Exit code 1\nerror: run a1b2c3d4-aaaa-4bbb-8ccc-0e02b2c3d480 is gone since Thu Dec 24 11:02:03 PM EST 2026",
+            "Bash: error: run <id> is gone since <time>",
+        ),
+        (
+            "Exit code 143\nstarting\nCommand timed out after 2m 0s",
+            "Exit code 143\nCommand timed out after 45s",
+            "Bash: Command timed out after <n>",
+        ),
+        (
+            "Exit code 1\nTraceback (most recent call last):\n  File \"/w/a.py\", line 3, in <module>\n    int(x)\nValueError: row 5 holds no date",
+            "Exit code 1\nready\nTraceback (most recent call last):\n  File \"/w/b.py\", line 8, in <module>\nValueError: row 61 holds no date",
+            "Bash: ValueError: row <n> holds no date",
+        ),
+        (
+            "<tool_use_error>InputValidationError: Read failed due to the following issue:\nThe required parameter `a` is missing</tool_use_error>",
+            "<tool_use_error>InputValidationError: Read failed due to the following issue:\nThe required parameter `b` is missing</tool_use_error>",
+            "Bash: InputValidationError: Read failed due to the following issue: The required parameter <text> is missing",
+        ),
+        (
+            "PreToolUse:Bash hook error: [python3 -I \"$HOME/hooks/guard.py\"]: name the process by its number, not 12",
+            "PreToolUse:Bash hook error: [python3 -I \"$HOME/hooks/guard.py\"]: name the process by its number, not 7\nor ask",
+            "Bash: PreToolUse:Bash hook error: [python3 -I <text>]: name the process by its number, not <n>",
+        ),
+        (
+            "Exit code 3\nno deployment has the number 7\nlist them with deploy list",
+            "Exit code 3\nno deployment has the number 12\nlist them with deploy list",
+            "Bash: no deployment has the number <n>",
+        ),
+    ] {
+        assert_eq!(title_of_both(one, other), title);
+    }
+}
+
+#[test]
+fn different_errors_of_one_program_are_different_groups() {
+    for (one, other) in [
+        (
+            "Exit code 128\nfatal: not a git repository",
+            "Exit code 128\nfatal: bad revision 'x'",
+        ),
+        (
+            "Exit code 1\n{\"code\":\"task_not_found\",\"message\":\"nothing runs\"}",
+            "Exit code 1\n{\"code\":\"no_access\",\"message\":\"ask first\"}",
+        ),
+        (
+            "Exit code 1\nerror: \"the store is locked\"",
+            "Exit code 1\nerror: \"the store is empty\"",
+        ),
+    ] {
+        let calls = [one, other, one, other];
+        let calls: Vec<Made> = (1..)
+            .zip(calls)
+            .map(|(second, said)| fails(second, "deploy up", said))
+            .collect();
+        assert_eq!(failure_titles(&calls).len(), 2, "{one}\n{other}");
+    }
+}
+
+#[test]
+fn what_is_no_failure_of_its_own_is_in_no_group() {
+    for (command, said) in [
+        ("grep -rn nothing src", "Exit code 1"),
+        (
+            "cat a.txt; grep nothing b.txt",
+            "Exit code 1\nthe text of the first file",
+        ),
+        (
+            "diff a b",
+            "Exit code 1\n1c1\n< one line here\n---\n> another line here",
+        ),
+        (
+            "cargo test -p a",
+            "Exit code 101\ntest one ... FAILED\n\nfailures:\n    one\n\ntest result: FAILED. 0 passed; 1 failed\n\nerror: test failed, to rerun pass `-p a --lib`",
+        ),
+        (
+            "npm test",
+            "Exit code 1\nError: expected three rows but got four",
+        ),
+        (
+            "cd web && make check",
+            "Exit code 2\nmake: *** [Makefile:3: check] Error 1",
+        ),
+        (
+            "./run",
+            "Exit code 1\nerror[E0308]: mismatched types\n --> src/a.rs:3:5\n\nerror: could not compile `a` (lib) due to 1 previous error",
+        ),
+        (
+            "ls",
+            "The user doesn't want to proceed with this tool use. The tool use was rejected",
+        ),
+        (
+            "ls",
+            "<tool_use_error>Cancelled: parallel tool call Bash(ls) errored</tool_use_error>",
+        ),
+    ] {
+        let titles = failure_titles(&[fails(1, command, said), fails(2, command, said)]);
+        assert_eq!(titles, Vec::<String>::new(), "{command}: {said}");
+    }
+}
+
+#[test]
+fn a_check_that_never_ran_is_a_failure_and_not_the_output_of_a_check() {
+    for (command, said, title) in [
+        (
+            "pytest -q",
+            "Exit code 127\nbash: line 1: pytest: command not found",
+            "Bash: bash: line <n>: pytest: command not found",
+        ),
+        (
+            "cargo test one two",
+            "Exit code 1\nerror: unexpected argument 'two' found\n\nUsage: cargo test [OPTIONS] [TESTNAME]",
+            "Bash: error: unexpected argument <text> found",
+        ),
+    ] {
+        let titles = failure_titles(&[fails(1, command, said), fails(2, command, said)]);
+        assert_eq!(titles, [title]);
+    }
+}
+
+#[test]
+fn a_token_and_a_home_directory_stay_out_of_a_failures_title() {
+    let token = format!("ghp_{}", "a1B2c3D4e5F6".repeat(3));
+    let said: &'static str = Box::leak(
+        format!(
+            "Exit code 1\nfatal: cannot push from /home/quillon with {token} as (~/.netrc) says"
+        )
+        .into_boxed_str(),
+    );
+    let list = Fixture::new()
+        .opens("a", &[fails(1, "deploy up", said)], &[])
+        .opens("b", &[fails(1, "deploy up", said)], &[])
+        .listed(Picked::Both);
+    let failure = failure_in(&list);
+    assert_eq!(
+        failure.title,
+        "Bash: fatal: cannot push from <path> with (hidden) as (<path>) says"
+    );
+    let human = format!("{}{}", list.human(), failure.human());
+    assert!(
+        !human.contains(&token) && !human.contains("quillon"),
+        "{human}"
+    );
+}
+
+fn failure_in(list: &FrictionList) -> &Friction {
+    list.friction
+        .iter()
+        .find(|friction| friction.kind == Kind::CallFailure)
+        .unwrap()
+}
+
+#[test]
+fn three_sessions_that_fail_once_rank_above_one_that_fails_forty_times() {
+    const OFTEN: &str = "Exit code 1\nerror: the queue is full";
+    const WIDELY: &str = "Exit code 1\nerror: the door is shut";
+    let forty: Vec<Made> = (1..=40)
+        .map(|second| fails(second, "deploy up", OFTEN))
+        .collect();
+    let list = Fixture::new()
+        .opens("often", &forty, &[])
+        .opens("a", &[fails(1, "deploy a", WIDELY)], &[])
+        .opens("b", &[fails(1, "deploy b", WIDELY)], &[])
+        .opens("c", &[fails(1, "deploy c", WIDELY)], &[])
+        .listed(Picked::Both);
+    let ranked: Vec<(&str, usize, usize)> = list
+        .friction
+        .iter()
+        .filter(|friction| friction.kind == Kind::CallFailure)
+        .map(|friction| (friction.title.as_str(), friction.sessions, friction.calls))
+        .collect();
+    assert_eq!(
+        ranked,
+        [
+            ("Bash: error: the door is shut", 3, 3),
+            ("Bash: error: the queue is full", 1, 40),
+        ]
+    );
+}
+
+#[test]
+fn a_failure_shows_what_worked_next_when_most_sessions_did_the_same() {
+    const REFUSED: &str = "PreToolUse:Bash hook error: [guard]: give the whole name";
+    let asks = |second, input| Made {
+        tool: "mcp__wf__github_read",
+        input,
+        ..works(second, "")
+    };
+    let after = |nexts: [Made; 3]| {
+        let mut fixture = Fixture::new();
+        for (session, next) in ["a", "b", "c"].into_iter().zip(nexts) {
+            let calls = [
+                fails(1, "deploy up", REFUSED),
+                fails(2, "deploy again", "Exit code 1\nerror: no"),
+                next,
+                works(9, "just later"),
+            ];
+            fixture = fixture.opens(session, &calls, &[vec![works(2, "just beside")]]);
+        }
+        let list = fixture.listed(Picked::Both);
+        let failure = list
+            .friction
+            .iter()
+            .find(|friction| friction.title.contains("give the whole name"))
+            .unwrap();
+        let next = failure.worked_next.clone();
+        if let Some(next) = &next {
+            let said = format!("in {} of 3 sessions: {}", next.sessions, next.call);
+            assert!(failure.human().contains(&said), "{}", failure.human());
+            assert!(list.human().contains(&said), "{}", list.human());
+        }
+        next.map(|next| (next.call, next.sessions))
+    };
+    assert_eq!(
+        after([
+            works(3, "cd /w && deploy up --name one"),
+            works(3, "if true; then echo ok; fi; deploy up --name two"),
+            works(3, "ls"),
+        ]),
+        Some((String::from("Bash: deploy up --name <arg>"), 2))
+    );
+    assert_eq!(
+        after([
+            asks(3, json!({"number": 1, "kind": "pr"})),
+            asks(3, json!({"kind": "issue", "number": 2})),
+            works(3, "ls"),
+        ]),
+        Some((String::from("mcp__wf__github_read with kind, number"), 2))
+    );
+    assert_eq!(
+        after([works(3, "just a"), works(3, "deploy b"), works(3, "ls")]),
+        None
+    );
+}
+
+#[test]
+fn a_failure_can_be_sampled_and_drafted() {
+    const SAID: &str = "Exit code 1\nerror: no deployment 7 in /home/quillon/app";
+    let session = |second| {
+        [
+            bash(second, "git status"),
+            fails(second + 1, "deploy up", SAID),
+            works(second + 2, "deploy list"),
+        ]
+    };
+    let calls = Fixture::new()
+        .opens("a", &session(1), &[])
+        .opens("b", &session(11), &[])
+        .calls(Picked::Both);
+    let list = friction(&calls);
+    let failure = failure_in(&list);
+    let name = failure.name.parse().unwrap();
+    let sample = Sample::of(&calls, &name, 1).unwrap();
+    assert_eq!((sample.sessions(), sample.calls()), (2, 6));
+    assert_eq!(sample.text().matches("\n* 1 ").count(), 2);
+    let text = Draft::of(&calls, &name, 2).unwrap().text();
+    for part in [
+        "# Sessions run into the same failed call (call-failure:",
+        "```text\nBash: error: no deployment <n> in <path>\nthe next call that worked, in 2 of 2 sessions: Bash: deploy list\n```",
+        "2 of 2 judged sessions",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert!(!text.contains("quillon"), "{text}");
+}
+
+#[test]
+fn a_session_known_from_the_log_alone_is_not_judged_for_failures() {
+    const SAID: &str = "Exit code 1\nerror: the door is shut";
+    let fixture = Fixture::new().opens(
+        "s",
+        &[fails(1, "deploy", SAID), fails(2, "deploy", SAID)],
+        &[],
+    );
+    fixture.lane_ran(10, "ls");
+    let both = fixture.listed(Picked::Both);
+    let failure = failure_in(&both);
+    assert_eq!((failure.sessions, failure.coverage.sessions_judged), (1, 1));
+    assert_eq!(
+        failure.coverage.not_judged[0].reason,
+        Reason::ResultsUnknown
+    );
+    assert_eq!(both.sessions_without_results, 1);
+    assert!(
+        both.human()
+            .contains("the log keeps no results of calls: 1"),
+        "{}",
+        both.human()
+    );
+    let lanes = fixture.listed(Picked::Lanes);
+    assert!(
+        lanes
+            .unjudged
+            .iter()
+            .all(|one| one.reason != Reason::ResultsUnknown)
+    );
 }

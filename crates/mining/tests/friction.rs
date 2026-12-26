@@ -445,6 +445,7 @@ fn a_session_with_fewer_rows_than_calls_is_listed_as_missing_calls() {
         Kind::Read,
         Kind::Request,
         Kind::Detour,
+        Kind::CallFailure,
     ];
     let unjudged = |job, calls_logged, calls_ran| UnjudgedSession {
         opened_session: None,

@@ -3,6 +3,7 @@ use wf::report::shell::{Pipeline, Ran, Simple, everything_ran};
 use wf::report::{BASH_TOOL, GREP_TOOL, READ_TOOL, Step, read_path};
 
 use crate::assignment::rereads;
+use crate::call_failures;
 use crate::calls::{Call, Calls};
 use crate::friction::Kind;
 use crate::jobs_directory;
@@ -17,6 +18,7 @@ pub struct Detector {
     pub reads_events: fn(Step) -> Vec<&'static str>,
     pub reads_tool: fn(&str) -> bool,
     pub reads_offer: bool,
+    pub reads_results: bool,
     pub finds: Finds,
     pub sessions_do: &'static str,
 }
@@ -43,6 +45,7 @@ pub const DETECTORS: &[Detector] = &[
         reads_events: the_calls_of,
         reads_tool: is_bash,
         reads_offer: false,
+        reads_results: false,
         finds: Finds::InEachCall(commands),
         sessions_do: "run the same shell command by hand",
     },
@@ -52,6 +55,7 @@ pub const DETECTORS: &[Detector] = &[
         reads_events: the_calls_of,
         reads_tool: is_bash,
         reads_offer: false,
+        reads_results: false,
         finds: Finds::InEachCall(inline_scripts),
         sessions_do: "write another inline script for the same work",
     },
@@ -61,6 +65,7 @@ pub const DETECTORS: &[Detector] = &[
         reads_events: the_calls_of,
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
         reads_offer: false,
+        reads_results: false,
         finds: Finds::InEachCall(reads),
         sessions_do: "read the same file",
     },
@@ -74,6 +79,7 @@ pub const DETECTORS: &[Detector] = &[
                 .any(|(name, _)| lane::served_name(name) == tool)
         },
         reads_offer: false,
+        reads_results: false,
         finds: Finds::InEachCall(requests),
         sessions_do: "ask for the same check or job",
     },
@@ -83,6 +89,7 @@ pub const DETECTORS: &[Detector] = &[
         reads_events: the_calls_of,
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL,
         reads_offer: false,
+        reads_results: false,
         finds: Finds::BeforeFirstEdit {
             detour: ASSIGNMENT_REREAD,
             calls: rereads,
@@ -95,6 +102,7 @@ pub const DETECTORS: &[Detector] = &[
         reads_events: the_calls_of,
         reads_tool: is_bash,
         reads_offer: false,
+        reads_results: false,
         finds: Finds::InEachCall(jobs_directory_searches),
         sessions_do: "search the directory that holds the output of every job",
     },
@@ -104,6 +112,7 @@ pub const DETECTORS: &[Detector] = &[
         reads_events: the_calls_of,
         reads_tool: |tool| is_bash(tool) || tool == READ_TOOL || tool == GREP_TOOL,
         reads_offer: false,
+        reads_results: false,
         finds: Finds::InEachCallBesideTheNext {
             detour: sleep_poll::DETOUR,
             is_taken: sleep_poll::is_loop,
@@ -116,8 +125,19 @@ pub const DETECTORS: &[Detector] = &[
         reads_events: the_calls_of,
         reads_tool: is_bash,
         reads_offer: true,
+        reads_results: false,
         finds: Finds::InEachCall(offered_commands::detours),
         sessions_do: "run a check or job they were offered in the shell instead",
+    },
+    Detector {
+        kind: Kind::CallFailure,
+        detours: &[],
+        reads_events: the_calls_of,
+        reads_tool: |_| false,
+        reads_offer: false,
+        reads_results: true,
+        finds: Finds::InEachCall(call_failures::shapes),
+        sessions_do: "run into the same failed call",
     },
 ];
 
@@ -145,7 +165,7 @@ fn only_sets_variables(pipeline: &Pipeline) -> bool {
     pipeline.commands.iter().all(Simple::only_sets_variables)
 }
 
-fn commands(_: &Calls, call: &Call) -> Vec<String> {
+pub(crate) fn commands(_: &Calls, call: &Call) -> Vec<String> {
     call.pipelines_besides_submit
         .iter()
         .filter(|pipeline| !holds_a_script(pipeline) && !only_sets_variables(pipeline))
@@ -160,7 +180,7 @@ fn commands(_: &Calls, call: &Call) -> Vec<String> {
         .collect()
 }
 
-fn inline_scripts(_: &Calls, call: &Call) -> Vec<String> {
+pub(crate) fn inline_scripts(_: &Calls, call: &Call) -> Vec<String> {
     call.pipelines_besides_submit
         .iter()
         .flat_map(|pipeline| &pipeline.commands)

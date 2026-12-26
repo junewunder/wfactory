@@ -18,6 +18,7 @@ use serde_json::Value;
 use tracker::UnitId;
 use wf::report::{LoggedCall, SessionKey, Step};
 
+use crate::call_failures::FailureRules;
 use crate::calls::{Call, Session, SessionCalls, StateLog, call_of};
 use crate::detectors::DETECTORS;
 use crate::given::MICROS_IN_A_MILLI;
@@ -64,6 +65,7 @@ pub struct CallResult {
     pub refused: bool,
     pub exit: Option<i32>,
     pub said: String,
+    pub fails_with: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,6 +236,7 @@ impl Reading {
                         refused,
                         exit,
                         said,
+                        fails_with: None,
                     });
                 }
             }
@@ -286,6 +289,7 @@ fn read(
     found: &OpenedTranscripts,
     trees: &TreesTaken,
     near: &SecretsNear,
+    rules: &FailureRules,
 ) -> anyhow::Result<Option<Transcript>> {
     let mut reading = Reading::default();
     for (file, path) in found.files().enumerate() {
@@ -313,7 +317,7 @@ fn read(
             calls_ran: (reading.broken_lines == 0).then_some(calls.len()),
             calls: (0..)
                 .zip(calls)
-                .map(|(n, made)| made.into_call(session, n, &secrets))
+                .map(|(n, made)| made.into_call(session, n, &secrets, rules))
                 .collect(),
         },
         about: Opened {
@@ -341,7 +345,7 @@ fn ends_of(said: &str) -> String {
 }
 
 impl Made {
-    fn into_call(self, session: Session, n: i64, secrets: &Secrets) -> Call {
+    fn into_call(self, session: Session, n: i64, secrets: &Secrets, rules: &FailureRules) -> Call {
         let mut call = ToolCall::made(self.tool, &self.input);
         call.input = call.input_hiding(secrets);
         let whole = a_detector_reads(&call.name);
@@ -359,14 +363,23 @@ impl Made {
             tool: call.name,
             cwd: self.cwd,
         };
+        let call = call_of(session, &logged, None);
+        let result = self.result.map(|result| {
+            let whole = CallResult {
+                said: secrets.hide(&result.said),
+                ..result
+            };
+            CallResult {
+                fails_with: rules.shape(&call, &whole),
+                said: ends_of(&whole.said),
+                ..whole
+            }
+        });
         Call {
             input_was_cut: false,
             agent: self.agent,
-            result: self.result.map(|result| CallResult {
-                said: ends_of(&secrets.hide(&result.said)),
-                ..result
-            }),
-            ..call_of(session, &logged, None)
+            result,
+            ..call
         }
     }
 }
@@ -374,6 +387,7 @@ impl Made {
 fn read_all(found: &[OpenedTranscripts], trees: &TreesTaken) -> anyhow::Result<Vec<Transcript>> {
     let readers = thread::available_parallelism().map_or(1, usize::from);
     let near = SecretsNear::default();
+    let rules = FailureRules::new()?;
     let next = AtomicUsize::new(0);
     let read_some = || {
         let mut some = Vec::new();
@@ -382,7 +396,7 @@ fn read_all(found: &[OpenedTranscripts], trees: &TreesTaken) -> anyhow::Result<V
             let Some(one) = found.get(at) else {
                 return Ok(some);
             };
-            some.extend(read(at, one, trees, &near)?);
+            some.extend(read(at, one, trees, &near, &rules)?);
         }
     };
     let every: Vec<anyhow::Result<Vec<Transcript>>> = thread::scope(|scope| {
