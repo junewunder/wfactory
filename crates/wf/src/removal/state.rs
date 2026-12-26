@@ -1,13 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use jiff::Timestamp;
-use machines::unit::State as UnitState;
 use os::{DiskWalk, JobName, Os};
 use store::Store;
-use tracker::{PlannedCommands, Tracker, UnitId};
+use tracker::{PlannedCommands, UnitId};
 
 use super::GIT_LIMIT;
 use super::shown::{Item, Kind, Removal};
@@ -22,7 +21,7 @@ pub(super) struct State {
     pub(super) dir: PathBuf,
     given: PathBuf,
     pub(super) branches: BTreeMap<String, UnitId>,
-    pub(super) landed: BTreeSet<UnitId>,
+    pub(super) landed: Vec<String>,
     goes: bool,
     keeper: Option<JobName>,
     planned: Vec<JobName>,
@@ -43,7 +42,7 @@ impl State {
             dir: given.canonicalize().unwrap_or_else(|_| given.clone()),
             given,
             branches: BTreeMap::new(),
-            landed: BTreeSet::new(),
+            landed: Vec::new(),
             goes: false,
             keeper: None,
             planned: Vec::new(),
@@ -141,11 +140,7 @@ impl State {
         let runner = jobs::job_runner()?;
         shown.in_the_way.extend(self.in_use(&mut store, main, now)?);
         self.branches = tracker::branch_owners(store.sql()?)?;
-        for unit in Tracker::new(&mut store).list(Some(UnitState::Done))? {
-            if tracker::landed_commit(store.sql()?, unit.id)?.is_some() {
-                self.landed.insert(unit.id);
-            }
-        }
+        self.landed = lane::landed_heads(&store)?;
         if !jobs::Jobs::new(&mut store, &*runner).list(None)?.is_empty() {
             self.jobs = Some(jobs::name_prefix(&store.id().to_string()));
         }

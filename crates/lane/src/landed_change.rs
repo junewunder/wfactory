@@ -3,8 +3,10 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
+use store::Store;
 use tracker::{LandingStep, On, PULL_REQUEST_STEP, WAIT_STEP, WaitInput};
 
+use crate::Error;
 use crate::git::{AUTHOR, Git, ToolError, failed};
 use crate::pull_request::{
     MERGED_ALREADY_STEP, OWNER_PR_PROBE, PR_PROBE, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP,
@@ -261,7 +263,7 @@ impl Landings<'_> {
         let mut from: Vec<String> = start.flatten().into_iter().collect();
         for step in landed {
             if step.pull_request.is_some() {
-                from.extend(self.recorded_head(step)?);
+                from.extend(recorded_head(self.conn, step)?);
             }
         }
         let mut known = Vec::new();
@@ -301,7 +303,7 @@ impl Landings<'_> {
         if landed.is_some_and(|landed| landed.parents.len() > 1) {
             return Ok(Brought::ItsWholeChange);
         }
-        let Some(head) = self.recorded_head(step)? else {
+        let Some(head) = recorded_head(self.conn, step)? else {
             return Ok(Brought::FromNoRecordedHead);
         };
         Ok(if !self.has(&head)? {
@@ -318,7 +320,7 @@ impl Landings<'_> {
     pub(crate) fn files_of(&self, step: &LandingStep) -> Result<BTreeSet<String>, NotUndone> {
         let before = self.before(step)?;
         if step.pull_request.is_some()
-            && let Some(head) = self.recorded_head(step)?
+            && let Some(head) = recorded_head(self.conn, step)?
             && self.has(&head)?
         {
             return Ok(self.files(&self.fork_of(&head, &before)?, &head)?);
@@ -492,52 +494,64 @@ impl Landings<'_> {
             |row| row.get(0),
         )?)
     }
+}
 
-    pub(crate) fn recorded_head(&self, landing: &LandingStep) -> Result<Option<String>, NotUndone> {
-        let Some(number) = landing.pull_request else {
-            return self.landed_from(landing);
-        };
-        let steps: Vec<(String, String, Option<String>)> = self
-            .conn
-            .prepare(
-                "SELECT kind, input, result FROM effect WHERE unit = ?1 AND id < ?2
-                 AND kind IN (?3, ?4, ?5, ?6, ?7) ORDER BY id DESC",
-            )?
-            .query_map(
-                params![
-                    landing.unit.0,
-                    landing.effect,
-                    WAIT_STEP,
-                    PULL_REQUEST_MERGE_STEP,
-                    MERGED_ALREADY_STEP,
-                    PULL_REQUEST_PUSH_STEP,
-                    PULL_REQUEST_STEP
-                ],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?
-            .collect::<Result<_, _>>()?;
-        Ok(steps
-            .iter()
-            .find_map(|(kind, input, result)| head_in(kind, input, result.as_deref(), number)))
+pub fn landed_heads(store: &Store) -> Result<Vec<String>, Error> {
+    let conn = store.sql()?;
+    let mut heads = Vec::new();
+    for landing in tracker::landings(conn)? {
+        heads.extend(recorded_head(conn, &landing)?);
+        heads.push(landing.commit);
     }
+    Ok(heads)
+}
 
-    fn landed_from(&self, landing: &LandingStep) -> Result<Option<String>, NotUndone> {
-        Ok(self.conn.query_row(
-            "SELECT coalesce(
-               (SELECT commit_sha FROM candidate WHERE unit = ?1 AND attempt = ?2
-                ORDER BY id DESC LIMIT 1),
-               (SELECT json_extract(result, '$.commit') FROM effect
-                WHERE unit = ?1 AND attempt = ?2 AND id < ?3 AND kind = ?4
-                  AND json_extract(result, '$.said') = 'done' ORDER BY id DESC LIMIT 1))",
+pub(crate) fn recorded_head(
+    conn: &Connection,
+    landing: &LandingStep,
+) -> rusqlite::Result<Option<String>> {
+    let Some(number) = landing.pull_request else {
+        return landed_from(conn, landing);
+    };
+    let steps: Vec<(String, String, Option<String>)> = conn
+        .prepare(
+            "SELECT kind, input, result FROM effect WHERE unit = ?1 AND id < ?2
+             AND kind IN (?3, ?4, ?5, ?6, ?7) ORDER BY id DESC",
+        )?
+        .query_map(
             params![
                 landing.unit.0,
-                landing.attempt,
                 landing.effect,
-                SESSION_STEP
+                WAIT_STEP,
+                PULL_REQUEST_MERGE_STEP,
+                MERGED_ALREADY_STEP,
+                PULL_REQUEST_PUSH_STEP,
+                PULL_REQUEST_STEP
             ],
-            |row| row.get(0),
-        )?)
-    }
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    Ok(steps
+        .iter()
+        .find_map(|(kind, input, result)| head_in(kind, input, result.as_deref(), number)))
+}
+
+fn landed_from(conn: &Connection, landing: &LandingStep) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT coalesce(
+           (SELECT commit_sha FROM candidate WHERE unit = ?1 AND attempt = ?2
+            ORDER BY id DESC LIMIT 1),
+           (SELECT json_extract(result, '$.commit') FROM effect
+            WHERE unit = ?1 AND attempt = ?2 AND id < ?3 AND kind = ?4
+              AND json_extract(result, '$.said') = 'done' ORDER BY id DESC LIMIT 1))",
+        params![
+            landing.unit.0,
+            landing.attempt,
+            landing.effect,
+            SESSION_STEP
+        ],
+        |row| row.get(0),
+    )
 }
 
 fn head_in(kind: &str, input: &str, result: Option<&str>, number: u64) -> Option<String> {

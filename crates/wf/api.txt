@@ -18,6 +18,7 @@ const Effort::ALL: [Effort; _], in impl Effort
 const FACTORY_ACTOR: &str
 const GITHUB_KEY_PREFIX: &str
 const KEPT_DIR: &str
+const KEPT_REFS: &str
 const LARGEST_END_VALUE_BYTES: usize
 const MOVED_BASE_ROUNDS: u32
 const NOT_THE_FACTORYS_WORDS: &str

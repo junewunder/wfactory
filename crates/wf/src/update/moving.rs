@@ -22,7 +22,7 @@ use crate::wf_source::{MANIFEST_NAME, Manifests, PACKAGE, Source, crates_used};
 
 pub(crate) const UPDATES_DIR: &str = "update";
 pub(crate) const BRANCHES: &str = "wf-update/";
-const TREE: &str = "tree";
+pub(crate) const TREE: &str = "tree";
 const TARGET: &str = "target";
 const LOCK_FILE: &str = "Cargo.lock";
 const WHOLE_ID: std::ops::RangeInclusive<usize> = 40..=64;

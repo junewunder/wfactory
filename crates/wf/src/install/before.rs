@@ -91,18 +91,25 @@ impl BeforeInstall {
         }
     }
 
-    pub(super) fn knows_the_file_was_there(&self, file: &Path) -> bool {
-        let mut records = std::fs::read_dir(self.records_of(file))
+    pub(super) fn held_a_persons_text(
+        &self,
+        file: &Path,
+        holds_wfs_lines: impl Fn(&str) -> bool,
+    ) -> bool {
+        let records: Vec<PathBuf> = std::fs::read_dir(self.records_of(file))
             .into_iter()
             .flatten()
             .flatten()
             .map(|record| record.path())
-            .peekable();
-        records.peek().is_some()
-            && records.all(|record| {
-                record
-                    .extension()
-                    .is_none_or(|kind| kind != THERE_WAS_NO_FILE)
+            .collect();
+        let was_made_by_wf = records.iter().any(|record| {
+            record
+                .extension()
+                .is_some_and(|kind| kind == THERE_WAS_NO_FILE)
+        });
+        !was_made_by_wf
+            && records.iter().any(|record| {
+                std::fs::read_to_string(record).map_or(true, |former| !holds_wfs_lines(&former))
             })
     }
 }

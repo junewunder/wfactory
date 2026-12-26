@@ -24,6 +24,7 @@ pub const BUNDLE_FILE: &str = "git.bundle";
 const LOCK_FILE: &str = "backup.lock";
 const SCRATCH: &str = "scratch";
 pub const WF_REFS: &str = "refs/wf/";
+pub const KEPT_REFS: &str = "refs/wf/kept/";
 pub const BRANCHES: &str = "refs/heads/";
 const MARGIN: u64 = 10;
 pub const GIT_LIMIT: Duration = Duration::from_secs(60 * 60);

@@ -133,10 +133,12 @@ impl TakenOut {
         let becomes = match before.before_all_installs(file, &now) {
             Former::NoFile => Becomes::Gone,
             Former::Text(former) => {
-                let left = takes_out
-                    .iter()
-                    .try_fold(former, |text, takes_out| takes_out(&text));
-                let left = match left {
+                let without_wfs_lines = |text: String| {
+                    takes_out
+                        .iter()
+                        .try_fold(text, |text, takes_out| takes_out(&text))
+                };
+                let left = match without_wfs_lines(former) {
                     Ok(left) => left,
                     Err(why) => {
                         if names_a_launcher(&now, launchers) {
@@ -149,7 +151,13 @@ impl TakenOut {
                     }
                 };
                 let holds_nothing = left.trim().is_empty() || is_an_empty_object(&left);
-                if left != now && holds_nothing && !before.knows_the_file_was_there(file) {
+                let holds_wfs_lines = |text: &str| {
+                    without_wfs_lines(text.to_owned()).is_ok_and(|without| without != text)
+                };
+                if left != now
+                    && holds_nothing
+                    && !before.held_a_persons_text(file, holds_wfs_lines)
+                {
                     Becomes::Gone
                 } else {
                     Becomes::Text(left)

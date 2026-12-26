@@ -17,6 +17,7 @@ wf.workspace = true
 [dev-dependencies]
 cases.workspace = true
 clap.workspace = true
+guards.workspace = true
 jiff.workspace = true
 os.workspace = true
 rusqlite.workspace = true

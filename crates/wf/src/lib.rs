@@ -94,6 +94,7 @@ use crate::no_state::{NoState, StateDirFound, WhereNoStateIs};
 use crate::output::Output;
 
 pub use crate::asked_review::FreshReviewer;
+pub use crate::backup::KEPT_REFS;
 pub use crate::checks::{ChecksAt, LatestOwnerCheck, LatestStackGate};
 pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};

@@ -13,7 +13,7 @@ pub struct RemoveAsked {
     #[arg(
         long,
         value_name = "NAME",
-        help = "Remove this branch or work tree although it holds work that is nowhere else, under the name the answer gives it; repeat it for each"
+        help = "Remove this branch, work tree or copy under refs/wf/kept/ although it holds work that is nowhere else, under the name the answer gives it; repeat it for each"
     )]
     pub discard: Vec<String>,
 }

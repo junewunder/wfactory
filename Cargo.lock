@@ -1988,6 +1988,7 @@ dependencies = [
  "cases",
  "clap",
  "cost",
+ "guards",
  "jiff",
  "mining",
  "os",

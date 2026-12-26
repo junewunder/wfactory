@@ -363,6 +363,7 @@ pub use crate::keyed::{
     TREE_MADE_FOR,
 };
 pub use crate::land::{LAND_ROUNDS, Landed, MOVED_WITHOUT_LANDING_CHECK, Refusal};
+pub use crate::landed_change::landed_heads;
 pub use crate::lander::{
     Desk, Entry, LANDER_HOLDER, Lander, LanderSettled, Landing, land_queue, nothing_on_its_way,
     nothing_to_land, serial,

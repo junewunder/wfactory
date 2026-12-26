@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const OTHER_TOOL: &str =
@@ -30,10 +30,12 @@ const FILES_OF_OTHER_TOOLS: [(&str, &str); 6] = [
     ),
 ];
 const CACHE_OF_THE_MACHINE: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/cache-of-remove-tests");
+const LATER: &str = "2030-01-02T03:04:05Z";
 const GITS_OWN_RECORDS: [&str; 3] = [".git/objects", ".git/index", ".git/logs"];
 
 struct World {
     folder: tempfile::TempDir,
+    repository: &'static str,
 }
 
 type Snapshot = BTreeMap<PathBuf, String>;
@@ -65,6 +67,7 @@ impl World {
     fn new(files: &[(&str, &str)]) -> World {
         let world = World {
             folder: tempfile::tempdir().unwrap(),
+            repository: "repository",
         };
         for name in ["machine", "home", "repository/examples/toy"] {
             std::fs::create_dir_all(world.at(name)).unwrap();
@@ -87,7 +90,13 @@ impl World {
     }
 
     fn repository(&self) -> PathBuf {
-        self.at("repository")
+        self.at(self.repository)
+    }
+
+    fn moves_the_repository(&mut self) {
+        let former = self.repository();
+        self.repository = "moved";
+        std::fs::rename(former, self.at("moved")).unwrap();
     }
 
     fn write(&self, file: &str, text: &str) {
@@ -189,7 +198,7 @@ impl World {
 
     fn snapshot(&self) -> Snapshot {
         let mut files = BTreeMap::new();
-        for top in ["repository", "home", "machine/factories"] {
+        for top in [self.repository, "home", "machine/factories"] {
             read_all(&self.at(top), &self.repository(), &mut files);
         }
         let asked = ["for-each-ref", "worktree list", "stash list"];
@@ -229,6 +238,65 @@ impl World {
             "--reason",
             "later",
         ]);
+    }
+}
+
+impl World {
+    fn open_store(&self) -> store::Store {
+        let state = self.repository().join(".wf/state.db");
+        store::Store::open(&state, uuid::Uuid::now_v7()).unwrap()
+    }
+
+    fn lands_the_unit_squashed(&self, branch: &str, tree: &Path) {
+        std::fs::write(tree.join("landed.txt"), "landed").unwrap();
+        self.git_in(tree, &["add", "-A"]);
+        self.git_in(tree, &["commit", "-q", "-m", "the work"]);
+        let head = self.git(&["rev-parse", branch]).trim().to_owned();
+        self.git(&["merge", "-q", "--squash", branch]);
+        self.commit("the work, squashed");
+        let commit = self.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let mut store = self.open_store();
+        let steps = [
+            (
+                tracker::PULL_REQUEST_STEP,
+                json!({}),
+                json!({"number": 7, "head": head}),
+            ),
+            (
+                tracker::PULL_REQUEST_LANDED_STEP,
+                json!({"number": 7, "commit": commit}),
+                json!(commit),
+            ),
+        ];
+        for (seq, (kind, input, result)) in (100..).zip(steps) {
+            let sql = store.sql().unwrap();
+            sql.execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, ?1, ?2, ?3, 0)",
+                rusqlite::params![seq, kind, input.to_string()],
+            )
+            .unwrap();
+            sql.execute(
+                "UPDATE effect SET result = ?2, ended_at = 0 WHERE id = ?1",
+                rusqlite::params![sql.last_insert_rowid(), result.to_string()],
+            )
+            .unwrap();
+        }
+        tracker::Tracker::new(&mut store)
+            .finish(tracker::UnitId(1), 1, "landed", LATER.parse().unwrap())
+            .unwrap();
+    }
+
+    fn keeps_a_copy(&self, files: &[&str], tips: &[String]) -> String {
+        let files = files.iter().map(PathBuf::from).collect();
+        let before = guards::kept::Before {
+            command: String::from("git reset --hard"),
+            ..guards::kept::Before::default()
+        };
+        let now = LATER.parse().unwrap();
+        guards::kept::keep(&self.repository(), &files, tips, before, now)
+            .unwrap()
+            .unwrap()
+            .id
     }
 }
 
@@ -334,17 +402,13 @@ fn a_unit_somebody_holds_and_an_open_run_keep_everything() {
     let held = world.refuses(&["remove", "--yes"]);
     assert!(held.contains("somebody holds unit 1"), "{held}");
     world.hands_the_unit_back();
-    let mut store = store::Store::open(
-        &world.repository().join(".wf/state.db"),
-        uuid::Uuid::now_v7(),
-    )
-    .unwrap();
+    let mut store = world.open_store();
     let up = tracker::Up {
         lanes: Some(1),
         ..tracker::Up::default()
     };
     tracker::Runs::new(&mut store)
-        .up(&up, "2030-01-02T03:04:05Z".parse().unwrap())
+        .up(&up, LATER.parse().unwrap())
         .unwrap();
     drop(store);
     let open = world.refuses(&["remove", "--yes"]);
@@ -499,5 +563,146 @@ fn a_work_tree_that_lost_its_git_or_shuts_a_folder_does_not_cut_the_removal_off(
     assert!(refused.contains("has lost its .git"), "{refused}");
     let removed = world.answers(&["remove", "--yes", "--discard", &branch]);
     assert_same(&world.snapshot(), &before, &removed);
+    assert!(!world.has(".wf"));
+}
+
+#[test]
+fn a_landed_units_squashed_branch_goes_and_what_came_after_the_landing_stops_the_removal() {
+    let world = World::new(&[]);
+    let (branch, tree) = world.a_unit_with_a_branch();
+    world.lands_the_unit_squashed(&branch, &tree);
+
+    std::fs::write(tree.join("new.txt"), "new").unwrap();
+    let refused = world.refuses(&["remove", "--yes"]);
+    assert!(
+        refused.contains("1 changed file") && refused.contains(&branch),
+        "{refused}"
+    );
+    assert!(!refused.contains("on no other branch"), "{refused}");
+
+    world.git_in(&tree, &["add", "-A"]);
+    world.git_in(&tree, &["commit", "-q", "-m", "after the landing"]);
+    let refused = world.refuses(&["remove", "--yes"]);
+    assert!(
+        refused.contains(&format!("{branch} holds 1 commit that")),
+        "{refused}"
+    );
+
+    world.git_in(&tree, &["reset", "-q", "--hard", "HEAD^"]);
+    world.answers(&["remove", "--yes"]);
+    assert!(!world.has(".wf"));
+    assert!(!world.git(&["for-each-ref"]).contains(&branch));
+}
+
+#[test]
+fn a_copy_of_work_a_git_command_discarded_stops_the_removal_until_it_is_given_up() {
+    let world = World::new(&[]);
+    world.answers(&["tracker", "add", "one"]);
+    world.git(&["checkout", "-q", "-b", "gone"]);
+    world.commit("only on gone");
+    let tip = world.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    world.git(&["checkout", "-q", "main"]);
+    world.git(&["branch", "-q", "-D", "gone"]);
+    world.write("mine.txt", "mine");
+    let of_a_file = world.keeps_a_copy(&["mine.txt"], &[]);
+    std::fs::remove_file(world.repository().join("mine.txt")).unwrap();
+    let of_a_branch = world.keeps_a_copy(&[], &[tip]);
+    let main = world.git(&["rev-parse", "main"]).trim().to_owned();
+    world.keeps_a_copy(&[], &[main]);
+
+    let refused = world.refuses(&["remove", "--yes"]);
+    for (id, holds) in [(&of_a_file, "mine.txt"), (&of_a_branch, "1 commit that")] {
+        let line = refused
+            .lines()
+            .find(|line| line.contains(&format!("--discard refs/wf/kept/{id}")))
+            .unwrap_or_else(|| panic!("{refused}"));
+        assert!(
+            line.contains(holds) && line.contains(&format!("kept restore {id}")),
+            "{line}"
+        );
+    }
+    assert_eq!(refused.matches("--discard").count(), 2, "{refused}");
+
+    let names = [of_a_file, of_a_branch].map(|id| format!("refs/wf/kept/{id}"));
+    let one = world.refuses(&["remove", "--yes", "--discard", &names[0]]);
+    assert!(!one.contains(&names[0]) && one.contains(&names[1]), "{one}");
+    world.answers(&[
+        "remove",
+        "--yes",
+        "--discard",
+        &names[0],
+        "--discard",
+        &names[1],
+    ]);
+    assert!(!world.git(&["for-each-ref"]).contains("refs/wf/"));
+}
+
+#[test]
+fn a_settings_file_that_held_only_an_older_entry_of_wf_goes() {
+    let older =
+        "{\"mcpServers\": {\"wf\": {\"command\": \"sh\", \"args\": [\"examples/toy/mcp.sh\"]}}}\n";
+    let files = [".mcp.json", ".cursor/mcp.json"];
+    let world = World::new(&files.map(|file| (file, older)));
+    world.answers(&["mcp", "--install", "--app", "cursor"]);
+    for file in files {
+        assert_ne!(world.read(file), older, "{file}");
+    }
+    let removed = world.answers(&["remove", "--yes"]);
+    for file in files {
+        assert!(!world.has(file), "{file}: {removed}");
+    }
+}
+
+#[test]
+fn a_work_tree_in_a_repository_that_was_moved_stops_the_removal_by_name() {
+    let mut world = World::new(&[]);
+    let (branch, tree) = world.a_unit_with_a_branch();
+    world.hands_the_unit_back();
+    std::fs::write(tree.join("new.txt"), "new").unwrap();
+    let own = world.repository().join(".wf/own-work/wf/by-hand");
+    world.git(&["worktree", "add", "-q", "--detach", own.to_str().unwrap()]);
+    world.moves_the_repository();
+
+    let tree = world.repository().join(".wf/work/unit-1-a1");
+    let own = world.repository().join(".wf/own-work/wf/by-hand");
+    let (named, own) = (tree.to_str().unwrap(), own.to_str().unwrap());
+    let refused = world.refuses(&["remove", "--yes"]);
+    for path in [named, own] {
+        assert!(refused.contains(&format!("--discard {path}")), "{refused}");
+    }
+    let one = world.refuses(&["remove", "--yes", "--discard", named]);
+    assert!(!one.contains(named) && one.contains(own), "{one}");
+    world.answers(&["remove", "--yes", "--discard", named, "--discard", own]);
+    assert!(!world.has(".wf"));
+    assert_eq!(world.git(&["worktree", "list"]).lines().count(), 1);
+    assert!(!world.git(&["for-each-ref"]).contains(&branch));
+}
+
+#[test]
+fn a_moved_work_tree_git_was_told_of_again_is_compared_with_its_commits() {
+    let mut world = World::new(&[]);
+    let (_, tree) = world.a_unit_with_a_branch();
+    world.hands_the_unit_back();
+    std::fs::write(tree.join("new.txt"), "new").unwrap();
+    world.moves_the_repository();
+    let tree = world.repository().join(".wf/work/unit-1-a1");
+    world.git(&["worktree", "repair", tree.to_str().unwrap()]);
+    let refused = world.refuses(&["remove", "--yes"]);
+    assert!(refused.contains("1 changed file"), "{refused}");
+    std::fs::remove_file(tree.join("new.txt")).unwrap();
+    world.answers(&["remove", "--yes"]);
+    assert!(!world.has(".wf"));
+}
+
+#[test]
+fn a_work_tree_whose_record_git_pruned_stops_the_removal_by_name() {
+    let world = World::new(&[]);
+    let (_, tree) = world.a_unit_with_a_branch();
+    world.hands_the_unit_back();
+    std::fs::remove_dir_all(world.repository().join(".git/worktrees")).unwrap();
+    let named = tree.to_str().unwrap();
+    let refused = world.refuses(&["remove", "--yes"]);
+    assert!(refused.contains(&format!("--discard {named}")), "{refused}");
+    world.answers(&["remove", "--yes", "--discard", named]);
     assert!(!world.has(".wf"));
 }
