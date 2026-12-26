@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use test_services::{command_in_world, until_the_digest_of_can_be_kept};
 
 const CHECKS_AND_JOBS: &str = r#"format = 1
 
@@ -37,7 +37,9 @@ const LINT_AND_A_STRANGERS: &str = "format = 1\n\n[check.lint]\ncommand = \"true
 static HOLDS_THE_DIGEST_OF_WF: LazyLock<PathBuf> = LazyLock::new(|| {
     let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness_file_cache");
     let aside = tempfile::tempdir().unwrap();
-    let made = command_in_world(env!("CARGO_BIN_EXE_wf"), aside.path())
+    let wf = Path::new(env!("CARGO_BIN_EXE_wf"));
+    until_the_digest_of_can_be_kept(wf).unwrap();
+    let made = command_in_world(wf, aside.path())
         .args(["tracker", "add", "one"])
         .current_dir(aside.path())
         .env("WF_STATE_DIR", aside.path().join("state"))
