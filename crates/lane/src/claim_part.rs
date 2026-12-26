@@ -100,34 +100,72 @@ pub(crate) fn telling(body: &str, stands: ClaimStands) -> Option<String> {
 }
 
 pub(crate) fn finished(description: &str, closes: &str, claimed: &str) -> String {
-    let finished = if description.trim_end().ends_with(closes) {
-        description.to_owned()
-    } else {
-        format!("{description}\n\n{closes}")
-    };
-    match added_by_a_person(claimed, closes) {
-        Some(added) => format!("{}\n\n{added}", finished.trim_end()),
-        None => finished,
-    }
+    let described: String = description
+        .split_inclusive('\n')
+        .filter(|line| line.trim() != closes)
+        .collect();
+    [
+        Some(described.trim_end().to_owned()),
+        Some(closes.to_owned()),
+        added_by_a_person(claimed, closes),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|text| !text.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
 }
 
-fn added_by_a_person(claimed: &str, closes: &str) -> Option<String> {
-    let place = place_of_part(claimed)?;
-    let mut closing_line = Some(closes);
-    let before: String = claimed[..place.start]
-        .split_inclusive('\n')
-        .filter(|line| {
-            closing_line
-                .take_if(|closes| line.trim() == *closes)
-                .is_none()
-        })
-        .collect();
-    let added = [before.trim(), claimed[place.end..].trim()]
+fn added_by_a_person(body: &str, closes: &str) -> Option<String> {
+    let (before, after) = if let Some(place) = place_of_part(body) {
+        let before = without_first_line(&body[..place.start], closes);
+        (before, &body[place.end..])
+    } else if body.lines().any(only_a_claim_says) {
+        let not_ours: String = body
+            .split_inclusive('\n')
+            .filter(|line| !written_in_a_claim(line))
+            .collect();
+        (without_first_line(&not_ours, closes), "")
+    } else {
+        (String::new(), after_line(body, closes)?)
+    };
+    let added = [before.trim(), after.trim()]
         .into_iter()
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
     (!added.is_empty()).then_some(added)
+}
+
+fn only_a_claim_says(line: &str) -> bool {
+    [BEGINS, ENDS, WHAT_IT_MEANS].contains(&line.trim())
+}
+
+fn written_in_a_claim(line: &str) -> bool {
+    only_a_claim_says(line)
+        || [HELD_BY, FACTORY, STANDS]
+            .iter()
+            .any(|words| line.trim().starts_with(words))
+}
+
+fn place_of_line(text: &str, wanted: &str) -> Option<Range<usize>> {
+    let mut from = 0;
+    text.split_inclusive('\n').find_map(|line| {
+        let begins = from;
+        from += line.len();
+        (line.trim() == wanted).then_some(begins..from)
+    })
+}
+
+fn without_first_line(text: &str, unwanted: &str) -> String {
+    match place_of_line(text, unwanted) {
+        Some(place) => format!("{}{}", &text[..place.start], &text[place.end..]),
+        None => text.to_owned(),
+    }
+}
+
+fn after_line<'t>(text: &'t str, line: &str) -> Option<&'t str> {
+    place_of_line(text, line).map(|place| &text[place.end..])
 }
 
 #[derive(Deserialize)]
@@ -248,7 +286,7 @@ fn waits_for(setup: &Setup<'_>, unit: UnitId) -> Option<ClaimStands> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClaimStands, finished, part, shown_login, telling, told_in};
+    use super::{ClaimStands, WHAT_IT_MEANS, finished, part, shown_login, telling, told_in};
 
     const CLOSES: &str = "Closes o/r#5";
 
@@ -317,5 +355,60 @@ mod tests {
             finished("What changed.", CLOSES, "an earlier description"),
             format!("What changed.\n\n{CLOSES}")
         );
+    }
+
+    #[test]
+    fn a_description_written_again_keeps_what_a_person_added_once() {
+        let added = format!("above\n\n{CLOSES}\n\nbelow");
+        let first = finished(
+            "What changed.",
+            CLOSES,
+            &format!("{}\n\n{added}", claimed()),
+        );
+        assert_eq!(first, format!("What changed.\n\n{CLOSES}\n\n{added}"));
+        assert_eq!(finished("What changed.", CLOSES, &first), first);
+        assert_eq!(
+            finished("Changed again.", CLOSES, &first.replace('\n', "\r\n")),
+            format!(
+                "Changed again.\n\n{CLOSES}\n\n{}",
+                added.replace('\n', "\r\n")
+            )
+        );
+    }
+
+    #[test]
+    fn a_description_that_names_the_issue_itself_is_not_taken_for_a_persons_text() {
+        for description in [
+            format!("What changed.\n\n{CLOSES}\n\nMore of it."),
+            format!("What changed. {CLOSES}"),
+            format!("What changed.\n\n{CLOSES}\n"),
+        ] {
+            let first = finished(&description, CLOSES, &format!("{}\n\nmine", claimed()));
+            assert_eq!(
+                finished("Changed again.", CLOSES, &first),
+                format!("Changed again.\n\n{CLOSES}\n\nmine"),
+                "{first}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_claim_without_both_markers_is_replaced_and_what_is_around_it_kept() {
+        for claim in [
+            format!("{CLOSES}\n\n{WHAT_IT_MEANS}"),
+            claimed().replace("<!-- wf claim: end -->", ""),
+            claimed().replace("<!-- wf claim: begin -->", ""),
+        ] {
+            let body = format!("above\n\n{claim}\n\nbelow");
+            let written = finished("What changed.", CLOSES, &body);
+            assert!(
+                written.starts_with(&format!("What changed.\n\n{CLOSES}\n\nabove\n"))
+                    && written.ends_with("\nbelow"),
+                "{written}"
+            );
+            for gone in ["wf claim", WHAT_IT_MEANS, "Where it stands"] {
+                assert!(!written.contains(gone), "{written}");
+            }
+        }
     }
 }

@@ -292,6 +292,23 @@ fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> 
     }
 }
 
+fn finishes(harness: &Harness, fake: &FakeGh) -> Vec<Settled> {
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = gh_of(fake);
+    setup.settings.probes = lane::pull_request_probes(&fake.gh(), &Repo::new(&harness.root), TTL)
+        .into_iter()
+        .map(|probe| probe.name)
+        .collect();
+    setup.kind = Some(issue_kind(&fake.gh()));
+    let programs = Programs::new().with(KIND, lands_by_pull_request);
+    lane::work(&mut setup, &programs, Mode::Once).unwrap()
+}
+
+fn finished_body() -> String {
+    format!("What changed.\n\nCloses {REPO}#{NUMBER}\n\n{MINE_ABOVE}\n\n{MINE_BELOW}")
+}
+
 #[test]
 fn a_finished_change_takes_the_claims_text_away_and_leaves_what_a_person_added() {
     let harness = Harness::new();
@@ -299,30 +316,47 @@ fn a_finished_change_takes_the_claims_text_away_and_leaves_what_a_person_added()
     work(&harness, &fake, &Programs::new().with(KIND, hands_back));
     writes_around_the_claim(&fake);
     harness.plan(SessionPlan::done("hello, world"));
-    let mut store = harness.store();
-    let mut setup = harness.setup(&mut store, &harness.worker);
-    setup.settings.gh = gh_of(&fake);
-    setup.settings.probes = lane::pull_request_probes(&fake.gh(), &Repo::new(&harness.root), TTL)
-        .into_iter()
-        .map(|probe| probe.name)
-        .collect();
-    setup.kind = Some(issue_kind(&fake.gh()));
-    let programs = Programs::new().with(KIND, lands_by_pull_request);
-    let settled = lane::work(&mut setup, &programs, Mode::Once).unwrap();
+    let settled = finishes(&harness, &fake);
     assert!(
         matches!(settled[0].ended, Err(Stop::Suspended { .. })),
         "{settled:?}"
     );
     assert!(!fake.is_draft(1));
-    assert_eq!(
-        body(&fake),
-        format!("What changed.\n\nCloses {REPO}#{NUMBER}\n\n{MINE_ABOVE}\n\n{MINE_BELOW}")
-    );
+    assert_eq!(body(&fake), finished_body());
     let refused = refused_take(&harness, &fake);
     assert!(
         refused.contains("keeper holds it (waits for review)"),
         "{refused}"
     );
+}
+
+#[test]
+fn a_finished_description_written_a_second_time_leaves_what_a_person_added() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    work(&harness, &fake, &Programs::new().with(KIND, hands_back));
+    writes_around_the_claim(&fake);
+    harness.plan(SessionPlan::done("hello, world"));
+    let refuses = fake.state.join("refuse_ready");
+    std::fs::write(&refuses, "HTTP 422: no\n").unwrap();
+    let settled = finishes(&harness, &fake);
+    assert!(
+        !matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert!(fake.is_draft(1));
+    assert_eq!(body(&fake), finished_body());
+
+    std::fs::remove_file(refuses).unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = finishes(&harness, &fake);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(fake.called("pr edit"), 2);
+    assert!(!fake.is_draft(1));
+    assert_eq!(body(&fake), finished_body());
 }
 
 #[test]

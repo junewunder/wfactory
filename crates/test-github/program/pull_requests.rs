@@ -133,6 +133,7 @@ pub fn comment(github: &GitHub, words: &Words) -> Answer {
 }
 
 pub fn ready(github: &GitHub, words: &Words) -> Answer {
+    github.refuses_as_told_in("refuse_ready")?;
     github.remove(&named(github, words).file("draft"))
 }
 
