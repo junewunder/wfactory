@@ -118,6 +118,20 @@ fn shows_neither_the_list_nor_its_words(text: &str) {
 }
 
 #[test]
+fn the_guard_warns_of_files_a_script_writes_before_a_commit_but_cannot_name() {
+    let world = World::new();
+    std::fs::write(
+        world.folder().join("edit.sh"),
+        "sed -i 's/one/marzipan/' *.md\ngit commit -am x\n",
+    )
+    .unwrap();
+    let said = world.hears("sh edit.sh");
+    let why = said["additionalContext"].as_str().unwrap_or_default();
+    assert!(why.contains("which files this call writes"), "{said}");
+    shows_neither_the_list_nor_its_words(why);
+}
+
+#[test]
 fn a_listed_word_is_named_to_the_session_and_only_counted_in_the_log_and_the_list() {
     let world = World::new();
     git(&world.folder(), &["switch", "-q", "-c", WORD]);

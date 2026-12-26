@@ -1957,6 +1957,7 @@ field report::shell::Unread::text: String
 field report::shell::WrittenAround::after: report::shell::FilesWritten
 field report::shell::WrittenAround::before: report::shell::FilesWritten
 field report::shell::WrittenAround::by_what_it_printed: report::shell::FilesWritten
+field report::shell::WrittenAround::unnamed_in_an_earlier_pipeline: bool
 field report::shell::WrittenInAFile::file: std::path::PathBuf
 field report::shell::WrittenInAFile::replaces_what_was_there: bool
 field report::shell::WrittenInAFile::text: Option<String>
@@ -3462,6 +3463,7 @@ fn guard::Asked::command_and_scripts(&self) -> Option<String>, in impl<'a> guard
 fn guard::Asked::edited_files(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::edited_paths_in_checkout(&self) -> Vec<&std::path::Path>, in impl<'a> guard::Asked<'a>
 fn guard::Asked::event(&self) -> &hook::Event, in impl<'a> guard::Asked<'a>
+fn guard::Asked::files_written_around(&self, impl Fn(&report::shell::Ran) -> bool) -> report::shell::WrittenAround, in impl<'a> guard::Asked<'a>
 fn guard::Asked::goes_into_a_script(&self) -> bool, in impl<'a> guard::Asked<'a>
 fn guard::Asked::is_only_to_find_the_line(&self) -> bool, in impl<'a> guard::Asked<'a>
 fn guard::Asked::loops(&self) -> Vec<report::shell::Loop>, in impl<'a> guard::Asked<'a>

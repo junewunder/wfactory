@@ -763,6 +763,22 @@ fn what_a_command_writes_is_told_apart_by_the_check_in_it() {
 }
 
 #[test]
+fn an_unnamed_output_precedes_a_later_check_only_in_a_different_pipeline() {
+    for (command, earlier) in [
+        (r#"make | tee "$f""#, false),
+        (r#"make | tee "$f" | make"#, false),
+        (r#"make; make | tee "$f""#, false),
+        (r#"make | tee "$f"; make"#, true),
+        (r#"make > "$f"; echo x | make"#, true),
+        (r#"make > "$f"; make; make"#, true),
+    ] {
+        let around = files_written_around(command, Path::new(FOLDER), |ran| ran.program == "make");
+        assert!(around.by_what_it_printed.something_not_named, "{command}");
+        assert_eq!(around.unnamed_in_an_earlier_pipeline, earlier, "{command}");
+    }
+}
+
+#[test]
 fn a_file_removed_and_then_written_on_one_side_of_a_check_is_named_once_and_not_as_removed() {
     let a = || vec![Path::new(FOLDER).join("a")];
     let is_the_check = |ran: &super::super::Ran| ran.program == "make";

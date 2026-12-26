@@ -33,8 +33,8 @@ use crate::hook::{self, App, Call, Event, Moment};
 use crate::panics::caught;
 use crate::report::shell::git::{GitWords, with_home};
 use crate::report::shell::{
-    FilesRun, Loop, Ran, RanIn, ScriptRun, Scripts, Sight, UpTo, files_written_seen, ran_here,
-    read_through, was_there,
+    FilesRun, Loop, Ran, RanIn, ScriptRun, Scripts, Sight, UpTo, WrittenAround, ran_here,
+    read_through, was_there, written_in_order,
 };
 
 pub use self::at_git::{AtGit, GitAct, InGit, LooksAtGit, RefSent, subcommands_that_make_git_ask};
@@ -429,6 +429,13 @@ impl<'a> Asked<'a> {
             .collect()
     }
 
+    pub fn files_written_around(&self, runs: impl Fn(&Ran) -> bool) -> WrittenAround {
+        self.command()
+            .map_or_else(WrittenAround::default, |command| {
+                written_in_order(command, &self.event.folder, self.sight(), runs)
+            })
+    }
+
     pub fn changed_files(&self) -> Vec<ChangedFile<'_>> {
         self.written()
             .iter()
@@ -464,10 +471,7 @@ impl<'a> Asked<'a> {
 
     fn written(&self) -> &[Edited] {
         self.written.get_or_init(|| {
-            let by_the_shell = self
-                .command()
-                .map(|command| files_written_seen(command, &self.event.folder, self.sight()))
-                .unwrap_or_default();
+            let by_the_shell = self.files_written_around(|_| false).before;
             let edited = self.event.app.edited_files(self.call);
             let mut removed = self.event.app.removed_files(self.call);
             removed.extend(by_the_shell.only_removed.iter().map(PathBuf::as_path));

@@ -243,7 +243,7 @@ pub struct FilesWritten {
 }
 
 pub fn files_written(command: &str, folder: &Path) -> FilesWritten {
-    files_written_seen(command, folder, Sight::of_the_call_alone())
+    files_written_around(command, folder, |_| false).before
 }
 
 impl RanIn {
@@ -255,15 +255,12 @@ impl RanIn {
     }
 }
 
-pub(crate) fn files_written_seen(command: &str, folder: &Path, sight: Sight<'_>) -> FilesWritten {
-    written_in_order(command, folder, sight, |_| false).before
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WrittenAround {
     pub before: FilesWritten,
     pub by_what_it_printed: FilesWritten,
+    pub unnamed_in_an_earlier_pipeline: bool,
     pub after: FilesWritten,
 }
 
@@ -351,7 +348,7 @@ pub fn everything_ran_with_the_files_it_wrote(command: &str, folder: &Path) -> V
     all
 }
 
-fn written_in_order(
+pub(crate) fn written_in_order(
     command: &str,
     folder: &Path,
     sight: Sight<'_>,
@@ -361,14 +358,14 @@ fn written_in_order(
     let mut now = Now::Before;
     let mut walked = walk_telling_its_folder(command, folder, sight);
     each_with_what_it_wrote(&mut walked, Writes::from(folder), |found, wrote| {
-        now = now.then(
-            found.is_some_and(|found| is_the_one(&found.ran_in.ran)),
-            found.is_some_and(|found| matches!(found.input, Input::FromAPipe)),
-        );
-        if now == Now::InItsPipeline {
+        let matches = found.is_some_and(|found| is_the_one(&found.ran_in.ran));
+        let piped = found.is_some_and(|found| matches!(found.input, Input::FromAPipe));
+        if matches && !(now == Now::InItsPipeline && piped) {
+            around.unnamed_in_an_earlier_pipeline = around.by_what_it_printed.something_not_named;
             let after = std::mem::take(&mut around.after);
             around.before.add(after);
         }
+        now = now.then(matches, piped);
         around.add(now, wrote);
     });
     around

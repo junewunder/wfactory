@@ -93,9 +93,14 @@ impl Language {
 
 fn up_to(delimiter: char, letters: &mut Peekable<Chars<'_>>) -> String {
     let mut text = String::new();
+    read_up_to(delimiter, letters, &mut text);
+    text
+}
+
+fn read_up_to(delimiter: char, letters: &mut Peekable<Chars<'_>>, text: &mut String) -> bool {
     while let Some(letter) = letters.next() {
         if letter == delimiter {
-            break;
+            return true;
         }
         if letter != '\\' {
             text.push(letter);
@@ -107,7 +112,7 @@ fn up_to(delimiter: char, letters: &mut Peekable<Chars<'_>>) -> String {
         }
         text.extend(escaped);
     }
-    text
+    false
 }
 
 fn skip_the_command(letters: &mut Peekable<Chars<'_>>) {
@@ -115,6 +120,34 @@ fn skip_the_command(letters: &mut Peekable<Chars<'_>>) {
         .next_if(|letter| !ENDS_A_COMMAND_OF_SED.contains(letter))
         .is_some()
     {}
+}
+
+fn skip_awk_pattern(letters: &mut Peekable<Chars<'_>>) -> bool {
+    let mut in_brackets = false;
+    let mut is_understood = true;
+    while let Some(letter) = letters.next_if(|&letter| letter != '\n') {
+        match letter {
+            '/' if in_brackets => is_understood = false,
+            '/' => return is_understood,
+            '[' if !in_brackets => {
+                in_brackets = true;
+                letters.next_if_eq(&'^');
+                letters.next_if_eq(&']');
+            }
+            '[' if letters.next_if_eq(&':').is_some() => {
+                while letters.next_if(char::is_ascii_alphabetic).is_some() {}
+                if letters.next_if_eq(&':').is_some() {
+                    letters.next_if_eq(&']');
+                }
+            }
+            ']' => in_brackets = false,
+            '\\' => {
+                letters.next_if(|&letter| letter != '\n');
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 impl PutIn {
@@ -189,9 +222,50 @@ impl PutIn {
         }
     }
 
+    pub fn takes_awk_assignments(&mut self, options: &[(&str, String)]) {
+        for (flag, assignment) in options {
+            if matches!(*flag, "-v" | "--assign")
+                && let Some((_, value)) = assignment.split_once('=')
+            {
+                self.takes_a_line(Language::Awk, value);
+            }
+        }
+    }
+
     fn by_awk(&mut self, mut letters: Peekable<Chars<'_>>) {
-        while letters.any(|letter| letter == '"') {
-            self.takes_a_line(Language::Awk, &up_to('"', &mut letters));
+        let mut can_start_pattern = true;
+        let in_word = |letter: &char| letter.is_alphanumeric() || *letter == '_';
+        let mut word = String::new();
+        while let Some(letter) = letters.next() {
+            match letter {
+                '#' => while letters.next_if(|&letter| letter != '\n').is_some() {},
+                '/' if can_start_pattern => {
+                    self.is_understood &= skip_awk_pattern(&mut letters);
+                    can_start_pattern = false;
+                }
+                '"' => {
+                    let mut text = String::new();
+                    self.is_understood &= read_up_to('"', &mut letters, &mut text);
+                    self.takes_a_line(Language::Awk, &text);
+                    can_start_pattern = false;
+                }
+                '+' | '-' if letters.next_if_eq(&letter).is_some() => can_start_pattern = false,
+                _ if in_word(&letter) => {
+                    word.clear();
+                    word.push(letter);
+                    while let Some(next) = letters.next_if(in_word) {
+                        word.push(next);
+                    }
+                    can_start_pattern = matches!(
+                        word.as_str(),
+                        "case" | "do" | "else" | "exit" | "in" | "print" | "printf" | "return"
+                    );
+                }
+                '\\' if letters.next_if_eq(&'\n').is_some() => {}
+                '\n' => can_start_pattern = true,
+                space if space.is_whitespace() => {}
+                _ => can_start_pattern = !matches!(letter, ')' | ']' | '.'),
+            }
         }
     }
 
@@ -265,12 +339,51 @@ mod tests {
     }
 
     #[test]
+    fn awk_distinguishes_keywords_before_patterns_from_operands_before_division() {
+        for script in [
+            r#"{print /"one"/, "two"}"#,
+            r#"{printf /"one"/, "two"}"#,
+            r#"function f() {return /"one"/} BEGIN {print "two"}"#,
+            r#"{if (x in /"one"/) print "two"}"#,
+            r#"{print blueprint / 2, "two", 4 / 2}"#,
+            r#"{print _print / 2, "two", 4 / 2}"#,
+            r#"{print 4 / 2, "two", 4 / 2}"#,
+        ] {
+            let read = Language::Awk.put_in_by(script);
+            assert_eq!(read.text, "two\n", "{script}");
+            assert!(read.is_understood, "{script}");
+        }
+    }
+
+    #[test]
+    fn awk_reads_past_a_slash_in_brackets_but_warns_when_it_is_unescaped() {
+        for script in [
+            r#"/[/"]/ {print "two"}"#,
+            r#"/[]/"]/ {print "two"}"#,
+            r#"/[^]/"]/ {print "two"}"#,
+            r#"/[[:alpha:]/"]/ {print "two"}"#,
+            r#"/[^/]*$/ {print "two"}"#,
+        ] {
+            let read = Language::Awk.put_in_by(script);
+            assert_eq!(read.text, "two\n", "{script}");
+            assert!(!read.is_understood, "{script}");
+        }
+        let read = Language::Awk.put_in_by(r#"/[\/"]/ {print "two"}"#);
+        assert_eq!(read.text, "two\n");
+        assert!(read.is_understood);
+    }
+
+    #[test]
     fn what_cannot_be_told_from_the_script_alone_is_said_to_be_not_understood() {
         for (language, script) in [
             (Language::Sed, "s/a/\\x2fb/"),
             (Language::Sed, "s/a/\\o057b/"),
             (Language::Sed, "1r other"),
             (Language::Awk, "{print \"\\057b\"}"),
+            (Language::Awk, r#"{print "unpaired}"#),
+            (Language::Awk, r#"/unpaired {print "text"}"#),
+            (Language::Awk, "/one\ntwo/"),
+            (Language::Awk, "/one\\\ntwo/"),
             (Language::Perl, "s/a/\\x{2f}b/"),
         ] {
             assert!(!language.put_in_by(script).is_understood, "{script}");

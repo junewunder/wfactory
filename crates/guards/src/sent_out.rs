@@ -15,9 +15,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use wf::guard::Asked;
-use wf::report::shell::RanIn;
+use wf::guard::{Asked, where_it_is_or_would_be};
 use wf::report::shell::git::with_home;
+use wf::report::shell::{Ran, RanIn, WrittenAround};
 
 pub use self::at_git::each_text_git_sends;
 use self::before::CHANGES_WHAT_IS_SENT;
@@ -119,11 +119,49 @@ pub struct Call {
     pub its_scripts: String,
     pub ran: Vec<RanIn>,
     pub written: Vec<PathBuf>,
+    pub something_not_named: bool,
     pub index: Option<PathBuf>,
     pub stops_by: Option<Instant>,
 }
 
 impl Call {
+    fn before_it_runs(
+        command: String,
+        its_scripts: String,
+        ran: Vec<RanIn>,
+        writes: WrittenAround,
+    ) -> Call {
+        let named = writes
+            .before
+            .named
+            .into_iter()
+            .chain(writes.by_what_it_printed.named)
+            .chain(writes.after.named);
+        Call {
+            moment: Moment::BeforeItRuns,
+            command,
+            its_scripts,
+            ran,
+            written: named.map(|file| where_it_is_or_would_be(&file)).collect(),
+            something_not_named: writes.before.something_not_named
+                || writes.unnamed_in_an_earlier_pipeline,
+            index: None,
+            stops_by: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn in_folder(command: &str, folder: &Path) -> Call {
+        use wf::report::shell::{everything_ran_from, files_written_around};
+
+        Self::before_it_runs(
+            command.to_owned(),
+            String::new(),
+            everything_ran_from(command, folder),
+            files_written_around(command, folder, sends_out),
+        )
+    }
+
     pub fn writes(&self, file: &Path) -> bool {
         self.written_and_linked()
             .iter()
@@ -147,10 +185,12 @@ impl Call {
     }
 
     pub fn sends(&self) -> impl Iterator<Item = &RanIn> {
-        self.ran
-            .iter()
-            .filter(|found| may_send_out(&found.ran.program, &found.ran.args))
+        self.ran.iter().filter(|found| sends_out(&found.ran))
     }
+}
+
+fn sends_out(ran: &Ran) -> bool {
+    may_send_out(&ran.program, &ran.args)
 }
 
 pub fn may_send_out(program: &str, args: &[String]) -> bool {
@@ -168,19 +208,12 @@ pub fn within_the_time<T: Send + 'static>(
     let command = asked.command().unwrap_or_default().to_owned();
     let with_scripts = asked.command_and_scripts().unwrap_or_default();
     let its_scripts = with_scripts.strip_prefix(&command).unwrap_or_default();
-    let mut call = Call {
-        moment: Moment::BeforeItRuns,
-        its_scripts: its_scripts.trim_start_matches('\n').to_owned(),
+    let mut call = Call::before_it_runs(
         command,
-        ran: asked.ran_in_folders(),
-        written: asked
-            .written_files()
-            .into_iter()
-            .map(Path::to_path_buf)
-            .collect(),
-        index: None,
-        stops_by: None,
-    };
+        its_scripts.trim_start_matches('\n').to_owned(),
+        asked.ran_in_folders(),
+        asked.files_written_around(sends_out),
+    );
     match asked.time_left() {
         Some(left) => in_time(left, move |stops_by| {
             call.stops_by = Some(stops_by);
@@ -197,7 +230,7 @@ pub fn each_text_sent_out<'c>(
     let mut not_read = Vec::new();
     let mut trees: BTreeMap<PathBuf, Tree> = BTreeMap::new();
     for (nth, found) in call.ran.iter().enumerate() {
-        let sends = |found: &RanIn| may_send_out(&found.ran.program, &found.ran.args);
+        let sends = |found: &RanIn| sends_out(&found.ran);
         let is_before_one_that_sends = || call.ran[nth + 1..].iter().any(sends);
         let changes = call.moment == Moment::BeforeItRuns
             && found.ran.program == "git"
@@ -221,6 +254,9 @@ pub fn each_text_sent_out<'c>(
             not_read: &mut not_read,
             has_told_the_call: false,
         };
+        if call.moment == Moment::BeforeItRuns && sends(found) && call.something_not_named {
+            sending.leaves_out("which files this call writes is known only when it runs");
+        }
         let Some(folder) = &found.folder else {
             sending.leaves_out("the folder it runs in is known only to the shell");
             continue;

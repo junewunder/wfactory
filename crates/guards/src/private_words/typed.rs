@@ -203,7 +203,10 @@ impl Written {
                 scripts.push(operands.remove(0));
                 is_read = language != Language::Perl;
             }
-            let put_in = language.put_in_by(&scripts.join("\n"));
+            let mut put_in = language.put_in_by(&scripts.join("\n"));
+            if language == Language::Awk {
+                put_in.takes_awk_assignments(&read.others);
+            }
             is_read &= put_in.is_understood;
             texts.push(put_in.text);
             texts.extend(found.given_on_its_input.clone());
