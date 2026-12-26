@@ -5,7 +5,7 @@ use std::process::Command;
 
 use pulls::{Kind, Left, LeftOne, OfUnits, Stands, left};
 use serde_json::{Value, json};
-use wf::{AnswerPart, CheckRecord, Checkout, Gh, InParts, Starting, Timestamp, ToolFn};
+use wf::{AnswerPart, CheckRecord, Checkout, Gh, Starting, Timestamp, ToolFn};
 
 const OWN: &str = "OwnPullRequests";
 const OF_BRANCHES: &str = "PullRequestsOfBranches";
@@ -150,9 +150,9 @@ impl World {
     fn shows(&self, number: u64, changes: Value) {
         let mut pull_request = json!({
             "id": format!("PR_{number}"), "number": number, "url": url(number), "title": "Fix the lamp",
-            "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+            "body": "", "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
             "reviewDecision": null, "headRefOid": "c1", "headRefName": "lamp", "baseRefName": "main",
-            "author": {"__typename": "User", "login": "ada"},
+            "baseRef": {"target": {"oid": "b1"}}, "author": {"__typename": "User", "login": "ada"},
             "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]), "reviewThreads": page(&[]),
             "commits": {"nodes": []},
         });
@@ -180,6 +180,8 @@ impl World {
             root: &root,
             gh: &self.gh,
             state_dir: &self.dir.path().join("state"),
+            default_branch: &wf::DefaultBranch::default(),
+            session: None,
             record: CheckRecord::none(),
             starting: &Starting::of(lane::Repo::new(&root)),
         })
@@ -696,11 +698,11 @@ fn unpushed_commits_on_the_default_branch_are_shown_and_never_offered_for_deleti
 #[test]
 fn the_tool_gives_the_same_list_and_says_so_when_nothing_is_left() {
     let world = World::new();
-    let ToolFn::InParts(InParts::Anywhere(call)) = pulls::tool().call else {
+    let ToolFn::WithData(tool) = pulls::tool().call else {
         panic!("the tool needs no unit");
     };
     let answer = world
-        .asked(|checkout| call(checkout, &json!({"verb": "left"})))
+        .asked(|checkout| tool.call(checkout, &json!({"verb": "left"})))
         .unwrap();
     assert_eq!(
         answer.parts(),

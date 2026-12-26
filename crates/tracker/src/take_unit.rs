@@ -5,7 +5,7 @@ use machines::Machine;
 use machines::unit::{Event, State};
 use rusqlite::named_params;
 
-use crate::needs::CLAIMABLE;
+use crate::needs::CLAIMABLE_BY_NAME;
 use crate::waits::wait_of;
 use crate::{
     Claim, Error, Hold, Keeps, OWNER_ACTOR, On, Tracker, UnitId, apply, lease_until, load,
@@ -159,7 +159,7 @@ impl Tracker<'_> {
             )?;
         }
         let claimable: bool = change.sql().query_row(
-            &format!("SELECT EXISTS (SELECT 1 FROM unit WHERE id = :id AND {CLAIMABLE})"),
+            &format!("SELECT EXISTS (SELECT 1 FROM unit WHERE id = :id AND {CLAIMABLE_BY_NAME})"),
             named_params! {":id": id.0, ":now": now.as_millisecond()},
             |row| row.get(0),
         )?;

@@ -10,7 +10,7 @@ const APP_ENDING: &str = "[bot]";
 
 const PULL_REQUEST: &str = "query=query PullRequestShown($owner:String!,$name:String!,$number:Int!,$checks:String,$threads:String,$reviews:String,$asked:String){\
     viewer{login} repository(owner:$owner,name:$name){pullRequest(number:$number){\
-    id number url title state isDraft mergeable mergeStateStatus reviewDecision headRefOid headRefName baseRefName author{__typename login} \
+    id number url title body state isDraft mergeable mergeStateStatus reviewDecision headRefOid headRefName baseRefName baseRef{target{oid}} author{__typename login} \
     reviewRequests(first:100,after:$asked){totalCount pageInfo{hasNextPage endCursor} nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Mannequin{login} ...on Team{combinedSlug}}}} \
     latestOpinionatedReviews(first:100,after:$reviews,writersOnly:true){totalCount pageInfo{hasNextPage endCursor} nodes{state url author{__typename login} commit{oid}}} \
     reviewThreads(first:100,after:$threads){totalCount pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated path line opening:comments(first:1){nodes{id url body author{__typename login}}} latest:comments(last:1){nodes{author{__typename login}}}}} \
@@ -37,11 +37,11 @@ pub struct OfRepository<T> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OfPullRequest<T> {
-    pull_request: T,
+pub struct OfPullRequest<T> {
+    pub pull_request: T,
 }
 
-type About<T> = OfRepository<OfPullRequest<T>>;
+pub type About<T> = OfRepository<OfPullRequest<T>>;
 
 #[derive(Deserialize)]
 struct Viewer {
@@ -179,7 +179,7 @@ impl Requested {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Commit {
     pub oid: String,
 }
@@ -342,12 +342,18 @@ struct HeadCommit {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct BaseTip {
+    pub target: Commit,
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Facts {
     pub id: String,
     pub number: u64,
     pub url: String,
     pub title: String,
+    pub body: String,
     pub state: String,
     pub is_draft: bool,
     pub mergeable: String,
@@ -356,6 +362,7 @@ pub struct Facts {
     pub head_ref_oid: String,
     pub head_ref_name: String,
     pub base_ref_name: String,
+    pub base_ref: Option<BaseTip>,
     pub author: Option<Account>,
 }
 
@@ -380,6 +387,10 @@ pub struct Read {
 }
 
 impl Read {
+    pub fn tells_whether_it_conflicts(&self) -> bool {
+        matches!(self.facts.mergeable.as_str(), "MERGEABLE" | "CONFLICTING")
+    }
+
     pub fn is_open(&self) -> bool {
         self.facts.state == "OPEN"
     }

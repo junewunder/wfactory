@@ -31,6 +31,7 @@ pub enum Reason {
     HeldElsewhere,
     ClosingDraft,
     LeftRunning,
+    KeptForItsSession,
     NoRun,
     NoLane,
     OtherLabels,

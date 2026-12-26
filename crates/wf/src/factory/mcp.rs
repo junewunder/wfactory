@@ -222,6 +222,7 @@ impl Factory {
         });
         let mut server = Server {
             gh: self.gh.impatient(),
+            default_branch: self.default_branch(),
             factory: &self.name,
             session,
             state_dir: state_dir.to_path_buf(),
@@ -1041,6 +1042,7 @@ impl Factory {
             git_limit: lane::DEFAULT_GIT_LIMIT,
             gh: self.gh.clone(),
             probes: self.probes.clone(),
+            wishes: *self.takes_wishes,
         });
         Ok(OwnerSession {
             ids,

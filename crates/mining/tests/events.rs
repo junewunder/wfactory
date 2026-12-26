@@ -150,6 +150,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "company_wait.not_kept",
     "conflict.goes_to_its_lane",
     "conflict.illegal",
+    "conflict.left_out_unread",
     "conflict.solution_not_forgotten",
     "conflict.solution_not_kept",
     "copy.files_unread",
@@ -296,6 +297,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "mcp.take_over_failed",
     "mcp.wanted_call_not_noted",
     "mcp.waits_not_taken_over",
+    "merge.left_out_unread",
     "messages.failed",
     "missing_program.not_kept",
     "news.wait_unread",
@@ -327,6 +329,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "pull_request.merged_files_unknown",
     "pull_request.not_handed_over",
     "pull_request.not_written_again",
+    "pull_request.remarks_heard_refs_left",
     "pull_request.repair_notes_unread",
     "readiness.refused",
     "recap.chats_unread",
@@ -600,6 +603,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("texts of GitHub's issues, for a trial"),
     ),
     (
+        "crates/lane/src/left_out.rs",
+        Words::NotKept("a copy of git's index, removed once a merge is read"),
+    ),
+    (
         "crates/lane/src/pictures.rs",
         Words::NotKept("pictures of GitHub's issues"),
     ),
@@ -738,6 +745,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/wf/src/commands/reports.rs", None),
     ("crates/wf/src/report.rs", None),
     ("crates/wf/src/report/checkout.rs", None),
+    ("crates/wf/src/report/checkout/removed.rs", None),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

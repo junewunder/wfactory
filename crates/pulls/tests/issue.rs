@@ -6,8 +6,8 @@ use issue_reading::{ASSOCIATION_QUERY, PARENT_FIELDS, RAW_FIELDS};
 use pulls::{IssueShown, Known, issue};
 use serde_json::{Value, json};
 use wf::{
-    ANSWER_LIMIT_BYTES, AnswerPart, CheckRecord, Checkout, Gh, InParts, Starting, Timestamp,
-    ToolAnswer, ToolFn, WordsFrom,
+    ANSWER_LIMIT_BYTES, AnswerPart, CheckRecord, Checkout, Gh, Starting, Timestamp, ToolAnswer,
+    ToolFn, WordsFrom,
 };
 
 const HANDS: &str = "hands";
@@ -83,7 +83,9 @@ impl World {
             root: self.root(),
             gh: &self.gh,
             state_dir: &state_dir,
+            default_branch: &wf::DefaultBranch::default(),
             starting: &Starting::of(lane::Repo::new(self.root())),
+            session: None,
             record: CheckRecord::none(),
         })
     }
@@ -103,10 +105,10 @@ impl World {
     }
 
     fn called(&self, arguments: &Value) -> Result<ToolAnswer, String> {
-        let ToolFn::InParts(InParts::Anywhere(call)) = pulls::tool().call else {
+        let ToolFn::WithData(tool) = pulls::tool().call else {
             panic!("the tool needs no unit");
         };
-        self.on_checkout(|checkout| call(checkout, arguments))
+        self.on_checkout(|checkout| tool.call(checkout, arguments))
     }
 }
 
@@ -121,6 +123,12 @@ fn own_words(answer: &ToolAnswer) -> String {
         }
         parts => panic!("{parts:?}"),
     }
+}
+
+fn without_the_tries(own: &str) -> String {
+    let (before, tries) = own.split_once("\nEarlier tries").unwrap();
+    let (_, after) = tries.split_once("\nComments: ").unwrap();
+    format!("{before}\nComments: {after}")
 }
 
 fn first_line(text: &str) -> &str {
@@ -211,7 +219,7 @@ fn one_call_shows_the_parent_the_open_blocker_and_the_closed_pull_request_with_t
     );
     let answer = world.shown().answer();
     assert_eq!(
-        own_words(&answer),
+        without_the_tries(&own_words(&answer)),
         "Issue #42: blocked by open #41; assigned to ada. https://github.com/o/r/issues/42\n\
          Labels: 1 in all, 1 given below\n\
          Assigned: ada\n\
@@ -254,10 +262,14 @@ fn one_call_shows_the_parent_the_open_blocker_and_the_closed_pull_request_with_t
             ),
         ]
     );
+    let by_link = world
+        .called(&json!({"verb": "issue", "issue": link(42)}))
+        .unwrap();
     assert_eq!(
-        world.called(&json!({"verb": "issue", "issue": link(42)})),
-        Ok(answer)
+        without_the_tries(&own_words(&by_link)),
+        without_the_tries(&own_words(&answer))
     );
+    assert_eq!(by_link.parts()[1..], answer.parts()[1..]);
 }
 
 #[test]

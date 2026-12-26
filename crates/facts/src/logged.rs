@@ -57,7 +57,7 @@ SELECT first_look.id, opened_session.session, first_look.work_tree, first_look.h
   first_look.may_miss_some
 FROM state.first_look JOIN state.opened_session
   ON opened_session.id = first_look.opened_session
-WHERE opened_session.app = ";
+WHERE opened_session.app IN ";
 
 const FOUND_UNCOMMITTED: &str = "
 SELECT first_look, CAST(path AS TEXT) FROM state.found_changed ORDER BY first_look, path";
@@ -388,7 +388,7 @@ impl Log {
                 uncommitted.entry(look).or_default().push(path.clone());
             }
         }
-        let looks = format!("{FIRST_LOOKS}'{}'", App::ClaudeCode);
+        let looks = format!("{FIRST_LOOKS}('{}', '{}')", App::ClaudeCode, App::Codex);
         for row in reader.query(&looks)?.rows {
             if let [
                 look,
@@ -729,5 +729,6 @@ fn facts_in_log(
         }),
         read_from: Source::Log,
         broken_lines: None,
+        unknown_items: None,
     }
 }

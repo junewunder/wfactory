@@ -89,6 +89,7 @@ mod verified;
 mod way_back;
 mod wf_source;
 mod why;
+mod wish;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -107,7 +108,7 @@ pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, 
 pub use crate::factory::{
     DEFAULT_MODEL, Factory, Rehearsed, SET_BY_AN_AGENT_APP, Stage, SystemClock, set_by_an_agent_app,
 };
-pub use crate::hand::Hand;
+pub use crate::hand::{DefaultBranch, Hand};
 pub use crate::install::Install;
 pub use crate::job_variables::JobVariables;
 pub use crate::kept_answers::KeptAnswers;
@@ -124,6 +125,7 @@ pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTI
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
 pub use crate::unit_name::UnitName;
 pub use crate::verified::{CheckRecord, VerifiedHere};
+pub use crate::wish::{AlreadyOpen, Wished, WishedIn, Wishes};
 pub use anyhow;
 pub use cache::{
     COPIED_KEY_FILE, Cache, Entry, Error as CacheError, Got, Hit, Input, InputKind, Key,
@@ -166,7 +168,7 @@ pub use tracker::{
     QuestionId, QuestionOption, QuestionRef, QueueCap, QueueHeld, Reply, Sought, Tracker,
     Transition, Unit, UnitId, ValueMisfit, ValueRefused,
 };
-pub use tracker::{EndedAttempt, Tried};
+pub use tracker::{EndedAttempt, FiledAs, Tried};
 pub use tracker::{
     Hours, Message, MessageKind, MessageOption, NewsKind, QuietHours, Replies, Tier,
 };

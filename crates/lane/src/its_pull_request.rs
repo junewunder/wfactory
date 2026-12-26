@@ -118,6 +118,7 @@ pub fn its_pull_request(
             PrSaid::Conflicts { .. }
             | PrSaid::ChecksFailed { .. }
             | PrSaid::ChangesRequested { .. }
+            | PrSaid::Remarks { .. }
             | PrSaid::HoldsLostCommits,
         ) => PullRequestStands::SentBack,
     };

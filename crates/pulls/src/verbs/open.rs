@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 use wf::Checkout;
 
 use crate::opened::{Draft, Opened, Section, open};
-use crate::verb::{Said, Verb};
+use crate::verb::{Chosen, Said, Verb};
 use crate::verbs::title_property;
 
-pub const TITLE: &str = "For open: the title, in the form this repository's titles have";
+pub const TITLE: &str = "For open: the title, in the form this repository's titles have. A call without a title and sections renews only the part on what was checked, for the newest commit of the pull request that is open";
 const SECTIONS: &str = "For open: one text for each section of the repository's description template, or without a template for What changed, Why and How to try it. A call that leaves some out changes nothing and names them. Say nothing here of which checks passed: wf adds that from its record";
 const BASE: &str = "The branch a pull request would merge into. Without it, the default branch, or for open the one an open pull request already has";
 const TEMPLATE: &str =
@@ -20,7 +20,8 @@ const READY: &str = "For open: mark a draft ready for review. Only after the per
 #[serde(deny_unknown_fields)]
 pub struct Open {
     #[arg(long, help = TITLE)]
-    title: String,
+    #[serde(default)]
+    title: Option<String>,
     #[arg(long = "section", value_name = "HEADING=TEXT", help = SECTIONS, value_parser = section)]
     #[serde(default)]
     sections: Vec<Section>,
@@ -50,7 +51,7 @@ fn section(given: &str) -> Result<Section, String> {
 
 impl Verb for Open {
     const NAME: &'static str = "open";
-    const ABOUT: &'static str = "Push this branch and open its pull request in the repository's own form, or update the one that is open, with a part on what was checked on exactly this commit that wf writes from its record. What a person wrote in the description stays";
+    const ABOUT: &'static str = "Push this branch and open its pull request in the repository's own form, or update the one that is open, with a part on what was checked on exactly this commit that wf writes from its record. What a person wrote in the description stays. Without a title and sections it renews that part alone";
 
     fn properties() -> Value {
         json!({
@@ -75,7 +76,7 @@ impl Verb for Open {
         })
     }
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
         let opened = opened(
             checkout,
             &Draft {

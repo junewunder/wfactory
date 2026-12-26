@@ -6,6 +6,7 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use jiff::Timestamp;
 use machines::job;
+use rusqlite::StatementStatus;
 use serde_json::json;
 use store::{Error, Moved, Store};
 use tracing::field::{Field, Visit};
@@ -670,4 +671,20 @@ fn an_older_store_is_read_as_a_migrated_copy_and_a_newer_one_is_refused_and_neit
         Err(Error::SchemaTooNew { .. })
     ));
     assert!(files_in(newer.path.parent().unwrap()) == before);
+}
+
+#[test]
+fn a_statement_kept_prepared_is_compiled_once_whatever_values_it_is_given() {
+    let db = Db::new();
+    let store = Store::open(&db.path, id(1)).unwrap();
+    let read_only = store.read_only().unwrap();
+    for conn in [store.sql().unwrap(), &read_only] {
+        let mut asked = conn
+            .prepare("SELECT key FROM meta WHERE key GLOB ?1")
+            .unwrap();
+        for pattern in ["none-a*", "none-b*", "none-c*"] {
+            assert!(!asked.exists([pattern]).unwrap());
+        }
+        assert_eq!(asked.get_status(StatementStatus::RePrepare), 0);
+    }
 }

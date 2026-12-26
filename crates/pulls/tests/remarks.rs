@@ -4,7 +4,7 @@ use std::path::Path;
 
 use lane::AnswerPart;
 use serde_json::{Value, json};
-use wf::{CheckRecord, Checkout, Gh, InParts, Starting, Timestamp, ToolAnswer, ToolFn, WordsFrom};
+use wf::{CheckRecord, Checkout, Gh, Starting, Timestamp, ToolAnswer, ToolFn, WordsFrom};
 
 const HEAD: &str = "c0ffee0000000000000000000000000000000002";
 const FIX: &str = "c0ffee0000000000000000000000000000000001";
@@ -223,7 +223,7 @@ esac
                 "reviews": {"totalCount": self.unsent},
             }}}}),
         );
-        let ToolFn::InParts(InParts::Anywhere(call)) = pulls::tool().call else {
+        let ToolFn::WithData(tool) = pulls::tool().call else {
             panic!("the tool needs no unit");
         };
         let state_dir = self.dir.path().join("state");
@@ -231,10 +231,12 @@ esac
             root: Path::new(self.dir.path()),
             gh: &self.gh,
             state_dir: &state_dir,
+            default_branch: &wf::DefaultBranch::default(),
+            session: None,
             record: CheckRecord::none(),
             starting: &Starting::of(lane::Repo::new(self.dir.path())),
         };
-        let answer: ToolAnswer = call(&checkout, &arguments)?;
+        let answer: ToolAnswer = tool.call(&checkout, &arguments)?;
         let (mut own, mut outside) = (String::new(), String::new());
         for part in answer.parts() {
             match part {

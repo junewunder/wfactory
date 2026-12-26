@@ -10,11 +10,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::end_value::{HandedValue, handed_value};
 use crate::landings::LANDED;
-use crate::needs::{IN_FLIGHT, NEEDS_MET, TAKES_ITS_DEFAULT, WAITING_ON_BROKEN_BASE};
+use crate::needs::{
+    IN_FLIGHT, NEEDS_MET, OPEN_TO_LANES, TAKES_ITS_DEFAULT, WAITING_ON_BROKEN_BASE,
+};
 use crate::probes::{MovedBy, ONLY_THE_OWNER_MEETS, moved_by};
 use crate::questions::load_question;
 use crate::run_move::held_for_a_move;
 use crate::wait_input::{WaitRow, open_waits, read_wait_input};
+use crate::wishes::kept_for;
 use crate::{
     Claim, Error, Hold, Keeps, On, Probed, QUEUE_ORDER, QuestionOption, QuestionRef, Resolution,
     TAKEN, Tracker, UnitId, Wait, apply, label_params, lease_until, load, open_run_in,
@@ -724,7 +727,7 @@ pub(crate) fn moving_leaving_out(
     let mut moving: BTreeSet<UnitId> = ids(
         &format!(
             "SELECT id FROM unit WHERE (({NEEDS_MET}) OR {IN_FLIGHT}) AND NOT {WAITING_ON_BROKEN_BASE}
-             UNION SELECT id FROM unit WHERE state = 'queued' AND id IN (SELECT unit FROM need WHERE after > :now
+             UNION SELECT id FROM unit WHERE state = 'queued' AND {OPEN_TO_LANES} AND id IN (SELECT unit FROM need WHERE after > :now
                  OR on_probe IN (SELECT id FROM probe WHERE met_at IS NULL AND NOT {ONLY_THE_OWNER_MEETS})
                  OR on_question IN ({TAKES_ITS_DEFAULT}))
                AND id NOT IN (SELECT unit FROM unmet_need WHERE on_unit IS NOT NULL
@@ -745,6 +748,7 @@ pub(crate) fn moving_leaving_out(
     .filter(|id| !left_out.contains(id))
     {
         match wait_of(conn, id, now)? {
+            Some(waiting) if waiting.over && kept_for(conn, id)?.is_some() => {}
             Some(waiting) => waits.push(waiting),
             None => {
                 moving.insert(id);
@@ -791,10 +795,14 @@ pub(crate) fn waiting_taken(
 ) -> Result<Vec<Waiting>, Error> {
     let ids: Vec<i64> = conn
         .prepare_cached(&format!(
-            "SELECT id FROM unit WHERE state = 'waiting' AND {TAKEN} ORDER BY {QUEUE_ORDER}"
+            "SELECT id FROM unit WHERE state = 'waiting' AND {TAKEN} AND {OPEN_TO_LANES} ORDER BY {QUEUE_ORDER}"
         ))?
         .query_map(named_params! {":only": only, ":not": not}, |row| row.get(0))?
         .collect::<Result<_, _>>()?;
+    waits_of_each(conn, ids, now)
+}
+
+fn waits_of_each(conn: &Connection, ids: Vec<i64>, now: Timestamp) -> Result<Vec<Waiting>, Error> {
     let mut found = Vec::new();
     for id in ids {
         if let Some(waiting) = wait_of(conn, UnitId(id), now)? {
@@ -920,14 +928,21 @@ impl Tracker<'_> {
     pub fn any_waiting(&self) -> Result<bool, Error> {
         let (only, not) = label_params(&self.labels);
         Ok(self.store.sql()?.query_row(
-            &format!("SELECT EXISTS (SELECT 1 FROM unit WHERE state = 'waiting' AND {TAKEN})"),
+            &format!("SELECT EXISTS (SELECT 1 FROM unit WHERE state = 'waiting' AND {TAKEN} AND {OPEN_TO_LANES})"),
             named_params! {":only": only, ":not": not},
             |row| row.get(0),
         )?)
     }
 
     pub fn waits(&self, now: Timestamp) -> Result<Vec<Waiting>, Error> {
-        waiting_taken(self.store.sql()?, "[]", "[]", now)
+        let conn = self.store.sql()?;
+        let ids = conn
+            .prepare_cached(&format!(
+                "SELECT id FROM unit WHERE state = 'waiting' ORDER BY {QUEUE_ORDER}"
+            ))?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        waits_of_each(conn, ids, now)
     }
 }
 

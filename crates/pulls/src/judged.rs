@@ -1,6 +1,7 @@
 use lane::Trusted;
 use serde::{Deserialize, Serialize};
 
+use crate::change::moved_on::OfDescription;
 use crate::reading::{Account, Check, Read, Review, Thread};
 use crate::text::one_line;
 
@@ -97,13 +98,29 @@ pub struct Shown {
     pub url: String,
     pub title: Option<String>,
     pub state: String,
+    pub head: String,
     pub in_the_way: Vec<Line>,
     pub not_in_the_way: Vec<Line>,
     pub not_known: Vec<String>,
+    pub description: Option<OfDescription>,
     pub left_out: LeftOut,
 }
 
 impl Shown {
+    pub fn is_open(&self) -> bool {
+        self.state == "OPEN"
+    }
+
+    pub fn is_clear(&self) -> bool {
+        self.in_the_way.is_empty() && self.not_known.is_empty()
+    }
+
+    pub fn failed_required_checks(&self) -> impl Iterator<Item = &Line> {
+        self.in_the_way
+            .iter()
+            .filter(|line| line.way == Way::Check && matches!(line.turn, Turn::Author { .. }))
+    }
+
     pub fn human(&self) -> String {
         let title = self.title.as_ref().map(|title| format!(" ({title})"));
         let heading = format!("#{}{}", self.number, title.unwrap_or_default());
@@ -130,6 +147,7 @@ impl Shown {
             lines.push(String::from("Not known:"));
             lines.extend(self.not_known.iter().map(|what| format!("- {what}")));
         }
+        lines.extend(self.description.as_ref().map(OfDescription::human));
         lines.extend(self.left_out.human());
         lines.join("\n")
     }
@@ -442,9 +460,11 @@ pub fn judge(read: &Read, required: &anyhow::Result<Vec<String>>, trusted: &Trus
             url: facts.url.clone(),
             title: names_are_read.then(|| one_line(&facts.title)),
             state: facts.state.clone(),
+            head: facts.head_ref_oid.clone(),
             in_the_way: Vec::new(),
             not_in_the_way: Vec::new(),
             not_known: Vec::new(),
+            description: None,
             left_out: LeftOut {
                 titles: usize::from(!names_are_read),
                 ..LeftOut::default()

@@ -26,7 +26,9 @@ fn now() -> Timestamp {
 }
 
 fn one_worker() -> Factory {
-    Factory::new("f").program("issue", |_, _| panic!("no unit is worked"))
+    Factory::new("f")
+        .env("PATH", "/no-worker-here")
+        .program("issue", |_, _| panic!("no unit is worked"))
 }
 
 fn two_workers() -> Factory {

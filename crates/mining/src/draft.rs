@@ -6,6 +6,7 @@ use wf::report::one_line;
 
 use crate::call_failures::{WorkedNext, worked_next};
 use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
+use crate::change::HadIt;
 use crate::comparison::Period;
 use crate::count::FrictionName;
 use crate::friction::{Kind, one_per_session_first};
@@ -196,13 +197,22 @@ impl Draft {
 
     fn gone(&self) -> String {
         let judged = self.coverage.sessions_judged;
+        let had_it = HadIt {
+            sessions: self.sessions,
+            judged,
+        };
+        let clean = had_it
+            .clean_sessions_that_show_it_gone()
+            .map_or(judged, |enough| enough.max(judged));
         let picked = match self.picked {
             Picked::Both => String::new(),
             one => format!(" {SESSIONS_FLAG} {one}"),
         };
         format!(
-            "`friction compare {} --before {} --after FROM..TO --min-sessions {judged}{picked}`, with the period since the change as FROM..TO, gives the verdict \"gone\": no session had it, over at least as many judged sessions as the {judged} here.",
-            self.name, self.over
+            "`friction compare {} --before {} --after FROM..TO --min-sessions {judged}{picked}`, with the period since the change as FROM..TO, gives the verdict \"gone\": no session had it, over at least {}, so many that it would be unlikely had nothing changed.",
+            self.name,
+            self.over,
+            counted(clean, "judged session")
         )
     }
 }

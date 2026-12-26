@@ -10,6 +10,7 @@ mod at_down;
 mod attached_pictures;
 mod attempt_steps;
 mod base_commits;
+mod base_merge;
 mod base_on_remote;
 mod began;
 mod being_checked;
@@ -82,6 +83,7 @@ mod issue_queue;
 mod issue_titles;
 mod issues;
 mod its_pull_request;
+mod job_log;
 mod journal;
 mod keeper;
 mod kept_input;
@@ -97,11 +99,13 @@ mod landing_watch;
 mod latest_call;
 mod latest_checks;
 mod left_behind;
+mod left_out;
 mod left_to_ci;
 mod look_outside;
 mod looks;
 mod lost_tools;
 mod measure;
+mod merge_ended;
 mod merged_outside;
 mod missing_check_program;
 mod missing_program;
@@ -136,6 +140,7 @@ mod recorded;
 mod red_at_base;
 mod references;
 mod remarks;
+mod remarks_heard;
 mod remote_branches;
 mod repair_again;
 mod repair_note;
@@ -241,6 +246,11 @@ pub use crate::attempt_steps::{
 };
 pub use crate::base_commits::{
     BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
+    BaseCommit, BaseCommits,
+};
+pub use crate::base_merge::{
+    BaseBroughtIn, BaseMerge, BaseMergeError, BaseUndone, BroughtIn, GoneName, LeftFile, LookAt,
+    SettledFile, Side,
 };
 pub use crate::base_on_remote::BaseOnRemote;
 pub use crate::being_checked::{
@@ -395,11 +405,16 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::landing_watch::{base_last_moved, last_landing_of_any};
 pub use crate::latest_call::{INPUT_START_CHARS, LatestCall, STREAM_END_BYTES, start_of_input};
+pub use crate::left_out::{
+    AddedBy, BY_A_RESOLVER, FunctionLeftOut, LEFT_OUT_OF_MERGES, LeftOut, LeftOutUnread,
+    LineLeftOut, LinesLeftOut, MergeSide, MergeToRead, SettledBefore, settled_by_resolvers,
+};
 pub use crate::left_to_ci::{LeftToCi, OfCi};
 pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
 pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};
 pub use crate::measure::Measured;
+pub use crate::merge_ended::{MergeAsk, MergeEnded};
 pub use crate::merged_outside::{LOOKS_FOR_MERGES_EVERY, settle_merged};
 pub use crate::missing_check_program::{CHECK_PROGRAMS_STEP, MissingCheckProgram};
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
@@ -444,13 +459,13 @@ pub use crate::preview::{
 pub use crate::pull_request::{
     AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,
     CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, DEFAULT_GH_PROGRAM, FAILED_BEFORE_FINDINGS, FIX_HEADING,
-    FailedCheck, FixGate, GateOrWhyNone, Gh, MOVED_BASE_ROUNDS, MergeMethod, MergedFiles, Merges,
-    OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP,
-    PULL_REQUEST_FINDINGS_STEP, PULL_REQUEST_PUSH_STEP, PUSH_CONFLICT_FINDINGS, PrSaid,
-    PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE,
-    STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving,
-    failed_on_each_moved_base, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said,
-    pull_request_probes, still_reports_earlier_head, unit_of_pr_arg,
+    FailedCheck, FixGate, GateOrWhyNone, Gh, MERGED_WITHOUT_COMMIT, MOVED_BASE_ROUNDS, MergeMethod,
+    MergedFiles, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS,
+    PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_FINDINGS_STEP, PULL_REQUEST_PUSH_STEP,
+    PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS,
+    STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed,
+    ask_github, base_kept_moving, failed_on_each_moved_base, parse_pr_arg, pr_arg, pr_asker,
+    pr_ref, pr_said, pull_request_probes, still_reports_earlier_head, unit_of_pr_arg,
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::pull_requests_of_commits::{
@@ -461,7 +476,12 @@ pub use crate::ready_first::{
 };
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
-pub use crate::remarks::{Remark, RemarkAuthor, RemarkPlace, RemarkThread, Remarks, remarks};
+pub use crate::remarks::{
+    Remark, RemarkAuthor, RemarkPlace, RemarkThread, Remarks, remarks, remarks_of,
+};
+pub use crate::remarks_heard::{
+    REMARKS_HEARD_REFS, REMARKS_HEARD_STEP, REMARKS_QUIET_FOR, REMARKS_STEP, WFS_COMMENT_OPENS,
+};
 pub use crate::remote_branches::{
     BranchKept, DeletedBranches, Leftover, Leftovers, RemoteBranches,
 };
@@ -559,8 +579,8 @@ pub use crate::tools::{
 };
 pub use crate::tree_asked::TreeAsked;
 pub use crate::trees::{
-    BUILDS_GO_AFTER, Cleaned, IgnoredPath, ListedTree, MadeAgain, SessionInTree, Tree, TreeFate,
-    Trees, listed_trees,
+    BUILDS_GO_AFTER, BranchTree, BranchTrees, Cleaned, IgnoredPath, ListedTree, MadeAgain,
+    SessionInTree, Tree, TreeFate, TreeKept, Trees, TreesOnBranch, listed_trees,
 };
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};
@@ -966,6 +986,7 @@ pub struct Cx<'a> {
     attempt: u32,
     next_seq: u32,
     later_inputs: Vec<gather::LaterInput>,
+    reviews_read_what_merges_left_out: bool,
     gates_fixes: Option<pull_request::GatesFixes>,
     runs_again: Option<open_failure::RunsAgain>,
     files_further: Option<further_findings::FilesFurther>,
@@ -1005,6 +1026,7 @@ impl<'a> Cx<'a> {
             attempt: claim.attempt,
             next_seq: 0,
             later_inputs: Vec::new(),
+            reviews_read_what_merges_left_out: false,
             gates_fixes: None,
             runs_again: None,
             files_further: None,
@@ -1052,6 +1074,7 @@ impl<'a> Cx<'a> {
             attempt: entry.attempt,
             next_seq: entry.steps_from,
             later_inputs: Vec::new(),
+            reviews_read_what_merges_left_out: false,
             gates_fixes: None,
             runs_again: None,
             files_further: None,

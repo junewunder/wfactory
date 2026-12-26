@@ -36,6 +36,7 @@ pub fn pull_request(merges: Merges) -> PullRequest {
         base_moved: BaseMoved::MergesAsChecked,
         conflict_rounds: CONFLICT_ROUNDS,
         resolvers: Vec::new(),
+        remarks_send_it_back: false,
     }
 }
 

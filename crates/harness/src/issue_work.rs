@@ -18,7 +18,7 @@ use crate::second_arm::{self, Compared, SecondArm};
 use crate::settle_conflict::GUIDE_CONFLICT;
 use crate::{
     GATE_STATUS, READINESS, READY, check, corrections, experiment, failed_there, further_findings,
-    lists, lock, settings, trial, unit_usage,
+    left_out, lists, lock, settings, trial, unit_usage,
 };
 
 use rounds::{Rounds, rounds};
@@ -136,6 +136,7 @@ pub fn maintain_under(
         files_pieces_with: Some(gh.clone()),
     };
     further_findings::file_under(cx, gh, &at, &unit.title);
+    cx.reviews_read_what_merges_left_out();
     let (reads_with, claimed) = (gh.clone(), at.clone());
     let latest = move |root: &Path| read_issue(&reads_with, root, &claimed);
     loop {
@@ -164,7 +165,11 @@ pub fn maintain_under(
             plans: passed.plans(),
         });
         let mut fix = given.offers(fix, passed.offers_beside());
-        fix.prompt = format!("{}\n\n{GUIDE_CONFLICT}", fix.prompt);
+        fix.prompt = format!(
+            "{}\n\n{GUIDE_CONFLICT}\n\n{}",
+            fix.prompt,
+            left_out::told_to_a_fix()
+        );
         fix.read_first.extend(passed.earlier_tries().cloned());
         let status = post_status(&at.repo, passed.gate_result());
         if let Some(ended) =
@@ -322,6 +327,7 @@ pub fn pull_request(
         base_moved: wf::BaseMoved::MergesAsChecked,
         conflict_rounds: wf::CONFLICT_ROUNDS,
         resolvers: resolvers()?,
+        remarks_send_it_back: true,
     })
 }
 

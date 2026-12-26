@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use machines::{Machine, step};
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,7 +33,9 @@ pub use crate::schema::{
     BRANCH_TAG_BYTES, BRANCH_TAG_KEY, STORE_ID_KEY, VERSION as SCHEMA_VERSION, schema_with,
 };
 #[cfg(feature = "older-stores")]
-pub use crate::schema::{copy_a_new_store_to, create_as_of, rewrite_as_of};
+pub use crate::schema::{
+    copy_a_new_store_to, create_as_of, newest_migration_but_one, rewrite_as_of,
+};
 pub use crate::untouched::Untouched;
 pub use crate::version_in_source::schema_version_in;
 
@@ -126,14 +129,17 @@ fn end_the_process(moved: Moved) -> ! {
 
 const STATEMENTS_KEPT_PREPARED: usize = 256;
 
-fn keep_statements_prepared(conn: &Connection) {
+fn keep_statements_prepared(conn: &Connection) -> rusqlite::Result<()> {
     conn.set_prepared_statement_cache_capacity(STATEMENTS_KEPT_PREPARED);
+    let plans_hold_for_any_value = DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG;
+    conn.set_db_config(plans_hold_for_any_value, true)?;
+    Ok(())
 }
 
 fn open_read_only(path: &Path) -> Result<Connection, Error> {
     let mut conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.busy_handler(Some(os::retry_while_busy))?;
-    keep_statements_prepared(&conn);
+    keep_statements_prepared(&conn)?;
     Ok(conn)
 }
 
@@ -438,7 +444,7 @@ impl Store {
         let mut conn =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.busy_handler(Some(os::retry_while_busy))?;
-        keep_statements_prepared(&conn);
+        keep_statements_prepared(&conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.execute_batch(schema::RUNNING_BUILD)?;
         let found = version_of(&conn)?;

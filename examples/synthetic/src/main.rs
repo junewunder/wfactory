@@ -246,6 +246,7 @@ fn land_the_change(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
                         },
                         conflict_rounds: CONFLICT_ROUNDS,
                         resolvers: Vec::new(),
+                        remarks_send_it_back: false,
                     },
                 );
             }

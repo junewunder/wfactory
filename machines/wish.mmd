@@ -1,0 +1,7 @@
+stateDiagram-v2
+    [*] --> unfiled
+    unfiled --> filing: file
+    filing --> filing: file
+    filing --> kept_for_its_session: filed
+    kept_for_its_session --> open_to_lanes: taken_from_a_listing
+    open_to_lanes --> [*]

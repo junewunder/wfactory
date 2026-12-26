@@ -1,3 +1,5 @@
+mod of_branch;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fmt::{Display, Formatter};
@@ -21,6 +23,8 @@ use crate::pull_request::is_ancestor;
 use crate::tree_asked::real;
 use crate::workspace::hold_trees;
 use crate::{DEFAULT_GIT_LIMIT, Error, Repo, TREES_LOCK};
+
+pub use self::of_branch::{BranchTree, BranchTrees, TreeKept, TreesOnBranch};
 
 pub const BUILDS_GO_AFTER: SignedDuration = SignedDuration::from_hours(7 * 24);
 
@@ -145,6 +149,12 @@ struct Look {
     sessions: Vec<OpenedSession>,
     folders: BTreeMap<u32, PathBuf>,
     processes: Vec<ListedProcess>,
+}
+
+struct HeldByGit<'l> {
+    uncommitted: Vec<String>,
+    holds: Vec<String>,
+    within: Vec<&'l Path>,
 }
 
 #[derive(Default)]
@@ -310,7 +320,6 @@ impl Trees<'_> {
     fn look(&self) -> Result<Look, Error> {
         let git = self.git();
         let root = &self.repo.root;
-        let listed = git.bytes(root, &["worktree", "list", "--porcelain", "-z"], None)?;
         let mut defaults = Vec::new();
         for name in [
             format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch),
@@ -322,28 +331,7 @@ impl Trees<'_> {
                 defaults.push(name);
             }
         }
-        let unread = |why| Error::WhoWorksWhereUnread { why };
-        let processes = Ps::default()
-            .list()
-            .map_err(|error| unread(error.to_string()))?;
-        let ids: BTreeSet<u32> = processes
-            .iter()
-            .map(|listed| listed.process.pid)
-            .chain([std::process::id()])
-            .collect();
-        let folders =
-            os::working_folders(System::HERE, &ids, PROCESSES_ANSWER_WITHIN).map_err(unread)?;
-        if !folders.contains_key(&std::process::id()) {
-            return Err(unread(String::from("not even this process was told of")));
-        }
-        Ok(Look {
-            entries: entries(&listed),
-            defaults,
-            common_dir: common_dir(&git, root)?,
-            sessions: tracker::opened_sessions(self.store.sql()?)?,
-            folders,
-            processes,
-        })
+        Look::around(&git, root, Some(self.store), defaults)
     }
 
     fn judged(&self, look: &Look, entry: &Entry) -> Tree {
@@ -406,7 +394,7 @@ impl Trees<'_> {
         if gone {
             return Some(LeftAlone::Gone);
         }
-        if is_of_wf(&entry.path, self.state_dir) {
+        if is_of_wf(self.state_dir, &entry.path) {
             return Some(LeftAlone::OfWf);
         }
         if let Some(why) = &entry.locked {
@@ -461,64 +449,16 @@ impl Trees<'_> {
     fn contents(&self, look: &Look, entry: &Entry) -> Result<Contents, Error> {
         let git = self.git();
         let tree = entry.path.as_path();
-        let unread = |why: &str| Error::NotAWorkTreeOfThisRepository {
-            path: tree.to_path_buf(),
-            why: why.to_owned(),
-        };
-        let top = git.run(tree, &["rev-parse", "--show-toplevel"])?;
-        if Path::new(&top) != tree {
-            return Err(unread("git finds another checkout around it"));
-        }
-        if common_dir(&git, tree)? != look.common_dir {
-            return Err(unread("it belongs to another repository"));
-        }
+        let HeldByGit {
+            uncommitted,
+            holds,
+            within,
+        } = look.held_by_git(&git, entry)?;
         let mut found = Contents {
-            uncommitted: uncommitted(&git, tree)?,
+            uncommitted,
+            holds,
             ..Contents::default()
         };
-        if !found.uncommitted.is_empty() {
-            let count = found.uncommitted.len();
-            let files = if count == 1 { "file" } else { "files" };
-            found.holds.push(format!(
-                "{count} uncommitted {files}: {}",
-                some_of(&found.uncommitted)
-            ));
-        }
-        let unwatched = not_looked_at_by_git(&git, tree)?;
-        if !unwatched.is_empty() {
-            found.holds.push(format!(
-                "files git is told not to look at for changes: {}",
-                some_of(&unwatched)
-            ));
-        }
-        let git_dir = PathBuf::from(git.run(tree, &["rev-parse", "--absolute-git-dir"])?);
-        let under_way = UNDER_WAY
-            .iter()
-            .find(|(file, _)| git_dir.join(file).exists());
-        if let Some((_, what)) = under_way {
-            found.holds.push(format!("{what} under way"));
-        }
-        let staged = git.bytes(tree, &["ls-files", "--stage", "-z"], None)?;
-        if fields(&staged).any(|entry| entry.starts_with(LINKS_A_COMMIT)) {
-            found.holds.push(String::from(
-                "submodules, whose own commits may be nowhere else",
-            ));
-        }
-        let within: Vec<&Path> = look
-            .entries
-            .iter()
-            .map(|other| other.path.as_path())
-            .filter(|other| *other != tree && other.starts_with(tree))
-            .collect();
-        if !within.is_empty() {
-            let named: Vec<String> = within
-                .iter()
-                .map(|other| other.display().to_string())
-                .collect();
-            found
-                .holds
-                .push(format!("other work trees: {}", some_of(&named)));
-        }
         let is_a_build = |path: &Path| {
             let named = path
                 .strip_prefix(tree)
@@ -597,6 +537,103 @@ impl Trees<'_> {
 }
 
 impl Look {
+    fn around(
+        git: &Git<'_>,
+        root: &Path,
+        store: Option<&Store>,
+        defaults: Vec<String>,
+    ) -> Result<Look, Error> {
+        let unread = |why| Error::WhoWorksWhereUnread { why };
+        let processes = Ps::default()
+            .list()
+            .map_err(|error| unread(error.to_string()))?;
+        let ids: BTreeSet<u32> = processes
+            .iter()
+            .map(|listed| listed.process.pid)
+            .chain([std::process::id()])
+            .collect();
+        let folders =
+            os::working_folders(System::HERE, &ids, PROCESSES_ANSWER_WITHIN).map_err(unread)?;
+        if !folders.contains_key(&std::process::id()) {
+            return Err(unread(String::from("not even this process was told of")));
+        }
+        let sessions = match store {
+            Some(store) => tracker::opened_sessions(store.sql()?)?,
+            None => Vec::new(),
+        };
+        Ok(Look {
+            entries: entries(&git.bytes(root, &["worktree", "list", "--porcelain", "-z"], None)?),
+            defaults,
+            common_dir: common_dir(git, root)?,
+            sessions,
+            folders,
+            processes,
+        })
+    }
+
+    fn held_by_git(&self, git: &Git<'_>, entry: &Entry) -> Result<HeldByGit<'_>, Error> {
+        let tree = entry.path.as_path();
+        let unread = |why: &str| Error::NotAWorkTreeOfThisRepository {
+            path: tree.to_path_buf(),
+            why: why.to_owned(),
+        };
+        let top = git.run(tree, &["rev-parse", "--show-toplevel"])?;
+        if Path::new(&top) != tree {
+            return Err(unread("git finds another checkout around it"));
+        }
+        if common_dir(git, tree)? != self.common_dir {
+            return Err(unread("it belongs to another repository"));
+        }
+        let mut holds = Vec::new();
+        let uncommitted = uncommitted(git, tree)?;
+        if !uncommitted.is_empty() {
+            let count = uncommitted.len();
+            let files = if count == 1 { "file" } else { "files" };
+            holds.push(format!(
+                "{count} uncommitted {files}: {}",
+                some_of(&uncommitted)
+            ));
+        }
+        let unwatched = not_looked_at_by_git(git, tree)?;
+        if !unwatched.is_empty() {
+            holds.push(format!(
+                "files git is told not to look at for changes: {}",
+                some_of(&unwatched)
+            ));
+        }
+        let git_dir = PathBuf::from(git.run(tree, &["rev-parse", "--absolute-git-dir"])?);
+        let under_way = UNDER_WAY
+            .iter()
+            .find(|(file, _)| git_dir.join(file).exists());
+        if let Some((_, what)) = under_way {
+            holds.push(format!("{what} under way"));
+        }
+        let staged = git.bytes(tree, &["ls-files", "--stage", "-z"], None)?;
+        if fields(&staged).any(|entry| entry.starts_with(LINKS_A_COMMIT)) {
+            holds.push(String::from(
+                "submodules, whose own commits may be nowhere else",
+            ));
+        }
+        let within: Vec<&Path> = self
+            .entries
+            .iter()
+            .map(|other| other.path.as_path())
+            .filter(|other| *other != tree && other.starts_with(tree))
+            .collect();
+        if !within.is_empty() {
+            let named: Vec<String> = within
+                .iter()
+                .map(|other| other.display().to_string())
+                .collect();
+            holds.push(format!("other work trees: {}", some_of(&named)));
+        }
+        Ok(HeldByGit {
+            uncommitted,
+            holds,
+            within,
+        })
+    }
+
     fn last_session(&self, tree: &Path) -> Option<SessionInTree> {
         self.sessions
             .iter()
@@ -636,7 +673,7 @@ impl Look {
     }
 }
 
-fn is_of_wf(tree: &Path, state_dir: &Path) -> bool {
+fn is_of_wf(state_dir: &Path, tree: &Path) -> bool {
     tree.starts_with(real(state_dir))
         || tree
             .ancestors()
@@ -664,7 +701,7 @@ pub fn listed_trees(root: &Path, state_dir: &Path) -> Result<Vec<ListedTree>, Er
         .into_iter()
         .map(|entry| ListedTree {
             is_gone: is_gone(&entry.path),
-            is_of_wf: !entry.is_main && is_of_wf(&entry.path, state_dir),
+            is_of_wf: !entry.is_main && is_of_wf(state_dir, &entry.path),
             path: entry.path,
             commit: entry.head,
             branch: entry.branch,

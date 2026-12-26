@@ -968,10 +968,7 @@ impl Worktrees {
     }
 
     fn session_in(&self, worktree: &Path) {
-        let folder = self.folder(worktree);
-        std::fs::create_dir_all(&folder).unwrap();
-        let written = line("/w/a", bash("git status")).written();
-        std::fs::write(folder.join("one.jsonl"), written).unwrap();
+        self.session_that_ran_in(worktree, &[]);
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {
@@ -1217,4 +1214,147 @@ fn a_main_checkout_git_does_not_record_is_found_from_the_state_directory_around_
         })
     );
     assert_eq!(kind(&report, "transcript")["sessions"], 2);
+}
+
+fn pull_request_of(repository: &str) -> Value {
+    json!({"type": "pr-link", "prNumber": 7, "prRepository": repository})
+}
+
+fn made_from(checkout: &Path) -> Value {
+    json!({"type": "worktree-state", "worktreeSession": {"originalCwd": checkout}})
+}
+
+impl Worktrees {
+    fn on_github(self) -> Worktrees {
+        self.git(&[
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:owner/site.example.git",
+        ]);
+        self.session_in(&self.main);
+        self
+    }
+
+    fn session_that_ran_in(&self, directory: &Path, marks: &[Value]) {
+        let folder = self.folder(directory);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut call: Value =
+            serde_json::from_str(&line("", bash("git status")).written()).unwrap();
+        call["cwd"] = json!(directory);
+        let lines: String = std::iter::once(&call)
+            .chain(marks)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(folder.join("one.jsonl"), lines).unwrap();
+    }
+
+    fn found(&self, removed: &Path, mark: &Value) -> Value {
+        let mut found = self.read(removed);
+        found["removed_and_found_by"] = mark.clone();
+        found
+    }
+}
+
+#[test]
+fn a_removed_worktree_is_read_by_a_mark_of_this_repository_and_the_report_says_which() {
+    let trees = Worktrees::new().on_github();
+    let by_link = trees.linked("by-link");
+    let by_checkout = trees.linked("by-checkout");
+    let made_in_linked = trees.linked("made-in-linked");
+    let linked = trees.linked("linked");
+    trees.session_that_ran_in(&by_link, &[pull_request_of("Owner/Site.Example")]);
+    trees.session_that_ran_in(&by_checkout, &[made_from(&trees.main)]);
+    trees.session_that_ran_in(&made_in_linked, &[made_from(&linked)]);
+    for tree in [&by_link, &by_checkout, &made_in_linked] {
+        trees.git(&["worktree", "remove", "--force", tree.to_str().unwrap()]);
+    }
+    let report = trees.report(&["--checkout", "site.example"]);
+    assert_eq!(kind(&report, "transcript")["sessions"], 4);
+    assert_eq!(
+        report["checkout"],
+        json!({
+            "read": [
+                trees.read(&trees.main),
+                trees.found(&by_checkout, &json!({"original_checkout": trees.main})),
+                trees.found(&by_link, &json!({"pull_request": "owner/site.example#7"})),
+                trees.found(&made_in_linked, &json!({"original_checkout": linked})),
+            ],
+            "worktrees_without_transcripts": [linked],
+            "worktrees_in_the_state_dir": [],
+        })
+    );
+    let text = String::from_utf8(trees.run(&["--checkout", "site.example"]).stdout).unwrap();
+    assert!(
+        text.contains("since removed, found by its pull request owner/site.example#7"),
+        "{text}"
+    );
+    assert!(
+        text.contains("since removed, found by the checkout it was made from"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_removed_worktree_of_another_repository_is_not_read_for_its_folders_name() {
+    let trees = Worktrees::new().on_github();
+    let other = trees.root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    trees.git(&["init", "-q", other.to_str().unwrap()]);
+    let linked_elsewhere = trees.root.join("site.example-fork/tree");
+    let made_elsewhere = trees.root.join("site.example-tools");
+    trees.session_that_ran_in(&linked_elsewhere, &[pull_request_of("owner/other")]);
+    trees.session_that_ran_in(&made_elsewhere, &[made_from(&other)]);
+    let report = trees.report(&["--checkout", "site.example"]);
+    assert_eq!(kind(&report, "transcript")["sessions"], 1);
+    assert_eq!(report["checkout"]["read"], json!([trees.read(&trees.main)]));
+    assert_eq!(report["checkout"].get("may_belong_here"), None);
+    let left_out = &report["checkout"]["removed_of_another_repository"];
+    assert_eq!(
+        left_out,
+        &json!([trees.read(&linked_elsewhere), trees.read(&made_elsewhere)])
+    );
+}
+
+#[test]
+fn a_folder_with_no_mark_may_belong_here_until_the_option_that_reads_it_names_it() {
+    let trees = Worktrees::new().on_github();
+    let unmarked = trees.root.join("unmarked");
+    let still_there = trees.root.join("still-there");
+    std::fs::create_dir(&still_there).unwrap();
+    trees.session_that_ran_in(&unmarked, &[]);
+    trees.session_that_ran_in(&still_there, &[pull_request_of("owner/site.example")]);
+    let checkout = ["--checkout", "site.example"];
+    let report = trees.report(&checkout);
+    assert_eq!(kind(&report, "transcript")["sessions"], 1);
+    assert_eq!(
+        report["checkout"]["may_belong_here"],
+        json!([trees.read(&unmarked)])
+    );
+    let text = String::from_utf8(trees.run(&checkout).stdout).unwrap();
+    assert!(text.contains("may belong here: 1, "), "{text}");
+    assert!(text.contains("--transcripts DIR"), "{text}");
+    let folder = trees.folder(&unmarked).display().to_string();
+    let named = trees.report(&["--checkout", "site.example", "--transcripts", &folder]);
+    assert_eq!(kind(&named, "transcript")["sessions"], 2);
+    assert_eq!(named["checkout"].get("may_belong_here"), None);
+}
+
+#[test]
+fn a_lanes_work_tree_stays_left_out_after_it_was_removed() {
+    let trees = Worktrees::new().on_github();
+    let by_default = trees.root.join("site.example/.wf/work/unit-1-a1");
+    let named = trees.root.join("state/work/unit-2-a1");
+    for tree in [&by_default, &named] {
+        trees.session_that_ran_in(tree, &[pull_request_of("owner/site.example")]);
+    }
+    std::fs::create_dir(trees.root.join("state")).unwrap();
+    std::os::unix::fs::symlink("state", trees.root.join("state-link")).unwrap();
+    for state_dir in ["state", "state-link"] {
+        let report = trees.report(&["--checkout", "site.example", "--state-dir", state_dir]);
+        assert_eq!(kind(&report, "transcript")["sessions"], 1, "{state_dir}");
+        assert_eq!(report["checkout"]["removed_in_a_state_dir"], 2);
+    }
+    let without = trees.report(&["--checkout", "site.example"]);
+    assert_eq!(without["checkout"]["removed_in_a_state_dir"], 1);
 }

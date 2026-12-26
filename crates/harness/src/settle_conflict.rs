@@ -6,7 +6,7 @@ use serde::Deserialize;
 use wf::anyhow::{self, Context, bail, ensure};
 use wf::{Effort, Factory, RunCheck, SignedDuration, clap};
 
-use crate::{CLAUDE_MODEL, check, worker};
+use crate::{CLAUDE_MODEL, check, left_out, worker};
 
 const COMMAND: &str = "settle-conflict";
 const SOLVED_BEFORE: &str = "solved-before";
@@ -161,7 +161,7 @@ fn gives_up(said: &str) -> bool {
 
 fn judged(tree: &Path, conflicted: &[String], staged: &Staged) -> anyhow::Result<Vec<String>> {
     let (compiled, reviewed) = std::thread::scope(|scope| {
-        let reviewed = scope.spawn(|| reviewed(tree, conflicted));
+        let reviewed = scope.spawn(|| reviewed(tree, conflicted, &staged.files));
         (compiled(tree, staged), reviewed.join())
     });
     let reviewed = reviewed.map_err(|_| anyhow::anyhow!("the review panicked"))??;
@@ -205,11 +205,14 @@ fn cargo_fails(tree: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
     )))
 }
 
-fn reviewed(tree: &Path, conflicted: &[String]) -> anyhow::Result<Option<String>> {
+fn reviewed(tree: &Path, conflicted: &[String], staged: &str) -> anyhow::Result<Option<String>> {
     let files = conflicted.join(", ");
-    let asked = format!(
+    let mut asked = format!(
         "Review how one merge conflict was settled. The merge is under way in this work tree and its result is staged: HEAD is a finished, already reviewed change, and MERGE_HEAD is the branch it lands on. These files conflicted: {files}. Judge only the merge, not either change. A paragraph dropped from docs/harness.md is no loss if --help, a name, an error message or a test says the same. Is anything either side added, changed or removed now lost, doubled or contradicted, in these files or in files that merged without a conflict but depend on them, such as a renamed function still called, or a list or a test left out? Useful: `git diff --cached HEAD`, `git diff --cached MERGE_HEAD`, `git diff $(git merge-base HEAD MERGE_HEAD) HEAD`. Run one plain git command at a time: pipes, redirects and several commands in one call are refused. The compiler runs beside you: run no cargo and change nothing. If nothing is lost, answer only {PASS}. Otherwise name each loss: the file, what is missing and which side it came from."
     );
+    if let Some(left_out) = left_out::told_to_a_review(tree, staged, conflicted) {
+        asked.push_str(&format!("\n\nRead this list first.\n\n{left_out}"));
+    }
     let said = Session::default().read_only(tree, &asked)?;
     Ok((said.trim() != PASS).then(|| format!("A review of the merge says:\n{said}")))
 }

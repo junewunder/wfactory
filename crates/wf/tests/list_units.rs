@@ -93,8 +93,12 @@ impl Units {
 }
 
 fn list(state: &Path, args: &[&str]) -> String {
+    tracker(state, "list", args)
+}
+
+fn tracker(state: &Path, command: &str, args: &[&str]) -> String {
     let output = command_in_world(env!("CARGO_BIN_EXE_wf"), state)
-        .args(["tracker", "list"])
+        .args(["tracker", command])
         .args(args)
         .env("WF_STATE_DIR", state)
         .output()
@@ -224,4 +228,62 @@ fn kind_limits_the_rows_and_the_counts() {
     let both = units.says(&["--kind", "review", "--kind", "unit"]);
     assert!(both.contains("not shown: 2 done"), "{both}");
     assert_eq!(units.json(&["--kind", "review"]), [review.0]);
+}
+
+#[test]
+fn a_unit_kept_for_the_session_that_asked_is_promised_to_no_lane() {
+    for waits in [false, true] {
+        let mut units = Units::new();
+        let now = units.now;
+        let filed = tracker::FiledAs {
+            key: String::from("wish-1"),
+            shown: String::from("wish 1"),
+        };
+        let mut tracker = units.tracker();
+        tracker
+            .begin_to_file_a_wish("asked-here", "digest", now)
+            .unwrap();
+        tracker
+            .wish_is_filed("asked-here", "digest", &filed, now)
+            .unwrap();
+        let listed = [tracker::Outside::new("wish-1", "fold", "unit")];
+        let claim = tracker
+            .claim_outside("asked-here", HOUR, now, &listed)
+            .unwrap()
+            .unwrap();
+        let id = claim.unit.id;
+        if waits {
+            let input = serde_json::to_string(&tracker::WaitInput {
+                on: vec![On::Time(Timestamp::UNIX_EPOCH)],
+                wake_on_stalled: false,
+                give_up_after: None,
+            })
+            .unwrap();
+            let effect = "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 0, 'wait', ?2, ?3)";
+            let sql = units.store.sql().unwrap();
+            sql.execute(effect, (id.0, input, now.as_millisecond()))
+                .unwrap();
+            units.tracker().suspend(id, 1, "waits", now).unwrap();
+        } else {
+            units.tracker().let_go(id, 1, "handed back", now).unwrap();
+        }
+        let number = id.to_string();
+        for (command, args) in [("list", vec![]), ("show", vec![number.as_str()])] {
+            let says = self::tracker(units.state.path(), command, &args);
+            assert!(says.contains("for the session asked-here"), "{says}");
+            assert!(!says.contains("a lane resumes it next"), "{says}");
+            assert_eq!(
+                says.contains("wait over") || says.contains("wait is over"),
+                waits,
+                "{says}"
+            );
+        }
+        if !waits {
+            let when = self::tracker(units.state.path(), "when", &[&number]);
+            assert!(
+                when.contains("it waits on the session asked-here"),
+                "{when}"
+            );
+        }
+    }
 }

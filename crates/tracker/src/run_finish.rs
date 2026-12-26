@@ -10,7 +10,7 @@ use serde_json::json;
 use store::Change;
 
 use crate::acting::OwnerAction;
-use crate::needs::CLAIMABLE;
+use crate::needs::{CLAIMABLE, OPEN_TO_LANES};
 use crate::out_of_work::{looks_that_count, passed_over_by_every_lane, waits_on_new_probes};
 use crate::runs::{load as load_run, open_run};
 use crate::waits::{awaited_by_work_in_flight, moving_leaving_out, wait_of};
@@ -238,6 +238,13 @@ fn never_ends_in(conn: &Connection, run: &Run, now: Timestamp) -> Result<BTreeSe
             |row| row.get(0).map(UnitId),
         )?
         .collect::<Result<_, _>>()?;
+    let kept_from_lanes: BTreeSet<UnitId> = units_in(
+        conn,
+        &format!("state IN ('queued', 'waiting') AND NOT {OPEN_TO_LANES}"),
+    )?
+    .into_iter()
+    .map(|unit| unit.id)
+    .collect();
     Ok(units_in(conn, "state IN ('queued', 'waiting')")?
         .into_iter()
         .filter(|unit| {
@@ -246,7 +253,7 @@ fn never_ends_in(conn: &Connection, run: &Run, now: Timestamp) -> Result<BTreeSe
                     || (unit.attempt == 0 && !awaited.contains(&unit.id))
                     || (claimable.contains(&unit.id)
                         && passed_over_by_every_lane(run, &looks, unit)));
-            never_claimed || !run.takes(&unit.labels)
+            never_claimed || !run.takes(&unit.labels) || kept_from_lanes.contains(&unit.id)
         })
         .map(|unit| unit.id)
         .collect())

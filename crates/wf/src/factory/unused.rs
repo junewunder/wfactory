@@ -146,6 +146,7 @@ impl Factory {
             "reads_replies_with" => self.reads_replies_with.is_some(),
             "reads_wf_toml" => self.harness_file.is_some(),
             "starts_without_a_draft" => self.starts_without_a_draft,
+            "takes_wishes" => self.takes_wishes.is_some(),
             "refuses_commits_left_unchecked" => self.refuses_commits_left_unchecked,
             "refuses_up_when" => !self.refuses_up_when.is_empty(),
             "softens_guard" => self.guards.softens_any(),
@@ -346,6 +347,12 @@ mod tests {
         ("refuses_up_when", |f| f.refuses_up_when(|| None)),
         ("softens_guard", |f| f.softens_guard("no-fold")),
         ("starts_without_a_draft", Factory::starts_without_a_draft),
+        ("takes_wishes", |f| {
+            f.takes_wishes(crate::Wishes {
+                already_open: |_, _| Err(String::new()),
+                file: |_, _| Err(String::new()),
+            })
+        }),
         ("watches_guard", |f| f.watches_guard("no-fold")),
         (
             "tells_a_session_of_a_failure_a_pipe_hid",

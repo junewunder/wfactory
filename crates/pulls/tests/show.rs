@@ -5,7 +5,7 @@ use std::process::Command;
 
 use pulls::{LeftOut, Line, MOST_PAGES, Shown, Turn, Way, shown};
 use serde_json::{Value, json};
-use wf::{AnswerPart, CheckRecord, Checkout, Gh, InParts, Starting, Timestamp, ToolFn, WordsFrom};
+use wf::{AnswerPart, CheckRecord, Checkout, Gh, Starting, Timestamp, ToolFn, WordsFrom};
 
 const PULL_REQUEST: &str = "PullRequestShown";
 const REQUIRED: &str = "RequiredChecks";
@@ -130,6 +130,8 @@ impl World {
             root: self.root(),
             gh: &self.gh,
             state_dir: &state_dir,
+            default_branch: &wf::DefaultBranch::default(),
+            session: None,
             record: CheckRecord::none(),
             starting: &Starting::of(lane::Repo::new(self.root())),
         };
@@ -141,15 +143,17 @@ impl World {
     }
 
     fn called(&self, arguments: Value) -> Result<String, String> {
-        let ToolFn::InParts(InParts::Anywhere(call)) = pulls::tool().call else {
+        let ToolFn::WithData(tool) = pulls::tool().call else {
             panic!("the tool needs no unit");
         };
         let state_dir = self.root().join("state");
-        let answer = call(
+        let answer = tool.call(
             &Checkout {
                 root: self.root(),
                 gh: &self.gh,
                 state_dir: &state_dir,
+                default_branch: &wf::DefaultBranch::default(),
+                session: None,
                 record: CheckRecord::none(),
                 starting: &Starting::of(lane::Repo::new(self.root())),
             },
@@ -180,9 +184,9 @@ fn user(login: &str) -> Value {
 
 fn mergeable() -> Value {
     json!({
-        "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp",
+        "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp", "body": "",
         "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-        "reviewDecision": null, "headRefOid": HEAD, "headRefName": BRANCH, "baseRefName": "main", "author": user("ada"),
+        "reviewDecision": null, "headRefOid": HEAD, "headRefName": BRANCH, "baseRefName": "main", "baseRef": null, "author": user("ada"),
         "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]), "reviewThreads": page(&[]),
         "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]},
     })

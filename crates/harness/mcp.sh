@@ -112,7 +112,11 @@ look_whose() (
   set -f
   IFS='
 '
-  cd "$1" && git rev-parse --show-toplevel >/dev/null && below=$(git rev-parse --show-prefix) && [ -z "$below" ] || exit
+  cd "$1" && at_the_top=$(git rev-parse --show-prefix --show-toplevel) || exit
+  case $at_the_top in
+  "$IFS"/*) ;;
+  *) exit ;;
+  esac
   at=$(git symbolic-ref -q HEAD)
   case $?:$at in
   0:refs/heads/*) whose_branch "${at#refs/heads/}" ;;
@@ -138,7 +142,8 @@ brings_no_copies() {
 builds_to_start() {
   [ "$holds" != own ] || ls -t "$top"/target/release/wfactory "$top"/crates/harness/target/release/wfactory
   [ -n "$main" ] || return
-  if [ "$(whose "$main")" = own ]; then
+  if [ "$main" = "$top" ]; then main_holds=$holds; else main_holds=$(whose "$main"); fi
+  if [ "$main_holds" = own ]; then
     ls -t "$main"/target/release/wfactory "$main"/crates/harness/target/release/wfactory
   else
     brings_no_copies "$main" || return

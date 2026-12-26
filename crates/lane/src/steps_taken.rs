@@ -23,6 +23,7 @@ use crate::pull_request::{
     BASE_SYNC_STEP, IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_COMMENT_STEP,
     PULL_REQUEST_FINDINGS_STEP, PULL_REQUEST_MERGE_STEP, PULL_REQUEST_PUSH_STEP,
 };
+use crate::remarks_heard::{REMARKS_HEARD_STEP, REMARKS_STEP};
 use crate::repair_again::REPAIR_PAUSE_STEP;
 use crate::repair_note::REPAIR_NOTES_STEP;
 use crate::resolver::RESOLVE_STEP;
@@ -346,6 +347,8 @@ fn name_of_another_step(row: &Row, step: &TimedStep) -> String {
         PULL_REQUEST_PUSH_STEP => String::from("push to the pull request"),
         PULL_REQUEST_FINDINGS_STEP => String::from("read what the pull request needs"),
         REPAIR_NOTES_STEP => String::from("read the notes for the repair"),
+        REMARKS_STEP => String::from("read the remarks on the pull request"),
+        REMARKS_HEARD_STEP => String::from("record which remarks were heard"),
         REPAIR_PAUSE_STEP => String::from("pause before asking for the repair again"),
         RUN_AGAIN_STEP => String::from("choose the failed checks to run again"),
         PULL_REQUEST_COMMENT_STEP => String::from("comment on the pull request"),

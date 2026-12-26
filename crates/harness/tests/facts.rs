@@ -311,6 +311,76 @@ fn a_lanes_session_and_an_opened_one_with_one_transcript_differ_only_in_who_star
     assert_eq!(opened, lanes);
 }
 
+fn codex_history(thread: &str, session: &str, folder: &Path) -> String {
+    let lines = [
+        json!({"type": "session_meta", "payload": {
+            "id": thread, "session_id": session, "cwd": folder, "source": "cli",
+        }}),
+        json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "CommandExecution", "id": "1", "command": ["zsh", "-lc", "cargo xtask check"],
+            "cwd": folder, "status": "completed", "exit_code": 0,
+        }}}),
+    ];
+    lines
+        .into_iter()
+        .map(|mut line| {
+            line["timestamp"] = json!("2026-01-01T00:00:00Z");
+            format!("{line}\n")
+        })
+        .collect()
+}
+
+#[test]
+fn a_codex_history_belongs_to_the_checkout_its_session_started_in_or_to_the_lane_that_ran_it() {
+    let checkout = Checkout::new();
+    let home = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let day = home.path().join("sessions/2026/01/01");
+    std::fs::create_dir_all(&day).unwrap();
+    checkout.log_the_lanes_session();
+    for (thread, session, folder) in [
+        ("here", "here", checkout.root()),
+        ("its-subagent", "here", checkout.root()),
+        ("elsewhere", "elsewhere", elsewhere.path().to_path_buf()),
+        (LANES, LANES, checkout.work_tree()),
+        (
+            "someones-in-a-work-tree",
+            "someones-in-a-work-tree",
+            checkout.work_tree(),
+        ),
+    ] {
+        std::fs::write(
+            day.join(format!("rollout-{thread}.jsonl")),
+            codex_history(thread, session, &folder),
+        )
+        .unwrap();
+    }
+    let mut list = checkout.facts(&["list", "--since", "36500d", "--json"]);
+    list.env("CODEX_HOME", home.path());
+    let listed = answers(list);
+    let mut found: Vec<(&str, &str, &str, u64)> = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|facts| {
+            (
+                facts["session"].as_str().unwrap(),
+                facts["app"].as_str().unwrap(),
+                facts["read_from"].as_str().unwrap(),
+                facts["checks"]["passed"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            ("here", "codex", "transcript", 1),
+            (LANES, "codex", "transcript", 1),
+        ]
+    );
+}
+
 #[test]
 fn a_lanes_session_with_no_transcript_has_the_facts_of_the_log_and_the_rest_is_unknown() {
     let checkout = Checkout::new();
@@ -345,6 +415,7 @@ fn a_lanes_session_with_no_transcript_has_the_facts_of_the_log_and_the_rest_is_u
             "ended": "after_an_answer",
             "read_from": "log",
             "broken_lines": null,
+            "unknown_items": null,
         })
     );
 }

@@ -224,7 +224,7 @@ impl World {
             default_branch: crate::hand::DefaultBranch {
                 remote: "origin".into(),
                 name: "main".into(),
-                fork: None,
+                ..crate::hand::DefaultBranch::default()
             },
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             offers: crate::mcp::ToolsOffered::default(),
@@ -449,6 +449,7 @@ fn a_dropped_unit_has_its_draft_closed_and_a_refused_close_is_left_to_retry_and_
     let mut asked: Vec<String> = std::fs::read_to_string(world.path().join("closes"))
         .unwrap()
         .lines()
+        .filter(|line| line.starts_with("pr close "))
         .map(str::to_owned)
         .collect();
     asked.sort();

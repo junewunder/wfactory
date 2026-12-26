@@ -26,6 +26,7 @@ pub(super) fn list(args: &ListArgs, call: Call<'_>) -> anyhow::Result<()> {
     let needs = tracker.all_needs(now)?;
     let waits = tracker.waits(now)?;
     let left_running = tracker.left_running()?;
+    let mut kept_for = tracker.kept_for_their_sessions()?;
     let ended_since = since.map(|since| tracker.ended_since(since)).transpose()?;
     units.retain(|unit| args.kinds.is_empty() || args.kinds.contains(&unit.kind));
 
@@ -62,6 +63,9 @@ pub(super) fn list(args: &ListArgs, call: Call<'_>) -> anyhow::Result<()> {
                     .iter()
                     .find(|left| left.unit == unit.id)
                     .cloned(),
+                kept_for_session: kept_for
+                    .remove(&unit.id)
+                    .filter(|_| matches!(unit.state, State::Queued | State::Waiting)),
                 unit,
             })
             .collect(),
@@ -193,6 +197,25 @@ struct Listed {
     waiting: Option<ListedWait>,
     #[serde(skip_serializing_if = "Option::is_none")]
     left_running: Option<tracker::LeftRunning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept_for_session: Option<String>,
+}
+
+impl Listed {
+    fn kept_line(&self) -> Option<String> {
+        let session = self.kept_for_session.as_deref()?;
+        match &self.waiting {
+            Some(waiting) if waiting.ready => Some(format!(
+                "    wait over: {}",
+                crate::wish::kept_after_its_wait(self.unit.id, session)
+            )),
+            Some(_) => None,
+            None => Some(format!(
+                "    {}",
+                crate::wish::kept_in_the_queue(self.unit.id, session)
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -318,7 +341,16 @@ impl Render for UnitTable {
                     .iter()
                     .map(|needed| format!("    waits on {needed}")),
             );
-            shown.extend(listed.waiting.as_ref().map(ListedWait::line));
+            let kept = listed.kept_line();
+            let is_told = kept.is_some();
+            shown.extend(kept);
+            shown.extend(
+                listed
+                    .waiting
+                    .as_ref()
+                    .filter(|_| !is_told)
+                    .map(ListedWait::line),
+            );
             shown.extend(listed.left_running.as_ref().map(tracker::LeftRunning::line));
         }
         shown.extend(left_out);

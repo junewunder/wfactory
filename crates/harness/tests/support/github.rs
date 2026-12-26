@@ -80,7 +80,7 @@ impl GitHub {
         let job = answers(world.usual(&["--json", "job", "show", &id]));
         assert!(
             job.to_string().contains(r#""memory_peak":"#),
-            "with no peak on record the next {argv:?} waits for the 8 GiB it declares: {waited:?}: {job:#}"
+            "with no peak on record the next {argv:?} waits for all the memory it declares: {waited:?}: {job:#}"
         );
     }
 
@@ -161,7 +161,7 @@ exit $status"#
         assert!(sized.peek().is_some(), "{launched:#?}");
         assert!(
             sized.all(|basis| basis.starts_with("earlier runs")),
-            "Give remembers_small_test_proofs the arguments the harness gives a proof, or each one waits for the 8 GiB it declares: {launched:#?}"
+            "Give remembers_small_test_proofs the arguments the harness gives a proof, or each one waits for all the memory it declares: {launched:#?}"
         );
     }
 

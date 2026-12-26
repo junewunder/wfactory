@@ -86,6 +86,7 @@ pub(crate) fn owner_session(takes: bool) -> Served {
             gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
             held_while_paused: None,
             probes: Vec::new(),
+            wishes: None,
         }),
         started: crate::mcp::StartedJobs::default(),
         checks: lane::OwnerChecks::new(),
@@ -136,6 +137,7 @@ pub(crate) fn serving<'a>(
 ) -> Server<'a> {
     Server {
         gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
+        default_branch: crate::DefaultBranch::default(),
         factory: "f",
         session,
         state_dir: state_dir.to_path_buf(),

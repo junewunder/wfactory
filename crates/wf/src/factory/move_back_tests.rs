@@ -171,8 +171,12 @@ impl World {
         world
     }
 
-    fn whose_build_a_cannot_read_this_schema(mut self) -> World {
-        store::rewrite_as_of(&self.live(), OLDER).unwrap();
+    fn whose_build_a_cannot_read_this_schema(self) -> World {
+        self.whose_build_a_stopped_at(store::newest_migration_but_one())
+    }
+
+    fn whose_build_a_stopped_at(mut self, migration: &str) -> World {
+        store::rewrite_as_of(&self.live(), migration).unwrap();
         self.older = self.schema();
         Connection::open(self.live())
             .unwrap()
@@ -192,16 +196,25 @@ impl World {
     }
 
     fn moved_with_work_done_since() -> World {
-        static WITH_FOUR_UNITS: MadeOnce = MadeOnce::new();
+        static ONE_MIGRATION_BACK: MadeOnce = MadeOnce::new();
+        World::moved_from(store::newest_migration_but_one(), &ONE_MIGRATION_BACK)
+    }
+
+    fn moved_over_many_migrations_with_work_done_since() -> World {
+        static MANY_MIGRATIONS_BACK: MadeOnce = MadeOnce::new();
+        World::moved_from(OLDER, &MANY_MIGRATIONS_BACK)
+    }
+
+    fn moved_from(migration: &str, with_four_units: &MadeOnce) -> World {
         let mut world = World {
             dir: tempfile::tempdir().unwrap(),
             os: Arc::new(Scripted::new().with_the_real_running_image()),
             older: 0,
         };
-        WITH_FOUR_UNITS
+        with_four_units
             .put_in(world.root(), |root| {
                 let made = World::on_build_a_with(&["lands", "opens", "runs", "waits"])
-                    .whose_build_a_cannot_read_this_schema();
+                    .whose_build_a_stopped_at(migration);
                 for entry in std::fs::read_dir(made.root()).unwrap() {
                     let entry = entry.unwrap();
                     std::fs::rename(entry.path(), root.join(entry.file_name())).unwrap();
@@ -524,7 +537,7 @@ fn shape(path: &Path) -> Vec<(String, String)> {
 
 #[test]
 fn a_run_moved_back_keeps_what_landed_resumes_the_rest_and_leaves_none_of_the_new_build_running() {
-    let world = World::moved_with_work_done_since();
+    let world = World::moved_over_many_migrations_with_work_done_since();
     let line = world.goes_back(false).unwrap();
     world.is_wholly_back_on_build_a();
     let said = line.human();
@@ -567,7 +580,7 @@ fn a_run_moved_back_keeps_what_landed_resumes_the_rest_and_leaves_none_of_the_ne
 #[test]
 fn a_kept_build_is_given_the_name_of_its_environment_only_if_it_knows_it_is_no_setting() {
     let knows = World::on_build_a_with(&[]);
-    let knows_not = World::on_build_a_with(&[]).whose_build_a_cannot_read_this_schema();
+    let knows_not = World::on_build_a_with(&[]).whose_build_a_stopped_at(OLDER);
     for (world, named) in [(knows, true), (knows_not, false)] {
         world.moves_to_build_b();
         assert!(world.installed_names_its_environment());

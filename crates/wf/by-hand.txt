@@ -2,8 +2,9 @@
 - a lookup of something the agent cannot get locally → `Factory::tool`;
 - a small lookup that sessions keep writing as a script → that script in a folder given to `Factory::script_tools`, with an example, and the check of them that `<factory> try-tools --help` describes;
 - a slow lookup whose answer depends only on files → `reads` in its declaration, or `SessionTool::reads`;
-- several `gh` calls to learn why a pull request is not merged, or what the repo asks of one, or to take an issue before the first edit → `pulls::register` of `crates/pulls`;
+- several `gh` calls to learn why a pull request is not merged, what the repo asks of one or what stands behind an issue, or to take an issue before the first edit → `pulls::register` of `crates/pulls`;
 - a command that judges work → a `RunCheck` in the program's gate and in `Ask::may_run`, and `Factory::owner_check` for an owner's session (a formatter: `OwnerCheck::fixed_by`);
+- an issue written by hand for what a person just asked for in a session, then taken → `Factory::takes_wishes`;
 - a heavy command → a `Run` in `Ask::may_start`, and `Factory::owner_job` for an owner's session (one that must outlive the session: `Factory::checkout_job`; one that needs a token, a display or a virtual environment: `Factory::job_variables`);
 - one test file run in the shell → `Factory::job_target` with the function of `crates/test-targets` for Cargo, pytest, Vitest, Jest or a `go test` with no flag of its own;
 - a slow command whose result depends only on its inputs → `wf::Cache`, as in `examples/cache-factory`;
@@ -20,5 +21,6 @@
 - a session that stops with its own work uncommitted, stashed or unpushed → `recaps::tells_a_session_what_it_leaves`;
 - work that must go on in another session or another app → `recaps::register`, whose `sessions hand-over` prints what the next session needs;
 - what units cost and what sessions stumble over → `crates/cost` and `crates/mining`, as in `examples/toy`;
+- steps of a plan ticked and since broken, or done and never ticked → `plans::register` of `crates/plans`;
 - a rule no check can hold → a line of `Factory::ground_rules`.
   Every session pays for those, so keep them few.

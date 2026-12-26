@@ -24,6 +24,7 @@ use crate::pull_request::{
     LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
     push_refused_for_a_moved_branch, said_of_open, shares_a_commit, tail, unmerged,
 };
+use crate::remarks_heard::{HeardOnBranches, unheard, written_by_wf};
 use crate::resolver::{CleanMerge, Merge, NotWritten, Resolver, Settlement, mend_a_clean_merge};
 use crate::stack_check::{StackCheck, stack_check};
 use crate::stack_toolchain::{Looked, Toolchain};
@@ -371,6 +372,7 @@ pub struct StackLander {
     quick_check_first: bool,
     sorts_by_named_tests: bool,
     branch_passed_tests: Option<TestsPassed>,
+    files_of_the_part_that_passed: Option<String>,
     checked_whole_again: BTreeSet<String>,
     branch_answered_this_round: Option<StackGate>,
     branch_failed_this_round: Option<(String, StackGate)>,
@@ -421,6 +423,7 @@ impl StackLander {
             quick_check_first: false,
             sorts_by_named_tests: false,
             branch_passed_tests: None,
+            files_of_the_part_that_passed: None,
             checked_whole_again: BTreeSet::new(),
             branch_answered_this_round: None,
             branch_failed_this_round: None,
@@ -625,21 +628,33 @@ impl StackLander {
             round.no_verdict = Some(why);
             return Ok(round);
         }
-        let (not_judged, others) = self
+        let (not_judged, mut others): (Vec<Finished>, Vec<Finished>) = self
             .next_to_try()?
             .into_iter()
-            .partition(|one| self.left_out_and_not_judged.contains_key(&one.key()));
-        let Some(pass_alone) = self.judged_by_what_left_them_out(not_judged, &mut round, gate)?
+            .partition(|one| self.is_left_out_and_not_judged(one));
+        let (left_out_by_tests, not_judged): (Vec<Finished>, Vec<Finished>) = not_judged
+            .into_iter()
+            .partition(|one| !self.tests_that_left_out(one).is_empty());
+        let Some(mut wait) = self.judged_by_what_left_them_out(not_judged, &mut round, gate)?
         else {
             return Ok(round);
         };
-        let mut others: Vec<Finished> = others;
+        wait.extend(left_out_by_tests);
         if let Some(conflicts) = &self.conflicts {
             conflicts.first_the_settled(&mut others);
         }
-        let mut may_wait = pass_alone.is_empty();
-        let mut to_try = ToTry::new(others, pass_alone);
+        let mut may_wait = wait.is_empty();
+        let mut to_try = ToTry::new(others, wait);
         while let Some(asked) = to_try.next() {
+            let (not_judged, mut asked): (Vec<Finished>, Vec<Finished>) = asked
+                .into_iter()
+                .partition(|one| self.is_left_out_and_not_judged(one));
+            let Some(pass_alone) =
+                self.judged_by_what_left_them_out(not_judged, &mut round, gate)?
+            else {
+                return Ok(round);
+            };
+            asked.extend(pass_alone);
             let mut judged_alone: Vec<Finished> = Vec::new();
             let settled_again = self.settled_again_now();
             let stacked = self.stacked(&asked, &mut round, &mut judged_alone)?;
@@ -697,16 +712,20 @@ impl StackLander {
                         else {
                             return Ok(round);
                         };
-                        let left_out = std::mem::take(&mut sorted.left_out);
+                        let full_check_first = failed.is_some() && !sorted.pass_together.is_empty();
                         let tests = failed.map(|failed| failed.names).unwrap_or_default();
+                        let left_out = sorted.left_out.iter();
                         self.left_out_and_not_judged
-                            .extend(left_out.iter().map(|one| (one.key(), tests.clone())));
-                        let Some(pass_alone) =
-                            self.judged_by_what_left_them_out(left_out, &mut round, gate)?
-                        else {
-                            return Ok(round);
-                        };
-                        sorted.left_out = pass_alone;
+                            .extend(left_out.map(|one| (one.key(), tests.clone())));
+                        if !full_check_first {
+                            let left_out = std::mem::take(&mut sorted.left_out);
+                            let Some(pass_alone) =
+                                self.judged_by_what_left_them_out(left_out, &mut round, gate)?
+                            else {
+                                return Ok(round);
+                            };
+                            sorted.left_out = pass_alone;
+                        }
                         to_try.try_sorted(sorted);
                         continue;
                     }
@@ -972,6 +991,7 @@ impl StackLander {
                 let Answer { by, gated } = self.sorting_gated(&stack, names, gate)?;
                 match gated {
                     Gated::Passed { .. } | Gated::PassedBefore { .. } => {
+                        self.files_of_the_part_that_passed = tests.map(|_| stack.files);
                         pass_together = stack.on;
                         continue;
                     }
@@ -1227,6 +1247,34 @@ impl StackLander {
         }
     }
 
+    fn unheard_on(&self, one: &Finished, heard: &HeardOnBranches) -> Result<usize, Error> {
+        match heard.if_it_listens(&one.head_ref_name) {
+            Some(heard) => Ok(unheard(&self.gh, &self.repo.root, one.number(), &heard)?.len()),
+            None => Ok(0),
+        }
+    }
+
+    fn without_unheard_remarks(
+        &self,
+        finished: Vec<Finished>,
+    ) -> Result<(Vec<Finished>, Vec<Finished>), Error> {
+        let (mut heard_all, mut others) = (Vec::new(), Vec::new());
+        if finished.is_empty() {
+            return Ok((heard_all, others));
+        }
+        let heard = HeardOnBranches::read(&self.git, &self.repo)?;
+        for one in finished {
+            match self.unheard_on(&one, &heard)? {
+                0 => heard_all.push(one),
+                remarks => {
+                    tracing::info!(name: "stack_lander.remarks_unheard", pull_request = one.number(), head = one.head(), remarks, "stack_lander.remarks_unheard");
+                    others.push(one);
+                }
+            }
+        }
+        Ok((heard_all, others))
+    }
+
     fn next_to_try(&mut self) -> Result<Vec<Finished>, Error> {
         let (finished, not_finished) = self.finished_and_not()?;
         let open = finished.iter().chain(&not_finished);
@@ -1254,8 +1302,10 @@ impl StackLander {
             }
             conflicts.first_the_settled(&mut open);
         }
-        let (finished, not_finished): (Vec<_>, Vec<_>) =
+        let (finished, mut not_finished): (Vec<_>, Vec<_>) =
             open.into_iter().partition(|one| self.may_land(one));
+        let (finished, unheard) = self.without_unheard_remarks(finished)?;
+        not_finished.extend(unheard);
         let now = (self.read_clock)();
         self.readiness
             .saw(&finished, &not_finished, &self.gate_status, now);
@@ -1675,6 +1725,7 @@ impl StackLander {
             path: tree,
             head: one.head(),
             base: stacked,
+            waits_to_be_committed: false,
         };
         let Settlement {
             conflicted: left,
@@ -1693,7 +1744,8 @@ impl StackLander {
         stack: &Stack,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Answer, E> {
-        if self.quick_check_first {
+        let passed_the_sort = self.files_of_the_part_that_passed.take();
+        if self.quick_check_first && passed_the_sort.as_ref() != Some(&stack.files) {
             let by = StackGate::Quick;
             let gated = self.gated(stack, by, gate)?;
             if gated.passed_by(by) != Some(by) {
@@ -1977,7 +2029,7 @@ impl StackLander {
 
 pub(crate) fn comment_on(gh: &Gh, root: &Path, number: u64, body: &str) -> Result<String, Error> {
     let comments = format!("repos/{{owner}}/{{repo}}/issues/{number}/comments");
-    let body = format!("body={body}");
+    let body = format!("body={}", written_by_wf(body));
     let link = gh.run(root, &["api", &comments, "-f", &body, "--jq", ".html_url"])?;
     if comment_of_link(&link).is_none() {
         return Err(Error::GhAnswer {

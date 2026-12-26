@@ -189,6 +189,57 @@ impl FakeGh {
         std::fs::write(self.pr(number).join("reviews"), review).unwrap();
     }
 
+    fn remark(&self, number: u64, id: &str, text: &str) -> Value {
+        let at = self.clock.now().to_string();
+        json!({
+            "id": id,
+            "url": format!("https://github.test/o/r/pull/{number}#{id}"),
+            "body": text,
+            "createdAt": at,
+            "lastEditedAt": null,
+            "state": "SUBMITTED",
+            "author": {"login": "keeper", "__typename": "User"},
+        })
+    }
+
+    fn keeps_remark(&self, number: u64, kind: &str, id: &str, remark: &Value) {
+        let at = self.pr(number).join(format!("remarks-{kind}"));
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join(id), remark.to_string()).unwrap();
+    }
+
+    pub fn commented(&self, number: u64, id: &str, text: &str) {
+        self.keeps_remark(number, "comments", id, &self.remark(number, id, text));
+    }
+
+    pub fn edited_comment(&self, number: u64, id: &str, text: &str) {
+        let mut remark = self.remark(number, id, text);
+        remark["lastEditedAt"] = remark["createdAt"].clone();
+        self.keeps_remark(number, "comments", id, &remark);
+    }
+
+    pub fn reviewed_in_words(&self, number: u64, id: &str, text: &str) {
+        self.keeps_remark(number, "reviews", id, &self.remark(number, id, text));
+    }
+
+    pub fn commented_on_a_line(&self, number: u64, id: &str, text: &str, is_resolved: bool) {
+        let comment = self.remark(number, id, text);
+        let thread = json!({
+            "id": format!("T_{id}"),
+            "isResolved": is_resolved,
+            "isOutdated": false,
+            "path": "greeting.txt",
+            "line": 1,
+            "originalLine": 1,
+            "subjectType": "LINE",
+            "comments": {
+                "pageInfo": {"hasNextPage": false, "endCursor": null},
+                "nodes": [comment],
+            },
+        });
+        self.keeps_remark(number, "threads", id, &thread);
+    }
+
     pub fn holds_issues(&self) -> PathBuf {
         let held = self.state.join("issue");
         std::fs::create_dir_all(&held).unwrap();

@@ -65,8 +65,8 @@ pub(crate) fn with_submodules_of(files: &str, tree: &str) -> String {
     }
 }
 
-pub(crate) fn any_checkout_of(commit_tree: &str) -> String {
-    format!("{commit_tree}{SUBMODULES}*")
+pub(crate) fn start_of_any_checkout_of(commit_tree: &str) -> String {
+    format!("{commit_tree}{SUBMODULES}")
 }
 
 pub(crate) fn files_as_they_stand(work_tree: &Path, run: &str) -> Result<String, Error> {

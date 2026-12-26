@@ -1,3 +1,4 @@
+mod annotations;
 mod cargo_test;
 mod clean;
 mod eslint;
@@ -180,6 +181,14 @@ fn formats() -> Vec<Box<dyn Format>> {
 
 pub fn read(output: impl BufRead) -> std::io::Result<Option<WhatFailed>> {
     Ok(read_whole(output)?.map(|read| read.what_failed))
+}
+
+pub fn read_actions_log<'a>(messages: impl IntoIterator<Item = &'a str>) -> Option<WhatFailed> {
+    let mut reader = Reader::of_an_actions_log();
+    for message in messages {
+        reader.message(message);
+    }
+    reader.into_whole().map(|read| read.what_failed)
 }
 
 pub fn results(output: impl BufRead) -> std::io::Result<Option<Results>> {

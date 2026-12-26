@@ -5,7 +5,7 @@ use anyhow::{Context, bail};
 use serde::Deserialize;
 use wf::{Checkout, SignedDuration, Timestamp};
 
-use crate::reading::{List, MOST_PAGES, Page, asked};
+use crate::reading::{List, MOST_PAGES, OfRepository, Page, asked};
 
 const MOVES_READ: &str = "--max-count=20";
 const BY_A_PUSH: &str = " update by push";
@@ -13,10 +13,28 @@ const GITHUB_SHOWS_A_PUSH_WITHIN: SignedDuration = SignedDuration::from_mins(5);
 
 pub const NUMBER: &str =
     "The pull request's number. Without it, the open one of the branch checked out here";
-const DEFAULT_REMOTE: &str = "origin";
-const OF_BRANCH: &str = "query=query PullRequestsOfBranch($owner:String!,$name:String!,$headOwner:String!,$headName:String!,$branch:String!,$found:String){\
+pub const DEFAULT_REMOTE: &str = "origin";
+const OF_BRANCH: &str = "query=query PullRequestsOfBranch($owner:String!,$name:String!,$headOwner:String!,$headName:String!,$branch:String!,$state:PullRequestState!,$found:String){\
     head:repository(owner:$headOwner,name:$headName){nameWithOwner} \
-    repository(owner:$owner,name:$name){pullRequests(headRefName:$branch,states:OPEN,first:100,after:$found){totalCount pageInfo{hasNextPage endCursor} nodes{number headRepository{nameWithOwner}}}}}";
+    repository(owner:$owner,name:$name){pullRequests(headRefName:$branch,states:[$state],first:100,after:$found){totalCount pageInfo{hasNextPage endCursor} nodes{number baseRefName headRepository{nameWithOwner}}}}}";
+
+const OF_NUMBER: &str = "query=query BaseOfPullRequest($owner:String!,$name:String!,$number:Int!){\
+    repository(owner:$owner,name:$name){pullRequest(number:$number){number baseRefName headRepository{nameWithOwner}}}}";
+
+#[derive(Clone, Copy)]
+enum Which {
+    Open,
+    Merged,
+}
+
+impl Which {
+    fn word(self) -> &'static str {
+        match self {
+            Which::Open => "open",
+            Which::Merged => "merged",
+        }
+    }
+}
 
 #[derive(PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +46,7 @@ struct Named {
 #[serde(rename_all = "camelCase")]
 struct Found {
     number: u64,
+    base_ref_name: Option<String>,
     head_repository: Option<Named>,
 }
 
@@ -38,12 +57,24 @@ struct Listed {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Numbered {
+    pull_request: Found,
+}
+
+struct ComingFrom {
+    found: Vec<Found>,
+    of: String,
+    cut: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Answer {
     head: Named,
     repository: Listed,
 }
 
-fn git(root: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
+pub fn git(root: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
     let ran = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -121,17 +152,22 @@ fn as_written(root: &Path, remote: &str) -> anyhow::Result<Option<String>> {
     Ok(None)
 }
 
-fn pushed_to(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
+pub fn pushed_to(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
     let configured = push_remote(root, branch)?;
     let remote = configured.as_deref().unwrap_or(DEFAULT_REMOTE);
+    let names_one = |url: &String| repository_at(url).is_some();
     let named = git(root, &["remote", "get-url", "--push", remote])?;
-    match (named, configured) {
-        (None, Some(url)) => git(root, &["ls-remote", "--get-url", &url]),
-        (named, _) => Ok(named),
+    let used = match (named, &configured) {
+        (None, Some(url)) => git(root, &["ls-remote", "--get-url", url])?,
+        (named, _) => named,
+    };
+    if used.as_ref().is_some_and(names_one) {
+        return Ok(used);
     }
+    Ok(as_written(root, remote)?.filter(names_one).or(used))
 }
 
-fn checked_out_by_number(root: &Path, branch: &str) -> anyhow::Result<Option<u64>> {
+pub fn checked_out_by_number(root: &Path, branch: &str) -> anyhow::Result<Option<u64>> {
     let merge = git(
         root,
         &["config", "--get", &format!("branch.{branch}.merge")],
@@ -157,17 +193,27 @@ fn names_a_push_remote(root: &Path, branch: &str) -> anyhow::Result<bool> {
     Ok(false)
 }
 
-struct OfHead {
-    numbers: Vec<u64>,
-    repository: String,
-    cut: Option<String>,
+fn ones_from(checkout: &Checkout<'_>, which: Which, branch: &str) -> anyhow::Result<ComingFrom> {
+    let url = pushed_to(checkout.root, branch)?;
+    let head = url
+        .as_deref()
+        .map(|url| {
+            repository_at(url).with_context(|| {
+                format!(
+                    "cannot tell which repository the branch {branch} is pushed to from the remote git has for it"
+                )
+            })
+        })
+        .transpose()?;
+    ones_of(checkout, which, head, branch)
 }
 
-fn open_ones_of(
+fn ones_of(
     checkout: &Checkout<'_>,
+    which: Which,
     head: Option<(&str, &str)>,
     branch: &str,
-) -> anyhow::Result<OfHead> {
+) -> anyhow::Result<ComingFrom> {
     let (flag, owner, name) = match head {
         Some((owner, name)) => (
             "-f",
@@ -181,34 +227,35 @@ fn open_ones_of(
         ),
     };
     let of_branch = format!("branch={branch}");
-    let variables = [flag, &owner, flag, &name, "-f", &of_branch];
-    let mut found: List<Found> = List::unread();
-    let mut numbers = Vec::new();
-    let mut repository = String::new();
+    let word = which.word();
+    let state = format!("state={}", word.to_uppercase());
+    let variables = [flag, &owner, flag, &name, "-f", &of_branch, "-f", &state];
+    let mut listed: List<Found> = List::unread();
+    let mut head = None;
     for _ in 0..MOST_PAGES {
-        let cursors = [found.cursor("found")];
-        let answer: Answer = asked(checkout.gh, checkout.root, OF_BRANCH, &variables, &cursors)?;
-        found.takes(Some(answer.repository.pull_requests));
-        numbers = found
-            .items
-            .iter()
-            .filter(|found| found.head_repository.as_ref() == Some(&answer.head))
-            .map(|found| found.number)
-            .collect();
-        repository = answer.head.name_with_owner;
-        if !found.is_unfinished() {
+        let cursors = [listed.cursor("found")];
+        let answer: Answer = asked(checkout.gh, checkout.root, OF_BRANCH, &variables, &cursors)
+            .with_context(|| format!("cannot look up the pull request of the branch {branch}"))?;
+        listed.takes(Some(answer.repository.pull_requests));
+        head = Some(answer.head);
+        if !listed.is_unfinished() {
             break;
         }
     }
-    Ok(OfHead {
-        numbers,
-        repository,
-        cut: found.cut("open pull requests"),
+    let cut = listed.cut(&format!("{word} pull requests"));
+    Ok(ComingFrom {
+        found: listed
+            .items
+            .into_iter()
+            .filter(|found| found.head_repository == head)
+            .collect(),
+        of: head.map(|head| head.name_with_owner).unwrap_or_default(),
+        cut,
     })
 }
 
-fn listed(numbers: &[u64]) -> String {
-    let numbers: Vec<String> = numbers.iter().map(u64::to_string).collect();
+fn numbers_of(found: &[Found]) -> String {
+    let numbers: Vec<String> = found.iter().map(|one| one.number.to_string()).collect();
     numbers.join(", ")
 }
 
@@ -217,44 +264,69 @@ fn branch_here(root: &Path) -> anyhow::Result<Option<String>> {
 }
 
 pub fn pull_request_meant(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<u64> {
-    number.map_or_else(|| pull_request_of_the_branch(checkout), Ok)
+    number.map_or_else(|| pull_request_of_the_branch(checkout, Which::Open), Ok)
 }
 
-fn pull_request_of_the_branch(checkout: &Checkout<'_>) -> anyhow::Result<u64> {
+pub fn merged_one_meant(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<u64> {
+    number.map_or_else(|| pull_request_of_the_branch(checkout, Which::Merged), Ok)
+}
+
+fn pull_request_of_the_branch(checkout: &Checkout<'_>, which: Which) -> anyhow::Result<u64> {
     let root = checkout.root;
     let branch = branch_here(root)?
         .context("HEAD is on no branch here, so give the pull request's number")?;
     if let Some(number) = checked_out_by_number(root, &branch)? {
         return Ok(number);
     }
-    let url = pushed_to(root, &branch)?;
-    let head = url
-        .as_deref()
-        .map(|url| {
-            repository_at(url).with_context(|| {
-                format!(
-                    "cannot tell which repository the branch {branch} is pushed to from the remote git has for it: give the pull request's number"
-                )
-            })
-        })
-        .transpose()?;
-    let of_head = open_ones_of(checkout, head, &branch).with_context(|| {
-        format!("cannot look up the pull request of the branch {branch}: give its number")
-    })?;
-    let pushed = &of_head.repository;
-    match (of_head.numbers.as_slice(), &of_head.cut) {
-        ([number], None) => Ok(*number),
+    let ComingFrom { found, of, cut } =
+        ones_from(checkout, which, &branch).context("give the pull request's number")?;
+    let word = which.word();
+    let or_else = match which {
+        Which::Open => "open one, or ",
+        Which::Merged => "",
+    };
+    match (found.as_slice(), cut) {
+        ([one], None) => Ok(one.number),
         ([], None) => bail!(
-            "no open pull request comes from the branch {branch} of {pushed}: open one, or give the number of another"
+            "no {word} pull request comes from the branch {branch} of {of}: {or_else}give the number of another"
         ),
         (_, Some(cut)) => bail!(
-            "cannot tell which pull request comes from the branch {branch} of {pushed}, since {cut}: give its number"
+            "cannot tell which pull request comes from the branch {branch} of {of}, since {cut}: give its number"
         ),
         (several, None) => bail!(
-            "the branch {branch} of {pushed} has several open pull requests: give one of {}",
-            listed(several)
+            "the branch {branch} of {of} has several {word} pull requests: give one of {}",
+            numbers_of(several)
         ),
     }
+}
+
+pub fn base_of_the_pull_request(
+    checkout: &Checkout<'_>,
+    branch: &str,
+) -> anyhow::Result<Option<String>> {
+    if let Some(number) = checked_out_by_number(checkout.root, branch)? {
+        let number = format!("number={number}");
+        let answer: OfRepository<Numbered> =
+            asked(checkout.gh, checkout.root, OF_NUMBER, &["-F", &number], &[])?;
+        return Ok(answer.repository.pull_request.base_ref_name);
+    }
+    let ComingFrom { found, cut, .. } = ones_from(checkout, Which::Open, branch)?;
+    if let Some(cut) = cut {
+        bail!(cut);
+    }
+    let mut bases: Vec<String> = found
+        .into_iter()
+        .filter_map(|found| found.base_ref_name)
+        .collect();
+    bases.sort();
+    bases.dedup();
+    if bases.len() > 1 {
+        bail!(
+            "it has open pull requests into several: {}",
+            bases.join(", ")
+        );
+    }
+    Ok(bases.pop())
 }
 
 pub struct PushedHead {
@@ -290,11 +362,7 @@ impl PushedHead {
             tracked.strip_prefix(&of_remote).map(str::to_owned)
         });
         let branch = by_refspec.or(by_default).unwrap_or_else(|| local.clone());
-        let urls = [
-            pushed_to(root, &local)?,
-            as_written(root, &remote)?,
-            Some(remote.clone()),
-        ];
+        let urls = [pushed_to(root, &local)?, Some(remote.clone())];
         let (owner, name) = urls
             .iter()
             .flatten()
@@ -304,23 +372,23 @@ impl PushedHead {
                     "cannot tell which GitHub repository git pushes the branch {local} to: point the remote {remote} at one, such as https://github.com/OWNER/REPO"
                 )
             })?;
-        let of_head = open_ones_of(checkout, Some((owner, name)), &branch)
-            .with_context(|| format!("cannot look up the pull request of the branch {branch}"))?;
-        let open = match (of_head.numbers.as_slice(), &of_head.cut) {
+        let ComingFrom { found, of, cut } =
+            ones_of(checkout, Which::Open, Some((owner, name)), &branch)?;
+        let open = match (found.as_slice(), cut) {
             ([], None) => None,
-            ([number], None) => Some(*number),
+            ([one], None) => Some(one.number),
             (_, Some(cut)) => {
                 bail!("cannot tell which pull request comes from the branch {branch}, since {cut}")
             }
             (several, None) => bail!(
                 "the branch {branch} has several open pull requests, {}: close all but one of them",
-                listed(several)
+                numbers_of(several)
             ),
         };
         Ok(PushedHead {
             remote,
             branch,
-            repository: of_head.repository,
+            repository: of,
             open,
         })
     }

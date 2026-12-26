@@ -1,0 +1,3 @@
+What it gives: A session files what its person asked for, in their words, and takes it as its unit in one call.
+Worth it for: factories whose people start from a sentence they type rather than from an issue.
+Shortest call: .takes_wishes(Wishes { already_open, file })

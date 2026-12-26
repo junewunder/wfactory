@@ -45,6 +45,10 @@ impl Filed {
         format!("{} (#{})", self.title, self.number)
     }
 
+    pub fn is_exactly(&self, title: &str, body: &str) -> bool {
+        self.title == title && self.body.as_deref() == Some(body)
+    }
+
     pub fn says(&self, words: &str) -> bool {
         let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let body = self.body.as_deref().unwrap_or_default();
@@ -74,6 +78,24 @@ impl Issues<'_> {
         claimed.retain(|(_, issue)| trusted.text(&issue.node_id));
         claimed.sort_by_key(|(_, issue)| issue.number);
         Ok(claimed)
+    }
+
+    pub fn open(&self) -> Result<Vec<Filed>> {
+        let mut open: Vec<Filed> = self.listed("issues?state=open&per_page=100")?;
+        open.retain(|issue| issue.pull_request.is_none());
+        Ok(open)
+    }
+
+    pub fn in_the_factorys_words(&self, among: &[Filed]) -> Result<BTreeSet<u64>> {
+        let texts = among
+            .iter()
+            .map(|issue| (issue.number, issue.node_id.as_str()));
+        let trusted = self.gh.trusted_among(self.root, "issue", texts)?;
+        Ok(among
+            .iter()
+            .filter(|issue| trusted.text(&issue.node_id))
+            .map(|issue| issue.number)
+            .collect())
     }
 
     pub fn create(&self, title: &str, body: &str, labels: &[&str]) -> Result<Filed> {

@@ -134,6 +134,7 @@ pub struct Factory {
     on_down: Option<EveryFn>,
     pause_below: Chosen<u32>,
     holds_takes_while_paused: Chosen<bool>,
+    takes_wishes: Chosen<Option<crate::Wishes>>,
     kinds: Vec<lane::LaneKind>,
     gh: Chosen<lane::Gh>,
     pull_requests_every: Option<SignedDuration>,
@@ -232,6 +233,7 @@ impl Factory {
             on_down: None,
             pause_below: Chosen::by_wf(lane::DEFAULT_PAUSE_BELOW),
             holds_takes_while_paused: Chosen::by_wf(false),
+            takes_wishes: Chosen::by_wf(None),
             kinds: Vec::new(),
             gh: Chosen::by_wf(lane::Gh {
                 factory: Some(name.to_owned()),
@@ -478,6 +480,11 @@ impl Factory {
 
     pub fn holds_takes_while_paused(mut self, holds: bool) -> Factory {
         self.holds_takes_while_paused = Chosen::by_factory(holds);
+        self
+    }
+
+    pub fn takes_wishes(mut self, wishes: crate::Wishes) -> Factory {
+        self.takes_wishes = Chosen::by_factory(Some(wishes));
         self
     }
 
@@ -1265,6 +1272,7 @@ A declaration that cannot be used is named as the server starts, and the other t
             remote: self.remote.clone(),
             name: self.branch.clone(),
             fork: self.fork.clone(),
+            resolvers: self.stack_lander_resolvers.clone(),
         }
     }
 

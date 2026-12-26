@@ -617,6 +617,61 @@ fn a_conflict_the_resolvers_settle_alone_starts_no_review() {
     assert_eq!(effects(&harness, "review"), 0);
 }
 
+fn factory_shows_reviews_what_merges_left_out(
+    cx: &mut Cx<'_>,
+    unit: &Unit,
+) -> Result<Outcome, Stop> {
+    cx.reviews_read_what_merges_left_out();
+    factory_resolves_and_reviews(cx, unit)
+}
+
+#[test]
+fn the_review_of_a_settled_conflict_reads_first_what_it_left_out_and_the_next_review_does_not() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane {
+        owner_program: factory_shows_reviews_what_merges_left_out,
+        ..Lane::new(&harness, &gh)
+    };
+    no_breaks_check(&harness, &gh);
+    let id = add(&harness, "owner");
+    harness.plan(writes_the_list());
+    lane.work(Mode::Once);
+    support::push_elsewhere(&harness.origin, LIST, "theirs");
+    support::push_elsewhere(&harness.origin, GREETING, "hi");
+    let dropped = support::git(&harness.origin, &["rev-parse", "main"]);
+    std::fs::write(gh.state.join("checks"), PASSED_TEST).unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    harness.plan(SessionPlan::says(Submitted::Fix, REFUSAL));
+    harness.plan(SessionPlan::writes("notes.txt", "the reason"));
+    harness.plan(SessionPlan::says(Submitted::Pass, "both sides are kept"));
+    harness.clock.advance(EVERY);
+    let settled = lane.work(Mode::UntilEmpty);
+    landed_alone(&harness, &gh, id, &settled);
+    let read: Vec<bool> = starts_of(&harness, "claude")
+        .iter()
+        .map(|session| prompt_of(session).contains(lane::LEFT_OUT_OF_MERGES))
+        .collect();
+    assert_eq!(read, [false, false, true, false, false]);
+    let told: String = harness
+        .sql()
+        .query_row(
+            "SELECT json_extract(result, '$.content') FROM effect
+             WHERE kind = 'gather' AND json_extract(input, '$.name') = ?1",
+            [lane::LEFT_OUT_OF_MERGES],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(told.contains("1: hi\n"), "{told}");
+    assert!(told.contains(&dropped[..12]), "{told}");
+    let (read, not_read) = told.split_once("## Not read").unwrap();
+    assert!(!read.contains(LIST), "{told}");
+    assert!(
+        not_read.contains(lane::BY_A_RESOLVER) && not_read.contains(LIST),
+        "{told}"
+    );
+}
+
 #[test]
 fn a_fix_pushed_before_fixes_were_reviewed_replays_and_lands_in_the_same_attempt() {
     for before_repair_notes in [false, true] {

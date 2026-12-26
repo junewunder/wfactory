@@ -14,9 +14,9 @@ use serde::Serialize;
 use self::named::{Named, NamedCommand, NamedPath, Repository};
 use self::past::{Places, Session, Touched};
 use crate::cli::InstructionsAsked;
-use crate::commands::{read_checkout, since_micros, table};
+use crate::commands::{since_micros, table};
 use crate::output::Render;
-use crate::report::checkout::CheckoutFolders;
+use crate::report::checkout::{CheckoutFolders, read_checkout};
 use crate::report::{kept_transcripts, one_line};
 
 const FEWEST_TO_RANK: usize = 10;

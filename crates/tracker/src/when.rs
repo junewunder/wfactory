@@ -12,6 +12,7 @@ use crate::lengths::{LEAST_FINISHED, Length, finished_lengths, left_after, lengt
 use crate::play::{Begins, Lane, Pause, Work, by_which, play};
 use crate::types::as_text;
 use crate::waits::wait_of;
+use crate::wishes::kept_for_their_sessions;
 use crate::{
     Error, HeldByLevel, Need, Needed, On, Run, Stands, Tracker, Unit, UnitId, WaitsOn,
     lane_of_holder, load, open_lane_waits,
@@ -187,6 +188,7 @@ struct Foresight<'a> {
     lanes: Lanes,
     needs: BTreeMap<UnitId, Vec<Need>>,
     lengths: BTreeMap<String, Vec<Length>>,
+    kept_for: BTreeMap<UnitId, String>,
     judged: BTreeMap<UnitId, Option<Foreseen>>,
     starts: BTreeMap<UnitId, Start>,
 }
@@ -204,6 +206,15 @@ impl Foresight<'_> {
     }
 
     fn judged_afresh(&mut self, unit: &Unit) -> Result<Option<Foreseen>, Error> {
+        if let (State::Queued | State::Waiting, Some(session)) =
+            (unit.state, self.kept_for.get(&unit.id))
+        {
+            return Ok(Some(Foreseen::WaitsOn {
+                on: vec![format!(
+                    "the session {session}, which asked for it, to take it again"
+                )],
+            }));
+        }
         let start = match unit.state {
             State::Queued => self.start_of_queued(unit)?,
             State::Claimed | State::Waiting => self.start_of_begun(unit)?,
@@ -450,6 +461,7 @@ impl Tracker<'_> {
             lanes: Lanes::now_in(conn, now)?,
             needs,
             lengths: finished_lengths(conn)?,
+            kept_for: kept_for_their_sessions(conn)?,
             judged: BTreeMap::new(),
             starts: BTreeMap::new(),
         };

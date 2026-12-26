@@ -245,6 +245,7 @@ fn lands_with(
                 rounds: 3,
                 base_moved,
                 conflict_rounds,
+                remarks_send_it_back: false,
                 resolvers: Vec::new(),
             },
         ),

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use wf::Checkout;
 
 use crate::left::{Left, left_by};
-use crate::verb::{Said, Verb};
+use crate::verb::{Chosen, Said, Verb};
 
 #[derive(Debug, Args, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,7 +21,7 @@ impl Verb for Halfway {
         json!({})
     }
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
         let left = left(checkout)?;
         Ok(Said {
             answer: left.human().into(),

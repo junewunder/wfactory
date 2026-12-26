@@ -54,6 +54,8 @@ impl Here {
             state_dir: &self.at(".wf"),
             starting: &lane::Starting::of(lane::Repo::new(self.0.path())),
             record: crate::CheckRecord::none(),
+            session: None,
+            default_branch: &crate::DefaultBranch::default(),
         };
         kept.call(tool, &checkout, arguments)
     }

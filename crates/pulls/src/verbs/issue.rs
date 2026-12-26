@@ -6,7 +6,7 @@ use wf::Checkout;
 use crate::issue::link::Asked;
 use crate::issue::read;
 use crate::issue::shown::IssueShown;
-use crate::verb::{Said, Verb};
+use crate::verb::{Chosen, Said, Verb};
 use crate::verbs::issue_property;
 
 const ISSUE: &str = "The issue's number, or a link to it";
@@ -24,7 +24,7 @@ pub struct BehindIssue {
 
 impl Verb for BehindIssue {
     const NAME: &'static str = "issue";
-    const ABOUT: &'static str = "Give everything behind an issue in one answer: whether it is closed, blocked or in someone's hands, its text and discussion, its parent, blockers and sub-issues, and each pull request linked to it";
+    const ABOUT: &'static str = "Give everything behind an issue in one answer: whether it is closed, blocked or in someone's hands, its text and discussion, its parent, blockers and sub-issues, each pull request linked to it, and what was tried for it before without landing";
 
     fn properties() -> Value {
         json!({
@@ -33,7 +33,7 @@ impl Verb for BehindIssue {
         })
     }
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
         let shown = issue(checkout, &self.issue, self.before)?;
         Ok(Said {
             answer: shown.answer(),

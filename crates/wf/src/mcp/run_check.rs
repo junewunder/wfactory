@@ -704,7 +704,7 @@ mod tests {
             }
             let mut runs = || {
                 let answer = server
-                    .answer_of("run_check", json!({"check": "gate"}))
+                    .answer_of("run_check", json!({"check": "gate"}), None)
                     .within_limit();
                 assert!(!answer.refused, "{}", answer.text);
                 answer.text
@@ -757,7 +757,11 @@ mod tests {
             (lane::ALL_NEEDED, "A target is for one check"),
         ] {
             let answer = server
-                .answer_of("run_check", json!({"check": check, "target": "gone.rs"}))
+                .answer_of(
+                    "run_check",
+                    json!({"check": check, "target": "gone.rs"}),
+                    None,
+                )
                 .within_limit();
             assert!(
                 answer.refused && answer.text.contains(why),

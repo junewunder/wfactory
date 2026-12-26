@@ -149,7 +149,7 @@ impl<'a> Page<'a> {
             .waits
             .waiting
             .iter()
-            .filter(|line| line.only_the_owner_moves && !self.shown_with_what_it_waits_on(line))
+            .filter(|line| line.waits_for_a_person() && !self.shown_with_what_it_waits_on(line))
             .collect();
         html.markup("<section id=\"waits\"><h2>Waits for you</h2>\n");
         if faults.is_empty()
@@ -307,7 +307,10 @@ impl<'a> Page<'a> {
     fn waiting(&self, html: &mut Html, line: &WaitingLine) {
         html.markup("<li>");
         self.unit(html, line.unit, &line.title);
-        if line.ready {
+        if let Some(kept) = line.kept_after_its_wait() {
+            html.quiet("Done waiting: no lane resumes it, and its session takes it again");
+            self.said(html, &kept);
+        } else if line.ready {
             html.quiet("Done waiting: a lane resumes it next");
         } else {
             html.quiet(&format!("Waits {}", self.since(line.since)));
@@ -449,7 +452,7 @@ impl<'a> Page<'a> {
             .waits
             .waiting
             .iter()
-            .filter(|line| !line.only_the_owner_moves)
+            .filter(|line| !line.waits_for_a_person())
             .collect();
         group(html, "Begun, and waiting", &elsewhere, |html, line| {
             self.waiting(html, line);
@@ -627,6 +630,7 @@ impl<'a> Page<'a> {
             && queue.under_their_level.is_empty()
             && queue.to_land_under_their_level.is_empty()
             && queue.stale.is_empty()
+            && queue.kept_for_sessions.is_empty()
             && queue.exempt.is_empty()
         {
             html.markup("<p>Nothing is queued.</p>");
@@ -689,6 +693,17 @@ impl<'a> Page<'a> {
                     None => line.why.clone().unwrap_or_default(),
                 };
                 self.issue(html, &line.key, &line.title, &why);
+            },
+        );
+        group(
+            html,
+            "Kept for the session that asked for it",
+            &queue.kept_for_sessions,
+            |html, line| {
+                html.markup("<li>");
+                self.unit(html, line.unit, &line.title);
+                self.said(html, &line.why());
+                html.markup("</li>\n");
             },
         );
         group(

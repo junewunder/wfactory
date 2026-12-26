@@ -140,6 +140,7 @@ machines! {
     pub mod hold_exemption;
     pub mod kept_priority;
     pub mod parked_issue;
+    pub mod wish;
     pub mod limit_for_a_while;
     pub mod held_watch;
     pub mod folder_wait;
@@ -159,6 +160,7 @@ machines! {
     pub mod message;
     pub mod question;
     pub mod person_command;
+    pub mod base_merge;
 }
 
 #[cfg(test)]
