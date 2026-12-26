@@ -15,7 +15,7 @@ use crate::file_trust::{FileTrust, Stands, WhyHeldBack};
 use crate::own_harness::{
     PrivateEntries, ServedBy, in_the_file, is_the_same_name, named_in_both, tools_in_both,
 };
-use crate::script_tools::{Sources, ToolsOfAFile};
+use crate::script_tools::{LeftOut, Sources, ToolsOfAFile};
 
 const PLAIN_WF: &str = "wf";
 
@@ -378,7 +378,8 @@ impl Factory {
 
     pub(super) fn refuse_what_needs_the_file(&self, cli: &FactoryCli) -> anyhow::Result<()> {
         let lists_every_factory = cli.machine.as_deref() == Some("");
-        if goes_on_without_the_file(&cli.command) || lists_every_factory {
+        let moves_the_pin = self.is_plain_wf() && matches!(cli.command, FactoryCommand::Update(_));
+        if goes_on_without_the_file(&cli.command) || lists_every_factory || moves_the_pin {
             return Ok(());
         }
         self.refused_file().map_err(anyhow::Error::msg)?;
@@ -415,6 +416,16 @@ fn takes_no_word_of_wfs(read: HarnessFile, file: &Path) -> Result<HarnessFile, S
         )),
         None => Ok(read),
     }
+}
+
+pub(crate) fn tools_left_out_of_the_file(text: &str, file: &Path) -> Result<Vec<LeftOut>, String> {
+    let read = HarnessFile::parse(text).map_err(|mistakes| mistakes.to_string())?;
+    let read = takes_no_word_of_wfs(read, file)?;
+    let top = file.parent().unwrap_or(Path::new(""));
+    let factory = Factory::plain_wf().with_the_file_read(read, top);
+    factory.fits_with_its_files()?;
+    let found = factory.script_tools_in(top, &os::RunsWithInput::default());
+    Ok(found.left_out)
 }
 
 pub(super) fn line_to_type(top: &Path) -> String {

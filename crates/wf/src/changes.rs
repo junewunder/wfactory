@@ -1,5 +1,5 @@
 use change_notes::{CHANGED, Note, TO_DO};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::output::Render;
 
@@ -7,6 +7,10 @@ const NOTES: &[Note<'static>] = include!(concat!(env!("OUT_DIR"), "/change_notes
 
 pub fn latest() -> u32 {
     NOTES.last().map_or(0, |note| note.number)
+}
+
+pub fn all_after(number: u32) -> Vec<Change> {
+    Change::all_after(NOTES, number)
 }
 
 pub fn after(number: u32) -> Changes {
@@ -20,7 +24,7 @@ pub struct Changes {
     notes: Vec<Change>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Change {
     number: u32,
     changed: String,

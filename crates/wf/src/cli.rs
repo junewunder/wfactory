@@ -36,6 +36,7 @@ mod trees_command;
 mod trust_command;
 mod try_checks_command;
 mod try_tools_command;
+mod update_args;
 mod view_args;
 mod where_no_state_is;
 mod worker_args;
@@ -82,6 +83,7 @@ pub use self::trees_command::*;
 pub use self::trust_command::*;
 pub use self::try_checks_command::*;
 pub use self::try_tools_command::*;
+pub use self::update_args::*;
 pub use self::view_args::*;
 pub use self::worker_args::*;
 pub use self::write_launcher_command::*;
@@ -99,6 +101,11 @@ fn version() -> String {
 pub fn schema_in(version_line: &str) -> Option<i64> {
     let (_, after) = version_line.split_once(" (store schema ")?;
     after.split_once(')')?.0.parse().ok()
+}
+
+pub fn change_note_in(version_line: &str) -> Option<u32> {
+    let (_, number) = version_line.trim_end().rsplit_once(", change note ")?;
+    number.parse().ok()
 }
 
 pub fn revision_in(version_line: &str) -> Option<&str> {
@@ -680,7 +687,7 @@ pub enum Command {
     TryChecks(TryChecksAsked),
     #[command(
         about = "Write wf.sh at the top of this checkout: a script to commit that fetches the wf this repository pins, checks it and runs it",
-        after_help = "It pins the release whose SHA256SUMS it is given: its version, and the checksum of its archive for each system. Commit wf.sh, and `sh wf.sh COMMAND` runs that wf for everyone who clones the repository, on Linux and macOS, with nothing installed by hand.\n\nThe first run on a machine fetches the archive from the project's releases into ~/.cache/wf, or wf in $XDG_CACHE_HOME, and later runs fetch nothing. An archive with another checksum than the one in wf.sh is refused, and nothing of it is unpacked or started. `sh wf.sh get` only fetches. Started as an agent app's server, `sh wf.sh mcp`, it fetches nothing: without the program it answers the app itself, and names `sh wf.sh get`.\n\nGiven another release, it writes its own wf.sh again. A wf.sh it did not write is left. It needs no factory and leaves no state directory behind."
+        after_help = "It pins the release whose SHA256SUMS it is given: its version, and the checksum of its archive for each system. Commit wf.sh, and `sh wf.sh COMMAND` runs that wf for everyone who clones the repository, on Linux and macOS, with nothing installed by hand.\n\nThe first run on a machine fetches the archive from the project's releases into ~/.cache/wf, or wf in $XDG_CACHE_HOME, and later runs fetch nothing. An archive with another checksum than the one in wf.sh is refused, and nothing of it is unpacked or started. `sh wf.sh get` only fetches. Started as an agent app's server, `sh wf.sh mcp`, it fetches nothing: without the program it answers the app itself, and names `sh wf.sh get`.\n\nGiven another release, it writes its own wf.sh again. A wf.sh it did not write is left. With a wf.toml beside it, `sh wf.sh update` moves wf.sh to a newer release. It needs no factory and leaves no state directory behind."
     )]
     WriteLauncher(WriteLauncherAsked),
     #[command(
@@ -726,6 +733,13 @@ pub enum Command {
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
     StateDir,
+    #[command(
+        hide = true,
+        name = ANSWER_UPDATE,
+        about = "Say what changes for a repository that moves to this wf: the notes, the launcher and the harness file as this wf reads it",
+        after_help = "Started by the update of the wf a repository pins now, not by hand. It prints one JSON object and writes nothing."
+    )]
+    AnswerUpdate(AnswerUpdateAsked),
     #[command(
         hide = true,
         name = os::SUPERVISE_JOB,
@@ -791,6 +805,7 @@ impl Command {
             Command::Machine(machine) => machine.name(),
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
+            Command::AnswerUpdate(_) => ANSWER_UPDATE,
             Command::SuperviseJob { .. } => os::SUPERVISE_JOB,
             Command::HoldForProcess { .. } => crate::job::HOLD_FOR_PROCESS,
         }

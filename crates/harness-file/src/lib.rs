@@ -6,6 +6,7 @@ mod job;
 mod mended;
 mod mistake;
 mod open_value;
+mod renamed;
 mod runs;
 mod table;
 mod tool;
@@ -18,6 +19,7 @@ pub use crate::check::Check;
 pub use crate::format::NEWEST_FORMAT;
 pub use crate::job::Job;
 pub use crate::mistake::{FILE, Mistake, Mistakes};
+pub use crate::renamed::{Renamed, RenamedKey, with_newest_keys};
 pub use crate::runs::{Command, Runs};
 pub use crate::tool::{Tool, ToolMistake};
 

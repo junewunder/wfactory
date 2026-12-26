@@ -286,6 +286,10 @@ fn run_command(
         Output::of(global.json).show(&install::write_pinned_launcher(asked)?)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::AnswerUpdate(asked) = command {
+        Output::of(true).show(&update::ReleaseAnswer::to(asked)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Command::Remove(asked) = command {
         let factory = removal::OfTheFactory::default();
         let state_dir = global.state_dir.as_deref();

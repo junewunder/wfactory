@@ -35,7 +35,7 @@ pub use asks::Asks;
 pub(crate) use before::BeforeInstall;
 pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
 pub(crate) use hooks::have_claude_ask;
-pub(crate) use pinned::{PINNED_LAUNCHER, write_pinned_launcher};
+pub(crate) use pinned::{PINNED_LAUNCHER, Pinned, write_pinned_launcher};
 pub use private_entries::OwnApp;
 pub(crate) use private_entries::{Edit, OwnSettings, PrivateLauncher, write_launcher};
 pub(crate) use taken_out::{TakenOut, What, take_out_of_a_checkout};
@@ -739,13 +739,13 @@ impl Planned {
             std::fs::create_dir_all(folder)
                 .with_context(|| format!("cannot make {}", folder.display()))?;
         }
-        let through_a_link = self.path.canonicalize();
-        replace(
-            through_a_link.as_deref().unwrap_or(&self.path),
-            &self.text,
-            self.executable,
-        )
+        rewrite(&self.path, &self.text, self.executable)
     }
+}
+
+pub(crate) fn rewrite(path: &Path, text: &str, executable: bool) -> anyhow::Result<()> {
+    let through_a_link = path.canonicalize();
+    replace(through_a_link.as_deref().unwrap_or(path), text, executable)
 }
 
 fn done_with([file, launcher]: &[Planned; 2]) -> Written {

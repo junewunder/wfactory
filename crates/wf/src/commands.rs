@@ -124,6 +124,7 @@ pub fn execute(
             let factory = crate::removal::OfTheFactory::default();
             return crate::removal::remove(asked, Some(state_dir), factory, now, out);
         }
+        Command::AnswerUpdate(asked) => out.show(&crate::update::ReleaseAnswer::to(asked)?),
         Command::Setup(_) => {
             anyhow::bail!("setup is answered before the state is opened")
         }

@@ -11,7 +11,9 @@ use super::news::attend;
 use super::run_changes::{go_on, grant, hold, resize};
 use super::status::shows_every_factory;
 use crate::branch_fetch::FETCH_BRANCH;
-use crate::cli::{Command, FactoryCli, FactoryCommand, Global, ReportCommand};
+use crate::cli::{
+    Command, FactoryCli, FactoryCommand, Global, ReportCommand, UPDATE, of_a_pinned_release,
+};
 use crate::hand::Hand;
 use crate::output::{self, Output};
 use crate::report::heavy_commands::Offered;
@@ -38,6 +40,7 @@ impl Factory {
             FactoryCli::command()
                 .name(self.name.clone())
                 .about(about.clone())
+                .mut_subcommand(UPDATE, |update| self.says_what_it_updates(update))
         };
         let command = named();
         let words: Vec<OsString> = std::env::args_os().collect();
@@ -344,6 +347,9 @@ impl Factory {
                     self.usage(state_dir, clock, out)
                 })
             }
+            FactoryCommand::Update(args) if self.is_plain_wf() => {
+                crate::update::moves_the_pin(args, &cli.global)
+            }
             FactoryCommand::Update(args) => {
                 crate::run(&cli.global, "update", |state_dir, clock, out| {
                     if args.check {
@@ -515,6 +521,14 @@ impl Factory {
             self.name,
             kinds.join(", ")
         )
+    }
+
+    fn says_what_it_updates(&self, update: clap::Command) -> clap::Command {
+        if self.is_plain_wf() {
+            of_a_pinned_release(update)
+        } else {
+            update
+        }
     }
 
     pub(super) fn checked(mut self) -> Result<Factory, String> {

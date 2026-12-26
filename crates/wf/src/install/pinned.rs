@@ -22,10 +22,14 @@ const SYSTEMS: [&str; 4] = [
 const CHECKSUM_DIGITS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Pinned {
+pub(crate) struct Pinned {
     version: String,
     releases: String,
-    checksums: BTreeMap<&'static str, String>,
+    checksums: BTreeMap<String, String>,
+}
+
+fn is_a_checksum(text: &str) -> bool {
+    text.len() == CHECKSUM_DIGITS && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn version_and_system(archive: &str) -> Option<(&str, &'static str)> {
@@ -37,7 +41,7 @@ fn version_and_system(archive: &str) -> Option<(&str, &'static str)> {
 }
 
 impl Pinned {
-    pub(super) fn from_checksums(listed: &str) -> anyhow::Result<Pinned> {
+    pub(crate) fn from_checksums(listed: &str) -> anyhow::Result<Pinned> {
         let mut pinned: Option<Pinned> = None;
         for line in listed.lines() {
             let Some((checksum, archive)) = line.split_once(char::is_whitespace) else {
@@ -47,9 +51,7 @@ impl Pinned {
             let Some((version, system)) = version_and_system(archive) else {
                 continue;
             };
-            if checksum.len() != CHECKSUM_DIGITS
-                || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
+            if !is_a_checksum(checksum) {
                 bail!(
                     "{checksum:?} is no SHA-256 checksum of {archive}: take the SHA256SUMS of a release as it is"
                 );
@@ -67,7 +69,7 @@ impl Pinned {
             }
             if pinned
                 .checksums
-                .insert(system, checksum.to_ascii_lowercase())
+                .insert(system.to_owned(), checksum.to_ascii_lowercase())
                 .is_some()
             {
                 bail!("it lists {archive} twice: take the SHA256SUMS of a release as it is");
@@ -81,19 +83,57 @@ impl Pinned {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn released_at(self, releases: &str) -> Pinned {
+    pub(crate) fn from_launcher(script: &str) -> anyhow::Result<Pinned> {
+        if script.lines().nth(1) != Some(PINNED_LAUNCHER_MARK) {
+            bail!("wf did not write it: its second line is not {PINNED_LAUNCHER_MARK:?}");
+        }
+        let after = |start: &str| script.lines().find_map(|line| line.strip_prefix(start));
+        let version = after("version=")
+            .filter(|version| plain(version) && !version.contains('/'))
+            .context("it has no line version=VERSION")?;
+        let releases = after("releases='")
+            .and_then(|rest| rest.strip_suffix('\''))
+            .filter(|releases| !releases.contains('\''))
+            .context("it has no line releases='URL'")?;
+        let checksums: BTreeMap<String, String> = script
+            .lines()
+            .filter_map(|line| {
+                let (system, rest) = line.trim_start().split_once(") echo ")?;
+                let checksum = rest.strip_suffix(" ;;")?;
+                (plain(system) && is_a_checksum(checksum))
+                    .then(|| (system.to_owned(), checksum.to_owned()))
+            })
+            .collect();
+        if checksums.is_empty() {
+            bail!("it holds no checksum");
+        }
+        Ok(Pinned {
+            version: version.to_owned(),
+            releases: releases.to_owned(),
+            checksums,
+        })
+    }
+
+    pub(crate) fn released_at(self, releases: &str) -> Pinned {
         Pinned {
             releases: releases.to_owned(),
             ..self
         }
     }
 
-    fn systems(&self) -> Vec<&'static str> {
-        self.checksums.keys().copied().collect()
+    pub(crate) fn version(&self) -> &str {
+        &self.version
     }
 
-    pub(super) fn launcher(&self) -> String {
+    pub(crate) fn releases(&self) -> &str {
+        &self.releases
+    }
+
+    pub(crate) fn systems(&self) -> Vec<String> {
+        self.checksums.keys().cloned().collect()
+    }
+
+    pub(crate) fn launcher(&self) -> String {
         let checksums = self
             .checksums
             .iter()
@@ -169,7 +209,7 @@ pub(crate) struct LauncherWritten {
     path: PathBuf,
     pub(super) done: Written,
     version: String,
-    systems: Vec<&'static str>,
+    systems: Vec<String>,
 }
 
 impl Render for LauncherWritten {
