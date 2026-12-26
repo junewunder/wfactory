@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Context;
 use jiff::Timestamp;
@@ -9,7 +9,7 @@ use crate::cli::{
 };
 use crate::logging::log_path;
 use crate::output::Output;
-use crate::report::checkout::{CheckoutFolders, folders_of};
+use crate::report::checkout::read_checkout;
 use crate::report::heavy_commands::{Asked, Offered, heavy_commands};
 
 pub(super) fn show_decisions(
@@ -42,26 +42,6 @@ pub(super) fn show_served_tools(
         since_micros,
         asked.top,
     )?)
-}
-
-pub(crate) fn read_checkout(
-    state_dir: Option<&Path>,
-    checkout: &Path,
-    more_folders: &[PathBuf],
-) -> anyhow::Result<(CheckoutFolders, Vec<PathBuf>)> {
-    let projects = lane::default_projects_dir().with_context(|| {
-        format!(
-            "cannot find Claude Code's projects directory, since neither {} nor HOME is set: set one, or give only --transcripts DIR in place of --checkout",
-            lane::CONFIG_DIR_VAR
-        )
-    })?;
-    let found = folders_of(checkout, state_dir, &projects)?;
-    if more_folders.is_empty() {
-        found.refuse_none_read(checkout, &projects)?;
-    }
-    let read = found.read.iter().map(|read| PathBuf::from(&read.folder));
-    let folders = more_folders.iter().cloned().chain(read).collect();
-    Ok((found, folders))
 }
 
 pub fn tools_in_transcripts(

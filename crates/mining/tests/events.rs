@@ -738,6 +738,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/wf/src/commands/reports.rs", None),
     ("crates/wf/src/report.rs", None),
     ("crates/wf/src/report/checkout.rs", None),
+    ("crates/wf/src/report/checkout/removed.rs", None),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

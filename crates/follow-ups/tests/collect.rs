@@ -90,7 +90,7 @@ impl World {
     }
 
     fn collect(&self) -> Collected {
-        collect(&self.transcripts(), &self.dir.path().join("state")).unwrap()
+        collect(&[self.transcripts()], &self.dir.path().join("state")).unwrap()
     }
 
     fn records_file(&self) -> PathBuf {
@@ -348,7 +348,7 @@ fn a_broken_records_file_is_refused_without_quoting_it() {
     std::fs::write(world.records_file(), "{\"id\": \"a\"}\n\"private words\"\n").unwrap();
     let refused = format!(
         "{:#}",
-        collect(&world.transcripts(), &world.dir.path().join("state")).unwrap_err()
+        collect(&[world.transcripts()], &world.dir.path().join("state")).unwrap_err()
     );
     assert!(refused.contains("line 2 of"), "{refused}");
     assert!(!refused.contains("private words"), "{refused}");
@@ -358,7 +358,7 @@ fn a_broken_records_file_is_refused_without_quoting_it() {
 fn a_folder_with_no_transcript_is_refused() {
     let world = World::holding(&[]);
     std::fs::create_dir(world.transcripts()).unwrap();
-    let refused = collect(&world.transcripts(), &world.dir.path().join("state")).unwrap_err();
+    let refused = collect(&[world.transcripts()], &world.dir.path().join("state")).unwrap_err();
     assert!(
         refused
             .to_string()

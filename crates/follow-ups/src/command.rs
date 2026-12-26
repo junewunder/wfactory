@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
 use clap::{ArgMatches, Command, FromArgMatches, Subcommand};
+use wf::report::checkout::read_checkout;
 use wf::{Factory, Hand, UnitName, json};
 
-use crate::collect::collect;
+use crate::collect::{Collected, collect};
 use crate::kept;
 
 #[derive(Subcommand)]
@@ -16,9 +17,16 @@ enum FollowUps {
         #[arg(
             long,
             value_name = "DIR",
-            help = "The folder to read .jsonl transcripts from, with every folder below it, such as one project's folder under ~/.claude/projects"
+            required_unless_present = "checkout",
+            help = "Read the .jsonl transcripts in this folder and every folder below it, such as one project's folder under ~/.claude/projects. Give it again for each further folder; a file in two of them is read once"
         )]
-        transcripts: PathBuf,
+        transcripts: Vec<PathBuf>,
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Read the transcripts of the git checkout at this directory and of each of its worktrees, removed ones too, as report tools --checkout does, and say which folders were read and which may belong here; --transcripts adds more folders"
+        )]
+        checkout: Option<PathBuf>,
     },
     #[command(about = "Show when follow-ups were typed while a session held a unit")]
     List {
@@ -41,8 +49,22 @@ pub fn register(factory: Factory) -> Factory {
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     match FollowUps::from_arg_matches(matches)? {
-        FollowUps::Collect { transcripts } => {
-            let collected = collect(&transcripts, hand.state_dir())?;
+        FollowUps::Collect {
+            transcripts,
+            checkout,
+        } => {
+            let state_dir = hand.state_dir();
+            let (checkout, folders) = match checkout {
+                Some(checkout) => {
+                    let (found, folders) = read_checkout(Some(state_dir), &checkout, &transcripts)?;
+                    (Some(found), folders)
+                }
+                None => (None, transcripts),
+            };
+            let collected = Collected {
+                checkout,
+                ..collect(&folders, state_dir)?
+            };
             hand.show(&collected.human(), &serde_json::to_value(&collected)?)
         }
         FollowUps::List { unit } => {
