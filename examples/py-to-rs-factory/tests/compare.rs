@@ -605,3 +605,14 @@ fn a_scratch_directory_inside_a_work_tree_is_refused() {
         .exits(COULD_NOT_RUN)
         .with("point TMPDIR outside it");
 }
+
+#[test]
+fn an_empty_git_directory_above_the_scratch_directory_is_not_a_work_tree() {
+    let (bench, right) = page_count();
+    let scratch = bench.path("top/tmp");
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::create_dir(bench.path("top/.git")).unwrap();
+    let mut command = bench.command(right, SEVEN_BY_TWO);
+    command.env("TMPDIR", &scratch);
+    Said::by(command).exits(SAME);
+}
