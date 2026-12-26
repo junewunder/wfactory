@@ -683,6 +683,8 @@ pub struct Status {
     pub not_read: Vec<NotRead>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_written: Vec<NotWritten>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private: Option<crate::own_harness::PrivateEntries>,
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_config: Option<crate::install::CodexDrift>,
@@ -1223,6 +1225,9 @@ impl Render for Status {
             .as_ref()
             .map(|drift| format!("{}\n", drift.line()))
             .unwrap_or_default();
+        if let Some(private) = &self.private {
+            text.push_str(&private.line());
+        }
         if let Some(drift) = &self.codex_config {
             text.push_str(&drift.human());
         }
@@ -2041,6 +2046,7 @@ pub fn status(
         faults_not_judged: Vec::new(),
         faults_not_over: Vec::new(),
         evidence,
+        private: None,
         mcp_json: None,
         codex_config: None,
         opened_sessions: None,

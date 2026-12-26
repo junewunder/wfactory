@@ -5,10 +5,11 @@ use std::time::Duration;
 use crate::run::ask;
 use crate::{Cores, Memory};
 
-const ENV: &str = "/usr/bin/env";
+pub(crate) const ENV: &str = "/usr/bin/env";
 const IN_ONE_LANGUAGE: &str = "LC_ALL=C";
 const VM_STAT: &str = "/usr/bin/vm_stat";
 const SYSCTL: &str = "/usr/sbin/sysctl";
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 const PAGE_SIZE: &str = "page size of";
 const AVAILABLE_PAGES: [&str; 3] = ["Pages free:", "Pages inactive:", "Pages speculative:"];
@@ -20,6 +21,7 @@ const LOAD: &str = "vm.loadavg";
 pub struct MacPrograms {
     pub vm_stat: PathBuf,
     pub sysctl: PathBuf,
+    pub sandbox_exec: PathBuf,
 }
 
 impl Default for MacPrograms {
@@ -27,6 +29,7 @@ impl Default for MacPrograms {
         MacPrograms {
             vm_stat: PathBuf::from(VM_STAT),
             sysctl: PathBuf::from(SYSCTL),
+            sandbox_exec: PathBuf::from(SANDBOX_EXEC),
         }
     }
 }
@@ -240,6 +243,7 @@ Pages occupied by compressor:            151020.
         let programs = MacPrograms {
             vm_stat: dir.path().join("vm_stat"),
             sysctl: dir.path().join("sysctl"),
+            ..MacPrograms::default()
         };
         for (program, script) in [(&programs.vm_stat, vm_stat), (&programs.sysctl, sysctl)] {
             crate::write_program(program, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -288,6 +292,7 @@ Pages occupied by compressor:            151020.
         let nowhere = MacPrograms {
             vm_stat: "/nonexistent/vm_stat".into(),
             sysctl: "/nonexistent/sysctl".into(),
+            ..MacPrograms::default()
         };
         for why in whys(&nowhere, ANSWERS_WITHIN) {
             assert!(why.contains("exited with 127"), "{why}");

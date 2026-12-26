@@ -42,6 +42,7 @@ mod removal;
 mod reservation;
 mod run;
 mod runner;
+mod seatbelt;
 mod service;
 mod services;
 mod shared_blocks;
@@ -133,9 +134,11 @@ pub use crate::run::{
     version_on_path,
 };
 pub use crate::runner::{
-    A_JOB_RUNNER, JobRunner, RunnerKind, SERVICE_MANAGER, runner_in_a_word, runner_of_kind,
-    stand_in_for_the_job_runner, what_stands_in_for_the_job_runner,
+    A_JOB_RUNNER, JobRunner, RunnerKind, SANDBOX_EXEC_EXIT_CODES, SERVICE_MANAGER,
+    runner_in_a_word, runner_of_kind, stand_in_for_the_job_runner,
+    what_stands_in_for_the_job_runner,
 };
+pub use crate::seatbelt::sandbox_profile;
 pub use crate::service::{
     InstallError, Installed, LOOK_AGAIN_EXIT, Lingering, RESTART_AFTER_SECS,
     RESTART_AT_MOST_AFTER_SECS, RESTART_STEPS, Service, WAIT_FOR_OWNER_EXIT, systemd_unit_env,

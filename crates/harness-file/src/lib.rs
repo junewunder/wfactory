@@ -8,6 +8,9 @@ mod mistake;
 mod open_value;
 mod runs;
 mod table;
+mod tool;
+
+use std::path::PathBuf;
 
 use toml::de::DeTable;
 
@@ -16,18 +19,22 @@ pub use crate::format::NEWEST_FORMAT;
 pub use crate::job::Job;
 pub use crate::mistake::{FILE, Mistake, Mistakes};
 pub use crate::runs::{Command, Runs};
+pub use crate::tool::{Tool, ToolMistake};
 
 use crate::format::Format;
 use crate::mended::Mended;
 use crate::mistake::Found;
 use crate::table::Table;
 
-const KEYS: &[&str] = &[format::KEY, check::KEY, job::KEY];
+const KEYS: &[&str] = &[format::KEY, check::KEY, job::KEY, tool::FOLDER, tool::KEY];
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct HarnessFile {
     pub checks: Vec<Check>,
     pub jobs: Vec<Job>,
+    pub tool_folder: Option<PathBuf>,
+    pub tools: Vec<Tool>,
+    pub tool_mistakes: Vec<ToolMistake>,
 }
 
 impl HarnessFile {
@@ -40,10 +47,16 @@ impl HarnessFile {
             return Err(Mistakes(vec![mistake]));
         }
         root.allow_only(KEYS, &mut found);
-        let read = HarnessFile {
+        let mut read = HarnessFile {
             checks: check::read(&root, &mut found),
             jobs: job::read(&root, &mut found),
+            tool_folder: tool::read_folder(&root, &mut found),
+            tools: tool::read(&root, &mended.text, &mut found),
+            tool_mistakes: Vec::new(),
         };
-        found.or(read)
+        read.tool_mistakes = found.only_in_tools()?;
+        let is_mistaken = |name: &str| read.tool_mistakes.iter().any(|told| told.tool == name);
+        read.tools.retain(|tool| !is_mistaken(&tool.name));
+        Ok(read)
     }
 }

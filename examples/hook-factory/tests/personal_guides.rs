@@ -445,3 +445,26 @@ fn with_no_folder_of_their_own_nothing_changes_and_none_is_made() {
     world.guides(&["list", "--personal"]);
     assert!(!world.at("config").exists());
 }
+
+#[test]
+fn a_private_guide_reaches_a_session_a_person_opened_and_a_name_the_repo_has_too_is_a_mistake() {
+    let world = World::new();
+    world.put("repo/.wf/.gitignore", "*\n");
+    world.put(
+        "repo/.wf/private/guides/brief.md",
+        &paths("Be brief in private."),
+    );
+    let told = world.edits("repo", &OPENED, "s");
+    assert!(told.contains("Be brief in private."), "{told}");
+    let told = world.edits("repo", &A_LANE, "lane");
+    assert!(!told.contains("in private"), "{told}");
+    assert!(!world.guides(&["list"]).contains("same name"));
+
+    world.put("repo/.wf/private/guides/top.md", &paths("Mine."));
+    let listed = world.guides(&["list"]);
+    for file in ["repo/.wf/private/guides/top.md", "repo/guides/top.md"] {
+        let file = world.at(file).display().to_string();
+        assert!(listed.contains(&file), "{file}: {listed}");
+    }
+    assert!(listed.contains("has the same name"), "{listed}");
+}

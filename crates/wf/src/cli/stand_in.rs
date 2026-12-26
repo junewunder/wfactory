@@ -164,6 +164,7 @@ impl Command {
             | Command::Machines
             | Command::TryChecks(_)
             | Command::WriteLauncher(_)
+            | Command::Setup(_)
             | Command::Remove(_)
             | Command::SuperviseJob { .. }
             | Command::HoldForProcess { .. } => false,

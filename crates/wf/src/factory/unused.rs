@@ -195,7 +195,7 @@ impl Factory {
             "proves_new_tests" => self.proves_new_tests,
             "offers_reviews" => self.fresh_reviewer.is_some(),
             "sends_messages_with" => self.sends_messages_with.is_some(),
-            "script_tools" => !self.script_folders.is_empty(),
+            "script_tools" => !self.script_sources().are_none(),
             "stack_lander_checks_reused_conflicts_with" => {
                 self.stack_lander_checks_reused_with.is_some()
             }

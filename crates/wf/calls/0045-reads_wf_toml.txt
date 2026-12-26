@@ -1,3 +1,3 @@
-What it gives: The checks and jobs of the wf.toml at the top of the checkout, as if given to owner_check and owner_job. A mistake in the file stops the commands that need it, and no guard.
+What it gives: The checks, jobs and tools of the wf.toml at the top of the checkout. A mistake in it stops the commands that need it, and no guard; one in a tool, only that tool.
 Worth it for: repositories that began with a wf.toml and grew a crate, or whose checks people without Rust edit.
 Shortest call: .reads_wf_toml()

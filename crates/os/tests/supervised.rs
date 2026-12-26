@@ -229,25 +229,8 @@ fn a_started_job_runs_as_soon_as_start_returns_and_the_starter_keeps_no_child() 
 }
 
 #[test]
-fn what_a_later_change_adds_and_a_service_are_refused_and_nothing_is_started() {
-    let unit = Unit::new("refused");
-    let asked = || unit.spec(&["true"]);
-    let fenced = JobSpec {
-        sandbox: Some(Sandbox {
-            hidden: Vec::new(),
-            writable: Vec::new(),
-            read_only: Vec::new(),
-        }),
-        ..asked()
-    };
-    let refused = unit.os.start(&fenced).unwrap_err();
-    assert!(
-        matches!(&refused, StartError::SandboxRefused { message, .. } if message.contains("fence")),
-        "{refused:?}"
-    );
-    assert_eq!(unit.os.names("").unwrap(), []);
-    assert!(!unit.output().exists());
-
+fn a_service_is_refused() {
+    let unit = Unit::new("noservice");
     let service = os::Service {
         name: unit.name.clone(),
         description: String::from("a service"),
@@ -258,6 +241,124 @@ fn what_a_later_change_adds_and_a_service_are_refused_and_nothing_is_started() {
     };
     let refused = unit.os.install_service(&service).unwrap_err().to_string();
     assert!(refused.contains("no persistent services"), "{refused}");
+}
+
+fn fenced(unit: &Unit, command: &[&str]) -> JobSpec {
+    let at = |folder: &str| {
+        let folder = unit.dir.path().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    };
+    JobSpec {
+        sandbox: Some(Sandbox {
+            hidden: vec![at("home")],
+            writable: vec![at("home/tree")],
+            read_only: Vec::new(),
+        }),
+        ..unit.spec(command)
+    }
+}
+
+fn assert_no_fence(unit: &Unit, os: &Supervised, spec: &JobSpec, says: &str) {
+    let refused = os.start(spec).unwrap_err();
+    assert!(
+        matches!(&refused, StartError::SandboxRefused { message, .. } if message.contains(says)),
+        "{refused:?}"
+    );
+    assert_eq!(unit.os.names("").unwrap(), []);
+    assert!(!unit.output().exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_the_supervisor_refuses_a_fenced_job_and_starts_nothing() {
+    let unit = Unit::new("nofence");
+    assert_no_fence(&unit, &unit.os, &fenced(&unit, &["true"]), "behind a fence");
+}
+
+fn a_mac_whose_sandbox_exec(unit: &Unit, does: &str) -> Supervised {
+    let sandbox_exec = unit.dir.path().join("sandbox-exec");
+    os::write_program(&sandbox_exec, format!("#!/bin/sh\n{does}\n")).unwrap();
+    unit.os.clone().on_a_mac_with(MacPrograms {
+        sandbox_exec,
+        ..MacPrograms::default()
+    })
+}
+
+#[test]
+fn on_a_mac_a_fenced_job_runs_behind_sandbox_exec_with_only_what_it_was_given_and_its_own_temporary_folder()
+ {
+    let unit = Unit::new("macfence");
+    let mac = a_mac_whose_sandbox_exec(
+        &unit,
+        "[ \"$1\" = -p ] || exit 9; printf %s \"$2\" > \"${0%/*}/profile\"; shift 2; exec \"$@\"",
+    );
+    let mut spec = fenced(
+        &unit,
+        &["sh", "-c", "env; echo kept > \"$TMPDIR/file\" && echo made"],
+    );
+    spec.env = [("PASSED", "a value"), (os::PATH, "/usr/bin:/bin")]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .into();
+    mac.start(&spec).unwrap();
+    assert_eq!(unit.ended().how, How::Exited { code: 0 });
+    let said = std::fs::read_to_string(unit.output()).unwrap();
+    assert!(said.contains("PASSED=a value\n"), "{said}");
+    assert!(said.contains("\nmade\n"), "{said}");
+    let set_by_a_shell = ["PWD", "OLDPWD", "SHLVL", "_"];
+    for (name, _) in said.lines().filter_map(|line| line.split_once('=')) {
+        assert!(
+            ["PASSED", os::PATH, "TMPDIR"].contains(&name) || set_by_a_shell.contains(&name),
+            "{name} reached the job: {said}"
+        );
+    }
+    let temporary = said
+        .lines()
+        .find_map(|line| line.strip_prefix("TMPDIR="))
+        .unwrap();
+    let profile = std::fs::read_to_string(unit.dir.path().join("profile")).unwrap();
+    let real = unit.dir.path().canonicalize().unwrap();
+    for (rule, path) in [
+        ("deny", real.join("home")),
+        ("allow", real.join("home/tree")),
+        ("allow", PathBuf::from(temporary)),
+    ] {
+        let rule = format!(
+            "({rule} file-read* file-map-executable process-exec* file-write* (subpath \"{}\"))",
+            path.display()
+        );
+        assert!(profile.contains(&rule), "{rule} in {profile}");
+    }
+    for path in os::hidden_by_every_fence() {
+        let path = path.canonicalize().unwrap();
+        assert!(profile.contains(&format!("file-write* (subpath \"{}\")", path.display())));
+    }
+    unit.os.forget(&unit.name, None).unwrap();
+    assert!(!Path::new(temporary).exists());
+}
+
+#[test]
+fn on_a_mac_a_fence_that_cannot_be_written_or_a_promise_in_its_environment_starts_nothing() {
+    let unit = Unit::new("badfence");
+    let mac = a_mac_whose_sandbox_exec(&unit, "exit 65");
+    let mut unresolved = fenced(&unit, &["true"]);
+    let sandbox = unresolved.sandbox.as_mut().unwrap();
+    sandbox.hidden.push(unit.dir.path().join("gone"));
+    assert_no_fence(&unit, &mac, &unresolved, "cannot resolve");
+    let mut promises = fenced(&unit, &["true"]);
+    promises
+        .env
+        .insert(os::SLOTS_ENV.to_owned(), String::from("heavy"));
+    assert_no_fence(&unit, &mac, &promises, os::SLOTS_ENV);
+    let absent = unit.os.clone().on_a_mac_with(MacPrograms {
+        sandbox_exec: "/nonexistent/sandbox-exec".into(),
+        ..MacPrograms::default()
+    });
+    let refused = absent.start(&fenced(&unit, &["true"])).unwrap_err();
+    assert!(
+        matches!(&refused, StartError::SandboxRefused { message, .. } if message.contains("/nonexistent/sandbox-exec")),
+        "{refused:?}"
+    );
 }
 
 #[test]
@@ -945,6 +1046,7 @@ fn on_a_mac_memory_and_cores_come_from_its_programs_unless_the_folder_holds_a_me
             "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 5.\nPages inactive: 2.\nPages speculative: 1.\n",
         ),
         sysctl: program("sysctl", "10\n{ 2.01 2.19 2.20 }\n"),
+        ..MacPrograms::default()
     });
     assert_eq!(mac.memory_available(), Memory::Known { bytes: 8 * 16384 });
     assert_eq!(

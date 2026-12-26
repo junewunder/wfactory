@@ -152,9 +152,9 @@ impl OwnerText {
         let said: Vec<String> = left_out
             .iter()
             .take(LEFT_OUT_SCRIPTS_SAID_AT_MOST)
-            .map(|LeftOut { file, why }| {
-                let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
-                format!("{}: {}", file.display(), cut(&why, MOST_WHY_CHARACTERS))
+            .map(|left| {
+                let why = left.why.split_whitespace().collect::<Vec<_>>().join(" ");
+                format!("{}: {}", left.place(), cut(&why, MOST_WHY_CHARACTERS))
             })
             .collect();
         let more = match left_out.len() - said.len() {
