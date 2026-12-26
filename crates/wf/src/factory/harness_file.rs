@@ -15,7 +15,7 @@ use crate::file_trust::{FileTrust, Stands, WhyHeldBack};
 use crate::own_harness::{
     PrivateEntries, ServedBy, in_the_file, is_the_same_name, named_in_both, tools_in_both,
 };
-use crate::script_tools::{Sources, ToolsOfAFile};
+use crate::script_tools::{LeftOut, Sources, ToolsOfAFile};
 
 const PLAIN_WF: &str = "wf";
 
@@ -418,11 +418,14 @@ fn takes_no_word_of_wfs(read: HarnessFile, file: &Path) -> Result<HarnessFile, S
     }
 }
 
-pub(crate) fn takes_the_file(text: &str, file: &Path) -> Result<(), String> {
+pub(crate) fn tools_left_out_of_the_file(text: &str, file: &Path) -> Result<Vec<LeftOut>, String> {
     let read = HarnessFile::parse(text).map_err(|mistakes| mistakes.to_string())?;
     let read = takes_no_word_of_wfs(read, file)?;
-    let (factory, _) = Factory::plain_wf().with_the_checks_and_jobs_of(read, file);
-    factory.fits_with_its_files()
+    let top = file.parent().unwrap_or(Path::new(""));
+    let factory = Factory::plain_wf().with_the_file_read(read, top);
+    factory.fits_with_its_files()?;
+    let found = factory.script_tools_in(top, &os::RunsWithInput::default());
+    Ok(found.left_out)
 }
 
 pub(super) fn line_to_type(top: &Path) -> String {

@@ -340,6 +340,51 @@ fn a_key_the_new_wf_renamed_is_changed_in_the_file() {
     world.assert_pins("0.3.0");
 }
 
+const WITHOUT_A_COMMAND: &str = "\n[tool.find]\ndescription = \"Find a word\"\ntime = \"1s\"\n";
+
+#[test]
+fn a_tool_only_the_new_wf_leaves_out_is_named_and_nothing_is_written() {
+    let world = World::with_the_old_wf_pinned();
+    let whole = format!("{LINT}{WITHOUT_A_COMMAND}command = \"./find.sh\"\n");
+    std::fs::write(world.file(), whole).unwrap();
+    let as_the_new_wf_reads_it = world.dir.path().join("wf.toml");
+    std::fs::write(
+        &as_the_new_wf_reads_it,
+        format!("{LINT}{WITHOUT_A_COMMAND}"),
+    )
+    .unwrap();
+    world.releases_as_newest(&Released {
+        answers: format!(
+            "exec \"$WF\" \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" \"$7\" --harness-file '{}'",
+            as_the_new_wf_reads_it.display()
+        ),
+        ..Released::new("0.3.0")
+    });
+    let whys = [
+        "the tool find: wf.toml:8: tool.find.command: ",
+        "would leave out",
+        "nothing was written",
+        "still pins wf 0.1.0",
+    ];
+    world.assert_refuses_and_writes_nothing(&["update"], &whys);
+    let refused = world.wf(&["--json", "update"]);
+    let refused: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refused["answer"], "would_lose_tools");
+    assert_eq!(refused["lost"][0]["what"], "the tool find");
+}
+
+#[test]
+fn a_tool_left_out_already_does_not_hold_the_move_back_and_is_named() {
+    let world = World::with_two_newer_released();
+    std::fs::write(world.file(), format!("{LINT}{WITHOUT_A_COMMAND}")).unwrap();
+    let ran = world.wf(&["update"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let said = String::from_utf8(ran.stdout).unwrap();
+    let told = "still left out with wf 0.3.0, as before the move:\nthe tool find: wf.toml:8: ";
+    assert!(said.contains(told), "{said}");
+    world.assert_pins("0.3.0");
+}
+
 #[test]
 fn a_wf_that_cannot_open_this_repositorys_state_is_refused_with_the_reason() {
     let world = World::with_two_newer_released();

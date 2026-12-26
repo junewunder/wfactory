@@ -68,7 +68,7 @@ pub use chosen::{Chosen, ChosenBy};
 pub use clock::SystemClock;
 pub(crate) use git_hook::REFUSES_EXIT as GIT_HOOK_REFUSES_EXIT;
 pub use git_hook::{SET_BY_AN_AGENT_APP, set_by_an_agent_app};
-pub(crate) use harness_file::takes_the_file;
+pub(crate) use harness_file::tools_left_out_of_the_file;
 pub use rehearsed::{Rehearsed, Stage};
 pub(crate) use run_answers::ANSWERS_ITSELF_ENV;
 pub(crate) use run_check::{NO_VERDICT_EXIT, checked_to_the_end};

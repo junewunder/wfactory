@@ -13,6 +13,7 @@ use crate::cli::{ANSWER_UPDATE, AnswerUpdateAsked, Global, UpdateArgs, change_no
 use crate::commands::DATABASE_FILE;
 use crate::install::{PINNED_LAUNCHER, Pinned, rewrite};
 use crate::output::{Output, Render};
+use crate::script_tools::LeftOut;
 
 const CHECKSUMS: &str = "SHA256SUMS";
 const FETCH_LIMIT: Duration = Duration::from_secs(600);
@@ -32,10 +33,38 @@ struct Rewritten {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+struct NotServed {
+    what: String,
+    why: String,
+}
+
+impl NotServed {
+    fn of(left_out: &LeftOut) -> NotServed {
+        NotServed {
+            what: match &left_out.tool {
+                Some(tool) => format!("the tool {tool}"),
+                None => format!("the tools of {}", left_out.file.display()),
+            },
+            why: left_out.to_string(),
+        }
+    }
+
+    fn all_in(text: &str, file: &Path) -> Result<Vec<NotServed>, String> {
+        let left_out = crate::factory::tools_left_out_of_the_file(text, file)?;
+        Ok(left_out.iter().map(NotServed::of).collect())
+    }
+
+    fn in_words(&self) -> String {
+        format!("{}: {}\n", self.what, self.why)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct ReleaseAnswer {
     notes: Vec<Change>,
     launcher: String,
     refused: Option<String>,
+    not_served: Vec<NotServed>,
     rewritten: Option<Rewritten>,
 }
 
@@ -47,13 +76,17 @@ impl ReleaseAnswer {
                 .released_at(&asked.releases)
                 .launcher(),
             refused: None,
+            not_served: Vec::new(),
             rewritten: None,
         };
         if let Some(file) = &asked.harness_file {
             let text = read(file)?;
             let renamed = harness_file::with_newest_keys(&text);
             let newest = renamed.as_ref().map_or(&text, |renamed| &renamed.text);
-            changes.refused = crate::factory::takes_the_file(newest, file).err();
+            match NotServed::all_in(newest, file) {
+                Ok(not_served) => changes.not_served = not_served,
+                Err(why) => changes.refused = Some(why),
+            }
             changes.rewritten = renamed.map(|renamed| Rewritten {
                 text: renamed.text,
                 renamed: renamed
@@ -100,6 +133,13 @@ enum PinMove {
         notes: Vec<Change>,
         renamed: Vec<Key>,
         written: Vec<PathBuf>,
+        not_served: Vec<NotServed>,
+    },
+    WouldLoseTools {
+        from: String,
+        to: String,
+        notes: Vec<Change>,
+        lost: Vec<NotServed>,
     },
     Refused {
         from: String,
@@ -138,6 +178,7 @@ impl Render for PinMove {
                 notes,
                 renamed,
                 written,
+                not_served,
             } => {
                 let mut text = notes_in_words(from, to, notes);
                 for Key { from, to } in renamed {
@@ -146,10 +187,28 @@ impl Render for PinMove {
                 for path in written {
                     text.push_str(&format!("wrote {}\n", path.display()));
                 }
+                if !not_served.is_empty() {
+                    text.push_str(&format!(
+                        "still left out with wf {to}, as before the move:\n"
+                    ));
+                    text.extend(not_served.iter().map(NotServed::in_words));
+                }
                 text + &format!(
                     "{PINNED_LAUNCHER} pinned wf {from} and now pins wf {to} for {}. No check was run and nothing was committed: look at the diff and commit it\n",
                     systems.join(", ")
                 )
+            }
+            PinMove::WouldLoseTools {
+                from,
+                to,
+                notes,
+                lost,
+            } => {
+                let lost: String = lost.iter().map(NotServed::in_words).collect();
+                notes_in_words(from, to, notes)
+                    + &format!(
+                        "wf {to} would leave out tools that sessions have now, so nothing was written and {PINNED_LAUNCHER} still pins wf {from}. Mend each of these or take it out, then run update again:\n{lost}"
+                    )
             }
             PinMove::Refused {
                 from,
@@ -334,7 +393,7 @@ pub(crate) fn moves_the_pin(args: &UpdateArgs, global: &Global) -> anyhow::Resul
     let moved = pin_move(args, global)?;
     Output::of(global.json).show(&moved)?;
     Ok(match moved {
-        PinMove::Refused { .. } => ExitCode::FAILURE,
+        PinMove::Refused { .. } | PinMove::WouldLoseTools { .. } => ExitCode::FAILURE,
         _ => ExitCode::SUCCESS,
     })
 }
@@ -400,6 +459,22 @@ fn pin_move(args: &UpdateArgs, global: &Global) -> anyhow::Result<PinMove> {
             why,
         });
     }
+    let left_out_now = held
+        .as_ref()
+        .and_then(|held| NotServed::all_in(held, &file).ok())
+        .unwrap_or_default();
+    let (not_served, lost): (Vec<NotServed>, Vec<NotServed>) = changes
+        .not_served
+        .into_iter()
+        .partition(|next| left_out_now.iter().any(|now| now.what == next.what));
+    if !lost.is_empty() {
+        return Ok(PinMove::WouldLoseTools {
+            from,
+            to,
+            notes: changes.notes,
+            lost,
+        });
+    }
     let mut written = Vec::new();
     let mut renamed = Vec::new();
     if let Some(rewritten) = changes.rewritten {
@@ -421,6 +496,7 @@ fn pin_move(args: &UpdateArgs, global: &Global) -> anyhow::Result<PinMove> {
         notes: changes.notes,
         renamed,
         written,
+        not_served,
     })
 }
 
