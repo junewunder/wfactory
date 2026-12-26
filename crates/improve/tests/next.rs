@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::ops::Range;
 use std::path::Path;
 use std::process::Command;
 
@@ -41,25 +42,29 @@ struct World {
     found: Vec<OpenedTranscripts>,
 }
 
-fn session(state: &Path, name: &str, command: &str, seconds: i64, day: &str) -> OpenedTranscripts {
-    let began: Timestamp = format!("{day}T00:00:00Z").parse().unwrap();
-    let ended = began + jiff::SignedDuration::from_secs(seconds);
-    let line = |kind: &str, at: Timestamp, content: Value| {
-        json!({
-            "type": kind, "uuid": format!("{name}-{kind}"), "sessionId": name,
-            "timestamp": at.to_string(), "isSidechain": false, "entrypoint": "cli", "cwd": "/w",
-            "message": {"model": "a-model", "content": [content]},
-        })
-        .to_string()
-    };
-    let asked =
-        json!({"type": "tool_use", "id": name, "name": "Bash", "input": {"command": command}});
-    let answered = json!({"type": "tool_result", "tool_use_id": name, "content": "done"});
+type Ran<'a> = (&'a str, i64, &'a str);
+
+fn session(state: &Path, name: &str, ran: &[Ran<'_>]) -> OpenedTranscripts {
+    let mut lines = Vec::new();
+    for (n, (command, seconds, day)) in ran.iter().enumerate() {
+        let id = format!("{name}-{n}");
+        let began: Timestamp = format!("{day}T00:00:00Z").parse().unwrap();
+        let ended = began + jiff::SignedDuration::from_secs(*seconds);
+        let line = |kind: &str, at: Timestamp, content: Value| {
+            json!({
+                "type": kind, "uuid": format!("{id}-{kind}"), "sessionId": name,
+                "timestamp": at.to_string(), "isSidechain": false, "entrypoint": "cli", "cwd": "/w",
+                "message": {"model": "a-model", "content": [content]},
+            })
+            .to_string()
+        };
+        let asked =
+            json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}});
+        let answered = json!({"type": "tool_result", "tool_use_id": id, "content": "done"});
+        lines.push(line("assistant", began, asked));
+        lines.push(line("user", ended, answered));
+    }
     let own = state.join(format!("{name}.jsonl"));
-    let lines = [
-        line("assistant", began, asked),
-        line("user", ended, answered),
-    ];
     std::fs::write(&own, lines.join("\n") + "\n").unwrap();
     OpenedTranscripts {
         session: name.to_owned(),
@@ -80,7 +85,8 @@ fn sql(state: &Path) -> rusqlite::Connection {
     rusqlite::Connection::open(state.join(wf::DATABASE_FILE)).unwrap()
 }
 
-fn step(state: &Path, of: (i64, i64), kind: &str, input: &Value, result: &Value) {
+fn step(state: &Path, of: (i64, i64, &str), kind: &str, input: &Value, result: &Value) {
+    let ended: Timestamp = format!("{}T00:00:00Z", of.2).parse().unwrap();
     let store = sql(state);
     store
         .execute(
@@ -90,8 +96,12 @@ fn step(state: &Path, of: (i64, i64), kind: &str, input: &Value, result: &Value)
         .unwrap();
     store
         .execute(
-            "UPDATE effect SET result = ?1, ended_at = 1 WHERE id = ?2",
-            rusqlite::params![result.to_string(), store.last_insert_rowid()],
+            "UPDATE effect SET result = ?1, ended_at = ?2 WHERE id = ?3",
+            rusqlite::params![
+                result.to_string(),
+                ended.as_millisecond(),
+                store.last_insert_rowid()
+            ],
         )
         .unwrap();
 }
@@ -101,7 +111,7 @@ fn lane_session(state: &Path, job: i64, check: &NamedCommand, calls: usize) {
         "may_run": [{"name": check.name, "command": check.command}], "may_start": [],
     });
     let ended = json!({"said": "silent", "job": job});
-    step(state, (1, job), "session", &offered, &ended);
+    step(state, (1, job, THE_DAY_BEFORE), "session", &offered, &ended);
     let call = json!({"type": "assistant", "message": {"content": [{
         "type": "tool_use", "name": lane::served_name(lane::RUN_CHECK_TOOL),
         "input": {"check": check.name},
@@ -118,12 +128,12 @@ fn lane_session(state: &Path, job: i64, check: &NamedCommand, calls: usize) {
     });
 }
 
-fn empty_input(state: &Path, unit: i64, times: i64) {
+fn empty_input(state: &Path, unit: i64, seqs: Range<i64>, day: &str) {
     let ended = json!({"gathered": "content", "content": "[]"});
-    for seq in 0..times {
+    for seq in seqs {
         step(
             state,
-            (unit, seq),
+            (unit, seq, day),
             "gather",
             &json!({"name": "ledger"}),
             &ended,
@@ -146,6 +156,14 @@ impl World {
     }
 
     fn on_days(ran: &[(usize, &str, i64, &str)], and: impl FnOnce(&Path)) -> World {
+        let ran: Vec<_> = ran
+            .iter()
+            .map(|(sessions, command, seconds, day)| (*sessions, vec![(*command, *seconds, *day)]))
+            .collect();
+        World::of_sessions(&ran, and)
+    }
+
+    fn of_sessions(ran: &[(usize, Vec<Ran<'_>>)], and: impl FnOnce(&Path)) -> World {
         let folder = tempfile::tempdir().unwrap();
         let state = folder.path();
         git(state, &["init", "-q"]);
@@ -157,15 +175,9 @@ impl World {
         test_log::captured_by(layer, || and(state));
         drop(guard);
         let mut found = Vec::new();
-        for (at, (sessions, command, seconds, day)) in ran.iter().enumerate() {
+        for (at, (sessions, calls)) in ran.iter().enumerate() {
             for n in 0..*sessions {
-                found.push(session(
-                    state,
-                    &format!("s{at}-{n}"),
-                    command,
-                    *seconds,
-                    day,
-                ));
+                found.push(session(state, &format!("s{at}-{n}"), calls));
             }
         }
         let past = past_since(state, &found, Timestamp::UNIX_EPOCH);
@@ -480,6 +492,71 @@ fn a_no_from_another_machine_holds_until_the_cost_on_this_one_has_doubled_too() 
 }
 
 #[test]
+fn a_no_from_another_machine_counts_what_was_lost_by_then_in_sessions_that_went_on() {
+    let after_the_no = |began, command, seconds| {
+        let world = World::of_sessions(
+            &[(
+                5,
+                vec![(SLOW, 300, began), (command, seconds, THE_DAY_BEFORE)],
+            )],
+            |_| {},
+        );
+        let found = world.next();
+        assert!(shown(&found).unwrap().starts_with("quillonctl"));
+        let (id, cost) = (id_of(&found), cost_of(&found));
+        let kept = Cost {
+            waited_seconds: 600,
+            calls: 2,
+            ..cost
+        };
+        world.answered(&id, no(kept));
+        world
+    };
+
+    for began in [BEFORE_THE_NO, "2026-01-05"] {
+        let world = after_the_no(began, CHEAP, 1);
+        let found = world.next();
+        assert_eq!(shown(&found), None, "{began}");
+        assert_eq!(found.answered.declined, 1);
+    }
+
+    let said = after_the_no(BEFORE_THE_NO, SLOW, 300)
+        .next()
+        .in_words(28, MIN);
+    assert!(
+        said.contains("It cost about 25m 50s then, and at least twice that now."),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_no_counts_what_units_had_lost_by_then() {
+    for (more, comes_back) in [(1, false), (6, true)] {
+        let world = World::on_days(&[], |state| {
+            for unit in 1..=6 {
+                if unit > 1 {
+                    wf::add_unit(state, &format!("unit {unit}"), "", "fix").unwrap();
+                }
+                empty_input(state, unit, 0..6, BEFORE_THE_NO);
+                empty_input(state, unit, 6..6 + more, THE_DAY_BEFORE);
+            }
+        });
+        let found = world.next();
+        let kept = Cost {
+            calls: 10,
+            ..cost_of(&found)
+        };
+        world.answered(&id_of(&found), no(kept));
+        let after = world.next();
+        assert_eq!(after.suggestion.is_some(), comes_back, "{more}");
+        if comes_back {
+            let said = after.in_words(28, MIN);
+            assert!(said.contains("It cost about 6m then"), "{said}");
+        }
+    }
+}
+
+#[test]
 fn a_reason_is_still_shown_once_what_came_back_was_put_off() {
     let world = World::of(&[(10, SLOW, 300)]);
     let found = world.next();
@@ -592,7 +669,7 @@ fn an_issue_or_unit_that_names_the_id_or_the_name_of_an_empty_input_covers_it() 
             if unit > 1 {
                 wf::add_unit(state, &format!("unit {unit}"), "", "fix").unwrap();
             }
-            empty_input(state, unit, 6);
+            empty_input(state, unit, 0..6, THE_DAY_BEFORE);
         }
     });
     let found = world.next();

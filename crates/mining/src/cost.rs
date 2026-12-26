@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use wf::report::one_line;
 
@@ -9,6 +9,7 @@ use crate::detectors::DETECTORS;
 use crate::everyday::is_everyday;
 use crate::fix::names_of_the_draft;
 use crate::friction::{Kind, hashed_name_of, name_of, title_of};
+use crate::given::MICROS_IN_A_MILLI;
 use crate::judged::Findings;
 use crate::past::Past;
 use crate::review_findings::review_findings;
@@ -34,6 +35,13 @@ pub struct Cost {
     pub calls: usize,
     pub calls_not_timed: usize,
     pub waited_seconds: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OnceInUnit {
+    pub unit: i64,
+    pub at_micros: i64,
+    pub waited_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,13 +98,15 @@ impl Cost {
         }
     }
 
-    fn of_units(units: usize, times: usize) -> Cost {
+    fn of_units(times: &[OnceInUnit]) -> Cost {
+        let units: BTreeSet<i64> = times.iter().map(|once| once.unit).collect();
+        let waited = || times.iter().filter_map(|once| once.waited_ms);
         Cost {
             counted_in: CountedIn::Units,
-            seen_in: units,
-            calls: times,
-            calls_not_timed: times,
-            waited_seconds: 0,
+            seen_in: units.len(),
+            calls: times.len(),
+            calls_not_timed: times.len() - waited().count(),
+            waited_seconds: waited().sum::<i64>() / 1000,
         }
     }
 }
@@ -135,12 +145,12 @@ impl Pattern<'_> {
             .collect()
     }
 
-    fn of_units(name: &str, kind: Kind, title: &str, cost: Cost) -> Pattern<'static> {
+    fn of_units(name: &str, kind: Kind, title: &str, times: &[OnceInUnit]) -> Pattern<'static> {
         Pattern {
             name: name.to_owned(),
             kind,
             title: one_line(title),
-            cost,
+            cost: Cost::of_units(times),
             behind: Vec::new(),
             failed_check: None,
         }
@@ -149,8 +159,7 @@ impl Pattern<'_> {
 
 impl Past {
     pub fn costliest_first(&self) -> anyhow::Result<Vec<Pattern<'_>>> {
-        let mut patterns = in_calls(&self.calls);
-        patterns.extend(self.in_units()?);
+        let mut patterns = self.patterns_before(None)?;
         patterns.sort_by(|one, other| {
             let ranked = |of: &Pattern<'_>| (of.cost.lost(), of.cost.seen_in);
             ranked(other)
@@ -160,20 +169,44 @@ impl Past {
         Ok(patterns)
     }
 
-    fn in_units(&self) -> anyhow::Result<Vec<Pattern<'static>>> {
+    pub fn lost_before(
+        &self,
+        until: Timestamp,
+    ) -> anyhow::Result<BTreeMap<String, SignedDuration>> {
+        Ok(self
+            .patterns_before(Some(until))?
+            .iter()
+            .map(|pattern| (pattern.id(), pattern.cost.lost()))
+            .collect())
+    }
+
+    fn patterns_before(&self, until: Option<Timestamp>) -> anyhow::Result<Vec<Pattern<'_>>> {
+        let until = until.map(Timestamp::as_microsecond);
+        let mut patterns = in_calls(&self.calls, until);
+        patterns.extend(self.in_units(until)?);
+        patterns.retain(|pattern| pattern.cost.calls > 0);
+        Ok(patterns)
+    }
+
+    fn in_units(&self, until_micros: Option<i64>) -> anyhow::Result<Vec<Pattern<'static>>> {
         let since = Some(self.since);
+        let counted = |times: &[OnceInUnit]| -> Vec<OnceInUnit> {
+            times
+                .iter()
+                .filter(|once| until_micros.is_none_or(|until| once.at_micros < until))
+                .copied()
+                .collect()
+        };
         let mut patterns = Vec::new();
         for found in review_findings(&self.reviews, since)?.friction {
-            let cost = Cost::of_units(found.units, found.findings);
             patterns.push(Pattern::of_units(
                 &found.name,
                 found.kind,
                 &found.title,
-                cost,
+                &counted(&found.times),
             ));
         }
         for found in sent_back(&self.failed_checks, since)?.friction {
-            let cost = Cost::of_units(found.units, found.failures);
             patterns.push(Pattern {
                 failed_check: Some(FailedCheck {
                     check: found.check,
@@ -183,39 +216,43 @@ impl Past {
                         .filter_map(|example| example.line)
                         .collect(),
                 }),
-                ..Pattern::of_units(&found.name, found.kind, &found.title, cost)
+                ..Pattern::of_units(
+                    &found.name,
+                    found.kind,
+                    &found.title,
+                    &counted(&found.times),
+                )
             });
         }
         for found in &self.calls.empty_inputs {
-            let units = found.units.iter().filter(|unit| unit.empty > 0).count();
-            let cost = Cost::of_units(units, found.empty);
             patterns.push(Pattern::of_units(
                 &found.name,
                 found.kind,
                 &found.title,
-                cost,
+                &counted(&found.times),
             ));
         }
         let again = &self.calls.check_reruns;
-        let units: BTreeSet<i64> = again.reruns.iter().map(|rerun| rerun.unit).collect();
-        let timed = || again.reruns.iter().filter_map(|rerun| rerun.took_ms);
-        let cost = Cost {
-            calls_not_timed: again.reruns.len() - timed().count(),
-            waited_seconds: timed().sum::<i64>() / 1000,
-            ..Cost::of_units(units.len(), again.reruns.len())
-        };
+        let reruns: Vec<OnceInUnit> = again
+            .reruns
+            .iter()
+            .map(|rerun| OnceInUnit {
+                unit: rerun.unit,
+                at_micros: rerun.launched_at_ms.saturating_mul(MICROS_IN_A_MILLI),
+                waited_ms: rerun.took_ms,
+            })
+            .collect();
         patterns.push(Pattern::of_units(
             &again.name,
             Kind::Detour,
             "a check runs again on files that did not change",
-            cost,
+            &counted(&reruns),
         ));
-        patterns.retain(|pattern| pattern.cost.calls > 0);
         Ok(patterns)
     }
 }
 
-fn in_calls(calls: &Calls) -> Vec<Pattern<'_>> {
+fn in_calls(calls: &Calls, until_micros: Option<i64>) -> Vec<Pattern<'_>> {
     DETECTORS
         .iter()
         .flat_map(|detector| {
@@ -225,6 +262,15 @@ fn in_calls(calls: &Calls) -> Vec<Pattern<'_>> {
                 .by_shape
                 .into_iter()
                 .filter(move |(shape, _)| !is_everyday(kind, shape))
+                .map(move |(shape, mut behind)| {
+                    behind.retain(|call| {
+                        let made_at = call.logged.at_micros;
+                        until_micros
+                            .zip(made_at)
+                            .is_none_or(|(until, made_at)| made_at < until)
+                    });
+                    (shape, behind)
+                })
                 .map(move |(shape, behind)| Pattern {
                     name: name_of(kind, &shape),
                     kind,
