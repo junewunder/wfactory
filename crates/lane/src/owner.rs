@@ -9,6 +9,7 @@ use store::Store;
 
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
+use crate::files_copy::FilesCopy;
 use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job, why_never_started};
@@ -205,6 +206,9 @@ impl OwnerScope {
     }
 
     pub(crate) fn offer_of(&self, tag: &OwnerJobTag, job: &Job) -> Option<(usize, Run)> {
+        if FilesCopy::of_an_owner_is_worked_by(job) {
+            return None;
+        }
         let command = &job.spec.command;
         let offers = self.offers();
         let at_its_offer = |fits: &dyn Fn(&Run) -> bool| {

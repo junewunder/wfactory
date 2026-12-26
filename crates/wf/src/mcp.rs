@@ -64,6 +64,7 @@ pub const HARNESS_TOOLS: &[HarnessTool] = &[
     start_job::JOB,
     crate::new_tests::TOOL,
     crate::needed_checks::TOOL,
+    crate::failed_before::TOOL,
     crate::verified::TOOL,
     hand_over::TOOL,
     github_read::TOOL,

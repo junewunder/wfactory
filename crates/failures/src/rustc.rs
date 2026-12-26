@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use crate::excerpt::Excerpt;
-use crate::{Failure, Format, Found, Place, Shown};
+use crate::{Failure, Format, Found, FoundIn, Place, Shown};
 
 #[derive(Default)]
 pub struct Rustc {
@@ -71,6 +71,9 @@ impl Rustc {
             Entry::Vacant(new) => {
                 self.failures.push(Shown {
                     on: vec![on],
+                    found_in: FoundIn::Build {
+                        file: new.key().at.as_ref().map(|at| at.file.clone()),
+                    },
                     failure: new.key().clone(),
                 });
                 new.insert(self.failures.len() - 1);

@@ -71,6 +71,30 @@ result unrelated
         checkout
     }
 
+    fn with_a_failure_of_its_own_beside_an_earlier_one() -> Checkout {
+        let checkout = Checkout::new();
+        checkout.writes("results.txt", "test old ... FAILED\ntest young ... ok\n");
+        checkout.writes(
+            "fails_some.sh",
+            &format!(
+                "test -e prepared.txt && if test -e '{out}/hold'; then touch '{out}/second'; {wait}; fi\ncat results.txt\n! grep -q FAILED results.txt\n",
+                out = checkout.dir.path().display(),
+                wait = test_services::wait_in_sh!(until r#"! test -e "$out/hold""#, "the test to let the run go on")
+                    .replace("$out", &checkout.dir.path().display().to_string()),
+            ),
+        );
+        checkout.commits("a base with a failure");
+        checkout.git(&["checkout", "-q", "-b", "work"]);
+        checkout.writes(
+            "results.txt",
+            "test old ... FAILED\ntest young ... FAILED\n",
+        );
+        checkout.git(&["add", "results.txt"]);
+        checkout.writes("notes.txt", "changed and not staged\n");
+        checkout.writes("untracked.txt", "new\n");
+        checkout
+    }
+
     fn git(&self, args: &[&str]) -> String {
         let output = Command::new("git")
             .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
@@ -246,10 +270,11 @@ impl Mcp {
     }
 
     fn call(&mut self, arguments: Value) -> (bool, String) {
-        let mut reply = self.request(
-            "tools/call",
-            json!({"name": "new_tests", "arguments": arguments}),
-        );
+        self.call_of("new_tests", arguments)
+    }
+
+    fn call_of(&mut self, tool: &str, arguments: Value) -> (bool, String) {
+        let mut reply = self.request("tools/call", json!({"name": tool, "arguments": arguments}));
         if reply["method"] == "notifications/tools/list_changed" {
             self.taken_over += 1;
             reply = self.hears();
@@ -264,6 +289,12 @@ impl Mcp {
 
     fn answer(&mut self, arguments: Value) -> String {
         let (refused, text) = self.call(arguments);
+        assert!(!refused, "{text}");
+        text
+    }
+
+    fn answer_of(&mut self, tool: &str, arguments: Value) -> String {
+        let (refused, text) = self.call_of(tool, arguments);
         assert!(!refused, "{text}");
         text
     }
@@ -555,4 +586,55 @@ fn the_command_that_removes_its_tree_refuses_to_run_in_the_checkout() {
         "{said}"
     );
     assert_eq!(checkout.state(), before);
+}
+
+const FAILS_SOME_TOLD: &str = "New, failing only with the change: 1\n- young\nEarlier, failing before the change too: 1\n- old\n";
+
+#[test]
+fn a_run_before_the_change_leaves_the_checkout_alone_also_when_killed_and_tells_old_from_new() {
+    let checkout = Checkout::with_a_failure_of_its_own_beside_an_earlier_one();
+    let before = checkout.state();
+    let session = Some("0193b3c4-failed-before");
+    let fails_some = json!({"check": "fails_some"});
+    let at_once = json!({"check": "fails_some", "wait_seconds": 0});
+    let still_running = "Still running fails_some at commit ";
+
+    let mut first = checkout.mcp(session);
+    let said = first.answer_of("run_check", fails_some.clone());
+    assert!(
+        said.contains("the check fails_some failed: exit 1.")
+            && said.contains("call the tool failed_before with check fails_some"),
+        "{said}"
+    );
+    std::fs::write(checkout.told("hold"), "").unwrap();
+    let said = first.answer_of("failed_before", at_once.clone());
+    assert!(said.starts_with(still_running), "{said}");
+    wait_for("the run before the change", || {
+        exists(&checkout.told("second"))
+    });
+    assert_eq!(checkout.state(), before);
+    first.kill_server();
+    assert_eq!(checkout.state(), before);
+
+    let mut next = checkout.mcp(session);
+    let said = next.answer_of("failed_before", at_once);
+    assert!(said.starts_with(still_running), "{said}");
+    let job = checkout.jobs().last().unwrap()["id"].to_string();
+    checkout.factory(&["job", "stop", &job]);
+    let said = next.answer_of("failed_before", fails_some.clone());
+    assert!(
+        said.starts_with("Could not tell which failures of fails_some were there before"),
+        "{said}"
+    );
+    assert_eq!(checkout.state(), before);
+    assert_eq!(checkout.copies(), Vec::<PathBuf>::new());
+    assert_eq!(checkout.linked_trees(), Vec::<PathBuf>::new());
+
+    std::fs::remove_file(checkout.told("hold")).unwrap();
+    let told = next.answer_of("failed_before", fails_some);
+    assert!(told.contains(FAILS_SOME_TOLD), "{told}");
+    assert!(told.contains("the check is still failed"), "{told}");
+    assert_eq!(checkout.state(), before);
+    assert_eq!(checkout.copies(), Vec::<PathBuf>::new());
+    assert_eq!(checkout.linked_trees(), Vec::<PathBuf>::new());
 }
