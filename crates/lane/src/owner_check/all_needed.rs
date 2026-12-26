@@ -14,7 +14,7 @@ use crate::check_answer::NOT_COUNTED_STARTED_ON;
 use crate::check_by_eye::NeededByEye;
 use crate::each_package::PackagesUnread;
 use crate::finished_check::FinishedCheck;
-use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles, OwnerCheck};
+use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles};
 use crate::owner::OwnerScope;
 use crate::tools::{Budget, CheckRunner, RunAsk, SESSION_ACTOR, Unanswered};
 use crate::{Error, Repo};
@@ -137,10 +137,11 @@ impl AllNeededRun {
                     run.output.display()
                 )),
                 OnTheseFiles::Failed(run) => lines.push(format!(
-                    "the check {check} was not run again: it already failed on exactly these files, as job {} at {}. Its full output is in {}. To run it again on them, call run_check with {check}.",
+                    "the check {check} was not run again: it already failed on exactly these files, as job {} at {}. Its full output is in {}. To run it again on them, call run_check with {check}.{}",
                     run.job,
                     run.at,
-                    run.output.display()
+                    run.output.display(),
+                    needed.fix_after_a_failure()
                 )),
                 _ => {}
             }
@@ -286,7 +287,7 @@ impl OwnerScope {
             };
             let ran = match needed.checks.iter().find(|needed| needed.check == next) {
                 Some(needed) => {
-                    let check = OwnerCheck::from(needed.run.clone());
+                    let check = self.may_run[needed.offered].on_one_package(needed.run.clone());
                     self.run_offered(
                         runner,
                         (needed.offered, &check),

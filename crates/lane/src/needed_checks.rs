@@ -10,6 +10,7 @@ use store::Store;
 use crate::already_passed::OnFiles;
 use crate::check::{Globs, RunCheck};
 use crate::check_by_eye::NeededByEye;
+use crate::check_fix::CheckFix;
 use crate::each_package::{
     CalledFor, Calls, EachPackage, ForPackages, PackagesUnread, calls_of, name_with_a_place,
     package_asked_for, started_as,
@@ -28,6 +29,7 @@ pub struct OwnerCheck {
     covers: Option<Globs>,
     target: Option<CheckTarget>,
     packages: Option<ForPackages>,
+    fix: Option<CheckFix>,
 }
 
 impl From<RunCheck> for OwnerCheck {
@@ -37,6 +39,7 @@ impl From<RunCheck> for OwnerCheck {
             covers: None,
             target: None,
             packages: None,
+            fix: None,
         }
     }
 }
@@ -63,6 +66,17 @@ impl OwnerCheck {
             target: Some(target),
             ..self
         }
+    }
+
+    pub fn fixed_by(self, fix: impl Into<CheckFix>) -> OwnerCheck {
+        OwnerCheck {
+            fix: Some(fix.into()),
+            ..self
+        }
+    }
+
+    pub fn fix(&self) -> Option<&CheckFix> {
+        self.fix.as_ref()
     }
 
     pub fn for_each_package(self, each: EachPackage) -> Result<OwnerCheck, Error> {
@@ -117,7 +131,7 @@ impl OwnerCheck {
         self.covers.as_ref().map(Globs::patterns)
     }
 
-    fn is_called_for_by(&self, path: &str) -> bool {
+    pub(crate) fn is_called_for_by(&self, path: &str) -> bool {
         self.covers
             .as_ref()
             .is_none_or(|covers| covers.matches(path))
@@ -194,6 +208,8 @@ pub struct NeededCheck {
     pub(crate) offered: usize,
     #[serde(skip)]
     pub(crate) run: RunCheck,
+    #[serde(skip)]
+    pub(crate) fix: Option<CheckFix>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
     pub covers: Option<Vec<String>>,
@@ -209,11 +225,19 @@ impl NeededCheck {
             _ => "",
         };
         format!(
-            "- {}, called for by {every}{}: {}",
+            "- {}, called for by {every}{}: {}{}",
             self.check,
             called_for_in_words(&self.called_for_by),
-            self.on_these_files.in_words()
+            self.on_these_files.in_words(),
+            self.fix_after_a_failure()
         )
+    }
+
+    pub(crate) fn fix_after_a_failure(&self) -> String {
+        match (&self.on_these_files, &self.fix) {
+            (OnTheseFiles::Failed(_), Some(fix)) => format!(" {}", fix.offered_in_words()),
+            _ => String::new(),
+        }
     }
 }
 
@@ -223,6 +247,7 @@ impl CalledFor {
             check: self.check.name.clone(),
             offered: self.offered,
             run: self.check,
+            fix: self.fix,
             package: self.package,
             covers: self.covers,
             called_for_by: self.by,

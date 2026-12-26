@@ -8,6 +8,7 @@ use jobs::JobId;
 
 use crate::check::Judged;
 use crate::check_answer::check_and_target;
+use crate::check_fix::{self, CheckFix};
 use crate::owner_check::target;
 use crate::tests_ran::{self, TestsRan};
 use crate::unsteady::UnsteadyTest;
@@ -17,7 +18,7 @@ pub use reuse::{GATE_TAKES_THIS_PASS, Reuse};
 
 type Note = fn(&FinishedCheck) -> Option<String>;
 
-const NOTES: &[Note] = &[target::note, tests_ran::note, reuse::note];
+const NOTES: &[Note] = &[target::note, tests_ran::note, reuse::note, check_fix::note];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishedCheck {
@@ -32,6 +33,7 @@ pub struct FinishedCheck {
     pub output_tail: String,
     pub tests_ran: TestsRan,
     pub reuse: Option<Reuse>,
+    pub fix: Option<Box<CheckFix>>,
 }
 
 impl FinishedCheck {

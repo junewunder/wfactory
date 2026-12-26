@@ -21,6 +21,7 @@ mod check;
 mod check_again;
 mod check_answer;
 mod check_by_eye;
+mod check_fix;
 mod checks_ran;
 mod claim_hold;
 mod claude;
@@ -239,6 +240,7 @@ pub use crate::check_by_eye::{
     AnswerByEye, CheckByEye, NeededByEye, SAW_COMMAND, SaidByAPerson, SeenOnTheseFiles,
     WhatToLookAt,
 };
+pub use crate::check_fix::{ChangedByFix, CheckFix};
 pub use crate::checks_ran::{CheckRan, RanAs, checks_ran};
 pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,

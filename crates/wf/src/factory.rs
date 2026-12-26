@@ -836,6 +836,37 @@ impl Factory {
                 ));
             }
         }
+        self.refused_fixes()
+    }
+
+    fn refused_fixes(&self) -> Result<(), String> {
+        let fixed = || {
+            self.owner_checks
+                .iter()
+                .filter_map(|check| Some((&check.run.name, check.fix()?)))
+        };
+        for (n, (check, fix)) in fixed().enumerate() {
+            let name = &fix.run.name;
+            let is_a_job = self.owner_jobs.iter().any(|job| job.name == *name)
+                || self.job_targets.iter().any(|target| target.job == *name);
+            if is_a_job
+                || fixed()
+                    .take(n)
+                    .any(|(_, earlier)| earlier.run.name == *name)
+            {
+                return Err(format!(
+                    "the fix of the owner's check {check:?} is named {name:?}, as another job or fix that start_job starts: rename one"
+                ));
+            }
+            let has_a_place = [lane::PACKAGE_PLACE, lane::DIRECTORY_PLACE]
+                .iter()
+                .any(|place| fix.run.command.iter().any(|word| word.contains(place)));
+            if has_a_place {
+                return Err(format!(
+                    "the fix {name:?} of the owner's check {check:?} has a place for a package in its command, and a fix is run once for the whole change: name the files it takes with on_changed_files"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -1416,6 +1447,48 @@ mod tests {
         ] {
             let why = refused(checks).err().unwrap_or_default();
             assert!(why.contains("\"gate\"") && why.contains(fix), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_fix_whose_name_is_taken_or_that_waits_for_a_package_is_refused_with_its_remedy() {
+        let run = |name: &str, command: &str| lane::Run {
+            name: name.to_owned(),
+            command: vec![command.to_owned()],
+            time_limit: jiff::SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        };
+        let fixed = |check: &str, fix: lane::Run| {
+            lane::OwnerCheck::from(lane::RunCheck {
+                name: check.to_owned(),
+                command: vec![check.to_owned()],
+                time_limit: jiff::SignedDuration::from_mins(1),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+                keyed: None,
+                red_at_base: None,
+                must_run_tests: lane::MustRunTests::OnATarget,
+            })
+            .fixed_by(fix)
+        };
+        let factory = || Factory::new("f").owner_check(fixed("style", run("format", "fmt")));
+        assert_eq!(factory().refused_owner_checks(), Ok(()));
+        for (refused, says) in [
+            (factory().owner_job(run("format", "fmt")), "rename one"),
+            (
+                factory().owner_check(fixed("lints", run("format", "lint"))),
+                "rename one",
+            ),
+            (
+                Factory::new("f").owner_check(fixed("style", run("format", "{package}"))),
+                "on_changed_files",
+            ),
+        ] {
+            let why = refused.refused_owner_checks().err().unwrap_or_default();
+            assert!(why.contains("\"format\"") && why.contains(says), "{why}");
         }
     }
 

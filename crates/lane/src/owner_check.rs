@@ -15,6 +15,7 @@ use crate::Error;
 use crate::already_passed::{EarlierPass, OnFiles, VerdictsOnFiles};
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap};
 use crate::check_answer::check_and_target;
+use crate::check_fix::CheckFix;
 use crate::command::Run;
 use crate::each_package::{on_package, package_asked_for, packages_in};
 use crate::files_here::{a_commit_can_hold, files_as_they_stand, git_tree_of};
@@ -311,6 +312,7 @@ impl RunsSoFar {
 
 struct Asked<'a> {
     to_run: ToRun,
+    fix: Option<&'a CheckFix>,
     offered: usize,
     budget: Budget,
     started: &'a dyn Fn(&Job),
@@ -427,6 +429,7 @@ impl OwnerScope {
         let _entered = span.enter();
         let asked = Asked {
             to_run: ToRun::of(check, target, &self.checkout)?,
+            fix: check.fix(),
             offered: self.offer_of_check(index),
             budget: Budget::start(runner.clock, ask.wait),
             started,
@@ -586,6 +589,11 @@ impl OwnerScope {
             what_failed: what_failed(&judged, &ran.output)?.map(Box::new),
             unsteady: unsteady_among(runner.store, check, &judged, &ran.output, None),
             reuse: (judged == Judged::Pass).then(|| kept.reuse()),
+            fix: asked
+                .fix
+                .filter(|_| matches!(judged, Judged::Fail { .. }))
+                .cloned()
+                .map(Box::new),
             judged,
             ran: SignedDuration::from_millis(ran.ms),
             output: ran.output,

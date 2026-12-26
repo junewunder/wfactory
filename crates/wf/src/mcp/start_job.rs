@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use jiff::SignedDuration;
 use lane::{
@@ -25,7 +26,7 @@ pub(super) const START_JOB: HarnessTool = HarnessTool {
         Served::Owner(owner) if owner.taking.is_some() => {
             Some(taking_start_job_tool(&owner.scope, server.job_targets))
         }
-        Served::Owner(owner) => (!owner.scope.may_start.is_empty())
+        Served::Owner(owner) => (!owner.scope.names_to_start().is_empty())
             .then(|| owners_start_job_tool(&owner.scope, server.job_targets)),
     },
     call: |server, arguments| server.start_job(arguments),
@@ -39,9 +40,9 @@ pub(super) const JOB: HarnessTool = HarnessTool {
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => offers_jobs(scope).then(lanes_job_tool),
-        Served::Owner(owner) => {
-            (owner.taking.is_some() || !owner.scope.may_start.is_empty()).then(owners_job_tool)
-        }
+        Served::Owner(owner) => (owner.taking.is_some()
+            || !owner.scope.names_to_start().is_empty())
+        .then(owners_job_tool),
     },
     call: |server, arguments| server.job(arguments),
 };
@@ -52,6 +53,8 @@ struct StartJobArgs {
     name: String,
     #[serde(default)]
     target: Option<String>,
+    #[serde(default)]
+    directory: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -67,7 +70,7 @@ impl Server<'_> {
         let held = self.held_scope();
         let mut names = match &self.session {
             Served::Lane(scope) => scope.job_names().join(", "),
-            Served::Owner(owner) => owner.scope.job_names().join(", "),
+            Served::Owner(owner) => owner.scope.names_to_start().join(", "),
         };
         if let Some(held) = &held {
             names = [held.job_names().join(", "), names]
@@ -83,6 +86,18 @@ impl Server<'_> {
         };
         let holding = held.clone();
         let held = held.filter(|held| held.job_names().contains(&args.name.as_str()));
+        if held.is_none()
+            && let Served::Owner(owner) = &self.session
+            && owner.scope.has_the_fix(&args.name)
+        {
+            return self.start_fix(&args, holding.as_ref());
+        }
+        if args.directory.is_some() {
+            return Answer::refused(format!(
+                "start_job's directory is for the fix of a check, and {} is none: leave directory out",
+                args.name
+            ));
+        }
         let dir = match (&held, &self.session) {
             (Some(scope), _) => &scope.workspace,
             (None, Served::Lane(scope)) => &scope.workspace,
@@ -129,6 +144,44 @@ impl Server<'_> {
             Ok(text) => Answer::ok(text),
             Err(error) => Answer::refused(error.to_string()),
         }
+    }
+
+    fn start_fix(&mut self, args: &StartJobArgs, holding: Option<&SessionScope>) -> Answer {
+        let name = &args.name;
+        if let Some(holding) = holding {
+            return Answer::refused(format!(
+                "the fix {name} works on this session's own checkout, and the session is working unit {} in a work tree of its own: start it once that unit is submitted",
+                holding.unit.id
+            ));
+        }
+        if args.target.is_some() {
+            return Answer::refused(format!(
+                "the fix {name} takes no target: which files it is given is read from the change, so leave target out"
+            ));
+        }
+        let Served::Owner(owner) = &self.session else {
+            return Answer::refused(format!("the fix {name} is for a session with no unit"));
+        };
+        let (mut scope, repo) = (owner.scope.clone(), owner.repo.clone());
+        if let Some(directory) = &args.directory {
+            scope = match scope.in_the_tree(&self.state_dir, Some(directory)) {
+                Ok((scope, _)) => scope,
+                Err(error) => return Answer::refused(error.to_string()),
+            };
+        }
+        let started = match scope.start_fix(&mut self.runner(), &repo, name, DEFAULT_CHECK_WAIT) {
+            Ok(started) => started,
+            Err(error) => return Answer::refused(error.to_string()),
+        };
+        let mut said = started.in_owner_words(&self.background_wait(&started, None));
+        if let Some(job) = started.job() {
+            self.remember_started(name, job);
+            said.push_str(&format!(
+                " It works in {}. Once it has ended, `job` with id {job} lists the files that changed.",
+                scope.checkout.display()
+            ));
+        }
+        Answer::ok(said)
     }
 
     pub(crate) fn command_for_the_background(&self) -> [String; 4] {
@@ -225,7 +278,19 @@ impl Server<'_> {
                 let now = scope.job(&mut self.runner(), id, wait, unanswered)?;
                 self.session_heard(id, &now);
                 let failed = FailedRun::of_job(&now);
-                Ok(Answer::ok(now.in_owner_words()).with_failed(scope.checkout, failed))
+                let at = self.clock.now();
+                let changed = scope.changed_by_fix(&mut self.store, self.os, id, at)?;
+                let said = match changed {
+                    Some(changed) => {
+                        format!(
+                            "{}\n\n{}",
+                            now.in_owner_words().trim_end(),
+                            changed.in_words()
+                        )
+                    }
+                    None => now.in_owner_words(),
+                };
+                Ok(Answer::ok(said).with_failed(scope.checkout, failed))
             }
         }
     }
@@ -316,24 +381,62 @@ fn taking_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
         [] => String::new(),
         runs => format!(" This session's own jobs: {}.", listed_runs(runs)),
     };
-    named_job_tool(
+    let own_jobs = format!("{own_jobs}{}", fixes_words(scope));
+    let tool = named_job_tool(
         format!(
             "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, unless submit says waits on it, and this session's own when the session ends.{own_jobs}"
         ),
         json!({ "type": "string", "description": "Which job to start" }),
         targets,
-    )
+    );
+    with_a_directory_for_fixes(tool, scope)
 }
 
 fn owners_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
-    start_job_tool(
+    let jobs = match scope.may_start.as_slice() {
+        [] => String::new(),
+        runs => format!(" Jobs: {}.", listed_runs(runs)),
+    };
+    let tool = start_job_tool(
         format!(
-            "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends. Jobs: {}.",
-            listed_runs(&scope.may_start)
+            "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends.{jobs}{}",
+            fixes_words(scope)
         ),
-        scope.job_names(),
+        scope.names_to_start(),
         targets,
-    )
+    );
+    with_a_directory_for_fixes(tool, scope)
+}
+
+fn fixes_words(scope: &OwnerScope) -> String {
+    let fixes: Vec<String> = scope
+        .fixes()
+        .map(|fix| {
+            format!(
+                "{}: {}, limit {:#}",
+                fix.run.name,
+                fix.runs_in_words(),
+                fix.run.time_limit
+            )
+        })
+        .collect();
+    match fixes.as_slice() {
+        [] => String::new(),
+        fixes => format!(
+            " Fixes, each of a check that names it when it fails, for a session with no unit: {}. `job` lists the files that changed.",
+            fixes.join("; ")
+        ),
+    }
+}
+
+fn with_a_directory_for_fixes(mut tool: Value, scope: &OwnerScope) -> Value {
+    if scope.fixes().next().is_some() {
+        tool["inputSchema"]["properties"]["directory"] = json!({
+            "type": "string",
+            "description": "For a fix only: the directory given to run_check when the check failed, if one was. Without it the fix works on this session's checkout"
+        });
+    }
+    tool
 }
 
 fn lanes_start_job_tool(scope: &SessionScope, targets: &[JobTarget]) -> Value {

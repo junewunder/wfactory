@@ -8,6 +8,7 @@ use regex::Regex;
 use tempfile::TempDir;
 
 use crate::check::{Globs, RunCheck};
+use crate::check_fix::CheckFix;
 use crate::git::Git;
 use crate::needed_checks::OwnerCheck;
 use crate::{DEFAULT_GIT_LIMIT, Error};
@@ -166,6 +167,7 @@ pub(crate) struct CalledFor {
     pub(crate) package: Option<String>,
     pub(crate) covers: Option<Vec<String>>,
     pub(crate) by: Vec<String>,
+    pub(crate) fix: Option<CheckFix>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -213,6 +215,7 @@ pub(crate) fn calls_of(
                 package: None,
                 covers,
                 by,
+                fix: check.fix().cloned(),
             });
             continue;
         };
@@ -246,6 +249,7 @@ pub(crate) fn calls_of(
                 package: Some(reached.package.name.clone()),
                 covers: covers.clone(),
                 by: reached.by,
+                fix: check.fix().cloned(),
             }));
     }
     Ok(calls)

@@ -133,7 +133,7 @@ impl OwnerScope {
                 continue;
             }
             let (run, followed_with) = match self.offer_of(&tag, &job) {
-                Some((offered, run)) if offered >= self.offer_of_check(0) => {
+                Some((offered, run)) if self.offers_a_check_at(offered) => {
                     let is_whole = self
                         .may_run
                         .get(offered - self.offer_of_check(0))

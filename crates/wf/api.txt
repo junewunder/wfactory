@@ -274,6 +274,7 @@ field Cause::MissingCheckProgram::program: String
 field Cause::Named::0: String
 field Check::MayChange::0: MayChange
 field Check::Run::0: RunCheck
+field CheckFix::run: Run
 field CheckOnACopy::command: &'a [String]
 field CheckOnACopy::copy: &'a std::path::Path
 field CheckOnACopy::env: &'a [(String, String)]
@@ -1137,6 +1138,9 @@ field lane::error::Error::BadDecidingPattern::pattern: String
 field lane::error::Error::BadDecidingPattern::why: String
 field lane::error::Error::BadFailuresPattern::pattern: String
 field lane::error::Error::BadFailuresPattern::why: String
+field lane::error::Error::BadFixPattern::fix: String
+field lane::error::Error::BadFixPattern::pattern: String
+field lane::error::Error::BadFixPattern::why: String
 field lane::error::Error::BadKeepsPattern::pattern: String
 field lane::error::Error::BadKeepsPattern::why: String
 field lane::error::Error::BadPattern::pattern: String
@@ -1203,6 +1207,8 @@ field lane::error::Error::NameTaken::holder: String
 field lane::error::Error::NoChangeToShowAfter::check: String
 field lane::error::Error::NoChangeToShowAfter::checkout: std::path::PathBuf
 field lane::error::Error::NoChangeToShowAfter::covers: String
+field lane::error::Error::NoFileToFix::check: String
+field lane::error::Error::NoFileToFix::fix: String
 field lane::error::Error::NoPlaceForAPackage::check: String
 field lane::error::Error::NoScopeNamed::named: String
 field lane::error::Error::NoScopeNamed::names: String
@@ -2418,6 +2424,9 @@ fn CheckByEye::covered_patterns(&self) -> &[String], in impl CheckByEye
 fn CheckByEye::look(&self) -> &WhatToLookAt, in impl CheckByEye
 fn CheckByEye::name(&self) -> &str, in impl CheckByEye
 fn CheckByEye::new(&str, WhatToLookAt, impl IntoIterator<Item = impl Into<String>>) -> Result<CheckByEye, lane::error::Error>, in impl CheckByEye
+fn CheckFix::on_changed_files(self, impl IntoIterator<Item = impl Into<String>>) -> Result<CheckFix, lane::error::Error>, in impl CheckFix
+fn CheckFix::runs_in_words(&self) -> String, in impl CheckFix
+fn CheckFix::takes_files(&self) -> bool, in impl CheckFix
 fn CheckVerdict::name(self) -> &'static str, in impl CheckVerdict
 fn Checked::checks(&self) -> &[String], in impl Checked
 fn Checked::commit(&self) -> &str, in impl Checked
@@ -2754,6 +2763,8 @@ fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
 fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
 fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::fix(&self) -> Option<&CheckFix>, in impl OwnerCheck
+fn OwnerCheck::fixed_by(self, impl Into<CheckFix>) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::for_each_package(self, EachPackage) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::is_asked_for_by(&self, &str) -> bool, in impl OwnerCheck
 fn OwnerCheck::name_to_ask_for(&self) -> String, in impl OwnerCheck
@@ -3446,6 +3457,7 @@ impl Clone for CandidateId
 impl Clone for Cause
 impl Clone for Check
 impl Clone for CheckByEye
+impl Clone for CheckFix
 impl Clone for CheckOnACopy
 impl Clone for CheckTarget
 impl Clone for CheckVerdict
@@ -4071,6 +4083,7 @@ impl Eq for CandidateId
 impl Eq for Cause
 impl Eq for Check
 impl Eq for CheckByEye
+impl Eq for CheckFix
 impl Eq for CheckTarget
 impl Eq for CheckVerdict
 impl Eq for Checked
@@ -4476,6 +4489,7 @@ impl From<LatestCheck> for NoVerdictRun
 impl From<Option<String>> for Probing
 impl From<PayloadMisfit> for Stop
 impl From<Result<tracker::types::Claim, TakeWait>> for Took
+impl From<Run> for CheckFix
 impl From<RunCheck> for OwnerCheck
 impl From<String> for IssueHold
 impl From<String> for TakeFailed
@@ -4563,6 +4577,7 @@ impl PartialEq for CandidateId
 impl PartialEq for Cause
 impl PartialEq for Check
 impl PartialEq for CheckByEye
+impl PartialEq for CheckFix
 impl PartialEq for CheckTarget
 impl PartialEq for CheckVerdict
 impl PartialEq for Checked
@@ -5360,6 +5375,7 @@ impl std::fmt::Debug for CandidateId
 impl std::fmt::Debug for Cause
 impl std::fmt::Debug for Check
 impl std::fmt::Debug for CheckByEye
+impl std::fmt::Debug for CheckFix
 impl std::fmt::Debug for CheckOnACopy
 impl std::fmt::Debug for CheckTarget
 impl std::fmt::Debug for CheckVerdict
@@ -6012,6 +6028,7 @@ struct Cache
 struct Candidate
 struct CandidateId, open
 struct CheckByEye
+struct CheckFix
 struct CheckOnACopy<'a>, open
 struct CheckTarget, open
 struct Checked
@@ -6811,6 +6828,7 @@ variant lane::error::Error::AskedToCallFirst {}
 variant lane::error::Error::BadCoveredPattern {}
 variant lane::error::Error::BadDecidingPattern {}
 variant lane::error::Error::BadFailuresPattern {}
+variant lane::error::Error::BadFixPattern {}
 variant lane::error::Error::BadKeepsPattern {}
 variant lane::error::Error::BadPattern {}
 variant lane::error::Error::BadReadPattern {}
@@ -6856,6 +6874,7 @@ variant lane::error::Error::MergeMissingFromBase {}
 variant lane::error::Error::MovedOn
 variant lane::error::Error::NameTaken {}
 variant lane::error::Error::NoChangeToShowAfter {}
+variant lane::error::Error::NoFileToFix {}
 variant lane::error::Error::NoLandingToWorkIn
 variant lane::error::Error::NoPlaceForAPackage {}
 variant lane::error::Error::NoScopeNamed {}

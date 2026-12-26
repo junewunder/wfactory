@@ -186,6 +186,7 @@ mod tests {
             unsteady: Vec::new(),
             output_tail: String::from("the check gate passed."),
             reuse,
+            fix: None,
         }
     }
 

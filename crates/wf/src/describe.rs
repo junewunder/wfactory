@@ -118,6 +118,15 @@ pub struct CheckShown {
     pub for_each_package: bool,
     pub target: Option<Printable>,
     pub new_tests_target: Option<Printable>,
+    pub fix: Option<FixShown>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FixShown {
+    pub job: Printable,
+    pub command: Printable,
+    pub time_limit: Time,
+    pub on_changed_files: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -412,6 +421,16 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 .target
                 .as_ref()
                 .map(|target| format!("; run_check can take a target: {target}"));
+            let fix = check.fix.as_ref().map(|fix| {
+                let on = match fix.on_changed_files {
+                    true => " on the changed files",
+                    false => "",
+                };
+                format!(
+                    "; start_job with {} fixes it: {}{on}, limit {}",
+                    fix.job, fix.command, fix.time_limit
+                )
+            });
             let covers = check
                 .covers
                 .as_ref()
@@ -436,11 +455,12 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 limit.unwrap_or_default(),
                 check.run_by.to_string(),
                 format!(
-                    "{}{each}{}{}{}",
+                    "{}{each}{}{}{}{}",
                     judged_by,
                     covers.unwrap_or_default(),
                     may_take.unwrap_or_default(),
-                    target.unwrap_or_default()
+                    target.unwrap_or_default(),
+                    fix.unwrap_or_default()
                 ),
             ]
         })
