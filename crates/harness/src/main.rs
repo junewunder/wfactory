@@ -90,6 +90,7 @@ use crate::second_arm::SecondArm;
 use crate::trial::Trial;
 
 const MANIFEST: &str = "crates/harness/Cargo.toml";
+const BUILT: &str = "target";
 const BINARY: &str = env!("CARGO_BIN_NAME");
 const READY: &str = "wf-ready";
 const DEFECT: &str = "bug";
@@ -165,6 +166,7 @@ fn usual_factory() -> Result<Factory, String> {
         .max_sessions(MAX_SESSIONS)
         .ground_rules(rules::text())
         .deciding_files(judge_changes::deciding_files()?)
+        .builds_make_again(wf::MadeAgain::new([BUILT]).map_err(|error| error.to_string())?)
         .issue_lane("issues", QUEUE)
         .every("issue-needs", SignedDuration::from_mins(1), |hand| {
             hand.issue_needs(QUEUE)

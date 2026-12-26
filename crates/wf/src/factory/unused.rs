@@ -111,6 +111,7 @@ impl Factory {
             "dev_server" => !self.dev_servers.is_empty(),
             "left_to_ci" => !self.left_to_ci.is_empty(),
             "deciding_files" => self.deciding_files.is_some(),
+            "builds_make_again" => self.builds_make_again.is_some(),
             "deletes_landed_remote_branches_every" => self
                 .scheduled
                 .iter()
@@ -270,6 +271,9 @@ mod tests {
         }),
         ("left_to_ci", |f| {
             f.left_to_ci(lane::LeftToCi::new("glow", "It needs a dark room.").unwrap())
+        }),
+        ("builds_make_again", |f| {
+            f.builds_make_again(lane::MadeAgain::new(["fold"]).unwrap())
         }),
         ("deciding_files", |f| {
             f.deciding_files(lane::DecidingFiles::new(["fold/**"]).unwrap())

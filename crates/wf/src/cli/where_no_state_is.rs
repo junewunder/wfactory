@@ -9,7 +9,8 @@ impl FactoryCommand {
             | FactoryCommand::Hosts(_) => true,
             FactoryCommand::MergeHere(_)
             | FactoryCommand::StopMerging(_)
-            | FactoryCommand::Restart(_) => {
+            | FactoryCommand::Restart(_)
+            | FactoryCommand::Trees { .. } => {
                 return WhereNoStateIs::Fails;
             }
             FactoryCommand::Wf(command) => return command.where_no_state_is(),

@@ -73,6 +73,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.dev_server(lane::DevServer::new("fold", ["fold"], 1 << 30).port("FOLD_PORT", 4000..=4099))
     }),
     ("owner_checks", |f| f.owner_check(check("folded"))),
+    ("builds_make_again", |f| {
+        f.builds_make_again(lane::MadeAgain::new(["fold"]).unwrap())
+    }),
     ("deciding_files", |f| {
         f.deciding_files(lane::DecidingFiles::new(["fold/**"]).unwrap())
     }),

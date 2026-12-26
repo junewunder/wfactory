@@ -280,6 +280,11 @@ impl Factory {
                     self.remote_branches(*yes, state_dir, out)
                 })
             }
+            FactoryCommand::Trees { command } => {
+                crate::run_where(no_state, &cli.global, "trees", |state_dir, clock, out| {
+                    self.trees(command.as_ref(), state_dir, clock(), out)
+                })
+            }
             FactoryCommand::Backup { dir } => {
                 crate::run(&cli.global, "backup", |state_dir, clock, out| {
                     self.back_up(&*jobs::job_runner()?, dir, state_dir, clock(), out)

@@ -39,6 +39,7 @@ mod sign_in;
 mod stack_landing;
 mod stand_in;
 mod status;
+mod trees;
 mod unapproved;
 mod unused;
 mod up;
@@ -107,6 +108,7 @@ pub struct Factory {
     checks_by_eye: Vec<lane::CheckByEye>,
     left_to_ci: Vec<lane::LeftToCi>,
     deciding_files: Option<lane::DecidingFiles>,
+    builds_make_again: Option<lane::MadeAgain>,
     proves_new_tests: bool,
     test_files: Option<proof::TestFiles>,
     refuses_commits_left_unchecked: bool,
@@ -198,6 +200,7 @@ impl Factory {
             checks_by_eye: Vec::new(),
             left_to_ci: Vec::new(),
             deciding_files: None,
+            builds_make_again: None,
             proves_new_tests: false,
             test_files: None,
             refuses_commits_left_unchecked: false,
@@ -1193,6 +1196,8 @@ mod why_tests;
 
 #[cfg(test)]
 mod remote_branches_tests;
+#[cfg(test)]
+mod trees_tests;
 
 #[cfg(test)]
 mod done_tests;

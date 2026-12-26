@@ -7,6 +7,7 @@ use os::DiskWalk;
 use crate::Error;
 use crate::git::Git;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct IgnoredFiles(Vec<PathBuf>);
 
 pub(crate) struct Removed {
@@ -34,6 +35,15 @@ impl IgnoredFiles {
         paths.sort();
         paths.dedup_by(|inner, outer| inner.starts_with(outer));
         Ok(IgnoredFiles(paths))
+    }
+
+    pub fn split(self, goes_first: impl Fn(&Path) -> bool) -> (IgnoredFiles, IgnoredFiles) {
+        let (first, second) = self.0.into_iter().partition(|path| goes_first(path));
+        (IgnoredFiles(first), IgnoredFiles(second))
+    }
+
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.0
     }
 
     pub fn bytes(&self) -> u64 {

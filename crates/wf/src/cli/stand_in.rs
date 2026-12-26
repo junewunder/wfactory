@@ -43,6 +43,7 @@ impl FactoryCommand {
             | FactoryCommand::Attend { .. }
             | FactoryCommand::Clean(_)
             | FactoryCommand::RemoteBranches { .. }
+            | FactoryCommand::Trees { .. }
             | FactoryCommand::Backup { .. }
             | FactoryCommand::Wf(
                 Command::Tracker(_) | Command::Job(_) | Command::Cache(_) | Command::Submit { .. },
@@ -114,6 +115,7 @@ impl FactoryCommand {
             | FactoryCommand::StopMerging(_)
             | FactoryCommand::Clean(_)
             | FactoryCommand::RemoteBranches { .. }
+            | FactoryCommand::Trees { .. }
             | FactoryCommand::Backup { .. }
             | FactoryCommand::Restore(_)
             | FactoryCommand::Attend { .. }

@@ -35,6 +35,7 @@ impl DiskUse {
 #[derive(Debug, Default)]
 pub struct DiskWalk {
     linked: HashSet<(u64, u64)>,
+    left_out: HashSet<PathBuf>,
     looked_at: u64,
 }
 
@@ -50,6 +51,13 @@ impl DiskWalk {
         while let Some(dir) = left.pop() {
             self.list(&dir, &mut used, &mut left);
         }
+        used
+    }
+
+    pub fn measure_without(&mut self, path: &Path, left_out: HashSet<PathBuf>) -> DiskUse {
+        self.left_out = left_out;
+        let used = self.measure(path);
+        self.left_out.clear();
         used
     }
 
@@ -109,6 +117,9 @@ impl DiskWalk {
         used: &mut DiskUse,
         left: &mut Vec<PathBuf>,
     ) {
+        if self.left_out.contains(path) {
+            return;
+        }
         let meta = match found {
             Ok(meta) => meta,
             Err(error) if gone(&error) => return,
@@ -133,7 +144,7 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::Path;
 
-    use super::{DiskUse, DiskWalk, STAT_BLOCK_BYTES};
+    use super::{DiskUse, DiskWalk, HashSet, STAT_BLOCK_BYTES};
 
     fn on_disk(path: &Path) -> u64 {
         path.symlink_metadata().unwrap().blocks() * STAT_BLOCK_BYTES
@@ -164,6 +175,17 @@ mod tests {
             DiskWalk::default().measure(&two).bytes,
             bytes + on_disk(&two)
         );
+    }
+
+    #[test]
+    fn a_folder_left_out_counts_nothing_and_only_for_that_measure() {
+        let held = tempfile::tempdir().unwrap();
+        let tree = held.path().join("tree");
+        written(&tree.join("inner/large"), 1 << 20);
+        let mut walk = DiskWalk::default();
+        let without = walk.measure_without(&tree, HashSet::from([tree.join("inner")]));
+        assert_eq!(without.bytes, on_disk(&tree));
+        assert!(walk.measure(&tree).bytes >= 1 << 20);
     }
 
     #[test]

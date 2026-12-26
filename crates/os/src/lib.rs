@@ -52,6 +52,7 @@ mod supervisor;
 mod surroundings;
 mod systemd;
 mod timer;
+mod working_folders;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -151,6 +152,7 @@ pub use crate::systemd::{
     Systemd, start_args,
 };
 pub use crate::timer::{TimedCommand, timed_service_text, timer_unit, timer_unit_text};
+pub use crate::working_folders::working_folders;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSpec {

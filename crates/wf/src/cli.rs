@@ -29,6 +29,7 @@ mod submit_outcome;
 mod tests;
 mod tracker_args;
 mod tracker_command;
+mod trees_command;
 mod try_checks_command;
 mod view_args;
 mod where_no_state_is;
@@ -69,6 +70,7 @@ pub use self::stand_in::{FOR_ITS_RUN, STAND_IN, StandInArgs};
 pub use self::submit_outcome::*;
 pub use self::tracker_args::*;
 pub use self::tracker_command::*;
+pub use self::trees_command::*;
 pub use self::try_checks_command::*;
 pub use self::view_args::*;
 pub use self::worker_args::*;
@@ -360,6 +362,14 @@ pub enum FactoryCommand {
             help = "Delete the branches that nothing keeps; without it nothing is deleted"
         )]
         yes: bool,
+    },
+    #[command(
+        about = "List every work tree git knows here, with its size, what it holds and when a session was last open in it",
+        after_help = "Each tree has its size on disk without other work trees inside it, how many files are uncommitted, its branch or commit and whether the default branch holds it, here or as last fetched, and when a session was last heard in it. Below that stand what it holds that would be lost or missed, its ignored files, and whether it can go. A tree whose folder is gone while git still lists it is said to be gone. Nothing changes: trees clean removes.\n\nSessions are those on this factory's record, so one opened where neither its hooks nor its tools ran is not known.\n\nWith --json it prints one object: default_branch, builds_named (whether the factory names ignored files that a build makes again), total, and trees, each with path, gone, size, branch, commit, in_default_branch (null when unknown), uncommitted, last_session (null, or app, session, last_heard and open), builds and other_ignored, each with path and bytes, holds, fate (goes, loses_its_builds or stays) and because. Run it inside the factory's git checkout."
+    )]
+    Trees {
+        #[command(subcommand)]
+        command: Option<TreesCommand>,
     },
     #[command(
         about = "Copy the factory's state into a new folder in DIR, also while its lanes work, such as before a risky step",

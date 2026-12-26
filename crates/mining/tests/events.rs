@@ -401,6 +401,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "tool.change_not_undone",
     "tools_watch.unread",
     "tree.starts_empty",
+    "trees.not_cleaned",
     "trial.candidate_log_unread",
     "trial.cannot_resume",
     "trial.friction_uncounted",

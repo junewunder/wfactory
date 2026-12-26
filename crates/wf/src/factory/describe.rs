@@ -666,6 +666,13 @@ impl Factory {
                     .map(|pattern| unprinted.setting(pattern))
                     .collect()
             }),
+            builds_make_again: self.builds_make_again.as_ref().map(|ignored| {
+                ignored
+                    .patterns()
+                    .iter()
+                    .map(|pattern| unprinted.setting(pattern))
+                    .collect()
+            }),
             test_files: self.test_files.as_ref().map(|files| {
                 files
                     .patterns()

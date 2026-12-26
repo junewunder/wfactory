@@ -297,6 +297,7 @@ pub struct Setup {
     pub env: Vec<Printable>,
     pub prepares_work_trees: bool,
     pub deciding_files: Option<Vec<Printable>>,
+    pub builds_make_again: Option<Vec<Printable>>,
     pub left_to_ci: Vec<LeftToCiShown>,
     pub test_files: Option<Vec<Printable>>,
     pub ground_rules: Vec<Printable>,
@@ -904,6 +905,9 @@ impl Setup {
         }
         if let Some(files) = &self.deciding_files {
             rows.push(fact("files that decide checks", listed(files)));
+        }
+        if let Some(ignored) = &self.builds_make_again {
+            rows.push(fact("ignored files a build makes again", listed(ignored)));
         }
         rows.extend(self.left_to_ci.iter().map(|left| {
             fact(
