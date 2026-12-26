@@ -6,9 +6,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use jiff::SignedDuration;
+use jobs::{Jobs, PLACE_LASTS_UNHEARD, Request, WaitForRoom};
 use lane::{
-    FilesCopies, HandedIn, Repo, ReviewAsked, ReviewNow, Reviewed, ReviewerOffer, Script, Settings,
-    WorkerChoice, hand_in_review,
+    Clock, FilesCopies, HandedIn, Repo, ReviewAsked, ReviewNow, Reviewed, ReviewerOffer, Script,
+    Settings, WorkerChoice, hand_in_review,
 };
 use support::Harness;
 use support::owner_session::{OwnerSession, RUNNING};
@@ -181,12 +182,49 @@ fn a_reviewer_that_hands_nothing_in_gives_no_verdict_and_its_exit_is_named() {
     assert!(why.contains("exit 3"), "{why}");
 }
 
+const GIB: u64 = 1 << 30;
+const HOLDS_MEMORY: &str = "holds-memory";
+
+fn a_merge_check_that_waits_for_memory(harness: &Harness) -> WaitForRoom<'static> {
+    harness
+        .os
+        .set_available(os::Memory::Known { bytes: 20 * GIB });
+    let needing = |gib, merge_check| Request {
+        sandbox: None,
+        command: vec![String::from(HOLDS_MEMORY)],
+        dir: harness.root.clone(),
+        env: Default::default(),
+        output_dir: harness.state_dir.join(lane::JOBS_DIR),
+        merge_check,
+        memory_max: None,
+        memory_needed: Some(gib * GIB),
+        slots: Vec::new(),
+        stop_timeout: std::time::Duration::from_secs(1),
+        time_limit: None,
+        tag: None,
+    };
+    let (mut store, now) = (harness.store(), harness.clock.now());
+    let mut lander = Jobs::new(&mut store, &*harness.os);
+    lander.launch(&needing(10, false), "lander", now).unwrap();
+    let mut wait = WaitForRoom::new();
+    lander
+        .launch_or_wait(&needing(8, true), "lander", &mut wait, now)
+        .unwrap_err();
+    wait
+}
+
+fn reviewers_started(harness: &Harness) -> usize {
+    let starts = harness.os.starts();
+    let reviewers = starts.iter().filter(|spec| spec.command != [HOLDS_MEMORY]);
+    reviewers.count()
+}
+
 fn asked_again_while_the_first_call_waits_for_room(
     restart: bool,
 ) -> (Arc<Harness>, ReviewNow, ReviewNow) {
     let harness = Arc::new(Harness::new());
     harness.os.on_start(|_| vec![RUNNING]);
-    harness.os.set_available(os::Memory::Known { bytes: 0 });
+    let _merge_check = a_merge_check_that_waits_for_memory(&harness);
     let mut first = asks_about_a_change(&harness);
     let other_call = Mutex::new(Some((first.session.scope.clone(), first.copies.clone())));
     let answered = Arc::new(Mutex::new(None));
@@ -198,9 +236,8 @@ fn asked_again_while_the_first_call_waits_for_room(
             return;
         };
         let has_room = || {
-            harness
-                .os
-                .set_available(os::Memory::Known { bytes: 1 << 40 })
+            let no_longer_in_line = PLACE_LASTS_UNHEARD + SignedDuration::from_secs(1);
+            harness.clock.advance(no_longer_in_line);
         };
         if restart {
             has_room();
@@ -211,7 +248,7 @@ fn asked_again_while_the_first_call_waits_for_room(
         *heard.lock().unwrap() = Some(second.asks(SignedDuration::ZERO, restart));
         has_room();
     });
-    let waited = first.waits(SignedDuration::from_secs(90));
+    let waited = first.waits(SignedDuration::from_mins(10));
     drop(first);
     harness.clock.clear_on_sleep();
     let second = answered.lock().unwrap().take().unwrap();
@@ -228,7 +265,7 @@ fn a_call_made_while_another_waits_for_room_for_the_reviewer_leaves_that_review_
     let ReviewNow::Running { review, .. } = first else {
         panic!("{first:?}");
     };
-    assert_eq!(harness.os.starts().len(), 1);
+    assert_eq!(reviewers_started(&harness), 1);
     let passed = HandedIn::Pass {
         report: String::from("read it"),
         answers: Vec::new(),
@@ -252,5 +289,5 @@ fn a_review_started_over_while_it_waits_for_room_never_starts_its_reviewer() {
     };
     assert_ne!(set_aside.id, review.id);
     assert!(why.contains("started the review over"), "{why}");
-    assert_eq!(harness.os.starts().len(), 1);
+    assert_eq!(reviewers_started(&harness), 1);
 }

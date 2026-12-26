@@ -261,7 +261,11 @@ fn a_fix_asked_for_again_while_the_first_call_waits_for_room_runs_once_though_th
     let harness = Arc::new(on_a_branch());
     harness.os.on_start(|_| vec![RUNNING]);
     harness.os.set_available(os::Memory::Known { bytes: 0 });
-    let mut first = session(&harness, gate().fixed_by(on(&[])));
+    let needs_room = Run {
+        memory_needed: Some(1 << 30),
+        ..format_run()
+    };
+    let mut first = session(&harness, gate().fixed_by(CheckFix::from(needs_room)));
     first.writes("old.rs", "bad again");
     let other_call = Mutex::new(Some(first.scope.clone()));
     let began = Arc::new(Mutex::new(None));

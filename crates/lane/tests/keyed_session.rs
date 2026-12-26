@@ -1636,7 +1636,12 @@ fn a_build_that_waits_for_room_keeps_its_claim_and_its_tree_when_another_call_wa
         .into_iter()
         .map(|(event, _)| event)
         .collect();
-    assert_eq!(events, ["claim", "publish"]);
+    assert_eq!(
+        events,
+        ["claim", "publish", "claim"],
+        "the first build is claimed once, and the other is claimed and not started"
+    );
+    assert_eq!(starts_of(&harness, MAKE_OTHER).len(), 0);
     let later = run(
         &harness,
         &session,

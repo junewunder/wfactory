@@ -115,6 +115,8 @@ pub struct CopyAsk<'a> {
     pub wait: SignedDuration,
 }
 
+type StillWanted<'a> = &'a dyn Fn(&Store) -> Result<(), Error>;
+
 #[derive(Debug)]
 pub(crate) enum CopyStart {
     Started(Box<Job>),
@@ -456,7 +458,7 @@ impl CopiedFor {
         runner: &mut CheckRunner<'_>,
         tree: PathBuf,
         (called, run): (&str, &Run),
-        (budget, still_wanted): (Budget, &dyn Fn(&Store) -> Result<(), Error>),
+        (budget, still_wanted): (Budget, StillWanted<'_>),
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         unless_begun_meanwhile(|| {
             self.begin_numbered(runner, &tree, (called, run), (budget, still_wanted))
@@ -468,7 +470,7 @@ impl CopiedFor {
         runner: &mut CheckRunner<'_>,
         tree: &Path,
         (called, run): (&str, &Run),
-        (budget, still_wanted): (Budget, &dyn Fn(&Store) -> Result<(), Error>),
+        (budget, still_wanted): (Budget, StillWanted<'_>),
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         match self {
             CopiedFor::Owner(owner) => {
@@ -709,7 +711,7 @@ impl CopiedFor {
         runner: &mut CheckRunner<'_>,
         (held, of): (&HeldCopy, CopyOf<'_>),
         run: &Run,
-        within: (Budget, &dyn Fn(&Store) -> Result<(), Error>),
+        within: (Budget, StillWanted<'_>),
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         self.write_copy(held, of)?;
         let tree = held.copy.tree();

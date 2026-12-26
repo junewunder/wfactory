@@ -9,7 +9,6 @@ use store::Store;
 use tracker::UnitId;
 
 use crate::check::{Judged, output_tail, verdict_of};
-
 use crate::command::{HowItRan, Ran, Run};
 use crate::how_it_goes::{HowItGoes, earlier_as_a_sentence};
 use crate::own_jobs::OwnJob;

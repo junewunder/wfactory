@@ -2959,10 +2959,10 @@ fn a_call_to_job_is_answered_while_an_owners_submit_waits_for_its_units_program(
     let (factory, id) = Factory::with_notes_to_write();
     let checkout = factory.session_checkout("session");
     let mut mcp = mcp_in(&checkout, Some(SESSION));
+    let job = job_started(&mcp.answered("start_job", json!({"name": "count_notes"})));
+    mcp.answered("job", json!({"id": job, "wait_seconds": 60}));
     let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
     let tree = work_tree_asked(&asked);
-    let job = job_started(&mcp.answered("start_job", json!({"name": "count_note_lines"})));
-    mcp.answered("job", json!({"id": job, "wait_seconds": 60}));
 
     let pipe = factory.root.join(".wf").join("read-by-the-check");
     std::fs::write(&pipe, "").unwrap();
@@ -2985,7 +2985,7 @@ fn a_call_to_job_is_answered_while_an_owners_submit_waits_for_its_units_program(
         .unwrap_or_else(|why| panic!("{why}"));
 
     let looked = mcp.answered("job", json!({"id": job, "wait_seconds": 0}));
-    assert!(looked.contains("count_note_lines"), "{looked}");
+    assert!(looked.contains("count_notes"), "{looked}");
 
     check.write_all(b"done\n").unwrap();
     drop(check);
