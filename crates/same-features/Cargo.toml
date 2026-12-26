@@ -23,7 +23,7 @@ proc-macro2 = { workspace = true, features = ["default"] }
 regex.workspace = true
 regex-automata = { version = "0.4", features = ["default"] }
 rusqlite = { workspace = true, features = ["hooks"] }
-rustix = { workspace = true, features = ["event", "pipe", "process", "system"] }
+rustix = { workspace = true, features = ["event", "pipe", "process", "pty", "system"] }
 serde = { workspace = true, features = ["alloc"] }
 serde_core = { version = "1", features = ["alloc", "result"] }
 strum.workspace = true

@@ -466,6 +466,20 @@ pub enum Error {
         "no review has the id {review}: submit with the command or tool the review's prompt names"
     )]
     NoSuchReview { review: i64 },
+    #[error(
+        "this session has no request {request} for a person to run a command: use the number the answer to the request gave"
+    )]
+    NoSuchPersonCommand { request: i64 },
+    #[error(
+        "nothing changed, since a request runs at most once and request {request} is past that: {stands}"
+    )]
+    PersonCommandStands { request: i64, stands: String },
+    #[error("a person is asked with a command and a reason, and the {what} is blank")]
+    PersonCommandLacks { what: &'static str },
+    #[error(
+        "the {what} holds {hidden}, which a terminal does not show as it is, and a person must see all they say yes to: leave it out, and put a command of several lines in a script"
+    )]
+    PersonCannotSee { what: &'static str, hidden: String },
     #[error("the review {review} is over ({state}), so nothing was recorded: stop now")]
     ReviewIsOver { review: i64, state: &'static str },
     #[error(

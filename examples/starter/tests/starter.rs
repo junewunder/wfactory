@@ -208,6 +208,7 @@ fn an_owners_session_is_told_the_rule_and_offered_one_tool_and_one_job_but_no_ta
             "start_job",
             "job",
             "where_work_stands",
+            "run_by_person",
             "github_read"
         ]
     );

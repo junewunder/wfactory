@@ -133,6 +133,7 @@ impl FactoryCommand {
             | FactoryCommand::RunCheck(_)
             | FactoryCommand::Saw(_)
             | FactoryCommand::SettleFinding(_)
+            | FactoryCommand::RunByPerson { .. }
             | FactoryCommand::AttachPicture(_)
             | FactoryCommand::NewTestsInACopy { .. }
             | FactoryCommand::SubmitReview(_)

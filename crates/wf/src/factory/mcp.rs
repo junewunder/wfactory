@@ -900,15 +900,21 @@ impl Factory {
             None => std::env::current_dir().context("cannot read the current directory")?,
         };
         let started_as = std::env::args_os().next().map(std::path::PathBuf::from);
-        let command = match (&started_as, &install) {
-            (Some(started_as), Some(install))
-                if strangers.is_none() && crate::run_image::holds(state_dir, started_as) =>
+        let command_of = |program: Option<std::path::PathBuf>| match (program, &install) {
+            (Some(program), Some(install))
+                if strangers.is_none() && crate::run_image::holds(state_dir, &program) =>
             {
                 install.cargo_run()
             }
-            (Some(started_as), _) => lane::shell_join(&[started_as.to_string_lossy().into_owned()]),
+            (Some(program), _) => lane::shell_join(&[program.to_string_lossy().into_owned()]),
             (None, _) => self.name.clone(),
         };
+        let command_from_any_folder = command_of(
+            started_as
+                .clone()
+                .map(crate::person_command::program_from_any_folder),
+        );
+        let command = command_of(started_as);
         let other_code = match strangers {
             Some(holds) => Some(crate::install::withheld_from_a_session(&holds)),
             None => install
@@ -989,6 +995,7 @@ impl Factory {
             session_lock,
             opened,
             hands_over_to,
+            command_from_any_folder,
         })
     }
 

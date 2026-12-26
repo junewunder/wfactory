@@ -377,6 +377,13 @@ impl Factory {
                     crate::review_findings::settle(args, state_dir, clock(), out)
                 },
             ),
+            FactoryCommand::RunByPerson { request } => crate::run(
+                &cli.global,
+                lane::RUN_BY_PERSON_COMMAND,
+                |state_dir, clock, _| {
+                    crate::person_command::run_by_person(state_dir, *request, clock)
+                },
+            ),
             FactoryCommand::AttachPicture(args) => crate::run(
                 &cli.global,
                 lane::ATTACH_PICTURE_COMMAND,

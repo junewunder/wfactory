@@ -84,6 +84,7 @@ Everything it promises nothing about is the factory's own Rust.
   wf stops no factory on another machine, and two that go on from one backup work the same units.
 - Text on GitHub reaches a session only from the accounts `Gh::words_from` names, by default everyone.
   That does not cover a `gh` that a session runs in its shell.
+- A command a session hands to a person runs at most once, after a yes in that person's terminal, and wf keeps nothing it read or printed.
 - Every state change is logged by the one function that makes it, and so is every tool call of a lane's session.
   Known passwords and tokens are left out, but the log is still not fit to share.
 - A cache entry is what one writer committed under a key wf hashed from the inputs the factory declared, and it never changes.

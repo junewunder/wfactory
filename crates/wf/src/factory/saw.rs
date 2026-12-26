@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use jiff::Timestamp;
-use lane::{AnswerByEye, NeededByEye, SAW_COMMAND, SETTLE_FINDING};
+use lane::{AnswerByEye, NeededByEye, RUN_BY_PERSON_COMMAND, SAW_COMMAND, SETTLE_FINDING};
 use serde::Serialize;
 
 use super::Factory;
@@ -24,7 +24,7 @@ impl Render for Kept {
     }
 }
 
-const FOR_A_PERSON: [(&str, &str); 2] = [
+const FOR_A_PERSON: &[(&str, &str)] = &[
     (
         SAW_COMMAND,
         "A session cannot answer this check. It can tell the person what to look at, and the person answers in a terminal of their own",
@@ -32,6 +32,10 @@ const FOR_A_PERSON: [(&str, &str); 2] = [
     (
         SETTLE_FINDING,
         "A session cannot settle a finding. It can say with its tool review_findings that it fixed or disputes one, and a later review settles it, or a person in a terminal of their own",
+    ),
+    (
+        RUN_BY_PERSON_COMMAND,
+        "Nothing ran either. A session cannot run what it asked a person to run. It can show the person this command, and they run it in a terminal of their own",
     ),
 ];
 

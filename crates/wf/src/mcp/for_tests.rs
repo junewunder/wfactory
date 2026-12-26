@@ -93,6 +93,7 @@ pub(crate) fn owner_session(takes: bool) -> Served {
         session_lock: None,
         opened: None,
         hands_over_to: takes.then(|| Repo::new("/repo")),
+        command_from_any_folder: String::from("f"),
     }))
 }
 

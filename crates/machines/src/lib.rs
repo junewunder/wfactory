@@ -153,6 +153,7 @@ machines! {
     pub mod wanted_call;
     pub mod message;
     pub mod question;
+    pub mod person_command;
 }
 
 #[cfg(test)]

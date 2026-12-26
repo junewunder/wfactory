@@ -118,6 +118,7 @@ mod own_jobs;
 mod owner;
 mod owner_calls;
 mod owner_check;
+mod person_command;
 mod persons_trees;
 mod picture_links;
 mod pictures;
@@ -410,6 +411,11 @@ pub use crate::owner_check::{
     ALL_NEEDED, AllNeededAsk, AllNeededRun, Became, ChangedFiles, CheckTarget, EarlierRun, HoldsBy,
     NeededWait, OwnerCheckAnswer, OwnerCheckRun, OwnerChecks, RunNotCounted, RunOnEarlierFiles,
     RunToHear,
+};
+pub use crate::person_command::{
+    A_PERSON_ANSWERS_WITHIN, PersonCommand, PersonCommandEnd, PersonCommandStands,
+    RUN_BY_PERSON_COMMAND, RUN_BY_PERSON_TOOL, person_command, person_command_ended,
+    person_said_no, person_said_yes,
 };
 pub use crate::persons_trees::{MadeTree, NewTree, PersonsTrees, Prepared, TreeRefused};
 pub use crate::pictures::{

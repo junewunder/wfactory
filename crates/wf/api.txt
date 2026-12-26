@@ -1279,6 +1279,7 @@ field lane::error::Error::NoSuchCheckByEye::names: String
 field lane::error::Error::NoSuchFinding::number: i64
 field lane::error::Error::NoSuchPackage::name: String
 field lane::error::Error::NoSuchPackage::names: String
+field lane::error::Error::NoSuchPersonCommand::request: i64
 field lane::error::Error::NoSuchReview::review: i64
 field lane::error::Error::NotAChangedFile::number: u64
 field lane::error::Error::NotAChangedFile::path: String
@@ -1310,6 +1311,11 @@ field lane::error::Error::NotThisStepsOutcome::step: &'static str
 field lane::error::Error::OwnersCheckoutOnTheUnitsBranch::branch: String
 field lane::error::Error::OwnersCheckoutOnTheUnitsBranch::checkout: std::path::PathBuf
 field lane::error::Error::OwnersCheckoutOnTheUnitsBranch::unit: UnitId
+field lane::error::Error::PersonCannotSee::hidden: String
+field lane::error::Error::PersonCannotSee::what: &'static str
+field lane::error::Error::PersonCommandLacks::what: &'static str
+field lane::error::Error::PersonCommandStands::request: i64
+field lane::error::Error::PersonCommandStands::stands: String
 field lane::error::Error::PortHeld::env: String
 field lane::error::Error::PortHeld::holder: os::listening::PortHolder
 field lane::error::Error::PortHeld::port: u16
@@ -7251,6 +7257,7 @@ variant lane::error::Error::NoSharedScope {}
 variant lane::error::Error::NoSuchCheckByEye {}
 variant lane::error::Error::NoSuchFinding {}
 variant lane::error::Error::NoSuchPackage {}
+variant lane::error::Error::NoSuchPersonCommand {}
 variant lane::error::Error::NoSuchReview {}
 variant lane::error::Error::NotAChangedFile {}
 variant lane::error::Error::NotADevServer {}
@@ -7270,6 +7277,9 @@ variant lane::error::Error::NothingSaidOfWhatItShows
 variant lane::error::Error::NothingSaidOfWhatWasSeen
 variant lane::error::Error::OwnersCheckoutOnTheUnitsBranch {}
 variant lane::error::Error::PassLeavesAFindingOpen
+variant lane::error::Error::PersonCannotSee {}
+variant lane::error::Error::PersonCommandLacks {}
+variant lane::error::Error::PersonCommandStands {}
 variant lane::error::Error::PortHeld {}
 variant lane::error::Error::PortsUnread {}
 variant lane::error::Error::PrepareFailed {}
