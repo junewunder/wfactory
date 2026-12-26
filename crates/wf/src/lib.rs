@@ -57,6 +57,7 @@ pub mod report;
 mod restore;
 mod review_findings;
 mod room;
+mod room_waits;
 mod run_copy;
 mod run_image;
 mod said_once;

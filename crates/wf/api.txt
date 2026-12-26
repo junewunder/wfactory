@@ -2866,6 +2866,7 @@ fn Resolver::writes_again(impl Into<String>, impl Into<String>, impl Into<String
 fn Reviewed::name(&self) -> &'static str, in impl Reviewed
 fn Revision::names_this_program(self), in impl Revision
 fn Revision::of_wf(&'static str) -> Revision, in impl Revision, const
+fn Run::with_args(&self, &[String]) -> Run, in impl Run
 fn RunCheck::judged_by_tests_ran(&self, Judged, &std::path::Path) -> Result<(Judged, lane::tests_ran::TestsRan), lane::error::Error>, in impl RunCheck
 fn RunCheck::posts_status(&str, &str, &str) -> RunCheck, in impl RunCheck
 fn RunCopy::holds(&self, &std::path::Path, &str) -> Holds, in impl RunCopy
@@ -7013,6 +7014,7 @@ variant lane::error::Error::StepFromAnotherBuild {}
 variant lane::error::Error::StillRunning {}
 variant lane::error::Error::Store()
 variant lane::error::Error::SubmittedAlready {}
+variant lane::error::Error::SubmittedMeanwhile
 variant lane::error::Error::SuspendedWithoutWaiting {}
 variant lane::error::Error::Tool()
 variant lane::error::Error::Tracker()

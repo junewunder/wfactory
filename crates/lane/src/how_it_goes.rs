@@ -34,6 +34,17 @@ pub(crate) struct LastLook {
     used: Duration,
 }
 
+impl Unanswered {
+    pub fn keep_later_looks_of(&mut self, elsewhere: &Unanswered) {
+        for (job, look) in &elsewhere.looks {
+            let is_later = self.looks.get(job).is_none_or(|kept| kept.at < look.at);
+            if is_later {
+                self.looks.insert(*job, *look);
+            }
+        }
+    }
+}
+
 impl HowItGoes {
     pub(crate) fn look(
         runner: &mut CheckRunner<'_>,

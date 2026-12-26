@@ -19,7 +19,10 @@ use crate::left_to_ci::LeftToCi;
 use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job, why_never_started};
-use crate::tools::{Budget, CheckRunner, SESSION_ACTOR, Unanswered, past_its_limit};
+use crate::tools::{
+    Budget, CheckRunner, Patience, RoomWithin, SESSION_ACTOR, StartsLater, Unanswered,
+    past_its_limit,
+};
 use crate::tree_asked::tree_mark;
 use crate::{Error, JOBS_DIR};
 
@@ -327,6 +330,30 @@ impl OwnerScope {
         wait_for_room: SignedDuration,
         unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
+        let within = RoomWithin::TheCall(wait_for_room);
+        self.start_with_room(runner, name, more_args, within, unanswered)
+    }
+
+    pub fn start_job_later(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        name: &str,
+        more_args: &[String],
+        later: &StartsLater<'_>,
+        unanswered: &mut Unanswered,
+    ) -> Result<JobStart, Error> {
+        let within = RoomWithin::TheJobsLimit(later);
+        self.start_with_room(runner, name, more_args, within, unanswered)
+    }
+
+    fn start_with_room(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        name: &str,
+        more_args: &[String],
+        within: RoomWithin<'_>,
+        unanswered: &mut Unanswered,
+    ) -> Result<JobStart, Error> {
         let Some((offered, run)) = self
             .may_start
             .iter()
@@ -347,8 +374,9 @@ impl OwnerScope {
             let job = jobs::load_job(runner.store.sql()?, job)?;
             return JobStart::of_running(runner, run.name, &job, unanswered);
         }
-        let budget = Budget::start(runner.clock, wait_for_room);
-        let launched = self.begin(runner, (offered, name), &run, earlier.last_run + 1, budget)?;
+        let nth = within.numbered_after(earlier.last_run);
+        let patience = within.patience(runner.clock, &run);
+        let launched = self.begin(runner, (offered, name), &run, nth, patience)?;
         JobStart::of_launch(runner, run.name, launched)
     }
 
@@ -392,49 +420,49 @@ impl OwnerScope {
         Ok(earlier)
     }
 
-    pub(crate) fn begin(
+    pub(crate) fn begin<'p>(
         &self,
         runner: &mut CheckRunner<'_>,
         (offered, called): (usize, &str),
         run: &Run,
         nth: u32,
-        budget: Budget,
+        patience: impl Into<Patience<'p>>,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         self.begin_in(
             runner,
             &self.checkout,
             (offered, nth),
             (called, run),
-            budget,
+            patience,
         )
     }
 
-    pub(crate) fn begin_in(
+    pub(crate) fn begin_in<'p>(
         &self,
         runner: &mut CheckRunner<'_>,
         dir: &Path,
         (offered, nth): (usize, u32),
         (called, run): (&str, &Run),
-        budget: Budget,
+        patience: impl Into<Patience<'p>>,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let launched = self.begin_once(
             runner,
             dir,
             (offered, nth),
             (called, run),
-            (budget, |_: &mut CheckRunner<'_>| Ok(())),
+            (patience, |_: &mut CheckRunner<'_>| Ok(())),
         )?;
         Ok(launched.map(|(job, ())| job))
     }
 
-    pub(crate) fn begin_once<Held>(
+    pub(crate) fn begin_once<'p, Held>(
         &self,
         runner: &mut CheckRunner<'_>,
         dir: &Path,
         (offered, nth): (usize, u32),
         (called, run): (&str, &Run),
-        (budget, ready): (
-            Budget,
+        (patience, ready): (
+            impl Into<Patience<'p>>,
             impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
         ),
     ) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
@@ -447,7 +475,7 @@ impl OwnerScope {
             run: nth,
             limit_ms: limit_in_ms(run),
         };
-        self.begin_tagged(runner, dir, &tag, (called, run), (budget, ready))
+        self.begin_tagged(runner, dir, &tag, (called, run), (patience, ready))
     }
 
     pub(crate) fn begin_fix(
@@ -477,18 +505,18 @@ impl OwnerScope {
         Ok(launched.map(|(job, ())| job))
     }
 
-    fn begin_tagged<Held>(
+    fn begin_tagged<'p, Held>(
         &self,
         runner: &mut CheckRunner<'_>,
         dir: &Path,
         tag: &OwnerJobTag,
         (called, run): (&str, &Run),
-        (budget, ready): (
-            Budget,
+        (patience, ready): (
+            impl Into<Patience<'p>>,
             impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
         ),
     ) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
-        let launched = launch(runner, dir, run, tag.to_string(), (budget, ready))?;
+        let launched = launch(runner, dir, run, tag.to_string(), (patience, ready))?;
         if let Ok((job, _)) = &launched
             && why_never_started(job).is_none()
         {
@@ -767,13 +795,13 @@ fn log_stopped_left(server: &str, job: JobId) {
     );
 }
 
-fn launch<Held>(
+fn launch<'p, Held>(
     runner: &mut CheckRunner<'_>,
     dir: &Path,
     run: &Run,
     tag: String,
-    (budget, ready): (
-        Budget,
+    (patience, ready): (
+        impl Into<Patience<'p>>,
         impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
     ),
 ) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
@@ -802,7 +830,7 @@ fn launch<Held>(
         time_limit: Some(run.time_limit),
         tag: Some(tag),
     };
-    runner.launch_holding(&request, budget, ready)
+    runner.launch_holding(&request, patience, ready)
 }
 
 #[cfg(test)]

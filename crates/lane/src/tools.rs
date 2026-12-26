@@ -263,23 +263,25 @@ impl CheckRunner<'_> {
         Jobs::new(self.store, self.os).with_policy(policy)
     }
 
-    pub(crate) fn launch_within(
+    pub(crate) fn launch_within<'p>(
         &mut self,
         request: &Request,
-        budget: Budget,
+        patience: impl Into<Patience<'p>>,
         still_wanted: impl Fn(&Store) -> Result<(), Error>,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
-        let launched = self.launch_holding(request, budget, |runner| still_wanted(runner.store))?;
+        let launched =
+            self.launch_holding(request, patience, |runner| still_wanted(runner.store))?;
         Ok(launched.map(|(job, ())| job))
     }
 
-    pub(crate) fn launch_holding<Held>(
+    pub(crate) fn launch_holding<'p, Held>(
         &mut self,
         request: &Request,
-        budget: Budget,
+        patience: impl Into<Patience<'p>>,
         mut ready: impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
     ) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
-        if budget.of.is_zero() {
+        let Patience { budget, later } = patience.into();
+        if budget.of.is_zero() && later.is_none() {
             let held = ready(self)?;
             let now = self.clock.now();
             return match self.admitting().launch(request, SESSION_ACTOR, now) {
@@ -290,7 +292,10 @@ impl CheckRunner<'_> {
                 Err(other) => Err(other.into()),
             };
         }
-        let mut wait = WaitForRoom::new();
+        let mut wait = match later {
+            Some(later) => WaitForRoom::unless(later.withdrawn),
+            None => WaitForRoom::new(),
+        };
         loop {
             let held = match ready(self) {
                 Ok(held) => held,
@@ -315,12 +320,16 @@ impl CheckRunner<'_> {
                         return Ok(Err(no_room));
                     }
                     drop(held);
+                    if let Some(later) = later {
+                        (later.hears_no_room)(&no_room);
+                    }
                     let left = budget.left(self.clock);
                     if left.is_zero() {
-                        wait.leave_until_its_caller_asks_again(
-                            &no_room_within(budget.of),
-                            self.clock.now(),
-                        );
+                        let (why, now) = (no_room_within(budget.of), self.clock.now());
+                        match later {
+                            Some(_) => wait.leave(&why, now),
+                            None => wait.leave_until_its_caller_asks_again(&why, now),
+                        }
                         return Ok(Err(no_room));
                     }
                     let poll = wait.asks_again_in(self.room_poll.min(MAX_ROOM_POLL));
@@ -349,6 +358,57 @@ pub struct Unanswered {
 pub(crate) struct Budget {
     spent: Stopwatch,
     of: SignedDuration,
+}
+
+#[derive(Clone, Copy)]
+pub struct StartsLater<'p> {
+    pub asked_at: Timestamp,
+    pub numbered_after: &'p dyn Fn(u32) -> u32,
+    pub hears_no_room: &'p dyn Fn(&NoRoom),
+    pub withdrawn: &'p dyn Fn() -> Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Patience<'p> {
+    budget: Budget,
+    later: Option<&'p StartsLater<'p>>,
+}
+
+impl From<Budget> for Patience<'_> {
+    fn from(budget: Budget) -> Self {
+        Patience {
+            budget,
+            later: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RoomWithin<'p> {
+    TheCall(SignedDuration),
+    TheJobsLimit(&'p StartsLater<'p>),
+}
+
+impl<'p> RoomWithin<'p> {
+    pub(crate) fn numbered_after(&self, last_run: u32) -> u32 {
+        match self {
+            RoomWithin::TheCall(_) => last_run + 1,
+            RoomWithin::TheJobsLimit(later) => (later.numbered_after)(last_run),
+        }
+    }
+
+    pub(crate) fn patience(&self, clock: &dyn Clock, run: &Run) -> Patience<'p> {
+        match self {
+            RoomWithin::TheCall(within) => Budget::start(clock, *within).into(),
+            RoomWithin::TheJobsLimit(later) => Patience {
+                budget: Budget {
+                    spent: Stopwatch::since(clock, later.asked_at),
+                    of: run.time_limit,
+                },
+                later: Some(later),
+            },
+        }
+    }
 }
 
 impl Budget {
@@ -904,6 +964,19 @@ impl SessionScope {
         Ok(())
     }
 
+    pub(crate) fn still_open_and_not_submitted(&self, store: &Store) -> Result<(), Error> {
+        self.still_open(store)?;
+        let submitted: bool = store.sql()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM submission WHERE effect = ?1)",
+            params![self.effect],
+            |row| row.get(0),
+        )?;
+        match submitted {
+            true => Err(Error::SubmittedMeanwhile),
+            false => Ok(()),
+        }
+    }
+
     fn keyed_place(&self, runner: &CheckRunner<'_>, tag: &CheckRunTag) -> KeyedPlace {
         let holder = self.unit.holder.as_deref().unwrap_or(LANDER_HOLDER);
         KeyedPlace::of(runner.state_dir, &session_place_name(tag), holder)
@@ -959,12 +1032,12 @@ impl SessionScope {
         Ok(Ok(OwnTree { tree, sandbox }))
     }
 
-    pub(crate) fn start_run(
+    pub(crate) fn start_run<'p>(
         &self,
         runner: &mut CheckRunner<'_>,
         run: &Run,
         tag: String,
-        budget: Budget,
+        patience: impl Into<Patience<'p>>,
         run_in: RunIn,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let output_dir = runner.state_dir.join(JOBS_DIR);
@@ -1003,7 +1076,11 @@ impl SessionScope {
             time_limit: Some(run.time_limit),
             tag: Some(tag),
         };
-        runner.launch_within(&request, budget, |store| self.still_open(store))
+        let patience = patience.into();
+        runner.launch_within(&request, patience, |store| match patience.later {
+            Some(_) => self.still_open_and_not_submitted(store),
+            None => self.still_open(store),
+        })
     }
 }
 

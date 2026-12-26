@@ -51,6 +51,7 @@ pub fn store_moved_answer(
     moved: store::Moved,
     left_running: &[&StartedHere],
     reached_by_the_next: bool,
+    waited: &[String],
 ) -> String {
     let mut answer = format!(
         "Nothing was done: this factory moved to a newer wf build while this server ran ({moved}). This server ends now. Make the same call again; the newer wf build answers it."
@@ -70,6 +71,12 @@ pub fn store_moved_answer(
             jobs.join(", ")
         ));
     }
+    if !waited.is_empty() {
+        answer.push_str(&format!(
+            " These jobs waited for room and had not started: {}. The server answering next goes on with their waits. If `job` does not find one there by its name, call start_job for it again.",
+            waited.join(", ")
+        ));
+    }
     answer
 }
 
@@ -84,10 +91,10 @@ impl Server<'_> {
         let Served::Owner(owner) = &self.session else {
             return None;
         };
-        let moves = self.moves.as_mut()?;
         let something_waits = owner.checks.has_one_not_heard_to_its_end()
             || self.unanswered.has_a_check_under_way()
             || !self.copies.is_empty()
+            || self.has_a_job_that_waits_for_room()
             || owner
                 .taking
                 .as_ref()
@@ -95,6 +102,7 @@ impl Server<'_> {
         if something_waits {
             return None;
         }
+        let moves = self.moves.as_mut()?;
         moves.newer(&self.state_dir)
     }
 
@@ -124,6 +132,11 @@ impl Server<'_> {
             ),
             Served::Lane(_) => return lanes_store_moved_answer(moved),
         };
-        store_moved_answer(moved, &left_running, reached_by_the_next)
+        let waited = self
+            .room_waits
+            .as_ref()
+            .map(crate::room_waits::RoomWaits::waiting)
+            .unwrap_or_default();
+        store_moved_answer(moved, &left_running, reached_by_the_next, &waited)
     }
 }

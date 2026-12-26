@@ -26,7 +26,7 @@ pub struct Run {
 }
 
 impl Run {
-    pub(crate) fn with_args(&self, more: &[String]) -> Run {
+    pub fn with_args(&self, more: &[String]) -> Run {
         let mut run = self.clone();
         if !more.is_empty() {
             run.name = format!("{} {}", self.name, shell_join(more));

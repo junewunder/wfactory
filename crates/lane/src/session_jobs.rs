@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{EarlierGoodRuns, Ended, Job, JobId, Jobs, NoRoom};
@@ -14,8 +14,8 @@ use crate::command::{HowItRan, Ran, Run};
 use crate::how_it_goes::{HowItGoes, earlier_as_a_sentence};
 use crate::session::shell_join;
 use crate::tools::{
-    Budget, CheckRunner, RunIn, SESSION_ACTOR, SessionScope, Unanswered, ended_job,
-    live_check_runs, past_its_limit,
+    Budget, CheckRunner, RoomWithin, RunIn, SESSION_ACTOR, SessionScope, StartsLater, Unanswered,
+    ended_job, live_check_runs, past_its_limit,
 };
 use crate::wait::run_ms;
 use crate::what_failed::{
@@ -88,6 +88,12 @@ pub enum JobStart {
     WaitingForRoom {
         name: String,
         no_room: Box<NoRoom>,
+    },
+    StartsLater {
+        name: String,
+        no_room: String,
+        since: Timestamp,
+        time_limit: SignedDuration,
     },
     NotStarted {
         name: String,
@@ -168,6 +174,14 @@ impl JobStart {
             JobStart::WaitingForRoom { name, no_room } => format!(
                 "the job {name} has not started: {no_room}. Make the same start_job call to try again."
             ),
+            JobStart::StartsLater {
+                name,
+                no_room,
+                since,
+                time_limit,
+            } => format!(
+                "the job {name} waits for room since {since:.0}: {no_room}. wf starts it once there is room, with no further call. The wait ends without a start when this session ends, or {time_limit:#} after it began, the job's own time limit. Call `job` with name {name:?} to see how it stands, and with its id once it runs. The same start_job call begins no second wait."
+            ),
             JobStart::NotStarted { name, why } => format!(
                 "the job {name} did not start: {why}. There is no job to follow or wait on. Make the same start_job call to try again."
             ),
@@ -196,14 +210,18 @@ impl JobStart {
                     "{started}. It runs on its own, under its time limit, and is stopped {stop}. {goes} To be woken when the first of this session's running jobs ends, run this command in the background, in place of any earlier one: `{background_wait}`. It says which job ended, how, and which still run: run it again without the ids that ended. After {BACKGROUND_WAIT:#} with none ended it exits 2 and the jobs keep running: run it again. Call `job` with id {job} to see how it is going; do not poll it with sleep in Bash."
                 )
             }
-            JobStart::WaitingForRoom { .. } | JobStart::NotStarted { .. } => self.in_words(),
+            JobStart::WaitingForRoom { .. }
+            | JobStart::StartsLater { .. }
+            | JobStart::NotStarted { .. } => self.in_words(),
         }
     }
 
     pub fn job(&self) -> Option<JobId> {
         match self {
             JobStart::Started { job, .. } => Some(*job),
-            JobStart::WaitingForRoom { .. } | JobStart::NotStarted { .. } => None,
+            JobStart::WaitingForRoom { .. }
+            | JobStart::StartsLater { .. }
+            | JobStart::NotStarted { .. } => None,
         }
     }
 }
@@ -547,6 +565,34 @@ impl SessionScope {
         )
     }
 
+    pub fn latest_started_as(
+        &self,
+        store: &Store,
+        name: &str,
+    ) -> Result<BTreeMap<String, JobId>, Error> {
+        let sql = store.sql()?;
+        let mut on_any_target = BTreeMap::new();
+        for id in started_by_session(sql, self.unit.id, self.attempt, self.effect)? {
+            let job = jobs::load_job(sql, id)?;
+            let offered = job
+                .tag
+                .as_deref()
+                .and_then(SessionJobTag::parse)
+                .and_then(|tag| self.ask.may_start.get(tag.offered));
+            let Some(offered) = offered else {
+                continue;
+            };
+            let run = offered.as_started(&job.spec.command).name;
+            if run == name || offered.name == name {
+                on_any_target.insert(run, id);
+            }
+        }
+        Ok(match on_any_target.remove_entry(name) {
+            Some(exactly) => BTreeMap::from([exactly]),
+            None => on_any_target,
+        })
+    }
+
     pub fn jobs_of_every_prompt(&self, store: &Store) -> Result<String, Error> {
         Ok(job_list(&self.started_at_this_attempt(store)?))
     }
@@ -602,6 +648,42 @@ impl SessionScope {
         wait_for_room: SignedDuration,
         unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
+        let within = RoomWithin::TheCall(wait_for_room);
+        self.start_with_room(runner, name, more_args, within, unanswered)
+    }
+
+    pub fn start_job_later(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        name: &str,
+        more_args: &[String],
+        later: &StartsLater<'_>,
+        unanswered: &mut Unanswered,
+    ) -> Result<JobStart, Error> {
+        let within = RoomWithin::TheJobsLimit(later);
+        let started = self.start_with_room(runner, name, more_args, within, unanswered)?;
+        if let JobStart::Started {
+            job,
+            began: Began::Now { .. },
+            ..
+        } = &started
+            && let Err(over) = self.still_open_and_not_submitted(runner.store)
+        {
+            let now = runner.clock.now();
+            Jobs::new(runner.store, runner.os).stop(*job, SESSION_ACTOR, &over.to_string(), now)?;
+            return Err(over);
+        }
+        Ok(started)
+    }
+
+    fn start_with_room(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        name: &str,
+        more_args: &[String],
+        within: RoomWithin<'_>,
+        unanswered: &mut Unanswered,
+    ) -> Result<JobStart, Error> {
         let Some((offered, run)) = self
             .ask
             .may_start
@@ -646,10 +728,10 @@ impl SessionScope {
             attempt: self.attempt,
             effect: self.effect,
             offered,
-            run: last_run + 1,
+            run: within.numbered_after(last_run),
         };
-        let budget = Budget::start(runner.clock, wait_for_room);
-        let launched = self.start_run(runner, &run, tag.to_string(), budget, RunIn::WorkTree)?;
+        let patience = within.patience(runner.clock, &run);
+        let launched = self.start_run(runner, &run, tag.to_string(), patience, RunIn::WorkTree)?;
         self.log_if_started(name, &launched);
         JobStart::of_launch(runner, run.name, launched)
     }

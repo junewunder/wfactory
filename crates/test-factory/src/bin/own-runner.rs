@@ -13,6 +13,7 @@ const PROCESS_OF_A_JOB_ENV: &str = "WF_TEST_PROCESS_OF_A_JOB";
 const JOBS_ENDED_ENV: &str = "WF_TEST_JOBS_ENDED";
 const SUPERVISES_ENV: &str = "WF_TEST_SUPERVISES_ITS_JOBS";
 const HAS_NO_MANAGER_ENV: &str = "WF_TEST_HAS_NO_MANAGER";
+const ROOM_ONCE_THERE_IS_ENV: &str = "WF_TEST_ROOM_ONCE_THERE_IS";
 const GUARD_THAT_ASKS_THE_RUNNER: &str = "killing";
 const BUILD_FOLDER: &str = "the-build-folder";
 const DEV_SERVER_ENV: &str = "WF_TEST_DEV_SERVER";
@@ -76,6 +77,22 @@ fn go_on_with_what_was_started(runner: &Scripted) {
     }
 }
 
+fn has_memory(runner: &Scripted, bytes: u64) {
+    runner.set_available(os::Memory::Known { bytes });
+}
+
+fn frees_memory_later(runner: &Arc<Scripted>) {
+    let Some(file) = std::env::var_os(ROOM_ONCE_THERE_IS_ENV).map(std::path::PathBuf::from) else {
+        return;
+    };
+    has_memory(runner, 0);
+    let runner = runner.clone();
+    std::thread::spawn(move || {
+        test_services::until("the test to make room", || file.exists());
+        has_memory(&runner, 64 << 30);
+    });
+}
+
 fn works_nothing(_: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::Cant {
         why: String::from("this factory only starts jobs for its tests"),
@@ -94,7 +111,9 @@ fn scripted() -> JobRunner {
                 message: format!("{STARTS_ENV} names no file to write: {error}"),
             })
     });
-    Arc::new(runner)
+    let runner = Arc::new(runner);
+    frees_memory_later(&runner);
+    runner
 }
 
 fn main() -> ExitCode {
@@ -139,6 +158,14 @@ fn main() -> ExitCode {
             time_limit: SignedDuration::from_mins(1),
             memory_max: None,
             memory_needed: None,
+            slots: Vec::new(),
+        })
+        .owner_job(Run {
+            name: String::from("heavy"),
+            command: vec![String::from("asked-while-there-was-no-room")],
+            time_limit: SignedDuration::from_mins(30),
+            memory_max: None,
+            memory_needed: Some(1 << 30),
             slots: Vec::new(),
         })
         .main(wf::revision!())
