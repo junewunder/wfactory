@@ -2,8 +2,8 @@ use lane::Trusted;
 use serde::Serialize;
 
 use crate::reading::{Account, Check, Read, Review, Thread};
+use crate::text::one_line;
 
-const LONGEST_QUOTE: usize = 160;
 const SOMEONE: &str = "someone";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -165,20 +165,6 @@ fn went(check: &Check) -> Went {
             ("COMPLETED", ended) => Went::NeedsAPerson(format!("failed ({})", in_words(ended))),
             (runs, _) => Went::StillRuns(in_words(runs)),
         },
-    }
-}
-
-fn one_line(text: &str) -> String {
-    let shown: String = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect();
-    match shown.char_indices().nth(LONGEST_QUOTE) {
-        Some((end, _)) => format!("{}…", &shown[..end]),
-        None => shown,
     }
 }
 

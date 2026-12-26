@@ -1226,6 +1226,7 @@ dependencies = [
  "clap",
  "lane",
  "os",
+ "pulldown-cmark",
  "same-features",
  "serde",
  "serde_json",
