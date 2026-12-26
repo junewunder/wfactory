@@ -16,8 +16,10 @@ use super::acts::{
     Act, Does, Left, acts_in, branch_named, folder_of, left_by, opens_a_pull_request,
     switches_branch, what_ran,
 };
+use super::lines::{Lines, patch_told_in};
 use crate::codex;
 use crate::event::{Event, What};
+use crate::line::was_written_by_the_app;
 use crate::read::read_seeing_each_line;
 use crate::search::{may_commit, told_with_their_branches};
 use crate::sessions::Written;
@@ -33,6 +35,8 @@ pub struct Edit {
     pub at: Timestamp,
     pub file: String,
     pub branch: Option<String>,
+    pub lines: Lines,
+    pub is_copied_from_another_session: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +56,8 @@ pub struct Worked {
     pub made: Vec<Made>,
     pub named: BTreeSet<u64>,
     pub opened: BTreeSet<u64>,
+    pub interruptions: u64,
+    pub refusals_with_a_reason: u64,
 }
 
 pub struct Checkouts {
@@ -74,6 +80,7 @@ struct Writing {
     top: PathBuf,
     branch: Option<String>,
     follows_a_switch: bool,
+    lines: Lines,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,11 +206,13 @@ struct Reader<'a> {
     said_to_be_on: Option<(PathBuf, String)>,
     on: HashMap<PathBuf, Option<String>>,
     pending: HashMap<String, Pending>,
+    patch: Option<Lines>,
     found: Worked,
 }
 
 impl Reader<'_> {
     fn see(&mut self, line: &[u8]) {
+        self.patch = patch_told_in(line);
         let is_one = line
             .windows(PULL_REQUEST_LINE.len())
             .take(64)
@@ -237,7 +246,11 @@ impl Reader<'_> {
         if let Some(said) = event.folder.clone().zip(event.branch) {
             self.said_to_be_on = Some(said);
         }
+        let is_copied = event.is_copied_from_another_session;
         match event.what {
+            What::Interruption if !event.by_subagent && !is_copied => {
+                self.found.interruptions += 1;
+            }
             What::Call {
                 id: Some(id),
                 tool,
@@ -258,11 +271,21 @@ impl Reader<'_> {
                 call: Some(call),
                 failed,
                 refused,
+                refused_by_a_person,
                 said,
                 ..
             } => {
+                let reason = refused_by_a_person.and_then(|refused| refused.reason);
+                if !is_copied && reason.is_some_and(|reason| !was_written_by_the_app(&reason)) {
+                    self.found.refusals_with_a_reason += 1;
+                }
                 if let Some(pending) = self.pending.remove(&call).filter(|_| !refused) {
-                    self.answered(pending, event.at, failed, &said);
+                    let patch = self.patch.take();
+                    let edits_before = self.found.edits.len();
+                    self.answered(pending, event.at, failed, &said, patch);
+                    for edit in &mut self.found.edits[edits_before..] {
+                        edit.is_copied_from_another_session = is_copied;
+                    }
                 }
             }
             _ => {}
@@ -339,6 +362,10 @@ impl Reader<'_> {
                 file: inside.to_string_lossy().into_owned(),
                 branch: self.on.get(&top).cloned().flatten(),
                 follows_a_switch: comes_after_a_switch && acts.iter().any(switches_there),
+                lines: match command {
+                    Some(_) => Lines::Unknown,
+                    None => Lines::asked_for(&call.input, &named),
+                },
                 named,
                 top,
             })
@@ -405,7 +432,15 @@ impl Reader<'_> {
         }
     }
 
-    fn answered(&mut self, mut pending: Pending, at: Timestamp, failed: bool, said: &str) {
+    fn answered(
+        &mut self,
+        mut pending: Pending,
+        at: Timestamp,
+        failed: bool,
+        said: &str,
+        patch: Option<Lines>,
+    ) {
+        let patch = patch.filter(|_| pending.in_the_shell.is_none());
         if pending.may_commit {
             self.told_of_commits(&pending.acts, at, said);
         }
@@ -427,6 +462,8 @@ impl Reader<'_> {
                 at,
                 file: write.file,
                 branch,
+                lines: patch.clone().unwrap_or(write.lines),
+                is_copied_from_another_session: false,
             });
         }
         if failed {
@@ -464,6 +501,7 @@ impl Worked {
             said_to_be_on: None,
             on: HashMap::new(),
             pending: HashMap::new(),
+            patch: None,
             found: Worked {
                 session: written.session.clone(),
                 ..Worked::default()
@@ -501,6 +539,12 @@ impl Worked {
             *at = (*at).min(edit.at);
         }
         first
+    }
+
+    pub fn own_edits(&self) -> impl Iterator<Item = &Edit> {
+        self.edits
+            .iter()
+            .filter(|edit| !edit.is_copied_from_another_session)
     }
 
     pub fn on_branches(&self) -> impl Iterator<Item = (&str, Timestamp)> {

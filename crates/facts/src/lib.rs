@@ -6,6 +6,7 @@ mod check;
 pub mod codex;
 mod event;
 mod facts;
+mod for_the_person;
 mod formats;
 pub mod harness;
 mod kept;

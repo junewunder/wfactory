@@ -404,7 +404,7 @@ impl Content {
                 ..
             } => RefusedByAPerson::in_words(&content.texts().join("\n"))?
                 .reason
-                .filter(|reason| !starts_with_any(reason, &WRITTEN_BY_THE_APP)),
+                .filter(|reason| !was_written_by_the_app(reason)),
             _ => None,
         })
     }
@@ -745,6 +745,10 @@ fn from_a_person(origin: Option<&Origin>) -> bool {
 
 pub(crate) fn was_kept_by_the_app(message: &str) -> bool {
     starts_with_any(message, &KEPT_BY_THE_APP)
+}
+
+pub(crate) fn was_written_by_the_app(reason: &str) -> bool {
+    starts_with_any(reason, &WRITTEN_BY_THE_APP)
 }
 
 fn starts_with_any(text: &str, prefixes: &[&str]) -> bool {

@@ -132,6 +132,14 @@ impl World {
     }
 }
 
+fn kept_facts_in(listed: &Value) -> Value {
+    let mut sessions = listed["sessions"].clone();
+    for facts in sessions.as_array_mut().unwrap() {
+        facts.as_object_mut().unwrap().remove("for_the_person");
+    }
+    sessions
+}
+
 fn facts_of<'l>(listed: &'l Value, session: &str) -> &'l Value {
     let sessions = listed["sessions"].as_array().unwrap();
     sessions
@@ -168,7 +176,10 @@ fn a_second_list_opens_no_transcript_and_one_that_grew_has_the_facts_of_a_fresh_
     }
     let second = world.lists();
     assert_eq!(opened(&second), (0, 2));
-    assert_eq!(second["sessions"], first["sessions"]);
+    assert_eq!(kept_facts_in(&second), kept_facts_in(&first));
+    for facts in second["sessions"].as_array().unwrap() {
+        assert_eq!(facts["for_the_person"]["reason"], "changes_not_read");
+    }
     let words = world.in_words();
     assert!(words.contains("opened 0 of 2 transcripts"), "{words}");
     for session in ["one", "two"] {

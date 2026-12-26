@@ -172,6 +172,7 @@ pub fn link(changes: &[Change], sessions: &[Worked]) -> Vec<Vec<Link>> {
 mod tests {
     use jiff::Timestamp;
 
+    use super::super::lines::Lines;
     use super::super::worked::{Edit, Worked};
     use super::{Change, LinkedBy, Own, link};
 
@@ -190,6 +191,8 @@ mod tests {
                     at: at(hour),
                     file: (*file).to_owned(),
                     branch: branch.map(str::to_owned),
+                    lines: Lines::Unknown,
+                    is_copied_from_another_session: false,
                 })
                 .collect(),
             ..Worked::default()

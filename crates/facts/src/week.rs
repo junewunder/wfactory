@@ -19,7 +19,7 @@ use crate::facts::{Facts, StartedBy};
 use crate::kept::Keeping;
 use crate::sessions::{Listed, Sessions};
 
-const WEEK: SignedDuration = SignedDuration::from_hours(7 * 24);
+pub(crate) const WEEK: SignedDuration = SignedDuration::from_hours(7 * 24);
 const WEEKS_BEFORE: usize = 4;
 pub const MOST_LINES_OF_A_SECTION: usize = 3;
 
