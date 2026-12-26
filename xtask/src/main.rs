@@ -19,6 +19,7 @@ mod job_runner_lint;
 mod ledger;
 mod linux_only_lint;
 mod mac_check;
+mod mac_night;
 mod machine_diagrams;
 mod machine_first;
 mod machine_list;
@@ -72,6 +73,7 @@ const VERBS: &[Verb] = &[
     Verb::new("release-builds", release_builds::run),
     Verb::new("named-tests", test_run::named::run),
     Verb::new("mac-check", mac_check::run),
+    Verb::new("mac-night", mac_night::run),
 ];
 
 const STEPS: &[Step] = &[
