@@ -29,7 +29,6 @@ pub struct AskedAbout<'a> {
     pub tree: &'a str,
     pub needed: &'a NeededChecks,
     pub(crate) files: &'a str,
-    pub(crate) scope: &'a OwnerScope,
     pub(crate) os: &'a dyn Os,
 }
 
@@ -170,7 +169,6 @@ impl OwnerScope {
                 tree: git_tree_of(&files),
                 files: &files,
                 needed: &needed,
-                scope: self,
                 os,
             };
             for part in parts {

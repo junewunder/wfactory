@@ -1,0 +1,393 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use packages::{BothEnds, Files, Package, Reads, Workspace};
+use regex::Regex;
+use tempfile::TempDir;
+
+use crate::check::{Globs, RunCheck};
+use crate::git::Git;
+use crate::needed_checks::OwnerCheck;
+use crate::{DEFAULT_GIT_LIMIT, Error};
+
+pub const PACKAGE_PLACE: &str = "{package}";
+pub const DIRECTORY_PLACE: &str = "{directory}";
+const BEFORE_ITS_PACKAGE: char = ':';
+const BLOB: &str = "blob";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EachPackage {
+    workspace: Workspace,
+    reached_from_outside_by: Option<Vec<String>>,
+}
+
+impl EachPackage {
+    pub fn of_cargo() -> EachPackage {
+        EachPackage::of(Workspace::Cargo)
+    }
+
+    pub fn of_javascript() -> EachPackage {
+        EachPackage::of(Workspace::JavaScript)
+    }
+
+    fn of(workspace: Workspace) -> EachPackage {
+        EachPackage {
+            workspace,
+            reached_from_outside_by: None,
+        }
+    }
+
+    pub fn reached_from_outside_by(
+        self,
+        patterns: impl IntoIterator<Item = impl Into<String>>,
+    ) -> EachPackage {
+        EachPackage {
+            reached_from_outside_by: Some(patterns.into_iter().map(Into::into).collect()),
+            ..self
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ForPackages {
+    pub(crate) workspace: Workspace,
+    from_outside: Option<Globs>,
+}
+
+impl ForPackages {
+    pub(crate) fn of(check: &RunCheck, each: EachPackage) -> Result<ForPackages, Error> {
+        let has_a_place = [PACKAGE_PLACE, DIRECTORY_PLACE]
+            .iter()
+            .any(|place| check.command.iter().any(|word| word.contains(place)));
+        if !has_a_place {
+            return Err(Error::NoPlaceForAPackage {
+                check: check.name.clone(),
+            });
+        }
+        let from_outside = each
+            .reached_from_outside_by
+            .map(|patterns| {
+                Globs::new(patterns, |pattern, why| Error::BadCoveredPattern {
+                    check: check.name.clone(),
+                    pattern,
+                    why,
+                })
+            })
+            .transpose()?;
+        Ok(ForPackages {
+            workspace: each.workspace,
+            from_outside,
+        })
+    }
+
+    pub(crate) fn is_reached_from_outside_by(&self, path: &str) -> bool {
+        self.from_outside
+            .as_ref()
+            .is_none_or(|patterns| patterns.matches(path))
+    }
+}
+
+pub(crate) fn name_with_a_place(check: &RunCheck) -> String {
+    let place = match has_a_place_for_the_name(check) {
+        true => PACKAGE_PLACE,
+        false => DIRECTORY_PLACE,
+    };
+    format!("{}{BEFORE_ITS_PACKAGE}{place}", check.name)
+}
+
+fn has_a_place_for_the_name(check: &RunCheck) -> bool {
+    check
+        .command
+        .iter()
+        .any(|word| word.contains(PACKAGE_PLACE))
+}
+
+pub(crate) fn package_asked_for<'n>(check: &RunCheck, name: &'n str) -> Option<&'n str> {
+    name.strip_prefix(&check.name)?
+        .strip_prefix(BEFORE_ITS_PACKAGE)
+}
+
+fn filled(check: &RunCheck, package: &str, directory: &str) -> RunCheck {
+    let called = match has_a_place_for_the_name(check) {
+        true => package,
+        false => directory,
+    };
+    let fill = |word: &String| {
+        let mut parts = word.split(PACKAGE_PLACE);
+        let first = parts.next().unwrap_or_default();
+        parts.fold(first.replace(DIRECTORY_PLACE, directory), |word, part| {
+            word + package + &part.replace(DIRECTORY_PLACE, directory)
+        })
+    };
+    RunCheck {
+        name: format!("{}{BEFORE_ITS_PACKAGE}{called}", check.name),
+        command: check.command.iter().map(fill).collect(),
+        ..check.clone()
+    }
+}
+
+pub(crate) fn on_package(check: &RunCheck, package: &Package) -> RunCheck {
+    filled(check, &package.name, package.directory())
+}
+
+pub(crate) fn started_as(check: &RunCheck, command: &[String]) -> Option<RunCheck> {
+    let command = command.get(..check.command.len())?;
+    let mut found: [Option<String>; 2] = [None, None];
+    for (word, started) in check.command.iter().zip(command) {
+        for (found, place) in found.iter_mut().zip([PACKAGE_PLACE, DIRECTORY_PLACE]) {
+            if found.is_none() && word.contains(place) {
+                *found = Some(in_its_place(word, place, started)?);
+            }
+        }
+    }
+    let [package, directory] = found.map(Option::unwrap_or_default);
+    Some(filled(check, &package, &directory)).filter(|check| check.command == command)
+}
+
+fn in_its_place(word: &str, place: &str, started: &str) -> Option<String> {
+    let (before, after) = word.split_once(place)?;
+    let any = |text: &str| {
+        regex::escape(text)
+            .replace(&regex::escape(PACKAGE_PLACE), ".+")
+            .replace(&regex::escape(DIRECTORY_PLACE), ".+")
+    };
+    let pattern = format!("(?s)^{}(.+){}$", any(before), any(after));
+    let found = Regex::new(&pattern).ok()?.captures(started)?;
+    Some(found[1].to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CalledFor {
+    pub(crate) offered: usize,
+    pub(crate) check: RunCheck,
+    pub(crate) package: Option<String>,
+    pub(crate) covers: Option<Vec<String>>,
+    pub(crate) by: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PackagesUnread {
+    pub check: String,
+    pub why: String,
+}
+
+impl PackagesUnread {
+    pub fn in_words(&self) -> String {
+        format!(
+            "The packages {} runs for could not be told apart, so it is called for on every one that was found: {}.",
+            self.check,
+            self.why.trim_end_matches('.')
+        )
+    }
+}
+
+pub(crate) struct Calls {
+    pub(crate) checks: Vec<CalledFor>,
+    pub(crate) unread: Vec<PackagesUnread>,
+}
+
+pub(crate) fn calls_of(
+    checks: &[OwnerCheck],
+    checkout: &Path,
+    (from, to): (&str, &str),
+    changed: &[String],
+) -> Result<Calls, Error> {
+    let mut read: BTreeMap<Workspace, BothEnds> = BTreeMap::new();
+    let mut calls = Calls {
+        checks: Vec::new(),
+        unread: Vec::new(),
+    };
+    for (offered, check) in checks.iter().enumerate() {
+        let by = check.called_for_by(changed);
+        if by.is_empty() {
+            continue;
+        }
+        let covers = check.covered_patterns().map(<[String]>::to_vec);
+        let Some(packages) = check.packages() else {
+            calls.checks.push(CalledFor {
+                offered,
+                check: check.run.clone(),
+                package: None,
+                covers,
+                by,
+            });
+            continue;
+        };
+        let workspace = packages.workspace;
+        let ends = match read.entry(workspace) {
+            std::collections::btree_map::Entry::Occupied(ends) => ends.into_mut(),
+            std::collections::btree_map::Entry::Vacant(unread) => {
+                let before = WrittenOut::of_tree(checkout, from, workspace)?;
+                let after = WrittenOut::of_tree(checkout, to, workspace)?;
+                unread.insert(BothEnds::read(workspace, before.files(), after.files()))
+            }
+        };
+        if let Some(why) = ends.unread() {
+            tracing::warn!(
+                name: "check.packages_unread",
+                check = check.run.name,
+                checkout = %checkout.display(),
+                "check.packages_unread"
+            );
+            calls.unread.push(PackagesUnread {
+                check: check.run.name.clone(),
+                why: why.to_owned(),
+            });
+        }
+        let reached = ends.reached_by(&by, |path| packages.is_reached_from_outside_by(path));
+        calls
+            .checks
+            .extend(reached.into_iter().map(|reached| CalledFor {
+                offered,
+                check: on_package(&check.run, reached.package),
+                package: Some(reached.package.name.clone()),
+                covers: covers.clone(),
+                by: reached.by,
+            }));
+    }
+    Ok(calls)
+}
+
+pub(crate) fn packages_in(
+    workspace: Workspace,
+    checkout: &Path,
+    tree: &str,
+) -> Result<Vec<Package>, Error> {
+    let written = WrittenOut::of_tree(checkout, tree, workspace)?;
+    Ok(workspace.packages_or_every_manifests(written.files()))
+}
+
+struct WrittenOut {
+    dir: TempDir,
+    paths: Vec<String>,
+}
+
+impl WrittenOut {
+    fn files(&self) -> Files<'_> {
+        Files {
+            root: self.dir.path(),
+            paths: &self.paths,
+        }
+    }
+
+    fn of_tree(checkout: &Path, tree: &str, workspace: Workspace) -> Result<WrittenOut, Error> {
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+        let listed = git.bytes(
+            checkout,
+            &["ls-tree", "-r", "-z", "--full-tree", tree],
+            None,
+        )?;
+        let mut with_text = Vec::new();
+        let mut paths = Vec::new();
+        let mut files = Vec::new();
+        for (id, path) in listed.split(|byte| *byte == 0).filter_map(blob_in) {
+            match workspace.reads(&path) {
+                Reads::Nothing => continue,
+                Reads::ThatItIsThere => files.push((path.clone(), Vec::new())),
+                Reads::ItsText => with_text.push((id, path.clone())),
+            }
+            paths.push(path);
+        }
+        let mut asked = String::new();
+        for (id, _) in &with_text {
+            asked.push_str(id);
+            asked.push('\n');
+        }
+        let texts = git.bytes(checkout, &["cat-file", "--batch"], Some(asked.as_bytes()))?;
+        let mut rest = texts.as_slice();
+        for (_, path) in with_text {
+            let (text, after) = next_blob(rest).ok_or_else(|| Error::Io {
+                what: "read from git",
+                path: path.clone().into(),
+                source: std::io::Error::other("git cat-file answered with no such file"),
+            })?;
+            files.push((path, text.to_vec()));
+            rest = after;
+        }
+        let dir = tempfile::tempdir().map_err(io("make a folder in", &std::env::temp_dir()))?;
+        for (path, text) in files {
+            let path = dir.path().join(path);
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder).map_err(io("create", folder))?;
+            }
+            std::fs::write(&path, text).map_err(io("write", &path))?;
+        }
+        Ok(WrittenOut { dir, paths })
+    }
+}
+
+fn io(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error {
+    move |source| Error::Io {
+        what,
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+fn blob_in(line: &[u8]) -> Option<(String, String)> {
+    let line = String::from_utf8_lossy(line);
+    let (entry, path) = line.split_once('\t')?;
+    let mut fields = entry.split(' ').skip(1);
+    (fields.next()? == BLOB).then_some(())?;
+    Some((fields.next()?.to_owned(), path.to_owned()))
+}
+
+fn next_blob(answer: &[u8]) -> Option<(&[u8], &[u8])> {
+    let ends = answer.iter().position(|byte| *byte == b'\n')?;
+    let head = std::str::from_utf8(&answer[..ends]).ok()?;
+    let size: usize = head.rsplit_once(' ')?.1.parse().ok()?;
+    let text = answer.get(ends + 1..)?;
+    Some((text.get(..size)?, text.get(size + 1..)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+
+    use super::{filled, in_its_place, started_as};
+    use crate::check::RunCheck;
+
+    fn check(command: &[&str]) -> RunCheck {
+        RunCheck {
+            name: String::from("test"),
+            command: command.iter().map(|word| (*word).to_owned()).collect(),
+            time_limit: SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            keyed: None,
+            red_at_base: None,
+        }
+    }
+
+    #[test]
+    fn the_check_of_a_package_is_known_again_by_the_command_it_was_started_with() {
+        for (command, name) in [
+            (vec!["cargo", "test", "-p", "{package}"], "test:@s/a"),
+            (
+                vec!["npm", "test", "--prefix={directory}"],
+                "test:packages/a",
+            ),
+            (
+                vec!["sh", "-c", "cd {directory} && test {package} {package}"],
+                "test:@s/a",
+            ),
+        ] {
+            let check = check(&command);
+            let of_a = filled(&check, "@s/a", "packages/a");
+            assert_eq!(of_a.name, name);
+            assert_eq!(started_as(&check, &of_a.command).as_ref(), Some(&of_a));
+            let with_a_target = [of_a.command.clone(), vec![String::from("--lib")]].concat();
+            assert_eq!(started_as(&check, &with_a_target), Some(of_a));
+            assert_eq!(started_as(&check, &[String::from("make")]), None);
+        }
+        assert_eq!(in_its_place("-p{package}", "{package}", "-q"), None);
+    }
+
+    #[test]
+    fn a_package_named_as_a_place_is_put_in_as_it_is() {
+        let check = check(&["{package}", "{directory}"]);
+        let odd = filled(&check, "{directory}", "a");
+        assert_eq!(odd.command, ["{directory}", "a"]);
+    }
+}

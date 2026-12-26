@@ -184,11 +184,15 @@ impl OwnerScope {
         }
     }
 
-    fn offers(&self) -> Vec<Run> {
+    fn offers_as_started(&self, command: &[String]) -> Vec<Run> {
+        let checks = self
+            .may_run
+            .iter()
+            .map(|check| check.run_started_as(command));
         self.may_start
             .iter()
             .cloned()
-            .chain(self.may_run.iter().map(|check| Run::from(&check.run)))
+            .chain(checks.map(|check| Run::from(&check)))
             .collect()
     }
 
@@ -221,7 +225,7 @@ impl OwnerScope {
             return None;
         }
         let command = &job.spec.command;
-        let offers = self.offers();
+        let offers = self.offers_as_started(command);
         let at_its_offer = |fits: &dyn Fn(&Run) -> bool| {
             offers
                 .get(tag.offered)

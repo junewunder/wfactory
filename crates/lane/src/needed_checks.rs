@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -9,6 +10,10 @@ use store::Store;
 use crate::already_passed::OnFiles;
 use crate::check::{Globs, RunCheck};
 use crate::check_by_eye::NeededByEye;
+use crate::each_package::{
+    CalledFor, Calls, EachPackage, ForPackages, PackagesUnread, calls_of, name_with_a_place,
+    package_asked_for, started_as,
+};
 use crate::files_here::{files_as_they_stand, git_tree_of};
 use crate::git::Git;
 use crate::owner::OwnerScope;
@@ -22,6 +27,7 @@ pub struct OwnerCheck {
     pub run: RunCheck,
     covers: Option<Globs>,
     target: Option<CheckTarget>,
+    packages: Option<ForPackages>,
 }
 
 impl From<RunCheck> for OwnerCheck {
@@ -30,6 +36,7 @@ impl From<RunCheck> for OwnerCheck {
             run,
             covers: None,
             target: None,
+            packages: None,
         }
     }
 }
@@ -58,6 +65,50 @@ impl OwnerCheck {
         }
     }
 
+    pub fn for_each_package(self, each: EachPackage) -> Result<OwnerCheck, Error> {
+        Ok(OwnerCheck {
+            packages: Some(ForPackages::of(&self.run, each)?),
+            ..self
+        })
+    }
+
+    pub fn runs_for_each_package(&self) -> bool {
+        self.packages.is_some()
+    }
+
+    pub fn name_to_ask_for(&self) -> String {
+        match self.packages {
+            Some(_) => name_with_a_place(&self.run),
+            None => self.run.name.clone(),
+        }
+    }
+
+    pub fn is_asked_for_by(&self, name: &str) -> bool {
+        match self.packages {
+            Some(_) => package_asked_for(&self.run, name).is_some(),
+            None => self.run.name == name,
+        }
+    }
+
+    pub(crate) fn packages(&self) -> Option<&ForPackages> {
+        self.packages.as_ref()
+    }
+
+    pub(crate) fn on_one_package(&self, run: RunCheck) -> OwnerCheck {
+        OwnerCheck {
+            run,
+            packages: None,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn run_started_as(&self, command: &[String]) -> RunCheck {
+        self.packages
+            .as_ref()
+            .and_then(|_| started_as(&self.run, command))
+            .unwrap_or_else(|| self.run.clone())
+    }
+
     pub fn target(&self) -> Option<&CheckTarget> {
         self.target.as_ref()
     }
@@ -72,7 +123,7 @@ impl OwnerCheck {
             .is_none_or(|covers| covers.matches(path))
     }
 
-    fn called_for_by(&self, changed: &[String]) -> Vec<String> {
+    pub(crate) fn called_for_by(&self, changed: &[String]) -> Vec<String> {
         changed
             .iter()
             .filter(|path| self.is_called_for_by(path))
@@ -139,6 +190,12 @@ impl OnTheseFiles {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NeededCheck {
     pub check: String,
+    #[serde(skip)]
+    pub(crate) offered: usize,
+    #[serde(skip)]
+    pub(crate) run: RunCheck,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
     pub covers: Option<Vec<String>>,
     pub called_for_by: Vec<String>,
     #[serde(flatten)]
@@ -147,9 +204,9 @@ pub struct NeededCheck {
 
 impl NeededCheck {
     fn in_words(&self) -> String {
-        let every = match self.covers {
-            Some(_) => "",
-            None => "every change, here ",
+        let every = match (&self.covers, &self.package) {
+            (None, None) => "every change, here ",
+            _ => "",
         };
         format!(
             "- {}, called for by {every}{}: {}",
@@ -157,6 +214,20 @@ impl NeededCheck {
             called_for_in_words(&self.called_for_by),
             self.on_these_files.in_words()
         )
+    }
+}
+
+impl CalledFor {
+    fn needed(self, on_these_files: OnTheseFiles) -> NeededCheck {
+        NeededCheck {
+            check: self.check.name.clone(),
+            offered: self.offered,
+            run: self.check,
+            package: self.package,
+            covers: self.covers,
+            called_for_by: self.by,
+            on_these_files,
+        }
     }
 }
 
@@ -192,6 +263,8 @@ pub struct NeededChecks {
     pub checks: Vec<NeededCheck>,
     pub by_eye: Vec<NeededByEye>,
     pub covered_by_no_check: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub packages_unread: Vec<PackagesUnread>,
 }
 
 impl NeededChecks {
@@ -214,6 +287,7 @@ impl NeededChecks {
             lines.extend(self.checks.iter().map(NeededCheck::in_words));
             lines.extend(self.by_eye.iter().map(NeededByEye::in_words));
         }
+        lines.extend(self.packages_unread.iter().map(PackagesUnread::in_words));
         if !self.covered_by_no_check.is_empty() {
             lines.push(format!(
                 "No check covers: {}.",
@@ -227,7 +301,8 @@ impl NeededChecks {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedFiles {
     tree: String,
-    call_for: Vec<(OwnerCheck, Vec<String>)>,
+    call_for: Vec<CalledFor>,
+    packages_unread: Vec<PackagesUnread>,
 }
 
 impl StagedFiles {
@@ -235,16 +310,16 @@ impl StagedFiles {
         self.call_for.is_empty()
     }
 
+    pub fn packages_unread(&self) -> &[PackagesUnread] {
+        &self.packages_unread
+    }
+
     pub fn needed_checks(&self, store: &mut Store) -> Result<Vec<NeededCheck>, Error> {
         self.call_for
             .iter()
-            .map(|(check, called_for_by)| {
-                Ok(NeededCheck {
-                    check: check.run.name.clone(),
-                    covers: check.covered_patterns().map(<[String]>::to_vec),
-                    called_for_by: called_for_by.clone(),
-                    on_these_files: on_record(store, &check.run, OnFiles::Commit(&self.tree))?,
-                })
+            .map(|called| {
+                let on_these_files = on_record(store, &called.check, OnFiles::Commit(&self.tree))?;
+                Ok(called.clone().needed(on_these_files))
             })
             .collect()
     }
@@ -264,13 +339,13 @@ impl OwnerScope {
             git.run(&self.checkout, &["hash-object", "-t", "tree", "/dev/null"])?
         };
         let changed = changed_files(&git, &self.checkout, &from, &tree)?;
-        let call_for = self
-            .may_run
-            .iter()
-            .map(|check| (check.clone(), check.called_for_by(&changed)))
-            .filter(|(_, called_for_by)| !called_for_by.is_empty())
-            .collect();
-        Ok(StagedFiles { tree, call_for })
+        let Calls { checks, unread } =
+            calls_of(&self.may_run, &self.checkout, (&from, &tree), &changed)?;
+        Ok(StagedFiles {
+            tree,
+            call_for: checks,
+            packages_unread: unread,
+        })
     }
 
     pub fn needed_checks(
@@ -321,17 +396,23 @@ impl OwnerScope {
     ) -> Result<(NeededChecks, String), Error> {
         let change = self.change_here(repo)?;
         let by_eye = self.needed_by_eye(store, &change)?;
+        let ends = (change.since.as_str(), git_tree_of(&change.files));
+        let calls = calls_of(&self.may_run, &self.checkout, ends, &change.changed)?;
+        let covered: BTreeSet<&str> = calls
+            .checks
+            .iter()
+            .flat_map(|called| called.by.iter().map(String::as_str))
+            .collect();
+        let covered_by_no_check = change.calling_for(|path| {
+            !covered.contains(path) && !self.by_eye.iter().any(|check| check.is_called_for_by(path))
+        });
         let mut checks = Vec::new();
-        for (index, check) in self.may_run.iter().enumerate() {
-            let called_for_by = check.called_for_by(&change.changed);
-            if called_for_by.is_empty() {
-                continue;
-            }
+        for called in calls.checks {
             let so_far = self.runs_so_far(
                 &mut Jobs::new(store, os),
                 now,
-                self.offer_of_check(index),
-                &check.run,
+                self.offer_of_check(called.offered),
+                &called.check,
                 known,
             )?;
             let on_these_files = match so_far.to_hear() {
@@ -339,28 +420,17 @@ impl OwnerScope {
                     job,
                     started_on: files_of(store, job, &change.files)?,
                 },
-                None => known.verdict_on(store, &check.run, &change.files)?,
+                None => known.verdict_on(store, &called.check, &change.files)?,
             };
-            checks.push(NeededCheck {
-                check: check.run.name.clone(),
-                covers: check.covered_patterns().map(<[String]>::to_vec),
-                called_for_by,
-                on_these_files,
-            });
+            checks.push(called.needed(on_these_files));
         }
-        let covered_by_no_check = change.calling_for(|path| {
-            !self
-                .may_run
-                .iter()
-                .any(|check| check.is_called_for_by(path))
-                && !self.by_eye.iter().any(|check| check.is_called_for_by(path))
-        });
         let needed = NeededChecks {
             since: change.since,
             changed: change.changed.len(),
             checks,
             by_eye,
             covered_by_no_check,
+            packages_unread: calls.unread,
         };
         Ok((needed, change.files))
     }

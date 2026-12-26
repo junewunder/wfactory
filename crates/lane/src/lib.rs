@@ -33,6 +33,7 @@ mod commit_title;
 mod company;
 mod divergence;
 mod draft_close;
+mod each_package;
 mod ending;
 mod entries;
 mod env_files;
@@ -248,6 +249,7 @@ pub use crate::company::{
     COMPANY_WAIT_FILE, LoneChange, WaitsForCompany, branch_is_broken, company_may_come,
     landing_limit, waits_for_company,
 };
+pub use crate::each_package::{DIRECTORY_PLACE, EachPackage, PACKAGE_PLACE, PackagesUnread};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,

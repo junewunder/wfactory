@@ -295,6 +295,7 @@ impl CopiedFor {
             CopiedFor::Owner(owner) => owner
                 .may_run
                 .iter()
+                .filter(|check| !check.runs_for_each_package())
                 .map(|check| Run::from(&check.run))
                 .collect(),
             CopiedFor::Unit(session) => session.ask.may_prove.clone(),

@@ -7,7 +7,7 @@ use lane::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::mcp::{Followed, HarnessTool, Place, Served, Server};
+use crate::mcp::{Followed, HarnessTool, Place, Served, Server, names_to_offer};
 use crate::tool_answer::Answer;
 
 pub(crate) const TOOL: HarnessTool = HarnessTool {
@@ -19,7 +19,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     offer: |server| match &server.session {
         Served::Lane(_) => None,
         Served::Owner(owner) => {
-            (!owner.scope.may_run.is_empty()).then(|| tool(&owner.scope.check_names()))
+            (!owner.scope.may_run.is_empty()).then(|| tool(names_to_offer(&owner.scope)))
         }
     },
     call: |server, arguments| server.failed_before(arguments),
@@ -37,18 +37,18 @@ struct FailedBeforeArgs {
     directory: Option<PathBuf>,
 }
 
-fn tool(checks: &[&str]) -> Value {
+fn tool(checks: Option<Vec<String>>) -> Value {
+    let mut check = json!({"type": "string", "description": "The check that failed"});
+    if let Some(checks) = checks {
+        check["enum"] = json!(checks);
+    }
     json!({
         "name": FAILED_BEFORE_TOOL,
         "description": "Say which failures of a check that failed here were there before the change, without stashing anything. It compares the names of the failures with those of the same check at the commit where this branch left the default branch. With no verdict kept there, it runs the check at that commit in a work tree of its own and removes the tree: this checkout, its index and its stash are not touched, so go on working meanwhile. If still running, call it again with the same check to keep waiting. Never poll with sleep in Bash.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "check": {
-                    "type": "string",
-                    "enum": checks,
-                    "description": "The check that failed"
-                },
+                "check": check,
                 "wait_seconds": {
                     "type": "integer",
                     "minimum": 0,

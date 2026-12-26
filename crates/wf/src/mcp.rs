@@ -47,6 +47,7 @@ pub use self::job_target::JobTarget;
 pub(crate) use self::job_target::{TargetOf, target_args};
 use self::moved::newer_build_failed_answer;
 pub use self::moved::{CallAfterTheMove, CallForTheNewerBuild, Ended, unanswered};
+pub(crate) use self::run_check::names_to_offer;
 pub(crate) use self::served::Followed;
 pub use self::served::{NEEDS_A_UNIT, OwnerSession, Served, StartedHere};
 pub use self::tool_panics::ToolPanics;

@@ -743,9 +743,14 @@ impl Factory {
     }
 
     fn refused_owner_checks(&self) -> Result<(), String> {
-        if self.proves_new_tests && self.owner_checks.is_empty() {
+        if self.proves_new_tests
+            && self
+                .owner_checks
+                .iter()
+                .all(lane::OwnerCheck::runs_for_each_package)
+        {
             return Err(String::from(
-                "the factory sets proves_new_tests and names no check to run the tests with: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
+                "the factory sets proves_new_tests and names no check to run the tests with, one for each package not counted: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
             ));
         }
         for (n, check) in self.owner_checks.iter().map(|check| &check.run).enumerate() {

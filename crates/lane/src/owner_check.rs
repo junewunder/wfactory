@@ -16,9 +16,10 @@ use crate::already_passed::{EarlierPass, OnFiles, VerdictsOnFiles};
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap};
 use crate::check_answer::check_and_target;
 use crate::command::Run;
-use crate::files_here::{a_commit_can_hold, files_as_they_stand};
+use crate::each_package::{on_package, package_asked_for, packages_in};
+use crate::files_here::{a_commit_can_hold, files_as_they_stand, git_tree_of};
 use crate::finished_check::{FinishedCheck, Reuse};
-use crate::needed_checks::{FilesOfRun, OnTheseFiles};
+use crate::needed_checks::{FilesOfRun, OnTheseFiles, OwnerCheck};
 use crate::owner::{EarlierRuns, OwnerScope};
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{Budget, CheckRunner, RunAsk, Unanswered};
@@ -313,11 +314,47 @@ struct Asked<'a> {
 }
 
 impl OwnerScope {
-    pub fn check_names(&self) -> Vec<&str> {
+    pub fn check_names(&self) -> Vec<String> {
         self.may_run
             .iter()
-            .map(|check| check.run.name.as_str())
+            .map(OwnerCheck::name_to_ask_for)
             .collect()
+    }
+
+    pub fn may_be_asked_for(&self, name: &str) -> bool {
+        self.may_run.iter().any(|check| check.is_asked_for_by(name))
+    }
+
+    pub(crate) fn check_asked_for(&self, name: &str) -> Result<(usize, OwnerCheck), Error> {
+        let whole = |check: &OwnerCheck| !check.runs_for_each_package() && check.run.name == name;
+        if let Some((index, check)) = self.may_run.iter().enumerate().find(|(_, one)| whole(one)) {
+            return Ok((index, check.clone()));
+        }
+        let mut found = Vec::new();
+        for (index, check) in self.may_run.iter().enumerate() {
+            let (Some(packages), Some(_)) = (check.packages(), package_asked_for(&check.run, name))
+            else {
+                continue;
+            };
+            let files = files_as_they_stand(&self.checkout, &self.server)?;
+            for package in packages_in(packages.workspace, &self.checkout, git_tree_of(&files))? {
+                let run = on_package(&check.run, &package);
+                if run.name == name {
+                    return Ok((index, check.on_one_package(run)));
+                }
+                found.push(run.name);
+            }
+        }
+        if !found.is_empty() {
+            return Err(Error::NoSuchPackage {
+                name: name.to_owned(),
+                names: found.join(", "),
+            });
+        }
+        Err(Error::NotMayRun {
+            name: name.to_owned(),
+            names: self.check_names().join(", "),
+        })
     }
 
     pub fn run_check(
@@ -360,17 +397,24 @@ impl OwnerScope {
         unanswered: &mut Unanswered,
         started: &dyn Fn(&Job),
     ) -> Result<OwnerCheckRun, Error> {
-        let Some((index, check)) = self
-            .may_run
-            .iter()
-            .enumerate()
-            .find(|(_, check)| check.run.name == ask.check)
-        else {
-            return Err(Error::NotMayRun {
-                name: ask.check.clone(),
-                names: self.check_names().join(", "),
-            });
-        };
+        let (index, check) = self.check_asked_for(&ask.check)?;
+        self.run_offered(
+            runner,
+            (index, &check),
+            (ask, target),
+            (checks, unanswered),
+            started,
+        )
+    }
+
+    pub(crate) fn run_offered(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        (index, check): (usize, &OwnerCheck),
+        (ask, target): (&RunAsk, Option<&str>),
+        (checks, unanswered): (&mut OwnerChecks, &mut Unanswered),
+        started: &dyn Fn(&Job),
+    ) -> Result<OwnerCheckRun, Error> {
         let span = tracing::info_span!(
             "owner_check",
             owner_session = self.server,

@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use lane::{
-    ALL_NEEDED, AllNeededAsk, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, NeededWait, OwnerCheckRun,
-    OwnerScope, RUN_CHECK_TOOL, RunAsk, SessionScope,
+    ALL_NEEDED, AllNeededAsk, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, NeededWait, OwnerCheck,
+    OwnerCheckRun, OwnerScope, RUN_CHECK_TOOL, RunAsk, SessionScope,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -98,15 +98,16 @@ impl Server<'_> {
             return self.run_all_needed(arguments);
         }
         let names = scope.check_names();
+        let listed: Vec<&str> = names.iter().map(String::as_str).collect();
         let Asked {
             run: ask,
             target,
             directory,
-        } = match run_ask(arguments, &names) {
+        } = match run_ask(arguments, &listed) {
             Ok(asked) => asked,
             Err(text) => return Answer::refused(text),
         };
-        if takes_units && !names.contains(&ask.check.as_str()) {
+        if takes_units && !scope.may_be_asked_for(&ask.check) {
             return Answer::refused(format!(
                 "with no unit, run_check's check is one of: {}. The check {:?} {}",
                 names.join(", "),
@@ -253,15 +254,42 @@ fn owner_checks_words(scope: &OwnerScope) -> String {
     let runs: Vec<lane::Run> = scope
         .may_run
         .iter()
-        .map(|check| lane::Run::from(&check.run))
+        .map(|check| lane::Run {
+            name: check.name_to_ask_for(),
+            ..lane::Run::from(&check.run)
+        })
         .collect();
+    let each_package = match packages_words(scope) {
+        Some(words) => format!(" {words}"),
+        None => String::new(),
+    };
     format!(
-        "Checks: {}. Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. In place of a name, {ALL_NEEDED} runs every check the change calls for, as needed_checks lists them: one at a time, the quickest first by its earlier passes, leaving out those with a verdict on these files, and stopping at the first that does not pass. Call it again to go on, also after an edit: it reads the files anew, and stops a run that started on others. Never poll with sleep in Bash.",
+        "Checks: {}.{each_package} Each runs as a job of its own under its time limit, is stopped when this session ends, and answers passed, failed or no verdict. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. In place of a name, {ALL_NEEDED} runs every check the change calls for, as needed_checks lists them: one at a time, the quickest first by its earlier passes, leaving out those with a verdict on these files, and stopping at the first that does not pass. Call it again to go on, also after an edit: it reads the files anew, and stops a run that started on others. Never poll with sleep in Bash.",
         listed_runs(&runs)
     )
 }
 
-fn run_check_tool(description: &str, names: Option<Vec<&str>>) -> Value {
+fn packages_words(scope: &OwnerScope) -> Option<String> {
+    let names: Vec<String> = scope
+        .may_run
+        .iter()
+        .filter(|check| check.runs_for_each_package())
+        .map(OwnerCheck::name_to_ask_for)
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "One with a package in its name runs for one package of the workspace at a time: ask for {} with the package put in, as needed_checks names it.",
+            names.join(" or ")
+        )
+    })
+}
+
+pub(crate) fn names_to_offer(scope: &OwnerScope) -> Option<Vec<String>> {
+    let any_package = scope.may_run.iter().any(OwnerCheck::runs_for_each_package);
+    (!any_package).then(|| scope.check_names())
+}
+
+fn run_check_tool(description: &str, names: Option<Vec<String>>) -> Value {
     let mut check = json!({"type": "string", "description": "Which check to run"});
     if let Some(names) = names {
         check["enum"] = json!(names);
@@ -320,19 +348,21 @@ fn lanes_run_check_tool(scope: &SessionScope) -> Value {
         .collect();
     run_check_tool(
         &unit_checks_words(&format!("Checks: {}.", listed.join("; "))),
-        Some(scope.check_names()),
+        Some(scope.check_names().into_iter().map(String::from).collect()),
     )
 }
 
 fn owners_run_check_tool(scope: &OwnerScope) -> Value {
-    let mut names = scope.check_names();
-    names.push(ALL_NEEDED);
+    let names = names_to_offer(scope).map(|mut names| {
+        names.push(ALL_NEEDED.to_owned());
+        names
+    });
     let tool = run_check_tool(
         &format!(
             "Run a named check on this checkout as it stands. {}",
             owner_checks_words(scope)
         ),
-        Some(names),
+        names,
     );
     with_what_owners_add(tool, scope)
 }
@@ -364,7 +394,11 @@ fn with_what_owners_add(mut tool: Value, scope: &OwnerScope) -> Value {
         .iter()
         .filter_map(|check| {
             let target = check.target()?;
-            Some(format!("{} can: {}.", check.run.name, target.description))
+            Some(format!(
+                "{} can: {}.",
+                check.name_to_ask_for(),
+                target.description
+            ))
         })
         .collect();
     if !take_one.is_empty() {
@@ -390,7 +424,7 @@ fn with_what_owners_add(mut tool: Value, scope: &OwnerScope) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use lane::{CheckTarget, OwnerCheck, RunCheck, Submitter};
+    use lane::{CheckTarget, EachPackage, OwnerCheck, RunCheck, Submitter};
     use serde_json::{Value, json};
 
     use super::super::for_tests::{every_job_runs, gate, lane_session, owner_session, serving};
@@ -443,6 +477,32 @@ mod tests {
         let of_a_lane = lane_session(Submitter::Session, Vec::new());
         let server = serving(of_a_lane, state.path(), &os);
         assert_eq!(target_offered(&server), Value::Null);
+    }
+
+    #[test]
+    fn a_check_for_each_package_is_offered_by_a_name_with_a_place_and_no_closed_list() {
+        let os = every_job_runs();
+        let each = OwnerCheck::from(RunCheck {
+            name: String::from("test"),
+            command: ["cargo", "test", "-p", "{package}"]
+                .map(String::from)
+                .to_vec(),
+            ..gate()
+        })
+        .for_each_package(EachPackage::of_cargo())
+        .unwrap();
+        for takes_units in [false, true] {
+            let state = tempfile::tempdir().unwrap();
+            let session = with_checks(takes_units, vec![gate().into(), each.clone()]);
+            let server = serving(session, state.path(), &os);
+            let tool = (super::TOOL.offer)(&server).unwrap();
+            assert_eq!(
+                tool["inputSchema"]["properties"]["check"]["enum"],
+                Value::Null
+            );
+            let says = tool["description"].as_str().unwrap();
+            assert!(says.contains("ask for test:{package} with"), "{says}");
+        }
     }
 
     #[test]

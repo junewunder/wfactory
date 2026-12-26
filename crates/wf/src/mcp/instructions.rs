@@ -209,13 +209,18 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
         ));
     }
     if !rules.checks.is_empty() {
+        let names: Vec<String> = rules
+            .checks
+            .iter()
+            .map(lane::OwnerCheck::name_to_ask_for)
+            .collect();
         used_first.push(String::from(
             "To judge a change made outside any unit, call run_check, which runs a check on this checkout as it stands.",
         ));
         standing.push(format!(
             "The checks: {}. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked.",
             listed(
-                rules.checks.iter().map(|check| check.run.name.as_str()),
+                names.iter().map(String::as_str),
                 "run_check"
             )
         ));

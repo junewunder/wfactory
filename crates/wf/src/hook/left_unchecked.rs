@@ -6,7 +6,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
-use lane::{ALL_NEEDED, FilesOfRun, NeededCheck, OnTheseFiles, OwnerScope, RUN_CHECK_TOOL};
+use lane::{
+    ALL_NEEDED, FilesOfRun, NeededCheck, OnTheseFiles, OwnerScope, PackagesUnread, RUN_CHECK_TOOL,
+};
 use machines::unit::State;
 use store::Store;
 use tracker::Tracker;
@@ -171,6 +173,7 @@ fn trees_worked_in(
 struct Left {
     checks: Vec<NeededCheck>,
     are_all_that_is_needed: bool,
+    packages_unread: Vec<PackagesUnread>,
 }
 
 fn left_in(
@@ -224,6 +227,7 @@ fn left_in(
     Ok(Left {
         are_all_that_is_needed: left.len() == all_left,
         checks: left,
+        packages_unread: needed.packages_unread,
     })
 }
 
@@ -244,6 +248,7 @@ impl Left {
             "Your changes{place} call for checks that have not passed on the files as they stand:"
         )];
         lines.extend(self.checks.iter().map(|check| line_on(check, NOT_RUN)));
+        lines.extend(self.packages_unread.iter().map(PackagesUnread::in_words));
         lines.push(self.call(elsewhere));
         Some(lines.join("\n"))
     }

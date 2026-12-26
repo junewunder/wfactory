@@ -841,6 +841,7 @@ dependencies = [
  "logdb",
  "machines",
  "os",
+ "packages",
  "pulldown-cmark",
  "regex",
  "rusqlite",
@@ -1080,6 +1081,19 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wait-timeout",
+]
+
+[[package]]
+name = "packages"
+version = "0.1.0"
+dependencies = [
+ "globset",
+ "os",
+ "same-features",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

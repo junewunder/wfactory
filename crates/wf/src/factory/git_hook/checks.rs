@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
-use lane::{NeededCheck, OwnerScope, RUN_CHECK_TOOL};
+use lane::{NeededCheck, OwnerScope, PackagesUnread, RUN_CHECK_TOOL};
 
 use super::{AskedByGit, refusal};
 use crate::cli::GitHook;
@@ -19,6 +19,12 @@ const LOOKS_FOR_AT_MOST: Duration = Duration::from_secs(2);
 const NEVER_CHECKED: &str =
     "the staged files as such were never checked: no pass or failure is on record for them";
 
+#[derive(Default)]
+struct Left {
+    checks: Vec<NeededCheck>,
+    packages_unread: Vec<PackagesUnread>,
+}
+
 impl Factory {
     pub(super) fn left_unchecked(&self, asked: &AskedByGit) -> Answer {
         let is_a_push = matches!(asked.act, GitAct::Push { .. });
@@ -28,7 +34,7 @@ impl Factory {
         let scope = OwnerScope::new(asked.folder.clone(), Vec::new(), None)
             .with_checks(self.owner_checks.clone());
         match looked_up_in_time(scope, asked.state_dir.clone()) {
-            Ok(left) if left.is_empty() => Answer::Nothing,
+            Ok(left) if left.checks.is_empty() => Answer::Nothing,
             Ok(left) if self.refuses_commits_left_unchecked => {
                 refusal(in_words(&left), &asked.who, GitHook::PreCommit)
             }
@@ -57,43 +63,45 @@ fn lies_in(folder: &Path, state_dir: &Path) -> bool {
     }
 }
 
-fn looked_up_in_time(
-    scope: OwnerScope,
-    state_dir: StateDirFound,
-) -> Result<Vec<NeededCheck>, String> {
-    let ask: Ask<Vec<NeededCheck>> = Box::new(move || {
+fn looked_up_in_time(scope: OwnerScope, state_dir: StateDirFound) -> Result<Left, String> {
+    let ask: Ask<Left> = Box::new(move || {
         os::busy_for_at_most(WAITS_FOR_THE_STORE, || without_a_pass(&scope, &state_dir))
     });
     let name = String::from("checks of the staged files");
     let said = Asking::all_at_once([(name, ask)], LOOKS_FOR_AT_MOST).said();
     let answer = said.into_iter().next().map(|said| said.answer);
     answer
-        .unwrap_or_else(|| Ok(Vec::new()))
+        .unwrap_or_else(|| Ok(Left::default()))
         .map_err(|failure| failure.why(LOOKS_FOR_AT_MOST))
 }
 
-fn without_a_pass(
-    scope: &OwnerScope,
-    state_dir: &StateDirFound,
-) -> anyhow::Result<Vec<NeededCheck>> {
+fn without_a_pass(scope: &OwnerScope, state_dir: &StateDirFound) -> anyhow::Result<Left> {
     let staged = scope
         .files_staged_in_gits_index()
         .context("cannot read what is staged")?;
     if staged.call_for_no_check() {
-        return Ok(Vec::new());
+        return Ok(Left::default());
     }
     state_dir.refuse_without_state(WhereNoStateIs::Fails)?;
     let mut store = open_store_as_it_stands(&state_dir.dir, crate::now())?;
     let mut needed = staged.needed_checks(&mut store)?;
     needed.retain(|check| !has_passed(check));
-    Ok(needed)
+    Ok(Left {
+        checks: needed,
+        packages_unread: staged.packages_unread().to_vec(),
+    })
 }
 
-fn in_words(left: &[NeededCheck]) -> String {
+fn in_words(left: &Left) -> String {
     let mut lines = vec![String::from(
         "Its staged files call for checks that have not passed on exactly these files:",
     )];
-    lines.extend(left.iter().map(|check| line_on(check, NEVER_CHECKED)));
+    lines.extend(
+        left.checks
+            .iter()
+            .map(|check| line_on(check, NEVER_CHECKED)),
+    );
+    lines.extend(left.packages_unread.iter().map(PackagesUnread::in_words));
     lines.push(format!(
         "A pass counts only for the files it ran on, and {RUN_CHECK_TOOL} runs on the checkout as it stands, untracked files included: first stage or set aside what differs from the staged files."
     ));
