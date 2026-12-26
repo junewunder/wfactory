@@ -6,7 +6,8 @@ use facts::NamedChecks;
 use jiff::SignedDuration;
 use lane::{JobNow, JobStop};
 use recaps::{
-    Asked, Evidence, MOST_LINES, Made, Question, Recap, Reply, Unanswered, WithThePerson, recap_of,
+    Asked, Evidence, MOST_LINES, Made, Question, Recap, Reply, Unanswered, Verdict, WithThePerson,
+    recap_of,
 };
 use serde_json::{Value, json};
 use test_services::command_in_world;
@@ -687,6 +688,233 @@ fn gate_runs(job: u32, since: usize) -> String {
 }
 
 #[test]
+fn a_job_answer_ends_the_check_that_started_it_just_once() {
+    for (how, verdict) in [
+        ("succeeded (exit 0)", Verdict::Passed),
+        ("failed (exit 1)", Verdict::Failed),
+        ("was stopped: by the session", Verdict::NotKnown),
+    ] {
+        let said = format!("the job gate (job 7) {how}, after 10s. Its whole output is in /out.");
+        let ended = asks_in(Transcript::new(), SECOND, "gate", &gate_runs(7, 0))
+            .until(20)
+            .wf("job", json!({"id": 7}), &said);
+        let evidence = ended.evidence();
+        assert!(
+            evidence.left_running.is_empty(),
+            "{how}: {:?}",
+            evidence.left_running
+        );
+        assert_eq!(evidence.checks.len(), 1, "{how}: {:?}", evidence.checks);
+        let check = &evidence.checks[0];
+        assert_eq!(check.name, "gate");
+        assert_eq!(check.verdict, verdict);
+        assert_eq!(check.ended.unwrap().earliest.to_string(), at(10));
+        let again = ended.wf("job", json!({"id": 7}), &said).evidence();
+        assert_eq!(again.checks, evidence.checks);
+    }
+}
+
+const GATE_SUCCEEDED: &str =
+    "the job gate (job 7) succeeded (exit 0), after 10s. Its whole output is in /out.";
+const GATE_PASSED: &str = "the check gate passed. It ran 10s. Full output for job 7 is in /out.";
+const NEXT_GATE_PASSED: &str =
+    "the check gate passed. It ran 10s. Full output for job 8 is in /out.";
+
+fn two_trees_following_one_job() -> Transcript {
+    let running = gate_runs(7, 0);
+    let first = asks_in(Transcript::new(), FIRST, "gate", &running);
+    asks_in(first, SECOND, "gate", &running).until(20)
+}
+
+fn passed_in_both_trees(session: &Transcript) {
+    let evidence = session.evidence();
+    assert!(
+        evidence.left_running.is_empty(),
+        "{:?}",
+        evidence.left_running
+    );
+    assert_eq!(evidence.checks.len(), 2);
+    let recap = session
+        .recap_from(&evidence, Made::FromItsTranscript, None)
+        .to_string();
+    has(&recap, "- gate: passed, and no change was seen since");
+    has(
+        &recap,
+        "- gate (in /second): passed, and no change was seen since",
+    );
+}
+
+#[test]
+fn each_tree_hears_its_own_check_pass_on_the_same_job() {
+    let first = asks_in(two_trees_following_one_job(), FIRST, "gate", GATE_PASSED);
+    passed_in_both_trees(&asks_in(first, SECOND, "gate", GATE_PASSED));
+}
+
+#[test]
+fn a_job_answer_ends_the_check_in_every_tree_following_it() {
+    let ended = two_trees_following_one_job().wf("job", json!({"id": 7}), GATE_SUCCEEDED);
+    passed_in_both_trees(&ended);
+    let first = asks_in(ended, FIRST, "gate", GATE_PASSED);
+    passed_in_both_trees(&asks_in(first, SECOND, "gate", GATE_PASSED));
+}
+
+#[test]
+fn hearing_the_same_job_again_settles_an_unanswered_call_but_keeps_another_job() {
+    let running = asks_in(Transcript::new(), FIRST, "gate", &gate_runs(7, 0));
+    let ended = running
+        .wf("run_check", json!({"check": "gate"}), "Connection closed")
+        .until(20)
+        .wf("job", json!({"id": 7}), GATE_SUCCEEDED);
+    let told = asks_in(ended, FIRST, "gate", GATE_PASSED);
+    let evidence = told.evidence();
+    assert!(
+        evidence.left_running.is_empty(),
+        "{:?}",
+        evidence.left_running
+    );
+    assert_eq!(evidence.checks.len(), 1);
+    assert_eq!(evidence.checks[0].verdict, Verdict::Passed);
+    assert_eq!(evidence.checks[0].asked.to_string(), at(0));
+
+    let next = asks_in(told, FIRST, "gate", &gate_runs(8, 24));
+    let again = asks_in(next, FIRST, "gate", GATE_PASSED);
+    let evidence = again.evidence();
+    assert_eq!(evidence.left_running.len(), 1);
+    assert_eq!(evidence.checks.len(), 2);
+    assert_eq!(evidence.checks[1].verdict, Verdict::EndNotSeen);
+}
+
+#[test]
+fn a_checks_verdict_after_its_job_ended_keeps_the_first_times() {
+    let edited = || {
+        asks_in(Transcript::new(), FIRST, "gate", &gate_runs(7, 0))
+            .until(20)
+            .wf("job", json!({"id": 7}), GATE_SUCCEEDED)
+            .edits("a.rs")
+    };
+    let mut first = edited().evidence().checks;
+    let told = asks_in(edited(), FIRST, "gate", GATE_PASSED);
+    assert_eq!(told.evidence().checks, first);
+    has(&told.later(), "- gate: passed, then 1 file changed");
+
+    let next = asks_in(told, FIRST, "gate", NEXT_GATE_PASSED);
+    has(
+        &next.later(),
+        "- gate: passed, and no change was seen since (the last of 2 runs)",
+    );
+
+    let no_tests = format!(
+        "the check gate gave no verdict: {}. It ran 10s. Full output for job 7 is in /out.",
+        lane::NO_TEST_RAN
+    );
+    let judged = asks_in(edited(), FIRST, "gate", &no_tests);
+    first[0].verdict = Verdict::NotKnown;
+    assert_eq!(judged.evidence().checks, first);
+}
+
+#[test]
+fn a_stopped_job_leaves_the_unanswered_call_for_a_new_run_open() {
+    let edited = asks_in(Transcript::new(), FIRST, "gate", &gate_runs(7, 0)).edits("a.rs");
+    let stopped = asks_in(edited, FIRST, "gate", "Connection closed").wf(
+        "job",
+        json!({"id": 7}),
+        "the job gate (job 7) was stopped: the files changed. Its output is in /out.",
+    );
+    let evidence = stopped.evidence();
+    assert_eq!(evidence.left_running.len(), 1);
+    assert_eq!(evidence.left_running[0].what, "check gate");
+    assert_eq!(evidence.checks.len(), 2);
+    assert_eq!(evidence.checks[0].verdict, Verdict::NotKnown);
+    assert_eq!(evidence.checks[1].verdict, Verdict::EndNotSeen);
+    assert_eq!(evidence.checks[1].asked.to_string(), at(4));
+
+    let ended = asks_in(
+        stopped.edits("b.rs").until(20),
+        FIRST,
+        "gate",
+        NEXT_GATE_PASSED,
+    );
+    assert!(ended.evidence().left_running.is_empty());
+    has(
+        &ended.later(),
+        "- gate: passed, and whether files changed since is not known (the last of 2 runs)",
+    );
+}
+
+#[test]
+fn a_job_seen_before_the_check_named_it_is_counted_only_as_the_check() {
+    let running = || {
+        Transcript::new()
+            .wf("run_check", json!({"check": "gate"}), "Connection closed")
+            .wf(
+                "job",
+                json!({}),
+                "Jobs of this session:\n- job 7, gate (a check): running for 3s",
+            )
+            .wf(
+                "job",
+                json!({"id": 7}),
+                &format!(
+                    "the job gate (job 7) is still running: it started at {}, 5s ago.",
+                    at(0)
+                ),
+            )
+    };
+    let named = asks_in(running(), FIRST, "gate", &gate_runs(7, 0));
+    assert_eq!(named.evidence().left_running.len(), 1);
+    for ended in [
+        named.until(20).wf("job", json!({"id": 7}), GATE_SUCCEEDED),
+        asks_in(running().until(20), FIRST, "gate", GATE_PASSED),
+        asks_in(
+            running()
+                .until(20)
+                .wf("job", json!({"id": 7}), GATE_SUCCEEDED)
+                .edits("a.rs"),
+            FIRST,
+            "gate",
+            GATE_PASSED,
+        ),
+    ] {
+        let evidence = ended.evidence();
+        assert!(
+            evidence.left_running.is_empty(),
+            "{:?}",
+            evidence.left_running
+        );
+        assert_eq!(evidence.checks.len(), 1);
+        assert_eq!(evidence.checks[0].name, "gate");
+        assert_eq!(evidence.checks[0].verdict, Verdict::Passed);
+        assert_eq!(evidence.checks[0].asked.to_string(), at(0));
+        assert_eq!(
+            evidence.checks[0].ended.unwrap().earliest.to_string(),
+            at(10)
+        );
+    }
+}
+
+#[test]
+fn asking_to_stop_a_check_leaves_only_that_check_running_until_it_ends() {
+    let asked = asks_in(Transcript::new(), SECOND, "gate", &gate_runs(7, 0)).wf(
+        "job",
+        json!({"id": 7, "stop": true}),
+        "the job gate (job 7) was told to stop and has not ended yet.",
+    );
+    let recap = asked.recap(Made::FromItsTranscript, None);
+    assert_eq!(recap.open.end_not_seen.shown, ["check gate (in /second)"]);
+    let ended = asked.wf(
+        "job",
+        json!({"id": 7}),
+        "the job gate (job 7) was stopped: by the session. Its output is in /out.",
+    );
+    let evidence = ended.evidence();
+    assert!(evidence.left_running.is_empty());
+    assert_eq!(
+        evidence.checks[0].ended.unwrap().earliest.to_string(),
+        at(3)
+    );
+}
+
+#[test]
 fn a_check_of_another_work_tree_is_told_with_that_tree() {
     let passed = "the check gate passed. It ran 1s. Full output for job 3 is in /out.";
     let needed = format!("Checks this change calls for: 1. All of them passed\n- {passed}");
@@ -721,6 +949,18 @@ fn runs_of_one_check_on_two_work_trees_at_once_are_followed_apart() {
     let recap = first_ended.recap(Made::FromItsTranscript, None);
     has(&recap.to_string(), "- gate: passed, then 1 file changed");
     assert_eq!(recap.open.end_not_seen.shown, ["check gate (in /second)"]);
+
+    let second_ended = both().until(20).wf(
+        "job",
+        json!({"id": 2}),
+        "the job gate (job 2) succeeded (exit 0), after 10s. Its whole output is in /out.",
+    );
+    let recap = second_ended.recap(Made::FromItsTranscript, None);
+    has(
+        &recap.to_string(),
+        "- gate (in /second): passed, and no change was seen since",
+    );
+    assert_eq!(recap.open.end_not_seen.shown, ["check gate"]);
 
     let unanswered = both().calls("mcp__wf__run_check", json!({"check": "gate"}));
     let recap = unanswered.recap(Made::FromItsTranscript, None);

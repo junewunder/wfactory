@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
@@ -179,6 +179,7 @@ struct Reading<'a> {
     tasks: HashMap<String, Task>,
     jobs: HashMap<String, Served>,
     asked_checks: UnfinishedChecks<Served>,
+    ended_check_jobs: HashMap<String, BTreeMap<CheckInTree, CheckRun>>,
 }
 
 impl Between {
@@ -252,6 +253,16 @@ impl Served {
         }
     }
 
+    fn job_answered(&mut self, at: Timestamp, times: RunTimes, verdict: Verdict) {
+        if self.ended.is_some() {
+            return;
+        }
+        match verdict {
+            Verdict::EndNotSeen => self.runs_still(at, times),
+            verdict => self.ended = Some((self.end_told(at, times), verdict)),
+        }
+    }
+
     fn end_told(&self, at: Timestamp, times: RunTimes) -> Between {
         let worked_out = self
             .began
@@ -310,6 +321,7 @@ impl Evidence {
             tasks: HashMap::new(),
             jobs: HashMap::new(),
             asked_checks: UnfinishedChecks::default(),
+            ended_check_jobs: HashMap::new(),
         };
         let unread_lines = facts::read(transcript, |event| {
             if is_wanted(&event) {
@@ -627,34 +639,64 @@ impl Reading<'_> {
             Some(CheckAnswer::Failed) => Verdict::Failed,
             Some(CheckAnswer::NoVerdict) => Verdict::NotKnown,
             Some(CheckAnswer::NotStarted) => return,
-            Some(CheckAnswer::Running) => {
-                let mut run = self
-                    .asked_before(&of, job)
-                    .unwrap_or_else(|| Served::asked_for(of.check.clone(), asked, Some(at)));
-                run.runs_still(at, times);
-                run.call_without_an_answer = None;
-                run.job = job.map(str::to_owned).or(run.job);
-                self.asked_checks.runs.insert(of, run);
-                return;
-            }
+            Some(CheckAnswer::Running) => Verdict::EndNotSeen,
             None => {
                 self.no_answer_to(of, asked);
                 return;
             }
         };
-        let (mut run, ended) = match self.asked_before(&of, job) {
-            Some(run) => {
-                let ended = run.end_told(at, times);
-                (run, ended)
+        if let Some(runs) = job.and_then(|id| self.ended_check_jobs.get_mut(id))
+            && let Some(ended) = runs.get_mut(&of)
+        {
+            if verdict != Verdict::EndNotSeen {
+                ended.verdict = verdict;
             }
-            None => {
-                let run = Served::asked_for(of.check.clone(), asked, Some(at));
-                (run, Between::exactly(at))
+            if let Some(run) = self.asked_checks.runs.get(&of)
+                && run.job.is_none()
+                && run.began.is_none()
+            {
+                self.asked_checks.runs.remove(&of);
             }
-        };
-        run.ended = Some((ended, verdict));
-        let run = run.into_run(of.check, RanIn::the_tree(of.tree));
-        self.found.checks.push(run);
+            return;
+        }
+        let earlier = self.asked_before(&of, job);
+        let first_answer = earlier.is_none();
+        let mut run =
+            earlier.unwrap_or_else(|| Served::asked_for(of.check.clone(), asked, Some(at)));
+        run.job = run.job.or_else(|| job.map(str::to_owned));
+        run.call_without_an_answer = None;
+        match &mut run.ended {
+            Some((_, told)) if verdict != Verdict::EndNotSeen => *told = verdict,
+            None if first_answer && verdict != Verdict::EndNotSeen => {
+                run.ended = Some((Between::exactly(at), verdict));
+            }
+            _ => run.job_answered(at, times, verdict),
+        }
+        self.record_check(of, run);
+    }
+
+    fn record_check(&mut self, of: CheckInTree, mut run: Served) {
+        if run.ended.is_none() {
+            self.asked_checks.runs.insert(of, run);
+            return;
+        }
+        if let Some(asked) = run.call_without_an_answer {
+            self.asked_checks.runs.insert(
+                of.clone(),
+                Served::without_an_answer(of.check.clone(), asked),
+            );
+        }
+        if let Some(job) = run.job.take() {
+            let ended = run.into_run(of.check.clone(), RanIn::the_tree(of.tree.clone()));
+            self.ended_check_jobs
+                .entry(job)
+                .or_default()
+                .insert(of, ended);
+        } else {
+            self.found
+                .checks
+                .push(run.into_run(of.check, RanIn::the_tree(of.tree)));
+        }
     }
 
     fn no_answer_to(&mut self, of: CheckInTree, asked: Timestamp) {
@@ -667,7 +709,20 @@ impl Reading<'_> {
     }
 
     fn asked_before(&mut self, of: &CheckInTree, job: Option<&str>) -> Option<Served> {
-        self.asked_checks.runs.remove(of)?.unless_another_than(job)
+        let check = self
+            .asked_checks
+            .runs
+            .remove(of)
+            .and_then(|run| run.unless_another_than(job));
+        let Some(mut known) = job.and_then(|id| self.jobs.remove(id)) else {
+            return check;
+        };
+        if let Some(check) = check {
+            known.asked = known.asked.min(check.asked);
+            known.began = known.began.or(check.began);
+            known.ran_still = known.ran_still.max(check.ran_still);
+        }
+        Some(known)
     }
 
     fn job_said(&mut self, at: Timestamp, said: &str) {
@@ -676,17 +731,22 @@ impl Reading<'_> {
             return;
         };
         let times = RunTimes::in_words(said);
-        let run = self
-            .jobs
-            .entry(told.job)
-            .or_insert_with(|| Served::asked_for(told.name, at, None));
-        if run.ended.is_some() {
+        let checks: Vec<_> = self
+            .asked_checks
+            .runs
+            .extract_if(.., |_, run| run.job.as_ref() == Some(&told.job))
+            .collect();
+        if !checks.is_empty() || self.ended_check_jobs.contains_key(&told.job) {
+            for (of, mut run) in checks {
+                run.job_answered(at, times, told.verdict);
+                self.record_check(of, run);
+            }
             return;
         }
-        match told.verdict {
-            Verdict::EndNotSeen => run.runs_still(at, times),
-            verdict => run.ended = Some((run.end_told(at, times), verdict)),
-        }
+        self.jobs
+            .entry(told.job)
+            .or_insert_with(|| Served::asked_for(told.name, at, None))
+            .job_answered(at, times, told.verdict);
     }
 
     fn tasks_ended(&mut self, at: Timestamp, message: &str) {
@@ -791,6 +851,11 @@ impl Reading<'_> {
             run.into_run(name, RanIn::TheSessionsFolder)
         });
         self.found.checks.extend(jobs);
+        self.found.checks.extend(
+            self.ended_check_jobs
+                .into_values()
+                .flat_map(BTreeMap::into_values),
+        );
         self.found
             .checks
             .sort_by(|one, other| (one.asked, &one.name).cmp(&(other.asked, &other.name)));
