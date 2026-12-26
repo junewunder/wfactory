@@ -24,7 +24,7 @@ use crate::cues::{self, Heard, Judged, Read, Started, Typed};
 use crate::guide::Guide;
 
 const MOST_EXAMPLES: usize = 3;
-const FAILURES_ARE_NOT_KEPT: &str =
+pub const FAILURES_ARE_NOT_KEPT: &str =
     "its failed is not tried: what a failed check printed is not kept with a past session";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -35,7 +35,7 @@ enum When {
     Finish,
 }
 
-struct Moment {
+pub struct Moment {
     heard: Heard,
     when: When,
     call: usize,
@@ -86,8 +86,7 @@ pub fn show(name: Option<&str>, since: SignedDuration, hand: &Hand<'_>) -> anyho
         .map(Tally::of)
         .collect();
     let logged = Logged::read(hand.state_dir())?;
-    let checkouts = checkouts_then(hand, &logged)?;
-    let mut ignored = Ignored::by(tree_around(root)?);
+    let mut past = Past::of(hand, &logged)?;
     let mut sessions = Sessions::default();
     sessions.forgotten = each_session(hand, &logged, since, |session| {
         match session.of {
@@ -96,7 +95,7 @@ pub fn show(name: Option<&str>, since: SignedDuration, hand: &Hand<'_>) -> anyho
             Of::AReviewer => return Ok(()),
         }
         sessions.cut_short += session.cut_short.len();
-        let moments = moments_of(&session, &checkouts, root, &mut ignored)?;
+        let moments = past.moments_of(&session)?;
         for tally in &mut tallies {
             tally.count(&session, &moments);
         }
@@ -142,24 +141,95 @@ fn those_named<'g>(name: Option<&str>, guides: &'g [Guide]) -> anyhow::Result<Ve
     Ok(asked)
 }
 
-fn moments_of(
-    session: &PastSession,
-    checkouts: &CheckoutsThen,
-    root: &Path,
-    ignored: &mut Ignored,
-) -> anyhow::Result<Vec<Moment>> {
-    let in_a_lane = session.of != Of::SomeoneOpened;
-    let did: Vec<Vec<Did>> = session
-        .calls
-        .iter()
-        .map(|past| {
-            past.asked_as
-                .iter()
-                .flat_map(|event| done_at(event, past, in_a_lane, checkouts, root))
-                .collect()
+pub struct Past<'r> {
+    root: &'r Path,
+    checkouts: CheckoutsThen,
+    ignored: Ignored,
+}
+
+pub struct Act {
+    pub at: Option<Timestamp>,
+    pub changed: Vec<PathBuf>,
+    pub started: Vec<Started>,
+}
+
+impl<'r> Past<'r> {
+    pub fn of(hand: &'r Hand<'_>, logged: &Logged) -> anyhow::Result<Past<'r>> {
+        let root = hand.root()?;
+        Ok(Past {
+            root,
+            checkouts: checkouts_then(hand, logged)?,
+            ignored: Ignored::by(tree_around(root)?),
         })
-        .collect();
-    ignored.look_up(did.iter().flatten().flat_map(Did::named_by_a_command))?;
+    }
+
+    fn done_in(&mut self, session: &PastSession) -> anyhow::Result<Vec<Vec<Did>>> {
+        let did: Vec<Vec<Did>> = session
+            .calls
+            .iter()
+            .map(|past| {
+                past.asked_as
+                    .iter()
+                    .flat_map(|event| {
+                        done_at(event, past, is_a_lanes(session), &self.checkouts, self.root)
+                    })
+                    .collect()
+            })
+            .collect();
+        self.ignored
+            .look_up(did.iter().flatten().flat_map(Did::named_by_a_command))?;
+        Ok(did)
+    }
+
+    pub fn moments_of(&mut self, session: &PastSession) -> anyhow::Result<Vec<Moment>> {
+        let did = self.done_in(session)?;
+        Ok(moments_of(session, did, &self.ignored))
+    }
+
+    pub fn acts_of(&mut self, session: &PastSession) -> anyhow::Result<Vec<Act>> {
+        let did = self.done_in(session)?;
+        Ok(session
+            .calls
+            .iter()
+            .zip(did)
+            .flat_map(|(past, did)| did.into_iter().map(|did| (past.at, did)))
+            .map(|(at, did)| {
+                let (_, changed, heard) = did.heard(is_a_lanes(session), &self.ignored);
+                let started = match heard {
+                    Heard::Command { started, .. } => started,
+                    Heard::Edit(_) | Heard::Read(_) | Heard::Request(_) | Heard::Finish { .. } => {
+                        Vec::new()
+                    }
+                };
+                Act {
+                    at,
+                    changed,
+                    started,
+                }
+            })
+            .collect())
+    }
+}
+
+impl Moment {
+    pub fn at_if_it_calls_for(&self, guide: &Guide) -> Option<Timestamp> {
+        match cues::judge(guide, &self.heard) {
+            Judged::Calls { .. } => self.at,
+            Judged::DoesNot(_) | Judged::HasNoSuchCue => None,
+        }
+    }
+}
+
+pub fn may_come_to(session: &PastSession, guide: &Guide) -> bool {
+    session.of == Of::SomeoneOpened || cues::reaches_a_lane(guide)
+}
+
+fn is_a_lanes(session: &PastSession) -> bool {
+    session.of != Of::SomeoneOpened
+}
+
+fn moments_of(session: &PastSession, did: Vec<Vec<Did>>, ignored: &Ignored) -> Vec<Moment> {
+    let in_a_lane = is_a_lanes(session);
     let mut moments = Vec::new();
     let mut requests = session.requests.iter().peekable();
     let mut calls_of: HashMap<Option<&str>, usize> = HashMap::new();
@@ -215,7 +285,7 @@ fn moments_of(
         by_a_subagent: false,
         at: session.calls.iter().filter_map(|call| call.at).max(),
     }));
-    Ok(moments)
+    moments
 }
 
 enum Did {
@@ -375,8 +445,7 @@ impl<'g> Tally<'g> {
     }
 
     fn count(&mut self, session: &PastSession, moments: &[Moment]) {
-        let may_come = session.of == Of::SomeoneOpened || cues::reaches_a_lane(self.guide);
-        if !cues::can_be_judged(self.guide) || !may_come {
+        if !cues::can_be_judged(self.guide) || !may_come_to(session, self.guide) {
             return;
         }
         let first =

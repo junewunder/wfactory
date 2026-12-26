@@ -18,7 +18,7 @@ use crate::guide::Guide;
 use crate::personal::ForSession;
 
 use self::ignored::{Ignored, Named};
-pub use self::past::show as over_past_sessions;
+pub use self::past::{Act, FAILURES_ARE_NOT_KEPT, Past, may_come_to, show as over_past_sessions};
 
 pub const SOMETHING_IS_WRONG: &str =
     "Something is wrong with the guides here: guides check says what";

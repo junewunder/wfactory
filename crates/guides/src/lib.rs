@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod ask;
+mod asked;
 mod checkout;
 mod command;
 mod correction;

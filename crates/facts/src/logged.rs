@@ -11,10 +11,12 @@ use wf::report::{BASH_TOOL, SessionKey, session_of};
 
 use crate::check::{NamedChecks, Outcome, Tally};
 use crate::facts::{Ended, Facts, Source, StartedBy};
+use crate::past::Of;
 use crate::reading::{CLAUDE_CODE, edits};
 
 const STARTED: &str = "worker.selected";
-const ENDED: [&str; 2] = ["session.ended", "review.ended"];
+const REVIEW_ENDED: &str = "review.ended";
+const ENDED: [&str; 2] = ["session.ended", REVIEW_ENDED];
 const CHECK_TRIED: &str = "check.tried";
 const GUIDE_GIVEN: &str = "guide.delivered";
 const GUARD_FIRED: &str = "guard.fired";
@@ -61,6 +63,7 @@ struct Run {
     started_at: Option<Timestamp>,
     ended_at: Option<Timestamp>,
     answered: bool,
+    is_a_review: bool,
     job_still_runs: bool,
 }
 
@@ -180,6 +183,7 @@ impl Log {
                         .map(|attempt| lane::work_tree(&state_dir, wf::UnitId(unit), attempt));
                     continue;
                 }
+                run.is_a_review = name == REVIEW_ENDED;
                 run.ended_at = Some(at(&row)?);
                 run.effect = row.fields["effect"].as_i64();
                 run.model = text(&row.fields, "reported_model");
@@ -308,6 +312,14 @@ impl Log {
 
     pub(crate) fn has_a_lane_session(&self, session: &str) -> bool {
         self.lanes.contains_key(session)
+    }
+
+    pub(crate) fn whose(&self, session: &str) -> Of {
+        match self.lanes.get(session) {
+            None => Of::SomeoneOpened,
+            Some(runs) if runs.values().all(|run| run.is_a_review) => Of::AReviewer,
+            Some(_) => Of::ALane,
+        }
     }
 
     pub(crate) fn add_to(&self, facts: &mut Facts) {
