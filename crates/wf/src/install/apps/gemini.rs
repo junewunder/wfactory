@@ -48,7 +48,7 @@ impl AgentApp for GeminiCli {
     }
 
     fn shapes(&self, install: &Install, _file: &Value) -> Vec<Shape> {
-        let named: Value = passed_on()
+        let named: Value = passed_on(&install.job_variables)
             .into_iter()
             .filter(|name| LEFT_OUT_UNLESS_NAMED.iter().any(|part| name.contains(part)))
             .map(|name| (name.to_owned(), json!(format!("${name}"))))

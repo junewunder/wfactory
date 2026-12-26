@@ -31,6 +31,7 @@ mod instructions_view;
 mod issue_needs;
 mod job;
 mod job_run;
+mod job_variables;
 mod jobs_heard;
 pub mod last_look;
 mod like;
@@ -103,6 +104,7 @@ pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, 
 pub use crate::factory::{DEFAULT_MODEL, Factory, Rehearsed, Stage, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::install::Install;
+pub use crate::job_variables::JobVariables;
 pub use crate::logging::{log_path, wait_until_logged};
 pub use crate::mcp::{
     Checkout, ExplainsFailures, FailedHere, FailedRun, InParts, JobTarget, SessionTool, ToolFn,

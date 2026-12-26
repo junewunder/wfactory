@@ -511,7 +511,10 @@ pub fn start_args(
         .filter(|(key, _)| spec.sandbox.is_none() && !PROMISE_ENV.contains(&key.as_str()));
     for (key, value) in own.chain(promise_env.iter().map(|(key, value)| (key, value))) {
         args.push(OsString::from("-E"));
-        args.push(OsString::from(format!("{key}={value}")));
+        args.push(OsString::from(match is_in_this_process(key, value) {
+            true => key.clone(),
+            false => format!("{key}={value}"),
+        }));
     }
     let mut property = |value: OsString| {
         args.push(OsString::from("-p"));
@@ -566,6 +569,10 @@ pub fn start_args(
         None => args.extend(spec.command_in_dir()),
     }
     args
+}
+
+fn is_in_this_process(name: &str, value: &str) -> bool {
+    std::env::var_os(name).is_some_and(|own| own == value)
 }
 
 fn prefixed(prefix: &str, path: &Path) -> OsString {
@@ -1136,6 +1143,22 @@ mod tests {
             ]
         );
         assert!(!args.contains(&String::from("--collect")));
+    }
+
+    #[test]
+    fn a_variable_of_this_process_is_handed_on_by_its_name_and_another_value_of_it_is_written_out()
+    {
+        let own = std::env::var("PATH").unwrap();
+        for (value, word) in [(own.as_str(), "PATH"), ("/made/up", "PATH=/made/up")] {
+            let spec = JobSpec {
+                env: BTreeMap::from([(String::from("PATH"), value.to_owned())]),
+                sandbox: None,
+                ..fenced_spec()
+            };
+            let args = start_args(&spec, &Host::unfenced(), None, Placed::InJobsSlice);
+            let at = args.iter().position(|arg| arg == "-E").unwrap();
+            assert_eq!(args[at + 1], word);
+        }
     }
 
     fn fenced_spec() -> JobSpec {

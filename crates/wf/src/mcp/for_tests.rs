@@ -145,6 +145,7 @@ pub(crate) fn serving<'a>(
         harness_tools: super::HARNESS_TOOLS,
         tools: &[],
         job_targets: &[],
+        job_variables: &[],
         dev_servers: &DEV_SERVERS,
         passed_env: BTreeMap::new(),
         memory_reserve: 0,

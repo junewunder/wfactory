@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::harness_tool::{HarnessTool, Place};
 use super::{FailedRun, JobTarget, Served, Server, StartedHere, TargetOf, target_args};
+use crate::job_variables::{JobVariables, Variables, of_the_jobs};
 use crate::room_waits::{Asked, RoomWaits, RunnerParts, StartsIn, ToStart};
 use crate::takeover::WaitedBefore;
 use crate::tool_answer::Answer;
@@ -24,15 +25,22 @@ pub(super) const START_JOB: HarnessTool = HarnessTool {
     owners_sessions: |owners| owners.takes_units || owners.has_jobs,
     waits: true,
     place: |_| Place::BeforeTheFactorys,
-    offer: |server| match &server.session {
-        Served::Lane(scope) => {
-            offers_jobs(scope).then(|| lanes_start_job_tool(scope, server.job_targets))
-        }
-        Served::Owner(owner) if owner.taking.is_some() => {
-            Some(taking_start_job_tool(&owner.scope, server.job_targets))
-        }
-        Served::Owner(owner) => (!owner.scope.names_to_start().is_empty())
-            .then(|| owners_start_job_tool(&owner.scope, server.job_targets)),
+    offer: |server| {
+        let tool = match &server.session {
+            Served::Lane(scope) => {
+                offers_jobs(scope).then(|| lanes_start_job_tool(scope, server.job_targets))
+            }
+            Served::Owner(owner) if owner.taking.is_some() => {
+                Some(taking_start_job_tool(&owner.scope, server.job_targets))
+            }
+            Served::Owner(owner) => (!owner.scope.names_to_start().is_empty())
+                .then(|| owners_start_job_tool(&owner.scope, server.job_targets)),
+        }?;
+        let jobs = match &server.session {
+            Served::Lane(scope) => scope.job_names(),
+            Served::Owner(owner) => owner.scope.job_names(),
+        };
+        Some(with_words_on_variables(tool, server.job_variables, &jobs))
     },
     call: |server, arguments| server.start_job(arguments),
 };
@@ -138,6 +146,10 @@ impl Server<'_> {
             Ok(more) => more,
             Err(why) => return Answer::refused(why),
         };
+        let env = match self.env_of_the_job(&args.name) {
+            Ok(env) => env,
+            Err(why) => return Answer::refused(why),
+        };
         if let Served::Owner(owner) = &self.session
             && let Some(waits) = self.room_waits.clone()
         {
@@ -158,10 +170,10 @@ impl Server<'_> {
                 since: self.clock.now(),
                 looked: self.unanswered.clone(),
             };
-            return self.start_once_there_is_room(&waits, asks, holding.as_ref());
+            return self.start_once_there_is_room(&waits, (asks, env), holding.as_ref());
         }
         self.lending_what_it_follows(|server, followed| {
-            let started = (args.name.as_str(), more.as_slice());
+            let started = (args.name.as_str(), more.as_slice(), &env);
             server.begin_job(
                 started,
                 args.inside.map(jobs::JobId),
@@ -175,7 +187,7 @@ impl Server<'_> {
 
     fn begin_job(
         &mut self,
-        (name, more): (&str, &[String]),
+        (name, more, env): (&str, &[String], &Variables),
         inside_hold: Option<jobs::JobId>,
         held: Option<SessionScope>,
         holding: Option<&SessionScope>,
@@ -184,7 +196,10 @@ impl Server<'_> {
         let wait = DEFAULT_CHECK_WAIT;
         if let Some(held) = held {
             let started = held.start_job_with(
-                &mut self.runner_inside(inside_hold),
+                &mut lane::CheckRunner {
+                    passed_env: env,
+                    ..self.runner_inside(inside_hold)
+                },
                 name,
                 more,
                 wait,
@@ -196,7 +211,10 @@ impl Server<'_> {
             Served::Lane(scope) => {
                 let scope = scope.clone();
                 let started = scope.start_job_with(
-                    &mut self.runner_inside(inside_hold),
+                    &mut lane::CheckRunner {
+                        passed_env: env,
+                        ..self.runner_inside(inside_hold)
+                    },
                     name,
                     more,
                     wait,
@@ -207,7 +225,10 @@ impl Server<'_> {
             Served::Owner(owner) => {
                 let scope = owner.scope.clone();
                 let started = scope.start_job_with(
-                    &mut self.runner_inside(inside_hold),
+                    &mut lane::CheckRunner {
+                        passed_env: env,
+                        ..self.runner_inside(inside_hold)
+                    },
                     name,
                     more,
                     wait,
@@ -231,7 +252,7 @@ impl Server<'_> {
     fn start_once_there_is_room(
         &mut self,
         waits: &RoomWaits,
-        asks: ToStart,
+        (asks, env): (ToStart, Variables),
         holding: Option<&SessionScope>,
     ) -> Answer {
         let named = asks.named();
@@ -241,7 +262,7 @@ impl Server<'_> {
             Some(asked) if asked.inside == asks.inside => Some(asked),
             _ => {
                 if !waits.goes_on_inside(&named, asks.inside)
-                    && let Err(why) = waits.begin(asks, self.runner_parts())
+                    && let Err(why) = waits.begin(asks, self.runner_parts(env))
                 {
                     return Answer::refused(why);
                 }
@@ -266,10 +287,18 @@ impl Server<'_> {
         }
     }
 
-    fn runner_parts(&self) -> RunnerParts {
+    fn env_of_the_job(&self, name: &str) -> Result<Variables, String> {
+        let mut env = self.passed_env.clone();
+        if let Some(declared) = self.job_variables.iter().find(|of| of.job == name) {
+            env.extend(declared.read(|name| std::env::var(name))?);
+        }
+        Ok(env)
+    }
+
+    fn runner_parts(&self, passed_env: Variables) -> RunnerParts {
         RunnerParts {
             state_dir: self.state_dir.clone(),
-            passed_env: self.passed_env.clone(),
+            passed_env,
             memory_reserve: self.memory_reserve,
             machine_file: self.machine_file.clone(),
             stop_timeout: self.stop_timeout,
@@ -352,7 +381,8 @@ impl Server<'_> {
             since: before.since,
             looked: self.unanswered.clone(),
         };
-        waits.begin(asks, self.runner_parts())
+        let env = self.env_of_the_job(&before.job)?;
+        waits.begin(asks, self.runner_parts(env))
     }
 
     fn start_fix(&mut self, args: &StartJobArgs, holding: Option<&SessionScope>) -> Answer {
@@ -743,6 +773,13 @@ pub(super) fn listed_runs(runs: &[lane::Run]) -> String {
         .join("; ")
 }
 
+fn with_words_on_variables(mut tool: Value, declared: &[JobVariables], jobs: &[&str]) -> Value {
+    if let Value::String(description) = &mut tool["description"] {
+        description.push_str(&of_the_jobs(declared, jobs));
+    }
+    tool
+}
+
 fn start_job_tool(description: String, runs: &[&lane::Run], targets: &[JobTarget]) -> Value {
     let names: Vec<&str> = runs.iter().map(|run| run.name.as_str()).collect();
     let offered: Vec<JobTarget> = targets
@@ -1007,6 +1044,37 @@ mod tests {
                 answer.text.contains("job 9: no such job"),
                 "{}",
                 answer.text
+            );
+        }
+    }
+
+    #[test]
+    fn start_job_says_which_variables_its_jobs_need_and_nothing_of_a_job_it_does_not_offer() {
+        let declared = [
+            crate::JobVariables::of("build")
+                .needs(["TOKEN"])
+                .takes(["DISPLAY", "VENV"]),
+            crate::JobVariables::of("elsewhere").needs(["OTHER"]),
+        ];
+        let state = tempfile::tempdir().unwrap();
+        let os = every_job_runs();
+        for session in [
+            owner_session(false),
+            owner_session(true),
+            lane_session(Submitter::Session, vec![job()]),
+        ] {
+            let mut server = serving(session, state.path(), &os);
+            let described = |server: &Server<'_>| {
+                let tools = server.tool_list();
+                let tool = tools.iter().find(|tool| tool["name"] == "start_job");
+                tool.unwrap()["description"].as_str().unwrap().to_owned()
+            };
+            assert!(!described(&server).contains("Variables handed on"));
+            server.job_variables = &declared;
+            let said = described(&server);
+            assert!(
+                said.ends_with(": build needs TOKEN and takes DISPLAY, VENV if set. A start without a needed one is refused."),
+                "{said}"
             );
         }
     }

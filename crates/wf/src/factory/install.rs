@@ -23,6 +23,12 @@ impl Factory {
         };
         let mut install = crate::install::Install::new(&self.name, manifest, bin)?;
         install.remote.clone_from(&self.remote);
+        install.job_variables = self
+            .job_variables
+            .iter()
+            .flat_map(crate::JobVariables::names)
+            .cloned()
+            .collect();
         Ok(install.beside_this_persons_own_settings())
     }
 

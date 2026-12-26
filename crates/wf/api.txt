@@ -387,6 +387,7 @@ field Input::name: String
 field Input::shown: Option<String>
 field Install::bin: String
 field Install::codex_homes: Vec<std::path::PathBuf>
+field Install::job_variables: Vec<String>
 field Install::manifest: String
 field Install::name: String
 field Install::own_app_folders: Vec<std::path::PathBuf>
@@ -2688,6 +2689,7 @@ fn Factory::issue_lane(self, &str, IssueQueue) -> Factory, in impl Factory
 fn Factory::job_outputs_at_most(self, u64) -> Factory, in impl Factory
 fn Factory::job_outputs_whole_for(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::job_target(self, JobTarget) -> Factory, in impl Factory
+fn Factory::job_variables(self, JobVariables) -> Factory, in impl Factory
 fn Factory::keeps_its_build_current(self, KeepsCurrent) -> Factory, in impl Factory
 fn Factory::keeps_the_choice_of_worker(self, &str) -> Factory, in impl Factory
 fn Factory::lander(self, Lander) -> Factory, in impl Factory
@@ -2857,6 +2859,9 @@ fn Issues::take_first(&self, &mut Take<'_>, impl IntoIterator<Item = Outside>) -
 fn Issues::unapproved(&self, &[IssueQueue], Option<jiff::Timestamp>) -> Result<lane::unapproved::Unapproved, lane::error::Error>, in impl Issues
 fn Issues::view(&self, u64) -> Result<Issue, lane::error::Error>, in impl Issues
 fn Issues::view_step(&self, u64) -> Run, in impl Issues
+fn JobVariables::needs<N: Into<String>>(self, impl IntoIterator<Item = N>) -> JobVariables, in impl JobVariables
+fn JobVariables::of(&str) -> JobVariables, in impl JobVariables
+fn JobVariables::takes<N: Into<String>>(self, impl IntoIterator<Item = N>) -> JobVariables, in impl JobVariables
 fn Keeps::keeps(&self, &str) -> bool, in impl Keeps
 fn Keeps::new(impl IntoIterator<Item = impl Into<String>>) -> Result<Keeps, lane::error::Error>, in impl Keeps
 fn Keeps::patterns(&self) -> &[String], in impl Keeps
@@ -3704,6 +3709,7 @@ impl Clone for IssueRef
 impl Clone for Issues
 impl Clone for JobId
 impl Clone for JobTarget
+impl Clone for JobVariables
 impl Clone for Judged
 impl Clone for Keeps
 impl Clone for KeepsCurrent
@@ -4357,6 +4363,7 @@ impl Eq for Issue
 impl Eq for IssueHold
 impl Eq for IssueRef
 impl Eq for JobId
+impl Eq for JobVariables
 impl Eq for Judged
 impl Eq for Keeps
 impl Eq for KeepsCurrent
@@ -4875,6 +4882,7 @@ impl PartialEq for Issue
 impl PartialEq for IssueHold
 impl PartialEq for IssueRef
 impl PartialEq for JobId
+impl PartialEq for JobVariables
 impl PartialEq for Judged
 impl PartialEq for Keeps
 impl PartialEq for KeepsCurrent
@@ -5715,6 +5723,7 @@ impl std::fmt::Debug for IssueRef
 impl std::fmt::Debug for Issues
 impl std::fmt::Debug for JobId
 impl std::fmt::Debug for JobTarget
+impl std::fmt::Debug for JobVariables
 impl std::fmt::Debug for Judged
 impl std::fmt::Debug for Keeps
 impl std::fmt::Debug for KeepsCurrent
@@ -6402,6 +6411,7 @@ struct IssueRef, open
 struct Issues
 struct JobId, open
 struct JobTarget, open
+struct JobVariables
 struct Keeps
 struct KeepsCurrent, open
 struct Key

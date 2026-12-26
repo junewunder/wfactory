@@ -24,7 +24,7 @@ const PROGRAMS_WF_STARTS_READ: [&str; 4] = [
 const CODEX_ALWAYS_PASSES: [&str; 6] = ["HOME", "PATH", "SHELL", "USER", "LANG", "LOGNAME"];
 const LINKS_FOLLOWED: u8 = 40;
 
-pub(super) fn passed_on() -> Vec<&'static str> {
+pub(super) fn passed_on(of_jobs: &[String]) -> Vec<&str> {
     let mut names: Vec<&str> = lane::CODEX_SERVER_ENV
         .into_iter()
         .chain([lane::T3_THREAD_VAR, lane::T3_HOME_VAR])
@@ -32,8 +32,9 @@ pub(super) fn passed_on() -> Vec<&'static str> {
         .chain(lane::SIGN_IN_ENV)
         .chain(PROGRAMS_WF_STARTS_READ)
         .collect();
-    for name in crate::job::PASSED_THROUGH {
-        if !names.contains(name) && !CODEX_ALWAYS_PASSES.contains(name) {
+    let of_jobs = of_jobs.iter().map(String::as_str);
+    for name in crate::job::PASSED_THROUGH.iter().copied().chain(of_jobs) {
+        if !names.contains(&name) && !CODEX_ALWAYS_PASSES.contains(&name) {
             names.push(name);
         }
     }
@@ -85,7 +86,7 @@ impl Install {
         vec![
             (COMMAND, start["command"].clone()),
             ("args", start["args"].clone()),
-            (ENV_VARS, json!(passed_on())),
+            (ENV_VARS, json!(passed_on(&self.job_variables))),
             ("tool_timeout_sec", json!(longer_than_any_wait().as_secs())),
         ]
     }

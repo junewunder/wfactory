@@ -1583,3 +1583,128 @@ fn a_release_without_an_id_ends_the_one_hold_of_the_agent_app_that_runs_the_shel
     let shown = json(&factory.run(&["--json", "job", "show", &held["id"].to_string()]));
     assert_eq!(shown["job"]["state"], "stopped", "{shown}");
 }
+
+const TOKEN: (&str, &str) = ("WF_TEST_TOKEN", "a-made-up-value");
+const EMPTY: (&str, &str) = ("WF_TEST_EMPTY", "");
+const SAYS_ITS_VARIABLES: &str =
+    r#"echo "${WF_TEST_TOKEN-not set}|${WF_TEST_EMPTY-not set}|${WF_TEST_SET-not set}""#;
+
+struct SeenByTheManager {
+    path: String,
+    calls: PathBuf,
+}
+
+fn starts_through_a_recorder(dir: &Path) -> SeenByTheManager {
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|folder| folder.join("systemd-run"))
+        .find(|program| program.is_file())
+        .unwrap();
+    let calls = dir.join("calls");
+    os::write_program(
+        dir.join("bin/systemd-run"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexec '{}' \"$@\"\n",
+            calls.display(),
+            real.display()
+        ),
+    )
+    .unwrap();
+    SeenByTheManager {
+        path: format!("{}:{path}", dir.join("bin").display()),
+        calls,
+    }
+}
+
+fn started_in_a_shell_with_a_token(factory: &Factory, path: &str, args: &[&str]) -> Output {
+    let asked = [&["--json", "job", "start"], args].concat();
+    command_in_world(env!("CARGO_BIN_EXE_wf"), factory.state_dir())
+        .args(asked)
+        .env("WF_STATE_DIR", factory.state_dir())
+        .env("PATH", path)
+        .envs([TOKEN, EMPTY])
+        .env_remove("WF_TEST_SET")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_passed_variable_reaches_the_job_and_only_its_name_is_in_the_log_the_store_and_the_command_line()
+ {
+    let mut factory = Factory::new();
+    let recorder = tempfile::tempdir().unwrap();
+    let seen = starts_through_a_recorder(recorder.path());
+    let says = ["--", "sh", "-c", SAYS_ITS_VARIABLES];
+    let passes = [
+        "--pass",
+        TOKEN.0,
+        "--pass",
+        EMPTY.0,
+        "--env",
+        "WF_TEST_SET=x",
+    ];
+    for (options, said) in [
+        (&passes[..], "a-made-up-value||x\n"),
+        (&[], "not set|not set|not set\n"),
+    ] {
+        let args = [options, &says].concat();
+        let started = started_in_a_shell_with_a_token(&factory, &seen.path, &args);
+        assert!(started.status.success(), "{started:?}");
+        let id = json(&started)["id"].to_string();
+        factory.started.push(id.clone());
+        assert_eq!(factory.wait(&id).0, Some(0));
+        let output = factory.state_dir().join("jobs").join(format!("{id}.out"));
+        assert_eq!(std::fs::read_to_string(output).unwrap(), said);
+    }
+    let id = factory.started[0].clone();
+    let calls = std::fs::read_to_string(&seen.calls).unwrap();
+    assert!(calls.contains("\nWF_TEST_TOKEN\n"), "{calls}");
+    let shown = String::from_utf8(factory.run(&["job", "show", &id]).stdout).unwrap();
+    let in_json = json(&factory.run(&["--json", "job", "show", &id])).to_string();
+    let launched = logged(&factory, "job.launched").remove(0).to_string();
+    for names_it in [&calls, &shown, &in_json, &launched] {
+        assert!(names_it.contains(TOKEN.0), "{names_it}");
+        assert!(!names_it.contains(TOKEN.1), "{names_it}");
+    }
+    let mut looked_at = 0;
+    for file in std::fs::read_dir(factory.state_dir()).unwrap() {
+        let file = file.unwrap().path();
+        if file.is_file() {
+            looked_at += 1;
+            let bytes = std::fs::read(&file).unwrap();
+            let holds = |text: &str| bytes.windows(text.len()).any(|at| at == text.as_bytes());
+            assert!(!holds(TOKEN.1), "{} holds the value", file.display());
+        }
+    }
+    assert!(looked_at >= 2, "the store and the log are files there");
+}
+
+#[test]
+fn a_start_that_passes_a_missing_variable_or_one_given_twice_is_refused_by_name_and_starts_nothing()
+{
+    let factory = Factory::new();
+    let path = std::env::var("PATH").unwrap();
+    let assigned = format!("{}=x", TOKEN.0);
+    for (options, says) in [
+        (
+            &["--pass", TOKEN.0, "--pass", "WF_TEST_SET"][..],
+            r#"the job ["deploy-it"] is not started: --pass names WF_TEST_SET, which is not set"#,
+        ),
+        (
+            &["--pass", TOKEN.0, "--env", &assigned],
+            "--env and --pass both name WF_TEST_TOKEN, so it is unclear",
+        ),
+        (&["--pass", &assigned], "the name of a variable alone"),
+    ] {
+        let args = [options, &["--", "deploy-it"]].concat();
+        let refused = started_in_a_shell_with_a_token(&factory, &path, &args);
+        assert!(!refused.status.success(), "{refused:?}");
+        let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(why.contains(says), "{why}");
+        assert!(!why.contains(TOKEN.1), "{why}");
+    }
+    assert_eq!(
+        json(&factory.run(&["--json", "job", "list"])),
+        Value::Array(Vec::new())
+    );
+}
