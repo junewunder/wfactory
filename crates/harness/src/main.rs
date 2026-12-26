@@ -37,6 +37,7 @@ mod observed;
 mod offered;
 mod over_budget;
 mod overlap;
+mod owner_checks;
 mod passing_faults;
 mod plan_first;
 mod propose;
@@ -66,8 +67,8 @@ use std::process::ExitCode;
 use wf::hook::Limits;
 use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED, WORK};
 use wf::{
-    Factory, Gh, IssueHold, IssueQueue, ListedIssues, MustRunTests, OwnerCheck, Run, RunCheck,
-    SignedDuration, WordsFrom,
+    Factory, Gh, IssueHold, IssueQueue, ListedIssues, MustRunTests, Run, RunCheck, SignedDuration,
+    WordsFrom,
 };
 
 use crate::chosen_tests::ChosenTests;
@@ -162,7 +163,6 @@ fn usual_factory() -> Result<Factory, String> {
         .requires("claude")
         .max_sessions(MAX_SESSIONS)
         .ground_rules(rules::text())
-        .owner_check(OwnerCheck::from(check()).on_a_target(test_target::check_target()))
         .deciding_files(judge_changes::deciding_files()?)
         .issue_lane("issues", QUEUE)
         .every("issue-needs", SignedDuration::from_mins(1), |hand| {
@@ -195,7 +195,7 @@ fn usual_factory() -> Result<Factory, String> {
         .stack_lander_toolchain(&["rustc", "-vV"])
         .stack_lander_waits_for_company(SignedDuration::from_mins(10))
         .stack_lander_resolves_with(resolvers().map_err(|why| why.to_string())?);
-    Ok(parts(compiled_dependencies::register(factory)))
+    owner_checks::register(parts(compiled_dependencies::register(factory)))
 }
 
 struct Keeping;
@@ -517,11 +517,15 @@ mod tests {
 
     #[test]
     fn focused_jobs_have_names_of_their_own_and_the_test_job_takes_a_target() {
-        let mut names = std::collections::BTreeSet::from([check().name]);
+        let mut names = std::collections::BTreeSet::from([
+            check().name,
+            owner_checks::lint().name,
+            owner_checks::tests_of_a_package().name,
+        ]);
         for job in cargo_jobs() {
             assert!(
                 names.insert(job.name.clone()),
-                "Give {} a unique job name distinct from the gate",
+                "Give {} a unique job name distinct from every check",
                 job.name
             );
         }
