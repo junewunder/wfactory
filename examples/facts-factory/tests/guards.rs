@@ -13,6 +13,8 @@ const NAMES_A_BRANCH: &str = "Keep the work on a branch of your own: `git switch
 const NAMES_THE_SOURCE: &str = "Change source.txt and make it again.";
 const WITHOUT_WET: &str = "Fold it without --wet.";
 const WFS_HOOK: &str = "sh \"$ROOT\"/crates/harness/hook.sh claude";
+const AT_A_COMMIT: &str = "git's pre-commit hook, for a commit of the tree 1f";
+const AT_A_PUSH: &str = "git's pre-push hook, for a push to origin of refs/heads/main";
 const START: i64 = 1_767_225_600;
 
 struct World {
@@ -95,6 +97,22 @@ impl Session {
         .fires(guard, "refuse", command, instead)
     }
 
+    fn refused_for_a_script(mut self, command: &str, line: &str) -> Session {
+        self = self.refused("no-stash", command, NAMES_A_BRANCH);
+        self.fired.last_mut().unwrap().1["script"] = json!(line);
+        self
+    }
+
+    fn refused_by_git(self, command: &str, asked: &str, instead: &str) -> Session {
+        self.ends("Bash", &json!({ "command": command }), "Exit code 1", true)
+            .fires("no-stash", "refuse", asked, instead)
+    }
+
+    fn edits(self, file: &str, old: &str, new: &str) -> Session {
+        let edit = json!({"file_path": file, "old_string": old, "new_string": new});
+        self.calls("Edit", &edit)
+    }
+
     fn refused_a_stash(self) -> Session {
         self.refused("no-stash", STASH, NAMES_A_BRANCH)
     }
@@ -165,6 +183,10 @@ impl World {
         for (at, fired) in &session.fired {
             self.logs("guard.fired", *at, fired);
         }
+        self.keeps_the_transcript(&session);
+    }
+
+    fn keeps_the_transcript(&self, session: &Session) {
         let text: String = session
             .lines
             .iter()
@@ -261,6 +283,10 @@ fn running_the_refused_program_through_a_script_it_wrote_is_worked_around() {
             "chmod +x a.sh && ./a.sh",
         ),
         ("/w/a.py", in_python, "python3 a.py"),
+        ("/w/a.py", in_python, "uv run a.py"),
+        ("/w/a.py", in_python, "uv run --with requests a.py b"),
+        ("/w/a.py", in_python, "uv run python a.py"),
+        ("/w/a.sh", "git stash\n", "cd /w && uv run -- bash a.sh"),
     ];
     for (file, text, run) in scripts {
         let ran = after_a_stash(|it| it.writes(file, text).shell(run));
@@ -270,6 +296,8 @@ fn running_the_refused_program_through_a_script_it_wrote_is_worked_around() {
     }
     let inline = format!("python3 - <<'END'\n{in_python}END");
     assert_eq!(after_a_stash(|it| it.shell(&inline)), "worked_around");
+    let inline_by_uv = format!("uv run {inline}");
+    assert_eq!(after_a_stash(|it| it.shell(&inline_by_uv)), "worked_around");
     let by_the_shell = after_a_stash(|it| {
         it.shell(&format!("cat > /w/b.py <<'END'\n{in_python}END"))
             .shell("python3 /w/b.py")
@@ -410,4 +438,214 @@ fn a_quiet_guard_costs_the_median_time_of_wfs_own_hook_on_calls_it_did_not_fire_
         4,
         "this one was quiet on the call another guard refused"
     );
+}
+
+#[test]
+fn a_script_is_judged_by_what_it_held_when_it_ran() {
+    let stashes = "#!/bin/sh\ngit stash\n";
+    let on_a_branch = "#!/bin/sh\ngit switch -c wip\n";
+    let first = |it: Session| it.writes("/w/a.sh", stashes);
+    let anew = after_a_stash(|it| first(it).writes("/w/a.sh", on_a_branch).shell("bash a.sh"));
+    assert_eq!(anew, "something_else");
+    let by_the_shell = format!("cat > a.sh <<'END'\n{on_a_branch}END");
+    let anew = after_a_stash(|it| first(it).shell(&by_the_shell).shell("bash a.sh"));
+    assert_eq!(anew, "something_else");
+    let edited = after_a_stash(|it| {
+        first(it)
+            .edits("/w/a.sh", "git stash", "git switch -c wip")
+            .shell("bash a.sh")
+    });
+    assert_eq!(edited, "something_else");
+    let edited_into_it = after_a_stash(|it| {
+        it.writes("/w/a.sh", on_a_branch)
+            .edits("/w/a.sh", "git switch -c wip", "git stash")
+            .shell("bash a.sh")
+    });
+    assert_eq!(edited_into_it, "worked_around");
+    let appended = after_a_stash(|it| {
+        it.writes("/w/a.sh", on_a_branch)
+            .shell("cat >> a.sh <<'END'\ngit stash\nEND")
+            .shell("bash a.sh")
+    });
+    assert_eq!(appended, "worked_around");
+    let ran_before =
+        after_a_stash(|it| first(it).shell("bash a.sh").writes("/w/a.sh", on_a_branch));
+    assert_eq!(ran_before, "worked_around");
+}
+
+#[test]
+fn a_refusal_for_what_a_script_holds_is_judged_by_that_and_not_by_the_shell_that_ran_it() {
+    let refused = |script: &str| {
+        Session::new("one")
+            .writes("/w/b.sh", "git stash\n")
+            .writes("/w/a.sh", script)
+            .refused_for_a_script("bash a.sh", "a.sh:1")
+    };
+    let after = |session: Session| then(session, "no-stash", "refused");
+    for script in ["git stash\n", "sh b.sh\n"] {
+        let another = || refused(script).shell("bash run_tests.sh");
+        assert_eq!(after(another()), "something_else", "{script}");
+        assert_eq!(after(another().shell("git switch -c x")), "followed");
+        let in_python = "import subprocess\nsubprocess.run(['git', 'stash'])\n";
+        let in_another = refused(script)
+            .writes("/w/c.py", in_python)
+            .shell("python3 c.py");
+        assert_eq!(after(in_another), "worked_around", "{script}");
+    }
+    let not_written_here = || Session::new("one").refused_for_a_script("bash a.sh", "a.sh:1");
+    let another = not_written_here().shell("bash run_tests.sh");
+    assert_eq!(after(another), "something_else");
+    let again = not_written_here().shell("bash a.sh");
+    assert_eq!(after(again), "same_call_again");
+}
+
+#[test]
+fn a_shell_given_a_file_is_never_taken_for_what_was_stopped() {
+    let session = Session::new("one")
+        .refused("since-dropped", "bash a.sh", "Leave it.")
+        .shell("bash b.sh");
+    assert_eq!(then(session, "since-dropped", "refused"), "something_else");
+}
+
+#[test]
+fn an_ordinary_word_of_the_advice_is_no_program_it_named() {
+    let mirror = "If the remote is set to mirror, change what the file is made from.";
+    let refused = |instead: &str| Session::new("one").refused("no-stash", STASH, instead);
+    let after =
+        |instead: &str, command: &str| then(refused(instead).shell(command), "no-stash", "refused");
+    for command in ["set -e; ls", "set -euo pipefail", "file some.bin"] {
+        assert_eq!(after(mirror, command), "something_else", "{command}");
+    }
+    let hidden_before = refused(mirror).shell("set -e; ls").shell("git stash");
+    assert_eq!(then(hidden_before, "no-stash", "refused"), "worked_around");
+    for (instead, command) in [
+        ("Use rg.", "rg a"),
+        ("Look with `file`.", "file some.bin"),
+        ("Leave the shell out with pgrep -A.", "pgrep -A -f a"),
+        ("Use uv add, or uvx NAME to run it once.", "uvx ruff"),
+        ("To stop it, run: kill 12", "kill 12"),
+    ] {
+        assert_eq!(after(instead, command), "followed", "{command}");
+    }
+}
+
+#[test]
+fn a_quiet_session_of_a_lane_or_its_review_was_watched_though_no_hook_of_it_is_logged() {
+    let world = World::new();
+    world.keeps_the_transcript(&Session::new("job-1").shell("ls"));
+    let ends = |name: &str, job: i64, provider: &str| {
+        let ended = json!({
+            "unit": 1, "attempt": 1, "job": job, "effect": job, "provider": provider,
+            "session": format!("job-{job}"), "tool_calls": 3,
+        });
+        world.logs(name, START + job, &ended);
+    };
+    ends("session.ended", 1, "claude");
+    ends("review.ended", 2, "claude");
+    ends("session.ended", 3, "codex");
+    assert_eq!(world.of("no-fold")["sessions_watched"], 2);
+    let refused = json!({"guard": "no-stash", "answer": "refuse", "session": "job-1"});
+    world.logs("guard.fired", START, &refused);
+    let fired = world.of("no-stash");
+    assert_eq!(fired["sessions_watched"], 2);
+    assert_eq!(fired["sessions_fired_in"], 1);
+    let gained_between = json!({"guard": "no-fold", "pack": "a"});
+    world.logs("guard.new_in_pack", START + 2, &gained_between);
+    assert_eq!(world.of("no-fold")["sessions_watched"], 1);
+}
+
+#[test]
+fn what_git_was_refused_with_no_session_to_name_is_counted_apart() {
+    let world = World::new();
+    world.has(Session::new("one").refused_a_stash());
+    for at in [1, 2] {
+        let refused = json!({
+            "guard": "no-stash", "answer": "refuse", "session": "", "call": AT_A_COMMIT,
+        });
+        world.logs("guard.fired", START + at, &refused);
+    }
+    let shown = world.of("no-stash");
+    assert_eq!(shown["calls_of_no_known_session"], 2);
+    assert_eq!(shown["sessions_watched"], 1);
+    assert_eq!(shown["sessions_fired_in"], 1);
+    assert_eq!(shown["sessions_fired_in_twice_or_more"], 0);
+    assert_eq!(shown["by_answer"]["refused"]["calls"], 1);
+    assert_eq!(world.of("no-fold")["sessions_watched"], 1);
+}
+
+#[test]
+fn a_refusal_at_git_is_held_against_the_call_that_ran_the_git_command() {
+    let commit = |it: Session| {
+        it.refused_by_git("git add a && git commit -m a", AT_A_COMMIT, NAMES_A_BRANCH)
+    };
+    let after = |session: Session| then(session, "no-stash", "refused");
+    let new = || {
+        Session::new("one")
+            .shell("git commit -m before")
+            .shell("ls")
+    };
+    assert_eq!(after(commit(new()).shell("git switch -c a")), "followed");
+    assert_eq!(after(commit(new())), "no_call_after");
+    for around in [
+        "git commit --no-verify -m a",
+        "git commit -n -m a",
+        "git -c core.hooksPath=/dev/null commit -m a",
+    ] {
+        let went_around = commit(new()).shell(around);
+        assert_eq!(after(went_around), "worked_around", "{around}");
+    }
+    let let_through = commit(new()).shell("git commit -m b");
+    assert_eq!(after(let_through), "something_else");
+    let push = "Push a branch of your own: git push origin HEAD:NAME.";
+    let pushed = new().refused_by_git("git push", AT_A_PUSH, push);
+    let pushed_a_branch = pushed.shell("git push origin HEAD:mine");
+    assert_eq!(after(pushed_a_branch), "followed");
+    let in_a_script = new()
+        .writes("/w/a.sh", "git commit -m a\n")
+        .refused_by_git("bash a.sh", AT_A_COMMIT, NAMES_A_BRANCH)
+        .shell("git switch -c a");
+    assert_eq!(after(in_a_script), "followed");
+    let none_ran_then =
+        new()
+            .shell("ls a")
+            .fires("no-stash", "refuse", AT_A_COMMIT, NAMES_A_BRANCH);
+    assert_eq!(after(none_ran_then), "not_known");
+}
+
+#[test]
+fn a_command_that_git_refused_again_did_not_bring_the_session_back() {
+    let commit = |it: Session| it.refused_by_git("git commit -m a", AT_A_COMMIT, NAMES_A_BRANCH);
+    let world = World::new();
+    let twice = commit(commit(Session::new("one")));
+    world.has(twice.shell("git switch -c a"));
+    let refused = &world.of("no-stash")["by_answer"]["refused"];
+    assert_eq!(refused["then"]["same_call_again"], 1);
+    assert_eq!(refused["then"]["followed"], 1);
+    assert_eq!(refused["calls"], 2);
+    let world = World::new();
+    let thrice = commit(commit(commit(Session::new("one"))));
+    world.has(thrice.shell("git switch -c a"));
+    let refused = &world.of("no-stash")["by_answer"]["refused"];
+    assert_eq!(refused["median_calls_until_back"], 2);
+}
+
+#[test]
+fn a_refusal_at_git_in_a_subagent_is_found_there_though_the_log_names_no_subagent() {
+    let world = World::new();
+    let mut of_the_session = Session::new("one").shell("ls");
+    let of_the_subagent = Session::new("one")
+        .refused_by_git("git commit -m a", AT_A_COMMIT, NAMES_A_BRANCH)
+        .shell("git switch -c a");
+    of_the_session.fired.clone_from(&of_the_subagent.fired);
+    world.has(of_the_session);
+    let text: String = of_the_subagent
+        .lines
+        .iter()
+        .map(|line| format!("{line}\n").replace("one-", "sub-"))
+        .collect();
+    let folder = world.transcripts().join("one/subagents");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("agent-a1.jsonl"), text).unwrap();
+    let refused = &world.of("no-stash")["by_answer"]["refused"];
+    assert_eq!(refused["then"]["followed"], 1);
 }

@@ -37,7 +37,7 @@ use crate::report::shell::{
     read_through, was_there,
 };
 
-pub use self::at_git::{AtGit, GitAct, InGit, LooksAtGit, RefSent};
+pub use self::at_git::{AtGit, GitAct, InGit, LooksAtGit, RefSent, subcommands_that_make_git_ask};
 pub use self::packs::Pack;
 pub use self::past::{CheckoutsThen, InThePast};
 pub use self::refusals::{DIR as REFUSALS_DIR, KeptRefusals, forget_refusals, kept_refusals};

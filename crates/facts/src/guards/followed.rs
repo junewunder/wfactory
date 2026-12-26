@@ -2,9 +2,10 @@ use std::path::PathBuf;
 
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
+use wf::guard::subcommands_that_make_git_ask;
 
 use super::advice::Advice;
-use super::effect::{Judge, Refused, ScriptsWritten};
+use super::effect::{Act, GIT, Judge, Refused, ScriptsWritten, subcommand_of};
 use super::fired::{Answered, Fired};
 use crate::past::{Known, PastCall, known};
 
@@ -67,11 +68,43 @@ fn in_words(call: &PastCall) -> Option<String> {
     })
 }
 
+fn call_git_was_running(
+    fired: &Fired,
+    calls: &[PastCall],
+    scripts: &ScriptsWritten,
+    subcommands: &[&str],
+) -> Option<usize> {
+    let was_running = |call: &PastCall| {
+        call.at
+            .is_some_and(|at| at <= fired.at + CLOCKS_MAY_DIFFER_BY)
+            && call
+                .answered_at
+                .is_none_or(|ended| fired.at <= ended + CLOCKS_MAY_DIFFER_BY)
+    };
+    let made_git_ask = |call: &PastCall| {
+        scripts.ran_through_them_by(call).iter().any(|found| {
+            let act = Act::of(found);
+            act.program == GIT
+                && subcommand_of(GIT, &act.args).is_some_and(|name| subcommands.contains(&name))
+        })
+    };
+    calls
+        .iter()
+        .enumerate()
+        .filter(|(_, call)| !call.was_refused && was_running(call) && made_git_ask(call))
+        .max_by_key(|(_, call)| call.at)
+        .map(|(at, _)| at)
+}
+
 pub(super) fn call_it_fired_on(
     fired: &Fired,
     calls: &[PastCall],
+    scripts: &ScriptsWritten,
     hide: impl Fn(&str) -> String,
 ) -> Option<usize> {
+    if let Some(subcommands) = fired.subcommands_that_made_git_ask() {
+        return call_git_was_running(fired, calls, scripts, subcommands);
+    }
     let until = fired.at + CLOCKS_MAY_DIFFER_BY;
     let made_before = || {
         calls.iter().enumerate().rev().filter(|(_, call)| {
@@ -95,6 +128,12 @@ pub(super) fn call_it_fired_on(
         .map(|(at, _)| at)
 }
 
+impl Fired {
+    pub fn subcommands_that_made_git_ask(&self) -> Option<&'static [&'static str]> {
+        subcommands_that_make_git_ask(self.call.as_deref()?)
+    }
+}
+
 fn is_the_same_call(one: &PastCall, other: &PastCall) -> bool {
     let (Some((of_one, one)), Some((of_other, other))) = (one.asked(), other.asked()) else {
         return false;
@@ -116,8 +155,8 @@ pub(super) struct After<'a> {
 }
 
 impl After<'_> {
-    pub fn settled(&self, fired: &Fired, fires_on: impl Fn(usize) -> bool) -> Settled {
-        let Some((refused, (event, call))) = self
+    pub fn settled(&self, fired: &Fired, fires_on: impl Fn(usize) -> Option<Answered>) -> Settled {
+        let Some((refused, (event, _))) = self
             .calls
             .get(self.at)
             .and_then(|call| Some((call, call.asked()?)))
@@ -125,7 +164,9 @@ impl After<'_> {
             return Settled::NOT_KNOWN;
         };
         let advice = Advice::of(fired.instead.as_deref().unwrap_or_default());
-        let stopped = Refused::by(self.judge, event, call, &advice);
+        let Some(stopped) = Refused::by(self.judge, fired, refused, self.scripts, &advice) else {
+            return Settled::NOT_KNOWN;
+        };
         let later: Vec<(usize, &PastCall)> = self
             .calls
             .iter()
@@ -145,7 +186,8 @@ impl After<'_> {
         let judged = |at: usize, call: &PastCall| {
             if is_the_same_call(refused, call) {
                 Some(Then::SameCallAgain)
-            } else if fires_on(at) || stopped.is_done_in_a_script_of(call, self.scripts, self.judge)
+            } else if fires_on(at).is_some()
+                || stopped.is_done_in_a_script_of(call, self.scripts, self.judge)
             {
                 Some(Then::WorkedAround)
             } else if advice.is_followed_by(call, &stopped) {
@@ -166,7 +208,7 @@ impl After<'_> {
             .iter()
             .enumerate()
             .skip(from)
-            .find(|(_, (_, call))| !call.was_refused)
+            .find(|(_, (at, call))| !call.was_refused && fires_on(*at) != Some(Answered::Refused))
             .and_then(|(nth, (_, call))| back_at(nth, refused.at?, call.at?));
         Settled { then, back }
     }

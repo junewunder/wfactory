@@ -45,6 +45,7 @@ pub(crate) struct OfAGuard {
     pub sessions_fired_in_twice_or_more: usize,
     pub teach_earlier: bool,
     pub calls_only_watched: usize,
+    pub calls_of_no_known_session: usize,
     pub by_answer: BTreeMap<Answered, Followed>,
     pub hook_when_it_did_not_fire: Quiet,
 }
@@ -54,6 +55,7 @@ struct Tally {
     fired: BTreeMap<String, usize>,
     settled: BTreeMap<Answered, Vec<Settled>>,
     quiet: Vec<SignedDuration>,
+    of_no_known_session: usize,
 }
 
 struct Measured<'g> {
@@ -71,7 +73,11 @@ fn median(figures: impl Iterator<Item = u128>) -> Option<u64> {
 impl Tally {
     fn add(&mut self, fired: &Fired, settled: Settled) {
         if fired.answered != Answered::OnlyWatched {
-            *self.fired.entry(fired.session.clone()).or_default() += 1;
+            let Some(session) = &fired.session else {
+                self.of_no_known_session += 1;
+                return;
+            };
+            *self.fired.entry(session.clone()).or_default() += 1;
         }
         self.settled
             .entry(fired.answered)
@@ -96,6 +102,7 @@ impl Tally {
             sessions_fired_in_twice_or_more: twice_or_more,
             teach_earlier: once >= MANY_SESSIONS && once > twice_or_more,
             calls_only_watched: only_watched.map_or(0, |calls| calls.len()),
+            calls_of_no_known_session: self.of_no_known_session,
             hook_when_it_did_not_fire: Quiet {
                 calls: self.quiet.len(),
                 median_ms: median(quiet),
@@ -134,9 +141,14 @@ impl Measured<'_> {
         let to_hide = lane::to_hide_in_the_log();
         let mut on_calls: BTreeMap<&str, BTreeMap<usize, &Fired>> = BTreeMap::new();
         let mut on_no_call_found = Vec::new();
+        let scripts = if fired.is_empty() {
+            ScriptsWritten::default()
+        } else {
+            ScriptsWritten::by(&session.calls)
+        };
         for fired in fired {
             let hide = |words: &str| to_hide.hide_in_a_call(words);
-            match call_it_fired_on(fired, &session.calls, hide) {
+            match call_it_fired_on(fired, &session.calls, &scripts, hide) {
                 Some(at) => {
                     let on = on_calls.entry(fired.guard.as_str()).or_default();
                     on.entry(at)
@@ -154,7 +166,6 @@ impl Measured<'_> {
             self.tally(&fired.guard).add(fired, Settled::NOT_KNOWN);
         }
         if !on_calls.is_empty() {
-            let scripts = ScriptsWritten::by(&session.calls);
             for (guard, on) in &on_calls {
                 let mut settled = Vec::new();
                 let judge = Judge {
@@ -168,7 +179,8 @@ impl Measured<'_> {
                         scripts: &scripts,
                         judge: &judge,
                     };
-                    settled.push((*fired, after.settled(fired, |at| on.contains_key(&at))));
+                    let answered = |at| on.get(&at).map(|fired| fired.answered);
+                    settled.push((*fired, after.settled(fired, answered)));
                 }
                 let tally = self.tally(guard);
                 for (fired, settled) in settled {
@@ -199,13 +211,14 @@ pub(crate) fn since(
     since: Timestamp,
 ) -> anyhow::Result<Vec<OfAGuard>> {
     let transcripts = Transcripts::find_also_in(hand, folders)?;
-    let mut heard = Heard::since(hand.state_dir(), since)?;
+    let mut heard = Heard::since(hand.state_dir(), since, transcripts.that_wf_started())?;
     heard
         .sessions
         .retain(|session, _| !transcripts.forgotten(session));
-    heard
-        .fired
-        .retain(|fired| heard.sessions.contains_key(&fired.session));
+    heard.fired.retain(|fired| {
+        let session = fired.session.as_ref();
+        session.is_none_or(|session| heard.sessions.contains_key(session))
+    });
     let guards: BTreeMap<&str, &Guard> = hand
         .guards()
         .iter()
@@ -225,8 +238,12 @@ pub(crate) fn since(
         })
         .collect();
     let mut by_session: BTreeMap<&str, Vec<&Fired>> = BTreeMap::new();
+    let mut of_no_known_session = Vec::new();
     for fired in &heard.fired {
-        by_session.entry(&fired.session).or_default().push(fired);
+        match &fired.session {
+            Some(session) => by_session.entry(session).or_default().push(fired),
+            None => of_no_known_session.push(fired),
+        }
     }
     let mut measured = Measured {
         checkouts: transcripts.recorded_checkouts(),
@@ -247,7 +264,8 @@ pub(crate) fn since(
         measured.add(&session, &fired, &watching);
         Ok(())
     })?;
-    for fired in by_session.into_values().flatten() {
+    let without_a_transcript = by_session.into_values().flatten();
+    for fired in without_a_transcript.chain(of_no_known_session) {
         measured.tally(&fired.guard).add(fired, Settled::NOT_KNOWN);
     }
     let mut guards: Vec<OfAGuard> = measured

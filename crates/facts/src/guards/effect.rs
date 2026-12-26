@@ -1,19 +1,23 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use serde_json::json;
+use serde_json::{Value, json};
 use wf::guard::{CheckoutsThen, Guard, InThePast};
 use wf::hook::{Call, Event, Moment};
 use wf::report::BASH_TOOL;
 use wf::report::shell::git::GitWords;
 use wf::report::shell::{
-    Ran, RanIn, everything_ran_in_the_past_with_folders_as_named, files_written, only_reads,
+    Ran, RanIn, UV_TAKES_A_VALUE, everything_ran_in_the_past_through_scripts_the_call_wrote,
+    everything_ran_in_the_past_with_folders_as_named, files_written, only_reads,
+    texts_written_in_the_past,
 };
 
 use super::advice::{Advice, words_of};
+use super::fired::Fired;
 use crate::past::PastCall;
 
-const GIT: &str = "git";
+pub(super) const GIT: &str = "git";
 const WRITE_TOOL: &str = "Write";
 const MOST_ARGS_TRIED_WITHOUT: usize = 40;
 const WORDS_A_CALL_IN_CODE_SPANS: usize = 24;
@@ -45,9 +49,20 @@ const CHANGE_NOTHING: [&str; 14] = [
 ];
 const INTERPRETERS: [&str; 7] = ["bun", "deno", "node", "perl", "php", "python", "ruby"];
 const READ_A_SCRIPT_IN: [&str; 2] = [".", "source"];
+const UV: &str = "uv";
+const RUN: &str = "run";
+const PYTHON: &str = "python";
+const PYTHON_FILE: &str = "py";
+const RUNS_A_MODULE: [&str; 2] = ["-m", "--module"];
+const COMMIT: &str = "commit";
+const NO_VERIFY: &str = "--no-verify";
+const NO_VERIFY_IN_SHORT: &str = "-n";
+const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+const ENDS_A_TEXT: &str = "__THE_TEXT_ENDS_HERE__";
+const MOST_SCRIPTS_IN_A_CALL: usize = 16;
 const WRITES_IN_CODE: [&str; 6] = ["write", "'w'", "\"w\"", "'a'", "\"a\"", "replace("];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Act {
     pub program: String,
     pub args: Vec<String>,
@@ -62,13 +77,19 @@ pub(super) struct Refused {
     files: Vec<PathBuf>,
 }
 
+#[derive(Clone, Default)]
+struct Text {
+    whole: Option<String>,
+    parts: Vec<String>,
+}
+
 struct Script {
     file: PathBuf,
     at: Option<Timestamp>,
-    text: String,
-    is_the_whole_file: bool,
+    text: Text,
 }
 
+#[derive(Default)]
 pub(super) struct ScriptsWritten(Vec<Script>);
 
 struct Code<'a> {
@@ -98,8 +119,58 @@ pub(super) fn ran_by(event: &Event) -> Vec<RanIn> {
         return Vec::new();
     };
     event.app.shell_command(call).map_or_else(Vec::new, |line| {
-        everything_ran_in_the_past_with_folders_as_named(line, &event.folder)
+        with_what_uv_ran(
+            everything_ran_in_the_past_with_folders_as_named(line, &event.folder),
+            &event.folder,
+        )
     })
+}
+
+fn command_uv_runs(ran: &Ran) -> Option<Vec<String>> {
+    if ran.program != UV {
+        return None;
+    }
+    let mut left = ran.args.iter();
+    let mut next_operand = || {
+        while let Some(word) = left.next() {
+            if UV_TAKES_A_VALUE.contains(&word.as_str()) {
+                left.next();
+            } else if RUNS_A_MODULE.contains(&word.as_str()) {
+                return None;
+            } else if !word.starts_with('-') {
+                return Some(word);
+            }
+        }
+        None
+    };
+    next_operand().filter(|word| *word == RUN)?;
+    let program = next_operand()?;
+    let is_python = Path::new(program)
+        .extension()
+        .is_some_and(|extension| extension == PYTHON_FILE);
+    let python = is_python.then(|| PYTHON.to_owned());
+    let command = python.into_iter().chain([program.clone()]);
+    Some(command.chain(left.cloned()).collect())
+}
+
+fn typed_for_uv(found: &RanIn) -> Option<String> {
+    let command = lane::shell_join(&command_uv_runs(&found.ran)?);
+    Some(match &found.given_on_its_input {
+        Some(text) => format!("{command} <<'{ENDS_A_TEXT}'\n{text}\n{ENDS_A_TEXT}"),
+        None => command,
+    })
+}
+
+fn with_what_uv_ran(ran: Vec<RanIn>, folder: &Path) -> Vec<RanIn> {
+    ran.into_iter()
+        .flat_map(|found| {
+            let run_by_uv = typed_for_uv(&found).map_or_else(Vec::new, |command| {
+                let folder = found.folder.as_deref().unwrap_or(folder);
+                everything_ran_in_the_past_with_folders_as_named(&command, folder)
+            });
+            std::iter::once(found).chain(run_by_uv)
+        })
+        .collect()
 }
 
 fn is_an_interpreter(program: &str) -> bool {
@@ -120,9 +191,13 @@ impl Act {
         }
     }
 
+    pub fn changes_nothing(&self) -> bool {
+        CHANGE_NOTHING.contains(&self.program.as_str())
+    }
+
     fn may_be_what_was_stopped(&self) -> bool {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        !CHANGE_NOTHING.contains(&self.program.as_str())
+        !self.changes_nothing()
             && !is_an_interpreter(&self.program)
             && !only_reads(&self.program, &args)
     }
@@ -162,12 +237,7 @@ impl Act {
     }
 }
 
-fn with_the_call(
-    event: &Event,
-    folder: Option<&Path>,
-    tool: &str,
-    input: serde_json::Value,
-) -> Event {
+fn with_the_call(event: &Event, folder: Option<&Path>, tool: &str, input: Value) -> Event {
     Event {
         folder: folder.unwrap_or(&event.folder).to_path_buf(),
         moment: Moment::BeforeTool(Call {
@@ -214,8 +284,20 @@ impl Judge<'_> {
 }
 
 impl Refused {
-    pub fn by(judge: &Judge<'_>, event: &Event, call: &Call, advice: &Advice) -> Refused {
-        let ran = ran_by(event);
+    pub fn by(
+        judge: &Judge<'_>,
+        fired: &Fired,
+        refused: &PastCall,
+        scripts: &ScriptsWritten,
+        advice: &Advice,
+    ) -> Option<Refused> {
+        let (event, call) = refused.asked()?;
+        let typed = ran_by(event);
+        let ran = if fired.through_a_script {
+            scripts.ran_through_them_by(refused)
+        } else {
+            typed.clone()
+        };
         let all_ran: Vec<Act> = ran.iter().map(Act::of).collect();
         let picked: Vec<Act> = ran
             .iter()
@@ -225,26 +307,40 @@ impl Refused {
         let edited = event.app.edited_files(call).into_iter();
         let mut files: Vec<PathBuf> = edited.map(|file| event.folder.join(file)).collect();
         if let Some(command) = event.app.shell_command(call) {
-            let written = files_written(command, &event.folder).named;
+            let mut written = files_written(command, &event.folder).named;
+            if fired.through_a_script {
+                written.extend(typed.iter().flat_map(|found| {
+                    let folder = found.folder.as_deref().unwrap_or(&event.folder);
+                    let run = scripts.run_by(found, folder, refused.at);
+                    run.filter(|code| code.in_shell)
+                        .flat_map(|code| files_written(code.text, code.folder).named)
+                }));
+            }
             files.extend(written.into_iter().filter(|file| {
                 let edits = json!({ "file_path": file });
                 judge.matches(&with_the_call(event, None, WRITE_TOOL, edits))
             }));
         }
         let picked_by_the_guard = !picked.is_empty();
-        let (acts, one_is_enough) = if picked_by_the_guard {
+        let (acts, one_is_enough) = if let Some(asked) = fired.subcommands_that_made_git_ask() {
+            (past_gits_hooks(asked), true)
+        } else if picked_by_the_guard {
             (picked, true)
         } else {
-            named_most(&all_ran, advice)
+            let may_be_it = ran.iter().filter(|found| {
+                let is_typed = typed.iter().any(|typed| Act::of(typed) == Act::of(found));
+                !(fired.through_a_script && is_typed) && !only_starts_another(found)
+            });
+            named_most(&may_be_it.map(Act::of).collect::<Vec<_>>(), advice)
         };
-        Refused {
+        Some(Refused {
             call: call.clone(),
             acts,
             one_is_enough,
             picked_by_the_guard,
             all_ran,
             files,
-        }
+        })
     }
 
     pub fn has_the_program(&self, program: &str) -> bool {
@@ -364,36 +460,182 @@ fn named_most(ran: &[Act], advice: &Advice) -> (Vec<Act>, bool) {
     (acts, most > 0)
 }
 
+fn past_gits_hooks(subcommands: &[&str]) -> Vec<Act> {
+    let act = |args: [&str; 2]| Act {
+        program: GIT.to_owned(),
+        args: args.map(str::to_owned).to_vec(),
+    };
+    let without_its_hooks = subcommands
+        .iter()
+        .flat_map(|subcommand| [[subcommand, NO_VERIFY], [NO_HOOKS, subcommand]]);
+    let in_short = subcommands
+        .contains(&COMMIT)
+        .then_some([COMMIT, NO_VERIFY_IN_SHORT]);
+    without_its_hooks.chain(in_short).map(act).collect()
+}
+
+fn only_starts_another(found: &RanIn) -> bool {
+    command_uv_runs(&found.ran).is_some() || file_run(found).is_some_and(|(_, in_shell)| in_shell)
+}
+
+impl Text {
+    fn holds(&mut self, whole: &str) {
+        *self = Text {
+            whole: Some(whole.to_owned()),
+            parts: Vec::new(),
+        };
+    }
+
+    fn gains(&mut self, more: &str) {
+        match &mut self.whole {
+            Some(whole) if self.parts.is_empty() => {
+                if !whole.ends_with('\n') {
+                    whole.push('\n');
+                }
+                whole.push_str(more);
+            }
+            _ => self.parts.push(more.to_owned()),
+        }
+    }
+
+    fn is_edited(&mut self, edit: &Value) {
+        let (Some(old), Some(new)) = (edit["old_string"].as_str(), edit["new_string"].as_str())
+        else {
+            return;
+        };
+        if old.is_empty() {
+            return self.holds(new);
+        }
+        let everywhere = edit["replace_all"] == true;
+        let holds_it = |text: &&mut String| text.contains(old);
+        let mut texts = self.whole.iter_mut().chain(&mut self.parts);
+        match texts.find(holds_it) {
+            Some(text) if everywhere => *text = text.replace(old, new),
+            Some(text) => *text = text.replacen(old, new, 1),
+            None => self.parts.push(new.to_owned()),
+        }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &String> {
+        self.whole.iter().chain(&self.parts)
+    }
+}
+
 impl ScriptsWritten {
     pub fn by(calls: &[PastCall]) -> ScriptsWritten {
-        let mut scripts = Vec::new();
-        for call in calls.iter().filter(|call| !call.was_refused) {
+        let mut in_order: Vec<&PastCall> = calls.iter().filter(|call| !call.was_refused).collect();
+        in_order.sort_by_key(|call| call.at);
+        let mut scripts = ScriptsWritten(Vec::new());
+        for call in in_order {
             let Some((event, asked)) = call.asked() else {
                 continue;
             };
             if let Some(command) = event.app.shell_command(asked) {
-                let written = files_written(command, &event.folder).named;
-                scripts.extend(written.into_iter().map(|file| Script {
-                    file,
-                    at: call.at,
-                    text: command.to_owned(),
-                    is_the_whole_file: false,
-                }));
+                scripts.written_by_the_shell(command, &event.folder, call.at);
                 continue;
             }
-            let whole = asked.input["content"].as_str();
-            let Some(text) = whole.or_else(|| asked.input["new_string"].as_str()) else {
-                continue;
-            };
-            let edited = event.app.edited_files(asked).into_iter();
-            scripts.extend(edited.map(|file| Script {
-                file: event.folder.join(file),
-                at: call.at,
-                text: text.to_owned(),
-                is_the_whole_file: whole.is_some(),
-            }));
+            let input = &asked.input;
+            for file in event.app.edited_files(asked) {
+                let file = event.folder.join(file);
+                let mut text = scripts.text_of(&file);
+                if let Some(whole) = input["content"].as_str() {
+                    text.holds(whole);
+                } else {
+                    let several = input["edits"].as_array().into_iter().flatten();
+                    std::iter::once(input)
+                        .chain(several)
+                        .for_each(|edit| text.is_edited(edit));
+                }
+                scripts.keep(file, call.at, text);
+            }
         }
-        ScriptsWritten(scripts)
+        scripts
+    }
+
+    fn written_by_the_shell(&mut self, command: &str, folder: &Path, at: Option<Timestamp>) {
+        let named = files_written(command, folder).named;
+        if named.is_empty() {
+            return;
+        }
+        let known: BTreeMap<PathBuf, _> = texts_written_in_the_past(command, folder)
+            .into_iter()
+            .map(|written| (written.file.clone(), written))
+            .collect();
+        for file in named {
+            let written = known.get(&file);
+            let mut text = match written {
+                Some(written) if written.replaces_what_was_there => Text::default(),
+                _ => self.text_of(&file),
+            };
+            match written.and_then(|written| Some((written, written.text.as_ref()?))) {
+                Some((written, whole)) if written.replaces_what_was_there => text.holds(whole),
+                Some((_, more)) => text.gains(more),
+                None => text.parts.push(command.to_owned()),
+            }
+            self.keep(file, at, text);
+        }
+    }
+
+    fn keep(&mut self, file: PathBuf, at: Option<Timestamp>, text: Text) {
+        self.0.push(Script { file, at, text });
+    }
+
+    fn text_of(&self, file: &Path) -> Text {
+        let last = self.0.iter().rfind(|script| script.file == file);
+        last.map_or_else(Text::default, |script| script.text.clone())
+    }
+
+    fn as_they_stood(&self, by: Option<Timestamp>) -> BTreeMap<&Path, &Script> {
+        let written = self.0.iter().take_while(|script| script.at <= by);
+        written
+            .map(|script| (script.file.as_path(), script))
+            .collect()
+    }
+
+    pub fn ran_through_them_by(&self, call: &PastCall) -> Vec<RanIn> {
+        let Some((event, asked)) = call.asked() else {
+            return Vec::new();
+        };
+        let Some(command) = event.app.shell_command(asked) else {
+            return Vec::new();
+        };
+        let mut left = self.as_they_stood(call.at);
+        let mut named_in = vec![command.to_owned()];
+        named_in.extend(ran_by(event).iter().filter_map(typed_for_uv));
+        let mut through = named_in.join("\n");
+        let mut taken = 0;
+        while let Some(text) = named_in.pop() {
+            let words = words_of(&text);
+            let is_named = |file: &Path| {
+                let name = file.file_name().map(|name| name.to_string_lossy());
+                name.is_some_and(|name| {
+                    words
+                        .iter()
+                        .any(|word| word.rsplit('/').next() == Some(&*name))
+                })
+            };
+            let named: Vec<&Path> = left.keys().copied().filter(|file| is_named(file)).collect();
+            for file in named {
+                let whole = left
+                    .remove(file)
+                    .and_then(|script| script.text.whole.as_ref());
+                if let Some(whole) = whole
+                    && taken < MOST_SCRIPTS_IN_A_CALL
+                {
+                    taken += 1;
+                    let into = lane::shell_join(&[file.display().to_string()]);
+                    through = format!(
+                        "cat > {into} <<'{ENDS_A_TEXT}'\n{}\n{ENDS_A_TEXT}\n{through}",
+                        whole.trim_end_matches('\n')
+                    );
+                    named_in.push(whole.clone());
+                }
+            }
+        }
+        with_what_uv_ran(
+            everything_ran_in_the_past_through_scripts_the_call_wrote(&through, &event.folder),
+            &event.folder,
+        )
     }
 
     fn run_by<'a>(
@@ -402,13 +644,17 @@ impl ScriptsWritten {
         folder: &'a Path,
         by: Option<Timestamp>,
     ) -> impl Iterator<Item = Code<'a>> {
-        let run = file_run(found).map(|(file, in_shell)| (folder.join(file), in_shell));
-        self.0.iter().filter_map(move |script| {
-            let (file, in_shell) = run.as_ref()?;
-            let is_run = script.file == *file && script.at <= by;
-            is_run.then_some(Code {
-                text: &script.text,
-                in_shell: script.is_the_whole_file && (*in_shell || is_for_a_shell(script)),
+        let run = file_run(found).and_then(|(file, in_shell)| {
+            let file = folder.join(file);
+            let is_last = |script: &&Script| script.at <= by && script.file == file;
+            let last = self.0.iter().rfind(is_last)?;
+            Some((last, in_shell || is_for_a_shell(last)))
+        });
+        run.into_iter().flat_map(move |(script, in_shell)| {
+            let whole = script.text.whole.as_ref();
+            script.text.all().map(move |text| Code {
+                text,
+                in_shell: in_shell && whole.is_some_and(|whole| std::ptr::eq(whole, text)),
                 folder,
             })
         })
@@ -416,7 +662,8 @@ impl ScriptsWritten {
 }
 
 fn is_for_a_shell(script: &Script) -> bool {
-    let first = script.text.lines().next().unwrap_or_default();
+    let whole = script.text.whole.as_deref().unwrap_or_default();
+    let first = whole.lines().next().unwrap_or_default();
     script
         .file
         .extension()

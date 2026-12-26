@@ -291,6 +291,10 @@ impl Sessions {
         add_the_newer(&mut self.transcripts, session.into_owned(), path)
     }
 
+    pub(crate) fn that_wf_started(&self) -> impl Iterator<Item = (&str, Timestamp)> {
+        self.log.lane_sessions_of_claude_code()
+    }
+
     pub(crate) fn whose(&self, session: &str) -> Of {
         self.log.whose(session)
     }

@@ -29,11 +29,12 @@ pub(crate) enum Answered {
 pub(super) struct Fired {
     pub guard: String,
     pub answered: Answered,
-    pub session: String,
+    pub session: Option<String>,
     pub subagent: Option<String>,
     pub at: Timestamp,
     pub call: Option<String>,
     pub instead: Option<String>,
+    pub through_a_script: bool,
 }
 
 #[derive(Default)]
@@ -69,19 +70,18 @@ impl Answered {
 impl Fired {
     fn as_logged(row: &EventRow) -> anyhow::Result<Option<Fired>> {
         let text = |name: &str| row.fields[name].as_str().map(str::to_owned);
-        let (Some(guard), Some(session), Some(answered)) =
-            (text("guard"), text("session"), Answered::as_logged(row))
-        else {
+        let (Some(guard), Some(answered)) = (text("guard"), Answered::as_logged(row)) else {
             return Ok(None);
         };
         Ok(Some(Fired {
             guard,
             answered,
-            session,
+            session: text("session").filter(|session| !session.is_empty()),
             subagent: text("subagent"),
             at: from_micros(row.at_micros)?,
             call: text("call"),
             instead: text("instead"),
+            through_a_script: text("script").is_some(),
         }))
     }
 
@@ -96,7 +96,11 @@ impl Fired {
 }
 
 impl Heard {
-    pub fn since(state_dir: &Path, since: Timestamp) -> anyhow::Result<Heard> {
+    pub fn since<'a>(
+        state_dir: &Path,
+        since: Timestamp,
+        that_wf_started: impl Iterator<Item = (&'a str, Timestamp)>,
+    ) -> anyhow::Result<Heard> {
         let log = wf::log_path(state_dir);
         if !log.try_exists()? {
             return Ok(Heard::default());
@@ -135,22 +139,23 @@ impl Heard {
                     .or_insert(at);
             }
         }
+        let mut last_heard: Vec<(String, Timestamp)> = that_wf_started
+            .map(|(session, last)| (session.to_owned(), last))
+            .collect();
         for row in reader.query(LAST_HEARD)?.rows {
             if let [Value::String(session), last] = row.as_slice()
                 && let Some(last) = last.as_i64()
             {
-                let last = from_micros(last)?;
-                if last >= since {
-                    heard.sessions.insert(session.clone(), last);
-                }
+                last_heard.push((session.clone(), from_micros(last)?));
             }
         }
-        for fired in &heard.fired {
-            heard
-                .sessions
-                .entry(fired.session.clone())
-                .and_modify(|last| *last = fired.at.max(*last))
-                .or_insert(fired.at);
+        let fired = heard.fired.iter();
+        last_heard.extend(fired.filter_map(|fired| Some((fired.session.clone()?, fired.at))));
+        for (session, at) in last_heard {
+            if at >= since && !session.is_empty() {
+                let last = heard.sessions.entry(session).or_insert(at);
+                *last = at.max(*last);
+            }
         }
         Ok(heard)
     }

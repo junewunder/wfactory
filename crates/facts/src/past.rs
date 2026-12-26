@@ -86,6 +86,7 @@ pub struct PastCall {
     pub was_refused: bool,
     pub checks_passed: Vec<String>,
     pub at: Option<Timestamp>,
+    pub answered_at: Option<Timestamp>,
     pub wfs_hook_took: Option<SignedDuration>,
 }
 
@@ -234,6 +235,10 @@ impl Transcripts {
 
     pub(crate) fn recorded_checkouts(&self) -> CheckoutsThen {
         self.sessions.recorded_checkouts()
+    }
+
+    pub(crate) fn that_wf_started(&self) -> impl Iterator<Item = (&str, Timestamp)> {
+        self.sessions.that_wf_started()
     }
 
     pub(crate) fn forgotten(&self, session: &str) -> bool {
@@ -388,6 +393,7 @@ fn add_transcript(
                 was_refused: false,
                 checks_passed: Vec::new(),
                 at: Some(event.at),
+                answered_at: None,
                 wfs_hook_took: None,
             });
         }
@@ -404,6 +410,7 @@ fn add_transcript(
                     made.checks_passed = checks_passed(&made.asked_as, &said);
                 }
                 made.was_refused = refused;
+                made.answered_at = left_running.is_none().then_some(event.at);
                 made.end = match (failed, left_running) {
                     (true, _) => End::Failed,
                     (false, None) => End::Succeeded,
@@ -521,6 +528,7 @@ fn in_the_log(
             at: logged
                 .at_micros
                 .and_then(|micros| Timestamp::from_microsecond(micros).ok()),
+            answered_at: None,
             wfs_hook_took: None,
         });
     }

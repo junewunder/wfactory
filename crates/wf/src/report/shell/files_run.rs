@@ -343,6 +343,7 @@ pub(super) fn with_commands_whole<'a>(split: impl Iterator<Item = &'a str>) -> V
 pub(super) struct TextWritten {
     pub(super) text: String,
     pub(super) is_whole: bool,
+    pub(super) starts_anew: bool,
 }
 
 impl TextWritten {
@@ -350,6 +351,7 @@ impl TextWritten {
         TextWritten {
             text: text.to_owned(),
             is_whole: true,
+            starts_anew: true,
         }
     }
 

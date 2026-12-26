@@ -8,15 +8,11 @@ use super::effect::{Act, Refused, ran_by, subcommand_of};
 use crate::past::PastCall;
 
 const CODE: &str = "`";
-const RUN: &str = "run";
+const COMES_BEFORE_A_PROGRAM: [&str; 3] = [CODE, "run", "use"];
 const WITHOUT: &str = "without";
 const TOOL: &str = "tool";
 const GIT: &str = "git";
 const TOOLS_NAMED_BY_A_PLAIN_WORD: [&str; 6] = ["Agent", "Edit", "Read", "Skill", "Task", "Write"];
-const PROGRAMS_NAMED_BY_A_PLAIN_WORD: [&str; 17] = [
-    "at", "cut", "find", "head", "install", "join", "less", "look", "make", "more", "sort",
-    "split", "test", "time", "touch", "watch", "which",
-];
 
 pub(super) struct Advice {
     words: Vec<String>,
@@ -97,12 +93,22 @@ impl Advice {
             return self.has_side_by_side(program, subcommand)
                 || (does_something && self.has(subcommand));
         }
-        if !PROGRAMS_NAMED_BY_A_PLAIN_WORD.contains(&program) {
-            return self.has(program);
+        if act.changes_nothing() {
+            return false;
         }
+        let is_led_to = |before: &str| {
+            COMES_BEFORE_A_PROGRAM
+                .iter()
+                .any(|word| before.eq_ignore_ascii_case(word))
+        };
+        let is_given_what_it_takes = |after: &str| {
+            let is_a_placeholder = after.len() > 1 && after.chars().all(|c| c.is_ascii_uppercase());
+            is_a_placeholder || after.starts_with('-') || act.args.iter().any(|arg| arg == after)
+        };
         self.words.windows(2).any(|two| {
-            matches!(two, [before, named]
-                if named == program && (before == CODE || before.eq_ignore_ascii_case(RUN)))
+            matches!(two, [one, other]
+                if (other == program && is_led_to(one))
+                    || (one == program && is_given_what_it_takes(other)))
         })
     }
 
