@@ -7,12 +7,13 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry::{Occupied, Vacant};
 use std::path::{Path, PathBuf};
 
+use crate::git::what_git_would_do;
 use jiff::Timestamp;
 use wf::first_look::{
     ChangedBefore, anything_was_changed_before, changed_before_each, work_tree_holding,
 };
 use wf::guard::{Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern};
-use wf::report::shell::git::{Act, Does, Stash, what_git_would_do};
+use wf::report::shell::git::{Act, Does, Stash};
 use wf::report::shell::{Ran, RanIn, only_reads};
 use wf::{Hand, shell_join};
 

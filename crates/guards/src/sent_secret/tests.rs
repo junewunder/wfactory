@@ -1,10 +1,12 @@
 use std::process::Command;
 
+use test_services::MadeOnce;
 use wf::guard::where_it_is_or_would_be;
 use wf::report::shell::{everything_ran_from, files_written};
 
 use super::*;
-use crate::git::write_settings;
+use crate::git::answers::Answers;
+use crate::git::{made_once, write_settings};
 
 const LETTERS: &str = "Ab3dE5gH7jK9mN1pQ3sT5vW7xY9zB1cD3fG5";
 const MADE_UP: &str = concat!("gh", "p_Zz9yX8wV7uT6sR5qP4oN3mL2kJ1iH0gF9eD8");
@@ -17,6 +19,7 @@ impl TestValues for Known {
 
 struct World {
     dir: tempfile::TempDir,
+    answers: Answers,
 }
 
 fn token() -> String {
@@ -32,8 +35,19 @@ fn shows_nothing_of(secret: &str, text: &str) {
 
 impl World {
     fn new() -> World {
-        let dir = tempfile::tempdir().unwrap();
-        let world = World { dir };
+        static MADE: MadeOnce = MadeOnce::new();
+        World::at(made_once(&MADE, || World::made().dir))
+    }
+
+    fn at(dir: tempfile::TempDir) -> World {
+        World {
+            dir,
+            answers: Answers::default(),
+        }
+    }
+
+    fn made() -> World {
+        let world = World::at(tempfile::tempdir().unwrap());
         world.git_in(".", &["init", "-q", "--bare", "-b", "main", "remote"]);
         world.git_in(".", &["init", "-q", "-b", "main", "a"]);
         write_settings(
@@ -104,7 +118,10 @@ impl World {
     }
 
     fn finds(&self, command: &str) -> Option<Found> {
-        looked(&self.call(command), &[]).unwrap()
+        self.answers
+            .handed_in_while_nothing_changes_in(self.dir.path(), || {
+                looked(&self.call(command), &[]).unwrap()
+            })
     }
 
     #[track_caller]

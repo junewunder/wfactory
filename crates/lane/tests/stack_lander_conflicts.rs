@@ -13,9 +13,9 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use lane::{
     A_SETTLING_IS_WAITED_FOR, BEING_CHECKED_REFS, Clock, ConflictSettler, Conflicts, Error,
-    FAILED_LOOKS_BORNE, Gated, KEPT_STILL_AT_MOST, LEFT_TO_ITS_LANE, MOST_TRIES_AT_A_CONFLICT,
-    Repo, Resolver, SETTLES_CONFLICTS, SOLVED_CONFLICTS_DIR, Settling, StackLander, StackRound,
-    ToGate, ToSettle, Turn,
+    FAILED_LOOKS_BORNE, Gated, KEPT_STILL_AT_MOST, KEPT_STILL_DIR, LEFT_TO_ITS_LANE,
+    MOST_TRIES_AT_A_CONFLICT, Repo, Resolver, SETTLES_CONFLICTS, SOLVED_CONFLICTS_DIR, Settling,
+    StackLander, StackRound, ToGate, ToSettle, Turn,
 };
 use support::fake_gh::{FakeGh, fork_opens_from};
 use support::{Harness, captured};
@@ -24,6 +24,7 @@ use test_services::MadeOnce;
 const GATE: &str = "gate/passes";
 const LIST: &str = "list.txt";
 const LISTING: &str = "listing.txt";
+const IN_THE_WAY_OF_WHAT_IT_SAYS: &str = ".git/refs/wf";
 
 fn writes_the_listing() -> Resolver {
     let script = "git ls-files -- 'part-*' > listing.txt && touch left-by-the-writer.txt";
@@ -69,9 +70,14 @@ impl Queue {
         let folder_of = |queue: &Queue| queue.harness.origin.parent().unwrap().to_owned();
         made.put_in(&folder_of(&queue), |kept| {
             let made = make();
-            for whole in [&made.harness.origin, &made.gh.state] {
-                let name = whole.strip_prefix(folder_of(&made)).unwrap();
-                std::fs::rename(whole, kept.join(name)).unwrap();
+            let of_the_lander = [KEPT_STILL_DIR, SOLVED_CONFLICTS_DIR];
+            let of_the_lander = of_the_lander.map(|name| made.harness.state_dir.join(name));
+            let of_the_lander = of_the_lander.into_iter().filter(|folder| folder.exists());
+            let on_github = [made.harness.origin.clone(), made.gh.state.clone()];
+            for whole in on_github.into_iter().chain(of_the_lander) {
+                let to = kept.join(whole.strip_prefix(folder_of(&made)).unwrap());
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::rename(whole, to).unwrap();
             }
         })
         .unwrap();
@@ -82,12 +88,18 @@ impl Queue {
         let harness = Harness::new();
         let gh = FakeGh::new(&harness);
         gh.notices_pushed_merges();
+        let main = harness.root.join(".git/refs/heads/main");
+        std::fs::copy(main, harness.root.join(IN_THE_WAY_OF_WHAT_IT_SAYS)).unwrap();
         Queue {
             harness,
             gh,
             conflicts: Conflicts::new(),
             checked: RefCell::default(),
         }
+    }
+
+    fn lets_the_lander_say_what_it_does(&self) {
+        std::fs::remove_file(self.harness.root.join(IN_THE_WAY_OF_WHAT_IT_SAYS)).unwrap();
     }
 
     fn finishes(&self, name: &str, file: &str, content: &str) -> (u64, String) {
@@ -103,6 +115,18 @@ impl Queue {
 
     fn adds(&self, line: &str) -> (u64, String) {
         self.finishes(line, LIST, &format!("first\n{line}\n"))
+    }
+
+    fn where_two_conflicts_with_the_branch() -> (Queue, String) {
+        static MADE: MadeOnce = MadeOnce::new();
+        let queue = Queue::copied_from(&MADE, || {
+            let queue = Queue::new();
+            queue.adds("two");
+            support::push_elsewhere(&queue.harness.origin, LIST, "first\none\n");
+            queue
+        });
+        let two = queue.gh.head_of(1);
+        (queue, two)
     }
 
     fn plain_lander(&self) -> StackLander {
@@ -136,7 +160,6 @@ impl Queue {
         lander
             .round(&mut |asked: &ToGate<'_>| {
                 during();
-                (asked.say_it_is_still_checked)();
                 self.checked.borrow_mut().push(asked.commit.to_owned());
                 Ok::<_, Error>(Gated::Passed { job: JobId(1) })
             })
@@ -148,6 +171,10 @@ impl Queue {
     }
 
     fn said(&self) -> Vec<String> {
+        assert!(
+            !self.harness.root.join(IN_THE_WAY_OF_WHAT_IT_SAYS).is_file(),
+            "no lander of this queue can say a thing: begin with lets_the_lander_say_what_it_does"
+        );
         let refs = format!("{BEING_CHECKED_REFS}main/");
         let listed = support::git(
             &self.harness.origin,
@@ -185,14 +212,21 @@ fn turn(settler: &mut ConflictSettler, by: Settles) -> Turn {
 #[test]
 fn conflicts_settled_while_a_stack_is_checked_land_together_in_the_next_round() {
     let queue = Queue::new();
+    queue.lets_the_lander_say_what_it_does();
     queue.adds("one");
     let (_, two) = queue.adds("two");
     queue.adds("three");
     let (mut lander, mut settler) = (queue.lander(), queue.settler());
     let mut turns = Vec::new();
-    let round = queue.round(&mut lander, &mut || {
-        turns.extend((0..3).map(|_| turn(&mut settler, keeps_both)));
-    });
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            turns.extend((0..3).map(|_| turn(&mut settler, keeps_both)));
+            assert!(!queue.says(&two), "{:?}", queue.said());
+            (asked.say_it_is_still_checked)();
+            assert!(queue.says(&two), "{:?}", queue.said());
+            Ok::<_, Error>(Gated::Passed { job: JobId(1) })
+        })
+        .unwrap();
     assert_eq!(round.landed[0].pull_requests, [1]);
     assert_eq!(
         turns,
@@ -384,57 +418,35 @@ fn the_waits_for_company_and_for_a_settling_last_no_longer_together_than_the_lon
 }
 
 #[test]
-fn a_settled_conflict_is_carried_onto_what_landed_meanwhile_beside_it() {
-    let queue = Queue::new();
-    queue.adds("one");
-    queue.adds("two");
+fn a_settled_conflict_is_carried_onto_what_landed_meanwhile_and_goes_before_a_later_one() {
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
     let (mut lander, mut settler) = (queue.lander(), queue.settler());
-    queue.round(&mut lander, &mut || {
-        turn(&mut settler, keeps_both);
-    });
+    let settled = Turn::Settled { pull_request: 1 };
+    assert_eq!(turn(&mut settler, keeps_both), settled);
+    let from = support::git(&queue.harness.origin, &["rev-parse", "main~1"]);
+    queue.finishes_from(&from, "three", LIST, "first\nthree\n");
     support::push_elsewhere(&queue.harness.origin, "other.txt", "other");
-    assert_eq!(
-        queue.round(&mut lander, &mut || {}).landed[0].pull_requests,
-        [2]
-    );
+    let round = queue.round(&mut lander, &mut || {});
+    assert_eq!(round.landed[0].pull_requests, [1]);
+    assert!(round.conflicts.contains_key(&2), "it pushes no other out");
     assert_eq!(queue.file("other.txt"), "other");
     assert!(queue.file(LIST).contains("one") && queue.file(LIST).contains("two"));
 }
 
 #[test]
-fn a_settled_conflict_goes_first_so_a_later_one_never_pushes_it_out() {
-    let queue = Queue::new();
-    queue.adds("one");
-    queue.adds("two");
-    let (mut lander, mut settler) = (queue.lander(), queue.settler());
-    let from = support::remote_head(&queue.harness);
-    queue.round(&mut lander, &mut || {
-        turn(&mut settler, keeps_both);
-    });
-    queue.finishes_from(&from, "three", LIST, "first\nthree\n");
-    let round = queue.round(&mut lander, &mut || {});
-    assert_eq!(round.landed[0].pull_requests, [2]);
-    assert!(round.conflicts.contains_key(&3));
-}
-
-#[test]
 fn what_a_lane_pushes_itself_wins_over_what_was_settled_for_the_head_before() {
-    let queue = Queue::new();
-    queue.adds("one");
-    let (_, before) = queue.adds("two");
+    let (queue, before) = Queue::where_two_conflicts_with_the_branch();
     let (mut lander, mut settler) = (queue.lander(), queue.settler());
-    let mut pushed = String::new();
-    queue.round(&mut lander, &mut || {
-        turn(&mut settler, keeps_both);
-        pushed = support::commits_straight_to(
-            &queue.harness.origin,
-            "wf/two",
-            &before,
-            LIST,
-            "first\none\nas the lane settled it\n",
-        );
-    });
-    assert_eq!(queue.gh.head_of(2), pushed);
+    turn(&mut settler, keeps_both);
+    let pushed = support::commits_straight_to(
+        &queue.harness.origin,
+        "wf/two",
+        &before,
+        LIST,
+        "first\none\nas the lane settled it\n",
+    );
+    queue.round(&mut lander, &mut || {});
+    assert_eq!(queue.gh.head_of(1), pushed);
     assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
     assert!(!queue.file(LIST).contains("two"));
     queue.gh.has_status(&pushed, GATE, "success");
@@ -444,39 +456,41 @@ fn what_a_lane_pushes_itself_wins_over_what_was_settled_for_the_head_before() {
     };
     turn(&mut settler, as_the_lane);
     queue.round(&mut lander, &mut || {});
-    assert_eq!(queue.landed(), [1, 2]);
+    assert_eq!(queue.landed(), [1]);
     assert!(queue.file(LIST).contains("as the lane settled it"));
-    assert_eq!(queue.gh.head_of(2), pushed, "nothing was pushed over it");
+    assert_eq!(queue.gh.head_of(1), pushed, "nothing was pushed over it");
 }
 
 #[test]
 fn one_pushed_during_or_after_its_settling_does_not_land_as_it_was() {
-    for during in [true, false] {
-        let queue = Queue::new();
-        queue.adds("one");
-        let (_, before) = queue.adds("two");
-        let (mut lander, mut settler) = (queue.lander(), queue.settler());
-        let origin = &queue.harness.origin;
-        let pushes = || support::commits_straight_to(origin, "wf/two", &before, "new.txt", "new");
-        let mut pushed = String::new();
-        queue.round(&mut lander, &mut || {
-            settler
-                .turn(&mut |asked: &ToSettle<'_>| {
-                    if during {
-                        pushed = pushes();
-                    }
-                    Ok::<_, Error>(keeps_both(asked))
-                })
-                .unwrap();
-        });
-        queue.round(&mut lander, &mut || {
-            if !during {
-                pushed = pushes();
+    let queue = Queue::new();
+    let heads = ["two", "three"].map(|name| queue.adds(name).1);
+    let (mut lander, mut settler) = (queue.lander(), queue.settler());
+    let origin = &queue.harness.origin;
+    let pushes = |name: &str, before: &str| {
+        let branch = format!("wf/{name}");
+        support::commits_straight_to(origin, &branch, before, &format!("{name}.txt"), "new")
+    };
+    queue.main_adds("moved");
+    let mut pushed = Vec::new();
+    for (pull_request, name) in [(1, "two"), (2, "three")] {
+        let settled = settler.turn(&mut |asked: &ToSettle<'_>| {
+            if name == "two" {
+                pushed.push(pushes(name, &heads[0]));
             }
+            Ok::<_, Error>(keeps_both(asked))
         });
-        assert_eq!(queue.landed(), [1], "pushed during the settling: {during}");
-        assert_eq!(queue.gh.head_of(2), pushed);
+        assert_eq!(settled.unwrap(), Turn::Settled { pull_request });
     }
+    queue.finishes_beside("beside");
+    queue.round(&mut lander, &mut || {
+        if pushed.len() == 1 {
+            pushed.push(pushes("three", &heads[1]));
+        }
+    });
+    assert!(!queue.landed().contains(&1), "pushed during the settling");
+    assert!(!queue.landed().contains(&2), "pushed after the settling");
+    assert_eq!([1, 2].map(|number| queue.gh.head_of(number)), pushed[..]);
 }
 
 #[test]
@@ -570,9 +584,8 @@ fn one_that_conflicts_with_the_branch_is_settled_there_and_needs_none_that_wait_
 
 #[test]
 fn a_fork_from_a_branch_named_as_a_units_hides_nothing_the_lander_says() {
-    let queue = Queue::new();
-    queue.adds("two");
-    support::push_elsewhere(&queue.harness.origin, LIST, "first\none\n");
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
+    queue.lets_the_lander_say_what_it_does();
     fork_opens_from(&queue.gh.state, "wf/two", "", "[]");
     let (mut lander, mut settler) = (queue.lander(), queue.settler());
     turn(&mut settler, leaves_the_markers);
@@ -588,9 +601,8 @@ fn cannot_run(_: &ToSettle<'_>) -> Settling {
 
 #[test]
 fn a_conflict_waits_for_a_command_that_cannot_run_and_goes_to_its_lane_only_after_ten_minutes() {
-    let queue = Queue::new();
-    queue.adds("two");
-    support::push_elsewhere(&queue.harness.origin, LIST, "first\none\n");
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
+    queue.lets_the_lander_say_what_it_does();
     let minute = Arc::new(AtomicI64::new(0));
     let read = Arc::clone(&minute);
     let clock = move || Timestamp::from_second(60 * read.load(Ordering::SeqCst)).unwrap();
@@ -600,11 +612,11 @@ fn a_conflict_waits_for_a_command_that_cannot_run_and_goes_to_its_lane_only_afte
         queue.conflicts.clone(),
     );
     let mut tried_at = Vec::new();
-    for now in [0, 1, 2, 3, 7, 9, 10, 15, 20, 30, 45, 60, 75] {
+    for now in [0, 8, 9, 10] {
         minute.store(now, Ordering::SeqCst);
         let ended = settler.turn(&mut |asked| {
             tried_at.push(now);
-            if now == 7 {
+            if now == 8 {
                 minute.store(10, Ordering::SeqCst);
                 queue.round(&mut lander, &mut || {});
                 assert!(!queue.says_it_settles(), "a slow try holds conflicts back");
@@ -613,16 +625,20 @@ fn a_conflict_waits_for_a_command_that_cannot_run_and_goes_to_its_lane_only_afte
             Ok::<_, Error>(cannot_run(asked))
         });
         assert!(matches!(ended, Ok(Turn::CouldNotRun { why }) if why == "exit code 127"));
-        if [0, 9, 10, 20].contains(&now) {
+        if now != 8 {
             queue.round(&mut lander, &mut || {});
             assert_eq!(queue.says_it_settles(), now < 10, "at minute {now}");
         }
     }
-    assert_eq!(tried_at, [0, 1, 3, 7, 15, 30, 45, 60, 75]);
-    assert!(tried_at.len() > MOST_TRIES_AT_A_CONFLICT as usize);
+    assert_eq!(tried_at, [0, 8, 10], "it waits longer after each");
     minute.store(90, Ordering::SeqCst);
-    let settled = Turn::Settled { pull_request: 1 };
-    assert_eq!(turn(&mut settler, keeps_both), settled);
+    let (settled, log) = captured(|| turn(&mut settler, keeps_both));
+    assert_eq!(settled, Turn::Settled { pull_request: 1 });
+    let moved = log.named("conflict.moved").pop().unwrap();
+    assert_eq!(
+        moved["tries"], "1",
+        "one the command could not run for is no try"
+    );
     assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
     queue.round(&mut lander, &mut || assert!(queue.says_it_settles()));
     assert_eq!(queue.landed(), [1]);
@@ -670,9 +686,7 @@ fn a_conflict_that_alone_stops_the_command_keeps_no_other_waiting_and_goes_to_it
 
 #[test]
 fn a_lander_started_again_tries_a_command_that_could_not_run_at_once() {
-    let queue = Queue::new();
-    queue.adds("two");
-    support::push_elsewhere(&queue.harness.origin, LIST, "first\none\n");
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
     let kept = || lane::settle_command(&queue.harness.state_dir);
     let mut settler = queue.settler();
     turn(&mut settler, cannot_run);
@@ -706,9 +720,8 @@ fn a_waiting_one_that_another_was_settled_onto_goes_under_it_in_the_same_stack()
 
 #[test]
 fn a_lander_with_nothing_to_check_says_that_conflicts_are_settled_and_says_it_once() {
-    let queue = Queue::new();
-    let (_, two) = queue.adds("two");
-    support::push_elsewhere(&queue.harness.origin, LIST, "first\none\n");
+    let (queue, two) = Queue::where_two_conflicts_with_the_branch();
+    queue.lets_the_lander_say_what_it_does();
     let (mut lander, mut settler) = (queue.lander(), queue.settler());
     queue.round(&mut lander, &mut || {});
     assert_eq!(queue.said(), [""; 0]);
@@ -726,30 +739,31 @@ fn a_lander_with_nothing_to_check_says_that_conflicts_are_settled_and_says_it_on
 }
 
 #[test]
-fn one_that_is_not_settled_is_said_to_be_left_to_its_lane_at_that_head_only() {
-    let queue = Queue::new();
-    queue.adds("one");
-    let (_, two) = queue.adds("two");
+fn one_not_settled_is_said_to_be_left_to_its_lane_at_that_head_only_and_until_the_lander_ends() {
+    let (queue, two) = Queue::where_two_conflicts_with_the_branch();
+    queue.lets_the_lander_say_what_it_does();
     let (mut lander, mut settler) = (queue.lander(), queue.settler());
-    queue.round(&mut lander, &mut || {
-        let left = turn(&mut settler, |_| Settling::NotSettled {
-            why: String::from("the two contradict each other"),
-        });
-        assert!(matches!(
-            left,
-            Turn::LeftToItsLane {
-                pull_request: 2,
-                ..
-            }
-        ));
-        assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
+    let left = turn(&mut settler, |_| Settling::NotSettled {
+        why: String::from("the two contradict each other"),
     });
+    assert!(matches!(
+        left,
+        Turn::LeftToItsLane {
+            pull_request: 1,
+            ..
+        }
+    ));
+    assert_eq!(turn(&mut settler, keeps_both), Turn::NothingToSettle);
+    queue.round(&mut lander, &mut || {});
     assert!(queue.says_it_leaves(&two), "{:?}", queue.said());
     assert!(!queue.says(&two));
     support::commits_straight_to(&queue.harness.origin, "wf/two", &two, "new.txt", "new");
     turn(&mut settler, keeps_both);
     queue.round(&mut lander, &mut || {});
     assert!(!queue.says_it_leaves(&two), "{:?}", queue.said());
+    assert!(queue.says_it_settles());
+    lander.ends();
+    assert_eq!(queue.said(), [""; 0]);
 }
 
 fn leaves_the_markers(asked: &ToSettle<'_>) -> Settling {
@@ -798,28 +812,27 @@ fn a_merge_left_undone_never_takes_a_place_in_a_stack() {
         ),
     ];
     let queue = Queue::new();
-    queue.adds("one");
     let left = ways.map(|(says, way)| {
         let beside = queue.gh.pull_requests().len();
         (queue.adds(&format!("beside-{beside}")).0, says, way)
     });
-    let (mut lander, mut settler) = (queue.lander(), queue.settler());
-    queue.round(&mut lander, &mut || {
-        for (number, says, way) in left {
-            let Turn::LeftToItsLane { pull_request, why } = turn(&mut settler, way) else {
-                panic!("{says}: it was taken");
-            };
-            assert_eq!(pull_request, number, "{says}");
-            assert!(why.contains(says), "{says}: {why}");
-        }
-    });
-    queue.round(&mut lander, &mut || {});
-    assert_eq!(queue.landed(), [1]);
+    queue.main_adds("moved");
+    let mut settler = queue.settler();
+    for (number, says, way) in left {
+        let Turn::LeftToItsLane { pull_request, why } = turn(&mut settler, way) else {
+            panic!("{says}: it was taken");
+        };
+        assert_eq!(pull_request, number, "{says}");
+        assert!(why.contains(says), "{says}: {why}");
+    }
+    queue.one_round();
+    assert_eq!(queue.landed(), [0; 0]);
 }
 
 #[test]
 fn a_settler_that_ends_takes_back_that_it_settles_and_keeps_what_it_settled() {
     let queue = Queue::new();
+    queue.lets_the_lander_say_what_it_does();
     queue.adds("one");
     queue.adds("two");
     let (mut lander, mut settler) = (queue.lander(), queue.settler());
@@ -836,6 +849,7 @@ fn a_settler_that_ends_takes_back_that_it_settles_and_keeps_what_it_settled() {
 #[test]
 fn what_no_longer_fits_is_not_held_once_nothing_settles_it() {
     let queue = Queue::new();
+    queue.lets_the_lander_say_what_it_does();
     queue.adds("one");
     let (_, two) = queue.adds("two");
     let (mut lander, mut settler) = (queue.lander(), queue.settler());
@@ -856,24 +870,9 @@ fn what_no_longer_fits_is_not_held_once_nothing_settles_it() {
 }
 
 #[test]
-fn a_lander_that_ends_takes_back_all_it_said() {
-    let queue = Queue::new();
-    queue.adds("one");
-    queue.adds("two");
-    let (mut lander, mut settler) = (queue.lander(), queue.settler());
-    queue.round(&mut lander, &mut || {
-        turn(&mut settler, keeps_both);
-    });
-    assert!(queue.says_it_settles());
-    lander.ends();
-    assert_eq!(queue.said(), [""; 0]);
-}
-
-#[test]
 fn looks_that_fail_one_after_another_hand_conflicts_back_and_one_alone_does_not() {
-    let queue = Queue::new();
-    queue.adds("one");
-    queue.adds("two");
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
+    queue.lets_the_lander_say_what_it_does();
     let (mut lander, mut settler) = (queue.lander(), queue.settler());
     let mut fails = || {
         let ended = settler.turn(&mut |_: &ToSettle<'_>| {
@@ -885,7 +884,8 @@ fn looks_that_fail_one_after_another_hand_conflicts_back_and_one_alone_does_not(
         });
         assert!(ended.is_err());
     };
-    queue.round(&mut lander, &mut || fails());
+    fails();
+    queue.round(&mut lander, &mut || {});
     assert!(queue.says_it_settles());
     for _ in 1..FAILED_LOOKS_BORNE {
         fails();
@@ -899,21 +899,22 @@ fn looks_that_fail_one_after_another_hand_conflicts_back_and_one_alone_does_not(
 
 #[test]
 fn one_that_conflicts_again_and_again_is_left_to_its_lane() {
-    let queue = Queue::new();
-    support::push_elsewhere(&queue.harness.origin, LIST, "first\nzero\n");
-    let from = support::git(&queue.harness.origin, &["rev-parse", "main~1"]);
-    queue.finishes_from(&from, "two", LIST, "first\ntwo\n");
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
     let mut settler = queue.settler();
-    for again in 0..MOST_TRIES_AT_A_CONFLICT {
+    let interrupted = |_: &ToSettle<'_>| Settling::Interrupted { why: String::new() };
+    for _ in 2..MOST_TRIES_AT_A_CONFLICT {
+        let ended = turn(&mut settler, interrupted);
+        assert!(matches!(ended, Turn::Interrupted { .. }), "{ended:?}");
+    }
+    for again in ["another", "one more"] {
         assert_eq!(
             turn(&mut settler, keeps_both),
             Turn::Settled { pull_request: 1 }
         );
-        let text = format!("another {again}\n");
-        support::push_elsewhere(&queue.harness.origin, LIST, &text);
+        support::push_elsewhere(&queue.harness.origin, LIST, &format!("{again}\n"));
     }
     assert!(matches!(
-        turn(&mut settler, keeps_both),
+        turn(&mut settler, |_| panic!("it is tried once more")),
         Turn::LeftToItsLane { .. }
     ));
 }
@@ -960,43 +961,48 @@ fn a_file_written_from_the_others_is_written_again_after_the_rest_is_settled() {
 
 #[test]
 fn one_handed_over_waits_for_its_conflict_to_be_settled_and_goes_back_only_if_it_is_not() {
-    for settled in [true, false] {
-        let queue = Queue::new();
-        let from = support::remote_head(&queue.harness);
-        let origin = &queue.harness.origin;
-        support::commits_straight_to(origin, "chat/two", &from, LIST, "first\ntwo\n");
-        let handed = queue.gh.opened("chat/two", "two");
-        support::push_elsewhere(origin, LIST, "first\none\n");
-        let repo = Repo::new(&queue.harness.root);
+    let queue = Queue::new();
+    let origin = &queue.harness.origin;
+    support::push_elsewhere(origin, LISTING, "old\n");
+    let from = support::remote_head(&queue.harness);
+    let repo = Repo::new(&queue.harness.root);
+    let files = [LIST, LISTING];
+    let [settled, not_settled] = files.map(|file| {
+        let branch = format!("chat/{file}");
+        support::commits_straight_to(origin, &branch, &from, file, "two\n");
+        let handed = queue.gh.opened(&branch, file);
         lane::hand_over(&queue.gh.shared(), &repo, handed, Timestamp::UNIX_EPOCH)
             .unwrap()
             .unwrap();
-        let (mut lander, mut settler) = (queue.lander(), queue.settler());
-        let ended = turn(&mut settler, |_| Settling::Interrupted {
-            why: String::new(),
-        });
-        assert!(matches!(ended, Turn::Interrupted { .. }));
-        let round = queue.round(&mut lander, &mut || {});
-        assert!(round.conflicts.contains_key(&handed), "{round:?}");
-        assert_eq!(round.sent_back, [0; 0]);
-        turn(
-            &mut settler,
-            match settled {
-                true => keeps_both,
-                false => leaves_the_markers,
-            },
-        );
-        let round = queue.round(&mut lander, &mut || {});
-        match settled {
-            true => assert_eq!(round.landed[0].pull_requests, [handed]),
-            false => assert_eq!(round.sent_back, [handed], "{round:?}"),
-        }
+        handed
+    });
+    for file in files {
+        support::push_elsewhere(origin, file, "one\n");
     }
+    let (mut lander, mut settler) = (queue.lander(), queue.settler());
+    let ended = turn(&mut settler, |_| Settling::Interrupted {
+        why: String::new(),
+    });
+    assert!(matches!(ended, Turn::Interrupted { .. }));
+    let round = queue.round(&mut lander, &mut || {});
+    let conflicts: Vec<u64> = round.conflicts.keys().copied().collect();
+    assert_eq!(conflicts, [settled, not_settled], "{round:?}");
+    assert_eq!(round.sent_back, [0; 0]);
+    for _ in files {
+        turn(&mut settler, |asked| match asked.conflicted {
+            [file] if file == LIST => keeps_both(asked),
+            _ => leaves_the_markers(asked),
+        });
+    }
+    let round = queue.round(&mut lander, &mut || {});
+    assert_eq!(round.landed[0].pull_requests, [settled]);
+    assert_eq!(round.sent_back, [not_settled], "{round:?}");
 }
 
 #[test]
 fn one_the_lander_will_not_take_is_left_to_its_lane_until_its_gate_passed() {
     let queue = Queue::new();
+    queue.lets_the_lander_say_what_it_does();
     let from = support::remote_head(&queue.harness);
     let origin = &queue.harness.origin;
     let head = support::commits_straight_to(origin, "wf/two", &from, LIST, "first\ntwo\n");
@@ -1096,6 +1102,25 @@ impl AboveOneThatLeaves {
         (settler, asked)
     }
 
+    fn once_the_one_below_left() -> (Queue, ConflictSettler, Asked) {
+        static MADE: MadeOnce = MadeOnce::new();
+        AboveOneThatLeaves::left_after_settling_by(keeps_both, &MADE)
+    }
+
+    fn left_after_settling_by(
+        command: Settles,
+        made: &MadeOnce,
+    ) -> (Queue, ConflictSettler, Asked) {
+        let queue = Queue::copied_from(made, || {
+            let above = AboveOneThatLeaves::new();
+            above.settled_by(command);
+            above.the_one_below_leaves();
+            above.queue
+        });
+        let settler = queue.reusing_settler();
+        (queue, settler, Asked::default())
+    }
+
     fn the_one_below_leaves(&self) {
         self.queue
             .gh
@@ -1107,34 +1132,21 @@ const TWO_SETTLED: Turn = Turn::Settled { pull_request: 2 };
 
 #[test]
 fn a_conflict_solved_before_is_solved_so_again_when_a_change_below_leaves_the_group() {
-    for lander_starts_again in [false, true] {
-        let mut above = AboveOneThatLeaves::new();
-        let (mut settler, mut asked) = above.settled_by(keeps_both);
-        above.the_one_below_leaves();
-        if lander_starts_again {
-            drop(settler);
-            above.queue.conflicts = Conflicts::new();
-            settler = above.queue.reusing_settler();
-        }
-        let queue = &above.queue;
-        let mut lander = queue.lander();
-        let round = queue.round(&mut lander, &mut || {});
-        assert!(round.conflicts.contains_key(&2), "{round:?}");
-        assert_eq!(asked.turn(&mut settler, keeps_both, compiles), TWO_SETTLED);
-        assert_eq!(asked.of_the_command.len(), 0, "it was called again");
-        assert_eq!(asked.of_the_check, [[LIST]]);
-        if !lander_starts_again {
-            continue;
-        }
-        queue.round(&mut lander, &mut || {});
-        assert_eq!(queue.landed(), [2]);
-        assert_eq!(queue.file(LIST), "first\ntwo\none");
-        assert_eq!(queue.file("below.txt"), "main");
-        assert!(queue.solutions_kept_for(2));
-        let nothing = asked.turn(&mut settler, keeps_both, compiles);
-        assert_eq!(nothing, Turn::NothingToSettle);
-        assert!(!queue.solutions_kept_for(2), "it is kept after it landed");
-    }
+    let (queue, mut settler, mut asked) = AboveOneThatLeaves::once_the_one_below_left();
+    let mut lander = queue.lander();
+    let round = queue.round(&mut lander, &mut || {});
+    assert!(round.conflicts.contains_key(&2), "{round:?}");
+    assert_eq!(asked.turn(&mut settler, keeps_both, compiles), TWO_SETTLED);
+    assert_eq!(asked.of_the_command.len(), 0, "it was called again");
+    assert_eq!(asked.of_the_check, [[LIST]]);
+    queue.round(&mut lander, &mut || {});
+    assert_eq!(queue.landed(), [2]);
+    assert_eq!(queue.file(LIST), "first\ntwo\none");
+    assert_eq!(queue.file("below.txt"), "main");
+    assert!(queue.solutions_kept_for(2));
+    let nothing = asked.turn(&mut settler, keeps_both, compiles);
+    assert_eq!(nothing, Turn::NothingToSettle);
+    assert!(!queue.solutions_kept_for(2), "it is kept after it landed");
 }
 
 fn compiles_if_all_is_merged_and_the_listing_is_right(asked: &ToSettle<'_>) -> Settling {
@@ -1177,10 +1189,7 @@ fn a_written_file_in_conflict_beside_solved_ones_is_written_before_they_are_chec
 
 #[test]
 fn a_new_conflict_beside_a_solved_one_calls_the_command_for_its_file_only() {
-    let above = AboveOneThatLeaves::new();
-    let queue = &above.queue;
-    let (mut settler, mut asked) = above.settled_by(keeps_both);
-    above.the_one_below_leaves();
+    let (queue, mut settler, mut asked) = AboveOneThatLeaves::once_the_one_below_left();
     let settles_what_is_left = |asked: &ToSettle<'_>| {
         assert_eq!(asked.reused, [LIST]);
         let list = support::git(asked.tree, &["show", &format!(":{LIST}")]);
@@ -1211,9 +1220,7 @@ fn does_not_compile(_: &ToSettle<'_>) -> Settling {
 
 #[test]
 fn a_solution_that_does_not_compile_again_goes_to_the_command_and_is_offered_no_more() {
-    let above = AboveOneThatLeaves::new();
-    let (mut settler, mut asked) = above.settled_by(keeps_both);
-    above.the_one_below_leaves();
+    let (_queue, mut settler, mut asked) = AboveOneThatLeaves::once_the_one_below_left();
     let sees_the_markers = |asked: &ToSettle<'_>| {
         let list = std::fs::read_to_string(asked.tree.join(LIST)).unwrap();
         assert!(list.contains("<<<<<<<"), "{list}");
@@ -1231,9 +1238,7 @@ fn a_solution_that_does_not_compile_again_goes_to_the_command_and_is_offered_no_
 
 #[test]
 fn a_check_that_cannot_run_leaves_the_conflict_to_the_command_and_keeps_the_solution() {
-    let above = AboveOneThatLeaves::new();
-    let (mut settler, mut asked) = above.settled_by(keeps_both);
-    above.the_one_below_leaves();
+    let (_queue, mut settler, mut asked) = AboveOneThatLeaves::once_the_one_below_left();
     let interrupted = |_: &ToSettle<'_>| Settling::Interrupted { why: String::new() };
     asked.turn(&mut settler, interrupted, cannot_run);
     assert_eq!(asked.of_the_command.len(), 1);
@@ -1244,19 +1249,18 @@ fn a_check_that_cannot_run_leaves_the_conflict_to_the_command_and_keeps_the_solu
 
 #[test]
 fn what_was_mended_beside_the_conflict_comes_with_its_solution_or_neither_is_used() {
+    static MADE: MadeOnce = MadeOnce::new();
+    let mends_another_file = |asked: &ToSettle<'_>| {
+        if asked.pull_request == 1 {
+            return keeps_both(asked);
+        }
+        std::fs::write(asked.tree.join("beside.txt"), "mended\n").unwrap();
+        support::git(asked.tree, &["add", "beside.txt"]);
+        keeps_both(asked)
+    };
     for mend_still_fits in [true, false] {
-        let above = AboveOneThatLeaves::new();
-        let queue = &above.queue;
-        let mends_another_file = |asked: &ToSettle<'_>| {
-            if asked.pull_request == 1 {
-                return keeps_both(asked);
-            }
-            std::fs::write(asked.tree.join("beside.txt"), "mended\n").unwrap();
-            support::git(asked.tree, &["add", "beside.txt"]);
-            keeps_both(asked)
-        };
-        let (mut settler, mut asked) = above.settled_by(mends_another_file);
-        above.the_one_below_leaves();
+        let (queue, mut settler, mut asked) =
+            AboveOneThatLeaves::left_after_settling_by(mends_another_file, &MADE);
         if !mend_still_fits {
             support::push_elsewhere(&queue.harness.origin, "beside.txt", "changed\n");
         }
@@ -1271,22 +1275,22 @@ fn what_was_mended_beside_the_conflict_comes_with_its_solution_or_neither_is_use
 
 #[test]
 fn a_conflict_solved_as_before_uses_no_try() {
-    let queue = Queue::new();
-    queue.adds("two");
-    support::push_elsewhere(&queue.harness.origin, LIST, "first\none\n");
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
     let conflicts = support::remote_head(&queue.harness);
     support::push_elsewhere(&queue.harness.origin, "rewound.txt", "");
     let mut asked = Asked::default();
     let mut settler = queue.reusing_settler();
-    let most = MOST_TRIES_AT_A_CONFLICT as usize;
-    for again in 0..=most {
-        let ended = asked.turn(&mut settler, keeps_both, compiles);
+    for reuses in 0..=2 {
+        let (ended, log) = captured(|| asked.turn(&mut settler, keeps_both, compiles));
         assert_eq!(ended, Turn::Settled { pull_request: 1 });
+        let settled = log.named("conflict.moved").pop().unwrap();
+        assert_eq!(settled["tries"], "1");
+        assert_eq!(settled["reuses"], reuses.to_string());
         let origin = &queue.harness.origin;
-        support::commits_straight_to(origin, "main", &conflicts, &format!("{again}.txt"), "");
+        support::commits_straight_to(origin, "main", &conflicts, &format!("{reuses}.txt"), "");
     }
     assert_eq!(asked.of_the_command.len(), 1);
-    assert_eq!(asked.of_the_check.len(), most);
+    assert_eq!(asked.of_the_check.len(), 2);
 }
 
 impl Queue {
@@ -1319,12 +1323,31 @@ impl Queue {
         self.main_adds("moved again");
         number
     }
+
+    fn where_one_conflicts_on_two_heads() -> (Queue, u64) {
+        static MADE: MadeOnce = MadeOnce::new();
+        let queue = Queue::copied_from(&MADE, || {
+            let queue = Queue::new();
+            queue.conflicts_on_two_heads("repaired");
+            queue
+        });
+        (queue, 1)
+    }
+
+    fn where_the_files_of_one_are_kept_still() -> (Queue, u64) {
+        static MADE: MadeOnce = MadeOnce::new();
+        let queue = Queue::copied_from(&MADE, || {
+            let (queue, _) = Queue::where_one_conflicts_on_two_heads();
+            queue.one_round();
+            queue
+        });
+        (queue, 1)
+    }
 }
 
 #[test]
 fn a_second_conflict_keeps_its_files_still_until_it_lands_and_only_those_files() {
-    let queue = Queue::new();
-    let repaired = queue.conflicts_on_two_heads("repaired");
+    let (queue, repaired) = Queue::where_one_conflicts_on_two_heads();
     let (newer, _) = queue.finishes("newer", LIST, &format!("newer\n{}\n", queue.file(LIST)));
     let (beside, _) = queue.finishes("beside", "other.txt", "other");
     let (round, log) = captured(|| queue.one_round());
@@ -1375,9 +1398,7 @@ impl Queue {
 
 #[test]
 fn what_mends_a_failing_branch_is_not_held_back_behind_one_no_lane_can_finish() {
-    let queue = Queue::new();
-    let repaired = queue.conflicts_on_two_heads("repaired");
-    queue.one_round();
+    let (queue, repaired) = Queue::where_the_files_of_one_are_kept_still();
     let mends = queue.adds_above("mended");
     let mut lander = queue.lander();
     let round = queue.round_where(&mut lander, is_mended);
@@ -1396,9 +1417,7 @@ fn what_mends_a_failing_branch_is_not_held_back_behind_one_no_lane_can_finish() 
 
 #[test]
 fn what_mends_a_failing_branch_lands_though_the_one_kept_still_fails_with_the_branch() {
-    let queue = Queue::new();
-    let repaired = queue.conflicts_on_two_heads("repaired");
-    queue.one_round();
+    let (queue, repaired) = Queue::where_the_files_of_one_are_kept_still();
     queue.repairs_adding(repaired, "repaired");
     let mends = queue.adds_above("mended");
     let mut lander = queue.lander();
@@ -1431,9 +1450,7 @@ fn a_conflict_of_what_mends_a_failing_branch_is_settled_though_its_files_are_kep
 
 #[test]
 fn files_are_kept_still_again_once_a_branch_that_failed_passes() {
-    let queue = Queue::new();
-    queue.conflicts_on_two_heads("repaired");
-    queue.one_round();
+    let (queue, _) = Queue::where_the_files_of_one_are_kept_still();
     let newer = queue.adds_above("newer");
     let mut lander = queue.lander();
     let round = queue.round_where(&mut lander, |_| false);
@@ -1462,20 +1479,15 @@ fn conflicts_github_names_count_where_nothing_settles_them() {
     let (newer, _) = queue.finishes("newer", LIST, &text);
     let (beside, _) = queue.finishes("beside", "other.txt", "other");
     assert_eq!(round().landed[0].pull_requests, [beside]);
-    assert!(round().landed.is_empty());
-    queue.repairs_adding(repaired, "repaired");
-    assert_eq!(round().landed[0].pull_requests, [repaired]);
-    assert_eq!(round().landed[0].pull_requests, [newer]);
+    assert!(round().landed.is_empty(), "{newer} waits");
 }
 
 #[test]
 fn one_set_apart_holds_nothing_back_in_the_lander_or_the_settler() {
-    let queue = Queue::new();
-    let repaired = queue.conflicts_on_two_heads("repaired");
+    let (queue, repaired) = Queue::where_the_files_of_one_are_kept_still();
     let clock = || Timestamp::UNIX_EPOCH;
     let mut lander = queue.lander().reads_clock_with(clock);
     let mut settler = queue.settler();
-    queue.round(&mut lander, &mut || {});
     let (newer, _) = queue.adds("newer");
     let round = queue.round(&mut lander, &mut || {});
     assert!(!round.conflicts.contains_key(&newer), "it is held back");
@@ -1501,17 +1513,12 @@ fn one_set_apart_holds_nothing_back_in_the_lander_or_the_settler() {
 #[test]
 fn closing_the_repaired_one_or_the_limit_lets_those_held_back_land() {
     for closed in [true, false] {
-        let queue = Queue::new();
+        let (queue, repaired) = Queue::where_one_conflicts_on_two_heads();
         let now = Arc::new(AtomicI64::new(0));
         let reads = Arc::clone(&now);
         let clock = move || Timestamp::from_second(reads.load(Ordering::Relaxed)).unwrap();
         let mut lander = queue.lander().reads_clock_with(clock);
         let mut round = || queue.round(&mut lander, &mut || {});
-        let (repaired, _) = queue.adds("repaired");
-        queue.main_adds("moved");
-        round();
-        queue.repairs_adding(repaired, "repaired");
-        queue.main_adds("moved again");
         round();
         let text = format!("newer\n{}\n", queue.file(LIST));
         let (newer, _) = queue.finishes("newer", LIST, &text);

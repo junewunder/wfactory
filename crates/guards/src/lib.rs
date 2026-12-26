@@ -70,17 +70,19 @@ mod tests {
     }
 
     #[test]
-    fn every_guard_here_says_the_same_of_a_command_and_of_a_script_that_holds_it() {
+    fn every_guard_here_says_of_a_script_what_its_examples_say_of_the_command_in_it() {
         let mut differs = Vec::new();
         for guard in super::all() {
-            let says = |command: &str| guard.matches_example(&Example::runs(command)).ok();
-            let (stopped, let_through) = (&guard.examples.stopped, &guard.examples.let_through);
-            for example in stopped.iter().chain(let_through) {
+            let stopped = guard.examples.stopped.iter().map(|example| (example, true));
+            let let_through = guard.examples.let_through.iter();
+            let let_through = let_through.map(|example| (example, false));
+            for (example, is_stopped) in stopped.chain(let_through) {
                 let Example::Runs(command) = example else {
                     continue;
                 };
                 let in_a_script = format!("cat > a.sh <<'END'\n{command}\nEND\nbash a.sh");
-                if says(&in_a_script) != says(command) {
+                let says = guard.matches_example(&Example::runs(&in_a_script));
+                if says.ok() != Some(is_stopped) {
                     differs.push(format!("{}: {command}", guard.name));
                 }
             }

@@ -1,6 +1,7 @@
 use std::process::{Command, Stdio};
 
 use jobs::JobId;
+use test_services::MadeOnce;
 use wf::report::shell::read_command;
 
 use super::*;
@@ -197,8 +198,15 @@ impl State {
         for folder in ["mine/.wf/jobs", "other/jobs"] {
             std::fs::create_dir_all(dir.path().join(folder)).unwrap();
         }
-        let database = dir.path().join("mine/.wf").join(wf::DATABASE_FILE);
-        let store = store::Store::open(&database, uuid::Uuid::now_v7()).unwrap();
+        static MADE: MadeOnce = MadeOnce::new();
+        let open = |folder: &Path| {
+            let database = folder.join(wf::DATABASE_FILE);
+            store::Store::open(&database, uuid::Uuid::now_v7()).unwrap()
+        };
+        let state_dir = dir.path().join("mine/.wf");
+        MADE.put_in(&state_dir, |folder| drop(open(folder)))
+            .unwrap();
+        let store = open(&state_dir);
         State {
             service_prefix: jobs::name_prefix(&store.id().to_string()),
             dir,

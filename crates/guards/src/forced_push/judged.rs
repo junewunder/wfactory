@@ -1,9 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use crate::git::what_git_would_do;
 use wf::guard::{Advice, Answer, Found};
-use wf::report::shell::git::{
-    Act, Does, Force, GitCall, Push, PushedRef, RefChange, is_read_only, what_git_would_do,
-};
+use wf::report::shell::git::{Act, Does, Force, GitCall, Push, PushedRef, RefChange, is_read_only};
 use wf::report::shell::{Place, Ran, RanIn};
 use wf::shell_join;
 

@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use jobs::{Jobs, Request};
 use os::{End, How, Memory, Observed};
 use store::Store;
-use test_services::Scripted;
+use test_services::{MadeOnce, Scripted};
 use wf::report::shell::{Ran, everything_ran_from};
 
 use super::job_line::behind_the_job_line;
@@ -25,8 +25,14 @@ struct Machine {
 
 impl Machine {
     fn new() -> Machine {
+        static MADE: MadeOnce = MadeOnce::new();
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join(wf::DATABASE_FILE), uuid::Uuid::now_v7()).unwrap();
+        let open = |folder: &Path| {
+            Store::open(&folder.join(wf::DATABASE_FILE), uuid::Uuid::now_v7()).unwrap()
+        };
+        MADE.put_in(dir.path(), |folder| drop(open(folder)))
+            .unwrap();
+        let store = open(dir.path());
         let os = Scripted::new();
         os.set_available(Memory::Known { bytes: 640 * GIB });
         Machine {

@@ -1,3 +1,6 @@
+#[cfg(test)]
+pub mod answers;
+
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -7,6 +10,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Instant;
 
 use anyhow::{Context, bail};
+use wf::report::shell::Ran;
+use wf::report::shell::git::{AsksGit, GitCall, what_git_would_do_asking};
 
 const PLAINLY: [&str; 10] = [
     "--no-pager",
@@ -30,7 +35,17 @@ pub enum HowFar {
     UntilTheTimeWasUp,
 }
 
+#[cfg(not(test))]
+const ASKS_GIT: AsksGit = Command::output;
+#[cfg(test)]
+const ASKS_GIT: AsksGit = answers::asks_git;
+
+pub fn what_git_would_do(ran: &Ran, folder: &Path) -> anyhow::Result<Option<GitCall>> {
+    what_git_would_do_asking(ASKS_GIT, ran, folder)
+}
+
 pub struct Git<'a> {
+    asks: AsksGit,
     folder: &'a Path,
     command: Command,
 }
@@ -48,7 +63,11 @@ impl<'a> Git<'a> {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
             .stdin(Stdio::null());
-        Git { folder, command }
+        Git {
+            asks: ASKS_GIT,
+            folder,
+            command,
+        }
     }
 
     pub fn path(mut self, path: &Path) -> Git<'a> {
@@ -71,11 +90,13 @@ impl<'a> Git<'a> {
         file.write_all(input)?;
         file.rewind()?;
         self.command.stdin(file);
+        self.asks = Command::output;
         Ok(self)
     }
 
     pub fn answers_into(mut self, file: std::fs::File) -> anyhow::Result<()> {
         self.command.stdout(file);
+        self.asks = Command::output;
         self.bytes().map(|_| ())
     }
 
@@ -104,9 +125,21 @@ impl<'a> Git<'a> {
     }
 
     pub fn each_line(
-        mut self,
+        self,
         until: Option<Instant>,
         mut take: impl FnMut(&[u8]),
+    ) -> anyhow::Result<HowFar> {
+        #[cfg(test)]
+        if until.is_none() {
+            return answers::each_line(self, &mut take);
+        }
+        self.each_line_as_git_says_it(until, &mut take)
+    }
+
+    fn each_line_as_git_says_it(
+        mut self,
+        until: Option<Instant>,
+        mut take: &mut impl FnMut(&[u8]),
     ) -> anyhow::Result<HowFar> {
         let asked = self.asked();
         let folder = self.folder.display().to_string();
@@ -144,9 +177,7 @@ impl<'a> Git<'a> {
 
     fn ran(mut self) -> anyhow::Result<(Option<i32>, Vec<u8>, String)> {
         let asked = self.asked();
-        let output = self
-            .command
-            .output()
+        let output = (self.asks)(&mut self.command)
             .with_context(|| format!("cannot run git {asked} in {}", self.folder.display()))?;
         let code = output.status.code();
         tracing::debug!(name: "git.run", args = asked, dir = %self.folder.display(), code, "git.run");
@@ -243,4 +274,22 @@ pub fn write_settings(checkout: &Path, settings: &[(&str, &str)]) {
     let config = checkout.join(".git/config");
     let mut config = std::fs::File::options().append(true).open(config).unwrap();
     config.write_all(text.as_bytes()).unwrap();
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub fn made_once(
+    once: &test_services::MadeOnce,
+    make: impl FnOnce() -> tempfile::TempDir,
+) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    once.put_in(folder.path(), |kept| {
+        let made = make();
+        for entry in made.path().read_dir().unwrap() {
+            let entry = entry.unwrap();
+            std::fs::rename(entry.path(), kept.join(entry.file_name())).unwrap();
+        }
+    })
+    .unwrap();
+    folder
 }

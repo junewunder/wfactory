@@ -1,12 +1,14 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use test_services::MadeOnce;
 use wf::guard::Advice;
 use wf::report::shell::{everything_ran_from, files_written};
 
 use super::judged::{Rules, judged};
 use super::*;
-use crate::git::write_settings;
+use crate::git::answers::Answers;
+use crate::git::{made_once, write_settings};
 
 struct Releases;
 
@@ -24,13 +26,12 @@ impl HeldBranches for Broken {
 
 struct Clone {
     folder: tempfile::TempDir,
+    answers: Answers,
 }
 
 impl Clone {
     fn whose_default_is(branch: &str) -> Clone {
-        let clone = Clone {
-            folder: tempfile::tempdir().unwrap(),
-        };
+        let clone = Clone::at_folder(tempfile::tempdir().unwrap());
         clone.git_in(".", &["init", "-q", "--bare", "-b", branch, "remote"]);
         clone.git_in(".", &["init", "-q", "-b", branch, "mine"]);
         write_settings(
@@ -52,7 +53,15 @@ impl Clone {
     }
 
     fn new() -> Clone {
-        Clone::whose_default_is("main")
+        static MADE: MadeOnce = MadeOnce::new();
+        Clone::at_folder(made_once(&MADE, || Clone::whose_default_is("main").folder))
+    }
+
+    fn at_folder(folder: tempfile::TempDir) -> Clone {
+        Clone {
+            folder,
+            answers: Answers::default(),
+        }
     }
 
     fn at(&self, name: &str) -> PathBuf {
@@ -102,7 +111,10 @@ impl Clone {
         let written: Vec<PathBuf> = written.iter().map(|file| folder.join(file)).collect();
         let written: Vec<&std::path::Path> = written.iter().map(PathBuf::as_path).collect();
         let calls = everything_ran_from(command, &folder);
-        judged(&calls, &folder, &written, &Rules::of::<H>().unwrap()).unwrap()
+        self.answers
+            .handed_in_while_nothing_changes_in(self.folder.path(), || {
+                judged(&calls, &folder, &written, &Rules::of::<H>().unwrap()).unwrap()
+            })
     }
 
     #[track_caller]

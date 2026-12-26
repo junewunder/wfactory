@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::git::what_git_would_do;
 use wf::report::shell::Ran;
-use wf::report::shell::git::{Act, Does, what_git_would_do};
+use wf::report::shell::git::{Act, Does};
 
 use super::deleted::{Taken, folder_git_starts_in};
 use super::{FILLED_IN_BY_THE_SHELL, LostHere, may_have, uncommitted};

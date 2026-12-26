@@ -11,9 +11,9 @@ use wf::guard::{
     Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, LooksAfter, LooksAgain,
     Pattern, WhatRan,
 };
-use wf::report::shell::git::{Act, Does, Stash, what_git_would_do};
+use wf::report::shell::git::{Act, Does, Stash};
 
-use crate::git::{Git, fields, path_of};
+use crate::git::{Git, fields, path_of, what_git_would_do};
 use crate::git_words::{NAMED_AT_MOST, OFFERED_AT_MOST, line_naming, named, subcommand};
 
 const STAGES: [&str; 2] = ["add", "stage"];

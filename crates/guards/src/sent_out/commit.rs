@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use wf::report::shell::RanIn;
-use wf::report::shell::git::{Does, what_git_would_do, with_home};
+use wf::report::shell::git::{Does, with_home};
 
 use super::added_lines::{AS_THIS_READS_IT, AddedLines};
 use super::before::At;
@@ -11,7 +11,7 @@ use super::tree::{
     Content, Covers, Tree, change_of, changed_names, or_nothing, parents_of, tracked_names,
 };
 use super::{Moment, Place, Sending, Text};
-use crate::git::{Git, HowFar};
+use crate::git::{Git, HowFar, what_git_would_do};
 use crate::git_words::subcommand;
 
 const COMMITS: Flags = Flags {
