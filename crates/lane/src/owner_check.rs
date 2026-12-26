@@ -21,6 +21,7 @@ use crate::finished_check::{FinishedCheck, Reuse};
 use crate::needed_checks::{FilesOfRun, OnTheseFiles};
 use crate::owner::{EarlierRuns, OwnerScope};
 use crate::session_jobs::{JobNow, follow_job};
+use crate::tests_ran::MustRunTests;
 use crate::tools::{Budget, CheckRunner, RunAsk, Unanswered};
 use crate::tree_asked::tree_mark;
 use crate::what_failed::what_failed;
@@ -140,7 +141,8 @@ impl OwnerChecks {
     ) -> Result<Vec<PassFor>, Error> {
         let own = self.verdict_on(store, &to_run.check, tree)?;
         let mut passes = Vec::new();
-        if let Some(part) = &to_run.part
+        if to_run.check.must_run_tests != MustRunTests::Always
+            && let Some(part) = &to_run.part
             && let OnTheseFiles::Passed(run) = self.verdict_on(store, &part.whole, tree)?
             && !self.is_set_aside(&to_run.check, tree, run.job)
             && !matches!(&own, OnTheseFiles::Failed(failed) if failed.at >= run.at)
@@ -528,6 +530,7 @@ impl OwnerScope {
                 }
             };
         let job = load_job(runner.store.sql()?, id)?;
+        let (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
         let kept = self.keep_end(runner, check, &job, &judged)?;
         unanswered.ran.remove(&id);
         checks.unreported.remove(&id);
@@ -541,6 +544,7 @@ impl OwnerScope {
             ran: SignedDuration::from_millis(ran.ms),
             output: ran.output,
             output_tail,
+            tests_ran,
         }))
     }
 
@@ -624,6 +628,8 @@ pub(crate) fn files_of(store: &Store, job: JobId, tree: &str) -> Result<FilesOfR
 pub(crate) struct RanOn {
     pub(crate) started_on: Option<String>,
     ended_on: Option<String>,
+    pub(crate) passed: bool,
+    pub(crate) gave_no_verdict: bool,
 }
 
 impl RanOn {
@@ -631,12 +637,14 @@ impl RanOn {
         Ok(store
             .sql()?
             .query_row(
-                "SELECT started_on, ended_on FROM owner_check_run WHERE job = ?1",
+                "SELECT started_on, ended_on, verdict IS 'pass', verdict IS 'no_verdict' FROM owner_check_run WHERE job = ?1",
                 params![job.0],
                 |row| {
                     Ok(RanOn {
                         started_on: row.get(0)?,
                         ended_on: row.get(1)?,
+                        passed: row.get(2)?,
+                        gave_no_verdict: row.get(3)?,
                     })
                 },
             )

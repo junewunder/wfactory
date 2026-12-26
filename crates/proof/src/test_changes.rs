@@ -1,9 +1,8 @@
 use std::path::Path;
 
-use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-use crate::git;
+use crate::file_versions::{FileVersions, changed_versions};
 use crate::new_tests::is_rust;
 use crate::tests_seen::{Moved, TestAt, TestsCompared, tests_seen};
 
@@ -24,23 +23,18 @@ pub struct RemovedFile {
 pub fn test_changes(dir: &Path, base: &str, candidate: &str) -> anyhow::Result<TestChanges> {
     let mut changes = TestChanges::default();
     let (mut old, mut new) = (Vec::new(), Vec::new());
-    for change in git::changes_between(dir, base, candidate)? {
-        if !is_rust(&change.path) {
-            continue;
-        }
-        let file = change.path.to_string_lossy();
-        let source = |side: &git::Side| {
-            let content = side
-                .content(dir)
-                .with_context(|| format!("cannot read {file}"))?;
-            anyhow::Ok(content.map(|content| String::from_utf8_lossy(&content).into_owned()))
-        };
-        let before = tests_seen(&file, &source(&change.base)?.unwrap_or_default());
-        match source(&change.candidate)? {
+    for versions in changed_versions(dir, base, candidate, is_rust)? {
+        let FileVersions {
+            file,
+            before,
+            after,
+        } = versions?;
+        let before = tests_seen(&file, &before.unwrap_or_default());
+        match after {
             Some(after) => new.extend(tests_seen(&file, &after)),
             None if before.is_empty() => {}
             None => changes.removed_files.push(RemovedFile {
-                file: file.into_owned(),
+                file,
                 tests: before.len(),
             }),
         }

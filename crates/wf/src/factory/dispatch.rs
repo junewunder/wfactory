@@ -123,6 +123,7 @@ impl Factory {
                             undoes_with: self.undoes_with.as_deref(),
                             scopes: self.scoped.as_ref(),
                             levels: self.levels().as_ref(),
+                            stack_gates: &self.stack_gates(),
                         },
                         &acting,
                         out,
@@ -355,6 +356,11 @@ impl Factory {
                 crate::new_tests::IN_A_COPY,
                 |state_dir, _, _| crate::new_tests::prove_in_a_copy(state_dir, base, command),
             ),
+            FactoryCommand::SubmitReview(args) => crate::run(
+                &cli.global,
+                crate::asked_review::SUBMIT_REVIEW,
+                |state_dir, clock, _| crate::asked_review::submit_review(state_dir, args, clock()),
+            ),
             FactoryCommand::BuildItself => crate::run(
                 &cli.global,
                 crate::own_build::COMMAND,
@@ -391,6 +397,7 @@ impl Factory {
         self.scoped = self.checked_scopes()?;
         self.refused_owner_checks()?;
         self.refused_checks_by_eye()?;
+        self.refused_reviewer()?;
         self.checked_own_build()?;
         self.guards.checked()?;
         self.probes = self.all_probes();
@@ -461,6 +468,8 @@ impl Factory {
             answer_by: None,
             guards: self.guards.in_force().to_vec(),
             owner_jobs: self.owner_jobs.clone(),
+            default_worker: Some(self.default_worker()),
+            stack_gates: self.stack_gates(),
             issue_queues: self.issue_queues(),
             out,
         }

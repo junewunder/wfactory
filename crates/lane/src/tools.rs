@@ -46,6 +46,7 @@ pub const NEW_TESTS_TOOL: &str = "new_tests";
 pub const NEEDED_CHECKS_TOOL: &str = "needed_checks";
 pub const FAILED_BEFORE_TOOL: &str = "failed_before";
 pub const VERIFIED_TOOL: &str = "verified";
+pub const REVIEW_TOOL: &str = "ask_review";
 pub const HAND_OVER_TOOL: &str = "hand_over";
 pub const SESSION_ACTOR: &str = "session";
 pub const DEFAULT_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(540);
@@ -1064,6 +1065,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         Some(_) => fenced_verdict(&ending.ended, judged),
         None => judged,
     };
+    let (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
     Ok(CheckRun::Ended(FinishedCheck {
         check: check.name.clone(),
         target: None,
@@ -1073,6 +1075,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         ran: job.ran().unwrap_or_default(),
         output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
+        tests_ran,
         reuse: Some(Reuse::AdvisoryOnly),
     }))
 }

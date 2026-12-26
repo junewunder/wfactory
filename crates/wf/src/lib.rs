@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod asked_for;
+mod asked_review;
 mod awake;
 mod backup;
 mod branch_fetch;
@@ -40,6 +41,7 @@ mod move_back;
 mod needed_checks;
 mod new_tests;
 mod no_state;
+mod on_a_copy;
 mod on_machine;
 mod opened;
 mod output;
@@ -86,6 +88,7 @@ use crate::cli::{Cli, Command, Global, ReportCommand};
 use crate::no_state::{NoState, StateDirFound, WhereNoStateIs};
 use crate::output::Output;
 
+pub use crate::asked_review::FreshReviewer;
 pub use crate::checks::{ChecksAt, LatestOwnerCheck, LatestStackGate};
 pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};
@@ -97,6 +100,7 @@ pub use crate::mcp::{
     Checkout, ExplainsFailures, FailedHere, FailedRun, JobTarget, SessionTool, ToolFn, ToolScope,
     harness_tools,
 };
+pub use crate::on_a_copy::{CheckOnACopy, EndedOnACopy, OnACopy, SessionOnACopy};
 pub use crate::own_build::KeepsCurrent;
 pub use crate::run_copy::{Holds, RunCopy};
 pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};
@@ -115,19 +119,19 @@ pub use jobs::JobId;
 pub use lane::{
     AnotherApproach, Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, COULD_NOT_RUN,
     CachedInput, CallRefused, Candidate, Check, CheckByEye, CheckTarget, Checked, ClaudeCode,
-    Codex, Cx, Effort, FailedAt, FailureNames, Findings, FixGate, FixRound, GITHUB_KEY_PREFIX,
-    GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue, IssueHold, IssueQueue,
-    IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LanderOf, LaneKind,
-    LatestCall, ListedIssues, MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod, MergedFiles,
-    Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome, OwnerCheck,
-    Pause, PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal,
-    Program, PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, RefusedTry, ResolveFn,
-    Resolver, ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, SaidOrDid, Scope, ScopeOf,
-    Scopes, Script, SessionEntry, SessionEnv, SessionRef, SessionStart, SincePass, Standing,
-    Stands, Started, Stop, Submitter, Take, TakeFailed, Took, ToolCall, ToolError, Transcript,
-    Trusted, Try, Verdict, Wait, WhatToLookAt, WhenRedAtBase, Woke, WordsFrom, Worker,
-    WorkerChoice, Workspace, as_one_list, fence_around, github_repository, issue_in_output,
-    issue_key, parse_issue, sent_prompt_path, shell_join,
+    Codex, Cx, DecidingFiles, Effort, FailedAt, FailureNames, Findings, FixGate, FixRound,
+    GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue, IssueHold,
+    IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LanderOf,
+    LaneKind, LatestCall, ListedIssues, MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod,
+    MergedFiles, Merges, MustRunTests, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS,
+    OpenPullRequest, Outcome, OwnerCheck, Pause, PermissionMode, Placed, Plan, Prepare,
+    PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Rebase,
+    RedAtBase, Refusal, RefusedTry, ResolveFn, Resolver, ReviewAsk, Reviewed, Run, RunCheck,
+    SHARED_SCOPE, Said, SaidOrDid, Scope, ScopeOf, Scopes, Script, SessionEntry, SessionEnv,
+    SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter, Take,
+    TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Try, Verdict, Wait, WhatToLookAt,
+    WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace, as_one_list, fence_around,
+    github_repository, issue_in_output, issue_key, parse_issue, sent_prompt_path, shell_join,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;

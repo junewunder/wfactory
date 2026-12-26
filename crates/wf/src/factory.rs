@@ -94,8 +94,10 @@ pub struct Factory {
     owner_jobs: Vec<lane::Run>,
     owner_checks: Vec<lane::OwnerCheck>,
     checks_by_eye: Vec<lane::CheckByEye>,
+    deciding_files: Option<lane::DecidingFiles>,
     proves_new_tests: bool,
     refuses_commits_left_unchecked: bool,
+    fresh_reviewer: Option<crate::FreshReviewer>,
     job_targets: Vec<JobTarget>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
@@ -178,8 +180,10 @@ impl Factory {
             owner_jobs: Vec::new(),
             owner_checks: Vec::new(),
             checks_by_eye: Vec::new(),
+            deciding_files: None,
             proves_new_tests: false,
             refuses_commits_left_unchecked: false,
+            fresh_reviewer: None,
             job_targets: Vec::new(),
             env: Vec::new(),
             prepare: None,
@@ -585,6 +589,13 @@ impl Factory {
         &self.stack_lander_same_check
     }
 
+    pub(crate) fn stack_gates(&self) -> Vec<lane::RunCheck> {
+        let gate = self.stack_lander.iter().map(|(gate, _)| gate);
+        gate.chain(&self.stack_lander_quick_check)
+            .cloned()
+            .collect()
+    }
+
     pub fn stack_lander_toolchain(mut self, printed_by: &[&str]) -> Factory {
         self.stack_lander_toolchain = printed_by.iter().map(|arg| (*arg).to_owned()).collect();
         self
@@ -721,6 +732,11 @@ impl Factory {
         self
     }
 
+    pub fn deciding_files(mut self, files: lane::DecidingFiles) -> Factory {
+        self.deciding_files = Some(files);
+        self
+    }
+
     pub fn proves_new_tests(mut self) -> Factory {
         self.proves_new_tests = true;
         self
@@ -740,6 +756,29 @@ impl Factory {
             }
         }
         Ok(())
+    }
+
+    pub fn offers_reviews(mut self, reviewer: crate::FreshReviewer) -> Factory {
+        self.fresh_reviewer = Some(reviewer);
+        self
+    }
+
+    fn refused_reviewer(&self) -> Result<(), String> {
+        let Some(reviewer) = &self.fresh_reviewer else {
+            return Ok(());
+        };
+        if let Some(why) = reviewer.refused() {
+            return Err(format!(
+                "the reviewer given to offers_reviews is refused: {why}"
+            ));
+        }
+        match self.worker_for(&reviewer.worker) {
+            Some(_) => Ok(()),
+            None => Err(format!(
+                "the reviewer given to offers_reviews names the worker {:?}, which is not registered: add it with named_worker, or leave the name out for the factory's own worker",
+                reviewer.worker.name.as_deref().unwrap_or_default()
+            )),
+        }
     }
 
     fn refused_owner_checks(&self) -> Result<(), String> {
@@ -939,6 +978,14 @@ impl Factory {
         let mut env = crate::job::job_env(&self.env);
         env.extend(self.planned_env.clone());
         env
+    }
+
+    fn default_worker(&self) -> crate::on_a_copy::DefaultWorker {
+        crate::on_a_copy::DefaultWorker {
+            worker: (*self.worker).clone(),
+            env: self.passed_env(),
+            gets_tools: *self.session_tools,
+        }
     }
 
     fn default_branch(&self) -> crate::hand::DefaultBranch {
@@ -1271,6 +1318,33 @@ mod tests {
     }
 
     #[test]
+    fn a_reviewer_with_no_prompt_no_time_or_an_unknown_worker_is_refused_with_its_fix() {
+        let reviewer = crate::FreshReviewer::new("Look for lamps.");
+        let refused = |reviewer: crate::FreshReviewer| {
+            let factory = Factory::new("f").offers_reviews(reviewer);
+            factory.refused_reviewer().err().unwrap_or_default()
+        };
+        assert_eq!(refused(reviewer.clone()), "");
+        for (wrong, fix) in [
+            (
+                crate::FreshReviewer::new(" "),
+                "say what the reviewer looks for",
+            ),
+            (
+                reviewer.clone().time_limit(jiff::SignedDuration::ZERO),
+                "give the reviewer time",
+            ),
+            (
+                reviewer.worker(lane::WorkerChoice::named("keen")),
+                "add it with named_worker",
+            ),
+        ] {
+            let why = refused(wrong);
+            assert!(why.contains(fix), "{why}");
+        }
+    }
+
+    #[test]
     fn an_owners_check_that_needs_a_unit_or_a_taken_name_is_refused_with_its_fix() {
         let plain = lane::RunCheck {
             name: String::from("gate"),
@@ -1281,6 +1355,7 @@ mod tests {
             slots: Vec::new(),
             keyed: None,
             red_at_base: None,
+            must_run_tests: lane::MustRunTests::OnATarget,
         };
         let keyed = lane::RunCheck {
             keyed: lane::Keyed::reads(["src/**"]).ok(),

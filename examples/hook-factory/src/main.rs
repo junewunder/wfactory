@@ -16,8 +16,8 @@ use wf::hook::{Answer, App, Event, Handler, Limits, Moment, Step};
 use wf::last_look;
 use wf::start::{LEFT, Says, Start, StartLine};
 use wf::{
-    CheckByEye, Cx, Factory, Hand, On, Outcome, OwnerCheck, Run, RunCheck, Script, SignedDuration,
-    Stop, Unit, Wait, WhatToLookAt, json,
+    CheckByEye, Cx, Factory, Hand, MustRunTests, On, Outcome, OwnerCheck, Run, RunCheck, Script,
+    SignedDuration, Stop, Unit, Wait, WhatToLookAt, json,
 };
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
@@ -131,6 +131,15 @@ fn main() -> ExitCode {
         Ok("with-instructions") => guides::register_for::<WithInstructions<EveryGuide>>(factory),
         Ok(_) => guides::register(factory),
         Err(_) => factory,
+    };
+    let factory = match (std::env::var("HOOK_WORKER"), std::env::var("HOOK_GUIDES")) {
+        (Ok(worker), Ok(guides)) => factory
+            .worker(Script {
+                command: vec![worker],
+            })
+            .env("HOOK_GUIDES", &guides)
+            .env("HOOK_LIMIT_MS", "60000"),
+        _ => factory,
     };
     let factory = if std::env::var_os("HOOK_SCRIPTS").is_some() {
         ["folds", "lints"]
@@ -707,6 +716,7 @@ fn check_of_the_checkout(name: &str) -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 

@@ -228,6 +228,8 @@ impl World {
             answer_by: None,
             guards: Vec::new(),
             owner_jobs: Vec::new(),
+            default_worker: None,
+            stack_gates: Vec::new(),
             out: crate::output::Output::of(false),
         })
     }

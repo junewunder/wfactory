@@ -169,6 +169,8 @@ fn lanes_delete_landed_branches_only_in_a_factory_that_asks_for_it() {
         answer_by: None,
         guards: Vec::new(),
         owner_jobs: Vec::new(),
+        default_worker: None,
+        stack_gates: Vec::new(),
         out: Output::of(false),
     };
     let origin = world.dir.path().join("origin.git");

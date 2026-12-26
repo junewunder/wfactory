@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use super::Language;
-use super::words::{Word, after_group, joined, text, words};
+use super::words::{Word, after_group, joined, place, text, words};
 use crate::marks::{Mark, Stops};
 use crate::tests_seen::{INSIDE_A_MODULE, ReadTest};
 
@@ -176,7 +176,7 @@ fn mark_named(words: &[Word<'_>]) -> Option<Mark> {
         _ => return None,
     };
     let named: Vec<&str> = words[..path].iter().map(|word| word.text).collect();
-    Some(Mark::new(named.concat(), stops))
+    Some(Mark::new(named.concat(), stops, place(words, path - 1)))
 }
 
 fn marks_listed(words: &[Word<'_>]) -> Vec<Mark> {
@@ -205,7 +205,11 @@ fn skips_in(words: &[Word<'_>], is_always: impl Fn(usize) -> bool) -> Vec<Mark> 
             let skips = SKIPS_FROM_INSIDE
                 .iter()
                 .find(|skips| three.iter().map(|word| word.text).eq(skips.iter().copied()))?;
-            Some(Mark::new(skips.concat(), Stops::always_if(is_always(at))))
+            Some(Mark::new(
+                skips.concat(),
+                Stops::always_if(is_always(at)),
+                place(three, 2),
+            ))
         })
         .collect()
 }

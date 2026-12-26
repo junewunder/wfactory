@@ -54,7 +54,7 @@ fn asks(session: &mut OwnerSession<'_>, wait: SignedDuration, restart: bool) -> 
     let mut copies = FilesCopies::new();
     session.with_runner(|scope, runner, checks, unanswered| {
         scope
-            .run_before_the_change(runner, &repo, &ask, (checks, &mut copies, unanswered))
+            .run_before_the_change(runner, &repo, &ask, (checks, &mut copies, unanswered), None)
             .unwrap()
     })
 }

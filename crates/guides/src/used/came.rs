@@ -13,15 +13,16 @@ use wf::Hand;
 use wf::report::{BASH_TOOL, READ_TOOL, shell};
 
 use crate::checkout;
-use crate::cues::{commands, failed, paths, ran, reads, words};
+use crate::cues::{commands, failed, paths, ran, reads, uses, words};
 
 const STARTED: &str = "worker.selected";
-const FIELDS_THAT_NAME_THE_CUE: [(&str, &str); 5] = [
+const FIELDS_THAT_NAME_THE_CUE: &[(&str, &str)] = &[
     ("path", paths::KIND.key),
     ("words", words::KIND.key),
     ("command", commands::KIND.key),
     ("read", reads::KIND.key),
     ("failed", failed::KEY),
+    ("uses", uses::KIND.key),
 ];
 
 #[derive(Debug, Default, Serialize)]

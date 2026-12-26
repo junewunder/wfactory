@@ -5,7 +5,7 @@ use globset::{GlobBuilder, GlobMatcher};
 use wf::first_look::{WorkTree, work_tree_holding};
 use wf::hook::{Ended, Event, Moment};
 
-use super::{By, Called, Distance, Heard, Judged, Kind, that_may_apply, those_called_for};
+use super::{By, Called, Distance, Files, Heard, Judged, Kind, that_may_apply, those_called_for};
 use crate::checkout;
 use crate::guide::Guide;
 use crate::personal::ForSession;
@@ -24,7 +24,7 @@ pub const KIND: Kind = Kind {
 fn judge(guide: &Guide, heard: &Heard) -> Judged {
     let globs = guide.called_for_by(KIND.key);
     let (changed, ignored) = match heard {
-        Heard::Edit(path) => (std::slice::from_ref(path), [].as_slice()),
+        Heard::Edit { path, .. } => (std::slice::from_ref(path), [].as_slice()),
         Heard::Command {
             changes, ignored, ..
         } => (changes.as_slice(), ignored.as_slice()),
@@ -100,7 +100,7 @@ pub fn fault(glob: &str) -> Option<String> {
 }
 
 fn called_for(event: &Event) -> Vec<Called> {
-    called_for_by_edits_of(event, edited_in_our_trees(event))
+    called_for_by_edits_of(event, edited_in_our_trees(event), judge)
 }
 
 pub fn called_for_before_it_is_made(event: &Event) -> Vec<Called> {
@@ -108,14 +108,18 @@ pub fn called_for_before_it_is_made(event: &Event) -> Vec<Called> {
         return Vec::new();
     };
     let to_edit = event.app.edited_files(call);
-    called_for_by_edits_of(event, in_our_trees(&event.folder, to_edit))
+    called_for_by_edits_of(event, in_our_trees(&event.folder, to_edit), judge)
 }
 
-fn called_for_by_edits_of(event: &Event, edited: Vec<(WorkTree, PathBuf)>) -> Vec<Called> {
+pub fn called_for_by_edits_of(
+    event: &Event,
+    edited: Vec<(WorkTree, PathBuf)>,
+    judge: fn(&Guide, &Heard) -> Judged,
+) -> Vec<Called> {
     let own = ForSession::at(event.step);
     edited
         .into_iter()
-        .flat_map(|(tree, path)| called_for_by_an_edit_of(&path, &tree, &own))
+        .flat_map(|(tree, path)| called_for_by_an_edit_of(path, &tree, &own, judge))
         .collect()
 }
 
@@ -166,15 +170,22 @@ pub fn called_for_by_changes(event: &Event, top: &Path, changed: &[&Path]) -> Ve
         ignored: Vec::new(),
         started: Vec::new(),
         read: Vec::new(),
+        files: Files::just_edited(top),
     };
     let own = ForSession::at(event.step);
     let guides = that_may_apply(&own, top, changed.iter().copied());
-    those_called_for(guides, |guide| judge(guide, &heard))
+    those_called_for(guides, |guide| super::judge(guide, &heard))
 }
 
-fn called_for_by_an_edit_of(path: &Path, tree: &WorkTree, own: &ForSession) -> Vec<Called> {
-    let heard = Heard::Edit(path.to_path_buf());
-    let guides = that_may_apply(own, tree.folder(), [path]);
+fn called_for_by_an_edit_of(
+    path: PathBuf,
+    tree: &WorkTree,
+    own: &ForSession,
+    judge: fn(&Guide, &Heard) -> Judged,
+) -> Vec<Called> {
+    let guides = that_may_apply(own, tree.folder(), [path.as_path()]);
+    let files = Files::just_edited(tree.folder());
+    let heard = Heard::Edit { path, files };
     those_called_for(guides, |guide| judge(guide, &heard))
 }
 

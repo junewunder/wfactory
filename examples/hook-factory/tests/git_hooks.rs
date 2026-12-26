@@ -17,7 +17,7 @@ const HOLDS_MAIN: (&str, &str) = ("HOOK_HELD_BRANCHES", "1");
 const SESSION: (&str, &str) = ("CLAUDE_CODE_SESSION_ID", "0193b3c4-git");
 const FILES: usize = 2000;
 const TRIES_ON_A_BUSY_MACHINE: usize = 10;
-const SET_BY_WHO_RUNS_THE_TESTS: [&str; 16] = [
+const SET_BY_WHO_RUNS_THE_TESTS: &[&str] = &[
     "AI_AGENT",
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
@@ -31,6 +31,7 @@ const SET_BY_WHO_RUNS_THE_TESTS: [&str; 16] = [
     "WF_ATTEMPT",
     "WF_EFFECT",
     "WF_ITS_OWN_GIT",
+    "WF_REVIEW",
     "WF_SUBMIT",
     "WF_UNIT",
     "GIT_INDEX_FILE",
@@ -341,11 +342,13 @@ fn a_person_is_told_what_an_agent_is_refused_unless_it_is_a_secret() {
         ""
     );
     world.stages("c", "one\n");
-    let said = refused(&world.git_as(&commit, &[HOLDS_MAIN, AS_AN_AGENT]));
-    assert!(
-        said.contains("main, the default branch of origin"),
-        "{said}"
-    );
+    for started_as in [AS_AN_AGENT, ("WF_REVIEW", "1")] {
+        let said = refused(&world.git_as(&commit, &[HOLDS_MAIN, started_as]));
+        assert!(
+            said.contains("main, the default branch of origin"),
+            "{said}"
+        );
+    }
     let said = passed(&world.git_as(&commit, &[HOLDS_MAIN]));
     assert!(said.contains("which goes on"), "{said}");
     assert!(

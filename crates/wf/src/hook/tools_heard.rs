@@ -6,7 +6,7 @@ use os::Process;
 use serde::{Deserialize, Serialize};
 
 use super::kept::KeptForSession;
-use super::{App, Event, Moment, StateDir};
+use super::{App, Event, Moment, StateDir, is_of_a_session_wf_started};
 
 const DIR: &str = "tools-heard";
 const FILE_CLOCK_MAY_LAG: SignedDuration = SignedDuration::from_mins(1);
@@ -47,8 +47,8 @@ fn kept_of(app: App, session: &str, state_dir: &Path) -> KeptForSession {
 }
 
 fn is_of_a_session_someone_opened(event: &Event) -> bool {
-    let of_a_lane = event.step.is_some() || std::env::var_os(lane::WF_UNIT).is_some();
-    !of_a_lane && !event.session.is_empty()
+    let of_wfs_own = event.step.is_some() || is_of_a_session_wf_started();
+    !of_wfs_own && !event.session.is_empty()
 }
 
 pub fn hears_of_a_call_only_after_it(event: &Event, state_dir: &StateDir) -> bool {

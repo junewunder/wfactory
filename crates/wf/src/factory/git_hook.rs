@@ -22,11 +22,11 @@ use crate::output;
 
 pub const REFUSES_EXIT: u8 = 77;
 const INDEX_ENV: &str = "GIT_INDEX_FILE";
-const CODEX_THREAD_ENV: &str = "CODEX_THREAD_ID";
-const SET_BY_AN_AGENT_APP: [&str; 11] = [
+const SET_BY_AN_AGENT_APP: &[&str] = &[
     lane::WF_UNIT,
+    lane::WF_REVIEW,
     lane::CLAUDE_SESSION_VAR,
-    CODEX_THREAD_ENV,
+    lane::CODEX_THREAD_VAR,
     "CLAUDECODE",
     "CODEX_CI",
     "CODEX_SANDBOX",
@@ -42,7 +42,8 @@ pub(super) fn set_by_an_agent_app(
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Option<&'static str> {
     SET_BY_AN_AGENT_APP
-        .into_iter()
+        .iter()
+        .copied()
         .find(|name| var(name).is_some_and(|value| !value.to_string_lossy().trim().is_empty()))
 }
 
@@ -61,16 +62,18 @@ impl Who {
             return Who::Person;
         }
         let claudes = SessionIds::of(&vars).session;
-        let codexs = set(CODEX_THREAD_ENV).filter(|_| claudes.is_none());
+        let codexs = set(lane::CODEX_THREAD_VAR).filter(|_| claudes.is_none());
         let app = if codexs.is_some() {
             App::Codex
         } else {
             App::ClaudeCode
         };
-        let is_in_a_lane = set(lane::WF_UNIT).is_some();
+        let is_wfs_own = set(lane::WF_UNIT)
+            .or_else(|| set(lane::WF_REVIEW))
+            .is_some();
         Who::Agent {
             app,
-            session: claudes.or(codexs).filter(|_| !is_in_a_lane),
+            session: claudes.or(codexs).filter(|_| !is_wfs_own),
         }
     }
 
@@ -312,7 +315,7 @@ mod tests {
     #[test]
     fn an_agent_is_known_by_what_its_app_sets_and_wfs_own_git_is_none() {
         assert_eq!(who(&[("PATH", "/bin"), ("CLAUDECODE", "")]), Who::Person);
-        for name in SET_BY_AN_AGENT_APP {
+        for &name in SET_BY_AN_AGENT_APP {
             assert!(matches!(who(&[(name, "1")]), Who::Agent { .. }), "{name}");
             let by_wf = who(&[(name, "1"), (lane::WFS_OWN_GIT, "1")]);
             assert_eq!(by_wf, Who::Person, "{name}");
@@ -320,12 +323,14 @@ mod tests {
     }
 
     #[test]
-    fn a_session_a_person_can_be_asked_in_is_named_and_a_lanes_is_not() {
-        let codexs = who(&[(CODEX_THREAD_ENV, "t1")]);
+    fn a_session_a_person_can_be_asked_in_is_named_and_one_wf_started_is_not() {
+        let codexs = who(&[(lane::CODEX_THREAD_VAR, "t1")]);
         assert_eq!((codexs.app(), codexs.session()), (App::Codex, Some("t1")));
         let claudes = [("CLAUDECODE", "1"), (lane::CLAUDE_SESSION_VAR, "s1")];
         assert_eq!(who(&claudes).session(), Some("s1"));
-        let in_a_lane = [claudes[0], claudes[1], (lane::WF_UNIT, "7")];
-        assert_eq!(who(&in_a_lane).session(), None);
+        for by_wf in [lane::WF_UNIT, lane::WF_REVIEW] {
+            let started = [claudes[0], claudes[1], (by_wf, "7")];
+            assert_eq!(who(&started).session(), None, "{by_wf}");
+        }
     }
 }

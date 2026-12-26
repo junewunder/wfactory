@@ -210,6 +210,7 @@ mod tests {
             slots: Vec::new(),
             keyed: None,
             red_at_base: None,
+            must_run_tests: lane::MustRunTests::OnATarget,
         }
     }
 
@@ -298,6 +299,16 @@ mod tests {
         assert!(sorts(
             lands_stacks().stack_lander_sorts_by_tests(failed, runs("tests"))
         ));
+    }
+
+    #[test]
+    fn the_check_that_runs_named_tests_is_none_of_the_stack_gates() {
+        let failed = lane::FailureNames::new("^failed: (.+)$").unwrap();
+        let factory = lands_stacks()
+            .stack_lander_quick_check(runs("quick"))
+            .stack_lander_sorts_by_tests(failed, runs("tests"));
+        let (gate, _) = factory.stack_lander.clone().unwrap();
+        assert_eq!(factory.stack_gates(), [gate, runs("quick")]);
     }
 
     #[test]

@@ -54,7 +54,11 @@ impl Cx<'_> {
             };
             let runs_again = match self.next_step_kind()? {
                 Some(journaled) => journaled == CHECK_PAUSE_STEP,
-                None => !record.stopped && tries <= self.settings.checks_run_again,
+                None => {
+                    !record.stopped
+                        && !record.ran_no_test
+                        && tries <= self.settings.checks_run_again
+                }
             };
             if !runs_again {
                 *why = no_verdict_in(tries, why);

@@ -30,6 +30,7 @@ pub struct Moved {
 pub struct SwitchedOff {
     pub at: TestAt,
     pub by: String,
+    pub marked_at: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +114,12 @@ impl TestsCompared {
             self.switched_off.push(SwitchedOff {
                 at: now.at.clone(),
                 by: mark.name.clone(),
+                marked_at: now
+                    .marks
+                    .iter()
+                    .filter(|alike| *alike == mark)
+                    .map(|alike| alike.at)
+                    .collect(),
             });
         } else if was.body.is_some() && now.body.is_none() {
             self.emptied.push(now.at.clone());
@@ -142,6 +149,13 @@ impl FileSeen {
     }
 }
 
+fn ignores(stops: Stops) -> &'static str {
+    match stops {
+        Stops::Always => IGNORES,
+        _ => IGNORES_SOMETIMES,
+    }
+}
+
 pub fn may_hold_tests(path: &Path) -> bool {
     is_rust(path) || Language::of(path).is_some() || is_named_as_a_test_file(path)
 }
@@ -156,10 +170,8 @@ pub fn tests_seen(file: &str, source: &str) -> Vec<TestSeen> {
                 marks: function
                     .ignored
                     .into_iter()
-                    .map(|stops| match stops {
-                        Stops::Always => Mark::new(IGNORES, stops),
-                        _ => Mark::new(IGNORES_SOMETIMES, stops),
-                    })
+                    .zip(function.ignored_at)
+                    .map(|(stops, at)| Mark::new(ignores(stops), stops, at))
                     .collect(),
                 code: function.code,
                 body: function.body,
@@ -259,8 +271,10 @@ mod tests {
                 "t.Skip",
             ),
         ] {
+            let word = by.rsplit(['.', '@']).next().unwrap_or(by);
             let wanted = TestsCompared {
                 switched_off: vec![SwitchedOff {
+                    marked_at: after.find(word).into_iter().collect(),
                     at: at(file, name),
                     by: by.to_owned(),
                 }],

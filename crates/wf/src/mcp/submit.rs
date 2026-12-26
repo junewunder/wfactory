@@ -1,4 +1,4 @@
-use lane::{Finding, FindingKind, SUBMIT_TOOL, SessionScope, Submitted, Submitter};
+use lane::{Finding, FindingKind, HandedIn, SUBMIT_TOOL, SessionScope, Submitted, Submitter};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,6 +25,8 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     },
 };
 
+const FINDINGS_SHAPE: &str = "findings, for fix only: a list of findings, each with kind (new, asked_for or further), asked_before (true or false) and finding, its words";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubmitArgs {
@@ -39,7 +41,10 @@ struct SubmitArgs {
 
 impl Server<'_> {
     fn submit_tool(&self, scope: &SessionScope) -> Value {
-        let outcomes: Vec<&str> = outcomes(scope).into_iter().map(Submitted::stored).collect();
+        let outcomes: Vec<&str> = outcomes_of(scope)
+            .into_iter()
+            .map(Submitted::stored)
+            .collect();
         match scope.submitter {
             Submitter::Session if offers_jobs(scope) => json!({
                 "name": SUBMIT_TOOL,
@@ -85,62 +90,7 @@ impl Server<'_> {
                     "additionalProperties": false
                 }
             }),
-            Submitter::Review => {
-                let (outcome, report) = match scope.may_ask_for_another_approach {
-                    true => (
-                        "pass: the work is right as it is. fix: it needs changes before it lands. another_approach: the design is wrong, so the work starts over from the base branch.",
-                        "For pass: what you checked. For another_approach: why repairing this code will not do, and what a new try has to do differently",
-                    ),
-                    false => (
-                        "pass: the work is right as it is. fix: it needs changes before it lands.",
-                        "For pass only: what you checked",
-                    ),
-                };
-                json!({
-                    "name": SUBMIT_TOOL,
-                    "description": "End this review: record its verdict, then stop. Call it once, as your last action: once it is called the review is over. A review only reads: a change to the work tree is undone and the review counts for nothing.",
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {
-                            "outcome": {
-                                "type": "string",
-                                "enum": outcomes,
-                                "description": outcome
-                            },
-                            "report": {
-                                "type": "string",
-                                "description": report
-                            },
-                            "findings": {
-                                "type": "array",
-                                "description": "For fix only: each finding by itself",
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "kind": {
-                                            "type": "string",
-                                            "enum": FindingKind::ALL.map(FindingKind::name),
-                                            "description": "new: the last fix caused it, or an earlier review asked for it and it is still open. asked_for: something the work was asked to do is missing, or something that worked before the change is broken. further: anything else that was already there when an earlier review looked."
-                                        },
-                                        "asked_before": {
-                                            "type": "boolean",
-                                            "description": "Whether an earlier review of this work asked for it and it is still open"
-                                        },
-                                        "finding": {
-                                            "type": "string",
-                                            "description": "Where, what is wrong, and why"
-                                        }
-                                    },
-                                    "required": ["kind", "asked_before", "finding"],
-                                    "additionalProperties": false
-                                }
-                            }
-                        },
-                        "required": ["outcome"],
-                        "additionalProperties": false
-                    }
-                })
-            }
+            Submitter::Review => review_submit_tool(scope.may_ask_for_another_approach),
         }
     }
 
@@ -148,7 +98,7 @@ impl Server<'_> {
         let Served::Lane(scope) = &self.session else {
             return Answer::refused(String::from(NEEDS_A_UNIT));
         };
-        let outcomes = outcomes(scope);
+        let outcomes = outcomes_of(scope);
         let names: Vec<&str> = outcomes.iter().map(|outcome| outcome.stored()).collect();
         let offered = match names.split_last() {
             Some((last, [])) => (*last).to_owned(),
@@ -162,9 +112,9 @@ impl Server<'_> {
             false => "report, what you checked, for pass only",
         };
         let shape = match offers_jobs(scope) {
-            _ if scope.submitter == Submitter::Review => format!(
-                "submit takes outcome, one of {offered}; {report}; and findings, for fix only: a list of findings, each with kind (new, asked_for or further), asked_before (true or false) and finding, its words"
-            ),
+            _ if scope.submitter == Submitter::Review => {
+                format!("submit takes outcome, one of {offered}; {report}; and {FINDINGS_SHAPE}")
+            }
             true => format!(
                 "submit takes outcome, one of {offered}; report, the text for that outcome; and, for waits only, job, the id of a job this session started"
             ),
@@ -272,16 +222,101 @@ impl Server<'_> {
     }
 }
 
-fn outcomes(scope: &SessionScope) -> Vec<Submitted> {
-    scope
-        .submitter
+fn outcomes_of(scope: &SessionScope) -> Vec<Submitted> {
+    outcomes(
+        scope.submitter,
+        offers_jobs(scope),
+        scope.may_ask_for_another_approach,
+    )
+}
+
+fn outcomes(
+    submitter: Submitter,
+    offers_jobs: bool,
+    may_ask_for_another_approach: bool,
+) -> Vec<Submitted> {
+    submitter
         .outcomes()
         .iter()
         .copied()
         .filter(|outcome| match outcome {
-            Submitted::Waits => offers_jobs(scope),
-            Submitted::AnotherApproach => scope.may_ask_for_another_approach,
+            Submitted::Waits => offers_jobs,
+            Submitted::AnotherApproach => may_ask_for_another_approach,
             _ => true,
         })
         .collect()
+}
+
+pub(super) fn review_submit_tool(may_ask_for_another_approach: bool) -> Value {
+    let (outcome, report) = match may_ask_for_another_approach {
+        true => (
+            "pass: the work is right as it is. fix: it needs changes before it lands. another_approach: the design is wrong, so the work starts over from the base branch.",
+            "For pass: what you checked. For another_approach: why repairing this code will not do, and what a new try has to do differently",
+        ),
+        false => (
+            "pass: the work is right as it is. fix: it needs changes before it lands.",
+            "For pass only: what you checked",
+        ),
+    };
+    json!({
+        "name": SUBMIT_TOOL,
+        "description": "End this review: record its verdict, then stop. Call it once, as your last action: once it is called the review is over. A review only reads: a change to the work tree is undone and the review counts for nothing.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "outcome": {
+                    "type": "string",
+                    "enum": outcomes(Submitter::Review, false, may_ask_for_another_approach).into_iter().map(Submitted::stored).collect::<Vec<_>>(),
+                    "description": outcome
+                },
+                "report": {
+                    "type": "string",
+                    "description": report
+                },
+                "findings": {
+                    "type": "array",
+                    "description": "For fix only: each finding by itself",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": {
+                                "type": "string",
+                                "enum": FindingKind::ALL.map(FindingKind::name),
+                                "description": "new: the last fix caused it, or an earlier review asked for it and it is still open. asked_for: something the work was asked to do is missing, or something that worked before the change is broken. further: anything else that was already there when an earlier review looked."
+                            },
+                            "asked_before": {
+                                "type": "boolean",
+                                "description": "Whether an earlier review of this work asked for it and it is still open"
+                            },
+                            "finding": {
+                                "type": "string",
+                                "description": "Where, what is wrong, and why"
+                            }
+                        },
+                        "required": ["kind", "asked_before", "finding"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["outcome"],
+            "additionalProperties": false
+        }
+    })
+}
+
+pub(super) fn review_handed_in(arguments: Value) -> Result<HandedIn, String> {
+    let shape = format!(
+        "submit takes outcome, one of pass or fix; report, what you checked, for pass only; and {FINDINGS_SHAPE}"
+    );
+    let args: SubmitArgs =
+        serde_json::from_value(arguments).map_err(|error| format!("{shape}: {error}"))?;
+    match (args.outcome.as_str(), args.report, args.job) {
+        ("pass", Some(report), None) if args.findings.is_empty() => Ok(HandedIn::Pass { report }),
+        ("fix", None, None) => Ok(HandedIn::Fix {
+            findings: args.findings,
+        }),
+        (outcome, ..) => Err(format!(
+            "{shape}: these arguments do not fit outcome {outcome:?}"
+        )),
+    }
 }

@@ -13,7 +13,8 @@ clap.workspace = true
 os.workspace = true
 proc-macro2.workspace = true
 ra-ap-rustc_lexer.workspace = true
-rustix = { workspace = true, features = ["process"] }
+regex.workspace = true
+rustix = { workspace = true, features = ["event", "process"] }
 serde.workspace = true
 signal-hook.workspace = true
 syn.workspace = true

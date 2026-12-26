@@ -3,9 +3,9 @@ use std::process::ExitCode;
 use wf::hook::{Answer, Event, Handler, Moment};
 use wf::{
     Ask, Build, Candidate, Check, ClaudeCode, Codex, Cx, Factory, Findings, Hand, Judged, Keeps,
-    Keyed, MayChange, Measured, NewUnit, On, Outcome, PreviousRefusal, QuestionRef, Rebase,
-    Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said, Scope, Script, SignedDuration, Standing,
-    Stands, Stop, Unit, Verdict, Wait, WorkerChoice, Workspace,
+    Keyed, MayChange, Measured, MustRunTests, NewUnit, On, Outcome, PreviousRefusal, QuestionRef,
+    Rebase, Refusal, ReviewAsk, Reviewed, Run, RunCheck, Said, Scope, Script, SignedDuration,
+    Standing, Stands, Stop, Unit, Verdict, Wait, WorkerChoice, Workspace,
 };
 
 const LANDING_TESTS_ENV: &str = "TOY_LANDING_TESTS";
@@ -168,6 +168,7 @@ fn check(name: &str, command: &str) -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 

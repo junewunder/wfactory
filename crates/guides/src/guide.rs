@@ -8,6 +8,7 @@ use crate::cues::failed::{self, Failed};
 use crate::cues::finished::{self, Finished};
 use crate::cues::{KINDS, commands, paths, words};
 use crate::document::Named;
+use crate::examples::{Block, blocks_in, without_marks};
 use crate::quotes::{self, Quote};
 
 pub const BODY_MAX_WORDS: usize = 200;
@@ -15,7 +16,7 @@ pub const INSTRUCTIONS: &str = "Instructions kept beside the code they are about
 pub const PERSONS_OWN: &str =
     "A preference of the person who opened this session, from a guide of their own:\n\n";
 pub const FENCE: &str = "+++";
-const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"], commands = [\"git worktree add\"], reads = [\"vendor/**\"], finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] } or failed = { check = \"tests\", output = \"some text it printed\" }, one or more of them, then another line +++ and the body, or from = \"docs/a.md#a-heading\" among them and no body";
+const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"], commands = [\"git worktree add\"], reads = [\"vendor/**\"], uses = [\"streams@3\"], finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] } or failed = { check = \"tests\", output = \"some text it printed\" }, one or more of them, then another line +++ and the body, or from = \"docs/a.md#a-heading\" among them and no body";
 const AREAS_FORM: &str = "write [[areas]], then paths = [\"src/**\"] and from = \"docs/a.md#a-heading\", once for each area";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,6 +67,8 @@ pub struct Guide {
     keeper: Keeper,
     #[serde(skip)]
     area: usize,
+    #[serde(skip)]
+    blocks: Vec<Block>,
 }
 
 #[derive(Deserialize)]
@@ -139,17 +142,18 @@ impl Guide {
             },
         ) in written.into_iter().enumerate()
         {
-            let body = match &from {
-                None => Ok(common.body.clone()),
+            let text = match &from {
+                None => Ok((common.body.clone(), common.blocks.clone())),
                 Some(from) => Named::read(from, common.folder())
-                    .and_then(|named| named.given_from(&document(named.path())?)),
+                    .and_then(|named| given_and_blocks(&named, &document(named.path())?)),
             };
-            match body {
-                Ok(body) => read.guides.push(Guide {
+            match text {
+                Ok((body, blocks)) => read.guides.push(Guide {
                     called_for_by,
                     from,
                     body,
                     area,
+                    blocks,
                     ..common.clone()
                 }),
                 Err(fault) => read.faults.push(fault),
@@ -196,7 +200,8 @@ impl Guide {
                 "its reason is empty: say why no check can hold it, or leave it out".to_owned(),
             );
         }
-        let body = body.trim().to_owned();
+        let blocks = blocks_in(file, body.trim(), &(0..body.trim().len()));
+        let body = without_marks(body.trim());
         let count = body.split_whitespace().count();
         let names_a_document = front.from.is_some() || front.areas.is_some();
         if names_a_document && count > 0 {
@@ -273,6 +278,7 @@ impl Guide {
                 file: file.to_path_buf(),
                 keeper,
                 area: 0,
+                blocks,
             };
             Ok((common, written))
         } else {
@@ -296,6 +302,7 @@ impl Guide {
             file: PathBuf::from(path),
             keeper: Keeper::Repo,
             area: 0,
+            blocks: Vec::new(),
         }
     }
 
@@ -309,6 +316,10 @@ impl Guide {
 
     pub fn area(&self) -> usize {
         self.area
+    }
+
+    pub(crate) fn blocks(&self) -> &[Block] {
+        &self.blocks
     }
 
     pub fn introduction(&self) -> &'static str {
@@ -373,6 +384,12 @@ impl Area {
 )]
 fn is_given_after(before: &bool) -> bool {
     !before
+}
+
+fn given_and_blocks(named: &Named<'_>, text: &str) -> Result<(String, Vec<Block>), String> {
+    let given = named.given_from(&without_marks(text))?;
+    let part = named.part_of(text).unwrap_or(0..text.len());
+    Ok((given, blocks_in(named.path(), text, &part)))
 }
 
 fn split(text: &str) -> Option<(&str, &str)> {
@@ -673,6 +690,26 @@ mod tests {
         }
         let alone = read(FILE, &format!("cue = \"a\"\n{from}"), "").unwrap_err();
         assert!(alone[0].contains("only a checkout has that"), "{alone:?}");
+    }
+
+    #[test]
+    fn marking_a_block_of_a_section_at_the_limit_changes_nothing_of_what_a_session_gets() {
+        let given = |words: usize, fence: &str| {
+            let section = format!("# A\n\n{}\n\n{fence}\nmake\n```", "word ".repeat(words));
+            let text = "+++\ncue = \"a\"\npaths = [\"b\"]\nfrom = \"docs/a.md#a\"\n+++\n";
+            let mut read = Guide::every_in(Path::new(FILE), text, Keeper::Repo, |_| {
+                Ok(format!("{section}\n\n# B\n"))
+            });
+            read.guides.pop().unwrap()
+        };
+        let around_the_section = "# A ```sh make ```".split(' ').count();
+        let at_the_limit = BODY_MAX_WORDS - around_the_section;
+        for (words, is_whole) in [(at_the_limit, true), (at_the_limit + 1, false)] {
+            let marked = given(words, "```sh runs");
+            assert_eq!(marked.body, given(words, "```sh").body);
+            assert_eq!(marked.body.starts_with("# A"), is_whole, "{}", marked.body);
+            assert!(marked.blocks()[0].mark.is_some());
+        }
     }
 
     #[test]

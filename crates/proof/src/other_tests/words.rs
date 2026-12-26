@@ -8,6 +8,7 @@ const COMES_BEFORE_A_PATTERN: [&str; 7] =
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Word<'a> {
     pub text: &'a str,
+    pub at: usize,
     pub column: usize,
     pub begins_a_line: bool,
 }
@@ -63,6 +64,7 @@ pub fn words(source: &str, language: Language) -> Vec<Word<'_>> {
         };
         words.push(Word {
             text: &rest[..length],
+            at,
             column: at - line_begins,
             begins_a_line,
         });
@@ -188,6 +190,10 @@ fn pattern_in(rest: &str) -> Option<usize> {
 
 pub fn text<'a>(words: &[Word<'a>], at: usize) -> &'a str {
     words.get(at).map_or("", |word| word.text)
+}
+
+pub fn place(words: &[Word<'_>], at: usize) -> usize {
+    words.get(at).map_or(0, |word| word.at)
 }
 
 pub fn after_group(words: &[Word<'_>], opening: usize) -> usize {

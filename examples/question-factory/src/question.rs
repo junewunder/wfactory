@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use wf::{
-    Ask, Check, Cx, Gathered, NewUnit, On, Outcome, ReviewAsk, Reviewed, RunCheck, Said,
-    SignedDuration, Standing, Stands, Stop, Unit, UnitId, Verdict, Wait, Workspace,
+    Ask, Check, Cx, Gathered, MustRunTests, NewUnit, On, Outcome, ReviewAsk, Reviewed, RunCheck,
+    Said, SignedDuration, Standing, Stands, Stop, Unit, UnitId, Verdict, Wait, Workspace,
     anyhow::{self, Context},
     json,
 };
@@ -421,6 +421,7 @@ fn record_command(name: &str, args: Vec<String>) -> Result<RunCheck, Stop> {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     })
 }
 

@@ -67,8 +67,14 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.owner_job(lane::Run::from(&check("fold")))
     }),
     ("owner_checks", |f| f.owner_check(check("folded"))),
+    ("deciding_files", |f| {
+        f.deciding_files(lane::DecidingFiles::new(["fold/**"]).unwrap())
+    }),
     ("checks_by_eye", |f| f.check_by_eye(by_eye("unfolded"))),
     ("proves_new_tests", Factory::proves_new_tests),
+    ("fresh_reviewer", |f| {
+        f.offers_reviews(crate::FreshReviewer::new("Look for folds."))
+    }),
     (
         "refuses_commits_left_unchecked",
         Factory::refuses_commits_left_unchecked,
@@ -250,6 +256,7 @@ fn check(name: &str) -> lane::RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: lane::MustRunTests::OnATarget,
     }
 }
 

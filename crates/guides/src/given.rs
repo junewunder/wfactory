@@ -13,7 +13,7 @@ use wf::{FailedHere, Hand};
 use crate::ask;
 use crate::checkout;
 use crate::cues::{
-    self, By, Called, Distance, Told, commands, failed, finished, paths, reads, words as said,
+    self, By, Called, Distance, Told, commands, failed, finished, paths, reads, uses, words as said,
 };
 use crate::document::words;
 use crate::guide::Guide;
@@ -187,7 +187,7 @@ impl Chosen {
     }
 
     pub fn text(&self) -> String {
-        let whole = self.whole.iter().map(|it| it.guide.as_told());
+        let whole = self.whole.iter().map(Called::as_told);
         let only_named = self.only_named.iter().map(|it| named(&it.guide));
         in_one_text(&whole.chain(only_named).collect::<Vec<_>>())
     }
@@ -389,7 +389,9 @@ fn tell_new_ones(
     let Chosen { whole, only_named } = Chosen::of(called, room);
     let keeps_words = lane::forgotten_on_request(state_dir, context.session).is_none();
     let mut told = Vec::new();
-    for Called { guide, by, .. } in whole {
+    for called in whole {
+        let text = called.as_told();
+        let Called { guide, by, .. } = called;
         let key = key_of(&guide);
         let cue = by.kind();
         let Logged {
@@ -398,6 +400,7 @@ fn tell_new_ones(
             command,
             read,
             failed,
+            uses,
         } = by.logged(keeps_words, &guide);
         tracing::info!(
             name: DELIVERED,
@@ -417,11 +420,12 @@ fn tell_new_ones(
             command,
             read,
             failed,
+            uses,
             stopped = at.is_a_call_to_come().then_some(true),
             body_words = words(&guide.body),
             "guide.delivered"
         );
-        told.push(guide.as_told());
+        told.push(text);
     }
     for Called { guide, by, .. } in only_named {
         let key = key_of(&guide);
@@ -437,6 +441,7 @@ fn tell_new_ones(
             command,
             read,
             failed,
+            uses,
         } = by.logged(keeps_words, &guide);
         tracing::info!(
             name: HELD_BACK,
@@ -456,6 +461,7 @@ fn tell_new_ones(
             command,
             read,
             failed,
+            uses,
             body_words = words(&guide.body),
             file,
             at_the_finish = at.is_the_finish(),
@@ -503,6 +509,7 @@ struct Logged {
     command: Option<String>,
     read: Option<String>,
     failed: Option<String>,
+    uses: Option<String>,
 }
 
 impl By {
@@ -514,6 +521,7 @@ impl By {
             By::Command(_) => commands::KIND.key,
             By::Read(_) => reads::KIND.key,
             By::Failure(_) => failed::KEY,
+            By::Uses { .. } => uses::KIND.key,
             By::Question => QUESTION,
         }
     }
@@ -527,6 +535,7 @@ impl By {
             By::Command(command) => cue.command = Some(command),
             By::Read(read) => cue.read = Some(read.display().to_string()),
             By::Failure(name) => cue.failed = Some(name),
+            By::Uses { package, .. } => cue.uses = Some(package),
             By::Question => {}
         }
         Logged {
@@ -535,6 +544,7 @@ impl By {
             command: cue.command.filter(|_| keeps_the_guides_text),
             read: cue.read.filter(|_| keeps_words),
             failed: cue.failed,
+            uses: cue.uses.filter(|_| keeps_the_guides_text),
         }
     }
 }
@@ -668,6 +678,15 @@ fn key_logged_in(row: &EventRow) -> Option<Key> {
         personal: text("personal"),
         area: row.fields["area"].as_u64(),
     })
+}
+
+pub fn has_delivered(state_dir: &Path, guide: &str) -> anyhow::Result<bool> {
+    if !wf::log_path(state_dir).exists() {
+        return Ok(false);
+    }
+    Ok(logged(state_dir, DELIVERED)?
+        .iter()
+        .any(|row| row.fields["guide"] == guide && row.fields["personal"].is_null()))
 }
 
 fn logged(state_dir: &Path, name: &str) -> anyhow::Result<Vec<EventRow>> {

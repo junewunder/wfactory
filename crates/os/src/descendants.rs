@@ -35,6 +35,10 @@ pub fn start_nothing_more_and_end_descendants(limit: Duration) -> Descendants {
             maximum: getrlimit(Resource::Nproc).maximum,
         },
     );
+    end_descendants(limit)
+}
+
+pub fn end_descendants(limit: Duration) -> Descendants {
     let began = call_began();
     loop {
         for child in children() {

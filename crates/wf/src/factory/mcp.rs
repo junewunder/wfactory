@@ -8,6 +8,7 @@ use tracker::ServerWas;
 
 use super::work_lane::SettledLine;
 use super::{Factory, SystemClock};
+use crate::asked_review::Reviewing;
 use crate::cli::McpArgs;
 use crate::commands::open_store;
 use crate::guard::ways::Ways;
@@ -74,6 +75,9 @@ struct HandedCall<'a> {
 
 impl Factory {
     pub(super) fn mcp(&self, args: &McpArgs, state_dir: &Path) -> anyhow::Result<ExitCode> {
+        if let Some(review) = args.review {
+            return self.serve_reviewer(review, state_dir);
+        }
         let Some(path) = &args.takes_over else {
             return self.serve_session(args, state_dir, &mut None);
         };
@@ -195,6 +199,7 @@ impl Factory {
             copies: lane::FilesCopies::new(),
             moves: self.moves_to_its_own_build(),
             proving: self.proving()?,
+            reviewing: self.reviewing(&settings)?,
             panics: crate::mcp::ToolPanics::default(),
             guards: GuardsHere::of(
                 &self.name,
@@ -422,7 +427,9 @@ impl Factory {
             );
         }
         left.copy(state_dir);
-        ended.remove_copies_left(&mut runner)?;
+        let reviewing = self.reviewing(&settings)?;
+        let reader = reviewing.as_ref().map(Reviewing::reader);
+        ended.remove_copies_left(&mut runner, reader.as_ref())?;
         Ok(ExitCode::SUCCESS)
     }
 
@@ -633,6 +640,38 @@ impl Factory {
             room_poll: settings.room_poll,
         }
         .begin(span);
+    }
+
+    fn serve_reviewer(&self, review: i64, state_dir: &Path) -> anyhow::Result<ExitCode> {
+        let clock = SystemClock;
+        crate::mcp::ReviewerServer {
+            factory: &self.name,
+            review,
+            store: open_store(state_dir, clock.now())?,
+            clock: &clock,
+        }
+        .serve(std::io::stdin().lines(), std::io::stdout())?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    fn reviewing(&self, settings: &Settings) -> anyhow::Result<Option<Reviewing<'_>>> {
+        let Some(reviewer) = &self.fresh_reviewer else {
+            return Ok(None);
+        };
+        let exe = Factory::exe()?;
+        let worker = self
+            .worker_for(&reviewer.worker)
+            .context("the reviewer's worker is not registered: add it with named_worker")?;
+        Ok(Some(Reviewing {
+            reviewer,
+            worker,
+            submit_command: vec![
+                exe.clone(),
+                String::from(crate::asked_review::SUBMIT_REVIEW),
+            ],
+            tools_command: self.session_tools.then(|| vec![exe, String::from("mcp")]),
+            settings: settings.clone(),
+        }))
     }
 
     fn proving(&self) -> anyhow::Result<Proving> {
@@ -874,6 +913,7 @@ impl Factory {
             holder.clone().filter(|_| holds_the_lock),
         )
         .with_checks(self.owner_checks.clone())
+        .with_deciding_files(self.deciding_files.clone())
         .with_checks_by_eye(self.checks_by_eye.clone())
         .taking_over_from(took_over_from);
         let repo = self.repo(scope.checkout.clone());

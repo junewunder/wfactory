@@ -240,6 +240,7 @@ pub struct Setup {
     pub reads_github_words_from_chosen_by: Option<ChosenBy>,
     pub env: Vec<Printable>,
     pub prepares_work_trees: bool,
+    pub deciding_files: Option<Vec<Printable>>,
     pub ground_rules: Vec<Printable>,
     pub hook_handlers: Vec<Printable>,
     pub guards: Vec<Printable>,
@@ -279,6 +280,7 @@ pub struct OwnersSession {
     pub has_checks_by_eye: bool,
     pub has_jobs: bool,
     pub proves_new_tests: bool,
+    pub offers_reviews: bool,
     pub hands_over: bool,
 }
 
@@ -778,6 +780,9 @@ impl Setup {
                 "work trees",
                 "a function of the factory prepares each one",
             ));
+        }
+        if let Some(files) = &self.deciding_files {
+            rows.push(fact("files that decide checks", listed(files)));
         }
         rows.extend(
             self.ground_rules

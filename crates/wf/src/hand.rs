@@ -8,6 +8,7 @@ use store::Store;
 use tracker::Tracker;
 
 use crate::mcp::ToolsOffered;
+use crate::on_a_copy::DefaultWorker;
 use crate::output::{Output, Render};
 
 pub struct Hand<'a, S = &'a mut Store> {
@@ -21,6 +22,8 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) checks_by_eye: Vec<lane::CheckByEye>,
     pub(crate) issue_queues: Vec<lane::IssueQueue>,
     pub(crate) owner_jobs: Vec<lane::Run>,
+    pub(crate) default_worker: Option<DefaultWorker>,
+    pub(crate) stack_gates: Vec<lane::RunCheck>,
     pub(crate) default_branch: DefaultBranch,
     pub(crate) memory_reserve: u64,
     pub(crate) offers: ToolsOffered,
@@ -160,7 +163,7 @@ impl Hand<'_> {
 
     pub fn checks_at(&mut self, rev: &str) -> anyhow::Result<crate::ChecksAt> {
         let root = self.root()?.to_path_buf();
-        crate::checks::checks_at(self.store, &root, rev)
+        crate::checks::checks_at(self.store, &root, rev, &self.stack_gates)
     }
 
     pub fn run_copy(&mut self) -> crate::RunCopy {
@@ -210,6 +213,8 @@ impl Hand<'_, ()> {
             checks_by_eye: self.checks_by_eye,
             issue_queues: self.issue_queues,
             owner_jobs: self.owner_jobs,
+            default_worker: self.default_worker,
+            stack_gates: self.stack_gates,
             default_branch: self.default_branch,
             memory_reserve: self.memory_reserve,
             offers: self.offers,

@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, ExitStatus};
@@ -14,7 +14,6 @@ use crate::fingerprint::Fingerprint;
 use crate::git::{self, FileAt};
 use crate::manifest::{Manifest, Origin, SealedCheck};
 use crate::materialize::{ID, id};
-use crate::relay;
 use crate::removal::remove;
 use crate::split::Use;
 
@@ -417,7 +416,12 @@ fn ran_in(
             (proof::run_to_its_end(asked, Some(limit), signals)?, None)
         }
         Some(_) => {
-            let (ran, output) = relay::keeping_output(asked, |asked| {
+            let mut output = tempfile::tempfile().context("cannot keep the command's output")?;
+            let printed = |part: &[u8]| {
+                std::io::stderr().write_all(part)?;
+                output.write_all(part)
+            };
+            let ran = proof::relaying_output(asked, printed, |asked| {
                 proof::run_to_its_end(asked, Some(limit), signals)
             })?;
             (ran, Some(output))

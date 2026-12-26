@@ -10,6 +10,7 @@ use machines::Machine;
 use serde::{Deserialize, Serialize};
 use tracker::UnitId;
 
+use crate::asked_review::{ReviewReader, settle_reviews_left};
 use crate::command::{Ran, Run};
 use crate::files_here::{files_here, git_tree_of};
 use crate::git::{AUTHOR, Git};
@@ -28,6 +29,7 @@ pub use trial::{TRIALS_DIR, TrialTree};
 
 pub const OWNER_COPIES_DIR: &str = "owner-copies";
 pub const UNIT_COPIES_DIR: &str = "unit-copies";
+const A_REVIEW: &str = "a review";
 const TREE: &str = "tree";
 const KEPT: &str = "kept";
 const MADE_FOR: &str = "made-for.json";
@@ -49,14 +51,27 @@ struct MadeFor {
 }
 
 #[derive(Debug)]
-struct HeldCopy {
-    copy: FilesCopy,
+pub(crate) struct HeldCopy {
+    pub(crate) copy: FilesCopy,
     made_for: MadeFor,
     _held: NameGuard,
 }
 
+impl HeldCopy {
+    pub(crate) fn of_a_review(copy: FilesCopy, files: &str) -> Result<HeldCopy, Error> {
+        Ok(HeldCopy {
+            _held: hold(&copy.state_dir, copy.under, &copy.id)?,
+            copy,
+            made_for: MadeFor {
+                asked: String::from(A_REVIEW),
+                files: files.to_owned(),
+            },
+        })
+    }
+}
+
 #[derive(Debug, Default)]
-pub struct FilesCopies(BTreeMap<JobId, HeldCopy>);
+pub struct FilesCopies(pub(crate) BTreeMap<JobId, HeldCopy>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilesToCopy {
@@ -173,7 +188,23 @@ impl FilesCopy {
         self.state_dir.join(self.under).join(&self.id)
     }
 
-    fn tree(&self) -> PathBuf {
+    pub(crate) fn of_an_owners_session(state_dir: &Path, id: &str) -> Result<FilesCopy, Error> {
+        Ok(FilesCopy {
+            state_dir: resolve(state_dir.to_path_buf())?,
+            under: OWNER_COPIES_DIR,
+            id: id.to_owned(),
+        })
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn is_let_go(&self) -> Result<bool, Error> {
+        name_free(&self.state_dir, self.under, &self.id)
+    }
+
+    pub(crate) fn tree(&self) -> PathBuf {
         self.dir().join(TREE)
     }
 
@@ -346,7 +377,7 @@ impl CopiedFor {
         }
     }
 
-    fn fresh_copy(&self, state_dir: &Path) -> Result<FilesCopy, Error> {
+    pub(crate) fn fresh_copy(&self, state_dir: &Path) -> Result<FilesCopy, Error> {
         let fresh = fresh_server_id();
         Ok(FilesCopy {
             state_dir: resolve(state_dir.to_path_buf())?,
@@ -613,7 +644,11 @@ impl CopiedFor {
         self.begin_in(runner, tree, (of.asked_with(), run), budget)
     }
 
-    fn commit_of(&self, of: CopyOf<'_>) -> Result<String, Error> {
+    fn write_copy(&self, held: &HeldCopy, of: CopyOf<'_>) -> Result<(), Error> {
+        self.write_copy_of(held, &self.commit_of(of)?)
+    }
+
+    pub(crate) fn commit_of(&self, of: CopyOf<'_>) -> Result<String, Error> {
         let files = match of {
             CopyOf::Files(files) => files,
             CopyOf::Commit(commit) => return Ok(commit.to_owned()),
@@ -630,18 +665,17 @@ impl CopiedFor {
         Ok(GIT.run(self.files_in(), &commit)?)
     }
 
-    fn write_copy(&self, held: &HeldCopy, of: CopyOf<'_>) -> Result<(), Error> {
+    pub(crate) fn write_copy_of(&self, held: &HeldCopy, commit: &str) -> Result<(), Error> {
         let HeldCopy { copy, made_for, .. } = held;
         let dir = copy.dir();
         std::fs::create_dir_all(&dir).map_err(io("create", &dir))?;
         let path = dir.join(MADE_FOR);
         std::fs::write(&path, serde_json::to_vec(made_for)?).map_err(io("write", &path))?;
-        let commit = self.commit_of(of)?;
         let trees = hold_trees(&copy.state_dir)?;
         let tree = copy.tree().to_string_lossy().into_owned();
         GIT.run(
             self.files_in(),
-            &["worktree", "add", "-q", "--detach", &tree, &commit],
+            &["worktree", "add", "-q", "--detach", &tree, commit],
         )?;
         drop(trees);
         let session = self.session();
@@ -660,9 +694,14 @@ impl CopiedFor {
 }
 
 impl OwnerScope {
-    pub fn remove_copies_left(&self, runner: &mut CheckRunner<'_>) -> Result<(), Error> {
+    pub fn remove_copies_left(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        reader: Option<&ReviewReader<'_>>,
+    ) -> Result<(), Error> {
+        settle_reviews_left(runner, reader)?;
         for copy in FilesCopy::all_in(runner.state_dir, OWNER_COPIES_DIR)? {
-            if !name_free(&copy.state_dir, copy.under, &copy.id)? {
+            if !copy.is_let_go()? {
                 continue;
             }
             let mut in_use = false;

@@ -1,14 +1,17 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use lane::{Ask, Gh, OwnerScope, Repo, Run, RunCheck, SessionScope, Submitter, Unanswered};
+use lane::{
+    Ask, Gh, MustRunTests, OwnerScope, Repo, Run, RunCheck, SessionScope, Submitter, Unanswered,
+};
 use serde_json::{Value, json};
 use tracker::{Unit, UnitId};
 
 use super::{OwnerSession, Served, Server};
+use crate::asked_review::{FreshReviewer, Reviewing};
 use crate::new_tests::Proving;
 use crate::owner_take::Taking;
 
@@ -103,6 +106,7 @@ pub(crate) fn gate() -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 
@@ -116,6 +120,11 @@ pub(crate) fn job() -> Run {
         slots: Vec::new(),
     }
 }
+
+static REVIEWER: LazyLock<FreshReviewer> = LazyLock::new(|| FreshReviewer::new("Look."));
+static NO_WORKER: lane::Script = lane::Script {
+    command: Vec::new(),
+};
 
 pub(crate) fn serving<'a>(
     session: Served,
@@ -150,6 +159,18 @@ pub(crate) fn serving<'a>(
             in_owners_sessions: true,
             ..Proving::default()
         },
+        reviewing: Some(Reviewing {
+            reviewer: &REVIEWER,
+            worker: &NO_WORKER,
+            submit_command: Vec::new(),
+            tools_command: None,
+            settings: lane::Settings::new(
+                "f",
+                Vec::new(),
+                os::ThisBuild::Running,
+                Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
+            ),
+        }),
         panics: super::ToolPanics::default(),
         guards: super::GuardsHere::default(),
         explainers: super::Explainers::default(),

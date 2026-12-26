@@ -125,6 +125,12 @@ pub enum Error {
         checkout: PathBuf,
     },
     #[error(
+        "the pattern {pattern:?} of the files that decide what the checks do does not parse: {why}"
+    )]
+    BadDecidingPattern { pattern: String, why: String },
+    #[error("cannot read which tests and rules the change since commit {since} loosened: {why}")]
+    LoosenedNotRead { since: String, why: String },
+    #[error(
         "the pattern {pattern:?} that names a check's failures does not parse: {why}. Give a regular expression matched against each line of the check's output, whose first group, or else whole match, names one failure"
     )]
     BadFailuresPattern { pattern: String, why: String },
@@ -353,6 +359,12 @@ pub enum Error {
         "fix takes its findings one by one: submit at least one, and give each its words: where, what is wrong, and why"
     )]
     FixWithoutFindings,
+    #[error(
+        "no review has the id {review}: submit with the command or tool the review's prompt names"
+    )]
+    NoSuchReview { review: i64 },
+    #[error("the review {review} is over ({state}), so nothing was recorded: stop now")]
+    ReviewIsOver { review: i64, state: &'static str },
     #[error(
         "this session already submitted {first}, and the lane {acted}: a second submit is refused and nothing was recorded, so stop now"
     )]

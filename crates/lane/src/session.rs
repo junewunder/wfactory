@@ -759,7 +759,7 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    fn unserved(&self) -> Option<Unserved> {
+    pub(crate) fn unserved(&self) -> Option<Unserved> {
         let sign_in = self.sign_in_refused.clone().map(Unserved::SignIn);
         sign_in
             .or_else(|| self.limit_ended.clone().map(Unserved::Limit))
@@ -1027,6 +1027,7 @@ pub const WF_ATTEMPT: &str = "WF_ATTEMPT";
 pub const WF_STARTED_OUTSIDE_A_UNIT: &str = "WF_STARTED_OUTSIDE_A_UNIT";
 pub const WF_EFFECT: &str = "WF_EFFECT";
 pub const WF_PROMPT_FILE: &str = "WF_PROMPT_FILE";
+pub const WF_REVIEW: &str = "WF_REVIEW";
 pub const WF_SUBMIT: &str = "WF_SUBMIT";
 pub const PROMPTS_DIR: &str = "prompts";
 
@@ -1959,6 +1960,7 @@ mod tests {
                 slots: Vec::new(),
                 keyed: None,
                 red_at_base: None,
+                must_run_tests: crate::MustRunTests::OnATarget,
             }],
             may_start: Vec::new(),
             may_prove: Vec::new(),

@@ -1,3 +1,4 @@
+mod add_args;
 mod at_command;
 mod cache_command;
 mod git_hook_args;
@@ -24,6 +25,7 @@ mod stand_in;
 mod submit_outcome;
 #[cfg(test)]
 mod tests;
+mod tracker_args;
 mod tracker_command;
 mod try_checks_command;
 mod view_args;
@@ -37,6 +39,7 @@ use tracker::{Acting, OWNER_ACTOR, OwnerAction};
 use self::parsers::{parse_overseer, parse_place};
 use crate::on_machine::{MACHINE, SENT_TO};
 
+pub use self::add_args::*;
 pub use self::at_command::*;
 pub use self::cache_command::*;
 pub use self::git_hook_args::*;
@@ -60,6 +63,7 @@ pub use self::schedule_command::*;
 pub use self::settings_command::*;
 pub use self::stand_in::{FOR_ITS_RUN, STAND_IN, StandInArgs};
 pub use self::submit_outcome::*;
+pub use self::tracker_args::*;
 pub use self::tracker_command::*;
 pub use self::try_checks_command::*;
 pub use self::view_args::*;
@@ -419,8 +423,8 @@ pub enum FactoryCommand {
     )]
     RunCheck(RunCheckArgs),
     #[command(
-        about = "Say what was and was not verified about the change in this checkout, from wf's record: what passed on exactly these files, what failed, and what was not checked",
-        after_help = "The change and the checks it calls for are those needed-checks names. The first line says whether nothing, a part or all of it passed, and three lists follow.\n\nChecked: each check that passed on exactly these files, when, and how long it took.\nFailed: each that failed on them, with the names of the failures when the record has them.\nNot checked: each check that never ran, ran on earlier files (with how many files changed since), ran only on files of neither this checkout nor a commit behind it (with how many differ), gave no verdict (with why), or passed while the files changed, each check that waits for a person, and the changed files no check covers. A check only a person can do counts as checked or failed by what a person answered with saw.\n\nOnly a run of the check's whole command counts: a run of one of its targets is no run of the check. A run in this checkout by a session with no unit whose files are not on record is listed under Not checked as that. A pass that a session set aside with restart still counts here: only that session's server knows of it.\n\nIt runs no check. With --json it prints one object: headline, since, tree (the git tree of the files as they stand), changed, and the lists checked, failed and not_checked. Each line has what, and run with its job and output. A line in checked has at, took and seen, what a person said they saw, one in failed also why and failures, and one in not_checked has reason (never_ran, ran_on_earlier_files, ran_on_files_from_elsewhere, ran_on_unknown_files, passed_while_files_changed, no_verdict, pass_set_aside, not_heard_yet, waits_for_a_person or no_check_covers) with what that reason needs."
+        about = "Say what was and was not verified about the change in this checkout, from wf's record: what passed on exactly these files, what failed, what was not checked, and which tests and rules the change itself loosened",
+        after_help = "The change and the checks it calls for are those needed-checks names. The first line says whether nothing, a part or all of it passed, and four lists follow.\n\nChecked: each check that passed on exactly these files, when, and how long it took.\nFailed: each that failed on them, with the names of the failures when the record has them.\nNot checked: each check that never ran, ran on earlier files (with how many files changed since), ran only on files of neither this checkout nor a commit behind it (with how many differ), gave no verdict (with why), or passed while the files changed, each check that waits for a person, and the changed files no check covers. A check only a person can do counts as checked or failed by what a person answered with saw.\nLoosened by this change: what the change itself did that lets a check pass more easily. It compares the files as they stand, uncommitted ones included, with where the branch started, and lists test files and tests that were removed (not those that moved), tests newly skipped, a test marked so that only it is run, lints newly allowed, and changed files that decide what the checks do. A line that skips a test or allows a lint is quoted, cut around those words if it is long, since it may be only a comment or a string that holds them. This list informs and refuses nothing, and the first line does not count it. The text shows the first 50 and --json all.\n\nThe files that decide what the checks do are those the factory names with Factory::deciding_files. If it names none, they are the CI files of the usual services, each file a check's command names, and the Makefile, justfile, package.json or tox.ini of a check that runs make, just, npm, pnpm, yarn, bun or tox.\n\nOnly a run of the check's whole command counts: a run of one of its targets is no run of the check. A run in this checkout by a session with no unit whose files are not on record is listed under Not checked as that. A pass that a session set aside with restart still counts here: only that session's server knows of it.\n\nIt runs no check. With --json it prints one object: headline, since, tree (the git tree of the files as they stand), changed, and the lists checked, failed, not_checked and loosened. Each line in the first three has what, and run with its job and output. A line in checked has at, took and seen, what a person said they saw, one in failed also why and failures, and one in not_checked has reason (never_ran, ran_on_earlier_files, ran_on_files_from_elsewhere, ran_on_unknown_files, passed_while_files_changed, no_verdict, pass_set_aside, not_heard_yet, waits_for_a_person or no_check_covers) with what that reason needs. A line in loosened has file and by. With by test_file_removed it also has held, with tests, how many the file held, and now_elsewhere, how many of those are now in another file (held is null if wf cannot count them); with test_removed, test, its name; with test_skipped, other_tests_skipped or lint_allowed, line, its number, and text, the whole line; with decides_the_checks, nothing more."
     )]
     Verified {
         #[arg(
@@ -498,6 +502,13 @@ pub enum FactoryCommand {
         #[arg(last = true, required = true, help = "The command that runs the tests")]
         command: Vec<std::ffi::OsString>,
     },
+    #[command(
+        hide = true,
+        name = crate::asked_review::SUBMIT_REVIEW,
+        about = "Hand in the verdict of a review a session asked for",
+        after_help = "Run once by the reviewer that ask_review starts, with the words its prompt gives, not by hand. It reads WF_STATE_DIR, which the harness sets."
+    )]
+    SubmitReview(crate::asked_review::SubmitReviewArgs),
     #[command(
         hide = true,
         name = crate::own_build::COMMAND,
@@ -595,8 +606,8 @@ pub enum Command {
     )]
     Checks(ChecksAsked),
     #[command(
-        about = "List the checks a repository already has in its package.json scripts, make targets, just recipes, cargo aliases and pyproject.toml tools, before it has any factory",
-        after_help = "It runs none of them, needs no factory and leaves no state directory behind. It reads the files git tracks and the new ones git does not ignore, and none under node_modules, target or a submodule.\n\nKIND is format, lint, types, tests, build or cannot tell, and FROM says what it was read from: the name, the tools the command runs, or the scripts it calls. A script that deploys, publishes, installs or starts a server, itself or through one it calls, is listed apart as not a check. That is read from the text of the command alone, so look at a script before you run it: what a program it starts does is not seen. For pyproject.toml the command is the usual one for each tool that has a section.\n\nA file that does not parse is named with its error."
+        about = "List the checks a repository already has in its package.json scripts, make targets, just recipes, cargo aliases and pyproject.toml tools, and what its GitHub workflows run on a pull request, before it has any factory",
+        after_help = "It runs none of them, needs no factory and leaves no state directory behind. It reads the files git tracks and the new ones git does not ignore, and none under node_modules, target or a submodule.\n\nKIND is format, lint, types, tests, build or cannot tell, and FROM says what it was read from: the name, the tools the command runs, or the scripts it calls. A script that deploys, publishes, installs or starts a server, itself or through one it calls, is listed apart as not a check. That is read from the text of the command alone, so look at a script before you run it: what a program it starts does is not seen. For pyproject.toml the command is the usual one for each tool that has a section.\n\nThe jobs of .github/workflows that run on a pull request follow, each under the name GitHub shows, with its triggers and path filters, its runners and the values of its matrix. A workflow without a pull request trigger is listed when it runs on a push to any branch. An `if:` that the file alone settles is applied, and any other is shown in its own words. RUNS HERE is no when a step reads a secret, needs another system, uses an action, or reads the output of an earlier step, a variable an earlier step wrote to $GITHUB_ENV or a value only GitHub has. It is cannot tell when such a secret, output or value is set around the step but its command does not name it, when an earlier step wrote variables to $GITHUB_ENV whose names cannot be read, when the job has services or a container, or when the runner's labels name no system. CALLS names the scripts of the first list that a step runs, with any value of its matrix. A reusable workflow of the same repository is followed, and one from elsewhere is only named.\n\nA file that does not parse is named with its error."
     )]
     RepoChecks(RepoChecksAsked),
     #[command(

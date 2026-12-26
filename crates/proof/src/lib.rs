@@ -2,14 +2,19 @@
 
 mod base_tests;
 mod borrowed;
+mod changed_lines;
 mod command;
 mod declared_modules;
+mod file_versions;
 mod git;
 mod goal_check;
+mod loose_lines;
+mod loosened;
 mod marks;
 mod new_tests;
 mod old_tests;
 mod other_tests;
+mod relay;
 mod result_lines;
 mod results;
 mod rust_source;
@@ -23,15 +28,18 @@ mod with_base;
 use clap::{ArgMatches, Command};
 
 pub use base_tests::{BASE_TESTS, BaseTests, Report, base_tests};
-pub use command::{HeldSignals, Ran, Show, run_to_its_end};
+pub use command::{HeldSignals, Ran, Show, run_to_its_end, run_with_input_to_its_end};
 pub use git::POINTS_GIT_ELSEWHERE;
 pub use goal_check::{Goal, GoalCheck, Side, goal_check};
+pub use loose_lines::{LineAt, LooseLine, LooseLines, Loosens};
+pub use loosened::{Loosened, TestFileGone, TestsHeld, loosened};
 pub use marks::{Mark, Stops};
 pub use new_tests::{
     Added, NEW_TESTS, NewTests, Reading, TestsAdded, Why, new_tests, readings_table, tests_added,
     verdict,
 };
 pub use old_tests::is_test_file;
+pub use relay::relaying_output;
 pub use rust_source::{builds_only_for_tests, differ_only_in_tests, logs_something_new};
 pub use table::table_file_name;
 pub use test_changes::{RemovedFile, TestChanges, test_changes};

@@ -7,6 +7,7 @@ mod command;
 mod correction;
 mod cues;
 mod document;
+mod examples;
 mod given;
 mod guide;
 mod idle;
@@ -20,6 +21,7 @@ mod private;
 mod quotes;
 mod ranking;
 mod retired;
+mod tested;
 mod tried;
 mod used;
 
