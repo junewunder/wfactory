@@ -43,6 +43,7 @@ pub struct History {
     pub history_is_cut_short: bool,
     pub sessions: usize,
     pub sessions_with_no_known_harness: BTreeMap<Unknown, usize>,
+    pub sessions_derived_another_way: usize,
     pub changed: Vec<Changed>,
     pub unchanged: Vec<String>,
 }
@@ -140,6 +141,7 @@ impl History {
             history_is_cut_short: line.cut_short,
             sessions: met.len(),
             sessions_with_no_known_harness: with_no_known_harness,
+            sessions_derived_another_way: 0,
             changed: Vec::new(),
             unchanged: Vec::new(),
         };

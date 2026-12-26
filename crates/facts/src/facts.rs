@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::check::Checks;
-use crate::harness::{self, Harness};
+use crate::check::{Checks, NamedChecks};
+use crate::harness::{self, Fingerprint, Harness};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+const DERIVATION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartedBy {
     Person,
@@ -14,7 +16,7 @@ pub enum StartedBy {
     Lane { unit: i64, attempt: i64 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ended {
     AfterAnAnswer,
@@ -23,14 +25,30 @@ pub enum Ended {
     StillOpen,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     Transcript,
+    DeletedTranscript,
     Log,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DerivedAs {
+    pub derivation: u32,
+    pub named_checks: Fingerprint,
+}
+
+impl DerivedAs {
+    pub(crate) fn now(named: &NamedChecks) -> DerivedAs {
+        DerivedAs {
+            derivation: DERIVATION,
+            named_checks: named.fingerprint(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
     pub session: String,
     pub started_by: Option<StartedBy>,
@@ -44,10 +62,12 @@ pub struct Facts {
     pub checks: Option<Checks>,
     pub guards: Option<BTreeMap<String, u64>>,
     pub guides: Option<BTreeMap<String, u64>>,
+    #[serde(skip_deserializing)]
     pub harness: Option<Harness>,
     pub ended: Option<Ended>,
     pub read_from: Source,
     pub broken_lines: Option<u64>,
+    pub derived_as: DerivedAs,
 }
 
 const UNKNOWN: &str = "unknown";
@@ -79,6 +99,16 @@ impl std::fmt::Display for Ended {
             Ended::Interrupted => "interrupted",
             Ended::OnAProviderError => "on a provider error",
             Ended::StillOpen => "still open",
+        })
+    }
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Source::Transcript => "transcript",
+            Source::DeletedTranscript => "deleted transcript",
+            Source::Log => "log",
         })
     }
 }
@@ -118,8 +148,8 @@ fn names_in_words(counted: Option<&BTreeMap<String, u64>>) -> String {
 }
 
 impl Facts {
-    pub fn row(&self) -> [String; 8] {
-        [
+    pub fn row(&self) -> Vec<String> {
+        vec![
             self.session.clone(),
             match self.started_by {
                 Some(StartedBy::Lane { unit, .. }) => format!("lane, unit {unit}"),
@@ -131,10 +161,11 @@ impl Facts {
             or_unknown(self.edits),
             or_unknown(self.checks),
             or_unknown(self.ended),
+            self.read_from.to_string(),
         ]
     }
 
-    pub const COLUMNS: [&str; 8] = [
+    pub const COLUMNS: &[&str] = &[
         "SESSION",
         "STARTED BY",
         "FIRST EVENT",
@@ -143,6 +174,7 @@ impl Facts {
         "EDITS",
         "CHECKS",
         "ENDED",
+        "READ FROM",
     ];
 
     pub fn in_words(&self) -> String {
@@ -156,12 +188,16 @@ impl Facts {
             (Some(calls), None) => format!("{calls}, how many failed is unknown"),
             (None, _) => String::from(UNKNOWN),
         };
-        let read_from = match (self.read_from, self.broken_lines) {
-            (Source::Log, _) => String::from("the log: no transcript of it was found"),
-            (Source::Transcript, None | Some(0)) => String::from("its transcript"),
-            (Source::Transcript, Some(broken)) => {
-                format!("its transcript, without {broken} lines that could not be read")
-            }
+        let without = match self.broken_lines {
+            None | Some(0) => String::new(),
+            Some(broken) => format!(", without {broken} lines that could not be read"),
+        };
+        let read_from = match self.read_from {
+            Source::Log => String::from("the log: no transcript of it was found"),
+            Source::Transcript => format!("its transcript{without}"),
+            Source::DeletedTranscript => format!(
+                "its transcript{without}. That was deleted since, so these kept facts can no longer be checked"
+            ),
         };
         [
             ("session", self.session.clone()),

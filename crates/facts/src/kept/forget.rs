@@ -7,7 +7,10 @@ use serde::Serialize;
 
 use super::holders::Holders;
 use super::{Held, Place};
+use crate::kept_facts::SESSION_FACTS;
 use crate::search::SEARCH_INDEX;
+
+const MADE_AGAIN_FROM_THE_TRANSCRIPT: &[&str] = &[SEARCH_INDEX.name, SESSION_FACTS.name];
 
 #[derive(Debug, Clone)]
 pub(crate) enum Which {
@@ -149,7 +152,7 @@ impl Kept {
 }
 
 fn goes_unmarked(place: &Place, which: &Which) -> bool {
-    matches!(which, Which::SilentSince(_)) && place.name == SEARCH_INDEX.name
+    matches!(which, Which::SilentSince(_)) && MADE_AGAIN_FROM_THE_TRANSCRIPT.contains(&place.name)
 }
 
 pub(crate) fn forget(

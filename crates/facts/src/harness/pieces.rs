@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::parts::{Kind, Parts};
@@ -10,7 +10,7 @@ const FINGERPRINT_BYTES: usize = 8;
 const SOURCE: &str = ".rs";
 const NO_FILE: &str = "no file";
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Fingerprint(String);
 
@@ -21,9 +21,10 @@ impl std::fmt::Display for Fingerprint {
 }
 
 impl Fingerprint {
-    pub(super) fn over<'a>(words: impl IntoIterator<Item = &'a str>) -> Fingerprint {
+    pub(crate) fn over(words: impl IntoIterator<Item = impl AsRef<[u8]>>) -> Fingerprint {
         let mut hasher = Sha256::new();
         for word in words {
+            let word = word.as_ref();
             hasher.update(word.len().to_le_bytes());
             hasher.update(word);
         }

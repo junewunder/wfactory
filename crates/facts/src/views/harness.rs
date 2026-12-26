@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use clap::{ArgMatches, Command};
 use wf::Hand;
 
-use super::{folders, since, since_arg, transcripts_arg};
+use super::{counted, derived_another_way, folders, since, since_arg, transcripts_arg};
 use crate::harness::{Change, Changed, History, State, short};
 use crate::kept::Keeping;
 use crate::sessions::Sessions;
@@ -30,13 +30,6 @@ fn run<K: Keeping>(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Ex
     let history = sessions.harness_since(hand, since)?;
     hand.show(&in_words(&history), &serde_json::to_value(&history)?)?;
     Ok(ExitCode::SUCCESS)
-}
-
-fn counted(count: usize) -> String {
-    match count {
-        1 => String::from("1 session"),
-        count => format!("{count} sessions"),
-    }
 }
 
 fn row(state: &State) -> [String; 4] {
@@ -105,6 +98,7 @@ fn in_words(history: &History) -> String {
             counted(*count)
         ));
     }
+    words.extend(derived_another_way(history.sessions_derived_another_way));
     if history.history_is_cut_short {
         words.push_str("\nthis clone is shallow, so what its first commit holds is listed as added there: git fetch --unshallow gets the rest");
     }

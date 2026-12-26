@@ -1,10 +1,12 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod by_session;
 mod check;
 mod event;
 mod facts;
 pub mod harness;
 mod kept;
+mod kept_facts;
 pub mod line;
 mod logged;
 mod mentions;
@@ -19,13 +21,14 @@ mod views;
 
 pub use crate::check::{Checks, InShell, NamedChecks, Outcome};
 pub use crate::event::{Event, What};
-pub use crate::facts::{Ended, Facts, Source, StartedBy};
+pub use crate::facts::{DerivedAs, Ended, Facts, Source, StartedBy};
 pub use crate::harness::{Harness, INSTRUCTION_FILES, Kind, Part};
 pub use crate::kept::{
     COPIED_CALLS, COPIED_EVENTS, Goes, Held, JOB_OUTPUT, Keeping, LANE_OUTPUT, LOGGED_WORDS,
     PRINTED, PROMPTS, Place, REFUSALS, REFUSED_CALLS, SharedRow, Threads, WORDS_IN_EVENTS,
     WORDS_IN_SPANS, unit_a_lanes_session_ran_for,
 };
+pub use crate::kept_facts::SESSION_FACTS;
 pub use crate::line::{
     ASKED_FOR_ANOTHER_ROUND, CLOSED_BY_A_CHAT_MESSAGE, FROM_THE_APP, PersonsAnswers,
     RefusedByAPerson, Sender, Usage, WANTS_TO_CLARIFY, was_stopped_while_it_ran,

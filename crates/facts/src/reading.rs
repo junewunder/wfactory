@@ -1,31 +1,35 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use lane::{CheckAnswer, CheckInTree};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wf::report::{BASH_TOOL, EDIT_TOOLS, shell};
 
-use crate::check::{InShell, NamedChecks, Tally};
+use crate::check::{NamedChecks, Tally, ToldByExit};
 use crate::event::{Event, What};
-use crate::facts::{Ended, Facts, Source, StartedBy};
+use crate::facts::{DerivedAs, Ended, Facts, Source, StartedBy};
 use crate::line::Sender;
 use crate::read::read;
 
 pub const CLAUDE_CODE: &str = "claude-code";
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Awaited {
     Check {
         name: String,
         directory: Option<PathBuf>,
     },
-    InShell(Vec<InShell>),
+    InShell(Vec<ToldByExit>),
     Submit,
 }
 
-pub struct Reading<'a> {
-    named: &'a NamedChecks,
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct ReadSoFar {
+    started_in: Option<PathBuf>,
     started_by: Option<StartedBy>,
     models: Vec<String>,
     first: Option<Timestamp>,
@@ -35,8 +39,13 @@ pub struct Reading<'a> {
     edits: u64,
     checks: Tally,
     reply: Option<String>,
-    awaited: HashMap<String, Awaited>,
+    awaited: BTreeMap<String, Awaited>,
     ended: Option<Ended>,
+}
+
+pub struct Reading<'a> {
+    named: &'a NamedChecks,
+    so_far: ReadSoFar,
 }
 
 pub(crate) fn edits(tool: &str, command: Option<&str>, directory: Option<&Path>) -> bool {
@@ -54,23 +63,35 @@ fn check_asked_for(tool: &str, input: &Value) -> Option<Awaited> {
 
 impl<'a> Reading<'a> {
     pub fn new(named: &'a NamedChecks) -> Reading<'a> {
-        Reading {
-            named,
-            started_by: None,
-            models: Vec::new(),
-            first: None,
-            last: None,
-            calls: 0,
-            failed_calls: 0,
-            edits: 0,
-            checks: Tally::default(),
-            reply: None,
-            awaited: HashMap::new(),
-            ended: None,
-        }
+        Reading::going_on(named, ReadSoFar::default())
+    }
+
+    pub(crate) fn going_on(named: &'a NamedChecks, so_far: ReadSoFar) -> Reading<'a> {
+        Reading { named, so_far }
+    }
+
+    pub(crate) fn so_far(&self) -> &ReadSoFar {
+        &self.so_far
     }
 
     pub fn take(&mut self, event: Event) {
+        self.so_far.take(event, self.named);
+    }
+
+    pub fn facts(self, session: &str, broken_lines: u64) -> Facts {
+        self.so_far.facts(session, broken_lines, self.named)
+    }
+}
+
+impl ReadSoFar {
+    pub(crate) fn started_in(&self) -> Option<&Path> {
+        self.started_in.as_deref()
+    }
+
+    fn take(&mut self, event: Event, named: &NamedChecks) {
+        if self.started_in.is_none() {
+            self.started_in.clone_from(&event.folder);
+        }
         if event.by_subagent {
             return;
         }
@@ -90,7 +111,7 @@ impl<'a> Reading<'a> {
                 tool,
                 input,
                 cwd,
-            } => self.called(id, &tool, &input, cwd.as_deref()),
+            } => self.called(id, &tool, &input, cwd.as_deref(), named),
             What::Result {
                 call,
                 failed,
@@ -153,7 +174,7 @@ impl<'a> Reading<'a> {
     }
 
     fn leave_unanswered(&mut self) {
-        for (_, awaited) in self.awaited.drain() {
+        for awaited in std::mem::take(&mut self.awaited).into_values() {
             match awaited {
                 Awaited::Check { name, directory } => {
                     let trees = &self.checks.still_running;
@@ -170,17 +191,24 @@ impl<'a> Reading<'a> {
         }
     }
 
-    fn called(&mut self, id: Option<String>, tool: &str, input: &Value, cwd: Option<&Path>) {
+    fn called(
+        &mut self,
+        id: Option<String>,
+        tool: &str,
+        input: &Value,
+        cwd: Option<&Path>,
+        named: &NamedChecks,
+    ) {
         self.calls += 1;
         let command = input["command"].as_str().filter(|_| tool == BASH_TOOL);
         self.edits += u64::from(edits(tool, command, cwd));
         let in_shell = command
-            .map(|command| self.named.run_by(command, cwd))
+            .map(|command| named.run_by(command, cwd))
             .filter(|runs| !runs.is_empty());
         let awaited = if let Some(check) = check_asked_for(tool, input) {
             check
         } else if let Some(runs) = in_shell {
-            Awaited::InShell(runs)
+            Awaited::InShell(runs.into_iter().map(|run| run.told).collect())
         } else if tool == lane::served_name(lane::SUBMIT_TOOL) {
             Awaited::Submit
         } else {
@@ -218,7 +246,7 @@ impl<'a> Reading<'a> {
         }
     }
 
-    pub fn facts(mut self, session: &str, broken_lines: u64) -> Facts {
+    fn facts(mut self, session: &str, broken_lines: u64, named: &NamedChecks) -> Facts {
         self.leave_unanswered();
         Facts {
             session: session.to_owned(),
@@ -237,6 +265,7 @@ impl<'a> Reading<'a> {
             ended: self.ended,
             read_from: Source::Transcript,
             broken_lines: Some(broken_lines),
+            derived_as: DerivedAs::now(named),
         }
     }
 }

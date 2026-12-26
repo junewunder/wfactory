@@ -1,15 +1,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::check_answer::CheckAnswer;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct CheckInTree {
     pub check: String,
     pub tree: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum WithNoDirectory {
     #[default]
     NotAnsweredYet,
@@ -17,10 +20,34 @@ enum WithNoDirectory {
     IsAbout(PathBuf),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(bound(serialize = "Run: Serialize", deserialize = "Run: Deserialize<'de>"))]
 pub struct UnfinishedChecks<Run> {
     with_no_directory: WithNoDirectory,
+    #[serde(with = "in_pairs")]
     pub runs: BTreeMap<CheckInTree, Run>,
+}
+
+mod in_pairs {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::CheckInTree;
+
+    pub fn serialize<Run: Serialize, S: Serializer>(
+        runs: &BTreeMap<CheckInTree, Run>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(runs)
+    }
+
+    pub fn deserialize<'de, Run: Deserialize<'de>, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<CheckInTree, Run>, D::Error> {
+        let pairs = Vec::<(CheckInTree, Run)>::deserialize(deserializer)?;
+        Ok(pairs.into_iter().collect())
+    }
 }
 
 impl<Run> Default for UnfinishedChecks<Run> {
