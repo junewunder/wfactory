@@ -25,10 +25,11 @@ impl World {
         let programs = dir.path().join("programs");
         std::fs::create_dir(&programs).unwrap();
         let empty = json!({"totalCount": 0, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []});
-        let answer = json!({"data": {"repository": {"pullRequest": {
+        let answer = json!({"data": {"viewer": {"login": "ada"}, "repository": {"pullRequest": {
             "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp",
             "state": "OPEN", "isDraft": true, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-            "reviewDecision": null, "headRefOid": "c1", "baseRefName": "main",
+            "reviewDecision": null, "headRefOid": "c1", "headRefName": "fix-lamp", "baseRefName": "main",
+            "isCrossRepository": false, "reviews": empty, "comments": empty,
             "author": {"__typename": "User", "login": "ada"},
             "reviewRequests": empty, "latestOpinionatedReviews": empty, "reviewThreads": empty,
             "commits": {"nodes": []}, "baseRef": null,
@@ -152,4 +153,33 @@ fn the_command_and_the_tool_give_one_answer_from_the_factorys_own_gh() {
     .unwrap();
     let refused = world.asked("tools/call", call, true);
     assert_eq!(refused["isError"], true, "{refused}");
+}
+
+#[test]
+fn a_wait_whose_time_is_over_has_an_exit_code_of_its_own_and_one_that_was_woken_succeeds() {
+    let world = World::new();
+    let wait = ["pr", "wait", "7", "--for", "0s"];
+    let over = world.command(&wait, true).output().unwrap();
+    assert_eq!(
+        over.status.code(),
+        Some(i32::from(pulls::TIME_OVER_EXIT)),
+        "{over:?}"
+    );
+    let said = String::from_utf8(over.stdout).unwrap();
+    assert!(said.contains("Still awaited:"), "{said}");
+
+    let conflicts = std::fs::read_to_string(world.dir.path().join("answer"))
+        .unwrap()
+        .replace("\"MERGEABLE\"", "\"CONFLICTING\"");
+    let world = World::new();
+    std::fs::write(world.dir.path().join("answer"), conflicts).unwrap();
+    let woken = world.command(&wait, true).output().unwrap();
+    assert!(woken.status.success(), "{woken:?}");
+    let said = String::from_utf8(woken.stdout).unwrap();
+    assert!(said.contains("- it conflicts with main"), "{said}");
+    let next = said.lines().last().unwrap();
+    assert!(
+        next.contains("tool-factory pr wait 7 --for 0s --after "),
+        "{next}"
+    );
 }

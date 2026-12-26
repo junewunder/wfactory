@@ -3,10 +3,13 @@ use std::process::Command;
 
 use anyhow::{Context, bail};
 use serde::Deserialize;
-use wf::Checkout;
+use wf::{Checkout, SignedDuration, Timestamp};
 
 use crate::reading::{List, MOST_PAGES, Page, asked};
 
+const MOVES_READ: &str = "--max-count=20";
+const BY_A_PUSH: &str = " update by push";
+const GITHUB_SHOWS_A_PUSH_WITHIN: SignedDuration = SignedDuration::from_mins(5);
 const DEFAULT_REMOTE: &str = "origin";
 const OF_BRANCH: &str = "query=query PullRequestsOfBranch($owner:String!,$name:String!,$headOwner:String!,$headName:String!,$branch:String!,$found:String){\
     head:repository(owner:$headOwner,name:$headName){nameWithOwner} \
@@ -58,12 +61,52 @@ pub fn repository_at(url: &str) -> Option<(&str, &str)> {
     (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then_some((owner, name))
 }
 
-fn pushed_to(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
+fn push_remote(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
     let of_branch = format!("refs/heads/{branch}");
-    let configured = git(
+    git(
         root,
         &["for-each-ref", "--format=%(push:remotename)", &of_branch],
+    )
+}
+
+pub fn a_push_from_here_replaced(
+    root: &Path,
+    branch: &str,
+    head: &str,
+    now: Timestamp,
+) -> anyhow::Result<bool> {
+    let remote = push_remote(root, branch)?;
+    let remote = remote.as_deref().unwrap_or(DEFAULT_REMOTE);
+    let tracking = format!("refs/remotes/{remote}/{branch}");
+    let moves = git(
+        root,
+        &[
+            "log",
+            "--walk-reflogs",
+            MOVES_READ,
+            "--date=unix",
+            "--format=%H %gd %gs",
+            &tracking,
+            "--",
+        ],
     )?;
+    let Some(moves) = moves else {
+        return Ok(false);
+    };
+    let mut moves = moves.lines();
+    let Some((pushed, how)) = moves.next().and_then(|newest| newest.split_once(' ')) else {
+        return Ok(false);
+    };
+    let at = how
+        .strip_suffix(BY_A_PUSH)
+        .and_then(|moved| moved.strip_suffix('}')?.rsplit_once("@{"))
+        .and_then(|(_, at)| Timestamp::from_second(at.parse().ok()?).ok());
+    let just_now = at.is_some_and(|at| now.duration_since(at) < GITHUB_SHOWS_A_PUSH_WITHIN);
+    Ok(just_now && pushed != head && moves.any(|earlier| earlier.starts_with(head)))
+}
+
+fn pushed_to(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
+    let configured = push_remote(root, branch)?;
     let remote = configured.as_deref().unwrap_or(DEFAULT_REMOTE);
     let named = git(root, &["remote", "get-url", "--push", remote])?;
     match (named, configured) {

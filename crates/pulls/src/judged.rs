@@ -1,10 +1,10 @@
 use lane::Trusted;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::reading::{Account, Check, Read, Review, Thread};
 use crate::text::one_line;
 
-const SOMEONE: &str = "someone";
+pub const SOMEONE: &str = "someone";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "who", rename_all = "snake_case")]
@@ -44,6 +44,8 @@ pub enum Way {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Line {
+    #[serde(skip)]
+    pub(crate) id: String,
     pub way: Way,
     pub turn: Turn,
     pub what: String,
@@ -51,7 +53,7 @@ pub struct Line {
 }
 
 impl Line {
-    fn human(&self) -> String {
+    pub(crate) fn human(&self) -> String {
         let url = self.url.as_ref().map(|url| format!(" {url}"));
         format!(
             "- {}: {}{}",
@@ -62,7 +64,7 @@ impl Line {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {
     pub titles: usize,
     pub check_and_file_names: usize,
@@ -70,7 +72,7 @@ pub struct LeftOut {
 }
 
 impl LeftOut {
-    fn human(&self) -> Option<String> {
+    pub(crate) fn human(&self) -> Option<String> {
         let counted: Vec<String> = [
             (self.titles, "title"),
             (self.check_and_file_names, "name of a check or file"),
@@ -188,6 +190,7 @@ impl Judging<'_> {
 
     fn in_the_way(&mut self, way: Way, turn: Turn, what: impl Into<String>, url: Option<&str>) {
         self.shown.in_the_way.push(Line {
+            id: url.unwrap_or(&self.read.facts.head_ref_oid).to_owned(),
             way,
             turn,
             what: what.into(),
@@ -248,6 +251,7 @@ impl Judging<'_> {
             Went::Well => return,
         };
         let line = Line {
+            id: check.id().to_owned(),
             way: Way::Check,
             turn,
             what,
