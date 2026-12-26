@@ -127,7 +127,7 @@ impl World {
 
     fn no_guard_broke(&self) {
         let log = self
-            .command(OWN_RULES, &["log", "--json"])
+            .command(OWN_RULES, &["log", "--json", "--limit", "10000"])
             .output()
             .unwrap();
         let log = String::from_utf8(log.stdout).unwrap();

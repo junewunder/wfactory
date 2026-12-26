@@ -73,7 +73,10 @@ impl World {
     }
 
     fn logged(&self, name: &str) -> Vec<Value> {
-        let log = answer(self.command(&self.state_dir(), &["log", "--json"]), "");
+        let log = answer(
+            self.command(&self.state_dir(), &["log", "--json", "--limit", "10000"]),
+            "",
+        );
         let rows: Vec<Value> = String::from_utf8(log.stdout)
             .unwrap()
             .lines()
@@ -659,7 +662,10 @@ fn a_panic_leaves_the_other_answers_and_the_log_says_where_it_was_and_not_what_t
     assert_eq!(panicked[0]["fields"]["handler"], "panics");
     let at = panicked[0]["fields"]["at"].as_str().unwrap();
     assert!(at.contains("main.rs:"), "{at}");
-    let log = answer(world.command(&world.state_dir(), &["log", "--json"]), "");
+    let log = answer(
+        world.command(&world.state_dir(), &["log", "--json", "--limit", "10000"]),
+        "",
+    );
     let log = String::from_utf8(log.stdout).unwrap();
     assert!(!log.contains("secret"), "{log}");
 }

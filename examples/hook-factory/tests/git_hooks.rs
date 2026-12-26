@@ -210,7 +210,7 @@ fn a_script_that_commits_a_staged_secret_fails_and_no_verify_gets_past() {
         assert!(!said.contains(TOKEN), "{said}");
         assert_eq!(said.contains("--no-verify"), set.is_empty(), "{said}");
     }
-    let log = world.factory(&["log", "--json"]);
+    let log = world.factory(&["log", "--json", "--limit", "10000"]);
     assert_eq!(log.matches("\"guard.fired\"").count(), 2, "{log}");
     assert!(!log.contains(TOKEN), "{log}");
     passed(&world.git(&["commit", "-q", "--no-verify", "-m", "x"]));
@@ -397,7 +397,7 @@ fn a_call_a_person_let_through_the_apps_hook_passes_gits_once_and_only_as_that_c
 
     is_let_through("git commit -q -m x");
     assert_eq!(passed(&world.git_as(&commit, &set)), "");
-    let log = world.factory(&["log", "--json"]);
+    let log = world.factory(&["log", "--json", "--limit", "10000"]);
     assert!(log.contains("\"waits_for_git\""), "{log}");
     let silenced = log.matches("\"guard.kept_silent\"").count();
     assert_eq!(silenced, 4, "{log}");

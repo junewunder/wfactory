@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Map, Value};
 
-use crate::Error;
+use crate::{Error, Hides};
 
 const MAX_BATCH: usize = 1024;
 
@@ -34,9 +34,23 @@ pub enum Message {
         name: String,
         span: Option<u64>,
         fields: Map<String, Value>,
+        to_hide_once_open: Option<Hides>,
     },
     Reached(Sender<()>),
     Flush,
+}
+
+impl Message {
+    fn hide_what_was_held(&mut self) {
+        if let Message::Event {
+            fields,
+            to_hide_once_open: Some(hides),
+            ..
+        } = self
+        {
+            hides.hide_in(fields);
+        }
+    }
 }
 
 pub fn run(
@@ -54,6 +68,7 @@ pub fn run(
                 Err(_) => break,
             }
         }
+        batch.iter_mut().for_each(Message::hide_what_was_held);
         let flush = batch
             .iter()
             .any(|message| matches!(message, Message::Flush));
@@ -70,6 +85,16 @@ pub fn run(
         }
         drop(told_when_written);
         if flush {
+            let mut logged_while_hiding: Vec<Message> =
+                receiver.try_iter().take(MAX_BATCH).collect();
+            logged_while_hiding
+                .iter_mut()
+                .for_each(Message::hide_what_was_held);
+            if !logged_while_hiding.is_empty()
+                && let Err(error) = write(&mut conn, invocation, &mut spans, logged_while_hiding)
+            {
+                on_failure(error);
+            }
             return;
         }
     }
@@ -134,6 +159,7 @@ fn write(
                 name,
                 span,
                 fields,
+                to_hide_once_open: _,
             } => {
                 tx.prepare_cached(
                     "INSERT INTO event (at, level, target, name, span, invocation, fields)

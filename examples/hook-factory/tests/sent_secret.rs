@@ -88,7 +88,10 @@ impl World {
     }
 
     fn log(&self) -> String {
-        let log = self.command(&["log", "--json"], None).output().unwrap();
+        let log = self
+            .command(&["log", "--json", "--limit", "10000"], None)
+            .output()
+            .unwrap();
         String::from_utf8(log.stdout).unwrap()
     }
 }
