@@ -374,6 +374,19 @@ const TAKE_FILE_NAMES: &[&str] = &[
     "touch", "ls", "diff", "for", "jq",
 ];
 
+const RUN_WHAT_A_REPOSITORY_HOLDS: &[&str] = &[
+    "npm", "pnpm", "yarn", "npx", "bunx", "make", "gmake", "turbo", "nx", "lerna", "sh", "bash",
+    "zsh", "python", "python3", "tsx", "ts-node", "ruby", "perl", "php", "uvx", "pipx", "hatch",
+];
+
+pub fn is_one(program: &str) -> bool {
+    RUN_WHAT_A_REPOSITORY_HOLDS.contains(&program)
+        || TOOLS
+            .iter()
+            .flat_map(|(_, tools)| *tools)
+            .any(|tool| tool.split(' ').next() == Some(program))
+}
+
 pub fn is_harmless(program: &str) -> bool {
     HARMLESS.contains(&program)
 }

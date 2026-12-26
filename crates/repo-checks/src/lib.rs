@@ -4,6 +4,7 @@ mod commands;
 mod covered;
 mod files;
 mod followed;
+mod guides;
 mod judge;
 mod lints;
 mod names;
@@ -67,6 +68,23 @@ pub struct Evidence {
     pub words: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, strum::Display)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "lowercase")]
+pub enum Advice {
+    Recommended,
+    Discouraged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Said {
+    pub file: String,
+    pub line: usize,
+    pub command: String,
+    pub sentence: Option<String>,
+    pub advice: Option<Advice>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Script {
     pub command: String,
@@ -75,6 +93,16 @@ pub struct Script {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
     pub calls: Vec<Called>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advice: Option<Advice>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<Said>,
+}
+
+impl Script {
+    pub fn is_only_in_a_guide(&self) -> bool {
+        self.guides.iter().any(|said| said.file == self.file)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -120,12 +148,16 @@ pub fn list(folder: &Path) -> anyhow::Result<Listing> {
 
 pub fn list_as_on(folder: &Path, here: System) -> anyhow::Result<Listing> {
     let tracked = files::Files::of(folder)?;
-    let found = sources::read(&tracked);
+    let mut found = sources::read(&tracked);
     let index = judge::Index::of(&found.entries);
-    let (checks, not_checks) = judge::sorted(&index);
-    let ci = ci::read(&tracked, &index, here);
+    let mut ci = ci::read(&tracked, &index, here);
+    let guides = guides::read(&tracked, &index, &mut ci.jobs);
+    found.entries.extend(guides.entries);
+    let index = judge::Index::of(&found.entries);
+    let (checks, not_checks) = judge::sorted(&index, &guides.said_of);
     let mut not_read = found.not_read;
     not_read.extend(ci.not_read);
+    not_read.extend(guides.not_read);
     not_read.sort();
     not_read.dedup();
     Ok(Listing {

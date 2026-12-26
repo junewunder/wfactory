@@ -1,4 +1,4 @@
-use repo_checks::{Called, Evidence, Job, Listing, Script, Step, Trigger, What};
+use repo_checks::{Advice, Called, Evidence, Job, Listing, Said, Script, Step, Trigger, What};
 
 use crate::commands::table;
 use crate::output::Render;
@@ -24,13 +24,46 @@ fn calls(called: &[Called], from: &str) -> String {
     calls.join(", ")
 }
 
+fn sources(script: &Script) -> String {
+    let mut files = vec![script.file.as_str()];
+    for said in &script.guides {
+        if !files.contains(&said.file.as_str()) {
+            files.push(&said.file);
+        }
+    }
+    files.join(", ")
+}
+
+fn quoted(said: &Said) -> String {
+    let sentence = said.sentence.as_deref().unwrap_or("-");
+    format!("{}:{}: {}", said.file, said.line, on_one_line(sentence))
+}
+
+fn advised(listing: &Listing, advice: Advice) -> Option<String> {
+    let checks = listing.checks.iter().map(|check| &check.script);
+    let scripts = checks.chain(listing.not_checks.iter().map(|not| &not.script));
+    let lines: Vec<String> = scripts
+        .filter(|script| script.advice == Some(advice))
+        .flat_map(|script| {
+            let place = match script.directory.as_str() {
+                "." => script.command.clone(),
+                directory => format!("{} in {directory}", script.command),
+            };
+            let said = script.guides.iter();
+            let said = said.filter(move |said| said.advice == Some(advice));
+            std::iter::once(place).chain(said.map(|said| format!("  {}", quoted(said))))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| format!("Guides call these {advice}:\n{}", lines.join("\n")))
+}
+
 fn row(script: &Script, said: String, from: String) -> [String; 6] {
     [
         script.command.clone(),
         script.directory.clone(),
         said,
         from,
-        script.file.clone(),
+        sources(script),
         calls(&script.calls, &script.directory),
     ]
 }
@@ -129,6 +162,11 @@ fn job(job: &Job) -> String {
         let rows = std::iter::once(heads).chain(job.steps.iter().map(step_row));
         lines.push(table(&rows.collect::<Vec<_>>()));
     }
+    let said = job.steps.iter().flat_map(|step| &step.guides);
+    lines.extend(said.filter_map(|said| {
+        let advice = said.advice?;
+        Some(format!("{advice}: {} ({})", said.command, quoted(said)))
+    }));
     lines.join("\n")
 }
 
@@ -151,6 +189,11 @@ impl Render for Listing {
                 .map(|not| row(&not.script, not.does.to_string(), from(&not.from)));
             parts.push(format!("Not checks:\n{}", headed("DOES", rows)));
         }
+        parts.extend(
+            [Advice::Recommended, Advice::Discouraged]
+                .into_iter()
+                .filter_map(|advice| advised(self, advice)),
+        );
         parts.extend(self.ci.iter().map(job));
         if !self.not_read.is_empty() {
             let lines: Vec<String> = self

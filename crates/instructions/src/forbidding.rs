@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub enum NameKind {
     Command,
     Variable,
     Path,
@@ -167,12 +167,54 @@ const GOES_ON: [&str; 9] = [
 ];
 const PEOPLE: [&str; 4] = ["you", "we", "they", "i"];
 const IF: [&str; 6] = ["if", "when", "because", "since", "unless", "while"];
+const BEGINS_A_REQUEST: [&str; 6] = ["please", "always", "must", "should", "shall", "then"];
+const IS_NOT_ASKED_OF_ALL: [&str; 17] = [
+    "no", "nobody", "none", "neither", "nor", "not", "never", "nothing", "if", "when", "whether",
+    "why", "what", "how", "which", "that", "don't",
+];
+const LEAVES_IT_OPEN: [&str; 4] = ["only", "unless", "rarely", "sparingly"];
+const SAYS_WHEN: [&str; 5] = ["before", "after", "once", "until", "while"];
+const SETS_A_CONDITION: [&str; 6] = [
+    "if",
+    "when",
+    "whenever",
+    "assuming",
+    "optional",
+    "optionally",
+];
+const SETS_A_CONDITION_IN_TWO: [(&str, &str); 13] = [
+    ("in", "case"),
+    ("provided", "that"),
+    ("on", "request"),
+    ("on", "demand"),
+    ("as", "needed"),
+    ("as", "necessary"),
+    ("as", "required"),
+    ("where", "needed"),
+    ("where", "necessary"),
+    ("should", "you"),
+    ("should", "it"),
+    ("should", "the"),
+    ("should", "a"),
+];
+const FINDS_OUT: [&str; 7] = ["see", "check", "verify", "tell", "know", "confirm", "out"];
+const TELLS_WHICH: [&str; 3] = ["that", "which", "who"];
+const STANDS_BEFORE_A_VERB: [&str; 9] = [
+    "is", "are", "was", "were", "must", "should", "shall", "can", "may",
+];
+const POINTS_WITH_THAT: [&str; 8] = [
+    "after", "before", "do", "like", "with", "besides", "beyond", "than",
+];
 const POINTS_BACK: [&str; 13] = [
     "it", "them", "this", "these", "those", "directly", "manually", "here", "there", "anything",
     "anywhere", "yourself", "ever",
 ];
 
-pub fn forbidden(text: &str, code_spans: &[Range<usize>], kinds: &[Option<Kind>]) -> Vec<usize> {
+pub fn forbidden(
+    text: &str,
+    code_spans: &[Range<usize>],
+    kinds: &[Option<NameKind>],
+) -> Vec<usize> {
     let sentence = Sentence {
         tokens: tokens(text, code_spans),
         kinds,
@@ -184,6 +226,31 @@ pub fn forbidden(text: &str, code_spans: &[Range<usize>], kinds: &[Option<Kind>]
     forbidden.sort_unstable();
     forbidden.dedup();
     forbidden
+}
+
+pub fn asked_for(
+    text: &str,
+    code_spans: &[Range<usize>],
+    kinds: &[Option<NameKind>],
+) -> Vec<usize> {
+    let sentence = Sentence {
+        tokens: tokens(text, code_spans),
+        kinds,
+    };
+    let leaves_it_open = text.trim_end().ends_with('?')
+        || (0..sentence.tokens.len()).any(|at| LEAVES_IT_OPEN.contains(&sentence.word(at)));
+    if leaves_it_open {
+        return Vec::new();
+    }
+    let forbidden = forbidden(text, code_spans, kinds);
+    let mut asked: Vec<usize> = (0..sentence.tokens.len())
+        .filter(|at| sentence.asks_at(*at) && !sentence.is_conditional(*at))
+        .flat_map(|at| sentence.asked_from(at + 1))
+        .filter(|span| !forbidden.contains(span))
+        .collect();
+    asked.sort_unstable();
+    asked.dedup();
+    asked
 }
 
 fn tokens(text: &str, code_spans: &[Range<usize>]) -> Vec<Token> {
@@ -227,7 +294,7 @@ fn add_words(text: &str, tokens: &mut Vec<Token>) {
 
 struct Sentence<'a> {
     tokens: Vec<Token>,
-    kinds: &'a [Option<Kind>],
+    kinds: &'a [Option<NameKind>],
 }
 
 impl Sentence<'_> {
@@ -294,6 +361,72 @@ impl Sentence<'_> {
         }
     }
 
+    fn clause_begins(&self, at: usize) -> usize {
+        (0..at)
+            .rev()
+            .find(|before| self.is_a_mark(*before))
+            .map_or(0, |mark| mark + 1)
+    }
+
+    fn asks_at(&self, at: usize) -> bool {
+        let is_a_deed = match self.word(at) {
+            "run" | "rerun" | "execute" => true,
+            "use" => !["of", "case", "cases"].contains(&self.word(at + 1)),
+            _ => false,
+        };
+        let begins = self.clause_begins(at);
+        let is_asked_of_all = (begins..at).all(|it| !IS_NOT_ASKED_OF_ALL.contains(&self.word(it)));
+        let is_asked = at == begins
+            || BEGINS_A_REQUEST.contains(&self.word_before(at))
+            || (self.word_before(at) == "and" && !(0..at).any(|it| self.ban_at(it).is_some()));
+        is_a_deed && is_asked_of_all && is_asked
+    }
+
+    fn is_conditional(&self, request: usize) -> bool {
+        let ends = (request..self.tokens.len())
+            .find(|at| self.tokens[*at] == Token::Mark(';'))
+            .unwrap_or(self.tokens.len());
+        (0..ends).any(|at| self.sets_a_condition(at))
+    }
+
+    fn sets_a_condition(&self, at: usize) -> bool {
+        let (word, before) = (self.word(at), self.word_before(at));
+        let finds_out = FINDS_OUT.contains(&before)
+            && (at.saturating_sub(3)..at - 1).any(|it| self.word(it) == "to");
+        let holds_anyway = before == "even" || finds_out;
+        (SETS_A_CONDITION.contains(&word) && !holds_anyway)
+            || SETS_A_CONDITION_IN_TWO.contains(&(word, self.word(at + 1)))
+    }
+
+    fn asked_from(&self, from: usize) -> Vec<usize> {
+        let Some(first) = (from..self.tokens.len()).find(|at| self.span(*at).is_some()) else {
+            return Vec::new();
+        };
+        let turns_away = (from..first).any(|at| IS_NOT_ASKED_OF_ALL.contains(&self.word(at)));
+        let is_taken_back = (first..self.tokens.len())
+            .filter_map(|at| self.ban_at(at))
+            .any(|ban| self.governed_by(&ban).is_empty());
+        if turns_away || is_taken_back {
+            return Vec::new();
+        }
+        let governed = self.after(from);
+        if governed.is_empty() && self.is_introduced(from, first) {
+            return self.span(first).into_iter().collect();
+        }
+        governed
+    }
+
+    fn is_introduced(&self, from: usize, first: usize) -> bool {
+        first > from
+            && self.tokens[first - 1] == Token::Mark(':')
+            && (from..first - 1).all(|at| {
+                let word = self.word(at);
+                !self.is_a_mark(at)
+                    && !ASKS_FOR_IT.contains(&word)
+                    && (SAYS_WHEN.contains(&word) || !TURNS_AWAY.contains(&word))
+            })
+    }
+
     fn tells_not_to(&self, at: usize) -> bool {
         let is_supposed = (at.saturating_sub(4)..at)
             .any(|it| IF.contains(&self.word(it)) && PEOPLE.contains(&self.word(it + 1)));
@@ -326,15 +459,47 @@ impl Sentence<'_> {
     }
 
     fn is_in_a_ban(&self, at: usize) -> bool {
-        let begins = (0..at)
+        (self.clause_begins(at)..at)
+            .any(|earlier| self.ban_at(earlier).is_some() && self.tells_which(earlier).is_none())
+    }
+
+    fn tells_which(&self, ban: usize) -> Option<usize> {
+        let mut verb = ban;
+        while STANDS_BEFORE_A_VERB.contains(&self.word_before(verb))
+            || says_how(self.word_before(verb))
+        {
+            verb -= 1;
+        }
+        let before = self.word_before(verb);
+        if TELLS_WHICH.contains(&before) {
+            let pronoun = verb - 1;
+            let points = before == "that" && POINTS_WITH_THAT.contains(&self.word_before(pronoun));
+            return (!points).then_some(pronoun);
+        }
+        let deed = self.ban_at(ban).map_or("", |ban| self.word(ban.ends));
+        let is_introduced = (ban..self.tokens.len())
+            .find(|at| self.span(*at).is_some())
+            .is_some_and(|span| span > 0 && self.tokens[span - 1] == Token::Mark(':'));
+        let is_of_the_command = ["run", "rerun", "execute", "use"].contains(&deed);
+        if !JOINS.contains(&before) || !is_introduced || is_of_the_command {
+            return None;
+        }
+        (self.clause_begins(ban)..verb - 1)
+            .filter(|earlier| self.ban_at(*earlier).is_some())
+            .find_map(|earlier| self.tells_which(earlier))
+    }
+
+    fn is_said_of_a_name(&self, pronoun: usize) -> bool {
+        (0..pronoun)
             .rev()
-            .find(|before| self.is_a_mark(*before))
-            .map_or(0, |mark| mark + 1);
-        (begins..at).any(|earlier| self.ban_at(earlier).is_some())
+            .find(|at| !SAYS_WHAT_IT_IS.contains(&self.word(*at)))
+            .is_some_and(|at| self.span(at).is_some())
     }
 
     fn governed_by(&self, ban: &Ban) -> Vec<usize> {
+        let tells_which = self.tells_which(ban.begins);
         match ban.says {
+            Says::IsForbidden if tells_which.is_some() && self.word(ban.ends) == "to" => Vec::new(),
             Says::NotThis => self.after(ban.ends),
             Says::IsForbidden => {
                 let before = self.before(ban.begins);
@@ -356,6 +521,11 @@ impl Sentence<'_> {
                 let is_not_to = self.word(ban.begins) == "not";
                 let follows_is = ["is", "are"].contains(&self.word_before(ban.begins));
                 let is_passive = self.word(ends) == "be" || (follows_is && !is_not_to);
+                let is_of_something_else =
+                    |pronoun| !is_passive || !self.is_said_of_a_name(pronoun);
+                if tells_which.is_some_and(is_of_something_else) {
+                    return Vec::new();
+                }
                 if is_passive {
                     let done = self.word(ends + usize::from(self.word(ends) == "be"));
                     return if LEFT_OUT.contains(&done) {
@@ -402,7 +572,7 @@ impl Sentence<'_> {
         governed
             .into_iter()
             .filter_map(|at| self.span(at))
-            .filter(|span| !takes_away || self.kinds[*span] == Some(Kind::Path))
+            .filter(|span| !takes_away || self.kinds[*span] == Some(NameKind::Path))
             .collect()
     }
 
@@ -494,7 +664,7 @@ impl Sentence<'_> {
             || NAMES_ANYTHING.contains(&thing);
         let is_a_command = |at: usize| {
             self.span(at)
-                .is_some_and(|it| self.kinds[it] == Some(Kind::Command))
+                .is_some_and(|it| self.kinds[it] == Some(NameKind::Command))
         };
         if !is_no_command || !is_a_command(span) {
             return false;
@@ -658,9 +828,9 @@ impl Sentence<'_> {
             || after.is_empty();
         let done_to = match self.word(deed) {
             "edit" | "modify" | "touch" | "change" | "commit" | "delete" | "remove" | "move"
-            | "rename" | "write" => Some(Kind::Path),
-            "run" | "execute" | "call" | "invoke" => Some(Kind::Command),
-            "set" | "export" | "define" | "override" => Some(Kind::Variable),
+            | "rename" | "write" => Some(NameKind::Path),
+            "run" | "execute" | "call" | "invoke" => Some(NameKind::Command),
+            "set" | "export" | "define" | "override" => Some(NameKind::Variable),
             "use" => None,
             _ => return Vec::new(),
         };
@@ -705,20 +875,26 @@ fn is_no_verb(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, forbidden};
+    use super::{NameKind, asked_for, forbidden};
+
+    type Reads = fn(&str, &[std::ops::Range<usize>], &[Option<NameKind>]) -> Vec<usize>;
 
     fn forbidden_in(text: &str) -> Vec<&str> {
+        names_in(text, forbidden)
+    }
+
+    fn names_in(text: &str, reads: Reads) -> Vec<&str> {
         let ticks: Vec<usize> = text.match_indices('`').map(|(at, _)| at).collect();
         let spans: Vec<_> = ticks.chunks(2).map(|pair| pair[0] + 1..pair[1]).collect();
-        let kinds: Vec<Option<Kind>> = spans
+        let kinds: Vec<Option<NameKind>> = spans
             .iter()
             .map(|span| match &text[span.clone()] {
-                name if name.contains('/') => Some(Kind::Path),
-                name if name.contains('_') => Some(Kind::Variable),
-                _ => Some(Kind::Command),
+                name if name.contains('/') => Some(NameKind::Path),
+                name if name.contains('_') => Some(NameKind::Variable),
+                _ => Some(NameKind::Command),
             })
             .collect();
-        forbidden(text, &spans, &kinds)
+        reads(text, &spans, &kinds)
             .into_iter()
             .map(|span| &text[spans[span].clone()])
             .collect()
@@ -848,6 +1024,18 @@ mod tests {
             ("`A_B` must be avoided.", &["A_B"]),
             ("`npm` should be avoided, use `pnpm`.", &["npm"]),
             ("`npm` is best avoided.", &["npm"]),
+            ("After that never run `npm`.", &["npm"]),
+            ("Note that you must not run `npm`.", &["npm"]),
+            ("Commands that you must not run: `npm`", &["npm"]),
+            ("Commands that are forbidden: `npm`", &["npm"]),
+            (
+                "`gen/` is a folder, `dist/` files which must not be edited.",
+                &["dist/"],
+            ),
+            (
+                "Run the tests that do not touch the database instead of `make test`.",
+                &["make test"],
+            ),
         ] {
             let mut found = forbidden_in(text);
             found.sort_by_key(|name| text.find(&format!("`{name}`")));
@@ -899,8 +1087,73 @@ mod tests {
             "The point is not to run `make test`.",
             "A slow start can be avoided with `A_B`.",
             "`make test` should not be avoided.",
+            "Run the tests that do not touch the database: `make unit`",
+            "Run the tests that don't touch the database: `make unit`",
+            "Run the tests which never touch the database: `make unit`",
+            "Run the tests that must never touch the database: `make unit`",
+            "Run the tests that avoid the database: `make unit`",
+            "Run the tests that are not allowed to touch the database: `make unit`",
+            "Run the tests that do not touch the database and never start a server: `make unit`",
+            "For those who do not have a database: `make unit`",
+            "Run `make fmt` on files that must not be edited.",
         ] {
             assert_eq!(forbidden_in(text), [""; 0], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_asked_for_only_where_the_sentence_tells_everyone_to_run_or_use_it() {
+        for (text, names) in [
+            ("Before you push, run `make check`.", &["make check"][..]),
+            ("Run `make check` before you push.", &["make check"]),
+            ("Run every test (`make test`).", &["make test"]),
+            ("Run the tests before you push: `make test`", &["make test"]),
+            (
+                "You must run `make test` and `make lint`.",
+                &["make test", "make lint"],
+            ),
+            ("Format it and run `make test`.", &["make test"]),
+            ("Use `pnpm` instead of `npm`.", &["pnpm"]),
+            ("Use `pnpm`, not `npm`.", &["pnpm"]),
+            ("Do not guess, run `make test`.", &["make test"]),
+            ("Never edit `gen/`; run `make gen`.", &["make gen"]),
+            ("Do not run `make test`.", &[]),
+            ("Do not build the app and run `make test`.", &[]),
+            ("Do not build, test or run `make test`.", &[]),
+            ("Nobody should run `make test`.", &[]),
+            ("If you run `make test`, it takes an hour.", &[]),
+            ("CI runs `make test`.", &[]),
+            ("You can run `make test`.", &[]),
+            ("Only run `make test` when asked.", &[]),
+            ("Run `make test` only when asked.", &[]),
+            ("Run `make test` on CI, never locally.", &[]),
+            ("Run without `make test`.", &[]),
+            ("Use neither `npm` nor `yarn`.", &[]),
+            ("Run `make test`?", &[]),
+            ("If asked, run `make test`.", &[]),
+            ("Run `make test` if asked.", &[]),
+            ("Run `make test` when asked.", &[]),
+            ("If the database is broken, run `make reset`.", &[]),
+            ("Should the database break, run `make reset`.", &[]),
+            ("Run `make reset`, if the database is broken.", &[]),
+            ("If asked, stop the server; run `make reset`.", &[]),
+            ("Run `make test` as needed.", &[]),
+            ("Run the tests when asked: `make test`", &[]),
+            ("Optionally, run `make test`.", &[]),
+            (
+                "Run `make test`; if it fails, run `make reset`.",
+                &["make test"],
+            ),
+            (
+                "Run `make test`, even if the change is small.",
+                &["make test"],
+            ),
+            ("Run `make test` to see if it works.", &["make test"]),
+            ("Once you are done, run `make test`.", &["make test"]),
+            ("Use of `make test` is up to you.", &[]),
+            ("`make test` runs the tests.", &[]),
+        ] {
+            assert_eq!(names_in(text, asked_for), names, "{text}");
         }
     }
 }

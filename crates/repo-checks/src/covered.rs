@@ -8,7 +8,7 @@ use crate::followed::{Followed, Follower};
 use crate::judge::Index;
 use crate::{NotFollowedBecause, NotRead, paths, sources};
 
-const RUN_NOTHING_OF_THE_REPOSITORY: &[&str] = &[
+pub const RUN_NOTHING_OF_THE_REPOSITORY: &[&str] = &[
     "git", "diff", "grep", "rg", "sed", "awk", "jq", "curl", "wget", "sort", "uniq", "wc", "cut",
     "tr", "basename", "dirname", "seq",
 ];
@@ -347,6 +347,7 @@ impl<'a> Pool<'a> {
                 runs_here: RunsHere::CannotTell,
                 because: Vec::new(),
                 also_on: Vec::new(),
+                guides: Vec::new(),
             };
             let doubts = vec![Doubt::StepsNotRead {
                 because: not.because,

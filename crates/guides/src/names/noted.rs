@@ -86,7 +86,7 @@ fn said_in(text: &str) -> Said {
     for written in spans::written_in(text, &(0..text.len())) {
         match written {
             Written::Link(target) => {
-                let linked = spans::file_linked(&target).filter(|path| path.contains('/'));
+                let linked = instructions::file_linked(&target).filter(|path| path.contains('/'));
                 said.paths.extend(linked.as_deref().and_then(from_the_top));
             }
             Written::Code(span) => {

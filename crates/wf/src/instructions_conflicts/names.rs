@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
-use super::forbidding::Kind;
+use instructions::NameKind;
+
 use crate::instructions_needed::named::{NamedCommand, NamedPath, Repository};
 use crate::instructions_needed::past::Touched;
 
@@ -45,27 +46,27 @@ impl Names {
         }
     }
 
-    pub fn kind(&self) -> Option<Kind> {
+    pub fn kind(&self) -> Option<NameKind> {
         if self.is_a_path {
-            Some(Kind::Path)
+            Some(NameKind::Path)
         } else if !self.variables.is_empty() {
-            Some(Kind::Variable)
+            Some(NameKind::Variable)
         } else if !self.commands.is_empty() {
-            Some(Kind::Command)
+            Some(NameKind::Command)
         } else {
-            (!self.paths.is_empty()).then_some(Kind::Path)
+            (!self.paths.is_empty()).then_some(NameKind::Path)
         }
     }
 
     pub fn are_named_by(&self, other: &Names) -> bool {
         match self.kind() {
             None => false,
-            Some(Kind::Variable) => self.variables.is_subset(&other.variables),
-            Some(Kind::Command) => self
+            Some(NameKind::Variable) => self.variables.is_subset(&other.variables),
+            Some(NameKind::Command) => self
                 .commands
                 .iter()
                 .all(|command| other.commands.iter().any(|it| it.runs(command))),
-            Some(Kind::Path) => self
+            Some(NameKind::Path) => self
                 .paths
                 .iter()
                 .all(|path| other.paths.iter().any(|it| is_at_or_below(it, path))),

@@ -108,6 +108,8 @@ mod tests {
                 file: String::from("made-up"),
                 needs: Vec::new(),
                 calls: Vec::new(),
+                advice: None,
+                guides: Vec::new(),
             };
             assert_eq!(argv(&script), expected, "{command}");
         }

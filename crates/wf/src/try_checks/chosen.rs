@@ -1,5 +1,5 @@
 use anyhow::{Context, bail, ensure};
-use repo_checks::{Does, Kind, Listing, Script};
+use repo_checks::{Advice, Does, Kind, Listing, Script};
 use serde::Serialize;
 
 const SEE_THE_LIST: &str = "repo-checks lists what there is";
@@ -46,6 +46,24 @@ fn why_it_cannot_run(script: &Script) -> Option<String> {
     })
 }
 
+fn why_its_kind_is_not_enough(script: &Script) -> Option<String> {
+    let by_name = "so it is tried only by name";
+    if script.advice == Some(Advice::Discouraged) {
+        let said = script
+            .guides
+            .iter()
+            .find(|said| said.advice == script.advice)?;
+        let sentence = said.sentence.as_deref().unwrap_or_default();
+        return Some(format!(
+            "{}:{} discourages it, {by_name}: {sentence}",
+            said.file, said.line
+        ));
+    }
+    script
+        .is_only_in_a_guide()
+        .then(|| format!("only the text of {} names it, {by_name}", script.file))
+}
+
 impl Wanted<'_> {
     pub fn of<'l>(&self, listing: &'l Listing) -> anyhow::Result<Chosen<'l>> {
         let checks = listing.checks.iter().map(|check| Listed {
@@ -87,7 +105,7 @@ impl Wanted<'_> {
             if named.contains(&script) {
                 chosen.to_try.push(script);
             } else if kind.is_some_and(|kind| self.kinds.contains(&kind)) {
-                match why_it_cannot_run(script) {
+                match why_it_cannot_run(script).or_else(|| why_its_kind_is_not_enough(script)) {
                     None => chosen.to_try.push(script),
                     Some(why) => chosen.not_tried.push(NotTried {
                         command: script.command.clone(),
@@ -102,24 +120,30 @@ impl Wanted<'_> {
 }
 
 fn named_by<'l>(listed: &[Listed<'l>], name: &str) -> anyhow::Result<&'l Script> {
-    let that = |fits: &dyn Fn(&str) -> bool| -> Vec<Listed<'l>> {
+    let is_whole = |command: &str| command == name;
+    let is_its_ending = |command: &str| {
+        command
+            .strip_suffix(name)
+            .is_some_and(|before| before.ends_with(' '))
+    };
+    let that = |is_only_in_a_guide: bool, fits: &dyn Fn(&str) -> bool| -> Vec<Listed<'l>> {
         listed
             .iter()
+            .filter(|listed| listed.script.is_only_in_a_guide() == is_only_in_a_guide)
             .filter(|listed| fits(&listed.script.command))
             .copied()
             .collect()
     };
-    let outright = that(&|command| command == name);
-    let is_outright = !outright.is_empty();
-    let found = if is_outright {
-        outright
-    } else {
-        that(&|command| {
-            command
-                .strip_suffix(name)
-                .is_some_and(|before| before.ends_with(' '))
+    let found = [false, true]
+        .into_iter()
+        .flat_map(|is_only_in_a_guide| {
+            [
+                that(is_only_in_a_guide, &is_whole),
+                that(is_only_in_a_guide, &is_its_ending),
+            ]
         })
-    };
+        .find(|found| !found.is_empty())
+        .unwrap_or_default();
     let first = found
         .first()
         .with_context(|| format!("no command {name:?} is listed: {SEE_THE_LIST}"))?;
@@ -131,7 +155,7 @@ fn named_by<'l>(listed: &[Listed<'l>], name: &str) -> anyhow::Result<&'l Script>
         );
     }
     if let Some(does) = first.does
-        && !is_outright
+        && !is_whole(&first.script.command)
     {
         bail!(
             "{} is listed as not a check, since it {}: look at what it does, and to try it anyway give its whole command, {:?}",
@@ -145,7 +169,9 @@ fn named_by<'l>(listed: &[Listed<'l>], name: &str) -> anyhow::Result<&'l Script>
 
 #[cfg(test)]
 mod tests {
-    use repo_checks::{Check, Does, Evidence, Kind, Listing, NotACheck, SaidBy, Script};
+    use repo_checks::{
+        Advice, Check, Does, Evidence, Kind, Listing, NotACheck, Said, SaidBy, Script,
+    };
 
     use super::{Wanted, place};
 
@@ -156,6 +182,8 @@ mod tests {
             file: String::from("made-up"),
             needs: needs.iter().map(ToString::to_string).collect(),
             calls: Vec::new(),
+            advice: None,
+            guides: Vec::new(),
         }
     }
 
@@ -256,6 +284,108 @@ mod tests {
             chosen(&["make ship"], &[], None),
             Ok(vec![String::from("make ship")])
         );
+    }
+
+    #[test]
+    fn a_command_a_guide_discourages_or_alone_names_is_tried_by_name_and_not_by_its_kind() {
+        let mut listing = listing();
+        listing.checks.truncate(3);
+        for (at, file, advice) in [
+            (0, "made-up", Some(Advice::Recommended)),
+            (1, "AGENTS.md", Some(Advice::Discouraged)),
+        ] {
+            listing.checks[at].script.advice = advice;
+            listing.checks[at].script.guides = vec![Said {
+                file: file.to_owned(),
+                line: 3,
+                command: String::from("npm run lint"),
+                sentence: Some(String::from("Never.")),
+                advice,
+            }];
+        }
+        let by = |names: &[String], kinds: &[Kind], directory| {
+            let wanted = Wanted {
+                names,
+                kinds,
+                directory,
+            };
+            let chosen = wanted.of(&listing).unwrap();
+            let why = chosen.not_tried.iter().map(|not| not.why.clone());
+            (chosen.to_try.len(), why.collect::<Vec<_>>())
+        };
+        assert_eq!(
+            by(&[], &[Kind::Lint], None),
+            (
+                0,
+                vec![
+                    String::from("only the text of made-up names it, so it is tried only by name"),
+                    String::from("AGENTS.md:3 discourages it, so it is tried only by name: Never."),
+                ]
+            )
+        );
+        let names = [String::from("lint")];
+        assert_eq!(by(&names, &[], Some("api")), (1, Vec::new()));
+        assert_eq!(by(&names, &[], Some("web")), (1, Vec::new()));
+    }
+
+    #[test]
+    fn a_name_picks_a_declared_command_before_one_only_a_guide_names() {
+        let mut listing = listing();
+        for (command, directory) in [
+            ("tests", "."),
+            ("cargo tests", "."),
+            ("pnpm tests", "."),
+            ("x only", "."),
+            ("make tests", "web"),
+        ] {
+            let mut script = script(command, directory, &[]);
+            script.file = String::from("README.md");
+            script.guides = vec![Said {
+                file: script.file.clone(),
+                line: 1,
+                command: command.to_owned(),
+                sentence: None,
+                advice: None,
+            }];
+            listing.checks.push(Check {
+                script,
+                kind: Kind::Tests,
+                from: None,
+            });
+        }
+        let picked = |listing: &Listing, name: &str, directory| {
+            let wanted = Wanted {
+                names: &[name.to_owned()],
+                kinds: &[],
+                directory,
+            };
+            let chosen = wanted.of(listing).map_err(|error| error.to_string())?;
+            Ok::<_, String>(place(chosen.to_try[0]))
+        };
+        for (name, directory, expected) in [
+            ("tests", None, "make tests"),
+            ("tests", Some("."), "make tests"),
+            ("make tests", None, "make tests"),
+            ("make tests", Some("web"), "make tests in web"),
+            ("cargo tests", None, "cargo tests"),
+            ("only", None, "x only"),
+        ] {
+            let picked = picked(&listing, name, directory);
+            assert_eq!(picked.as_deref(), Ok(expected), "{name}");
+        }
+        listing.checks.retain(|check| {
+            check.script.file == "README.md" && check.script.command != "make tests"
+        });
+        assert_eq!(
+            picked(&listing, "tests", None).as_deref(),
+            Ok("tests"),
+            "where no declared command fits"
+        );
+        listing
+            .checks
+            .retain(|check| check.script.command != "tests");
+        let refused = picked(&listing, "tests", Some(".")).unwrap_err();
+        assert!(refused.contains("cargo tests, pnpm tests"), "{refused}");
     }
 
     #[test]

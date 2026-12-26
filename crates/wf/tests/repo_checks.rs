@@ -129,3 +129,46 @@ justfile: line 1: neither a recipe, a setting nor an assignment
     );
     assert!(!repo.join(".wf").exists());
 }
+
+#[test]
+fn what_the_guides_recommend_and_discourage_is_listed_with_its_sentence() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+    let made = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+    write(
+        "AGENTS.md",
+        "Before you push, run `x check`. Do not run every test (`x test -r`) unless asked.\n",
+    );
+    write("package.json", r#"{"scripts": {"all": "x test -r"}}"#);
+    write(
+        ".github/workflows/ci.yml",
+        "on: pull_request\njobs:\n  all:\n    runs-on: ubuntu-latest\n    steps:\n      - run: x test -r\n",
+    );
+    let said = json!([{
+        "file": "AGENTS.md", "line": 1, "command": "x test -r",
+        "sentence": "Do not run every test (`x test -r`) unless asked.", "advice": "discouraged",
+    }]);
+    let json: Value = serde_json::from_slice(&listed(&repo, temp.path(), &["--json"])).unwrap();
+    assert_eq!(json["checks"].as_array().unwrap().len(), 2);
+    assert_eq!(json["checks"][0]["command"], "npm run all");
+    assert_eq!(json["checks"][0]["advice"], "discouraged");
+    assert_eq!(json["checks"][0]["guides"], said);
+    assert_eq!(json["ci"][0]["steps"][0]["guides"], said);
+
+    let text = String::from_utf8(listed(&repo, temp.path(), &[])).unwrap();
+    for part in [
+        "package.json, AGENTS.md",
+        "\n\nGuides call these recommended:\nx check\n  AGENTS.md:1: Before you push, run `x check`.\n\n",
+        "Guides call these discouraged:\nnpm run all\n  AGENTS.md:1: Do not run every test (`x test -r`) unless asked.\n\n",
+        "\ndiscouraged: x test -r (AGENTS.md:1: Do not run every test (`x test -r`) unless asked.)",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
