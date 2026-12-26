@@ -1912,6 +1912,9 @@ field report::shell::ToldByExit::ran: report::shell::Ran
 field report::shell::ToldByExit::zero_means_it_passed: bool
 field report::shell::Unread::because: report::shell::WhyUnread
 field report::shell::Unread::text: String
+field report::shell::WrittenAround::after: report::shell::FilesWritten
+field report::shell::WrittenAround::before: report::shell::FilesWritten
+field report::shell::WrittenAround::by_what_it_printed: report::shell::FilesWritten
 field report::shell::git::Act::Commits::files: Vec<std::path::PathBuf>
 field report::shell::git::Act::Commits::only_as_staged: Vec<std::path::PathBuf>
 field report::shell::git::Act::DeletesRefs::refs: Vec<String>
@@ -3658,6 +3661,7 @@ fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::she
 fn report::shell::everything_ran_in_the_past_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::files_written(&str, &std::path::Path) -> report::shell::FilesWritten
+fn report::shell::files_written_around(&str, &std::path::Path, impl Fn(&report::shell::Ran) -> bool) -> report::shell::WrittenAround
 fn report::shell::git::GitWords::folder_acted_in(&self, &std::path::Path) -> std::path::PathBuf, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::of(&[String]) -> report::shell::git::GitWords<'_>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::paths_named(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
@@ -4165,6 +4169,7 @@ impl Clone for report::shell::SubmitCommand
 impl Clone for report::shell::ToldByExit
 impl Clone for report::shell::Unread
 impl Clone for report::shell::WhyUnread
+impl Clone for report::shell::WrittenAround
 impl Clone for report::shell::git::Act
 impl Clone for report::shell::git::Checkout
 impl Clone for report::shell::git::Does
@@ -4451,6 +4456,7 @@ impl Default for report::shell::Joint
 impl Default for report::shell::Reading
 impl Default for report::shell::Scope
 impl Default for report::shell::Simple
+impl Default for report::shell::WrittenAround
 impl Default for secrets::Secrets
 impl Default for tracker::acting::Acting
 impl Default for tracker::edits::NewText
@@ -4803,6 +4809,7 @@ impl Eq for report::shell::SubmitCommand
 impl Eq for report::shell::ToldByExit
 impl Eq for report::shell::Unread
 impl Eq for report::shell::WhyUnread
+impl Eq for report::shell::WrittenAround
 impl Eq for report::shell::git::Act
 impl Eq for report::shell::git::Checkout
 impl Eq for report::shell::git::Does
@@ -5349,6 +5356,7 @@ impl PartialEq for report::shell::SubmitCommand
 impl PartialEq for report::shell::ToldByExit
 impl PartialEq for report::shell::Unread
 impl PartialEq for report::shell::WhyUnread
+impl PartialEq for report::shell::WrittenAround
 impl PartialEq for report::shell::git::Act
 impl PartialEq for report::shell::git::Checkout
 impl PartialEq for report::shell::git::Does
@@ -6248,6 +6256,7 @@ impl std::fmt::Debug for report::shell::SubmitCommand
 impl std::fmt::Debug for report::shell::ToldByExit
 impl std::fmt::Debug for report::shell::Unread
 impl std::fmt::Debug for report::shell::WhyUnread
+impl std::fmt::Debug for report::shell::WrittenAround
 impl std::fmt::Debug for report::shell::git::Act
 impl std::fmt::Debug for report::shell::git::Checkout
 impl std::fmt::Debug for report::shell::git::Does
@@ -6877,6 +6886,7 @@ struct report::shell::Simple
 struct report::shell::SubmitCommand
 struct report::shell::ToldByExit, open
 struct report::shell::Unread
+struct report::shell::WrittenAround
 struct report::shell::git::Checkout
 struct report::shell::git::GitCall
 struct report::shell::git::GitWords<'a>, open

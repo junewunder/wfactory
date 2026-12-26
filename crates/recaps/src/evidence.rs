@@ -66,6 +66,7 @@ pub struct Typed {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edited {
+    pub asked: Timestamp,
     pub at: Timestamp,
     pub file: PathBuf,
 }
@@ -95,6 +96,7 @@ pub enum Used {
         at: Timestamp,
         command: String,
         folder: PathBuf,
+        exit: Option<i32>,
     },
 }
 
@@ -105,6 +107,7 @@ pub struct Evidence {
     pub folders: Vec<PathBuf>,
     pub typed: Vec<Typed>,
     pub edited: Vec<Edited>,
+    pub edits_with_no_answer: Vec<Edited>,
     pub may_change: Vec<MayChange>,
     pub used: Vec<Used>,
     pub checks: Vec<CheckRun>,
@@ -202,6 +205,15 @@ impl LeftRunning {
     }
 }
 
+impl Used {
+    fn that_ended_with(mut self, told: Option<i32>) -> Used {
+        if let Used::ByACommand { exit, .. } = &mut self {
+            *exit = told;
+        }
+        self
+    }
+}
+
 impl Served {
     fn asked_for(name: String, asked: Timestamp, answered: Option<Timestamp>) -> Served {
         Served {
@@ -275,6 +287,21 @@ impl Served {
 
 impl Evidence {
     pub fn read(transcript: impl BufRead, named: &NamedChecks) -> std::io::Result<Evidence> {
+        Evidence::read_events(transcript, named, |_| true)
+    }
+
+    pub fn read_without_subagents(
+        transcript: impl BufRead,
+        named: &NamedChecks,
+    ) -> std::io::Result<Evidence> {
+        Evidence::read_events(transcript, named, |event| !event.by_subagent)
+    }
+
+    fn read_events(
+        transcript: impl BufRead,
+        named: &NamedChecks,
+        is_wanted: impl Fn(&Event) -> bool,
+    ) -> std::io::Result<Evidence> {
         let mut reading = Reading {
             named,
             found: Evidence::default(),
@@ -284,7 +311,11 @@ impl Evidence {
             jobs: HashMap::new(),
             asked_checks: UnfinishedChecks::default(),
         };
-        let unread_lines = facts::read(transcript, |event| reading.take(event))?;
+        let unread_lines = facts::read(transcript, |event| {
+            if is_wanted(&event) {
+                reading.take(event);
+            }
+        })?;
         Ok(reading.end(unread_lines))
     }
 
@@ -300,6 +331,7 @@ fn used_by(app: App, call: &Call, at: Timestamp, cwd: Option<&Path>) -> Option<U
             at,
             command: command.to_owned(),
             folder: folder.to_path_buf(),
+            exit: None,
         });
     }
     app.read_file(call).map(|file| Used::Read {
@@ -475,7 +507,6 @@ impl Reading<'_> {
         if answer.refused {
             return;
         }
-        self.found.used.extend(pending.used.take());
         if let Awaited::Shell(_) = &pending.awaited
             && let Some(task) = answer.left_running
         {
@@ -483,6 +514,9 @@ impl Reading<'_> {
             self.tasks.insert(task, Task { pending, ran_still });
             return;
         }
+        let used = pending.used.take();
+        let used = used.map(|used| used.that_ended_with(answer.exit));
+        self.found.used.extend(used);
         if let Some(may_change) = &mut pending.may_change {
             may_change.ended = (!left_an_agent_running(said)).then_some(at);
             may_change.commits_told = commits_told_in(said);
@@ -490,7 +524,11 @@ impl Reading<'_> {
         match pending.awaited {
             Awaited::Edits(files) => {
                 if !answer.failed {
-                    let edited = files.into_iter().map(|file| Edited { at, file });
+                    let edited = files.into_iter().map(|file| Edited {
+                        asked: pending.began,
+                        at,
+                        file,
+                    });
                     self.found.edited.extend(edited);
                 }
                 return;
@@ -680,6 +718,8 @@ impl Reading<'_> {
             may_change.ended = Some(at);
         }
         self.found.may_change.extend(pending.may_change);
+        let used = pending.used.map(|used| used.that_ended_with(exit));
+        self.found.used.extend(used);
         if let Awaited::Shell(ran) = pending.awaited {
             let ended = Between {
                 earliest: ran_still.min(at),
@@ -722,6 +762,15 @@ impl Reading<'_> {
                 } => {
                     let tree = self.asked_checks.tree_asked_about(directory.as_deref());
                     self.no_answer_to(CheckInTree { check: name, tree }, pending.began);
+                }
+                Awaited::Edits(files) => {
+                    let began = pending.began;
+                    let edits = files.into_iter().map(|file| Edited {
+                        asked: began,
+                        at: began,
+                        file,
+                    });
+                    self.found.edits_with_no_answer.extend(edits);
                 }
                 _ => {}
             }

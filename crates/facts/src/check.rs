@@ -53,7 +53,7 @@ impl NamedChecks {
         NamedChecks(commands.into_iter().collect())
     }
 
-    fn name(&self, ran: &Ran) -> bool {
+    pub fn name(&self, ran: &Ran) -> bool {
         self.0.iter().any(|command| {
             command.split_first().is_some_and(|(program, args)| {
                 base_name(program) == ran.program && ran.args.starts_with(args)

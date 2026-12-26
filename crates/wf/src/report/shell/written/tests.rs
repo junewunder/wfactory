@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::super::{SCRIPT_WRITES, writes_file};
-use super::{FilesWritten, files_written};
+use super::{FilesWritten, files_written, files_written_around};
 
 const FOLDER: &str = "/w/-t";
 
@@ -254,6 +254,9 @@ fn a_file_that_is_only_taken_away_is_told_from_one_that_is_written() {
             vec!["new"],
         ),
         (format!("apply_patch <<'EOF'\n{replaces}\nEOF"), vec![]),
+        (String::from("rm a; > a"), vec![]),
+        (String::from("rm a; x=1 > a"), vec![]),
+        (String::from("rm a; > b"), vec!["a"]),
         (
             format!("apply_patch <<'EOF'\n{envelope}\nEOF"),
             vec!["gone"],
@@ -709,4 +712,74 @@ fn a_command_said_to_write_a_file_names_one_or_says_that_it_cannot() {
         let (named, something_not_named) = told(command);
         assert!(!named.is_empty() || something_not_named, "{command}");
     }
+}
+
+#[test]
+fn what_a_command_writes_is_told_apart_by_the_check_in_it() {
+    let files = |files: FilesWritten| -> Vec<String> {
+        let named = files.named.iter();
+        named
+            .map(|path| path.strip_prefix(FOLDER).unwrap_or(path))
+            .map(|path| path.display().to_string())
+            .chain(files.something_not_named.then(|| String::from("?")))
+            .collect()
+    };
+    for (command, before, by_what_it_printed, after) in [
+        ("echo x > a", &["a"][..], &[][..], &[][..]),
+        ("echo x > a && make check", &["a"], &[], &[]),
+        ("make check && echo x > a", &[], &[], &["a"]),
+        ("make check; rm a", &[], &[], &["a"]),
+        ("make check; > a", &[], &[], &["a"]),
+        ("make check; > a; ls", &[], &[], &["a"]),
+        ("make check; > a; make check", &["a"], &[], &[]),
+        ("> a; make check", &["a"], &[], &[]),
+        ("x=1 > a; make check", &["a"], &[], &[]),
+        ("> a; make check > b", &["a"], &["b"], &[]),
+        ("> a; make check; touch b", &["a"], &[], &["b"]),
+        ("{ make check; } > a", &[], &["a"], &[]),
+        ("make check > a", &[], &["a"], &[]),
+        ("make check 2>&1 | tail -5 | tee a", &[], &["a"], &[]),
+        ("make check | tee a; touch b", &[], &["a"], &["b"]),
+        ("touch a; make check; touch b", &["a"], &[], &["b"]),
+        ("make check; touch a; make check", &["a"], &[], &[]),
+        ("cd src && touch a && make check", &["src/a"], &[], &[]),
+        ("cd src && make check && touch a", &[], &[], &["src/a"]),
+        ("f=a; make check; echo x > \"$f\"", &[], &[], &["a"]),
+        ("make check; echo x > \"$UNKNOWN\"", &[], &[], &["?"]),
+    ] {
+        let around = files_written_around(command, Path::new(FOLDER), |ran| {
+            ran.program == "make" && ran.args == ["check"]
+        });
+        assert_eq!(files(around.before), before, "{command}");
+        assert_eq!(
+            files(around.by_what_it_printed),
+            by_what_it_printed,
+            "{command}"
+        );
+        assert_eq!(files(around.after), after, "{command}");
+    }
+}
+
+#[test]
+fn a_file_removed_and_then_written_on_one_side_of_a_check_is_named_once_and_not_as_removed() {
+    let a = || vec![Path::new(FOLDER).join("a")];
+    let is_the_check = |ran: &super::super::Ran| ran.program == "make";
+    for (command, only_removed) in [
+        ("rm a; > a", vec![]),
+        ("make; rm a; > a", vec![]),
+        ("rm a; make; > a; make", vec![]),
+        ("> a; make; rm a; make", vec![]),
+        ("rm a; make; rm a; make", a()),
+        ("make; rm a", a()),
+    ] {
+        let around = files_written_around(command, Path::new(FOLDER), is_the_check);
+        let mut sides = [around.before, around.after]
+            .into_iter()
+            .filter(|side| !side.named.is_empty());
+        let side = sides.next().unwrap();
+        assert_eq!(sides.next(), None, "{command}");
+        assert_eq!(side.named, a(), "{command}");
+        assert_eq!(side.only_removed, only_removed, "{command}");
+    }
+    assert_eq!(files_written("rm a; > a", Path::new(FOLDER)).named, a());
 }

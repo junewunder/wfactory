@@ -86,6 +86,7 @@ pub struct Sessions {
     named: NamedChecks,
     forgotten: Forgotten,
     checkout: Option<Checkout>,
+    work_trees_today: Vec<PathBuf>,
 }
 
 impl Sessions {
@@ -113,6 +114,7 @@ impl Sessions {
             named,
             forgotten: Forgotten::read(state_dir)?,
             checkout: None,
+            work_trees_today: root.iter().map(|root| root.to_path_buf()).collect(),
         };
         for folder in folders {
             found.add_folder_of_any_app(folder)?;
@@ -133,6 +135,12 @@ impl Sessions {
         if let Some(histories) = histories {
             found.add_codex_histories(&histories, &Worktrees::of(&checkout, state_dir))?;
         }
+        found.work_trees_today.extend(
+            (checkout.read.into_iter().map(|read| read.worktree))
+                .chain(checkout.worktrees_without_transcripts)
+                .chain(checkout.worktrees_in_the_state_dir)
+                .map(PathBuf::from),
+        );
         Ok(found)
     }
 
@@ -260,6 +268,17 @@ impl Sessions {
 
     pub(crate) fn whose(&self, session: &str) -> Of {
         self.log.whose(session)
+    }
+
+    pub fn work_trees(&self) -> impl Iterator<Item = PathBuf> {
+        self.work_trees_today
+            .iter()
+            .cloned()
+            .chain(self.log.work_trees())
+    }
+
+    pub fn named_checks(&self) -> &NamedChecks {
+        &self.named
     }
 
     pub(crate) fn recorded_checkouts(&self) -> CheckoutsThen {

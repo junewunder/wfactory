@@ -421,6 +421,16 @@ fn a_lanes_session_with_no_transcript_has_the_facts_of_the_log_and_the_rest_is_u
 }
 
 #[test]
+fn a_lanes_session_only_the_log_has_is_unknown_and_not_unchecked() {
+    let checkout = Checkout::new();
+    checkout.log_the_lanes_session();
+    let report = answers(checkout.facts(&["checks", "--since", "36500d", "--json"]));
+    assert_eq!(report["stopped"], json!([]));
+    assert_eq!(report["unknown"][0]["session"], LANES);
+    assert_eq!(report["unknown"][0]["why"], "only_in_the_log");
+}
+
+#[test]
 fn a_lanes_session_that_still_runs_is_read_from_its_transcript_in_its_work_tree() {
     let checkout = Checkout::new();
     checkout.has_the_lanes_job();
