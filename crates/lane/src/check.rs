@@ -19,7 +19,7 @@ use crate::keyed::{KeyOf, Keyed};
 use crate::missing_check_program::MissingCheckProgram;
 use crate::name_pattern::{BadNamePattern, NamePattern};
 use crate::needed_checks::changed_files;
-use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
+use crate::session::{Candidate, WF_ATTEMPT, WF_BASE_OF, WF_STATE_DIR, WF_UNIT};
 use crate::shown_output::shown_at_the_end;
 use crate::tests_ran::{MustRunTests, TestsRan};
 use crate::unsteady::{NotOnRecordYet, unsteady_among};
@@ -607,9 +607,30 @@ impl Cx<'_> {
         if let Some(keyed) = &check.keyed {
             return self.check_in_own_tree(candidate, check, keyed);
         }
+        self.check_in_workspace(workspace, candidate, check, BTreeMap::new())
+    }
+
+    pub(crate) fn check_the_base_of(
+        &mut self,
+        change: &Candidate,
+        workspace: &Workspace,
+        base: &Candidate,
+        check: &RunCheck,
+    ) -> Result<CheckRecord, Stop> {
+        let base_of = (String::from(WF_BASE_OF), change.commit().to_owned());
+        self.check_in_workspace(workspace, base, check, BTreeMap::from([base_of]))
+    }
+
+    fn check_in_workspace(
+        &mut self,
+        workspace: &Workspace,
+        candidate: &Candidate,
+        check: &RunCheck,
+        told: BTreeMap<String, String>,
+    ) -> Result<CheckRecord, Stop> {
         let input = check_input(check, candidate.commit());
         self.step(CHECK_STEP, &input, |cx, in_flight| {
-            cx.run_check(workspace, candidate, check, in_flight)
+            cx.run_check(workspace, candidate, check, told, in_flight)
         })
     }
 
@@ -766,6 +787,7 @@ impl Cx<'_> {
         workspace: &Workspace,
         candidate: &Candidate,
         check: &RunCheck,
+        told: BTreeMap<String, String>,
         in_flight: InFlight,
     ) -> Result<CheckRecord, Stop> {
         let (job, files) = match self.found_by_tag(in_flight.seq)? {
@@ -789,7 +811,7 @@ impl Cx<'_> {
                         sandbox: None,
                         command: check.command.clone(),
                         dir: &workspace.path,
-                        env: self.whose_job(),
+                        env: self.whose_job().into_iter().chain(told).collect(),
                         memory_max: check.memory_max,
                         memory_needed: check.memory_needed,
                         slots: check.slots.clone(),

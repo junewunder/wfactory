@@ -548,6 +548,55 @@ fn a_check_that_passes_at_the_base_still_fails_the_change() {
 }
 
 #[test]
+fn a_failing_test_file_that_the_change_adds_leaves_the_base_unbroken_and_wakes_nobody() {
+    const ADDED: &str = "new_test.txt";
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    harness.check_does(SUITE, |spec| {
+        let (output, exit) = if spec.dir.join(ADDED).exists() {
+            ("test new_test ... FAILED\n", 101)
+        } else if spec.env.contains_key("WF_BASE_OF") {
+            ("no new_test here, so nothing of it runs\n", 0)
+        } else {
+            ("test has_no_target_new_test ... FAILED\n", 101)
+        };
+        std::fs::write(&spec.output, output).unwrap();
+        vec![support::exited(exit)]
+    });
+    let base = support::remote_head(&harness);
+    add(&harness, "red-base");
+    harness.plan(SessionPlan {
+        greeting: Some(String::from("hello, world")),
+        ..SessionPlan::writes(ADDED, "fails")
+    });
+    let settled = lane.work(Mode::Once);
+    assert_eq!(why_it_cannot(&settled), "exit 101");
+    assert_eq!(suite_runs_at(&harness, &base), 1);
+    let told: Vec<Option<String>> = starts_of(&harness, SUITE)
+        .iter()
+        .map(|spec| spec.env.get("WF_BASE_OF").cloned())
+        .collect();
+    let change = gated(&harness, SUITE).swap_remove(0);
+    assert_ne!(change, base);
+    assert_eq!(told, [None, Some(change)]);
+    let broken = tracker::broken_branch(harness.store().sql().unwrap()).unwrap();
+    assert!(broken.is_empty(), "{broken:?}");
+    let news = tracker::news(
+        harness.store().sql().unwrap(),
+        tracker::Cursor::START,
+        harness.clock.now() + tracker::SETTLED_AFTER + SignedDuration::from_secs(1),
+        lane::USAGE_LIMIT_ENDED,
+    )
+    .unwrap();
+    assert!(
+        news.items
+            .iter()
+            .all(|item| item.kind != tracker::NewsKind::BranchBroken)
+    );
+}
+
+#[test]
 fn a_check_that_does_not_take_a_red_base_fails_the_change_and_runs_nothing_at_the_base() {
     let harness = Harness::new();
     let gh = FakeGh::new(&harness);

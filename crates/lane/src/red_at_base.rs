@@ -79,7 +79,7 @@ impl Cx<'_> {
                 );
                 return Ok(Err(findings));
             }
-            None => self.run_at_base(run, &base)?,
+            None => self.run_at_base(run, &base, candidate)?,
         };
         let judged = judge(run, failed, &at_base, &base, findings);
         if let Ok(red) = &judged {
@@ -96,13 +96,18 @@ impl Cx<'_> {
         Ok(judged)
     }
 
-    fn run_at_base(&mut self, run: &RunCheck, base: &str) -> Result<CheckRecord, Stop> {
+    fn run_at_base(
+        &mut self,
+        run: &RunCheck,
+        base: &str,
+        change: &Candidate,
+    ) -> Result<CheckRecord, Stop> {
         let at_base = Candidate::of(base.to_owned());
         if let Some(keyed) = &run.keyed {
             return self.check_in_own_tree(&at_base, run, keyed);
         }
         let workspace = self.base_workspace(base)?;
-        let record = self.check_by_running(&workspace, &at_base, run)?;
+        let record = self.check_the_base_of(change, &workspace, &at_base, run)?;
         self.remove_base_tree(&workspace.path);
         Ok(record)
     }

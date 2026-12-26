@@ -110,6 +110,19 @@ impl Targets {
         (targets, which)
     }
 
+    pub fn leave_out_what_is_in(&mut self, changed: &Workspace, asked: &[Asked]) -> Vec<String> {
+        let has = |one: &&Asked| {
+            one.packages.iter().any(|package| {
+                let named = (package.clone(), one.flags.clone());
+                changed.targets.contains_key(&named)
+            })
+        };
+        let there: BTreeSet<String> = asked.iter().filter(has).map(Asked::to_string).collect();
+        self.lacking
+            .extract_if(.., |target| there.contains(target))
+            .collect()
+    }
+
     pub fn have(&self, executable: &Executable) -> bool {
         self.only.contains_key(&executable.source)
     }
