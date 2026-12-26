@@ -5,6 +5,9 @@ use std::process::Command;
 
 use pulls::{MergeMethod, MergeOutcome, Merging, Which, merge};
 use serde_json::{Value, json};
+use test_github::{
+    answer_with, approval, changed, commits_with, open_pull_request, page, passed_check,
+};
 use wf::{CheckRecord, Checkout, Gh, Starting, Timestamp, ToolFn};
 
 const STANDS: &str = "PullRequestMerging";
@@ -42,21 +45,19 @@ fn of_repository(repository: Value) -> Value {
     json!({"data": {"viewer": {"login": "ada"}, "repository": repository}})
 }
 
-fn page(nodes: &[Value]) -> Value {
-    json!({"totalCount": nodes.len(), "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": nodes})
-}
-
 fn merged_as(commit: &str) -> Value {
     json!({"state": "MERGED", "mergeCommit": {"oid": commit}})
 }
 
 fn failed_check(required: bool) -> Value {
-    let check = json!({
-        "__typename": "CheckRun", "id": "build", "name": "build", "startedAt": null, "conclusion": "FAILURE",
-        "status": "COMPLETED", "detailsUrl": null, "isRequired": required,
-        "checkSuite": {"app": null, "workflowRun": null},
-    });
-    json!({"commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": page(&[check])}}}]}})
+    let check = passed_check(
+        "build",
+        json!({
+            "startedAt": null, "conclusion": "FAILURE", "detailsUrl": null, "isRequired": required,
+            "checkSuite": {"app": null, "workflowRun": null},
+        }),
+    );
+    json!({"commits": commits_with(page(&[check]))})
 }
 
 impl World {
@@ -80,12 +81,7 @@ impl World {
         world.git(&["init", "-q", "-b", "fix-lamp"]);
         world.stands(json!({}));
         world.allows(&["MERGE", "SQUASH", "REBASE"]);
-        world.answers(
-            REQUIRED,
-            &of_repository(
-                json!({"pullRequest": {"baseRef": {"refUpdateRule": null, "rules": page(&[])}}}),
-            ),
-        );
+        world.answers(REQUIRED, &answer_with(open_pull_request(json!({}))));
         world.answers(
             PROTECTED,
             &json!({"protected": false, "protection": {"enabled": false}}),
@@ -117,19 +113,11 @@ impl World {
     }
 
     fn stands_in(&self, folder: &Path, changes: &Value) {
-        let mut stands = json!({
-            "id": "PR_7", "number": 7, "url": URL, "title": "Fix the lamp", "body": "",
-            "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-            "reviewDecision": null, "headRefOid": "c1", "headRefName": "fix-lamp", "baseRefName": "main", "baseRef": null,
-            "author": {"__typename": "User", "login": "ada"},
-            "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]), "reviewThreads": page(&[]),
-            "commits": {"nodes": []},
+        let not_merged = open_pull_request(json!({
             "isInMergeQueue": false, "mergeCommit": null, "autoMergeRequest": null,
-        });
-        for (field, value) in changes.as_object().unwrap() {
-            stands[field] = value.clone();
-        }
-        let answer = of_repository(json!({"pullRequest": stands})).to_string();
+        }));
+        let stands = changed(not_merged, changes.clone());
+        let answer = answer_with(stands.clone()).to_string();
         for query in [STANDS, SHOWN] {
             std::fs::write(folder.join(query), &answer).unwrap();
         }
@@ -407,10 +395,7 @@ fn nothing_goes_past_a_failed_required_check() {
 #[test]
 fn a_factory_may_allow_only_those_with_nothing_in_the_way() {
     let world = World::new();
-    world.stands(json!({"latestOpinionatedReviews": page(&[json!({
-        "state": "CHANGES_REQUESTED", "url": URL,
-        "author": {"__typename": "User", "login": "bob"}, "commit": {"oid": "c1"},
-    })])}));
+    world.stands(json!({"latestOpinionatedReviews": page(&[approval("bob", json!({"state": "CHANGES_REQUESTED"}))])}));
     world.a_merge_leaves("after", 0, "", merged_as("m1"));
     let refused = world.asked(CLEAR).unwrap_err();
     assert!(refused.contains("bob asked for changes"), "{refused}");

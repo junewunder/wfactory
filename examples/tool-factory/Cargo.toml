@@ -23,6 +23,7 @@ same-features.workspace = true
 serde_json.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 tempfile.workspace = true
+test-github.workspace = true
 test-services.workspace = true
 toml.workspace = true
 uuid.workspace = true

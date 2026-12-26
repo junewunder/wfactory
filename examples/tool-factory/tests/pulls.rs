@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
+use test_github::{answer_with, changed, open_pull_request, page};
 use test_services::command_in_world;
 
 const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
@@ -39,20 +40,11 @@ impl World {
         assert!(init.success());
         let programs = dir.path().join("programs");
         std::fs::create_dir(&programs).unwrap();
-        let empty = json!({"totalCount": 0, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []});
-        let mut answer = json!({"data": {"viewer": {"login": "ada"}, "repository": {"pullRequest": {
-            "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp", "body": "",
-            "state": "OPEN", "isDraft": true, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-            "reviewDecision": null, "headRefOid": "c1", "headRefName": "fix-lamp", "baseRefName": "main",
-            "isCrossRepository": false, "reviews": empty, "comments": empty,
-            "author": {"__typename": "User", "login": "ada"},
-            "reviewRequests": empty, "latestOpinionatedReviews": empty, "reviewThreads": empty,
-            "commits": {"nodes": []}, "baseRef": null,
+        let draft = open_pull_request(json!({
+            "isDraft": true, "isCrossRepository": false, "reviews": page(&[]), "comments": page(&[]),
             "isInMergeQueue": false, "mergeCommit": null, "autoMergeRequest": null,
-        }}}});
-        for (field, value) in stands.as_object().unwrap() {
-            answer["data"]["repository"]["pullRequest"][field] = value.clone();
-        }
+        }));
+        let answer = answer_with(changed(draft, stands));
         std::fs::write(dir.path().join("answer"), answer.to_string()).unwrap();
         os::write_program(
             programs.join("gh"),
@@ -64,12 +56,11 @@ impl World {
 
     fn answers_with_an_issue(&self, comments: &[Value]) {
         let empty = json!({"nodes": [], "totalCount": 0});
-        let page = json!({"totalCount": 0, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []});
         let answer = json!({
             "data": {
                 "node": {"authorAssociation": "OWNER"},
                 "repository": {"issueOrPullRequest": {
-                    "__typename": "Issue", "url": ISSUE_URL, "assignedActors": page, "closedByPullRequestsReferences": page,
+                    "__typename": "Issue", "url": ISSUE_URL, "assignedActors": page(&[]), "closedByPullRequestsReferences": page(&[]),
                 }},
             },
             "id": "I_42", "number": 42, "title": "Say hello", "body": "Greet the reader.", "state": "OPEN", "url": ISSUE_URL,
@@ -234,7 +225,7 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 }
 
 fn github_for_a_new_pull_request() -> Vec<(&'static str, Value)> {
-    let none = json!({"totalCount": 0, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []});
+    let none = page(&[]);
     let of = |repository: Value| json!({"data": {"repository": repository, "nodes": []}});
     vec![
         (

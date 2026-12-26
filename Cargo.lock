@@ -2032,6 +2032,7 @@ dependencies = [
  "serde_json",
  "store",
  "tempfile",
+ "test-github",
  "test-services",
  "toml",
  "uuid",

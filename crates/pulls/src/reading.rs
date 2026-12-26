@@ -638,3 +638,23 @@ pub fn required_checks(gh: &Gh, root: &Path, number: u64) -> anyhow::Result<Vec<
     names.dedup();
     Ok(names)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_answer_that_tests_share_has_every_field_asked_for_here() {
+        let answer = test_github::answer_with_one_of_each();
+        for query in [PULL_REQUEST, REQUIRED_CHECKS, DESCRIBED] {
+            let lacking = test_github::fields_lacking(query, &answer);
+            assert!(
+                lacking.is_empty(),
+                "{} asks GitHub for fields that the answer shared by the tests lacks: add {} in {}, and no test needs an answer of its own",
+                file!(),
+                lacking.join(", "),
+                test_github::PULL_REQUEST_ANSWER_FILE
+            );
+        }
+    }
+}

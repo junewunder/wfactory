@@ -8,6 +8,7 @@ use pulls::{
     opened, shown,
 };
 use serde_json::{Value, json};
+use test_github::{answer_with, open_pull_request, page};
 use wf::{
     AnswerPart, CheckRecord, Checkout, Gh, Starting, Timestamp, ToolFn, VerifiedHere, WordsFrom,
 };
@@ -36,10 +37,6 @@ struct World {
 
 fn of_repository(repository: Value) -> Value {
     json!({"data": {"repository": repository}})
-}
-
-fn page(nodes: &[Value]) -> Value {
-    json!({"totalCount": nodes.len(), "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": nodes})
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -223,10 +220,9 @@ impl World {
         );
         self.answers(
             "PullRequestDescribed",
-            &of_repository(json!({"pullRequest": {
-                "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Keep the lamp lit",
-                "body": body, "isDraft": is_draft, "baseRefName": "main",
-            }})),
+            &answer_with(open_pull_request(json!({
+                "title": "Keep the lamp lit", "body": body, "isDraft": is_draft,
+            }))),
         );
     }
 
@@ -744,23 +740,12 @@ impl World {
     fn shown_with(&self, body: &str) -> Shown {
         self.answers(
             "PullRequestShown",
-            &json!({"data": {"viewer": {"login": "ada"}, "repository": {"pullRequest": {
-                "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Light the lamp",
-                "body": body, "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE",
-                "mergeStateStatus": "CLEAN", "reviewDecision": null, "headRefOid": self.head(),
-                "headRefName": BRANCH, "baseRefName": "main",
+            &answer_with(open_pull_request(json!({
+                "title": "Light the lamp", "body": body, "headRefOid": self.head(), "headRefName": BRANCH,
                 "baseRef": {"target": {"oid": self.pushed("o", "main")}},
-                "author": {"__typename": "User", "login": "ada"},
-                "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]),
-                "reviewThreads": page(&[]), "commits": {"nodes": []},
-            }}}}),
+            }))),
         );
-        self.answers(
-            "RequiredChecks",
-            &of_repository(
-                json!({"pullRequest": {"baseRef": {"refUpdateRule": null, "rules": page(&[])}}}),
-            ),
-        );
+        self.answers("RequiredChecks", &answer_with(open_pull_request(json!({}))));
         let checkout = Checkout {
             root: &self.root(),
             gh: &self.gh,

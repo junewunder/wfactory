@@ -7,6 +7,9 @@ use std::sync::Arc;
 use lane::Clock;
 use pulls::{Ended, Wait, Waited, What, waited};
 use serde_json::{Value, json};
+use test_github::{
+    answer_with, approval, commits_with, open_pull_request, page, passed_check, user,
+};
 use wf::{CheckRecord, Checkout, Gh, SignedDuration, Starting, Timestamp};
 
 const SHOWN: &str = "PullRequestShown";
@@ -36,21 +39,10 @@ fn write(root: &Path, name: &str, answer: &Value) {
 }
 
 fn shows(root: &Path, changes: &[(&str, Value)]) {
-    let mut pull_request = json!({
-        "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp", "body": "",
-        "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-        "reviewDecision": null, "headRefOid": "c1", "headRefName": BRANCH, "baseRefName": "main", "baseRef": null,
-        "author": user("ada"), "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]),
-        "reviewThreads": page(&[]), "commits": checks(&[check("build", None)]),
-    });
-    for (field, value) in changes {
-        pull_request[*field] = value.clone();
-    }
-    write(
-        root,
-        SHOWN,
-        &json!({"data": {"viewer": {"login": "ada"}, "repository": {"pullRequest": pull_request}}}),
-    );
+    let mut all = vec![("commits", checks(&[check("build", None)]))];
+    all.extend(changes.iter().cloned());
+    let pull_request = open_pull_request(all.into_iter().collect());
+    write(root, SHOWN, &answer_with(pull_request));
 }
 
 fn says(root: &Path, comments: &[Value]) {
@@ -64,25 +56,16 @@ fn says(root: &Path, comments: &[Value]) {
     );
 }
 
-fn user(login: &str) -> Value {
-    json!({"__typename": "User", "login": login})
-}
-
-fn page(nodes: &[Value]) -> Value {
-    json!({"totalCount": nodes.len(), "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": nodes})
-}
-
 fn checks(checks: &[Value]) -> Value {
-    json!({"nodes": [{"commit": {"statusCheckRollup": {"contexts": page(checks)}}}]})
+    commits_with(page(checks))
 }
 
 fn run(id: &str, name: &str, ended: Option<&str>) -> Value {
-    json!({
-        "__typename": "CheckRun", "id": id, "name": name, "startedAt": "2026-01-02T03:04:05Z",
-        "conclusion": ended, "status": if ended.is_some() { "COMPLETED" } else { "IN_PROGRESS" },
+    let changes = json!({
+        "id": id, "conclusion": ended, "status": if ended.is_some() { "COMPLETED" } else { "IN_PROGRESS" },
         "detailsUrl": null, "isRequired": false,
-        "checkSuite": {"app": {"slug": "ci"}, "workflowRun": null},
-    })
+    });
+    passed_check(name, changes)
 }
 
 fn check(name: &str, ended: Option<&str>) -> Value {
@@ -120,11 +103,10 @@ impl World {
         gh.backoff.file = Some(dir.path().join("github.json"));
         let world = World { dir, clock, gh };
         world.git(&["init", "-q", "-b", BRANCH]);
-        let base = json!({"refUpdateRule": null, "rules": page(&[])});
         write(
             world.root(),
             REQUIRED,
-            &json!({"data": {"repository": {"pullRequest": {"baseRef": base}}}}),
+            &answer_with(open_pull_request(json!({}))),
         );
         shows(world.root(), &[]);
         says(world.root(), &[]);
@@ -337,7 +319,7 @@ fn two_things_between_two_looks_are_both_in_one_answer() {
 #[test]
 fn changes_asked_for_and_a_close_end_the_wait() {
     let world = World::new();
-    let review = json!({"state": "CHANGES_REQUESTED", "url": "https://github.com/o/r/pull/7#r1", "author": user("bob"), "commit": {"oid": "c1"}});
+    let review = approval("bob", json!({"state": "CHANGES_REQUESTED"}));
     shows(
         world.root(),
         &[("latestOpinionatedReviews", page(&[review]))],
