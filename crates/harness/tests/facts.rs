@@ -600,7 +600,7 @@ fn formats_name_the_version_whose_calls_moved_and_show_no_value() {
     let written = transcript(&checkout.root())
         .replace(
             r#""content":[{"type":"tool_use""#,
-            r#""actions":[{"type":"tool_use""#,
+            r#""content":[{"type":"text","text":"I look."}],"actions":[{"type":"tool_use""#,
         )
         .replace(r#""uuid":"#, r#""version":"9.9.9","uuid":"#);
     assert!(written.contains(r#""actions""#), "{written}");
@@ -626,12 +626,21 @@ fn formats_name_the_version_whose_calls_moved_and_show_no_value() {
     assert_eq!(new["new_kinds_of_line"], json!({"new-kind": 1}));
     assert_eq!(
         new["lines_without_a_field"],
-        json!({"assistant.message.content": 1})
+        json!({
+            "assistant.message.usage": 2,
+            "assistant.tool_use": 1,
+            "user.tool_result.tool_use": 1,
+        })
     );
 
     let words = printed(ask("formats", &[]));
     let line = words.lines().find(|line| line.contains("9.9.9")).unwrap();
-    for told in ["claude-code", "calls (1)", "new-kind (1)"] {
+    for told in [
+        "claude-code",
+        "calls (1)",
+        "new-kind (1)",
+        "no assistant.tool_use (1)",
+    ] {
         assert!(line.contains(told), "{told:?} is not in: {line}");
     }
     for private in [PROMPT, OUTPUT, "xtask"] {

@@ -301,7 +301,7 @@ pub(super) fn read(opened: &OpenedTranscripts, known: &Known) -> anyhow::Result<
     }
     let mut not_understood = formats.judged();
     not_understood.retain(|format| {
-        [Fact::Calls, Fact::Times]
+        [Fact::Calls, Fact::Edits, Fact::Times]
             .iter()
             .any(|needed| format.unknown.contains(needed))
     });

@@ -114,7 +114,31 @@ impl Session {
     }
 
     fn facts(&self) -> Facts {
-        facts_of("one", self.text().as_bytes(), &named()).unwrap()
+        let facts = facts_of("one", self.text().as_bytes(), &named()).unwrap();
+        for format in facts.formats.iter().flatten() {
+            assert!(
+                format.unknown.is_empty() || lists_something(format),
+                "facts are unknown and nothing says why: {format:?}"
+            );
+        }
+        facts
+    }
+
+    fn says(self, version: &str, stop: &str, content: Value) -> Session {
+        let id = format!("reply-{}", self.lines.len());
+        self.line(
+            "assistant",
+            json!({"version": version, "message": {
+                "id": id, "model": "a-model", "stop_reason": stop, "content": content,
+                "usage": {"input_tokens": 1, "output_tokens": 1}
+            }}),
+        )
+    }
+
+    fn lacking(&self, field: &str) -> u64 {
+        let format = self.format();
+        let times = format.lines_without_a_field.get(field);
+        times.copied().unwrap_or_default()
     }
 
     fn checks(&self) -> Checks {
@@ -136,6 +160,17 @@ impl Session {
         read(self.text().as_bytes(), |event| events.push(event)).unwrap();
         events
     }
+}
+
+fn lists_something(format: &Format) -> bool {
+    format.unreadable_lines > 0
+        || [
+            &format.new_kinds_of_line,
+            &format.new_kinds_of_block,
+            &format.lines_without_a_field,
+        ]
+        .iter()
+        .any(|listed| !listed.is_empty())
 }
 
 fn named() -> NamedChecks {
@@ -590,7 +625,10 @@ fn calls_that_wf_cannot_find_any_more_are_unknown_and_not_zero() {
             .answers()
             .line("user", json!({"message": {"content": result}})),
     );
-    has_unknown_calls(&Session::new().typed("go on").line("agent-turn", json!({})));
+    has_unknown_calls(&Session::new().typed("go on").line(
+        "agent-turn",
+        json!({"message": {"role": "assistant", "content": []}}),
+    ));
 }
 
 #[test]
@@ -747,4 +785,214 @@ fn a_subagents_line_without_a_field_is_listed_and_makes_no_fact_unknown() {
         session.format().lines_without_a_field["assistant.message.content"],
         1
     );
+}
+
+#[test]
+fn a_reply_that_stopped_for_a_call_without_one_is_listed_once_however_many_lines_it_has() {
+    let text = json!([{"type": "text", "text": "I look."}]);
+    let moved = with_calls_under_another_field(Some("tool_use"), "actions", text);
+    has_unknown_calls(&moved);
+    assert_eq!(moved.lacking("assistant.tool_use"), 1);
+
+    let part = |block: Value| {
+        json!({"message": {
+            "id": "r", "model": "a-model", "stop_reason": "tool_use", "content": [block]
+        }})
+    };
+    let text = || part(json!({"type": "text", "text": "I look."}));
+    let call = part(json!({"type": "tool_use", "id": "c", "name": "Read", "input": {}}));
+    let split = Session::new()
+        .line("assistant", text())
+        .line("assistant", call)
+        .line("assistant", text());
+    assert_eq!(split.facts().calls, Some(1));
+    assert_eq!(split.lacking("assistant.tool_use"), 0);
+    let without = Session::new()
+        .line("assistant", text())
+        .line("assistant", text());
+    has_unknown_calls(&without);
+    assert_eq!(without.lacking("assistant.tool_use"), 1);
+}
+
+#[test]
+fn a_field_that_a_fact_is_read_from_is_listed_when_it_is_missing() {
+    let renamed = |from: &str, to: &str| {
+        let mut session = Session::new()
+            .typed("go on")
+            .calls("Bash", json!({"command": "ls"}))
+            .result(json!({"content": "out"}), json!([]))
+            .says(
+                "1.0.0",
+                "end_turn",
+                json!([{"type": "text", "text": "Done."}]),
+            );
+        for line in &mut session.lines {
+            *line = line.replace(&format!("\"{from}\":"), &format!("\"{to}\":"));
+        }
+        session
+    };
+    for (from, field, unknown) in [
+        ("model", "assistant.message.model", Fact::Models),
+        ("usage", "assistant.message.usage", Fact::Tokens),
+        (
+            "input_tokens",
+            "assistant.message.usage.input_tokens",
+            Fact::Tokens,
+        ),
+        (
+            "output_tokens",
+            "assistant.message.usage.output_tokens",
+            Fact::Tokens,
+        ),
+        ("tool_use_id", "user.tool_result.tool_use_id", Fact::Checks),
+    ] {
+        let session = renamed(from, "renamed");
+        assert!(session.lacking(field) > 0, "{field}: {}", session.text());
+        assert!(session.format().unknown.contains(&unknown), "{field}");
+    }
+    let unnamed =
+        json!({"type": "tool_use", "ref": "c", "name": "Bash", "input": {"command": "ls"}});
+    let result = json!([{"type": "tool_result", "tool_use_id": "c", "content": "out"}]);
+    let session = Session::new()
+        .reply("tool_use", unnamed)
+        .line("user", json!({"message": {"content": result}}));
+    has_unknown_calls(&session);
+    assert_eq!(session.lacking("assistant.tool_use.id"), 1);
+    assert_eq!(session.lacking("user.tool_result.tool_use"), 1);
+}
+
+#[test]
+fn a_new_kind_of_line_or_a_cut_one_is_no_sign_of_a_turn() {
+    let typed = || Session::new().typed("never mind");
+    for session in [
+        typed().line("new-kind", json!({"text": "private"})),
+        typed().line("new-kind", json!({"message": "a status"})),
+        typed().line(
+            "new-kind",
+            json!({"message": {"role": "user", "content": "hi"}}),
+        ),
+        typed().line("attachment", json!({})),
+        typed().line("assistant", json!({"isSidechain": true, "message": {}})),
+        typed().broken("{\"type\": \"new-ki"),
+    ] {
+        let facts = session.facts();
+        assert_eq!(facts.calls, Some(0), "{}", session.text());
+        assert_eq!(facts.ended, Some(Ended::StillOpen), "{}", session.text());
+        assert_eq!(session.format().unknown, [].into(), "{}", session.text());
+    }
+}
+
+#[test]
+fn a_new_version_that_wrote_no_turn_leaves_the_facts_of_the_one_before() {
+    let mut session = Session::new().typed("go on");
+    for _ in 0..50 {
+        session = session.shell(CHECK, 0);
+    }
+    let resumed = session
+        .answers()
+        .line(
+            "attachment",
+            json!({"version": "2.0.0", "attachment": {"type": "a-date"}}),
+        )
+        .line("new-kind", json!({"version": "2.0.0"}));
+    let resumed = resumed.line(
+        "assistant",
+        json!({"version": "1.0.0", "isSidechain": true, "message": {}}),
+    );
+    let facts = resumed.facts();
+    assert_eq!((facts.calls, facts.edits), (Some(50), Some(0)));
+    assert_eq!(facts.checks, Some(checks(50, 0, 0)));
+    assert_eq!(facts.models, Some(vec![String::from("a-model")]));
+    assert_eq!(facts.ended, Some(Ended::AfterAnAnswer));
+}
+
+#[test]
+fn lines_whose_kind_is_under_another_name_are_a_turn_when_they_hold_one() {
+    let turn = json!({"type": null, "kind": "assistant", "message": {"role": "assistant"}});
+    let session = Session::new().line("", turn);
+    has_unknown_calls(&session);
+    assert_eq!(session.facts().ended, None);
+    assert_eq!(session.lacking("line.type"), 1);
+}
+
+#[test]
+fn the_end_is_unknown_when_the_last_reply_ends_its_turn_in_words_that_cannot_be_read() {
+    let new_block = json!([{"type": "output_text", "text": "Done."}]);
+    let asked = || {
+        Session::new()
+            .typed("go on")
+            .says("1", "end_turn", json!("Yes."))
+            .typed("and more")
+    };
+    for content in [new_block.clone(), json!([])] {
+        let last = asked().says("1", "end_turn", content.clone());
+        assert_eq!(last.facts().ended, None, "{content}");
+        assert_eq!(
+            last.says("1", "end_turn", json!("Done.")).ended(),
+            Ended::AfterAnAnswer
+        );
+        let goes_on = asked().says("1", "tool_use", content);
+        assert_eq!(goes_on.ended(), Ended::StillOpen);
+    }
+    let prompt = asked()
+        .says("1", "end_turn", json!("Done."))
+        .line("user", json!({"message": {"content": new_block}}));
+    assert_eq!(prompt.facts().ended, None);
+}
+
+#[test]
+fn a_reply_that_answered_has_ended_whatever_else_it_holds() {
+    let part = |block: Value| {
+        json!({"message": {
+            "id": "r", "model": "a-model", "stop_reason": "end_turn", "content": [block]
+        }})
+    };
+    let text = || part(json!({"type": "text", "text": "Done."}));
+    for other in [
+        json!({"type": "drawing"}),
+        json!({"type": "thinking", "thinking": ""}),
+    ] {
+        let after = Session::new()
+            .line("assistant", text())
+            .line("assistant", part(other.clone()));
+        assert_eq!(after.ended(), Ended::AfterAnAnswer, "{other}");
+        let before = Session::new()
+            .line("assistant", part(other.clone()))
+            .line("assistant", text());
+        assert_eq!(before.ended(), Ended::AfterAnAnswer, "{other}");
+    }
+}
+
+#[test]
+fn a_submit_whose_result_cannot_be_matched_leaves_the_end_unknown() {
+    let session = Session::new()
+        .calls("mcp__wf__submit", json!({"outcome": "done"}))
+        .result(json!({"tool_use_id": null, "for": "call-0"}), json!([]));
+    assert_eq!(session.facts().ended, None);
+    assert_eq!(session.facts().calls, Some(1));
+}
+
+#[test]
+fn shell_calls_without_a_command_leave_edits_and_checks_unknown_and_calls_known() {
+    let called = Session::new()
+        .calls("Bash", json!({"script": CHECK}))
+        .result(json!({"content": "out"}), json!([]))
+        .answers();
+    let facts = called.facts();
+    assert_eq!((facts.calls, facts.failed_calls), (Some(1), Some(0)));
+    assert_eq!((facts.edits, facts.checks), (None, None));
+    assert_eq!(called.lacking("assistant.Bash.input.command"), 1);
+
+    let never_ran = "<tool_use_error>InputValidationError: command is missing</tool_use_error>";
+    let refused = Session::new()
+        .calls("Bash", json!({}))
+        .result(json!({"content": never_ran, "is_error": true}), json!("no"))
+        .answers();
+    let facts = refused.facts();
+    assert_eq!((facts.calls, facts.failed_calls), (Some(1), Some(1)));
+    assert_eq!(
+        (facts.edits, facts.checks),
+        (Some(0), Some(checks(0, 0, 0)))
+    );
+    assert_eq!(refused.lacking("assistant.Bash.input.command"), 0);
 }

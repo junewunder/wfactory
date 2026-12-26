@@ -4,13 +4,24 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::line::{Assistant, Line, User, is_a_kind_of_block_read_here};
+use crate::line::{Assistant, Line, Usage, User, is_a_kind_of_block_read_here};
 use crate::read::Seen;
 use crate::reading::CLAUDE_CODE;
 
 pub const NAME_LIMIT_CHARS: usize = 40;
 const NO_KIND: &str = "type";
 const ANOTHER_SHAPE: &str = "known-shape";
+const MODEL: &str = "assistant.message.model";
+const USAGE: &str = "assistant.message.usage";
+const INPUT_TOKENS: &str = "assistant.message.usage.input_tokens";
+const OUTPUT_TOKENS: &str = "assistant.message.usage.output_tokens";
+const CONTENT: &str = "assistant.message.content";
+const CALL: &str = "assistant.tool_use";
+const CALL_ID: &str = "assistant.tool_use.id";
+const COMMAND: &str = "assistant.Bash.input.command";
+const RESULT: &str = "user.tool_result";
+const ANSWERED_ID: &str = "user.tool_result.tool_use_id";
+const ANSWERED_CALL: &str = "user.tool_result.tool_use";
 const ALL_FROM_CALLS: [Fact; 4] = [Fact::Calls, Fact::FailedCalls, Fact::Edits, Fact::Checks];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -131,6 +142,8 @@ pub(crate) enum NotUnderstood {
     Unreadable,
     NewLine {
         kind: String,
+        version: Option<String>,
+        looks_like_a_turn: bool,
     },
     NewBlocks {
         version: Option<String>,
@@ -139,12 +152,28 @@ pub(crate) enum NotUnderstood {
     WithoutAField(WithoutAField),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndTold {
+    AsFarAsRead,
+    NotRead,
+}
+
 pub(crate) struct WithoutAField {
     kind: String,
     lacks: BTreeSet<&'static str>,
     version: Option<String>,
     by_subagent: bool,
+    has_no_kind_but_looks_like_a_turn: bool,
     at: Option<Timestamp>,
+}
+
+fn looks_like_a_turn(line: &Value) -> bool {
+    let message = &line["message"];
+    message.is_object()
+        && line["isSidechain"] != true
+        && message["role"]
+            .as_str()
+            .is_none_or(|role| role == "assistant")
 }
 
 fn blocks(line: &Value) -> impl Iterator<Item = &Value> {
@@ -205,6 +234,8 @@ impl NotUnderstood {
                 lacks,
                 version: version_of(&line),
                 by_subagent: line["isSidechain"] == true,
+                has_no_kind_but_looks_like_a_turn: line["type"].is_null()
+                    && looks_like_a_turn(&line),
                 at: time_of(&line),
             })
         };
@@ -213,7 +244,11 @@ impl NotUnderstood {
             Some(kind @ ("user" | "assistant" | "attachment" | "system")) => {
                 without(kind, lacked_by(kind, &line))
             }
-            Some(kind) => NotUnderstood::NewLine { kind: shown(kind) },
+            Some(kind) => NotUnderstood::NewLine {
+                kind: shown(kind),
+                version: version_of(&line),
+                looks_like_a_turn: looks_like_a_turn(&line),
+            },
         }
     }
 
@@ -242,6 +277,8 @@ impl NotUnderstood {
 struct Tally {
     format: Format,
     reply: Option<String>,
+    reply_with_a_call: Option<String>,
+    stopped_without_a_call: HashSet<String>,
     assistant_lines: u64,
     turns: u64,
     turns_with_a_model: u64,
@@ -250,13 +287,21 @@ struct Tally {
     results: u64,
     calls_not_read: bool,
     calls_missing: bool,
+    calls_and_results_not_matched: bool,
+    commands_not_read: bool,
     went_on_after_a_call: bool,
     results_not_read: bool,
     assistant_lines_not_read: bool,
+    a_turn_not_read: bool,
     times_not_read: bool,
 }
 
 impl Tally {
+    fn lacks(&mut self, field: &str, times: u64) {
+        let lacking = &mut self.format.lines_without_a_field;
+        *lacking.entry(field.to_owned()).or_default() += times;
+    }
+
     fn assistant(&mut self, line: &Assistant) {
         self.assistant_lines += 1;
         if line.is_a_provider_error() || !line.is_a_turn() {
@@ -266,22 +311,67 @@ impl Tally {
         let reply = line.reply().map(str::to_owned);
         self.went_on_after_a_call |= self.calls > 0 && self.reply != reply;
         self.reply = reply;
-        self.turns_with_a_model += u64::from(line.model().is_some());
-        self.turns_with_tokens += u64::from(
-            line.usage()
-                .is_some_and(|used| used.input_tokens.is_some() && used.output_tokens.is_some()),
-        );
-        self.calls_missing |=
-            line.stopped_for_a_call() || line.says_nothing() || line.has_a_new_kind_of_block();
+        if line.model().is_some() {
+            self.turns_with_a_model += 1;
+        } else {
+            self.lacks(MODEL, 1);
+        }
+        self.tokens(line.usage());
+        if line.says_nothing() {
+            self.lacks(CONTENT, 1);
+        }
+        self.calls_missing |= line.says_nothing() || line.has_a_new_kind_of_block();
+        self.call_it_stopped_for(line);
     }
 
-    fn judged(self, end_is_read: bool) -> Format {
-        let mut format = self.format;
-        let is_unfamiliar = !format.new_kinds_of_line.is_empty()
-            || !format.lines_without_a_field.is_empty()
-            || format.unreadable_lines > 0;
+    fn tokens(&mut self, used: Option<&Usage>) {
+        let Some(used) = used else {
+            return self.lacks(USAGE, 1);
+        };
+        let lacking = [
+            (used.input_tokens, INPUT_TOKENS),
+            (used.output_tokens, OUTPUT_TOKENS),
+        ]
+        .into_iter()
+        .filter(|(tokens, _)| tokens.is_none());
+        let mut has_both = true;
+        for (_, field) in lacking {
+            has_both = false;
+            self.lacks(field, 1);
+        }
+        self.turns_with_tokens += u64::from(has_both);
+    }
+
+    fn call_it_stopped_for(&mut self, line: &Assistant) {
+        let has_a_call = line.calls_made().next().is_some();
+        let Some(reply) = line.reply() else {
+            if line.stopped_for_a_call() && !has_a_call {
+                self.calls_missing = true;
+                self.lacks(CALL, 1);
+            }
+            return;
+        };
+        if has_a_call {
+            self.stopped_without_a_call.remove(reply);
+            self.reply_with_a_call = Some(reply.to_owned());
+        } else if line.stopped_for_a_call() && self.reply_with_a_call.as_deref() != Some(reply) {
+            self.stopped_without_a_call.insert(reply.to_owned());
+        }
+    }
+
+    fn judged(mut self, end_is_read: bool) -> Format {
+        let stopped_without_a_call = self.stopped_without_a_call.len() as u64;
+        if stopped_without_a_call > 0 {
+            self.calls_missing = true;
+            self.lacks(CALL, stopped_without_a_call);
+        }
+        let no_result_is_read = self.results == 0 && self.went_on_after_a_call;
+        if no_result_is_read {
+            self.lacks(RESULT, self.calls);
+        }
         let no_turn_is_read =
-            self.assistant_lines == 0 && (is_unfamiliar || self.assistant_lines_not_read);
+            self.assistant_lines == 0 && (self.a_turn_not_read || self.assistant_lines_not_read);
+        let mut format = self.format;
         let mut distrust = |facts: &[Fact], is_unknown: bool| {
             if is_unknown {
                 format.unknown.extend(facts);
@@ -295,10 +385,9 @@ impl Tally {
                 || (self.calls == 0 && self.calls_missing),
         );
         distrust(&[Fact::FailedCalls, Fact::Checks], self.results_not_read);
-        distrust(
-            &[Fact::FailedCalls],
-            self.results == 0 && self.went_on_after_a_call,
-        );
+        distrust(&[Fact::FailedCalls], no_result_is_read);
+        distrust(&[Fact::Checks], self.calls_and_results_not_matched);
+        distrust(&[Fact::Edits, Fact::Checks], self.commands_not_read);
         distrust(
             &[Fact::Models],
             no_turn_is_read || (self.turns > 0 && self.turns_with_a_model == 0),
@@ -310,9 +399,14 @@ impl Tally {
                 || (self.turns > 0 && self.turns_with_tokens == 0),
         );
         distrust(&[Fact::Times], self.times_not_read);
-        distrust(&[Fact::Ended], no_turn_is_read || !end_is_read);
+        distrust(&[Fact::Ended], !end_is_read);
         format
     }
+}
+
+struct WithoutACommand {
+    call: Option<String>,
+    tally: usize,
 }
 
 #[derive(Default)]
@@ -320,6 +414,8 @@ pub(crate) struct Formats {
     tallies: Vec<Tally>,
     now: usize,
     calls: HashSet<String>,
+    without_a_command: Vec<WithoutACommand>,
+    answered_in: Option<String>,
     end_not_read_in: Option<usize>,
 }
 
@@ -354,49 +450,105 @@ impl Formats {
         self.now().format.version = Some(version);
     }
 
-    pub(crate) fn see(&mut self, seen: &Seen) {
+    pub(crate) fn see(&mut self, seen: &Seen) -> EndTold {
         match seen {
             Seen::Line(line) => self.line(line),
             Seen::NotUnderstood(what) => self.not_understood(what),
         }
     }
 
-    fn line(&mut self, line: &Line) {
+    fn line(&mut self, line: &Line) -> EndTold {
         let Some(head) = line.head() else {
-            return;
+            return EndTold::AsFarAsRead;
         };
         self.turn_to(head.version.as_deref());
         if head.is_sidechain {
-            return;
+            return EndTold::AsFarAsRead;
         }
         match line {
-            Line::Assistant(assistant) => {
-                self.now().assistant(assistant);
-                for call in assistant.calls_made() {
-                    self.now().calls += 1;
-                    self.calls.extend(call.map(str::to_owned));
-                }
-            }
-            Line::User(user) => self.results_of(user),
-            _ => {}
+            Line::Assistant(assistant) => self.assistant(assistant),
+            Line::User(user) => self.user(user),
+            _ => EndTold::AsFarAsRead,
         }
     }
 
-    fn results_of(&mut self, user: &User) {
-        for call in user.calls_answered() {
-            let call_was_read = call.is_none_or(|call| self.calls.contains(call));
+    fn assistant(&mut self, line: &Assistant) -> EndTold {
+        self.now().assistant(line);
+        if line.is_a_provider_error() || !line.is_a_turn() {
+            return EndTold::AsFarAsRead;
+        }
+        for call in line.calls_made() {
+            self.now().calls += 1;
+            if let Some(id) = call.id {
+                self.calls.insert(id.to_owned());
+            } else {
+                self.now().calls_and_results_not_matched = true;
+                self.now().lacks(CALL_ID, 1);
+            }
+            if call.is_a_shell_call_without_a_command {
+                self.without_a_command.push(WithoutACommand {
+                    call: call.id.map(str::to_owned),
+                    tally: self.now,
+                });
+            }
+        }
+        let is_the_reply_that_answered =
+            self.answered_in.is_some() && self.answered_in.as_deref() == line.reply();
+        if line.has_words_or_calls() {
+            self.answered_in = line.reply().map(str::to_owned);
+        } else if line.ends_the_turn()
+            && !is_the_reply_that_answered
+            && (line.says_nothing() || line.has_a_new_kind_of_block())
+        {
+            return EndTold::NotRead;
+        }
+        EndTold::AsFarAsRead
+    }
+
+    fn user(&mut self, user: &User) -> EndTold {
+        let mut told = EndTold::AsFarAsRead;
+        if user.holds_only_new_kinds_of_block() {
+            told = EndTold::NotRead;
+        }
+        for answered in user.answers() {
+            let a_call_was_read = self.tallies.iter().any(|tally| tally.calls > 0);
+            let its_call_was_read = match &answered.call {
+                Some(call) => self.calls.contains(call),
+                None => a_call_was_read,
+            };
+            if answered.refused && answered.call.is_some() {
+                self.without_a_command
+                    .retain(|without| without.call != answered.call);
+            }
             let now = self.now();
             now.results += 1;
-            now.calls_not_read |= !call_was_read;
+            if answered.call.is_none() {
+                now.calls_and_results_not_matched = true;
+                now.lacks(ANSWERED_ID, 1);
+                told = EndTold::NotRead;
+            }
+            if !its_call_was_read {
+                now.calls_not_read = true;
+                now.a_turn_not_read = true;
+                now.lacks(ANSWERED_CALL, 1);
+                told = EndTold::NotRead;
+            }
         }
+        told
     }
 
-    fn not_understood(&mut self, what: &NotUnderstood) {
+    fn not_understood(&mut self, what: &NotUnderstood) -> EndTold {
         match what {
             NotUnderstood::Unreadable => self.now().format.unreadable_lines += 1,
-            NotUnderstood::NewLine { kind } => {
+            NotUnderstood::NewLine {
+                kind,
+                version,
+                looks_like_a_turn,
+            } => {
+                self.turn_to(version.as_deref());
                 let kinds = &mut self.now().format.new_kinds_of_line;
                 *kinds.entry(kind.clone()).or_default() += 1;
+                return self.maybe_a_turn(*looks_like_a_turn);
             }
             NotUnderstood::NewBlocks { version, kinds } => {
                 self.turn_to(version.as_deref());
@@ -405,19 +557,29 @@ impl Formats {
                     *known.entry(kind.clone()).or_default() += 1;
                 }
             }
-            NotUnderstood::WithoutAField(line) => self.without_a_field(line),
+            NotUnderstood::WithoutAField(line) => return self.without_a_field(line),
+        }
+        EndTold::AsFarAsRead
+    }
+
+    fn maybe_a_turn(&mut self, looks_like_a_turn: bool) -> EndTold {
+        let now = self.now();
+        now.a_turn_not_read |= looks_like_a_turn;
+        if looks_like_a_turn && now.assistant_lines == 0 {
+            EndTold::NotRead
+        } else {
+            EndTold::AsFarAsRead
         }
     }
 
-    fn without_a_field(&mut self, line: &WithoutAField) {
+    fn without_a_field(&mut self, line: &WithoutAField) -> EndTold {
         self.turn_to(line.version.as_deref());
         let now = self.now();
         for field in &line.lacks {
-            let name = format!("{}.{field}", line.kind);
-            *now.format.lines_without_a_field.entry(name).or_default() += 1;
+            now.lacks(&format!("{}.{field}", line.kind), 1);
         }
         if line.by_subagent {
-            return;
+            return EndTold::AsFarAsRead;
         }
         let is_a_turn = line.kind == "assistant";
         let is_told = line.kind == "user";
@@ -425,15 +587,25 @@ impl Formats {
         now.results_not_read |= is_told;
         now.times_not_read |= (is_a_turn || is_told) && line.at.is_none();
         if is_a_turn || is_told {
-            self.end_not_read_in = Some(self.now);
+            return EndTold::NotRead;
         }
+        self.maybe_a_turn(line.has_no_kind_but_looks_like_a_turn)
     }
 
     pub(crate) fn end_is_read(&mut self) {
         self.end_not_read_in = None;
     }
 
-    pub(crate) fn judged(self) -> Vec<Format> {
+    pub(crate) fn end_is_not_read(&mut self) {
+        self.end_not_read_in = Some(self.now);
+    }
+
+    pub(crate) fn judged(mut self) -> Vec<Format> {
+        for without in &self.without_a_command {
+            let tally = &mut self.tallies[without.tally];
+            tally.commands_not_read = true;
+            tally.lacks(COMMAND, 1);
+        }
         let end_not_read_in = self.end_not_read_in;
         self.tallies
             .into_iter()

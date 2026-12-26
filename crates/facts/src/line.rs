@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use wf::hook::sent_by_a_program;
+use wf::report::BASH_TOOL;
 
 const PERSON: &str = "human";
 const HEADLESS: &str = "sdk-cli";
@@ -447,12 +448,9 @@ pub struct Answered {
 }
 
 impl User {
-    pub(crate) fn calls_answered(&self) -> impl Iterator<Item = Option<&str>> {
+    pub(crate) fn holds_only_new_kinds_of_block(&self) -> bool {
         let blocks = self.message.content.blocks();
-        blocks.iter().filter_map(|block| match block {
-            Block::ToolResult { tool_use_id, .. } => Some(tool_use_id.as_deref()),
-            _ => None,
-        })
+        !blocks.is_empty() && blocks.iter().all(|block| matches!(block, Block::Other))
     }
 
     pub fn answers(&self) -> impl Iterator<Item = Answered> {
@@ -603,6 +601,11 @@ pub enum Said {
     },
 }
 
+pub(crate) struct CallMade<'a> {
+    pub id: Option<&'a str>,
+    pub is_a_shell_call_without_a_command: bool,
+}
+
 impl Assistant {
     pub fn is_a_provider_error(&self) -> bool {
         self.is_api_error_message
@@ -639,10 +642,23 @@ impl Assistant {
         matches!(&self.message.content, Content::Blocks(blocks) if blocks.is_empty())
     }
 
-    pub(crate) fn calls_made(&self) -> impl Iterator<Item = Option<&str>> {
+    pub(crate) fn has_words_or_calls(&self) -> bool {
+        match &self.message.content {
+            Content::Text(_) => true,
+            Content::Blocks(blocks) => blocks
+                .iter()
+                .any(|block| matches!(block, Block::Text { .. } | Block::ToolUse { .. })),
+        }
+    }
+
+    pub(crate) fn calls_made(&self) -> impl Iterator<Item = CallMade<'_>> {
         let blocks = self.message.content.blocks();
         blocks.iter().filter_map(|block| match block {
-            Block::ToolUse { id, .. } => Some(id.as_deref()),
+            Block::ToolUse { id, name, input } => Some(CallMade {
+                id: id.as_deref(),
+                is_a_shell_call_without_a_command: name == BASH_TOOL
+                    && !input["command"].is_string(),
+            }),
             _ => None,
         })
     }

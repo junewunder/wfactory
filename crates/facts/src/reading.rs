@@ -10,7 +10,7 @@ use wf::report::{BASH_TOOL, EDIT_TOOLS, shell};
 use crate::check::{InShell, NamedChecks, Tally};
 use crate::event::{Event, What, events_of};
 use crate::facts::{Ended, Facts, Source, StartedBy};
-use crate::formats::Formats;
+use crate::formats::{EndTold, Formats};
 use crate::line::Sender;
 use crate::read::{Seen, read_lines};
 
@@ -76,7 +76,7 @@ impl<'a> Reading<'a> {
     }
 
     pub(crate) fn see(&mut self, seen: Seen) {
-        self.formats.see(&seen);
+        let end = self.formats.see(&seen);
         match seen {
             Seen::Line(line) => events_of(*line).into_iter().for_each(|event| {
                 if self.started_in.is_none() {
@@ -89,6 +89,9 @@ impl<'a> Reading<'a> {
                     self.saw_at(at);
                 }
             }
+        }
+        if end == EndTold::NotRead {
+            self.formats.end_is_not_read();
         }
     }
 
@@ -159,6 +162,9 @@ impl<'a> Reading<'a> {
             } if matches!(self.awaited.get(call), Some(Awaited::Submit)) => Ended::AfterAnAnswer,
             What::Interruption => Ended::Interrupted,
             What::ProviderError { .. } => Ended::OnAProviderError,
+            What::Tokens {
+                reply: Some(reply), ..
+            } if self.reply.as_ref() == Some(reply) => return None,
             What::Message {
                 from: Sender::App, ..
             }
