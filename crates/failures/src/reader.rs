@@ -31,6 +31,15 @@ impl Reader {
         }
     }
 
+    pub fn message(&mut self, message: &str) {
+        for raw in message.split('\n') {
+            self.raw_line(raw.as_bytes(), |_| {});
+        }
+        if let Some(annotations) = &mut self.annotations {
+            annotations.message_ends();
+        }
+    }
+
     pub fn raw_line(&mut self, raw: &[u8], mut sees: impl FnMut(&str)) {
         for line in clean::lines_in(raw) {
             sees(&line);

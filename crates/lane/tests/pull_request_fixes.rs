@@ -160,6 +160,36 @@ fn each_failed_step_of_a_job_is_given_under_its_name_with_failures_far_above_its
 }
 
 #[test]
+fn a_line_without_a_time_goes_on_with_the_message_before_it_in_the_same_step() {
+    let without_a_time = |step: &str, text: &str| format!("test\t{step}\t{text}\n");
+    let ended = "##[error]Error: The process '/usr/bin/docker' failed with exit code 1";
+    let log = logged("test", "Deploy", "##[error]Deploy failed:")
+        + &without_a_time("Deploy", "no such host")
+        + &without_a_time("Deploy", "")
+        + &without_a_time("Deploy", "at\tport 7")
+        + &logged(
+            "test",
+            "Deploy",
+            "##[error]Process completed with exit code 1.",
+        )
+        + &logged("test", "Push", "denied:")
+        + &without_a_time("Push", "no such account")
+        + &logged("test", "Push", ended);
+    assert_eq!(
+        read_of(&log),
+        format!(
+            "The step Deploy failed.\nThe output shows 1 failure:\n- Deploy failed:\n    no such host\n    at\tport 7\n\nThe step Push failed.\nThe log ends:\ndenied:\nno such account\n{ended}"
+        )
+    );
+}
+
+#[test]
+fn a_plain_log_whose_own_text_holds_tabs_names_no_step() {
+    let table = "name\tstate\tnote\nname\tstate\tother note\nlane\tred\tlate";
+    assert_eq!(read_of(table), format!("The log ends:\n{table}"));
+}
+
+#[test]
 fn a_log_without_step_names_is_read_by_its_end_and_its_failures() {
     let printed = a_failed_test("greets") + &later_output() + "the last line\n";
     let without_columns: String = printed

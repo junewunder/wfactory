@@ -183,10 +183,10 @@ pub fn read(output: impl BufRead) -> std::io::Result<Option<WhatFailed>> {
     Ok(read_whole(output)?.map(|read| read.what_failed))
 }
 
-pub fn read_actions_log(log: &str) -> Option<WhatFailed> {
+pub fn read_actions_log<'a>(messages: impl IntoIterator<Item = &'a str>) -> Option<WhatFailed> {
     let mut reader = Reader::of_an_actions_log();
-    for raw in log.split('\n') {
-        reader.raw_line(raw.as_bytes(), |_| {});
+    for message in messages {
+        reader.message(message);
     }
     reader.into_whole().map(|read| read.what_failed)
 }

@@ -63,11 +63,12 @@ impl<'a> FailedJob<'a> {
 }
 
 impl FailedStep {
-    fn read(name: Option<String>, log: String) -> FailedStep {
+    fn read(name: Option<String>, messages: &[String]) -> FailedStep {
+        let read = failures::read_actions_log(messages.iter().map(String::as_str));
         FailedStep {
-            read: failures::read_actions_log(&log).unwrap_or_default(),
+            read: read.unwrap_or_default(),
             name,
-            log,
+            log: messages.join("\n"),
         }
     }
 
@@ -89,25 +90,40 @@ impl FailedStep {
     }
 }
 
-struct Line<'a> {
-    step: Option<&'a str>,
-    text: &'a str,
+#[derive(Clone, Copy, PartialEq)]
+struct Columns<'a> {
+    job: &'a str,
+    step: &'a str,
+}
+
+impl<'a> Columns<'a> {
+    fn cut_from(raw: &'a str) -> Option<(Columns<'a>, &'a str)> {
+        let mut cut = raw.splitn(3, '\t');
+        let (job, step) = (cut.next()?, cut.next()?);
+        Some((Columns { job, step }, cut.next().unwrap_or_default()))
+    }
+
+    fn step_name(self) -> Option<&'a str> {
+        Some(self.step).filter(|step| !step.is_empty() && *step != GH_KNOWS_NO_STEP)
+    }
+}
+
+enum Line<'a> {
+    BeginsAMessage(Option<Columns<'a>>, &'a str),
+    GoesOn(&'a str),
 }
 
 impl<'a> Line<'a> {
-    fn of(raw: &'a str) -> Line<'a> {
-        let mut columns = raw.splitn(3, '\t');
-        let (_job, step, said) = (columns.next(), columns.next(), columns.next());
-        match (step, said.and_then(without_its_time)) {
-            (Some(step), Some(text)) => Line {
-                step: Some(step).filter(|step| !step.is_empty() && *step != GH_KNOWS_NO_STEP),
-                text,
-            },
-            _ => Line {
-                step: None,
-                text: without_its_time(raw).unwrap_or(raw),
-            },
+    fn after(before: Option<Columns<'a>>, raw: &'a str) -> Line<'a> {
+        if let Some((columns, said)) = Columns::cut_from(raw) {
+            if let Some(text) = without_its_time(said) {
+                return Line::BeginsAMessage(Some(columns), text);
+            }
+            if before == Some(columns) {
+                return Line::GoesOn(said);
+            }
         }
+        Line::BeginsAMessage(None, without_its_time(raw).unwrap_or(raw))
     }
 }
 
@@ -118,22 +134,34 @@ fn without_its_time(said: &str) -> Option<&str> {
 }
 
 fn steps_of(log: &str) -> Vec<FailedStep> {
-    let mut steps: Vec<(Option<&str>, String)> = Vec::new();
-    for Line { step, text } in log.lines().map(Line::of) {
-        match steps.last_mut() {
-            Some((last, log)) if *last == step => {
-                log.push_str(text);
-                log.push('\n');
+    let mut steps: Vec<(Option<&str>, Vec<String>)> = Vec::new();
+    let mut before = None;
+    for raw in log.lines() {
+        let last = steps.last_mut();
+        match (Line::after(before, raw), last) {
+            (Line::GoesOn(text), Some((_, messages))) => {
+                if let Some(message) = messages.last_mut() {
+                    message.push('\n');
+                    message.push_str(text);
+                }
             }
-            _ => steps.push((step, format!("{text}\n"))),
+            (Line::GoesOn(text), None) => steps.push((None, vec![text.to_owned()])),
+            (Line::BeginsAMessage(columns, text), last) => {
+                before = columns;
+                let step = columns.and_then(Columns::step_name);
+                match last {
+                    Some((name, messages)) if *name == step => messages.push(text.to_owned()),
+                    _ => steps.push((step, vec![text.to_owned()])),
+                }
+            }
         }
     }
     if steps.is_empty() {
-        steps.push((None, String::new()));
+        steps.push((None, Vec::new()));
     }
     steps
         .into_iter()
-        .map(|(name, log)| FailedStep::read(name.map(str::to_owned), log))
+        .map(|(name, messages)| FailedStep::read(name.map(str::to_owned), &messages))
         .collect()
 }
 

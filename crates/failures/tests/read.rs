@@ -709,7 +709,7 @@ fn an_error_line_of_an_actions_log_is_a_failure_unless_another_failure_holds_it(
         one_failed("first", "tests::adds_up", 1)
             .replace("it printed this first", "##[error]printed by the test")
     );
-    let read = read_actions_log(&log).unwrap();
+    let read = read_actions_log(log.lines()).unwrap();
     assert_eq!(
         read.failures,
         [
@@ -729,6 +729,25 @@ fn a_line_that_says_only_how_a_step_ended_is_no_failure() {
         "The process '/usr/bin/git' failed with exit code 128",
         "The action 'Run tests' has timed out after 5 minutes.",
     ] {
-        assert_eq!(read_actions_log(&format!("##[error]{ended}")), None);
+        for said in [ended.to_owned(), format!("Error: {ended}")] {
+            assert_eq!(read_actions_log([&*format!("##[error]{said}")]), None);
+        }
     }
+}
+
+#[test]
+fn an_error_of_several_lines_is_one_failure_with_the_lines_after_its_first_as_its_message() {
+    let messages = [
+        "##[error]Deploy failed:\nno such host",
+        "##[error]Deploy failed:\nno such host",
+        "##[error]Deploy failed:\nno such user",
+        "cleaning up",
+    ];
+    assert_eq!(
+        read_actions_log(messages).unwrap().failures,
+        [
+            failure("Deploy failed:", None, &["no such host"]),
+            failure("Deploy failed:", None, &["no such user"]),
+        ]
+    );
 }
