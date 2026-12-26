@@ -5,7 +5,7 @@ use std::ops::AddAssign;
 use std::path::Path;
 
 use anyhow::Context;
-use facts::{Event, OpenedTranscripts, Told, What};
+use facts::{Event, OpenedTranscripts, RepliesMade, Told, What};
 use jiff::Timestamp;
 use serde::Serialize;
 
@@ -136,7 +136,7 @@ impl Reply {
 pub(crate) struct Reading {
     pub(crate) session: String,
     pub(crate) app: OpenedIn,
-    began: Option<Timestamp>,
+    made: RepliesMade,
     pub(crate) branches: Vec<String>,
     pub(crate) models: Vec<String>,
     pub(crate) replies: Vec<Reply>,
@@ -157,7 +157,7 @@ impl Reading {
         let mut reading = Reading {
             session: found.session.clone(),
             app,
-            began: None,
+            made: RepliesMade::default(),
             branches: Vec::new(),
             models: Vec::new(),
             replies: Vec::new(),
@@ -206,16 +206,17 @@ impl Reading {
     pub(crate) fn sorts_the_maker_of_a_reply_before_its_copies(
         &self,
     ) -> (Option<Timestamp>, Option<Timestamp>, usize) {
-        (self.began, self.last_reply(), self.replies.len())
+        self.made.sorts_the_maker_before_its_copies()
     }
 
-    pub(crate) fn keep_only_replies_not_yet_in(&mut self, counted: &mut HashSet<String>) {
-        self.replies.retain(|reply| {
-            reply
-                .id
-                .as_ref()
-                .is_none_or(|id| counted.insert(id.clone()))
+    pub(crate) fn keep_only_replies_not_yet_in(
+        &mut self,
+        counted: &mut HashSet<String>,
+    ) -> HashSet<String> {
+        let copied = self.replies.extract_if(.., |reply| {
+            (reply.id.as_ref()).is_some_and(|id| !counted.insert(id.clone()))
         });
+        copied.filter_map(|reply| reply.id).collect()
     }
 
     fn misses_some(&mut self, by_subagent: bool) {
@@ -227,7 +228,7 @@ impl Reading {
 
     fn take(&mut self, event: Event, of_a_subagent: bool) {
         let by_subagent = of_a_subagent || event.by_subagent;
-        self.began = Some(self.began.map_or(event.at, |began| began.min(event.at)));
+        self.made.see(&event);
         if event.is_copied_from_another_session {
             return;
         }

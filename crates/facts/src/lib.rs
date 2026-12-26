@@ -29,7 +29,7 @@ mod worked;
 
 pub use crate::changes::{Changes, Landed, LedToNothing, Link, LinkedBy, changes};
 pub use crate::check::{Checks, InShell, NamedChecks, Outcome};
-pub use crate::event::{Event, What};
+pub use crate::event::{Event, RepliesMade, What};
 pub use crate::facts::{DerivedAs, Ended, Facts, Source, StartedBy};
 pub use crate::formats::{Fact, Format, NAME_LIMIT_CHARS};
 pub use crate::harness::{Harness, INSTRUCTION_FILES, Kind, Part};

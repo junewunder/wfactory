@@ -190,6 +190,10 @@ impl Checkout {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let lines = wrote.lines.into_iter().enumerate().map(|(nth, mut line)| {
             line["sessionId"] = json!(session);
+            if line["type"] == "assistant" {
+                let reply = line["message"]["id"].as_str().unwrap();
+                line["message"]["id"] = json!(format!("{session}-{reply}"));
+            }
             if line["type"] != "pr-link" {
                 line["uuid"] = json!(format!("line-{nth}"));
                 line["cwd"] = json!(self.root());

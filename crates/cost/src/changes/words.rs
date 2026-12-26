@@ -194,7 +194,7 @@ impl MergedChanges {
         }
         if self.sessions_not_read > 0 {
             notes.push(format!(
-                "{} of the period could not be read, as the transcript was deleted or forgotten on request: what was spent there is missing",
+                "{} of the period could not be read, as the transcript was deleted, was forgotten on request or is in a folder not read here, which --transcripts DIR adds: what was spent there is missing",
                 how_many(self.sessions_not_read, "session", "sessions")
             ));
         }

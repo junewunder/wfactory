@@ -1,6 +1,6 @@
 mod worktrees;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind};
@@ -19,7 +19,7 @@ use self::worktrees::Worktrees;
 use crate::by_session::Folder;
 use crate::check::NamedChecks;
 use crate::codex;
-use crate::event::Event;
+use crate::event::{Event, What};
 use crate::facts::{DerivedAs, Facts};
 use crate::harness::{Around, Checkout, Harness, History, Parts};
 use crate::kept::Keeping;
@@ -104,14 +104,20 @@ pub struct OwnTime {
 }
 
 impl FoundSession {
-    pub fn own_time(&self, named: &NamedChecks) -> anyhow::Result<OwnTime> {
+    pub fn own_time(
+        &self,
+        named: &NamedChecks,
+        replies_of_others: &HashSet<String>,
+    ) -> anyhow::Result<OwnTime> {
         let SessionTime {
             last_event, time, ..
         } = match self.is_of_codex {
             true => time_in_codex(named, &self.transcripts.session, &self.transcripts.own)?,
-            false => time_in(named, &self.transcripts, |event| {
-                !event.is_copied_from_another_session
-            })?,
+            false => time_in(
+                named,
+                &self.transcripts,
+                Counts::OnlyItsOwn(replies_of_others),
+            )?,
         };
         Ok(OwnTime {
             last_event,
@@ -545,29 +551,45 @@ impl Sessions {
         Ok(written)
     }
 
-    fn kept_without_a_transcript(&self, since: Timestamp) -> anyhow::Result<Vec<Facts>> {
+    pub(crate) fn that_edited_and_are_gone(&self, since: Timestamp) -> anyhow::Result<usize> {
         let folder = Folder::<KeptFacts>::open(&self.state_dir)?;
-        let mut gone = Vec::new();
+        let mut gone = 0;
         for (session, kept) in folder.every()? {
+            let edited = kept.facts.edits.is_none_or(|edits| edits > 0);
             let is_in_the_period = kept.facts.last_event.is_none_or(|last| last >= since);
-            let is_asked_for = is_in_the_period && !self.forgotten.has(&session);
+            let is_asked_for = edited && is_in_the_period && !self.forgotten.has(&session);
             if is_asked_for && self.transcript_now(&session, Some(&kept))?.is_none() {
-                gone.push(kept.facts);
+                gone += 1;
             }
         }
         Ok(gone)
     }
 
-    pub(crate) fn that_edited_and_are_gone(&self, since: Timestamp) -> anyhow::Result<usize> {
-        let gone = self.kept_without_a_transcript(since)?;
-        let edited = |facts: &&Facts| facts.edits.is_none_or(|edits| edits > 0);
-        Ok(gone.iter().filter(edited).count())
+    fn known_only_from_kept_facts(&self, since: Timestamp) -> anyhow::Result<Vec<String>> {
+        let folder = Folder::<KeptFacts>::open(&self.state_dir)?;
+        let mut known = Vec::new();
+        for (session, kept) in folder.every()? {
+            if self.forgotten.has(&session) || self.transcript_of(&session).is_some() {
+                continue;
+            }
+            let mut last_event = kept.facts.last_event;
+            if let Some(elsewhere) = self.transcript_now(&session, Some(&kept))? {
+                if elsewhere.written < since {
+                    continue;
+                }
+                let now = bring_up_to_date(Some(kept), &session, &elsewhere.path, &self.named)?;
+                last_event = now.map_or(last_event, |now| now.kept.facts.last_event);
+            }
+            if last_event.is_none_or(|last| last >= since) {
+                known.push(session);
+            }
+        }
+        Ok(known)
     }
 
     pub fn not_read_since(&self, since: Timestamp) -> anyhow::Result<NotRead> {
-        let kept = self.kept_without_a_transcript(since)?;
-        let mut not_read: BTreeSet<&str> =
-            kept.iter().map(|facts| facts.session.as_str()).collect();
+        let known = self.known_only_from_kept_facts(since)?;
+        let mut not_read: BTreeSet<&str> = known.iter().map(String::as_str).collect();
         let of_lanes = self.log.lane_sessions_since(since);
         not_read.extend(of_lanes.filter(|session| self.transcript_of(session).is_none()));
         for session in self.forgotten.sessions() {
@@ -796,7 +818,7 @@ impl Sessions {
             return Ok(None);
         }
         if let Some(found) = self.found(|id| id == session)?.first() {
-            return time_in(&self.named, found, |_| true).map(Some);
+            return time_in(&self.named, found, Counts::All).map(Some);
         }
         let history = self.codex_histories.get(session);
         history
@@ -807,7 +829,7 @@ impl Sessions {
     pub(crate) fn times_of_opened(&self, since: Timestamp) -> anyhow::Result<Vec<SessionTime>> {
         let mut times = Vec::new();
         for found in self.opened(Some(since))? {
-            times.push(time_in(&self.named, &found, |_| true)?);
+            times.push(time_in(&self.named, &found, Counts::All)?);
         }
         for (session, history) in &self.codex_histories {
             let is_asked_for = history.written >= since
@@ -824,17 +846,68 @@ impl Sessions {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Counts<'a> {
+    All,
+    OnlyItsOwn(&'a HashSet<String>),
+}
+
+fn events_up_to_the_last_copied(
+    path: &Path,
+    replies_of_others: &HashSet<String>,
+) -> anyhow::Result<usize> {
+    if replies_of_others.is_empty() {
+        return Ok(0);
+    }
+    let mut seen = 0;
+    let mut up_to = 0;
+    let mut in_a_copied_reply = false;
+    let mut copied_calls = HashSet::new();
+    read::read_also_without_a_time(BufReader::new(File::open(path)?), |_, event| {
+        seen += 1;
+        let is_copied = match event.what {
+            What::Tokens { reply, .. } => {
+                in_a_copied_reply = reply.is_some_and(|reply| replies_of_others.contains(&reply));
+                in_a_copied_reply
+            }
+            What::Call { id, .. } if in_a_copied_reply => {
+                copied_calls.extend(id);
+                true
+            }
+            What::Answer { .. } => in_a_copied_reply,
+            What::Result { call, .. } => call.is_some_and(|call| copied_calls.contains(&call)),
+            _ => false,
+        };
+        if is_copied {
+            up_to = seen;
+        }
+    })?;
+    Ok(up_to)
+}
+
 fn time_in(
     named: &NamedChecks,
     found: &OpenedTranscripts,
-    counts: impl Fn(&Event) -> bool,
+    counts: Counts<'_>,
 ) -> anyhow::Result<SessionTime> {
     let mut timing = Timing::new(named);
     for path in found.files() {
         let cannot_read = || format!("cannot read the transcript {}", path.display());
         let lines = BufReader::new(File::open(path).with_context(cannot_read)?);
+        let copied = match counts {
+            Counts::All => 0,
+            Counts::OnlyItsOwn(replies_of_others) => {
+                events_up_to_the_last_copied(path, replies_of_others).with_context(cannot_read)?
+            }
+        };
+        let mut seen = 0;
+        let counts = |event: &Event| match counts {
+            Counts::All => true,
+            Counts::OnlyItsOwn(_) => !event.is_copied_from_another_session,
+        };
         let lacks = read::read_also_without_a_time(lines, |at, event| {
-            if counts(&event) {
+            seen += 1;
+            if seen > copied && counts(&event) {
                 timing.take(at, event);
             }
         })

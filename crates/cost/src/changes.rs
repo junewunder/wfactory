@@ -195,29 +195,39 @@ fn used_by_each(
     let found = sessions.written_since_or_among(since, linked)?;
     let named = sessions.named_checks();
     let mut read = facts::read_side_by_side(&found, |found| {
-        let reading = Reading::of(&found.transcripts, app_of(found))?;
-        Ok((found.ran_in_a_lane, reading, found.own_time(named)?))
+        Ok((
+            found.clone(),
+            Reading::of(&found.transcripts, app_of(found))?,
+        ))
     })?;
-    read.sort_by(|(_, one, _), (_, other, _)| {
+    read.sort_by(|(_, one), (_, other)| {
         let key = Reading::sorts_the_maker_of_a_reply_before_its_copies;
         (key(one), &one.session).cmp(&(key(other), &other.session))
     });
     let mut counted = HashSet::new();
-    let mut used = BTreeMap::new();
-    for (ran_in_a_lane, mut reading, time) in read {
-        reading.keep_only_replies_not_yet_in(&mut counted);
-        let is_linked = linked.contains(reading.session.as_str());
-        if !is_linked && reading.replies.is_empty() && !reading.own_misses_some {
-            continue;
+    let mut own = Vec::new();
+    for (found, mut reading) in read {
+        let replies_of_others = reading.keep_only_replies_not_yet_in(&mut counted);
+        if reading.replies.is_empty() && !reading.own_misses_some {
+            let worked_and_counts_no_tokens =
+                linked.contains(reading.session.as_str()) && replies_of_others.is_empty();
+            if !worked_and_counts_no_tokens {
+                continue;
+            }
+            reading.own_misses_some = true;
         }
-        let one = Used {
-            ran_in_a_lane,
-            is_in_the_period: time.last_event.is_none_or(|last| last >= since),
-            spending: Spending::of(&reading, time),
-        };
-        used.insert(reading.session, one);
+        own.push((found, reading, replies_of_others));
     }
-    Ok(used)
+    let used = facts::read_side_by_side(&own, |(found, reading, replies_of_others)| {
+        let time = found.own_time(named, replies_of_others)?;
+        let one = Used {
+            ran_in_a_lane: found.ran_in_a_lane,
+            is_in_the_period: time.last_event.is_none_or(|last| last >= since),
+            spending: Spending::of(reading, time),
+        };
+        Ok((reading.session.clone(), one))
+    })?;
+    Ok(used.into_iter().collect())
 }
 
 fn merged(read: &Changes, used: &BTreeMap<String, Used>, by: Whose) -> Vec<MergedChange> {

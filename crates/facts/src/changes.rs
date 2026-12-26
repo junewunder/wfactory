@@ -186,7 +186,14 @@ fn read_each(
     ours: &[String],
 ) -> anyhow::Result<Vec<Worked>> {
     let mut worked = read_side_by_side(written, |one| Worked::read(one, checkouts, ours))?;
-    worked.sort_by(|one, other| (one.first, &one.session).cmp(&(other.first, &other.session)));
+    worked.sort_by(|one, other| {
+        let key = |worked: &Worked| worked.replies.sorts_the_maker_before_its_copies();
+        (key(one), &one.session).cmp(&(key(other), &other.session))
+    });
+    let mut made_before = HashSet::new();
+    for one in &mut worked {
+        one.keep_only_what_no_earlier_session_did(&mut made_before);
+    }
     Ok(worked)
 }
 

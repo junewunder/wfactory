@@ -98,11 +98,14 @@ impl Checkout {
         })
     }
 
-    fn has_a_session(&self, session: &str, replies: &[Value]) {
-        let folder = self
-            .at("config")
+    fn projects(&self) -> PathBuf {
+        self.at("config")
             .join(lane::PROJECTS_DIR)
-            .join(lane::project_dir_name(&self.root()));
+            .join(lane::project_dir_name(&self.root()))
+    }
+
+    fn has_a_session(&self, session: &str, replies: &[Value]) {
+        let folder = self.projects();
         std::fs::create_dir_all(&folder).unwrap();
         let lines = replies.iter().flat_map(|reply| {
             let result = json!({
@@ -112,7 +115,11 @@ impl Checkout {
                     "is_error": false, "content": "done",
                 }]},
             });
-            [reply.clone(), result]
+            let mut lines = [reply.clone(), result];
+            if let Some(from) = reply.get("forkedFrom") {
+                lines[1]["forkedFrom"] = from.clone();
+            }
+            lines
         });
         let text: String = lines
             .enumerate()
@@ -170,11 +177,11 @@ impl Checkout {
         drop(guard);
     }
 
-    fn cost(&self, args: &[&str]) -> Command {
+    fn asks(&self, of: &str, args: &[&str]) -> Command {
         let mut command = wfactory(self.dir.path());
         let path = std::env::var("PATH").unwrap();
         command
-            .args(["cost", "changes"])
+            .arg(of)
             .args(args)
             .current_dir(self.root())
             .env("PATH", format!("{}:{path}", self.at("bin").display()))
@@ -182,6 +189,10 @@ impl Checkout {
             .env("CODEX_HOME", self.at("codex"))
             .env(lane::CONFIG_DIR_VAR, self.at("config"));
         command
+    }
+
+    fn cost(&self, args: &[&str]) -> Command {
+        self.asks("cost", &[&["changes"], args].concat())
     }
 
     fn shown(&self, args: &[&str]) -> Value {
@@ -192,6 +203,19 @@ impl Checkout {
         String::from_utf8(succeeds(self.cost(args)).stdout).unwrap()
     }
 }
+
+fn copied_by_a_fork(reply: &Value) -> Value {
+    let mut copy = reply.clone();
+    copy["forkedFrom"] = json!({"sessionId": "its-maker", "messageUuid": "line-0"});
+    copy
+}
+
+type Copies = fn(&Value) -> Value;
+
+const WAYS_TO_COPY: [(&str, Copies); 2] = [
+    ("into a fork", copied_by_a_fork),
+    ("into a new file, unmarked", Value::clone),
+];
 
 fn hours(hours: i64) -> i64 {
     hours * 60
@@ -413,14 +437,130 @@ fn with_no_merged_change_there_is_no_figure_per_change() {
 }
 
 #[test]
-fn a_reply_copied_into_a_fork_counts_once() {
+fn a_copied_stretch_counts_once_in_tokens_and_in_time() {
+    for (way, copy) in WAYS_TO_COPY {
+        let checkout = Checkout::new();
+        checkout.github_has(&[checkout.merges(1, 20)]);
+        let made = [
+            checkout.edits(("a1", hours(22)), "change-1", 100),
+            checkout.edits(("a2", hours(22) - 30), "change-1", 100),
+        ];
+        checkout.has_a_session("made-it", &made);
+        let own = [
+            checkout.edits(("b1", hours(22) - 40), "change-1", 7),
+            checkout.reads(("b2", hours(22) - 45), 7),
+        ];
+        let goes_on: Vec<Value> = made.iter().map(copy).chain(own).collect();
+        checkout.has_a_session("a-later-one", &goes_on);
+        let shown = checkout.shown(&[]);
+        for used in [&shown["spent"], &change(&shown, 1)["used"]] {
+            assert_eq!(used["sessions"], 2, "{way}");
+            assert_eq!(used["input_tokens"], 214, "{way}");
+            assert_eq!(used["seconds_without_long_gaps"], 35 * 60, "{way}");
+        }
+    }
+}
+
+#[test]
+fn what_a_session_holds_only_as_a_copy_is_no_work_of_its_own() {
+    for (way, copy) in WAYS_TO_COPY {
+        let checkout = Checkout::new();
+        checkout.github_has(&[checkout.merges(1, 20)]);
+        let made = checkout.edits(("a1", hours(21)), "change-1", 100);
+        let dropped = checkout.edits(("b1", hours(9)), "never-merged", 500);
+        checkout.has_a_session("made-it", std::slice::from_ref(&made));
+        checkout.has_a_session("dropped-it", std::slice::from_ref(&dropped));
+        let asks = |reply| checkout.reads((reply, hours(8)), 7);
+        checkout.has_a_session("asks-about-the-change", &[copy(&made), asks("c1")]);
+        checkout.has_a_session("asks-about-the-dropped", &[copy(&dropped), asks("d1")]);
+        let shown = checkout.shown(&[]);
+        assert_eq!(sessions_of(&shown, 1), ["made-it"], "{way}");
+        assert_eq!(change(&shown, 1)["used"]["input_tokens"], 100, "{way}");
+        for (outcome, sessions, tokens) in [
+            ("led_to_a_change", 1, 100),
+            ("edited_and_led_to_none", 1, 500),
+            ("edited_only_before_the_period", 0, 0),
+            ("edited_nothing", 2, 14),
+        ] {
+            let of = &shown["by_outcome"][outcome];
+            assert_eq!(of["sessions"], sessions, "{way}: {outcome}");
+            assert_eq!(of["input_tokens"], tokens, "{way}: {outcome}");
+        }
+    }
+}
+
+#[test]
+fn a_session_with_no_reply_of_its_own_is_not_counted_and_the_maker_stays_known() {
+    for (way, copy) in WAYS_TO_COPY {
+        let checkout = Checkout::new();
+        checkout.github_has(&[checkout.merges(1, 20)]);
+        let made = checkout.edits(("a1", hours(21)), "change-1", 100);
+        checkout.has_a_session("made-it", std::slice::from_ref(&made));
+        checkout.has_a_session("types-nothing", &[copy(&made)]);
+        let shown = checkout.shown(&[]);
+        assert_eq!(sessions_of(&shown, 1), ["made-it"], "{way}");
+        assert_eq!(shown["spent"]["sessions"], 1, "{way}");
+        assert_eq!(shown["per_merged_change"]["sessions"], 1.0, "{way}");
+        assert_eq!(shown["per_merged_change"]["bound"], "exact", "{way}");
+    }
+}
+
+#[test]
+fn a_change_made_by_a_codex_session_that_tells_of_no_tokens_has_a_known_maker() {
     let checkout = Checkout::new();
     checkout.github_has(&[checkout.merges(1, 20)]);
-    let made = checkout.edits(("a1", hours(21)), "change-1", 100);
-    checkout.has_a_session("made-it", std::slice::from_ref(&made));
-    checkout.has_a_session("fork", &[made, checkout.reads(("b1", hours(20)), 7)]);
+    let file = checkout.root().join("worked-on.txt").display().to_string();
+    let lines = [
+        json!({"timestamp": checkout.ago(21), "type": "session_meta", "payload": {
+            "id": "of-codex", "session_id": "of-codex", "cwd": checkout.root(), "source": "cli",
+            "git": {"branch": "change-1"},
+        }}),
+        json!({"timestamp": checkout.ago(21), "type": "event_msg", "payload": {
+            "type": "item_completed", "item": {
+                "type": "FileChange", "id": "c1", "status": "completed",
+                "changes": {file: {"type": "update"}},
+            },
+        }}),
+    ];
+    let folder = checkout.at("codex/sessions");
+    std::fs::create_dir_all(&folder).unwrap();
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(folder.join("of-codex.jsonl"), text).unwrap();
     let shown = checkout.shown(&[]);
-    assert_eq!(shown["spent"]["input_tokens"], 107);
+    assert_eq!(sessions_of(&shown, 1), ["of-codex"]);
+    assert_eq!(shown["per_merged_change"]["bound"], "at_least");
+}
+
+#[test]
+fn a_session_known_only_from_a_folder_not_read_now_makes_the_figure_at_least() {
+    let checkout = Checkout::new();
+    checkout.github_has(&[checkout.merges(1, 20)]);
+    let folder = checkout.projects();
+    let elsewhere = checkout.at("elsewhere");
+    checkout.has_a_session("elsewhere", &[checkout.reads(("a1", hours(5)), 50)]);
+    checkout.has_a_session("long-ago", &[checkout.reads(("b1", hours(300)), 50)]);
+    std::fs::rename(&folder, &elsewhere).unwrap();
+    let edits = checkout.edits(("c1", hours(21)), "change-1", 100);
+    checkout.has_a_session("made-it", &[edits]);
+    let bound = |shown: &Value| {
+        let bound = shown["per_merged_change"]["bound"].as_str().unwrap();
+        (
+            shown["sessions_not_read"].as_u64().unwrap(),
+            bound.to_owned(),
+        )
+    };
+    let exact = (0, String::from("exact"));
+    assert_eq!(bound(&checkout.shown(&[])), exact);
+    let elsewhere = elsewhere.display().to_string();
+    let listing = ["list", "--since", "30d", "--transcripts", &elsewhere];
+    drop(succeeds(checkout.asks("facts", &listing)));
+    let at_least = (1, String::from("at_least"));
+    assert_eq!(bound(&checkout.shown(&[])), at_least);
+    let human = checkout.human(&[]);
+    assert!(human.contains("a folder not read here"), "{human}");
+    let read = checkout.shown(&["--transcripts", &elsewhere]);
+    assert_eq!(bound(&read), exact);
+    assert_eq!(read["spent"]["input_tokens"], 150);
 }
 
 #[test]
