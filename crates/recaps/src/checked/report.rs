@@ -13,6 +13,7 @@ pub enum WhyUnknown {
     OnlyInTheLog,
     LinesNotRead,
     MayHaveEdited,
+    NoEditSettled,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +83,9 @@ impl WhyUnknown {
             WhyUnknown::LinesNotRead => "lines of its transcript could not be read",
             WhyUnknown::MayHaveEdited => {
                 "after its last check, or without one, it may have written a file that its transcript does not settle"
+            }
+            WhyUnknown::NoEditSettled => {
+                "a check began after all it may have edited, but its transcript does not settle that any edit was made"
             }
         }
     }

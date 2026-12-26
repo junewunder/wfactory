@@ -284,8 +284,19 @@ impl Now {
 
 impl FilesWritten {
     fn add(&mut self, more: FilesWritten) {
-        self.named.extend(more.named);
-        self.only_removed.extend(more.only_removed);
+        let is_written =
+            |path: &PathBuf| more.named.contains(path) && !more.only_removed.contains(path);
+        self.only_removed.retain(|gone| !is_written(gone));
+        for gone in more.only_removed {
+            if !self.named.contains(&gone) {
+                self.only_removed.push(gone);
+            }
+        }
+        for path in more.named {
+            if !self.named.contains(&path) {
+                self.named.push(path);
+            }
+        }
         self.something_not_named |= more.something_not_named;
     }
 }
@@ -299,9 +310,21 @@ impl WrittenAround {
         }
     }
 
-    fn comes_to_the_one_again(&mut self) {
-        let after = std::mem::take(&mut self.after);
-        self.before.add(after);
+    fn moves_on(
+        &mut self,
+        now: &mut Now,
+        then: Now,
+        (here, in_a_container): (&mut Writes<'_>, &mut Writes<'_>),
+    ) {
+        if then == *now {
+            return;
+        }
+        self.add(*now, written_so_far(here, in_a_container));
+        if then == Now::InItsPipeline {
+            let after = std::mem::take(&mut self.after);
+            self.before.add(after);
+        }
+        *now = then;
     }
 }
 
@@ -329,17 +352,18 @@ fn written_in_order(
     let mut now = Now::Before;
     let mut passed_on = None;
     for (nth, found) in found.iter().enumerate() {
+        while let Some(opened) =
+            opened.next_if(|opened| opened.by_no_command && opened.before_the_command <= nth)
+        {
+            let then = now.then(false, false);
+            around.moves_on(&mut now, then, (&mut here, &mut in_a_container));
+            open(opened, &mut here, &mut in_a_container);
+        }
         let then = now.then(
             is_the_one(&found.ran_in.ran),
             matches!(found.input, Input::FromAPipe),
         );
-        if then != now {
-            around.add(now, written_so_far(&mut here, &mut in_a_container));
-            if then == Now::InItsPipeline {
-                around.comes_to_the_one_again();
-            }
-            now = then;
-        }
+        around.moves_on(&mut now, then, (&mut here, &mut in_a_container));
         while let Some(opened) = opened.next_if(|opened| opened.before_the_command <= nth) {
             open(opened, &mut here, &mut in_a_container);
         }
@@ -358,8 +382,8 @@ fn written_in_order(
         }
     }
     if opened.peek().is_some() {
-        around.add(now, written_so_far(&mut here, &mut in_a_container));
-        now = now.then(false, false);
+        let then = now.then(false, false);
+        around.moves_on(&mut now, then, (&mut here, &mut in_a_container));
     }
     for opened in opened {
         open(opened, &mut here, &mut in_a_container);

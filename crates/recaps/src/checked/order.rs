@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use facts::NamedChecks;
+use facts::{NamedChecks, Outcome};
 use jiff::Timestamp;
 use serde::Serialize;
 use wf::report::shell::{FilesWritten, files_written_around};
@@ -140,6 +140,16 @@ fn last_of<'e>(edits: impl Iterator<Item = &'e Edit>) -> Option<&'e Edit> {
     edits.max_by_key(|edit| (edit.at, edit.after_the_check_of_its_command))
 }
 
+fn did_all_it_names(command: &str, folder: &Path, exit: Option<i32>, named: &NamedChecks) -> bool {
+    let only_its_check_failed = || {
+        let checks = named.run_by(command, Some(folder));
+        checks
+            .iter()
+            .any(|check| check.outcome(exit) == Outcome::Failed)
+    };
+    exit == Some(0) || only_its_check_failed()
+}
+
 pub fn of(
     evidence: &Evidence,
     named: &NamedChecks,
@@ -163,25 +173,36 @@ pub fn of(
         });
     }
     may_be_edits.retain(|edit| !edit.parts.is_empty());
+    let mut may_have_written_what_it_does_not_name: Vec<Edit> = Vec::new();
     for used in &evidence.used {
         let Used::ByACommand {
             at,
             command,
             folder,
+            exit,
         } = used
         else {
             continue;
         };
         let written = files_written_around(command, folder, |ran| named.name(ran));
+        let is_settled = did_all_it_names(command, folder, *exit, named);
         let mut add = |files: &FilesWritten, after_the_check_of_its_command: bool| {
             let edit = |parts| Edit {
                 at: *at,
                 after_the_check_of_its_command,
                 parts,
             };
-            edits.push(edit(checkouts.parts_of(&files.named)));
+            let parts = checkouts.parts_of(&files.named);
+            if !parts.is_empty() {
+                let which = if is_settled {
+                    &mut edits
+                } else {
+                    &mut may_be_edits
+                };
+                which.push(edit(parts));
+            }
             if files.something_not_named {
-                may_be_edits.push(edit(BTreeSet::new()));
+                may_have_written_what_it_does_not_name.push(edit(BTreeSet::new()));
             }
         };
         add(&written.before, false);
@@ -197,10 +218,17 @@ pub fn of(
         .filter(|run| !run.name.starts_with(A_JOB))
         .map(Check::of)
         .collect();
-    let may_be_unchecked = last_of(may_be_edits.iter())
-        .is_some_and(|edit| after(edit, &checks) == AfterTheLastEdit::Unchecked);
+    let unsettled = may_be_edits
+        .iter()
+        .chain(&may_have_written_what_it_does_not_name);
+    let may_be_unchecked =
+        last_of(unsettled).is_some_and(|edit| after(edit, &checks) == AfterTheLastEdit::Unchecked);
     let Some(last) = last_of(edits.iter()) else {
-        return may_be_unchecked.then_some(Err(WhyUnknown::MayHaveEdited));
+        return if may_be_unchecked {
+            Some(Err(WhyUnknown::MayHaveEdited))
+        } else {
+            (!may_be_edits.is_empty()).then_some(Err(WhyUnknown::NoEditSettled))
+        };
     };
     let after_the_last_edit = after(last, &checks);
     if may_be_unchecked && after_the_last_edit != AfterTheLastEdit::Unchecked {

@@ -144,6 +144,7 @@ pub fn files_outside(evidence: &Evidence, around: &Around<'_>) -> Vec<Outside> {
                 at,
                 command,
                 folder,
+                ..
             } => {
                 for file in named_in_a_command(command, folder, around) {
                     if file.is_file() {

@@ -96,6 +96,7 @@ pub enum Used {
         at: Timestamp,
         command: String,
         folder: PathBuf,
+        exit: Option<i32>,
     },
 }
 
@@ -201,6 +202,15 @@ impl LeftRunning {
             what,
             ran_in: RanIn::TheSessionsFolder,
         }
+    }
+}
+
+impl Used {
+    fn that_ended_with(mut self, told: Option<i32>) -> Used {
+        if let Used::ByACommand { exit, .. } = &mut self {
+            *exit = told;
+        }
+        self
     }
 }
 
@@ -321,6 +331,7 @@ fn used_by(app: App, call: &Call, at: Timestamp, cwd: Option<&Path>) -> Option<U
             at,
             command: command.to_owned(),
             folder: folder.to_path_buf(),
+            exit: None,
         });
     }
     app.read_file(call).map(|file| Used::Read {
@@ -496,7 +507,6 @@ impl Reading<'_> {
         if answer.refused {
             return;
         }
-        self.found.used.extend(pending.used.take());
         if let Awaited::Shell(_) = &pending.awaited
             && let Some(task) = answer.left_running
         {
@@ -504,6 +514,9 @@ impl Reading<'_> {
             self.tasks.insert(task, Task { pending, ran_still });
             return;
         }
+        let used = pending.used.take();
+        let used = used.map(|used| used.that_ended_with(answer.exit));
+        self.found.used.extend(used);
         if let Some(may_change) = &mut pending.may_change {
             may_change.ended = (!left_an_agent_running(said)).then_some(at);
             may_change.commits_told = commits_told_in(said);
@@ -705,6 +718,8 @@ impl Reading<'_> {
             may_change.ended = Some(at);
         }
         self.found.may_change.extend(pending.may_change);
+        let used = pending.used.map(|used| used.that_ended_with(exit));
+        self.found.used.extend(used);
         if let Awaited::Shell(ran) = pending.awaited {
             let ended = Between {
                 earliest: ran_still.min(at),

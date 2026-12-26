@@ -111,6 +111,7 @@ pub(super) struct Opened {
     pub(super) folder_is_in_doubt: bool,
     pub(super) is_only_sometimes: bool,
     pub(super) is_sure: bool,
+    pub(super) by_no_command: bool,
 }
 
 struct Opening {
@@ -514,6 +515,7 @@ impl<'s> Walk<'s> {
             return;
         }
         let read = scope.read(simple);
+        let by_no_command = read.ran.is_none() && stand.closes_what_opened_at.is_none();
         let text = match (read.ran, read.input) {
             (Some(ran), Input::Text(text)) if through::only_passes_its_input_on(&ran) => Some(text),
             _ => None,
@@ -533,6 +535,7 @@ impl<'s> Walk<'s> {
             folder_is_in_doubt: scope.folder_is_in_doubt,
             is_only_sometimes: stand.is_only_sometimes,
             is_sure: sure.is_sure_of(simple),
+            by_no_command,
         });
     }
 

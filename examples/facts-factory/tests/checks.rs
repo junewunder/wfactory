@@ -11,6 +11,7 @@ const TWO: &str = "0a1b2c3d-0000-4000-8000-000000000002";
 const THREE: &str = "0a1b2c3d-0000-4000-8000-000000000003";
 const PROMPT: &str = "add a private greeting";
 const GATE: &str = "make gate";
+const SED: &str = "sed -i s/a/b/ src/a.rs";
 const PASSED: &str = "the check gate passed. It ran 5s.";
 const FAILED: &str = "the check gate failed: exit 1. It ran 5s.";
 const RUNNING: &str = "the check gate is still running: it started at 2026-01-01T00:00:00Z";
@@ -254,6 +255,7 @@ fn an_edit_and_a_check_of_one_command_or_one_reply_keep_their_order() {
         ("sed -i s/a/b/ src/a.rs && make gate", "passed"),
         ("make gate && sed -i s/a/b/ src/a.rs", "unchecked"),
         ("touch src/a.rs && make gate > gate.log", "passed"),
+        ("> src/a.rs; make gate", "passed"),
         (
             "touch src/a.rs; make gate 2>&1 | tee gate.log",
             "result_unknown",
@@ -262,6 +264,8 @@ fn an_edit_and_a_check_of_one_command_or_one_reply_keep_their_order() {
         let session = Session::new().shell(command, 0);
         assert_eq!(world.after_the_last_edit(session), after, "{command}");
     }
+    let only_the_check_failed = Session::new().shell("touch src/a.rs; make gate", 2);
+    assert_eq!(world.after_the_last_edit(only_the_check_failed), "failed");
     let ran = json!({"stdout": "out", "interrupted": false});
     let at_once = Session::new()
         .asks("Edit", &json!({"file_path": "/w/src/a.rs"}))
@@ -332,6 +336,8 @@ fn a_file_outside_the_checkout_is_no_edit() {
 fn what_the_transcript_does_not_settle_is_unknown_and_never_unchecked() {
     let world = World::new();
     let checked = || Session::new().edits("/w/src/a.rs").shell(GATE, 0);
+    let sed = json!({ "command": SED });
+    let edit = json!({"file_path": "/w/src/a.rs"});
     let mut broken = Session::new().edits("/w/src/a.rs");
     broken.lines.push(String::from("{\"type\": \"assist"));
     for (about, session, why) in [
@@ -346,6 +352,60 @@ fn what_the_transcript_does_not_settle_is_unknown_and_never_unchecked() {
             checked().asks("Edit", &json!({"file_path": "/w/src/a.rs"})),
             "may_have_edited",
         ),
+        (
+            "a write from the shell with no answer",
+            Session::new().asks("Bash", &sed),
+            "may_have_edited",
+        ),
+        (
+            "a write from the shell with no answer after a pass",
+            checked().asks("Bash", &sed),
+            "may_have_edited",
+        ),
+        (
+            "a write still running in the background",
+            checked().in_the_background(SED),
+            "may_have_edited",
+        ),
+        (
+            "a write that failed in the background",
+            checked().in_the_background(SED).told_that_it_ended(1),
+            "may_have_edited",
+        ),
+        (
+            "a write that failed after a pass",
+            checked().shell(SED, 2),
+            "may_have_edited",
+        ),
+        (
+            "a write that a failed check kept from running",
+            Session::new()
+                .edits("/w/src/a.rs")
+                .shell("make gate && touch src/b.rs", 2),
+            "may_have_edited",
+        ),
+        (
+            "no results at all, and no check",
+            Session::new().asks("Edit", &edit),
+            "may_have_edited",
+        ),
+        (
+            "no results at all, and a check",
+            Session::new()
+                .asks("Edit", &edit)
+                .asks("Bash", &json!({ "command": GATE })),
+            "no_edit_settled",
+        ),
+        (
+            "an edit with no answer, then a pass",
+            Session::new().asks("Edit", &edit).shell(GATE, 0),
+            "no_edit_settled",
+        ),
+        (
+            "a write that failed, then a pass",
+            Session::new().shell(SED, 2).shell(GATE, 0),
+            "no_edit_settled",
+        ),
     ] {
         let report = world.report_of(session);
         assert_eq!(report["unknown"][0]["why"], why, "{about}: {report}");
@@ -354,6 +414,16 @@ fn what_the_transcript_does_not_settle_is_unknown_and_never_unchecked() {
         assert!(words.contains("Unknown whether"), "{about}: {words}");
         assert!(!words.contains("Stopped with"), "{about}: {words}");
     }
+    let failed_before_a_later_check = checked().shell(SED, 2).shell(GATE, 0);
+    assert_eq!(
+        world.after_the_last_edit(failed_before_a_later_check),
+        "passed"
+    );
+    let written_in_the_background = Session::new().in_the_background(SED).told_that_it_ended(0);
+    assert_eq!(
+        world.after_the_last_edit(written_in_the_background),
+        "unchecked"
+    );
     let settled_by_a_later_check = checked().shell("echo x > \"$SOMEWHERE\"", 0).shell(GATE, 0);
     assert_eq!(
         world.after_the_last_edit(settled_by_a_later_check),
