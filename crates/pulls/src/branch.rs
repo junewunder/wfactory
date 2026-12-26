@@ -259,7 +259,7 @@ fn numbers_of(found: &[Found]) -> String {
     numbers.join(", ")
 }
 
-fn branch_here(root: &Path) -> anyhow::Result<Option<String>> {
+pub fn branch_here(root: &Path) -> anyhow::Result<Option<String>> {
     git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
 }
 

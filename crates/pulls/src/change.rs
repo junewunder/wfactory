@@ -1,7 +1,7 @@
 mod commits;
 mod files;
 mod landed;
-mod local;
+pub mod local;
 pub mod moved_on;
 
 use std::path::PathBuf;
@@ -59,6 +59,16 @@ pub struct AddedCommit {
 }
 
 impl AddedCommit {
+    pub(crate) fn listed(id_and_subject: &str) -> AddedCommit {
+        let (id, subject) = id_and_subject
+            .split_once(' ')
+            .unwrap_or((id_and_subject, ""));
+        AddedCommit {
+            id: id.to_owned(),
+            subject: one_line(subject),
+        }
+    }
+
     pub fn human(&self) -> String {
         format!("commit {} \"{}\"", short(&self.id), one_line(&self.subject))
     }
@@ -98,6 +108,7 @@ pub struct ChangeCheck {
 
 pub trait OwnChecks: 'static {
     const CHECKS: &'static [ChangeCheck];
+    const TOUCHES_EVERYTHING: &'static [&'static str] = &[];
 }
 
 pub struct NoneOfItsOwn;
@@ -133,11 +144,11 @@ impl Found {
     }
 }
 
-fn short(commit: &str) -> &str {
+pub fn short(commit: &str) -> &str {
     commit.get(..SHORT_COMMIT).unwrap_or(commit)
 }
 
-fn counted(count: usize, one: &str) -> String {
+pub fn counted(count: usize, one: &str) -> String {
     match count {
         1 => format!("1 {one}"),
         many => format!("{many} {one}s"),

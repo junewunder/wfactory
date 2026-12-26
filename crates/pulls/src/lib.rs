@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod behind;
 mod body;
 mod branch;
 mod brought_in;
@@ -20,6 +21,7 @@ mod verb;
 mod verbs;
 mod waiting;
 
+pub use crate::behind::{Behind, MergeTheBase, Touched};
 pub use crate::body::{CHECKED_ENDS, CHECKED_STARTS};
 pub use crate::brought_in::{BaseTold, MergedBy};
 pub use crate::change::moved_on::{Files, MovedOn, OfDescription};
@@ -49,6 +51,7 @@ pub use crate::verb::{
 };
 pub use crate::verbs::answer::{Answered, NotAsked};
 pub use crate::verbs::base::{base_undone, bring_in_base};
+pub use crate::verbs::behind::behind;
 pub use crate::verbs::change::change;
 pub use crate::verbs::done::{done, every_merged};
 pub use crate::verbs::issue::issue;

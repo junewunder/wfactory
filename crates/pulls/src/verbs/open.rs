@@ -10,7 +10,7 @@ use crate::verbs::title_property;
 
 pub const TITLE: &str = "For open: the title, in the form this repository's titles have. A call without a title and sections renews only the part on what was checked, for the newest commit of the pull request that is open";
 const SECTIONS: &str = "For open: one text for each section of the repository's description template, or without a template for What changed, Why and How to try it. A call that leaves some out changes nothing and names them. Say nothing here of which checks passed: wf adds that from its record";
-const BASE: &str = "The branch a pull request would merge into. Without it, the default branch, or for open the one an open pull request already has";
+pub const BASE: &str = "The branch a pull request would merge into. Without it, the default branch, or for open and behind the one an open pull request already has";
 const TEMPLATE: &str =
     "For open: the path of the template to fill, where the repository has several";
 const CLOSES: &str = "For open: the number of the issue that merging it closes. In a later call another number takes the place of the one wf wrote, and without a number that one stays";

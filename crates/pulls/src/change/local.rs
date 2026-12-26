@@ -5,7 +5,6 @@ use lane::{DEFAULT_GIT_LIMIT, Git};
 
 use crate::branch::git as answer_of_git;
 use crate::change::{AddedCommit, Branch, ChangedFile, HowChanged};
-use crate::text::one_line;
 
 const HEADS: &str = "refs/heads/";
 const USUAL_REMOTES: [&str; 2] = ["upstream", "origin"];
@@ -150,9 +149,17 @@ pub fn between(git: &Git<'_>, root: &Path, from: &str, to: &str) -> anyhow::Resu
 
 impl Local {
     pub fn against(root: &Path, base: Option<&str>) -> anyhow::Result<(Local, Option<String>)> {
+        Local::against_remote(root, &remote_of(root)?, base)
+    }
+
+    pub fn against_remote(
+        root: &Path,
+        remote: &str,
+        base: Option<&str>,
+    ) -> anyhow::Result<(Local, Option<String>)> {
         let git = Git::limited_to(DEFAULT_GIT_LIMIT);
         let root = PathBuf::from(git.run(root, &["rev-parse", "--show-toplevel"])?);
-        let remote = remote_of(&root)?;
+        let remote = remote.to_owned();
         let known = default_branch_of(&root, &remote)?;
         let fetched = match base.or(known.as_deref()) {
             Some(branch) => {
@@ -268,16 +275,7 @@ impl Local {
             &self.head,
             &without_the_base,
         ])?;
-        let commits = listed
-            .lines()
-            .map(|line| {
-                let (id, subject) = line.split_once(' ').unwrap_or((line, ""));
-                AddedCommit {
-                    id: id.to_owned(),
-                    subject: one_line(subject),
-                }
-            })
-            .collect();
+        let commits = listed.lines().map(AddedCommit::listed).collect();
         Ok(Branch {
             root: self.root.clone(),
             base: self.base.clone(),
