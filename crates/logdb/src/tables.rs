@@ -234,6 +234,11 @@ const STATE: &[Line] = &[
         columns: "id branch lander alone unit candidate asked_at:ms",
     },
     Line {
+        name: "brought",
+        row: "the commits a session brought from its own branch when it took one attempt of a unit",
+        columns: "unit attempt head base at:ms",
+    },
+    Line {
         name: "budget_output_read",
         row: "one job whose output was read for test files over budget",
         columns: "job at:ms",

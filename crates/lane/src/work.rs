@@ -1055,6 +1055,7 @@ fn take_next(
         repo: &setup.repo,
         git_limit: setup.settings.git_limit,
         gh: &gh,
+        brings: None,
         only_key: None,
         passed_over: Some((&mut setup.watched.passed_over, setup.clock)),
         listed: Listed::default(),

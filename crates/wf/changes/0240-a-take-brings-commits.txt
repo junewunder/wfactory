@@ -1,0 +1,2 @@
+What changed: The tool take has a new argument, bring_commits. With it, the commits a session already made on its checkout's branch become the start of the unit's branch, merged with any earlier work of the unit, and the prompt names them. Nothing is taken when the checkout has uncommitted changes, when a commit is on the local default branch and not on the remote, or when the commits conflict with the unit's earlier work.
+What to do: Nothing. Without the argument take does what it did. If you match on tracker::NotTaken, add its new variant GoesOnInItsTree.

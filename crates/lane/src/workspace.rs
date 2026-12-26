@@ -11,7 +11,7 @@ use crate::{
     Cx, Error, Fence, Prepare, PrepareTree, Stop, TREES_LOCK, WORK_DIR, base_tree, kept_dir,
     landing_tree, unit_branch, work_tree,
 };
-use tracker::{Cause, UnitId};
+use tracker::UnitId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -68,6 +68,8 @@ struct WorkspaceInput<'a> {
     from_candidate: Option<FromCandidate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     starts_from: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brings: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -99,9 +101,7 @@ impl Cx<'_> {
         let owner_may_have_cleaned = previous
             .as_ref()
             .map(|candidate| {
-                let (sql, cause) = (self.store.sql()?, Cause::brings_back());
-                tracker::was_stuck_for_since(sql, self.unit.id, candidate.attempt, &cause)
-                    .map_err(Error::from)
+                crate::brought::owner_may_have_cleaned(self.store.sql()?, self.unit.id, candidate)
             })
             .transpose()?
             .unwrap_or(false);
@@ -114,25 +114,45 @@ impl Cx<'_> {
             .as_ref()
             .map(|candidate| candidate.commit.clone());
         let starts_from = self.unit.starts_from.clone();
+        let brings = self.brings()?;
         let input = WorkspaceInput {
             remote: &repo.remote,
             branch: &repo.branch,
             from_candidate,
             starts_from: starts_from.as_deref(),
+            brings: brings.as_deref(),
         };
         let recorded = self.step(WORKSPACE_STEP, &input, |cx, in_flight| {
             let kept = owner_may_have_cleaned && cx.has_its_branch()?;
             let start = start.as_deref().filter(|_| !kept);
-            let workspace = cx.make_workspace(in_flight.resuming, start, starts_from.as_deref())?;
+            let workspace = cx.make_workspace(
+                in_flight.resuming,
+                start,
+                starts_from.as_deref(),
+                brings.as_deref(),
+            )?;
             cx.prepare(&workspace)?;
             Ok(workspace)
         })?;
         self.own_tree(recorded)
     }
 
+    fn brings(&self) -> Result<Option<String>, Stop> {
+        let conn = self.store.sql()?;
+        let brought = crate::brought::not_yet_in_a_work_tree(conn, self.unit.id, self.attempt)?;
+        Ok(brought.map(|brought| brought.head))
+    }
+
     pub fn workspace_at_tip(&mut self) -> Result<Workspace, Stop> {
         self.refuse_in_a_landing(TIP_STEP)?;
         self.refuse_mixed_trees(TIP_STEP, WORKSPACE_STEP)?;
+        if let Some(head) = self.brings()? {
+            return Err(Error::BroughtToNoBranch {
+                unit: self.unit.id,
+                head,
+            }
+            .into());
+        }
         let repo = self.repo;
         let input = TipInput {
             remote: &repo.remote,
@@ -352,7 +372,7 @@ impl Cx<'_> {
         Ok(())
     }
 
-    fn present(&self, git: &Git, commit: &str) -> Result<(), Error> {
+    pub(crate) fn present(&self, git: &Git, commit: &str) -> Result<(), Error> {
         let present = git
             .ran(
                 &self.repo.root,
@@ -413,18 +433,8 @@ impl Cx<'_> {
             self.kept_branch_title(branch, base, [start, kept])?,
             self.attempt
         );
-        let mut args: Vec<&str> = crate::git::AUTHOR.to_vec();
-        args.extend([
-            "commit-tree",
-            &tree,
-            "-p",
-            start,
-            "-p",
-            kept,
-            "-m",
-            &message,
-        ]);
-        let commit = git.run(root, &args)?;
+        let parents = [start.to_owned(), kept.to_owned()];
+        let commit = crate::brought::commit_of(git, root, &tree, &parents, &message)?;
         tracing::info!(
             name: "workspace.work_kept",
             unit = self.unit.id.0,
@@ -449,6 +459,7 @@ impl Cx<'_> {
         resuming: bool,
         start: Option<&str>,
         starts_from: Option<&str>,
+        brings: Option<&str>,
     ) -> Result<Workspace, Error> {
         let git = self.git();
         let root = &self.repo.root;
@@ -531,10 +542,16 @@ impl Cx<'_> {
                         git.run(root, &["branch", &branch, commit])?;
                     }
                     None => {
-                        git.run(root, &["branch", &branch, &upstream])?;
+                        if let Some(commit) = brings {
+                            self.present(&git, commit)?;
+                        }
+                        git.run(root, &["branch", &branch, brings.unwrap_or(&upstream)])?;
                     }
                 }
             }
+        }
+        if let Some(head) = brings {
+            self.bring_in(&git, &branch, &base, head)?;
         }
         if path.exists() {
             std::fs::remove_dir_all(&path).map_err(|source| Error::Io {

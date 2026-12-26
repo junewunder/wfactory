@@ -7,8 +7,8 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use store::Store;
 use tracker::{
-    Claim, HeldByLevel, KeptPriority, LabelFilter, Outside, ParkedIssue, QueueCap, Tracker, Unit,
-    Wait,
+    Brought, Claim, HeldByLevel, KeptPriority, LabelFilter, Outside, ParkedIssue, QueueCap,
+    Tracker, Unit, Wait,
 };
 
 use crate::fence::Site;
@@ -232,6 +232,7 @@ pub struct Take<'a> {
     pub(crate) git_limit: Duration,
     pub(crate) gh: &'a Gh,
     pub(crate) only_key: Option<&'a str>,
+    pub(crate) brings: Option<&'a Brought>,
     pub(crate) passed_over: Option<(&'a mut PassedOver, &'a dyn crate::Clock)>,
     pub(crate) listed: Listed,
     pub(crate) passed_on_github: PassedOnGithub,
@@ -355,6 +356,7 @@ impl<'a> Take<'a> {
             .with_too_long(self.too_long.clone())
             .with_only_units(self.among)
             .with_parked_issues(by_key)
+            .bringing(self.brings.cloned())
             .working_on(self.works_on.clone())
             .with_held_by_level(&self.held_by_level)
     }
@@ -476,6 +478,15 @@ pub fn take_by_key(
     kinds: &[LaneKind],
     by_key: &ByKey<'_>,
 ) -> Result<Took, TakeFailed> {
+    take_by_key_bringing(store, kinds, by_key, None)
+}
+
+pub fn take_by_key_bringing(
+    store: &mut Store,
+    kinds: &[LaneKind],
+    by_key: &ByKey<'_>,
+    brings: Option<&Brought>,
+) -> Result<Took, TakeFailed> {
     let _restore = RestoreTake(TAKING_BY_KEY.replace(true));
     let labels = LabelFilter::default();
     let mut nothing = Wait::Empty;
@@ -497,6 +508,7 @@ pub fn take_by_key(
             git_limit: by_key.git_limit,
             gh: by_key.gh,
             only_key: Some(by_key.key),
+            brings,
             passed_over: None,
             listed: Listed::default(),
             passed_on_github: PassedOnGithub::default(),

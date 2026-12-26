@@ -16,6 +16,7 @@ mod began;
 mod being_checked;
 mod blame;
 mod brings_back;
+mod brought;
 mod build;
 mod cache_entry;
 mod call_refused;
@@ -254,6 +255,9 @@ pub use crate::being_checked::{
     STACK_LANDER_RUNS_REFS, stack_lander_runs,
 };
 pub use crate::brings_back::{LET_THROUGH_REFS, OWN_WORK_DIR};
+pub use crate::brought::{
+    BROUGHT_REFS, NotBrought, commits_to_bring, let_go_of_brought, refuse_what_the_unit_cannot_take,
+};
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
     PLACE_STEP, Placed, TREE_REMADE, step_writing, waits_for_builder,
@@ -546,7 +550,9 @@ pub use crate::t3::{
     NotCopied, T3_CLAUDE_DRIVER, T3_HOME_VAR, T3_SESSIONS_TABLE, T3_STORE, ThreadSession,
     sessions_of_threads, thread_calls, threads_attached_to,
 };
-pub use crate::take::{ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took, take_by_key};
+pub use crate::take::{
+    ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took, take_by_key, take_by_key_bringing,
+};
 pub use crate::taken_by::{
     CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, CODEX_APP, CODEX_HOLDER_PREFIX, CODEX_THREAD_VAR,
     DEFAULT_OWNER_LEASE, Handing, Handover, LAUNCHED_BY_VAR, OWNERS_FOOTER, OutOfReach, Prompted,

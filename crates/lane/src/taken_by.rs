@@ -364,7 +364,8 @@ impl Cx<'_> {
         ask: &Ask,
         in_flight: crate::journal::InFlight,
     ) -> Result<SessionRecord, Stop> {
-        let prompt = prompt_for_owners_session(&ask.asked(), ask, &workspace.path, &taken.checkout);
+        let asked = format!("{}{}", ask.asked(), self.told_of_brought_commits()?);
+        let prompt = prompt_for_owners_session(&asked, ask, &workspace.path, &taken.checkout);
         let spans = &taken.handover.units_spans;
         spans.prompted(self.step_started_at(in_flight.effect)?);
         taken.handover.set(Handing::Prompt(Box::new(Prompted {

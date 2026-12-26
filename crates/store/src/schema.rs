@@ -2018,6 +2018,20 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "brought",
+        sql: "
+CREATE TABLE brought (
+  unit INTEGER NOT NULL REFERENCES unit(id),
+  attempt INTEGER NOT NULL CHECK (attempt > 0),
+  head TEXT NOT NULL CHECK (length(head) >= 40),
+  base TEXT NOT NULL CHECK (length(base) >= 40),
+  at INTEGER NOT NULL,
+  PRIMARY KEY (unit, attempt)
+) STRICT, WITHOUT ROWID;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

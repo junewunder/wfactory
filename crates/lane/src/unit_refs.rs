@@ -9,7 +9,7 @@ use crate::git::Git;
 use crate::lander::delete_ref;
 use crate::work::unit_of_ref;
 use crate::workspace::{TreesHeld, holders};
-use crate::{CANDIDATE_REFS, Error, PR_REFS, Repo, START_REFS, Setup, UNDO_REFS};
+use crate::{BROUGHT_REFS, CANDIDATE_REFS, Error, PR_REFS, Repo, START_REFS, Setup, UNDO_REFS};
 
 const HEAD: &str = "HEAD";
 const NAMES_A_REF: &str = "ref: ";
@@ -119,19 +119,22 @@ pub(crate) fn delete_of_finished(
             START_REFS,
             UNDO_REFS,
             PR_REFS,
+            BROUGHT_REFS,
             &branches,
         ],
     )?;
     let owners = tracker::branch_owners(setup.store.sql()?)?;
     let undos = tracker::newest_undo_of_each(setup.store.sql()?)?;
+    let brought = tracker::unit_of_each_brought_head(setup.store.sql()?)?;
     let of_finished: Vec<(&str, &Finished)> = listed
         .lines()
         .filter_map(|name| {
             let owner = match name.strip_prefix("refs/heads/") {
                 Some(branch) => owners.get(branch).copied(),
-                None => match undone_of_ref(name) {
-                    Some(undone) => undos.get(&undone).copied(),
-                    None => unit_of_ref(name),
+                None => match (undone_of_ref(name), name.strip_prefix(BROUGHT_REFS)) {
+                    (Some(undone), _) => undos.get(&undone).copied(),
+                    (None, Some(head)) => brought.get(head).copied(),
+                    (None, None) => unit_of_ref(name),
                 },
             }?;
             Some((name, finished.iter().find(|found| found.unit == owner)?))

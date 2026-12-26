@@ -3069,3 +3069,118 @@ fn a_call_to_job_is_answered_while_an_owners_submit_waits_for_its_units_program(
     assert_eq!(ended["id"], submit, "{ended}");
     assert!(line.contains("landed"), "{line}");
 }
+
+fn commits_three_times(checkout: &Path) {
+    for name in ["one", "two", "three"] {
+        std::fs::write(checkout.join(format!("{name}.txt")), name).unwrap();
+        git(checkout, &["add", "-A"]);
+        git(checkout, &["commit", "-q", "-m", &format!("Add {name}")]);
+    }
+}
+
+fn state_of(checkout: &Path) -> [String; 4] {
+    [
+        git(checkout, &["rev-parse", "--symbolic-full-name", "HEAD"]),
+        git(checkout, &["rev-parse", "HEAD"]),
+        git(checkout, &["ls-files", "--stage"]),
+        git(checkout, &["status", "--porcelain"]),
+    ]
+}
+
+fn brings(id: i64) -> Value {
+    json!({"unit": id, "bring_commits": true, "wait_seconds": 60})
+}
+
+#[test]
+fn a_take_brings_the_commits_of_the_sessions_branch_names_them_and_leaves_the_checkout_as_it_was() {
+    let (factory, id) = Factory::with_notes_to_write();
+    let checkout = factory.session_checkout("session");
+    commits_three_times(&checkout);
+    let before = state_of(&checkout);
+    let mut mcp = mcp_in(&checkout, Some(SESSION));
+    let asked = mcp.answered("take", brings(id));
+    for title in ["Add one", "Add two", "Add three"] {
+        assert!(asked.contains(title), "{asked}");
+    }
+    let tree = work_tree_asked(&asked);
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), before[1]);
+    assert_eq!(state_of(&checkout), before);
+    let again = mcp.answered("take", brings(id));
+    assert!(again.contains("Add one"), "{again}");
+    assert_eq!(state_of(&checkout), before);
+}
+
+#[test]
+fn a_take_that_would_leave_uncommitted_changes_behind_names_them_and_takes_nothing() {
+    let (factory, id) = Factory::with_notes_to_write();
+    let checkout = factory.session_checkout("session");
+    commits_three_times(&checkout);
+    let before = Checkout::dirtied(&checkout);
+    let mut mcp = mcp_in(&checkout, Some(SESSION));
+    let (refused, text) = mcp.call("take", brings(id));
+    assert!(refused, "{text}");
+    for file in OWNERS_FILES {
+        assert!(text.contains(&format!("- {file}")), "{text}");
+    }
+    assert_eq!(factory.unit(id)["state"], "queued");
+    assert_eq!(factory.unit(id)["attempt"], 0);
+    assert_eq!(Checkout::of(&checkout), before);
+}
+
+#[test]
+fn a_take_refuses_to_bring_a_commit_that_only_the_local_default_branch_holds_and_names_it() {
+    let (factory, id) = Factory::with_notes_to_write();
+    let checkout = factory.session_checkout("session");
+    std::fs::write(factory.root.join("theirs.txt"), "not pushed").unwrap();
+    git(&factory.root, &["add", "theirs.txt"]);
+    git(&factory.root, &["commit", "-q", "-m", "Somebody's own"]);
+    git(&checkout, &["merge", "-q", "--ff-only", "main"]);
+    commits_three_times(&checkout);
+    let mut mcp = mcp_in(&checkout, Some(SESSION));
+    let (refused, text) = mcp.call("take", brings(id));
+    assert!(refused, "{text}");
+    assert!(
+        text.contains("Somebody's own") && !text.contains("Add one"),
+        "{text}"
+    );
+    assert_eq!(factory.unit(id)["attempt"], 0);
+    git(&factory.root, &["push", "-q", "origin", "main"]);
+    let asked = mcp.answered("take", brings(id));
+    assert!(
+        asked.contains("Add one") && !asked.contains("Somebody's own"),
+        "{asked}"
+    );
+}
+
+#[test]
+fn a_take_whose_commits_conflict_with_the_units_earlier_work_leaves_the_unit_as_it_was() {
+    let (factory, id) = Factory::with_notes_to_write();
+    let checkout = factory.session_checkout("session");
+    let mut mcp = mcp_in(&checkout, Some(SESSION));
+    let asked = mcp.answered("take", json!({"unit": id, "wait_seconds": 60}));
+    commit_notes(&work_tree_asked(&asked), "begun\n");
+    mcp.answered(
+        "submit",
+        json!({"outcome": "hands_back", "report": "later", "wait_seconds": 60}),
+    );
+    commit_notes(&checkout, "otherwise\n");
+    let unit = factory.unit(id);
+    let refs = git(&factory.root, &["for-each-ref"]);
+    let (refused, text) = mcp.call("take", brings(id));
+    assert!(refused, "{text}");
+    assert!(
+        text.contains(&format!("the earlier work of unit {id}")) && text.contains("- notes.txt"),
+        "{text}"
+    );
+    assert_eq!(factory.unit(id), unit);
+    assert_eq!(git(&factory.root, &["for-each-ref"]), refs);
+
+    git(&checkout, &["reset", "-q", "--hard", "HEAD~1"]);
+    commits_three_times(&checkout);
+    let tree = work_tree_asked(&mcp.answered("take", brings(id)));
+    assert_eq!(
+        std::fs::read_to_string(tree.join("notes.txt")).unwrap(),
+        "begun\n"
+    );
+    assert!(tree.join("three.txt").exists());
+}

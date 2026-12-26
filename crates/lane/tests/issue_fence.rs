@@ -5687,3 +5687,85 @@ fn a_session_does_not_start_an_issue_a_lane_holds() {
     assert!(refused.contains("owner-session"), "{refused}");
     assert_eq!(support::git(&person.root, &["rev-parse", "HEAD"]), was);
 }
+
+fn session_with_commits(harness: &Harness, machine: &Machine, file: &str) -> tracker::Brought {
+    let tree = session_tree(harness, "session", Some("t3/thread"));
+    for text in ["one", "two", "three"] {
+        std::fs::write(tree.join(file), text).unwrap();
+        support::git(&tree, &["add", "-A"]);
+        support::git(&tree, &["commit", "-q", "-m", text]);
+    }
+    lane::commits_to_bring(&machine.repo(), &tree, DEFAULT_GIT_LIMIT).unwrap()
+}
+
+fn takes_bringing(
+    harness: &Harness,
+    machine: &Machine,
+    gh: &Gh,
+    brought: &tracker::Brought,
+) -> Result<Option<Claim>, TakeFailed> {
+    let repo = machine.repo();
+    lane::take_by_key_bringing(
+        &mut machine.store(),
+        &[issue_kind(gh, &[12])],
+        &ByKey {
+            key: &key(12),
+            holder: "owner-session",
+            ttl: TTL,
+            now: harness.clock.now(),
+            max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+            repo: &repo,
+            git_limit: DEFAULT_GIT_LIMIT,
+            gh,
+            held_by_level: &tracker::HeldByLevel::default(),
+        },
+        Some(brought),
+    )
+    .map(claimed)
+}
+
+#[test]
+fn commits_brought_to_an_issue_join_its_claim_on_the_units_branch_and_reach_no_remote_by_it() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let brought = session_with_commits(&harness, &machine, "notes.txt");
+    let claim = takes_bringing(&harness, &machine, &fake.gh(), &brought)
+        .unwrap()
+        .unwrap();
+    let mut store = machine.store();
+    let fence = tracker::fence_of(store.sql().unwrap(), claim.unit.id)
+        .unwrap()
+        .unwrap();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = fake.gh();
+    let made = Cx::new(&mut setup, &claim).workspace().unwrap();
+    for holds in [&brought.head, &fence.claim] {
+        support::git(&made.path, &["merge-base", "--is-ancestor", holds, "HEAD"]);
+    }
+    assert_eq!(
+        remote_tip(&harness, &issue_branch(12)),
+        Some(fence.claim),
+        "work no gate has judged stays off the remote"
+    );
+}
+
+#[test]
+fn commits_that_conflict_with_the_base_of_a_new_issues_branch_are_refused_and_no_unit_is_made() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let tree_is_older_than = "landed meanwhile";
+    session_tree(&harness, "older", Some("t3/older"));
+    support::push_elsewhere(&harness.origin, "notes.txt", tree_is_older_than);
+    let brought = session_with_commits(&harness, &machine, "notes.txt");
+    let said = takes_bringing(&harness, &machine, &fake.gh(), &brought)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        said.contains("conflict with") && said.contains("- notes.txt"),
+        "{said}"
+    );
+    assert!(machine.unit_under(12).is_none());
+    assert_eq!(remote_tip(&harness, &issue_branch(12)), None);
+}

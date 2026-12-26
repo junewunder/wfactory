@@ -10,6 +10,7 @@ mod before_attempt;
 mod blocked;
 mod branch_turns;
 mod branches;
+mod brought;
 mod carried;
 mod check_by_eye;
 mod checks;
@@ -127,6 +128,7 @@ pub use crate::branches::{
     BRANCH_PREFIX, KEY_CLASHING_WITH_STORE_UNITS, STORE_UNIT_WORD, branch_from_key,
     branch_in_store, branch_of, branch_owners, branch_tag,
 };
+pub use crate::brought::{Brought, brought_at, unit_of_each_brought_head};
 pub use crate::carried::{
     CarriedUnit, LANDING_PUSH_STEP, Settles, becomes, bring_back_seats, carried_unit,
     last_pull_request, live_job_tags, log_moved_back, recorded_pull_requests, settle_carried,
@@ -310,6 +312,7 @@ pub struct Tracker<'store> {
     works_on: Option<os::Build>,
     takes_parked_issues: bool,
     held_by_level: HeldByLevel,
+    brings: Option<Brought>,
     acting: Acting,
 }
 
@@ -343,6 +346,7 @@ impl<'store> Tracker<'store> {
             works_on: None,
             takes_parked_issues: false,
             held_by_level: HeldByLevel::default(),
+            brings: None,
             acting: Acting::default(),
         }
     }

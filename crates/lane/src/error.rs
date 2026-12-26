@@ -283,6 +283,19 @@ pub enum Error {
     )]
     MeasuresAwayFromItsBranch { branch: String },
     #[error(
+        "the commits up to {head}, which a session brought into unit {unit}, conflict with {branch} in {files}: merge that commit into {branch}, then take the unit again"
+    )]
+    BroughtConflicts {
+        unit: tracker::UnitId,
+        head: String,
+        branch: String,
+        files: String,
+    },
+    #[error(
+        "a session brought commits up to {head} into unit {unit}, but its program works in cx.workspace_at_tip, which is on no branch and would leave them out: hand the unit back, take it without bring_commits and merge that commit in its work tree"
+    )]
+    BroughtToNoBranch { unit: tracker::UnitId, head: String },
+    #[error(
         "unit {unit} works on {branch} in a work tree of its own, and the owner's checkout {} is on {branch}, which wf never switches it off: switch that checkout to another branch or detach it (git -C {} switch --detach), then take the unit again",
         checkout.display(), checkout.display()
     )]
