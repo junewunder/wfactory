@@ -1248,6 +1248,7 @@ dependencies = [
  "anyhow",
  "clap",
  "issue-reading",
+ "jiff",
  "lane",
  "machines",
  "os",
@@ -1257,6 +1258,7 @@ dependencies = [
  "serde_json",
  "store",
  "tempfile",
+ "test-github",
  "tracing",
  "wf",
 ]

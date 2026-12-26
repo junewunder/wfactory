@@ -144,9 +144,9 @@ pub use lane::{
     PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Readiness, ReadyWhen, Rebase,
     RedAtBase, Refusal, RefusedTry, Remedy, ResolveFn, Resolver, ReviewAsk, Reviewed, Run,
     RunCheck, SHARED_SCOPE, Said, SaidOrDid, Scope, ScopeOf, Scopes, Script, SessionEntry,
-    SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter,
-    Take, TakeFailed, Took, ToolAnswer, ToolCall, ToolError, Transcript, Trusted, Try, Verdict,
-    Wait, WhatToLookAt, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
+    SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Starting, Stop,
+    Submitter, Take, TakeFailed, Took, ToolAnswer, ToolCall, ToolError, Transcript, Trusted, Try,
+    Verdict, Wait, WhatToLookAt, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
     as_one_list, fence_around, github_repository, issue_in_output, issue_key, parse_issue,
     sent_prompt_path, shell_join,
 };

@@ -157,6 +157,7 @@ pub(crate) fn serving<'a>(
         questions_take_defaults_after: None,
         unanswered: Unanswered::new(),
         prepare: None,
+        starting: lane::Starting::of(lane::Repo::new("/repo")),
         instructions_unheard: false,
         copies: lane::FilesCopies::new(),
         moves: None,

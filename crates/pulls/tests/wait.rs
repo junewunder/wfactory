@@ -7,7 +7,7 @@ use std::sync::Arc;
 use lane::Clock;
 use pulls::{Ended, Wait, Waited, What, waited};
 use serde_json::{Value, json};
-use wf::{Checkout, Gh, SignedDuration, Timestamp};
+use wf::{Checkout, Gh, SignedDuration, Starting, Timestamp};
 
 const SHOWN: &str = "PullRequestShown";
 const REQUIRED: &str = "RequiredChecks";
@@ -178,6 +178,7 @@ impl World {
                 root: self.root(),
                 gh: &self.gh,
                 state_dir: &self.root().join("state"),
+                starting: &Starting::of(lane::Repo::new(self.root())),
             },
             wait,
         )
@@ -492,6 +493,7 @@ fn the_tool_names_the_command_and_does_not_hold_a_session_with_a_wait() {
         root: world.root(),
         gh: &world.gh,
         state_dir: &world.root().join("state"),
+        starting: &Starting::of(lane::Repo::new(world.root())),
     };
     let refused = call(&checkout, &json!({"verb": "wait", "number": 7})).unwrap_err();
     assert!(refused.contains("one of: show, rules"), "{refused}");

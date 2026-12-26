@@ -329,6 +329,35 @@ impl Stacks {
         self.lander().a_lone_change_waits(Some(COMPANY))
     }
 
+    fn a_session_starts(&self, title: &str) -> (u64, String) {
+        let root = &self.harness.root;
+        let started = lane::WorkStart {
+            starting: &lane::Starting {
+                holder: Some(String::from("claude-session-a")),
+                ..lane::Starting::of(Repo::new(root))
+            },
+            root,
+            state_dir: &self.harness.state_dir,
+            gh: &self.gh.shared(),
+            on: lane::StartOn::Title(String::from(title)),
+            in_a_new_tree: false,
+        }
+        .begin()
+        .unwrap();
+        assert!(started.branch.starts_with("wf/"), "{started:?}");
+        (self.gh.on_branch(&started.branch)[0], started.branch)
+    }
+
+    fn round_beside_this_store(&self) -> StackRound {
+        let mut store = self.harness.store();
+        self.lander_that_waits()
+            .round_in_company(
+                &mut |gate: &ToGate<'_>| Ok::<_, lane::Error>(self.gate(gate)),
+                &mut |alone| lane::company_may_come(&mut store, alone, self.harness.clock.now()),
+            )
+            .unwrap()
+    }
+
     fn waits(&self, round: &StackRound) -> Option<u64> {
         let alone = round.waits_for_company.as_ref();
         let now = self.harness.clock.now();
@@ -391,6 +420,20 @@ fn a_lone_change_waits_for_nothing_unless_told_to_and_when_no_company_may_come()
         .unwrap();
     assert_eq!(landings(&round), [[second]]);
     assert_eq!(*asked.borrow(), [[second]]);
+}
+
+#[test]
+fn a_draft_a_session_started_is_no_company_and_an_unfinished_change_of_a_lane_elsewhere_is() {
+    let stacks = Stacks::new();
+    stacks.a_session_starts("Take days over it");
+    let first = stacks.finishes("first.txt");
+    let round = stacks.round_beside_this_store();
+    assert_eq!(stacks.waits(&round), None);
+    assert_eq!(landings(&round), [[first]]);
+    stacks.opens("wf/of-a-lane-elsewhere", "elsewhere.txt", "text");
+    let second = stacks.finishes("second.txt");
+    let round = stacks.round_beside_this_store();
+    assert_eq!(stacks.waits(&round), Some(second));
 }
 
 #[test]
@@ -3665,6 +3708,37 @@ fn what_no_stack_lander_may_land_is_refused_and_gets_no_status() {
     }
     assert_eq!(stacks.gh.called("api repos/{owner}/{repo}/statuses/"), 0);
     assert!(stacks.round().did_nothing());
+}
+
+#[test]
+fn work_a_session_started_is_handed_over_and_lands_though_its_branch_is_named_like_a_units() {
+    let stacks = Stacks::new();
+    let root = &stacks.harness.root;
+    let (number, branch) = stacks.a_session_starts("Say it in a chat");
+    std::fs::write(root.join("chat.txt"), "text").unwrap();
+    support::git(root, &["add", "chat.txt"]);
+    support::git(root, &["commit", "-q", "-m", "work"]);
+    support::git(root, &["push", "-q", "origin", &branch]);
+    assert!(stacks.hands_over(number).unwrap_err().contains("a draft"));
+    stacks.gh.run(&["pr", "ready", &number.to_string()]);
+    stacks.hands_over(number).unwrap();
+    assert_eq!(landings(&stacks.round()), [[number]]);
+    assert_eq!(stacks.landed_file("chat.txt"), "text");
+}
+
+#[test]
+fn a_note_for_the_repair_of_work_a_session_started_is_refused_and_nothing_is_sent_back() {
+    let stacks = Stacks::new();
+    let (number, _) = stacks.a_session_starts("Say it in a chat");
+    let repo = Repo::new(&stacks.harness.root);
+    let acting = tracker::Acting::default();
+    let gh = stacks.gh.shared();
+    let refused = lane::note_for_repair(&gh, &repo, number, "Say it twice.", true, &acting)
+        .unwrap()
+        .unwrap_err();
+    assert!(refused.contains("is no unit's"), "{refused}");
+    assert_eq!(stacks.comments(), [""; 0]);
+    assert_eq!(stacks.failures_posted(), 0);
 }
 
 #[test]

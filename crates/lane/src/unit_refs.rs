@@ -173,6 +173,11 @@ fn keeps_finished_work(
     owner: &Finished,
     name: &str,
 ) -> Result<bool, Error> {
+    if name.starts_with("refs/heads/")
+        && crate::work_start::began_in_a_session(git, &setup.repo, name)?
+    {
+        return Ok(true);
+    }
     if owner.state != State::Done
         || !name.starts_with("refs/heads/")
         || tracker::landed_commit(setup.store.sql()?, owner.unit)?.is_some()

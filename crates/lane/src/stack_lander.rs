@@ -226,7 +226,7 @@ impl Finished {
     }
 
     fn is_handed_over(&self) -> bool {
-        is_handed_over(&self.head_ref_name, &self.viewed)
+        is_handed_over(&self.viewed)
     }
 
     fn passed_its_units_gate(&self, gate_status: &str) -> bool {

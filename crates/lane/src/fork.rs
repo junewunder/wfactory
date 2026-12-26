@@ -108,7 +108,7 @@ fn owner_of(repository: &str) -> String {
     owner.to_owned()
 }
 
-fn repository_on(git: &Git<'_>, dir: &Path, remote: &str) -> Result<String, ToolError> {
+pub(crate) fn repository_on(git: &Git<'_>, dir: &Path, remote: &str) -> Result<String, ToolError> {
     let as_written = format!("remote.{remote}.url");
     let asks: [&[&str]; 2] = [
         &["config", "--get-all", &as_written],

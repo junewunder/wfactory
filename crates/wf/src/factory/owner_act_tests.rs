@@ -457,7 +457,21 @@ fn prepared(action: OwnerAction) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("state")).unwrap();
     prepare(&dir.path().join("state"), action);
+    if action == OwnerAction::RepairNote {
+        is_its_own_origin(dir.path());
+    }
     dir
+}
+
+fn is_its_own_origin(dir: &Path) {
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", "."]] {
+        let ran = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(ran.success(), "git {args:?}");
+    }
 }
 
 fn expected(action: OwnerAction, actor: &str, reason: &str) -> Value {

@@ -293,6 +293,7 @@ impl World {
             owner_checks: Vec::new(),
             checks_by_eye: Vec::new(),
             issue_queues: Vec::new(),
+            starts: Default::default(),
             default_branch: self.factory.default_branch(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             offers: crate::mcp::ToolsOffered::default(),

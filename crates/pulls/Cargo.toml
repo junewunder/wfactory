@@ -20,7 +20,9 @@ tracing.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+jiff.workspace = true
 os.workspace = true
 same-features.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 tempfile.workspace = true
+test-github.workspace = true

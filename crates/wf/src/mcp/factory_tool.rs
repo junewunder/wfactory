@@ -134,6 +134,7 @@ pub struct Checkout<'a> {
     pub root: &'a Path,
     pub gh: &'a lane::Gh,
     pub state_dir: &'a Path,
+    pub starting: &'a lane::Starting,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -264,6 +265,7 @@ impl Server<'_> {
             },
             gh: &self.gh,
             state_dir: &self.state_dir,
+            starting: &self.starting,
         })
     }
 }

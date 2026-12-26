@@ -100,6 +100,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
         "refuses_commits_left_unchecked",
         Factory::refuses_commits_left_unchecked,
     ),
+    ("starts_without_a_draft", Factory::starts_without_a_draft),
     ("job_targets", |f| f.job_target(target("fold"))),
     ("job_variables", |f| {
         f.owner_job(lane::Run::from(&check("fold")))

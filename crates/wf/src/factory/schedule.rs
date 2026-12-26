@@ -85,6 +85,7 @@ impl Factory {
                     self.guards.in_force().to_vec(),
                     self.default_worker(),
                 );
+                let starts = self.starts_by();
                 let factory = self.name.clone();
                 let run = by_hand.taken.clone();
                 let span = tracing::info_span!("schedule", function = run.name, run = run.run);
@@ -101,6 +102,7 @@ impl Factory {
                             owner_checks,
                             checks_by_eye,
                             default_branch,
+                            starts,
                             memory_reserve,
                             offers,
                             answer_by: None,

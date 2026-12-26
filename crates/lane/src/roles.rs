@@ -63,6 +63,8 @@ struct Kept {
 
 type Known = BTreeMap<String, Kept>;
 
+const OWN_PERMISSION_HERE: &str = "query=query OwnPermission($owner:String!,$name:String!){viewer{login __typename} repository(owner:$owner,name:$name){viewerPermission}}";
+
 #[derive(Deserialize)]
 struct Permission {
     permission: String,
@@ -352,6 +354,35 @@ impl<'a> Roles<'a> {
 pub(crate) fn can_be_a_login(name: &str) -> bool {
     name.chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+impl Gh {
+    pub(crate) fn may_push(&self, dir: &Path) -> Result<Option<bool>, Error> {
+        let args = [
+            "api",
+            "graphql",
+            "-f",
+            OWN_PERMISSION_HERE,
+            "-F",
+            "owner={owner}",
+            "-F",
+            "name={repo}",
+        ];
+        let said = match self.run(dir, &args) {
+            Err(error) if refuses_the_query(&error) => return Ok(None),
+            said => said?,
+        };
+        let own: Graph = serde_json::from_str(&said).map_err(|error| Error::GhAnswer {
+            asked: String::from("api graphql OwnPermission"),
+            answer: self.answer_in_an_error(&said),
+            why: error.to_string(),
+        })?;
+        Ok(own
+            .data
+            .repository
+            .and_then(|own| own.viewer_permission)
+            .map(|permission| VIEWER_PERMISSIONS_THAT_PUSH.contains(&permission.as_str())))
+    }
 }
 
 fn refuses_the_query(error: &ToolError) -> bool {

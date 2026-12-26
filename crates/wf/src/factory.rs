@@ -122,6 +122,7 @@ pub struct Factory {
     job_variables: Vec<crate::JobVariables>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
+    starts_without_a_draft: bool,
     memory_reserve: Chosen<u64>,
     poll: Chosen<SignedDuration>,
     idle: Chosen<SignedDuration>,
@@ -218,6 +219,7 @@ impl Factory {
             job_variables: Vec::new(),
             env: Vec::new(),
             prepare: None,
+            starts_without_a_draft: false,
             memory_reserve: Chosen::by_wf(jobs::DEFAULT_MEMORY_RESERVE),
             poll: Chosen::by_wf(lane::DEFAULT_POLL),
             idle: Chosen::by_wf(DEFAULT_IDLE),
@@ -1081,6 +1083,11 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
+    pub fn starts_without_a_draft(mut self) -> Factory {
+        self.starts_without_a_draft = true;
+        self
+    }
+
     pub fn program(mut self, kind: &str, program: Program) -> Factory {
         self.programs.insert(kind, program);
         self
@@ -1248,6 +1255,13 @@ A declaration that cannot be used is named as the server starts, and the other t
             remote: self.remote.clone(),
             name: self.branch.clone(),
             fork: self.fork.clone(),
+        }
+    }
+
+    fn starts_by(&self) -> crate::hand::StartsBy {
+        crate::hand::StartsBy {
+            prepare: self.prepare,
+            without_a_draft: self.starts_without_a_draft,
         }
     }
 

@@ -1,0 +1,3 @@
+What it gives: When a session starts work with pr start, it gets a pushed branch and no draft pull request. The branch alone then holds the issue, until it is deleted.
+Worth it for: repositories where a draft tells too many people, or that cannot have drafts.
+Shortest call: .starts_without_a_draft()

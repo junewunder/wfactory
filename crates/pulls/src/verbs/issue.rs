@@ -7,6 +7,7 @@ use crate::issue::link::Asked;
 use crate::issue::read;
 use crate::issue::shown::IssueShown;
 use crate::verb::{Said, Verb};
+use crate::verbs::issue_property;
 
 const ISSUE: &str = "The issue's number, or a link to it";
 const BEFORE: &str = "Give only the comments before the one with this number, as an earlier answer that left some out says";
@@ -27,7 +28,7 @@ impl Verb for BehindIssue {
 
     fn properties() -> Value {
         json!({
-            "issue": {"type": "string", "description": ISSUE},
+            "issue": issue_property(),
             "before": {"type": "integer", "minimum": 1, "description": BEFORE},
         })
     }

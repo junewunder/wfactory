@@ -226,6 +226,7 @@ mod tests {
             checks_by_eye: Vec::new(),
             issue_queues: Vec::new(),
             default_branch: DefaultBranch::default(),
+            starts: Default::default(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             offers: ToolsOffered::default(),
             answer_by: None,

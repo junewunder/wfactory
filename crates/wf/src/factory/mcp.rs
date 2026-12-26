@@ -171,6 +171,16 @@ impl Factory {
             Served::Lane(scope) => &scope.workspace,
             Served::Owner(owner) => &owner.scope.checkout,
         };
+        let starting = lane::Starting {
+            repo: self.repo(checkout.clone()),
+            prepare: self.prepare,
+            issue_queues: self.issue_queues(),
+            opens_drafts: !self.starts_without_a_draft,
+            holder: match &session {
+                Served::Lane(_) => None,
+                Served::Owner(owner) => owner.ids.holder(),
+            },
+        };
         let script_runs = os::RunsWithInput::default();
         let scripts = self.script_tools_in(checkout, &script_runs);
         self.tell_servers_of_gone_checkouts_to_stop(
@@ -233,6 +243,7 @@ impl Factory {
             questions_take_defaults_after: *self.questions_take_defaults_after,
             unanswered: lane::Unanswered::new(),
             prepare: self.prepare,
+            starting,
             instructions_unheard: held.is_some()
                 || handed
                     .as_ref()

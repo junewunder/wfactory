@@ -454,6 +454,8 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "usage.not_kept",
     "usage.unreadable",
     "wait.unread_from_another_build",
+    "work.login_unknown",
+    "work.no_upstream",
 ];
 const SPANS_WITH_NO_WORDS_OF_A_SESSION: &[&str] = &["cmd", "soak.kill"];
 

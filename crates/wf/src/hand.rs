@@ -25,6 +25,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) default_worker: Option<DefaultWorker>,
     pub(crate) stack_gates: Vec<lane::RunCheck>,
     pub(crate) default_branch: DefaultBranch,
+    pub(crate) starts: StartsBy,
     pub(crate) memory_reserve: u64,
     pub(crate) offers: ToolsOffered,
     pub(crate) guards: Vec<crate::guard::Guard>,
@@ -37,6 +38,12 @@ pub(crate) struct DefaultBranch {
     pub remote: String,
     pub name: String,
     pub fork: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct StartsBy {
+    pub prepare: Option<lane::Prepare>,
+    pub without_a_draft: bool,
 }
 
 impl DefaultBranch {
@@ -78,6 +85,16 @@ impl<S> Hand<'_, S> {
 
     pub fn default_branch(&self) -> anyhow::Result<lane::Repo> {
         Ok(self.default_branch.of(self.root()?))
+    }
+
+    pub fn starting(&self) -> anyhow::Result<lane::Starting> {
+        Ok(lane::Starting {
+            repo: self.default_branch()?,
+            prepare: self.starts.prepare,
+            issue_queues: self.issue_queues.clone(),
+            opens_drafts: !self.starts.without_a_draft,
+            holder: lane::SessionIds::of(|name| std::env::var(name).ok()).holder(),
+        })
     }
 
     pub fn gh(&self) -> &lane::Gh {
@@ -228,6 +245,7 @@ impl Hand<'_, ()> {
             default_worker: self.default_worker,
             stack_gates: self.stack_gates,
             default_branch: self.default_branch,
+            starts: self.starts,
             memory_reserve: self.memory_reserve,
             offers: self.offers,
             guards: self.guards,
