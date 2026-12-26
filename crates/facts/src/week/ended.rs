@@ -35,9 +35,12 @@ fn tell(weeks: &Weeks<'_>) -> anyhow::Result<Told> {
 }
 
 pub fn in_words(sessions: &[Facts]) -> String {
+    let interrupted = ended(sessions, Ended::Interrupted);
+    if interrupted.of == Some(0) {
+        return String::from("no ending is known");
+    }
     format!(
-        "{} sessions ended interrupted, {} on a provider error",
-        ended(sessions, Ended::Interrupted).count,
-        ended(sessions, Ended::OnAProviderError).count
+        "{interrupted} sessions ended interrupted, {} on a provider error",
+        ended(sessions, Ended::OnAProviderError)
     )
 }

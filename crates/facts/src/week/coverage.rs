@@ -34,9 +34,11 @@ fn left_out(weeks: &Weeks<'_>, without_an_id: usize) -> Option<String> {
         .then(|| format!("sessions left out, of any time: {}", left_out.join(" and ")))
 }
 
-fn not_known(checks: usize, broken_lines: u64) -> Option<String> {
+fn not_known(checks: usize, unknown_items: u64, broken_lines: u64) -> Option<String> {
     let not_known: Vec<String> = [
         (checks > 0).then(|| format!("results of checks ({checks})")),
+        (unknown_items > 0)
+            .then(|| format!("items of a new kind in transcripts ({unknown_items})")),
         (broken_lines > 0).then(|| format!("broken lines of transcripts ({broken_lines})")),
     ]
     .into_iter()
@@ -54,6 +56,10 @@ fn tell(weeks: &Weeks<'_>) -> anyhow::Result<Told> {
         .sessions_this_week()
         .filter_map(|facts| facts.broken_lines)
         .sum();
+    let unknown_items: u64 = weeks
+        .sessions_this_week()
+        .filter_map(|facts| facts.unknown_items)
+        .sum();
     let checks_unknown = checks::without_a_known_result(&weeks.opened.this)
         + checks::without_a_known_result(&weeks.of_lanes.this);
     let without_an_id = weeks.sessions.lane_sessions_without_an_id();
@@ -62,7 +68,7 @@ fn tell(weeks: &Weeks<'_>) -> anyhow::Result<Told> {
         (in_part > 0).then(|| {
             format!("sessions with facts wf could not read: {in_part}")
         }),
-        not_known(checks_unknown, broken_lines),
+        not_known(checks_unknown, unknown_items, broken_lines),
         left_out(weeks, without_an_id),
         (another_way > 0).then(|| {
             format!("sessions read by another version of wf or with other checks named, which may not compare: {another_way}")
@@ -82,6 +88,7 @@ fn tell(weeks: &Weeks<'_>) -> anyhow::Result<Told> {
         "figures": figures,
         "sessions_read_in_part": in_part,
         "checks_without_a_known_result": checks_unknown,
+        "items_of_a_new_kind": unknown_items,
         "broken_lines": broken_lines,
         "sessions_without_a_time": weeks.without_a_time,
         "lane_sessions_without_an_id": without_an_id,

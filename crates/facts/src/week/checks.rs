@@ -61,7 +61,7 @@ fn tell(weeks: &Weeks<'_>) -> anyhow::Result<Told> {
 pub fn in_words(sessions: &[Facts]) -> String {
     let all = failed(sessions);
     if all.of == Some(0) {
-        return String::from("no check passed or failed");
+        return String::from("no check is known to have passed or failed");
     }
     let without_a_pass = failed_and_none_passed(sessions);
     let mut words = format!("{all} checks failed");

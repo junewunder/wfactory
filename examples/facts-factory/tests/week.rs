@@ -18,6 +18,7 @@ enum End {
     Answer,
     Interrupted,
     ProviderError,
+    OfANewKind,
 }
 
 #[derive(Clone, Copy)]
@@ -88,6 +89,9 @@ impl Did {
                 let mut line = reply("last", "end_turn", &json!({"type": "text", "text": "529"}));
                 line["isApiErrorMessage"] = json!(true);
                 line
+            }
+            End::OfANewKind => {
+                json!({"type": "user", "message": {"content": [{"type": "telepathy"}]}})
             }
         });
         lines
@@ -185,6 +189,41 @@ impl World {
         }
     }
 
+    fn codex_had(&self, sessions: usize, items: &[Value]) {
+        let histories = self.at("codex/sessions");
+        std::fs::create_dir_all(&histories).unwrap();
+        let at = (self.now - SignedDuration::from_hours(24)).to_string();
+        for n in 0..sessions {
+            let id = format!("{PERSON}-codex-{n}");
+            let meta = json!({
+                "id": id, "session_id": id, "cwd": self.root(), "source": "cli", "thread_source": "user",
+            });
+            let mut payloads = vec![
+                ("session_meta", meta),
+                ("event_msg", json!({"type": "task_started"})),
+                (
+                    "turn_context",
+                    json!({"cwd": self.root(), "model": "a-model"}),
+                ),
+            ];
+            payloads.extend(items.iter().map(|item| {
+                let done = json!({"type": "item_completed", "thread_id": id, "item": item});
+                ("event_msg", done)
+            }));
+            payloads.push((
+                "event_msg",
+                json!({"type": "task_complete", "last_agent_message": "Done."}),
+            ));
+            let mut text = String::new();
+            for (ordinal, (kind, payload)) in payloads.iter().enumerate() {
+                let line =
+                    json!({"timestamp": at, "ordinal": ordinal, "type": kind, "payload": payload});
+                text.push_str(&format!("{line}\n"));
+            }
+            std::fs::write(histories.join(format!("rollout-{id}.jsonl")), text).unwrap();
+        }
+    }
+
     fn lanes_had(&self, weeks_ago: i64, sessions: usize, did: Did) {
         self.had("lane", weeks_ago, sessions, did);
         let log = Connection::open(self.log()).unwrap();
@@ -209,6 +248,7 @@ impl World {
             .current_dir(self.root())
             .env("WF_STATE_DIR", self.state())
             .env(lane::CONFIG_DIR_VAR, self.at("claude"))
+            .env("CODEX_HOME", self.at("codex"))
             .output()
             .unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
@@ -248,7 +288,7 @@ fn a_week_like_the_others_says_nothing_unusual_and_gives_the_main_numbers_in_two
         [
             "nothing unusual",
             "10 sessions: 9 by a person, 1 by a program; 10 of 10 edited a file",
-            "0 of 10 checks failed; 0 sessions ended interrupted, 0 on a provider error",
+            "0 of 10 checks failed; 0 of 10 sessions ended interrupted, 0 of 10 on a provider error",
         ]
     );
 }
@@ -274,7 +314,7 @@ fn what_changed_is_named_with_the_weeks_before_and_the_page_ends_with_one_thing_
         [
             "unlike the weeks before: checks, endings",
             "10 sessions: 10 by a person, 0 by a program; 10 of 10 edited a file",
-            "5 of 14 checks failed, and a check passed in 4 of the 5 sessions with a failure; 4 sessions ended interrupted, 1 on a provider error",
+            "5 of 14 checks failed, and a check passed in 4 of the 5 sessions with a failure; 4 of 10 sessions ended interrupted, 1 of 10 on a provider error",
             "checks that failed: 36% (5 of 14), up from 0% the week before; 0% to 0% in the 4 weeks before",
             "sessions that ended interrupted: 40% (4 of 10), up from 0% the week before; 0% to 0% in the 4 weeks before",
             "to do: see which sessions had failed checks, under CHECKS in facts list --since 7d",
@@ -297,7 +337,7 @@ fn three_sessions_are_counted_and_nothing_is_concluded_from_them() {
         [
             "too few sessions to compare with other weeks",
             "3 sessions: 3 by a person, 0 by a program; 0 of 3 edited a file",
-            "3 of 3 checks failed, and a check passed in 0 of the 3 sessions with a failure; 3 sessions ended interrupted, 0 on a provider error",
+            "3 of 3 checks failed, and a check passed in 0 of the 3 sessions with a failure; 3 of 3 sessions ended interrupted, 0 of 3 on a provider error",
         ]
     );
 }
@@ -323,8 +363,8 @@ fn sessions_of_lanes_have_a_line_of_their_own_and_are_in_no_other_number() {
         [
             "nothing unusual",
             "10 sessions: 10 by a person, 0 by a program; 10 of 10 edited a file",
-            "0 of 10 checks failed; 0 sessions ended interrupted, 0 on a provider error",
-            "lanes: 6 sessions for 3 units; 6 of 6 edited a file; 0 of 6 checks failed; 0 sessions ended interrupted, 0 on a provider error; nothing unusual",
+            "0 of 10 checks failed; 0 of 10 sessions ended interrupted, 0 of 10 on a provider error",
+            "lanes: 6 sessions for 3 units; 6 of 6 edited a file; 0 of 6 checks failed; 0 of 6 sessions ended interrupted, 0 of 6 on a provider error; nothing unusual",
         ]
     );
 
@@ -382,6 +422,76 @@ fn what_could_not_be_read_is_said_and_json_has_every_section_whole() {
     );
     assert_eq!(sections[5]["whole"]["broken_lines"], 1);
     assert_eq!(sections[6]["whole"], json!({"earlier_weeks": 4}));
+}
+
+#[test]
+fn items_of_a_kind_wf_does_not_know_are_said_beside_the_numbers_they_may_be_missing_from() {
+    let world = World::with_four_usual_weeks();
+    world.codex_had(
+        LIKE_THE_OTHERS,
+        &[
+            json!({"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": PROMPT}]}),
+            json!({"type": "FileChangeRenamed", "id": "e", "status": "completed"}),
+            json!({
+                "type": "AgentMessage", "id": "a", "phase": "final_answer",
+                "content": [{"type": "Text", "text": "Done."}],
+            }),
+        ],
+    );
+    assert_eq!(
+        world.page()[1..],
+        [
+            "unlike the weeks before: edits",
+            "10 sessions: 10 by a person, 0 by a program; 0 of 10 edited a file",
+            "no check is known to have passed or failed; 0 of 10 sessions ended interrupted, 0 of 10 on a provider error",
+            "sessions with an edit: 0% (0 of 10), down from 100% the week before; 100% to 100% in the 4 weeks before",
+            "not known: items of a new kind in transcripts (10)",
+        ]
+    );
+    let coverage = &world.whole()["sections"][5]["whole"];
+    assert_eq!(coverage["items_of_a_new_kind"], 10);
+}
+
+#[test]
+fn endings_that_are_unknown_are_not_counted_as_good_ones() {
+    let world = World::with_four_usual_weeks();
+    let unknown = Did {
+        end: End::OfANewKind,
+        ..USUAL
+    };
+    world.had("unknown", 0, LIKE_THE_OTHERS, unknown);
+    world.lanes_had(0, 6, unknown);
+    assert_eq!(
+        world.page()[1..],
+        [
+            "unlike the weeks before: coverage",
+            "10 sessions: 10 by a person, 0 by a program; 10 of 10 edited a file",
+            "0 of 10 checks failed; no ending is known",
+            "lanes: 6 sessions for 3 units; 6 of 6 edited a file; 0 of 6 checks failed; no ending is known; too few earlier weeks to compare with",
+            "sessions wf could read only in part: 100% (10 of 10), up from 0% the week before; 0% to 0% in the 4 weeks before",
+            "sessions with facts wf could not read: 16",
+            "to do: see what wf did not understand, and of which version of the app, with facts formats --since 7d",
+        ]
+    );
+}
+
+#[test]
+fn a_week_with_no_known_check_is_not_named_among_the_weeks_compared_with() {
+    let world = World::new();
+    for week in EARLIER_WEEKS {
+        let checks: &[bool] = if week == 2 { &[] } else { &[true] };
+        world.had("usual", week, LIKE_THE_OTHERS, Did { checks, ..USUAL });
+    }
+    world.had("usual", 0, 5, USUAL);
+    let fails = Did {
+        checks: &[false],
+        ..USUAL
+    };
+    world.had("fails", 0, 5, fails);
+    assert_eq!(
+        world.page()[4],
+        "checks that failed: 50% (5 of 10), up from 0% the week before; 0% to 0% in 3 of the 4 weeks before"
+    );
 }
 
 #[test]

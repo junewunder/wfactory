@@ -100,6 +100,7 @@ impl std::fmt::Display for Counted {
 }
 
 struct Before {
+    weeks: usize,
     mean: f64,
     least: f64,
     most: f64,
@@ -109,6 +110,7 @@ impl Before {
     fn of(weeks: &[Counted]) -> Option<Before> {
         let values: Vec<f64> = weeks.iter().filter_map(|week| week.value()).collect();
         (values.len() >= FEWEST_WEEKS_TO_COMPARE).then(|| Before {
+            weeks: values.len(),
             mean: values.iter().sum::<f64>() / values.len() as f64,
             least: values.iter().copied().fold(f64::INFINITY, f64::min),
             most: values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
@@ -209,11 +211,16 @@ impl Figure {
             words.push_str(&format!(" from {} the week before", shown(last)));
         }
         if let Some(before) = Before::of(&self.weeks_before) {
+            let all = self.weeks_before.len();
+            let compared = if before.weeks == all {
+                format!("the {all}")
+            } else {
+                format!("{} of the {all}", before.weeks)
+            };
             words.push_str(&format!(
-                "; {} to {} in the {} weeks before",
+                "; {} to {} in {compared} weeks before",
                 shown(before.least),
                 shown(before.most),
-                self.weeks_before.len()
             ));
         }
         words
