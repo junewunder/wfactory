@@ -1,0 +1,6 @@
+stateDiagram-v2
+    [*] --> waiting
+    waiting --> told: tell
+    waiting --> past: settle
+    past --> waiting: change_again
+    told --> [*]
