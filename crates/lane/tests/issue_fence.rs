@@ -1027,6 +1027,40 @@ fn a_readers_fork_stands_beside_the_claim_even_if_it_opens_after_the_take() {
 }
 
 #[test]
+fn an_apps_draft_holds_the_issue_only_from_a_project_branch() {
+    for author in ["app/robot", "robot[bot]"] {
+        for fork in [true, false] {
+            let harness = Harness::new();
+            let fake = FakeGh::new(&harness);
+            let machine = Machine::first(&harness);
+            let body = format!("Closes {REPO}#5");
+            let number = if fork {
+                fork_opens_from(&fake.state, "automated", &body, "[]")
+            } else {
+                opens_inside(&fake, REPO, "automated", &body)
+            };
+            std::fs::write(fake.pr(number).join("author"), author).unwrap();
+            std::fs::write(fake.pr(number).join("draft"), "").unwrap();
+            let took = machine.take(&fake.gh(), 5, harness.clock.now());
+            if fork {
+                let claim = took.unwrap().expect("take the issue beside the app's fork");
+                let beside = tracker::pull_requests_beside_claim(
+                    machine.store().sql().unwrap(),
+                    claim.unit.id,
+                )
+                .unwrap();
+                assert_eq!(beside.len(), 1);
+                assert_eq!(beside[0].number, number);
+            } else {
+                let refused = took.unwrap_err().to_string();
+                assert!(refused.contains("from automated"), "{refused}");
+                assert!(!refused.contains("unknown"), "{refused}");
+            }
+        }
+    }
+}
+
+#[test]
 fn unknown_write_access_holds_the_issue_and_the_reason_explains_why() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);

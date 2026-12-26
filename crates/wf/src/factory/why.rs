@@ -412,8 +412,16 @@ fn held_by_the_factorys_look(state_dir: &Path, key: &str) -> anyhow::Result<Vec<
 
 fn held_elsewhere(seen: &QueueSeen, key: &str) -> Option<Held> {
     let held = seen.held.iter().find(|held| held.key == key)?;
-    let (why, ends_when) = match (held.pull_request, &held.why) {
-        (Some(number), _) => (
+    let (why, ends_when) = match (held.pull_request, &held.permission_unknown) {
+        (Some(number), Some(why)) => (
+            format!(
+                "pull request #{number} holds it because its author's permission to write is unknown. {why}"
+            ),
+            format!(
+                "GitHub shows that the author cannot push, or pull request #{number} is merged or closed"
+            ),
+        ),
+        (Some(number), None) => (
             format!(
                 "pull request #{number}{} would close it",
                 held.head
@@ -422,8 +430,9 @@ fn held_elsewhere(seen: &QueueSeen, key: &str) -> Option<Held> {
             ),
             format!("pull request #{number} is merged or closed"),
         ),
-        (None, why) => (
-            why.clone()
+        (None, _) => (
+            held.why
+                .clone()
                 .unwrap_or_else(|| String::from("its branch is held")),
             String::from("whoever holds its branch lands the work or lets the branch go"),
         ),

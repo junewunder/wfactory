@@ -7,11 +7,12 @@ use tracker::{Claim, Fence, FencePullRequest, Tracker};
 
 use crate::claim_part::{ClaimStands, part, shown_login, telling, told_in};
 use crate::ending::EndedBy;
-use crate::fork::{Head, UnitHeads};
+use crate::fork::Head;
 use crate::git::{AUTHOR, Git};
 use crate::pull_request::{LISTED_FOR_A_BRANCH, Listed, is_ancestor, open_for};
 use crate::remarks_heard::{forget_remarks_heard_or_warn, written_by_wf};
-use crate::{Error, Gh, May, Repo, Roles};
+use crate::words::{Account, BOT_SUFFIX};
+use crate::{AccountRole, Error, Gh, May, Repo, Roles};
 
 pub const YOUNG_CLAIM: SignedDuration = SignedDuration::from_mins(15);
 pub const FENCE_ROUNDS: u32 = 3;
@@ -439,11 +440,10 @@ pub struct Closing {
 impl Closing {
     fn viewed(
         viewed: ClosingViewed,
-        heads: &UnitHeads,
+        may_be_ours: bool,
         opened: Timestamp,
         permission_unknown: Option<String>,
     ) -> Closing {
-        let may_be_ours = heads.hold(&viewed.head);
         let from_fork = viewed.head.is_from_a_fork() && !may_be_ours;
         let told = viewed
             .body
@@ -637,6 +637,19 @@ struct ClosingViewed {
     author: Option<Author>,
 }
 
+impl ClosingViewed {
+    fn author_role(&self, roles: &Roles<'_>) -> Result<AccountRole, Error> {
+        let login = self
+            .author
+            .as_ref()
+            .map_or("", |author| author.login.as_str());
+        match login.strip_prefix("app/") {
+            Some(slug) => roles.of(&Account::of_app(slug.to_owned()).login_to_ask_about()),
+            None => roles.of(login),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Author {
     #[serde(default)]
@@ -706,29 +719,39 @@ impl Site<'_> {
             if !viewed.state.eq_ignore_ascii_case("OPEN") || !is_in(&viewed.url, repo) {
                 continue;
             }
-            let login = viewed
-                .author
-                .as_ref()
-                .map_or("", |author| author.login.as_str());
-            let role = roles.of(login)?;
-            let permission_unknown = match role.may {
-                May::ApproveAndMerge => None,
-                May::Unknown => Some(role.why),
-                May::OnlySuggest | May::Approve => {
-                    looked.beside.push(FencePullRequest {
-                        number: viewed.number,
-                        url: viewed.url,
-                    });
-                    continue;
+            let may_be_ours = heads.hold(&viewed.head);
+            let fork = viewed.head.is_from_a_fork();
+            let permission_unknown = if fork && may_be_ours {
+                None
+            } else {
+                let role = viewed.author_role(&roles)?;
+                match role.may {
+                    May::ApproveAndMerge => None,
+                    May::Unknown => Some(role.why),
+                    May::OnlySuggest | May::Approve
+                        if !fork && role.login.ends_with(BOT_SUFFIX) =>
+                    {
+                        None
+                    }
+                    May::OnlySuggest | May::Approve => {
+                        looked.beside.push(FencePullRequest {
+                            number: viewed.number,
+                            url: viewed.url,
+                        });
+                        continue;
+                    }
                 }
             };
             let opened = viewed
                 .created_at
                 .parse::<Timestamp>()
                 .map_err(|error| gh_answer(&asked, "pull request omitted", error))?;
-            looked
-                .closing
-                .push(Closing::viewed(viewed, &heads, opened, permission_unknown));
+            looked.closing.push(Closing::viewed(
+                viewed,
+                may_be_ours,
+                opened,
+                permission_unknown,
+            ));
         }
         Ok(looked)
     }
