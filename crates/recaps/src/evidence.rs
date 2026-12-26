@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
@@ -179,7 +179,7 @@ struct Reading<'a> {
     tasks: HashMap<String, Task>,
     jobs: HashMap<String, Served>,
     asked_checks: UnfinishedChecks<Served>,
-    ended_check_jobs: HashMap<String, CheckRun>,
+    ended_check_jobs: HashMap<String, BTreeMap<CheckInTree, CheckRun>>,
 }
 
 impl Between {
@@ -645,9 +645,17 @@ impl Reading<'_> {
                 return;
             }
         };
-        if let Some(ended) = job.and_then(|id| self.ended_check_jobs.get_mut(id)) {
+        if let Some(runs) = job.and_then(|id| self.ended_check_jobs.get_mut(id))
+            && let Some(ended) = runs.get_mut(&of)
+        {
             if verdict != Verdict::EndNotSeen {
                 ended.verdict = verdict;
+            }
+            if let Some(run) = self.asked_checks.runs.get(&of)
+                && run.job.is_none()
+                && run.began.is_none()
+            {
+                self.asked_checks.runs.remove(&of);
             }
             return;
         }
@@ -678,12 +686,16 @@ impl Reading<'_> {
                 Served::without_an_answer(of.check.clone(), asked),
             );
         }
-        let job = run.job.take();
-        let run = run.into_run(of.check, RanIn::the_tree(of.tree));
-        if let Some(job) = job {
-            self.ended_check_jobs.insert(job, run);
+        if let Some(job) = run.job.take() {
+            let ended = run.into_run(of.check.clone(), RanIn::the_tree(of.tree.clone()));
+            self.ended_check_jobs
+                .entry(job)
+                .or_default()
+                .insert(of, ended);
         } else {
-            self.found.checks.push(run);
+            self.found
+                .checks
+                .push(run.into_run(of.check, RanIn::the_tree(of.tree)));
         }
     }
 
@@ -719,17 +731,16 @@ impl Reading<'_> {
             return;
         };
         let times = RunTimes::in_words(said);
-        let check = self
+        let checks: Vec<_> = self
             .asked_checks
             .runs
             .extract_if(.., |_, run| run.job.as_ref() == Some(&told.job))
-            .next();
-        if let Some((of, mut run)) = check {
-            run.job_answered(at, times, told.verdict);
-            self.record_check(of, run);
-            return;
-        }
-        if self.ended_check_jobs.contains_key(&told.job) {
+            .collect();
+        if !checks.is_empty() || self.ended_check_jobs.contains_key(&told.job) {
+            for (of, mut run) in checks {
+                run.job_answered(at, times, told.verdict);
+                self.record_check(of, run);
+            }
             return;
         }
         self.jobs
@@ -840,9 +851,11 @@ impl Reading<'_> {
             run.into_run(name, RanIn::TheSessionsFolder)
         });
         self.found.checks.extend(jobs);
-        self.found
-            .checks
-            .extend(self.ended_check_jobs.into_values());
+        self.found.checks.extend(
+            self.ended_check_jobs
+                .into_values()
+                .flat_map(BTreeMap::into_values),
+        );
         self.found
             .checks
             .sort_by(|one, other| (one.asked, &one.name).cmp(&(other.asked, &other.name)));

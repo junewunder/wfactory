@@ -720,6 +720,70 @@ const GATE_PASSED: &str = "the check gate passed. It ran 10s. Full output for jo
 const NEXT_GATE_PASSED: &str =
     "the check gate passed. It ran 10s. Full output for job 8 is in /out.";
 
+fn two_trees_following_one_job() -> Transcript {
+    let running = gate_runs(7, 0);
+    let first = asks_in(Transcript::new(), FIRST, "gate", &running);
+    asks_in(first, SECOND, "gate", &running).until(20)
+}
+
+fn passed_in_both_trees(session: &Transcript) {
+    let evidence = session.evidence();
+    assert!(
+        evidence.left_running.is_empty(),
+        "{:?}",
+        evidence.left_running
+    );
+    assert_eq!(evidence.checks.len(), 2);
+    let recap = session
+        .recap_from(&evidence, Made::FromItsTranscript, None)
+        .to_string();
+    has(&recap, "- gate: passed, and no change was seen since");
+    has(
+        &recap,
+        "- gate (in /second): passed, and no change was seen since",
+    );
+}
+
+#[test]
+fn each_tree_hears_its_own_check_pass_on_the_same_job() {
+    let first = asks_in(two_trees_following_one_job(), FIRST, "gate", GATE_PASSED);
+    passed_in_both_trees(&asks_in(first, SECOND, "gate", GATE_PASSED));
+}
+
+#[test]
+fn a_job_answer_ends_the_check_in_every_tree_following_it() {
+    let ended = two_trees_following_one_job().wf("job", json!({"id": 7}), GATE_SUCCEEDED);
+    passed_in_both_trees(&ended);
+    let first = asks_in(ended, FIRST, "gate", GATE_PASSED);
+    passed_in_both_trees(&asks_in(first, SECOND, "gate", GATE_PASSED));
+}
+
+#[test]
+fn hearing_the_same_job_again_settles_an_unanswered_call_but_keeps_another_job() {
+    let running = asks_in(Transcript::new(), FIRST, "gate", &gate_runs(7, 0));
+    let ended = running
+        .wf("run_check", json!({"check": "gate"}), "Connection closed")
+        .until(20)
+        .wf("job", json!({"id": 7}), GATE_SUCCEEDED);
+    let told = asks_in(ended, FIRST, "gate", GATE_PASSED);
+    let evidence = told.evidence();
+    assert!(
+        evidence.left_running.is_empty(),
+        "{:?}",
+        evidence.left_running
+    );
+    assert_eq!(evidence.checks.len(), 1);
+    assert_eq!(evidence.checks[0].verdict, Verdict::Passed);
+    assert_eq!(evidence.checks[0].asked.to_string(), at(0));
+
+    let next = asks_in(told, FIRST, "gate", &gate_runs(8, 24));
+    let again = asks_in(next, FIRST, "gate", GATE_PASSED);
+    let evidence = again.evidence();
+    assert_eq!(evidence.left_running.len(), 1);
+    assert_eq!(evidence.checks.len(), 2);
+    assert_eq!(evidence.checks[1].verdict, Verdict::EndNotSeen);
+}
+
 #[test]
 fn a_checks_verdict_after_its_job_ended_keeps_the_first_times() {
     let edited = || {
