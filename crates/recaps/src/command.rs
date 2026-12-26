@@ -174,17 +174,15 @@ fn print_report(
         None => one.subagent.n == n,
     });
     let found = found.map(|at| now.swap_remove(at));
-    let one = found.or_else(|| {
-        let mut subagent = in_the_recap?.clone();
-        subagent.report = subagent.report.map(|_| Report::NoLongerKept);
-        Some(WithItsReport {
-            subagent,
-            whole_report: None,
-        })
-    });
+    let one = match (found, in_the_recap) {
+        (Some(found), Some(kept)) => Some(found.or_as_kept(kept)),
+        (None, Some(kept)) => Some(WithItsReport::only_kept(kept, Report::NoLongerKept)),
+        (found, None) => found,
+    };
     let WithItsReport {
         mut subagent,
         whole_report,
+        ..
     } = one.with_context(|| {
         let seen = counted(count, "subagent");
         format!(

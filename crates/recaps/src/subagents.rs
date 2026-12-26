@@ -20,10 +20,10 @@ const HANDS_A_REPORT_BACK: &str = "SubagentHandback";
 const HANDS_AN_OBJECT_BACK: &str = "StructuredOutput";
 const NO_DESCRIPTION: &str = "a subagent without a description";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Of {
-    Call(String),
-    Agent(String),
+#[derive(Debug, Clone)]
+struct Of {
+    call: Option<String>,
+    agent: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -107,11 +107,35 @@ pub struct Seen {
     pub edited: Vec<PathBuf>,
     pub may_have_changed_more: bool,
     pub report: Option<Reported>,
+    pub without_its_file: Option<Reported>,
+    pub last_told_running: Option<Timestamp>,
 }
 
 struct Placed {
     seen: Seen,
     started_by: Option<String>,
+}
+
+impl Of {
+    fn call(call: &str) -> Of {
+        Of {
+            call: Some(call.to_owned()),
+            agent: None,
+        }
+    }
+
+    fn agent(agent: String) -> Of {
+        Of {
+            call: None,
+            agent: Some(agent),
+        }
+    }
+
+    fn is_one_of(&self, call: Option<&String>, agent: Option<&String>) -> bool {
+        let is_the_call = self.call.is_some() && self.call.as_ref() == call;
+        let is_the_agent = self.agent.is_some() && self.agent.as_ref() == agent;
+        is_the_call || is_the_agent
+    }
 }
 
 impl Walk {
@@ -237,7 +261,7 @@ impl Walk {
                 } else {
                     agent_answered_as(said)
                 };
-                tell(Of::Call(call.to_owned()), stands);
+                tell(Of::call(call), stands);
                 if let Some(started) = self.started.get_mut(nth) {
                     started.agent = agent_named_in(said);
                     started.refused = refused;
@@ -253,17 +277,17 @@ impl Walk {
                 if let Some((agent, stands)) = agent_resumed_in(said)
                     && let Some(agent) = agent.or(to)
                 {
-                    tell(Of::Agent(agent), stands);
+                    tell(Of::agent(agent), stands);
                 }
             }
             Awaited::TaskAsked => {
                 if let Some(TaskNow::Ended(ended)) = task_now_in(said)
                     && let Some(stands) = ended.stands
                 {
-                    tell(Of::Agent(ended.task), stands);
+                    tell(Of::agent(ended.task), stands);
                 }
             }
-            Awaited::TaskStops(task) => tell(Of::Agent(task), Stands::Stopped),
+            Awaited::TaskStops(task) => tell(Of::agent(task), Stands::Stopped),
         }
     }
 
@@ -272,7 +296,10 @@ impl Walk {
             let Some(stands) = ended.stands else {
                 continue;
             };
-            let of = ended.call.map_or(Of::Agent(ended.task), Of::Call);
+            let of = Of {
+                call: ended.call,
+                agent: Some(ended.task),
+            };
             self.told.push(Told { of, at, stands });
         }
     }
@@ -336,14 +363,10 @@ impl Subagents {
 
     fn placed(&self, started: &Started, by: Option<&str>, file: Option<&OfOne>) -> Placed {
         let agent = file.map(|file| file.id.clone()).or(started.agent.clone());
-        let is_its = |of: &Of| match of {
-            Of::Call(call) => started.call.as_ref() == Some(call),
-            Of::Agent(id) => agent.as_ref() == Some(id),
-        };
         let mut told: Vec<&Told> = self
             .walks()
             .flat_map(|(_, walk)| &walk.told)
-            .filter(|told| is_its(&told.of))
+            .filter(|told| told.of.is_one_of(started.call.as_ref(), agent.as_ref()))
             .collect();
         told.sort_by_key(|told| told.at);
         let last_told = told.last().copied();
@@ -366,15 +389,17 @@ impl Subagents {
             (_, Some((at, stands))) => (stands, Some(at)),
             (_, None) => (Stands::StillRunning, None),
         };
-        let report = (stands == Stands::Finished).then(|| match (file, walk) {
-            (None, _) if self.some_not_listed => Reported::CouldNotBeRead,
-            (None, _) => Reported::NoLongerKept,
-            (Some(_), None) => Reported::CouldNotBeRead,
-            (Some(_), Some(walk)) => match &walk.report {
-                Some(report) if !report.trim().is_empty() => Reported::Whole(report.clone()),
-                _ => Reported::NoneSeen,
-            },
-        });
+        let without_its_file = match (file, walk) {
+            (_, Some(_)) => None,
+            (None, None) if !self.some_not_listed => Some(Reported::NoLongerKept),
+            (_, None) => Some(Reported::CouldNotBeRead),
+        };
+        let in_its_words = walk
+            .and_then(|walk| walk.report.clone())
+            .filter(|report| !report.trim().is_empty())
+            .map_or(Reported::NoneSeen, Reported::Whole);
+        let report =
+            (stands == Stands::Finished).then(|| without_its_file.clone().unwrap_or(in_its_words));
         let description = started
             .description
             .clone()
@@ -392,6 +417,8 @@ impl Subagents {
                 edited: walk.map(|walk| walk.edited.clone()).unwrap_or_default(),
                 may_have_changed_more: walk.is_none_or(|walk| walk.may_change_more),
                 report,
+                without_its_file,
+                last_told_running: ran_still,
             },
         }
     }

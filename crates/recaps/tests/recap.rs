@@ -932,8 +932,21 @@ impl Transcript {
     }
 
     fn told_of_agent(self, call: usize, status: &str, summary: &str) -> Transcript {
+        self.told_of_agent_by(&format!("a{call}"), call, status, summary)
+    }
+
+    fn sent_on_and_told(self, id: &str, status: &str, summary: &str) -> Transcript {
+        let sent_on = self.lines.len();
+        let resumed = json!({"success": true, "message": format!("Resuming agent {id}"), "resumedAgentId": id});
+        self.calls("SendMessage", json!({"to": id, "message": "go on"}))
+            .answered(&resumed.to_string(), false, json!({}))
+            .until(20)
+            .told_of_agent_by(id, sent_on, status, summary)
+    }
+
+    fn told_of_agent_by(self, id: &str, call: usize, status: &str, summary: &str) -> Transcript {
         self.typed(&format!(
-            "<task-notification>\n<task-id>a{call}</task-id>\n<tool-use-id>call-{call}</tool-use-id>\n<status>{status}</status>\n<summary>Agent \"x\" {summary}</summary>\n<result>What the notice says</result>\n</task-notification>"
+            "<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>call-{call}</tool-use-id>\n<status>{status}</status>\n<summary>Agent \"x\" {summary}</summary>\n<result>What the notice says</result>\n</task-notification>"
         ))
     }
 }
@@ -1060,6 +1073,22 @@ fn a_subagent_that_failed_was_stopped_or_still_runs_says_so_and_has_no_report() 
             "was still running when last seen",
         ),
         (
+            "it was sent on again and killed",
+            launched()
+                .told_of_agent(0, "completed", "finished")
+                .sent_on_and_told("a0", "killed", "was stopped by Claude"),
+            answers().until(15).says("Half of it again."),
+            "was stopped after 15s",
+        ),
+        (
+            "it was sent on again and failed",
+            launched()
+                .told_of_agent(0, "completed", "finished")
+                .sent_on_and_told("a0", "failed", "failed: no route"),
+            answers(),
+            "failed after 20s",
+        ),
+        (
             "a person interrupted it",
             launched(),
             answers().typed("[Request interrupted by user]"),
@@ -1172,6 +1201,14 @@ fn a_subagent_whose_file_is_gone_keeps_its_line() {
     assert_eq!(
         the_subagents(&Subagents::new().recap(&session))[1],
         "- 1. Look: finished after 1s, changed files not known, its report is no longer kept"
+    );
+    let sent_on = Transcript::new()
+        .sends_in_the_background("Look", "a0")
+        .told_of_agent(0, "completed", "finished")
+        .sent_on_and_told("a0", "completed", "finished");
+    assert_eq!(
+        the_subagents(&Subagents::new().recap(&sent_on))[1],
+        "- 1. Look: finished after 20s, changed files not known, its report is no longer kept"
     );
     let never_ran = Transcript::new().sends("Look").answered(
         "The user doesn't want to proceed with this tool use. Rejected.",

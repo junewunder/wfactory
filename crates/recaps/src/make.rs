@@ -12,7 +12,7 @@ use crate::evidence::{CheckRun, Evidence, MayChange, RanIn, Verdict};
 use crate::recap::{
     ChangedSince, Check, Commit, Cut, File, MOST_CHECKS, MOST_COMMITS, MOST_FILES,
     MOST_FILES_OF_A_SUBAGENT, MOST_RUNNING, MOST_SUBAGENTS, MOST_TYPED, MOST_UNCOMMITTED, Made,
-    Open, Recap, Report, Subagent, Typed, Uncommitted, counted, cut_to,
+    Open, Recap, Report, Stands, Subagent, Typed, Uncommitted, counted, cut_to,
 };
 use crate::subagents::{Reported, Seen};
 use crate::work::{Changes, commits, settled, trees, uncommitted};
@@ -244,6 +244,18 @@ fn text_for(evidence: &Evidence, trees: &[WorkTree]) -> Text {
     Text::near(near.chain(trees.iter().map(|tree| tree.folder())))
 }
 
+fn report_of(reported: Reported, text: &Text) -> Report {
+    match reported {
+        Reported::Whole(report) => {
+            let start = cut_to(&text.on_one_line(&report), LONGEST_START_OF_A_REPORT);
+            Report::BeginsInItsOwnWords(start)
+        }
+        Reported::NoLongerKept => Report::NoLongerKept,
+        Reported::CouldNotBeRead => Report::CouldNotBeRead,
+        Reported::NoneSeen => Report::NoneSeen,
+    }
+}
+
 fn subagent(seen: Seen, most_files: usize, folder: Option<&Path>, text: &Text) -> Subagent {
     let mut files: Vec<String> = Vec::new();
     for file in &seen.edited {
@@ -253,15 +265,6 @@ fn subagent(seen: Seen, most_files: usize, folder: Option<&Path>, text: &Text) -
             files.push(file);
         }
     }
-    let report = seen.report.map(|report| match report {
-        Reported::Whole(report) => {
-            let start = cut_to(&text.on_one_line(&report), LONGEST_START_OF_A_REPORT);
-            Report::BeginsInItsOwnWords(start)
-        }
-        Reported::NoLongerKept => Report::NoLongerKept,
-        Reported::CouldNotBeRead => Report::CouldNotBeRead,
-        Reported::NoneSeen => Report::NoneSeen,
-    });
     Subagent {
         n: seen.n,
         depth: seen.depth,
@@ -272,13 +275,40 @@ fn subagent(seen: Seen, most_files: usize, folder: Option<&Path>, text: &Text) -
         stands: seen.stands,
         files: Cut::to(files, most_files),
         more_files_may_have_changed: seen.may_have_changed_more,
-        report,
+        report: seen.report.map(|report| report_of(report, text)),
     }
 }
 
 pub struct WithItsReport {
     pub subagent: Subagent,
     pub whole_report: Option<String>,
+    without_its_file: Option<Report>,
+    last_told_running: Option<Timestamp>,
+}
+
+impl WithItsReport {
+    pub fn only_kept(kept: &Subagent, without_its_file: Report) -> WithItsReport {
+        let mut subagent = kept.clone();
+        subagent.report = subagent.report.map(|_| without_its_file.clone());
+        WithItsReport {
+            subagent,
+            whole_report: None,
+            without_its_file: Some(without_its_file),
+            last_told_running: None,
+        }
+    }
+
+    pub fn or_as_kept(self, kept: &Subagent) -> WithItsReport {
+        let had_ended = kept.stands != Stands::StillRunning;
+        let was_sent_on_since = self.last_told_running > kept.ended;
+        let ended_otherwise = ![Stands::StillRunning, kept.stands].contains(&self.subagent.stands);
+        match &self.without_its_file {
+            Some(why) if had_ended && !was_sent_on_since && !ended_otherwise => {
+                WithItsReport::only_kept(kept, why.clone())
+            }
+            _ => self,
+        }
+    }
 }
 
 pub fn subagents_of(evidence: &Evidence, note: Option<&Note>) -> Vec<WithItsReport> {
@@ -291,6 +321,11 @@ pub fn subagents_of(evidence: &Evidence, note: Option<&Note>) -> Vec<WithItsRepo
             Some(Reported::Whole(report)) => Some(text.on_its_lines(report)),
             _ => None,
         },
+        without_its_file: seen
+            .without_its_file
+            .clone()
+            .map(|why| report_of(why, &text)),
+        last_told_running: seen.last_told_running,
         subagent: subagent(seen, usize::MAX, folder.as_deref(), &text),
     })
     .collect()
