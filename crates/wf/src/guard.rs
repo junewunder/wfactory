@@ -28,6 +28,7 @@ use self::script_line::ScriptLine;
 use self::standing::Tried;
 use crate::hand::Hand;
 use crate::hook::hearing::{Ask, Asking, Failure, Surroundings};
+use crate::hook::reply::Given;
 use crate::hook::{self, App, Call, Event, Moment};
 use crate::panics::caught;
 use crate::report::shell::git::{GitWords, with_home};
@@ -824,6 +825,16 @@ impl WatchedCall {
     pub fn may_run(&self) -> bool {
         !self.is_refused
     }
+
+    pub fn runs_all_the_same(&mut self) {
+        self.is_refused = false;
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Reached<'a> {
+    TheApp { asked: Option<&'a str> },
+    NobodyInTime,
 }
 
 pub(crate) struct Judged<'g> {
@@ -1188,7 +1199,7 @@ impl Judged<'_> {
         settled: &Settled,
         ran_already: bool,
         watched: Option<&WatchedCall>,
-        asked: Option<&str>,
+        reached: Reached<'_>,
         state_dir: &Path,
     ) {
         let keeps_words = lane::forgotten_on_request(state_dir, &event.session).is_none();
@@ -1226,6 +1237,20 @@ impl Judged<'_> {
                 Some(_) if ran_already => guard.answer.into(),
                 None if ran_already => TOLD_AFTER,
                 _ => found.answer.into(),
+            };
+            let asked = match (reached, watched) {
+                (Reached::TheApp { asked }, _) => asked,
+                (Reached::NobodyInTime, Some(_)) => None,
+                (Reached::NobodyInTime, None) => {
+                    tracing::warn!(
+                        name: "guard.answered_too_late",
+                        guard = guard.name,
+                        answer,
+                        session = event.session,
+                        "guard.answered_too_late"
+                    );
+                    continue;
+                }
             };
             let wanted_to_ask = watched.is_none() && found.answer == Answer::Ask;
             tracing::info!(
@@ -1278,7 +1303,7 @@ impl Judged<'_> {
 pub(crate) fn follow_commands(
     guards: &[InForce],
     judged: &Judged<'_>,
-    (event, is_refused): (&Event, bool),
+    (event, is_refused, given): (&Event, bool, Given),
     hand: &Hand<'_, ()>,
 ) -> Vec<ToLog> {
     let mut to_log = Vec::new();
@@ -1292,6 +1317,7 @@ pub(crate) fn follow_commands(
         let has_spoken = judged
             .fired
             .iter()
+            .filter(|_| given == Given::InTime)
             .chain(&judged.watching)
             .any(|fired| fired.guard.name == guard.name);
         let followed = Followed {

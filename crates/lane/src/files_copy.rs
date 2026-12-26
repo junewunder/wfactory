@@ -1,3 +1,5 @@
+mod trial;
+
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -22,6 +24,8 @@ use crate::tools::{
 use crate::work::{NameGuard, SessionCopyTag, hold, name_free, name_lock};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{DEFAULT_GIT_LIMIT, Error};
+
+pub use trial::{TRIALS_DIR, TrialTree};
 
 pub const OWNER_COPIES_DIR: &str = "owner-copies";
 pub const UNIT_COPIES_DIR: &str = "unit-copies";
@@ -256,13 +260,19 @@ impl FilesCopy {
         unless_missing(std::fs::remove_file(&lock), &lock)
     }
 
-    pub(crate) fn remove_or_warn(&self, checkout: &Path) {
-        match self.remove(checkout) {
+    fn remove_and_log(&self, checkout: &Path) -> Result<(), Error> {
+        let removed = self.remove(checkout);
+        match &removed {
             Ok(()) => tracing::info!(name: "copy.removed", copy = self.id, "copy.removed"),
             Err(error) => {
                 tracing::warn!(name: "copy.not_removed", copy = self.id, why = %error, "copy.not_removed");
             }
         }
+        removed
+    }
+
+    pub(crate) fn remove_or_warn(&self, checkout: &Path) {
+        self.remove_and_log(checkout).ok();
     }
 
     fn all_in(state_dir: &Path, under: &'static str) -> Result<Vec<FilesCopy>, Error> {
@@ -326,6 +336,7 @@ impl CopiedFor {
             CopiedFor::Owner(owner) => owner
                 .may_run
                 .iter()
+                .filter(|check| !check.runs_for_each_package())
                 .map(|check| Run::from(&check.run))
                 .collect(),
             CopiedFor::Unit(session) => session.ask.may_prove.clone(),

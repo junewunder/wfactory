@@ -15,12 +15,12 @@ use crate::commands::DATABASE_FILE;
 use crate::describe::wf_tools;
 use crate::first_look::work_tree::WorkTree;
 use crate::guard::packs::{InForce, Way};
-use crate::guard::refusals::Settled;
+use crate::guard::refusals::{self, Settled};
 use crate::guard::standing::{self, Standings as GuardStandings, Tried};
 use crate::guard::ways::{self, MainsCode, Ways};
 use crate::guard::{
-    self, Asked as AskedOf, Guard, Judging, LooksAgain, LooksBack, Pack, ToLog, asked_calls,
-    watched_calls,
+    self, Asked as AskedOf, Guard, Judging, LooksAgain, LooksBack, Pack, Reached, ToLog,
+    asked_calls, watched_calls,
 };
 use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
 use crate::hook::checked_line;
@@ -29,10 +29,11 @@ use crate::hook::hidden_by_a_pipe;
 use crate::hook::issue_news::{self, ISSUE_NEWS};
 use crate::hook::left_unchecked;
 use crate::hook::missing_tools;
-use crate::hook::reply::Reply;
+use crate::hook::reply::{Given, Reply};
 use crate::hook::standing::Standings;
 use crate::hook::state_not_opened;
 use crate::hook::still_held;
+use crate::hook::told::Untold;
 use crate::hook::tools_heard;
 use crate::hook::unread::why_unread;
 use crate::hook::untold;
@@ -52,6 +53,7 @@ const OPENED_SESSION: &str = "opened_session";
 const TOGETHER_WORTH_LOGGING: Duration = Duration::from_millis(100);
 const AROUND_THE_HANDLERS: Duration = Duration::from_secs(2);
 const ENDING_DESCENDANTS: Duration = Duration::from_millis(250);
+const LOGGING_ONCE_NOTHING_HOLDS_IT: Duration = Duration::from_secs(1);
 
 impl Factory {
     pub fn on_hook(self, name: &str, handler: Handler) -> Factory {
@@ -366,7 +368,7 @@ impl Factory {
                 return Ok(());
             }
             let surroundings = self.surroundings()(state_dir.clone());
-            let followed = (&*event, false);
+            let followed = (&*event, false, Given::InTime);
             let to_log = guard::follow_commands(&guards, &judged, followed, &surroundings.hand());
             return log_only(to_log, &event, mark, global, &state_dir);
         }
@@ -440,7 +442,7 @@ impl Factory {
                 .collect();
             let told = event.tell(&answers);
             let is_refused = event.is_refused_by(&answers);
-            let watched = judged.watched_call(is_refused && !is_over, clock());
+            let mut watched = judged.watched_call(is_refused && !is_over, clock());
             if let Some(watched) = watched.as_ref().filter(|watched| watched.may_run()) {
                 if is_over {
                     watched_calls::ended_already(&watched.id, &event);
@@ -448,13 +450,29 @@ impl Factory {
                     watched_calls::begins(&watched.id, &event, state_dir, clock());
                 }
             }
-            let asked = judged.call_asked_about(&settled, is_refused, clock());
+            let given = reply.give_once(&told.lines());
+            let is_too_late = given == Given::TooLate;
+            let asked = judged
+                .call_asked_about(&settled, is_refused, clock())
+                .filter(|_| !is_too_late);
             if let Some(asked) = &asked {
                 asked_calls::begins(asked, &event, state_dir, clock());
             }
-            reply.give_once(&told.lines());
+            if is_too_late {
+                refusals::take_back_the_untold(&settled, &event.session, state_dir, clock());
+                if let Some(watched) = watched.as_mut().filter(|watched| !watched.may_run()) {
+                    watched.runs_all_the_same();
+                    watched_calls::begins(&watched.id, &event, state_dir, clock());
+                }
+            }
+            let is_refused = is_refused && !is_too_late;
+            let untold: &[Untold] = if is_too_late {
+                &[Untold::ForAgent, Untold::ForPerson]
+            } else {
+                &told.untold
+            };
             if let Some((warning, said)) = warning.as_ref().zip(warned.as_ref()) {
-                warning.say_again_what_was_untold(said, &told.untold, clock());
+                warning.say_again_what_was_untold(said, untold, clock());
             }
             if may_end_a_watched_call {
                 watched_calls::ends(&event, state_dir, clock());
@@ -462,23 +480,32 @@ impl Factory {
             if may_settle_an_asked_call {
                 asked_calls::settles(&event, state_dir, clock());
             }
-            let followed = (&*event, is_refused);
+            let followed = (&*event, is_refused, given);
             for log in guard::follow_commands(&guards, &judged, followed, &surroundings.hand()) {
                 log();
             }
-            untold::log_once(&told.untold, &event, state_dir, clock());
+            if !is_too_late {
+                untold::log_once(&told.untold, &event, state_dir, clock());
+            }
             if let Some(id) = recording.and_then(|recording| recording.within(limit)) {
                 span.record(OPENED_SESSION, id.0);
             }
             if let Some(start_text) = &start_text {
-                log_start_text(start_text);
+                log_start_text(start_text, given);
             }
+            let reached = if is_too_late {
+                Reached::NobodyInTime
+            } else {
+                Reached::TheApp {
+                    asked: asked.as_deref(),
+                }
+            };
             judged.log(
                 &event,
                 &settled,
                 ran_already,
                 watched.as_ref(),
-                asked.as_deref(),
+                reached,
                 state_dir,
             );
             if let Some((app, Err(why))) = &tried.input_of {
@@ -493,7 +520,7 @@ impl Factory {
             if ends_a_way {
                 ways::end_or_log(&self.guards, state_dir, clock());
             }
-            log(&hearing, limit);
+            log(&hearing, limit, given);
             standings.note(&hearing.said, clock());
             Ok(ExitCode::SUCCESS)
         })
@@ -594,6 +621,7 @@ impl Factory {
         let (owner_checks, owner_jobs) = (self.owner_checks.clone(), self.owner_jobs.clone());
         let default_worker = self.default_worker();
         let checks_by_eye = self.checks_by_eye.clone();
+        let stack_gates = self.stack_gates();
         let default_branch = self.default_branch();
         let issue_queues = self.issue_queues();
         let memory_reserve = *self.memory_reserve;
@@ -613,6 +641,7 @@ impl Factory {
             answer_by: None,
             owner_jobs: owner_jobs.clone(),
             default_worker: Some(default_worker.clone()),
+            stack_gates: stack_gates.clone(),
             issue_queues: issue_queues.clone(),
         }
     }
@@ -718,6 +747,11 @@ fn end_after(limit: Duration, reply: Arc<Reply>) -> anyhow::Result<()> {
         .name(String::from("hook limit"))
         .spawn(move || {
             std::thread::sleep(limit);
+            reply.give_once(&[]);
+            os::start_nothing_more_and_kill_descendants_for_those_who_wait_on_them(
+                ENDING_DESCENDANTS,
+            );
+            std::thread::sleep(LOGGING_ONCE_NOTHING_HOLDS_IT);
             end_with_all_it_started(&reply)
         })
         .context("cannot start the thread that ends the hook at its limit")?;
@@ -745,17 +779,26 @@ fn span_of(event: &Event, mark: Option<Mark>) -> tracing::Span {
     )
 }
 
-fn log_start_text(StartText { text, left_out }: &StartText) {
+fn log_start_text(StartText { text, left_out }: &StartText, given: Given) {
     for LeftOut { name, why, error } in left_out {
         tracing::warn!(name: "hook.start_line_left_out", line = name, why = %why, error, "hook.start_line_left_out");
     }
-    if !text.is_empty() {
+    if text.is_empty() {
+        return;
+    }
+    if given == Given::TooLate {
+        log_too_late(START_TEXT, "for_agent");
+    } else {
         let bytes = text.len();
         tracing::info!(name: "hook.answered", handler = START_TEXT, answered = "for_agent", bytes, "hook.answered");
     }
 }
 
-fn log(hearing: &Hearing, limit: Duration) {
+fn log_too_late(handler: &str, answered: &str) {
+    tracing::warn!(name: "hook.answered_too_late", handler, answered, "hook.answered_too_late");
+}
+
+fn log(hearing: &Hearing, limit: Duration, given: Given) {
     let slow = hearing.together > TOGETHER_WORTH_LOGGING;
     for Said {
         handler,
@@ -765,6 +808,7 @@ fn log(hearing: &Hearing, limit: Duration) {
     {
         match answer {
             Ok(Answer::Nothing) => {}
+            Ok(answer) if given == Given::TooLate => log_too_late(handler, answer.into()),
             Ok(answer) => {
                 let answered: &str = answer.into();
                 tracing::info!(name: "hook.answered", handler, answered, "hook.answered");

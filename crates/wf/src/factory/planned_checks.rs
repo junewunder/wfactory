@@ -18,8 +18,9 @@ use tracker::{
 use super::Factory;
 use super::session_settings::settings_cleared;
 use crate::cli::{
-    Command, FactoryCli, FactoryCommand, GoalLaneCommand, MachineCommand, SettingsCommand,
-    TrackerCommand, UpArgs,
+    AnswerArgs, Command, DoneArgs, DropArgs, EditArgs, ExemptArgs, FactoryCli, FactoryCommand,
+    GoalLaneCommand, MachineCommand, NoteArgs, ParkArgs, PrioritizeArgs, RecallArgs, RequeueArgs,
+    SettingsCommand, TellArgs, TrackerCommand, UnexemptArgs, UnparkArgs, UpArgs, WithdrawArgs,
 };
 use crate::unit_name::{Repositories, UnitName, UnitOrIssue};
 use crate::up::SettingChange;
@@ -727,14 +728,16 @@ impl Factory {
 
     fn tracker_then(&self, command: &TrackerCommand, look: &mut Look<'_>) -> anyhow::Result<()> {
         match command {
-            TrackerCommand::Requeue { id, .. } => self.move_then(id, UnitEvent::Requeue, look),
-            TrackerCommand::Note { id, .. } => self.move_then(id, UnitEvent::Note, look),
-            TrackerCommand::Edit {
+            TrackerCommand::Requeue(RequeueArgs { id, .. }) => {
+                self.move_then(id, UnitEvent::Requeue, look)
+            }
+            TrackerCommand::Note(NoteArgs { id, .. }) => self.move_then(id, UnitEvent::Note, look),
+            TrackerCommand::Edit(EditArgs {
                 id,
                 payload,
                 body_file,
                 ..
-            } => {
+            }) => {
                 if let Some(file) = body_file {
                     crate::commands::refuse_a_file_not_to_be_found_later(file)?;
                     look.assume(format!(
@@ -749,12 +752,16 @@ impl Factory {
                 crate::commands::refuse_what_is_fixed(&found, payload.as_deref())?;
                 move_of((unit, state), UnitEvent::Edit, look)
             }
-            TrackerCommand::Unpark { id, .. } => self.park_then(id, UnitEvent::Unpark, None, look),
-            TrackerCommand::Recall { id, .. } => self.move_then(id, UnitEvent::Recall, look),
-            TrackerCommand::Park { id, length, .. } => {
+            TrackerCommand::Unpark(UnparkArgs { id, .. }) => {
+                self.park_then(id, UnitEvent::Unpark, None, look)
+            }
+            TrackerCommand::Recall(RecallArgs { id, .. }) => {
+                self.move_then(id, UnitEvent::Recall, look)
+            }
+            TrackerCommand::Park(ParkArgs { id, length, .. }) => {
                 self.park_then(id, UnitEvent::Park, *length, look)
             }
-            TrackerCommand::Done { id, on_my_word, .. } => {
+            TrackerCommand::Done(DoneArgs { id, on_my_word, .. }) => {
                 self.move_then(id, UnitEvent::Settle, look)?;
                 if !on_my_word {
                     look.assume(format!(
@@ -763,7 +770,7 @@ impl Factory {
                 }
                 Ok(())
             }
-            TrackerCommand::Drop { id, .. } => {
+            TrackerCommand::Drop(DropArgs { id, .. }) => {
                 self.move_then(id, UnitEvent::Drop, look)?;
                 if look.plan.acting.is_owner() {
                     return Ok(());
@@ -777,45 +784,51 @@ impl Factory {
                     tracker::grants_used(look.plan.acting, run, &[Grantable::Drop], &grants);
                 look.refused_by_the_open_run(refused.map(drop).map_err(anyhow::Error::from), None)
             }
-            TrackerCommand::Tell { id, text, .. } => {
+            TrackerCommand::Tell(TellArgs { id, text, .. }) => {
                 tracker::check_message(text)?;
                 if let Some((id, _)) = self.unit_then(id, look)? {
                     look.assume(format!("a session runs on unit {id} then"));
                 }
                 Ok(())
             }
-            TrackerCommand::Prioritize { id, .. } if id.names_an_issue() => self
+            TrackerCommand::Prioritize(PrioritizeArgs { id, .. }) if id.names_an_issue() => self
                 .reading(look, |tracker, repositories| {
                     id.unit_or_issue(tracker, repositories)
                 })
                 .map(drop),
-            TrackerCommand::Prioritize { id, .. } => self.unit_then(id, look).map(drop),
-            TrackerCommand::Exempt { which, .. } => self.exemption_then(which, true, look),
-            TrackerCommand::Unexempt { which, .. } => self.exemption_then(which, false, look),
-            TrackerCommand::Answer {
+            TrackerCommand::Prioritize(PrioritizeArgs { id, .. }) => {
+                self.unit_then(id, look).map(drop)
+            }
+            TrackerCommand::Exempt(ExemptArgs { which, .. }) => {
+                self.exemption_then(which, true, look)
+            }
+            TrackerCommand::Unexempt(UnexemptArgs { which, .. }) => {
+                self.exemption_then(which, false, look)
+            }
+            TrackerCommand::Answer(AnswerArgs {
                 question,
                 key,
                 note,
-            } => question_then(question, Resolved::Answered, (key.as_deref(), note), look),
-            TrackerCommand::Withdraw { question, note } => {
+            }) => question_then(question, Resolved::Answered, (key.as_deref(), note), look),
+            TrackerCommand::Withdraw(WithdrawArgs { question, note }) => {
                 question_then(question, Resolved::Withdrawn, (None, note), look)
             }
             TrackerCommand::Add(_)
-            | TrackerCommand::Label { .. }
-            | TrackerCommand::Need { .. }
-            | TrackerCommand::Unneed { .. }
+            | TrackerCommand::Label(_)
+            | TrackerCommand::Need(_)
+            | TrackerCommand::Unneed(_)
             | TrackerCommand::Question(_)
             | TrackerCommand::List(_)
-            | TrackerCommand::Show { .. }
-            | TrackerCommand::Steps { .. }
-            | TrackerCommand::When { .. }
-            | TrackerCommand::Wait { .. }
-            | TrackerCommand::Claim { .. }
-            | TrackerCommand::Renew { .. }
-            | TrackerCommand::Finish { .. }
-            | TrackerCommand::Release { .. }
-            | TrackerCommand::Escalate { .. }
-            | TrackerCommand::Undo { .. } => Ok(()),
+            | TrackerCommand::Show(_)
+            | TrackerCommand::Steps(_)
+            | TrackerCommand::When(_)
+            | TrackerCommand::Wait(_)
+            | TrackerCommand::Claim(_)
+            | TrackerCommand::Renew(_)
+            | TrackerCommand::Finish(_)
+            | TrackerCommand::Release(_)
+            | TrackerCommand::Escalate(_)
+            | TrackerCommand::Undo(_) => Ok(()),
         }
     }
 }

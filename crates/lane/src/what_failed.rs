@@ -5,6 +5,7 @@ use failures::{Failure, WhatFailed};
 
 use crate::Error;
 use crate::check::{Judged, OUTPUT_TAIL_BYTES, output_tail};
+use crate::unsteady::{self, UnsteadyTest};
 
 const ANSWER_BYTES: usize = OUTPUT_TAIL_BYTES as usize;
 const TAIL_KEEPS_BYTES: usize = 1000;
@@ -115,13 +116,21 @@ pub fn names_of_failures(
         .collect())
 }
 
-pub(crate) fn failures_shown(judged: &Judged, output: &Path) -> Result<Option<Box<str>>, Error> {
-    let shown = what_failed(judged, output)?.as_ref().and_then(in_short);
+pub(crate) fn failures_shown(
+    judged: &Judged,
+    output: &Path,
+    unsteady: &[UnsteadyTest],
+) -> Result<Option<Box<str>>, Error> {
+    let shown = what_failed(judged, output)?
+        .as_ref()
+        .and_then(|read| in_short(read, unsteady));
     Ok(shown.map(String::into_boxed_str))
 }
 
 pub fn output_of_a_failure(output: &Path) -> Result<String, Error> {
-    let shown = read_from(output)?.as_ref().and_then(in_short);
+    let shown = read_from(output)?
+        .as_ref()
+        .and_then(|read| in_short(read, &[]));
     Ok(shown_then_tail(shown.as_deref(), &output_tail(output)?))
 }
 
@@ -150,8 +159,13 @@ pub fn output_of_a_failure_with_each_line(
     output_of_a_failure(copy.path())
 }
 
-pub(crate) fn failures_then_tail(what_failed: Option<&WhatFailed>, output_tail: &str) -> String {
-    shown_then_tail(what_failed.and_then(in_short).as_deref(), output_tail)
+pub(crate) fn failures_then_tail(
+    what_failed: Option<&WhatFailed>,
+    unsteady: &[UnsteadyTest],
+    output_tail: &str,
+) -> String {
+    let shown = what_failed.and_then(|read| in_short(read, unsteady));
+    shown_then_tail(shown.as_deref(), output_tail)
 }
 
 pub(crate) fn shown_then_tail(shown: Option<&str>, output_tail: &str) -> String {
@@ -172,16 +186,20 @@ pub(crate) fn shown_then_tail(shown: Option<&str>, output_tail: &str) -> String 
     said
 }
 
-fn in_short(read: &WhatFailed) -> Option<String> {
+fn in_short(read: &WhatFailed, unsteady: &[UnsteadyTest]) -> Option<String> {
+    let note = unsteady::note(unsteady).unwrap_or_default();
     let mut said = String::new();
     if !read.failures.is_empty() {
         said.push_str(&headline(read));
-        said.push_str(&as_many_as_fit(&read.failures));
+        said.push_str(&as_many_as_fit(
+            &read.failures,
+            FAILURES_BYTES.saturating_sub(note.len()),
+        ));
     }
     if !read.started_and_not_finished.is_empty() {
         said.push_str(&not_finished(&read.started_and_not_finished));
     }
-    (!said.is_empty()).then_some(said)
+    (!said.is_empty()).then(|| said + &note)
 }
 
 fn headline(read: &WhatFailed) -> String {
@@ -199,11 +217,11 @@ fn headline(read: &WhatFailed) -> String {
     format!("The output shows {failures}{ran}:\n")
 }
 
-fn as_many_as_fit(failures: &[Failure]) -> String {
+fn as_many_as_fit(failures: &[Failure], bytes: usize) -> String {
     let mut shown = MOST_SHOWN;
     for less in LESS_SHOWN {
         let all: String = failures.iter().map(|one| in_words(one, shown)).collect();
-        if all.len() <= FAILURES_BYTES {
+        if all.len() <= bytes {
             return all;
         }
         shown = less;
@@ -211,7 +229,7 @@ fn as_many_as_fit(failures: &[Failure]) -> String {
     let mut said = String::new();
     for (before, failure) in failures.iter().enumerate() {
         let failure = in_words(failure, shown);
-        if said.len() + failure.len() > FAILURES_BYTES {
+        if said.len() + failure.len() > bytes {
             let left_out = failures.len() - before;
             said.push_str(&format!(
                 "{left_out} more left out here: read them in the full output.\n"
@@ -258,7 +276,7 @@ fn not_finished(tests: &[String]) -> String {
     said
 }
 
-fn start_of(text: &str, bytes: usize) -> String {
+pub(crate) fn start_of(text: &str, bytes: usize) -> String {
     if text.len() <= bytes {
         return text.to_owned();
     }
@@ -273,8 +291,23 @@ fn end_of(text: &str, bytes: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use failures::{Failure, Place, WhatFailed};
+    use jiff::Timestamp;
 
     use super::{ANSWER_BYTES, CUT_SHORT, TAIL_KEEPS_BYTES, failures_then_tail, names_of_failures};
+    use crate::unsteady::{HowOften, NOTE_BYTES, UnsteadyTest, note};
+
+    fn unsteady(name: String, binary: Option<String>) -> UnsteadyTest {
+        let seen = Some(HowOften {
+            times: u32::MAX,
+            last_at: Timestamp::MAX,
+        });
+        UnsteadyTest {
+            name,
+            binary_if_several_of_that_name_failed: binary,
+            failed_where_the_check_passed: seen,
+            run_twice_by_passing_gates: seen,
+        }
+    }
 
     fn failure(name: &str, message: Vec<String>) -> Failure {
         Failure {
@@ -295,8 +328,8 @@ mod tests {
             tests_ran: Some(4),
             ..WhatFailed::default()
         };
-        assert_eq!(failures_then_tail(None, &tail), tail);
-        assert_eq!(failures_then_tail(Some(&nothing_failed), &tail), tail);
+        assert_eq!(failures_then_tail(None, &[], &tail), tail);
+        assert_eq!(failures_then_tail(Some(&nothing_failed), &[], &tail), tail);
     }
 
     #[test]
@@ -358,7 +391,7 @@ mod tests {
             tests_skipped: 2,
         };
         assert_eq!(
-            failures_then_tail(Some(&read), "the end\n"),
+            failures_then_tail(Some(&read), &[], "the end\n"),
             "The output shows 1 failure (the test results in it count 4 run and 2 skipped):\n- t at src/a.rs:3\n    why\n      left: 1\nStarted and not finished: slow, stuck.\nThe output ends:\nthe end\n"
         );
         let only_stopped = WhatFailed {
@@ -366,7 +399,7 @@ mod tests {
             ..read
         };
         assert_eq!(
-            failures_then_tail(Some(&only_stopped), "the end\n"),
+            failures_then_tail(Some(&only_stopped), &[], "the end\n"),
             "Started and not finished: slow, stuck.\nThe output ends:\nthe end\n"
         );
     }
@@ -394,6 +427,22 @@ mod tests {
 
     #[test]
     fn however_much_failed_the_answer_keeps_its_size_and_a_tail_and_counts_what_it_leaves_out() {
+        let long = || "ü".repeat(300);
+        let filled_by_one: Vec<_> = (0..40).map(|_| unsteady(long(), Some(long()))).collect();
+        let filled_by_several: Vec<_> = (0..40)
+            .map(|number| unsteady(format!("{number:0>60}"), None))
+            .collect();
+        for noted in [&filled_by_one, &filled_by_several] {
+            let bytes = note(noted).unwrap().len();
+            assert!((NOTE_BYTES - 250..=NOTE_BYTES).contains(&bytes), "{bytes}");
+        }
+        for noted in [&Vec::new(), &filled_by_one, &filled_by_several] {
+            keeps_its_size_and_a_tail_and_counts_what_it_leaves_out(noted);
+        }
+    }
+
+    fn keeps_its_size_and_a_tail_and_counts_what_it_leaves_out(noted: &[UnsteadyTest]) {
+        let note = note(noted).unwrap_or_default();
         let tail = "é".repeat(ANSWER_BYTES / 2);
         for (count, name_length, lines, line_length) in [
             (1, 10, 12, 400),
@@ -414,12 +463,13 @@ mod tests {
                 tests_ran: Some(u64::MAX),
                 tests_skipped: u64::MAX,
             };
-            let said = failures_then_tail(Some(&read), &tail);
+            let said = failures_then_tail(Some(&read), noted, &tail);
             assert!(said.len() <= ANSWER_BYTES, "{count}: {}", said.len());
             let (before, end) = said.split_once("The output ends:\n").unwrap();
             let kept = end.strip_prefix(CUT_SHORT).unwrap();
             assert!(tail.ends_with(kept), "{count}: {end}");
             assert!(end.len() + 1 >= TAIL_KEEPS_BYTES, "{count}: {}", end.len());
+            let before = before.strip_suffix(&note).unwrap();
             let shown = before.lines().filter(|line| line.starts_with("- ")).count();
             assert!(shown > 0, "{said}");
             let left_out = before

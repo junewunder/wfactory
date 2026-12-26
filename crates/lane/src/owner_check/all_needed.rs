@@ -12,11 +12,11 @@ use super::{OwnerCheckRun, OwnerChecks, files_of, whole_seconds};
 use crate::check::{Judged, RunCheck};
 use crate::check_answer::NOT_COUNTED_STARTED_ON;
 use crate::check_by_eye::NeededByEye;
+use crate::each_package::PackagesUnread;
 use crate::finished_check::FinishedCheck;
-use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles};
+use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles, OwnerCheck};
 use crate::owner::OwnerScope;
 use crate::tools::{Budget, CheckRunner, RunAsk, SESSION_ACTOR, Unanswered};
-use crate::what_failed::failures_then_tail;
 use crate::{Error, Repo};
 
 pub const ALL_NEEDED: &str = "needed";
@@ -184,6 +184,10 @@ impl AllNeededRun {
             told.push(String::from("These no command can judge, so none was run:"));
             told.extend(self.needed.by_eye.iter().map(NeededByEye::in_words));
         }
+        if !self.needed.checks.is_empty() {
+            let unread = self.needed.packages_unread.iter();
+            told.extend(unread.map(PackagesUnread::in_words));
+        }
         let uncovered = &self.needed.covered_by_no_check;
         if !self.needed.checks.is_empty() && !uncovered.is_empty() {
             told.push(format!("No check covers: {}.", uncovered.join(", ")));
@@ -192,7 +196,7 @@ impl AllNeededRun {
             told.push(format!(
                 "\nFrom the output of {}:\n{}",
                 run.check,
-                failures_then_tail(run.what_failed.as_ref(), &run.output_tail)
+                run.output_in_words()
             ));
         }
         told.join("\n")
@@ -206,7 +210,7 @@ enum InTheWay {
     Stopping(RunNotCounted),
 }
 
-type Took = BTreeMap<String, SignedDuration>;
+type Took = BTreeMap<String, Option<SignedDuration>>;
 
 impl OwnerScope {
     pub fn run_all_needed(
@@ -220,7 +224,7 @@ impl OwnerScope {
         let span = tracing::info_span!("owner_needed_checks", owner_session = self.server);
         let _entered = span.enter();
         let budget = Budget::start(runner.clock, ask.wait);
-        let took = self.times_of_passes(runner.store)?;
+        let mut took = Took::new();
         let mut ended: Vec<FinishedCheck> = Vec::new();
         let mut not_counted = Vec::new();
         let mut tried = BTreeSet::new();
@@ -228,6 +232,12 @@ impl OwnerScope {
             let now = runner.clock.now();
             let (needed, files) =
                 self.needed_on_files(runner.store, runner.os, now, repo, checks)?;
+            for needed in &needed.checks {
+                if !took.contains_key(&needed.check) {
+                    let time = usual_time_of_a_pass(runner.store, &needed.run)?;
+                    took.insert(needed.check.clone(), time);
+                }
+            }
             let mut left = self.left_the_quickest_first(&needed, &took);
             let going = match self.clear_the_way(
                 runner,
@@ -274,7 +284,20 @@ impl OwnerScope {
                 wait: budget.left(runner.clock),
                 restart: false,
             };
-            match self.run_check(runner, &one, checks, unanswered)? {
+            let ran = match needed.checks.iter().find(|needed| needed.check == next) {
+                Some(needed) => {
+                    let check = OwnerCheck::from(needed.run.clone());
+                    self.run_offered(
+                        runner,
+                        (needed.offered, &check),
+                        (&one, None),
+                        (&mut *checks, &mut *unanswered),
+                        &|_| {},
+                    )?
+                }
+                None => self.run_check(runner, &one, checks, unanswered)?,
+            };
+            match ran {
                 OwnerCheckRun::Ended(finished) => ended.push(finished),
                 OwnerCheckRun::AlreadyPassed { .. } => {}
                 waits @ (OwnerCheckRun::Running { .. } | OwnerCheckRun::WaitingForRoom { .. }) => {
@@ -305,7 +328,7 @@ impl OwnerScope {
             .collect();
         left.sort_by_key(|needed| {
             let to_hear = matches!(needed.on_these_files, OnTheseFiles::NotHeardYet { .. });
-            let took = took.get(&needed.check);
+            let took = took.get(&needed.check).copied().flatten();
             (!to_hear, took.is_none(), took)
         });
         left.into_iter()
@@ -313,24 +336,14 @@ impl OwnerScope {
             .collect()
     }
 
-    fn times_of_passes(&self, store: &mut Store) -> Result<Took, Error> {
-        let mut took = Took::new();
-        for check in &self.may_run {
-            if let Some(time) = usual_time_of_a_pass(store, &check.run)? {
-                took.insert(check.run.name.clone(), time);
-            }
-        }
-        Ok(took)
-    }
-
-    fn check_run_as(&self, job: &Job) -> Option<&RunCheck> {
+    fn check_run_as(&self, job: &Job) -> Option<RunCheck> {
         let tag = job.tag.as_deref().and_then(crate::OwnerJobTag::parse)?;
         self.is_of_this_tree(&tag, job).then_some(())?;
         let (offered, _) = self.offer_of(&tag, job)?;
         let index = offered.checked_sub(self.offer_of_check(0))?;
         self.may_run
             .get(index)
-            .map(|check| &check.run)
+            .map(|check| check.run_started_as(&job.spec.command))
             .filter(|check| check.command == job.spec.command)
     }
 

@@ -10,11 +10,11 @@ const PERSON: &str = "human";
 const HEADLESS: &str = "sdk-cli";
 const PROMPT: &str = "prompt";
 const WRITTEN_BY_CLAUDE_CODE: &str = "<synthetic>";
-const INTERRUPTED: [&str; 2] = [
+pub const INTERRUPTED: [&str; 2] = [
     "[Request interrupted by user]",
     "[Request interrupted by user for tool use]",
 ];
-const REFUSED: &str = "The user doesn't want to proceed with this tool use.";
+pub const REFUSED: &str = "The user doesn't want to proceed with this tool use.";
 const REFUSED_SAYING: &str = "To tell you how to proceed, the user said:\n";
 const ADDED_BESIDE_A_MESSAGE: [&str; 2] = ["<system-reminder>", "<ide_"];
 const KEPT_BY_THE_APP: [&str; 3] = ["<local-command-", "<command-name>", "<bash-"];

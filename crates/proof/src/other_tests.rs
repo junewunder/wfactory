@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::tests_seen::ReadTest;
 
-const SCRIPTS: [&str; 8] = ["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"];
+pub const SCRIPTS: [&str; 8] = ["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"];
 const TEST_FOLDERS: [&str; 7] = [
     "test",
     "tests",
@@ -40,7 +40,7 @@ impl Language {
     pub fn of(path: &Path) -> Option<Language> {
         let extension = path.extension()?.to_str()?;
         let is_a_test_file = || {
-            is_named_like_one(path)
+            is_named_like_a_test_file(path)
                 || path.file_stem().is_some_and(|stem| stem == "tests")
                 || path.parent().is_some_and(|parent| {
                     parent
@@ -50,7 +50,7 @@ impl Language {
         };
         match extension {
             "py" if is_a_test_file() => Some(Language::Python),
-            "go" if is_named_like_one(path) => Some(Language::Go),
+            "go" if is_named_like_a_test_file(path) => Some(Language::Go),
             "java" | "kt" => Some(Language::Annotated),
             _ if SCRIPTS.contains(&extension) && is_a_test_file() => Some(Language::Script),
             _ => None,
@@ -70,11 +70,12 @@ impl Language {
 pub fn is_named_as_a_test_file(path: &Path) -> bool {
     let extension = path.extension().and_then(|extension| extension.to_str());
     extension.is_some_and(|extension| {
-        extension == HOLDS_ONLY_TESTS || HOLDS_CODE.contains(&extension) && is_named_like_one(path)
+        extension == HOLDS_ONLY_TESTS
+            || HOLDS_CODE.contains(&extension) && is_named_like_a_test_file(path)
     })
 }
 
-fn is_named_like_one(path: &Path) -> bool {
+pub fn is_named_like_a_test_file(path: &Path) -> bool {
     path.file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| {

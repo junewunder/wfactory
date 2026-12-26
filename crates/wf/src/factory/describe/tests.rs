@@ -67,8 +67,14 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.owner_job(lane::Run::from(&check("fold")))
     }),
     ("owner_checks", |f| f.owner_check(check("folded"))),
+    ("deciding_files", |f| {
+        f.deciding_files(lane::DecidingFiles::new(["fold/**"]).unwrap())
+    }),
     ("checks_by_eye", |f| f.check_by_eye(by_eye("unfolded"))),
     ("proves_new_tests", Factory::proves_new_tests),
+    ("test_files", |f| {
+        f.test_files(proof::TestFiles::new(["fold/**"]).unwrap())
+    }),
     ("fresh_reviewer", |f| {
         f.offers_reviews(crate::FreshReviewer::new("Look for folds."))
     }),
@@ -253,6 +259,7 @@ fn check(name: &str) -> lane::RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: lane::MustRunTests::OnATarget,
     }
 }
 
@@ -531,6 +538,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "should_see": null,
             "run_by": "an owner's session",
             "covers": null,
+            "for_each_package": false,
             "target": null,
             "new_tests_target": null,
         }])
@@ -590,6 +598,22 @@ fn the_paths_a_check_covers_are_shown_with_it() {
     let human = human_of(&factory);
     let line = "run-folded; covers maps/**, *.fold\n";
     assert!(human.contains(line), "{human}");
+}
+
+#[test]
+fn a_check_for_each_package_is_shown_as_one() {
+    let mut folded = check("folded");
+    folded.command.push(String::from("{package}"));
+    let folded = lane::OwnerCheck::from(folded)
+        .for_each_package(lane::EachPackage::of_cargo())
+        .unwrap();
+    let factory = Factory::new("f").owner_check(folded);
+    assert_eq!(json_of(&factory)["checks"][0]["for_each_package"], true);
+    let human = human_of(&factory);
+    assert!(
+        human.contains("run-folded '{package}'; for each package a change reaches\n"),
+        "{human}"
+    );
 }
 
 #[test]

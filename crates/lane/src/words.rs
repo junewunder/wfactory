@@ -153,6 +153,18 @@ impl Trusted {
 }
 
 impl Gh {
+    pub(crate) fn signed_in_login(&self, dir: &Path) -> Result<String, Error> {
+        let query = format!("query=query SignedInAccount{{{VIEWER_FIELD}}}");
+        let answer: Value =
+            serde_json::from_str(&self.run(dir, &["api", "graphql", "-f", &query])?)?;
+        answer["data"]["viewer"]["login"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| Error::SignedInUnknown {
+                why: String::from("GitHub names no account for this sign-in"),
+            })
+    }
+
     pub fn trusted(&self, dir: &Path, ids: &[&str]) -> Result<Trusted, Error> {
         let mut trusted = Trusted {
             from: self.words_from,

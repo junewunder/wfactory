@@ -209,20 +209,25 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
         ));
     }
     if !rules.checks.is_empty() {
+        let names: Vec<String> = rules
+            .checks
+            .iter()
+            .map(lane::OwnerCheck::name_to_ask_for)
+            .collect();
         used_first.push(String::from(
             "To judge a change made outside any unit, call run_check, which runs a check on this checkout as it stands.",
         ));
         standing.push(format!(
             "The checks: {}. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked.",
             listed(
-                rules.checks.iter().map(|check| check.run.name.as_str()),
+                names.iter().map(String::as_str),
                 "run_check"
             )
         ));
     }
     if !rules.by_eye.is_empty() {
         standing.push(format!(
-            "Checks only a person can do: {}. When needed_checks lists one as waiting, tell the person what to do and what should be seen. They answer it themselves with `{command} saw`, and a session never does.",
+            "Checks only a person can do: {}. When needed_checks lists one as waiting, tell the person what to do and what should be seen. If you have pictures from before and after the change, attach them with `{command} attach-picture`, and `{command} needed-checks --page FILE` writes a page that shows them. The person answers it with `{command} saw`, and a session never does.",
             listed(rules.by_eye.iter().map(lane::CheckByEye::name), "needed_checks")
         ));
     }

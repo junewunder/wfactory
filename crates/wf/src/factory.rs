@@ -1,4 +1,5 @@
 mod at;
+mod attach_picture;
 mod backup;
 mod base_on_remote;
 mod chosen;
@@ -94,7 +95,9 @@ pub struct Factory {
     owner_jobs: Vec<lane::Run>,
     owner_checks: Vec<lane::OwnerCheck>,
     checks_by_eye: Vec<lane::CheckByEye>,
+    deciding_files: Option<lane::DecidingFiles>,
     proves_new_tests: bool,
+    test_files: Option<proof::TestFiles>,
     refuses_commits_left_unchecked: bool,
     fresh_reviewer: Option<crate::FreshReviewer>,
     job_targets: Vec<JobTarget>,
@@ -179,7 +182,9 @@ impl Factory {
             owner_jobs: Vec::new(),
             owner_checks: Vec::new(),
             checks_by_eye: Vec::new(),
+            deciding_files: None,
             proves_new_tests: false,
+            test_files: None,
             refuses_commits_left_unchecked: false,
             fresh_reviewer: None,
             job_targets: Vec::new(),
@@ -196,7 +201,10 @@ impl Factory {
             pause_below: Chosen::by_wf(lane::DEFAULT_PAUSE_BELOW),
             holds_takes_while_paused: Chosen::by_wf(false),
             kinds: Vec::new(),
-            gh: Chosen::by_wf(lane::Gh::on(SystemClock)),
+            gh: Chosen::by_wf(lane::Gh {
+                factory: Some(name.to_owned()),
+                ..lane::Gh::on(SystemClock)
+            }),
             pull_requests_every: None,
             news_tiers: BTreeMap::new(),
             sends_messages_with: None,
@@ -587,6 +595,13 @@ impl Factory {
         &self.stack_lander_same_check
     }
 
+    pub(crate) fn stack_gates(&self) -> Vec<lane::RunCheck> {
+        let gate = self.stack_lander.iter().map(|(gate, _)| gate);
+        gate.chain(&self.stack_lander_quick_check)
+            .cloned()
+            .collect()
+    }
+
     pub fn stack_lander_toolchain(mut self, printed_by: &[&str]) -> Factory {
         self.stack_lander_toolchain = printed_by.iter().map(|arg| (*arg).to_owned()).collect();
         self
@@ -627,7 +642,10 @@ impl Factory {
     }
 
     pub fn gh(mut self, gh: lane::Gh) -> Factory {
-        self.gh = Chosen::by_factory(gh);
+        self.gh = Chosen::by_factory(lane::Gh {
+            factory: gh.factory.or_else(|| Some(self.name.clone())),
+            ..gh
+        });
         self
     }
 
@@ -723,8 +741,18 @@ impl Factory {
         self
     }
 
+    pub fn deciding_files(mut self, files: lane::DecidingFiles) -> Factory {
+        self.deciding_files = Some(files);
+        self
+    }
+
     pub fn proves_new_tests(mut self) -> Factory {
         self.proves_new_tests = true;
+        self
+    }
+
+    pub fn test_files(mut self, files: proof::TestFiles) -> Factory {
+        self.test_files = Some(files);
         self
     }
 
@@ -735,6 +763,11 @@ impl Factory {
             let is_another = self.checks_by_eye[..n]
                 .iter()
                 .any(|other| other.name() == name);
+            if let Some(each) = self.check_whose_packages_take(name) {
+                return Err(format!(
+                    "the check by eye {name:?} is named as the owner's check {each:?} is on one package, {each}:PACKAGE: rename one"
+                ));
+            }
             if name == lane::ALL_NEEDED || is_a_commands || is_another {
                 return Err(format!(
                     "the check by eye {name:?} has a name that is taken, by another check or as the word for all of them: rename it where it is given to check_by_eye"
@@ -767,10 +800,22 @@ impl Factory {
         }
     }
 
+    fn check_whose_packages_take(&self, name: &str) -> Option<&str> {
+        self.owner_checks
+            .iter()
+            .find(|check| check.runs_for_each_package() && check.is_asked_for_by(name))
+            .map(|check| check.run.name.as_str())
+    }
+
     fn refused_owner_checks(&self) -> Result<(), String> {
-        if self.proves_new_tests && self.owner_checks.is_empty() {
+        if self.proves_new_tests
+            && self
+                .owner_checks
+                .iter()
+                .all(lane::OwnerCheck::runs_for_each_package)
+        {
             return Err(String::from(
-                "the factory sets proves_new_tests and names no check to run the tests with: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
+                "the factory sets proves_new_tests and names no check to run the tests with, one for each package not counted: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
             ));
         }
         for (n, check) in self.owner_checks.iter().map(|check| &check.run).enumerate() {
@@ -796,6 +841,11 @@ impl Factory {
             {
                 return Err(format!(
                     "two of the owner's checks are named {name:?}: rename one"
+                ));
+            }
+            if let Some(each) = self.check_whose_packages_take(name) {
+                return Err(format!(
+                    "the owner's check {name:?} is named as the owner's check {each:?} is on one package, {each}:PACKAGE: rename one"
                 ));
             }
         }
@@ -1341,6 +1391,7 @@ mod tests {
             slots: Vec::new(),
             keyed: None,
             red_at_base: None,
+            must_run_tests: lane::MustRunTests::OnATarget,
         };
         let keyed = lane::RunCheck {
             keyed: lane::Keyed::reads(["src/**"]).ok(),
@@ -1379,5 +1430,69 @@ mod tests {
             let why = refused(checks).err().unwrap_or_default();
             assert!(why.contains("\"gate\"") && why.contains(fix), "{why}");
         }
+    }
+
+    #[test]
+    fn a_check_named_as_one_on_a_package_is_refused_wherever_it_is_declared() {
+        let named = |name: &str| lane::RunCheck {
+            name: name.to_owned(),
+            command: vec![String::from("test-of"), String::from("{package}")],
+            time_limit: jiff::SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            keyed: None,
+            red_at_base: None,
+            must_run_tests: lane::MustRunTests::OnATarget,
+        };
+        let each = |name: &str| {
+            lane::OwnerCheck::from(named(name))
+                .for_each_package(lane::EachPackage::of_cargo())
+                .unwrap()
+        };
+        let plain = |name: &str| lane::OwnerCheck::from(named(name));
+        let refused = |checks: [lane::OwnerCheck; 2]| {
+            checks
+                .into_iter()
+                .fold(Factory::new("f"), Factory::owner_check)
+                .refused_owner_checks()
+        };
+        for taken in [
+            [each("test"), plain("test:core")],
+            [plain("test:core"), each("test")],
+            [each("test"), each("test:core")],
+        ] {
+            let why = refused(taken).err().unwrap_or_default();
+            assert!(
+                why.contains("\"test:core\"")
+                    && why.contains("test:PACKAGE")
+                    && why.contains("rename one"),
+                "{why}"
+            );
+        }
+        for free in [
+            [each("test"), plain("tests")],
+            [plain("test"), plain("test:core")],
+        ] {
+            assert_eq!(refused(free), Ok(()));
+        }
+
+        let by_eye = |name: &str| {
+            let look = lane::WhatToLookAt {
+                do_this: String::from("Open the page."),
+                should_see: String::from("The title is centred."),
+            };
+            let look = lane::CheckByEye::new(name, look, ["pages/**"]).unwrap();
+            Factory::new("f")
+                .owner_check(each("test"))
+                .check_by_eye(look)
+                .refused_checks_by_eye()
+        };
+        let why = by_eye("test:core").err().unwrap_or_default();
+        assert!(
+            why.contains("test:PACKAGE") && why.contains("rename one"),
+            "{why}"
+        );
+        assert_eq!(by_eye("look"), Ok(()));
     }
 }

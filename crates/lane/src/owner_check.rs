@@ -16,13 +16,16 @@ use crate::already_passed::{EarlierPass, OnFiles, VerdictsOnFiles};
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap};
 use crate::check_answer::check_and_target;
 use crate::command::Run;
-use crate::files_here::{a_commit_can_hold, files_as_they_stand};
+use crate::each_package::{on_package, package_asked_for, packages_in};
+use crate::files_here::{a_commit_can_hold, files_as_they_stand, git_tree_of};
 use crate::finished_check::{FinishedCheck, Reuse};
-use crate::needed_checks::{FilesOfRun, OnTheseFiles};
+use crate::needed_checks::{FilesOfRun, OnTheseFiles, OwnerCheck};
 use crate::owner::{EarlierRuns, OwnerScope};
 use crate::session_jobs::{JobNow, follow_job};
+use crate::tests_ran::MustRunTests;
 use crate::tools::{Budget, CheckRunner, RunAsk, Unanswered};
 use crate::tree_asked::tree_mark;
+use crate::unsteady::unsteady_among;
 use crate::what_failed::what_failed;
 use target::{ONLY_THE_TARGET, ToRun};
 
@@ -140,7 +143,8 @@ impl OwnerChecks {
     ) -> Result<Vec<PassFor>, Error> {
         let own = self.verdict_on(store, &to_run.check, tree)?;
         let mut passes = Vec::new();
-        if let Some(part) = &to_run.part
+        if to_run.check.must_run_tests != MustRunTests::Always
+            && let Some(part) = &to_run.part
             && let OnTheseFiles::Passed(run) = self.verdict_on(store, &part.whole, tree)?
             && !self.is_set_aside(&to_run.check, tree, run.job)
             && !matches!(&own, OnTheseFiles::Failed(failed) if failed.at >= run.at)
@@ -313,11 +317,47 @@ struct Asked<'a> {
 }
 
 impl OwnerScope {
-    pub fn check_names(&self) -> Vec<&str> {
+    pub fn check_names(&self) -> Vec<String> {
         self.may_run
             .iter()
-            .map(|check| check.run.name.as_str())
+            .map(OwnerCheck::name_to_ask_for)
             .collect()
+    }
+
+    pub fn may_be_asked_for(&self, name: &str) -> bool {
+        self.may_run.iter().any(|check| check.is_asked_for_by(name))
+    }
+
+    pub(crate) fn check_asked_for(&self, name: &str) -> Result<(usize, OwnerCheck), Error> {
+        let whole = |check: &OwnerCheck| !check.runs_for_each_package() && check.run.name == name;
+        if let Some((index, check)) = self.may_run.iter().enumerate().find(|(_, one)| whole(one)) {
+            return Ok((index, check.clone()));
+        }
+        let mut found = Vec::new();
+        for (index, check) in self.may_run.iter().enumerate() {
+            let (Some(packages), Some(_)) = (check.packages(), package_asked_for(&check.run, name))
+            else {
+                continue;
+            };
+            let files = files_as_they_stand(&self.checkout, &self.server)?;
+            for package in packages_in(packages.workspace, &self.checkout, git_tree_of(&files))? {
+                let run = on_package(&check.run, &package);
+                if run.name == name {
+                    return Ok((index, check.on_one_package(run)));
+                }
+                found.push(run.name);
+            }
+        }
+        if !found.is_empty() {
+            return Err(Error::NoSuchPackage {
+                name: name.to_owned(),
+                names: found.join(", "),
+            });
+        }
+        Err(Error::NotMayRun {
+            name: name.to_owned(),
+            names: self.check_names().join(", "),
+        })
     }
 
     pub fn run_check(
@@ -360,17 +400,24 @@ impl OwnerScope {
         unanswered: &mut Unanswered,
         started: &dyn Fn(&Job),
     ) -> Result<OwnerCheckRun, Error> {
-        let Some((index, check)) = self
-            .may_run
-            .iter()
-            .enumerate()
-            .find(|(_, check)| check.run.name == ask.check)
-        else {
-            return Err(Error::NotMayRun {
-                name: ask.check.clone(),
-                names: self.check_names().join(", "),
-            });
-        };
+        let (index, check) = self.check_asked_for(&ask.check)?;
+        self.run_offered(
+            runner,
+            (index, &check),
+            (ask, target),
+            (checks, unanswered),
+            started,
+        )
+    }
+
+    pub(crate) fn run_offered(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        (index, check): (usize, &OwnerCheck),
+        (ask, target): (&RunAsk, Option<&str>),
+        (checks, unanswered): (&mut OwnerChecks, &mut Unanswered),
+        started: &dyn Fn(&Job),
+    ) -> Result<OwnerCheckRun, Error> {
         let span = tracing::info_span!(
             "owner_check",
             owner_session = self.server,
@@ -528,6 +575,7 @@ impl OwnerScope {
                 }
             };
         let job = load_job(runner.store.sql()?, id)?;
+        let (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
         let kept = self.keep_end(runner, check, &job, &judged)?;
         unanswered.ran.remove(&id);
         checks.unreported.remove(&id);
@@ -535,12 +583,14 @@ impl OwnerScope {
             check: check.name.clone(),
             target: asked.to_run.target(),
             job: id,
-            what_failed: what_failed(&judged, &ran.output)?,
+            what_failed: what_failed(&judged, &ran.output)?.map(Box::new),
+            unsteady: unsteady_among(runner.store, check, &judged, &ran.output, None),
             reuse: (judged == Judged::Pass).then(|| kept.reuse()),
             judged,
             ran: SignedDuration::from_millis(ran.ms),
             output: ran.output,
             output_tail,
+            tests_ran,
         }))
     }
 
@@ -624,6 +674,8 @@ pub(crate) fn files_of(store: &Store, job: JobId, tree: &str) -> Result<FilesOfR
 pub(crate) struct RanOn {
     pub(crate) started_on: Option<String>,
     ended_on: Option<String>,
+    pub(crate) passed: bool,
+    pub(crate) gave_no_verdict: bool,
 }
 
 impl RanOn {
@@ -631,12 +683,14 @@ impl RanOn {
         Ok(store
             .sql()?
             .query_row(
-                "SELECT started_on, ended_on FROM owner_check_run WHERE job = ?1",
+                "SELECT started_on, ended_on, verdict IS 'pass', verdict IS 'no_verdict' FROM owner_check_run WHERE job = ?1",
                 params![job.0],
                 |row| {
                     Ok(RanOn {
                         started_on: row.get(0)?,
                         ended_on: row.get(1)?,
+                        passed: row.get(2)?,
+                        gave_no_verdict: row.get(3)?,
                     })
                 },
             )

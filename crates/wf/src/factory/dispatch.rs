@@ -123,6 +123,7 @@ impl Factory {
                             undoes_with: self.undoes_with.as_deref(),
                             scopes: self.scoped.as_ref(),
                             levels: self.levels().as_ref(),
+                            stack_gates: &self.stack_gates(),
                         },
                         &acting,
                         out,
@@ -317,11 +318,11 @@ impl Factory {
                     self.moves_to_another_wf(args, state_dir, clock, out)
                 })
             }
-            FactoryCommand::NeededChecks => crate::run_where(
+            FactoryCommand::NeededChecks(args) => crate::run_where(
                 no_state,
                 &cli.global,
                 "needed-checks",
-                |state_dir, clock, out| self.needed_checks(state_dir, clock, out),
+                |state_dir, clock, out| self.needed_checks(args, state_dir, clock, out),
             ),
             FactoryCommand::Verified { pull_request } => crate::run_where(
                 no_state,
@@ -350,6 +351,11 @@ impl Factory {
                     crate::review_findings::settle(args, state_dir, clock(), out)
                 },
             ),
+            FactoryCommand::AttachPicture(args) => crate::run(
+                &cli.global,
+                lane::ATTACH_PICTURE_COMMAND,
+                |state_dir, clock, out| self.attach_picture(args, state_dir, clock, out),
+            ),
             FactoryCommand::RunCheck(args) => {
                 let ran = crate::run(&cli.global, "run-check", |state_dir, _, out| {
                     self.run_check(args, state_dir, out)
@@ -366,10 +372,16 @@ impl Factory {
                 crate::session_end::COPY_CALLS,
                 |state_dir, _, _| self.copy_calls(left, state_dir),
             ),
-            FactoryCommand::NewTestsInACopy { base, command } => crate::run(
+            FactoryCommand::NewTestsInACopy {
+                base,
+                test_files,
+                command,
+            } => crate::run(
                 &cli.global,
                 crate::new_tests::IN_A_COPY,
-                |state_dir, _, _| crate::new_tests::prove_in_a_copy(state_dir, base, command),
+                |state_dir, _, _| {
+                    crate::new_tests::prove_in_a_copy(state_dir, base, test_files, command)
+                },
             ),
             FactoryCommand::SubmitReview(args) => crate::run(
                 &cli.global,
@@ -484,6 +496,7 @@ impl Factory {
             guards: self.guards.in_force().to_vec(),
             owner_jobs: self.owner_jobs.clone(),
             default_worker: Some(self.default_worker()),
+            stack_gates: self.stack_gates(),
             issue_queues: self.issue_queues(),
             out,
         }

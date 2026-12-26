@@ -1,0 +1,3 @@
+What it gives: The tool new_tests reads the files you name as tests, in place of those Vitest, Jest and pytest find by default. The command proof new-tests needs them given with --test-files.
+Worth it for: factories that offer new_tests for tests in JavaScript, TypeScript or Python kept in files of other names.
+Shortest call: .test_files(TestFiles::new(["e2e/**/*.ts"])?)

@@ -1,5 +1,5 @@
 use super::Language;
-use super::words::{Word, after_group, block, joined, text, words};
+use super::words::{Word, after_group, block, joined, place, text, words};
 use crate::marks::{Mark, Stops};
 use crate::tests_seen::{INSIDE_A_MODULE, ReadTest};
 
@@ -113,21 +113,25 @@ impl Marks {
         };
         if name.starts_with(SWITCHES_OFF) || name == SWITCHED_OFF_IN_OLDER_ONES {
             let is_always = [SWITCHES_OFF, SWITCHED_OFF_IN_OLDER_ONES].contains(&name);
-            self.switch_off
-                .push(Mark::new(format!("@{name}"), Stops::always_if(is_always)));
+            self.switch_off.push(Mark::new(
+                format!("@{name}"),
+                Stops::always_if(is_always),
+                place(words, last),
+            ));
         }
         if MARKS_A_TEST.contains(&name) {
             self.test = true;
-            let is_not_enabled = words[last..after].windows(3).any(|three| {
+            let not_enabled = words[last..after].windows(3).find(|three| {
                 three
                     .iter()
                     .map(|word| word.text)
                     .eq(["enabled", "=", "false"])
             });
-            if is_not_enabled {
+            if let Some(not_enabled) = not_enabled {
                 self.switch_off.push(Mark::new(
                     format!("@{name}(enabled = false)"),
                     Stops::Always,
+                    place(not_enabled, 0),
                 ));
             }
         }
@@ -150,7 +154,7 @@ mod tests {
                 .collect()
         };
         let named = |(name, by): (&str, Option<&str>)| {
-            let marks = by.map(|by| Mark::new(by, Stops::Always));
+            let marks = by.map(|by| Mark::new(by, Stops::Always, 0));
             (name.to_owned(), marks.into_iter().collect())
         };
         assert_eq!(

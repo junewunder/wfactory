@@ -86,7 +86,7 @@ fn does(state_dir: &Path, words: &[&str]) -> Result<String, String> {
         FactoryCommand::Wf(crate::cli::Command::Checks(checks)) => {
             Ok(format!("checks at {:?}", checks.commit()))
         }
-        FactoryCommand::Wf(command @ crate::cli::Command::Log { .. }) => {
+        FactoryCommand::Wf(command @ crate::cli::Command::Log(_)) => {
             runs(command, state_dir, at(NOW)).map_err(failed)
         }
         command => Ok(format!("{command:?}")),

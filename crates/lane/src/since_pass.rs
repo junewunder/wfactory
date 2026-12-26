@@ -9,6 +9,7 @@ use tracker::{CheckVerdict, CommitTree, verdict_at_commit};
 
 use crate::check::{Judged, RunCheck, verdict_of};
 use crate::keeper::{STACK_GATE_TAG, commit_a_stack_gate_ran_at};
+use crate::tests_ran::TestsRan;
 use crate::tools::ended_job;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -118,9 +119,9 @@ pub struct StackGateRun {
     pub verdict: CheckVerdict,
 }
 
-pub fn judged_stack_gates(store: &Store) -> Result<Vec<StackGateRun>, Error> {
+pub fn judged_stack_gates(store: &Store, checks: &[RunCheck]) -> Result<Vec<StackGateRun>, Error> {
     let gates = jobs_tagged_from(store.sql()?, STACK_GATE_TAG)?;
-    judged_among(store, gates)
+    judged_among(store, gates, checks)
 }
 
 pub(crate) fn stack_gate_runs(
@@ -130,10 +131,14 @@ pub(crate) fn stack_gate_runs(
 ) -> Result<Vec<StackGateRun>, Error> {
     let mut gates = Jobs::new(store, os).tagged_from(STACK_GATE_TAG)?;
     gates.retain(|job| job.spec.command == gate.command);
-    judged_among(store, gates)
+    judged_among(store, gates, std::slice::from_ref(gate))
 }
 
-fn judged_among(store: &Store, gates: Vec<Job>) -> Result<Vec<StackGateRun>, Error> {
+fn judged_among(
+    store: &Store,
+    gates: Vec<Job>,
+    checks: &[RunCheck],
+) -> Result<Vec<StackGateRun>, Error> {
     let mut runs = Vec::new();
     for job in gates {
         let Some(commit) = job.tag.as_deref().and_then(commit_a_stack_gate_ran_at) else {
@@ -144,7 +149,18 @@ fn judged_among(store: &Store, gates: Vec<Job>) -> Result<Vec<StackGateRun>, Err
         };
         let (ending, stopped_past_limit) = ended_job(&job, store)?;
         let time_limit = job.spec.time_limit.unwrap_or_default();
-        let verdict = match verdict_of(&ending, stopped_past_limit, time_limit) {
+        let mut judged = verdict_of(&ending, stopped_past_limit, time_limit);
+        let mut tests_ran = TestsRan::NotAsked;
+        if let Some(check) = checks
+            .iter()
+            .find(|check| check.command == job.spec.command)
+        {
+            (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
+        }
+        if tests_ran == TestsRan::NoLongerKnown {
+            continue;
+        }
+        let verdict = match judged {
             Judged::Pass => CheckVerdict::Pass,
             Judged::Fail { .. } => CheckVerdict::Fail,
             Judged::NoVerdict { .. } => continue,

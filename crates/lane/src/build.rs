@@ -888,7 +888,7 @@ impl Cx<'_> {
             Judged::Fail { .. } => Some(output_tail(&waited.job.spec.output)?),
             _ => None,
         };
-        let what_failed = failures_shown(&judged, &waited.job.spec.output)?;
+        let what_failed = failures_shown(&judged, &waited.job.spec.output, &[])?;
         let record = BuildRecord {
             job: Some(waited.job.id.0),
             built_by: matches!(judged, Judged::Pass).then_some(effect),

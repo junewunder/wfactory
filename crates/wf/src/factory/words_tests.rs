@@ -199,6 +199,7 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
             issue_queues: Vec::new(),
             owner_jobs: Vec::new(),
             default_worker: None,
+            stack_gates: Vec::new(),
             default_branch: crate::hand::DefaultBranch::default(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             offers: crate::mcp::ToolsOffered::default(),

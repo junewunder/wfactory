@@ -62,7 +62,7 @@ fn an_owners_session_with_no_unit_is_offered_the_gate_as_a_check_and_never_as_a_
                 .to_string()
         };
         assert!(
-            described("run_check").contains(&format!("Checks: {GATE}: `cargo xtask check`")),
+            described("run_check").contains(&format!("{GATE}: `cargo xtask check`")),
             "{}",
             described("run_check")
         );

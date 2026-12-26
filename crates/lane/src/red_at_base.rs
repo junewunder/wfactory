@@ -250,6 +250,7 @@ mod tests {
                     FailureNames::new(pattern).unwrap_or_else(|error| unreachable!("{error}")),
                 ),
             }),
+            must_run_tests: crate::MustRunTests::OnATarget,
         }
     }
 

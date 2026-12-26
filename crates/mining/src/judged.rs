@@ -15,6 +15,7 @@ pub enum Reason {
     CallsMissing,
     InputCut,
     OfferUnknown,
+    ResultsUnknown,
     ToolsUnknown,
     EventNotYetWritten { event: String },
 }
@@ -25,6 +26,7 @@ impl Reason {
             Reason::CallsMissing => String::from("calls missing"),
             Reason::InputCut => String::from("input cut at the limit, with no match"),
             Reason::OfferUnknown => String::from("what it was offered is unknown"),
+            Reason::ResultsUnknown => String::from("the log keeps no results of calls"),
             Reason::ToolsUnknown => String::from("no readable tools.offered for this session"),
             Reason::EventNotYetWritten { event } => {
                 format!("{event} not yet written when the session ran")
@@ -91,8 +93,10 @@ fn unreadable(detector: &Detector, session: &SessionCalls, calls: &Calls) -> Opt
     if session.calls_missing() {
         return Some(Reason::CallsMissing);
     }
-    (detector.reads_offer && !calls.offers.contains_key(&session.session))
-        .then_some(Reason::OfferUnknown)
+    if detector.reads_offer && !calls.offers.contains_key(&session.session) {
+        return Some(Reason::OfferUnknown);
+    }
+    (detector.reads_results && is_logged).then_some(Reason::ResultsUnknown)
 }
 
 impl<'a> Findings<'a> {
@@ -195,7 +199,14 @@ impl<'a> Findings<'a> {
     pub fn has_every_call(&self) -> bool {
         self.unreadable
             .values()
-            .all(|reason| *reason == Reason::OfferUnknown)
+            .all(|reason| matches!(reason, Reason::OfferUnknown | Reason::ResultsUnknown))
+    }
+
+    pub fn without_results(&self) -> usize {
+        self.unreadable
+            .values()
+            .filter(|reason| **reason == Reason::ResultsUnknown)
+            .count()
     }
 
     pub fn judges_every_call(&self, behind: &[&Call]) -> bool {
@@ -255,7 +266,11 @@ pub(crate) fn of_the_list(
 ) -> (Coverage, Vec<UnjudgedSession>) {
     let mut by_session: BTreeMap<(Session, Reason), BTreeSet<Kind>> = BTreeMap::new();
     for found in findings {
-        for not in found.not_judged(&found.matched) {
+        let not_judged = found.not_judged(&found.matched);
+        for not in not_judged
+            .into_iter()
+            .filter(|(_, reason)| *reason != Reason::ResultsUnknown)
+        {
             by_session.entry(not).or_default().insert(found.kind);
         }
     }

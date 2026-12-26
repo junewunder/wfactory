@@ -113,6 +113,19 @@ pub enum Error {
         if names.is_empty() { "none" } else { names }
     )]
     NoSuchCheckByEye { name: String, names: String },
+    #[error("{} was not attached: {why}", file.display())]
+    NotAPictureToAttach { file: PathBuf, why: String },
+    #[error("nothing was attached: say in a line what the picture shows")]
+    NothingSaidOfWhatItShows,
+    #[error(
+        "nothing was attached: no change in {} calls for the check {check:?}, which covers {covers}, so there is nothing a picture could show after it. Attach it in the checkout or work tree that holds the change, or as one from before",
+        checkout.display()
+    )]
+    NoChangeToShowAfter {
+        check: String,
+        covers: String,
+        checkout: PathBuf,
+    },
     #[error("say in a sentence what you saw: the next session reads it")]
     NothingSaidOfWhatWasSeen,
     #[error(
@@ -124,6 +137,12 @@ pub enum Error {
         covers: String,
         checkout: PathBuf,
     },
+    #[error(
+        "the pattern {pattern:?} of the files that decide what the checks do does not parse: {why}"
+    )]
+    BadDecidingPattern { pattern: String, why: String },
+    #[error("cannot read which tests and rules the change since commit {since} loosened: {why}")]
+    LoosenedNotRead { since: String, why: String },
     #[error(
         "the pattern {pattern:?} that names a check's failures does not parse: {why}. Give a regular expression matched against each line of the check's output, whose first group, or else whole match, names one failure"
     )]
@@ -328,6 +347,14 @@ pub enum Error {
     ReviewDoesNotAsk,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
     NotMayRun { name: String, names: String },
+    #[error("the check {name:?} names no package of this workspace: name one of {names}")]
+    NoSuchPackage { name: String, names: String },
+    #[error(
+        "the check {check} is to run for each package, and its command has no place for one: write {} or {} where its name or its folder belongs",
+        crate::PACKAGE_PLACE,
+        crate::DIRECTORY_PLACE
+    )]
+    NoPlaceForAPackage { check: String },
     #[error("the check {name} takes no target: call run_check with its name alone")]
     CheckTakesNoTarget { name: String },
     #[error("the check {name} was not started on that target: {why}")]

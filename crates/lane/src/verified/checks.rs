@@ -15,18 +15,10 @@ use crate::wait::run_ms;
 
 pub(super) fn lines(about: &mut AskedAbout<'_>) -> Result<Vec<VerifiedLine>, Error> {
     let needed = about.needed;
-    let scope = about.scope;
     let mut behind: Option<BTreeSet<String>> = None;
     let mut lines = Vec::new();
     for needed in &needed.checks {
-        let Some(check) = scope
-            .may_run
-            .iter()
-            .map(|check| &check.run)
-            .find(|check| check.name == needed.check)
-        else {
-            continue;
-        };
+        let check = &needed.run;
         let not_checked = |reason| {
             VerifiedLine::NotChecked(NotCheckedLine {
                 what: check.name.clone(),

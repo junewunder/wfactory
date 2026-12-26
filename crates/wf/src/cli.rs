@@ -1,5 +1,6 @@
 mod add_args;
 mod at_command;
+mod attach_picture_args;
 mod cache_command;
 mod git_hook_args;
 mod global;
@@ -8,6 +9,7 @@ mod guards_command;
 mod hook_args;
 mod hosts_command;
 mod job_command;
+mod log_command;
 mod machine_command;
 mod mcp_args;
 mod news_kinds;
@@ -24,22 +26,23 @@ mod stand_in;
 mod submit_outcome;
 #[cfg(test)]
 mod tests;
+mod tracker_args;
 mod tracker_command;
+mod try_checks_command;
 mod view_args;
 mod where_no_state_is;
 mod worker_args;
 mod write_launcher_command;
 
 use clap::{Parser, Subcommand};
-use jiff::SignedDuration;
 use tracker::{Acting, OWNER_ACTOR, OwnerAction};
 
-use self::parsers::{parse_duration, parse_overseer, parse_place};
+use self::parsers::{parse_overseer, parse_place};
 use crate::on_machine::{MACHINE, SENT_TO};
-use crate::unit_name::{UnitName, VALUE_NAME};
 
 pub use self::add_args::*;
 pub use self::at_command::*;
+pub use self::attach_picture_args::*;
 pub use self::cache_command::*;
 pub use self::git_hook_args::*;
 pub use self::global::*;
@@ -48,6 +51,7 @@ pub use self::guards_command::*;
 pub use self::hook_args::*;
 pub use self::hosts_command::*;
 pub use self::job_command::*;
+pub use self::log_command::*;
 pub use self::machine_command::*;
 pub use self::mcp_args::*;
 pub use self::parsers::{MIN_ROOM_POLL, parse_report_window};
@@ -61,7 +65,9 @@ pub use self::schedule_command::*;
 pub use self::settings_command::*;
 pub use self::stand_in::{FOR_ITS_RUN, STAND_IN, StandInArgs};
 pub use self::submit_outcome::*;
+pub use self::tracker_args::*;
 pub use self::tracker_command::*;
+pub use self::try_checks_command::*;
 pub use self::view_args::*;
 pub use self::worker_args::*;
 pub use self::write_launcher_command::*;
@@ -405,9 +411,9 @@ pub enum FactoryCommand {
     Usage,
     #[command(
         about = "Say which of the factory's checks the change in this checkout calls for, and whether each passed, failed or never ran on these files",
-        after_help = "The change is every file that differs from where the branch you stand on left the default branch: committed, uncommitted and untracked ones, deleted ones, and both names of a renamed one. A check is called for by the paths the factory says it covers, or by every change if it says none. Changed files that no check covers are named. It runs nothing: a session with no unit runs a check with its tool run_check, and gets this same answer from its tool needed_checks. A check only a person can do is listed with what to do and what should be seen, and waits until a person answers it with saw.\n\nA verdict counts when the check ran as the same command on exactly these files. This command reads the runs in the state directory, those of units and those of sessions with no unit. A pass that a session set aside with run_check's restart is set aside for that session only: its tool says so, and this command still counts the pass.\n\nWith --json it prints one object: since, the commit the change is counted from; changed, the number of files; checks, each with check, covers (null if every change calls for it), called_for_by, verdict (passed, failed or never_ran), and for a pass or a failure unit (null if a session with no unit ran it), job, at and output; by_eye, the checks only a person can do, each with check, do_this, should_see, covers, called_for_by, seen (as_it_should_be, not_as_it_should_be or waits_for_a_person), and once a person answered said and at; and covered_by_no_check."
+        after_help = "The change is every file that differs from where the branch you stand on left the default branch: committed, uncommitted and untracked ones, deleted ones, and both names of a renamed one. A check is called for by the paths the factory says it covers, or by every change if it says none. A check the factory declares for each package is listed once for each package the change reaches, as NAME:PACKAGE: those whose files changed, those that depend on them, and all of them for a file outside every package. Changed files that no check covers are named. It runs nothing: a session with no unit runs a check with its tool run_check, and gets this same answer from its tool needed_checks. A check only a person can do is listed with what to do and what should be seen, and waits until a person answers it with saw. The pictures attached to it with attach-picture are named, and --page sets those from before beside those from after.\n\nA verdict counts when the check ran as the same command on exactly these files. This command reads the runs in the state directory, those of units and those of sessions with no unit. A pass that a session set aside with run_check's restart is set aside for that session only: its tool says so, and this command still counts the pass.\n\nWith --json it prints one object: since, the commit the change is counted from; changed, the number of files; checks, each with check, covers (null if every change calls for it), package (only for a check that runs for each package), called_for_by, verdict (passed, failed or never_ran), and for a pass or a failure unit (null if a session with no unit ran it), job, at and output; by_eye, the checks only a person can do, each with check, do_this, should_see, covers, called_for_by, seen (as_it_should_be, not_as_it_should_be or waits_for_a_person), once a person answered said and at, and pictures, each with taken (before or after), shows, file, tree (the git tree of the files as they stood), attached_at and older_than_the_files; covered_by_no_check; packages_unread, only if the packages of the workspace could not be told apart, with check and why; and with --page, page, the file written."
     )]
-    NeededChecks,
+    NeededChecks(NeededChecksArgs),
     #[command(
         about = "Say what you saw when you did a check only a person can do: whether it is as it should be, and a sentence on it",
         after_help = "The checks are those the factory declares with Factory::check_by_eye, for what no command can judge, such as how a page looks. needed-checks names the ones the change in this checkout calls for, with what to do and what should be seen.\n\nRun it in the checkout or work tree that holds the change you looked at. The answer is kept with the files as they stand. It counts until a file under the check's paths changes, committed or not, or the check asks for something else: then the check waits for a person again. A change to any other file leaves it, and so does a commit. Files git ignores do not count. Answered again on the same files, the last answer counts. A check no change here calls for is refused.\n\nneeded-checks and verified show the answer to every session, a wrong one as a failure with its sentence.\n\nIt is for a person in a terminal. Where a variable is set that an agent app sets for what it starts, such as CLAUDECODE or CODEX_THREAD_ID, it keeps nothing, names the variable and exits 1. That stops a session that follows its instructions, not one that clears its environment.\n\nWith --json it prints one object, as needed-checks lists one under by_eye."
@@ -425,13 +431,18 @@ pub enum FactoryCommand {
     )]
     SettleFinding(crate::review_findings::SettleFindingArgs),
     #[command(
+        about = "Attach a picture or short recording to a check only a person can do, with a line on what it shows, for the person to judge",
+        after_help = "The checks are those the factory declares with Factory::check_by_eye. A session that has a picture of how it looked before the change, or of how it looks now, attaches it here, so the person need not build and start anything to see it. It settles nothing: the check waits until a person answers it with saw.\n\nRun it in the checkout or work tree that holds the change. The file is copied under the state directory, named by its content, with the git tree of the files as they stand. Attach a picture right after you take it: one from after the change is marked as older than the files once a file under the check's paths differs from what it was then. The times of files do not count. Attached again, the same picture counts for the files as they stand now.\n\nA picture belongs to the branch it was attached on. One attached on the default branch, or on none, belongs to the change that starts from the same commit in the same checkout, also once that has a branch. One from before can be attached before anything changed. Pictures are kept 30 days.\n\nWhat a file is told by is its first bytes, whatever its name.\n\nneeded-checks names the pictures, and needed-checks --page FILE writes one page that shows them.\n\nWith --json it prints one object: check, taken, shows, file (the copy), tree, attached_at and older_than_the_files."
+    )]
+    AttachPicture(AttachPictureArgs),
+    #[command(
         about = "Run one of the factory's checks on this checkout, wait for it, and answer pass or fail",
-        after_help = format!("It runs a check the factory names with Factory::owner_check, as the tool run_check does in a session with no unit: at the top of the checkout you stand in, on the files as they are, as a job under the check's own time limit. A name the factory does not have is refused with those it has.\n\nIt waits up to {patience:#} for room on the machine, prints the job and its output file as soon as it starts, and prints the verdict when it ends, with the end of the output unless it passed. If the latest pass or fail of the check on exactly these files, uncommitted ones included and ignored ones left out, is a pass, it starts nothing and names that run.\n\nExits 0 when the check passed, now or earlier on these files, 1 when it failed, and {no_verdict} when it gave no verdict or could not be run: the last line says why. Ctrl-C, SIGTERM or SIGHUP stops the check and exits 128 plus the signal.\n\nThe verdict is kept for every session: needed-checks and verified read it on the files as they stand, and checks --at HEAD once a commit holds those files.\n\nWith --json it prints one line when a job starts, with check, job and output, and one at the end, with check, verdict (pass, fail, no_verdict, already_passed or waiting_for_room), job, exit_code and in_words.", patience = crate::job_run::PATIENCE, no_verdict = crate::factory::NO_VERDICT_EXIT)
+        after_help = format!("It runs a check the factory names with Factory::owner_check, as the tool run_check does in a session with no unit: at the top of the checkout you stand in, on the files as they are, as a job under the check's own time limit. A name the factory does not have is refused with those it has. A check declared for each package runs for the one named, as NAME:PACKAGE.\n\nIt waits up to {patience:#} for room on the machine, prints the job and its output file as soon as it starts, and prints the verdict when it ends, with the end of the output unless it passed. If the latest pass or fail of the check on exactly these files, uncommitted ones included and ignored ones left out, is a pass, it starts nothing and names that run.\n\nExits 0 when the check passed, now or earlier on these files, 1 when it failed, and {no_verdict} when it gave no verdict or could not be run: the last line says why. Ctrl-C, SIGTERM or SIGHUP stops the check and exits 128 plus the signal.\n\nThe verdict is kept for every session: needed-checks and verified read it on the files as they stand, and checks --at HEAD once a commit holds those files.\n\nWith --json it prints one line when a job starts, with check, job and output, and one at the end, with check, verdict (pass, fail, no_verdict, already_passed or waiting_for_room), job, exit_code and in_words.", patience = crate::job_run::PATIENCE, no_verdict = crate::factory::NO_VERDICT_EXIT)
     )]
     RunCheck(RunCheckArgs),
     #[command(
-        about = "Say what was and was not verified about the change in this checkout, from wf's record: what passed on exactly these files, what failed, and what was not checked",
-        after_help = "The change and the checks it calls for are those needed-checks names. The first line says whether nothing, a part or all of it passed, and three lists follow.\n\nChecked: each check that passed on exactly these files, when, and how long it took.\nFailed: each that failed on them, with the names of the failures when the record has them.\nNot checked: each check that never ran, ran on earlier files (with how many files changed since), ran only on files of neither this checkout nor a commit behind it (with how many differ), gave no verdict (with why), or passed while the files changed, each check that waits for a person, and the changed files no check covers. A check only a person can do counts as checked or failed by what a person answered with saw.\n\nOnly a run of the check's whole command counts: a run of one of its targets is no run of the check. A run in this checkout by a session with no unit whose files are not on record is listed under Not checked as that. A pass that a session set aside with restart still counts here: only that session's server knows of it.\n\nIt runs no check. With --json it prints one object: headline, since, tree (the git tree of the files as they stand), changed, and the lists checked, failed and not_checked. Each line has what, and run with its job and output. A line in checked has at, took and seen, what a person said they saw, one in failed also why and failures, and one in not_checked has reason (never_ran, ran_on_earlier_files, ran_on_files_from_elsewhere, ran_on_unknown_files, passed_while_files_changed, no_verdict, pass_set_aside, not_heard_yet, waits_for_a_person or no_check_covers) with what that reason needs."
+        about = "Say what was and was not verified about the change in this checkout, from wf's record: what passed on exactly these files, what failed, what was not checked, and which tests and rules the change itself loosened",
+        after_help = "The change and the checks it calls for are those needed-checks names. The first line says whether nothing, a part or all of it passed, and four lists follow.\n\nChecked: each check that passed on exactly these files, when, and how long it took.\nFailed: each that failed on them, with the names of the failures when the record has them.\nNot checked: each check that never ran, ran on earlier files (with how many files changed since), ran only on files of neither this checkout nor a commit behind it (with how many differ), gave no verdict (with why), or passed while the files changed, each check that waits for a person, and the changed files no check covers. A check only a person can do counts as checked or failed by what a person answered with saw.\nLoosened by this change: what the change itself did that lets a check pass more easily. It compares the files as they stand, uncommitted ones included, with where the branch started, and lists test files and tests that were removed (not those that moved), tests newly skipped, a test marked so that only it is run, lints newly allowed, and changed files that decide what the checks do. A line that skips a test or allows a lint is quoted, cut around those words if it is long, since it may be only a comment or a string that holds them. This list informs and refuses nothing, and the first line does not count it. The text shows the first 50 and --json all.\n\nThe files that decide what the checks do are those the factory names with Factory::deciding_files. If it names none, they are the CI files of the usual services, each file a check's command names, and the Makefile, justfile, package.json or tox.ini of a check that runs make, just, npm, pnpm, yarn, bun or tox.\n\nOnly a run of the check's whole command counts: a run of one of its targets is no run of the check. A run in this checkout by a session with no unit whose files are not on record is listed under Not checked as that. A pass that a session set aside with restart still counts here: only that session's server knows of it.\n\nIt runs no check. With --json it prints one object: headline, since, tree (the git tree of the files as they stand), changed, and the lists checked, failed, not_checked and loosened. Each line in the first three has what, and run with its job and output. A line in checked has at, took and seen, what a person said they saw, one in failed also why and failures, and one in not_checked has reason (never_ran, ran_on_earlier_files, ran_on_files_from_elsewhere, ran_on_unknown_files, passed_while_files_changed, no_verdict, pass_set_aside, not_heard_yet, waits_for_a_person or no_check_covers) with what that reason needs. A line in loosened has file and by. With by test_file_removed it also has held, with tests, how many the file held, and now_elsewhere, how many of those are now in another file (held is null if wf cannot count them); with test_removed, test, its name; with test_skipped, other_tests_skipped or lint_allowed, line, its number, and text, the whole line; with decides_the_checks, nothing more."
     )]
     Verified {
         #[arg(
@@ -506,6 +517,11 @@ pub enum FactoryCommand {
     NewTestsInACopy {
         #[arg(long, help = "The commit the copy's changes are counted from")]
         base: String,
+        #[arg(
+            long,
+            help = "Which files count as tests, in place of the tools' defaults"
+        )]
+        test_files: Vec<String>,
         #[arg(last = true, required = true, help = "The command that runs the tests")]
         command: Vec<std::ffi::OsString>,
     },
@@ -568,44 +584,7 @@ pub enum Command {
         about = "Show logged events, oldest first, or run one read-only SQL query on the log",
         after_help = "The log is log.db in the state directory; --sql also sees the state, whose tables are named as in state.unit and state.job. log --tables prints every table and view of both with its columns.\n\nTimes are in microseconds in the log and in milliseconds in the state, except state.job_memory.minute, which is in minutes. Two functions of --sql know all three:\n- local_time(at) gives any of them as local text.\n- ago('2h') gives the time that long ago, in the unit of the tables the query reads: log --sql \"SELECT local_time(at), name FROM event WHERE at >= ago('2h')\". A query whose tables hold more than one unit says which: ago('2h', 'us') for the log, ago('2h', 'ms') for the state, ago('2h', 'min') for state.job_memory.\n\nThe log is not fit to share: known forms of passwords and tokens are hidden in logged calls, but a secret of another form or in odd quoting stays, and so do prompts and paths."
     )]
-    Log {
-        #[arg(
-            long,
-            help = "Only events with this name, such as transition or cmd.end"
-        )]
-        name: Option<String>,
-        #[arg(
-            long,
-            value_name = VALUE_NAME,
-            help = "Only events about this unit, named by its id, its key, OWNER/REPO#N or issue:N: its transitions, and events carrying it or logged inside a span that carries it"
-        )]
-        unit: Option<UnitName>,
-        #[arg(long, help = "Only events about this job id")]
-        job: Option<i64>,
-        #[arg(long, value_parser = parse_duration, help = "Only events this recent, such as 90s, 30m or 2h")]
-        since: Option<SignedDuration>,
-        #[arg(
-            long,
-            help = "Only events at this level or more severe: trace, debug, info, warn or error"
-        )]
-        level: Option<tracing::Level>,
-        #[arg(
-            long,
-            default_value_t = 50,
-            help = "Show at most this many of the newest matching events"
-        )]
-        limit: u32,
-        #[arg(long, conflicts_with_all = ["name", "unit", "job", "level"], help = "Run this one query instead, read-only, and print its rows")]
-        sql: Option<String>,
-        #[arg(
-            long,
-            value_name = "NAME",
-            num_args = 0..=1,
-            conflicts_with_all = ["name", "unit", "job", "since", "level", "limit", "sql"],
-            help = "Print instead what a row of each table and view of the log and the state is, with its columns and the unit of each time, or only those called NAME, such as state.unit"
-        )]
-        tables: Option<Option<String>>,
-    },
+    Log(LogAsked),
     #[command(
         about = format!("Run commands detached under {} and follow them to their end", crate::job::runner_in_use()),
         after_help = "One heavy command: job run -- COMMAND waits for room and for the end, and exits with its code.\n\nStarting many jobs:\n- Run one before many: one run gives its peak, its time and whether it ends at all (wf job show).\n- Name the need from a peak you measured (wf job earlier -- COMMAND finds those of earlier runs), or guess and say so. Never copy the cap or another command's number. wf replaces it with what the job shows after the settle time.\n- wf fills memory, not cores. After a fan-out has run past its settle time, read wf job room: idle cores with nothing waiting mean wider or more jobs are yours to start.\n- Let wf wait: job start --wait 8h starts each job as soon as it has room. Never write a loop around start, or a default need for one.\n- A job refused or waiting while memory is available is a fault to fix then, not a status to report.\n- Work every job repeats is one job of its own, whose result the others read, and a result that depends only on its inputs is kept in the cache, so the next run copies it rather than running again (cache --help).\n- wf counts one machine.",
@@ -650,10 +629,15 @@ pub enum Command {
     )]
     Checks(ChecksAsked),
     #[command(
-        about = "List the checks a repository already has in its package.json scripts, make targets, just recipes, cargo aliases and pyproject.toml tools, before it has any factory",
-        after_help = "It runs none of them, needs no factory and leaves no state directory behind. It reads the files git tracks and the new ones git does not ignore, and none under node_modules, target or a submodule.\n\nKIND is format, lint, types, tests, build or cannot tell, and FROM says what it was read from: the name, the tools the command runs, or the scripts it calls. A script that deploys, publishes, installs or starts a server, itself or through one it calls, is listed apart as not a check. That is read from the text of the command alone, so look at a script before you run it: what a program it starts does is not seen. For pyproject.toml the command is the usual one for each tool that has a section.\n\nA file that does not parse is named with its error."
+        about = "List the checks a repository already has in its package.json scripts, make targets, just recipes, cargo aliases and pyproject.toml tools, and what its GitHub workflows run on a pull request, before it has any factory",
+        after_help = "It runs none of them, needs no factory and leaves no state directory behind. It reads the files git tracks and the new ones git does not ignore, and none under node_modules, target or a submodule.\n\nKIND is format, lint, types, tests, build or cannot tell, and FROM says what it was read from: the name, the tools the command runs, or the scripts it calls. A script that deploys, publishes, installs or starts a server, itself or through one it calls, is listed apart as not a check. That is read from the text of the command alone, so look at a script before you run it: what a program it starts does is not seen. For pyproject.toml the command is the usual one for each tool that has a section.\n\nThe jobs of .github/workflows that run on a pull request follow, each under the name GitHub shows, with its triggers and path filters, its runners and the values of its matrix. A workflow without a pull request trigger is listed when it runs on a push to any branch. An `if:` that the file alone settles is applied, and any other is shown in its own words. RUNS HERE is no when a step reads a secret, needs another system, uses an action, or reads the output of an earlier step, a variable an earlier step wrote to $GITHUB_ENV or a value only GitHub has. It is cannot tell when such a secret, output or value is set around the step but its command does not name it, when an earlier step wrote variables to $GITHUB_ENV whose names cannot be read, when the job has services or a container, or when the runner's labels name no system. CALLS names the scripts of the first list that a step runs, with any value of its matrix. A reusable workflow of the same repository is followed, and one from elsewhere is only named.\n\nA file that does not parse is named with its error."
     )]
     RepoChecks(RepoChecksAsked),
+    #[command(
+        about = "Try commands repo-checks lists once each in a clean work tree, and print the lines of Rust that declare those that work as a factory's checks",
+        after_help = crate::try_checks::HELP.as_str()
+    )]
+    TryChecks(TryChecksAsked),
     #[command(
         about = "Write wf.sh at the top of this checkout: a script to commit that fetches the wf this repository pins, checks it and runs it",
         after_help = "It pins the release whose SHA256SUMS it is given: its version, and the checksum of its archive for each system. Commit wf.sh, and `sh wf.sh COMMAND` runs that wf for everyone who clones the repository, on Linux and macOS, with nothing installed by hand.\n\nThe first run on a machine fetches the archive from the project's releases into ~/.cache/wf, or wf in $XDG_CACHE_HOME, and later runs fetch nothing. An archive with another checksum than the one in wf.sh is refused, and nothing of it is unpacked or started. `sh wf.sh get` only fetches. Started as an agent app's server, `sh wf.sh mcp`, it fetches nothing: without the program it answers the app itself, and names `sh wf.sh get`.\n\nGiven another release, it writes its own wf.sh again. A wf.sh it did not write is left. It needs no factory and leaves no state directory behind."
@@ -720,12 +704,13 @@ impl Command {
         match self {
             Command::Tracker(tracker) => tracker.name(),
             Command::Find { .. } => "find",
-            Command::Log { .. } => "log",
+            Command::Log(_) => "log",
             Command::Job(job) => job.name(),
             Command::Report(report) => report.name(),
             Command::Submit { .. } => "submit",
             Command::Checks(_) => "checks",
             Command::RepoChecks(_) => "repo-checks",
+            Command::TryChecks(_) => "try-checks",
             Command::WriteLauncher(_) => "write-launcher",
             Command::Cache(CacheCommand::List) => "cache list",
             Command::Cache(CacheCommand::Why { .. }) => "cache why",

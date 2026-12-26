@@ -5,6 +5,7 @@ mod asked_review;
 mod awake;
 mod backup;
 mod branch_fetch;
+mod by_eye_page;
 mod cache_view;
 mod changes;
 mod checkout_files;
@@ -22,6 +23,7 @@ pub mod guard;
 mod hand;
 pub mod hook;
 mod hosts;
+mod html_page;
 mod install;
 mod instructions_conflicts;
 mod instructions_needed;
@@ -69,6 +71,7 @@ mod status;
 mod steps;
 mod takeover;
 mod tool_answer;
+mod try_checks;
 mod unit_name;
 mod unit_stands;
 mod up;
@@ -119,22 +122,23 @@ pub use jobs::JobId;
 pub use lane::{
     AnotherApproach, Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, COULD_NOT_RUN,
     CachedInput, CallRefused, Candidate, Check, CheckByEye, CheckTarget, Checked, ClaudeCode,
-    Codex, Cx, Effort, FailedAt, FailureNames, Findings, FixGate, FixRound, GITHUB_KEY_PREFIX,
-    GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue, IssueHold, IssueQueue,
-    IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LanderOf, LaneKind,
-    LatestCall, ListedIssues, MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod, MergedFiles,
-    Merges, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome, OwnerCheck,
-    Pause, PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal,
-    Program, PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, RefusedTry, ResolveFn,
-    Resolver, ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, SaidOrDid, Scope, ScopeOf,
-    Scopes, Script, SessionEntry, SessionEnv, SessionRef, SessionStart, SincePass, Standing,
-    Stands, Started, Stop, Submitter, Take, TakeFailed, Took, ToolCall, ToolError, Transcript,
-    Trusted, Try, Verdict, Wait, WhatToLookAt, WhenRedAtBase, Woke, WordsFrom, Worker,
-    WorkerChoice, Workspace, as_one_list, fence_around, github_repository, issue_in_output,
-    issue_key, parse_issue, sent_prompt_path, shell_join,
+    Codex, Cx, DecidingFiles, EachPackage, Effort, FailedAt, FailureNames, Findings, FixGate,
+    FixRound, GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue,
+    IssueHold, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander,
+    LanderOf, LaneKind, LatestCall, ListedIssues, MOVED_BASE_ROUNDS, MayChange, Measured,
+    MergeMethod, MergedFiles, Merges, MustRunTests, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS,
+    OpenPullRequest, Outcome, OwnerCheck, Pause, PermissionMode, Placed, Plan, Prepare,
+    PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Rebase,
+    RedAtBase, Refusal, RefusedTry, ResolveFn, Resolver, ReviewAsk, Reviewed, Run, RunCheck,
+    SHARED_SCOPE, Said, SaidOrDid, Scope, ScopeOf, Scopes, Script, SessionEntry, SessionEnv,
+    SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter, Take,
+    TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Try, Verdict, Wait, WhatToLookAt,
+    WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace, as_one_list, fence_around,
+    github_repository, issue_in_output, issue_key, parse_issue, sent_prompt_path, shell_join,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
+pub use proof::TestFiles;
 pub use serde_json::{Value, json};
 pub use store::Revision;
 pub use tracker::Wait as TakeWait;

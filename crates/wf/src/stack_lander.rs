@@ -538,23 +538,23 @@ impl GateJobs<'_> {
         let ended_by_itself_or_its_limit =
             timed_out || matches!(ending.ended, Ended::Exited { .. });
         let full_disk = ended_by_itself_or_its_limit && ending.full_disk.is_some();
-        Ok(
-            match lane::verdict_of(ending, timed_out, check.time_limit) {
-                Judged::Pass => Gated::Passed { job: job.id },
-                Judged::Fail { why, .. } => Gated::Failed {
-                    why: format!("{}: {why}", check.name),
-                    output: lane::output_of_a_failure(&job.spec.output)?,
-                    failed_tests: match self.named_tests {
-                        Some(named) if asked == StackGate::Full && !timed_out => {
-                            tests_named_in(&job.spec.output, &named.failed)?
-                        }
-                        _ => Vec::new(),
-                    },
+        let judged = lane::verdict_of(ending, timed_out, check.time_limit);
+        let (judged, _) = check.judged_by_tests_ran(judged, &job.spec.output)?;
+        Ok(match judged {
+            Judged::Pass => Gated::Passed { job: job.id },
+            Judged::Fail { why, .. } => Gated::Failed {
+                why: format!("{}: {why}", check.name),
+                output: lane::output_of_a_failure(&job.spec.output)?,
+                failed_tests: match self.named_tests {
+                    Some(named) if asked == StackGate::Full && !timed_out => {
+                        tests_named_in(&job.spec.output, &named.failed)?
+                    }
+                    _ => Vec::new(),
                 },
-                Judged::NoVerdict { why } if full_disk => Gated::DiskFull { why },
-                Judged::NoVerdict { why } => Gated::NoVerdict { why },
             },
-        )
+            Judged::NoVerdict { why } if full_disk => Gated::DiskFull { why },
+            Judged::NoVerdict { why } => Gated::NoVerdict { why },
+        })
     }
 }
 

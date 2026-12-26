@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use super::Language;
-use super::words::{Word, after_group, joined, text, words};
+use super::words::{Word, after_group, joined, place, text, words};
 use crate::marks::{Mark, Stops};
 use crate::tests_seen::{INSIDE_A_GROUP, ReadTest};
 
@@ -189,7 +189,7 @@ fn called_at(words: &[Word<'_>], at: usize) -> Option<Called> {
         is_a_group: !is_a_test,
         marks: SWITCHED_OFF
             .contains(&first)
-            .then(|| Mark::new(first, Stops::Always))
+            .then(|| Mark::new(first, Stops::Always, place(words, at)))
             .into_iter()
             .collect(),
     };
@@ -199,7 +199,8 @@ fn called_at(words: &[Word<'_>], at: usize) -> Option<Called> {
         path = format!("{path}.{how}");
         let condition = text(words, called.opening + 3);
         if let Some(stops) = how_it_stops(how, condition) {
-            called.marks.push(Mark::new(path.clone(), stops));
+            let named = place(words, called.opening + 1);
+            called.marks.push(Mark::new(path.clone(), stops, named));
         } else if !SAYS_HOW_IT_RUNS.contains(&how) {
             return None;
         }
@@ -241,6 +242,7 @@ fn skips_from_inside(words: &[Word<'_>]) -> Vec<Mark> {
         found.push(Mark::new(
             format!("{}.{does}", on.text),
             Stops::always_if(is_always),
+            place(words, at + 2),
         ));
     }
     found

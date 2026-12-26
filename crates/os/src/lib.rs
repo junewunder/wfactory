@@ -72,7 +72,10 @@ pub use crate::busy::{
 pub use crate::cores::{
     Cores, LOADAVG, ONLINE, parse_cpu_stat, parse_loadavg, parse_online, read_cores,
 };
-pub use crate::descendants::{Descendants, adopt_orphans, start_nothing_more_and_end_descendants};
+pub use crate::descendants::{
+    Descendants, adopt_orphans, end_descendants, start_nothing_more_and_end_descendants,
+    start_nothing_more_and_kill_descendants_for_those_who_wait_on_them,
+};
 pub use crate::disk::Disk;
 pub use crate::disk_use::{DiskUse, DiskWalk, STAT_BLOCK_BYTES};
 pub use crate::executable::{ExecutableUnknown, executable, read_executable_at_start};

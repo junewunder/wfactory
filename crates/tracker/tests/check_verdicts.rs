@@ -619,3 +619,50 @@ fn the_runs_of_a_check_on_trees_are_its_own_whole_command_newest_first_with_why(
         ]
     );
 }
+
+#[test]
+fn the_runs_of_a_check_under_keys_leave_out_reused_steps_other_commands_and_runs_with_no_verdict() {
+    let mut runs = Runs::new();
+    runs.ran_on(&SUITE);
+    let under_a_key = Ran {
+        key: Some("k1"),
+        verdict: "fail",
+        ..SUITE
+    };
+    runs.ran_on(&under_a_key);
+    for left_out in [
+        Ran {
+            command: "one target",
+            ..under_a_key
+        },
+        Ran {
+            verdict: "no_verdict",
+            ..under_a_key
+        },
+    ] {
+        runs.ran_on(&left_out);
+    }
+    runs.ended(
+        &json!({ "name": "tests", "command": command("one"), "commit": "next", "reads": ["src/**"] }),
+        &json!({ "check": "tests", "tree": "files", "verdict": "pass", "key": "k1", "reused_from": 1 }),
+        20,
+    );
+    runs.ran_on(&Ran {
+        key: Some("k2"),
+        ended_at: 30,
+        ..SUITE
+    });
+    let listed: Vec<_> = Tracker::new(&mut runs.store)
+        .runs_under_keys("tests", &command("one"))
+        .unwrap()
+        .into_iter()
+        .map(|run| (run.key, run.verdict, run.at.as_millisecond()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (String::from("k2"), CheckVerdict::Pass, 30),
+            (String::from("k1"), CheckVerdict::Fail, 10),
+        ]
+    );
+}

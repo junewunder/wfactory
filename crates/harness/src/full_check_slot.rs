@@ -9,8 +9,8 @@ use wf::{RunCheck, Timestamp};
 use crate::issue_work::{gate, post_status};
 use crate::red_base::RedBase;
 use crate::{
-    FULL_CHECK_SLOT, acceptance, cargo_jobs, check, chosen_tests, runs_new_tests, stack_gate,
-    stack_quick_check, trial,
+    FULL_CHECK_SLOT, acceptance, cargo_jobs, check, chosen_tests, owner_checks, runs_new_tests,
+    stack_gate, stack_quick_check, trial,
 };
 
 struct Machine {
@@ -111,6 +111,8 @@ fn only_the_full_check_takes_its_slot() {
         stack_gate(),
         chosen_tests::but_tests(),
         stack_quick_check(),
+        owner_checks::lint(),
+        owner_checks::tests_of_a_package(),
         post_status("fork/repo", "passed"),
         acceptance::check_running(Vec::new()),
         trial::case_gate(Vec::new()),

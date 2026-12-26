@@ -1157,24 +1157,33 @@ fn part_of_a_name_a_pasted_log_and_what_no_person_typed_bring_nothing() {
     assert!(world.logged("hook.failed").is_empty());
 }
 
+const HANGING_AT_ONCE: usize = 8;
+
 #[test]
 fn a_look_for_guides_that_hangs_ends_at_the_hooks_limit_and_is_logged() {
-    let world = World::with_a_guide_on_releases();
-    std::fs::create_dir(world.at("bin")).unwrap();
-    os::write_program(world.at("bin/git"), "#!/bin/sh\nexec sleep 60\n").unwrap();
     let path = std::env::var("PATH").unwrap();
-    let mut hook = world.hook();
-    hook.env("PATH", format!("{}:{path}", world.at("bin").display()))
-        .env("HOOK_LIMIT_MS", "2000");
-    let child = world.starts_on_a_prompt(hook, "s", "Nothing of note");
-    let ended = child.wait_with_output().unwrap();
-    assert!(
-        ended.status.success() && ended.stdout.is_empty(),
-        "{ended:?}"
-    );
-    let late = world.logged("hook.over_time");
-    assert_eq!(late.len(), 1, "{late:?}");
-    assert_eq!(late[0]["handler"], "guides");
+    let at_once: Vec<(World, Child)> = (0..HANGING_AT_ONCE)
+        .map(|_| {
+            let world = World::with_a_guide_on_releases();
+            std::fs::create_dir(world.at("bin")).unwrap();
+            os::write_program(world.at("bin/git"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+            let mut hook = world.hook();
+            hook.env("PATH", format!("{}:{path}", world.at("bin").display()))
+                .env("HOOK_LIMIT_MS", "2000");
+            let child = world.starts_on_a_prompt(hook, "s", "Nothing of note");
+            (world, child)
+        })
+        .collect();
+    for (world, child) in at_once {
+        let ended = child.wait_with_output().unwrap();
+        assert!(
+            ended.status.success() && ended.stdout.is_empty(),
+            "{ended:?}"
+        );
+        let late = world.logged("hook.over_time");
+        assert_eq!(late.len(), 1, "{late:?}");
+        assert_eq!(late[0]["handler"], "guides");
+    }
 }
 
 const PASSAGE_ENDS: &str = "\n\n---\n\n";
@@ -1236,6 +1245,11 @@ fn of_forty_sections_the_one_that_shares_only_the_rarest_word_is_among_the_three
     assert_eq!(
         passages[0],
         "handbook/parts/all.md, line 109: Part 27\n\nTrim the lantern at dusk."
+    );
+    world.put("handbook/b.md", "# Ferns\n\n```sh runs\nmist\n```\n");
+    assert_eq!(
+        world.answers("When do ferns want water?"),
+        "handbook/b.md, line 1: Ferns\n\n```sh\nmist\n```"
     );
 }
 

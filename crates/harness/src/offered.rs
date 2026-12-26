@@ -75,6 +75,10 @@ pub fn guard() -> Guard {
 }
 
 fn may_be_offered(asked: &Asked<'_>) -> bool {
+    any_may_be_offered(&typed(asked))
+}
+
+fn any_may_be_offered(commands: &[Placed]) -> bool {
     let jobs = cargo_jobs();
     let whole: Vec<Vec<String>> = [check().command, chosen_tests::but_tests().command]
         .iter()
@@ -87,7 +91,7 @@ fn may_be_offered(asked: &Asked<'_>) -> bool {
         .filter(|job| job.name == takes.job)
         .map(|job| words_that_run(&job.command))
         .collect();
-    typed(asked).iter().any(|command| {
+    commands.iter().any(|command| {
         whole.contains(&command.words)
             || with_a_target.iter().any(|job| {
                 command
@@ -101,13 +105,16 @@ fn may_be_offered(asked: &Asked<'_>) -> bool {
 fn typed(asked: &Asked<'_>) -> Vec<Placed> {
     asked
         .command()
-        .filter(|command| is_complete(command))
-        .map_or_else(Vec::new, |command| {
-            let home =
-                std::env::home_dir().map(|home| (String::from("HOME"), home.display().to_string()));
-            let variables: Variables = home.into_iter().collect();
-            placed(&pipelines(command), &asked.event().folder, variables)
-        })
+        .map_or_else(Vec::new, |command| typed_in(command, &asked.event().folder))
+}
+
+fn typed_in(command: &str, folder: &Path) -> Vec<Placed> {
+    if !is_complete(command) {
+        return Vec::new();
+    }
+    let home = std::env::home_dir().map(|home| (String::from("HOME"), home.display().to_string()));
+    let variables: Variables = home.into_iter().collect();
+    placed(&pipelines(command), folder, variables)
 }
 
 fn what_the_session_was_offered(
@@ -156,10 +163,7 @@ fn offered_in_its_place(
         let Some(session) = session(hand.state_dir(), step.effect)? else {
             return Ok(None);
         };
-        commands
-            .iter()
-            .filter(|command| is_in_the_tree(command, root))
-            .find_map(|command| instead(&session.offered, &command.words, &takes, root))
+        first_offered(&session.offered, &commands, &takes, root)
             .map(|instead| (instead, Call::Tool))
     } else if std::env::var_os(lane::WF_UNIT).is_some() {
         None
@@ -175,6 +179,18 @@ fn offered_in_its_place(
             Ok((instead, call))
         })
         .transpose()
+}
+
+fn first_offered(
+    offered: &Offered,
+    commands: &[Placed],
+    takes: &JobTarget,
+    root: &Path,
+) -> Option<Instead> {
+    commands
+        .iter()
+        .filter(|command| is_in_the_tree(command, root))
+        .find_map(|command| instead(offered, &command.words, takes, root))
 }
 
 fn is_in_the_tree(command: &Placed, tree: &Path) -> bool {
@@ -427,6 +443,171 @@ mod tests {
     use wf::json;
 
     use super::*;
+
+    const TYPED: &str = "cargo test -p lane --test pull_request_lands";
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Shape {
+        Refused,
+        RunsAndIsCounted,
+        RunsUncounted,
+    }
+
+    const SHAPES: [(&str, Shape); 35] = [
+        ("{}", Shape::Refused),
+        ("{} 2>&1 | tail -20", Shape::Refused),
+        ("{} > out.log 2>&1", Shape::Refused),
+        ("timeout 600 {}", Shape::Refused),
+        ("timeout -k 5 10m {} | tail", Shape::Refused),
+        ("timeout -s KILL 600 {}", Shape::Refused),
+        ("timeout --signal KILL 600 {} 2>&1 | tail", Shape::Refused),
+        ("RUST_BACKTRACE=1 {}", Shape::Refused),
+        ("env RUST_BACKTRACE=1 {}", Shape::Refused),
+        ("cd <tree> && {}", Shape::Refused),
+        ("cd <tree>/crates/lane && {}", Shape::Refused),
+        ("cd crates && {}", Shape::Refused),
+        ("(cd /tmp && ls); {}", Shape::Refused),
+        (
+            "cd <tree> && RUST_LOG=debug timeout 9m {} 2>&1 | tail -n 5",
+            Shape::Refused,
+        ),
+        ("{}; echo $?", Shape::Refused),
+        ("{} && git status", Shape::Refused),
+        ("cargo fmt --all && {}", Shape::Refused),
+        ("if ! {}; then echo failed; fi", Shape::Refused),
+        ("said=$({} 2>&1); echo \"$said\"", Shape::Refused),
+        ("bash -c '{} | tail'", Shape::Refused),
+        ("{} one_test", Shape::RunsAndIsCounted),
+        ("{} -- one_test 2>&1 | tail", Shape::RunsAndIsCounted),
+        ("timeout 600 {} one_test", Shape::RunsAndIsCounted),
+        ("{} | grep 'left open", Shape::RunsAndIsCounted),
+        ("git commit -m 'Run {}'", Shape::RunsUncounted),
+        ("git commit -m \"Run it\n\n{}\n\"", Shape::RunsUncounted),
+        (
+            "git commit -F - <<'EOF'\nRun it\n\n{}\nEOF",
+            Shape::RunsUncounted,
+        ),
+        ("grep -rn '{}' docs", Shape::RunsUncounted),
+        ("rg \"; {}\" docs | head", Shape::RunsUncounted),
+        ("cd /tmp && {}", Shape::RunsUncounted),
+        ("cd <tree>/.. && {}", Shape::RunsUncounted),
+        ("cd \"$(mktemp -d)\" && {}", Shape::RunsUncounted),
+        ("env -C /tmp {}", Shape::RunsUncounted),
+        ("ssh host {}", Shape::RunsUncounted),
+        ("ssh host 'cd /w && {}'", Shape::RunsUncounted),
+    ];
+
+    fn typed_as(shape: &str, tree: &Path) -> String {
+        shape
+            .replace("{}", TYPED)
+            .replace("<tree>", &tree.display().to_string())
+    }
+
+    fn counted_by_friction() -> Vec<bool> {
+        const FIRST_EFFECT: i64 = 7;
+        let tree = Path::new("/made-up/tree");
+        let state = tempfile::tempdir().unwrap();
+        wf::add_unit(state.path(), "Fix the login", "", "issue").unwrap();
+        let store = Connection::open(state.path().join(wf::DATABASE_FILE)).unwrap();
+        let (layer, guard) = logdb::open(
+            &wf::log_path(state.path()),
+            String::from("fixture"),
+            |error| panic!("{error}"),
+        )
+        .unwrap();
+        test_log::captured_by(layer, || {
+            for (effect, (shape, _)) in (FIRST_EFFECT..).zip(SHAPES) {
+                let asked = json!({
+                    "prompt": "Fix it.",
+                    "time_limit": "PT1H",
+                    "memory_max": null,
+                    "may_run": [],
+                    "may_start": [{
+                        "name": effect.to_string(),
+                        "command": ["cargo", "test"],
+                        "time_limit": "PT30M",
+                        "memory_max": null,
+                    }],
+                });
+                store
+                    .execute(
+                        "INSERT INTO effect (id, unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, 2, ?1, 'session', ?2, 0)",
+                        rusqlite::params![effect, asked.to_string()],
+                    )
+                    .unwrap();
+                let called = json!({"type": "assistant", "message": {"content": [{
+                    "type": "tool_use",
+                    "name": "Bash",
+                    "input": {"command": typed_as(shape, tree)},
+                }]}});
+                lane::log_session_ended(&lane::SessionEnded {
+                    unit: tracker::UnitId(1),
+                    attempt: 2,
+                    effect,
+                    job: jobs::JobId(effect),
+                    workspace: tree,
+                    submit_command: &[],
+                    said: &lane::Said::Silent,
+                    transcript: &lane::parse_stream_json(&called.to_string()),
+                });
+            }
+        });
+        drop(guard);
+        let calls = mining::StateLog::open(state.path())
+            .unwrap()
+            .calls(None, &[])
+            .unwrap();
+        let found = mining::friction(&calls);
+        assert_eq!(found.coverage.sessions_judged, SHAPES.len(), "{found:#?}");
+        (FIRST_EFFECT..)
+            .zip(SHAPES)
+            .map(|(effect, _)| {
+                found
+                    .offered_commands
+                    .iter()
+                    .find(|used| used.name == effect.to_string())
+                    .unwrap()
+                    .shell_calls
+                    > 0
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_shape_a_command_is_refused_in_is_counted_by_friction_too() {
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let offered: Offered = serde_json::from_value(json!({
+            "may_start": [{"name": "test", "command": ["cargo", "test"]}],
+        }))
+        .unwrap();
+        for ((shape, wanted), counted) in SHAPES.into_iter().zip(counted_by_friction()) {
+            let commands = typed_in(&typed_as(shape, &tree), &tree);
+            let said = Some(&commands)
+                .filter(|commands| any_may_be_offered(commands))
+                .and_then(|commands| {
+                    first_offered(&offered, commands, &test_target::job_target(), &tree)
+                })
+                .map(|instead| {
+                    let call = Call::Tool.in_words(&instead, Path::new("/state")).unwrap();
+                    instead.in_its_place(&call)
+                });
+            assert_eq!(
+                said.is_some(),
+                wanted == Shape::Refused,
+                "{shape}: {said:?}"
+            );
+            assert!(
+                said.is_none_or(|said| said
+                    .contains("with name test and target -p lane --test pull_request_lands,")),
+                "{shape}"
+            );
+            assert_eq!(counted, wanted != Shape::RunsUncounted, "{shape}");
+        }
+    }
+
     fn refused(offered: wf::Value, command: &str) -> Option<String> {
         let offered: Offered = serde_json::from_value(offered).unwrap();
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));

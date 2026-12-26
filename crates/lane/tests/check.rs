@@ -3,7 +3,10 @@
 mod support;
 
 use jiff::SignedDuration;
-use lane::{Candidate, Check, Cx, Findings, Outcome, RunCheck, Said, Stop, Verdict, Workspace};
+use lane::{
+    Candidate, Check, Cx, Findings, Keyed, MustRunTests, NO_TEST_RAN, Outcome, RunCheck, Said,
+    Stop, Verdict, Workspace,
+};
 use os::Observed;
 use support::{
     GREETING, Harness, SessionPlan, captured, check, exited, fix_and_hand_back, greeting_checks,
@@ -730,4 +733,43 @@ fn a_steps_pass_on_the_same_commit_under_another_command_is_not_read_back() {
     assert!(matches!(second, Verdict::Fail(_)), "{second:?}");
     assert_eq!(starts_of(&harness, "stricter-greeting").len(), 1);
     assert!(capture.named("check.reused").is_empty());
+}
+
+#[test]
+fn a_gate_that_must_run_tests_gives_no_verdict_when_none_ran_though_it_passed_unmarked_before() {
+    let keyed = Keyed::reads(["greeting.txt"]).unwrap();
+    for keyed in [None, Some(keyed)] {
+        let harness = Harness::new();
+        harness.check_does("suite", |spec| {
+            std::fs::write(
+                &spec.output,
+                "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n",
+            )
+            .unwrap();
+            vec![exited(0)]
+        });
+        with_candidate(&harness, |cx, workspace, candidate| {
+            let mut checked = |must_run_tests| {
+                let suite = RunCheck {
+                    must_run_tests,
+                    keyed: keyed.clone(),
+                    ..run_check("suite", "suite")
+                };
+                cx.check(workspace, candidate, &[Check::Run(suite)])
+                    .unwrap()
+            };
+            let unmarked = checked(MustRunTests::OnATarget);
+            assert!(matches!(unmarked, Verdict::Pass(_)), "{unmarked:?}");
+            let none_ran = Verdict::NoVerdict {
+                check: String::from("suite"),
+                why: String::from(NO_TEST_RAN),
+            };
+            assert_eq!(checked(MustRunTests::Always), none_ran);
+        });
+        assert_eq!(
+            starts_of(&harness, "suite").len(),
+            2,
+            "running it again on the same files would find no test either"
+        );
+    }
 }

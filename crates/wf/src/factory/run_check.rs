@@ -125,17 +125,19 @@ impl Factory {
     }
 
     fn refuse_an_unknown_check(&self, name: &str) -> anyhow::Result<()> {
-        let names: Vec<&str> = self
+        let names: Vec<String> = self
             .owner_checks
             .iter()
-            .map(|check| check.run.name.as_str())
+            .map(lane::OwnerCheck::name_to_ask_for)
             .collect();
         anyhow::ensure!(
             !names.is_empty(),
             "this factory names no check to run here: add one to its program with Factory::owner_check"
         );
         anyhow::ensure!(
-            names.contains(&name),
+            self.owner_checks
+                .iter()
+                .any(|check| check.is_asked_for_by(name)),
             "{name:?} is not a check of this factory: name one of {}",
             names.join(", ")
         );

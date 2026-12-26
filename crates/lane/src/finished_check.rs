@@ -9,13 +9,15 @@ use jobs::JobId;
 use crate::check::Judged;
 use crate::check_answer::check_and_target;
 use crate::owner_check::target;
+use crate::tests_ran::{self, TestsRan};
+use crate::unsteady::UnsteadyTest;
 use crate::what_failed::failures_then_tail;
 
 pub use reuse::{GATE_TAKES_THIS_PASS, Reuse};
 
 type Note = fn(&FinishedCheck) -> Option<String>;
 
-const NOTES: &[Note] = &[target::note, reuse::note];
+const NOTES: &[Note] = &[target::note, tests_ran::note, reuse::note];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishedCheck {
@@ -25,17 +27,23 @@ pub struct FinishedCheck {
     pub judged: Judged,
     pub ran: SignedDuration,
     pub output: PathBuf,
-    pub what_failed: Option<WhatFailed>,
+    pub what_failed: Option<Box<WhatFailed>>,
+    pub unsteady: Vec<UnsteadyTest>,
     pub output_tail: String,
+    pub tests_ran: TestsRan,
     pub reuse: Option<Reuse>,
 }
 
 impl FinishedCheck {
     pub fn in_words(&self) -> String {
-        format!(
-            "{}\n{}",
-            self.verdict_in_words(),
-            failures_then_tail(self.what_failed.as_ref(), &self.output_tail)
+        format!("{}\n{}", self.verdict_in_words(), self.output_in_words())
+    }
+
+    pub(crate) fn output_in_words(&self) -> String {
+        failures_then_tail(
+            self.what_failed.as_deref(),
+            &self.unsteady,
+            &self.output_tail,
         )
     }
 

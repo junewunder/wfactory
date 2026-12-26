@@ -20,7 +20,6 @@ mod named_results;
 mod owner_choice;
 mod pack;
 mod referred;
-mod relay;
 mod removal;
 mod seal;
 mod show;

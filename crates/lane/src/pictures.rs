@@ -117,7 +117,7 @@ struct Rendered {
     comments: u64,
 }
 
-fn extension_of(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn extension_of(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("png"),
         [0xff, 0xd8, 0xff, ..] => Some("jpg"),
@@ -141,7 +141,7 @@ fn extension_of(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn digest_of(bytes: &[u8]) -> String {
+pub(crate) fn digest_of(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -160,18 +160,21 @@ fn io(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error {
     move |source| Error::Io { what, path, source }
 }
 
+pub(crate) fn keep_in(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    std::fs::create_dir_all(dir).map_err(io("create", dir))?;
+    let path = dir.join(name);
+    let partial = dir.join(format!("{name}.{}.partial", std::process::id()));
+    std::fs::write(&partial, bytes).map_err(io("write", &partial))?;
+    std::fs::rename(&partial, &path).map_err(io("move into place", &path))
+}
+
 pub fn keep_picture(state_dir: &Path, bytes: &[u8]) -> Result<String, NotKept> {
     if bytes.len() > PICTURE_BYTES_AT_MOST {
         return Err(NotKept::TooLarge);
     }
     let extension = extension_of(bytes).ok_or(NotKept::NotAPicture)?;
     let name = format!("{}.{extension}", digest_of(bytes));
-    let dir = state_dir.join(PICTURES_DIR);
-    std::fs::create_dir_all(&dir).map_err(io("create", &dir))?;
-    let path = dir.join(&name);
-    let partial = dir.join(format!("{name}.{}.partial", std::process::id()));
-    std::fs::write(&partial, bytes).map_err(io("write", &partial))?;
-    std::fs::rename(&partial, &path).map_err(io("move into place", &path))?;
+    keep_in(&state_dir.join(PICTURES_DIR), &name, bytes)?;
     Ok(name)
 }
 

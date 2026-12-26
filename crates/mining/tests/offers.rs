@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use jiff::SignedDuration;
-use lane::{Ask, Gathered, ReviewAsk, Reviewed, Reviewer, Run, RunCheck, Said, Transcript};
+use lane::{
+    Ask, Gathered, MustRunTests, ReviewAsk, Reviewed, Reviewer, Run, RunCheck, Said, Transcript,
+};
 use mining::{LoggedSession, NamedCommand, Offer, Offered, StateLog};
 use serde_json::{Value, json};
 use store::Store;
@@ -43,6 +45,7 @@ fn ask(checks: &[&str], jobs: &[&str], inputs: &[&str]) -> Value {
                 slots: Vec::new(),
                 keyed: None,
                 red_at_base: None,
+                must_run_tests: MustRunTests::OnATarget,
             })
             .collect(),
         may_start: jobs

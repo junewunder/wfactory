@@ -3,6 +3,5 @@ xtask = "run --locked --quiet --package xtask --"
 
 [env]
 RUST_TEST_THREADS = "6"
-RUST_MIN_STACK = "4194304"
 LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"
 WFACTORY_CHECKOUT = { value = "", relative = true, force = true }

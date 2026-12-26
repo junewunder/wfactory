@@ -676,11 +676,8 @@ impl Factory {
 
     fn proving(&self) -> anyhow::Result<Proving> {
         Ok(Proving {
-            command: vec![
-                Factory::exe()?,
-                String::from(crate::new_tests::IN_A_COPY),
-                String::from("--base"),
-            ],
+            command: vec![Factory::exe()?, String::from(crate::new_tests::IN_A_COPY)],
+            test_files: self.test_files.clone(),
             in_owners_sessions: self.proves_new_tests,
             remote: self.remote.clone(),
             branch: self.branch.clone(),
@@ -913,6 +910,7 @@ impl Factory {
             holder.clone().filter(|_| holds_the_lock),
         )
         .with_checks(self.owner_checks.clone())
+        .with_deciding_files(self.deciding_files.clone())
         .with_checks_by_eye(self.checks_by_eye.clone())
         .taking_over_from(took_over_from);
         let repo = self.repo(scope.checkout.clone());

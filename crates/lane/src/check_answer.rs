@@ -135,6 +135,7 @@ mod tests {
     use crate::finished_check::{FinishedCheck, Reuse};
     use crate::owner_check::{EarlierRun, OwnerCheckRun};
     use crate::session_build::WrittenBy;
+    use crate::tests_ran::TestsRan;
     use crate::tools::CheckRun;
     use crate::tree_asked::TreeAsked;
 
@@ -175,12 +176,14 @@ mod tests {
     fn finished(judged: Judged, reuse: Option<Reuse>) -> FinishedCheck {
         FinishedCheck {
             check: String::from("gate"),
+            tests_ran: TestsRan::NotAsked,
             target: None,
             job: JOB,
             judged,
             ran: RAN,
             output: "/out".into(),
             what_failed: None,
+            unsteady: Vec::new(),
             output_tail: String::from("the check gate passed."),
             reuse,
         }

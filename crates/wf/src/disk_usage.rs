@@ -21,6 +21,7 @@ const OTHER_TREES: &[&str] = &[
     lane::KEYED_DIR,
     lane::OWNER_COPIES_DIR,
     lane::UNIT_COPIES_DIR,
+    lane::TRIALS_DIR,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -56,8 +56,8 @@ impl FactoryCommand {
             | FactoryCommand::Why(_)
             | FactoryCommand::Session(_)
             | FactoryCommand::Usage
-            | FactoryCommand::NeededChecks
             | FactoryCommand::ReviewFindings
+            | FactoryCommand::NeededChecks(_)
             | FactoryCommand::Verified { .. } => true,
             FactoryCommand::Schedule(command) => matches!(command, ScheduleCommand::List),
             FactoryCommand::Settings(command) => matches!(command, SettingsCommand::List),
@@ -99,6 +99,7 @@ impl FactoryCommand {
             | FactoryCommand::RunCheck(_)
             | FactoryCommand::Saw(_)
             | FactoryCommand::SettleFinding(_)
+            | FactoryCommand::AttachPicture(_)
             | FactoryCommand::NewTestsInACopy { .. }
             | FactoryCommand::SubmitReview(_)
             | FactoryCommand::BuildItself
@@ -112,7 +113,7 @@ impl Command {
     pub(super) fn only_reads_what_is_recorded(&self) -> bool {
         match self {
             Command::Find { .. }
-            | Command::Log { .. }
+            | Command::Log(_)
             | Command::Report(_)
             | Command::Checks(_)
             | Command::RepoChecks(_)
@@ -124,6 +125,7 @@ impl Command {
             Command::Submit { .. }
             | Command::Changes { .. }
             | Command::Machines
+            | Command::TryChecks(_)
             | Command::WriteLauncher(_)
             | Command::SuperviseJob { .. } => false,
         }
@@ -151,38 +153,38 @@ impl TrackerCommand {
     fn only_reads(&self) -> bool {
         match self {
             TrackerCommand::List(_)
-            | TrackerCommand::Show { .. }
-            | TrackerCommand::Steps { .. }
-            | TrackerCommand::When { .. }
-            | TrackerCommand::Wait { .. } => true,
+            | TrackerCommand::Show(_)
+            | TrackerCommand::Steps(_)
+            | TrackerCommand::When(_)
+            | TrackerCommand::Wait(_) => true,
             TrackerCommand::Question(command) => match command {
                 QuestionCommand::List | QuestionCommand::Show { .. } => true,
                 QuestionCommand::Add { .. } => false,
             },
             TrackerCommand::Add(_)
-            | TrackerCommand::Label { .. }
-            | TrackerCommand::Prioritize { .. }
-            | TrackerCommand::Exempt { .. }
-            | TrackerCommand::Unexempt { .. }
-            | TrackerCommand::Need { .. }
-            | TrackerCommand::Unneed { .. }
-            | TrackerCommand::Answer { .. }
-            | TrackerCommand::Withdraw { .. }
-            | TrackerCommand::Claim { .. }
-            | TrackerCommand::Renew { .. }
-            | TrackerCommand::Finish { .. }
-            | TrackerCommand::Release { .. }
-            | TrackerCommand::Escalate { .. }
-            | TrackerCommand::Requeue { .. }
-            | TrackerCommand::Note { .. }
-            | TrackerCommand::Tell { .. }
-            | TrackerCommand::Park { .. }
-            | TrackerCommand::Recall { .. }
-            | TrackerCommand::Unpark { .. }
-            | TrackerCommand::Undo { .. }
-            | TrackerCommand::Done { .. }
-            | TrackerCommand::Drop { .. }
-            | TrackerCommand::Edit { .. } => false,
+            | TrackerCommand::Label(_)
+            | TrackerCommand::Prioritize(_)
+            | TrackerCommand::Exempt(_)
+            | TrackerCommand::Unexempt(_)
+            | TrackerCommand::Need(_)
+            | TrackerCommand::Unneed(_)
+            | TrackerCommand::Answer(_)
+            | TrackerCommand::Withdraw(_)
+            | TrackerCommand::Claim(_)
+            | TrackerCommand::Renew(_)
+            | TrackerCommand::Finish(_)
+            | TrackerCommand::Release(_)
+            | TrackerCommand::Escalate(_)
+            | TrackerCommand::Requeue(_)
+            | TrackerCommand::Note(_)
+            | TrackerCommand::Tell(_)
+            | TrackerCommand::Park(_)
+            | TrackerCommand::Recall(_)
+            | TrackerCommand::Unpark(_)
+            | TrackerCommand::Undo(_)
+            | TrackerCommand::Done(_)
+            | TrackerCommand::Drop(_)
+            | TrackerCommand::Edit(_) => false,
         }
     }
 }

@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 use wf::anyhow::{self, Context};
 use wf::{
-    Answer, Ask, Check, Cx, Findings, Gathered, Outcome, PreviousRefusal, Ran, Rebase, Refusal,
-    Run, RunCheck, Said, SignedDuration, Stop, Unit, Verdict, Workspace,
+    Answer, Ask, Check, Cx, Findings, Gathered, MustRunTests, Outcome, PreviousRefusal, Ran,
+    Rebase, Refusal, Run, RunCheck, Said, SignedDuration, Stop, Unit, Verdict, Workspace,
 };
 
 use crate::answered::{WAIVE, opening, ruling_of};
@@ -701,6 +701,7 @@ fn check(name: &str, command: Vec<String>) -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 

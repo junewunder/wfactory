@@ -17,17 +17,26 @@ impl Stops {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
 pub struct Mark {
     pub name: String,
     pub stops: Stops,
+    #[serde(skip)]
+    pub at: usize,
+}
+
+impl PartialEq for Mark {
+    fn eq(&self, other: &Mark) -> bool {
+        (&self.name, self.stops) == (&other.name, other.stops)
+    }
 }
 
 impl Mark {
-    pub fn new(name: impl Into<String>, stops: Stops) -> Mark {
+    pub fn new(name: impl Into<String>, stops: Stops, at: usize) -> Mark {
         Mark {
             name: name.into(),
             stops,
+            at,
         }
     }
 }
@@ -85,7 +94,7 @@ mod tests {
             let marks = |marks: Marks<'_>| -> Vec<Mark> {
                 marks
                     .iter()
-                    .map(|(name, stops)| Mark::new(*name, *stops))
+                    .map(|(name, stops)| Mark::new(*name, *stops, 0))
                     .collect()
             };
             let (before, after) = (marks(was), marks(now));

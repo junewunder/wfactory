@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use jiff::{SignedDuration, Timestamp};
 use jobs::Job;
 use os::Sandbox;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -20,6 +20,7 @@ use crate::entries::{Holds, Paths, PlacedFile, take_entries};
 use crate::git::Git;
 use crate::journal::InFlight;
 use crate::session::Candidate;
+use crate::unsteady::NotOnRecordYet;
 use crate::wait::Launch;
 use crate::workspace::hold_trees;
 use crate::{Cx, Error, Stop, kept_dir};
@@ -1152,7 +1153,7 @@ impl Cx<'_> {
             None => {
                 let keying =
                     self.key_at(KeyOf::Check, &check.command, keyed, candidate.commit())?;
-                if let Some(effect) = self.passed_under(&keying.key)? {
+                if let Some(effect) = self.passed_under(check, &keying.key)? {
                     tracing::info!(
                         name: "check.reused",
                         unit = self.unit.id.0,
@@ -1223,19 +1224,33 @@ impl Cx<'_> {
                 "check.tree_kept"
             );
         }
-        self.record_of(check, tree, &waited, never_launched, Some(keying.key))
+        let this_run = NotOnRecordYet {
+            job: &waited.job,
+            files: &keying.key,
+        };
+        let key = Some(keying.key.clone());
+        let record = self.record_of(check, tree, &waited, never_launched, key)?;
+        Ok(CheckRecord {
+            what_failed: self.unsteady_noted(check, &record, this_run)?,
+            ..record
+        })
     }
 
-    pub(crate) fn passed_under(&self, key: &str) -> Result<Option<i64>, Error> {
-        Ok(self
+    pub(crate) fn passed_under(&self, check: &RunCheck, key: &str) -> Result<Option<i64>, Error> {
+        let passes: Vec<i64> = self
             .store
             .sql()?
-            .query_row(
-                "SELECT effect FROM check_run WHERE key = ?1 AND verdict = 'pass' ORDER BY effect LIMIT 1",
-                params![key],
-                |row| row.get(0),
-            )
-            .optional()?)
+            .prepare(
+                "SELECT effect FROM check_run WHERE key = ?1 AND verdict = 'pass' ORDER BY effect",
+            )?
+            .query_map(params![key], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for effect in passes {
+            if self.pass_counts_for(check, effect)? {
+                return Ok(Some(effect));
+            }
+        }
+        Ok(None)
     }
 }
 

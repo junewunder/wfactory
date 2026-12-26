@@ -115,6 +115,7 @@ pub struct CheckShown {
     pub should_see: Option<Printable>,
     pub run_by: Printable,
     pub covers: Option<Vec<Printable>>,
+    pub for_each_package: bool,
     pub target: Option<Printable>,
     pub new_tests_target: Option<Printable>,
 }
@@ -240,6 +241,8 @@ pub struct Setup {
     pub reads_github_words_from_chosen_by: Option<ChosenBy>,
     pub env: Vec<Printable>,
     pub prepares_work_trees: bool,
+    pub deciding_files: Option<Vec<Printable>>,
+    pub test_files: Option<Vec<Printable>>,
     pub ground_rules: Vec<Printable>,
     pub hook_handlers: Vec<Printable>,
     pub guards: Vec<Printable>,
@@ -414,6 +417,10 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 .covers
                 .as_ref()
                 .map(|paths| format!("; covers {}", listed(paths)));
+            let each = match check.for_each_package {
+                true => "; for each package a change reaches",
+                false => "",
+            };
             let limit = check
                 .time_limit
                 .as_ref()
@@ -430,7 +437,7 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 limit.unwrap_or_default(),
                 check.run_by.to_string(),
                 format!(
-                    "{}{}{}{}",
+                    "{}{each}{}{}{}",
                     judged_by,
                     covers.unwrap_or_default(),
                     may_take.unwrap_or_default(),
@@ -779,6 +786,12 @@ impl Setup {
                 "work trees",
                 "a function of the factory prepares each one",
             ));
+        }
+        if let Some(files) = &self.deciding_files {
+            rows.push(fact("files that decide checks", listed(files)));
+        }
+        if let Some(files) = &self.test_files {
+            rows.push(fact("test files", listed(files)));
         }
         rows.extend(
             self.ground_rules

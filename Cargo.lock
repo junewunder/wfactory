@@ -166,7 +166,6 @@ dependencies = [
  "os",
  "proof",
  "rusqlite",
- "rustix",
  "same-features",
  "serde",
  "serde_json",
@@ -841,6 +840,8 @@ dependencies = [
  "logdb",
  "machines",
  "os",
+ "packages",
+ "proof",
  "pulldown-cmark",
  "regex",
  "rusqlite",
@@ -910,6 +911,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "libyaml-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e126dda6f34391ab7b444f9922055facc83c07a910da3eb16f1e4d9c45dc777"
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -967,6 +974,7 @@ dependencies = [
  "anyhow",
  "clap",
  "facts",
+ "failures",
  "follow-ups",
  "jiff",
  "jobs",
@@ -977,6 +985,7 @@ dependencies = [
  "proc-macro2",
  "recaps",
  "regex",
+ "repo-checks",
  "rusqlite",
  "same-features",
  "secrets",
@@ -1083,6 +1092,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "packages"
+version = "0.1.0"
+dependencies = [
+ "globset",
+ "os",
+ "same-features",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1124,12 +1146,16 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "globset",
  "os",
  "proc-macro2",
+ "quick-xml",
  "ra-ap-rustc_lexer",
+ "regex",
  "rustix",
  "same-features",
  "serde",
+ "serde_json",
  "signal-hook",
  "syn 3.0.10",
  "tempfile",
@@ -1206,6 +1232,15 @@ dependencies = [
  "test-services",
  "toml",
  "wf",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
@@ -1314,6 +1349,7 @@ dependencies = [
  "strum",
  "tempfile",
  "toml",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -1364,6 +1400,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "same-features"
@@ -1577,6 +1619,7 @@ name = "starter"
 version = "0.1.0"
 dependencies = [
  "guards",
+ "os",
  "same-features",
  "serde_json",
  "store",
@@ -2311,6 +2354,19 @@ dependencies = [
  "test-services",
  "toml",
  "wait4",
+]
+
+[[package]]
+name = "yaml_serde"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33b729a08a9a6be689bbad3e2bf8015926db54b6622cc89c3a5f7dc174b9e918"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "libyaml-rs",
+ "ryu",
+ "serde",
 ]
 
 [[package]]

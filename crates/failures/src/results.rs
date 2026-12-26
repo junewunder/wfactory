@@ -41,7 +41,11 @@ fn without_its_line(name: &str) -> &str {
 }
 
 impl Named {
-    fn may_be(&self, other: &Named) -> bool {
+    pub fn is_a_test(&self) -> bool {
+        matches!(self.found_in, FoundIn::Test { .. })
+    }
+
+    pub fn may_be(&self, other: &Named) -> bool {
         let same = |one: &Option<String>, other: &Option<String>| match (one, other) {
             (Some(one), Some(other)) => one == other,
             _ => true,

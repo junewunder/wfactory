@@ -44,11 +44,13 @@ machines = { path = "crates/machines" }
 mining = { path = "crates/mining" }
 ntfy = { path = "crates/ntfy" }
 os = { path = "crates/os" }
+packages = { path = "crates/packages" }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 proof = { path = "crates/proof" }
 pulls = { path = "crates/pulls" }
 public-api = { path = "crates/public-api" }
 pulldown-cmark = { version = "0.13.6", default-features = false }
+quick-xml = "0.42.0"
 quote = { version = "1.0.47", default-features = false }
 ra-ap-rustc_lexer = "0.189.0"
 repo-checks = { path = "crates/repo-checks" }
@@ -87,6 +89,7 @@ uuid = { version = "1.29.3", features = ["v7"] }
 wait-timeout = "0.2.1"
 wait4 = "0.2.0"
 wf = { path = "crates/wf" }
+yaml_serde = "0.10.7"
 
 [profile.dev]
 debug = false

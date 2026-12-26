@@ -416,7 +416,7 @@ const STATE: &[Line] = &[
     Line {
         name: "session_check_tree",
         row: "one check a unit's session ran itself, with the files it ran on",
-        columns: "job unit check_name command time_limit_ms memory_max started_on passed_on",
+        columns: "job unit check_name command time_limit_ms memory_max started_on passed_on failed_on",
     },
     Line {
         name: "session_used",

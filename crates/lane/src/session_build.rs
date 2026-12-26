@@ -17,6 +17,7 @@ use crate::entries::{Builder, EntryChange, change_entry, entry_of, take_entries}
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::git::Git;
 use crate::keyed::{KeyedPlace, Selected, Unreplaced, UsedKey, Walls, checkouts_of, key_of};
+use crate::tests_ran::TestsRan;
 use crate::tools::{
     Budget, CheckRun, CheckRunner, OwnTree, RunIn, SESSION_ACTOR, SessionScope, past_its_limit,
     resolve, runs_not_ended,
@@ -638,9 +639,11 @@ fn build_ended(
     };
     Ok(CheckRun::Ended(FinishedCheck {
         check: check.name.clone(),
+        tests_ran: TestsRan::NotAsked,
         target: None,
         job: job.id,
-        what_failed: what_failed(&judged, &job.spec.output)?,
+        what_failed: what_failed(&judged, &job.spec.output)?.map(Box::new),
+        unsteady: Vec::new(),
         judged,
         ran: job.ran().unwrap_or_default(),
         output: job.spec.output.clone(),

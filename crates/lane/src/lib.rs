@@ -6,6 +6,7 @@ mod already_passed;
 mod ask_owner;
 mod asked_review;
 mod at_down;
+mod attached_pictures;
 mod attempt_steps;
 mod base_commits;
 mod base_on_remote;
@@ -22,6 +23,7 @@ mod check_answer;
 mod check_by_eye;
 mod checks_ran;
 mod claim_hold;
+mod claim_part;
 mod claude;
 mod claude_calls;
 mod clean;
@@ -32,8 +34,10 @@ mod codex_hooks;
 mod command;
 mod commit_title;
 mod company;
+mod deciding_files;
 mod divergence;
 mod draft_close;
+mod each_package;
 mod ending;
 mod entries;
 mod env_files;
@@ -150,6 +154,7 @@ mod t3;
 mod take;
 mod taken_by;
 mod taken_in;
+mod tests_ran;
 mod text_as_of;
 mod told;
 mod tools;
@@ -162,6 +167,7 @@ mod unit_refs;
 mod unit_time;
 mod unlanded;
 mod unread;
+mod unsteady;
 mod usage;
 mod verified;
 mod visibility;
@@ -197,6 +203,10 @@ pub use crate::asked_review::{
     AskedReview, HandedIn, ReviewAsked, ReviewNow, ReviewReader, ReviewerOffer, hand_in_review,
 };
 pub use crate::at_down::{AtDown, UnitAtDown, units_at_down};
+pub use crate::attached_pictures::{
+    ATTACH_PICTURE_COMMAND, ATTACHED_PICTURES_DIR, ATTACHED_PICTURES_KEPT_FOR, AttachedPicture,
+    PictureToAttach, TakenWhen,
+};
 pub use crate::attempt_steps::{
     AttemptStep, StepKind, StepOutput, last_attempt_steps, last_failed_check,
 };
@@ -236,6 +246,7 @@ pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,
     THE_MOVE_TAKES, claim_holds, claims_last_held_at,
 };
+pub use crate::claim_part::ClaimStands;
 pub use crate::claude::{
     BASH_COMMAND_CHARS, CLAUDE_SIGN_IN_ENV, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript,
     LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS,
@@ -253,6 +264,8 @@ pub use crate::company::{
     COMPANY_WAIT_FILE, LoneChange, WaitsForCompany, branch_is_broken, company_may_come,
     landing_limit, waits_for_company,
 };
+pub use crate::deciding_files::DecidingFiles;
+pub use crate::each_package::{DIRECTORY_PLACE, EachPackage, PACKAGE_PLACE, PackagesUnread};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,
@@ -272,8 +285,8 @@ pub use crate::fence::{
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
 };
 pub use crate::files_copy::{
-    CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, FilesToCopy, OWNER_COPIES_DIR,
-    UNIT_COPIES_DIR,
+    CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, FilesToCopy, OWNER_COPIES_DIR, TRIALS_DIR,
+    TrialTree, UNIT_COPIES_DIR,
 };
 pub use crate::findings::{Finding, FindingKind, STILL_OPEN, as_one_list};
 pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};
@@ -457,11 +470,13 @@ pub use crate::t3::{
 };
 pub use crate::take::{ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took, take_by_key};
 pub use crate::taken_by::{
-    CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, CODEX_APP, CODEX_HOLDER_PREFIX, DEFAULT_OWNER_LEASE,
-    Handing, Handover, LAUNCHED_BY_VAR, OWNERS_FOOTER, OutOfReach, Prompted, SessionIds,
-    T3_HOLDER_PREFIX, T3_THREAD_VAR, TAKE_TOOL, TakenBy, held_by_a_session, launched_by,
-    prompt_for_owners_session, step_in_flight, unit_with_key, units_of_issue_number,
+    CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, CODEX_APP, CODEX_HOLDER_PREFIX, CODEX_THREAD_VAR,
+    DEFAULT_OWNER_LEASE, Handing, Handover, LAUNCHED_BY_VAR, OWNERS_FOOTER, OutOfReach, Prompted,
+    SessionIds, T3_HOLDER_PREFIX, T3_THREAD_VAR, TAKE_TOOL, TakenBy, VARS_THAT_NAME_A_CONVERSATION,
+    held_by_a_session, launched_by, prompt_for_owners_session, step_in_flight, unit_with_key,
+    units_of_issue_number,
 };
+pub use crate::tests_ran::{MustRunTests, NO_TEST_RAN, TESTS_NOT_COUNTED, TestsRan};
 pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, FAILED_BEFORE_TOOL,
@@ -480,6 +495,7 @@ pub use crate::unit_time::{
     Piece, Stretch, TimedStep, UnitTime, WaitedFor, covers, is_over, timed_steps,
 };
 pub use crate::unlanded::{LANDING_LIMIT, NoCheck, NotOver, Unlanded, not_over, unlanded};
+pub use crate::unsteady::{HowOften, UnsteadyTest};
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LONGEST_OUTAGE_WAIT, LimitHit, Outage, PROVIDER_OUTAGE_ENDED,
     Pause, PauseLevel, Plan, PlanWithLevel, RateLimits, Reading, SIGN_IN_REFUSED_ENDED, SessionRan,
@@ -488,8 +504,9 @@ pub use crate::usage::{
     take_sign_in_refused, usage_file, used_percent,
 };
 pub use crate::verified::{
-    AskedAbout, CheckedLine, FailedLine, KeptRun, NotCheckedLine, NotCheckedSince, RanTo,
-    SettledNothing, VERIFIED_PARTS, Verified, VerifiedLine, VerifiedPart,
+    AskedAbout, CheckedLine, FailedLine, KeptRun, LoosenedBy, LoosenedLine, NotCheckedLine,
+    NotCheckedSince, PARTS_AT_A_STOP, QuotedLine, RanTo, SettledNothing, VERIFIED_PARTS, Verified,
+    VerifiedLine, VerifiedPart,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::what_else::{WhatElse, what_else_prompt};

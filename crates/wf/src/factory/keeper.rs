@@ -67,6 +67,7 @@ impl Factory {
                 guards: self.guards.in_force().to_vec(),
                 owner_jobs: self.owner_jobs.clone(),
                 default_worker: Some(self.default_worker()),
+                stack_gates: self.stack_gates(),
                 issue_queues: self.issue_queues(),
                 out,
             };

@@ -4,7 +4,9 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use lane::{Ask, Gh, OwnerScope, Repo, Run, RunCheck, SessionScope, Submitter, Unanswered};
+use lane::{
+    Ask, Gh, MustRunTests, OwnerScope, Repo, Run, RunCheck, SessionScope, Submitter, Unanswered,
+};
 use serde_json::{Value, json};
 use tracker::{Unit, UnitId};
 
@@ -104,6 +106,7 @@ pub(crate) fn gate() -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 

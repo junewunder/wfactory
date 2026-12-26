@@ -81,6 +81,7 @@ enum MergeMethod, open
 enum MergedFiles, open
 enum Merges, open
 enum MessageKind, open
+enum MustRunTests, open
 enum NewsKind, open
 enum On, open
 enum Outcome, open
@@ -141,6 +142,7 @@ enum lane::session::ProviderLink, unnamed
 enum lane::sign_in::HeldSignIn, unnamed
 enum lane::submit::Submitted, unnamed
 enum lane::taken_by::Handing, unnamed
+enum lane::tests_ran::TestsRan, unnamed
 enum lane::text_as_of::TextAsOf, unnamed
 enum lane::usage::WindowName, unnamed
 enum logdb::error::Error, unnamed
@@ -346,6 +348,7 @@ field FreshReviewer::worker: WorkerChoice
 field Gh::about: Option<String>
 field Gh::backoff: lane::github::Backoff
 field Gh::clock: lane::clock::SharedClock
+field Gh::factory: Option<String>
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
 field Gh::words_from: WordsFrom
@@ -590,6 +593,7 @@ field RunCheck::command: Vec<String>
 field RunCheck::keyed: Option<Keyed>
 field RunCheck::memory_max: Option<u64>
 field RunCheck::memory_needed: Option<u64>
+field RunCheck::must_run_tests: MustRunTests
 field RunCheck::name: String
 field RunCheck::red_at_base: Option<WhenRedAtBase>
 field RunCheck::slots: Vec<String>
@@ -1130,6 +1134,8 @@ field lane::error::Error::AskedToCallFirst::tools: String
 field lane::error::Error::BadCoveredPattern::check: String
 field lane::error::Error::BadCoveredPattern::pattern: String
 field lane::error::Error::BadCoveredPattern::why: String
+field lane::error::Error::BadDecidingPattern::pattern: String
+field lane::error::Error::BadDecidingPattern::why: String
 field lane::error::Error::BadFailuresPattern::pattern: String
 field lane::error::Error::BadFailuresPattern::why: String
 field lane::error::Error::BadKeepsPattern::pattern: String
@@ -1193,21 +1199,31 @@ field lane::error::Error::LandingIllegal::0: machines::Illegal
 field lane::error::Error::LandingWorksInItsCandidate::asked: &'static str
 field lane::error::Error::LandsThroughItsScope::called: &'static str
 field lane::error::Error::LogLeftOut::job: String
+field lane::error::Error::LoosenedNotRead::since: String
+field lane::error::Error::LoosenedNotRead::why: String
 field lane::error::Error::MeasuresAwayFromItsBranch::branch: String
 field lane::error::Error::MergeMissingFromBase::base: String
 field lane::error::Error::MergeMissingFromBase::commit: String
 field lane::error::Error::MergeMissingFromBase::looks: u32
 field lane::error::Error::MergeMissingFromBase::number: u64
 field lane::error::Error::NameTaken::holder: String
+field lane::error::Error::NoChangeToShowAfter::check: String
+field lane::error::Error::NoChangeToShowAfter::checkout: std::path::PathBuf
+field lane::error::Error::NoChangeToShowAfter::covers: String
 field lane::error::Error::NoFindingToClaim::here: String
 field lane::error::Error::NoFindingToClaim::number: i64
+field lane::error::Error::NoPlaceForAPackage::check: String
 field lane::error::Error::NoScopeNamed::named: String
 field lane::error::Error::NoScopeNamed::names: String
 field lane::error::Error::NoSharedScope::names: String
 field lane::error::Error::NoSuchCheckByEye::name: String
 field lane::error::Error::NoSuchCheckByEye::names: String
 field lane::error::Error::NoSuchFinding::number: i64
+field lane::error::Error::NoSuchPackage::name: String
+field lane::error::Error::NoSuchPackage::names: String
 field lane::error::Error::NoSuchReview::review: i64
+field lane::error::Error::NotAPictureToAttach::file: std::path::PathBuf
+field lane::error::Error::NotAPictureToAttach::why: String
 field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
 field lane::error::Error::NotATreeToCheck::trees: String
 field lane::error::Error::NotLandable::checked: String
@@ -1810,6 +1826,10 @@ field tracker::checks::RunOnTree::job: Option<i64>
 field tracker::checks::RunOnTree::tree: String
 field tracker::checks::RunOnTree::verdict: Option<CheckVerdict>
 field tracker::checks::RunOnTree::why: Option<String>
+field tracker::checks::RunUnderKey::at: jiff::Timestamp
+field tracker::checks::RunUnderKey::job: Option<i64>
+field tracker::checks::RunUnderKey::key: String
+field tracker::checks::RunUnderKey::verdict: CheckVerdict
 field tracker::checks::VerdictRun::at: jiff::Timestamp
 field tracker::checks::VerdictRun::effect: i64
 field tracker::checks::VerdictRun::failures: Vec<String>
@@ -2479,6 +2499,11 @@ fn Cx::with_what_failed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<V
 fn Cx::workspace(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
+fn DecidingFiles::new(impl IntoIterator<Item = impl Into<String>>) -> Result<DecidingFiles, lane::error::Error>, in impl DecidingFiles
+fn DecidingFiles::patterns(&self) -> &[String], in impl DecidingFiles
+fn EachPackage::of_cargo() -> EachPackage, in impl EachPackage
+fn EachPackage::of_javascript() -> EachPackage, in impl EachPackage
+fn EachPackage::reached_from_outside_by(self, impl IntoIterator<Item = impl Into<String>>) -> EachPackage, in impl EachPackage
 fn Effort::name(self) -> &'static str, in impl Effort
 fn EndValue::of<T: serde::Serialize + ?Sized>(&T) -> Result<EndValue, ValueRefused>, in impl EndValue
 fn Ensured::id(&self) -> UnitId, in impl Ensured
@@ -2489,6 +2514,7 @@ fn Factory::check_by_eye(self, CheckByEye) -> Factory, in impl Factory
 fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
+fn Factory::deciding_files(self, DecidingFiles) -> Factory, in impl Factory
 fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::drops_guard(self, &str) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
@@ -2576,6 +2602,7 @@ fn Factory::tells_a_session_what_it_still_holds(self) -> Factory, in impl Factor
 fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_when_tools_are_missing(self) -> Factory, in impl Factory
+fn Factory::test_files(self, TestFiles) -> Factory, in impl Factory
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
 fn Factory::updates_with(self, &str) -> Factory, in impl Factory
@@ -2738,7 +2765,11 @@ fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
 fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
 fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::for_each_package(self, EachPackage) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::is_asked_for_by(&self, &str) -> bool, in impl OwnerCheck
+fn OwnerCheck::name_to_ask_for(&self) -> String, in impl OwnerCheck
 fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
+fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
@@ -2781,6 +2812,7 @@ fn Resolver::writes_again(impl Into<String>, impl Into<String>, impl Into<String
 fn Reviewed::name(&self) -> &'static str, in impl Reviewed
 fn Revision::names_this_program(self), in impl Revision
 fn Revision::of_wf(&'static str) -> Revision, in impl Revision, const
+fn RunCheck::judged_by_tests_ran(&self, Judged, &std::path::Path) -> Result<(Judged, lane::tests_ran::TestsRan), lane::error::Error>, in impl RunCheck
 fn RunCheck::posts_status(&str, &str, &str) -> RunCheck, in impl RunCheck
 fn RunCopy::holds(&self, &std::path::Path, &str) -> Holds, in impl RunCopy
 fn RunCopy::of_open_run(&mut store::Store, &std::path::Path) -> RunCopy, in impl RunCopy
@@ -2823,6 +2855,8 @@ fn Take::holder(&self) -> &str, in impl<'a> Take<'a>
 fn Take::now(&self) -> jiff::Timestamp, in impl<'a> Take<'a>
 fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
+fn TestFiles::new(impl IntoIterator<Item = impl Into<String>>) -> anyhow::Result<TestFiles>, in impl TestFiles
+fn TestFiles::patterns(&self) -> &[String], in impl TestFiles
 fn ToolCall::input_hiding(&self, &secrets::Secrets) -> String, in impl ToolCall
 fn ToolCall::input_shown(&self) -> String, in impl ToolCall
 fn ToolCall::made(String, &serde_json::Value) -> ToolCall, in impl ToolCall
@@ -2945,6 +2979,7 @@ fn Tracker::requeue_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Resu
 fn Tracker::requeue_with_attempts(&mut self, UnitId, std::num::NonZeroU32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::resume(&mut self, &str, jiff::SignedDuration, jiff::Timestamp) -> Result<tracker::waits::Resume, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::runs_on_trees(&self, &str, &[String]) -> Result<Vec<tracker::checks::RunOnTree>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::runs_under_keys(&self, &str, &[String]) -> Result<Vec<tracker::checks::RunUnderKey>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::set_aside(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::set_aside_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::settle(&mut self, UnitId, &tracker::settled::ItsLanding, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
@@ -3289,6 +3324,7 @@ fn report::shell::Simple::only_sets_variables(&self) -> bool, in impl report::sh
 fn report::shell::Simple::program_and_arguments(&self) -> Vec<&str>, in impl report::shell::Simple
 fn report::shell::Simple::program_and_arguments_after_keywords_and_assignments(&self) -> Vec<&str>, in impl report::shell::Simple
 fn report::shell::Simple::shape(&self) -> String, in impl report::shell::Simple
+fn report::shell::Simple::shape_without_paths(&self) -> String, in impl report::shell::Simple
 fn report::shell::Simple::substitutions(&self) -> Vec<report::shell::Pipeline>, in impl report::shell::Simple
 fn report::shell::Simple::words_as_data(&self) -> Vec<&str>, in impl report::shell::Simple
 fn report::shell::Simple::writes_file(&self, Option<&std::path::Path>) -> bool, in impl report::shell::Simple
@@ -3312,6 +3348,7 @@ fn report::shell::git::with_home(&[String], Option<&std::path::Path>) -> Vec<Str
 fn report::shell::in_the_checkout_around(&std::path::Path, &str) -> Option<std::path::PathBuf>
 fn report::shell::is_complete(&str) -> bool
 fn report::shell::is_well_known(&str) -> bool
+fn report::shell::may_have_given_the_failure(&str) -> Vec<report::shell::Simple>
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::only_reads(&str, &[&str]) -> bool
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
@@ -3432,6 +3469,8 @@ impl Clone for Child
 impl Clone for ClaudeCode
 impl Clone for Codex
 impl Clone for CommitTree
+impl Clone for DecidingFiles
+impl Clone for EachPackage
 impl Clone for EarlierText
 impl Clone for Effort
 impl Clone for EndValue
@@ -3486,6 +3525,7 @@ impl Clone for Merges
 impl Clone for Message
 impl Clone for MessageKind
 impl Clone for MessageOption
+impl Clone for MustRunTests
 impl Clone for NewUnit
 impl Clone for NewsKind
 impl Clone for NoVerdictRun
@@ -3541,6 +3581,7 @@ impl Clone for Stands
 impl Clone for Started
 impl Clone for Submitter
 impl Clone for TakeWait
+impl Clone for TestFiles
 impl Clone for Tier
 impl Clone for Took
 impl Clone for ToolCall
@@ -3652,6 +3693,7 @@ impl Clone for lane::taken_by::OutOfReach
 impl Clone for lane::taken_by::Prompted
 impl Clone for lane::taken_by::SessionIds
 impl Clone for lane::taken_by::TakenBy
+impl Clone for lane::tests_ran::TestsRan
 impl Clone for lane::text_as_of::PullRequestAsOf
 impl Clone for lane::text_as_of::Stood
 impl Clone for lane::text_as_of::TextAsOf
@@ -3781,6 +3823,7 @@ impl Clone for tracker::check_by_eye::AnsweredByEye
 impl Clone for tracker::check_by_eye::AskedByEye
 impl Clone for tracker::checks::OnTree
 impl Clone for tracker::checks::RunOnTree
+impl Clone for tracker::checks::RunUnderKey
 impl Clone for tracker::checks::VerdictRun
 impl Clone for tracker::edits::Edited
 impl Clone for tracker::edits::NewText
@@ -3886,6 +3929,7 @@ impl Copy for MergeMethod
 impl Copy for MergedFiles
 impl Copy for Merges
 impl Copy for MessageKind
+impl Copy for MustRunTests
 impl Copy for NewUnit
 impl Copy for NewsKind
 impl Copy for PermissionMode
@@ -3923,6 +3967,7 @@ impl Copy for lane::owner_calls::UnitsSpan
 impl Copy for lane::sign_in::HeldSignIn
 impl Copy for lane::sign_in::WorkerSignIn
 impl Copy for lane::submit::Submitted
+impl Copy for lane::tests_ran::TestsRan
 impl Copy for lane::usage::RateLimits
 impl Copy for lane::usage::Window
 impl Copy for lane::usage::WindowName
@@ -3978,6 +4023,7 @@ impl Default for Cause
 impl Default for EarlierText
 impl Default for LabelFilter
 impl Default for MergeMethod
+impl Default for MustRunTests
 impl Default for NewUnit
 impl Default for PermissionMode
 impl Default for QueueHeld
@@ -4046,6 +4092,8 @@ impl Eq for ChecksAt
 impl Eq for Child
 impl Eq for ClaudeCode
 impl Eq for CommitTree
+impl Eq for DecidingFiles
+impl Eq for EachPackage
 impl Eq for EarlierText
 impl Eq for Effort
 impl Eq for EndValue
@@ -4096,6 +4144,7 @@ impl Eq for Merges
 impl Eq for Message
 impl Eq for MessageKind
 impl Eq for MessageOption
+impl Eq for MustRunTests
 impl Eq for NewUnit
 impl Eq for NewsKind
 impl Eq for NoVerdictRun
@@ -4243,6 +4292,7 @@ impl Eq for lane::taken_by::Handing
 impl Eq for lane::taken_by::OutOfReach
 impl Eq for lane::taken_by::Prompted
 impl Eq for lane::taken_by::SessionIds
+impl Eq for lane::tests_ran::TestsRan
 impl Eq for lane::text_as_of::PullRequestAsOf
 impl Eq for lane::text_as_of::Stood
 impl Eq for lane::text_as_of::TextAsOf
@@ -4353,6 +4403,7 @@ impl Eq for tracker::check_by_eye::AnsweredByEye
 impl Eq for tracker::check_by_eye::AskedByEye
 impl Eq for tracker::checks::OnTree
 impl Eq for tracker::checks::RunOnTree
+impl Eq for tracker::checks::RunUnderKey
 impl Eq for tracker::checks::VerdictRun
 impl Eq for tracker::edits::NewText
 impl Eq for tracker::effort::UnknownEffort
@@ -4533,6 +4584,8 @@ impl PartialEq for ChecksAt
 impl PartialEq for Child
 impl PartialEq for ClaudeCode
 impl PartialEq for CommitTree
+impl PartialEq for DecidingFiles
+impl PartialEq for EachPackage
 impl PartialEq for EarlierText
 impl PartialEq for Effort
 impl PartialEq for EndValue
@@ -4583,6 +4636,7 @@ impl PartialEq for Merges
 impl PartialEq for Message
 impl PartialEq for MessageKind
 impl PartialEq for MessageOption
+impl PartialEq for MustRunTests
 impl PartialEq for NewUnit
 impl PartialEq for NewsKind
 impl PartialEq for NoVerdictRun
@@ -4735,6 +4789,7 @@ impl PartialEq for lane::taken_by::Handing
 impl PartialEq for lane::taken_by::OutOfReach
 impl PartialEq for lane::taken_by::Prompted
 impl PartialEq for lane::taken_by::SessionIds
+impl PartialEq for lane::tests_ran::TestsRan
 impl PartialEq for lane::text_as_of::PullRequestAsOf
 impl PartialEq for lane::text_as_of::Stood
 impl PartialEq for lane::text_as_of::TextAsOf
@@ -4856,6 +4911,7 @@ impl PartialEq for tracker::check_by_eye::AnsweredByEye
 impl PartialEq for tracker::check_by_eye::AskedByEye
 impl PartialEq for tracker::checks::OnTree
 impl PartialEq for tracker::checks::RunOnTree
+impl PartialEq for tracker::checks::RunUnderKey
 impl PartialEq for tracker::checks::VerdictRun
 impl PartialEq for tracker::edits::Edited
 impl PartialEq for tracker::edits::NewText
@@ -5005,6 +5061,7 @@ impl serde::Deserialize for MergeMethod
 impl serde::Deserialize for MergedFiles
 impl serde::Deserialize for Merges
 impl serde::Deserialize for MessageOption
+impl serde::Deserialize for MustRunTests
 impl serde::Deserialize for On
 impl serde::Deserialize for Pause
 impl serde::Deserialize for PermissionMode
@@ -5113,6 +5170,7 @@ impl serde::Serialize for Merges
 impl serde::Serialize for Message
 impl serde::Serialize for MessageKind
 impl serde::Serialize for MessageOption
+impl serde::Serialize for MustRunTests
 impl serde::Serialize for NewsKind
 impl serde::Serialize for NoVerdictRun
 impl serde::Serialize for On
@@ -5326,6 +5384,8 @@ impl std::fmt::Debug for Child
 impl std::fmt::Debug for ClaudeCode
 impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
+impl std::fmt::Debug for DecidingFiles
+impl std::fmt::Debug for EachPackage
 impl std::fmt::Debug for EarlierText
 impl std::fmt::Debug for Effort
 impl std::fmt::Debug for EndValue
@@ -5380,6 +5440,7 @@ impl std::fmt::Debug for Merges
 impl std::fmt::Debug for Message
 impl std::fmt::Debug for MessageKind
 impl std::fmt::Debug for MessageOption
+impl std::fmt::Debug for MustRunTests
 impl std::fmt::Debug for NewUnit
 impl std::fmt::Debug for NewsKind
 impl std::fmt::Debug for NoVerdictRun
@@ -5437,6 +5498,7 @@ impl std::fmt::Debug for Stop
 impl std::fmt::Debug for Submitter
 impl std::fmt::Debug for TakeFailed
 impl std::fmt::Debug for TakeWait
+impl std::fmt::Debug for TestFiles
 impl std::fmt::Debug for Tier
 impl std::fmt::Debug for Took
 impl std::fmt::Debug for ToolCall
@@ -5553,6 +5615,7 @@ impl std::fmt::Debug for lane::taken_by::OutOfReach
 impl std::fmt::Debug for lane::taken_by::Prompted
 impl std::fmt::Debug for lane::taken_by::SessionIds
 impl std::fmt::Debug for lane::taken_by::TakenBy
+impl std::fmt::Debug for lane::tests_ran::TestsRan
 impl std::fmt::Debug for lane::text_as_of::PullRequestAsOf
 impl std::fmt::Debug for lane::text_as_of::Stood
 impl std::fmt::Debug for lane::text_as_of::TextAsOf
@@ -5688,6 +5751,7 @@ impl std::fmt::Debug for tracker::check_by_eye::AnsweredByEye
 impl std::fmt::Debug for tracker::check_by_eye::AskedByEye
 impl std::fmt::Debug for tracker::checks::OnTree
 impl std::fmt::Debug for tracker::checks::RunOnTree
+impl std::fmt::Debug for tracker::checks::RunUnderKey
 impl std::fmt::Debug for tracker::checks::VerdictRun
 impl std::fmt::Debug for tracker::edits::Edited
 impl std::fmt::Debug for tracker::edits::NewText
@@ -5973,6 +6037,8 @@ struct ClaudeCode, open
 struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
+struct DecidingFiles
+struct EachPackage
 struct EarlierText, open
 struct EndValue
 struct EndedAttempt, open
@@ -6062,6 +6128,7 @@ struct Standing, open
 struct Started, open
 struct SystemClock, open
 struct Take<'a>
+struct TestFiles
 struct ToolCall, open
 struct ToolScope<'a>, open
 struct Tracker<'store>
@@ -6249,6 +6316,7 @@ struct tracker::check_by_eye::AnsweredByEye, unnamed
 struct tracker::check_by_eye::AskedByEye, unnamed
 struct tracker::checks::OnTree<'t>, unnamed
 struct tracker::checks::RunOnTree, unnamed
+struct tracker::checks::RunUnderKey, unnamed
 struct tracker::checks::VerdictRun, unnamed
 struct tracker::edits::NewText<'a>, unnamed
 struct tracker::effort::UnknownEffort, unnamed
@@ -6457,6 +6525,9 @@ variant Merges::Owner, open
 variant Merges::StackLander, open
 variant MessageKind::HeldInQuietHours, open
 variant MessageKind::News(), open
+variant MustRunTests::Always, open
+variant MustRunTests::Never, open
+variant MustRunTests::OnATarget, open
 variant NewsKind::AllWaitOnTheOwner, open
 variant NewsKind::BranchBroken, open
 variant NewsKind::BranchMended, open
@@ -6754,6 +6825,7 @@ variant lane::closed_issues::ClosedBy::AnotherRepository
 variant lane::closed_issues::ClosedBy::PullRequest()
 variant lane::error::Error::AskedToCallFirst {}
 variant lane::error::Error::BadCoveredPattern {}
+variant lane::error::Error::BadDecidingPattern {}
 variant lane::error::Error::BadFailuresPattern {}
 variant lane::error::Error::BadKeepsPattern {}
 variant lane::error::Error::BadPattern {}
@@ -6801,17 +6873,22 @@ variant lane::error::Error::LandingStartsNoJob
 variant lane::error::Error::LandingWorksInItsCandidate {}
 variant lane::error::Error::LandsThroughItsScope {}
 variant lane::error::Error::LogLeftOut {}
+variant lane::error::Error::LoosenedNotRead {}
 variant lane::error::Error::MeasuresAwayFromItsBranch {}
 variant lane::error::Error::MergeMissingFromBase {}
 variant lane::error::Error::MovedOn
 variant lane::error::Error::NameTaken {}
+variant lane::error::Error::NoChangeToShowAfter {}
 variant lane::error::Error::NoFindingToClaim {}
 variant lane::error::Error::NoLandingToWorkIn
+variant lane::error::Error::NoPlaceForAPackage {}
 variant lane::error::Error::NoScopeNamed {}
 variant lane::error::Error::NoSharedScope {}
 variant lane::error::Error::NoSuchCheckByEye {}
 variant lane::error::Error::NoSuchFinding {}
+variant lane::error::Error::NoSuchPackage {}
 variant lane::error::Error::NoSuchReview {}
+variant lane::error::Error::NotAPictureToAttach {}
 variant lane::error::Error::NotATreeToCheck {}
 variant lane::error::Error::NotHeldByHand
 variant lane::error::Error::NotLandable {}
@@ -6820,6 +6897,7 @@ variant lane::error::Error::NotMayStart {}
 variant lane::error::Error::NotReadyToRebase {}
 variant lane::error::Error::NotStartedBySession {}
 variant lane::error::Error::NotThisStepsOutcome {}
+variant lane::error::Error::NothingSaidOfWhatItShows
 variant lane::error::Error::NothingSaidOfWhatWasSeen
 variant lane::error::Error::OwnersCheckoutOnTheUnitsBranch {}
 variant lane::error::Error::PassLeavesAFindingOpen
@@ -6870,6 +6948,11 @@ variant lane::taken_by::Handing::Ended {}
 variant lane::taken_by::Handing::Nothing
 variant lane::taken_by::Handing::Prompt()
 variant lane::taken_by::Handing::Running {}
+variant lane::tests_ran::TestsRan::AtLeastOne
+variant lane::tests_ran::TestsRan::NoLongerKnown
+variant lane::tests_ran::TestsRan::NotAsked
+variant lane::tests_ran::TestsRan::NotOne
+variant lane::tests_ran::TestsRan::Unknown
 variant lane::text_as_of::TextAsOf::CannotBeKnown {}
 variant lane::text_as_of::TextAsOf::Stood()
 variant lane::usage::WindowName::FiveHour
