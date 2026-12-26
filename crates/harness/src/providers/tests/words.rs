@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use wf::WordsFrom::{Everyone, Nobody, SignedInAccount, SignedInAccountAnd};
-use wf::{Gh, IssueRef, Outcome, Stop, Value, WordsFrom, json};
+use wf::{AnswerPart, Gh, IssueRef, Outcome, Stop, Value, WordsFrom, json};
 
 use super::support::{self, SessionPlan};
 use super::{FAILED, Factory, GIVEN, finds, parent_answer, passes, raw_answer, stops, wrote};
@@ -55,6 +55,29 @@ fn heard_in(shown: &str, place: &str) -> Vec<&'static str> {
         .into_iter()
         .filter(|who| shown.contains(&says(who, place)))
         .collect()
+}
+
+fn read_on_github(
+    factory: &Factory,
+    kind: lane::GithubRead,
+    number: u64,
+) -> Result<String, lane::Error> {
+    let answer = lane::github_read(&factory.gh, &factory.harness.root, kind, number)?;
+    let mut read = String::new();
+    for part in answer.parts() {
+        match part {
+            AnswerPart::Own(words) => {
+                assert!(
+                    !words.contains("in the issue says")
+                        && !words.contains("in the discussion says"),
+                    "what somebody wrote is given as outside text: {words}"
+                );
+                read.push_str(words);
+            }
+            AnswerPart::Outside { source, text } => read.push_str(&format!("\n{source}: {text}")),
+        }
+    }
+    Ok(read)
 }
 
 fn write(at: &Path, value: &Value) {
@@ -341,8 +364,7 @@ fn each_choice_opens_or_closes_every_route_by_which_github_text_reaches_a_sessio
             &factory.gh_state.join("pr/1/comments"),
             &on_the_pull_request.into(),
         );
-        let root = &factory.harness.root;
-        let answer = |kind, number| lane::github_read(&factory.gh, root, kind, number).unwrap();
+        let answer = |kind, number| read_on_github(&factory, kind, number).unwrap();
         let issue = answer(lane::GithubRead::Issue, 42);
         assert_eq!(heard_in(&issue, "issue"), ["keeper"], "{from:?}");
         assert_eq!(issue.contains(&assigned("partner")), from == Everyone);
@@ -393,13 +415,7 @@ fn an_issue_another_account_wrote_starts_no_session_and_its_text_is_in_no_tool_a
             WRITERS.into_iter().partition(|who| text.contains(who));
         for issue_by in trusted.into_iter().chain(untrusted.iter().copied()) {
             issue_opened_by(&factory, issue_by);
-            let read = lane::github_read(
-                &factory.gh,
-                &factory.harness.root,
-                lane::GithubRead::Issue,
-                42,
-            )
-            .unwrap();
+            let read = read_on_github(&factory, lane::GithubRead::Issue, 42).unwrap();
             let trusted = text.contains(&issue_by);
             assert_eq!(!heard_in(&read, "issue").is_empty(), trusted, "{read}");
             assert_eq!(read.contains("Say hello"), trusted, "{read}");
@@ -451,14 +467,9 @@ fn an_unknown_signed_in_account_starts_no_session_and_answers_no_tool() {
     for from in [SignedInAccount, SignedInAccountAnd(&["partner"]), Nobody] {
         let factory = factory(from, "keeper");
         std::fs::write(factory.gh_state.join("viewer"), "null").unwrap();
-        let why = lane::github_read(
-            &factory.gh,
-            &factory.harness.root,
-            lane::GithubRead::Issue,
-            42,
-        )
-        .unwrap_err()
-        .to_string();
+        let why = read_on_github(&factory, lane::GithubRead::Issue, 42)
+            .unwrap_err()
+            .to_string();
         assert!(why.contains("which GitHub account"), "{why}");
         assert!(!why.contains("send the token away"), "{why}");
         let why = assignment(&factory).unwrap_err();

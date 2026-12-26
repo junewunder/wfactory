@@ -37,7 +37,7 @@ use self::factory_tool::factory_tool_json;
 use crate::new_tests::Proving;
 
 pub use self::conversation::CallNamingTheSession;
-pub use self::factory_tool::{Checkout, SessionTool, ToolFn, ToolScope, check_tools};
+pub use self::factory_tool::{Checkout, InParts, SessionTool, ToolFn, ToolScope, check_tools};
 pub use self::failed_run::{Explainers, ExplainsFailures, FailedHere, FailedRun};
 pub use self::harness_tool::{HarnessTool, Place};
 pub(crate) use self::instructions::holds_line;
