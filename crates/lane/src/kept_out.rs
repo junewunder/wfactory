@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use secrets::{ReadList, Secrets, Words};
+use secrets::{HIDDEN, ReadList, Secrets, Words};
 
 use crate::DEFAULT_GIT_LIMIT;
 use crate::git::{Ran, Tool, ToolError, ran_with_limit};
@@ -12,7 +12,7 @@ use crate::github_repository::github_repositories;
 pub const LIST_SETTING: &str = "wf.keptOutWords";
 const TIME_TO_NAME_THE_LISTS: Duration = Duration::from_secs(3);
 const HERE: &str = ".";
-const LEFT_OUT: &str = "(left out: a list that wf.keptOutWords names was not read)";
+const LEFT_OUT: &str = "(left out: the setting wf.keptOutWords, or a list it names, was not read)";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ListedWords {
@@ -46,18 +46,41 @@ impl ListedWords {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HookedCall {
+    pub folders: BTreeSet<PathBuf>,
+    pub texts: Vec<String>,
+}
+
+impl HookedCall {
+    fn runs(&self) -> BTreeSet<String> {
+        let folders = self.folders.iter();
+        let paths = folders.flat_map(|folder| [folder.display().to_string(), whole_path(folder)]);
+        let texts = self.texts.iter().cloned().chain(paths);
+        texts
+            .flat_map(|text| {
+                let runs = text.split(|letter: char| !letter.is_alphanumeric());
+                runs.map(str::to_lowercase).collect::<Vec<_>>()
+            })
+            .filter(|run| !run.is_empty())
+            .collect()
+    }
+}
+
 #[derive(Clone)]
 pub struct ToHide {
-    listed: Option<Secrets>,
+    listed: Secrets,
     words: usize,
+    are_lists_read: bool,
     settings_not_read: Vec<String>,
+    runs_of_the_call: BTreeSet<String>,
 }
 
 impl ToHide {
-    fn listed_in(folders: &BTreeSet<PathBuf>) -> ToHide {
+    fn listed_for(call: &HookedCall) -> ToHide {
         let here = Path::new(HERE);
-        let named = folders.iter().map(PathBuf::as_path);
-        let each = named.chain(folders.is_empty().then_some(here));
+        let named = call.folders.iter().map(PathBuf::as_path);
+        let each = named.chain(call.folders.is_empty().then_some(here));
         let mut words = Words::default();
         let mut lists_not_read = 0;
         let mut settings_not_read = Vec::new();
@@ -67,10 +90,21 @@ impl ToHide {
             settings_not_read.extend(listed.settings_not_read);
             words = words.and(listed.words);
         }
-        let are_read = lists_not_read == 0;
+        let are_lists_read = lists_not_read == 0;
+        let are_settings_read = settings_not_read.is_empty();
         ToHide {
-            words: if are_read { words.len() } else { 0 },
-            listed: are_read.then(|| Secrets::of_words(words)),
+            words: if are_lists_read && are_settings_read {
+                words.len()
+            } else {
+                0
+            },
+            listed: Secrets::of_words(words),
+            are_lists_read,
+            runs_of_the_call: if are_settings_read {
+                BTreeSet::new()
+            } else {
+                call.runs()
+            },
             settings_not_read,
         }
     }
@@ -97,38 +131,63 @@ impl ToHide {
         self.words
     }
 
-    pub fn hide(&self, text: &str) -> String {
-        self.shown(|listed| listed.hide(text))
+    pub fn hide_in_a_call(&self, text: &str) -> String {
+        self.in_a_call(|listed| listed.hide(text))
     }
 
-    fn hide_listed(&self, text: &str) -> String {
-        self.shown(|listed| listed.hide_listed(text))
+    pub fn hide_in_a_reason(&self, text: &str) -> String {
+        self.in_a_reason(|listed| listed.hide(text))
     }
 
-    fn shown(&self, hide: impl FnOnce(&Secrets) -> String) -> String {
-        self.listed
-            .as_ref()
-            .map_or_else(|| LEFT_OUT.to_owned(), hide)
+    fn in_a_call(&self, hide: impl FnOnce(&Secrets) -> String) -> String {
+        if self.are_lists_read && self.settings_not_read.is_empty() {
+            hide(&self.listed)
+        } else {
+            LEFT_OUT.to_owned()
+        }
+    }
+
+    fn in_a_reason(&self, hide: impl FnOnce(&Secrets) -> String) -> String {
+        if self.are_lists_read {
+            without_runs(&hide(&self.listed), &self.runs_of_the_call)
+        } else {
+            LEFT_OUT.to_owned()
+        }
     }
 }
 
-type TellsFolders = Box<dyn FnOnce() -> BTreeSet<PathBuf> + Send>;
+fn without_runs(text: &str, runs: &BTreeSet<String>) -> String {
+    if runs.is_empty() {
+        return text.to_owned();
+    }
+    let ends_a_run = |letter: char| !letter.is_alphanumeric();
+    text.split_inclusive(ends_a_run)
+        .map(|run_and_end| {
+            let run = run_and_end.trim_end_matches(ends_a_run);
+            if runs.contains(&run.to_lowercase()) {
+                format!("{HIDDEN}{}", &run_and_end[run.len()..])
+            } else {
+                run_and_end.to_owned()
+            }
+        })
+        .collect()
+}
+
+type TellsTheCall = Box<dyn FnOnce() -> HookedCall + Send>;
 
 struct InTheLog {
-    folders: Option<TellsFolders>,
+    call: Option<TellsTheCall>,
     to_hide: Option<ToHide>,
 }
 
 static IN_THE_LOG: Mutex<InTheLog> = Mutex::new(InTheLog {
-    folders: None,
+    call: None,
     to_hide: None,
 });
 
-pub fn hides_in_the_log_what_is_listed_in(
-    folders: impl FnOnce() -> BTreeSet<PathBuf> + Send + 'static,
-) {
+pub fn hides_in_the_log_what_is_listed_for(call: impl FnOnce() -> HookedCall + Send + 'static) {
     *IN_THE_LOG.lock().unwrap_or_else(PoisonError::into_inner) = InTheLog {
-        folders: Some(Box::new(folders)),
+        call: Some(Box::new(call)),
         to_hide: None,
     };
 }
@@ -138,16 +197,20 @@ pub fn to_hide_in_the_log() -> ToHide {
     if let Some(read_before) = &in_the_log.to_hide {
         return read_before.clone();
     }
-    let folders = in_the_log.folders.take().map(|tell| tell());
-    let to_hide = ToHide::listed_in(&folders.unwrap_or_default());
+    let call = in_the_log.call.take().map(|tell| tell());
+    let to_hide = ToHide::listed_for(&call.unwrap_or_default());
     in_the_log.to_hide = Some(to_hide.clone());
     drop(in_the_log);
     to_hide.logs_the_settings_not_read();
     to_hide
 }
 
-pub fn without_listed_words(text: &str) -> String {
-    to_hide_in_the_log().hide_listed(text)
+pub fn a_call_without_listed_words(text: &str) -> String {
+    to_hide_in_the_log().in_a_call(|listed| listed.hide_listed(text))
+}
+
+pub fn a_reason_without_listed_words(text: &str) -> String {
+    to_hide_in_the_log().in_a_reason(|listed| listed.hide_listed(text))
 }
 
 pub(crate) fn git_unlogged(folder: &Path, args: &[&str]) -> Result<Ran, ToolError> {
@@ -164,7 +227,7 @@ pub fn listed_words_of_each<'a>(folders: impl IntoIterator<Item = &'a Path>) -> 
     for folder in folders {
         match lists_named(folder) {
             Ok(named) => lists.extend(named),
-            Err(error) => listed.settings_not_read.push(error.to_string()),
+            Err(why) => listed.settings_not_read.push(why),
         }
     }
     let mut read = BTreeSet::new();
@@ -199,14 +262,56 @@ fn whole_path(folder: &Path) -> String {
         .to_string()
 }
 
-fn lists_named(folder: &Path) -> Result<Vec<PathBuf>, ToolError> {
-    let args = ["config", "--type=path", "--get-all", LIST_SETTING];
-    let ran = ran_with_limit(Tool::git(), folder, &args, TIME_TO_NAME_THE_LISTS, &[])?;
-    match ran.code {
-        Some(0) => Ok(ran.stdout.lines().map(PathBuf::from).collect()),
-        Some(1) => Ok(Vec::new()),
-        _ => Err(crate::git::failed(folder, &args, &ran)),
+fn lists_named(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let expanded = ["config", "--type=path", "--get-all", LIST_SETTING];
+    let as_written = ["config", "--get-all", LIST_SETTING];
+    if let Ok(named) = values_told(folder, &expanded)? {
+        return Ok(named.iter().map(PathBuf::from).collect());
     }
+    let named = values_told(folder, &as_written)??;
+    let home = std::env::home_dir();
+    let in_the_home_folder = |value: &str| Some(home.as_ref()?.join(value.strip_prefix("~/")?));
+    Ok(named
+        .iter()
+        .map(|value| in_the_home_folder(value).unwrap_or_else(|| PathBuf::from(value)))
+        .collect())
+}
+
+fn values_told(folder: &Path, args: &[&str]) -> Result<Result<Vec<String>, String>, String> {
+    let ran = ran_with_limit(Tool::git(), folder, args, TIME_TO_NAME_THE_LISTS, &[])
+        .map_err(|error| why_git_did_not_run(&error))?;
+    Ok(match ran.code {
+        Some(0) => Ok(ran.stdout.lines().map(str::to_owned).collect()),
+        Some(1) => Ok(Vec::new()),
+        code => Err(why_git_failed(code, &ran.stderr)),
+    })
+}
+
+fn why_git_did_not_run(error: &ToolError) -> String {
+    match error {
+        ToolError::TimedOut { limit, .. } => format!("git gave no answer within {limit:?}"),
+        ToolError::Spawn { source, .. } => format!("git cannot be run: {}", source.kind()),
+        ToolError::Failed { .. } | ToolError::RateLimited { .. } => String::from("git failed"),
+    }
+}
+
+fn why_git_failed(code: Option<i32>, stderr: &str) -> String {
+    let code = code.map_or_else(
+        || String::from("a signal"),
+        |code| format!("exit code {code}"),
+    );
+    let said: Vec<&str> = stderr.lines().map(up_to_a_name).collect();
+    format!("git failed with {code}: {}", said.join("; "))
+}
+
+fn up_to_a_name(line: &str) -> &str {
+    let may_be_in_a_name =
+        |letter: char| !letter.is_ascii_alphanumeric() && !" :,;-".contains(letter);
+    let Some(at) = line.find(may_be_in_a_name) else {
+        return line.trim_end();
+    };
+    let before = &line[..at];
+    before.rfind(' ').map_or("", |end| before[..end].trim_end())
 }
 
 #[cfg(test)]
@@ -229,7 +334,10 @@ mod tests {
 
     fn to_hide_in(checkouts: &[&tempfile::TempDir]) -> ToHide {
         let folders = checkouts.iter().map(|folder| folder.path().to_path_buf());
-        ToHide::listed_in(&folders.collect())
+        ToHide::listed_for(&HookedCall {
+            folders: folders.collect(),
+            texts: vec![format!("git {CALL}")],
+        })
     }
 
     #[test]
@@ -237,24 +345,69 @@ mod tests {
         let held = tempfile::tempdir().unwrap();
         let (gone, broken) = (naming(&held.path().join("gone")), checkout_with("["));
         for to_hide in [to_hide_in(&[&gone]), to_hide_in(&[&gone, &broken])] {
-            assert_eq!(to_hide.hide(CALL), LEFT_OUT);
-            assert_eq!(to_hide.hide_listed(CALL), LEFT_OUT);
+            assert_eq!(to_hide.hide_in_a_call(CALL), LEFT_OUT);
+            assert_eq!(to_hide.hide_in_a_reason(CALL), LEFT_OUT);
         }
     }
 
     #[test]
-    fn a_setting_git_cannot_tell_hides_nothing_itself_and_keeps_the_words_of_other_lists_hidden() {
+    fn where_git_cannot_tell_the_setting_a_call_is_left_out_and_a_reason_loses_the_calls_words() {
+        let held = tempfile::tempdir().unwrap();
+        let list = held.path().join("list");
+        std::fs::write(&list, "praline\n").unwrap();
+        let (named, broken) = (naming(&list), checkout_with("["));
+        let reason = "git log refs/heads/Marzipan~1 failed on praline: out of memory";
+        for (to_hide, shown) in [
+            (
+                to_hide_in(&[&broken]),
+                "(hidden) log refs/heads/(hidden)~(hidden) failed on praline: out of memory",
+            ),
+            (
+                to_hide_in(&[&named, &broken]),
+                "(hidden) log refs/heads/(hidden)~(hidden) failed on (hidden): out of memory",
+            ),
+        ] {
+            assert_eq!(to_hide.hide_in_a_call(CALL), LEFT_OUT);
+            assert_eq!(to_hide.hide_in_a_reason(reason), shown);
+            assert_eq!(to_hide.settings_not_read.len(), 1);
+            assert_eq!(to_hide.words_listed(), 0);
+        }
+        let read = to_hide_in(&[&named]);
+        assert!(read.settings_not_read.is_empty());
+        assert_eq!(read.hide_in_a_call(CALL), CALL);
+    }
+
+    #[test]
+    fn a_list_whose_path_git_cannot_expand_is_counted_as_not_read_beside_one_that_is_read() {
         let held = tempfile::tempdir().unwrap();
         let list = held.path().join("list");
         std::fs::write(&list, "marzipan\n").unwrap();
-        let (named, broken) = (naming(&list), checkout_with("["));
-        for (to_hide, shown) in [
-            (to_hide_in(&[&broken]), CALL),
-            (to_hide_in(&[&named, &broken]), "reset --hard (hidden)~1"),
+        let config = format!(
+            "[wf]\n\tkeptOutWords = ~nosuchuser/names-of-clients\n\tkeptOutWords = {}\n",
+            list.display()
+        );
+        let listed = listed_words(checkout_with(&config).path());
+        assert_eq!((listed.lists, listed.lists_not_read), (2, 1));
+        assert_eq!(listed.words.len(), 1);
+        assert_eq!(listed.settings_not_read, [""; 0]);
+    }
+
+    #[test]
+    fn why_git_failed_is_told_up_to_the_first_name_it_may_quote() {
+        for (stderr, told) in [
+            ("fatal: out of memory\n", "fatal: out of memory"),
+            (
+                "fatal: failed to expand user dir in: '~nosuchuser/names of clients'",
+                "fatal: failed to expand user dir in:",
+            ),
+            (
+                "error: no\nfatal: bad config line 8 in file /home/ann/my marzipan/config",
+                "error: no; fatal: bad config line 8 in file",
+            ),
+            ("fatal: cannot read names.txt", "fatal: cannot read"),
         ] {
-            assert_eq!(to_hide.hide(CALL), shown);
-            assert_eq!(to_hide.settings_not_read.len(), 1);
+            let why = why_git_failed(Some(128), stderr);
+            assert_eq!(why, format!("git failed with exit code 128: {told}"));
         }
-        assert!(to_hide_in(&[&named]).settings_not_read.is_empty());
     }
 }

@@ -437,7 +437,10 @@ pub fn init(
         dropped(&shown, &error);
     }) {
         Ok((layer, guard)) => (
-            Some(layer.hiding_in_calls(lane::without_listed_words)),
+            Some(layer.hiding(logdb::Hides {
+                in_a_call: lane::a_call_without_listed_words,
+                in_a_reason: lane::a_reason_without_listed_words,
+            })),
             Some(guard),
         ),
         Err(error) => {

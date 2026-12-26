@@ -49,7 +49,10 @@ fn record(path: &Path, invocation: &str, work: impl FnOnce()) {
 fn what_is_to_be_hidden_is_not_written_where_an_event_quotes_a_call() {
     let log = Log::new();
     let (layer, guard) = logdb::open(&log.path, String::from("one"), |_| {}).unwrap();
-    let layer = layer.hiding_in_calls(|text| text.replace("marzipan", "[hidden]"));
+    let layer = layer.hiding(logdb::Hides {
+        in_a_call: |text| text.replace("marzipan", "[hidden]"),
+        in_a_reason: |text| text.replace("marzipan", "[hidden in a reason]"),
+    });
     test_log::captured_by(layer, || {
         tracing::debug!(args = "push HEAD:marzipan", dir = "/marzipan", "git.run");
         tracing::warn!(error = "no marzipan", why = %"marzipan failed", dir = "/marzipan", "x");
@@ -59,7 +62,7 @@ fn what_is_to_be_hidden_is_not_written_where_an_event_quotes_a_call() {
         log.strings("SELECT fields FROM event ORDER BY name"),
         [
             r#"{"args":"push HEAD:[hidden]","dir":"/[hidden]"}"#,
-            r#"{"error":"no [hidden]","why":"[hidden] failed","dir":"/marzipan"}"#,
+            r#"{"error":"no [hidden in a reason]","why":"[hidden in a reason] failed","dir":"/marzipan"}"#,
         ]
     );
 }

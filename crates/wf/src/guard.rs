@@ -677,17 +677,25 @@ fn words_kept(event: &Event, state_dir: &Path) -> Option<String> {
     Asked::of(event, None)
         .and_then(|asked| asked.in_words())
         .filter(|_| lane::forgotten_on_request(state_dir, &event.session).is_none())
-        .map(|words| lane::to_hide_in_the_log().hide(&words))
+        .map(|words| lane::to_hide_in_the_log().hide_in_a_call(&words))
 }
 
-fn folders_acted_in(event: &Event) -> BTreeSet<PathBuf> {
+fn hooked_call(event: &Event) -> lane::HookedCall {
     let own = Some(event.folder.clone()).filter(|folder| folder.is_dir());
-    let mut folders = BTreeSet::from_iter(own);
-    let Some(asked) = Asked::of(event, None) else {
-        return folders;
+    let mut call = lane::HookedCall {
+        folders: BTreeSet::from_iter(own),
+        texts: Vec::new(),
     };
     let scripts = Scripts::default();
-    for found in asked.opening(&scripts).ran_in_folders() {
+    let Some(asked) = Asked::of(event, None).map(|asked| asked.opening(&scripts)) else {
+        return call;
+    };
+    let named = [asked.written_files(), asked.written_files_as_named()].concat();
+    call.texts
+        .extend(named.iter().map(|file| file.display().to_string()));
+    call.texts.extend(asked.command_and_scripts());
+    for found in asked.ran_in_folders() {
+        call.texts.extend(found.ran.args.iter().cloned());
         let Some(folder) = &found.folder else {
             continue;
         };
@@ -700,15 +708,15 @@ fn folders_acted_in(event: &Event) -> BTreeSet<PathBuf> {
             _ => continue,
         };
         if there.is_dir() {
-            folders.insert(there);
+            call.folders.insert(there);
         }
     }
-    folders
+    call
 }
 
 pub(crate) fn hides_what_is_listed_where_it_acts(event: &Arc<Event>) {
     let event = Arc::clone(event);
-    lane::hides_in_the_log_what_is_listed_in(move || folders_acted_in(&event));
+    lane::hides_in_the_log_what_is_listed_for(move || hooked_call(&event));
 }
 
 fn in_short(words: &str) -> String {
@@ -1193,7 +1201,7 @@ impl Judged<'_> {
         let shown = |script: &dyn fmt::Display| {
             hidden
                 .as_ref()
-                .map(|hidden| hidden.hide(&script.to_string()))
+                .map(|hidden| hidden.hide_in_a_call(&script.to_string()))
         };
         for Fired { guard, .. } in &self.fired {
             if settled.silent.contains(&guard.name) {
@@ -1257,7 +1265,9 @@ impl Judged<'_> {
                 name: "guard.broke",
                 guard = broken.guard.name,
                 watching = broken.is_watching.then_some(true),
-                why = shown(&self.why(broken)).unwrap_or_else(|| self.why(broken)),
+                why = hidden
+                    .as_ref()
+                    .map_or_else(|| self.why(broken), |hidden| hidden.hide_in_a_reason(&self.why(broken))),
                 took_ms = u64::try_from(broken.took.as_millis()).unwrap_or(u64::MAX),
                 "guard.broke"
             );

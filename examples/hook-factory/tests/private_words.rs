@@ -252,38 +252,102 @@ fn what_guards_ask_git_is_left_out_of_the_log_where_a_list_cannot_be_read() {
     assert!(!log.contains("praline"), "{log}");
 }
 
+impl World {
+    fn path_with_a_git_that(&self, does: &str) -> String {
+        let path = std::env::var("PATH").unwrap();
+        let real = std::env::split_paths(&path)
+            .map(|folder| folder.join("git"))
+            .find(|git| git.is_file())
+            .unwrap();
+        let in_front = self.dir.path().join("in-front");
+        std::fs::create_dir(&in_front).unwrap();
+        let script = format!("#!/bin/sh\n{does}\nexec {} \"$@\"\n", real.display());
+        os::write_program(in_front.join("git"), script).unwrap();
+        format!("{}:{path}", in_front.display())
+    }
+
+    fn events(&self, name: &str) -> Vec<Value> {
+        let log: Vec<Value> = serde_json::from_str(&self.prints(&["log", "--json"])).unwrap();
+        log.into_iter()
+            .filter(|event| event["name"] == name)
+            .map(|event| event["fields"].clone())
+            .collect()
+    }
+}
+
 #[test]
-fn what_guards_ask_git_is_logged_with_one_line_where_git_cannot_say_whether_a_list_is_named() {
+fn a_call_is_left_out_of_the_log_and_the_reason_told_where_git_cannot_say_whether_a_list_is_named()
+{
+    for (does, reason) in [
+        ("echo 'fatal: out of memory' >&2; exit 128", "out of memory"),
+        ("exec sleep 60", "no answer within"),
+    ] {
+        let world = World::with_a_branch_named_by_each_list();
+        let path = world.path_with_a_git_that(&format!(
+            "for word; do case \"$word\" in\nwf.keptOutWords) {does};;\n*marzipan*) echo \"fatal: no room for '$word'\" >&2; exit 128;;\nesac; done"
+        ));
+        world.hears_with(&path, BOTH, "git reset --hard marzipan~1");
+        let runs = world.git_runs();
+        assert!(!runs.is_empty());
+        for field in runs.iter().flat_map(|run| [&run["args"], &run["dir"]]) {
+            assert!(
+                field.as_str().unwrap().starts_with("(left out: "),
+                "{runs:#?}"
+            );
+        }
+        let broke = world.events("guard.broke");
+        assert!(
+            broke
+                .iter()
+                .any(|broke| broke["why"].as_str().unwrap().contains("no room for")),
+            "{broke:#?}"
+        );
+        let told = world.events("kept_out.setting_not_read");
+        assert_eq!(told.len(), 1, "{told:#?}");
+        assert_eq!(told[0]["setting"], "wf.keptOutWords");
+        let error = told[0]["error"].as_str().unwrap();
+        assert!(error.contains(reason), "{error}");
+
+        let said = world.hears_with(&path, BOTH, "hook-factory guards allow marzipan");
+        assert_eq!(said["permissionDecision"], "deny", "{said}");
+        let fired = world.events("guard.fired");
+        assert!(!fired.is_empty());
+        for fired in &fired {
+            let call = fired["call"].as_str().unwrap();
+            assert!(call.starts_with("(left out: "), "{fired}");
+        }
+        shows_neither_the_list_nor_its_words(&world.prints(&["log", "--json"]));
+        let kept = std::fs::read_dir(world.dir.path().join("state/guard-refusals")).unwrap();
+        let kept: Vec<_> = kept.map(|file| file.unwrap().path()).collect();
+        assert!(!kept.is_empty());
+        for file in kept {
+            let text = std::fs::read_to_string(file).unwrap();
+            shows_neither_the_list_nor_its_words(&text);
+        }
+    }
+}
+
+#[test]
+fn a_list_whose_path_git_cannot_expand_is_only_counted_and_leaves_calls_out_of_the_log() {
     let world = World::with_a_branch_named_by_each_list();
-    let path = std::env::var("PATH").unwrap();
-    let real = std::env::split_paths(&path)
-        .map(|folder| folder.join("git"))
-        .find(|git| git.is_file())
-        .unwrap();
-    let in_front = world.dir.path().join("in-front");
-    std::fs::create_dir(&in_front).unwrap();
-    let script = format!(
-        "#!/bin/sh\nfor word; do if [ \"$word\" = wf.keptOutWords ]; then\necho 'fatal: out of memory' >&2; exit 128\nfi; done\nexec {} \"$@\"\n",
-        real.display()
-    );
-    os::write_program(in_front.join("git"), script).unwrap();
-    let path = format!("{}:{path}", in_front.display());
-    world.hears_with(&path, BOTH, "git reset --hard main~1");
+    let path = "~nosuchuser/names-of-clients";
+    git(&world.folder(), &["config", "wf.keptOutWords", path]);
+    world.hears_beside(BOTH, "git reset --hard marzipan~1");
     let runs = world.git_runs();
-    assert!(
-        runs.iter()
-            .any(|run| run["args"].as_str().unwrap().contains("main~1")),
-        "{runs:#?}"
-    );
+    assert!(!runs.is_empty());
+    for run in &runs {
+        let args = run["args"].as_str().unwrap();
+        assert!(args.starts_with("(left out: "), "{run}");
+    }
+    let warned = world.hears("git commit --allow-empty -m x").to_string();
+    assert!(warned.contains("1 of the lists named by"), "{warned}");
+    let shown = world.prints(&["guards", "list"]);
+    assert!(shown.contains("Lists that cannot be read: 1."), "{shown}");
     let log = world.prints(&["log", "--json"]);
-    assert!(!log.contains("(left out: "), "{log}");
-    let log: Vec<Value> = serde_json::from_str(&log).unwrap();
-    let mut told = log
-        .iter()
-        .filter(|event| event["name"] == "kept_out.setting_not_read");
-    let fields = &told.next().unwrap()["fields"];
-    assert_eq!(fields["setting"], "wf.keptOutWords");
-    let error = fields["error"].as_str().unwrap();
-    assert!(error.contains("out of memory"), "{error}");
-    assert!(told.next().is_none());
+    for text in [&warned, &shown, &log] {
+        for kept in ["nosuchuser", "names-of-clients"] {
+            assert!(!text.contains(kept), "{kept} is in {text}");
+        }
+    }
+    shows_neither_the_list_nor_its_words(&log);
 }
