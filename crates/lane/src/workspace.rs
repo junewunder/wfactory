@@ -509,7 +509,7 @@ impl Cx<'_> {
                 match starts_from {
                     _ if let Some(fence) = fenced => {
                         let mut start =
-                            crate::fence::start_of(&git, root, &self.repo.remote, &fence)?;
+                            crate::fence::start_of(&git, root, self.repo.pushes_to(), &fence)?;
                         let mut keep = Vec::new();
                         if exists {
                             keep.push(git.run(root, &["rev-parse", &local])?);

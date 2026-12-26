@@ -12,8 +12,8 @@ use wf::hook::{App, Call};
 use crate::answers::{
     TaskNow, how_a_job_stands_in, job_said_in, job_started_in, task_now_in, tasks_ended_in,
 };
+use crate::exchanges::{ASKS_THE_PERSON, Exchanges};
 
-const ASKS_THE_PERSON: &str = "AskUserQuestion";
 const START_AN_AGENT: [&str; 2] = ["Agent", "Task"];
 const STARTED_BY_THIS_CALL: &str = "started the job ";
 const LEFT_AN_AGENT_RUNNING: &str = "Async agent launched";
@@ -109,6 +109,7 @@ pub struct Evidence {
     pub checks: Vec<CheckRun>,
     pub left_running: Vec<LeftRunning>,
     pub question: Option<Timestamp>,
+    pub exchanges: Exchanges,
     pub unread_lines: u64,
 }
 
@@ -321,6 +322,7 @@ fn commits_told_in(said: &str) -> Vec<String> {
 
 impl Reading<'_> {
     fn take(&mut self, event: Event) {
+        self.found.exchanges.take(&event, None);
         let Event {
             at,
             by_subagent,
@@ -364,6 +366,7 @@ impl Reading<'_> {
                 exit,
                 left_running,
                 said,
+                ..
             } => {
                 if let Some(pending) = call.and_then(|call| self.pending.remove(&call)) {
                     let answer = Answer {
@@ -736,6 +739,7 @@ impl Reading<'_> {
             .sort_by(|one, other| (one.asked, &one.name).cmp(&(other.asked, &other.name)));
         self.found.left_running.sort_unstable();
         self.found.unread_lines = unread_lines;
+        self.found.exchanges.end();
         self.found
     }
 }

@@ -217,6 +217,18 @@ impl Factory {
             .map(|target| unprinted.first_sentence(&target.description))
     }
 
+    fn variables_shown(
+        &self,
+        job: &str,
+        which: fn(&crate::JobVariables) -> &[String],
+    ) -> Vec<Printable> {
+        let declared = self.job_variables.iter().filter(|of| of.job == job);
+        declared
+            .flat_map(which)
+            .map(|name| Printable::name_of_a_variable(name))
+            .collect()
+    }
+
     fn jobs_shown(&self, unprinted: &Unprinted) -> Vec<JobShown> {
         let is_for_new_tests = |name: &str| {
             self.proves_new_tests && self.owner_checks.iter().any(|check| check.run.name == name)
@@ -227,6 +239,8 @@ impl Factory {
             time_limit: Some(Time::from(run.time_limit)),
             target: self.target_shown(&run.name, unprinted),
             belongs_to_the_checkout: self.checkout_jobs.contains(&run.name),
+            needs_variables: self.variables_shown(&run.name, |of| &of.needs),
+            takes_variables: self.variables_shown(&run.name, |of| &of.takes),
         });
         let only_in_programs = self
             .job_targets
@@ -239,6 +253,8 @@ impl Factory {
                 time_limit: None,
                 target: self.target_shown(&target.job, unprinted),
                 belongs_to_the_checkout: false,
+                needs_variables: Vec::new(),
+                takes_variables: Vec::new(),
             });
         owners.chain(only_in_programs).collect()
     }
@@ -581,6 +597,7 @@ impl Factory {
             remote: unprinted.setting(&self.remote),
             branch: unprinted.setting(&self.branch),
             branch_chosen_by: self.branch.by(),
+            pushes_to_fork: self.fork.as_deref().map(|fork| unprinted.setting(fork)),
             lander_chosen_by: self.lander.by(),
             names_each_units_scope: self.scope_of.is_some(),
             scopes: self

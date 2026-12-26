@@ -32,6 +32,7 @@ pub const SCRIPT_TOOLS_ENV: &str = "TOOL_FACTORY_SCRIPT_TOOLS";
 pub const WAITS_FOR_GO: &str = "waits_for_go";
 pub const MORE_GROUND_RULES_ENV: &str = "TOOL_FACTORY_MORE_GROUND_RULES";
 pub const TELLS_HOLDINGS_ENV: &str = "TOOL_FACTORY_TELLS_HOLDINGS";
+pub const TELLS_FACTS_TOO_ENV: &str = "TOOL_FACTORY_TELLS_FACTS_TOO";
 pub const CHECKS_ONLY_ENV: &str = "TOOL_FACTORY_CHECKS_ONLY";
 pub const RUN_TESTS: &str = "run_tests";
 pub const STARTS_NOTHING: &str = "starts_nothing";
@@ -134,6 +135,12 @@ fn main() -> ExitCode {
     };
     let factory = match std::env::var_os(TELLS_HOLDINGS_ENV) {
         Some(_) => factory.tells_a_session_what_it_still_holds(),
+        None => factory,
+    };
+    let factory = match std::env::var_os(TELLS_FACTS_TOO_ENV) {
+        Some(_) => recaps::register_after_compaction(recaps::register(
+            factory.tells_a_session_what_it_still_holds(),
+        )),
         None => factory,
     };
     let factory = match std::env::var_os(SCRIPT_TOOLS_ENV) {

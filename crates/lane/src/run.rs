@@ -104,6 +104,8 @@ pub fn settle_of(ended: &Result<Outcome, Stop>) -> Settle {
                 | Error::MeasuresAwayFromItsBranch { .. }
                 | Error::UnknownScope { .. }
                 | Error::LandsThroughItsScope { .. }
+                | Error::LandsOnlyByPullRequest { .. }
+                | Error::ForkOfItsOwnAccount { .. }
                 | Error::BringsBack { .. },
             ),
         ) => Settle::Escalate {

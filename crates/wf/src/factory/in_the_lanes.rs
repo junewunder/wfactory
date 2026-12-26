@@ -39,7 +39,13 @@ impl Factory {
             ),
             (
                 String::from("remote and branch"),
-                format!("{} {}", *self.remote, *self.branch),
+                match &self.fork {
+                    None => format!("{} {}", *self.remote, *self.branch),
+                    Some(fork) => format!(
+                        "{} {}, pushing to the fork {fork}",
+                        *self.remote, *self.branch
+                    ),
+                },
             ),
         ]
         .into_iter()

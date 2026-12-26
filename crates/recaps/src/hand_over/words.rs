@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::recap::counted;
 
-pub const MOST_WORDS: usize = 600;
+pub const MOST_WORDS_OF_A_HAND_OVER: usize = 600;
 pub const MOST_WORDS_OF_A_NOTE: usize = 150;
 const LETTERS_A_WORD: usize = 16;
 const LINK_LEFT_OUT: &str = "(a link left out)";
@@ -113,18 +113,22 @@ pub fn within_the_limit(lines_in: impl Fn(Room) -> Vec<String>) -> String {
     for room in LESS_AND_LESS {
         lines = lines_in(room);
         let text = lines.join("\n");
-        if count(&text) <= MOST_WORDS {
+        if count(&text) <= MOST_WORDS_OF_A_HAND_OVER {
             return text;
         }
     }
-    while count(&lines.join("\n")) + count(CUT_SHORT) > MOST_WORDS && lines.pop().is_some() {}
+    while count(&lines.join("\n")) + count(CUT_SHORT) > MOST_WORDS_OF_A_HAND_OVER
+        && lines.pop().is_some()
+    {}
     lines.push(CUT_SHORT.to_owned());
     lines.join("\n")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CUT_SHORT, MOST_WORDS, Piece, count, few, few_of, within_the_limit};
+    use super::{
+        CUT_SHORT, MOST_WORDS_OF_A_HAND_OVER, Piece, count, few, few_of, within_the_limit,
+    };
 
     #[test]
     fn what_is_cut_says_how_many_words_are_missing() {
@@ -159,7 +163,7 @@ mod tests {
     #[test]
     fn a_text_that_fits_at_no_size_is_still_within_the_limit_and_says_so() {
         let text = within_the_limit(|_| vec![String::from("five words on a line"); 900]);
-        assert!(count(&text) <= MOST_WORDS);
+        assert!(count(&text) <= MOST_WORDS_OF_A_HAND_OVER);
         assert!(text.ends_with(CUT_SHORT));
     }
 }

@@ -72,7 +72,7 @@ mod tests {
     }
 
     #[test]
-    fn every_guard_here_says_the_same_of_a_command_and_of_a_script_that_holds_it() {
+    fn every_guard_here_says_of_a_script_what_its_examples_say_of_the_command_in_it() {
         let mut differs = Vec::new();
         for guard in super::all() {
             let stopped = guard.examples.stopped.iter().map(|call| (call, true));

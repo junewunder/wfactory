@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::SignedDuration;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
+use crate::kept_answers::Patterns;
 use crate::tool_answer::ANSWER_LIMIT_BYTES;
 
 const KIB: usize = 1024;
@@ -17,6 +19,19 @@ pub(crate) struct Declaration {
     pub(crate) inputs: BTreeMap<String, Input>,
     pub(crate) time_limit: Duration,
     pub(crate) answer_kib: usize,
+    pub(crate) reads: Vec<String>,
+    pub(crate) examples: Vec<Example>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Example {
+    #[serde(default)]
+    pub(crate) input: Map<String, Value>,
+    pub(crate) contains: Option<String>,
+    #[serde(default)]
+    pub(crate) refused: bool,
+    pub(crate) folder: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -47,7 +62,11 @@ struct Written {
     time: Option<String>,
     size: Option<String>,
     #[serde(default)]
+    reads: Vec<String>,
+    #[serde(default)]
     input: BTreeMap<String, Input>,
+    #[serde(default)]
+    example: Vec<Example>,
 }
 
 impl InputKind {
@@ -90,6 +109,12 @@ impl Declaration {
                 ));
             }
         }
+        Patterns::new(&written.reads)?;
+        for (at, example) in written.example.iter().enumerate() {
+            example
+                .expects_something()
+                .map_err(|why| format!("example {} {why}", at + 1))?;
+        }
         Ok(Declaration {
             description: written.description,
             inputs: written.input,
@@ -98,6 +123,8 @@ impl Declaration {
                 .size
                 .as_deref()
                 .map_or(Ok(LARGEST_ANSWER_KIB), answer_kib)?,
+            reads: written.reads,
+            examples: written.example,
         })
     }
 
@@ -126,6 +153,20 @@ impl Declaration {
             "required": required,
             "additionalProperties": false,
         })
+    }
+}
+
+impl Example {
+    fn expects_something(&self) -> Result<(), &'static str> {
+        match &self.contains {
+            Some(text) if text.trim().is_empty() => Err(
+                "would pass with any answer, since its contains is blank: write a part of the answer there",
+            ),
+            None if !self.refused => Err(
+                "says nothing of the answer: write a part of it in contains = \"...\", or refused = true if the call must be refused",
+            ),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -168,7 +209,7 @@ fn answer_kib(written: &str) -> Result<usize, String> {
 mod tests {
     use super::Declaration;
 
-    const WHOLE: &str = "description = \"Find a word\"\ntime = \"10s\"\nsize = \"4K\"\n\n[input.word]\ntype = \"string\"\ndescription = \"The word\"\n";
+    const WHOLE: &str = "description = \"Find a word\"\ntime = \"10s\"\nsize = \"4K\"\nreads = [\"notes/**\"]\n\n[input.word]\ntype = \"string\"\ndescription = \"The word\"\n\n[[example]]\ninput = { word = \"lamp\" }\ncontains = \"a lamp\"\n";
 
     #[test]
     fn a_mistake_in_a_declaration_is_named_with_its_fix() {
@@ -187,6 +228,12 @@ mod tests {
             ("4K", "4", "from \"1K\" to \"31K\""),
             ("4K", "0K", "from \"1K\" to \"31K\""),
             ("4K", "32K", "from \"1K\" to \"31K\""),
+            ("notes/", "/notes/", "\"/notes/**\" in reads cannot be used"),
+            ("notes/", "../notes/", "from the top of the checkout"),
+            ("notes/", "!notes/", "only adds files"),
+            ("notes/", ".git/", "git's own folder"),
+            ("notes/", "[notes/", "unclosed character class"),
+            ("notes/", "{a,b/c}/", "write one pattern for each choice"),
             ("size", "sise", "line 3: unknown field `sise`"),
             (
                 "\"string\"",
@@ -199,6 +246,13 @@ mod tests {
                 "input.Word",
                 "the input \"Word\" needs a name",
             ),
+            (
+                "contains = \"a lamp\"",
+                "",
+                "example 1 says nothing of the answer",
+            ),
+            ("a lamp", " ", "example 1 would pass with any answer"),
+            ("contains", "equals", "line 12: unknown field `equals`"),
             ("input.word", "input.a-b", "the input \"a-b\" needs a name"),
         ] {
             let refused = Declaration::parse(&WHOLE.replacen(written, instead, 1)).unwrap_err();

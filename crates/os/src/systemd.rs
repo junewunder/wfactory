@@ -492,6 +492,7 @@ pub fn start_args(
     host: &Host,
     admitted_in: Option<&str>,
     placed: Placed,
+    starters_env: impl Fn(&str) -> Option<OsString>,
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["--user", "--unit", spec.name.as_str(), "--quiet"]
         .into_iter()
@@ -509,9 +510,16 @@ pub fn start_args(
         .env
         .iter()
         .filter(|(key, _)| spec.sandbox.is_none() && !PROMISE_ENV.contains(&key.as_str()));
-    for (key, value) in own.chain(promise_env.iter().map(|(key, value)| (key, value))) {
+    let own = own.map(|(key, value)| match starters_env(key) {
+        Some(held) if held == value.as_str() => key.clone(),
+        _ => format!("{key}={value}"),
+    });
+    let promised = promise_env
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"));
+    for entry in own.chain(promised) {
         args.push(OsString::from("-E"));
-        args.push(OsString::from(format!("{key}={value}")));
+        args.push(OsString::from(entry));
     }
     let mut property = |value: OsString| {
         args.push(OsString::from("-p"));
@@ -622,7 +630,11 @@ impl Os for Systemd {
             })?,
             None => Host::unfenced(),
         };
-        let args = |placed| start_args(spec, &host, self.admits.apart_in(), placed);
+        let args = |placed| {
+            start_args(spec, &host, self.admits.apart_in(), placed, |name| {
+                std::env::var_os(name)
+            })
+        };
         let refused = match self.launch(&spec.name, &args)? {
             Launch::Answered | Launch::FoundByName => return Ok(()),
             Launch::Refused(ran) => refusal("systemd-run", &ran),
@@ -1079,6 +1091,7 @@ mod tests {
             &Host::unfenced(),
             Some("/tmp/a world"),
             Placed::InJobsSlice,
+            holds_nothing,
         )
         .into_iter()
         .map(|arg| arg.into_string().unwrap())
@@ -1138,6 +1151,68 @@ mod tests {
         assert!(!args.contains(&String::from("--collect")));
     }
 
+    fn holds_nothing(_: &str) -> Option<OsString> {
+        None
+    }
+
+    #[test]
+    fn a_variable_the_starter_holds_with_the_same_value_goes_by_name_and_any_other_is_written_out()
+    {
+        let spec = JobSpec {
+            env: BTreeMap::from([(String::from("TOKEN"), String::from("made-up"))]),
+            sandbox: None,
+            ..fenced_spec()
+        };
+        for (held, word) in [
+            (Some("made-up"), "TOKEN"),
+            (Some("another"), "TOKEN=made-up"),
+            (Some(""), "TOKEN=made-up"),
+            (None, "TOKEN=made-up"),
+        ] {
+            let starters_env = |name: &str| held.filter(|_| name == "TOKEN").map(OsString::from);
+            let args = start_args(
+                &spec,
+                &Host::unfenced(),
+                None,
+                Placed::InJobsSlice,
+                starters_env,
+            );
+            assert_eq!(variables_in(&words(args))[0], word, "{held:?}");
+        }
+    }
+
+    #[test]
+    fn what_wf_promises_of_a_job_is_written_out_also_where_the_starter_holds_the_same_value() {
+        let spec = JobSpec {
+            memory_earlier_peak: Some(EarlierPeak {
+                bytes: 300,
+                counts_files: false,
+            }),
+            ..fenced_spec()
+        };
+        let promised: BTreeMap<String, String> = spec.promise_env().into_iter().collect();
+        assert_eq!(promised["WF_MEMORY_EARLIER_HELD"], "1");
+        let started_by = |starters_env: &dyn Fn(&str) -> Option<OsString>| {
+            words(start_args(
+                &spec,
+                &host(),
+                None,
+                Placed::InJobsSlice,
+                starters_env,
+            ))
+        };
+        let holds_the_same = started_by(&|name| promised.get(name).map(OsString::from));
+        assert_eq!(holds_the_same, started_by(&holds_nothing));
+        assert!(variables_in(&holds_the_same).contains(&"WF_MEMORY_EARLIER_HELD=1"));
+    }
+
+    fn variables_in(args: &[String]) -> Vec<&str> {
+        args.windows(2)
+            .filter(|pair| pair[0] == "-E")
+            .map(|pair| pair[1].as_str())
+            .collect()
+    }
+
     fn fenced_spec() -> JobSpec {
         JobSpec {
             slot_use: Default::default(),
@@ -1179,10 +1254,11 @@ mod tests {
             ..fenced_spec()
         };
         for (spec, host) in [(fenced_spec(), host()), (unfenced, Host::unfenced())] {
-            let args: Vec<String> = start_args(&spec, &host, None, Placed::InJobsSlice)
-                .into_iter()
-                .map(|arg| arg.into_string().unwrap())
-                .collect();
+            let args: Vec<String> =
+                start_args(&spec, &host, None, Placed::InJobsSlice, holds_nothing)
+                    .into_iter()
+                    .map(|arg| arg.into_string().unwrap())
+                    .collect();
             assert!(
                 args.windows(2)
                     .any(|pair| pair[0] == "-p" && pair[1] == "OOMScoreAdjust=500"),
@@ -1225,7 +1301,13 @@ mod tests {
                         name: JobName::new(format!("wf-{number}")).unwrap(),
                         ..fenced_spec()
                     };
-                    let args = words(start_args(&spec, &host(), None, Placed::InJobsSlice));
+                    let args = words(start_args(
+                        &spec,
+                        &host(),
+                        None,
+                        Placed::InJobsSlice,
+                        holds_nothing,
+                    ));
                     if args.contains(&format!("--slice={JOBS_SLICE}")) {
                         (JOBS_SLICE.to_owned(), weight_in(&shared, kind).unwrap())
                     } else {
@@ -1251,12 +1333,14 @@ mod tests {
             &host(),
             None,
             Placed::InJobsSlice,
+            holds_nothing,
         ));
         let without = words(start_args(
             &fenced_spec(),
             &host(),
             None,
             Placed::WhereSystemdPuts,
+            holds_nothing,
         ));
         let slice = format!("--slice={JOBS_SLICE}");
         assert!(!without.contains(&slice));
@@ -1266,10 +1350,16 @@ mod tests {
 
     #[test]
     fn a_sandboxed_start_hides_and_binds_its_paths_quoted_and_has_no_network_ipc_or_shared_tmp() {
-        let args: Vec<String> = start_args(&fenced_spec(), &host(), None, Placed::InJobsSlice)
-            .into_iter()
-            .map(|arg| arg.into_string().unwrap())
-            .collect();
+        let args: Vec<String> = start_args(
+            &fenced_spec(),
+            &host(),
+            None,
+            Placed::InJobsSlice,
+            holds_nothing,
+        )
+        .into_iter()
+        .map(|arg| arg.into_string().unwrap())
+        .collect();
         let properties: Vec<&str> = args
             .windows(2)
             .filter(|pair| pair[0] == "-p")
@@ -1293,15 +1383,17 @@ mod tests {
 
     #[test]
     fn a_fenced_command_gets_only_the_passed_environment_through_env_i_behind_the_network_guard() {
-        let args: Vec<String> = start_args(&fenced_spec(), &host(), None, Placed::InJobsSlice)
-            .into_iter()
-            .map(|arg| arg.into_string().unwrap())
-            .collect();
-        let set: Vec<&str> = args
-            .windows(2)
-            .filter(|pair| pair[0] == "-E")
-            .map(|pair| pair[1].as_str())
-            .collect();
+        let args: Vec<String> = start_args(
+            &fenced_spec(),
+            &host(),
+            None,
+            Placed::InJobsSlice,
+            holds_nothing,
+        )
+        .into_iter()
+        .map(|arg| arg.into_string().unwrap())
+        .collect();
+        let set = variables_in(&args);
         assert_eq!(
             set,
             [
@@ -1332,10 +1424,11 @@ mod tests {
     fn a_program_named_by_a_relative_path_is_found_in_the_job_directory_fenced_or_not_and_a_bare_or_absolute_one_is_left_as_given()
      {
         let after_dashes = |spec: &JobSpec, host: &Host| -> Vec<String> {
-            let args: Vec<String> = start_args(spec, host, None, Placed::InJobsSlice)
-                .into_iter()
-                .map(|arg| arg.into_string().unwrap())
-                .collect();
+            let args: Vec<String> =
+                start_args(spec, host, None, Placed::InJobsSlice, holds_nothing)
+                    .into_iter()
+                    .map(|arg| arg.into_string().unwrap())
+                    .collect();
             let last = args.len() - spec.command.len();
             args[last..].to_vec()
         };

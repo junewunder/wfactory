@@ -285,7 +285,7 @@ fn commits_in(log: &str) -> Vec<Commit> {
 
 impl Moved {
     fn line(&self, branch: &DefaultBranch, watch: &Watch) -> String {
-        let DefaultBranch { remote, name } = branch;
+        let DefaultBranch { remote, name, .. } = branch;
         let commits = match self.commits {
             1 => String::from("1 commit"),
             many => format!("{many} commits"),

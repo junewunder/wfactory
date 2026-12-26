@@ -5,19 +5,28 @@ use test_services::MadeOnce;
 use wf::report::shell::everything_ran_from;
 
 use super::*;
+use crate::git::answers::Answers;
 use crate::git::{MadeFolder, write_settings};
 
 const MERGE: &str = "`git fetch origin topic` and then `git merge origin/topic`";
 
 struct Clones {
     folder: MadeFolder,
+    answers: Answers,
 }
 
 impl Clones {
-    fn copy_of(made_once: &MadeOnce, make: impl FnOnce(&Clones)) -> Clones {
+    fn at_folder(folder: MadeFolder) -> Clones {
         Clones {
-            folder: MadeFolder::copy_of(made_once, |folder| make(&Clones { folder })),
+            folder,
+            answers: Answers::default(),
         }
+    }
+
+    fn copy_of(made_once: &MadeOnce, make: impl FnOnce(&Clones)) -> Clones {
+        Clones::at_folder(MadeFolder::copy_of(made_once, |folder| {
+            make(&Clones::at_folder(folder));
+        }))
     }
 
     fn new() -> Clones {
@@ -30,6 +39,7 @@ impl Clones {
         clones.git_in(".", &["init", "-q", "--bare", "-b", "main", "remote"]);
         for (name, author) in [("mine", "Mine"), ("theirs", "Theirs")] {
             clones.git_in(".", &["clone", "-q", "remote", name]);
+            clones.git_in(name, &["remote", "set-url", "origin", "../remote"]);
             write_settings(
                 &clones.folder.path().join(name),
                 &[
@@ -97,11 +107,15 @@ impl Clones {
 
     fn found(&self, command: &str, refuses: Refuses) -> Option<Advice> {
         let folder = self.at("mine");
-        let calls = everything_ran_from(command, &folder);
-        judged(&calls, &folder, refuses).unwrap().map(|found| {
-            assert_eq!(found.answer, Answer::Refuse);
-            found.advice
-        })
+        let judges = || {
+            let calls = everything_ran_from(command, &folder);
+            judged(&calls, &folder, refuses).unwrap()
+        };
+        let found = self
+            .answers
+            .handed_in_while_nothing_changes_in(self.folder.path(), judges)?;
+        assert_eq!(found.answer, Answer::Refuse);
+        Some(found.advice)
     }
 
     fn refused(&self, command: &str) -> Advice {

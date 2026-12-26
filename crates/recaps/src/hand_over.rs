@@ -20,7 +20,7 @@ use crate::work::{Changes, settled, trees};
 use self::checks::Checks;
 use self::outside::{Around, Outside, files_outside};
 use self::place::{Elsewhere, Place, commits_elsewhere};
-pub use self::words::{MOST_WORDS, MOST_WORDS_OF_A_NOTE};
+pub use self::words::{MOST_WORDS_OF_A_HAND_OVER, MOST_WORDS_OF_A_NOTE};
 use self::words::{Piece, Room, count, few_of, items, within_the_limit};
 
 const FROM_WHOEVER_HANDS_OVER: &str =

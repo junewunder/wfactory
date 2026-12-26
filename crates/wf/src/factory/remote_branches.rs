@@ -98,7 +98,7 @@ impl Factory {
         let leftovers = branches.leftovers(&store)?;
         let mut shown = BranchesShown {
             deleting: yes,
-            remote: repo.remote.clone(),
+            remote: repo.pushes_to().to_owned(),
             branches: Vec::new(),
             others: leftovers.others,
             failed: None,

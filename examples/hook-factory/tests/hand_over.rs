@@ -140,7 +140,10 @@ impl World {
     fn handed_over(&self) -> String {
         let text = self.said(&["hand-over", ONE]);
         let words = text.split_whitespace().count();
-        assert!(words <= recaps::MOST_WORDS, "{words} words: {text}");
+        assert!(
+            words <= recaps::MOST_WORDS_OF_A_HAND_OVER,
+            "{words} words: {text}"
+        );
         text
     }
 
@@ -569,7 +572,10 @@ fn a_very_long_session_and_a_note_stay_within_the_limit_and_keep_what_matters() 
     let note = "word ".repeat(recaps::MOST_WORDS_OF_A_NOTE);
     let text = world.said(&["hand-over", ONE, "--note", &note]);
     let words = text.split_whitespace().count();
-    assert!(words <= recaps::MOST_WORDS, "{words} words: {text}");
+    assert!(
+        words <= recaps::MOST_WORDS_OF_A_HAND_OVER,
+        "{words} words: {text}"
+    );
     assert!(!text.contains("(cut short"), "{text}");
     has(
         &text,

@@ -7,6 +7,7 @@ use test_services::MadeOnce;
 use wf::report::shell::{Variables, everything_ran};
 
 use super::*;
+use crate::git::answers::Answers;
 use crate::git::{MadeFolder, write_settings};
 use crate::kept::{KEPT_FOR, drop_old, drop_one, list, restore};
 
@@ -14,6 +15,7 @@ const RAW: &[u8] = b"line\r\nnot utf-8 \xff\0end";
 
 struct Fixture {
     folder: MadeFolder,
+    answers: Answers,
 }
 
 fn now() -> Timestamp {
@@ -21,10 +23,17 @@ fn now() -> Timestamp {
 }
 
 impl Fixture {
-    fn copy_of(made_once: &MadeOnce, make: impl FnOnce(&Fixture)) -> Fixture {
+    fn at_folder(folder: MadeFolder) -> Fixture {
         Fixture {
-            folder: MadeFolder::copy_of(made_once, |folder| make(&Fixture { folder })),
+            folder,
+            answers: Answers::default(),
         }
+    }
+
+    fn copy_of(made_once: &MadeOnce, make: impl FnOnce(&Fixture)) -> Fixture {
+        Fixture::at_folder(MadeFolder::copy_of(made_once, |folder| {
+            make(&Fixture::at_folder(folder));
+        }))
     }
 
     fn new() -> Fixture {
@@ -168,6 +177,45 @@ impl Fixture {
         self.call(command).answer().unwrap()
     }
 
+    fn says_with_no_copy(&self, command: &str) -> Option<Found> {
+        let answers = || self.call(command).answer().unwrap();
+        self.answers
+            .handed_in_while_nothing_changes_in(self.folder.path(), answers)
+    }
+
+    #[track_caller]
+    fn passes(&self, command: &str) {
+        assert_eq!(self.says_with_no_copy(command), None, "{command}");
+    }
+
+    #[track_caller]
+    fn loses(&self, command: &str) -> Losses {
+        let judges = || self.call(command).judged().unwrap();
+        let judged = self
+            .answers
+            .handed_in_while_nothing_changes_in(self.folder.path(), judges);
+        match judged {
+            Judged::Loses(losses) => losses,
+            Judged::TooLarge(refused) => panic!("{command}: {refused:?}"),
+        }
+    }
+
+    #[track_caller]
+    fn would_copy(&self, command: &str) -> BTreeMap<String, Vec<PathBuf>> {
+        let losses = self.loses(command);
+        assert_eq!(losses.not_judged, [], "{command}");
+        let name_of = |top: &Path| {
+            let name = top.strip_prefix(self.top("")).unwrap();
+            name.to_str().unwrap().to_owned()
+        };
+        losses
+            .in_checkouts
+            .iter()
+            .map(|(top, here)| (name_of(top), here.files_to_copy().into_iter().collect()))
+            .filter(|(_, files): &(_, Vec<_>)| !files.is_empty())
+            .collect()
+    }
+
     fn call(&self, command: &str) -> Call {
         Call {
             ran: everything_ran(&pipelines(command), Variables::new()),
@@ -199,6 +247,13 @@ impl Fixture {
         restore(&self.top("a"), self.copies("a").last().unwrap(), &only)
     }
 }
+
+fn files(checkout: &str, names: &[&str]) -> BTreeMap<String, Vec<PathBuf>> {
+    let names = names.iter().map(PathBuf::from).collect();
+    [(checkout.to_owned(), names)].into()
+}
+
+const LEFT_DIRTY: [&str; 5] = ["both", "new/staged", "run.sh", "staged", "unstaged"];
 
 #[test]
 fn a_hard_reset_can_be_taken_back_with_staged_and_unstaged_content_and_the_executable_bit() {
@@ -275,7 +330,7 @@ fn a_clean_checkout_gets_no_copy_and_no_word() {
         "git clean -fd",
         "git clean -fdx",
     ] {
-        assert_eq!(fixture.asks(command), None, "{command}");
+        fixture.passes(command);
     }
     assert_eq!(fixture.copies("a"), []);
 }
@@ -297,7 +352,7 @@ fn a_call_that_discards_nothing_gets_no_copy_in_a_dirty_checkout() {
         "git checkout -b new $BASE",
         "git add -A && git checkout other",
     ] {
-        assert_eq!(fixture.asks(command), None, "{command}");
+        fixture.passes(command);
     }
     assert_eq!(fixture.copies("a"), []);
 }
@@ -322,53 +377,56 @@ fn status_index_and_stash_are_the_same_after_a_copy() {
 
 #[test]
 fn the_copy_is_of_the_checkout_the_command_acts_in() {
+    let fixture = Fixture::dirty_beside_another();
+    fixture.write_in("b", "deep/file", b"untracked");
+    fixture.write_in("b", "unstaged", b"in b");
     for command in [
         "cd ../b && git checkout .",
         "git -C ../b checkout .",
         "cd ../b/deep && git checkout ..",
         "cd ../b/deep && cd $(git rev-parse --show-toplevel) && git checkout .",
     ] {
-        let fixture = Fixture::dirty_beside_another();
-        fixture.write_in("b", "deep/file", b"untracked");
-        fixture.write_in("b", "unstaged", b"in b");
-        fixture.told(command);
-        assert_eq!(fixture.copies("a"), [], "{command}");
-        let copies = fixture.copies("b");
-        assert_eq!(copies.len(), 1, "{command}");
-        assert_eq!(copies[0].files, [Path::new("unstaged")], "{command}");
         assert_eq!(
-            copies[0].before.checkout,
-            fixture.top("b").to_string_lossy()
+            fixture.would_copy(command),
+            files("b", &["unstaged"]),
+            "{command}"
         );
     }
+    fixture.told("cd ../b && git checkout .");
+    assert_eq!(fixture.copies("a"), []);
+    let copies = fixture.copies("b");
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].files, [Path::new("unstaged")]);
+    assert_eq!(
+        copies[0].before.checkout,
+        fixture.top("b").to_string_lossy()
+    );
 }
 
 #[test]
 fn a_folder_left_again_in_a_subshell_leaves_no_checkout_uncopied() {
+    let fixture = Fixture::dirty_beside_another();
     for command in [
         "(cd ../b && git status); git checkout .",
         "bash -c 'cd ../b'; git checkout .",
         "cd ../b; cd -; git checkout .",
         "(cd $SOMEWHERE && git status); git checkout .",
     ] {
-        let fixture = Fixture::dirty_beside_another();
-        fixture.told(command);
-        assert_eq!(fixture.copies("a").len(), 1, "{command}");
+        let unstaged = files("a", &["both", "run.sh", "unstaged"]);
+        assert_eq!(fixture.would_copy(command), unstaged, "{command}");
     }
 }
 
 #[test]
 fn a_relative_folder_is_looked_up_from_every_folder_the_shell_may_be_back_in() {
+    let fixture = Fixture::dirty_beside_another();
+    fixture.write_in("b", "unstaged", b"in b");
     for command in [
         "cd ..; (cd b && git checkout .); (cd a && git checkout .)",
         "cd ..; cd b; git checkout .; cd -; cd a && git checkout .",
     ] {
-        let fixture = Fixture::dirty_beside_another();
-        fixture.write_in("b", "unstaged", b"in b");
-        fixture.told(command);
-        for name in ["a", "b"] {
-            assert_eq!(fixture.copies(name).len(), 1, "{command}: {name}");
-        }
+        let copied = fixture.would_copy(command);
+        assert_eq!(copied.keys().collect::<Vec<_>>(), ["a", "b"], "{command}");
     }
 }
 
@@ -416,14 +474,17 @@ fn a_command_only_sh_splits_into_words_gets_its_copy() {
 
 #[test]
 fn a_command_in_parentheses_right_after_a_keyword_gets_its_copy() {
+    let fixture = Fixture::dirty();
     for command in [
         "!(git reset --hard)",
         "if !(git reset --hard); then echo no; fi",
         "((git reset --hard) || true)",
     ] {
-        let fixture = Fixture::dirty();
-        fixture.told(command);
-        assert_eq!(fixture.copies("a").len(), 1, "{command}");
+        assert_eq!(
+            fixture.would_copy(command),
+            files("a", &LEFT_DIRTY),
+            "{command}"
+        );
     }
 }
 
@@ -436,6 +497,8 @@ fn a_command_on_the_line_after_a_left_shift_gets_its_copy() {
 
 #[test]
 fn a_file_staged_or_unstaged_by_a_name_only_the_shell_knows_is_in_the_copy() {
+    let fixture = Fixture::new();
+    fixture.write("loose", RAW);
     for command in [
         "git add \"$f\" && git reset --hard",
         "for f in loose; do git add $f; done; git reset --hard",
@@ -444,22 +507,24 @@ fn a_file_staged_or_unstaged_by_a_name_only_the_shell_knows_is_in_the_copy() {
         "f='loose other'; git add $f; git reset --hard",
         "git add --chmod=+x loose && git reset --hard",
     ] {
-        let fixture = Fixture::new();
-        fixture.write("loose", RAW);
-        fixture.told(command);
-        let files = &fixture.copies("a")[0].files;
-        assert_eq!(files, &[Path::new("loose")], "{command}");
+        assert_eq!(
+            fixture.would_copy(command),
+            files("a", &["loose"]),
+            "{command}"
+        );
     }
+    let fixture = Fixture::new();
+    fixture.write("new", RAW);
+    fixture.git(&["add", "new"]);
     for command in [
         "git reset \"$f\" && git clean -fd",
         "git restore --staged \"$f\" && git clean -fd",
     ] {
-        let fixture = Fixture::new();
-        fixture.write("new", RAW);
-        fixture.git(&["add", "new"]);
-        fixture.told(command);
-        let files = &fixture.copies("a")[0].files;
-        assert_eq!(files, &[Path::new("new")], "{command}");
+        assert_eq!(
+            fixture.would_copy(command),
+            files("a", &["new"]),
+            "{command}"
+        );
     }
 }
 
@@ -481,7 +546,7 @@ fn a_file_staged_only_after_the_discarding_command_is_not_copied() {
         "git reset --hard && git add -A",
         "git checkout -- both && git add \"$f\"",
     ] {
-        assert_eq!(fixture.asks(command), None, "{command}");
+        fixture.passes(command);
     }
     assert_eq!(fixture.copies("a"), []);
 }
@@ -521,7 +586,7 @@ fn a_clean_of_a_path_only_the_shell_knows_names_what_is_not_in_the_copy() {
     fixture.write("out/x/y", b"ignored");
     fixture.write("inner/file", b"in a repository of its own");
     fixture.git(&["init", "-q", "inner"]);
-    for (command, names_ignored, names_the_repository) in [
+    for (command, names_ignored, removes_the_repository) in [
         ("git clean -fd \"$DIR\"", false, false),
         ("git clean -fdx \"$DIR\"", true, false),
         ("git clean -fX \"$DIR\"", true, false),
@@ -529,19 +594,24 @@ fn a_clean_of_a_path_only_the_shell_knows_names_what_is_not_in_the_copy() {
         ("git clean --force --force -d \"$DIR\"", false, true),
         ("git clean $FLAGS", true, true),
     ] {
-        let told = fixture.told(command);
-        assert_eq!(told.contains("out/ (ignored)"), names_ignored, "{told}");
-        assert_eq!(told.contains("inner/.git/"), names_the_repository, "{told}");
-        let copies = fixture.copies("a");
-        let files = &copies[0].files;
-        assert!(files.contains(&PathBuf::from("loose")), "{command}");
+        let losses = fixture.loses(command);
+        let here = &losses.in_checkouts[&fixture.top("a")];
+        let named = here.ignored.join(", ");
+        assert_eq!(named.contains("out/ (ignored)"), names_ignored, "{command}");
+        let files = here.files_to_copy();
+        assert!(files.contains(Path::new("loose")), "{command}");
         assert_eq!(
-            files.contains(&PathBuf::from("inner/file")),
-            names_the_repository,
+            files.contains(Path::new("inner/file")),
+            removes_the_repository,
             "{command}"
         );
-        drop_one(&fixture.top("a"), &copies[0].id).unwrap();
     }
+    let told = fixture.told("git clean $FLAGS");
+    for named in ["out/ (ignored)", "inner/.git/"] {
+        assert!(told.contains(named), "{told}");
+    }
+    let copied = &fixture.copies("a")[0].files;
+    assert!(copied.contains(&PathBuf::from("inner/file")), "{copied:?}");
 }
 
 #[test]
@@ -569,6 +639,11 @@ fn a_large_untracked_file_staged_before_a_reset_is_refused_too() {
     fixture.git(&["add", "large.bin"]);
     let copied = asks("git reset --hard").unwrap();
     assert_eq!(copied.answer, Answer::Warn, "{copied:?}");
+    assert_eq!(
+        fixture.copies("a")[0].files,
+        [Path::new("large.bin")],
+        "one that is staged is never refused"
+    );
 }
 
 #[test]
@@ -577,7 +652,7 @@ fn a_dry_run_is_never_refused_and_an_excluded_name_is_not_read_as_one() {
     let large = std::fs::File::create(fixture.at("large.bin")).unwrap();
     large.set_len(MOST_UNTRACKED_BYTES + 1).unwrap();
     for command in ["git clean -nd \"$DIR\"", "git clean --dry-run -d \"$DIR\""] {
-        assert_eq!(fixture.asks(command), None, "{command}");
+        fixture.passes(command);
     }
     for command in [
         "git clean -fd \"$DIR\"",
@@ -587,7 +662,7 @@ fn a_dry_run_is_never_refused_and_an_excluded_name_is_not_read_as_one() {
         "git clean -fd -$name",
         "git clean -n --no-dry-run -fd \"$DIR\"",
     ] {
-        let refused = fixture.asks(command).unwrap();
+        let refused = fixture.says_with_no_copy(command).unwrap();
         assert_eq!(refused.answer, Answer::Refuse, "{command}");
     }
 }
@@ -612,6 +687,7 @@ fn only_an_older_commit_tracks_notes(fixture: &Fixture) {
 
 #[test]
 fn an_untracked_file_a_revision_only_the_shell_knows_may_overwrite_is_in_the_copy() {
+    let fixture = with_notes_only_an_older_commit_tracks();
     for command in [
         "git reset --hard \"$BASE\"",
         "BASE=$(git merge-base main HEAD); git reset --hard $BASE",
@@ -624,12 +700,12 @@ fn an_untracked_file_a_revision_only_the_shell_knows_may_overwrite_is_in_the_cop
         "git restore --source=\"$BASE\" notes",
         "git restore -s \"$BASE\" notes",
     ] {
-        let fixture = with_notes_only_an_older_commit_tracks();
-        fixture.told(command);
-        let files = &fixture.copies("a")[0].files;
-        assert_eq!(files, &[Path::new("notes")], "{command}");
+        assert_eq!(
+            fixture.would_copy(command),
+            files("a", &["notes"]),
+            "{command}"
+        );
     }
-    let fixture = with_notes_only_an_older_commit_tracks();
     fixture.told("git reset --hard \"$BASE\"");
     fixture.git(&["reset", "-q", "--hard", "old"]);
     assert_eq!(fixture.read("notes"), b"old");
@@ -648,7 +724,7 @@ fn an_untracked_file_is_not_copied_when_the_command_reads_the_index_or_head() {
         "git checkout \"$BRANCH\"",
         "git restore \"$f\"",
     ] {
-        assert_eq!(fixture.asks(command), None, "{command}");
+        fixture.passes(command);
     }
 }
 
@@ -673,6 +749,7 @@ fn only_the_next_fetch_brings_notes(fixture: &Fixture) {
 
 #[test]
 fn an_untracked_file_a_fetch_in_the_same_call_may_make_a_reset_overwrite_is_in_the_copy() {
+    let fixture = with_notes_only_the_next_fetch_brings();
     for command in [
         "git fetch && git reset --hard origin/main",
         "git fetch -q origin main; git reset --hard FETCH_HEAD",
@@ -684,12 +761,12 @@ fn an_untracked_file_a_fetch_in_the_same_call_may_make_a_reset_overwrite_is_in_t
         "git fetch && git switch --discard-changes --detach origin/main",
         "f() { git reset --hard origin/main; }; git fetch && f",
     ] {
-        let fixture = with_notes_only_the_next_fetch_brings();
-        fixture.told(command);
-        let files = &fixture.copies("a")[0].files;
-        assert_eq!(files, &[Path::new("notes")], "{command}");
+        assert_eq!(
+            fixture.would_copy(command),
+            files("a", &["notes"]),
+            "{command}"
+        );
     }
-    let fixture = with_notes_only_the_next_fetch_brings();
     fixture.told("git fetch && git reset --hard origin/main");
     fixture.git(&["fetch", "-q"]);
     fixture.git(&["reset", "-q", "--hard", "origin/main"]);
@@ -709,7 +786,7 @@ fn an_untracked_file_is_not_copied_when_no_fetch_comes_before_a_reset_to_a_known
         "git fetch && git checkout origin/main",
         "git fetch && git checkout -b fix origin/main",
     ] {
-        assert_eq!(fixture.asks(command), None, "{command}");
+        fixture.passes(command);
     }
 }
 
@@ -853,14 +930,17 @@ fn a_copy_goes_after_its_time_or_when_dropped() {
 
 #[test]
 fn a_reset_is_copied_behind_programs_that_run_their_arguments_and_after_scripts_that_move() {
+    let fixture = Fixture::dirty();
     for command in [
         "flock build.lock git reset --hard",
         "git ls-files -m | xargs git checkout --",
         "find . -name unstaged -exec git checkout -- {} +",
         "flock build.lock -c 'cd / && ls'; git reset --hard",
     ] {
-        let fixture = Fixture::dirty();
-        let told = fixture.told(command);
-        assert!(told.contains("wf copied"), "{command}: {told}");
+        let copied = fixture.would_copy(command);
+        assert!(
+            copied["a"].contains(&PathBuf::from("unstaged")),
+            "{command}"
+        );
     }
 }

@@ -1,0 +1,3 @@
+What it gives: The variables a job needs, and those it takes if set, from the environment of the tool server. A start without a needed one is refused and names it.
+Worth it for: jobs that need a token, a display or a virtual environment.
+Shortest call: .job_variables(JobVariables::of("deploy").needs(["TOKEN"]))

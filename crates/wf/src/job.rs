@@ -16,6 +16,7 @@ use tracker::UnitId;
 use crate::cli::JobCommand;
 use crate::commands::{open_store, table};
 use crate::job_run::{self, Asked, NotRun, first_run_need};
+use crate::job_variables::passed_from_the_shell;
 use crate::jobs_heard::{heard_by_this_command, holder_running_this_command};
 use crate::output::{Output, Render};
 use crate::room::{
@@ -144,6 +145,7 @@ fn executed(
         JobCommand::Start {
             dir,
             env,
+            pass,
             memory_max,
             memory_needed,
             slots,
@@ -153,6 +155,8 @@ fn executed(
             poll,
             command,
         } => {
+            let passed = passed_from_the_shell(pass, env, command, |name| std::env::var(name))
+                .map_err(anyhow::Error::msg)?;
             let output_dir = jobs_dir_in(state_dir)?;
             let dir = match dir {
                 Some(dir) => std::path::absolute(dir)
@@ -164,7 +168,10 @@ fn executed(
                 sandbox: None,
                 command: command.clone(),
                 dir,
-                env: job_env_naming_the_unit(env),
+                env: job_env_naming_the_unit(env)
+                    .into_iter()
+                    .chain(passed)
+                    .collect(),
                 output_dir,
                 memory_max: *memory_max,
                 memory_needed: *memory_needed,
@@ -704,6 +711,12 @@ impl Render for Shown {
             format!("launched: {}", job.launched_at),
             format!("job runner: {}", job.started_under()),
         ];
+        if !job.spec.env_names.is_empty() {
+            lines.push(format!(
+                "given the variables: {}",
+                job.spec.env_names.join(", ")
+            ));
+        }
         if let Some(held_for) = &job.spec.held_for {
             lines.push(format!(
                 "holds {} for {held_for}",

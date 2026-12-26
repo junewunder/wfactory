@@ -165,6 +165,8 @@ pub struct JobShown {
     pub time_limit: Option<Time>,
     pub target: Option<Printable>,
     pub belongs_to_the_checkout: bool,
+    pub needs_variables: Vec<Printable>,
+    pub takes_variables: Vec<Printable>,
 }
 
 #[derive(Debug, Serialize)]
@@ -256,6 +258,7 @@ pub struct Landing {
     pub remote: Printable,
     pub branch: Printable,
     pub branch_chosen_by: ChosenBy,
+    pub pushes_to_fork: Option<Printable>,
     pub lander_chosen_by: ChosenBy,
     pub names_each_units_scope: bool,
     pub scopes: Vec<ScopeShown>,
@@ -596,10 +599,22 @@ fn jobs_human(jobs: &[JobShown]) -> String {
                 true => "; belongs to the checkout, so it runs on after its session ends",
                 false => "",
             };
+            let variables = |what: &str, names: &[Printable]| match names {
+                [] => String::new(),
+                names => {
+                    let names: Vec<&str> = names.iter().map(|name| &**name).collect();
+                    format!("; {what} {}", names.join(", "))
+                }
+            };
+            let needs = variables("needs the variables", &job.needs_variables);
+            let takes = variables("takes, if set,", &job.takes_variables);
             vec![
                 job.job.to_string(),
                 limit.unwrap_or_default(),
-                format!("{command}{}{runs_on}", target.unwrap_or_default()),
+                format!(
+                    "{command}{}{runs_on}{needs}{takes}",
+                    target.unwrap_or_default()
+                ),
             ]
         })
         .collect();
@@ -789,6 +804,15 @@ impl Landing {
             ),
             fact("lander", lander),
         ];
+        if let Some(fork) = &self.pushes_to_fork {
+            rows.push(fact(
+                "fork",
+                format!(
+                    "{fork}, where each unit's branch is pushed; its pull request is opened on {} and left for the project to merge",
+                    self.remote
+                ),
+            ));
+        }
         if self.names_each_units_scope {
             rows.push(fact(
                 "scopes",

@@ -1,5 +1,6 @@
+use crate::git::what_git_would_do;
 use wf::first_look::WorkTree;
-use wf::report::shell::git::{Act, Does, is_read_only, what_git_would_do, with_home};
+use wf::report::shell::git::{Act, Does, is_read_only, with_home};
 use wf::report::shell::{Ran, RanIn};
 
 use crate::git_words::subcommand;

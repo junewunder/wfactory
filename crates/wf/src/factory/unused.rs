@@ -108,6 +108,7 @@ impl Factory {
         Some(match method {
             "check_by_eye" => !self.checks_by_eye.is_empty(),
             "checkout_job" => !self.checkout_jobs.is_empty(),
+            "job_variables" => !self.job_variables.is_empty(),
             "dev_server" => !self.dev_servers.is_empty(),
             "left_to_ci" => !self.left_to_ci.is_empty(),
             "deciding_files" => self.deciding_files.is_some(),
@@ -138,6 +139,7 @@ impl Factory {
                     ]
                     .contains(&hooked.name.as_str())
             }),
+            "pushes_to_fork" => self.fork.is_some(),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
             "reads_replies_with" => self.reads_replies_with.is_some(),
             "reads_wf_toml" => self.harness_file.is_some(),
@@ -276,6 +278,9 @@ mod tests {
         ("checkout_job", |f| {
             f.checkout_job(lane::Run::from(&check()))
         }),
+        ("job_variables", |f| {
+            f.job_variables(crate::JobVariables::of("fold").needs(["TOKEN"]))
+        }),
         ("dev_server", |f| {
             f.dev_server(lane::DevServer::new("web", ["serve"], 1))
         }),
@@ -313,6 +318,7 @@ mod tests {
         ("keeps_the_choice_of_worker", |f| {
             f.keeps_the_choice_of_worker("ask")
         }),
+        ("pushes_to_fork", |f| f.pushes_to_fork("mine")),
         ("max_session_time", |f| {
             f.max_session_time(SignedDuration::from_hours(1))
         }),

@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use crate::git::what_git_would_do;
 use wf::report::shell::RanIn;
-use wf::report::shell::git::{Act, Does, what_git_would_do};
+use wf::report::shell::git::{Act, Does};
 
 use crate::git_words::subcommand;
 use crate::sent_out::{Repository, repository_of};

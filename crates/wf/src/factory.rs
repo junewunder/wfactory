@@ -8,6 +8,7 @@ mod clock;
 mod describe;
 mod dev;
 mod dispatch;
+mod fork;
 mod git_hook;
 mod goal_lane;
 mod guards;
@@ -86,6 +87,7 @@ pub struct Factory {
     keeps_the_choice_of_worker: Chosen<Option<String>>,
     remote: Chosen<String>,
     branch: Chosen<String>,
+    fork: Option<String>,
     max_attempts: Chosen<u32>,
     max_sessions: Chosen<Option<u32>>,
     max_tokens: Chosen<Option<lane::MaxTokens>>,
@@ -115,6 +117,7 @@ pub struct Factory {
     refuses_commits_left_unchecked: bool,
     fresh_reviewer: Option<crate::FreshReviewer>,
     job_targets: Vec<JobTarget>,
+    job_variables: Vec<crate::JobVariables>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
     memory_reserve: Chosen<u64>,
@@ -179,6 +182,7 @@ impl Factory {
             keeps_the_choice_of_worker: Chosen::by_wf(None),
             remote: Chosen::by_wf(String::from("origin")),
             branch: Chosen::by_wf(String::from("main")),
+            fork: None,
             max_attempts: Chosen::by_wf(tracker::DEFAULT_MAX_ATTEMPTS),
             max_sessions: Chosen::by_wf(None),
             max_tokens: Chosen::by_wf(None),
@@ -208,6 +212,7 @@ impl Factory {
             refuses_commits_left_unchecked: false,
             fresh_reviewer: None,
             job_targets: Vec::new(),
+            job_variables: Vec::new(),
             env: Vec::new(),
             prepare: None,
             memory_reserve: Chosen::by_wf(jobs::DEFAULT_MEMORY_RESERVE),
@@ -765,6 +770,7 @@ impl Factory {
 description = \"Find the files that hold a word\"
 time = \"10s\"
 size = \"8K\"
+reads = [\"notes/**/*.md\"]
 
 [input.word]
 type = \"string\"
@@ -774,9 +780,17 @@ description = \"The word to look for\"
 type = \"integer\"
 description = \"How many folders deep to look\"
 optional = true
+
+[[example]]
+input = { word = \"lamp\" }
+contains = \"a lamp\"
 ```
 
-A type is string, integer, number or boolean, and `size`, the most the answer may hold, may be left out. The script runs at the top of the checkout. It gets the inputs as one JSON object on stdin and each as a variable, here `$INPUT_WORD` and `$INPUT_DEPTH`; one left out is unset. Its stdout is the answer, and a non-zero exit refuses the call with the end of its stderr. A declaration that cannot be used is named as the server starts, and the other tools are served."]
+A type is string, integer, number or boolean, and `size`, the most the answer may hold, may be left out. The script runs at the top of the checkout. It gets the inputs as one JSON object on stdin and each as a variable, here `$INPUT_WORD` and `$INPUT_DEPTH`; one left out is unset. Its stdout is the answer, and a non-zero exit refuses the call with the end of its stderr.
+
+`reads` names every file the answer depends on, helper scripts included, and wf then keeps the answer until one of them, the script or its declaration changes, by the rules of `SessionTool::reads`. A session that is open when the declaration changes goes on with the old one, and until its server starts again it runs the script at every call and keeps nothing. Leave it out and nothing is kept, as for a script that reads the network, a database or the clock: wf cannot see those change, and would go on giving the old answer.
+
+A declaration that cannot be used is named as the server starts, and the other tools are served. The command `try-tools` runs the examples; its `--help` says what one may hold."]
     pub fn script_tools(mut self, folder: impl Into<std::path::PathBuf>) -> Factory {
         self.script_folders.push(folder.into());
         self
@@ -800,6 +814,49 @@ A type is string, integer, number or boolean, and `size`, the most the answer ma
     pub fn checkout_job(mut self, run: lane::Run) -> Factory {
         self.checkout_jobs.insert(run.name.clone());
         self.owner_job(run)
+    }
+
+    pub fn job_variables(mut self, variables: crate::JobVariables) -> Factory {
+        self.job_variables.push(variables);
+        self
+    }
+
+    fn refused_job_variables(&self) -> Result<(), String> {
+        for (n, of) in self.job_variables.iter().enumerate() {
+            let job = &of.job;
+            let is_offered = self.owner_jobs.iter().any(|run| run.name == *job);
+            if !is_offered && self.refused_file().is_ok() {
+                return Err(format!(
+                    "job_variables names the job {job:?}, and no such job is offered: add it with owner_job, or correct the name"
+                ));
+            }
+            if self.job_variables[..n]
+                .iter()
+                .any(|other| other.job == *job)
+            {
+                return Err(format!(
+                    "job_variables is called twice for the job {job:?}: name all its variables in one call"
+                ));
+            }
+            for (at, name) in of.names().enumerate() {
+                if let Some(why) = crate::job_variables::refused_name(name) {
+                    return Err(format!(
+                        "job_variables names the variable {name:?} for the job {job:?}: {why}"
+                    ));
+                }
+                if of.names().take(at).any(|other| other == name) {
+                    return Err(format!(
+                        "job_variables names the variable {name} twice for the job {job:?}: say once whether the job needs it or takes it if it is set"
+                    ));
+                }
+                if self.env.iter().any(|(set, _)| set == name) {
+                    return Err(format!(
+                        "the factory sets {name} with env, and job_variables takes it from the environment for the job {job:?}, so it is unclear which value the job gets: keep one of them"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn names_factories_within(
@@ -1067,6 +1124,11 @@ A type is string, integer, number or boolean, and `size`, the most the answer ma
         self
     }
 
+    pub fn pushes_to_fork(mut self, remote: &str) -> Factory {
+        self.fork = Some(remote.to_owned());
+        self
+    }
+
     pub fn max_attempts(mut self, n: u32) -> Factory {
         self.max_attempts = Chosen::by_factory(n);
         self
@@ -1171,6 +1233,7 @@ A type is string, integer, number or boolean, and `size`, the most the answer ma
         crate::hand::DefaultBranch {
             remote: self.remote.clone(),
             name: self.branch.clone(),
+            fork: self.fork.clone(),
         }
     }
 
@@ -1179,6 +1242,7 @@ A type is string, integer, number or boolean, and `size`, the most the answer ma
             root,
             remote: self.remote.clone(),
             branch: self.branch.clone(),
+            fork: self.fork.clone(),
         }
     }
 
@@ -1652,6 +1716,49 @@ mod tests {
         ] {
             let why = refused.refused_owner_checks().err().unwrap_or_default();
             assert!(why.contains("\"format\"") && why.contains(says), "{why}");
+        }
+    }
+
+    #[test]
+    fn the_variables_of_a_job_are_refused_where_it_is_not_offered_or_what_it_gets_is_unclear() {
+        use crate::JobVariables;
+
+        let deploy = || JobVariables::of("deploy").needs(["TOKEN"]);
+        let offers = || {
+            Factory::new("f").owner_job(lane::Run {
+                name: String::from("deploy"),
+                command: vec![String::from("deploy-it")],
+                time_limit: jiff::SignedDuration::from_mins(1),
+                memory_max: None,
+                memory_needed: None,
+                slots: Vec::new(),
+            })
+        };
+        assert_eq!(
+            offers().job_variables(deploy()).refused_job_variables(),
+            Ok(())
+        );
+        for (refused, says) in [
+            (Factory::new("f").job_variables(deploy()), "no such job"),
+            (
+                offers().job_variables(deploy()).job_variables(deploy()),
+                "called twice",
+            ),
+            (
+                offers().job_variables(deploy().takes(["TOKEN"])),
+                "TOKEN twice",
+            ),
+            (
+                offers().job_variables(JobVariables::of("deploy").takes(["A-B"])),
+                "name of a variable alone",
+            ),
+            (
+                offers().env("TOKEN", "x").job_variables(deploy()),
+                "unclear which value",
+            ),
+        ] {
+            let why = refused.refused_job_variables().unwrap_err();
+            assert!(why.contains("\"deploy\"") && why.contains(says), "{why}");
         }
     }
 

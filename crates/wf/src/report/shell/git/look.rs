@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, bail};
 
-use super::{Checkout, GIT, KnownCommit};
+use super::{AsksGit, Checkout, GIT, KnownCommit};
 use crate::first_look::work_tree::is_in_no_repository;
 
 const CHANGES_NOTHING_AND_PRINTS_PLAINLY: [&str; 9] = [
@@ -64,6 +64,7 @@ pub(super) struct Listing {
 }
 
 pub(super) struct Look {
+    asks: AsksGit,
     folder: PathBuf,
     for_git: Vec<String>,
     paths_start_at: PathBuf,
@@ -104,7 +105,7 @@ pub(super) struct Changed {
     pub(super) deleted: bool,
 }
 
-fn ask(folder: &Path, for_git: &[String], args: &[&str], paths: &[String]) -> Asked {
+fn ask(asks: AsksGit, folder: &Path, for_git: &[String], args: &[&str], paths: &[String]) -> Asked {
     let mut command = Command::new(GIT);
     for variable in proof::POINTS_GIT_ELSEWHERE {
         command.env_remove(variable);
@@ -122,8 +123,7 @@ fn ask(folder: &Path, for_git: &[String], args: &[&str], paths: &[String]) -> As
         command.arg("--").args(paths);
     }
     let asked = args.join(" ");
-    let output = command
-        .output()
+    let output = asks(&mut command)
         .with_context(|| format!("cannot run git {asked} in {}", folder.display()))?;
     let code = output.status.code();
     tracing::debug!(name: "git.run", args = asked, dir = %folder.display(), code, "git.run");
@@ -163,12 +163,13 @@ fn paths_in(answer: &[u8]) -> impl Iterator<Item = PathBuf> {
 }
 
 fn place(
+    asks: AsksGit,
     folder: &Path,
     for_git: &[String],
     what: &str,
 ) -> anyhow::Result<Result<PathBuf, Refused>> {
     let args = ["rev-parse", "--path-format=absolute", what];
-    Ok(ask(folder, for_git, &args, &[])?.map(|answer| one_path(&answer)))
+    Ok(ask(asks, folder, for_git, &args, &[])?.map(|answer| one_path(&answer)))
 }
 
 fn finds_no_repository(folder: &Path, for_git: &[String]) -> bool {
@@ -194,7 +195,7 @@ struct Places {
 }
 
 impl Places {
-    fn at_once(folder: &Path, for_git: &[String]) -> anyhow::Result<Option<Places>> {
+    fn at_once(asks: AsksGit, folder: &Path, for_git: &[String]) -> anyhow::Result<Option<Places>> {
         let all = [
             "rev-parse",
             "--path-format=absolute",
@@ -202,7 +203,7 @@ impl Places {
             "--show-toplevel",
             "--show-prefix",
         ];
-        let answers = ask(folder, for_git, &all, &[])?.unwrap_or_default();
+        let answers = ask(asks, folder, for_git, &all, &[])?.unwrap_or_default();
         let answers: Vec<&[u8]> = answers.split(|byte| *byte == b'\n').collect();
         let [git_dir, work_tree, inside, b""] = answers[..] else {
             return Ok(None);
@@ -214,13 +215,14 @@ impl Places {
         }))
     }
 
-    fn seen_from(self, folder: &Path, for_git: Vec<String>) -> Look {
+    fn seen_from(self, asks: AsksGit, folder: &Path, for_git: Vec<String>) -> Look {
         let Places {
             git_dir,
             work_tree,
             inside,
         } = self;
         Look {
+            asks,
             folder: folder.to_owned(),
             paths_start_at: work_tree.as_deref().unwrap_or(folder).join(inside),
             for_git,
@@ -230,14 +232,18 @@ impl Places {
 }
 
 impl Look {
-    pub(super) fn at(folder: &Path, for_git: Vec<String>) -> anyhow::Result<Option<Look>> {
+    pub(super) fn at(
+        asks: AsksGit,
+        folder: &Path,
+        for_git: Vec<String>,
+    ) -> anyhow::Result<Option<Look>> {
         if !folder.is_dir() {
             return Ok(None);
         }
-        if let Some(places) = Places::at_once(folder, &for_git)? {
-            return Ok(Some(places.seen_from(folder, for_git)));
+        if let Some(places) = Places::at_once(asks, folder, &for_git)? {
+            return Ok(Some(places.seen_from(asks, folder, for_git)));
         }
-        let place = |what| place(folder, &for_git, what);
+        let place = |what| place(asks, folder, &for_git, what);
         let Ok(git_dir) = place("--git-dir")? else {
             return Ok(None);
         };
@@ -246,20 +252,21 @@ impl Look {
             inside: place("--show-prefix")?.unwrap_or_default(),
             work_tree: place("--show-toplevel")?.ok(),
         };
-        Ok(Some(places.seen_from(folder, for_git)))
+        Ok(Some(places.seen_from(asks, folder, for_git)))
     }
 
     pub(super) fn in_a_work_tree(
+        asks: AsksGit,
         folder: &Path,
         for_git: Vec<String>,
     ) -> anyhow::Result<Option<Look>> {
         if !folder.is_dir() {
             return Ok(None);
         }
-        if let Some(places) = Places::at_once(folder, &for_git)? {
-            return Ok(Some(places.seen_from(folder, for_git)));
+        if let Some(places) = Places::at_once(asks, folder, &for_git)? {
+            return Ok(Some(places.seen_from(asks, folder, for_git)));
         }
-        let place = |what| place(folder, &for_git, what);
+        let place = |what| place(asks, folder, &for_git, what);
         let git_dir = match place("--git-dir")? {
             Ok(git_dir) => git_dir,
             Err(_) if finds_no_repository(folder, &for_git) => return Ok(None),
@@ -275,15 +282,15 @@ impl Look {
             inside: place("--show-prefix")??,
             work_tree: Some(work_tree),
         };
-        Ok(Some(places.seen_from(folder, for_git)))
+        Ok(Some(places.seen_from(asks, folder, for_git)))
     }
 
     fn bytes(&self, args: &[&str], paths: &[String]) -> anyhow::Result<Vec<u8>> {
-        Ok(ask(&self.folder, &self.for_git, args, paths)??)
+        Ok(ask(self.asks, &self.folder, &self.for_git, args, paths)??)
     }
 
     fn answer(&self, args: &[&str]) -> anyhow::Result<Option<String>> {
-        Ok(ask(&self.folder, &self.for_git, args, &[])?
+        Ok(ask(self.asks, &self.folder, &self.for_git, args, &[])?
             .ok()
             .map(|answer| text(&answer))
             .filter(|answer| !answer.is_empty()))
@@ -320,7 +327,7 @@ impl Look {
 
     fn switched(&self, key: &str) -> anyhow::Result<Option<String>> {
         let asked = ["config", "--type=bool", "--get", key];
-        match ask(&self.folder, &self.for_git, &asked, &[])? {
+        match ask(self.asks, &self.folder, &self.for_git, &asked, &[])? {
             Ok(answer) => Ok(Some(text(&answer))),
             Err(Refused { code: NOT_SET, .. }) => Ok(None),
             Err(refused) => Err(refused.into()),
@@ -387,7 +394,7 @@ impl Look {
 
     pub(super) fn holds(&self, commit: &str, ancestor: &str) -> anyhow::Result<bool> {
         let asked = ["merge-base", "--is-ancestor", ancestor, commit];
-        match ask(&self.folder, &self.for_git, &asked, &[])? {
+        match ask(self.asks, &self.folder, &self.for_git, &asked, &[])? {
             Ok(_) => Ok(true),
             Err(Refused { code: 1, .. }) => Ok(false),
             Err(refused) => Err(refused.into()),
@@ -553,7 +560,8 @@ impl Look {
     ) -> anyhow::Result<Listing> {
         let work_tree = self.work_tree()?;
         let asked = [&["clean", "--dry-run"], options].concat();
-        let (answer, cut_short) = match ask(&self.folder, &self.for_git, &asked, paths)? {
+        let (answer, cut_short) = match ask(self.asks, &self.folder, &self.for_git, &asked, paths)?
+        {
             Ok(answer) => (answer, None),
             Err(mut refused) if refused.code == LEFT_SOME_OUT => {
                 (std::mem::take(&mut refused.printed), Some(refused))

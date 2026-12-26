@@ -2,16 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use wf::report::shell::git::{
-    Act, Checkout, Does, PushedRef, RefChange, what_git_would_do, with_home,
-};
+use wf::report::shell::git::{Act, Checkout, Does, PushedRef, RefChange, with_home};
 use wf::report::shell::{Ran, in_the_checkout_around};
 
 use super::committed::{CommittedFirst, On};
 use super::on_the_default::{Default as DefaultBranch, told_of_changes_found_there};
 use super::{FILLED_IN_BY_THE_SHELL, Flags, is_one_of, may_have, readings};
 use crate::forced_push::clone::{BRANCHES, CloneHere, REMOTE_BRANCHES, USUAL_DEFAULTS};
-use crate::git::{Git, fields, git_folder_of, path_of};
+use crate::git::{Git, fields, git_folder_of, path_of, what_git_would_do};
 use crate::git_words::subcommand;
 use crate::kept::Branch;
 

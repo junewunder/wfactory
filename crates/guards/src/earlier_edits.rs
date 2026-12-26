@@ -14,10 +14,10 @@ use wf::guard::{
     Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, LooksAfter, LooksAgain,
     Pattern, WhatRan,
 };
-use wf::report::shell::git::{Act, Does, Stash, what_git_would_do};
+use wf::report::shell::git::{Act, Does, Stash};
 
 use self::beside::{TheirFile, named_with_their_sessions, others_file, shared_file};
-use crate::git::{Git, fields, path_of};
+use crate::git::{Git, fields, path_of, what_git_would_do};
 use crate::git_words::{
     NAMED_AT_MOST, OFFERED_AT_MOST, line_naming, named, names_the_file, subcommand,
 };

@@ -30,6 +30,13 @@ impl<T> Chosen<T> {
         }
     }
 
+    pub(super) fn changed(self, change: impl FnOnce(T) -> T) -> Chosen<T> {
+        Chosen {
+            value: change(self.value),
+            by: self.by,
+        }
+    }
+
     pub fn by(&self) -> ChosenBy {
         self.by
     }
