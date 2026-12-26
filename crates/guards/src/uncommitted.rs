@@ -363,6 +363,7 @@ fn copies_what_is_lost(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result
         with_scripts: asked.command_and_scripts().unwrap_or_default(),
         goes_into_a_script: asked.goes_into_a_script(),
         only_judges: asked.is_only_to_find_the_line(),
+        most_untracked: MOST_UNTRACKED_BYTES,
         now: hand.now(),
     };
     Ok(match asked.time_left() {
@@ -391,6 +392,7 @@ struct Call {
     with_scripts: String,
     goes_into_a_script: bool,
     only_judges: bool,
+    most_untracked: u64,
     now: Timestamp,
 }
 
@@ -451,8 +453,8 @@ impl Call {
                 here.act_on();
             }
             here.leave_out_ignored(top)?;
-            here.copy_what_may_be_overwritten_within_the_limit(top)?;
-            if let Some(refused) = here.too_large(top)? {
+            here.copy_what_may_be_overwritten_within(self.most_untracked, top)?;
+            if let Some(refused) = here.larger_than(self.most_untracked, top)? {
                 return Ok(Some(refused));
             }
         }
@@ -840,19 +842,19 @@ impl LostHere {
         Ok(())
     }
 
-    fn copy_what_may_be_overwritten_within_the_limit(&mut self, top: &Path) -> anyhow::Result<()> {
+    fn copy_what_may_be_overwritten_within(&mut self, most: u64, top: &Path) -> anyhow::Result<()> {
         let overwritten = std::mem::take(&mut self.may_be_overwritten);
         if overwritten.is_empty() {
             return Ok(());
         }
         let mut every = overwritten.clone();
         every.extend(self.discarded.iter().chain(&self.untracked).cloned());
-        if untracked_over_the_limit(top, &every)?.is_none() {
+        if untracked_over(most, top, &every)?.is_none() {
             self.discarded.extend(overwritten);
         } else {
             self.may_overwrite_uncopied.push(format!(
                 "{UNTRACKED_IT_MAY_OVERWRITE} {} MB",
-                megabytes(MOST_UNTRACKED_BYTES)
+                megabytes(most)
             ));
         }
         Ok(())
@@ -939,9 +941,9 @@ impl LostHere {
         Ok(())
     }
 
-    fn too_large(&self, top: &Path) -> anyhow::Result<Option<Found>> {
+    fn larger_than(&self, most: u64, top: &Path) -> anyhow::Result<Option<Found>> {
         let files = self.untracked.union(&self.discarded).cloned().collect();
-        let Some(mut sizes) = untracked_over_the_limit(top, &files)? else {
+        let Some(mut sizes) = untracked_over(most, top, &files)? else {
             return Ok(None);
         };
         let whole = whole(&sizes);
@@ -958,7 +960,7 @@ impl LostHere {
                     "The untracked files it may remove in {} hold {} MB, and wf copied none of them, since it copies at most {} MB before git removes them. The largest: {}.",
                     top.display(),
                     megabytes(whole),
-                    megabytes(MOST_UNTRACKED_BYTES),
+                    megabytes(most),
                     largest.join(", ")
                 ),
                 instead: String::from(
@@ -973,7 +975,8 @@ fn whole(sizes: &[(u64, &Path)]) -> u64 {
     sizes.iter().map(|(size, _)| size).sum()
 }
 
-fn untracked_over_the_limit<'a>(
+fn untracked_over<'a>(
+    most: u64,
     top: &Path,
     files: &'a BTreeSet<PathBuf>,
 ) -> anyhow::Result<Option<Vec<(u64, &'a Path)>>> {
@@ -984,13 +987,13 @@ fn untracked_over_the_limit<'a>(
             Some((metadata.len(), path.as_path()))
         })
         .collect();
-    if whole(&sizes) <= MOST_UNTRACKED_BYTES {
+    if whole(&sizes) <= most {
         return Ok(None);
     }
     let tracked = Git::new(top, &["ls-files", "-z"]).bytes()?;
     let tracked: BTreeSet<PathBuf> = fields(&tracked).map(path_of).collect();
     sizes.retain(|(_, path)| !tracked.contains(*path));
-    Ok((whole(&sizes) > MOST_UNTRACKED_BYTES).then_some(sizes))
+    Ok((whole(&sizes) > most).then_some(sizes))
 }
 
 fn holds_ignored_files(top: &Path) -> anyhow::Result<bool> {

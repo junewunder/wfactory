@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use test_services::MadeOnce;
 use wf::guard::Advice;
 use wf::report::shell::{everything_ran_from, files_written};
 
 use super::judged::{Rules, judged};
 use super::*;
-use crate::git::write_settings;
+use crate::git::{MadeFolder, write_settings};
 
 struct Releases;
 
@@ -23,14 +24,18 @@ impl HeldBranches for Broken {
 }
 
 struct Clone {
-    folder: tempfile::TempDir,
+    folder: MadeFolder,
 }
 
 impl Clone {
-    fn whose_default_is(branch: &str) -> Clone {
-        let clone = Clone {
-            folder: tempfile::tempdir().unwrap(),
-        };
+    fn whose_default_is(branch: &str, made_once: &MadeOnce) -> Clone {
+        Clone {
+            folder: MadeFolder::copy_of(made_once, |folder| Clone { folder }.pushes_to(branch)),
+        }
+    }
+
+    fn pushes_to(&self, branch: &str) {
+        let clone = self;
         clone.git_in(".", &["init", "-q", "--bare", "-b", branch, "remote"]);
         clone.git_in(".", &["init", "-q", "-b", branch, "mine"]);
         write_settings(
@@ -48,11 +53,11 @@ impl Clone {
         clone.git(&["remote", "add", "origin", "../remote"]);
         clone.git(&["push", "-q", "-u", "origin", branch]);
         clone.git(&["remote", "set-head", "origin", branch]);
-        clone
     }
 
     fn new() -> Clone {
-        Clone::whose_default_is("main")
+        static MADE: MadeOnce = MadeOnce::new();
+        Clone::whose_default_is("main", &MADE)
     }
 
     fn at(&self, name: &str) -> PathBuf {
@@ -386,7 +391,7 @@ fn catching_up_with_the_remote_and_ending_a_merge_pass() {
 
 #[test]
 fn the_default_branch_is_the_one_the_remote_names_and_unknown_without_that() {
-    let clone = Clone::whose_default_is("trunk");
+    let clone = Clone::whose_default_is("trunk", &MadeOnce::new());
     assert!(
         clone
             .refused("git commit -m x")

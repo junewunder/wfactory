@@ -112,7 +112,7 @@ struct Followed<'a> {
     git_dir: PathBuf,
     is_where_the_session_is: bool,
     defaults: Vec<DefaultOf>,
-    has_a_remote: bool,
+    remotes: Vec<String>,
     found_on: Option<String>,
     on: Head,
     left: Head,
@@ -195,7 +195,7 @@ pub fn judged_in_git(in_git: &InGit, rules: &Rules) -> anyhow::Result<Option<Adv
         }
         GitAct::Push { remote, refs } => {
             let clone = here.clone_here();
-            let remotes = clone.remotes_at(remote)?;
+            let remotes = clone.remotes_of(&here.remotes, remote)?;
             for sent in refs {
                 let from = sent.local.as_ref().map(|_| sent.local_name.as_str());
                 let advice = here.writes(
@@ -267,14 +267,14 @@ impl Followed<'_> {
         written: &[&Path],
     ) -> anyhow::Result<Followed<'a>> {
         let clone = CloneHere { folder: &top };
-        let (defaults, has_a_remote) = (clone.default_of_each_remote()?, clone.has_a_remote()?);
+        let (defaults, remotes) = (clone.default_of_each_remote()?, clone.remotes()?);
         let found_on = clone.branch()?;
         let real_top = top.canonicalize()?;
         Ok(Followed {
             rules,
             is_where_the_session_is: is_inside(session_is_in, &top),
             defaults,
-            has_a_remote,
+            remotes,
             on: Head {
                 branch: found_on.clone(),
                 starts_at: None,
@@ -368,7 +368,7 @@ impl Followed<'_> {
             return Some(format!("{branch}, the default branch of {remote}"));
         }
         let is_named = self.rules.held.iter().any(|glob| glob.is_match(branch));
-        (is_named && self.has_a_remote)
+        (is_named && !self.remotes.is_empty())
             .then(|| format!("{branch}, which this project holds like its default branch"))
     }
 
@@ -511,7 +511,7 @@ impl Followed<'_> {
     }
 
     fn pushes(&self, push: &Push, args: &[String]) -> anyhow::Result<Option<Advice>> {
-        let remotes = self.clone_here().remotes_at(&push.remote)?;
+        let remotes = self.clone_here().remotes_of(&self.remotes, &push.remote)?;
         for pushed in &push.refs {
             let Some(pushed) = self.after_the_switches(pushed, args) else {
                 continue;

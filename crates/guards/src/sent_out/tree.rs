@@ -128,7 +128,7 @@ pub struct Tree {
 
 impl Tree {
     pub fn at(top: PathBuf) -> anyhow::Result<Tree> {
-        let head = revision(&top, HEAD)?;
+        let (head, merging) = head_and_what_it_merges(&top)?;
         let branch = Git::new(&top, &["symbolic-ref", "--quiet", "--short", HEAD])
             .bytes_or_none_at_exit_1()?
             .map(|name| String::from_utf8_lossy(&name).trim().to_owned());
@@ -137,7 +137,7 @@ impl Tree {
             None => vec![empty_tree(&top)?],
         };
         Ok(Tree {
-            merging: revision(&top, "MERGE_HEAD")?,
+            merging,
             top,
             now: head.clone().map(Stand::at).unwrap_or_default(),
             began_on: branch.clone(),
@@ -408,6 +408,18 @@ impl Tree {
 
 pub fn is_head(named: &str) -> bool {
     named == HEAD || named == HEAD_FOR_SHORT
+}
+
+fn head_and_what_it_merges(top: &Path) -> anyhow::Result<(Option<String>, Option<String>)> {
+    let args = [
+        "rev-parse",
+        "--revs-only",
+        "HEAD^{commit}",
+        "MERGE_HEAD^{commit}",
+    ];
+    let known = Git::new(top, &args).text()?;
+    let mut known = known.lines().map(str::to_owned);
+    Ok((known.next(), known.next()))
 }
 
 pub fn revision(top: &Path, named: &str) -> anyhow::Result<Option<String>> {

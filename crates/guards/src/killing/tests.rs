@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
@@ -16,20 +16,37 @@ struct Fixture {
     folder: tempfile::TempDir,
     name: String,
     running: Vec<Child>,
+    listed: Listed,
 }
 
-struct Seen {
+#[derive(Default)]
+struct Listed {
+    processes: OnceCell<Vec<ListedProcess>>,
+    selected: RefCell<BTreeMap<Vec<String>, BTreeSet<u32>>>,
+}
+
+struct Seen<'a> {
     machine: ThisMachine,
+    listed: &'a Listed,
     jobs: BTreeMap<u32, &'static str>,
 }
 
-impl Machine for Seen {
+impl Machine for Seen<'_> {
     fn processes(&self) -> anyhow::Result<Vec<ListedProcess>> {
-        self.machine.processes()
+        if let Some(processes) = self.listed.processes.get() {
+            return Ok(processes.clone());
+        }
+        let processes = self.machine.processes()?;
+        Ok(self.listed.processes.get_or_init(|| processes).clone())
     }
 
     fn selected(&self, words: &[String]) -> anyhow::Result<BTreeSet<u32>> {
-        self.machine.selected(words)
+        if let Some(selected) = self.listed.selected.borrow().get(words) {
+            return Ok(selected.clone());
+        }
+        let selected = self.machine.selected(words)?;
+        let mut all = self.listed.selected.borrow_mut();
+        Ok(all.entry(words.to_vec()).or_insert(selected).clone())
     }
 
     fn folders(&self, processes: &BTreeSet<u32>) -> BTreeMap<u32, PathBuf> {
@@ -55,11 +72,17 @@ impl Fixture {
             name: format!("server{}", name.replace('.', "")),
             folder,
             running: Vec::new(),
+            listed: Listed::default(),
         }
     }
 
     fn at(&self, name: &str) -> PathBuf {
         self.folder.path().canonicalize().unwrap().join(name)
+    }
+
+    fn runs(&mut self, child: Child) {
+        self.running.push(child);
+        self.listed = Listed::default();
     }
 
     fn starts_in(&mut self, folder: &str) -> u32 {
@@ -72,7 +95,7 @@ impl Fixture {
             .unwrap();
         child.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
         let id = child.id();
-        self.running.push(child);
+        self.runs(child);
         id
     }
 
@@ -90,7 +113,7 @@ impl Fixture {
             .read_line(&mut child)
             .unwrap();
         let id = app.id();
-        self.running.push(app);
+        self.runs(app);
         (id, child.trim().parse().unwrap())
     }
 
@@ -125,6 +148,7 @@ impl Fixture {
                 system: System::Linux,
                 limit: Duration::from_secs(60),
             },
+            listed: &self.listed,
             jobs,
         };
         let found = judged(&kills, session, &machine).unwrap()?;

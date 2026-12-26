@@ -1,31 +1,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
+use support::HOLDS_THE_DIGEST_OF_THE_FACTORY;
+
 const OWN: &str = "session-own";
 const OTHER: &str = "session-other";
 const THIRD: &str = "session-third";
-
-static HOLDS_THE_DIGEST_OF_THE_FACTORY: LazyLock<PathBuf> = LazyLock::new(|| {
-    let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("others_work_cache");
-    let aside = tempfile::tempdir().unwrap();
-    let made = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), aside.path())
-        .args(["job", "sweep"])
-        .current_dir(aside.path())
-        .env("HOME", aside.path())
-        .env("WF_STATE_DIR", aside.path().join("state"))
-        .env("XDG_CACHE_HOME", &cache)
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{made:?}");
-    cache
-});
 
 struct World {
     dir: tempfile::TempDir,
