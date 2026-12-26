@@ -12,6 +12,7 @@ fn known(output: impl AsRef<[u8]>) -> WhatFailed {
 fn failure(name: &str, at: Option<(&str, u32)>, message: &[&str]) -> Failure {
     Failure {
         name: name.to_owned(),
+        package: None,
         at: at.map(|(file, line)| Place {
             file: file.to_owned(),
             line,
@@ -123,6 +124,7 @@ fn coloured_verdicts_with_no_captured_output_are_read_as_the_plain_ones() {
                 failures: vec![failure("a", None, &[])],
                 started_and_not_finished: vec![String::from("b")],
                 tests_ran: Some(1),
+                tests_skipped: 0,
             },
         ),
         (
@@ -131,6 +133,7 @@ fn coloured_verdicts_with_no_captured_output_are_read_as_the_plain_ones() {
                 failures: vec![failure("a", None, &[])],
                 started_and_not_finished: Vec::new(),
                 tests_ran: Some(2),
+                tests_skipped: 0,
             },
         ),
         (
@@ -139,6 +142,7 @@ fn coloured_verdicts_with_no_captured_output_are_read_as_the_plain_ones() {
                 failures: vec![failure("only_listed", None, &[])],
                 started_and_not_finished: Vec::new(),
                 tests_ran: Some(1),
+                tests_skipped: 0,
             },
         ),
     ] {
@@ -153,7 +157,10 @@ fn an_output_in_no_known_format_is_not_recognised() {
         "",
         "error: made up\nfatal: also made up\n",
         "error: a tool with\nmore than one line\n\nfailures:\n    a list\n",
-        "FAILED tests/test_a.py::test_b - assert 1 == 2\n1 failed, 3 passed in 0.1s\n",
+        "FAILED tests/test_a.py::test_b - assert 1 == 2\nsome failed, 3 passed in a while\n",
+        " FAIL  src/a.test.ts > b\nAssertionError: no\n",
+        "FAIL\tsome/package\t0.1s\n",
+        "npm error code 1\nnpm error command sh -c vitest run\n[ELIFECYCLE] Test failed. See above for more details.\n",
         "ok\nFAILED\n",
         "     Running a script (quickly)\nit went wrong\n",
         "thread 'main' panicked at src/main.rs:2:5:\nno test here\n",
@@ -172,6 +179,7 @@ fn a_run_whose_tests_all_passed_is_recognised_with_its_count_and_no_failure() {
         read,
         WhatFailed {
             tests_ran: Some(2),
+            tests_skipped: 1,
             ..WhatFailed::default()
         }
     );

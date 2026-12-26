@@ -106,7 +106,7 @@ pub(crate) enum Ready {
 
 enum Got {
     There,
-    Answer(CheckRun),
+    Answer(Box<CheckRun>),
 }
 
 struct Building<'a, 'b> {
@@ -149,7 +149,7 @@ impl SessionScope {
         };
         for build in keyed.used() {
             if let Got::Answer(answer) = self.got(runner, &building, build)? {
-                return Ok(Ready::Answer(answer));
+                return Ok(Ready::Answer(*answer));
             }
         }
         Ok(Ready::Placed(
@@ -325,11 +325,11 @@ impl SessionScope {
                         BuilderIs::Writing { pid } => {
                             let left = building.budget.left(runner.clock);
                             if left.is_zero() {
-                                return Ok(Got::Answer(CheckRun::WaitingForBuild {
+                                return Ok(Got::Answer(Box::new(CheckRun::WaitingForBuild {
                                     check: building.check.name.clone(),
                                     build: build.name.clone(),
                                     by: WrittenBy::Process(pid),
-                                }));
+                                })));
                             }
                             runner.clock.sleep(runner.poll.min(left));
                         }
@@ -347,11 +347,11 @@ impl SessionScope {
                             }
                             let left = building.budget.left(runner.clock);
                             if left.is_zero() {
-                                return Ok(Got::Answer(CheckRun::WaitingForBuild {
+                                return Ok(Got::Answer(Box::new(CheckRun::WaitingForBuild {
                                     check: building.check.name.clone(),
                                     build: build.name.clone(),
                                     by: WrittenBy::of_step(job.as_ref()),
-                                }));
+                                })));
                             }
                             runner.clock.sleep(runner.poll.min(left));
                         }
@@ -427,11 +427,11 @@ impl SessionScope {
         let kept = resolve(place.kept().to_path_buf())?;
         let prefix = SessionBuildTag::of_key(self.unit.id, self.attempt, self.effect, key);
         if let Some(still) = runs_not_ended(runner, &prefix, (&tree, &kept), building.budget)? {
-            return Ok(Got::Answer(CheckRun::WaitingForKept {
+            return Ok(Got::Answer(Box::new(CheckRun::WaitingForKept {
                 check: building.check.name.clone(),
                 job: still.id,
                 kept,
-            }));
+            })));
         }
         self.settle_own_builds(runner, building.wanted, Some(key))?;
         let found = &building.wanted[&build.name];
@@ -482,10 +482,10 @@ impl SessionScope {
             Err(why) => {
                 place.remove_tree()?;
                 self.fail_own(runner, key, &why)?;
-                return Ok(Got::Answer(CheckRun::NotRun {
+                return Ok(Got::Answer(Box::new(CheckRun::NotRun {
                     check: building.check.name.clone(),
                     why: format!("the build {} it uses gave no verdict: {why}", build.name),
-                }));
+                })));
             }
         };
         self.prepared(runner, &tree, &kept)?;
@@ -498,10 +498,10 @@ impl SessionScope {
         )? {
             Ok(job) => job,
             Err(no_room) => {
-                return Ok(Got::Answer(CheckRun::WaitingForRoom {
+                return Ok(Got::Answer(Box::new(CheckRun::WaitingForRoom {
                     check: building.check.name.clone(),
                     no_room,
-                }));
+                })));
             }
         };
         tracing::info!(
@@ -582,7 +582,9 @@ impl SessionScope {
                 );
                 return Ok(match judged {
                     Judged::Pass => Got::There,
-                    judged => Got::Answer(build_ended(building.check, build, &job, judged)?),
+                    judged => {
+                        Got::Answer(Box::new(build_ended(building.check, build, &job, judged)?))
+                    }
                 });
             }
             runner.jobs().refuse_one_under_another_runner(&job)?;
@@ -598,7 +600,7 @@ impl SessionScope {
             }
             let left = building.budget.left(runner.clock);
             if left.is_zero() {
-                return Ok(Got::Answer(CheckRun::Building {
+                return Ok(Got::Answer(Box::new(CheckRun::Building {
                     check: building.check.name.clone(),
                     build: build.name.clone(),
                     job: job.id,
@@ -607,7 +609,7 @@ impl SessionScope {
                     time_limit: build.time_limit,
                     output: job.spec.output.clone(),
                     output_tail: output_tail(&job.spec.output)?,
-                }));
+                })));
             }
             runner.clock.sleep(runner.poll.min(left));
         }

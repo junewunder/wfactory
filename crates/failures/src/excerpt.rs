@@ -24,6 +24,10 @@ impl Excerpt {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn into_lines(self) -> Vec<String> {
         self.0
     }

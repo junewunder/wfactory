@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::excerpt::Excerpt;
-use crate::{Failure, Format, Found, FoundIn, Named, Place, Shown};
+use crate::{Counted, Failure, Format, Found, FoundIn, Named, Place, Shown};
 
 const AFTER_THE_NAME: [&str; 3] = [" - should panic", " - compile fail", " - compile"];
 const RUNNING_LONG: &str = " has been running for over ";
@@ -24,6 +24,7 @@ pub struct CargoTest {
     printed_by_passing_tests: Vec<std::ops::RangeInclusive<usize>>,
     started_and_not_finished: Vec<String>,
     ran: u64,
+    skipped: u64,
     passed: Vec<Named>,
     ignored: Vec<Named>,
     binaries_run: Vec<String>,
@@ -459,6 +460,7 @@ impl CargoTest {
         match totals {
             Some(totals) => {
                 self.ran += totals.ran;
+                self.skipped += totals.ignored.unwrap_or(binary.ignored);
                 let names_all_it_left_out =
                     totals.filtered_out == Some(0) && totals.ignored == Some(binary.ignored);
                 self.ran_every_test
@@ -466,6 +468,7 @@ impl CargoTest {
             }
             None => {
                 self.ran += binary.finished;
+                self.skipped += binary.ignored;
                 self.started_and_not_finished.extend(binary.running_long);
                 self.started_and_not_finished
                     .extend(binary.begun_on_an_open_line);
@@ -705,6 +708,7 @@ impl Format for CargoTest {
                         found_in: failed.found_in,
                         failure: Failure {
                             name: failed.name,
+                            package: None,
                             at: said.at,
                             message: said.message.into_lines(),
                         },
@@ -713,7 +717,11 @@ impl Format for CargoTest {
                 .collect(),
             printed_by_passing_tests: self.printed_by_passing_tests,
             started_and_not_finished: self.started_and_not_finished,
-            tests_ran: Some(self.ran),
+            counted: vec![Counted {
+                on: None,
+                ran: self.ran,
+                skipped: self.skipped,
+            }],
             passed: self.passed,
             ignored: self.ignored,
             binaries_run: self.binaries_run,

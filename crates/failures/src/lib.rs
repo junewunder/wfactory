@@ -1,14 +1,24 @@
 mod cargo_test;
 mod clean;
+mod eslint;
 mod excerpt;
+mod frames;
+mod jest;
+mod packages;
+mod pytest;
 mod results;
+mod ruff;
+mod runs;
 mod rustc;
+mod tsc;
+mod vitest;
 
 use std::io::BufRead;
 use std::ops::RangeInclusive;
 
 pub use crate::clean::lines_in;
 pub use crate::excerpt::{MESSAGE_LINE_CHARS, MESSAGE_LINES};
+use crate::packages::Packages;
 pub use crate::results::{Before, FoundIn, Named, Results, Told};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -33,8 +43,18 @@ impl Place {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Failure {
     pub name: String,
+    pub package: Option<String>,
     pub at: Option<Place>,
     pub message: Vec<String>,
+}
+
+impl Failure {
+    pub fn name_with_its_package(&self) -> String {
+        match &self.package {
+            Some(package) => format!("{package}: {}", self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,6 +62,7 @@ pub struct WhatFailed {
     pub failures: Vec<Failure>,
     pub started_and_not_finished: Vec<String>,
     pub tests_ran: Option<u64>,
+    pub tests_skipped: u64,
 }
 
 struct Shown {
@@ -50,12 +71,62 @@ struct Shown {
     failure: Failure,
 }
 
+impl Shown {
+    fn of_a_test(on: RangeInclusive<usize>, file: Option<String>, failure: Failure) -> Shown {
+        Shown {
+            on: vec![on],
+            found_in: FoundIn::Test { binary: file },
+            failure,
+        }
+    }
+
+    fn of_a_build(on: RangeInclusive<usize>, failure: Failure) -> Shown {
+        Shown {
+            on: vec![on],
+            found_in: FoundIn::Build {
+                file: failure.at.as_ref().map(|at| at.file.clone()),
+            },
+            failure,
+        }
+    }
+}
+
+struct Counted {
+    on: Option<usize>,
+    ran: u64,
+    skipped: u64,
+}
+
+impl Counted {
+    fn from_words<'c>(
+        on: usize,
+        counts: impl Iterator<Item = &'c str>,
+        ran: &[&str],
+        skipped: &[&str],
+    ) -> Counted {
+        let mut counted = Counted {
+            on: Some(on),
+            ran: 0,
+            skipped: 0,
+        };
+        for (count, what) in counts.filter_map(|count| count.trim().split_once(' ')) {
+            let count = count.parse().unwrap_or(0);
+            if ran.contains(&what) {
+                counted.ran += count;
+            } else if skipped.contains(&what) {
+                counted.skipped += count;
+            }
+        }
+        counted
+    }
+}
+
 #[derive(Default)]
 struct Found {
     failures: Vec<Shown>,
     printed_by_passing_tests: Vec<RangeInclusive<usize>>,
     started_and_not_finished: Vec<String>,
-    tests_ran: Option<u64>,
+    counted: Vec<Counted>,
     passed: Vec<Named>,
     ignored: Vec<Named>,
     binaries_run: Vec<String>,
@@ -71,7 +142,13 @@ trait Format {
 fn formats() -> Vec<Box<dyn Format>> {
     vec![
         Box::new(cargo_test::CargoTest::default()),
+        Box::new(runs::Runs::<pytest::Pytest>::default()),
+        Box::new(runs::Runs::<vitest::Vitest>::default()),
+        Box::new(jest::Jest::default()),
         Box::new(rustc::Rustc::default()),
+        Box::new(tsc::Tsc::default()),
+        Box::new(eslint::Eslint::default()),
+        Box::new(ruff::Ruff::default()),
     ]
 }
 
@@ -83,22 +160,41 @@ pub fn results(output: impl BufRead) -> std::io::Result<Option<Results>> {
     Ok(read_whole(output)?.map(|(_, results)| results))
 }
 
+fn found_in(formats: Vec<Box<dyn Format>>) -> Vec<Found> {
+    formats
+        .into_iter()
+        .filter_map(Format::found_if_recognised)
+        .collect()
+}
+
 fn read_whole(output: impl BufRead) -> std::io::Result<Option<(WhatFailed, Results)>> {
-    let mut formats = formats();
+    let mut unprefixed = formats();
+    let mut packages = Packages::default();
+    let mut of_packages: Vec<Vec<Box<dyn Format>>> = Vec::new();
     let mut number = 0;
     for raw in output.split(b'\n') {
         for line in clean::lines_in(&raw?) {
-            for format in &mut formats {
-                format.line(number, &line);
+            let (formats, line) = match packages.split(&line) {
+                Some((package, line)) => {
+                    if package == of_packages.len() {
+                        of_packages.push(formats());
+                    }
+                    (&mut of_packages[package], line)
+                }
+                None => (&mut unprefixed, line.as_str()),
+            };
+            for format in formats {
+                format.line(number, line);
             }
             number += 1;
         }
     }
-    let found: Vec<Found> = formats
-        .into_iter()
-        .filter_map(Format::found_if_recognised)
-        .collect();
-    Ok((!found.is_empty()).then(|| together(found)))
+    let mut all = Together::default();
+    let printed_by_all = all.add(None, found_in(unprefixed), &[]);
+    for (package, formats) in packages.names().zip(of_packages) {
+        all.add(Some(&package), found_in(formats), &printed_by_all);
+    }
+    Ok(all.into_what_failed())
 }
 
 pub fn first_error(output: impl BufRead) -> std::io::Result<Option<String>> {
@@ -113,49 +209,75 @@ pub fn first_error(output: impl BufRead) -> std::io::Result<Option<String>> {
     Ok(None)
 }
 
-fn together(found: Vec<Found>) -> (WhatFailed, Results) {
-    let mut shown: Vec<Shown> = Vec::new();
-    let mut printed_by_passing_tests: Vec<RangeInclusive<usize>> = Vec::new();
-    let mut all = WhatFailed::default();
-    let mut results = Results::default();
-    for format in found {
-        let printed_by_a_test = |on: &RangeInclusive<usize>| {
-            shown
-                .iter()
-                .flat_map(|outer| &outer.on)
-                .chain(&printed_by_passing_tests)
-                .any(|outer| outer.contains(on.start()) && outer.contains(on.end()))
-        };
-        let of_its_own: Vec<Shown> = format
-            .failures
-            .into_iter()
-            .filter_map(|mut inner| {
-                inner.on.retain(|on| !printed_by_a_test(on));
-                (!inner.on.is_empty()).then_some(inner)
-            })
-            .collect();
-        shown.extend(of_its_own);
-        printed_by_passing_tests.extend(format.printed_by_passing_tests);
-        all.started_and_not_finished
-            .extend(format.started_and_not_finished);
-        results.passed.extend(format.passed);
-        results.ignored.extend(format.ignored);
-        results.binaries_run.extend(format.binaries_run);
-        results.ran_every_test.extend(format.ran_every_test);
-        if let Some(ran) = format.tests_ran {
-            *all.tests_ran.get_or_insert(0) += ran;
+#[derive(Default)]
+struct Together {
+    recognised: bool,
+    shown: Vec<Shown>,
+    all: WhatFailed,
+    results: Results,
+}
+
+impl Together {
+    fn add(
+        &mut self,
+        package: Option<&str>,
+        found: Vec<Found>,
+        printed_around: &[RangeInclusive<usize>],
+    ) -> Vec<RangeInclusive<usize>> {
+        let mut printed = printed_around.to_vec();
+        for format in found {
+            self.recognised = true;
+            let printed_by_a_test = |on: &RangeInclusive<usize>| {
+                printed
+                    .iter()
+                    .any(|outer| outer.contains(on.start()) && outer.contains(on.end()))
+            };
+            for counted in format.counted {
+                if !counted.on.is_some_and(|on| printed_by_a_test(&(on..=on))) {
+                    *self.all.tests_ran.get_or_insert(0) += counted.ran;
+                    self.all.tests_skipped += counted.skipped;
+                }
+            }
+            let mut of_its_own: Vec<Shown> = format
+                .failures
+                .into_iter()
+                .filter_map(|mut inner| {
+                    inner.on.retain(|on| !printed_by_a_test(on));
+                    (!inner.on.is_empty()).then_some(inner)
+                })
+                .collect();
+            for shown in &mut of_its_own {
+                if let Some(package) = package {
+                    shown.failure.package = Some(package.to_owned());
+                }
+                printed.extend(shown.on.iter().cloned());
+            }
+            self.shown.extend(of_its_own);
+            printed.extend(format.printed_by_passing_tests);
+            self.all
+                .started_and_not_finished
+                .extend(format.started_and_not_finished);
+            self.results.passed.extend(format.passed);
+            self.results.ignored.extend(format.ignored);
+            self.results.binaries_run.extend(format.binaries_run);
+            self.results.ran_every_test.extend(format.ran_every_test);
         }
+        printed
     }
-    shown.sort_by_key(|shown| shown.on.first().map(|on| *on.start()));
-    for Shown {
-        found_in, failure, ..
-    } in shown
-    {
-        results.failed.push(Named {
-            name: failure.name.clone(),
-            found_in,
-        });
-        all.failures.push(failure);
+
+    fn into_what_failed(mut self) -> Option<(WhatFailed, Results)> {
+        self.shown
+            .sort_by_key(|shown| shown.on.first().map(|on| *on.start()));
+        for Shown {
+            found_in, failure, ..
+        } in self.shown
+        {
+            self.results.failed.push(Named {
+                name: failure.name_with_its_package(),
+                found_in,
+            });
+            self.all.failures.push(failure);
+        }
+        self.recognised.then_some((self.all, self.results))
     }
-    (all, results)
 }

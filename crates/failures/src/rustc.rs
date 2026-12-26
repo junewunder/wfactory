@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use crate::excerpt::Excerpt;
-use crate::{Failure, Format, Found, FoundIn, Place, Shown};
+use crate::ruff::is_a_finding_of_ruff;
+use crate::{Failure, Format, Found, Place, Shown};
 
 #[derive(Default)]
 pub struct Rustc {
@@ -62,6 +63,7 @@ impl Rustc {
         };
         let failure = Failure {
             name: read.headline,
+            package: None,
             at: read.at,
             message: read.message.into_lines(),
         };
@@ -69,13 +71,7 @@ impl Rustc {
         match self.seen.entry(failure) {
             Entry::Occupied(known) => self.failures[*known.get()].on.push(on),
             Entry::Vacant(new) => {
-                self.failures.push(Shown {
-                    on: vec![on],
-                    found_in: FoundIn::Build {
-                        file: new.key().at.as_ref().map(|at| at.file.clone()),
-                    },
-                    failure: new.key().clone(),
-                });
+                self.failures.push(Shown::of_a_build(on, new.key().clone()));
                 new.insert(self.failures.len() - 1);
             }
         }
@@ -87,7 +83,10 @@ impl Format for Rustc {
         if let Some(begun) = Diagnostic::begins(number, line) {
             self.end_of_diagnostic();
             self.reading = Some(begun);
-        } else if line.trim().is_empty() || line.starts_with("warning") {
+        } else if line.trim().is_empty()
+            || line.starts_with("warning")
+            || is_a_finding_of_ruff(line)
+        {
             self.end_of_diagnostic();
         } else if let Some(reading) = &mut self.reading {
             reading.goes_on(number, line);
