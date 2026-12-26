@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
-use lane::{NOT_SETTLED_EXIT, WF_STATE_DIR};
+use lane::{NOT_SETTLED_EXIT, WF_STARTED_OUTSIDE_A_UNIT, WF_STATE_DIR};
 use serde::Deserialize;
 use wf::anyhow::{self, Context, bail, ensure};
 use wf::{Effort, Factory, RunCheck, SignedDuration, clap};
@@ -338,6 +338,7 @@ fn answered(tree: &Path, prompt: &str, more: &[&str]) -> anyhow::Result<Answer> 
     let ran = Command::new("claude")
         .current_dir(tree)
         .env_remove(WF_STATE_DIR)
+        .env(WF_STARTED_OUTSIDE_A_UNIT, "1")
         .args(["-p", "--model", CLAUDE_MODEL, "--effort", EFFORT.name()])
         .args(["--output-format", "json", "--strict-mcp-config"])
         .args(more)

@@ -13,6 +13,7 @@ mod names;
 mod nested;
 mod notes;
 mod passages;
+mod personal;
 mod private;
 mod quotes;
 mod ranking;

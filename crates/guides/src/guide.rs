@@ -11,9 +11,32 @@ use crate::quotes::{self, Quote};
 
 pub const BODY_MAX_WORDS: usize = 200;
 pub const INSTRUCTIONS: &str = "Instructions kept beside the code they are about.";
+pub const PERSONS_OWN: &str =
+    "A preference of the person who opened this session, from a guide of their own:\n\n";
 pub const FENCE: &str = "+++";
 const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"], commands = [\"git worktree add\"], reads = [\"vendor/**\"], finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] } or failed = { check = \"tests\", output = \"some text it printed\" }, one or more of them, then another line +++ and the body, or from = \"docs/a.md#a-heading\" among them and no body";
 const AREAS_FORM: &str = "write [[areas]], then paths = [\"src/**\"] and from = \"docs/a.md#a-heading\", once for each area";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Keeper {
+    Repo,
+    PersonForEveryRepo,
+    PersonForThisRepo,
+}
+
+impl Keeper {
+    pub fn is_a_person(self) -> bool {
+        self != Keeper::Repo
+    }
+
+    pub fn logged(self) -> Option<&'static str> {
+        match self {
+            Keeper::Repo => None,
+            Keeper::PersonForEveryRepo => Some("every_repo"),
+            Keeper::PersonForThisRepo => Some("this_repo"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Guide {
@@ -34,6 +57,10 @@ pub struct Guide {
     pub body: String,
     #[serde(skip)]
     file: PathBuf,
+    #[serde(skip)]
+    keeper: Keeper,
+    #[serde(skip)]
+    area: usize,
 }
 
 #[derive(Deserialize)]
@@ -69,7 +96,7 @@ pub struct Read {
 
 impl Guide {
     pub fn read(file: &Path, text: &str) -> Result<Guide, Vec<String>> {
-        let Read { mut guides, faults } = Guide::every_in(file, text, |document| {
+        let Read { mut guides, faults } = Guide::every_in(file, text, Keeper::Repo, |document| {
             Err(format!(
                 "its text is in {}, and only a checkout has that: give the guide a body",
                 document.display()
@@ -84,20 +111,24 @@ impl Guide {
     pub(crate) fn every_in(
         file: &Path,
         text: &str,
+        keeper: Keeper,
         document: impl Fn(&Path) -> Result<String, String>,
     ) -> Read {
         let mut read = Read::default();
-        let (common, written) = match Guide::as_written(file, text) {
+        let (common, written) = match Guide::as_written(file, text, keeper) {
             Ok(parts) => parts,
             Err(faults) => {
                 read.faults = faults;
                 return read;
             }
         };
-        for Written {
-            called_for_by,
-            from,
-        } in written
+        for (
+            area,
+            Written {
+                called_for_by,
+                from,
+            },
+        ) in written.into_iter().enumerate()
         {
             let body = match &from {
                 None => Ok(common.body.clone()),
@@ -109,6 +140,7 @@ impl Guide {
                     called_for_by,
                     from,
                     body,
+                    area,
                     ..common.clone()
                 }),
                 Err(fault) => read.faults.push(fault),
@@ -117,7 +149,11 @@ impl Guide {
         read
     }
 
-    fn as_written(file: &Path, text: &str) -> Result<(Guide, Vec<Written>), Vec<String>> {
+    fn as_written(
+        file: &Path,
+        text: &str,
+        keeper: Keeper,
+    ) -> Result<(Guide, Vec<Written>), Vec<String>> {
         let text = text.replace("\r\n", "\n");
         let (front, body) =
             split(&text).ok_or_else(|| vec![format!("it has no front matter: {FORM}")])?;
@@ -208,6 +244,8 @@ impl Guide {
                 quotes,
                 body,
                 file: file.to_path_buf(),
+                keeper,
+                area: 0,
             };
             Ok((common, written))
         } else {
@@ -227,6 +265,8 @@ impl Guide {
             quotes: Vec::new(),
             body,
             file: PathBuf::from(path),
+            keeper: Keeper::Repo,
+            area: 0,
         }
     }
 
@@ -234,7 +274,30 @@ impl Guide {
         &self.file
     }
 
+    pub fn keeper(&self) -> Keeper {
+        self.keeper
+    }
+
+    pub fn area(&self) -> usize {
+        self.area
+    }
+
+    pub fn introduction(&self) -> &'static str {
+        if self.keeper.is_a_person() {
+            PERSONS_OWN
+        } else {
+            ""
+        }
+    }
+
+    pub fn as_told(&self) -> String {
+        format!("{}{}", self.introduction(), self.body)
+    }
+
     pub fn folder(&self) -> &Path {
+        if self.keeper.is_a_person() {
+            return Path::new("");
+        }
         self.file
             .parent()
             .and_then(Path::parent)
@@ -464,7 +527,7 @@ mod tests {
     fn a_guide_that_names_a_document_has_no_body_and_areas_stand_alone() {
         let every = |front: &str, body: &str| {
             let text = format!("+++\ncue = \"a\"\n{front}\n+++\n{body}\n");
-            Guide::every_in(Path::new(FILE), &text, |path| {
+            Guide::every_in(Path::new(FILE), &text, Keeper::Repo, |path| {
                 Ok(format!("Text of {}.", path.display()))
             })
         };

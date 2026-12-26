@@ -31,8 +31,13 @@ pub fn show(
     };
     let given = events("arm.given")?;
     let mut offers = offered_by_guide(&given);
-    let deliveries = events(DELIVERED)?;
-    let held_back = events(HELD_BACK)?;
+    let of_the_repos_guides = |name: &str| -> anyhow::Result<Vec<logdb::EventRow>> {
+        let mut rows = events(name)?;
+        rows.retain(|row| row.fields["personal"].is_null());
+        Ok(rows)
+    };
+    let deliveries = of_the_repos_guides(DELIVERED)?;
+    let held_back = of_the_repos_guides(HELD_BACK)?;
     let mut came = came::by_guide(&deliveries, &held_back, &reader, hand)?;
     let sources = if offers.is_empty() {
         Sources::default()

@@ -7,9 +7,9 @@ use wf::report::shell::git::GitWords;
 use super::ran::{
     self, Below, FILLED_IN_BY_THE_SHELL, InATree, Ran, any_file_in, in_a_tree_of_ours, placed, real,
 };
-use super::{By, Called, Distance, Heard, Judged, Kind, those_called_for};
-use crate::checkout;
+use super::{By, Called, Distance, Heard, Judged, Kind, that_may_apply, those_called_for};
 use crate::guide::Guide;
+use crate::personal::ForSession;
 
 pub const KIND: Kind = Kind {
     key: "commands",
@@ -76,7 +76,11 @@ fn by_a_command(by: By) -> Judged {
 }
 
 fn called_for(event: &Event) -> Vec<Called> {
-    started_by(event).iter().flat_map(called_for_by).collect()
+    let own = ForSession::at(event.step);
+    started_by(event)
+        .iter()
+        .flat_map(|started| called_for_by(started, &own))
+        .collect()
 }
 
 pub fn started_by(event: &Event) -> Vec<Started> {
@@ -86,10 +90,10 @@ pub fn started_by(event: &Event) -> Vec<Started> {
         .collect()
 }
 
-fn called_for_by(started: &Started) -> Vec<Called> {
+fn called_for_by(started: &Started, own: &ForSession) -> Vec<Called> {
     let mut called = Vec::new();
     for place in &started.places {
-        let guides = checkout::above(&place.top, [place.place.as_path()]);
+        let guides = that_may_apply(own, &place.top, [place.place.as_path()]);
         called.extend(those_called_for(guides, |guide| {
             started
                 .calls_with(guide, place)

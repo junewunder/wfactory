@@ -9,9 +9,12 @@ pub mod words;
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 
+use wf::first_look::WorkTree;
 use wf::hook::{Event, Moment};
 
+use crate::checkout;
 use crate::guide::Guide;
+use crate::personal::ForSession;
 
 pub use self::commands::Started;
 pub use self::reads::Read;
@@ -163,6 +166,18 @@ pub fn called_for_in_an_opened_session(event: &Event) -> anyhow::Result<Vec<Call
     Ok(called)
 }
 
-pub fn called_for_by_changes(top: &Path, changed: &[&Path]) -> Vec<Called> {
-    paths::called_for_by_changes(top, changed)
+pub fn called_for_by_changes(event: &Event, top: &Path, changed: &[&Path]) -> Vec<Called> {
+    paths::called_for_by_changes(event, top, changed)
+}
+
+fn that_may_apply<'p>(
+    own: &ForSession,
+    top: &Path,
+    paths: impl IntoIterator<Item = &'p Path>,
+) -> Vec<Guide> {
+    let mut guides = checkout::above(top, paths);
+    if let Some(tree) = WorkTree::around(top) {
+        guides.extend(own.beside(&tree));
+    }
+    guides
 }

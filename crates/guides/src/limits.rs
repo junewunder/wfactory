@@ -26,7 +26,7 @@ impl Limits {
     ) -> Room {
         let to_name_them_all: usize = guides
             .into_iter()
-            .map(|guide| named(guide).chars().count())
+            .map(|guide| named(guide).chars().count() + guide.introduction().len())
             .sum();
         Room {
             words: self
@@ -62,8 +62,13 @@ impl Room {
 }
 
 pub(crate) fn named(guide: &Guide) -> String {
+    let whose = if guide.keeper().is_a_person() {
+        ", a preference of the person who opened this session,"
+    } else {
+        ""
+    };
     format!(
-        "Read {} if this applies, since there is no room for it here: {}",
+        "Read {}{whose} if this applies, since there is no room for it here: {}",
         place_of(guide),
         guide.cue
     )
@@ -125,6 +130,7 @@ fn in_words(guides: &[&Guide], file: &Path, limits: Limits) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::guide::Keeper;
 
     fn guide(name: &str, paths: &str, body: &str) -> Guide {
         let text = format!("+++\ncue = \"When.\"\npaths = [\"{paths}\"]\n+++\n{body}\n");
@@ -150,9 +156,10 @@ mod tests {
     #[test]
     fn the_file_to_read_is_the_document_a_guide_names_without_its_heading() {
         let text = "+++\ncue = \"When.\"\npaths = [\"src/**\"]\nfrom = \"docs/a.md#limits\"\n+++\n";
-        let of_a_document = Guide::every_in(Path::new("web/guides/a.md"), text, |_| {
-            Ok(String::from("# Limits\n\nFew."))
-        });
+        let of_a_document =
+            Guide::every_in(Path::new("web/guides/a.md"), text, Keeper::Repo, |_| {
+                Ok(String::from("# Limits\n\nFew."))
+            });
         assert_eq!(
             file_to_read(&of_a_document.guides[0]),
             Path::new("web/docs/a.md")

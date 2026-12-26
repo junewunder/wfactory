@@ -15,6 +15,7 @@ use crate::cues::paths::in_our_trees;
 use crate::cues::{self, By, Called, Heard, Judged, Typed, commands, reads};
 use crate::given::{self, Chosen, ForUnits};
 use crate::guide::Guide;
+use crate::personal::ForSession;
 
 use self::ignored::{Ignored, Named};
 pub use self::past::show as over_past_sessions;
@@ -54,7 +55,10 @@ pub fn show<U: ForUnits>(tried: Tried, hand: &Hand<'_>) -> anyhow::Result<()> {
     let text = chosen.text();
     let Chosen { whole, only_named } = chosen;
     let told = || whole.iter().chain(&only_named);
-    let InCheckout { guides, faults } = in_checkout(&top)?;
+    let InCheckout { mut guides, faults } = in_checkout(&top)?;
+    if let Some(tree) = WorkTree::around(&top) {
+        guides.extend(ForSession::at(None).beside(&tree));
+    }
     let not_given: Vec<(&Guide, String)> = guides
         .iter()
         .filter(|guide| !told().any(|called| called.guide == **guide))

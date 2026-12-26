@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use wf::hook::{Ended, Event, Moment};
 
 use super::ran::{self, Below, InATree, Ran, any_file_in, in_a_tree_of_ours, placed};
-use super::{By, Called, Heard, Judged, Kind, paths, those_called_for};
-use crate::checkout;
+use super::{By, Called, Heard, Judged, Kind, paths, that_may_apply, those_called_for};
 use crate::guide::Guide;
+use crate::personal::ForSession;
 
 pub const KIND: Kind = Kind {
     key: "reads",
@@ -55,10 +55,11 @@ fn judge(guide: &Guide, heard: &Heard) -> Judged {
 }
 
 fn called_for(event: &Event) -> Vec<Called> {
+    let own = ForSession::at(event.step);
     read_with_a_tool(event)
         .into_iter()
         .chain(read_in_the_shell(event))
-        .flat_map(called_for_by)
+        .flat_map(|read| called_for_by(read, &own))
         .collect()
 }
 
@@ -126,8 +127,8 @@ impl Read {
     }
 }
 
-fn called_for_by(read: Read) -> Vec<Called> {
-    let guides = checkout::above(&read.top, [read.matched.as_path()]);
+fn called_for_by(read: Read, own: &ForSession) -> Vec<Called> {
+    let guides = that_may_apply(own, &read.top, [read.matched.as_path()]);
     let heard = Heard::Read(read);
     those_called_for(guides, |guide| judge(guide, &heard))
 }
