@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::Error;
 use crate::issue_queue::{IssueQueue, TITLE_LEFT_OUT, prerequisite};
 use crate::issues::{ISSUE_LIST_LIMIT, ISSUE_PAGES_LIMIT, IssueLabel, Issues};
-use crate::words::{VIEWER_FIELD, WRITTEN_FIELDS};
+use crate::words::VIEWER_FIELD;
 
 const OPEN: &str = "OPEN";
 
@@ -219,11 +219,12 @@ impl Issues {
             answer: self.repo().to_owned(),
             why: String::from("the factory's issue lane must name its repository as owner/name"),
         })?;
+        let written = self.gh.words_from.written_fields();
         let query = format!(
             "query=query OpenIssues($owner:String!,$name:String!,$after:String){{{VIEWER_FIELD} \
             repository(owner:$owner,name:$name){{issues(first:{ISSUE_LIST_LIMIT},after:$after,states:OPEN,\
             orderBy:{{field:CREATED_AT,direction:DESC}}){{pageInfo{{hasNextPage endCursor}} \
-            nodes{{number title body createdAt labels(first:100){{nodes{{name}}}} {WRITTEN_FIELDS} \
+            nodes{{number title body createdAt labels(first:100){{nodes{{name}}}} {written} \
             blockedBy(first:100){{totalCount nodes{{number state repository{{nameWithOwner}}}}}}}}}}}}}}"
         );
         let owner = format!("owner={owner}");
@@ -244,7 +245,9 @@ impl Issues {
         if !answer["errors"].is_null() {
             return Err(unreadable(String::from("GitHub answered with errors")));
         }
-        let judge = self.gh.words_from.judge(&answer["data"]["viewer"])?;
+        let mut judge = self
+            .gh
+            .judge(&self.dir, Some(self.repo()), &answer["data"]["viewer"])?;
         let page = answer["data"]["repository"]["issues"].take();
         let page: Connection =
             serde_json::from_value(page).map_err(|error| unreadable(error.to_string()))?;

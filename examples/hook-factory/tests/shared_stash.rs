@@ -302,6 +302,48 @@ fn a_change_the_call_makes_before_its_stash_is_what_the_pop_takes() {
 }
 
 #[test]
+fn committing_or_discarding_a_file_written_in_the_call_leaves_nothing_to_stash() {
+    let world = World::with_two_trees();
+    world.stashes("theirs", &[]);
+    for clears in [
+        "git add a && git commit -m wip",
+        "git commit -m wip -- a",
+        "git checkout -- a",
+        "git restore ./a",
+        "git stash push -- a && git stash drop",
+    ] {
+        let said = world.refusal(&format!(
+            "echo mine > a; {clears} && git stash; cargo test; git stash pop"
+        ));
+        assert!(said.contains("has nothing to put away"), "{clears}: {said}");
+    }
+    world.passes("echo mine > a; echo more > b; git checkout -- a; git stash; git stash pop");
+}
+
+#[test]
+fn a_path_names_the_file_written_in_gits_working_directory() {
+    let world = World::with_two_trees();
+    std::fs::create_dir(world.at("mine").join("below")).unwrap();
+    world.write("mine", "below/a", "first\n");
+    world.git("mine", &["add", "below/a"]);
+    world.git("mine", &["commit", "-q", "-m", "below"]);
+    world.stashes("theirs", &[]);
+    world.refusal("echo mine > below/a; git -C below checkout -- a; git stash; git stash pop");
+    world.passes("echo mine > a; git -C below checkout -- a; git stash; git stash pop");
+}
+
+#[test]
+fn redirects_without_a_program_write_before_the_stash() {
+    let world = World::with_two_trees();
+    world.stashes("theirs", &[]);
+    for before in ["> a", "(echo one; echo two) > a"] {
+        world.passes(&format!("{before}; git stash && cargo test; git stash pop"));
+    }
+    world.refusal("> a; git checkout -- a; git stash; git stash pop");
+    world.refusal("> new; > ../log; (echo one; echo two) > /dev/null; git stash; git stash pop");
+}
+
+#[test]
 fn a_stash_after_the_call_cleared_the_tree_makes_no_entry() {
     let world = World::with_two_trees();
     world.write("mine", "a", "mine\n");

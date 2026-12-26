@@ -220,6 +220,7 @@ mod tests {
                 available: os::Memory::Unknown {
                     why: String::from("not read"),
                 },
+                memory_pressure: None,
                 memory_limit: None,
                 reserve: 0,
                 promised: Vec::new(),

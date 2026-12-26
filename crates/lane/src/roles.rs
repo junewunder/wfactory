@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::github::{hold_github, write_github};
-use crate::words::{BOT_SUFFIX, GITHUBS_NAME_FOR_A_DELETED_ACCOUNT, VIEWER_FIELD};
+use crate::words::{BOT_SUFFIX, GITHUBS_NAME_FOR_A_DELETED_ACCOUNT};
 use crate::{Error, Gh, ToolError};
 
 pub const ROLES_KEPT: SignedDuration = SignedDuration::from_mins(5);
@@ -97,6 +97,20 @@ struct Graph {
 struct OwnPermission {
     viewer: Viewer,
     repository: Option<OwnRole>,
+}
+
+impl OwnPermission {
+    fn role(&self) -> Option<Found> {
+        let permission = self.repository.as_ref()?.viewer_permission.as_deref()?;
+        let can_push = VIEWER_PERMISSIONS_THAT_PUSH.contains(&permission);
+        if self.viewer.login.is_empty() || !(can_push || matches!(permission, "READ" | "TRIAGE")) {
+            return None;
+        }
+        Some(Found::Role {
+            can_push,
+            name: permission.to_ascii_lowercase(),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -301,28 +315,53 @@ impl<'a> Roles<'a> {
                 "GitHub shows other accounts' permissions only to an account that can push there, and the one gh is signed in as was refused",
             ),
         };
+        let own = match self.viewer(&[]) {
+            Err(Error::Tool(error)) if refuses_the_query(&error) => return Ok(unknown()),
+            own => own?,
+        };
+        if !own.viewer.login.eq_ignore_ascii_case(login) {
+            return Ok(unknown());
+        }
+        Ok(own.role().unwrap_or_else(unknown))
+    }
+
+    fn viewer(&self, env: &[(&str, &str)]) -> Result<OwnPermission, Error> {
         let (owner, name) = self.repo.split_once('/').unwrap_or((self.repo, ""));
-        let query = format!(
-            "query=query OwnPermission($owner:String!,$name:String!){{{VIEWER_FIELD} repository(owner:$owner,name:$name){{viewerPermission}}}}"
-        );
         let owner = format!("owner={owner}");
         let name = format!("name={name}");
-        let args = ["api", "graphql", "-f", &query, "-f", &owner, "-f", &name];
-        let said = match self.gh.run(self.dir, &args) {
-            Err(error) if refuses_the_query(&error) => return Ok(unknown()),
-            said => said?,
-        };
-        let own = self
+        let args = [
+            "api",
+            "graphql",
+            "-f",
+            OWN_PERMISSION_HERE,
+            "-f",
+            &owner,
+            "-f",
+            &name,
+        ];
+        let said = self.gh.run_with_env(self.dir, &args, env)?;
+        Ok(self
             .parsed::<Graph>("api graphql OwnPermission", &said)?
-            .data;
-        let permission = own.repository.and_then(|own| own.viewer_permission);
-        Ok(match permission {
-            Some(permission) if own.viewer.login.eq_ignore_ascii_case(login) => Found::Role {
-                can_push: VIEWER_PERMISSIONS_THAT_PUSH.contains(&permission.as_str()),
-                name: permission.to_ascii_lowercase(),
-            },
-            _ => unknown(),
-        })
+            .data)
+    }
+
+    pub fn signed_in(
+        &self,
+        lanes_env: Option<&BTreeMap<String, String>>,
+    ) -> Result<AccountRole, Error> {
+        let mut env = Vec::new();
+        if let Some(lanes_env) = lanes_env {
+            for name in crate::SIGN_IN_ENV {
+                env.push((name, lanes_env.get(name).map_or("", String::as_str)));
+            }
+        }
+        let own = self.viewer(&env)?;
+        let found = own.role().unwrap_or_else(|| Found::Unknown {
+            why: String::from("GitHub did not give a known permission for the signed-in account"),
+        });
+        let login = own.viewer.login;
+        let (may, why) = self.judged(&login, &found);
+        Ok(AccountRole { login, may, why })
     }
 
     fn who_is(&self, login: &str) -> Result<Found, Error> {

@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use serde::Serialize;
 use together::{Changed, Content, Made, MadeCommit, Note, Session, Whose, content_of};
 use wf::first_look::WorkTree;
 
 use super::in_a_file::is_still_in;
 use super::reading::{Blob, Commit, blobs_at, contents_of, fits_a_line, sha256_of};
+use super::sessions::Sessions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +35,22 @@ pub struct Its<'a> {
 
 type ByOneSession<'a, T> = Vec<(&'a Session, &'a T)>;
 
+pub enum PossiblePartialCommits<'s, 'a> {
+    Include,
+    OfClosedSessions(&'s mut Sessions<'a>),
+    Omit,
+}
+
+impl PossiblePartialCommits<'_, '_> {
+    fn includes(&mut self, session: &Session) -> anyhow::Result<bool> {
+        Ok(match self {
+            Self::Include => true,
+            Self::OfClosedSessions(sessions) => !sessions.is_open(session)?,
+            Self::Omit => false,
+        })
+    }
+}
+
 pub struct Noted<'a> {
     changed: HashMap<&'a Path, ByOneSession<'a, Changed>>,
     stashes: HashMap<&'a str, ByOneSession<'a, Made>>,
@@ -57,6 +75,49 @@ struct AtHead {
 }
 
 impl AtHead {
+    fn last_committed_note(
+        &self,
+        tree: &WorkTree,
+        noted: &ByOneSession<'_, Changed>,
+        since: Timestamp,
+    ) -> anyhow::Result<Option<Timestamp>> {
+        let earlier = self
+            .newest_first
+            .iter()
+            .skip(1)
+            .filter(|held| held.since >= since.as_second());
+        let blobs = earlier
+            .clone()
+            .filter_map(|held| held.blob.as_deref())
+            .collect();
+        let hashes = sha256_of(tree, &blobs)?;
+        let mut committed = HashMap::new();
+        for held in earlier {
+            if let Some(hash) = held.blob.as_ref().and_then(|id| hashes.get(id)) {
+                committed.entry(hash).or_insert(held.since);
+            }
+        }
+        let versions = noted.iter().flat_map(|(_, change)| {
+            change
+                .earlier
+                .iter()
+                .map(|v| (v.at, &v.content))
+                .chain([(change.at, &change.content)])
+        });
+        Ok(versions
+            .filter_map(|(at, content)| {
+                let Content::Sha256(hash) = content else {
+                    return None;
+                };
+                let matches = self.content.as_ref() == Some(content)
+                    || committed
+                        .get(hash)
+                        .is_some_and(|second| *second >= at.as_second());
+                matches.then_some(at)
+            })
+            .max())
+    }
+
     fn has_not_moved_since(&self, second: i64) -> bool {
         self.newest_first
             .first()
@@ -235,7 +296,12 @@ impl<'a> Noted<'a> {
             .collect())
     }
 
-    pub fn who_left(&self, tree: &WorkTree, paths: &[&Path]) -> anyhow::Result<Vec<Vec<Its<'a>>>> {
+    pub fn who_left(
+        &self,
+        tree: &WorkTree,
+        paths: &[&Path],
+        mut partial: PossiblePartialCommits<'_, '_>,
+    ) -> anyhow::Result<Vec<Vec<Its<'a>>>> {
         let here = |path: &&Path| -> ByOneSession<'a, Changed> {
             self.changed
                 .get(path)
@@ -257,7 +323,7 @@ impl<'a> Noted<'a> {
             .iter()
             .zip(noted)
             .map(|(path, noted)| match at_head.get(*path) {
-                Some(at_head) => still_there(tree, path, at_head, noted),
+                Some(at_head) => still_there(tree, path, at_head, noted, &mut partial),
                 None => Ok(Vec::new()),
             })
             .collect()
@@ -384,6 +450,7 @@ fn still_there<'a>(
     path: &Path,
     at_head: &AtHead,
     noted: ByOneSession<'a, Changed>,
+    partial: &mut PossiblePartialCommits<'_, '_>,
 ) -> anyhow::Result<Vec<Its<'a>>> {
     if noted.is_empty() {
         return Ok(Vec::new());
@@ -409,7 +476,7 @@ fn still_there<'a>(
         .filter(|(_, changed)| still_holds(changed))
         .map(|(_, changed)| changed.at)
         .max();
-    let settled_unless_taken_back = |changed: &Changed| {
+    let head_moved = |changed: &Changed| {
         let second = changed.at.as_second();
         let is_in_what_is_held = held_since.is_some_and(|held| {
             changed.at <= held && second >= at_head.uncommitted_since(held.as_second())
@@ -417,43 +484,64 @@ fn still_there<'a>(
         !is_in_what_is_held && !at_head.has_not_moved_since(second)
     };
     let mut still_in_it: HashMap<TakenBack<'_>, bool> = HashMap::new();
-    let mut was_committed = |changed: &Changed| -> anyhow::Result<bool> {
-        if !settled_unless_taken_back(changed) {
-            return Ok(false);
-        }
-        let Some(taken_back) = at_head.taken_back_since(changed.at.as_second()) else {
-            return Ok(true);
+    let mut still_in_file = |taken_back| -> anyhow::Result<bool> {
+        let entry = match still_in_it.entry(taken_back) {
+            std::collections::hash_map::Entry::Occupied(known) => return Ok(*known.get()),
+            std::collections::hash_map::Entry::Vacant(entry) => entry,
         };
-        if let Some(is_in_it) = still_in_it.get(&taken_back) {
-            return Ok(!is_in_it);
-        }
         let is_in_it = match bytes_now(&file, &now) {
             Some(bytes) => taken_back.is_still_in_the_file(tree, &bytes)?,
             None => false,
         };
-        still_in_it.insert(taken_back, is_in_it);
-        Ok(!is_in_it)
+        entry.insert(is_in_it);
+        Ok(is_in_it)
     };
-    let mut last: Vec<(&Session, &Changed)> = Vec::new();
-    for (session, changed) in noted {
-        let was_settled = back_at.is_some_and(|back| changed.at <= back) || was_committed(changed)?;
-        if was_settled {
+    let could_be_partial =
+        matches!(at_head.content, Some(Content::Sha256(_))) && matches!(now, Content::Sha256(_));
+    let mut last: Vec<(&Session, &Changed, bool)> = Vec::new();
+    for &(session, changed) in &noted {
+        if back_at.is_some_and(|back| changed.at <= back) {
             continue;
         }
-        last.retain(|(known, _)| *known != session);
-        last.push((session, changed));
+        let possibly_partial = if head_moved(changed) {
+            match at_head.taken_back_since(changed.at.as_second()) {
+                Some(taken_back) if still_in_file(taken_back)? => false,
+                None if could_be_partial
+                    && matches!(changed.content, Content::Sha256(_))
+                    && partial.includes(session)? =>
+                {
+                    true
+                }
+                _ => continue,
+            }
+        } else {
+            false
+        };
+        last.retain(|(known, ..)| *known != session);
+        last.push((session, changed, possibly_partial));
     }
-    let Some(newest) = last.iter().map(|(_, changed)| changed.at).max() else {
+    let oldest_possible = last
+        .iter()
+        .filter(|(_, _, partial)| *partial)
+        .map(|(_, changed, _)| changed.at)
+        .min();
+    if let Some(since) = oldest_possible
+        && let Some(through) = at_head.last_committed_note(tree, &noted, since)?
+    {
+        last.retain(|(_, changed, partial)| !partial || changed.at > through);
+    }
+    let Some(newest) = last.iter().map(|(_, changed, _)| changed.at).max() else {
         return Ok(Vec::new());
     };
-    let is_as_left = last.iter().any(|(_, changed)| {
+    let is_as_left = last.iter().any(|(_, changed, _)| {
         changed.at == newest && (changed.content == now || changed.content == Content::NotRead)
     }) || now == Content::NotRead;
     Ok(last
         .iter()
-        .map(|(session, changed)| {
+        .map(|(session, changed, partial)| {
             let mut its = Its::made(session, &changed.whose);
-            for (other, theirs) in last.iter().filter(|(other, _)| other != session) {
+            its.perhaps |= partial;
+            for (other, theirs, _) in last.iter().filter(|(other, ..)| other != session) {
                 let changed_it = match theirs.at.cmp(&changed.at) {
                     std::cmp::Ordering::Less => When::Before,
                     std::cmp::Ordering::Equal => When::AtOnce,

@@ -249,6 +249,17 @@ fn only_a_check_that_began_after_the_last_edit_counts_whatever_passed_before() {
 }
 
 #[test]
+fn a_check_in_a_subshell_leaves_its_log_out_of_the_edits() {
+    let session = Session::new()
+        .edits("/w/src/a.rs")
+        .shell("(cd sub && make gate) > gate.log", 0);
+    let report = World::new().report_of(session);
+    let stopped = &report["stopped"][0];
+    assert_eq!(stopped["edits"], 1, "{report}");
+    assert_eq!(stopped["after_the_last_edit"], "result_unknown", "{report}");
+}
+
+#[test]
 fn an_edit_and_a_check_of_one_command_or_one_reply_keep_their_order() {
     let world = World::new();
     for (command, after) in [

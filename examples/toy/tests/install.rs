@@ -13,18 +13,23 @@ fn toy(dir: &Path, home: &Path, args: &[&str]) -> Output {
 }
 
 fn toy_on(path: &str, dir: &Path, home: &Path, args: &[&str]) -> Output {
-    command_in_world(env!("CARGO_BIN_EXE_toy"), home)
-        .args(args)
+    command(path, dir, home, args)
+        .env("WF_STATE_DIR", home.join("state"))
+        .output()
+        .unwrap()
+}
+
+fn command(path: &str, dir: &Path, home: &Path, args: &[&str]) -> Command {
+    let mut toy = command_in_world(env!("CARGO_BIN_EXE_toy"), home);
+    toy.args(args)
         .current_dir(dir)
         .env("HOME", home)
         .env_remove("CODEX_HOME")
         .env("PATH", path)
-        .env("WF_STATE_DIR", home.join("state"))
         .env_remove("WF_UNIT")
         .env_remove("WF_ATTEMPT")
-        .env_remove("WF_EFFECT")
-        .output()
-        .unwrap()
+        .env_remove("WF_EFFECT");
+    toy
 }
 
 fn said(output: &Output) -> String {
@@ -52,6 +57,48 @@ fn make_an_empty_state(home: &Path) {
     let state = home.join("state");
     std::fs::create_dir(&state).unwrap();
     drop(store::Store::open(&state.join("state.db"), uuid::Uuid::now_v7()).unwrap());
+}
+
+#[test]
+fn install_and_status_warn_once_on_a_mac_only_for_the_folder_holding_state() {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path();
+    let repo = home.join("Documents/repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    checkout(&repo);
+    let link = home.join("checkout");
+    std::os::unix::fs::symlink(&repo, &link).unwrap();
+    for args in [
+        &["mcp", "--install"][..],
+        &["install"],
+        &["status"],
+        &["status", "--json"],
+    ] {
+        for outside in [false, true] {
+            let ran = if outside {
+                toy(&link, home, args)
+            } else {
+                command(PATH, &link, home, args).output().unwrap()
+            };
+            let text = said(&ran);
+            assert!(ran.status.success(), "{args:?}: {text}");
+            let warns = cfg!(target_os = "macos") && !outside;
+            assert_eq!(
+                text.matches("move the checkout or set WF_STATE_DIR")
+                    .count(),
+                usize::from(warns),
+                "{args:?}, outside {outside}: {text}"
+            );
+            if args.contains(&"--json") {
+                let json: Value = serde_json::from_slice(&ran.stdout).unwrap();
+                let warning = json.get("state_dir_warning");
+                assert_eq!(warning.is_some(), warns, "{json}");
+                if let Some(line) = warning {
+                    assert!(line.as_str().unwrap().contains("ssh"), "{line}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

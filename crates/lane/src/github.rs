@@ -396,7 +396,7 @@ fn wait_before(
 
 fn record(
     gh: &Gh,
-    dir: &Path,
+    (dir, env): (&Path, &[(&str, &str)]),
     args: &[&str],
     own: &mut GithubCalls,
     began: Timestamp,
@@ -413,7 +413,7 @@ fn record(
     let at = gh.clock.now();
     backoff.change(own, |calls| {
         calls.refused(backoff, &why, at, || {
-            let rate_limit = match gh.ran_once(dir, &["api", "rate_limit"]) {
+            let rate_limit = match gh.ran_once(dir, &["api", "rate_limit"], env) {
                 Ok(shown) if shown.code == Some(0) => shown.stdout.trim().to_owned(),
                 Ok(shown) => shown.stderr.trim().to_owned(),
                 Err(error) => error.to_string(),
@@ -430,16 +430,21 @@ fn record(
     })
 }
 
-pub(crate) fn ran(gh: &Gh, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
+pub(crate) fn ran(
+    gh: &Gh,
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Result<Ran, ToolError> {
     let mut own = GithubCalls::default();
     let mut waited = Duration::ZERO;
     loop {
         wait_before(gh, dir, args, &own, &mut waited)?;
         let began = gh.clock.now();
-        let ran = gh.ran_once(dir, args)?;
+        let ran = gh.ran_once(dir, args, env)?;
         let Some(refused) = record(
             gh,
-            dir,
+            (dir, env),
             args,
             &mut own,
             began,
@@ -509,7 +514,7 @@ impl Gh {
             };
             if let Some(refused) = record(
                 self,
-                dir,
+                (dir, &[]),
                 &args,
                 &mut GithubCalls::default(),
                 job.launched_at,

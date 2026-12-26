@@ -34,6 +34,7 @@ pub const OWNER_ENV: &str = "WF_TEST_OWNER";
 pub const SERVICES_ENV: &str = "WF_TEST_SERVICES";
 pub const FILES_ENV: &str = "WF_TEST_FILES";
 const STATE_DIR_ENV: &str = "WF_STATE_DIR";
+const SUBMIT_ENV: &str = "WF_SUBMIT";
 const CONFIG_DIR_ENV: &str = "XDG_CONFIG_HOME";
 const LAUNCHED_BY_ENV: &str = "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS";
 const SETTINGS_START_WITH: &[u8] = b"WFACTORY_";
@@ -73,6 +74,7 @@ pub fn command_in_world(program: impl AsRef<OsStr>, world: &Path) -> Command {
         .env_remove(os::OTHER_FACTORIES_ENV)
         .env_remove(LAUNCHED_BY_ENV)
         .env_remove(STATE_DIR_ENV)
+        .env_remove(SUBMIT_ENV)
         .env_remove(CONFIG_DIR_ENV);
     for (name, _) in std::env::vars_os() {
         if is_a_factorys_setting(&name) {
@@ -172,6 +174,17 @@ mod tests {
                 .get_envs()
                 .any(|(name, value)| name == STATE_DIR_ENV && value.is_none()),
             "Remove {STATE_DIR_ENV} in `command_in_world`: a test run by a trial's gate would read there that it is a trial"
+        );
+    }
+
+    #[test]
+    fn a_hook_in_a_world_of_its_own_does_not_inherit_the_lanes_submit_command() {
+        let command = command_in_world("hook.sh", Path::new("/a/world"));
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == SUBMIT_ENV && value.is_none()),
+            "Remove {SUBMIT_ENV} in `command_in_world` so the hook starts the test checkout's build instead of the surrounding lane's program"
         );
     }
 

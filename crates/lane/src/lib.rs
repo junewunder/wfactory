@@ -589,6 +589,7 @@ pub use crate::t3::{
 };
 pub use crate::take::{
     ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took, take_by_key, take_by_key_bringing,
+    take_by_key_with_notice,
 };
 pub use crate::taken_by::{
     CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, CODEX_APP, CODEX_HOLDER_PREFIX, CODEX_THREAD_VAR,

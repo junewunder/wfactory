@@ -27,6 +27,9 @@ pub(crate) struct Titles<'a> {
 
 impl<'a> Titles<'a> {
     pub(crate) fn of(issues: &'a Issues) -> Titles<'a> {
+        if issues.gh.words_from == crate::WordsFrom::WhoCanPush {
+            return Titles { issues, file: None };
+        }
         let file = issues.gh.backoff.file().map(|file| {
             let mut key = Sha256::new();
             key.update(issues.gh.program.as_os_str().as_encoded_bytes());

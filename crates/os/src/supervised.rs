@@ -31,9 +31,9 @@ use crate::supervisor::{Answer, Order, SUPERVISE_JOB, folder_supervised_by, own_
 use crate::surroundings::{TMPDIR, from_the_caller, home_in};
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, Cores, DEFAULT_LIMIT, ForgetError, HeldFolder, HeldPeak,
-    InLine, JobName, JobPath, JobSpec, LAUNCH_LIMITS, ListedProcess, Memory, NotAdmitted,
-    OTHER_FACTORIES_ENV, Observed, Os, PATH, Processes, ProcessesUnread, Promised, Ps, Reserved,
-    Sandbox, StartError, Unreachable,
+    InLine, JobName, JobPath, JobSpec, LAUNCH_LIMITS, ListedProcess, Memory, MemoryPressure,
+    NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, PATH, Processes, ProcessesUnread, Promised, Ps,
+    Reserved, Sandbox, StartError, Unreachable,
 };
 
 pub const JOB_SUPERVISOR: &str = "the job supervisor";
@@ -109,10 +109,16 @@ impl Supervised {
         Ok(JobFolder::of(&self.all_jobs()?, name))
     }
 
+    fn mac_for_memory(&self) -> Option<&MacPrograms> {
+        self.mac
+            .as_ref()
+            .filter(|_| self.admits.given_meminfo().is_none())
+    }
+
     fn memory_allowed(&self) -> AllowedOrNot {
-        match (&self.mac, self.admits.given_meminfo()) {
-            (Some(_), None) => Ok(None),
-            _ => self.admits.memory_allowed_to_this_process(),
+        match self.mac_for_memory() {
+            Some(_) => Ok(None),
+            None => self.admits.memory_allowed_to_this_process(),
         }
     }
 
@@ -639,14 +645,19 @@ impl Os for Supervised {
     }
 
     fn memory_available(&self) -> Memory {
-        match (&self.mac, self.admits.given_meminfo()) {
-            (Some(mac), None) => mac.memory_available(DEFAULT_LIMIT),
-            _ => no_more_than(
+        match self.mac_for_memory() {
+            Some(mac) => mac.memory_available(DEFAULT_LIMIT),
+            None => no_more_than(
                 read_meminfo(&self.admits.meminfo(), DEFAULT_LIMIT),
                 self.memory_allowed(),
                 |allowed| allowed.left,
             ),
         }
+    }
+
+    fn memory_pressure(&self) -> Option<MemoryPressure> {
+        self.mac_for_memory()
+            .map(|mac| mac.memory_pressure(DEFAULT_LIMIT))
     }
 
     fn memory_total(&self) -> Memory {

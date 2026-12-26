@@ -536,6 +536,12 @@ impl<'a> Reader<'a> {
         let asserts = self.asserts;
         let around = self.around.len();
         for ran in shell::commands(text, directory) {
+            if !ran.asserts {
+                self.fails_the_text = false;
+                for inner in &ran.quoted_substitutions {
+                    self.text(inner, ran.directory.as_deref(), depth + 1);
+                }
+            }
             self.fails_the_text = fails_the_text && ran.fails_the_text;
             self.asserts = ran.asserts;
             let settings = self.around.len();

@@ -237,6 +237,7 @@ pub struct Take<'a> {
     pub(crate) listed: Listed,
     pub(crate) passed_on_github: PassedOnGithub,
     pub(crate) passed_over_a_queued_issue: bool,
+    pub(crate) notice: String,
 }
 
 impl<'a> Take<'a> {
@@ -494,6 +495,15 @@ pub fn take_by_key_bringing(
     by_key: &ByKey<'_>,
     brings: Option<&Brought>,
 ) -> Result<Took, TakeFailed> {
+    take_by_key_with_notice(store, kinds, by_key, brings).map(|(took, _)| took)
+}
+
+pub fn take_by_key_with_notice(
+    store: &mut Store,
+    kinds: &[LaneKind],
+    by_key: &ByKey<'_>,
+    brings: Option<&Brought>,
+) -> Result<(Took, String), TakeFailed> {
     let _restore = RestoreTake(TAKING_BY_KEY.replace(true));
     let labels = LabelFilter::default();
     let mut nothing = Wait::Empty;
@@ -520,9 +530,10 @@ pub fn take_by_key_bringing(
             listed: Listed::default(),
             passed_on_github: PassedOnGithub::default(),
             passed_over_a_queued_issue: false,
+            notice: String::new(),
         };
         match kind.take(&mut take)? {
-            Took::Claimed(claim) => return Ok(Took::Claimed(claim)),
+            claimed @ Took::Claimed(_) => return Ok((claimed, take.notice)),
             Took::Nothing(wait @ Wait::UnderTheirLevel { .. }) => nothing = wait,
             Took::Nothing(_) => {
                 if let Some(why) = take.new_under_their_level.into_values().next() {
@@ -531,5 +542,5 @@ pub fn take_by_key_bringing(
             }
         }
     }
-    Ok(Took::Nothing(nothing))
+    Ok((Took::Nothing(nothing), String::new()))
 }

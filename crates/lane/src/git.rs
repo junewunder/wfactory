@@ -15,6 +15,42 @@ const TAKEN_AS_IT_IS: &[u8] = b"./";
 const NONE_IGNORED: i32 = 1;
 const SOMETHING_STAGED: i32 = 1;
 const NO_SUCH_ISSUE: &str = "could not resolve to an issue";
+const FINDER_STORE: &str = ".DS_Store";
+const SIDECAR_PREFIX: &str = "._";
+
+pub(crate) fn finder_file(path: &[u8]) -> bool {
+    let name = path.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+    name == FINDER_STORE.as_bytes()
+        || (name.starts_with(SIDECAR_PREFIX.as_bytes()) && name.len() > SIDECAR_PREFIX.len())
+}
+
+fn status_line(entry: &[u8]) -> String {
+    let entry = String::from_utf8_lossy(entry);
+    if let Some(path) = entry.strip_prefix("? ") {
+        return format!("?? {}", path.escape_debug());
+    }
+    let fields = if entry.starts_with("u ") { 11 } else { 9 };
+    let mut parts = entry.splitn(fields, ' ');
+    let letters = parts.nth(1).unwrap_or_default().replace('.', " ");
+    let path = parts.last().unwrap_or(&entry);
+    format!("{letters} {}", path.escape_debug())
+}
+
+pub(crate) fn stage_changes<E>(
+    mut run: impl FnMut(&[&str]) -> Result<(), E>,
+    may_track_finder_files: bool,
+) -> Result<(), E> {
+    if may_track_finder_files {
+        run(&["add", "-u"])?;
+    }
+    run(&[
+        "add",
+        "-A",
+        "--",
+        &format!(":(top,glob,exclude)**/{FINDER_STORE}"),
+        &format!(":(top,glob,exclude)**/{SIDECAR_PREFIX}?*"),
+    ])
+}
 
 #[derive(Clone, Copy)]
 pub struct Tool<'p> {
@@ -283,7 +319,50 @@ impl Git<'_> {
     }
 
     pub fn is_clean(&self, dir: &Path) -> Result<bool, ToolError> {
-        Ok(self.run(dir, &["status", "--porcelain"])?.is_empty())
+        self.check_clean(dir, None)
+    }
+
+    pub(crate) fn changes(&self, dir: &Path) -> Result<String, ToolError> {
+        let mut changes = Vec::new();
+        self.check_clean(dir, Some(&mut changes))?;
+        Ok(changes.join("\n"))
+    }
+
+    fn check_clean(
+        &self,
+        dir: &Path,
+        mut changes: Option<&mut Vec<String>>,
+    ) -> Result<bool, ToolError> {
+        const UNTRACKED_IN_SUBMODULE: &[u8] = b"1 .M S..U ";
+        let args = [
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ];
+        let status = self.bytes(dir, &args, None)?;
+        for entry in status
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+        {
+            if entry.strip_prefix(b"? ").is_some_and(finder_file) {
+                continue;
+            }
+            if entry.starts_with(UNTRACKED_IN_SUBMODULE)
+                && let Some(path) = entry.splitn(9, |byte| *byte == b' ').nth(8)
+            {
+                let submodule = dir.join(std::ffi::OsStr::from_bytes(path));
+                if submodule.join(".git").exists() && self.is_clean(&submodule)? {
+                    continue;
+                }
+            }
+            let Some(changes) = changes.as_deref_mut() else {
+                return Ok(false);
+            };
+            changes.push(status_line(entry));
+        }
+        Ok(changes.is_none_or(|changes| changes.is_empty()))
     }
 
     pub fn ignored(&self, dir: &Path, paths: &[PathBuf]) -> Result<BTreeSet<PathBuf>, ToolError> {
@@ -405,7 +484,7 @@ impl Git<'_> {
         if self.is_clean(dir)? {
             return Ok(false);
         }
-        self.run(dir, &["add", "-A"])?;
+        stage_changes(|args| self.run(dir, args).map(drop), true)?;
         if self.nothing_is_staged(dir)? && !crate::pull_request::merging(self, dir)? {
             if !self.is_clean(dir)? {
                 tracing::warn!(

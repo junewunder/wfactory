@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{
-    files_as_they_stand, files_here, git_tree_of, hold_submodules, lists_a_submodule, submodules_of,
+    files_as_they_stand, files_here, git_tree_of, hold_submodules, is_submodule, lists,
+    submodules_of,
 };
 use crate::git::{AUTHOR, Git};
 
@@ -61,6 +62,44 @@ impl Nested {
     fn committed(&self) -> String {
         git(&self.outer, &["rev-parse", "HEAD^{tree}"])
     }
+}
+
+#[test]
+fn tracked_finder_files_change_the_check_tree_and_the_commit_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    repository(root, "sha1");
+    std::fs::create_dir(root.join("fixtures")).unwrap();
+    for name in ["fixtures/.DS_Store", "._tracked.txt"] {
+        let file = root.join(name);
+        std::fs::write(&file, "fixture").unwrap();
+        git(root, &["add", "-f", name]);
+        git(root, &["commit", "-q", "-m", "track fixture"]);
+        let before = git(root, &["rev-parse", "HEAD^{tree}"]);
+        std::fs::write(&file, "edited fixture").unwrap();
+        let edited = files_as_they_stand(root, "test").unwrap();
+        assert_ne!(edited, before, "count changes to tracked {name}");
+        assert_eq!(git(root, &["write-tree"]), before);
+        assert!(GIT.commit_all(root, "update fixture").unwrap());
+        assert_eq!(git(root, &["rev-parse", "HEAD^{tree}"]), edited);
+        std::fs::remove_file(&file).unwrap();
+        assert_ne!(files_as_they_stand(root, "test").unwrap(), edited);
+        assert!(GIT.commit_all(root, "remove fixture").unwrap());
+    }
+}
+
+#[test]
+fn finder_files_in_a_submodule_leave_it_clean_but_a_new_source_file_does_not() {
+    let nested = Nested::new();
+    let clean = nested.files();
+    let lib = nested.outer.join("my lib");
+    git(&lib, &["config", "core.excludesFile", "/dev/null"]);
+    std::fs::write(lib.join(".DS_Store"), "view").unwrap();
+    assert_eq!(nested.files(), clean);
+    assert!(GIT.is_clean(&nested.outer).unwrap());
+    std::fs::write(lib.join("new.txt"), "source").unwrap();
+    assert_ne!(nested.files(), clean);
+    assert!(!GIT.is_clean(&nested.outer).unwrap());
 }
 
 #[test]
@@ -127,6 +166,10 @@ fn a_submodule_that_is_not_checked_out_is_told_apart_and_leaves_the_git_tree_as_
         &["submodule", "--quiet", "deinit", "-f", "my lib"],
     );
     let without_lib = nested.files();
+    let store = lib.join(".DS_Store");
+    std::fs::write(&store, "view").unwrap();
+    assert_eq!(nested.files(), without_lib);
+    std::fs::remove_file(store).unwrap();
     for (files, missing) in [(&without_deep, "my lib/deep"), (&without_lib, "my lib")] {
         assert_ne!(files, &clean);
         assert_eq!(git_tree_of(files), nested.committed());
@@ -180,20 +223,23 @@ fn an_index_of_any_version_and_object_format_says_whether_it_lists_a_submodule()
         std::fs::write(outer.join("a/57344 bytes"), vec![b'x'; 0xE000]).unwrap();
         std::fs::write(outer.join("a/not yet"), "").unwrap();
         assert!(GIT.commit_all(&outer, "names of every length").unwrap());
-        let lists = || {
+        let lists_a_submodule = || {
             let index = std::fs::read(outer.join(".git/index")).unwrap();
-            lists_a_submodule(&index, object_id_bytes, &|name| {
-                std::fs::read(outer.join(".git").join(name)).ok()
-            })
+            lists(
+                &index,
+                object_id_bytes,
+                &|name| std::fs::read(outer.join(".git").join(name)).ok(),
+                is_submodule,
+            )
         };
         let lists_alone = || {
             let index = std::fs::read(outer.join(".git/index")).unwrap();
-            lists_a_submodule(&index, object_id_bytes, &|_| None)
+            lists(&index, object_id_bytes, &|_| None, is_submodule)
         };
         let in_each_version = |expected: Option<bool>| {
             for version in ["2", "3", "4"] {
                 git(&outer, &["update-index", "--index-version", version]);
-                assert_eq!(lists(), expected, "{format} version {version}");
+                assert_eq!(lists_a_submodule(), expected, "{format} version {version}");
             }
         };
         in_each_version(Some(false));
@@ -201,20 +247,24 @@ fn an_index_of_any_version_and_object_format_says_whether_it_lists_a_submodule()
         git(&outer, &["add", "--intent-to-add", "later.txt"]);
         in_each_version(Some(false));
         git(&outer, &["update-index", "--split-index"]);
-        assert_eq!(lists(), Some(false), "{format} split");
+        assert_eq!(lists_a_submodule(), Some(false), "{format} split");
         assert_eq!(lists_alone(), None, "{format} without its shared index");
         git(&outer, &["update-index", "--no-split-index"]);
-        assert_eq!(lists(), Some(false), "{format} whole again");
+        assert_eq!(lists_a_submodule(), Some(false), "{format} whole again");
         git(&outer, &["add", "-A"]);
         holds(&outer, &lib, "zlib");
         in_each_version(Some(true));
         git(&outer, &["update-index", "--split-index"]);
-        assert_eq!(lists(), Some(true), "{format} in the shared index");
+        assert_eq!(
+            lists_a_submodule(),
+            Some(true),
+            "{format} in the shared index"
+        );
         assert_eq!(
             lists_alone(),
             None,
             "{format} only the shared index lists it"
         );
     }
-    assert_eq!(lists_a_submodule(b"DIRC", SHA1_BYTES, &|_| None), None);
+    assert_eq!(lists(b"DIRC", SHA1_BYTES, &|_| None, is_submodule), None);
 }

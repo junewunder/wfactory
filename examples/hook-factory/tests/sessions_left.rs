@@ -285,6 +285,68 @@ fn a_file_changed_again_is_under_both_sessions_until_it_is_committed() {
 }
 
 #[test]
+fn committing_only_part_of_a_change_keeps_its_session_after_later_edits() {
+    let world = World::new();
+    world.starts(ONE, "write both lines");
+    world.runs(
+        ONE,
+        "repo",
+        "for f in one two three; do echo x >> $f; git add $f; done; echo y >> one; echo y >> two",
+    );
+    a_second_later();
+    world.runs(ONE, "repo", "git commit -qm staged");
+    world.ends(ONE);
+    sh(
+        &world.at("repo"),
+        "echo more >> three; git commit -qm more three; git push -q origin main",
+    );
+    a_second_later();
+    world.starts(TWO, "add another line");
+    world.runs(TWO, "repo", "echo later >> one; echo later >> three");
+    world.ends(TWO);
+    sh(&world.at("repo"), "echo hand >> two");
+
+    let left = world.left();
+    let first = &of(&left, ONE)["uncommitted"][0];
+    let second = &of(&left, TWO)["uncommitted"][0];
+    assert_eq!(paths(first), ["one", "two"], "{left:#}");
+    assert_eq!(paths(second), ["one", "three"], "{left:#}");
+    assert!(holds_nothing(&left["session_not_known"]), "{left:#}");
+    let told = world.told("repo", &[]);
+    for says in [
+        "one, 2 lines, perhaps by this session, also changed since by session session-two",
+        "one, 2 lines, also changed before by session session-one",
+        "two, 2 lines, perhaps by this session, changed since by no session known",
+    ] {
+        assert!(told.contains(says), "{says:?} in {told}");
+    }
+}
+
+#[test]
+fn a_possible_partial_commit_by_an_open_session_does_not_hide_a_later_edit() {
+    let world = World::new();
+    world.starts(ONE, "write");
+    world.runs(ONE, "repo", "echo mine >> one");
+    let before = world.left();
+    assert_eq!(before["open_sessions_left_out"], 1);
+    assert!(holds_nothing(&before["session_not_known"]), "{before:#}");
+
+    a_second_later();
+    sh(
+        &world.at("repo"),
+        "echo hand >> one; git commit -qam both; echo later >> one",
+    );
+
+    let left = world.left();
+    assert_eq!(left["open_sessions_left_out"], 0, "{left:#}");
+    assert_eq!(
+        trees_with_uncommitted_work(&left["session_not_known"]),
+        [(world.at("repo"), vec!["one"])],
+        "{left:#}"
+    );
+}
+
+#[test]
 fn work_from_before_the_notes_names_no_session_however_near_one_ran() {
     let world = World::new();
     sh(

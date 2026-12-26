@@ -10,9 +10,9 @@ use store::Store;
 use tracker::{ClosedIssue, LabelFilter, Outside, QueuePlace, Tracker, UnderKey, Unit, Wait};
 
 use crate::issue_titles::Titles;
-use crate::issues::{KEEP_LISTING, issue_key, issue_of_key};
+use crate::issues::{KEEP_LISTING, OfferedBy, issue_key, issue_of_key};
 use crate::labels_from::{Approvers, Labelings, LabelsFrom};
-use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WRITTEN_FIELDS, WordsFrom};
+use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WordsFrom};
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Listing, Take, TakeFailed, Took};
 
 pub const TITLE_LEFT_OUT: &str =
@@ -136,7 +136,7 @@ pub struct IssueQueue {
 enum ReadFor {
     Listing,
     Take,
-    Wish,
+    WithoutApproval,
 }
 
 impl ReadFor {
@@ -256,13 +256,15 @@ pub(crate) struct Record {
     pub(crate) trusted: bool,
 }
 
-fn parse(raw: &str, numbers: &[u64], from: WordsFrom) -> Result<Vec<Record>, TakeFailed> {
+fn parse(raw: &str, numbers: &[u64], issues: &Issues) -> Result<Vec<Record>, TakeFailed> {
     let mut data: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("GitHub dependencies: {e}"))?;
     if !data["errors"].is_null() {
         return Err(format!("GitHub dependencies: {}", data["errors"]).into());
     }
-    let judge = from.judge(&data["data"]["viewer"])?;
+    let mut judge = issues
+        .gh
+        .judge(&issues.dir, Some(issues.repo()), &data["data"]["viewer"])?;
     numbers
         .iter()
         .map(|&n| {
@@ -295,8 +297,9 @@ pub(crate) fn records(
         .split_once('/')
         .ok_or_else(|| "expected owner/repo".to_owned())?;
     let labelings = labels_from.asked_with_each_issue();
+    let written = issues.gh.words_from.written_fields();
     let fields: String = batch.iter().map(|n| format!(
-        "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {WRITTEN_FIELDS} \
+        "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {written} \
         blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}} \
         timelineItems(itemTypes:[CLOSED_EVENT],last:1){{nodes{{... on ClosedEvent{{createdAt}}}}}} {labelings}\
         closedByPullRequestsReferences(first:20){{nodes{{number state headRefName isCrossRepository repository{{nameWithOwner}}}}}}}} "
@@ -307,7 +310,10 @@ pub(crate) fn records(
     let owner = format!("owner={owner}");
     let name = format!("name={name}");
     let mut args = vec!["api", "graphql", "-f", &query, "-f", &owner, "-f", &name];
-    if !fresh && std::env::var_os(FRESH_ISSUES_ENV).is_none() {
+    if !fresh
+        && issues.gh.words_from != WordsFrom::WhoCanPush
+        && std::env::var_os(FRESH_ISSUES_ENV).is_none()
+    {
         args.extend(["--cache", "30s"]);
     }
     let raw = issues
@@ -316,7 +322,7 @@ pub(crate) fn records(
         .asking_about("issue", batch.iter().copied())
         .run(&issues.dir, &args)
         .map_err(crate::Error::from)?;
-    let read = parse(&raw, batch, issues.gh.words_from)?;
+    let read = parse(&raw, batch, issues)?;
     Titles::of(issues).share(asked_at, &read);
     Ok(read)
 }
@@ -479,11 +485,16 @@ impl IssueQueue {
         let fresh = read_for.is_fresh();
         let mut listing = IssueListing::default();
         let mut approvers = match read_for {
-            ReadFor::Wish => None,
+            ReadFor::WithoutApproval => None,
             ReadFor::Listing | ReadFor::Take => Approvers::of(issues, self.label, fresh),
         };
+        let labels_from = if read_for == ReadFor::WithoutApproval {
+            LabelsFrom::Anyone
+        } else {
+            issues.gh.labels_from
+        };
         for batch in numbers.chunks(ASKED_AT_ONCE) {
-            for record in records(issues, batch, fresh, issues.gh.labels_from)? {
+            for record in records(issues, batch, fresh, labels_from)? {
                 let Record {
                     issue,
                     closing,
@@ -506,7 +517,7 @@ impl IssueQueue {
                             }),
                     );
                 match read_for {
-                    ReadFor::Wish if !issue.is_open() => {
+                    ReadFor::WithoutApproval if !issue.is_open() => {
                         return Err(format!(
                             "#{n} is closed, so there is nothing to take: reopen it on GitHub first"
                         )
@@ -626,10 +637,20 @@ impl IssueQueue {
         n: u64,
     ) -> Result<Issue, TakeFailed> {
         let read_for = if take.is_of_a_wish()? {
-            ReadFor::Wish
+            ReadFor::WithoutApproval
         } else {
             ReadFor::Take
         };
+        self.verified(take, issues, n, read_for)
+    }
+
+    fn verified(
+        &self,
+        take: &mut Take<'_>,
+        issues: &Issues,
+        n: u64,
+        read_for: ReadFor,
+    ) -> Result<Issue, TakeFailed> {
         let listing = self.read(issues, &[n], read_for)?;
         Tracker::new(take.store).end_kept_priorities(&listing.closed_before, take.now)?;
         waits_on_nothing_else(listing, n)
@@ -642,6 +663,11 @@ impl IssueQueue {
             let Some(at) = issue_of_key(key).filter(|at| at.repo == repo) else {
                 return Ok(Took::Nothing(Wait::Empty));
             };
+            if issues.as_reader(take)? {
+                let issue = self.verified(take, &issues, at.number, ReadFor::WithoutApproval)?;
+                let candidate = issues.outside(&issue, self.kind);
+                return issues.take_first_checked(take, [candidate], OfferedBy::Reader);
+            }
             let asked = [self.verify_to_take(take, &issues, at.number)?];
             let mut under_other_labels = 0;
             let took = self.take_among(take, &issues, &asked, &mut under_other_labels)?;
@@ -723,7 +749,7 @@ impl IssueQueue {
     ) -> Result<Took, TakeFailed> {
         let (offered, refused) = self.offered(take, issues, candidates)?;
         *under_other_labels += refused;
-        issues.take_first_checked(take, offered, Some(self))
+        issues.take_first_checked(take, offered, OfferedBy::Queue(self))
     }
 
     fn offered(

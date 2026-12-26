@@ -10,7 +10,9 @@ use crate::ending::EndedBy;
 use crate::fork::Head;
 use crate::git::{AUTHOR, Git};
 use crate::pull_request::{LISTED_FOR_A_BRANCH, Listed, is_ancestor, open_for};
-use crate::remarks_heard::{forget_remarks_heard_or_warn, written_by_wf};
+use crate::remarks_heard::{
+    forget_remarks_heard_or_warn, refspecs_to_forget_remarks, written_by_wf,
+};
 use crate::words::{Account, BOT_SUFFIX};
 use crate::{AccountRole, Error, Gh, May, Repo, Roles};
 
@@ -592,6 +594,42 @@ pub struct Looked {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosingChecks {
+    number: u64,
+    state: String,
+    created_at: Timestamp,
+    status_check_rollup: Option<Vec<crate::pull_request::CheckState>>,
+}
+
+impl ClosingChecks {
+    fn checks(&self) -> &'static str {
+        use crate::pull_request::{Standing, every_check_passed};
+
+        let checks = self.status_check_rollup.as_deref().unwrap_or_default();
+        let standings: Vec<_> = crate::latest_checks::latest_of(checks)
+            .iter()
+            .map(|check| check.standing())
+            .collect();
+        if every_check_passed(&standings) {
+            "checks passed"
+        } else if standings.contains(&Standing::Failed) {
+            "checks failed"
+        } else if standings.contains(&Standing::Cancelled) {
+            "checks cancelled"
+        } else if standings.contains(&Standing::NeedsApproval) {
+            "checks need approval"
+        } else if standings.contains(&Standing::Pending) {
+            "checks pending"
+        } else if standings.is_empty() {
+            "no checks reported"
+        } else {
+            "checks skipped"
+        }
+    }
+}
+
+#[derive(Deserialize)]
 struct ClosingRef {
     url: String,
 }
@@ -677,7 +715,7 @@ impl Site<'_> {
         format!("refs/remotes/{}/{branch}", self.pushes_to())
     }
 
-    pub(crate) fn look(&self, repo: &str, number: u64) -> Result<Looked, Error> {
+    fn closing_refs(&self, repo: &str, number: u64) -> Result<ClosingRefs, Error> {
         let shown_number = number.to_string();
         let asked = format!("issue view {number} --json state,closedByPullRequestsReferences");
         let shown = self.gh.run(
@@ -692,8 +730,48 @@ impl Site<'_> {
                 "state,closedByPullRequestsReferences",
             ],
         )?;
-        let refs: ClosingRefs = serde_json::from_str(&shown)
-            .map_err(|error| gh_answer(&asked, "issue references omitted", error))?;
+        serde_json::from_str(&shown)
+            .map_err(|error| gh_answer(&asked, "issue references omitted", error))
+    }
+
+    pub(crate) fn closing_notice(
+        &self,
+        repo: &str,
+        number: u64,
+    ) -> Result<String, crate::TakeFailed> {
+        let refs = self.closing_refs(repo, number)?;
+        if refs.state.eq_ignore_ascii_case("CLOSED") {
+            return Err(format!(
+                "{repo}#{number} is closed. Reopen it on GitHub before taking it."
+            )
+            .into());
+        }
+        let mut notice = String::new();
+        for closing in refs.closed_by_pull_requests_references {
+            if !is_in(&closing.url, repo) {
+                continue;
+            }
+            let fields = "number,state,createdAt,statusCheckRollup";
+            let shown = self
+                .gh
+                .run(self.dir(), &["pr", "view", &closing.url, "--json", fields])
+                .map_err(Error::from)?;
+            let pull: ClosingChecks = serde_json::from_str(&shown)
+                .map_err(|error| gh_answer("pr view", "pull request omitted", error))?;
+            if pull.state.eq_ignore_ascii_case("OPEN") {
+                let age = age_in_words(self.now.duration_since(pull.created_at));
+                notice.push_str(&format!(
+                    "Open pull request #{} would close {repo}#{number} (opened {age} ago, {}).\n",
+                    pull.number,
+                    pull.checks()
+                ));
+            }
+        }
+        Ok(notice)
+    }
+
+    pub(crate) fn look(&self, repo: &str, number: u64) -> Result<Looked, Error> {
+        let refs = self.closing_refs(repo, number)?;
         let mut looked = Looked {
             closed: refs.state.eq_ignore_ascii_case("CLOSED"),
             closing: Vec::new(),
@@ -1010,11 +1088,39 @@ impl Site<'_> {
         Ok(false)
     }
 
-    pub(crate) fn push(
+    pub(crate) fn push_claim(
         &self,
         claim: &str,
         branch: &str,
         lease_on: Option<&str>,
+        refused: &mut String,
+    ) -> Result<bool, Error> {
+        let deletions = refspecs_to_forget_remarks(&self.git, self.repo, branch)?;
+        self.push_with(claim, branch, lease_on, &deletions, refused)
+    }
+
+    pub(crate) fn restore_tip(
+        &self,
+        branch: &str,
+        claim: &str,
+        previous: Option<&str>,
+        refused: &mut String,
+    ) -> Result<bool, Error> {
+        self.push_with(
+            previous.unwrap_or_default(),
+            branch,
+            Some(claim),
+            &[],
+            refused,
+        )
+    }
+
+    fn push_with(
+        &self,
+        claim: &str,
+        branch: &str,
+        lease_on: Option<&str>,
+        deletions: &[String],
         refused: &mut String,
     ) -> Result<bool, Error> {
         let lease = format!(
@@ -1022,7 +1128,12 @@ impl Site<'_> {
             lease_on.unwrap_or_default()
         );
         let refspec = format!("{claim}:refs/heads/{branch}");
-        let args = ["push", "-q", &lease, self.pushes_to(), &refspec];
+        let mut args = vec!["push", "-q", &lease];
+        if !deletions.is_empty() {
+            args.push("--atomic");
+        }
+        args.extend([self.pushes_to(), refspec.as_str()]);
+        args.extend(deletions.iter().map(String::as_str));
         let ran = self.git.ran(self.dir(), &args)?;
         if ran.code != Some(0) {
             tracing::info!(
@@ -1054,7 +1165,7 @@ impl Site<'_> {
         let mut refused = String::new();
         for _ in 0..FENCE_ROUNDS {
             let Some(tip) = self.remote_tip(branch)? else {
-                if self.push(&fence.claim, branch, None, &mut refused)? {
+                if self.push_claim(&fence.claim, branch, None, &mut refused)? {
                     self.fetch_tip(branch)?;
                     return Ok(Hold::Held);
                 }
@@ -1068,7 +1179,7 @@ impl Site<'_> {
                 return Ok(Hold::Held);
             }
             if is_ancestor(&self.git, self.dir(), &tip, &fence.claim)? {
-                if self.push(&fence.claim, branch, Some(&tip), &mut refused)? {
+                if self.push_claim(&fence.claim, branch, Some(&tip), &mut refused)? {
                     self.fetch_tip(branch)?;
                     tracing::info!(
                         name: "fence.extended",
@@ -1111,7 +1222,7 @@ impl Site<'_> {
                 );
                 fence.claim = redated;
             }
-            if self.push(&fence.claim, branch, Some(&tip), &mut refused)? {
+            if self.push_claim(&fence.claim, branch, Some(&tip), &mut refused)? {
                 self.fetch_tip(branch)?;
                 tracing::info!(
                     name: "fence.taken_over",

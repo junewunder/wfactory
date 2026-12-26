@@ -269,6 +269,29 @@ impl World {
 }
 
 #[test]
+fn a_factory_reading_changes_finds_how_to_extend_and_schedule_facts_week() {
+    let changes = World::new().prints(&["changes", "--after", "270", "--json"]);
+    let changes: Value = serde_json::from_str(&changes).unwrap();
+    let note = changes["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["changed"].as_str().unwrap().contains("facts week"))
+        .expect("add a change note after 270 announcing facts week");
+    for name in [
+        "Keeping::WEEK",
+        "facts::Section",
+        "Factory::every",
+        "facts::week_page",
+    ] {
+        assert!(
+            note["to_do"].as_str().unwrap().contains(name),
+            "explain how to use {name} in the facts week change note"
+        );
+    }
+}
+
+#[test]
 fn a_week_like_the_others_says_nothing_unusual_and_gives_the_main_numbers_in_two_lines() {
     let world = World::with_four_usual_weeks();
     world.had("usual", 0, LIKE_THE_OTHERS - 1, USUAL);

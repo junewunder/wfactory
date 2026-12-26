@@ -194,19 +194,29 @@ fn refs_on_the_remote(git: &Git, repo: &Repo, under: &str) -> Result<Vec<String>
     let listed = git.run(&repo.root, &["ls-remote", &repo.remote, &pattern])?;
     Ok(listed
         .lines()
-        .filter_map(|line| Some(line.split_once('\t')?.1.to_owned()))
+        .filter_map(|line| Some(line.split_once('\t')?.1))
+        .filter(|name| name.starts_with(under))
+        .map(str::to_owned)
         .collect())
 }
 
-pub(crate) fn forget_remarks_heard(git: &Git, repo: &Repo, branch: &str) -> Result<(), ToolError> {
+pub(crate) fn refspecs_to_forget_remarks(
+    git: &Git,
+    repo: &Repo,
+    branch: &str,
+) -> Result<Vec<String>, ToolError> {
     if repo.fork.is_some() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let names = refs_on_the_remote(git, repo, &refs_of(branch))?;
-    if names.is_empty() {
+    Ok(names.iter().map(|name| format!(":{name}")).collect())
+}
+
+pub(crate) fn forget_remarks_heard(git: &Git, repo: &Repo, branch: &str) -> Result<(), ToolError> {
+    let refspecs = refspecs_to_forget_remarks(git, repo, branch)?;
+    if refspecs.is_empty() {
         return Ok(());
     }
-    let refspecs: Vec<String> = names.iter().map(|name| format!(":{name}")).collect();
     let mut args = vec!["push", "-q", &repo.remote];
     args.extend(refspecs.iter().map(String::as_str));
     git.run(&repo.root, &args).map(|_| ())

@@ -168,13 +168,15 @@ impl Factory {
             }),
             FactoryCommand::Mcp(args) if args.install => {
                 crate::run(&cli.global, "mcp", |state_dir, clock, out| {
+                    crate::state_location::warn(state_dir);
                     self.write_mcp_json(&args.apps, state_dir, clock(), out)
                 })
             }
             FactoryCommand::Mcp(args) => crate::run(&cli.global, "mcp", |state_dir, _, _| {
                 self.mcp(args, state_dir)
             }),
-            FactoryCommand::Install => crate::run(&cli.global, "install", |_, _, out| {
+            FactoryCommand::Install => crate::run(&cli.global, "install", |state_dir, _, out| {
+                crate::state_location::warn(state_dir);
                 self.install_on_path(out)
             }),
             FactoryCommand::Describe { group } => Output::of(cli.global.json)

@@ -4,7 +4,13 @@ use crate::shell;
 
 const FILE: &str = "GITHUB_ENV";
 const PRINT: &[&str] = &["echo", "printf"];
-const BEFORE_A_COMMAND: &[&str] = &["{", "then", "do", "else"];
+const BEFORE_A_COMMAND: &[&str] = &[
+    "{", "then", "do", "else", "if", "elif", "while", "until", "!",
+];
+const PRINTS_NOTHING: &[&str] = &[
+    "[", "[[", "test", "cd", "set", "export", "local", "true", ":", "mkdir", "exit", "for", "fi",
+    "done",
+];
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Carried {
@@ -29,15 +35,57 @@ fn printed(words: &[String]) -> Option<&[String]> {
     PRINT.contains(&program.as_str()).then_some(&given[flags..])
 }
 
-fn names_printed(given: &[String]) -> Vec<String> {
-    let Some(text) = given.first() else {
-        return Vec::new();
-    };
-    text.replace("\\n", "\n")
-        .lines()
-        .filter_map(name_set_by)
-        .map(str::to_owned)
-        .collect()
+fn goes_elsewhere(word: &str) -> bool {
+    [">", "1>", "&>"].iter().any(|to| word.starts_with(to))
+}
+
+fn prints_nothing(words: &[String]) -> bool {
+    PRINTS_NOTHING.contains(&words[0].as_str())
+        || words
+            .iter()
+            .all(|word| name_set_by(&word.replacen("+=", "=", 1)).is_some())
+}
+
+#[derive(Debug, Default, Clone)]
+struct Output {
+    names: Vec<String>,
+    has_unread_lines: bool,
+    value_ends_at: Option<String>,
+}
+
+impl Output {
+    fn of_a_print(given: &[String]) -> Self {
+        let mut output = Self::default();
+        output.takes_a_print(given);
+        output
+    }
+
+    fn takes_a_print(&mut self, given: &[String]) {
+        let text = given.first().map_or("", String::as_str);
+        for line in text.replace("\\n", "\n").lines() {
+            self.takes_a_line(line);
+        }
+    }
+
+    fn takes_a_line(&mut self, line: &str) {
+        if let Some(end) = &self.value_ends_at {
+            if line == end {
+                self.value_ends_at = None;
+            }
+        } else if let Some(name) = name_set_by(line) {
+            self.value_ends_at = line[name.len()..].strip_prefix("<<").map(str::to_owned);
+            self.names.push(name.to_owned());
+        } else {
+            self.has_unread_lines |= !line.is_empty();
+        }
+    }
+
+    fn takes_a_group(&mut self, group: Self) {
+        if self.value_ends_at.is_none() {
+            self.names.extend(group.names);
+            self.has_unread_lines |= group.has_unread_lines;
+        }
+    }
 }
 
 fn delimiter(words: &[String]) -> Option<String> {
@@ -60,51 +108,72 @@ impl Carried {
         self.has_unread_names |= command.contains(FILE);
     }
 
+    fn add_output(&mut self, output: Output) {
+        self.has_unread_names |= output.has_unread_lines;
+        self.add(output.names);
+    }
+
     pub fn add_written_by(&mut self, command: &str) {
-        let mut ran = shell::commands(command, None).into_iter();
-        let mut in_the_group = Vec::new();
-        let mut last = Vec::new();
-        let mut was_just_printed = false;
-        while let Some(shell::Ran { words, .. }) = ran.next() {
-            if words[0] == "{" {
-                in_the_group.clear();
+        for within in shell::substituted(command) {
+            if within.contains(FILE) {
+                self.add_written_by(&within);
             }
+        }
+        let mut ran = shell::commands(&shell::subshells_as_groups(command), None).into_iter();
+        let mut groups: Vec<Output> = Vec::new();
+        let mut last = None;
+        while let Some(shell::Ran { words, .. }) = ran.next() {
+            let piped = last.take();
             let before = words
                 .iter()
                 .take_while(|word| BEFORE_A_COMMAND.contains(&word.as_str()))
                 .count();
-            let words = &words[before..];
+            let (before, words) = words.split_at(before);
+            groups.extend(
+                before
+                    .iter()
+                    .filter(|word| *word == "{")
+                    .map(|_| Output::default()),
+            );
             let Some(program) = words.first() else {
                 continue;
             };
             let given = printed(words);
             let writes_to_it = words.iter().any(|word| word.contains(FILE));
+            let mut output = if program == "}" {
+                let mut group = groups.pop().unwrap_or_default();
+                group.has_unread_lines |= group.value_ends_at.take().is_some();
+                Some(group)
+            } else {
+                given.map(Output::of_a_print)
+            };
             if writes_to_it {
-                let names = if let Some(given) = given {
-                    names_printed(given)
-                } else if program == "}" {
-                    std::mem::take(&mut in_the_group)
-                } else if program.starts_with('>') || (program == "tee" && was_just_printed) {
-                    std::mem::take(&mut last)
-                } else if let Some(end) = delimiter(words).filter(|_| program == "cat") {
+                if let Some(end) = delimiter(words).filter(|_| program == "cat") {
+                    let mut text = Output::default();
                     ran.by_ref()
                         .take_while(|line| line.words != [end.as_str()])
-                        .filter_map(|line| name_set_by(&line.words[0]).map(str::to_owned))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                self.add(names);
-            } else if let Some(given) = given {
-                let goes_elsewhere = given.iter().skip(1).any(|word| word.contains('>'));
-                last = if goes_elsewhere {
-                    Vec::new()
-                } else {
-                    names_printed(given)
-                };
-                in_the_group.extend(last.iter().cloned());
+                        .for_each(|line| text.takes_a_line(&line.words[0]));
+                    output = Some(text);
+                } else if program == "tee" {
+                    output = piped;
+                }
+                self.add_output(output.unwrap_or_default());
+                continue;
             }
-            was_just_printed = given.is_some();
+            if words.iter().skip(1).any(|word| goes_elsewhere(word)) {
+                continue;
+            }
+            if let Some(group) = groups.last_mut() {
+                match (&output, given) {
+                    (_, Some(given)) => group.takes_a_print(given),
+                    (Some(inner), None) => group.takes_a_group(inner.clone()),
+                    (None, None) => {
+                        group.has_unread_lines |=
+                            group.value_ends_at.is_none() && !prints_nothing(words);
+                    }
+                }
+            }
+            last = output;
         }
     }
 }
@@ -115,7 +184,7 @@ mod tests {
 
     #[test]
     fn the_names_a_command_sets_for_later_steps_are_read_or_said_to_be_unread() {
-        let table: [(&str, &[&str], bool); 17] = [
+        let table: [(&str, &[&str], bool); 45] = [
             ("echo \"A=$(./a.sh)\" >> \"$GITHUB_ENV\"", &["A"], false),
             ("echo A=$(a | b) >> $GITHUB_ENV", &["A"], false),
             ("echo A=1>>${GITHUB_ENV}", &["A"], false),
@@ -152,6 +221,90 @@ mod tests {
                 true,
             ),
             ("A=1 make # not in $GITHUB_ENV", &[], false),
+            ("(echo A=1; echo B=2) >> $GITHUB_ENV", &["A", "B"], false),
+            ("(cd a; echo A=1; ./b.sh) >> $GITHUB_ENV", &["A"], true),
+            (
+                "(echo A=1; echo B=2) | tee -a $GITHUB_ENV",
+                &["A", "B"],
+                false,
+            ),
+            (
+                "(echo A=1; echo B=2) 2>&1 >> $GITHUB_ENV",
+                &["A", "B"],
+                false,
+            ),
+            ("echo A=1; (echo B=2) >> $GITHUB_ENV", &["B"], false),
+            (
+                "( (echo A=1); echo \")\"; echo B=2 ) >> $GITHUB_ENV",
+                &["A", "B"],
+                true,
+            ),
+            ("{ echo A=1; ./b.sh; } >> $GITHUB_ENV", &["A"], true),
+            ("{ echo A=1; ./b.sh; } | tee -a $GITHUB_ENV", &["A"], true),
+            ("{ echo A=1; ./b.sh > c; } >> $GITHUB_ENV", &["A"], false),
+            ("{ echo A=1; ./b.sh 2> c; } >> $GITHUB_ENV", &["A"], true),
+            (
+                "{ echo A=1 2> c; echo B=2 >&2; } >> $GITHUB_ENV",
+                &["A"],
+                false,
+            ),
+            ("{ echo A=1; echo \"$rest\"; } >> $GITHUB_ENV", &["A"], true),
+            (
+                "{ echo A=1; { ./b.sh; }; echo B=2; } >> $GITHUB_ENV",
+                &["A", "B"],
+                true,
+            ),
+            (
+                "{ echo A=1; { ./b.sh; } > c; echo B=2; } >> $GITHUB_ENV",
+                &["A", "B"],
+                false,
+            ),
+            (
+                "{ echo A=1; (./b.sh) > c; echo B=2; } >> $GITHUB_ENV",
+                &["A", "B"],
+                false,
+            ),
+            (
+                "{ v=1; v+=2; a=(x y); if [ $v ]; then echo A=$v; fi; } >> $GITHUB_ENV",
+                &["A"],
+                false,
+            ),
+            (
+                "{ if ./b.sh; then echo A=1; fi; } >> $GITHUB_ENV",
+                &["A"],
+                true,
+            ),
+            ("{ echo 'A<<END'; cat a; } >> $GITHUB_ENV", &["A"], true),
+            (
+                "{ echo 'A<<END'; echo B=1; echo END; } >> $GITHUB_ENV",
+                &["A"],
+                false,
+            ),
+            (
+                "printf 'A=1\\n%s\\n' \"$rest\" >> $GITHUB_ENV",
+                &["A"],
+                true,
+            ),
+            (
+                "printf 'A<<E\\n%s\\nE\\n' \"$a\" >> $GITHUB_ENV",
+                &["A"],
+                false,
+            ),
+            ("cat <<EOF >> $GITHUB_ENV\nA=1\n$rest\nEOF", &["A"], true),
+            ("v=$(echo A=1 >> $GITHUB_ENV)", &["A"], false),
+            ("echo A=$(a \")\" | b)$(c) >> $GITHUB_ENV", &["A"], false),
+            ("f () { ./b.sh; }; echo A=1 >> $GITHUB_ENV", &["A"], false),
+            ("if ($x) { echo \"A=1\" >> $env:GITHUB_ENV }", &["A"], false),
+            (
+                "if \"%X%\"==\"a\" (\n  echo A=1>> %GITHUB_ENV%\n) else (\n  echo B=2>> %GITHUB_ENV%\n)",
+                &["A", "B"],
+                false,
+            ),
+            (
+                "# don't (\necho A=1 >> $GITHUB_ENV # (it's here)",
+                &["A"],
+                false,
+            ),
             ("", &[], false),
         ];
         for (command, names, has_unread_names) in table {

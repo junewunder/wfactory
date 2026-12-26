@@ -6,7 +6,9 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::job::State;
-use os::{EarlierPeak, HeldFor, JobName, Memory, Os, Promised, Sandbox, Ticket, WithFiles};
+use os::{
+    EarlierPeak, HeldFor, JobName, Memory, MemoryPressure, Os, Promised, Sandbox, Ticket, WithFiles,
+};
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::hold::SlotHold;
@@ -673,6 +675,8 @@ pub struct Room {
     pub disk: crate::DiskSpace,
     pub available: Memory,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_pressure: Option<MemoryPressure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_limit: Option<u64>,
     pub reserve: u64,
     pub promised: Vec<Promise>,
@@ -773,9 +777,14 @@ impl Room {
         !self.refuses(Some(incoming), &[])
     }
 
-    pub(crate) fn has_memory_for(&self, incoming: &Expected) -> bool {
-        self.left_with(incoming.margin)
+    pub(crate) fn has_bytes_for(&self, incoming: &Expected, reserve: u64) -> bool {
+        self.left_keeping(reserve, incoming.margin)
             .is_some_and(|left| left >= incoming.size)
+    }
+
+    pub(crate) fn admits_memory(&self, incoming: &Expected, reserve: u64) -> bool {
+        !self.memory_pressure.is_some_and(MemoryPressure::is_high)
+            && self.has_bytes_for(incoming, reserve)
     }
 
     pub fn slot(&self, name: &str) -> Slot {
@@ -802,7 +811,7 @@ impl Room {
     pub fn refuses(&self, incoming: Option<&Expected>, slots: &[String]) -> bool {
         self.disk.refuses()
             || self.unseen.is_some()
-            || incoming.is_some_and(|incoming| !self.has_memory_for(incoming))
+            || incoming.is_some_and(|incoming| !self.admits_memory(incoming, self.reserve))
             || !self.full_slots(slots).is_empty()
     }
 }
@@ -818,11 +827,16 @@ pub struct NoRoom {
 }
 
 impl NoRoom {
-    pub(crate) fn lacks_memory(&self) -> Option<&Expected> {
+    pub(crate) fn high_memory_pressure(&self) -> Option<MemoryPressure> {
+        self.needed?;
+        self.room.memory_pressure.filter(|level| level.is_high())
+    }
+
+    pub(crate) fn lacks_bytes(&self) -> Option<&Expected> {
         self.expected
             .as_ref()
             .filter(|_| self.needed.is_some() && self.lock_busy.is_none())
-            .filter(|expected| !self.room.has_memory_for(expected))
+            .filter(|expected| !self.room.has_bytes_for(expected, self.room.reserve))
     }
 
     pub(crate) fn waits_behind_memory_held_for_a_check(&self) -> bool {
@@ -863,8 +877,11 @@ impl Display for NoRoom {
         if room.disk.refuses() {
             reasons.push(room.disk.to_string());
         }
+        if let Some(pressure) = self.high_memory_pressure() {
+            reasons.push(format!("memory pressure is at {pressure} level"));
+        }
         if room.unseen.is_none()
-            && let Some(expected) = self.lacks_memory()
+            && let Some(expected) = self.lacks_bytes()
         {
             let available = match &room.available {
                 Memory::Known { bytes } => bytes_in_words(*bytes),

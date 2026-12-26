@@ -539,7 +539,10 @@ impl KeyedPlace {
         }
         let shown = seen.to_string_lossy().into_owned();
         let env = [("GIT_INDEX_FILE", shown.as_str())];
-        git.bytes(work_tree, &["add", "-A"], &env, None)?;
+        crate::git::stage_changes(
+            |args| git.bytes(work_tree, args, &env, None).map(drop),
+            true,
+        )?;
         let listing = git.bytes(work_tree, &["ls-files", "-s", "-z"], &env, None)?;
         remove_file(&seen)?;
         self.selected(git, work_tree, entries(&listing, 1), keyed)

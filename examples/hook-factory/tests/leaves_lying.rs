@@ -234,6 +234,19 @@ fn what_others_did_or_was_there_before_or_is_ignored_brings_nothing() {
 }
 
 #[test]
+fn a_possible_partial_commit_is_not_enough_to_hold_a_session_at_stop() {
+    let world = World::new();
+    world.starts(ONE);
+    world.runs(ONE, "repo", "echo mine >> one");
+    a_second_later();
+    world.by_hand(
+        "repo",
+        "echo hand >> one; git commit -qam both; echo later >> one",
+    );
+    world.stops_unheld(ONE);
+}
+
+#[test]
 fn a_file_someone_changes_while_a_command_of_the_session_runs_on_is_not_called_its_own() {
     let world = World::new();
     let left_running = json!({"backgroundTaskId": "b1"});
