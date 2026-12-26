@@ -1012,19 +1012,31 @@ impl Site<'_> {
         Ok(false)
     }
 
-    pub(crate) fn push(
+    pub(crate) fn push_claim(
         &self,
         claim: &str,
         branch: &str,
         lease_on: Option<&str>,
         refused: &mut String,
     ) -> Result<bool, Error> {
-        self.push_with(claim, branch, lease_on, &[], refused)
+        let deletions = refspecs_to_forget_remarks(&self.git, self.repo, branch)?;
+        self.push_with(claim, branch, lease_on, &deletions, refused)
     }
 
-    fn push_over(&self, fence: &Fence, tip: &str, refused: &mut String) -> Result<bool, Error> {
-        let deletions = refspecs_to_forget_remarks(&self.git, self.repo, &fence.branch)?;
-        self.push_with(&fence.claim, &fence.branch, Some(tip), &deletions, refused)
+    pub(crate) fn restore_tip(
+        &self,
+        branch: &str,
+        claim: &str,
+        previous: Option<&str>,
+        refused: &mut String,
+    ) -> Result<bool, Error> {
+        self.push_with(
+            previous.unwrap_or_default(),
+            branch,
+            Some(claim),
+            &[],
+            refused,
+        )
     }
 
     fn push_with(
@@ -1077,7 +1089,7 @@ impl Site<'_> {
         let mut refused = String::new();
         for _ in 0..FENCE_ROUNDS {
             let Some(tip) = self.remote_tip(branch)? else {
-                if self.push(&fence.claim, branch, None, &mut refused)? {
+                if self.push_claim(&fence.claim, branch, None, &mut refused)? {
                     self.fetch_tip(branch)?;
                     return Ok(Hold::Held);
                 }
@@ -1091,7 +1103,7 @@ impl Site<'_> {
                 return Ok(Hold::Held);
             }
             if is_ancestor(&self.git, self.dir(), &tip, &fence.claim)? {
-                if self.push_over(fence, &tip, &mut refused)? {
+                if self.push_claim(&fence.claim, branch, Some(&tip), &mut refused)? {
                     self.fetch_tip(branch)?;
                     tracing::info!(
                         name: "fence.extended",
@@ -1134,7 +1146,7 @@ impl Site<'_> {
                 );
                 fence.claim = redated;
             }
-            if self.push_over(fence, &tip, &mut refused)? {
+            if self.push_claim(&fence.claim, branch, Some(&tip), &mut refused)? {
                 self.fetch_tip(branch)?;
                 tracing::info!(
                     name: "fence.taken_over",

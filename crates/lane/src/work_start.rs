@@ -411,7 +411,7 @@ impl Start<'_> {
             let branch = &self.subject.branch;
             match self
                 .site
-                .push(&claim, branch, lapsed.as_deref(), &mut refused)
+                .push_claim(&claim, branch, lapsed.as_deref(), &mut refused)
             {
                 Ok(true) => {
                     let mut placed = None;
@@ -838,12 +838,8 @@ impl Start<'_> {
     ) -> Result<(), StartRefused> {
         let (root, branch, local) = (self.root(), &self.subject.branch, self.local());
         let mut refused = String::new();
-        if !self.site.push(
-            lapsed.unwrap_or_default(),
-            branch,
-            Some(claim),
-            &mut refused,
-        )? && self.site.remote_tip_fetched(branch)?.as_deref() == Some(claim)
+        if !self.site.restore_tip(branch, claim, lapsed, &mut refused)?
+            && self.site.remote_tip_fetched(branch)?.as_deref() == Some(claim)
         {
             return Err(Error::FenceKeptMoving {
                 branch: branch.clone(),
