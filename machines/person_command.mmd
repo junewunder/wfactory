@@ -1,0 +1,12 @@
+stateDiagram-v2
+    [*] --> asked
+    asked --> running: say_yes
+    asked --> declined: say_no
+    asked --> withdrawn: withdraw
+    asked --> expired: nobody_answered
+    running --> ended: exit
+    running --> ended: end_without_result
+    ended --> [*]
+    declined --> [*]
+    withdrawn --> [*]
+    expired --> [*]
