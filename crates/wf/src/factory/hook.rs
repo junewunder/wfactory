@@ -52,6 +52,7 @@ const OPENED_SESSION: &str = "opened_session";
 const TOGETHER_WORTH_LOGGING: Duration = Duration::from_millis(100);
 const AROUND_THE_HANDLERS: Duration = Duration::from_secs(2);
 const ENDING_DESCENDANTS: Duration = Duration::from_millis(250);
+const LOGGING_ONCE_NOTHING_HOLDS_IT: Duration = Duration::from_secs(1);
 
 impl Factory {
     pub fn on_hook(self, name: &str, handler: Handler) -> Factory {
@@ -720,6 +721,9 @@ fn end_after(limit: Duration, reply: Arc<Reply>) -> anyhow::Result<()> {
         .name(String::from("hook limit"))
         .spawn(move || {
             std::thread::sleep(limit);
+            reply.give_once(&[]);
+            os::start_nothing_more_and_end_descendants(ENDING_DESCENDANTS);
+            std::thread::sleep(LOGGING_ONCE_NOTHING_HOLDS_IT);
             end_with_all_it_started(&reply)
         })
         .context("cannot start the thread that ends the hook at its limit")?;
