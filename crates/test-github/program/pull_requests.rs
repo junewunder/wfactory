@@ -115,6 +115,7 @@ pub fn create(github: &GitHub, words: &Words) -> Answer {
 }
 
 pub fn edit(github: &GitHub, words: &Words) -> Answer {
+    github.refuses_as_told_in("refuse_edit")?;
     let body = words.flag("--body")?.unwrap_or_default();
     let body = body.trim_end_matches('\n');
     if body.is_empty() {

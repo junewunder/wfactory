@@ -621,6 +621,9 @@ fn settle_after_stopping(
             "landing.work_tree_kept"
         ),
     }
+    if let Ok(Some(unit)) = &settled.wrote {
+        crate::claim_part::tell_if_stuck(setup, unit);
+    }
     tracing::info!(
         name: "landing.ended",
         unit = unit.0,
