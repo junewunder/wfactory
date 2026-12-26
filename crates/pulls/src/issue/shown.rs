@@ -16,6 +16,8 @@ const MOST_OF_THE_PARENT: usize = 4 * 1024;
 const LEAST_OF_A_TEXT: usize = 256;
 const ESCAPED: usize = 10;
 const OPEN: &str = "open";
+const TITLES_AND_LABELS: &str =
+    "the titles and labels, one to a line, each after the number it belongs to";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Linked {
@@ -80,18 +82,15 @@ impl Linked {
     }
 
     fn human(&self) -> String {
-        let title = self.title.as_ref().map(|title| format!(" ({title})"));
-        format!(
-            "{} {}{} {}",
-            self.state,
-            self.name,
-            title.unwrap_or_default(),
-            self.url
-        )
+        format!("{} {} {}", self.state, self.name, self.url)
     }
 }
 
 impl Links {
+    fn shown(&self) -> &[Linked] {
+        &self.listed[..self.listed.len().min(MOST_LISTED)]
+    }
+
     fn open(&self) -> Vec<&str> {
         let open = self.listed.iter().filter(|linked| linked.is_open());
         open.map(|linked| linked.name.as_str()).collect()
@@ -107,8 +106,11 @@ impl Links {
             };
         }
         let mut lines = vec![format!("{what}{missing}:")];
-        let shown = self.listed.iter().take(MOST_LISTED);
-        lines.extend(shown.map(|linked| format!("- {}", linked.human())));
+        lines.extend(
+            self.shown()
+                .iter()
+                .map(|linked| format!("- {}", linked.human())),
+        );
         let rest = self.listed.get(MOST_LISTED..).unwrap_or_default();
         if !rest.is_empty() {
             let open = rest.iter().filter(|linked| linked.is_open()).count();
@@ -191,17 +193,18 @@ impl IssueShown {
     }
 
     fn own_words(&self) -> String {
-        let title = self.title.as_ref().map(|title| format!(" ({title})"));
         let mut lines = vec![format!(
-            "Issue #{}{}: {}. {}",
+            "Issue #{}: {}. {}",
             self.number,
-            title.unwrap_or_default(),
             self.next_step(),
             self.url
         )];
         if !self.labels.is_empty() {
-            let labels: Vec<&str> = self.labels.iter().map(String::as_str).collect();
-            lines.push(format!("Labels: {}", joined(&labels)));
+            lines.push(format!(
+                "Labels: {} in all, {} given below",
+                self.labels.len(),
+                self.shown_labels().len()
+            ));
         }
         lines.push(human(&self.assigned, "Assigned", |names| {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -236,10 +239,53 @@ impl IssueShown {
         lines.join("\n")
     }
 
-    pub fn answer(&self) -> ToolAnswer {
-        let texts = self
-            .body
+    fn shown_labels(&self) -> &[String] {
+        &self.labels[..self.labels.len().min(MOST_LISTED)]
+    }
+
+    fn titles_and_labels(&self) -> Option<Words> {
+        let its_name = format!("#{}", self.number);
+        let mut titles: Vec<(&str, &str)> = Vec::new();
+        titles.extend(self.title.as_deref().map(|title| (&*its_name, title)));
+        let parent = match &self.parent {
+            Known::Read(parent) => parent.as_slice(),
+            Known::NotRead(_) => &[],
+        };
+        let lists = [
+            &self.blocked_by,
+            &self.pull_requests,
+            &self.sub_issues,
+            &self.blocking,
+        ];
+        let listed = lists.into_iter().flat_map(|links| match links {
+            Known::Read(links) => links.shown(),
+            Known::NotRead(_) => &[],
+        });
+        for linked in parent.iter().chain(listed) {
+            if let Some(title) = &linked.title
+                && !titles.iter().any(|(name, _)| *name == linked.name)
+            {
+                titles.push((&linked.name, title));
+            }
+        }
+        let labels = self.shown_labels().iter();
+        let lines: Vec<String> = titles
             .iter()
+            .map(|(name, title)| format!("title of {name}: {title}"))
+            .chain(labels.map(|label| format!("label of {its_name}: {label}")))
+            .collect();
+        (!lines.is_empty()).then(|| Words {
+            source: String::from(TITLES_AND_LABELS),
+            text: lines.join("\n"),
+            left_out_bytes: 0,
+        })
+    }
+
+    pub fn answer(&self) -> ToolAnswer {
+        let titles_and_labels = self.titles_and_labels();
+        let texts = titles_and_labels
+            .iter()
+            .chain(&self.body)
             .chain(&self.parents_text)
             .chain(&self.comments.shown);
         texts.fold(ToolAnswer::from(self.own_words()), |answer, words| {
@@ -351,10 +397,14 @@ impl Room {
             }
         };
         words.text = words.text.trim_end().to_owned();
+        self.uses(&words);
+        words
+    }
+
+    fn uses(&mut self, words: &Words) {
         self.0 = self
             .0
             .saturating_sub(ROOM_FOR_A_FRAME + words.source.len() + takes(&words.text));
-        words
     }
 }
 
@@ -548,6 +598,9 @@ impl IssueShown {
         };
         let own = shown.own_words().len() + ROOM_FOR_ITS_OWN_WORDS;
         let mut room = Room(ANSWER_LIMIT_BYTES.saturating_sub(own));
+        if let Some(words) = shown.titles_and_labels() {
+            room.uses(&words);
+        }
         if before.is_none() {
             let for_comments = match older.is_empty() {
                 true => 0,
