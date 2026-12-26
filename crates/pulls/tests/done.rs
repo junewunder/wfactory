@@ -369,6 +369,95 @@ fn the_tree_this_is_asked_from_stays_and_the_command_for_later_removes_it() {
 }
 
 #[test]
+fn what_the_tree_this_is_asked_from_holds_is_named_and_no_command_removes_it() {
+    let world = World::new();
+    let (tree, _) = world.merged(7, "fix-lamp", &[]);
+    let says = |held: &str| {
+        let done = world
+            .from(&tree, |checkout| done(checkout, Some(7)))
+            .unwrap();
+        let line = kept(&done, Part::WorkTree);
+        assert!(line.what.contains("asked from inside it"), "{}", line.what);
+        assert!(line.what.contains(held), "{}", line.what);
+        assert_eq!(line.later, None);
+        assert!(tree.exists() && world.has("fix-lamp"));
+    };
+    std::fs::write(tree.join("notes"), "new").unwrap();
+    says("1 uncommitted file: notes");
+    std::fs::remove_file(tree.join("notes")).unwrap();
+    git(&tree, &["update-index", "--skip-worktree", "first"]);
+    std::fs::write(tree.join("first"), "changed").unwrap();
+    says("not to look at for changes: first");
+}
+
+#[test]
+fn a_local_branch_with_another_name_than_the_one_it_is_pushed_to_goes_too() {
+    for every in [false, true] {
+        let world = World::new();
+        let tree = world.tree("work");
+        let head = commits(&tree, "lamp");
+        git(&tree, &["push", "-q", "-u", "origin", "work:fix-lamp"]);
+        world.squashes("fix-lamp");
+        world.pull_request(7, "fix-lamp", &head, &[]);
+        let of_seven = json!({"nodes": [
+            {"number": 7, "headRefOid": head, "headRepository": {"nameWithOwner": "o/r"}},
+        ]});
+        world.answers(
+            "MergedOfBranches",
+            of_repository(json!({
+                "b0": of_seven, "b1": {"nodes": []}, "b2": {"nodes": []},
+            })),
+        );
+        let said = match every {
+            true => world.every(true).human(),
+            false => world.done(7).human(),
+        };
+        assert!(!tree.exists() && !world.has("work"), "{said}");
+        assert!(!world.hub_has("fix-lamp"), "{said}");
+        let calls = std::fs::read_to_string(world.at("calls")).unwrap();
+        assert_eq!(calls.contains("b0=fix-lamp -f b1=main -f b2=work"), every);
+    }
+}
+
+#[test]
+fn a_base_is_looked_for_where_its_remote_fetches_from_and_not_where_it_pushes_to() {
+    let world = World::new();
+    let root = world.root();
+    git(&root, &["branch", "-q", "release", "main"]);
+    git(&root, &["push", "-q", "-u", "origin", "release"]);
+    git(world.dir(), &["init", "-q", "--bare", "fork"]);
+    let fork = "https://github.com/me/r.git";
+    let instead = format!("url.{}.insteadOf", world.at("fork").display());
+    git(&root, &["config", &instead, fork]);
+    git(&root, &["config", "remote.origin.pushurl", fork]);
+    let (tree, head) = world.pushed("fix-lamp");
+    world.squashes("fix-lamp");
+    let other = world.at("other");
+    git(&other, &["push", "-q", "origin", "main:release"]);
+    let of_the_fork = json!({"nameWithOwner": "me/r", "defaultBranchRef": {"name": "main"}});
+    world.pull_request(
+        7,
+        "fix-lamp",
+        &head,
+        &[
+            ("baseRefName", json!("release")),
+            ("headRepository", of_the_fork),
+        ],
+    );
+    let done = world.done(7);
+    assert!(
+        fates(&done).contains(&(Part::Base, Fate::Did)),
+        "{}",
+        done.human()
+    );
+    assert_eq!(
+        git(&root, &["rev-parse", "release"]),
+        git(&world.hub(), &["rev-parse", "release"])
+    );
+    assert!(!tree.exists() && !has(&world.at("fork"), "fix-lamp"));
+}
+
+#[test]
 fn a_tree_a_process_works_in_stays() {
     let world = World::new();
     let (tree, _) = world.merged(7, "fix-lamp", &[]);
@@ -398,10 +487,16 @@ fn trees_and_branches_of_units_are_never_touched() {
         &world.root(),
         &["worktree", "add", "-q", "-b", "odd", shown, &head],
     );
+    git(&of_the_lane, &["push", "-q", "-u", "origin", "odd"]);
     world.pull_request(8, "odd", &head, &[]);
     let done = world.done(8);
     assert!(kept(&done, Part::WorkTree).what.contains("factory"));
-    assert!(of_the_lane.exists() && world.has("odd"));
+    assert!(kept(&done, Part::RemoteBranch).what.contains("factory"));
+    assert!(of_the_lane.exists() && world.has("odd") && world.hub_has("odd"));
+    commits(&of_the_lane, "more");
+    let done = world.done(8);
+    assert!(kept(&done, Part::RemoteBranch).what.contains("factory"));
+    assert!(world.hub_has("odd"));
     git(&world.root(), &["worktree", "remove", "--force", shown]);
     git(&world.root(), &["branch", "-D", "odd"]);
     world.answers(

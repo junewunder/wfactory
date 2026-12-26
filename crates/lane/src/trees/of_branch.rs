@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde::Serialize;
 use store::Store;
 
-use super::{Entry, LeftAlone, Look, is_gone, is_of_wf, shown};
+use super::{Entry, LeftAlone, Look, is_gone, is_of_wf, within_tree};
 use crate::Error;
 use crate::git::Git;
 use crate::ignored_files::IgnoredFiles;
@@ -31,6 +31,7 @@ pub struct BranchTree {
     pub commit: Option<String>,
     pub kept: Option<TreeKept>,
     pub ignored: Vec<String>,
+    removable: IgnoredFiles,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -38,9 +39,9 @@ pub struct BranchTree {
 pub enum TreeKept {
     OfWf,
     Main,
-    AskedFromIt,
-    InUse { why: String },
-    Locked { why: String },
+    AskedFromIt { holds: Vec<String> },
+    InUse { why: String, holds: Vec<String> },
+    Locked { why: String, holds: Vec<String> },
     Holds { what: Vec<String> },
 }
 
@@ -49,11 +50,31 @@ impl std::fmt::Display for TreeKept {
         match self {
             TreeKept::OfWf => write!(f, "it is the factory's own"),
             TreeKept::Main => write!(f, "{}", LeftAlone::Main),
-            TreeKept::AskedFromIt => write!(f, "this was asked from inside it"),
-            TreeKept::InUse { why } | TreeKept::Locked { why } => write!(f, "{why}"),
+            TreeKept::AskedFromIt { holds } => {
+                write!(f, "this was asked from inside it{}", and_it_holds(holds))
+            }
+            TreeKept::InUse { why, holds } | TreeKept::Locked { why, holds } => {
+                write!(f, "{why}{}", and_it_holds(holds))
+            }
             TreeKept::Holds { what } => write!(f, "it holds {}", what.join("; ")),
         }
     }
+}
+
+fn and_it_holds(holds: &[String]) -> String {
+    match holds.is_empty() {
+        true => String::new(),
+        false => format!(", and it holds {}", holds.join("; ")),
+    }
+}
+
+enum Now {
+    NotListed,
+    Stays(TreeKept),
+    Goes {
+        main: PathBuf,
+        ignored: IgnoredFiles,
+    },
 }
 
 impl BranchTrees<'_> {
@@ -77,37 +98,70 @@ impl BranchTrees<'_> {
     }
 
     pub fn remove(&self, branch: &str, tree: &BranchTree) -> Result<Option<TreeKept>, Error> {
-        let _held = hold_trees(self.state_dir)?;
-        let now = self.on(branch)?;
-        let Some(again) = now.trees.into_iter().find(|now| now.path == tree.path) else {
-            return Ok(None);
+        let held = hold_trees(self.state_dir)?;
+        let ignored = match self.now(branch, tree)? {
+            Now::NotListed => return Ok(None),
+            Now::Stays(kept) => return Ok(Some(kept)),
+            Now::Goes { ignored, .. } => ignored,
         };
-        if again.kept.is_some() {
-            return Ok(again.kept);
+        drop(held);
+        if let Some(why) = ignored.remove().failed {
+            return Err(Error::IgnoredFilesStay {
+                path: tree.path.clone(),
+                why,
+            });
         }
-        if again.commit != tree.commit {
-            return Ok(Some(TreeKept::InUse {
-                why: String::from("a commit was made in it just now"),
-            }));
-        }
+        let _held = hold_trees(self.state_dir)?;
+        let main = match self.now(branch, tree)? {
+            Now::NotListed => return Ok(None),
+            Now::Stays(kept) => return Ok(Some(kept)),
+            Now::Goes { main, .. } => main,
+        };
         let path = tree.path.to_string_lossy();
-        self.git().run(&now.main, &["worktree", "remove", &path])?;
+        self.git().run(&main, &["worktree", "remove", &path])?;
         tracing::info!(name: "trees.finished", tree = %path, commit = tree.commit, branch, "trees.finished");
         Ok(None)
+    }
+
+    fn now(&self, branch: &str, tree: &BranchTree) -> Result<Now, Error> {
+        let TreesOnBranch { main, trees } = self.on(branch)?;
+        let Some(again) = trees.into_iter().find(|now| now.path == tree.path) else {
+            return Ok(Now::NotListed);
+        };
+        Ok(match again.kept {
+            Some(kept) => Now::Stays(kept),
+            None if again.commit != tree.commit => Now::Stays(TreeKept::InUse {
+                why: String::from("a commit was made in it just now"),
+                holds: Vec::new(),
+            }),
+            None => Now::Goes {
+                main,
+                ignored: again.removable,
+            },
+        })
     }
 
     fn judged(&self, look: &Look, entry: &Entry) -> Result<BranchTree, Error> {
         let gone = is_gone(&entry.path);
         let mut kept = self.left_alone(look, entry, gone);
-        let mut ignored = Vec::new();
+        let mut removable = IgnoredFiles::default();
+        let git = self.git();
+        if let Some(
+            TreeKept::AskedFromIt { holds }
+            | TreeKept::InUse { holds, .. }
+            | TreeKept::Locked { holds, .. },
+        ) = &mut kept
+            && !gone
+        {
+            *holds = match look.held_by_git(&git, entry) {
+                Ok(held) => held.holds,
+                Err(error) => vec![format!("what could not be read: {error}")],
+            };
+        }
         if kept.is_none() && !gone {
-            let git = self.git();
             let held = look.held_by_git(&git, entry)?;
             if held.holds.is_empty() {
-                ignored = shown(&IgnoredFiles::of(&git, &entry.path)?, &entry.path)
-                    .into_iter()
-                    .map(|ignored| ignored.path)
-                    .collect();
+                removable = IgnoredFiles::of(&git, &entry.path)?;
             } else {
                 kept = Some(TreeKept::Holds { what: held.holds });
             }
@@ -116,13 +170,19 @@ impl BranchTrees<'_> {
             path: entry.path.clone(),
             commit: entry.head.clone(),
             kept,
-            ignored,
+            ignored: removable
+                .paths()
+                .iter()
+                .map(|path| within_tree(path, &entry.path))
+                .collect(),
+            removable,
         })
     }
 
     fn left_alone(&self, look: &Look, entry: &Entry, gone: bool) -> Option<TreeKept> {
         let in_use = |why: LeftAlone| TreeKept::InUse {
             why: why.to_string(),
+            holds: Vec::new(),
         };
         if entry.is_main {
             return Some(TreeKept::Main);
@@ -131,11 +191,12 @@ impl BranchTrees<'_> {
             return Some(TreeKept::OfWf);
         }
         if entry.path == real(self.root) {
-            return Some(TreeKept::AskedFromIt);
+            return Some(TreeKept::AskedFromIt { holds: Vec::new() });
         }
         if let Some(why) = &entry.locked {
             return Some(TreeKept::Locked {
                 why: LeftAlone::Locked(why.clone()).to_string(),
+                holds: Vec::new(),
             });
         }
         if gone {

@@ -4,14 +4,15 @@ use std::path::Path;
 use anyhow::bail;
 use lane::{BranchTree, BranchTrees, DEFAULT_GIT_LIMIT, Git, TreeKept, TreesOnBranch};
 use store::Store;
+use tracker::BRANCH_PREFIX;
 use wf::Checkout;
 
 use crate::branch::{DEFAULT_REMOTE, repository_at};
-use crate::done::OF_UNITS;
 use crate::done::asked::Merged;
 
 const GIT: Git<'static> = Git::limited_to(DEFAULT_GIT_LIMIT);
 const HEADS: &str = "refs/heads/";
+const THIS_REPOSITORY: &str = ".";
 const SHORT_COMMIT: usize = 9;
 const NAMED_AT_MOST: usize = 5;
 
@@ -35,7 +36,7 @@ pub fn quoted(word: &str) -> String {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Side {
     Fetch,
     Push,
@@ -47,10 +48,16 @@ pub struct Remote {
 }
 
 #[derive(Debug, Clone)]
+pub struct OnRemote {
+    pub remote: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct LocalBranch {
     pub name: String,
     pub tip: String,
-    pub remote: String,
+    pub on_remotes: Vec<OnRemote>,
     pub number: Option<u64>,
 }
 
@@ -62,7 +69,7 @@ pub enum Brought {
 
 pub struct Here<'h> {
     trees: BranchTrees<'h>,
-    on_remotes: BTreeMap<String, BTreeMap<String, String>>,
+    on_remotes: BTreeMap<(String, Side), BTreeMap<String, String>>,
 }
 
 fn lines(root: &Path, args: &[&str]) -> anyhow::Result<Vec<String>> {
@@ -108,17 +115,21 @@ impl<'h> Here<'h> {
     }
 
     pub fn branches(&self) -> anyhow::Result<Vec<LocalBranch>> {
-        let asked = ["config", "-z", "--get-regexp", r"^branch\..*\.merge$"];
-        let merges = GIT.ran(self.root(), &asked)?.stdout;
-        let by_number: BTreeMap<&str, u64> = merges
+        let asked = [
+            "config",
+            "-z",
+            "--get-regexp",
+            r"^branch\..*\.(merge|remote)$",
+        ];
+        let settings = GIT.ran(self.root(), &asked)?.stdout;
+        let settings: BTreeMap<&str, &str> = settings
             .split('\0')
-            .filter_map(|entry| {
-                let (key, merge) = entry.split_once('\n')?;
-                let branch = key.strip_prefix("branch.")?.strip_suffix(".merge")?;
-                let number = merge.strip_prefix("refs/pull/")?.strip_suffix("/head")?;
-                Some((branch, number.parse().ok()?))
-            })
+            .filter_map(|entry| entry.split_once('\n'))
             .collect();
+        let set = |branch: &str, what: &str| {
+            let key = format!("branch.{branch}.{what}");
+            settings.get(key.as_str()).copied()
+        };
         let listed = self.git(&[
             "for-each-ref",
             "--format=%(objectname) %(refname:lstrip=2) %(push:remotename)",
@@ -130,11 +141,25 @@ impl<'h> Here<'h> {
                 let mut fields = line.splitn(3, ' ');
                 let (tip, name) = (fields.next()?, fields.next()?);
                 let remote = fields.next().filter(|remote| !remote.is_empty());
+                let merge = set(name, "merge").unwrap_or_default();
+                let number = merge
+                    .strip_prefix("refs/pull/")
+                    .and_then(|merge| merge.strip_suffix("/head"));
+                let upstream = set(name, "remote")
+                    .filter(|remote| *remote != THIS_REPOSITORY)
+                    .zip(merge.strip_prefix(HEADS));
+                let on_remotes = [(remote.unwrap_or(DEFAULT_REMOTE), name)]
+                    .into_iter()
+                    .chain(upstream)
+                    .map(|(remote, name)| OnRemote {
+                        remote: remote.to_owned(),
+                        name: name.to_owned(),
+                    });
                 Some(LocalBranch {
                     name: name.to_owned(),
                     tip: tip.to_owned(),
-                    remote: remote.unwrap_or(DEFAULT_REMOTE).to_owned(),
-                    number: by_number.get(name).copied(),
+                    on_remotes: on_remotes.collect(),
+                    number: number.and_then(|number| number.parse().ok()),
                 })
             })
             .collect())
@@ -143,18 +168,20 @@ impl<'h> Here<'h> {
     pub fn branches_of(&self, merged: &Merged) -> anyhow::Result<Vec<LocalBranch>> {
         let head = &merged.head_ref_name;
         let is_its = |branch: &LocalBranch| {
+            let may_go =
+                !merged.is_long_lived(&branch.name) && !branch.name.starts_with(BRANCH_PREFIX);
             if branch.number.is_some() {
-                return branch.number == Some(merged.number)
-                    && !merged.is_long_lived(&branch.name)
-                    && !branch.name.starts_with(OF_UNITS);
+                return branch.number == Some(merged.number) && may_go;
             }
-            let to_the_head = |of: &str| self.is_of(&branch.remote, of, Side::Push);
-            branch.name == *head
-                && (branch.tip == merged.head_ref_oid
-                    || merged
-                        .head_repository
-                        .as_ref()
-                        .is_some_and(|of| to_the_head(&of.name_with_owner)))
+            let of = merged.head_repository.as_ref();
+            let is_the_head = |on: &OnRemote| {
+                on.name == *head
+                    && (branch.tip == merged.head_ref_oid
+                        || of.is_some_and(|of| {
+                            self.is_of(&on.remote, &of.name_with_owner, Side::Push)
+                        }))
+            };
+            (branch.name == *head || may_go) && branch.on_remotes.iter().any(is_the_head)
         };
         let mut branches = self.branches()?;
         branches.retain(is_its);
@@ -203,11 +230,20 @@ impl<'h> Here<'h> {
             .map(|name| Remote { name }))
     }
 
-    pub fn tip_on(&mut self, remote: &Remote, branch: &str) -> anyhow::Result<Option<String>> {
-        if let Some(heads) = self.on_remotes.get(&remote.name) {
+    pub fn tip_on(
+        &mut self,
+        remote: &Remote,
+        side: Side,
+        branch: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let asked = (remote.name.clone(), side);
+        if let Some(heads) = self.on_remotes.get(&asked) {
             return Ok(heads.get(branch).cloned());
         }
-        let url = self.git(&["remote", "get-url", "--push", &remote.name])?;
+        let url = match side {
+            Side::Fetch => self.git(&["remote", "get-url", &remote.name])?,
+            Side::Push => self.git(&["remote", "get-url", "--push", &remote.name])?,
+        };
         let listed = self.git(&["ls-remote", "--heads", &url])?;
         let heads: BTreeMap<String, String> = listed
             .lines()
@@ -217,7 +253,7 @@ impl<'h> Here<'h> {
             })
             .collect();
         let tip = heads.get(branch).cloned();
-        self.on_remotes.insert(remote.name.clone(), heads);
+        self.on_remotes.insert(asked, heads);
         Ok(tip)
     }
 
@@ -279,7 +315,7 @@ impl<'h> Here<'h> {
         let Some(here) = self.tip_here(base)? else {
             return Ok(Brought::WasThere);
         };
-        if self.tip_on(remote, base)?.is_none() {
+        if self.tip_on(remote, Side::Fetch, base)?.is_none() {
             return Ok(Brought::Not(format!("{name} has no such branch any more")));
         }
         let tracking = format!("refs/remotes/{name}/{base}");

@@ -3,13 +3,12 @@ pub mod found;
 pub mod here;
 mod named;
 
-use lane::{Gh, Issues, TreeKept};
+use lane::{BranchTree, Gh, Issues, TreeKept, TreesOnBranch};
 use serde::Serialize;
+use tracker::BRANCH_PREFIX;
 
 use crate::done::asked::{Merged, Stands};
 use crate::done::here::{Here, LocalBranch, Remote, Side, quoted, short, some_of};
-
-const OF_UNITS: &str = "wf/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -282,19 +281,39 @@ impl<'f, 'h> Finishing<'f, 'h> {
             self.keeps(Part::LocalBranch, what, None);
             return Ok(());
         }
+        let mut remote_stays = None;
         for branch in local {
-            if let Err(error) = self.local(&branch) {
+            let finished = match self.here.trees_on(&branch.name) {
+                Ok(trees) => {
+                    let of_wf = |tree: &BranchTree| tree.kept == Some(TreeKept::OfWf);
+                    if let Some(tree) = trees.trees.iter().find(|tree| of_wf(tree)) {
+                        remote_stays = Some(format!(
+                            "the factory's own work tree {} has it checked out here",
+                            tree.path.display()
+                        ));
+                    }
+                    self.local(&branch, &trees)
+                }
+                Err(error) => {
+                    remote_stays.get_or_insert_with(|| {
+                        String::from("the work trees that have it checked out here were not read")
+                    });
+                    Err(error)
+                }
+            };
+            if let Err(error) = finished {
                 let what = format!("branch {}: {error:#}", branch.name);
                 self.says(Part::LocalBranch, Fate::Failed, what, None);
             }
         }
-        if let Some((remote, tip)) = remote
-            && let Err(error) = self.remote(&remote, &tip)
-        {
-            let what = format!(
-                "branch {} on {}: {error:#}",
-                merged.head_ref_name, remote.name
-            );
+        let Some((remote, tip)) = remote else {
+            return Ok(());
+        };
+        let on = format!("branch {} on {}", merged.head_ref_name, remote.name);
+        if let Some(why) = remote_stays {
+            self.keeps(Part::RemoteBranch, format!("{on}: {why}"), None);
+        } else if let Err(error) = self.remote(&remote, &tip) {
+            let what = format!("{on}: {error:#}");
             self.says(Part::RemoteBranch, Fate::Failed, what, None);
         }
         Ok(())
@@ -309,14 +328,16 @@ impl<'f, 'h> Finishing<'f, 'h> {
         let Some(remote) = self.here.remote_of(of, Side::Push)? else {
             return Ok(None);
         };
-        let tip = self.here.tip_on(&remote, &merged.head_ref_name)?;
+        let tip = self
+            .here
+            .tip_on(&remote, Side::Push, &merged.head_ref_name)?;
         Ok(tip.map(|tip| (remote, tip)))
     }
 
     fn stays_in_use(&self) -> anyhow::Result<Option<String>> {
         let merged = self.merged;
         let head = &merged.head_ref_name;
-        if head.starts_with(OF_UNITS) {
+        if head.starts_with(BRANCH_PREFIX) {
             return Ok(Some(String::from(
                 "is of a unit of the factory, which tidies up after itself",
             )));
@@ -327,7 +348,7 @@ impl<'f, 'h> Finishing<'f, 'h> {
         asked::other_use_of_the_head(self.gh, self.here.root(), merged)
     }
 
-    fn local(&mut self, branch: &LocalBranch) -> anyhow::Result<()> {
+    fn local(&mut self, branch: &LocalBranch, trees: &TreesOnBranch) -> anyhow::Result<()> {
         let name = &branch.name;
         let Some(beyond) = self.here.commits_beyond(&branch.tip, self.merged)? else {
             let what = format!(
@@ -348,7 +369,6 @@ impl<'f, 'h> Finishing<'f, 'h> {
             self.keeps(Part::LocalBranch, what, None);
             return Ok(());
         }
-        let trees = self.here.trees_on(name)?;
         let mut held = false;
         for tree in &trees.trees {
             let path = tree.path.display();
@@ -360,7 +380,7 @@ impl<'f, 'h> Finishing<'f, 'h> {
             if let Some(kept) = kept {
                 held = true;
                 let main = quoted(&trees.main.to_string_lossy());
-                let what = format!("work tree {path} on branch {name}: {kept}");
+                let mut what = format!("work tree {path} on branch {name}: {kept}");
                 let later = match kept {
                     TreeKept::Main => Some(format!(
                         "git -C {main} switch {} && git -C {main} update-ref -d {} {}",
@@ -368,7 +388,15 @@ impl<'f, 'h> Finishing<'f, 'h> {
                         quoted(&format!("refs/heads/{name}")),
                         branch.tip
                     )),
-                    TreeKept::AskedFromIt | TreeKept::InUse { .. } => Some(format!(
+                    TreeKept::AskedFromIt { holds } | TreeKept::InUse { holds, .. }
+                        if !holds.is_empty() =>
+                    {
+                        what.push_str(
+                            ". Save or discard that, then ask for this again from another folder",
+                        );
+                        None
+                    }
+                    TreeKept::AskedFromIt { .. } | TreeKept::InUse { .. } => Some(format!(
                         "git -C {main} worktree remove {} && git -C {main} update-ref -d {} {}",
                         quoted(&tree.path.to_string_lossy()),
                         quoted(&format!("refs/heads/{name}")),
@@ -439,7 +467,7 @@ impl<'f, 'h> Finishing<'f, 'h> {
 
     fn brings_the_base_up(&mut self) -> anyhow::Result<()> {
         let base = &self.merged.base_ref_name;
-        if base.starts_with(OF_UNITS) || self.here.tip_here(base)?.is_none() {
+        if base.starts_with(BRANCH_PREFIX) || self.here.tip_here(base)?.is_none() {
             return Ok(());
         }
         let repository = &self.merged.repository;
