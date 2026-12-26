@@ -275,10 +275,26 @@ fn a_subshell_leaves_the_outer_shells_exit_on_error_setting_alone() {
 }
 
 #[test]
+fn a_quote_in_a_comment_or_here_document_leaves_the_next_command_outside_the_substitution() {
+    for check in [
+        "out=\"$(\n  # don't cache\n  npm run gen\n)\"\nnpm run lint",
+        "body=\"$(cat <<EOF\nDon't edit\nEOF\n)\"\nnpm run lint",
+    ] {
+        assert_eq!(
+            beside(&[], "npm run lint", check),
+            [],
+            "read the final lint command in {check}"
+        );
+    }
+}
+
+#[test]
 fn a_quoted_substitution_runs_even_in_an_assignment_or_an_echo() {
     for line in [
         r#"out="$(npm run gen:check)""#,
         r#"echo "generated $(npm run gen:check)""#,
+        r#"out="`npm run gen:check`""#,
+        r#"echo "`npm run gen:check`""#,
         r#"out="$(echo ")"; npm run gen:check)""#,
         r#"echo "$(echo "$(npm run gen:check)")""#,
         r#"printf "%s" "$(echo first)$(npm run gen:check)""#,
@@ -297,6 +313,7 @@ fn a_quoted_substitution_runs_even_in_an_assignment_or_an_echo() {
     for line in [
         r#"echo '$(npm run gen:check)'"#,
         r#"echo "\$(npm run gen:check)""#,
+        r#"echo "\`npm run gen:check\`""#,
     ] {
         assert_eq!(beside(&[], line, "npm run lint"), [], "{line}");
     }

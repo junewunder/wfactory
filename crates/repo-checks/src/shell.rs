@@ -1,5 +1,7 @@
 mod failure;
 
+use std::iter::Peekable;
+
 use self::failure::{Command, Lead, Role, Status};
 use crate::paths;
 
@@ -57,6 +59,11 @@ fn parts(text: &str) -> Vec<Part> {
                             word.push_str(&inner);
                             word.push(')');
                             if !inner.starts_with('(') {
+                                parts.push(Part::Substitution(inner));
+                            }
+                        }
+                        '`' => {
+                            if let Some(inner) = backquoted(&mut chars, word) {
                                 parts.push(Part::Substitution(inner));
                             }
                         }
@@ -312,7 +319,9 @@ pub fn substituted(text: &str) -> Vec<String> {
             '#' if !is_in_double && before.is_whitespace() => {
                 chars.by_ref().find(|(_, c)| *c == '\n');
             }
-            '$' if after.starts_with('(') => found.push(until_closed(&mut after[1..].chars())),
+            '$' if after.starts_with('(') => {
+                found.push(until_closed(&mut after[1..].chars().peekable()));
+            }
             '`' => match backtick.take() {
                 Some(from) => found.push(text[from..at].to_owned()),
                 None => backtick = Some(at + 1),
@@ -324,28 +333,144 @@ pub fn substituted(text: &str) -> Vec<String> {
     found
 }
 
-fn until_closed(chars: &mut impl Iterator<Item = char>) -> String {
-    let mut text = String::new();
-    let mut quotes = Vec::new();
+fn backquoted(chars: &mut impl Iterator<Item = char>, word: &mut String) -> Option<String> {
+    word.push('`');
+    let mut inner = String::new();
+    while let Some(c) = chars.next() {
+        word.push(c);
+        match c {
+            '`' => return Some(inner),
+            '\\' => {
+                let escaped = chars.next()?;
+                word.push(escaped);
+                if !matches!(escaped, '$' | '`' | '\\') {
+                    inner.push('\\');
+                }
+                inner.push(escaped);
+            }
+            _ => inner.push(c),
+        }
+    }
+    None
+}
+
+fn here_document(
+    chars: &mut Peekable<impl Iterator<Item = char>>,
+    text: &mut String,
+) -> Option<(String, bool)> {
+    text.push_str("<<");
+    if chars.next_if_eq(&'<').is_some() {
+        text.push('<');
+        return None;
+    }
+    let strip_tabs = chars.next_if_eq(&'-').is_some();
+    if strip_tabs {
+        text.push('-');
+    }
+    while let Some(space) = chars.next_if(|c| matches!(c, ' ' | '\t')) {
+        text.push(space);
+    }
+    let mut delimiter = String::new();
     let mut quote = None;
+    let start = text.len();
+    while let Some(c) = chars.next_if(|c| quote.is_some() || !separates_words(*c)) {
+        text.push(c);
+        match c {
+            _ if quote == Some(c) => quote = None,
+            '\'' | '"' if quote.is_none() => quote = Some(c),
+            '\\' if quote != Some('\'') => {
+                let escaped = chars.next()?;
+                text.push(escaped);
+                delimiter.push(escaped);
+            }
+            _ => delimiter.push(c),
+        }
+    }
+    (text.len() > start).then_some((delimiter, strip_tabs))
+}
+
+fn separates_words(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '(' | ')' | ';' | '&' | '|' | '<' | '>')
+}
+
+fn through_delimiter(
+    chars: &mut impl Iterator<Item = char>,
+    text: &mut String,
+    delimiter: &str,
+    strip_tabs: bool,
+) {
+    let mut start = text.len();
+    for c in chars {
+        text.push(c);
+        if c != '\n' {
+            continue;
+        }
+        let mut line = &text[start..text.len() - 1];
+        if strip_tabs {
+            line = line.trim_start_matches('\t');
+        }
+        if line == delimiter {
+            break;
+        }
+        start = text.len();
+    }
+}
+
+fn until_closed(chars: &mut Peekable<impl Iterator<Item = char>>) -> String {
+    let mut text = String::new();
+    let mut outer = Vec::new();
+    let mut quote = None;
+    let mut starts_word = true;
+    let mut documents = Vec::new();
     while let Some(c) = chars.next() {
         match c {
             _ if quote == Some(c) => quote = None,
             _ if quote == Some('\'') => {}
             '\\' => {
                 text.push(c);
-                text.extend(chars.next());
+                if let Some(escaped) = chars.next() {
+                    text.push(escaped);
+                    starts_word &= escaped == '\n';
+                }
                 continue;
             }
-            '(' if quote.is_none() || text.ends_with('$') => quotes.push(quote.take()),
+            '`' => {
+                backquoted(chars, &mut text);
+                starts_word = false;
+                continue;
+            }
+            '(' if quote.is_none() || text.ends_with('$') => {
+                outer.push((quote.take(), std::mem::take(&mut documents)));
+            }
             _ if quote.is_some() => {}
             '"' | '\'' => quote = Some(c),
-            ')' => match quotes.pop() {
-                Some(outer) => quote = outer,
+            '#' if starts_word => {
+                text.push(c);
+                while let Some(c) = chars.next_if(|c| *c != '\n') {
+                    text.push(c);
+                }
+                continue;
+            }
+            '<' if chars.next_if_eq(&'<').is_some() => {
+                documents.extend(here_document(chars, &mut text));
+                starts_word = false;
+                continue;
+            }
+            '\n' => {
+                text.push(c);
+                for (delimiter, strip_tabs) in documents.drain(..) {
+                    through_delimiter(chars, &mut text, &delimiter, strip_tabs);
+                }
+                starts_word = true;
+                continue;
+            }
+            ')' => match outer.pop() {
+                Some(parent) => (quote, documents) = parent,
                 None => break,
             },
             _ => {}
         }
+        starts_word = quote.is_none() && separates_words(c);
         text.push(c);
     }
     text
@@ -379,6 +504,29 @@ mod tests {
         ];
         for (text, expected) in table {
             assert_eq!(substituted(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_shell_syntax_can_close_a_substitution() {
+        for inner in [
+            "\n# don't cache )\nnpm run gen\n",
+            "echo done;# don't cache\nnpm run gen",
+            "cat <<EOF\nDon't edit\nEOF\n",
+            "cat <<- 'END' # read input\n\t)\n\tEND\n",
+            "cat <<ONE <<\"TWO\"\n)\nONE\n'\nTWO\n",
+            "cat <<EOF $(echo name\n)\nDon't edit\nEOF\n",
+            "echo $((1 << 2))\necho done",
+            "echo a#b",
+            "echo \"#\"",
+            "cat <<< text",
+        ] {
+            let text = format!("out=\"$({inner})\"\nnpm run lint");
+            assert_eq!(substituted(&text)[0], inner, "preserve the body in {text}");
+            let ran = commands(&text, Some(""));
+            assert_eq!(ran.len(), 2, "keep lint separate in {text}");
+            assert_eq!(ran[0].quoted_substitutions, [inner], "{text}");
+            assert_eq!(ran[1].words, ["npm", "run", "lint"], "{text}");
         }
     }
 
