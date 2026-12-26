@@ -172,6 +172,7 @@ impl Past {
             .args(["report", "instructions", "--needed"])
             .args(args)
             .current_dir(&self.repo)
+            .env("HOME", &self.world)
             .env("CLAUDE_CONFIG_DIR", self.world.join("config"))
             .env_remove("WF_STATE_DIR")
             .output()
@@ -325,6 +326,14 @@ fn a_git_or_search_command_that_opens_or_changes_a_named_file_counts() {
         "rg -g 'infra/*.tf' vpc .",
         "rg -g 'infra/*.tf' vpc ./",
         "ag vpc infra/",
+        "ag -C 3 vpc infra/",
+        "ag -C vpc infra/",
+        "ag -A vpc infra/",
+        "ag -B vpc infra/",
+        "ag --after vpc infra/",
+        "ag --before vpc infra/",
+        "ag --context 3 infra/",
+        "ag --context=3 vpc infra/",
         "git grep vpc -- infra/",
         "git show HEAD:infra/main.tf",
         "git show --name-only HEAD:infra/main.tf",
@@ -361,6 +370,7 @@ fn ripgrep_globs_count_only_under_a_searched_path() {
         "rg vpc crates -g 'crates/wf/**'".to_owned(),
         "rg vpc crate ./crate/../crates -g 'crates/wf/**'".to_owned(),
         format!("rg vpc {} -g 'crates/wf/**'", crates.display()),
+        "rg vpc ~/repo/crates -g 'crates/wf/**'".to_owned(),
     ];
     for (n, command) in searches.iter().enumerate() {
         past.session(&format!("s{n}"), &past.repo, &[bash(command)]);
@@ -403,6 +413,11 @@ fn recursive_searches_without_a_path_use_the_folder_they_ran_in() {
     let searches = [
         "cd infra && rg vpc",
         "cd infra && ag vpc",
+        "cd infra && ag -C vpc",
+        "cd infra && ag -C 3 vpc",
+        "cd infra && ag -A3 vpc",
+        "cd infra && ag -iB 3 vpc",
+        "cd infra && ag --context 3",
         "cd infra && ag -G '.*tf' vpc",
         "cd infra && git grep vpc",
         "cd infra && git grep vpc -- ':!*.lock'",
@@ -446,6 +461,8 @@ fn listing_files_or_searching_input_or_another_path_does_not_search_here() {
         "ag -g '.*tf'",
         "echo vpc | ag vpc",
         "ag vpc ../AGENTS.md",
+        "ag -C vpc ../AGENTS.md",
+        "ag --context 3 ../AGENTS.md",
         "rg -g '!*' vpc -",
         "rg -g '*.md' vpc ../AGENTS.md",
         "rg -e vpc ../AGENTS.md",

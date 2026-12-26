@@ -19,11 +19,8 @@ const ONLY_NAMES_FILES: [&str; 20] = [
 ];
 const SEARCHES_THAT_ONLY_LIST_FILES: [(&str, &str); 2] = [("rg", "--files"), ("ag", "-g")];
 const AG_FLAGS: shell::Flags = shell::flags(
-    "ABCGgm",
+    "Ggm",
     &[
-        "after",
-        "before",
-        "context",
         "depth",
         "file-search-regex",
         "ignore",
@@ -32,7 +29,8 @@ const AG_FLAGS: shell::Flags = shell::flags(
         "path-to-ignore",
         "workers",
     ],
-);
+)
+.with_optional_numbers("ABC");
 const NAMES_BRANCHES_TOO: [&str; 2] = ["gh", "glab"];
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -105,18 +103,35 @@ fn only_names_files(program: &str, args: &[String]) -> bool {
             .any(|(search, flag)| *search == program && args.iter().any(|arg| arg == flag))
 }
 
-fn glob_under_a_searched_path(glob: &str, files: &[&str], folder: &Path) -> bool {
+fn resolve(folder: &Path, path: &str, home: Option<&Path>) -> PathBuf {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => folder.join(path),
+    }
+}
+
+fn glob_under_a_searched_path(
+    glob: &str,
+    files: &[&str],
+    folder: &Path,
+    home: Option<&Path>,
+) -> bool {
     if !glob.contains('/') || glob.starts_with('!') {
         return false;
     }
-    let resolve = |path: &str| shell::normal(&folder.join(path));
-    let path = resolve(glob);
+    let normal = |path: &str| shell::normal(&resolve(folder, path, home));
+    let path = normal(glob);
     files
         .iter()
-        .any(|file| *file != "-" && path.starts_with(resolve(file)))
+        .any(|file| *file != "-" && path.starts_with(normal(file)))
 }
 
-fn searched_paths(ran: &shell::Ran, folder: Option<&Path>, has_input: bool) -> Option<Vec<String>> {
+fn searched_paths(
+    ran: &shell::Ran,
+    folder: Option<&Path>,
+    home: Option<&Path>,
+    has_input: bool,
+) -> Option<Vec<String>> {
     let options = match ran.program.as_str() {
         "rg" => shell::RIPGREP_FLAGS,
         "ag" => AG_FLAGS,
@@ -156,7 +171,7 @@ fn searched_paths(ran: &shell::Ran, folder: Option<&Path>, has_input: bool) -> O
         let globs = flags.values(&["g", "glob", "iglob"]);
         paths.extend(
             globs
-                .filter(|glob| glob_under_a_searched_path(glob, files, folder))
+                .filter(|glob| glob_under_a_searched_path(glob, files, folder, home))
                 .map(str::to_owned),
         );
     }
@@ -256,9 +271,10 @@ impl Seen<'_> {
         } = found;
         let program = ran.program.as_str();
         let only_names_files = only_names_files(program, &ran.args);
+        let home = self.places.home.as_deref();
         let mut paths = Vec::new();
         if program == "git" {
-            let args = with_home(&ran.args, self.places.home.as_deref());
+            let args = with_home(&ran.args, home);
             let words = GitWords::of(&args);
             folder = words.folder_from(folder.as_deref());
             let is_there = |path: &str| self.in_any_checkout(folder.as_deref(), path, Path::exists);
@@ -267,7 +283,7 @@ impl Seen<'_> {
             let from_top = |path: &str| self.path_from_top(folder.as_deref(), path);
             paths.extend(words.files_opened_or_changed(is_there, is_folder, from_top));
             paths.extend(ran.read_from.iter().cloned());
-        } else if let Some(searched) = searched_paths(&ran, folder.as_deref(), has_input) {
+        } else if let Some(searched) = searched_paths(&ran, folder.as_deref(), home, has_input) {
             paths = searched;
         } else if !only_names_files {
             paths.extend(ran.reads());
@@ -334,10 +350,7 @@ impl Seen<'_> {
     }
 
     fn touch(&mut self, folder: &Path, path: &str) {
-        let path = match (path.strip_prefix("~/"), &self.places.home) {
-            (Some(rest), Some(home)) => home.join(rest),
-            _ => folder.join(path),
-        };
+        let path = resolve(folder, path, self.places.home.as_deref());
         let within = self.checkouts.iter().find_map(|top| inside(top, &path));
         self.session.touched.insert(match within {
             Some(path) => Touched::Inside(path),

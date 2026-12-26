@@ -32,6 +32,7 @@ const NEVER_READS_ITS_INPUT: [&str; 48] = [
 pub(crate) struct Flags {
     short_with_a_value: &'static str,
     short_with_a_value_only_attached: &'static str,
+    short_with_an_optional_number: &'static str,
     long: Long,
 }
 
@@ -54,6 +55,7 @@ pub(crate) const fn flags(
     Flags {
         short_with_a_value,
         short_with_a_value_only_attached: "",
+        short_with_an_optional_number: "",
         long: Long::WithAValue(long),
     }
 }
@@ -108,6 +110,7 @@ const WRAPPERS: [Wrapper; 13] = [
         Flags {
             short_with_a_value: "adEILnPs",
             short_with_a_value_only_attached: "eil",
+            short_with_an_optional_number: "",
             long: Long::WithAValue(&[
                 "arg-file",
                 "delimiter",
@@ -216,6 +219,7 @@ const SSH_FLAGS: Flags = flags("BbcDEeFIiJLlmOoPpQRSWw", &[]);
 const CONTAINER_PROGRAM_FLAGS: Flags = Flags {
     short_with_a_value: "cHlfp",
     short_with_a_value_only_attached: "",
+    short_with_an_optional_number: "",
     long: Long::WithAValueBut(&[
         "debug",
         "tls",
@@ -233,6 +237,7 @@ const CONTAINER_PROGRAM_FLAGS: Flags = Flags {
 const CONTAINER_FLAGS: Flags = Flags {
     short_with_a_value: "acehlmpuvw",
     short_with_a_value_only_attached: "",
+    short_with_an_optional_number: "",
     long: Long::WithAValueBut(&[
         "detach",
         "interactive",
@@ -298,6 +303,11 @@ impl<'a> Given<'a> {
 }
 
 impl Flags {
+    pub(crate) const fn with_optional_numbers(mut self, short: &'static str) -> Self {
+        self.short_with_an_optional_number = short;
+        self
+    }
+
     fn read<'a>(&self, words: &[&'a str]) -> Given<'a> {
         self.read_flags(words, false)
     }
@@ -379,9 +389,14 @@ impl Flags {
             let end = at + letter.len_utf8();
             let name = &letters[at..end];
             let attached = Some(&letters[end..]).filter(|rest| !rest.is_empty());
-            let needs_a_value = self.short_with_a_value.contains(letter);
-            if needs_a_value || self.short_with_a_value_only_attached.contains(letter) {
-                let takes_the_next = needs_a_value && attached.is_none();
+            let takes_a_number = self.short_with_an_optional_number.contains(letter);
+            let takes_a_value = self.short_with_a_value.contains(letter)
+                || (takes_a_number && next.is_some_and(|word| word.parse::<usize>().is_ok()));
+            if takes_a_value
+                || takes_a_number
+                || self.short_with_a_value_only_attached.contains(letter)
+            {
+                let takes_the_next = takes_a_value && attached.is_none();
                 found.push(Flag {
                     name,
                     value: attached.or(next.filter(|_| takes_the_next)),
