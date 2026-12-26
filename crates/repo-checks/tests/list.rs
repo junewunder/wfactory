@@ -132,6 +132,7 @@ fn package_managers_can_run_programs_and_files_only_after_selecting_a_package() 
         ("apps/two/package.json", r#"{"name":"@two/shared"}"#),
         ("apps/other/package.json", &scripts(&[("unit", "exit 1")])),
         ("scripts/test.ts", "process.exit(1)"),
+        ("scripts/gen.js", "process.exit(1)"),
         ("apps/ui/test.ts", "process.exit(1)"),
         ("apps/web/scripts/gen.ts", "process.exit(1)"),
         ("apps/web/gen.js", "process.exit(1)"),
@@ -153,6 +154,9 @@ fn package_managers_can_run_programs_and_files_only_after_selecting_a_package() 
     }
     for text in [
         "pnpm --filter web test",
+        "pnpm -r --filter web test",
+        "pnpm --filter web -r test",
+        "pnpm -C apps/ui -r --filter ../web test",
         "pnpm --filter . run lint:js",
         "pnpm -C apps/web --filter . test",
         "pnpm -C apps/ui --filter ../web test",
@@ -163,6 +167,14 @@ fn package_managers_can_run_programs_and_files_only_after_selecting_a_package() 
         "yarn --cwd apps/web exec node gen.js",
         "pnpm -C apps/ui --filter ../web exec node gen.js",
         "npm -w apps/web exec -- node gen.js",
+        "pnpm exec node scripts/gen.js --prefix out",
+        "yarn exec node scripts/gen.js --cwd web",
+        "pnpm dlx node scripts/gen.js --cwd=out",
+        "bun x node scripts/gen.js --prefix out",
+        "pnpm exec --cwd apps/web node gen.js --prefix out",
+        "npm exec --prefix apps/web -- node gen.js --prefix out",
+        "npm exec node gen.js --prefix apps/web",
+        "npx --prefix apps/web node gen.js --prefix out",
         "pnpm --filter ./apps/ui/ lint",
         "npm -w apps/ui/ run lint",
         "pnpm --filter ./apps/other/ run unit",
@@ -175,6 +187,8 @@ fn package_managers_can_run_programs_and_files_only_after_selecting_a_package() 
     }
     for (text, wanted) in [
         ("pnpm --filter gone vitest", "no package \"gone\""),
+        ("pnpm -r --filter gone test", "no package \"gone\""),
+        ("pnpm --filter gone -r test", "no package \"gone\""),
         (
             "pnpm --filter gone exec node server.js",
             "no package \"gone\"",
@@ -191,6 +205,38 @@ fn package_managers_can_run_programs_and_files_only_after_selecting_a_package() 
         let findings = verify(&known, text).unwrap();
         assert!(findings[0].contains(wanted), "{text}: {findings:?}");
     }
+}
+
+#[test]
+fn a_filter_selects_the_named_package_even_when_recursive_or_in_an_unknown_folder() {
+    let listing = listed(&[
+        (
+            "package.json",
+            &scripts(&[
+                ("recursive", "pnpm -r --filter web test"),
+                ("later", "pnpm --filter web -r test"),
+                ("relative", "pnpm -C apps/other -r --filter ../ui test"),
+                ("unknown", r#"cd "$ROOT" && pnpm --filter web test"#),
+                ("npm", r#"cd "$ROOT" && npm -w web test"#),
+                ("yarn", r#"cd "$ROOT" && yarn workspace web test"#),
+                ("test:path", r#"cd "$ROOT" && pnpm --filter ./apps/ui test"#),
+            ]),
+        ),
+        (
+            "apps/ui/package.json",
+            r#"{"name":"web","scripts":{"test":"vitest"}}"#,
+        ),
+        ("apps/other/package.json", &scripts(&[("test", "vitest")])),
+    ]);
+    for name in ["recursive", "later", "relative", "unknown", "npm", "yarn"] {
+        let command = format!("npm run {name}");
+        assert_eq!(
+            calls(check(&listing, &command, ".")),
+            [("npm run test", "apps/ui")],
+            "{command}"
+        );
+    }
+    assert!(calls(check(&listing, "npm run test:path", ".")).is_empty());
 }
 
 #[test]
@@ -241,6 +287,141 @@ fn installed_built_and_ignored_programs_are_not_judged_before_or_after_installat
             );
         }
         assert_eq!(verify(&known, "sh generated/tool"), None);
+    }
+}
+
+#[test]
+fn verification_leaves_build_folders_and_files_unjudged_before_and_after_a_build() {
+    let repo = Repo::of(&[(".gitignore", "build/\ndist/\nlocal.mk\n")]);
+    for built in [false, true] {
+        if built {
+            repo.write("build/Makefile", "test:\n\ttrue\n");
+            repo.write("build/justfile", "test:\n    true\n");
+            repo.write("dist/package.json", &scripts(&[("x", "true")]));
+            repo.write("local.mk", "test:\n\ttrue\n");
+        }
+        let known = repo_checks::References::of(repo.0.path()).unwrap();
+        for text in [
+            "make -C build",
+            "make -C build test",
+            "make -f build/Makefile test",
+            "make -f local.mk test",
+            "just -d build test",
+            "npm --prefix dist run x",
+            "pnpm --filter ./dist run x",
+            "npm -w dist run x",
+            "make -C target/debug test",
+            "make -f node_modules/lib/Makefile test",
+        ] {
+            assert_eq!(verify(&known, text), None, "{text}, built={built}");
+        }
+        for (text, missing) in [
+            ("make -C gone test", "no folder"),
+            ("make -f gone/Makefile test", "no file"),
+        ] {
+            assert!(verify(&known, text).unwrap()[0].contains(missing), "{text}");
+        }
+    }
+}
+
+#[test]
+fn verify_reads_sources_even_when_the_listing_leaves_their_project_out() {
+    let repo = Repo::of(&[
+        (
+            ".gitattributes",
+            "vendor/** linguist-vendored\ngen/** linguist-generated\n",
+        ),
+        ("vendor/lib/Makefile", "test:\n\ttrue\n"),
+        (
+            "vendor/lib/package.json",
+            r#"{"name":"lib","scripts":{"build":"true"}}"#,
+        ),
+        ("vendor/lib/Cargo.toml", "[package]\nname = 'lib'\n"),
+        ("gen/justfile", "test:\n    true\n"),
+        ("other/LICENSE", ""),
+        ("other/README.md", ""),
+        ("other/.github/workflows/check.yml", ""),
+        ("other/Makefile", "test:\n\ttrue\n"),
+    ]);
+    git(repo.0.path(), &["add", "."]);
+    let known = repo_checks::References::of(repo.0.path()).unwrap();
+    for text in [
+        "make -C vendor/lib test",
+        "npm --prefix vendor/lib run build",
+        "pnpm --filter lib run build",
+        "cargo test -p lib",
+        "just -d gen test",
+        "make -C other test",
+    ] {
+        assert_eq!(verify(&known, text), Some(vec![]), "{text}");
+    }
+    for text in [
+        "make -C vendor/lib gone",
+        "pnpm --filter gone test",
+        "cargo test -p gone",
+    ] {
+        assert_eq!(verify(&known, text).unwrap().len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn verify_cannot_see_inside_a_submodule_even_when_it_is_checked_out() {
+    let other = Repo::of(&[
+        ("Makefile", "test:\n\ttrue\n"),
+        (
+            "package.json",
+            r#"{"name":"lib","scripts":{"build":"true"}}"#,
+        ),
+        ("Cargo.toml", "[package]\nname = 'lib'\n"),
+        ("scripts/test.sh", "true"),
+    ]);
+    git(other.0.path(), &["add", "."]);
+    git(other.0.path(), &["commit", "-qm", "one"]);
+    let repo = Repo::of(&[("Cargo.toml", "[package]\nname = 'root'\n")]);
+    let top = repo.0.path();
+    git(
+        top,
+        &[
+            "submodule",
+            "--quiet",
+            "add",
+            other.0.path().to_str().unwrap(),
+            "third_party/lib",
+        ],
+    );
+    for present in [true, false] {
+        if !present {
+            git(
+                top,
+                &[
+                    "submodule",
+                    "--quiet",
+                    "deinit",
+                    "-f",
+                    "--",
+                    "third_party/lib",
+                ],
+            );
+        }
+        let known = repo_checks::References::of(top).unwrap();
+        for text in [
+            "make -C third_party/lib test",
+            "make -f third_party/lib/Makefile test",
+            "npm --prefix third_party/lib run build",
+            "pnpm --filter ./third_party/lib run build",
+            "pnpm --filter lib run build",
+            "cargo test -p lib",
+            "sh third_party/lib/scripts/test.sh",
+        ] {
+            assert_eq!(verify(&known, text), None, "{text}, present={present}");
+        }
+        assert_eq!(verify(&known, "cargo test -p root"), Some(vec![]));
+        assert_eq!(
+            verify(&known, "make -C third_party/library test")
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }
 

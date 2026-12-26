@@ -103,7 +103,18 @@ const WRAPPERS: &[Wrapper] = &[
     (&["bundle", "exec"], &["--gemfile"]),
     (&["go", "tool"], &["-C"]),
 ];
-const NPX: &[&str] = &["-p", "--package", "-w", "--workspace", "-c", "--call"];
+const NPX: &[&str] = &[
+    "-p",
+    "--package",
+    "-w",
+    "--workspace",
+    "-c",
+    "--call",
+    "--prefix",
+    "--cwd",
+    "-C",
+    "--dir",
+];
 const UV: &[&str] = &[
     "--cache-dir",
     "--config-file",
@@ -145,12 +156,16 @@ fn text_in(options: &Options<'_>, flags: &[&str], rest: &[String]) -> Option<Str
     Some(format!("{text} {}", rest.join(" ")))
 }
 
-pub fn run_by_a_package_manager(words: &[String]) -> Wrapped<'_> {
+pub fn run_by_a_package_manager(words: &[String]) -> (Wrapped<'_>, Option<&str>) {
     let (options, rest) = arguments::leading(words, Takes::a_value(NPX));
-    match text_in(&options, &["-c", "--call"], rest) {
+    let wrapped = match text_in(&options, &["-c", "--call"], rest) {
         Some(text) => Wrapped::Text(text),
         None => Wrapped::Command(rest),
-    }
+    };
+    (
+        wrapped,
+        options.value(&["--prefix", "--cwd", "-C", "--dir"]),
+    )
 }
 
 fn inside<'a>(
@@ -161,6 +176,9 @@ fn inside<'a>(
     let (program, below) = names.split_first()?;
     if paths::file_name(first) != *program {
         return None;
+    }
+    if *program == "npx" {
+        return Some(run_by_a_package_manager(given));
     }
     let changes_directory: &[&str] = match *program {
         "env" => &["-C", "--chdir"],
@@ -183,7 +201,6 @@ fn inside<'a>(
     let (options, rest) = arguments::leading(given, Takes::a_value(take_a_value));
     let directory = options.value(changes_directory).or(directory);
     let wrapped = match *program {
-        "npx" => run_by_a_package_manager(given),
         "command" if options.has(&["-v", "-V"]) => Wrapped::Command(&[]),
         "cross-env-shell" => Wrapped::Text(rest.join(" ")),
         "env" => match text_in(&options, &["-S", "--split-string"], rest) {

@@ -155,10 +155,10 @@ impl Report {
             }
         }
         if let lane::Remedy::Words(words) = ready.remedy() {
-            let line = words
-                .strip_prefix("Run `")
-                .and_then(|line| line.trim_end_matches('.').strip_suffix('`'))
-                .unwrap_or(words);
+            let Some(line) = remedy_command(words) else {
+                self.not_judged += 1;
+                return;
+            };
             let command = harness_file::Command::Shell(line.to_owned());
             self.command(checkout, &format!("{here} remedy"), &command.words());
         }
@@ -293,6 +293,17 @@ impl Report {
             self.not_judged += 1;
         }
     }
+}
+
+fn remedy_command(words: &str) -> Option<&str> {
+    let quoted = words.strip_prefix("Run ").unwrap_or(words);
+    if let Some(line) = quoted.strip_prefix('`') {
+        return line.trim_end_matches('.').strip_suffix('`');
+    }
+    let prose = words.split_whitespace().any(|word| {
+        word.ends_with([',', '.', ':', '!', '?']) || matches!(word, "then" | "and" | "or")
+    });
+    (!prose).then_some(words)
 }
 
 fn advice_word(word: &str) -> &str {
@@ -433,7 +444,7 @@ mod tests {
         let (top, _) = checkout();
         std::fs::write(top.path().join("justfile"), "tidy:\n    true\n").unwrap();
         let checkout = Checkout::of(top.path()).unwrap();
-        for words in ["sh prepare.sh", "Run `sh prepare.sh`."] {
+        for words in ["sh prepare.sh", "Run `sh prepare.sh`.", "`sh prepare.sh`"] {
             let ready = lane::Readiness::installed_as_locked(
                 "package-lock.json",
                 "node_modules/.package-lock.json",
@@ -464,6 +475,27 @@ mod tests {
                     "missing {start} {path} in {findings:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_remedy_that_continues_in_prose_is_counted_once_as_unjudged() {
+        let (top, _) = checkout();
+        std::fs::write(top.path().join("ready.sh"), "").unwrap();
+        let checkout = Checkout::of(top.path()).unwrap();
+        for words in [
+            "make deps, then ask again",
+            "just setup, then ask again",
+            "./install.sh, then retry",
+            "make deps.",
+            "just setup then ask again",
+            "Dry the paper.",
+        ] {
+            let ready = lane::Readiness::told_by(["sh", "ready.sh"], lane::Remedy::words(words));
+            let mut report = Report::default();
+            report.readiness(&checkout, "check style", &ready);
+            assert!(report.findings.is_empty(), "{words}: {:?}", report.findings);
+            assert_eq!(report.not_judged, 1, "{words}");
         }
     }
 

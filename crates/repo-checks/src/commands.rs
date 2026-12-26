@@ -108,7 +108,14 @@ pub trait Known {
     fn has(&self, call: &Call) -> bool;
     fn takes_arguments(&self, call: &Call) -> bool;
 
-    fn package(&self, _manager: &str, _from: &str, name: &str) -> Where {
+    fn package(&self, _manager: &str, from: Option<&str>, name: &str) -> Where {
+        if name.starts_with('.')
+            && !name.contains(MAY_PICK_SOME)
+            && !name.contains("...")
+            && let Some(path) = from.and_then(|from| paths::joined(from, name))
+        {
+            return Where::Here(path);
+        }
         Where::Package(name.to_owned())
     }
 }
@@ -750,6 +757,7 @@ impl<'a> Reader<'a> {
     ) {
         let mut at = directory.map(|directory| Where::Upward(directory.to_owned()));
         let mut selector = None;
+        let mut recursive = false;
         let mut rest = words;
         let mut runs = false;
         while let [word, after @ ..] = rest {
@@ -784,7 +792,7 @@ impl<'a> Reader<'a> {
                     rest = after;
                 }
                 "-r" | "--recursive" | "--workspaces" | "-ws" => {
-                    at = Some(Where::Everywhere);
+                    recursive = true;
                     rest = after;
                 }
                 "workspace" if manager == "yarn" => {
@@ -792,7 +800,7 @@ impl<'a> Reader<'a> {
                     rest = after.get(1..).unwrap_or(&[]);
                 }
                 "workspaces" if manager == "yarn" => {
-                    at = Some(Where::Everywhere);
+                    recursive = true;
                     rest = after
                         .iter()
                         .position(|word| word == "run")
@@ -809,33 +817,59 @@ impl<'a> Reader<'a> {
                 _ => break,
             }
         }
-        let options = rest
-            .iter()
-            .position(|word| word == "--")
-            .map_or(rest, |ends| &rest[..ends]);
-        if let Some(late) = value_of(options, &["--prefix", "--cwd"]) {
-            at = directory
-                .and_then(|from| paths::joined(from, late))
-                .map(Where::Here);
-        }
-        if let Some(late) = value_of(options, &["--workspace", "-w"])
-            && manager == "npm"
-        {
-            selector = Some(late);
-        } else if manager == "npm" && options.iter().any(|word| word == "--workspaces") {
-            at = Some(Where::Everywhere);
-        }
-        if let Some(name) = selector
-            && let Some(Where::Here(from) | Where::Upward(from)) = &at
-        {
-            at = Some(self.known.package(manager, from, name));
-        }
         let Some((first, after)) = rest.split_first() else {
             if manager == "yarn" && !runs {
                 self.act(Does::Installs, "yarn");
             }
             return;
         };
+        let execution = (!runs && matches!(first.as_str(), "exec" | "x" | "dlx"))
+            .then(|| wrappers::run_by_a_package_manager(after));
+        let options = rest
+            .iter()
+            .position(|word| word == "--")
+            .map_or(rest, |ends| &rest[..ends]);
+        let late = match &execution {
+            Some((_, folder)) if manager != "npm" => *folder,
+            _ => value_of(options, &["--prefix", "--cwd"]),
+        };
+        if let Some(late) = late {
+            at = directory
+                .and_then(|from| paths::joined(from, late))
+                .map(Where::Here);
+        }
+        if manager == "npm" {
+            selector = value_of(options, &["--workspace", "-w"]).or(selector);
+            recursive |= options.iter().any(|word| word == "--workspaces");
+        }
+        if let Some(name) = selector {
+            let from = match &at {
+                Some(Where::Here(from) | Where::Upward(from)) => Some(from.as_str()),
+                _ => None,
+            };
+            let relative = name.starts_with('.') || name.contains('/') && !name.starts_with('@');
+            at = (from.is_some() || !relative).then(|| self.known.package(manager, from, name));
+        } else if recursive {
+            at = Some(Where::Everywhere);
+        }
+        if let Some((within, _)) = execution {
+            if depth <= DEEPEST {
+                let directory = match &at {
+                    Some(Where::Here(from) | Where::Upward(from)) => Some(from.as_str()),
+                    Some(selection) => {
+                        let call = self.call_to(Runner::Package, None, selection.clone());
+                        if self.known.has(&call) {
+                            self.reading.calls.push(call);
+                            return;
+                        }
+                        None
+                    }
+                    None => None,
+                };
+                self.wrapped(within, directory, depth + 1);
+            }
+            return;
+        }
         let said = format!("{manager} {first}");
         match first.as_str() {
             name if runs => {
@@ -849,24 +883,6 @@ impl<'a> Reader<'a> {
                     self.command(rest, directory, depth);
                 } else {
                     self.call(Runner::Package, Some(name), at);
-                }
-            }
-            "exec" | "x" | "dlx" => {
-                if depth <= DEEPEST {
-                    let directory = match &at {
-                        Some(Where::Here(from) | Where::Upward(from)) => Some(from.as_str()),
-                        Some(selection) => {
-                            let call = self.call_to(Runner::Package, None, selection.clone());
-                            if self.known.has(&call) {
-                                self.reading.calls.push(call);
-                                return;
-                            }
-                            None
-                        }
-                        None => None,
-                    };
-                    let within = wrappers::run_by_a_package_manager(after);
-                    self.wrapped(within, directory, depth + 1);
                 }
             }
             "install" | "i" | "ci" | "add" | "clean-install" | "install-test" | "it" => {

@@ -11,6 +11,7 @@ use crate::{Named, git, paths, whose};
 pub struct References {
     files: Files,
     tracked: Vec<String>,
+    submodules: BTreeSet<String>,
     found: Found,
     cargo: Option<BTreeSet<String>>,
 }
@@ -45,7 +46,7 @@ impl Known for IncludingMissing<'_> {
         !self.index.has(call) || self.index.takes_arguments(call)
     }
 
-    fn package(&self, manager: &str, from: &str, name: &str) -> Where {
+    fn package(&self, manager: &str, from: Option<&str>, name: &str) -> Where {
         match self.checkout.directory_of_package(name, manager, from) {
             Package::At(directory) => Where::Here(directory.to_owned()),
             Package::Ambiguous => Where::Everywhere,
@@ -56,18 +57,31 @@ impl Known for IncludingMissing<'_> {
 
 impl References {
     pub fn of(folder: &Path) -> anyhow::Result<Self> {
-        let files = Files::of(folder, &Named::default())?;
-        let tracked = crate::git::answer(files.top(), &["ls-files", "--cached", "-z"])?;
-        let tracked = String::from_utf8_lossy(&tracked)
-            .split('\0')
-            .filter(|path| !path.is_empty())
-            .map(str::to_owned)
-            .collect();
+        let files = Files::of(
+            folder,
+            &Named {
+                include: vec![String::from(".")],
+                ..Named::default()
+            },
+        )?;
+        let index = git::answer(files.top(), &["ls-files", "--stage", "-z"])?;
+        let mut tracked = Vec::new();
+        let mut submodules = BTreeSet::new();
+        for entry in String::from_utf8_lossy(&index).split_terminator('\0') {
+            let Some((metadata, path)) = entry.split_once('\t') else {
+                continue;
+            };
+            if metadata.starts_with("160000 ") {
+                submodules.insert(path.to_owned());
+            }
+            tracked.push(path.to_owned());
+        }
         let found = sources::read(&files);
         let cargo = cargo_packages(&files);
         Ok(References {
             files,
             tracked,
+            submodules,
             found,
             cargo,
         })
@@ -77,13 +91,29 @@ impl References {
         self.tracked.iter().map(String::as_str)
     }
 
-    pub fn has_path(&self, path: &Path, folder: bool) -> Option<bool> {
-        let name = paths::joined(paths::TOP, path.to_str()?)?;
+    fn in_checkout(&self, name: &str, folder: bool) -> Option<()> {
+        if name.is_empty() {
+            return Some(());
+        }
         if name.contains('{')
-            || !name.is_empty() && !self.files.has(&name) && git::ignored(self.files.top(), &name)?
+            || whose::installed_or_built(name, paths::TOP).is_some()
+            || name.split('/').any(|part| matches!(part, ".venv" | "venv"))
+            || paths::upward(name).any(|at| self.submodules.contains(at))
         {
             return None;
         }
+        if !self.files.has(name) {
+            let path = if folder { &format!("{name}/") } else { name };
+            if git::ignored(self.files.top(), path)? {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    pub fn has_path(&self, path: &Path, folder: bool) -> Option<bool> {
+        let name = paths::joined(paths::TOP, path.to_str()?)?;
+        self.in_checkout(&name, folder)?;
         match self.files.top().join(&name).metadata() {
             Ok(metadata) => {
                 self.files.real(&name)?;
@@ -141,6 +171,9 @@ impl References {
                 for spec in named {
                     let name = cargo_name(spec, &self.files)?;
                     if !cargo.contains(&name) {
+                        if !self.submodules.is_empty() {
+                            return None;
+                        }
                         findings.push(format!("no Cargo package {name:?} in the checkout"));
                     }
                 }
@@ -160,7 +193,7 @@ impl References {
                     continue;
                 }
                 Where::Upward(directory) | Where::Here(directory)
-                    if !self.files.top().join(directory).is_dir() =>
+                    if !self.has_path(Path::new(directory), true)? =>
                 {
                     findings.push(format!("no folder {directory:?} in the checkout"));
                     continue;
@@ -212,12 +245,14 @@ impl References {
         Some(findings)
     }
 
-    fn directory_of_package(&self, name: &str, program: &str, from: &str) -> Package<'_> {
+    fn directory_of_package(&self, name: &str, program: &str, from: Option<&str>) -> Package<'_> {
         let packages = &self.found.packages;
         if name.starts_with(['!', '^']) || name.contains("...") {
             return Package::Ambiguous;
         }
-        let path = if name.starts_with('.') || program == "npm" {
+        let path = if let Some(from) = from
+            && (name.starts_with('.') || program == "npm")
+        {
             let Some(path) = paths::joined(from, name) else {
                 return Package::Ambiguous;
             };
@@ -240,11 +275,17 @@ impl References {
         if !matches!(exact, Package::Missing) {
             return exact;
         }
-        if self
-            .found
-            .not_read
-            .iter()
-            .any(|item| paths::file_name(&item.file) == "package.json")
+        if let Some(path) = &path
+            && self.in_checkout(path, true).is_none()
+        {
+            return Package::Ambiguous;
+        }
+        if !name.starts_with('.') && !self.submodules.is_empty()
+            || self
+                .found
+                .not_read
+                .iter()
+                .any(|item| paths::file_name(&item.file) == "package.json")
         {
             return Package::Ambiguous;
         }
@@ -260,12 +301,7 @@ impl References {
     fn script(&self, directory: &str, program: &str, file: &str) -> Option<Vec<String>> {
         let path = paths::joined(directory, file)?;
         let runner = paths::file_name(program);
-        if whose::installed_or_built(&path, paths::TOP).is_some()
-            || path.split('/').any(|part| matches!(part, ".venv" | "venv"))
-            || !path.is_empty() && !self.files.has(&path) && git::ignored(self.files.top(), &path)?
-        {
-            return None;
-        }
+        self.in_checkout(&path, false)?;
         let on_disk = self.files.top().join(&path);
         if on_disk.is_file() {
             self.files.real(&path)?;
@@ -353,6 +389,7 @@ impl References {
                 file
             }
             Where::File(path) if !self.files.has(path) => {
+                self.in_checkout(path, false)?;
                 return Some(format!("no file {path:?} in the checkout"));
             }
             Where::File(path) if files.contains(&paths::file_name(path)) => path.clone(),
