@@ -157,6 +157,7 @@ machines! {
     pub mod pull_request_news;
     pub mod told_message;
     pub mod session_word;
+    pub mod follow_up_label;
     pub mod wanted_call;
     pub mod message;
     pub mod question;

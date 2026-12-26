@@ -492,6 +492,7 @@ dependencies = [
  "jiff",
  "lane",
  "logdb",
+ "machines",
  "same-features",
  "secrets",
  "serde",

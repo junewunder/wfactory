@@ -1,0 +1,7 @@
+stateDiagram-v2
+    [*] --> unlabelled
+    unlabelled --> by_agent: agent_labels
+    unlabelled --> by_person: person_labels
+    by_agent --> by_agent: agent_labels
+    by_agent --> by_person: person_labels
+    by_person --> by_person: person_labels
