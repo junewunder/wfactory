@@ -697,6 +697,9 @@ impl IssueQueue {
             let took = issues.take_first_checked(take, offered, OfferedBy::ByKey(&people))?;
             return Ok(or_only_other_labels(took, under_other_labels));
         }
+        if let Some(took) = crate::contribution::take_queued(take, &repo, self.kind)? {
+            return Ok(took);
+        }
         Tracker::new(take.store).end_parks_whose_time_is_up(take.now)?;
         let mut places = places_in_line(take.store, &repo)?;
         let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);

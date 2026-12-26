@@ -266,7 +266,10 @@ pub fn merge(github: &GitHub, words: &Words) -> Answer {
         .iter()
         .filter(|word| ["--squash", "--merge", "--rebase"].contains(word))
         .last();
-    pull_request.merges(how.is_none_or(|how| how == "--squash"))
+    pull_request.merges(
+        how.is_none_or(|how| how == "--squash"),
+        words.flag("--body")?,
+    )
 }
 
 pub fn close(github: &GitHub, words: &Words) -> Answer {

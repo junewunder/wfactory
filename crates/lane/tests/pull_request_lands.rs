@@ -254,6 +254,117 @@ fn a_factory_merged_pull_request_is_merged_by_the_lane_once_its_checks_pass() {
     );
 }
 
+const CONTRIBUTOR: &str = "Contributor <writer@example.test>";
+const ORIGINAL: &str = "https://github.test/o/r/pull/1";
+
+fn contributed(kind: &str) -> (Harness, FakeGh, String) {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let root = &harness.root;
+    let project = "https://github.com/o/r.git";
+    let alias = format!("url.{}.insteadOf", harness.origin.display());
+    support::git(root, &["config", &alias, project]);
+    support::git(root, &["remote", "set-url", "origin", project]);
+    support::git(root, &["switch", "-c", "contributed"]);
+    std::fs::write(root.join("contributed"), "from the fork").unwrap();
+    support::git(root, &["add", "contributed"]);
+    support::git(
+        root,
+        &["commit", "--author", CONTRIBUTOR, "-m", "Contribute a file"],
+    );
+    let head = support::git(root, &["rev-parse", "HEAD"]);
+    support::git(root, &["switch", "main"]);
+    support::fake_gh::fork_opens_from(&gh.state, "contributed", "", "[]");
+    std::fs::write(gh.pr(1).join("fork"), &head).unwrap();
+    std::fs::write(gh.pr(1).join("author"), "writer").unwrap();
+    let payload = serde_json::json!({
+        "repo": "o/r", "number": 1, "url": ORIGINAL, "head": head, "author": "writer",
+        "co_authors": [CONTRIBUTOR], "confirmed_by": "keeper", "note": "Finish the greeting", "text": null
+    });
+    let new = tracker::NewUnit {
+        title: "Finish pull request #1",
+        body: "Finish the greeting",
+        kind,
+        needs: &[],
+        starts_from: Some(&head),
+        payload: Some(&payload),
+        labels: &[],
+        priority: 0,
+    };
+    Tracker::new(&mut harness.store())
+        .ensure_outside("pull:o/r#1", &new, harness.clock.now())
+        .unwrap();
+    harness.plan(SessionPlan::done("hello, world"));
+    (harness, gh, head)
+}
+
+#[test]
+fn a_squash_credits_the_contribution_and_only_landing_closes_the_original() {
+    let (harness, gh, head) = contributed("factory");
+    let lane = Lane::new(&harness, &gh);
+    let first = lane.work(Mode::Once);
+    assert!(
+        matches!(first[0].ended, Err(Stop::Suspended { .. })),
+        "{first:?}"
+    );
+    let body = gh.pr_file(2, "body");
+    assert!(
+        body.contains(ORIGINAL) && body.contains("@writer") && body.contains(&head),
+        "{body}"
+    );
+    assert_eq!(gh.state_of(1), "OPEN");
+    assert_eq!(gh.pr_file(1, "said"), "");
+    gh.checks_on_head(2, PASSED_TEST);
+    let settled = lane.work(Mode::UntilEmpty);
+    assert!(
+        matches!(settled[0].ended, Ok(Outcome::Landed(_))),
+        "{settled:?}"
+    );
+    let message = support::git(&harness.origin, &["log", "-1", "--format=%B", "main"]);
+    assert!(
+        message.ends_with(&format!("Co-authored-by: {CONTRIBUTOR}")),
+        "{message}"
+    );
+    assert_eq!(
+        support::remote_file(&harness, "contributed"),
+        "from the fork"
+    );
+    assert_eq!(gh.state_of(1), "CLOSED", "{:?}", gh.calls());
+    assert_eq!(gh.called("pr comment 1 "), 1);
+    assert!(
+        gh.pr_file(1, "said")
+            .contains("https://github.test/o/r/pull/2")
+    );
+}
+
+#[test]
+fn a_direct_landing_keeps_the_author_and_links_the_original_to_the_commit() {
+    let (harness, gh, _) = contributed("owner");
+    let mut lane = Lane::new(&harness, &gh);
+    lane.owner_program = support::fix_and_check;
+    let settled = lane.work(Mode::Once);
+    let Ok(Outcome::Landed(landed)) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    let author = support::git(
+        &harness.origin,
+        &[
+            "log",
+            "-1",
+            "--format=%an <%ae>",
+            "main",
+            "--",
+            "contributed",
+        ],
+    );
+    assert_eq!(author, CONTRIBUTOR);
+    assert_eq!(gh.state_of(1), "CLOSED", "{:?}", gh.calls());
+    assert!(gh.pr_file(1, "said").contains(&format!(
+        "https://github.test/o/r/commit/{}",
+        landed.commit()
+    )));
+}
+
 #[test]
 fn a_factory_merged_pull_request_a_human_merged_first_still_ends_landed() {
     let harness = Harness::new();

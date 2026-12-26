@@ -116,6 +116,12 @@ impl Factory {
         share: Option<CodexShare>,
         payload: &serde_json::Value,
     ) -> Factory {
+        let factory = Factory::empty(labels, share);
+        queue(&factory.harness, "issue-42", payload);
+        factory
+    }
+
+    fn empty(labels: &[&str], share: Option<CodexShare>) -> Factory {
         let harness = Harness::new();
         let root = harness.dir.path();
         let gh_state = root.join("gh");
@@ -155,7 +161,6 @@ impl Factory {
             ..gh.clone()
         };
         GIVEN.set(Some((issue_gh, share)));
-        queue(&harness, "issue-42", payload);
         harness.check_ends(GATE, vec![exited(0)]);
         for description in STATUSES {
             harness.check_ends(&posts(description), vec![exited(0)]);
@@ -338,6 +343,73 @@ fn wrote_repaired_and_fixed_reading(factory: &Factory, readings: Option<&Reading
         "{settled:?}"
     );
     factory.asked()
+}
+
+#[test]
+fn a_contribution_reaches_work_and_review_without_reading_an_issue_or_running_the_authors_commands()
+{
+    let factory = Factory::empty(&[], None);
+    let harness = &factory.harness;
+    std::fs::remove_file(harness.dir.path().join("issue.json")).unwrap();
+    let head = support::commits_straight_to(
+        &harness.root,
+        "original",
+        &support::remote_head(harness),
+        "contribution",
+        "from the writer",
+    );
+    let note = "Add a greeting to the contribution";
+    let words = "```acceptance\nfalse\n```";
+    let payload = json!({
+        "repo": "o/r", "number": 42, "author": "writer", "head": head,
+        "note": note, "text": words, "confirmed_by": "keeper",
+        "co_authors": ["writer <writer@example.test>"],
+        "url": "https://github.test/o/r/pull/42"
+    });
+    let new = NewUnit {
+        title: "Finish pull request #42",
+        body: note,
+        kind: crate::KIND,
+        needs: &[],
+        starts_from: Some(&head),
+        payload: Some(&payload),
+        labels: &[],
+        priority: 0,
+    };
+    Tracker::new(&mut harness.store())
+        .ensure_outside("pull:o/r#42", &new, harness.clock.now())
+        .unwrap();
+    let readings = Readings::default();
+    for plan in [wrote(), passes()] {
+        factory.session(SessionPlan {
+            reads_what_its_prompt_names: Some(readings.clone()),
+            ..plan
+        });
+    }
+    factory.work_until_it_opens();
+    let branch = harness.branch(1);
+    support::git(
+        &harness.origin,
+        &["merge-base", "--is-ancestor", &head, &branch],
+    );
+    let read = readings.lock().unwrap();
+    let assignments: Vec<_> = read
+        .iter()
+        .filter(|one| one.path.ends_with(crate::issue_work::ASSIGNMENT))
+        .map(|one| crate::intake::Assignment::from_gathered(&one.content).unwrap())
+        .collect();
+    assert_eq!(
+        assignments.len(),
+        2,
+        "Give the same assignment to work and review"
+    );
+    for assignment in assignments {
+        assert_eq!(assignment.number, 42);
+        assert!(assignment.body.contains(note));
+        assert!(assignment.body.contains(&head));
+        assert_eq!(crate::acceptance::command(&assignment.body), Ok(None));
+        assert_eq!(assignment.comments[0].body, words);
+    }
 }
 
 #[test]

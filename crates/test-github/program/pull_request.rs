@@ -247,7 +247,7 @@ impl PullRequest<'_> {
         Ok(format!("[{}]", checks.join(",")))
     }
 
-    pub fn merges(&self, squashes: bool) -> Answer {
+    pub fn merges(&self, squashes: bool, body: Option<&str>) -> Answer {
         let github = self.github;
         let main = github.main()?;
         let branch = self.commit()?.ok_or_else(|| {
@@ -269,6 +269,9 @@ impl PullRequest<'_> {
             format!("merge pull request {}", self.number)
         };
         commits.extend(["-m", &message]);
+        if let Some(body) = body {
+            commits.extend(["-m", body]);
+        }
         let merge = github.git_says(&commits)?;
         github.git_says(&["update-ref", MAIN, &merge, &main])?;
         self.is_merged_by(&merge)

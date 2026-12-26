@@ -86,6 +86,46 @@ pub(super) fn add(
     }
 }
 
+pub(super) fn take_up(
+    number: u64,
+    note: &str,
+    kind: Option<&str>,
+    call: Call<'_>,
+) -> anyhow::Result<()> {
+    let factory = call.factory;
+    let drafts = factory
+        .drafts
+        .context("run tracker take-up from the checkout with the factory's own command")?;
+    let kind = match (kind, factory.issue_kinds) {
+        (None, [only]) => only.clone(),
+        _ => kind_to_add(kind.map(str::to_owned), factory.kinds)?,
+    };
+    let mut store = crate::commands::open_store(call.state_dir, call.now)?;
+    let taken = drafts.take_up(
+        &mut tracker::Tracker::new(&mut store),
+        number,
+        note,
+        &kind,
+        call.now,
+        |prompt| {
+            crate::output::step(prompt);
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            Ok(answer)
+        },
+    )?;
+    call.out.show(&taken)
+}
+
+impl Render for lane::TakenUp {
+    fn human(&self) -> String {
+        format!(
+            "added unit {} for {} on {} at {}",
+            self.id, self.key, self.branch, self.starts_from
+        )
+    }
+}
+
 fn kind_to_add(named: Option<String>, kinds: Option<&[String]>) -> anyhow::Result<String> {
     let Some(kind) = named else {
         return kind_when_none_is_given(kinds).map(str::to_owned);

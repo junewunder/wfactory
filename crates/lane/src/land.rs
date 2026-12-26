@@ -249,7 +249,17 @@ impl Cx<'_> {
             return Ok(ended);
         }
         let (commit, refusal) = match &ended {
-            Ok(landed) => (Some(landed.commit.as_str()), None),
+            Ok(landed) => {
+                crate::pull_request::close_original(
+                    self.store,
+                    &self.unit,
+                    &self.settings.gh,
+                    self.repo,
+                    landed.commit(),
+                    None,
+                );
+                (Some(landed.commit.as_str()), None)
+            }
             Err(refusal) => (None, Some(refusal.name())),
         };
         tracing::info!(
