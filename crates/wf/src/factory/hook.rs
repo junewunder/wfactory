@@ -27,6 +27,7 @@ use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
 use crate::hook::hidden_by_a_pipe;
 use crate::hook::issue_news::{self, ISSUE_NEWS};
+use crate::hook::job_ended;
 use crate::hook::left_unchecked;
 use crate::hook::missing_tools;
 use crate::hook::reply::{Given, Reply};
@@ -97,6 +98,10 @@ impl Factory {
 
     pub fn tells_a_session_what_it_still_holds(self) -> Factory {
         self.on_hook_where(still_held::NAME, still_held::concerns, still_held::HANDLER)
+    }
+
+    pub fn tells_a_session_when_its_job_ended(self) -> Factory {
+        self.on_hook_where(job_ended::NAME, job_ended::concerns, job_ended::HANDLER)
     }
 
     pub fn tells_a_session_what_it_left_unchecked(self) -> Factory {

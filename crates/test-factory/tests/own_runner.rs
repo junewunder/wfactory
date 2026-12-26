@@ -10,6 +10,8 @@ use test_services::command_in_world;
 
 const SYSTEMDS_PROGRAMS: [&str; 2] = ["systemctl", "systemd-run"];
 
+const SESSION: &str = "0193b3c4-builds";
+
 struct World {
     dir: tempfile::TempDir,
 }
@@ -44,22 +46,19 @@ impl World {
     }
 
     fn told(&self, args: &[&str], line: Option<&Value>) -> Output {
-        self.told_with_a_job_in(None, args, line)
+        self.told_with(&[], args, line)
     }
 
-    fn told_with_a_job_in(
-        &self,
-        process: Option<u32>,
-        args: &[&str],
-        line: Option<&Value>,
-    ) -> Output {
+    fn told_with(&self, vars: &[(&str, &str)], args: &[&str], line: Option<&Value>) -> Output {
         let path = std::env::var("PATH").unwrap();
         let mut factory = command_in_world(env!("CARGO_BIN_EXE_own-runner"), self.dir.path())
             .args(args)
             .current_dir(self.at("repo"))
             .env("WF_STATE_DIR", self.at("state"))
             .env("WF_TEST_STARTS", self.at("starts"))
-            .envs(process.map(|id| ("WF_TEST_PROCESS_OF_A_JOB", id.to_string())))
+            .env("CLAUDE_CODE_SESSION_ID", SESSION)
+            .env_remove("T3CODE_THREAD_ID")
+            .envs(vars.iter().copied())
             .env("CLAUDE_PID", std::process::id().to_string())
             .env("HOME", self.dir.path())
             .env("PATH", format!("{}:{path}", self.at("bin").display()))
@@ -146,6 +145,47 @@ fn the_tool_server_starts_a_job_through_the_machines_one_job_runner() {
 }
 
 #[test]
+fn the_hook_after_a_tool_call_says_once_that_a_job_the_session_started_has_ended() {
+    let world = World::new();
+    let start = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "start_job", "arguments": {"name": "build"}},
+    });
+    let served = world.told(&["mcp"], Some(&start));
+    assert!(served.status.success(), "{served:?}");
+    let call = json!({
+        "session_id": SESSION,
+        "cwd": world.at("repo"),
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_input": {"file_path": world.at("repo").join("a.txt")},
+        "tool_response": {"type": "text"},
+    });
+    let next_call = || {
+        let ended = [("WF_TEST_JOBS_ENDED", "1")];
+        world.told_with(&ended, &["hook", "claude-code"], Some(&call))
+    };
+    let told = next_call();
+    assert!(!told.stdout.is_empty(), "{told:?}");
+    let said: Value = serde_json::from_slice(&told.stdout).unwrap();
+    let said = said["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        said.starts_with("A job this session started has ended: the job build (job 1) ")
+            && said.lines().count() == 1,
+        "{said}"
+    );
+    let again = next_call();
+    assert!(
+        again.status.success() && again.stdout.is_empty(),
+        "{again:?}"
+    );
+}
+
+#[test]
 fn a_kill_of_a_jobs_process_is_refused_by_what_the_machines_one_job_runner_says() {
     let world = World::new();
     let started = world.told(&["--json", "job", "start", "--", "asked-by-job"], None);
@@ -164,7 +204,8 @@ fn a_kill_of_a_jobs_process_is_refused_by_what_the_machines_one_job_runner_says(
         "tool_input": {"command": format!("kill {}", process.id())},
     });
     let hook = ["hook", "claude-code"];
-    let of_the_job = world.told_with_a_job_in(Some(process.id()), &hook, Some(&call));
+    let of_a_job = [("WF_TEST_PROCESS_OF_A_JOB", &*process.id().to_string())];
+    let of_the_job = world.told_with(&of_a_job, &hook, Some(&call));
     let of_no_job = world.told(&hook, Some(&call));
     process.kill().unwrap();
     process.wait().unwrap();

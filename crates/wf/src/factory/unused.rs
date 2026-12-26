@@ -5,7 +5,9 @@ use serde::Serialize;
 use super::remote_branches::REMOTE_BRANCHES_FUNCTION;
 use super::{Chosen, ChosenBy, Factory, OwnRun};
 use crate::checks::short;
-use crate::hook::{checked_line, hidden_by_a_pipe, left_unchecked, missing_tools, still_held};
+use crate::hook::{
+    checked_line, hidden_by_a_pipe, job_ended, left_unchecked, missing_tools, still_held,
+};
 use crate::output::Render;
 use crate::update::Earlier;
 
@@ -129,6 +131,7 @@ impl Factory {
                         still_held::NAME,
                         left_unchecked::NAME,
                         hidden_by_a_pipe::NAME,
+                        job_ended::NAME,
                     ]
                     .contains(&hooked.name.as_str())
             }),
@@ -150,6 +153,10 @@ impl Factory {
                 .hooks
                 .iter()
                 .any(|hooked| hooked.name == left_unchecked::NAME),
+            "tells_a_session_when_its_job_ended" => self
+                .hooks
+                .iter()
+                .any(|hooked| hooked.name == job_ended::NAME),
             "tells_the_person_when_tools_are_missing" => self
                 .hooks
                 .iter()
@@ -312,6 +319,10 @@ mod tests {
         (
             "tells_a_session_what_it_left_unchecked",
             Factory::tells_a_session_what_it_left_unchecked,
+        ),
+        (
+            "tells_a_session_when_its_job_ended",
+            Factory::tells_a_session_when_its_job_ended,
         ),
         (
             "tells_the_person_when_tools_are_missing",

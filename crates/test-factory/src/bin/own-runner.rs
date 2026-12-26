@@ -10,11 +10,21 @@ use wf::{Cx, Factory, Outcome, Run, Script, SignedDuration, Stop, Unit};
 
 const STARTS_ENV: &str = "WF_TEST_STARTS";
 const PROCESS_OF_A_JOB_ENV: &str = "WF_TEST_PROCESS_OF_A_JOB";
+const JOBS_ENDED_ENV: &str = "WF_TEST_JOBS_ENDED";
 const SUPERVISES_ENV: &str = "WF_TEST_SUPERVISES_ITS_JOBS";
 const HAS_NO_MANAGER_ENV: &str = "WF_TEST_HAS_NO_MANAGER";
 const GUARD_THAT_ASKS_THE_RUNNER: &str = "killing";
 const BUILD_FOLDER: &str = "the-build-folder";
 const RUNNER: &str = "the runner of this test";
+
+const FAILED: os::End = os::End {
+    how: os::How::Exited { code: 1 },
+    ended_at: None,
+    memory_peak: None,
+    cpu_ns: None,
+    timed_out: false,
+    asleep: None,
+};
 
 struct Builds;
 
@@ -41,9 +51,14 @@ fn go_on_with_what_was_started(runner: &Scripted) {
     let process = std::env::var(PROCESS_OF_A_JOB_ENV)
         .ok()
         .and_then(|id| id.parse().ok());
+    let have_ended = std::env::var_os(JOBS_ENDED_ENV).is_some();
     for name in started {
         if let Some(process) = process {
             runner.set_job_of_process(process, &name);
+        }
+        if have_ended {
+            runner.set(&name, Observed::Ended(FAILED));
+            continue;
         }
         runner.set(
             &name,
@@ -108,6 +123,7 @@ fn main() -> ExitCode {
         .filter(|guard| guard.name == GUARD_THAT_ASKS_THE_RUNNER)
         .chain([heavy::guard::<Builds>()])
         .fold(factory, Factory::guard)
+        .tells_a_session_when_its_job_ended()
         .worker(Script {
             command: vec![String::from("true")],
         })

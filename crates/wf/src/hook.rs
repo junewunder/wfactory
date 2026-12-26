@@ -9,6 +9,7 @@ pub(crate) mod hearing;
 pub(crate) mod hidden_by_a_pipe;
 mod in_claude_codes_words;
 pub(crate) mod issue_news;
+pub(crate) mod job_ended;
 pub(crate) mod kept;
 pub(crate) mod left_unchecked;
 mod limits;
