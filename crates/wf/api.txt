@@ -7490,6 +7490,7 @@ variant WordsFrom::Everyone, open
 variant WordsFrom::Nobody, open
 variant WordsFrom::SignedInAccount, open
 variant WordsFrom::SignedInAccountAnd(), open
+variant WordsFrom::WhoCanPush, open
 variant first_look::ChangedBefore::AndSince, open
 variant first_look::ChangedBefore::AndUntouchedSince, open
 variant first_look::ChangedBefore::No, open

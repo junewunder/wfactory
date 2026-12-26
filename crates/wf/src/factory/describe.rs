@@ -718,6 +718,9 @@ impl Factory {
                 lane::WordsFrom::SignedInAccountAnd(others) => {
                     unprinted.prose(&format!("the signed-in account and {}", others.join(", ")))
                 }
+                lane::WordsFrom::WhoCanPush => Printable::of_wf(
+                    "accounts that can push to the repository, or owners, members and collaborators when permissions are unavailable",
+                ),
                 lane::WordsFrom::Everyone => Printable::of_wf("everyone"),
                 lane::WordsFrom::Nobody => Printable::of_wf("nobody"),
             },

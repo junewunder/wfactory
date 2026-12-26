@@ -19,7 +19,7 @@ const BODY_LOST: &str = "its body was edited since, and GitHub gives no whole ea
 const BY_ANOTHER_ACCOUNT: &str = "another account wrote its text or edited it last";
 const TITLE_LOST: &str = "its title was changed more often than GitHub lists at once";
 
-const TEXT_FIELDS: &str = "number title body createdAt repository{nameWithOwner} author{login __typename} editor{login __typename} lastEditedAt userContentEdits(first:100){pageInfo{hasNextPage} nodes{editedAt deletedAt diff editor{login __typename}}} timelineItems(itemTypes:[RENAMED_TITLE_EVENT],first:100){pageInfo{hasNextPage} nodes{... on RenamedTitleEvent{createdAt previousTitle}}}";
+const TEXT_FIELDS: &str = "number title body createdAt repository{nameWithOwner} userContentEdits(first:100){pageInfo{hasNextPage} nodes{editedAt deletedAt diff editor{login __typename}}} timelineItems(itemTypes:[RENAMED_TITLE_EVENT],first:100){pageInfo{hasNextPage} nodes{... on RenamedTitleEvent{createdAt previousTitle}}}";
 const PULL_REQUEST_FIELDS: &str = "closedAt headRefName mergeCommit{oid} closingIssuesReferences(first:100){nodes{number repository{nameWithOwner}}}";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,8 +212,9 @@ impl Gh {
     ) -> Result<TextAsOf, Error> {
         let IssueRef { repo, number } = issue;
         let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+        let written = self.words_from.written_fields();
         let query = format!(
-            "query=query TextAsOf($owner:String!,$name:String!,$number:Int!){{{VIEWER_FIELD} repository(owner:$owner,name:$name){{nameWithOwner issueOrPullRequest(number:$number){{__typename ... on Issue{{{TEXT_FIELDS}}} ... on PullRequest{{{TEXT_FIELDS} {PULL_REQUEST_FIELDS}}}}}}}}}"
+            "query=query TextAsOf($owner:String!,$name:String!,$number:Int!){{{VIEWER_FIELD} repository(owner:$owner,name:$name){{nameWithOwner issueOrPullRequest(number:$number){{__typename ... on Issue{{{TEXT_FIELDS} {written}}} ... on PullRequest{{{TEXT_FIELDS} {written} {PULL_REQUEST_FIELDS}}}}}}}}}"
         );
         let args = [
             "api",
@@ -259,10 +260,12 @@ impl Gh {
         };
         let written = json!({
             "author": shown.author,
+            "authorAssociation": found["authorAssociation"],
+            "repository": found["repository"],
             "editor": body.editor,
             "lastEditedAt": body.edited_at,
         });
-        let judge = self.words_from.judge(&answer["data"]["viewer"])?;
+        let mut judge = asking.judge(dir, Some(repo), &answer["data"]["viewer"])?;
         if !judge.trusts(&written)? {
             return Ok(cannot_be_known(BY_ANOTHER_ACCOUNT));
         }
