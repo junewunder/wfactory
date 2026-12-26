@@ -1173,73 +1173,199 @@ impl Merge<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::Git;
     use crate::latest_checks::tests::{GATE, listed};
     use crate::{Gh, Repo, VirtualClock};
 
+    struct ConflictInList {
+        dir: tempfile::TempDir,
+        one: Finished,
+        branch: String,
+        settler: ConflictSettler,
+    }
+
+    impl ConflictInList {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let tree = dir.path();
+            let clock = VirtualClock::new(Timestamp::UNIX_EPOCH);
+            let plans = StackLander::new(Gh::on(clock), Repo::new(tree), &tree.join(".git"), GATE);
+            let git = plans.git;
+            git.run(tree, &["init", "-q"]).unwrap();
+            let base = commit(git, tree, "list.txt", "first");
+            let mut one: Finished = serde_json::from_value(listed(vec![])).unwrap();
+            one.viewed.head_ref_oid = commit(git, tree, "list.txt", "two");
+            git.restore(tree, &base).unwrap();
+            let branch = commit(git, tree, "list.txt", "one");
+            let settler = ConflictSettler::new(plans, Conflicts::new());
+            Self {
+                dir,
+                one,
+                branch,
+                settler,
+            }
+        }
+
+        fn try_with(&mut self, mut by: impl FnMut(&ToSettle<'_>) -> Settling) -> Turn {
+            self.settler
+                .settles(
+                    (self.dir.path(), &self.branch),
+                    &self.one,
+                    (self.branch.clone(), vec![self.branch.clone()]),
+                    &mut |asked| Ok::<_, Error>(by(asked)),
+                )
+                .unwrap()
+        }
+
+        fn solved_before() -> Self {
+            let mut case = Self::new();
+            case.settler = case.settler.reuses_solutions();
+            assert_eq!(case.try_with(keeps_both), SETTLED);
+            let plans = &case.settler.plans;
+            let tree = case.dir.path();
+            plans.git.restore(tree, &case.branch).unwrap();
+            case.branch = commit(plans.git, tree, "other", "unrelated");
+            case
+        }
+    }
+
+    const SETTLED: Turn = Turn::Settled { pull_request: 1 };
+
+    fn commit(git: Git<'_>, tree: &Path, file: &str, text: &str) -> String {
+        std::fs::write(tree.join(file), text).unwrap();
+        git.commit_all(tree, text).unwrap();
+        git.head(tree).unwrap()
+    }
+
+    fn keeps_both(asked: &ToSettle<'_>) -> Settling {
+        std::fs::write(asked.tree.join("list.txt"), "both").unwrap();
+        Git::limited_to(crate::DEFAULT_GIT_LIMIT)
+            .run(asked.tree, &["add", "list.txt"])
+            .unwrap();
+        Settling::BothSidesKept
+    }
+
     #[test]
     fn a_settlement_survives_unrelated_changes_but_each_new_conflict_costs_a_try() {
-        let dir = tempfile::tempdir().unwrap();
-        let tree = dir.path();
-        let clock = VirtualClock::new(Timestamp::UNIX_EPOCH);
-        let plans = StackLander::new(Gh::on(clock), Repo::new(tree), &tree.join(".git"), GATE);
-        let git = plans.git;
-        git.run(tree, &["init", "-q"]).unwrap();
-        let commit = |file: &str, text: &str| {
-            std::fs::write(tree.join(file), text).unwrap();
-            git.commit_all(tree, text).unwrap();
-            git.head(tree).unwrap()
-        };
-        let base = commit("list", "first");
-        let mut one: Finished = serde_json::from_value(listed(vec![])).unwrap();
-        one.viewed.head_ref_oid = commit("list", "two");
-        git.restore(tree, &base).unwrap();
-        let branch = commit("list", "one");
-        let conflicts = Conflicts::new();
-        let mut settler = ConflictSettler::new(plans, conflicts.clone());
-        let try_on =
-            |settler: &mut ConflictSettler, onto: &str, by: fn(&ToSettle<'_>) -> Settling| {
-                settler
-                    .settles(
-                        (tree, onto),
-                        &one,
-                        (onto.to_owned(), vec![onto.to_owned()]),
-                        &mut |asked| Ok::<_, Error>(by(asked)),
-                    )
-                    .unwrap()
-            };
+        let mut case = ConflictInList::new();
         for _ in 2..MOST_TRIES_AT_A_CONFLICT {
-            let ended = try_on(&mut settler, &branch, |_| Settling::Interrupted {
-                why: String::new(),
-            });
+            let ended = case.try_with(|_| Settling::Interrupted { why: String::new() });
             assert!(matches!(ended, Turn::Interrupted { .. }), "{ended:?}");
         }
-        let mut tip = branch;
         for again in ["another", "one more"] {
-            let ended = try_on(&mut settler, &tip, |asked| {
-                std::fs::write(asked.tree.join("list"), "both").unwrap();
-                crate::git::Git::limited_to(crate::DEFAULT_GIT_LIMIT)
-                    .run(asked.tree, &["add", "list"])
-                    .unwrap();
-                Settling::BothSidesKept
-            });
-            assert_eq!(ended, Turn::Settled { pull_request: 1 });
-            let made = conflicts.made_for(&one.key()).remove(0);
-            git.restore(tree, &tip).unwrap();
-            let other = commit("other", again);
-            let plans = &settler.plans;
+            assert_eq!(case.try_with(keeps_both), SETTLED);
+            let made = case.settler.conflicts.made_for(&case.one.key()).remove(0);
+            let tree = case.dir.path();
+            let plans = &case.settler.plans;
+            plans.git.restore(tree, &case.branch).unwrap();
+            let other = commit(plans.git, tree, "other", again);
             assert!(
                 plans.may_fit_again(tree, &other, &made).unwrap(),
                 "keep the settlement across unrelated changes"
             );
-            tip = commit("list", again);
+            case.branch = commit(plans.git, tree, "list.txt", again);
             assert!(
-                !plans.may_fit_again(tree, &tip, &made).unwrap(),
+                !plans.may_fit_again(tree, &case.branch, &made).unwrap(),
                 "forget the settlement when the branch conflicts with it"
             );
         }
         assert!(matches!(
-            try_on(&mut settler, &tip, |_| panic!("it is tried once more")),
+            case.try_with(|_| panic!("it is tried once more")),
             Turn::LeftToItsLane { .. }
         ));
+    }
+
+    #[test]
+    fn a_failed_check_discards_the_solution_but_one_that_cannot_run_keeps_it() {
+        for cannot_run in [false, true] {
+            let mut case = ConflictInList::solved_before();
+            let mut checks = Vec::new();
+            let mut commands = Vec::new();
+            let ended = case.try_with(|asked| {
+                if asked.was_all_solved_before() {
+                    checks.push(asked.reused.to_vec());
+                    if cannot_run {
+                        return Settling::CouldNotRun {
+                            why: String::from("exit code 127"),
+                        };
+                    }
+                    return Settling::NotSettled {
+                        why: String::from("missing field"),
+                    };
+                }
+                commands.push(asked.conflicted.to_vec());
+                let list = std::fs::read_to_string(asked.tree.join("list.txt")).unwrap();
+                assert!(list.contains("<<<<<<<"), "{list}");
+                Settling::Interrupted { why: String::new() }
+            });
+            assert!(matches!(ended, Turn::Interrupted { .. }), "{ended:?}");
+            assert_eq!(checks, [["list.txt"]]);
+            assert_eq!(commands, [["list.txt"]]);
+            let ended = case.try_with(|asked| {
+                if asked.was_all_solved_before() {
+                    checks.push(asked.reused.to_vec());
+                    Settling::BothSidesKept
+                } else {
+                    commands.push(asked.conflicted.to_vec());
+                    keeps_both(asked)
+                }
+            });
+            assert_eq!(ended, SETTLED);
+            assert_eq!(
+                checks.len(),
+                1 + usize::from(cannot_run),
+                "reuse only after a missing check"
+            );
+            assert_eq!(commands.len(), 1 + usize::from(!cannot_run));
+        }
+    }
+
+    #[test]
+    fn an_unfinished_merge_is_left_to_its_lane_without_a_settlement() {
+        let mut case = ConflictInList::new();
+        let git = case.settler.plans.git;
+        type LeavesUnfinished = fn(&ToSettle<'_>, Git<'_>);
+        let ways: [(&str, LeavesUnfinished); 5] = [
+            ("unmerged", |_, _| {}),
+            ("ended the merge", |asked, git| {
+                keeps_both(asked);
+                git.commit_all(asked.tree, "settled").unwrap();
+            }),
+            ("ended the merge", |asked, git| {
+                git.run(asked.tree, &["merge", "--abort"]).unwrap();
+            }),
+            ("list.txt is changed and not staged", |asked, _| {
+                keeps_both(asked);
+                std::fs::write(asked.tree.join("list.txt"), "edited later").unwrap();
+            }),
+            ("moved-here.txt is changed and not staged", |asked, _| {
+                keeps_both(asked);
+                std::fs::write(asked.tree.join("moved-here.txt"), "text").unwrap();
+            }),
+        ];
+        for (number, (says, way)) in (1..).zip(ways) {
+            case.one.viewed.number = number;
+            let left = case.try_with(|asked| {
+                way(asked, git);
+                Settling::BothSidesKept
+            });
+            let Turn::LeftToItsLane { pull_request, why } = left else {
+                panic!("{says}: it was taken");
+            };
+            assert_eq!(pull_request, number, "{says}");
+            assert!(why.contains(says), "{says}: {why}");
+            assert!(
+                case.settler.conflicts.made_for(&case.one.key()).is_empty(),
+                "never stack an unfinished merge"
+            );
+            assert!(
+                !case
+                    .settler
+                    .plans
+                    .merged_as_settled(case.dir.path(), &case.one, Purpose::ToLand)
+                    .unwrap(),
+                "leave an unfinished merge out of the stack"
+            );
+        }
     }
 }
