@@ -126,6 +126,50 @@ fn a_failure_carries_the_last_4000_bytes_of_its_output() {
 }
 
 #[test]
+fn a_units_commit_and_gate_leave_untracked_finder_files_out() {
+    for source in [false, true] {
+        let harness = Harness::new();
+        let claim = harness.claim("write a source file");
+        harness.check_ends("suite", vec![exited(0)]);
+        let mut plan = SessionPlan::writes(".DS_Store", "view");
+        if source {
+            plan.writes.push(("src/lib.rs".into(), "fn f() {}".into()));
+            plan.writes.push(("src/._lib.rs".into(), "sidecar".into()));
+        }
+        harness.plan(plan);
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace().unwrap();
+        support::git(
+            &workspace.path,
+            &["config", "core.excludesFile", "/dev/null"],
+        );
+        let Said::Done { candidate, .. } =
+            cx.session(&workspace, &support::ask("write it")).unwrap()
+        else {
+            panic!("not done");
+        };
+        if source {
+            assert_eq!(
+                support::git(
+                    &workspace.path,
+                    &["diff", "--name-only", &workspace.head, "HEAD"]
+                ),
+                "src/lib.rs"
+            );
+        } else {
+            assert_eq!(candidate.commit(), workspace.head);
+        }
+        assert!(workspace.path.join(".DS_Store").exists());
+        let verdict = cx
+            .check(&workspace, &candidate, &[check("suite", "suite")])
+            .unwrap();
+        assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    }
+}
+
+#[test]
 fn a_dirty_or_moved_work_tree_is_no_verdict_and_runs_nothing() {
     let harness = Harness::new();
     let (dirty, moved) = with_candidate(&harness, |cx, workspace, candidate| {

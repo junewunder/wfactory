@@ -112,6 +112,25 @@ fn an_edit_undone_before_the_call_and_one_to_an_ignored_file_keep_the_run() {
 }
 
 #[test]
+fn untracked_finder_files_neither_spoil_a_run_nor_displace_its_pass() {
+    let harness = that_prints(NO_FAILURE);
+    let mut session = OwnerSession::of(&harness);
+    git(&harness.root, &["config", "core.excludesFile", "/dev/null"]);
+    session.writes(".DS_Store", "before");
+    let first = running(&looks_again(&mut session));
+    session.writes(".DS_Store", "changed while running");
+    session.writes("._notes.txt", "sidecar");
+    a_run_ends(&harness, 0, 0);
+    let answer = looks_again(&mut session);
+    assert_eq!(passed(&answer.run), (first, Reuse::WhileFilesStay));
+    std::fs::create_dir(harness.root.join("src")).unwrap();
+    session.writes("src/.DS_Store", "appeared later");
+    assert_eq!(reused(&looks_again(&mut session).run), first);
+    session.writes("src/DS_Store.txt", "source");
+    assert_ne!(running(&looks_again(&mut session)), first);
+}
+
+#[test]
 fn restart_false_keeps_the_run_and_its_verdict_names_what_it_does_not_cover() {
     for (code, verdict) in [(0, "pass"), (1, "fail")] {
         let harness = that_prints(NO_FAILURE);
