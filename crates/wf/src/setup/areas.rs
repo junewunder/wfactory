@@ -2,14 +2,11 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 #[derive(Default)]
 pub struct Row {
-    pub areas: Vec<String>,
-    pub links: Vec<Link>,
-}
-
-#[derive(Default)]
-pub struct Link {
-    pub target: String,
-    pub label: String,
+    pub names: Vec<String>,
+    pub paths: Vec<String>,
+    pub links: Vec<String>,
+    pub table: bool,
+    pub separated: bool,
 }
 
 #[derive(Default)]
@@ -23,7 +20,7 @@ pub fn markdown(file: &str) -> bool {
     lower.ends_with(".md") || lower.ends_with(".markdown")
 }
 
-pub fn words(text: &str) -> impl Iterator<Item = &str> {
+fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split_whitespace()
         .map(|word| {
             word.trim_matches(['(', ')', '"', '\'', ',', ':', ';', '!'])
@@ -33,22 +30,29 @@ pub fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Row {
+    fn word(&mut self, word: &str, code: bool) {
+        let path = word.split(['#', '?']).next().unwrap_or_default();
+        if markdown(path) {
+            self.links.push(word.to_owned());
+        } else if code || word.contains('/') {
+            self.paths.push(word.to_owned());
+        } else if let Some(cell) = self.names.last_mut() {
+            if !cell.is_empty() {
+                cell.push(' ');
+            }
+            cell.push_str(word);
+        }
+    }
+
     fn text(&mut self, text: &str) {
-        let Some(cell) = self.areas.last_mut() else {
-            return;
-        };
-        for word in words(text) {
-            let path = word.split(['#', '?']).next().unwrap_or_default();
-            if markdown(path) {
-                self.links.push(Link {
-                    target: word.to_owned(),
-                    ..Link::default()
-                });
-            } else {
-                if !cell.is_empty() {
-                    cell.push(' ');
-                }
-                cell.push_str(word);
+        self.separated |=
+            text.contains([':', '—', '–', '→']) || text.split_whitespace().any(|word| word == "-");
+        for (index, part) in text.split(',').enumerate() {
+            if index > 0 {
+                self.names.push(String::new());
+            }
+            for word in words(part) {
+                self.word(word, false);
             }
         }
     }
@@ -57,15 +61,15 @@ impl Row {
         if self.links.is_empty() {
             return None;
         }
-        for area in &mut self.areas {
-            *area = area.trim_matches([' ', '-', '—', '–', '→', '>']).to_owned();
+        for name in &mut self.names {
+            *name = name.trim_matches([' ', '-', '—', '–', '→', '>']).to_owned();
         }
-        self.areas.retain(|area| !area.is_empty());
-        Some(self)
+        self.names.retain(|name| !name.is_empty());
+        (!self.names.is_empty() || !self.paths.is_empty() || self.links.len() > 1).then_some(self)
     }
 }
 
-pub fn in_document(file: &str, text: &str) -> Mentions {
+pub fn in_document(text: &str) -> Mentions {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
@@ -74,7 +78,7 @@ pub fn in_document(file: &str, text: &str) -> Mentions {
     let mut depth = 0;
     let mut first = false;
     let mut saw_paragraph = false;
-    let mut link = None;
+    let mut in_link = false;
     let mut code_block = false;
     for event in Parser::new_ext(text, options) {
         match &event {
@@ -86,40 +90,41 @@ pub fn in_document(file: &str, text: &str) -> Mentions {
             Event::Start(Tag::CodeBlock(_)) => code_block = true,
             Event::End(TagEnd::CodeBlock) => code_block = false,
             Event::Start(Tag::TableRow | Tag::Item) => rows.push(Row {
-                areas: vec![String::new()],
-                links: Vec::new(),
+                names: vec![String::new()],
+                table: matches!(event, Event::Start(Tag::TableRow)),
+                ..Row::default()
             }),
             Event::Start(Tag::TableCell) => {
                 if let Some(row) = rows.last_mut() {
-                    row.areas.push(String::new());
+                    row.names.push(String::new());
                 }
             }
             Event::End(TagEnd::TableRow | TagEnd::Item) => {
                 found.rows.extend(rows.pop().and_then(Row::finish));
             }
-            Event::Start(Tag::Link { dest_url, .. }) if first => {
-                found.first.extend(
-                    instructions::file_linked(dest_url)
-                        .and_then(|to| instructions::path_from(file, &to)),
-                );
-            }
-            Event::Start(Tag::Link { dest_url, .. }) if !rows.is_empty() => {
-                link = Some(Link {
-                    target: dest_url.to_string(),
-                    ..Link::default()
-                });
-            }
-            Event::End(TagEnd::Link) => {
-                if let Some(row) = rows.last_mut() {
-                    row.links.extend(link.take());
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                in_link = true;
+                if first {
+                    found.first.extend(instructions::file_linked(dest_url));
+                } else if let Some(row) = rows.last_mut() {
+                    row.links.push(dest_url.to_string());
                 }
             }
-            Event::Code(path) if first => found.first.push(path.to_string()),
-            Event::Text(said) | Event::Code(said) if !code_block => {
+            Event::End(TagEnd::Link) => in_link = false,
+            Event::Code(path) if !in_link => {
                 if first {
-                    found.first.extend(words(said).map(str::to_owned));
-                } else if let Some(link) = &mut link {
-                    link.label.push_str(said);
+                    found.first.push(path.to_string());
+                } else if let Some(row) = rows.last_mut() {
+                    row.word(path, true);
+                }
+            }
+            Event::Text(said) if !code_block && !in_link => {
+                if first {
+                    found.first.extend(
+                        words(said)
+                            .filter(|word| word.contains('/'))
+                            .map(str::to_owned),
+                    );
                 } else if let Some(row) = rows.last_mut() {
                     row.text(said);
                 }

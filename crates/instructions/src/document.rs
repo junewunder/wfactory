@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+pub const FENCE: &str = "+++";
 pub const EXTENSION: &str = "md";
 pub const FOLDER: &str = "guides";
 pub const BODY_MAX_WORDS: usize = 200;
@@ -11,6 +12,12 @@ pub const BODY_MAX_WORDS: usize = 200;
 const FIRST_PARAGRAPH_MAX_WORDS: usize = 60;
 const THE_HEADINGS: &str = "Its headings:";
 const FRONT_MATTER_FENCES: [&str; 2] = ["---", "+++"];
+
+pub fn split_guide(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix(FENCE)?.strip_prefix('\n')?;
+    let (front, body) = rest.split_once(&format!("\n{FENCE}"))?;
+    (body.is_empty() || body.starts_with('\n')).then_some((front, body))
+}
 
 pub fn is_a_guides_file(file: &Path) -> bool {
     file.extension().is_some_and(|found| found == EXTENSION)

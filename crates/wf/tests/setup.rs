@@ -314,7 +314,7 @@ fn lists_and_first_paragraphs_use_only_tracked_files_and_refuse_more_than_a_thir
 #[test]
 fn bad_links_are_named_and_no_guide_is_written_through_a_link() {
     let repo = Repo::new();
-    let table = "| Area | Read |\n|---|---|\n| app | [A](../out.md) |\n| app | [B](https://outside.invalid/x) |\n| app | [C](gone.md) |\n| app | [D](rules.md#gone) |\n| app | [E](link.md) |\n| app | [F](rules.md) |\n";
+    let table = "| Area | Read |\n|---|---|\n| app | [A](../out.md) |\n| app | [B](https://outside.invalid/x) |\n| app | [C](gone.md) |\n| app | [D](rules.md#gone) |\n| app | [E](link.md) |\n| app | [F](rules.md) |\n| [Gone](gone/) | [Rules](rules.md) |\n";
     let outside = repo.dir.path().join("outside");
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(outside.join("other.md"), "Other.").unwrap();
@@ -330,6 +330,7 @@ fn bad_links_are_named_and_no_guide_is_written_through_a_link() {
         "https://outside.invalid/x",
         "gone.md",
         "rules.md#gone",
+        "gone/",
         "link.md",
     ] {
         assert!(said.contains(&format!("AGENTS.md: {link}:")), "{said}");
@@ -363,4 +364,193 @@ fn a_guide_keeps_its_number_with_all_and_accepting_it_does_not_decline_hidden_co
     let read = HarnessFile::parse(&repo.file().unwrap()).unwrap();
     assert_eq!((read.checks.len(), read.declined.len()), (1, 5));
     assert_eq!(repo.proposed(), [one(1, "check", "npm run test:7")]);
+}
+
+#[test]
+fn each_folder_in_a_row_gets_its_own_count_and_missing_paths_are_named() {
+    let repo = Repo::new();
+    repo.track(&[
+        ("AGENTS.md", "| Area | Read |\n|---|---|\n| `apps/web`, `packages/ui`, `apps/gone` | [Layout](docs/layout.md) |"),
+        ("docs/layout.md", "Align the buttons."),
+        ("apps/web/main", ""),
+        ("packages/ui/button", ""),
+        ("packages/ui/menu", ""),
+        ("other", ""),
+    ]);
+    let shown = repo.json(&[]);
+    let guides = shown["proposals"].as_array().unwrap();
+    assert_eq!(guides.len(), 2, "{shown}");
+    for (folder, count) in [("apps/web/**", 1), ("packages/ui/**", 2)] {
+        let guide = guides.iter().find(|it| it["paths"][0] == folder).unwrap();
+        assert_eq!(guide["covered"], count);
+        assert_eq!(guide["from"], "docs/layout.md");
+    }
+    assert!(
+        shown["guides_left_out"][0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("apps/gone"),
+        "{shown}"
+    );
+    repo.says(&["--accept", "1"]);
+    let later = repo.json(&[]);
+    assert_eq!(later["in_the_file"], 1);
+    assert_eq!(later["declined"], 1);
+    assert_eq!(later["proposals"], serde_json::json!([]));
+}
+
+#[test]
+fn contents_changelog_and_ordinary_lists_offer_no_guides_or_missing_areas() {
+    let repo = Repo::new();
+    repo.track(&[
+        ("README.md", "- [Install](#install)\n- [Some library](https://outside.invalid)\n- [Reference](reference.md)\n- See [notes](reference.md)\n- Browse [examples](examples/)\n\n## Install\n"),
+        ("CHANGELOG.md", "- Fixed layout in [#42](https://outside.invalid/pull/42)\n- [Old](#old) — previous version\n"),
+        ("reference.md", "How to run the tests before a release."),
+        ("tests/main", ""),
+    ]);
+    let shown = repo.json(&["--all"]);
+    assert_eq!(shown["proposals"], serde_json::json!([]), "{shown}");
+    assert_eq!(shown["guides_left_out"], serde_json::json!([]), "{shown}");
+}
+
+#[test]
+fn a_source_file_link_is_no_document_for_a_guide() {
+    let repo = Repo::new();
+    repo.track(&[
+        (
+            "README.md",
+            "- `apps/web`: starts in [main](apps/web/main.ts)",
+        ),
+        ("apps/web/main.ts", "run();"),
+        ("other", ""),
+    ]);
+    let shown = repo.json(&[]);
+    assert_eq!(shown["proposals"], serde_json::json!([]));
+    assert_eq!(shown["guides_left_out"], serde_json::json!([]));
+}
+
+#[test]
+fn editing_a_cue_or_grouping_areas_does_not_offer_the_document_twice() {
+    let repo = Repo::new();
+    repo.track(&[
+        ("AGENTS.md", "- `apps/web`: [Layout](docs/layout.md)"),
+        ("apps/web/main", ""),
+        ("docs/layout.md", "# Forms\n\nLabel inputs."),
+    ]);
+    let wrote = repo.json(&["--accept", "1"]);
+    let path = repo
+        .root
+        .join(wrote["accepted"][0]["destination"].as_str().unwrap());
+    let guide = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        guide.replace(
+            "When changing files under apps/web.",
+            "When changing a form.",
+        ),
+    )
+    .unwrap();
+    assert_eq!(repo.json(&[])["proposals"], serde_json::json!([]));
+    for area in ["", "[[areas]]\n"] {
+        std::fs::write(&path, format!("+++\ncue = 'Forms'\nbefore = true\n{area}from = 'docs/layout.md'\npaths = ['other/**', 'apps/web/**']\n+++\n")).unwrap();
+        assert_eq!(repo.json(&[])["in_the_file"], 1, "{area}");
+    }
+    repo.write("AGENTS.md", "- `apps/web`: [Forms](docs/layout.md#forms)");
+    assert_eq!(
+        repo.json(&[])["proposals"][0]["from"],
+        "docs/layout.md#forms"
+    );
+}
+
+#[test]
+fn paths_in_rows_and_first_paragraphs_start_beside_the_document() {
+    let repo = Repo::new();
+    repo.track(&[
+        (
+            "packages/a/AGENTS.md",
+            "| Area | Read |\n|---|---|\n| `src/api` | [API](docs/api.md) |",
+        ),
+        ("packages/a/docs/api.md", "Use JSON."),
+        ("packages/a/README.md", "The code is in `src`."),
+        ("packages/a/src/api/main", ""),
+        ("src/api/main", ""),
+    ]);
+    let shown = repo.json(&[]);
+    assert_eq!(
+        shown["proposals"][0]["paths"][0], "packages/a/src/api/**",
+        "{shown}"
+    );
+    assert_eq!(
+        shown["proposals"][1]["paths"][0], "packages/a/src/**",
+        "{shown}"
+    );
+    repo.track(&[(
+        "packages/a/guides/api.md",
+        "+++\ncue = 'API'\npaths = ['src/api/**']\nfrom = 'docs/api.md'\n+++\n",
+    )]);
+    let later = repo.json(&[]);
+    assert_eq!(later["in_the_file"], 1);
+    assert_eq!(later["proposals"][0]["from"], "packages/a/README.md");
+}
+
+#[test]
+fn setup_reads_only_our_documents_even_when_one_file_in_a_folder_is_vendored() {
+    let repo = Repo::new();
+    repo.track(&[
+        (
+            ".gitattributes",
+            "docs/vendor.md linguist-vendored\ndocs/index.md linguist-generated\n",
+        ),
+        ("docs/vendor.md", "See `src`.\n\n- `src`: [Gone](gone.md)"),
+        ("docs/index.md", "See `src`."),
+        ("node_modules/other/README.md", "See `src`."),
+        ("docs/ours.md", "See `src`."),
+        ("src/main", ""),
+    ]);
+    let shown = repo.json(&[]);
+    assert_eq!(shown["proposals"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["proposals"][0]["from"], "docs/ours.md");
+    assert_eq!(shown["guides_left_out"], serde_json::json!([]));
+}
+
+#[test]
+fn a_folder_link_is_exact_even_when_its_name_alone_is_ambiguous() {
+    let repo = Repo::new();
+    repo.track(&[
+        ("AGENTS.md", "| Area | Read |\n|---|---|\n| [web](web/) | [Rules](docs/web.md) |\n| Web | [Rules](docs/web.md) |"),
+        ("docs/web.md", "Align labels."),
+        ("web/main", ""),
+        ("apps/web/main", ""),
+    ]);
+    let shown = repo.json(&[]);
+    assert_eq!(shown["proposals"][0]["paths"][0], "web/**", "{shown}");
+    assert_eq!(shown["guides_left_out"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn guides_and_missing_documents_past_six_are_counted_until_all_is_given() {
+    let repo = Repo::new();
+    let mut table = String::from("| Area | Read |\n|---|---|\n");
+    for n in 1..=8 {
+        table.push_str(&format!(
+            "| src | [Read]({n}.md) |\n| src | [Missing](gone-{n}.md) |\n"
+        ));
+        repo.write(&format!("{n}.md"), "Keep it small.");
+    }
+    repo.track(&[("AGENTS.md", &table), ("src/a", "")]);
+    let shown = repo.json(&[]);
+    assert_eq!(shown["proposals"].as_array().unwrap().len(), 6);
+    assert_eq!(shown["guides_left_out"].as_array().unwrap().len(), 6);
+    assert_eq!(shown["guides_not_shown"], 2);
+    assert_eq!(shown["guides_left_out_not_shown"], 2);
+    let said = repo.says(&[]);
+    assert!(
+        said.contains("2 more guides and 2 more guides left out. --all shows them."),
+        "{said}"
+    );
+    let all = repo.json(&["--all"]);
+    assert_eq!(all["proposals"].as_array().unwrap().len(), 8);
+    assert_eq!(all["guides_left_out"].as_array().unwrap().len(), 8);
+    repo.says(&["--accept", "none"]);
+    assert_eq!(repo.json(&[])["proposals"].as_array().unwrap().len(), 2);
 }

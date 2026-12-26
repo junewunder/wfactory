@@ -18,6 +18,7 @@ mod tools;
 mod whose;
 mod wrappers;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::Serialize;
@@ -185,27 +186,31 @@ pub fn list(folder: &Path) -> anyhow::Result<Listing> {
     list_named(folder, &Named::default())
 }
 
+pub fn list_with_files(folder: &Path) -> anyhow::Result<(Listing, BTreeSet<String>)> {
+    let files = files::Files::of(folder, &Named::default())?;
+    Ok((listed(&files, System::HERE), files.into_names()))
+}
+
 pub fn list_named(folder: &Path, named: &Named) -> anyhow::Result<Listing> {
-    listed(folder, named, System::HERE)
+    Ok(listed(&files::Files::of(folder, named)?, System::HERE))
 }
 
 pub fn list_as_on(folder: &Path, here: System) -> anyhow::Result<Listing> {
-    listed(folder, &Named::default(), here)
+    Ok(listed(&files::Files::of(folder, &Named::default())?, here))
 }
 
-fn listed(folder: &Path, named: &Named, here: System) -> anyhow::Result<Listing> {
-    let tracked = files::Files::of(folder, named)?;
-    let mut found = sources::read(&tracked);
+fn listed(tracked: &files::Files, here: System) -> Listing {
+    let mut found = sources::read(tracked);
     let index = judge::Index::of(&found.entries);
     let already_run: Vec<Followed> = judge::listed_as_checks(&index)
         .into_iter()
-        .flat_map(|check| Follower::new(&index, &tracked).run_by(check))
+        .flat_map(|check| Follower::new(&index, tracked).run_by(check))
         .collect();
-    let usual = conventions::read(&tracked, &already_run, here);
+    let usual = conventions::read(tracked, &already_run, here);
     found.entries.extend(usual.entries);
     let index = judge::Index::of(&found.entries);
-    let mut ci = ci::read(&tracked, &index, here);
-    let guides = guides::read(&tracked, &index, &mut ci.jobs);
+    let mut ci = ci::read(tracked, &index, here);
+    let guides = guides::read(tracked, &index, &mut ci.jobs);
     found.entries.extend(guides.entries);
     let index = judge::Index::of(&found.entries);
     let (checks, not_checks) = judge::sorted(&index, &guides.said_of);
@@ -215,7 +220,7 @@ fn listed(folder: &Path, named: &Named, here: System) -> anyhow::Result<Listing>
     not_read.extend(guides.not_read);
     not_read.sort();
     not_read.dedup();
-    Ok(Listing {
+    Listing {
         top: tracked.top().display().to_string(),
         checks,
         not_checks,
@@ -224,5 +229,5 @@ fn listed(folder: &Path, named: &Named, here: System) -> anyhow::Result<Listing>
         not_read,
         left_out: tracked.left_out().to_vec(),
         not_on_disk: tracked.not_on_disk(),
-    })
+    }
 }

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use instructions::document::{EXTENSION, FOLDER, Named, is_a_guides_file};
-use serde::Serialize;
+use instructions::document::{EXTENSION, FOLDER, Named, is_a_guides_file, split_guide};
+use serde::{Deserialize, Serialize};
 
 use super::areas::{self, Row};
 use super::proposals::as_toml;
@@ -79,42 +79,32 @@ impl<'a> Folders<'a> {
         folders
     }
 
-    fn exact(&self, area: &str) -> Option<&'a str> {
-        let path = area
-            .strip_prefix("./")
-            .unwrap_or(area)
-            .trim_end_matches("/**")
-            .trim_end_matches('/');
-        self.counts.get_key_value(path).map(|(&folder, _)| folder)
+    fn exact(&self, file: &str, area: &str) -> Option<&'a str> {
+        let path = area.trim_end_matches("/**");
+        let lookup = |from| {
+            let path = instructions::path_from(from, path)?;
+            self.counts
+                .get_key_value(path.as_str())
+                .map(|(&folder, _)| folder)
+        };
+        lookup(file).or_else(|| lookup(""))
     }
 
     fn named(&self, area: &str) -> Option<&'a str> {
-        if area.contains('/') {
-            return self.exact(area);
-        }
         self.by_name.get(&area.to_lowercase()).copied().flatten()
-    }
-
-    fn in_row(&self, areas: &[String]) -> Option<&'a str> {
-        let explicit = areas
-            .iter()
-            .flat_map(|area| areas::words(area))
-            .filter(|word| word.contains('/'))
-            .find_map(|path| self.exact(path));
-        explicit.or_else(|| areas.iter().find_map(|area| self.named(area)))
     }
 }
 
 struct Checkout<'a> {
     top: &'a Path,
-    files: BTreeSet<&'a Path>,
+    files: &'a BTreeSet<String>,
     folders: Folders<'a>,
     tracked: usize,
 }
 
 impl Checkout<'_> {
     fn read(&self, path: &str) -> Result<String, String> {
-        if !self.files.contains(Path::new(path)) {
+        if !self.files.contains(path) {
             return Err(String::from("no such file in the repository"));
         }
         let real = self
@@ -125,7 +115,11 @@ impl Checkout<'_> {
         let Ok(relative) = real.strip_prefix(self.top) else {
             return Err(String::from("points outside the repository"));
         };
-        if !self.files.contains(relative) || !real.is_file() {
+        if !relative
+            .to_str()
+            .is_some_and(|name| self.files.contains(name))
+            || !real.is_file()
+        {
             return Err(String::from("not a file in the repository"));
         }
         std::fs::read_to_string(real).map_err(|error| error.to_string())
@@ -139,8 +133,8 @@ impl Checkout<'_> {
                 .and_then(|to| instructions::path_from(file, &to))
                 .ok_or_else(|| String::from("points outside the repository or names no file"))?
         };
-        if self.folders.counts.contains_key(path.as_str()) {
-            return Ok(path);
+        if !areas::markdown(&path) {
+            return Err(String::from("a guide needs a Markdown document"));
         }
         if path.contains('#') {
             return Err(String::from(
@@ -159,34 +153,63 @@ impl Checkout<'_> {
         }
     }
 
-    fn row(&self, file: &str, mut row: Row, found: &mut Found) {
-        let mut documents = Vec::new();
-        for link in row.links {
-            match self.resolve(file, &link.target) {
-                Ok(path) if self.folders.counts.contains_key(path.as_str()) => {
-                    row.areas.insert(0, path)
-                }
-                Ok(from) => documents.push((from, link.label)),
-                Err(why) => found.leave_out(file, &link.target, why),
+    fn row(&self, file: &str, row: &Row, found: &mut Found) {
+        let mut folders = Vec::new();
+        let mut missing = Vec::new();
+        for path in &row.paths {
+            if let Some(folder) = self
+                .folders
+                .exact(file, path)
+                .or_else(|| self.folders.named(path))
+            {
+                folders.push(folder);
+            } else {
+                missing.push(path);
             }
         }
-        for (from, label) in documents {
-            let areas = if row.areas.is_empty() {
-                if label.is_empty() {
-                    continue;
+        for name in &row.names {
+            if let Some(folder) = self.folders.named(name) {
+                folders.push(folder);
+            }
+        }
+        let mut links = Vec::new();
+        for target in &row.links {
+            if let Some(path) = instructions::file_linked(target) {
+                if let Some(folder) = self.folders.exact(file, &path) {
+                    folders.push(folder);
+                } else if path.ends_with('/') {
+                    if row.table {
+                        found.leave_out(file, target, String::from("no such tracked folder"));
+                    } else {
+                        missing.push(target);
+                    }
+                } else if row.table || areas::markdown(&path) {
+                    links.push(target);
                 }
-                std::slice::from_ref(&label)
-            } else {
-                row.areas.as_slice()
-            };
-            if let Some(folder) = self.folders.in_row(areas) {
-                self.propose(file, &from, folder, found);
-            } else {
-                found.leave_out(
-                    file,
-                    &from,
-                    format!("{} needs a path from a person", areas.join(" ")),
-                );
+            } else if row.table || target.starts_with('#') {
+                links.push(target);
+            }
+        }
+        if folders.is_empty() && missing.is_empty() {
+            if row.names.is_empty() || !(row.table || row.separated) {
+                return;
+            }
+            missing.extend(&row.names);
+        }
+        for target in links {
+            if !row.table && target.starts_with('#') && folders.is_empty() {
+                continue;
+            }
+            match self.resolve(file, target) {
+                Ok(from) => {
+                    for folder in &folders {
+                        self.propose(file, &from, folder, found);
+                    }
+                    for area in &missing {
+                        found.leave_out(file, &from, format!("{area} needs a path from a person"));
+                    }
+                }
+                Err(why) => found.leave_out(file, target, why),
             }
         }
     }
@@ -228,25 +251,60 @@ impl Found {
     }
 }
 
-pub fn find(top: &Path, declined: &BTreeSet<String>) -> anyhow::Result<Found> {
+#[derive(Deserialize)]
+struct Area {
+    from: String,
+    paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Front {
+    One(Area),
+    Many { areas: Vec<Area> },
+}
+
+#[derive(Default)]
+struct Existing(BTreeMap<String, BTreeSet<String>>);
+
+impl Existing {
+    fn include(&mut self, path: &Path, text: &str) {
+        let text = text.replace("\r\n", "\n");
+        let Some((front, _)) = split_guide(&text) else {
+            return;
+        };
+        let areas = match toml::from_str::<Front>(front) {
+            Ok(Front::One(area)) => vec![area],
+            Ok(Front::Many { areas }) => areas,
+            Err(_) => return,
+        };
+        let folder = path
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(Path::new(""));
+        for area in areas {
+            let from = folder.join(area.from).display().to_string();
+            let paths = self.0.entry(from).or_default();
+            for pattern in area.paths {
+                paths.insert(folder.join(pattern).display().to_string());
+            }
+        }
+    }
+
+    fn contains(&self, guide: &Guide) -> bool {
+        self.0
+            .get(&guide.from)
+            .is_some_and(|paths| paths.contains(&guide.paths[0]))
+    }
+}
+
+pub fn find(
+    top: &Path,
+    files: &BTreeSet<String>,
+    declined: &BTreeSet<String>,
+) -> anyhow::Result<Found> {
     let tree = WorkTree::around(top).context("setup needs a git checkout")?;
     let tracked = tree.tracked()?;
-    let others = tree.git(
-        &["ls-files", "-z", "--others", "--exclude-standard"],
-        None,
-        None,
-    )?;
-    let files = tracked
-        .iter()
-        .map(PathBuf::as_path)
-        .chain(
-            others
-                .split(|byte| *byte == 0)
-                .filter(|name| !name.is_empty())
-                .filter_map(|name| std::str::from_utf8(name).ok())
-                .map(Path::new),
-        )
-        .collect();
     let checkout = Checkout {
         top,
         files,
@@ -255,32 +313,28 @@ pub fn find(top: &Path, declined: &BTreeSet<String>) -> anyhow::Result<Found> {
     };
     let mut found = Found::default();
     let mut names = BTreeSet::new();
-    let mut existing = BTreeSet::new();
-    for path in &checkout.files {
-        let Some(file) = path.to_str().filter(|name| areas::markdown(name)) else {
-            continue;
-        };
+    let mut existing = Existing::default();
+    for file in files.iter().filter(|file| areas::markdown(file)) {
+        let path = Path::new(file);
         if is_a_guides_file(path) {
             if let Some(name) = path.file_stem().and_then(|name| name.to_str()) {
                 names.insert(name.to_owned());
             }
-            if path.parent() == Some(Path::new(FOLDER))
-                && let Ok(text) = checkout.read(file)
-            {
-                existing.insert(text);
+            if let Ok(text) = checkout.read(file) {
+                existing.include(path, &text);
             }
             continue;
         }
         let Ok(text) = checkout.read(file) else {
             continue;
         };
-        let mentions = areas::in_document(file, &text);
+        let mentions = areas::in_document(&text);
         for row in mentions.rows {
-            checkout.row(file, row, &mut found);
+            checkout.row(file, &row, &mut found);
         }
         if !file.contains('#') {
             for word in mentions.first {
-                if let Some(folder) = checkout.folders.exact(&word) {
+                if let Some(folder) = checkout.folders.exact(file, &word) {
                     checkout.propose(file, file, folder, &mut found);
                 }
             }
@@ -296,7 +350,7 @@ pub fn find(top: &Path, declined: &BTreeSet<String>) -> anyhow::Result<Found> {
             found.declined += 1;
             return false;
         }
-        if existing.contains(&guide.text()) {
+        if existing.contains(guide) {
             found.existing += 1;
             return false;
         }
