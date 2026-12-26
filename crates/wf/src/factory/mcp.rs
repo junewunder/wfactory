@@ -915,6 +915,7 @@ impl Factory {
         .with_checks(self.owner_checks.clone())
         .with_deciding_files(self.deciding_files.clone())
         .with_checks_by_eye(self.checks_by_eye.clone())
+        .with_steps_left_to_ci(self.left_to_ci.clone())
         .taking_over_from(took_over_from);
         let repo = self.repo(scope.checkout.clone());
         let has_programs = self.programs.kinds().next().is_some();

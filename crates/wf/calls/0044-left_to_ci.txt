@@ -1,0 +1,3 @@
+What it gives: needed-checks only counts the CI step you name, by its name, command or action, in place of listing it as run by no check here.
+Worth it for: factories whose GitHub workflows run steps that only CI can or should run, such as a browser suite.
+Shortest call: .left_to_ci(LeftToCi::new("Browser suite", "It needs CI's browsers.")?)

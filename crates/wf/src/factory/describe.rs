@@ -5,9 +5,9 @@ use jiff::SignedDuration;
 use super::{Chosen, ChosenBy, Factory};
 use crate::describe::{
     Amount, BuiltFrom, CheckShown, Description, FunctionShown, Functions, Group, JobShown,
-    KindShown, Kinds, Landing, LaneShown, LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE,
-    Printable, ResolverShown, ScopeShown, Setup, StackLanderShown, Time, ToolShown, Tools,
-    Unprinted, WorkerShown, names_a_secret, wf_tools,
+    KindShown, Kinds, Landing, LaneShown, LeftToCiShown, LimitShown, NewsMoved, OwnersSession,
+    PROGRAMS_CHOOSE, Printable, ResolverShown, ScopeShown, Setup, StackLanderShown, Time,
+    ToolShown, Tools, Unprinted, WorkerShown, names_a_secret, wf_tools,
 };
 use crate::guard::Answer;
 use crate::guard::packs::{InForce, Way};
@@ -613,6 +613,14 @@ impl Factory {
                     .map(|pattern| unprinted.setting(pattern))
                     .collect()
             }),
+            left_to_ci: self
+                .left_to_ci
+                .iter()
+                .map(|left| LeftToCiShown {
+                    step: unprinted.prose(left.step()),
+                    because: unprinted.prose(left.because()),
+                })
+                .collect(),
             ground_rules: self
                 .ground_rules
                 .iter()

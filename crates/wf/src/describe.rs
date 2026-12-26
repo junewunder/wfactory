@@ -242,6 +242,7 @@ pub struct Setup {
     pub env: Vec<Printable>,
     pub prepares_work_trees: bool,
     pub deciding_files: Option<Vec<Printable>>,
+    pub left_to_ci: Vec<LeftToCiShown>,
     pub ground_rules: Vec<Printable>,
     pub hook_handlers: Vec<Printable>,
     pub guards: Vec<Printable>,
@@ -254,6 +255,12 @@ pub struct Setup {
     pub sends_messages: bool,
     pub holds_messages: bool,
     pub reads_replies: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LeftToCiShown {
+    pub step: Printable,
+    pub because: Printable,
 }
 
 #[derive(Debug, Serialize)]
@@ -789,6 +796,12 @@ impl Setup {
         if let Some(files) = &self.deciding_files {
             rows.push(fact("files that decide checks", listed(files)));
         }
+        rows.extend(self.left_to_ci.iter().map(|left| {
+            fact(
+                "steps left to CI",
+                format!("{}: {}", &*left.step, &*left.because),
+            )
+        }));
         rows.extend(
             self.ground_rules
                 .iter()

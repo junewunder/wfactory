@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::{Contents, Declared, Place, expanded};
+use super::{Contents, Declared, Place, expanded, without_its_marks};
 
 const QUOTES: &[&str] = &["'''", "\"\"\"", "```", "'", "\"", "`"];
 
@@ -173,11 +173,14 @@ fn body(lines: &[String], variables: &BTreeMap<String, String>) -> Vec<String> {
                 before.push(' ');
                 before.push_str(kept);
             }
-            _ => joined.push(kept.trim_start_matches(['@', '-']).to_owned()),
+            _ => joined.push(kept.to_owned()),
         }
         goes_on = kept.len() < line.len();
     }
     joined
+        .iter()
+        .map(|line| without_its_marks(line, &['@', '-']))
+        .collect()
 }
 
 pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {

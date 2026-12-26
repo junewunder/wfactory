@@ -12,6 +12,7 @@ use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::deciding_files::DecidingFiles;
 use crate::files_copy::FilesCopy;
+use crate::left_to_ci::LeftToCi;
 use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job, why_never_started};
@@ -137,6 +138,7 @@ pub struct OwnerScope {
     pub may_run: Vec<OwnerCheck>,
     pub deciding_files: Option<DecidingFiles>,
     pub by_eye: Vec<CheckByEye>,
+    pub left_to_ci: Vec<LeftToCi>,
 }
 
 pub(crate) struct EarlierRuns {
@@ -159,6 +161,7 @@ impl OwnerScope {
             may_run: Vec::new(),
             deciding_files: None,
             by_eye: Vec::new(),
+            left_to_ci: Vec::new(),
         }
     }
 
@@ -181,6 +184,10 @@ impl OwnerScope {
 
     pub fn with_checks_by_eye(self, by_eye: Vec<CheckByEye>) -> OwnerScope {
         OwnerScope { by_eye, ..self }
+    }
+
+    pub fn with_steps_left_to_ci(self, left_to_ci: Vec<LeftToCi>) -> OwnerScope {
+        OwnerScope { left_to_ci, ..self }
     }
 
     pub fn names_a_check(&self) -> bool {

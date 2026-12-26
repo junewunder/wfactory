@@ -19,6 +19,7 @@ proof.workspace = true
 packages.workspace = true
 pulldown-cmark.workspace = true
 regex.workspace = true
+repo-checks.workspace = true
 rusqlite.workspace = true
 secrets.workspace = true
 serde.workspace = true

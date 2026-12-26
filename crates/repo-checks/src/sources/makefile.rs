@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use super::{Contents, Declared, Place, expanded};
+use super::{Contents, Declared, Place, expanded, without_its_marks};
 use crate::shell;
 
 const OPENS_A_CONDITION: &[&str] = &["ifeq", "ifneq", "ifdef", "ifndef"];
@@ -356,10 +356,7 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
                     by_their_names(&expanded(line, value_of, next_reference))
                         .replace("$$", "$")
                         .lines()
-                        .map(|line| {
-                            line.trim_start_matches(['@', '-', '+', ' ', '\t'])
-                                .to_owned()
-                        })
+                        .map(|line| without_its_marks(line, &['@', '-', '+', ' ', '\t']))
                         .collect::<Vec<_>>()
                 }));
         }

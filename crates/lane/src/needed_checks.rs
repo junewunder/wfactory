@@ -16,6 +16,7 @@ use crate::each_package::{
 };
 use crate::files_here::{files_as_they_stand, git_tree_of};
 use crate::git::Git;
+use crate::left_to_ci::OfCi;
 use crate::owner::OwnerScope;
 use crate::owner_check::{CheckTarget, EarlierRun, OwnerChecks, files_of, on_record};
 use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
@@ -243,7 +244,7 @@ pub(crate) fn called_for_in_words(by: &[String]) -> String {
 pub(crate) struct ChangeHere {
     pub(crate) since: String,
     pub(crate) files: String,
-    changed: Vec<String>,
+    pub(crate) changed: Vec<String>,
 }
 
 impl ChangeHere {
@@ -265,6 +266,8 @@ pub struct NeededChecks {
     pub covered_by_no_check: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub packages_unread: Vec<PackagesUnread>,
+    #[serde(skip_serializing_if = "OfCi::says_nothing")]
+    pub ci: OfCi,
 }
 
 impl NeededChecks {
@@ -294,6 +297,7 @@ impl NeededChecks {
                 self.covered_by_no_check.join(", ")
             ));
         }
+        lines.extend(self.ci.in_words());
         lines.join("\n")
     }
 }
@@ -356,7 +360,10 @@ impl OwnerScope {
         repo: &Repo,
         known: &OwnerChecks,
     ) -> Result<NeededChecks, Error> {
-        Ok(self.needed_on_files(store, os, now, repo, known)?.0)
+        let change = self.change_here(repo)?;
+        let ci = self.of_ci(repo, &change);
+        let (needed, _) = self.needed_for(store, os, now, (repo, change), known)?;
+        Ok(NeededChecks { ci, ..needed })
     }
 
     pub fn needed_checks_and_tree(
@@ -395,6 +402,17 @@ impl OwnerScope {
         known: &OwnerChecks,
     ) -> Result<(NeededChecks, String), Error> {
         let change = self.change_here(repo)?;
+        self.needed_for(store, os, now, (repo, change), known)
+    }
+
+    fn needed_for(
+        &self,
+        store: &mut Store,
+        os: &dyn Os,
+        now: Timestamp,
+        (repo, change): (&Repo, ChangeHere),
+        known: &OwnerChecks,
+    ) -> Result<(NeededChecks, String), Error> {
         let by_eye = self.needed_by_eye(store, repo, &change)?;
         let ends = (change.since.as_str(), git_tree_of(&change.files));
         let calls = calls_of(&self.may_run, &self.checkout, ends, &change.changed)?;
@@ -431,6 +449,7 @@ impl OwnerScope {
             by_eye,
             covered_by_no_check,
             packages_unread: calls.unread,
+            ci: OfCi::default(),
         };
         Ok((needed, change.files))
     }

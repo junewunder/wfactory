@@ -1,6 +1,7 @@
 mod carried;
 mod expression;
 mod matrix;
+mod set_off;
 mod step;
 mod workflow;
 
@@ -8,6 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::files::Files;
+use crate::followed::Followed;
 use crate::judge::Index;
 use crate::{Called, NotRead};
 
@@ -104,6 +106,46 @@ pub enum RunsHere {
     CannotTell,
 }
 
+impl std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let around = |f: &mut std::fmt::Formatter<'_>, what: &str, names: &[String]| {
+            write!(
+                f,
+                "the {what} is set around it",
+                what = what.replace("{}", &names.join(", "))
+            )
+        };
+        match self {
+            Reason::ReadsASecret { names } => write!(f, "reads the secret {}", names.join(", ")),
+            Reason::NeedsAnotherSystem { systems } => {
+                write!(f, "needs {}", joined(systems, " or "))
+            }
+            Reason::UsesAnAction { .. } => write!(f, "uses an action"),
+            Reason::NeedsAnEarlierOutput { names } => {
+                write!(f, "needs an earlier output, {}", names.join(", "))
+            }
+            Reason::NeedsAValueFromGithub { names } => {
+                write!(f, "needs a value from GitHub, {}", names.join(", "))
+            }
+            Reason::MayReadASecret { names } => around(f, "secret {}", names),
+            Reason::MayReadAnEarlierOutput { names } => around(f, "earlier output {}", names),
+            Reason::MayReadAValueFromGithub { names } => around(f, "value {} from GitHub", names),
+            Reason::CannotTellTheSystem { runners } => {
+                write!(f, "runs on {}", runners.join(" or "))
+            }
+            Reason::ExpectsServices { names } => {
+                write!(f, "expects the services {}", names.join(", "))
+            }
+            Reason::RunsInAContainer { image } => write!(f, "runs in the container {image}"),
+        }
+    }
+}
+
+pub fn joined(systems: &[System], by: &str) -> String {
+    let systems: Vec<String> = systems.iter().map(ToString::to_string).collect();
+    systems.join(by)
+}
+
 impl RunsHere {
     fn given(because: &[Reason]) -> RunsHere {
         if because.iter().any(Reason::is_sure) {
@@ -116,6 +158,12 @@ impl RunsHere {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Runs {
+    pub(crate) followed: Vec<Followed>,
+    pub(crate) by_hand: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum What {
@@ -125,6 +173,8 @@ pub enum What {
         #[serde(skip_serializing_if = "Option::is_none")]
         shell: Option<String>,
         calls: Vec<Called>,
+        #[serde(skip)]
+        runs: Runs,
     },
     Action {
         action: String,
@@ -140,6 +190,8 @@ pub struct Step {
     pub condition: Option<String>,
     pub runs_here: RunsHere,
     pub because: Vec<Reason>,
+    #[serde(skip)]
+    pub also_on: Vec<System>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, strum::Display)]
@@ -190,6 +242,10 @@ pub struct Found {
 
 pub fn read(files: &Files, scripts: &Index<'_>, here: System) -> Found {
     workflow::read(files, scripts, here)
+}
+
+pub fn has_workflows(files: &Files) -> bool {
+    workflow::is_there(files)
 }
 
 fn text(value: &Value) -> Option<String> {

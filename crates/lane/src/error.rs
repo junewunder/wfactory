@@ -108,6 +108,8 @@ pub enum Error {
     },
     #[error("the check by eye {check:?} lacks {needs}: give it to CheckByEye::new")]
     CheckByEyeLacks { check: String, needs: &'static str },
+    #[error("the step {step:?} left to CI lacks {needs}: give it to LeftToCi::new")]
+    LeftToCiLacks { step: String, needs: &'static str },
     #[error(
         "{name:?} is not a check of this factory that a person does by eye: it has {}. Name one with Factory::check_by_eye",
         if names.is_empty() { "none" } else { names }

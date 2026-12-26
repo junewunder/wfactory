@@ -184,6 +184,14 @@ fn toml_table(text: &str) -> Result<toml::Table, String> {
     })
 }
 
+fn without_its_marks(line: &str, marks: &[char]) -> String {
+    let command = line.trim_start_matches(marks);
+    let given = &line[..line.len() - command.len()];
+    let may_fail = given.contains('-') && !command.is_empty();
+    let or_not = if may_fail { " || true" } else { "" };
+    format!("{command}{or_not}")
+}
+
 const LONGEST_EXPANDED: usize = 1 << 16;
 const DEEPEST_EXPANDED: usize = 8;
 
