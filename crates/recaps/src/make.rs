@@ -10,13 +10,18 @@ use wf::first_look::WorkTree;
 
 use crate::evidence::{CheckRun, Evidence, MayChange, RanIn, Verdict};
 use crate::recap::{
-    ChangedSince, Check, Commit, Cut, File, MOST_CHECKS, MOST_COMMITS, MOST_FILES, MOST_RUNNING,
-    MOST_TYPED, MOST_UNCOMMITTED, Made, Open, Recap, Typed, Uncommitted, counted,
+    ChangedSince, Check, Commit, Cut, File, MOST_CHECKS, MOST_COMMITS, MOST_FILES,
+    MOST_FILES_OF_A_SUBAGENT, MOST_RUNNING, MOST_SUBAGENTS, MOST_TYPED, MOST_UNCOMMITTED, Made,
+    Open, Recap, Report, Subagent, Typed, Uncommitted, counted, cut_to,
 };
+use crate::subagents::{Reported, Seen};
 use crate::work::{Changes, commits, settled, trees, uncommitted};
 
 const LONGEST_MESSAGE: usize = 240;
 const LONGEST_NAME: usize = 160;
+const LONGEST_DESCRIPTION: usize = 80;
+const LONGEST_FILE_OF_A_SUBAGENT: usize = 60;
+const LONGEST_START_OF_A_REPORT: usize = 100;
 const LETTERS_OF_A_COMMIT: usize = 10;
 const KNOWN_TO_CHECK: [&str; 16] = [
     "cargo test",
@@ -67,6 +72,12 @@ impl Text {
             .filter(|word| !word.is_empty())
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    pub fn on_its_lines(&self, text: &str) -> String {
+        let hidden = self.0.hide(text);
+        let is_shown = |letter: &char| !letter.is_control() || ['\n', '\t'].contains(letter);
+        hidden.chars().filter(is_shown).collect()
     }
 
     fn short(&self, text: &str, longest: usize) -> String {
@@ -224,17 +235,73 @@ fn uncommitted_of(
     }
 }
 
-pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> Recap {
-    let changes = Changes::of(evidence, note);
-    let trees = trees(evidence, &changes);
-    let folder = evidence.folders.first().map(|folder| settled(folder));
-    let folder = folder.as_deref();
+fn text_for(evidence: &Evidence, trees: &[WorkTree]) -> Text {
     let near = evidence
         .folders
         .iter()
         .map(PathBuf::as_path)
         .filter(|folder| folder.is_dir());
-    let text = Text::near(near.chain(trees.iter().map(|tree| tree.folder())));
+    Text::near(near.chain(trees.iter().map(|tree| tree.folder())))
+}
+
+fn subagent(seen: Seen, most_files: usize, folder: Option<&Path>, text: &Text) -> Subagent {
+    let mut files: Vec<String> = Vec::new();
+    for file in &seen.edited {
+        let file = text.path(&settled(file), folder);
+        let file = cut_to(&file, LONGEST_FILE_OF_A_SUBAGENT);
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    let report = seen.report.map(|report| match report {
+        Reported::Whole(report) => {
+            let start = cut_to(&text.on_one_line(&report), LONGEST_START_OF_A_REPORT);
+            Report::BeginsInItsOwnWords(start)
+        }
+        Reported::NoLongerKept => Report::NoLongerKept,
+        Reported::CouldNotBeRead => Report::CouldNotBeRead,
+        Reported::NoneSeen => Report::NoneSeen,
+    });
+    Subagent {
+        n: seen.n,
+        depth: seen.depth,
+        agent: seen.agent,
+        description: cut_to(&text.on_one_line(&seen.description), LONGEST_DESCRIPTION),
+        began: seen.began,
+        ended: seen.ended,
+        stands: seen.stands,
+        files: Cut::to(files, most_files),
+        more_files_may_have_changed: seen.may_have_changed_more,
+        report,
+    }
+}
+
+pub struct WithItsReport {
+    pub subagent: Subagent,
+    pub whole_report: Option<String>,
+}
+
+pub fn subagents_of(evidence: &Evidence, note: Option<&Note>) -> Vec<WithItsReport> {
+    let trees = trees(evidence, &Changes::of(evidence, note));
+    let text = text_for(evidence, &trees);
+    let folder = evidence.folders.first().map(|folder| settled(folder));
+    let each = evidence.subagents.each().into_iter();
+    each.map(|seen| WithItsReport {
+        whole_report: match &seen.report {
+            Some(Reported::Whole(report)) => Some(text.on_its_lines(report)),
+            _ => None,
+        },
+        subagent: subagent(seen, usize::MAX, folder.as_deref(), &text),
+    })
+    .collect()
+}
+
+pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> Recap {
+    let changes = Changes::of(evidence, note);
+    let trees = trees(evidence, &changes);
+    let folder = evidence.folders.first().map(|folder| settled(folder));
+    let folder = folder.as_deref();
+    let text = text_for(evidence, &trees);
     let commits = commits(evidence, &trees);
     let checks = checks(evidence, &changes, folder, &text);
     let typed = evidence.typed.iter().map(|typed| Typed {
@@ -250,6 +317,8 @@ pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> 
         subject: text.name(&made.subject),
         surely_its: made.surely,
     });
+    let each = evidence.subagents.each().into_iter();
+    let subagents = each.map(|seen| subagent(seen, MOST_FILES_OF_A_SUBAGENT, folder, &text));
     let left_running = evidence.left_running.iter().map(|left| {
         let ran_in = settled_in(&left.ran_in, folder);
         named(&left.what, &ran_in, folder, &text)
@@ -283,6 +352,8 @@ pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> 
         commits: Cut::to(made.collect(), MOST_COMMITS),
         some_commits_unread: commits.some_unread,
         checks: Cut::to(checks, MOST_CHECKS),
+        subagents: Cut::to(subagents.collect(), MOST_SUBAGENTS),
         open,
     }
+    .fitted()
 }

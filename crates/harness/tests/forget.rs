@@ -1770,6 +1770,41 @@ fn the_recap_of_a_forgotten_session_is_gone_and_is_not_made_again() {
         (output.status.success(), format!("{output:?}"))
     };
     assert!(shown(OWNERS).0);
+    let subagents = checkout
+        .projects()
+        .join(lane::project_dir_name(&checkout.root()))
+        .join(OWNERS)
+        .join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::write(
+        subagents.join("agent-a0.meta.json"),
+        json!({"description": "Look", "spawnDepth": 1}).to_string(),
+    )
+    .unwrap();
+    let report = "Two bugs.\nThe second is in the greeting.";
+    let answers = json!({
+        "type": "assistant", "uuid": "u", "sessionId": OWNERS, "isSidechain": true,
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"id": "r", "stop_reason": "end_turn", "content": [{"type": "text", "text": report}]},
+    });
+    std::fs::write(subagents.join("agent-a0.jsonl"), answers.to_string()).unwrap();
+    let whole_report = || {
+        let mut show = checkout.wfactory(&["sessions", "show", OWNERS, "--subagent", "1"]);
+        show.output().unwrap()
+    };
+    let printed = whole_report();
+    let printed = String::from_utf8(printed.stdout).unwrap();
+    assert!(
+        printed.contains(&format!("nothing checked:\n\n{report}")),
+        "{printed}"
+    );
+    checkout.writes_a_recap(OWNERS);
+    std::fs::remove_dir_all(&subagents).unwrap();
+    let printed = String::from_utf8(whole_report().stdout).unwrap();
+    assert!(
+        printed.contains("Its report is no longer kept."),
+        "{printed}"
+    );
     let told = checkout
         .state()
         .join("recaps")
@@ -1791,6 +1826,7 @@ fn the_recap_of_a_forgotten_session_is_gone_and_is_not_made_again() {
 
     let (found, said) = shown(OWNERS);
     assert!(!found && said.contains("forgotten on request"), "{said}");
+    assert!(!whole_report().status.success());
     let recaps = checkout.state().join("recaps");
     let kept: Vec<String> = std::fs::read_dir(recaps)
         .unwrap()

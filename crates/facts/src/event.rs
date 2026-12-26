@@ -22,6 +22,7 @@ pub enum What {
     },
     Answer {
         ends_the_turn: bool,
+        text: String,
     },
     Call {
         id: Option<String>,
@@ -44,7 +45,9 @@ pub enum What {
     },
     Compaction,
     Interruption,
-    ProviderError,
+    ProviderError {
+        ends_the_turn: bool,
+    },
 }
 
 pub(crate) fn events_of(line: Line) -> Vec<Event> {
@@ -84,12 +87,17 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
             } else {
                 system
                     .tells_of_a_provider_error()
-                    .then_some(What::ProviderError)
+                    .then_some(What::ProviderError {
+                        ends_the_turn: false,
+                    })
             };
             (system.head, what.into_iter().collect())
         }
         Line::Assistant(assistant) if assistant.is_a_provider_error() => {
-            (assistant.head, vec![What::ProviderError])
+            let what = What::ProviderError {
+                ends_the_turn: true,
+            };
+            (assistant.head, vec![what])
         }
         Line::Assistant(assistant) if assistant.is_a_turn() => {
             let ends_the_turn = assistant.ends_the_turn();
@@ -100,7 +108,10 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
                 used: assistant.usage().cloned(),
             }];
             what.extend(assistant.into_said().into_iter().map(|said| match said {
-                Said::Text => What::Answer { ends_the_turn },
+                Said::Text(text) => What::Answer {
+                    ends_the_turn,
+                    text,
+                },
                 Said::Call { id, tool, input } => What::Call {
                     id,
                     tool,

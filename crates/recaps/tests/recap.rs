@@ -138,17 +138,24 @@ impl Transcript {
         )
     }
 
-    fn recap(&self, made: Made, note: Option<&Note>) -> Recap {
+    fn evidence(&self) -> Evidence {
         let text = self.lines.join("\n");
         let named = NamedChecks::new([TESTS.split(' ').map(str::to_owned).collect()]);
-        let evidence = Evidence::read(text.as_bytes(), &named).unwrap();
+        Evidence::read(text.as_bytes(), &named).unwrap()
+    }
+
+    fn recap(&self, made: Made, note: Option<&Note>) -> Recap {
+        self.recap_from(&self.evidence(), made, note)
+    }
+
+    fn recap_from(&self, evidence: &Evidence, made: Made, note: Option<&Note>) -> Recap {
         let asked = Asked {
             app: "claude-code",
             session: "one",
             at: at(9999).parse().unwrap(),
             made,
         };
-        recap_of(&asked, &evidence, note)
+        recap_of(&asked, evidence, note)
     }
 
     fn with(&self, note: &Note) -> String {
@@ -868,6 +875,8 @@ fn secrets_are_left_out_of_every_part() {
     let recap = Transcript::in_the(&repo.at())
         .typed("use quartz-verbena-81723 to sign in")
         .edits("quartz-verbena-81723.rs")
+        .sends("Ask quartz-verbena-81723")
+        .answered("ok", false, json!({}))
         .shell("cargo test --key quartz-verbena-81723", 0)
         .left_in_the_background("./serve quartz-verbena-81723", "b1")
         .recap(Made::AtAStop, None);
@@ -877,4 +886,297 @@ fn secrets_are_left_out_of_every_part() {
         "{kept}"
     );
     has(&recap.to_string(), "- use (hidden) to sign in");
+}
+
+const LAUNCHED: &str = "Async agent launched successfully. (internal metadata)\nagentId: ";
+
+struct Subagents(tempfile::TempDir);
+
+impl Subagents {
+    fn new() -> Subagents {
+        Subagents(tempfile::tempdir().unwrap())
+    }
+
+    fn keeps(self, id: &str, about: &Value, transcript: &Transcript) -> Subagents {
+        let folder = self.0.path().join("-a-checkout/one/subagents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(format!("agent-{id}.jsonl"));
+        std::fs::write(&file, transcript.lines.join("\n")).unwrap();
+        std::fs::write(file.with_extension("meta.json"), about.to_string()).unwrap();
+        self
+    }
+
+    fn recap(&self, session: &Transcript) -> Recap {
+        let mut evidence = session.evidence();
+        evidence.read_subagents(lane::subagent_files(self.0.path(), "one"));
+        session.recap_from(&evidence, Made::FromItsTranscript, None)
+    }
+}
+
+fn started_by(call: usize) -> Value {
+    json!({"description": "about it", "toolUseId": format!("call-{call}"), "spawnDepth": 1})
+}
+
+impl Transcript {
+    fn beginning_at(second: usize) -> Transcript {
+        Transcript::new().until(second)
+    }
+
+    fn sends(self, description: &str) -> Transcript {
+        self.calls("Agent", json!({"description": description, "prompt": "p"}))
+    }
+
+    fn sends_in_the_background(self, description: &str, id: &str) -> Transcript {
+        self.sends(description)
+            .answered(&format!("{LAUNCHED}{id} (internal)"), false, json!({}))
+    }
+
+    fn told_of_agent(self, call: usize, status: &str, summary: &str) -> Transcript {
+        self.typed(&format!(
+            "<task-notification>\n<task-id>a{call}</task-id>\n<tool-use-id>call-{call}</tool-use-id>\n<status>{status}</status>\n<summary>Agent \"x\" {summary}</summary>\n<result>What the notice says</result>\n</task-notification>"
+        ))
+    }
+}
+
+fn the_subagents(recap: &Recap) -> Vec<String> {
+    let lines = recap.lines().into_iter();
+    lines
+        .skip_while(|line| !line.starts_with("Subagents ("))
+        .take_while(|line| line != "Open")
+        .collect()
+}
+
+#[test]
+fn a_subagent_in_the_background_has_its_own_report_and_not_what_its_start_answered() {
+    let its_own = Transcript::beginning_at(2)
+        .typed("p")
+        .edits("a.rs")
+        .edits("b.rs")
+        .edits("a.rs")
+        .edits("c.rs")
+        .says("Three bugs.\nThe first is in the greeting.");
+    let session = Transcript::new()
+        .sends_in_the_background("Review the diff", "a0")
+        .until(100)
+        .told_of_agent(0, "completed", "finished");
+    let recap = Subagents::new()
+        .keeps("a0", &started_by(0), &its_own)
+        .recap(&session);
+    assert_eq!(
+        the_subagents(&recap),
+        [
+            "Subagents (1), a report in quotes being an agent's words that nothing checked",
+            "- 1. Review the diff: finished after 11s, changed a.rs, b.rs and 1 more file, reported in its words: \"Three bugs. The first is in the greeting.\"",
+        ]
+    );
+    let kept = serde_json::to_string(&recap).unwrap();
+    assert!(
+        !kept.contains("launched") && !kept.contains("the notice says"),
+        "{kept}"
+    );
+    assert_eq!(serde_json::from_str::<Recap>(&kept).unwrap(), recap);
+}
+
+#[test]
+fn a_report_handed_back_through_a_tool_is_the_report() {
+    let handed_back = |tool: &str, input: Value| {
+        let its_own = Transcript::beginning_at(2)
+            .shell("./look.sh", 0)
+            .calls(tool, input)
+            .answered("delivered", false, json!([]));
+        let session = Transcript::new().sends_in_the_background("Look", "a0");
+        let kept = Subagents::new().keeps("a0", &started_by(0), &its_own);
+        the_subagents(&kept.recap(&session))[1].clone()
+    };
+    assert_eq!(
+        handed_back("SubagentHandback", json!({"message": "All is well."})),
+        "- 1. Look: finished after 5s, changed files not known, reported in its words: \"All is well.\""
+    );
+    let object = handed_back("StructuredOutput", json!({"bugs": 3}));
+    assert!(
+        object.ends_with("reported in its words: \"{\"bugs\":3}\""),
+        "{object}"
+    );
+}
+
+#[test]
+fn a_subagent_that_failed_was_stopped_or_still_runs_says_so_and_has_no_report() {
+    let answers = || Transcript::beginning_at(2).says("Half of it is done.");
+    let launched = || {
+        Transcript::new()
+            .sends_in_the_background("Look", "a0")
+            .until(10)
+    };
+    let resumed = r#"{"success":true,"message":"Resuming agent a0","resumedAgentId":"a0"}"#;
+    let failed_early = "  Agent terminated early due to an API error: no route\n\n[Subagent hand-back] The report follows:\n  half";
+    for (why, session, its_own, said) in [
+        (
+            "it was told to fail",
+            launched().told_of_agent(0, "failed", "failed: Agent terminated early"),
+            answers(),
+            "failed after 2s",
+        ),
+        (
+            "it was told to be killed",
+            launched().told_of_agent(0, "killed", "was stopped by Claude"),
+            answers(),
+            "was stopped after 2s",
+        ),
+        (
+            "the session stopped it",
+            launched()
+                .calls("TaskStop", json!({"task_id": "a0"}))
+                .answered("stopped", false, json!({})),
+            Transcript::beginning_at(2).shell("ls", 0),
+            "was stopped after 11s",
+        ),
+        (
+            "it was cut off in front",
+            Transcript::new()
+                .sends("Look")
+                .answered(failed_early, false, json!({})),
+            answers(),
+            "failed after 1s",
+        ),
+        (
+            "nothing told its end",
+            launched(),
+            Transcript::beginning_at(2).says("x").shell("ls", 0),
+            "was still running when last seen",
+        ),
+        (
+            "it waits for its own",
+            launched().told_of_agent(0, "completed", "is waiting on its own background work"),
+            answers(),
+            "was still running when last seen",
+        ),
+        (
+            "it was sent on again",
+            launched()
+                .told_of_agent(0, "completed", "finished")
+                .calls("SendMessage", json!({"to": "a0", "message": "go on"}))
+                .answered(resumed, false, json!({})),
+            answers(),
+            "was still running when last seen",
+        ),
+        (
+            "a person interrupted it",
+            launched(),
+            answers().typed("[Request interrupted by user]"),
+            "was stopped after 3s",
+        ),
+    ] {
+        let kept = Subagents::new().keeps("a0", &started_by(0), &its_own);
+        let recap = kept.recap(&session);
+        let lines = the_subagents(&recap);
+        assert_eq!(
+            lines[1],
+            format!("- 1. Look: {said}, changed no file, no report"),
+            "{why}"
+        );
+        assert!(!recap.to_string().contains("Half of it"), "{why}");
+    }
+}
+
+#[test]
+fn a_subagent_of_a_subagent_is_listed_under_the_one_that_started_it() {
+    let nested =
+        json!({"description": "d", "toolUseId": "inner", "parentAgentId": "a0", "spawnDepth": 2});
+    let first = Transcript::beginning_at(2)
+        .until(5)
+        .line(
+            "assistant",
+            json!({"message": {"id": "inner", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "inner", "name": "Agent", "input": {"description": "Inner"}}]}}),
+        )
+        .says("First is done.");
+    let session = Transcript::new()
+        .sends_in_the_background("First", "a0")
+        .sends_in_the_background("Second", "a2");
+    let kept = Subagents::new()
+        .keeps("a0", &started_by(0), &first)
+        .keeps(
+            "a2",
+            &started_by(2),
+            &Transcript::beginning_at(4).says("Second is done."),
+        )
+        .keeps(
+            "a9",
+            &nested,
+            &Transcript::beginning_at(6).says("Inner is done."),
+        );
+    let lines = the_subagents(&kept.recap(&session));
+    let begins: Vec<&str> = lines[1..]
+        .iter()
+        .map(|line| line.split_once(':').unwrap().0)
+        .collect();
+    assert_eq!(begins, ["- 1. First", "  - 3. Inner", "- 2. Second"]);
+}
+
+#[test]
+fn what_a_fork_copied_of_its_starter_is_not_its_own() {
+    let before = Transcript::new().edits("before.rs").sends("Fork");
+    let fork = Transcript {
+        folder: before.folder.clone(),
+        lines: before.lines.clone(),
+    }
+    .answered("Fork started — that fork is you.", false, json!({}))
+    .edits("its.rs")
+    .says("Forked and done.");
+    let session = before.answered("Fork started — processing in background", false, json!({}));
+    let kept = Subagents::new().keeps("a0", &started_by(2), &fork);
+    assert_eq!(
+        the_subagents(&kept.recap(&session)),
+        [
+            "Subagents (1), a report in quotes being an agent's words that nothing checked",
+            "- 1. Fork: finished after 4s, changed its.rs, reported in its words: \"Forked and done.\"",
+        ]
+    );
+}
+
+#[test]
+fn twenty_subagents_give_twenty_lines_in_a_recap_within_its_limit() {
+    let mut session = Transcript::new();
+    let mut kept = Subagents::new();
+    for n in 0..20 {
+        session = session
+            .typed(&format!("message {n}"))
+            .edits(&format!("file-{n}.rs"))
+            .shell(&format!("cargo test -p part-{n}"), n % 2)
+            .left_in_the_background("./serve", &format!("b{n}"));
+        let call = session.lines.len();
+        session = session.sends_in_the_background(&"Look ".repeat(100), &format!("a{call}"));
+        let its_own = Transcript::beginning_at(call + 2).says(&"word ".repeat(1000));
+        kept = kept.keeps(&format!("a{call}"), &started_by(call), &its_own);
+    }
+    let recap = kept.recap(&session.asks());
+    let shown = recap.to_string();
+    assert!(shown.lines().count() <= MOST_LINES, "{shown}");
+    let lines = the_subagents(&recap);
+    assert_eq!(lines.len(), 21, "{shown}");
+    assert!(
+        lines.iter().all(|line| line.chars().count() < 300),
+        "{shown}"
+    );
+    for line in ["Asked (20)", "Changed files (20)", "Checks (20)"] {
+        has(&shown, line);
+    }
+}
+
+#[test]
+fn a_subagent_whose_file_is_gone_keeps_its_line() {
+    let session = Transcript::new().sends("Look").answered(
+        "All is well.\nagentId: a0 (use SendMessage)",
+        false,
+        json!({}),
+    );
+    assert_eq!(
+        the_subagents(&Subagents::new().recap(&session))[1],
+        "- 1. Look: finished after 1s, changed files not known, its report is no longer kept"
+    );
+    let never_ran = Transcript::new().sends("Look").answered(
+        "The user doesn't want to proceed with this tool use. Rejected.",
+        true,
+        json!("Error"),
+    );
+    assert!(the_subagents(&Subagents::new().recap(&never_ran)).is_empty());
 }
