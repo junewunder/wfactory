@@ -766,7 +766,10 @@ impl StackLander {
                 self.git
                     .restore(&self.tree(), &stack.commit)
                     .map_err(Error::from)?;
-                let again = self.answered(&stack, gate)?;
+                let again = match self.confirmed_by_its_tests(&stack, by, &gated, gate)? {
+                    Some(gated) => Answer { by, gated },
+                    None => self.answered(&stack, gate)?,
+                };
                 if again.gated.lands() {
                     if self.landed(&stack, &mut round, &mut to_try)? {
                         continue;
