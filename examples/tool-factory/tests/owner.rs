@@ -414,6 +414,31 @@ fn an_owners_session_is_told_what_to_use_then_the_factorys_tools_and_ground_rule
 }
 
 #[test]
+fn a_factory_with_programs_off_github_loses_the_line_about_github_read_and_no_other() {
+    let checkout = Checkout::new();
+    let before = checkout.mcp().instructions.clone();
+    let added = Command::new("git")
+        .args([
+            "remote",
+            "add",
+            "origin",
+            "https://forge.example.test/o/r.git",
+        ])
+        .current_dir(&checkout.root)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let mut mcp = checkout.mcp();
+    let expected: Vec<&str> = before
+        .lines()
+        .filter(|line| !line.contains("github_read"))
+        .collect();
+    assert_eq!(mcp.instructions.lines().collect::<Vec<_>>(), expected);
+    assert_eq!(before.lines().count(), expected.len() + 1);
+    assert!(!names(&mut mcp).contains(&String::from("github_read")));
+}
+
+#[test]
 fn a_tool_server_that_starts_tidies_scratch_and_leaves_a_folder_in_use() {
     let checkout = Checkout::new();
     let made = checkout.factory(&["scratch", "new", "data"]);

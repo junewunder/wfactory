@@ -291,6 +291,7 @@ impl Factory {
             has_jobs: !self.owner_jobs.is_empty()
                 || self.owner_checks.iter().any(|check| check.fix().is_some()),
             has_dev_servers: !self.dev_servers.is_empty(),
+            reads_github: true,
             proves_new_tests: self.proves_new_tests,
             offers_reviews: self.fresh_reviewer.is_some(),
             hands_over: self.stack_lander.is_some(),
@@ -298,9 +299,13 @@ impl Factory {
     }
 
     fn tools_shown(&self, unprinted: &Unprinted) -> Tools {
-        let owners = self.of_an_owners_session();
+        let top = crate::logging::toplevel_by_files_or_git();
+        let owners = OwnersSession {
+            reads_github: top.as_deref().is_none_or(|top| self.reads_github_from(top)),
+            ..self.of_an_owners_session()
+        };
         let served_to_lanes = *self.session_tools;
-        let scripts = crate::logging::toplevel_by_files_or_git()
+        let scripts = top
             .map(|top| self.script_tools_in(&top, &os::RunsWithInput::default()))
             .unwrap_or_default();
         let own = self

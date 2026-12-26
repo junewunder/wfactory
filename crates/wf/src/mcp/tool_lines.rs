@@ -120,6 +120,7 @@ mod tests {
             ground_rules,
             tools,
             takes: Takes::Units,
+            has_commands: false,
             other_code: None,
             hands_over: false,
         }

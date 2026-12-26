@@ -227,8 +227,7 @@ fn an_owners_session_is_told_the_rule_and_offered_one_tool_and_one_job_but_no_ta
             "start_job",
             "job",
             "where_work_stands",
-            "run_by_person",
-            "github_read"
+            "run_by_person"
         ]
     );
     let start_job = tools
@@ -239,6 +238,25 @@ fn an_owners_session_is_told_the_rule_and_offered_one_tool_and_one_job_but_no_ta
         start_job["inputSchema"]["properties"]["name"]["enum"],
         json!(["verify_objects"])
     );
+}
+
+#[test]
+fn github_read_is_named_only_with_a_remote_that_gh_can_serve() {
+    for (address, is_served) in [
+        ("https://github.com/o/r.git", true),
+        ("https://forge.example.test/o/r.git", false),
+    ] {
+        let world = World::new();
+        world.git(&["remote", "add", "origin", address]);
+        let mut session = world.owners_session();
+        let is_told = session.instructions.contains("github_read");
+        assert_eq!(is_told, is_served, "{address}: {}", session.instructions);
+        let tools = session.tools();
+        let is_offered = tools.iter().any(|tool| tool["name"] == "github_read");
+        assert_eq!(is_offered, is_served, "{address}: {tools:?}");
+        let described = world.starter(&["describe", "tools"]);
+        assert_eq!(described.contains("github_read"), is_served, "{described}");
+    }
 }
 
 #[test]

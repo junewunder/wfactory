@@ -36,12 +36,16 @@ impl Server<'_> {
         match &self.session {
             Served::Lane(scope) => {
                 let mut text = format!(
-                    "The harness's tools for unit {} ({}) at attempt {}. End the {} with submit.\n{MESSAGE_RULE}\n{GITHUB_READ_RULE}",
+                    "The harness's tools for unit {} ({}) at attempt {}. End the {} with submit.\n{MESSAGE_RULE}",
                     scope.unit.id,
                     scope.unit.title,
                     scope.attempt,
                     scope.submitter.kind()
                 );
+                if self.reads_github {
+                    text.push('\n');
+                    text.push_str(GITHUB_READ_RULE);
+                }
                 let tools: Vec<ToolLine> = self.factory_tools().map(ToolLine::of).collect();
                 let tools = paragraph(&tools.iter().collect::<Vec<_>>(), usize::MAX);
                 if let Some(tools) = &tools {
@@ -78,6 +82,7 @@ pub struct OwnerRules<'a> {
     pub ground_rules: &'a [String],
     pub tools: &'a [SessionTool],
     pub takes: Takes,
+    pub has_commands: bool,
     pub other_code: Option<String>,
     pub hands_over: bool,
 }
@@ -132,6 +137,10 @@ impl OwnerText {
             "Another session, {parent}, started this one: taking a unit belongs to that session, and jobs started here end with this one."
         ));
         self.can_hold_a_unit = false;
+    }
+
+    pub fn without_github_read(&mut self) {
+        self.standing.retain(|line| line != GITHUB_READ_RULE);
     }
 
     pub fn without_script_tools(&mut self, left_out: &[LeftOut]) {
@@ -274,20 +283,30 @@ fn listed<'a>(names: impl Iterator<Item = &'a str>, tool: &str) -> String {
 
 pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
     let command = rules.command;
-    let mut used_first = vec![String::from(if rules.jobs.is_empty() {
-        "Ask the owner before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one."
-    } else {
-        "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone."
-    })];
-    let mut standing = vec![format!(
-        "Lanes may be working right now, each in a work tree of its own: leave those, the state directory {} and the git refs under refs/wf/ alone.",
-        rules.state_dir.display()
-    )];
+    let has_programs = rules.takes != Takes::NoPrograms;
+    let has_jobs = !rules.jobs.is_empty();
+    let mut used_first = Vec::new();
+    let mut standing = Vec::new();
+    if has_jobs {
+        used_first.push(String::from(
+            "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone.",
+        ));
+    } else if has_programs {
+        used_first.push(String::from(
+            "Ask the owner before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one.",
+        ));
+    }
+    if has_programs {
+        standing.push(format!(
+            "Lanes may be working right now, each in a work tree of its own: leave those, the state directory {} and the git refs under refs/wf/ alone.",
+            rules.state_dir.display()
+        ));
+    }
     if rules.hands_over {
         standing.push(String::from(HAND_OVER_RULE));
     }
     standing.push(GITHUB_READ_RULE.to_owned());
-    if !rules.jobs.is_empty() {
+    if has_jobs {
         standing.push(format!(
             "The jobs: {}.",
             listed(rules.jobs.iter().map(|run| run.name.as_str()), "start_job")
@@ -316,6 +335,19 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
             listed(rules.by_eye.iter().map(lane::CheckByEye::name), "needed_checks")
         ));
     }
+    let mut advice = vec![format!(
+        "The factory's own commands: run `{command} --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes."
+    )];
+    if has_programs || has_jobs {
+        advice.push(format!(
+            "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{command} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{command} job start --wait 8h` waits for room itself: never write a loop around start."
+        ));
+    }
+    if has_programs || rules.has_commands {
+        advice.push(format!(
+            "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `{command} cache --help` says how."
+        ));
+    }
     OwnerText {
         opening: format!(
             "This is the repo of the wfactory factory {}, in a session its owner started.",
@@ -332,19 +364,9 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
         },
         standing,
         tools: rules.tools.iter().map(ToolLine::of).collect(),
-        can_hold_a_unit: rules.takes != Takes::NoPrograms,
+        can_hold_a_unit: has_programs,
         ground_rules: rules.ground_rules.to_vec(),
-        advice: vec![
-            format!(
-                "The factory's own commands: run `{command} --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes."
-            ),
-            format!(
-                "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{command} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{command} job start --wait 8h` waits for room itself: never write a loop around start."
-            ),
-            format!(
-                "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `{command} cache --help` says how."
-            ),
-        ],
+        advice,
     }
 }
 
@@ -394,6 +416,7 @@ mod tests {
             ground_rules: &[],
             tools: &[],
             takes: Takes::NoPrograms,
+            has_commands: false,
             other_code: None,
             hands_over: false,
         }
@@ -437,25 +460,83 @@ mod tests {
         most
     }
 
+    const OPENING: &str =
+        "This is the repo of the wfactory factory plain, in a session its owner started.";
+    const NO_JOB: &str = "Ask the owner before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one.";
+    const START_JOB: &str = "Start a heavy command with start_job rather than in Bash, so the machine's memory and slots hold for everyone.";
+    const LANES: &str = "Lanes may be working right now, each in a work tree of its own: leave those, the state directory /repo/.wf and the git refs under refs/wf/ alone.";
+    const GITHUB: &str = "Read GitHub with `github_read`: issues and pull requests, lists of both, a pull request's changes and failed checks, and job logs. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
+    const HELP: &str = "The factory's own commands: run `plain --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes.";
+    const FAN_OUT: &str = "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `plain job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `plain job start --wait 8h` waits for room itself: never write a loop around start.";
+    const CACHE: &str = "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `plain cache --help` says how.";
+
+    fn told(rules: &OwnerRules<'_>) -> String {
+        owner_text(rules).fitted().text
+    }
+
     #[test]
-    fn a_factory_with_no_jobs_and_no_text_of_its_own_gets_wfs_lines_alone() {
+    fn a_factory_with_programs_and_nothing_else_gets_every_line_of_wfs() {
         assert_eq!(
-            owner_text(&plain())
-                .fitted()
-                .text
-                .lines()
-                .collect::<Vec<_>>(),
+            told(&OwnerRules {
+                takes: Takes::Units,
+                ..plain()
+            }),
             [
-                "This is the repo of the wfactory factory plain, in a session its owner started.",
-                "Ask the owner before a heavy command: it takes memory and slots the lanes count on, and this factory names no job for one.",
-                "Lanes may be working right now, each in a work tree of its own: leave those, the state directory /repo/.wf and the git refs under refs/wf/ alone.",
-                "Read GitHub with `github_read`: issues and pull requests, lists of both, a pull request's changes and failed checks, and job logs. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.",
+                OPENING,
+                NO_JOB,
+                super::TAKES_UNITS,
+                LANES,
+                GITHUB,
                 "",
-                "The factory's own commands: run `plain --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes.",
-                "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `plain job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `plain job start --wait 8h` waits for room itself: never write a loop around start.",
-                "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `plain cache --help` says how.",
+                HELP,
+                FAN_OUT,
+                CACHE
             ]
+            .join("\n")
         );
+    }
+
+    #[test]
+    fn a_factory_without_programs_is_told_only_of_what_it_has() {
+        assert_eq!(told(&plain()), [OPENING, GITHUB, "", HELP].join("\n"));
+        assert_eq!(
+            told(&OwnerRules {
+                has_commands: true,
+                ..plain()
+            }),
+            [OPENING, GITHUB, "", HELP, CACHE].join("\n")
+        );
+        assert_eq!(
+            told(&OwnerRules {
+                jobs: &[job()],
+                ..plain()
+            }),
+            [
+                OPENING,
+                START_JOB,
+                GITHUB,
+                "The jobs: build.",
+                "",
+                HELP,
+                FAN_OUT
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn a_factory_of_one_check_off_github_is_told_of_it_in_under_500_bytes() {
+        let mut text = owner_text(&OwnerRules {
+            checks: &[gate().into()],
+            ..plain()
+        });
+        text.without_github_read();
+        let said = text.fitted().text;
+        for named in ["factory plain", "The checks: gate.", "`plain --help`"] {
+            assert!(said.contains(named), "{named} is not in {said}");
+        }
+        assert!(!said.contains("github_read"), "{said}");
+        assert!(said.len() < 500, "{} bytes: {said}", said.len());
     }
 
     #[test]

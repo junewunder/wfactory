@@ -923,6 +923,7 @@ dependencies = [
  "tracker",
  "uuid",
  "wait-timeout",
+ "yaml_serde",
 ]
 
 [[package]]

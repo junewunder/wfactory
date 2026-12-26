@@ -197,8 +197,13 @@ impl Factory {
                 "mcp.script_tool_left_out"
             );
         }
+        let reads_github = !matches!(lane::KeptTexts::in_state_dir(state_dir), Ok(None))
+            || self.reads_github_from(checkout);
         if let Served::Owner(owner) = &mut session {
             owner.instructions.without_script_tools(&scripts.left_out);
+            if !reads_github {
+                owner.instructions.without_github_read();
+            }
         }
         let tools: Vec<SessionTool> = self.tools.iter().cloned().chain(scripts.tools).collect();
         crate::scratch::begin_to_remove_unused(
@@ -249,6 +254,7 @@ impl Factory {
                 || handed
                     .as_ref()
                     .is_some_and(|handed| handed.instructions_unheard),
+            reads_github,
             copies: lane::FilesCopies::new(),
             moves: self.moves_to_its_own_build(),
             proving: self.proving()?,
@@ -1059,6 +1065,18 @@ impl Factory {
         })
     }
 
+    pub(super) fn reads_github_from(&self, checkout: &Path) -> bool {
+        match self.gh.forge_of(checkout) {
+            Ok(lane::Forge::ServedByGh) => true,
+            Ok(lane::Forge::Another) => false,
+            Ok(lane::Forge::NoHostNamed) => self.programs.kinds().next().is_some(),
+            Err(error) => {
+                tracing::warn!(name: "mcp.remotes_unread", error = %error, "mcp.remotes_unread");
+                true
+            }
+        }
+    }
+
     pub(super) fn owner_text(
         &self,
         state_dir: &Path,
@@ -1081,6 +1099,7 @@ impl Factory {
                 (true, false) => crate::mcp::Takes::NoSessionId,
                 (true, true) => crate::mcp::Takes::Units,
             },
+            has_commands: !self.commands.is_empty(),
             other_code,
             hands_over: self.stack_lander.is_some(),
         })
