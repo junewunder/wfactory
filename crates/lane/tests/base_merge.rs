@@ -316,6 +316,75 @@ fn a_file_both_sides_changed_without_a_conflict_is_listed_by_the_name_it_has_now
 }
 
 #[test]
+fn a_file_with_a_resolver_that_git_merged_by_itself_is_to_be_looked_at_too() {
+    let lines = |first: &str, last: &str| format!("{first}\nb\nc\nd\ne\nf\ng\nh\n{last}\n");
+    let world = World::of(&[
+        (LIST, &lines("a", "i")),
+        (LOCK, &lines("a", "i")),
+        (LAMP, "fn light() {}\n"),
+    ])
+    .settling_the_list()
+    .with(Resolver::writes_again("lock", LOCK, "true", [""; 0]));
+    let base = lines("a", "base");
+    world.base_has(
+        &[(LIST, &base), (LOCK, &base), (LAMP, "fn kindle() {}\n")],
+        "Change the end",
+    );
+    let branch = lines("light();", "i");
+    world.branch_has(&[(LIST, &branch), (LOCK, &branch)]);
+    let brought = world.call().unwrap();
+    assert!(matches!(brought.now, BroughtIn::Merged { .. }));
+    assert_eq!(brought.settled, []);
+    assert_eq!(world.reads(LIST), lines("light();", "base"));
+    assert_eq!(looks(&brought), [LIST]);
+    assert!(brought.look_at[0].changed_on_both_sides);
+    assert_eq!(brought.look_at[0].names_gone[0].name, "light");
+}
+
+fn with_a_submodule_the_base_moved() -> (World, String) {
+    let world = World::of(&[(LAMP, "dark\n")]);
+    let (origin, here) = (world.dir.path().join("origin"), world.here());
+    let parts = world.dir.path().join("parts");
+    std::fs::create_dir(&parts).unwrap();
+    git(&parts, &["init", "-q", "-b", "main"]);
+    commit(&parts, &[("bulb.txt", "old\n")], "Old");
+    git(&origin, &["clone", "-q", "../parts", "sub"]);
+    world.base_has(&[], "Take the parts in");
+    git(&here, &["pull", "-q", "--ff-only", "origin", "main"]);
+    git(&here, &["clone", "-q", "../parts", "sub"]);
+    commit(&parts, &[("bulb.txt", "new\n")], "New");
+    let moved_to = GIT.head(&parts).unwrap();
+    git(&origin.join("sub"), &["pull", "-q", "--ff-only"]);
+    world.base_has(&[(LAMP, "bright\n")], "Take the new parts");
+    world.branch_has(&[(LAMP, "dim\n")]);
+    (world, moved_to)
+}
+
+#[test]
+fn a_submodule_the_base_moved_stays_moved_though_its_checkout_is_behind() {
+    let (world, moved_to) = with_a_submodule_the_base_moved();
+    assert_eq!(names(left(&world.call().unwrap())), [LAMP]);
+    assert_ne!(GIT.head(&world.here().join("sub")).unwrap(), moved_to);
+    world.writes(LAMP, "both\n");
+    world.call().unwrap();
+    let merged = git(&world.here(), &["rev-parse", "HEAD:sub"]);
+    assert_eq!(merged, moved_to);
+}
+
+#[test]
+fn a_submodule_the_session_moved_itself_joins_the_merge_where_it_stands() {
+    let (world, moved_to) = with_a_submodule_the_base_moved();
+    world.call().unwrap();
+    let sub = world.here().join("sub");
+    commit(&sub, &[("bulb.txt", "mended\n")], "Mend");
+    let mended = GIT.head(&sub).unwrap();
+    assert_ne!(mended, moved_to);
+    world.writes(LAMP, "both\n");
+    world.call().unwrap();
+    assert_eq!(git(&world.here(), &["rev-parse", "HEAD:sub"]), mended);
+}
+
+#[test]
 fn a_merge_is_undone_under_way_and_once_finished_and_not_after_later_commits() {
     let world = conflicting_in_both();
     let before = world.head();

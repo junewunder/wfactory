@@ -375,7 +375,7 @@ const UNMERGED: &str = "it left the file unmerged: stage it with git add, or git
 const CHANGED_ON_BOTH_SIDES: &str = "a file the base branch already has was changed, renamed or deleted on one side and changed on the other";
 const MARKERS: &str = "it staged the file with conflict markers";
 const MARKER_SIZE: usize = 7;
-const SUBMODULE_MODE: &str = "160000";
+pub(crate) const SUBMODULE_MODE: &str = "160000";
 
 impl Cx<'_> {
     pub(crate) fn resolve_conflicts(

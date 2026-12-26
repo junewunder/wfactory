@@ -13,7 +13,7 @@ use crate::base_commits::{BaseCommits, of_the_merge_under_way};
 use crate::git::{Git, ToolError};
 use crate::pull_request::{fetch_branch, is_ancestor, merging, unmerged};
 use crate::resolver::{
-    Merge, Resolver, ResolverRan, Settlement, head_and_parents, lines_with_markers,
+    Merge, Resolver, ResolverRan, SUBMODULE_MODE, Settlement, head_and_parents, lines_with_markers,
 };
 
 pub use self::gone::{GoneName, Side};
@@ -329,8 +329,10 @@ impl<'a> BaseMerge<'a> {
             .into_iter()
             .filter(|file| self.writes(file))
             .collect();
+        let not_moved = self.submodules_only_the_base_moved(&record)?;
         let left_out: Vec<String> = written
             .iter()
+            .chain(&not_moved)
             .map(|file| format!(":(top,exclude,literal){file}"))
             .collect();
         let mut stage = vec!["add", "-u", "--", ":/"];
@@ -459,6 +461,32 @@ impl<'a> BaseMerge<'a> {
         Ok(faults)
     }
 
+    fn submodules_only_the_base_moved(&self, record: &Record) -> Result<Vec<String>, ToolError> {
+        let asked = [
+            "diff-index",
+            "--cached",
+            "--raw",
+            "-z",
+            "--no-abbrev",
+            "--no-renames",
+            "--ignore-submodules=none",
+            &record.before,
+        ];
+        let listed = self.git.run(self.root, &asked)?;
+        let mut fields = listed.split_terminator('\0');
+        let mut not_moved = Vec::new();
+        while let (Some(entry), Some(file)) = (fields.next(), fields.next()) {
+            let [_, SUBMODULE_MODE, before, ..] = entry.split(' ').collect::<Vec<_>>()[..] else {
+                continue;
+            };
+            let checkout = self.root.join(file);
+            if checkout.is_dir() && self.git.head(&checkout)? == before {
+                not_moved.push(file.to_owned());
+            }
+        }
+        Ok(not_moved)
+    }
+
     fn marker_lines(&self, record: &Record, file: &str) -> Result<Vec<usize>, ToolError> {
         let path = self.root.join(file);
         if !std::fs::symlink_metadata(&path).is_ok_and(|found| found.is_file()) {
@@ -513,8 +541,7 @@ impl<'a> BaseMerge<'a> {
             return Ok(Vec::new());
         }
         let settled = |file: &str| {
-            self.resolvers.iter().any(|by| by.settles(file))
-                && !record.left.iter().any(|kept| kept.file == file)
+            self.writes(file) || record.settled.iter().any(|settled| settled.file == file)
         };
         let mut look_at: BTreeMap<String, LookAt> = BTreeMap::new();
         for file in self.changed_on_both_sides(&from, record)? {
