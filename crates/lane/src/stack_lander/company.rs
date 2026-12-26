@@ -133,8 +133,9 @@ impl StackLander {
             {
                 let left_out = Merged::Conflicts(files.clone());
                 let tree = self.tree();
+                let (base, stacked) = (&stack.base, &stack.commit);
                 if self
-                    .conflicts_with_the_branch(&tree, &stack.base, other, &left_out)?
+                    .conflicts_with_the_branch(&tree, (base, stacked), other, &left_out)?
                     .is_none()
                 {
                     oldest = since;

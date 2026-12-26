@@ -1012,6 +1012,9 @@ pub fn fix_and_hand_back(cx: &mut lane::Cx<'_>, unit: &Unit) -> Result<Outcome, 
 }
 
 pub fn remote_head(harness: &Harness) -> String {
+    if let Ok(head) = std::fs::read_to_string(harness.origin.join("refs/heads/main")) {
+        return head.trim_end().to_owned();
+    }
     git(&harness.origin, &["rev-parse", "main"])
 }
 

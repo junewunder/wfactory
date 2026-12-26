@@ -409,7 +409,7 @@ fn a_conflict_waits_for_a_command_that_cannot_run_and_goes_to_its_lane_only_afte
         queue.conflicts.clone(),
     );
     let mut tried_at = Vec::new();
-    for now in [0, 1, 2, 3, 6, 7, 9, 10, 14, 15, 20, 30, 45, 60, 75] {
+    for now in [0, 1, 2, 3, 7, 9, 10, 15, 20, 30, 45, 60, 75] {
         minute.store(now, Ordering::SeqCst);
         let ended = settler.turn(&mut |asked| {
             tried_at.push(now);
@@ -925,6 +925,9 @@ fn a_conflict_solved_before_is_solved_so_again_when_a_change_below_leaves_the_gr
         assert_eq!(asked.turn(&mut settler, keeps_both, compiles), TWO_SETTLED);
         assert_eq!(asked.of_the_command.len(), 0, "it was called again");
         assert_eq!(asked.of_the_check, [[LIST]]);
+        if !lander_starts_again {
+            continue;
+        }
         queue.round(&mut lander, &mut || {});
         assert_eq!(queue.landed(), [2]);
         assert_eq!(queue.file(LIST), "first\ntwo\none");

@@ -1,11 +1,12 @@
 use std::cell::OnceCell;
 use std::process::Command;
 
+use test_services::MadeOnce;
 use wf::guard::where_it_is_or_would_be;
 use wf::report::shell::{everything_ran_from, files_written};
 
 use super::*;
-use crate::git::write_settings;
+use crate::git::{made_once, write_settings};
 
 const HOME: &str = "/home/adalove";
 const HOST: &str = "quill-desk";
@@ -17,15 +18,28 @@ struct World {
 
 impl World {
     fn new() -> World {
-        let dir = tempfile::tempdir().unwrap();
-        let world = World {
-            dir,
-            lists_at_first: OnceCell::new(),
-        };
-        world.git_in(".", &["init", "-q", "--bare", "-b", "main", "remote"]);
-        world.git_in(".", &["init", "-q", "-b", "main", "a"]);
+        static MADE: MadeOnce = MadeOnce::new();
+        let world = World::at(made_once(&MADE, || World::made().dir));
         let list = world.dir.path().join("list");
         std::fs::write(&list, "ann\n/plum-[0-9]+/\n").unwrap();
+        write_settings(
+            &world.dir.path().join("a"),
+            &[(lane::LIST_SETTING, list.to_str().unwrap())],
+        );
+        world
+    }
+
+    fn at(dir: tempfile::TempDir) -> World {
+        World {
+            dir,
+            lists_at_first: OnceCell::new(),
+        }
+    }
+
+    fn made() -> World {
+        let world = World::at(tempfile::tempdir().unwrap());
+        world.git_in(".", &["init", "-q", "--bare", "-b", "main", "remote"]);
+        world.git_in(".", &["init", "-q", "-b", "main", "a"]);
         write_settings(
             &world.dir.path().join("a"),
             &[
@@ -33,7 +47,6 @@ impl World {
                 ("user.email", "ann@example.com"),
                 ("commit.gpgSign", "false"),
                 ("core.excludesFile", "/dev/null"),
-                (lane::LIST_SETTING, list.to_str().unwrap()),
             ],
         );
         world.write("tracked", "one\n  see /home/adalove/notes\ntwo\n");

@@ -11,9 +11,7 @@ pub fn judged(in_git: &InGit, refuses: Refuses) -> anyhow::Result<Option<Found>>
     let GitAct::Push { remote, refs } = &in_git.act else {
         return Ok(None);
     };
-    let clone = CloneHere {
-        folder: &in_git.folder,
-    };
+    let clone = CloneHere::at(&in_git.folder);
     let name = clone.remotes_at(remote)?.into_iter().next();
     let defaults = clone.default_branches(name.as_deref().unwrap_or(remote))?;
     let pushing = Pushing {
@@ -34,7 +32,7 @@ pub fn judged(in_git: &InGit, refuses: Refuses) -> anyhow::Result<Option<Found>>
 }
 
 struct Pushing<'a> {
-    clone: CloneHere<'a>,
+    clone: CloneHere,
     remote: &'a str,
     defaults: Vec<String>,
     refuses: Refuses,

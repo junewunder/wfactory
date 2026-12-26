@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use test_services::MadeOnce;
 use wf::guard::Advice;
 use wf::report::shell::{everything_ran_from, files_written};
 
 use super::judged::{Rules, judged};
 use super::*;
-use crate::git::write_settings;
+use crate::git::{made_once, write_settings};
 
 struct Releases;
 
@@ -52,7 +53,10 @@ impl Clone {
     }
 
     fn new() -> Clone {
-        Clone::whose_default_is("main")
+        static MADE: MadeOnce = MadeOnce::new();
+        Clone {
+            folder: made_once(&MADE, || Clone::whose_default_is("main").folder),
+        }
     }
 
     fn at(&self, name: &str) -> PathBuf {

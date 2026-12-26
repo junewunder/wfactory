@@ -30,7 +30,7 @@ fn operands(args: &[String]) -> impl Iterator<Item = &str> {
 }
 
 pub fn may_leave_the_branch(
-    clone: &CloneHere<'_>,
+    clone: &CloneHere,
     on: Option<&str>,
     name: &str,
     args: &[String],
@@ -99,7 +99,7 @@ fn makes_a_branch(name: &str, args: &[String]) -> bool {
 }
 
 pub fn starts_at(
-    clone: &CloneHere<'_>,
+    clone: &CloneHere,
     before: Option<&str>,
     to: &str,
     name: &str,

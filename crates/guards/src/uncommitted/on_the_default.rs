@@ -22,7 +22,7 @@ pub fn told_of_changes_found_there(
     branches: &[Branch],
 ) -> String {
     let look = Look {
-        clone: CloneHere { folder },
+        clone: CloneHere::at(folder),
         defaults,
         merges_left: Cell::new(MOST_MERGES_TRIED),
     };
@@ -51,7 +51,7 @@ pub fn told_of_changes_found_there(
 }
 
 struct Look<'a> {
-    clone: CloneHere<'a>,
+    clone: CloneHere,
     defaults: &'a [Default],
     merges_left: Cell<usize>,
 }

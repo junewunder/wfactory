@@ -34,7 +34,7 @@ struct Copied {
 }
 
 struct Here<'a> {
-    clone: CloneHere<'a>,
+    clone: &'a CloneHere,
     checkout: &'a Checkout,
     runs_in: &'a Path,
     line: &'a Line,
@@ -54,6 +54,7 @@ pub fn judged(
     custom: &Custom,
 ) -> anyhow::Result<Option<Advice>> {
     let mut lines: BTreeMap<PathBuf, Option<Line>> = BTreeMap::new();
+    let mut clones: BTreeMap<PathBuf, CloneHere> = BTreeMap::new();
     let mut follows_a_fetch = false;
     for found in calls {
         let ran = &found.ran;
@@ -68,11 +69,11 @@ pub fn judged(
                 .entry(checkout.git_dir.clone())
                 .or_insert_with(|| Some(Line::default()));
             if let Some(known) = line {
-                let clone = CloneHere {
-                    folder: &checkout.git_dir,
-                };
-                let checked_out = branch_of(&clone)?;
-                let next = known.after(ran, &does, &clone, checked_out.as_deref())?;
+                let clone = clones
+                    .entry(checkout.git_dir.clone())
+                    .or_insert_with(|| CloneHere::at(&checkout.git_dir));
+                let checked_out = branch_of(clone)?;
+                let next = known.after(ran, &does, clone, checked_out.as_deref())?;
                 let rewriting = Rewriting::of(&ran.args).filter(|rewriting| {
                     does != Does::OnlyReads || matches!(rewriting, Rewriting::Rebase(_))
                 });
@@ -122,14 +123,8 @@ fn subcommand_at(git_arguments: &[String]) -> usize {
     subcommand(git_arguments).map_or(0, |(_, after)| git_arguments.len() - after.len() - 1)
 }
 
-fn branch_of(clone: &CloneHere<'_>) -> anyhow::Result<Option<String>> {
-    let head = clone
-        .git(&["symbolic-ref", "--quiet", HEAD])
-        .bytes_or_none_at_exit_1()?;
-    Ok(head.map(|name| {
-        let name = String::from_utf8_lossy(&name).trim().to_owned();
-        short(&name).to_owned()
-    }))
+fn branch_of(clone: &CloneHere) -> anyhow::Result<Option<String>> {
+    Ok(clone.checked_out()?.map(|name| short(name).to_owned()))
 }
 
 impl Here<'_> {
@@ -161,7 +156,7 @@ impl Here<'_> {
 
     fn start(&self, revision: &str) -> anyhow::Result<Start> {
         let branch = self.branch.as_deref();
-        self.line.start(revision, branch, self.head(), &self.clone)
+        self.line.start(revision, branch, self.head(), self.clone)
     }
 
     fn commits(&self, range: &[&str]) -> anyhow::Result<Vec<String>> {
@@ -310,7 +305,7 @@ impl Here<'_> {
             };
             let branch = self.branch.as_deref();
             self.line
-                .start_for_another_branch(revision, branch, &head, &self.clone)
+                .start_for_another_branch(revision, branch, &head, self.clone)
         };
         let given = rebase.operands.first().map_or(UPSTREAM, String::as_str);
         let base = match start(given)? {

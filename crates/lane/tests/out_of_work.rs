@@ -20,7 +20,17 @@ const RUNNING_TEST: &str =
     r#"[{"__typename":"CheckRun","name":"test","status":"IN_PROGRESS","conclusion":""}]"#;
 const MINUTE: SignedDuration = SignedDuration::from_mins(1);
 const HOURS: u32 = 180;
+const LOOKED_AT_EACH_MINUTE: u32 = 30;
+const THEN_EVERY: u32 = 10;
 const NOT_FOR_LANES: &str = "not for lanes";
+
+fn looks_within(minutes: u32) -> impl Iterator<Item = SignedDuration> {
+    let each_minute = minutes.min(LOOKED_AT_EACH_MINUTE);
+    let later = (minutes - each_minute).div_ceil(THEN_EVERY);
+    (0..each_minute)
+        .map(|_| MINUTE)
+        .chain((0..later).map(|_| MINUTE * THEN_EVERY as i32))
+}
 
 struct Factory {
     harness: Harness,
@@ -161,7 +171,7 @@ impl Factory {
     }
 
     fn closes_within(&self, minutes: u32) -> bool {
-        for _ in 0..minutes {
+        for until_the_next_look in looks_within(minutes) {
             if self.keep() == Kept::Closed(self.run.id) {
                 return true;
             }
@@ -169,7 +179,7 @@ impl Factory {
             if self.out_of_work() || self.run_now().finished() {
                 self.lane_stops();
             }
-            self.harness.clock.advance(MINUTE);
+            self.harness.clock.advance(until_the_next_look);
         }
         false
     }
@@ -374,9 +384,9 @@ fn down_once_landed_ends_the_run_after_a_session_and_a_pull_request_landed_and_n
         .unwrap();
     let never_started = add(&factory.harness, "factory");
     factory.down_once_landed();
-    for _ in 0..HOURS {
+    for until_the_next_look in looks_within(HOURS) {
         assert_eq!(factory.keep(), Kept::Keeping(factory.run.id));
-        factory.harness.clock.advance(MINUTE);
+        factory.harness.clock.advance(until_the_next_look);
     }
     assert_eq!(factory.state_of(worked), State::Claimed);
     factory

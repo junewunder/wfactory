@@ -33,10 +33,22 @@ impl Fixture {
     }
 
     fn with_a_remote(branch: &str) -> Fixture {
-        let fixture = Fixture::new();
-        let far = fixture.top("far").display().to_string();
-        fixture.git(&["init", "-q", "--bare", &far]);
-        fixture.git(&["remote", "add", "origin", &far]);
+        static WITH_X: MadeOnce = MadeOnce::new();
+        static WITH_PUSHED: MadeOnce = MadeOnce::new();
+        let made = match branch {
+            "x" => &WITH_X,
+            "pushed" => &WITH_PUSHED,
+            _ => panic!("no fixture has pushed {branch}"),
+        };
+        Fixture {
+            folder: made_once(made, || Fixture::made_with_a_remote(branch).folder),
+        }
+    }
+
+    fn made_with_a_remote(branch: &str) -> Fixture {
+        let fixture = Fixture::made();
+        fixture.git(&["init", "-q", "--bare", "../far"]);
+        fixture.git(&["remote", "add", "origin", "../far"]);
         fixture.commits_on(branch, "main", &["one"]);
         fixture.git(&["push", "-q", "origin", "main", branch]);
         fixture

@@ -114,8 +114,8 @@ fn judged_push(
             return Ok(Some(mirrors(&push.remote)));
         }
         let pushing = Pushing {
-            clone: CloneHere { folder: &top },
-            defaults: CloneHere { folder: &top }.default_branches(&push.remote)?,
+            clone: CloneHere::at(&top),
+            defaults: CloneHere::at(&top).default_branches(&push.remote)?,
             push: &push,
             words,
             before,
@@ -195,7 +195,7 @@ pub fn deletes_the_default(branch: &str, remote: &str) -> Advice {
 }
 
 struct Pushing<'a> {
-    clone: CloneHere<'a>,
+    clone: CloneHere,
     defaults: Vec<String>,
     push: &'a Push,
     words: &'a [PushWords],

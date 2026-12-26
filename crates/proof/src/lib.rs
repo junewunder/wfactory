@@ -31,7 +31,10 @@ use clap::{ArgMatches, Command};
 
 pub use base_tests::{BASE_TESTS, BaseTests, Report, base_tests};
 pub use command::{HeldSignals, Ran, Show, run_to_its_end, run_with_input_to_its_end};
-pub use git::POINTS_GIT_ELSEWHERE;
+pub use git::{
+    CheckedOut, POINTS_GIT_ELSEWHERE, commit_written_at, commit_written_in, git_folder_of,
+    shared_git_folder,
+};
 pub use goal_check::{Goal, GoalCheck, Side, goal_check};
 pub use loose_lines::{LineAt, LooseLine, LooseLines, Loosens};
 pub use loosened::{Loosened, TestFileGone, TestsHeld, loosened};

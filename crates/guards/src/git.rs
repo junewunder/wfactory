@@ -7,6 +7,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Instant;
 
 use anyhow::{Context, bail};
+use proof::{CheckedOut, commit_written_in};
+use wf::first_look::WorkTree;
 
 const PLAINLY: [&str; 10] = [
     "--no-pager",
@@ -21,6 +23,12 @@ const PLAINLY: [&str; 10] = [
     "i18n.logOutputEncoding=UTF-8",
 ];
 
+const HEAD: &str = "HEAD";
+pub const MERGE_HEAD: &str = "MERGE_HEAD";
+const SHARED_WITH: &str = "commondir";
+const OBJECTS: &str = "objects";
+const GIT_FOLDER: &str = ".git";
+
 const BYTES_HANDED_OVER_AT_ONCE: usize = 64 * 1024;
 const HANDED_OVER_AHEAD: usize = 16;
 
@@ -28,6 +36,37 @@ const HANDED_OVER_AHEAD: usize = 16;
 pub enum HowFar {
     ToTheEnd,
     UntilTheTimeWasUp,
+}
+
+pub fn checked_out_in(folder: &Path) -> anyhow::Result<Option<String>> {
+    let written = git_folder_for(folder).and_then(|own| CheckedOut::written_in(&own));
+    match written {
+        Some(CheckedOut::Ref(name)) => Ok(Some(name)),
+        Some(CheckedOut::ACommit) => Ok(None),
+        None => {
+            let name =
+                Git::new(folder, &["symbolic-ref", "--quiet", HEAD]).bytes_or_none_at_exit_1()?;
+            Ok(name.map(|name| String::from_utf8_lossy(&name).trim().to_owned()))
+        }
+    }
+}
+
+pub fn commit_read_in(folder: &Path, named: &str) -> Option<String> {
+    commit_written_in(&git_folder_for(folder)?, named)
+}
+
+pub fn is_merging_nothing(folder: &Path) -> bool {
+    git_folder_for(folder).is_some_and(|own| matches!(own.join(MERGE_HEAD).try_exists(), Ok(false)))
+}
+
+fn git_folder_for(folder: &Path) -> Option<PathBuf> {
+    let is_one_itself = !folder.join(GIT_FOLDER).exists()
+        && folder.join(HEAD).exists()
+        && (folder.join(SHARED_WITH).exists() || folder.join(OBJECTS).is_dir());
+    if is_one_itself {
+        return Some(folder.to_owned());
+    }
+    WorkTree::around(folder)?.git_folder().ok()
 }
 
 pub struct Git<'a> {
@@ -228,6 +267,24 @@ pub fn top_of(folder: &Path) -> anyhow::Result<PathBuf> {
         .bytes()
         .with_context(|| format!("{} is in no git checkout", folder.display()))?;
     Ok(path_of(answer.strip_suffix(b"\n").unwrap_or(&answer)))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub fn made_once(
+    once: &test_services::MadeOnce,
+    make: impl FnOnce() -> tempfile::TempDir,
+) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    once.put_in(folder.path(), |kept| {
+        let made = make();
+        for entry in made.path().read_dir().unwrap() {
+            let entry = entry.unwrap();
+            std::fs::rename(entry.path(), kept.join(entry.file_name())).unwrap();
+        }
+    })
+    .unwrap();
+    folder
 }
 
 #[cfg(test)]

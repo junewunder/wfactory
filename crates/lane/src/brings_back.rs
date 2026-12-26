@@ -32,6 +32,36 @@ struct Kept {
     left_out: Vec<String>,
 }
 
+pub(crate) struct Dropped {
+    tip: String,
+    commits: HashSet<String>,
+}
+
+impl Dropped {
+    pub(crate) fn before(
+        tip: String,
+        git: &Git,
+        dir: &Path,
+        repo: &Repo,
+        also_once: Vec<String>,
+    ) -> Result<Dropped, ToolError> {
+        let mut once = tips_fetched(git, dir, &tracking(repo))?;
+        once.extend(also_once);
+        once.push(format!("^{tip}\n"));
+        let args = ["rev-list", "--ignore-missing", "--stdin"];
+        let dropped = git.bytes(dir, &args, Some(once.join("\n").as_bytes()))?;
+        let dropped = String::from_utf8_lossy(&dropped);
+        Ok(Dropped {
+            tip,
+            commits: dropped.lines().map(str::to_owned).collect(),
+        })
+    }
+}
+
+fn tracking(repo: &Repo) -> String {
+    format!("refs/remotes/{}/{}", repo.remote, repo.branch)
+}
+
 pub(crate) fn lost_in(
     git: &Git,
     dir: &Path,
@@ -40,15 +70,20 @@ pub(crate) fn lost_in(
     heads: &[&str],
     also_once: Vec<String>,
 ) -> Result<Option<Lost>, ToolError> {
-    let tracking = format!("refs/remotes/{}/{}", repo.remote, repo.branch);
-    let tip = git.run(dir, &["rev-parse", "--verify", &tracking])?;
-    let mut once = tips_fetched(git, dir, &tracking)?;
-    once.extend(also_once);
-    once.push(format!("^{tip}\n"));
-    let args = ["rev-list", "--ignore-missing", "--stdin"];
-    let dropped = git.bytes(dir, &args, Some(once.join("\n").as_bytes()))?;
-    let dropped = String::from_utf8_lossy(&dropped);
-    let mut dropped: HashSet<&str> = dropped.lines().collect();
+    let tip = git.commit(dir, &tracking(repo))?;
+    let dropped = Dropped::before(tip, git, dir, repo, also_once)?;
+    lost_of_the_dropped(&dropped, git, dir, repo, branch, heads)
+}
+
+pub(crate) fn lost_of_the_dropped(
+    Dropped { tip, commits }: &Dropped,
+    git: &Git,
+    dir: &Path,
+    repo: &Repo,
+    branch: &str,
+    heads: &[&str],
+) -> Result<Option<Lost>, ToolError> {
+    let mut dropped: HashSet<&str> = commits.iter().map(String::as_str).collect();
     if dropped.is_empty() {
         return Ok(None);
     }

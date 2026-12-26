@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use test_services::MadeOnce;
 use wf::report::shell::everything_ran_from;
 
 use super::*;
-use crate::git::write_settings;
+use crate::git::{made_once, write_settings};
 
 struct Clone {
     folder: tempfile::TempDir,
@@ -12,6 +13,20 @@ struct Clone {
 
 impl Clone {
     fn on_a_pushed_branch() -> Clone {
+        static MADE: MadeOnce = MadeOnce::new();
+        Clone {
+            folder: made_once(&MADE, || Clone::made_on_a_pushed_branch().folder),
+        }
+    }
+
+    fn on_a_new_branch() -> Clone {
+        static MADE: MadeOnce = MadeOnce::new();
+        Clone {
+            folder: made_once(&MADE, || Clone::made_on_a_new_branch().folder),
+        }
+    }
+
+    fn made_on_a_pushed_branch() -> Clone {
         let clone = Clone {
             folder: tempfile::tempdir().unwrap(),
         };
@@ -40,8 +55,8 @@ impl Clone {
         clone
     }
 
-    fn on_a_new_branch() -> Clone {
-        let clone = Clone::on_a_pushed_branch();
+    fn made_on_a_new_branch() -> Clone {
+        let clone = Clone::made_on_a_pushed_branch();
         let from = "origin/main~1";
         clone.git(&["checkout", "-q", "--no-track", "-b", "new", from]);
         clone.commit("One");

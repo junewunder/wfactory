@@ -1,6 +1,8 @@
+use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::git::{Git, fields, path_of};
+use crate::git::{Git, checked_out_in, commit_read_in, fields, path_of};
 
 pub const BRANCHES: &str = "refs/heads/";
 pub const REMOTE_BRANCHES: &str = "refs/remotes/";
@@ -14,8 +16,11 @@ const USED_FOR: [&str; 2] = [" (fetch)", " (push)"];
 const IN_THE_FILE_SYSTEM: &str = "file://";
 const NO_LAZY_FETCH_ENV: &str = "GIT_NO_LAZY_FETCH";
 
-pub struct CloneHere<'a> {
-    pub folder: &'a Path,
+pub struct CloneHere {
+    pub folder: PathBuf,
+    remotes: OnceCell<Vec<String>>,
+    checked_out: OnceCell<Option<String>>,
+    commits_named: RefCell<BTreeMap<String, Option<String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,9 +42,18 @@ pub struct Commit {
     pub title: String,
 }
 
-impl CloneHere<'_> {
+impl CloneHere {
+    pub fn at(folder: &Path) -> CloneHere {
+        CloneHere {
+            folder: folder.to_owned(),
+            remotes: OnceCell::new(),
+            checked_out: OnceCell::new(),
+            commits_named: RefCell::default(),
+        }
+    }
+
     pub fn git(&self, args: &[&str]) -> Git<'_> {
-        Git::new(self.folder, args)
+        Git::new(&self.folder, args)
             .env(lane::GIT_PROTOCOLS_ENV, NO_PROTOCOL)
             .env(NO_LAZY_FETCH_ENV, "1")
     }
@@ -49,6 +63,19 @@ impl CloneHere<'_> {
     }
 
     pub fn commit(&self, revision: &str) -> anyhow::Result<Option<String>> {
+        if let Some(known) = self.commits_named.borrow().get(revision) {
+            return Ok(known.clone());
+        }
+        let commit = self.commit_git_finds(revision)?;
+        let mut known = self.commits_named.borrow_mut();
+        known.insert(revision.to_owned(), commit.clone());
+        Ok(commit)
+    }
+
+    fn commit_git_finds(&self, revision: &str) -> anyhow::Result<Option<String>> {
+        if let Some(commit) = commit_read_in(&self.folder, revision) {
+            return Ok(Some(commit));
+        }
         let asked = format!("{revision}^{{commit}}");
         let args = [
             "rev-parse",
@@ -93,12 +120,19 @@ impl CloneHere<'_> {
     }
 
     pub fn has_a_remote(&self) -> anyhow::Result<bool> {
-        Ok(!self.lines(&["remote"])?.is_empty())
+        Ok(!self.remotes()?.is_empty())
+    }
+
+    pub fn remotes(&self) -> anyhow::Result<&[String]> {
+        if let Some(known) = self.remotes.get() {
+            return Ok(known);
+        }
+        let asked = self.lines(&["remote"])?;
+        Ok(self.remotes.get_or_init(|| asked))
     }
 
     pub fn remotes_at(&self, named: &str) -> anyhow::Result<Vec<String>> {
-        let remotes = self.lines(&["remote"])?;
-        if remotes.iter().any(|remote| remote == named) {
+        if self.remotes()?.iter().any(|remote| remote == named) {
             return Ok(vec![named.to_owned()]);
         }
         let as_git_reads_it = self.lines(&["ls-remote", "--get-url", named])?;
@@ -143,12 +177,12 @@ impl CloneHere<'_> {
 
     pub fn tracked_by_a_remote(&self, branch: &str) -> anyhow::Result<Option<String>> {
         let mut found = Vec::new();
-        for remote in self.lines(&["remote"])? {
+        for remote in self.remotes()? {
             if self
                 .commit(&format!("{REMOTE_BRANCHES}{remote}/{branch}"))?
                 .is_some()
             {
-                found.push(remote);
+                found.push(remote.clone());
             }
         }
         if found.len() > 1 {
@@ -169,13 +203,17 @@ impl CloneHere<'_> {
         Ok(answer.and_then(|answer| lines_of(&answer).pop()))
     }
 
+    pub fn checked_out(&self) -> anyhow::Result<Option<&str>> {
+        if let Some(known) = self.checked_out.get() {
+            return Ok(known.as_deref());
+        }
+        let asked = checked_out_in(&self.folder)?;
+        Ok(self.checked_out.get_or_init(|| asked).as_deref())
+    }
+
     pub fn branch(&self) -> anyhow::Result<Option<String>> {
-        let head = self
-            .git(&["symbolic-ref", "--quiet", HEAD])
-            .bytes_or_none_at_exit_1()?;
-        Ok(head
-            .and_then(|head| lines_of(&head).pop())
-            .and_then(|head| head.strip_prefix(BRANCHES).map(str::to_owned)))
+        let head = self.checked_out()?;
+        Ok(head.and_then(|head| head.strip_prefix(BRANCHES).map(str::to_owned)))
     }
 
     pub fn files_changed_between(&self, tip: &str, source: &str) -> anyhow::Result<Vec<PathBuf>> {

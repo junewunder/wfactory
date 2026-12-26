@@ -25,7 +25,7 @@ logdb.workspace = true
 os.workspace = true
 proof.workspace = true
 repo-checks.workspace = true
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "process"] }
 secrets.workspace = true
 serde.workspace = true
 serde_json.workspace = true

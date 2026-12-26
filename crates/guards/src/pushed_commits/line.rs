@@ -80,7 +80,7 @@ impl Line {
         &self,
         ran: &Ran,
         does: &Does,
-        clone: &CloneHere<'_>,
+        clone: &CloneHere,
         checked_out: Option<&str>,
     ) -> anyhow::Result<Option<Line>> {
         let Some((name, _)) = subcommand(&ran.args).filter(|_| *does != Does::OnlyReads) else {
@@ -135,7 +135,7 @@ impl Line {
         &self,
         ran: &Ran,
         acts: &[Act],
-        clone: &CloneHere<'_>,
+        clone: &CloneHere,
         checked_out: Option<&str>,
     ) -> anyhow::Result<Line> {
         let pushes = acts.iter().find_map(|act| match act {
@@ -220,7 +220,7 @@ impl Line {
         revision: &str,
         branch: Option<&str>,
         head: &str,
-        clone: &CloneHere<'_>,
+        clone: &CloneHere,
     ) -> anyhow::Result<Start> {
         let Some(rest) = counted_from_head(revision, branch) else {
             return self.start_at_a_name(revision.to_owned(), clone);
@@ -256,7 +256,7 @@ impl Line {
         })
     }
 
-    fn start_at_a_name(&self, name: String, clone: &CloneHere<'_>) -> anyhow::Result<Start> {
+    fn start_at_a_name(&self, name: String, clone: &CloneHere) -> anyhow::Result<Start> {
         if let Some(push) = &self.push
             && clone.commit(&name)?.is_some()
             && let Some(full_name) = clone.ref_called(&name)?
@@ -272,7 +272,7 @@ impl Line {
         revision: &str,
         branch: Option<&str>,
         head: &str,
-        clone: &CloneHere<'_>,
+        clone: &CloneHere,
     ) -> anyhow::Result<Start> {
         let before_any_push = Line {
             push: None,

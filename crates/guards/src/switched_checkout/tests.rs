@@ -3,10 +3,12 @@ use std::process::Command;
 
 use jiff::{SignedDuration, Timestamp};
 
+use test_services::MadeOnce;
 use wf::report::shell::everything_ran_from;
 
 use super::known::SwitchedByAnother;
 use super::*;
+use crate::git::made_once;
 
 struct Repository {
     dir: tempfile::TempDir,
@@ -14,6 +16,19 @@ struct Repository {
 
 impl Repository {
     fn new(format: &str) -> Repository {
+        static OF_FILES: MadeOnce = MadeOnce::new();
+        static OF_REFTABLE: MadeOnce = MadeOnce::new();
+        let once = match format {
+            "files" => &OF_FILES,
+            "reftable" => &OF_REFTABLE,
+            other => panic!("no repository is kept for the ref format {other}"),
+        };
+        Repository {
+            dir: made_once(once, || Repository::made(format).dir),
+        }
+    }
+
+    fn made(format: &str) -> Repository {
         let repository = Repository {
             dir: tempfile::tempdir().unwrap(),
         };

@@ -13,7 +13,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use test_services::{RUNTIME_DIR_ENV, StandIn, command_in_world, is_a_factorys_setting};
+use test_services::{MadeOnce, RUNTIME_DIR_ENV, StandIn, command_in_world, is_a_factorys_setting};
 
 pub const COMMAND_TIME_LIMIT: Duration = Duration::from_secs(240);
 
@@ -103,26 +103,33 @@ impl World {
     }
 
     fn with(dir: tempfile::TempDir, stand_in: Option<StandIn>) -> World {
+        static REPOSITORIES: MadeOnce = MadeOnce::new();
         let world = World { dir, stand_in };
         for made in ["bin", "prompts", "state"] {
             std::fs::create_dir(world.at(made)).unwrap();
         }
-        let root = world.at("");
-        git(&root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
-        git(&root, &["init", "-q", "-b", "main", "repo"]);
-        let origin = world.at("origin.git").display().to_string();
-        git(&world.repo(), &["remote", "add", "origin", &origin]);
-        git(
-            &world.repo(),
-            &["commit", "-q", "--allow-empty", "-m", "seed"],
-        );
-        git(&world.repo(), &["push", "-q", "-u", "origin", "main"]);
+        REPOSITORIES
+            .put_in(world.dir.path(), World::makes_its_repositories)
+            .unwrap();
         world.installs("gh", &format!("{}\nexit 1", world.records("gh $*")));
         world.gate_needs_lines(1);
         world.workers_edit_by(&format!("echo hello >> {EDITED}"));
         world.installs("cargo", &world.gate());
         world.installs("worker", &world.worker());
         world
+    }
+
+    fn makes_its_repositories(folder: &Path) {
+        git(
+            folder,
+            &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        );
+        git(folder, &["init", "-q", "-b", "main", "repo"]);
+        let origin = folder.join("origin.git").display().to_string();
+        let repo = folder.join("repo");
+        git(&repo, &["remote", "add", "origin", &origin]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+        git(&repo, &["push", "-q", "-u", "origin", "main"]);
     }
 
     pub fn at(&self, name: &str) -> PathBuf {

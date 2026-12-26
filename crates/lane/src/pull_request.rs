@@ -2907,8 +2907,11 @@ pub(crate) fn unmerged(git: &crate::git::Git, path: &Path) -> Result<Vec<String>
 }
 
 pub(crate) fn merging(git: &crate::git::Git, path: &Path) -> Result<bool, ToolError> {
-    let merge_head = PathBuf::from(git.run(path, &["rev-parse", "--git-path", "MERGE_HEAD"])?);
-    Ok(path.join(merge_head).exists())
+    let own = match proof::git_folder_of(path) {
+        Some(own) => own,
+        None => path.join(git.run(path, &["rev-parse", "--git-dir"])?),
+    };
+    Ok(own.join("MERGE_HEAD").exists())
 }
 
 pub(crate) fn is_ancestor(
@@ -2926,18 +2929,33 @@ pub(crate) fn is_ancestor(
     }
 }
 
-pub(crate) fn shares_a_commit(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BesideHead {
+    NotFetched,
+    HeldAlready,
+    SharesNoCommit,
+    CanBeMerged,
+}
+
+pub(crate) fn beside_head(
     git: &crate::git::Git,
     path: &Path,
-    one: &str,
-    other: &str,
-) -> Result<bool, ToolError> {
-    let args = ["merge-base", one, other];
+    commit: &str,
+) -> Result<BesideHead, ToolError> {
+    let args = ["merge-base", commit, "HEAD"];
     let ran = git.ran(path, &args)?;
     match ran.code {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(crate::git::failed(path, &args, &ran)),
+        Some(0) if ran.stdout.trim_end() == commit => Ok(BesideHead::HeldAlready),
+        Some(0) => Ok(BesideHead::CanBeMerged),
+        Some(1) => Ok(BesideHead::SharesNoCommit),
+        _ => {
+            let commit = format!("{commit}^{{commit}}");
+            let known = git.ran(path, &["rev-parse", "--verify", "--quiet", &commit])?;
+            if known.code == Some(0) {
+                return Err(crate::git::failed(path, &args, &ran));
+            }
+            Ok(BesideHead::NotFetched)
+        }
     }
 }
 

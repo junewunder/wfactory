@@ -125,7 +125,7 @@ impl CommittedFirst {
         let Some(top) = checkout_of(ran, folder)? else {
             return Ok(());
         };
-        let clone = CloneHere { folder: &top };
+        let clone = CloneHere::at(&top);
         let goes = Goes::read(creating, args);
         let to = if let Some(new) = goes.creates {
             if goes.begins_with_no_commit {
@@ -239,7 +239,7 @@ impl CommittedFirst {
 
     fn head(&mut self, top: &Path) -> anyhow::Result<&mut Head> {
         if !self.heads.contains_key(top) {
-            let branch = CloneHere { folder: top }.branch()?;
+            let branch = CloneHere::at(top).branch()?;
             let now = branch.map_or_else(
                 || On::NoBranchIn(top.to_owned()),
                 |name| On::Branch(full(&name)),
@@ -260,7 +260,7 @@ impl CommittedFirst {
         if let Some(before) = &self.head(top)?.before {
             return Ok(before.clone());
         }
-        let named = CloneHere { folder: top }.ref_called("@{-1}").ok().flatten();
+        let named = CloneHere::at(top).ref_called("@{-1}").ok().flatten();
         Ok(named
             .filter(|named| named.starts_with(BRANCHES))
             .map_or_else(|| On::NoBranchIn(top.to_owned()), On::Branch))
@@ -272,7 +272,7 @@ impl CommittedFirst {
             _ => self.now(top)?,
         };
         let new = full(new);
-        let clone = CloneHere { folder: top };
+        let clone = CloneHere::at(top);
         if clone.commit(&new)?.is_none() {
             for commit in &mut self.commits {
                 if commit.held_by.contains(&start) {
@@ -355,7 +355,7 @@ fn checkout_of(ran: &Ran, folder: &Path) -> anyhow::Result<Option<PathBuf>> {
 }
 
 fn names_a_file(folder: &Path, named: &str) -> bool {
-    let tracked = CloneHere { folder }
+    let tracked = CloneHere::at(folder)
         .git(&["ls-files", "-z", "--", named])
         .bytes();
     tracked.is_ok_and(|tracked| !tracked.is_empty())
