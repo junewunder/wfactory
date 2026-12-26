@@ -109,6 +109,33 @@ fn two_sessions_on_the_same_files_start_one_job_and_both_hear_its_verdict() {
 }
 
 #[test]
+fn a_pass_another_session_heard_first_is_not_said_to_hold_for_files_edited_since() {
+    for (first_hears, in_two_trees) in [(true, false), (false, false), (false, true)] {
+        let harness = that_runs();
+        let checkout = match in_two_trees {
+            true => another_work_tree(&harness),
+            false => harness.root.clone(),
+        };
+        let mut starter = session(&harness, FIRST);
+        let mut joiner = session_in(&harness, &checkout, SECOND);
+        let job = job_of(&starter.looks());
+        assert_eq!(job_of(&joiner.looks()), job);
+        a_run_ends(&harness, 0, 0);
+        let (hears, asks_later) = match first_hears {
+            true => (&mut starter, &mut joiner),
+            false => (&mut joiner, &mut starter),
+        };
+        assert_eq!(passed(&hears.looks()), (job, Reuse::WhileFilesStay));
+        asks_later.writes(NOTES, "edited after the pass was heard\n");
+        assert_eq!(
+            passed(&asks_later.looks()),
+            (job, Reuse::FilesChanged),
+            "the starter hears first: {first_hears}, in two work trees: {in_two_trees}"
+        );
+    }
+}
+
+#[test]
 fn sessions_that_ask_at_the_same_moment_start_one_job() {
     let harness = that_runs();
     let jobs: Vec<JobId> = std::thread::scope(|threads| {

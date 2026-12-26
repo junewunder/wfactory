@@ -544,6 +544,18 @@ impl OwnerScope {
         Ok(running)
     }
 
+    pub fn stop_or_leave_started(
+        &self,
+        runner: &mut CheckRunner<'_>,
+    ) -> Result<StoppedOrLeft, Error> {
+        self.stop_or_leave_those(
+            |job| !job.state.is_final(),
+            runner.store,
+            runner.os,
+            runner.clock,
+        )
+    }
+
     pub fn stop_started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
         self.stop_started_in(runner.store, runner.os, runner.clock)
     }
@@ -554,17 +566,18 @@ impl OwnerScope {
         os: &dyn Os,
         clock: &dyn Clock,
     ) -> Result<Vec<JobId>, Error> {
-        self.stop_those(|job| !job.state.is_final(), store, os, clock)
+        let ended = self.stop_or_leave_those(|job| !job.state.is_final(), store, os, clock)?;
+        Ok(ended.stopped)
     }
 
-    fn stop_those(
+    fn stop_or_leave_those(
         &self,
         wanted: impl Fn(&Job) -> bool,
         store: &mut Store,
         os: &dyn Os,
         clock: &dyn Clock,
-    ) -> Result<Vec<JobId>, Error> {
-        let mut stopped = Vec::new();
+    ) -> Result<StoppedOrLeft, Error> {
+        let mut ended = StoppedOrLeft::default();
         for Reached { tag, job, .. } in self.started_or_left(store.sql()?)? {
             if !wanted(&job) {
                 continue;
@@ -574,6 +587,7 @@ impl OwnerScope {
             if OwnerScope::live(&job) {
                 let every = (Leaves::EveryCheckout, OWNER_SESSION_ENDED);
                 if self.leaves_it_to_others(store, job.id, every, now)? {
+                    ended.left_to_others.push(job.id);
                     continue;
                 }
                 let why = match self.started_with(&tag) {
@@ -581,18 +595,19 @@ impl OwnerScope {
                     false => LAST_SESSION_THAT_WAITED_ENDED,
                 };
                 let after = Jobs::new(store, os).stop(job.id, SESSION_ACTOR, why, now)?;
-                stopped.extend(after.asked.then_some(job.id));
+                ended.stopped.extend(after.asked.then_some(job.id));
             }
         }
-        Ok(stopped)
+        Ok(ended)
     }
 
     pub fn stop_what_the_ended_server_still_started(
         &self,
         runner: &mut CheckRunner<'_>,
     ) -> Result<Vec<JobId>, Error> {
-        let mut stopped =
-            self.stop_those(OwnerScope::live, runner.store, runner.os, runner.clock)?;
+        let mut stopped = self
+            .stop_or_leave_those(OwnerScope::live, runner.store, runner.os, runner.clock)?
+            .stopped;
         let now = runner.clock.now();
         let mut starting = Vec::new();
         for Reached { job, .. } in self.started_or_left(runner.store.sql()?)? {
@@ -656,6 +671,12 @@ impl OwnerScope {
         }
         Ok(stopped)
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoppedOrLeft {
+    pub stopped: Vec<JobId>,
+    pub left_to_others: Vec<JobId>,
 }
 
 fn log_stopped_left(server: &str, job: JobId) {

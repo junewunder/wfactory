@@ -690,8 +690,6 @@ impl OwnerScope {
         unanswered.ran.remove(&id);
         checks.hears_no_more_of(id, &tree_mark(&self.checkout));
         let elsewhere = shared.as_ref().is_some_and(|run| run.elsewhere.is_some());
-        let changed_here =
-            elsewhere && self.tree_of(&self.checkout).as_ref() != kept.started_on.as_ref();
         let shared = shared.map(|mut run| {
             run.files_changed_there = elsewhere && kept.ended_on != kept.started_on;
             run
@@ -701,10 +699,8 @@ impl OwnerScope {
             target: asked.to_run.target(),
             job: id,
             what_failed: what_failed(&judged, &ran.output)?,
-            reuse: (judged == Judged::Pass).then(|| match changed_here {
-                true => Reuse::FilesChanged,
-                false => kept.reuse(),
-            }),
+            reuse: (judged == Judged::Pass)
+                .then(|| kept.reuse_on(self.tree_of(&self.checkout).as_deref())),
             judged,
             ran: SignedDuration::from_millis(ran.ms),
             output: ran.output,
@@ -816,6 +812,14 @@ impl RanOn {
             )
             .optional()?
             .unwrap_or_default())
+    }
+
+    fn reuse_on(&self, files_now: Option<&str>) -> Reuse {
+        match (&self.started_on, files_now) {
+            (Some(started_on), Some(now)) if started_on == now => self.reuse(),
+            (Some(_), Some(_)) => Reuse::FilesChanged,
+            _ => Reuse::FilesUnknown,
+        }
     }
 
     pub(crate) fn reuse(&self) -> Reuse {

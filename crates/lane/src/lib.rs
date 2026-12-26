@@ -356,7 +356,7 @@ pub use crate::old_outputs::cut_old_outputs;
 pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::open_failure::RUN_AGAIN_STEP;
 pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
-pub use crate::owner::{OwnerJobTag, OwnerScope};
+pub use crate::owner::{OwnerJobTag, OwnerScope, StoppedOrLeft};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
     ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, NeededWait, OwnerCheckRun,

@@ -30,7 +30,7 @@ pub(super) fn note(finished: &FinishedCheck) -> Option<String> {
             "While the files stay as they are, run_check answers with this pass, but the gate does not take it: a submodule holds changed or new files, which no commit of this repository holds. Commit them in the submodule, or undo them, and run the check again."
         }
         Reuse::FilesChanged => {
-            "This pass is not reused: the files changed while it ran, counting untracked ones git does not ignore. Call run_check again to check them as they are now."
+            "This pass is not reused: the files changed after it started, counting untracked ones git does not ignore. Call run_check again to check them as they are now."
         }
         Reuse::FilesUnknown => "This pass is not reused: which files it ran on could not be read.",
     };

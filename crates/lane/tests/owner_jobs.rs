@@ -5,10 +5,11 @@ mod support;
 use std::collections::BTreeMap;
 
 use jiff::SignedDuration;
-use lane::{CheckRunner, JobStart, OwnerScope, Run};
+use lane::{CheckRunner, JobStart, OwnerScope, Run, StoppedOrLeft};
 use machines::Machine;
 use os::Observed;
-use support::Harness;
+use support::owner_session::{GATE, OwnerSession, RUNNING};
+use support::{Harness, exited, run_check};
 
 const THREAD: &str = "t3-thread-mcp:launch:0193b3c4";
 
@@ -399,4 +400,30 @@ fn a_job_that_was_never_started_is_waited_for_no_longer_than_a_start_can_take() 
         (os::LAUNCH_LIMITS.first_try..os::LAUNCH_LIMITS.total()).contains(&waited),
         "{waited:?}"
     );
+}
+
+fn stops_or_leaves(session: &mut OwnerSession<'_>) -> StoppedOrLeft {
+    session.with_runner(|scope, runner, _, _| scope.stop_or_leave_started(runner).unwrap())
+}
+
+#[test]
+fn a_job_already_being_stopped_or_ended_is_not_said_to_be_left_to_others() {
+    let harness = Harness::new();
+    harness.check_ends(GATE, vec![RUNNING]);
+    let [mut first, mut second] = ["claude-session-1", "claude-session-2"]
+        .map(|holder| OwnerSession::new(&harness, &harness.root, holder, run_check(GATE, GATE)));
+    let job = first.looks().job().unwrap();
+    assert_eq!(second.looks().job(), Some(job));
+    let left = stops_or_leaves(&mut first);
+    assert_eq!((left.stopped, left.left_to_others), (vec![], vec![job]));
+    harness.os.on_stop(|_| None);
+    let stopped = stops_or_leaves(&mut second);
+    assert_eq!(
+        (stopped.stopped, stopped.left_to_others),
+        (vec![job], vec![])
+    );
+    assert_eq!(stops_or_leaves(&mut second), StoppedOrLeft::default());
+    let name = harness.os.starts()[0].name.clone();
+    harness.os.set(&name, exited(0));
+    assert_eq!(stops_or_leaves(&mut second), StoppedOrLeft::default());
 }
