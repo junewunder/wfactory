@@ -442,6 +442,57 @@ fn a_session_that_led_to_nothing_has_its_branch_only_while_that_exists() {
 }
 
 #[test]
+fn the_last_branch_is_that_of_the_last_work_in_any_checkout_of_this_repository_and_in_no_other() {
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    git(&root, &["branch", "beside"]);
+    git(&root, &["worktree", "add", "-q", "-b", "kept", "../wt"]);
+    checkout.github_has(&[&[]]);
+    let here = root.join("draft.txt");
+    let in_the_worktree = checkout.at("wt/draft.txt");
+    let edits = |hours: i64, file: &Path| Session::default().edits(checkout.ago(hours), file);
+    let commits_elsewhere = "cd ../other && git commit -m x";
+    let commits_in_the_worktree = "cd ../wt && git commit -m x";
+    let commits_somewhere = "cd \"$THERE\" && git commit -m x";
+    let (on_main, on_kept) = ("[main 1a2b3c4] x", "[kept 1a2b3c4] x");
+    for (session, branch, wrote) in [
+        (
+            "then-committed-elsewhere",
+            "kept",
+            edits(3, &here).runs(checkout.ago(2), commits_elsewhere, on_main),
+        ),
+        (
+            "then-committed-somewhere",
+            "kept",
+            edits(4, &here).runs(checkout.ago(2), commits_somewhere, on_main),
+        ),
+        (
+            "edited-a-worktree-from-here",
+            "beside",
+            Session::default()
+                .runs(checkout.ago(6), commits_in_the_worktree, on_kept)
+                .edits(checkout.ago(5), &in_the_worktree),
+        ),
+        (
+            "edited-a-worktree-of-an-untold-branch",
+            "beside",
+            edits(7, &here).edits(checkout.ago(6), &in_the_worktree),
+        ),
+    ] {
+        checkout.has_a_session(session, branch, wrote);
+    }
+    assert_eq!(
+        unlinked(&checkout.shown()),
+        [
+            ("then-committed-elsewhere", Some("kept")),
+            ("then-committed-somewhere", None),
+            ("edited-a-worktree-from-here", Some("kept")),
+            ("edited-a-worktree-of-an-untold-branch", None)
+        ]
+    );
+}
+
+#[test]
 fn without_github_merges_are_read_from_git_and_the_output_says_what_may_be_missing() {
     let checkout = Checkout::new();
     let root = checkout.root();

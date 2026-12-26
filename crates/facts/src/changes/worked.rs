@@ -40,6 +40,7 @@ pub struct Made {
     pub at: Timestamp,
     pub id: String,
     pub branch: Option<String>,
+    pub is_of_another_repository: bool,
 }
 
 #[derive(Debug, Default)]
@@ -75,9 +76,25 @@ struct Writing {
     follows_a_switch: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Place {
+    Checkout(PathBuf),
+    AnotherRepository,
+    Unknown,
+}
+
 struct InGit {
     does: Does,
-    top: Option<PathBuf>,
+    place: Place,
+}
+
+impl InGit {
+    fn top(&self) -> Option<&PathBuf> {
+        match &self.place {
+            Place::Checkout(top) => Some(top),
+            Place::AnotherRepository | Place::Unknown => None,
+        }
+    }
 }
 
 struct Pending {
@@ -258,11 +275,18 @@ impl Reader<'_> {
         Some(top.to_path_buf())
     }
 
+    fn place_of(&self, folder: Option<PathBuf>) -> Place {
+        folder.map_or(Place::Unknown, |folder| {
+            self.top_of(&folder)
+                .map_or(Place::AnotherRepository, Place::Checkout)
+        })
+    }
+
     fn acts_of(&self, acts: Vec<Act>) -> Vec<InGit> {
         acts.into_iter()
             .map(|act| InGit {
                 does: act.does,
-                top: act.folder.and_then(|folder| self.top_of(&folder)),
+                place: self.place_of(act.folder),
             })
             .collect()
     }
@@ -280,10 +304,9 @@ impl Reader<'_> {
         let may_commit = command.is_some_and(may_commit);
         let mut acts = self.acts_of(acts_in(&ran));
         if may_commit && !acts.iter().any(|act| act.does == Does::Commits) {
-            let ended_in = ran.last().and_then(folder_of);
             acts.push(InGit {
                 does: Does::Commits,
-                top: ended_in.and_then(|folder| self.top_of(&folder)),
+                place: self.place_of(ran.last().and_then(folder_of)),
             });
         }
         let (files, after_a_switch) = match command {
@@ -303,7 +326,6 @@ impl Reader<'_> {
                 .any(|name| call.tool.ends_with(name))
                 .then_some(Opens::ByATool),
         };
-        let here = self.top_of(folder);
         let written = |named: PathBuf, comes_after_a_switch: bool| {
             let file = without_dots(&folder.join(&named));
             let top = self.top_of(file.parent()?)?;
@@ -311,12 +333,11 @@ impl Reader<'_> {
             if inside.starts_with(OF_GIT) {
                 return None;
             }
-            let is_here = here.as_ref() == Some(&top);
             let switches_there =
-                |act: &InGit| act.does == Does::SwitchesBranch && act.top.as_ref() == Some(&top);
+                |act: &InGit| act.does == Does::SwitchesBranch && act.top() == Some(&top);
             Some(Writing {
                 file: inside.to_string_lossy().into_owned(),
-                branch: (self.on.get(&top).cloned().flatten()).filter(|_| is_here),
+                branch: self.on.get(&top).cloned().flatten(),
                 follows_a_switch: comes_after_a_switch && acts.iter().any(switches_there),
                 named,
                 top,
@@ -342,35 +363,33 @@ impl Reader<'_> {
 
     fn told_of_commits(&mut self, acts: &[InGit], at: Timestamp, said: &str) {
         let told: Vec<_> = told_with_their_branches(said).collect();
-        let is_here: Vec<bool> = acts
-            .iter()
-            .filter(|act| act.does == Does::Commits)
-            .map(|act| act.top.is_some())
-            .collect();
-        let all_are_here = is_here.iter().all(|is_here| *is_here);
-        let each_is_told = is_here.len() == told.len();
+        let commits = acts.iter().filter(|act| act.does == Does::Commits);
+        let places: Vec<&Place> = commits.map(|act| &act.place).collect();
+        let each_is_told = places.len() == told.len();
+        let all_are = |is_so: fn(&Place) -> bool| places.iter().all(|place| is_so(place));
         let made = told.into_iter().enumerate().map(|(nth, (branch, commit))| {
-            let is_here = if each_is_told {
-                is_here[nth]
-            } else {
-                all_are_here
+            let is_so = |is_so: fn(&Place) -> bool| match each_is_told {
+                true => is_so(places[nth]),
+                false => all_are(is_so),
             };
+            let is_here = is_so(|place| matches!(place, Place::Checkout(_)));
             Made {
                 at,
                 id: commit.id,
                 branch: branch_named(branch).filter(|_| is_here),
+                is_of_another_repository: is_so(|place| *place == Place::AnotherRepository),
             }
         });
         self.found.made.extend(made);
     }
 
     fn is_left_on(&mut self, acts: &[InGit], said: &str) {
-        let tops: BTreeSet<Option<&PathBuf>> = acts.iter().map(|act| act.top.as_ref()).collect();
+        let tops: BTreeSet<Option<&PathBuf>> = acts.iter().map(InGit::top).collect();
         let is_told_of_one = tops.len() == 1;
         for top in tops.into_iter().flatten() {
             let there: Vec<Does> = acts
                 .iter()
-                .filter(|act| act.top.as_ref() == Some(top))
+                .filter(|act| act.top() == Some(top))
                 .map(|act| act.does)
                 .collect();
             let left = match is_told_of_one {
@@ -481,7 +500,9 @@ impl Worked {
 
     pub fn last_branch(&self) -> Option<&str> {
         let edited = self.edits.iter().map(|edit| (edit.at, &edit.branch));
-        let made = self.made.iter().map(|made| (made.at, &made.branch));
+        let made = (self.made.iter())
+            .filter(|made| !made.is_of_another_repository)
+            .map(|made| (made.at, &made.branch));
         let (_, branch) = edited.chain(made).max_by_key(|(at, _)| *at)?;
         branch.as_deref()
     }
