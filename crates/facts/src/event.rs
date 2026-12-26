@@ -22,6 +22,7 @@ pub enum What {
     },
     Answer {
         ends_the_turn: bool,
+        text: String,
     },
     Call {
         id: Option<String>,
@@ -100,7 +101,10 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
                 used: assistant.usage().cloned(),
             }];
             what.extend(assistant.into_said().into_iter().map(|said| match said {
-                Said::Text => What::Answer { ends_the_turn },
+                Said::Text(text) => What::Answer {
+                    ends_the_turn,
+                    text,
+                },
                 Said::Call { id, tool, input } => What::Call {
                     id,
                     tool,

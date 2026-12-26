@@ -37,6 +37,18 @@ pub struct OpenedTranscripts {
 }
 
 impl OpenedTranscripts {
+    pub(crate) fn at(session: &str, own: &Path) -> anyhow::Result<OpenedTranscripts> {
+        let subagents = own.with_extension("").join(SUBAGENTS_DIR);
+        Ok(OpenedTranscripts {
+            session: session.to_owned(),
+            own: own.to_path_buf(),
+            of_its_subagents: match subagents.is_dir() {
+                true => lane::transcript_files(&subagents)?,
+                false => Vec::new(),
+            },
+        })
+    }
+
     pub fn of_subagent(&self, id: &str) -> Option<&Path> {
         let name = format!("{SUBAGENTS_FILE_PREFIX}{id}");
         self.of_its_subagents
@@ -63,26 +75,34 @@ pub struct Sessions {
 
 impl Sessions {
     pub fn find<S>(hand: &Hand<'_, S>, folders: &[PathBuf]) -> anyhow::Result<Sessions> {
-        let log = Log::open(hand.state_dir())?;
-        let named = NamedChecks::new(
-            hand.owner_checks()
-                .iter()
-                .map(|check| check.run.command.clone())
-                .chain(log.checks_offered.iter().cloned()),
-        );
+        let checks = hand
+            .owner_checks()
+            .iter()
+            .map(|check| check.run.command.clone());
+        Sessions::of_checkout(hand.root(), hand.state_dir(), checks, folders)
+    }
+
+    pub(crate) fn of_checkout(
+        root: anyhow::Result<&Path>,
+        state_dir: &Path,
+        checks: impl Iterator<Item = Vec<String>>,
+        folders: &[PathBuf],
+    ) -> anyhow::Result<Sessions> {
+        let log = Log::open(state_dir)?;
+        let named = NamedChecks::new(checks.chain(log.checks_offered.iter().cloned()));
         let mut found = Sessions {
             transcripts: BTreeMap::new(),
             of_subagents: Vec::new(),
             log,
             named,
-            forgotten: Forgotten::read(hand.state_dir())?,
+            forgotten: Forgotten::read(state_dir)?,
             checkout: None,
         };
         for folder in folders {
             found.add_folder(folder)?;
         }
         if let Some(projects) = lane::default_projects_dir().filter(|projects| projects.is_dir()) {
-            let checkout = folders_of(hand.root()?, Some(hand.state_dir()), &projects)?;
+            let checkout = folders_of(root?, Some(state_dir), &projects)?;
             for read in &checkout.read {
                 found.add_folder(Path::new(&read.folder))?;
             }

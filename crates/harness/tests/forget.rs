@@ -71,6 +71,7 @@ impl Checkout {
         for session in [OWNERS, OTHER] {
             checkout.writes_a_recap(session);
         }
+        checkout.finds(MARK);
         checkout
     }
 
@@ -217,6 +218,13 @@ impl Checkout {
         succeeds(self.wfactory(&["sessions", "write", session]));
     }
 
+    fn finds(&self, words: &str) -> Vec<String> {
+        let found = answers(self.wfactory(&["facts", "find", words, "--json"]));
+        let sessions = found["sessions"].as_array().unwrap();
+        let ids = sessions.iter().map(|found| found["session"].as_str());
+        ids.map(|id| id.unwrap().to_owned()).collect()
+    }
+
     fn wfactory(&self, args: &[&str]) -> Command {
         let mut command = wfactory(self.dir.path());
         command
@@ -357,7 +365,11 @@ fn a_forgotten_sessions_words_are_in_no_file_and_nothing_brings_them_back_from_i
         .map(|place| place["path"].as_str().unwrap())
         .collect();
     let before = checkout.files_with(MARK);
-    for file in ["follow-ups/records.jsonl", "jobs/70.out"] {
+    for file in [
+        "follow-ups/records.jsonl",
+        "jobs/70.out",
+        "search-index/of-the-owner.json",
+    ] {
         assert!(before.contains(&String::from(file)), "{before:?}");
     }
     assert!(before.iter().any(|file| file.starts_with("log.db")));
@@ -390,6 +402,8 @@ fn a_forgotten_sessions_words_are_in_no_file_and_nothing_brings_them_back_from_i
     checkout.copy_calls(OWNERS);
     checkout.makes_a_call_a_guard_answers(OWNERS, MARK);
     checkout.makes_a_call_a_guard_refuses(OWNERS, MARK);
+    assert_eq!(checkout.finds(MARK), [""; 0]);
+    assert_eq!(checkout.finds(OTHERS_MARK), [OTHER]);
     let collected = checkout.collect();
 
     assert_eq!(
@@ -591,6 +605,7 @@ fn what_is_kept_is_listed_by_place_goes_by_itself_nowhere_and_an_unknown_session
             ("job-output", 0, false),
             ("lane-output", 0, true),
             ("prompts", 0, true),
+            ("search-index", 2, true),
             ("follow-ups", 2, true),
             ("readings", 0, false),
             ("recaps", 2, true),

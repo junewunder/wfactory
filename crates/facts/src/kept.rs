@@ -9,6 +9,7 @@ mod printed;
 mod prompts;
 mod refusals;
 mod refused_calls;
+mod units;
 mod whose;
 
 use std::collections::BTreeMap;
@@ -20,6 +21,7 @@ use jiff::{SignedDuration, Timestamp};
 use logdb::Reader;
 
 use crate::harness::Part;
+use crate::search::SEARCH_INDEX;
 
 pub use self::copied::{COPIED_CALLS, COPIED_EVENTS};
 pub(crate) use self::forget::{Forgot, FromPlace, Which, forget};
@@ -30,6 +32,7 @@ pub use self::printed::PRINTED;
 pub use self::prompts::PROMPTS;
 pub use self::refusals::REFUSALS;
 pub use self::refused_calls::REFUSED_CALLS;
+pub(crate) use self::units::{Worked, units_of_sessions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SharedRow {
@@ -92,6 +95,7 @@ const OWN: &[Place] = &[
     JOB_OUTPUT,
     LANE_OUTPUT,
     PROMPTS,
+    SEARCH_INDEX,
 ];
 
 pub trait Keeping {

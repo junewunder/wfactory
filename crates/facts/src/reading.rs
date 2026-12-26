@@ -117,6 +117,7 @@ impl<'a> Reading<'a> {
         Some(match what {
             What::Answer {
                 ends_the_turn: true,
+                ..
             } => Ended::AfterAnAnswer,
             What::Result {
                 call: Some(call),
