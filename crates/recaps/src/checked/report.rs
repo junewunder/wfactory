@@ -15,6 +15,7 @@ pub enum WhyUnknown {
     InAFolderNotGiven,
     HistoryOfCodex,
     LinesNotRead,
+    NotUnderstood,
     MayHaveEdited,
     NoEditSettled,
 }
@@ -93,6 +94,9 @@ impl WhyUnknown {
                 "it is a session of Codex, and only transcripts of Claude Code are read for the order of edits and checks"
             }
             WhyUnknown::LinesNotRead => "lines of its transcript could not be read",
+            WhyUnknown::NotUnderstood => {
+                "wf does not understand all that its app wrote, so its edits, its checks or its end are unknown: facts formats says what"
+            }
             WhyUnknown::MayHaveEdited => {
                 "after its last check, or without one, it may have written a file that its transcript does not settle"
             }

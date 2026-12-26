@@ -14,7 +14,7 @@ use crate::codex;
 use crate::facts::{DerivedAs, Facts, Source};
 use crate::harness::Fingerprint;
 use crate::kept::Place;
-use crate::read::{end_of_the_last_line, read};
+use crate::read::{end_of_the_last_line, read_lines};
 use crate::reading::{ReadSoFar, Reading};
 
 const COMPARED_AT_EACH_END_BYTES: u64 = 16 << 10;
@@ -187,10 +187,10 @@ fn read_on(
     let mut lines = BufReader::new(file);
     let mut reading = Reading::going_on(named, before.so_far);
     let whole_lines = lines.by_ref().take(offset - before.offset);
-    let broken_lines = before.broken_lines + read(whole_lines, |event| reading.take(event))?;
+    let broken_lines = before.broken_lines + read_lines(whole_lines, |seen| reading.see(seen))?;
     let so_far = reading.so_far().clone();
     let line_under_way = lines.by_ref().take(seen.length - offset);
-    let broken_yet = read(line_under_way, |event| reading.take(event))?;
+    let broken_yet = read_lines(line_under_way, |seen| reading.see(seen))?;
     let started_in = reading.so_far().started_in().map(Path::to_path_buf);
     let read_to = ReadTo {
         offset,
@@ -478,7 +478,15 @@ mod tests {
                 "read_from": "transcript",
                 "broken_lines": 1,
                 "unknown_items": 0,
-                "derived_as": {"derivation": 1, "named_checks": "84623888d3c58c6b"},
+                "formats": [{
+                    "version": null,
+                    "new_kinds_of_line": {},
+                    "new_kinds_of_block": {},
+                    "lines_without_a_field": {"assistant.message.usage": 7},
+                    "unreadable_lines": 1,
+                    "unknown": ["tokens"],
+                }],
+                "derived_as": {"derivation": 2, "named_checks": "84623888d3c58c6b"},
             }),
             "the same transcript gives other facts than before: raise DERIVATION in crates/facts/src/facts.rs, so that kept facts are derived again, and then change what is expected here"
         );

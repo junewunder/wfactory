@@ -65,10 +65,15 @@ impl Session {
 
     fn reply(&mut self, after: usize, content: &Value) {
         let id = format!("reply-{}", self.lines.len());
+        let stop = if content["type"] == "tool_use" {
+            "tool_use"
+        } else {
+            "end_turn"
+        };
         self.line(
             after,
             json!({"type": "assistant", "message": {
-                "id": id, "model": "a-model", "stop_reason": "tool_use", "content": [content]
+                "id": id, "model": "a-model", "stop_reason": stop, "content": [content]
             }}),
         );
     }
@@ -640,4 +645,30 @@ fn only_counts_are_printed() {
     }
     let words = world.picked_up(&[]);
     assert!(words.contains("HANDOVER NOTE"), "{words}");
+}
+
+#[test]
+fn a_session_whose_calls_cannot_be_read_is_left_out_and_told_with_its_version() {
+    let world = World::new();
+    let counted = world.week_of(Session::new().reads(&transcript(1)).edits());
+    assert_eq!(counted[EDITED]["picked_up"], 1);
+    let mut renamed = Session::new().reads(&transcript(1)).edits();
+    for line in &mut renamed.lines {
+        line["version"] = json!("9.9.9");
+        if line["type"] == "assistant" {
+            line["message"]["actions"] = line["message"]["content"].take();
+            line["message"]["content"] = json!([]);
+        }
+    }
+    world.opened("2026-01-07", OWN, renamed);
+    let shown: Value = serde_json::from_str(&world.picked_up(&["--json"])).unwrap();
+    let mut weeks = shown["weeks"].as_array().unwrap().iter();
+    assert!(weeks.all(|week| week["from"] != THIS_WEEK), "{shown}");
+    assert_eq!(
+        shown["left_out_as_not_understood"],
+        json!({"sessions": 1, "versions": ["9.9.9"]})
+    );
+    let words = world.picked_up(&[]);
+    assert!(words.contains("1 sessions are left out"), "{words}");
+    assert!(words.contains("claude-code 9.9.9"), "{words}");
 }

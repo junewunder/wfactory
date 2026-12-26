@@ -126,7 +126,7 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
             }));
             (head, what)
         }
-        Line::Assistant(_) | Line::Other => return Vec::new(),
+        Line::Assistant(_) | Line::HoldsNoFact | Line::Other => return Vec::new(),
     };
     what.into_iter()
         .map(|what| Event {

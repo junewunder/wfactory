@@ -28,6 +28,19 @@ fn session_of(facts: Facts, order: Result<Order, WhyUnknown>) -> Session {
     }
 }
 
+fn as_far_as_understood(
+    order: Option<Result<Order, WhyUnknown>>,
+    facts: &Facts,
+) -> Option<Result<Order, WhyUnknown>> {
+    let what_it_did_is_unknown = facts.edits.is_none() || facts.checks.is_none();
+    match order {
+        Some(Err(why)) => Some(Err(why)),
+        _ if what_it_did_is_unknown => Some(Err(WhyUnknown::NotUnderstood)),
+        Some(Ok(_)) if facts.ended.is_none() => Some(Err(WhyUnknown::NotUnderstood)),
+        order => order,
+    }
+}
+
 fn since(sessions: &Sessions, since: Timestamp) -> anyhow::Result<Report> {
     let checkouts = Checkouts::new(sessions.work_trees());
     let every = sessions.since(Some(since))?.sessions;
@@ -62,7 +75,8 @@ fn since(sessions: &Sessions, since: Timestamp) -> anyhow::Result<Report> {
                 Evidence::read_without_subagents(BufReader::new(file), sessions.named_checks())
             })
             .with_context(|| format!("cannot read the transcript {}", transcript.display()))?;
-        if let Some(order) = order::of(&evidence, sessions.named_checks(), &checkouts) {
+        let order = order::of(&evidence, sessions.named_checks(), &checkouts);
+        if let Some(order) = as_far_as_understood(order, &facts) {
             found.push(session_of(facts, order));
         }
     }

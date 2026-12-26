@@ -515,6 +515,7 @@ fn one_task_has_equal_facts_in_both_apps_apart_from_app_and_model() {
     let but_for_app_and_model = Facts {
         app: claude_code.app.clone(),
         models: claude_code.models.clone(),
+        formats: claude_code.formats.clone(),
         ..codex
     };
     assert_eq!(but_for_app_and_model, claude_code);

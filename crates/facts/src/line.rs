@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-use serde_json::Value;
+use serde_json::{Value, json};
 use wf::hook::sent_by_a_program;
+use wf::report::BASH_TOOL;
 
 const PERSON: &str = "human";
 const HEADLESS: &str = "sdk-cli";
@@ -38,7 +39,8 @@ const ADDED_BESIDE_A_MESSAGE: &[&str] =
 const KEPT_BY_THE_APP: [&str; 3] = ["<local-command-", "<command-name>", "<bash-"];
 const COMPACTED: &str = "compact_boundary";
 const PROVIDER_FAILED: &str = "api_error";
-const GOES_ON: [&str; 2] = ["tool_use", "pause_turn"];
+const STOPPED_FOR_A_CALL: &str = "tool_use";
+const GOES_ON: [&str; 2] = [STOPPED_FOR_A_CALL, "pause_turn"];
 const EXIT_CODE: &str = "Exit code ";
 const NEVER_RAN: [&str; 5] = [
     REFUSED,
@@ -55,6 +57,31 @@ pub enum Line {
     Assistant(Assistant),
     Attachment(Attached),
     System(System),
+    #[serde(
+        rename = "mode",
+        alias = "agent-name",
+        alias = "ai-title",
+        alias = "api-request",
+        alias = "api-request-blob",
+        alias = "api-request-route",
+        alias = "api-request-shape",
+        alias = "atis-latch",
+        alias = "call-started",
+        alias = "cost-state",
+        alias = "custom-title",
+        alias = "data-flow-records",
+        alias = "derived-from",
+        alias = "file-history-snapshot",
+        alias = "last-prompt",
+        alias = "permission-mode",
+        alias = "pr-link",
+        alias = "progress",
+        alias = "queue-operation",
+        alias = "session-owner",
+        alias = "summary",
+        alias = "tools-used"
+    )]
+    HoldsNoFact,
     #[serde(other)]
     Other,
 }
@@ -72,6 +99,7 @@ pub struct Head {
     is_meta: bool,
     entrypoint: Option<String>,
     pub cwd: Option<PathBuf>,
+    pub version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -274,11 +302,58 @@ enum Block {
         is_error: Option<bool>,
         content: Option<Content>,
     },
+    #[serde(
+        rename = "thinking",
+        alias = "document",
+        alias = "image",
+        alias = "redacted_thinking"
+    )]
+    HoldsNoFact,
     #[serde(other)]
     Other,
 }
 
+impl Line {
+    pub fn head(&self) -> Option<&Head> {
+        match self {
+            Line::User(user) => Some(&user.head),
+            Line::Assistant(assistant) => Some(&assistant.head),
+            Line::Attachment(attached) => Some(&attached.head),
+            Line::System(system) => Some(&system.head),
+            Line::HoldsNoFact | Line::Other => None,
+        }
+    }
+
+    pub(crate) fn has_a_new_kind_of_block(&self) -> bool {
+        match self {
+            Line::User(user) => user.message.content.has_a_new_kind_of_block(),
+            Line::Assistant(assistant) => assistant.has_a_new_kind_of_block(),
+            _ => false,
+        }
+    }
+}
+
+pub(crate) fn is_a_kind_of_block_read_here(kind: &str) -> bool {
+    serde_json::from_value::<Block>(json!({
+        "type": kind, "text": "", "name": "", "input": null
+    }))
+    .is_ok_and(|block| !matches!(block, Block::Other))
+}
+
 impl Content {
+    fn blocks(&self) -> &[Block] {
+        match self {
+            Content::Text(_) => &[],
+            Content::Blocks(blocks) => blocks,
+        }
+    }
+
+    fn has_a_new_kind_of_block(&self) -> bool {
+        self.blocks()
+            .iter()
+            .any(|block| matches!(block, Block::Other))
+    }
+
     fn texts(&self) -> Vec<&str> {
         match self {
             Content::Text(text) => vec![text],
@@ -373,11 +448,13 @@ pub struct Answered {
 }
 
 impl User {
+    pub(crate) fn holds_only_new_kinds_of_block(&self) -> bool {
+        let blocks = self.message.content.blocks();
+        !blocks.is_empty() && blocks.iter().all(|block| matches!(block, Block::Other))
+    }
+
     pub fn answers(&self) -> impl Iterator<Item = Answered> {
-        let blocks = match &self.message.content {
-            Content::Text(_) => &[],
-            Content::Blocks(blocks) => blocks.as_slice(),
-        };
+        let blocks = self.message.content.blocks();
         blocks.iter().filter_map(|block| match block {
             Block::ToolResult {
                 tool_use_id,
@@ -524,6 +601,11 @@ pub enum Said {
     },
 }
 
+pub(crate) struct CallMade<'a> {
+    pub id: Option<&'a str>,
+    pub is_a_shell_call_without_a_command: bool,
+}
+
 impl Assistant {
     pub fn is_a_provider_error(&self) -> bool {
         self.is_api_error_message
@@ -546,6 +628,39 @@ impl Assistant {
             .stop_reason
             .as_deref()
             .is_none_or(|reason| !GOES_ON.contains(&reason))
+    }
+
+    pub(crate) fn stopped_for_a_call(&self) -> bool {
+        self.message.stop_reason.as_deref() == Some(STOPPED_FOR_A_CALL)
+    }
+
+    pub(crate) fn has_a_new_kind_of_block(&self) -> bool {
+        self.message.content.has_a_new_kind_of_block()
+    }
+
+    pub(crate) fn says_nothing(&self) -> bool {
+        matches!(&self.message.content, Content::Blocks(blocks) if blocks.is_empty())
+    }
+
+    pub(crate) fn has_words_or_calls(&self) -> bool {
+        match &self.message.content {
+            Content::Text(_) => true,
+            Content::Blocks(blocks) => blocks
+                .iter()
+                .any(|block| matches!(block, Block::Text { .. } | Block::ToolUse { .. })),
+        }
+    }
+
+    pub(crate) fn calls_made(&self) -> impl Iterator<Item = CallMade<'_>> {
+        let blocks = self.message.content.blocks();
+        blocks.iter().filter_map(|block| match block {
+            Block::ToolUse { id, name, input } => Some(CallMade {
+                id: id.as_deref(),
+                is_a_shell_call_without_a_command: name == BASH_TOOL
+                    && !input["command"].is_string(),
+            }),
+            _ => None,
+        })
     }
 
     pub fn into_said(self) -> Vec<Said> {

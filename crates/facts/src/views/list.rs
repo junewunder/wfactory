@@ -6,6 +6,7 @@ use wf::{Hand, json};
 
 use super::{counted, derived_another_way, folders, since, since_arg, transcripts_arg};
 use crate::facts::{Facts, Source};
+use crate::formats::{Fact, Format, versions_not_read};
 use crate::kept::Keeping;
 use crate::sessions::{Listed, Sessions};
 use crate::view::View;
@@ -39,6 +40,10 @@ fn without_each_piece(listed: &[Facts]) -> anyhow::Result<Vec<Value>> {
             Ok(facts)
         })
         .collect()
+}
+
+fn is_missed_in_the_list(format: &Format) -> bool {
+    format.unknown.iter().any(|fact| *fact != Fact::Tokens)
 }
 
 fn run<K: Keeping>(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
@@ -75,6 +80,18 @@ fn run<K: Keeping>(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<Ex
     if without_an_id > 0 {
         words.push_str(&format!(
             "\n{without_an_id} sessions of lanes, of any time, are left out: the log has no id for them"
+        ));
+    }
+    let in_part: Vec<&Facts> = listed
+        .iter()
+        .filter(|facts| facts.formats().iter().any(is_missed_in_the_list))
+        .collect();
+    if !in_part.is_empty() {
+        let formats = in_part.iter().flat_map(|facts| facts.formats());
+        words.push_str(&format!(
+            "\n{} sessions have facts that are unknown, as wf does not understand all that {} wrote: facts formats says what",
+            in_part.len(),
+            versions_not_read(formats.filter(|format| is_missed_in_the_list(format)))
         ));
     }
     let left_out = sessions.left_out_on_request();

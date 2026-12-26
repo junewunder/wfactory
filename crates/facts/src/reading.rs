@@ -9,10 +9,11 @@ use serde_json::Value;
 use wf::report::{BASH_TOOL, EDIT_TOOLS, shell};
 
 use crate::check::{NamedChecks, Tally, ToldByExit};
-use crate::event::{Event, What};
+use crate::event::{Event, What, events_of};
 use crate::facts::{DerivedAs, Ended, Facts, Source, StartedBy};
+use crate::formats::{EndTold, Formats};
 use crate::line::Sender;
-use crate::read::read;
+use crate::read::{Seen, read_lines};
 
 pub const CLAUDE_CODE: &str = "claude-code";
 
@@ -41,6 +42,7 @@ pub(crate) struct ReadSoFar {
     reply: Option<String>,
     awaited: BTreeMap<String, Awaited>,
     ended: Option<Ended>,
+    formats: Formats,
 }
 
 pub struct Reading<'a> {
@@ -74,6 +76,10 @@ impl<'a> Reading<'a> {
         &self.so_far
     }
 
+    pub(crate) fn see(&mut self, seen: Seen) {
+        self.so_far.see(seen, self.named);
+    }
+
     pub fn take(&mut self, event: Event) {
         self.so_far.take(event, self.named);
     }
@@ -88,6 +94,28 @@ impl ReadSoFar {
         self.started_in.as_deref()
     }
 
+    fn see(&mut self, seen: Seen, named: &NamedChecks) {
+        let end = self.formats.see(&seen);
+        match seen {
+            Seen::Line(line) => events_of(*line)
+                .into_iter()
+                .for_each(|event| self.take(event, named)),
+            Seen::NotUnderstood(what) => {
+                if let Some(at) = what.at_in_the_session() {
+                    self.saw_at(at);
+                }
+            }
+        }
+        if end == EndTold::NotRead {
+            self.formats.end_is_not_read();
+        }
+    }
+
+    fn saw_at(&mut self, at: Timestamp) {
+        self.first = Some(self.first.map_or(at, |first| first.min(at)));
+        self.last = Some(self.last.map_or(at, |last| last.max(at)));
+    }
+
     fn take(&mut self, event: Event, named: &NamedChecks) {
         if self.started_in.is_none() {
             self.started_in.clone_from(&event.folder);
@@ -95,15 +123,17 @@ impl ReadSoFar {
         if event.by_subagent {
             return;
         }
-        if self.first.is_none() {
+        if self.started_by.is_none() {
             self.started_by = event.headless.map(|headless| match headless {
                 true => StartedBy::Program,
                 false => StartedBy::Person,
             });
         }
-        self.first = Some(self.first.map_or(event.at, |first| first.min(event.at)));
-        self.last = Some(self.last.map_or(event.at, |last| last.max(event.at)));
-        self.ended = self.ended_by(&event.what).or(self.ended);
+        self.saw_at(event.at);
+        if let Some(ended) = self.ended_by(&event.what) {
+            self.ended = Some(ended);
+            self.formats.end_is_read();
+        }
         match event.what {
             What::Tokens { reply, model, .. } => self.replied(reply, model),
             What::Call {
@@ -147,6 +177,9 @@ impl ReadSoFar {
             } if matches!(self.awaited.get(call), Some(Awaited::Submit)) => Ended::AfterAnAnswer,
             What::Interruption => Ended::Interrupted,
             What::ProviderError { .. } => Ended::OnAProviderError,
+            What::Tokens {
+                reply: Some(reply), ..
+            } if self.reply.as_ref() == Some(reply) => return None,
             What::Message {
                 from: Sender::App, ..
             }
@@ -249,7 +282,7 @@ impl ReadSoFar {
 
     fn facts(mut self, session: &str, broken_lines: u64, named: &NamedChecks) -> Facts {
         self.leave_unanswered();
-        Facts {
+        let mut facts = Facts {
             session: session.to_owned(),
             started_by: self.started_by,
             app: String::from(CLAUDE_CODE),
@@ -268,7 +301,10 @@ impl ReadSoFar {
             broken_lines: Some(broken_lines),
             unknown_items: Some(0),
             derived_as: DerivedAs::now(named),
-        }
+            formats: Some(self.formats.judged()),
+        };
+        facts.distrust();
+        facts
     }
 }
 
@@ -278,6 +314,6 @@ pub fn facts_of(
     named: &NamedChecks,
 ) -> std::io::Result<Facts> {
     let mut reading = Reading::new(named);
-    let broken_lines = read(transcript, |event| reading.take(event))?;
+    let broken_lines = read_lines(transcript, |seen| reading.see(seen))?;
     Ok(reading.facts(session, broken_lines))
 }

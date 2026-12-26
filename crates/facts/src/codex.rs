@@ -58,6 +58,7 @@ pub fn facts_of(
     Ok(Facts {
         app: App::Codex.to_string(),
         unknown_items: Some(not_read.unknown_items),
+        formats: None,
         ..reading.facts(session, not_read.broken_lines)
     })
 }

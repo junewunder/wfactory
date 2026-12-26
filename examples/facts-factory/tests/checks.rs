@@ -432,6 +432,46 @@ fn what_the_transcript_does_not_settle_is_unknown_and_never_unchecked() {
 }
 
 #[test]
+fn a_session_whose_edits_checks_or_end_wf_does_not_understand_is_unknown_and_in_no_share() {
+    let world = World::new();
+    let edited = || Session::new().edits("/w/src/a.rs");
+    let ends_on_a_new_kind_of_block = edited().line(
+        "assistant",
+        json!({"message": {"id": "last", "model": "a-model", "stop_reason": "end_turn", "content": [
+            {"type": "new-kind"}
+        ]}}),
+    );
+    let result_without_its_call = edited()
+        .asks("Bash", &json!({ "command": GATE }))
+        .line(
+            "user",
+            json!({"message": {"content": [{"type": "tool_result", "content": "out"}]}}),
+        )
+        .stops();
+    let call_not_read = Session::new().answered("edited", false, &json!({})).stops();
+    for (about, session) in [
+        ("its end", ends_on_a_new_kind_of_block),
+        ("its checks", result_without_its_call),
+        ("its edits", call_not_read),
+    ] {
+        world.has(ONE, &session);
+        let report = world.report();
+        assert_eq!(
+            report["unknown"][0]["why"], "not_understood",
+            "{about}: {report}"
+        );
+        assert_eq!(report["stopped"], json!([]), "{about}");
+        assert_eq!(report["not_stopped"], json!([]), "{about}");
+        assert_eq!(report["after_the_last_edit"]["sessions"], 0, "{about}");
+        let words = world.checks(&[]);
+        assert!(
+            words.contains("facts formats says what"),
+            "{about}: {words}"
+        );
+    }
+}
+
+#[test]
 fn edits_before_the_first_check_and_the_first_failure_are_counted_and_spread_over_sessions() {
     let world = World::new();
     let edits = |session: Session, times: usize| {
