@@ -12,9 +12,11 @@ fn listed(repo: &Path, world: &Path, args: &[&str]) -> Vec<u8> {
         .args(args)
         .current_dir(repo)
         .env_remove("WF_STATE_DIR")
+        .env("CLAUDE_CONFIG_DIR", world.join("config"))
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("private-"));
     output.stdout
 }
 
@@ -106,6 +108,8 @@ Not checks:
 COMMAND               DIRECTORY  DOES       FROM             FILE              CALLS
 npm run check:deploy  web        publishes  tools: git push  web/package.json  npm run lint
 
+No session transcripts found. There is no evidence of which commands ran.
+
 CI job Lint it (${{ matrix.node }}):
 workflow: CI
 file: .github/workflows/ci.yml
@@ -152,6 +156,8 @@ fn a_project_kept_inside_is_named_with_the_reason_and_include_reads_it() {
     assert_eq!(
         left,
         "\
+No session transcripts found. There is no evidence of which commands ran.
+
 Left out as not the repository's own (--include FOLDER reads one):
 FOLDER  FILES  WHY
 theirs  4      a project of its own, with LICENSE, README.md and .github
@@ -242,8 +248,175 @@ COMMAND        DIRECTORY  KIND   FROM                                           
 go vet ./...   tools/api  lint   convention: go.mod, written in no script or recipe  tools/api/go.mod  -
 go test ./...  tools/api  tests  convention: go.mod, written in no script or recipe  tools/api/go.mod  -
 
+No session transcripts found. There is no evidence of which commands ran.
+
 No command known:
 CMakeLists.txt: its tests need a build folder and nothing says which: what is missing is a CMakePresets.json beside it with a test preset that is neither hidden nor disabled on this system
 "
     );
+}
+
+fn with_scripts(world: &Path) -> std::path::PathBuf {
+    let repo = world.join("repo");
+    std::fs::create_dir_all(repo.join("web")).unwrap();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(repo.join("web/package.json"),
+        r#"{"packageManager":"pnpm@9", "scripts":{"lint":"eslint .","build":"tsc","test":"vitest","publish":"npm publish"}}"#,
+    ).unwrap();
+    repo
+}
+
+fn projects(world: &Path, repo: &Path) -> std::path::PathBuf {
+    world
+        .join("config/projects")
+        .join(lane::project_dir_name(&repo.canonicalize().unwrap()))
+}
+
+fn session(folder: &Path, name: &str, calls: &[(u8, &str)]) {
+    std::fs::create_dir_all(folder).unwrap();
+    let lines: Vec<_> = calls.iter().map(|(day, command)| json!({
+        "type":"assistant", "timestamp":format!("2026-01-{day:02}T10:00:00Z"),
+        "message":{"content":[
+            {"type":"text","text":"private-reply"},
+            {"type":"tool_use","name":"Bash","input":{"command":command,"description":"private-description"}}
+        ]}
+    }).to_string()).collect();
+    std::fs::write(folder.join(format!("{name}.jsonl")), lines.join("\n")).unwrap();
+}
+
+#[test]
+fn rank_by_sessions_not_calls_and_take_the_latest_run_even_within_one_session() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    let folder = projects(world.path(), &repo);
+    for day in 1..=3 {
+        session(
+            &folder,
+            &format!("private-{day}"),
+            &[(day, "cd web && timeout 60 pnpm lint")],
+        );
+    }
+    session(
+        &folder.join("private-1/subagents"),
+        "agent",
+        &[(8, "cd web && TOKEN=private-token pnpm run 'lint'")],
+    );
+    let mut repeated = vec![(4, "cd web && pnpm build"); 40];
+    repeated.push((7, "cd web && pnpm test --watch && pnpm run publish"));
+    session(&folder, "loop", &repeated);
+    let json: Value =
+        serde_json::from_slice(&listed(&repo, world.path(), &["web", "--json"])).unwrap();
+    assert_eq!(json["sessions"], 4);
+    let checks = &json["checks"];
+    assert_eq!(checks[0]["command"], "pnpm run lint");
+    assert_eq!(checks[0]["sessions"], 3);
+    assert_eq!(checks[0]["last_run"], "2026-01-08T10:00:00Z");
+    assert_eq!(checks[1]["command"], "pnpm run build");
+    assert_eq!(checks[1]["sessions"], 1);
+    assert_eq!(checks[2]["command"], "pnpm run test");
+    assert_eq!(checks[2]["sessions"], 0);
+    assert_eq!(checks[2]["last_run"], Value::Null);
+    assert_eq!(json["not_checks"][0]["sessions"], 1);
+    let text = String::from_utf8(listed(&repo, world.path(), &[])).unwrap();
+    let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        plain.contains("pnpm run lint 3 2026-01-08T10:00:00Z"),
+        "{text}"
+    );
+    assert!(plain.contains("pnpm run test 0 never"), "{text}");
+    assert!(plain.find("pnpm run lint").unwrap() < plain.find("pnpm run build").unwrap());
+    assert!(!text.contains("private-") && !json.to_string().contains("private-"));
+}
+
+#[test]
+fn only_frequent_undocumented_commands_appear_and_only_in_their_public_form() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    let folder = projects(world.path(), &repo);
+    std::fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+    std::fs::write(repo.join(".github/workflows/test.yml"),
+        "on: pull_request\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo fmt\n"
+    ).unwrap();
+    for day in 1..=5 {
+        let command = format!(
+            "TOKEN=private-{day} timeout 30 cargo clippy --private-option=private-secret | tee /tmp/private-log"
+        );
+        let almost = format!("cargo test private-{day}");
+        session(
+            &folder,
+            &format!("private-{day}"),
+            &[
+                (day, &command),
+                (day, &almost),
+                (day, "cd web && pnpm lint && eslint . && pnpm run publish"),
+                (day, "cargo fmt"),
+            ],
+        );
+    }
+    let bytes = listed(&repo, world.path(), &["--json"]);
+    let json: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        json["undocumented"],
+        json!([
+            {"command":"cargo clippy <flag>=<v>","sessions":5,"last_run":"2026-01-05T10:00:00Z"},
+            {"command":"tee <outside>","sessions":5,"last_run":"2026-01-05T10:00:00Z"}
+        ])
+    );
+    let text = String::from_utf8(listed(&repo, world.path(), &[])).unwrap();
+    assert!(
+        text.contains("Undocumented commands:") && text.contains("cargo clippy <flag>=<v>"),
+        "{text}"
+    );
+    assert!(!text.contains("private-") && !String::from_utf8(bytes).unwrap().contains("private-"));
+}
+
+#[test]
+fn no_transcripts_is_distinct_from_never_run_and_no_sessions_skips_even_discovery() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    let text = String::from_utf8(listed(&repo, world.path(), &[])).unwrap();
+    assert!(
+        text.contains("no evidence") && !text.contains("never"),
+        "{text}"
+    );
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    assert_eq!(json["sessions"], 0);
+    assert!(json["checks"][0].get("sessions").is_none());
+    std::fs::write(world.path().join("config"), "this is not a directory").unwrap();
+    let text = String::from_utf8(listed(&repo, world.path(), &["--no-sessions"])).unwrap();
+    assert!(
+        !text.contains("session") && text.contains("pnpm run lint"),
+        "{text}"
+    );
+    let json: Value =
+        serde_json::from_slice(&listed(&repo, world.path(), &["--json", "--no-sessions"])).unwrap();
+    assert!(json.get("sessions").is_none());
+}
+
+#[test]
+fn a_change_of_directory_distinguishes_identical_scripts() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    std::fs::copy(repo.join("web/package.json"), repo.join("package.json")).unwrap();
+    session(
+        &projects(world.path(), &repo),
+        "one",
+        &[(1, "cd web && env TOKEN=private-token timeout 20 pnpm lint")],
+    );
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    let lint: Vec<_> = json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|check| check["command"] == "pnpm run lint")
+        .map(|check| (&check["directory"], &check["sessions"]))
+        .collect();
+    assert_eq!(json!(lint), json!([["web", 1], [".", 0]]));
 }
