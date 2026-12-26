@@ -25,7 +25,7 @@ pub use loops::{Asks, Called, GoesOn, Loop};
 pub use places::{Placed, is_complete, placed, words_that_run};
 pub(crate) use public::normal;
 pub use public::{PublicCommand, PublicShell};
-pub use readers::only_reads;
+pub use readers::{command_only_reads, only_reads};
 pub use reading::{
     Place, RanIn, Reading, Unread, WHERE_THE_CHECKOUT_BEGINS, WhyUnread, everything_ran,
     everything_ran_from, everything_ran_in_the_past_with_folders_as_named,

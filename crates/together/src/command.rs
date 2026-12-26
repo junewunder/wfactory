@@ -1,11 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use wf::first_look::{WorkTree, work_tree_holding};
-use wf::hook::{App, Call, Ended, Event};
-use wf::report::shell::{self, Pipeline, Scope, Simple, pipelines};
+use wf::hook::{Call, Ended, Event};
+use wf::report::shell::{Pipeline, Scope, pipelines};
 
 const HOME: &str = "~/";
-const RUNS_HIDDEN_WORDS: [&str; 6] = ["$(", "`", "<(", ">(", "()", "<<"];
 
 pub struct Edits {
     pub files: Vec<PathBuf>,
@@ -15,31 +14,6 @@ pub struct Edits {
 pub struct Place {
     pub tree: WorkTree,
     pub only: Option<Edits>,
-}
-
-pub fn may_change_files(app: App, call: &Call) -> bool {
-    match app.shell_command(call) {
-        Some(command) => !only_reads(command),
-        None => !app.has_a_tool_that_changes_no_file(call),
-    }
-}
-
-fn only_reads(command: &str) -> bool {
-    !RUNS_HIDDEN_WORDS
-        .iter()
-        .any(|hidden| command.contains(hidden))
-        && pipelines(command)
-            .iter()
-            .flat_map(|pipeline| &pipeline.commands)
-            .all(|simple| !simple.writes_file(None) && runs_a_reader(simple))
-}
-
-fn runs_a_reader(simple: &Simple) -> bool {
-    let words = simple.program_and_arguments_after_keywords_and_assignments();
-    let Some((program, args)) = words.split_first() else {
-        return simple.is_only_data() || simple.only_sets_variables();
-    };
-    shell::only_reads(program, args)
 }
 
 pub fn place_of(event: &Event, call: &Call) -> Option<Place> {
@@ -152,7 +126,7 @@ mod tests {
 
     use shell_cases::SHELL_CASES;
 
-    use super::{files_named, only_reads};
+    use super::files_named;
 
     #[test]
     fn each_shell_case_names_the_file_it_reads() {
@@ -166,54 +140,6 @@ mod tests {
                 "{}",
                 asked.command
             );
-        }
-    }
-
-    #[test]
-    fn a_command_that_may_write_is_never_taken_for_one_that_only_reads() {
-        for reads in [
-            "ls",
-            "ls -la src 2>/dev/null | head -5",
-            "cat a && grep -n x b",
-            "cd src && sed -n '1,5p' a",
-            "git status --short; git log -3 | cat",
-            "git -C ../a diff",
-            "find . -name '*.rs'",
-            "LC_ALL=C ls",
-            "files=(a cargo); f=a; cat \"${files[@]}\" $f",
-            "((n = 1 + 2)); ls",
-            "[[ -f a && -f cargo ]] && ls",
-        ] {
-            assert!(only_reads(reads), "{reads}");
-        }
-        for may_write in [
-            "make",
-            "./ls",
-            "ls > listing",
-            "ls | tee listing",
-            "ls | xargs rm",
-            "echo $(rm a)",
-            "cat <(rm a)",
-            "ls() { rm a; }; ls",
-            "cat <<END\n$(rm a)\nEND",
-            "sed -n 's/a/b/w c' a",
-            "sed -n -i 1p a",
-            "sed -n 1p a -i",
-            "find . -delete",
-            "find . -execdir rm {} +",
-            "rg --pre ./x a",
-            "git stash",
-            "git -c alias.x='!rm a' x",
-            "git diff --output=a",
-            "sh -c 'rm a'",
-            "timeout 5 rm a",
-            "!(cargo fmt)",
-            "((cargo fmt) || true)",
-            "if(cargo fmt) then ls; fi",
-            "ls [[ ; cargo fmt",
-            "case a in(a) cargo fmt;; esac",
-        ] {
-            assert!(!only_reads(may_write), "{may_write}");
         }
     }
 }

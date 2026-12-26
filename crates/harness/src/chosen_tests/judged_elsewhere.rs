@@ -51,7 +51,10 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
     },
     Judged {
         files: &["guides/"],
-        by: &[only(HARNESS, "guide::")],
+        by: &[
+            only(HARNESS, "guide::"),
+            only("-p wfactory --test on_edit", "each_guide_of_this_repo"),
+        ],
     },
     Judged {
         files: &["experiments/"],

@@ -918,6 +918,7 @@ field hook::Moment::BeforeTool::0: hook::Call
 field hook::Moment::PromptSent::prompt: String
 field hook::Moment::SessionStarts::0: hook::StartedBy
 field hook::Moment::Stops::held_before: bool
+field hook::Moment::Stops::still_running: Option<Vec<String>>
 field hook::Step::attempt: u32
 field hook::Step::effect: i64
 field hook::Step::unit: UnitId
@@ -2513,6 +2514,7 @@ fn Factory::stack_lander_waits_for_company(self, jiff::SignedDuration) -> Factor
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
+fn Factory::tells_a_session_what_it_left_unchecked(self) -> Factory, in impl Factory
 fn Factory::tells_a_session_what_it_still_holds(self) -> Factory, in impl Factory
 fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
@@ -3009,6 +3011,7 @@ fn harness_tools() -> impl Iterator<Item = &'static str>
 fn hook::App::edited_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl hook::App
 fn hook::App::has_a_tool_that_changes_no_file(self, &hook::Call) -> bool, in impl hook::App
 fn hook::App::leaves_its_command_running(self, &hook::Call, &hook::Ended) -> bool, in impl hook::App
+fn hook::App::may_change_files(self, &hook::Call) -> bool, in impl hook::App
 fn hook::App::read_file(self, &hook::Call) -> Option<&std::path::Path>, in impl hook::App
 fn hook::App::removed_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl hook::App
 fn hook::App::session_process(self) -> Option<os::process::Process>, in impl hook::App
@@ -3224,6 +3227,7 @@ fn report::shell::Simple::writes_file(&self, Option<&std::path::Path>) -> bool, 
 fn report::shell::SubmitCommand::as_logged(&str) -> Option<report::shell::SubmitCommand>, in impl report::shell::SubmitCommand
 fn report::shell::SubmitCommand::runs(&self, &report::shell::Pipeline) -> bool, in impl report::shell::SubmitCommand
 fn report::shell::assigned_by(&str) -> Option<(&str, &str)>
+fn report::shell::command_only_reads(&str) -> bool
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
 fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_in_the_past_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>

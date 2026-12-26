@@ -274,6 +274,7 @@ fn a_failed_check_gives_the_guide_for_a_text_far_above_the_end_shown_once_with_a
             panic!("{delivered:?}");
         };
         assert_eq!(delivered["guide"], "lamp");
+        assert_eq!(delivered["cue"], "failed");
         assert_eq!(delivered["failed"], "folds");
         let unit = if in_a_lane { json!(1) } else { Value::Null };
         assert_eq!(delivered["unit"], unit);

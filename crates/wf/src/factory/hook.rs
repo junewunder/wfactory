@@ -26,6 +26,7 @@ use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
 use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
 use crate::hook::issue_news::{self, ISSUE_NEWS};
+use crate::hook::left_unchecked;
 use crate::hook::missing_tools;
 use crate::hook::reply::Reply;
 use crate::hook::standing::Standings;
@@ -88,6 +89,14 @@ impl Factory {
 
     pub fn tells_a_session_what_it_still_holds(self) -> Factory {
         self.on_hook_where(still_held::NAME, still_held::concerns, still_held::HANDLER)
+    }
+
+    pub fn tells_a_session_what_it_left_unchecked(self) -> Factory {
+        self.on_hook_where(
+            left_unchecked::NAME,
+            left_unchecked::concerns,
+            left_unchecked::HANDLER,
+        )
     }
 
     pub(super) fn tools_offered(&self) -> ToolsOffered {

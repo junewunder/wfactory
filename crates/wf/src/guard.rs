@@ -550,10 +550,32 @@ fn nothing_where_there_is_no_repository<T>(
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{why}")]
+struct RefusedUnlooked {
+    advice: Advice,
+    why: String,
+}
+
 pub(crate) struct Spoken {
     found: Found,
     script_line: Option<ScriptLine>,
     undo: Option<String>,
+    look_unfinished: Option<String>,
+}
+
+impl From<RefusedUnlooked> for Spoken {
+    fn from(refused: RefusedUnlooked) -> Spoken {
+        Spoken {
+            found: Found {
+                answer: Answer::Refuse,
+                advice: refused.advice,
+            },
+            script_line: None,
+            undo: None,
+            look_unfinished: Some(refused.why),
+        }
+    }
 }
 
 impl From<WhatRan> for Spoken {
@@ -568,6 +590,7 @@ impl From<WhatRan> for Spoken {
             },
             script_line: None,
             undo: Some(ran.undo),
+            look_unfinished: None,
         }
     }
 }
@@ -581,6 +604,7 @@ impl From<Advice> for Spoken {
             },
             script_line: None,
             undo: None,
+            look_unfinished: None,
         }
     }
 }
@@ -779,6 +803,7 @@ struct Broken<'g> {
     is_watching: bool,
     failure: Failure,
     took: Duration,
+    refused_all_the_same: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -871,6 +896,7 @@ impl<'g> Judging<'g> {
                     found: at_git.tells(found, is_a_person),
                     script_line: None,
                     undo: None,
+                    look_unfinished: None,
                 }))
             })
         })
@@ -917,12 +943,26 @@ impl<'g> Judging<'g> {
         };
         let can_be_asked = self.a_person_can_be_asked;
         for (InForce { guard, way }, said) in self.guards.into_iter().zip(self.asking.said()) {
+            if let Ok(Some(Spoken {
+                look_unfinished: Some(why),
+                ..
+            })) = &said.answer
+            {
+                judged.broken.push(Broken {
+                    guard,
+                    is_watching: *way == Way::Watching,
+                    failure: Failure::Error(why.clone()),
+                    took: said.took,
+                    refused_all_the_same: true,
+                });
+            }
             match said.answer {
                 Ok(None) => {}
                 Ok(Some(Spoken {
                     mut found,
                     script_line,
                     undo,
+                    ..
                 })) if *way == Way::Watching => {
                     found.answer = found.answer.where_a_person(can_be_asked);
                     judged.watching.push(Fired {
@@ -937,6 +977,7 @@ impl<'g> Judging<'g> {
                     mut found,
                     script_line,
                     undo,
+                    ..
                 })) => {
                     let softened_from = Some(found.answer)
                         .filter(|answer| *way == Way::Softened && answer.holds_the_call());
@@ -957,6 +998,7 @@ impl<'g> Judging<'g> {
                     is_watching: *way == Way::Watching,
                     failure,
                     took: said.took,
+                    refused_all_the_same: false,
                 }),
             }
         }
@@ -970,7 +1012,7 @@ impl Judged<'_> {
             let broken = self
                 .broken
                 .iter()
-                .find(|broken| broken.guard.name == guard.name);
+                .find(|broken| broken.guard.name == guard.name && !broken.refused_all_the_same);
             match broken {
                 None => Some(Ok(())),
                 Some(broken) if matches!(broken.failure, Failure::StateNotOpened(_)) => None,
@@ -988,11 +1030,7 @@ impl Judged<'_> {
     }
 
     fn why(&self, broken: &Broken<'_>) -> String {
-        match &broken.failure {
-            Failure::Error(error) | Failure::StateNotOpened(error) => error.clone(),
-            Failure::Panicked { at } => format!("it panicked at {at}"),
-            Failure::OverTime => format!("it gave no answer within {:?}", self.limit),
-        }
+        broken.failure.why(self.limit)
     }
 
     pub(crate) fn has_nothing_to_log(&self) -> bool {
@@ -1279,7 +1317,14 @@ impl Guard {
                 answer: self.answer,
                 advice: self.advice.clone(),
             }),
-            Some(looks) => look_again(looks, asked)?,
+            Some(looks) => match look_again(looks, asked) {
+                Ok(found) => found,
+                Err(error) => {
+                    return error
+                        .downcast::<RefusedUnlooked>()
+                        .map(|refused| Some(Spoken::from(refused)));
+                }
+            },
         };
         Ok(found.map(|found| Spoken {
             script_line: self.script_line(
@@ -1290,6 +1335,7 @@ impl Guard {
             ),
             found,
             undo: None,
+            look_unfinished: None,
         }))
     }
 

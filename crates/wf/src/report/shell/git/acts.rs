@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use super::look::{
-    BRANCHES, Changed, FilesNotInTheTree, Look, REMOTE_BRANCHES, Restores, Submodules, TAGS,
-    Untracked,
+    BRANCHES, Changed, FilesNotInTheTree, Listing, Look, REMOTE_BRANCHES, Restores, Submodules,
+    TAGS, Untracked,
 };
 use super::only_reads::writes_a_file_or_runs_a_program;
 use super::{Act, Acts, Cleaning, Stash, push};
@@ -573,7 +573,11 @@ pub(super) fn cleaning(args: &[String]) -> Option<Cleaning> {
         takes_ignored_files: words.has_any(&["x", "X"]),
         goes_into_folders: words.has("d"),
         is_forced: words.has("force") && !words.has("dry-run"),
-        spares_what_it_excludes: words.values("exclude").next().is_some() && !words.has("X"),
+        spares: words
+            .values("exclude")
+            .filter(|_| !words.has("X"))
+            .map(str::to_owned)
+            .collect(),
     })
 }
 
@@ -581,12 +585,12 @@ pub(super) fn would_clean_whole(
     look: &Look,
     args: &[String],
     paths: &[String],
-) -> anyhow::Result<Vec<PathBuf>> {
+) -> anyhow::Result<Listing> {
     match CLEAN.read_as_written(args) {
         Some(words) if cleans(look, &words)? => {
             look.would_clean_whole(&what_to_clean(&words), paths)
         }
-        _ => Ok(Vec::new()),
+        _ => Ok(Listing::default()),
     }
 }
 
