@@ -173,6 +173,7 @@ mod taken_by;
 mod taken_in;
 mod tests_ran;
 mod text_as_of;
+mod threads_shown;
 mod told;
 mod tools;
 mod tree_asked;

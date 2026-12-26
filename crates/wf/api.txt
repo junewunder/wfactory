@@ -1272,6 +1272,8 @@ field lane::error::Error::NoSuchFinding::number: i64
 field lane::error::Error::NoSuchPackage::name: String
 field lane::error::Error::NoSuchPackage::names: String
 field lane::error::Error::NoSuchReview::review: i64
+field lane::error::Error::NoSuchThreadComment::after: String
+field lane::error::Error::NoSuchThreadComment::number: u64
 field lane::error::Error::NotAChangedFile::number: u64
 field lane::error::Error::NotAChangedFile::path: String
 field lane::error::Error::NotADevServer::name: String
@@ -7156,6 +7158,7 @@ variant lane::error::Error::NoSuchCheckByEye {}
 variant lane::error::Error::NoSuchFinding {}
 variant lane::error::Error::NoSuchPackage {}
 variant lane::error::Error::NoSuchReview {}
+variant lane::error::Error::NoSuchThreadComment {}
 variant lane::error::Error::NotAChangedFile {}
 variant lane::error::Error::NotADevServer {}
 variant lane::error::Error::NotALogin {}

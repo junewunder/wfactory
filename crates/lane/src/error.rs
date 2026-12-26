@@ -318,6 +318,10 @@ pub enum Error {
         "pull request {number} changes no file {path:?}: ask with kind changes and its number alone for the files it changes"
     )]
     NotAChangedFile { number: u64, path: String },
+    #[error(
+        "no comment in the threads of pull request {number} is at {after:?}: give after as the last answer named it, or ask without it to start over"
+    )]
+    NoSuchThreadComment { number: u64, after: String },
     #[error("{why}")]
     BringsBack { why: String },
     #[error(

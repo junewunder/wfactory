@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::{Error, Gh};
+use crate::{Error, Gh, WordsFrom};
 
 const NEXT_PAGE: &str = "pageInfo{hasNextPage endCursor}";
 const AUTHOR: &str = "author{login __typename}";
@@ -45,7 +45,7 @@ pub enum RemarkPlace {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemarkThread {
     pub id: String,
-    pub path: String,
+    pub path_if_its_names_are_read: Option<String>,
     pub line: Option<u64>,
     pub is_resolved: bool,
     pub is_outdated: bool,
@@ -56,6 +56,16 @@ impl RemarkPlace {
         match self {
             RemarkPlace::Thread(thread) => Some(thread),
             RemarkPlace::Review | RemarkPlace::PlainComment => None,
+        }
+    }
+
+    fn without_the_path(self) -> RemarkPlace {
+        match self {
+            RemarkPlace::Thread(thread) => RemarkPlace::Thread(RemarkThread {
+                path_if_its_names_are_read: None,
+                ..thread
+            }),
+            place => place,
         }
     }
 }
@@ -79,6 +89,8 @@ struct OfPullRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Said {
+    id: String,
+    is_cross_repository: bool,
     reviews: Page<Written>,
     comments: Page<Written>,
     review_threads: Page<ThreadSaid>,
@@ -144,7 +156,7 @@ impl ThreadSaid {
         let line = self.line.or(self.original_line);
         RemarkThread {
             id: self.id.clone(),
-            path: self.path.clone(),
+            path_if_its_names_are_read: Some(self.path.clone()),
             line: line.filter(|_| self.subject_type != ABOUT_A_FILE),
             is_resolved: self.is_resolved,
             is_outdated: self.is_outdated,
@@ -170,6 +182,11 @@ impl Written {
             place,
         }
     }
+}
+
+struct EverythingSaid {
+    remarks: Vec<Remark>,
+    id_unless_from_another_repository: Option<String>,
 }
 
 struct List<T> {
@@ -265,10 +282,10 @@ impl Reading<'_> {
             .collect())
     }
 
-    fn everything_said(&self) -> Result<Vec<Remark>, Error> {
+    fn everything_said(&self) -> Result<EverythingSaid, Error> {
         let query = format!(
             "query=query Remarks($owner:String!,$name:String!,$number:Int!,$reviews:String,$comments:String,$threads:String){{\
-             repository(owner:$owner,name:$name){{pullRequest(number:$number){{\
+             repository(owner:$owner,name:$name){{pullRequest(number:$number){{id isCrossRepository \
              reviews(first:100,after:$reviews,{SENT_REVIEWS}){{{NEXT_PAGE} nodes{{id url body createdAt:submittedAt {AUTHOR}}}}} \
              comments(first:100,after:$comments){{{NEXT_PAGE} nodes{{id url body createdAt {AUTHOR}}}}} \
              reviewThreads(first:100,after:$threads){{{NEXT_PAGE} nodes{{id isResolved isOutdated path line originalLine subjectType {}}}}}}}}}}}",
@@ -278,6 +295,7 @@ impl Reading<'_> {
         let of = ["-F", "owner={owner}", "-F", "name={repo}", "-F", &number];
         let (mut reviews, mut comments) = (List::unread(), List::unread());
         let mut threads = List::unread();
+        let mut id_unless_from_another_repository = None;
         while !(reviews.is_whole && comments.is_whole && threads.is_whole) {
             let cursors = [
                 reviews.cursor("reviews"),
@@ -286,6 +304,7 @@ impl Reading<'_> {
             ];
             self.page(&query, &of, &cursors, |page: OfRepository| {
                 let said = page.repository.pull_request;
+                id_unless_from_another_repository = (!said.is_cross_repository).then_some(said.id);
                 reviews.takes(said.reviews)?;
                 comments.takes(said.comments)?;
                 threads.takes(said.review_threads)
@@ -304,7 +323,10 @@ impl Reading<'_> {
         for thread in threads.items {
             said.extend(self.rest_of(thread)?);
         }
-        Ok(said)
+        Ok(EverythingSaid {
+            remarks: said,
+            id_unless_from_another_repository,
+        })
     }
 }
 
@@ -320,9 +342,30 @@ pub fn remarks(gh: &Gh, dir: &Path, number: u64) -> Result<Remarks, Error> {
         dir,
         number,
     };
-    let said = reading.everything_said()?;
-    let ids: Vec<&str> = said.iter().map(|remark| remark.id.as_str()).collect();
+    let EverythingSaid {
+        remarks: mut said,
+        id_unless_from_another_repository: pull_request,
+    } = reading.everything_said()?;
+    if said.is_empty() {
+        return Ok(Remarks {
+            heard: Vec::new(),
+            left_out: Vec::new(),
+        });
+    }
+    let ids = said.iter().map(|remark| &remark.id).chain(&pull_request);
+    let ids: Vec<&str> = ids.map(String::as_str).collect();
     let trusted = reading.gh.trusted(dir, &ids)?;
+    let names_are_read = gh.words_from == WordsFrom::Everyone
+        || pull_request.is_some_and(|pull_request| trusted.text(&pull_request));
+    if !names_are_read {
+        said = said
+            .into_iter()
+            .map(|remark| Remark {
+                place: remark.place.without_the_path(),
+                ..remark
+            })
+            .collect();
+    }
     let (heard, left_out): (Vec<Remark>, Vec<Remark>) = said
         .into_iter()
         .partition(|remark| trusted.comment(&remark.id));
