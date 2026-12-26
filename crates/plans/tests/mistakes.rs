@@ -1,14 +1,23 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use plans::{DoneWhen, Judged, Plan, Said};
-use wf::{MustRunTests, OwnerCheck, RunCheck, SignedDuration};
+use wf::{EachPackage, MustRunTests, OwnerCheck, RunCheck, SignedDuration};
 
 const GOAL: &str = "goal = \"The lamp can be dimmed\"\n";
 
 fn checks() -> Vec<OwnerCheck> {
-    vec![OwnerCheck::from(RunCheck {
-        name: String::from("suite"),
-        command: vec![String::from("suite")],
+    let on_each = |check: OwnerCheck| check.for_each_package(EachPackage::of_cargo()).unwrap();
+    vec![
+        check(&["suite"]),
+        on_each(check(&["tests", "{package}"])),
+        on_each(check(&["lints", "{directory}"])),
+    ]
+}
+
+fn check(command: &[&str]) -> OwnerCheck {
+    OwnerCheck::from(RunCheck {
+        name: command[0].to_owned(),
+        command: command.iter().map(|word| (*word).to_owned()).collect(),
         time_limit: SignedDuration::from_mins(1),
         memory_max: None,
         memory_needed: None,
@@ -16,7 +25,7 @@ fn checks() -> Vec<OwnerCheck> {
         keyed: None,
         red_at_base: None,
         must_run_tests: MustRunTests::OnATarget,
-    })]
+    })
 }
 
 fn mistakes(text: &str) -> Vec<String> {
@@ -197,6 +206,37 @@ fn each_mistake_in_a_step_is_named_with_its_fix() {
         assert!(told.contains(what), "{keys}: {said}");
         assert!(told_fix.contains(fix), "{keys}: {said}");
     }
+}
+
+#[test]
+fn a_check_for_each_package_is_named_with_a_package_and_not_with_its_place() {
+    let named = |name: &str| format!("done_when = {{ check = \"{name}\" }}");
+    let of_tests = "write tests:{package} with a package's name in place of {package}";
+    let of_lints = "write lints:{directory} with a package's directory in place of {directory}";
+    for (name, fix) in [
+        ("tests:", of_tests),
+        ("tests: ", of_tests),
+        ("tests:{package}", of_tests),
+        ("lints:{directory}", of_lints),
+    ] {
+        assert_eq!(
+            mistake_of_a_step(&named(name)),
+            format!("step 1, \"Dim it\": its check {name:?} names no package. Fix: {fix}")
+        );
+    }
+    let said = mistake_of_a_step(&named("tests"));
+    assert!(
+        said.contains(
+            "name one of suite, tests:{package} with a package's name in place of {package}, "
+        ),
+        "{said}"
+    );
+    let step = format!("{GOAL}[[step]]\ntitle = \"a\"\n{}", named("tests:dimmer"));
+    let plan = Plan::read(&step, &checks()).unwrap();
+    assert_eq!(
+        plan.steps[0].judged,
+        Judged::By(DoneWhen::Check(String::from("tests:dimmer")))
+    );
 }
 
 #[test]

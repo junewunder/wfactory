@@ -450,6 +450,7 @@ field LatestStackGate::commit: String
 field LatestStackGate::commits_back: u32
 field LatestStackGate::holds_at: String
 field LatestStackGate::job: JobId
+field LatestStackGate::stands_for: Vec<String>
 field LatestStackGate::verdict: CheckVerdict
 field ListedIssues::checkout: &'a std::path::Path
 field ListedIssues::open: &'a [Issue]
@@ -2953,6 +2954,7 @@ fn OwnerCheck::only_when_ready(self, Readiness) -> Result<OwnerCheck, lane::erro
 fn OwnerCheck::pass_holds_by_its_packages_files(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::readiness(&self) -> Option<&Readiness>, in impl OwnerCheck
 fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
+fn OwnerCheck::runs_in(&self, &std::path::Path, &str) -> Result<Vec<OwnerCheck>, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::runs_on_a_copy(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode

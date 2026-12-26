@@ -35,7 +35,7 @@ pub struct Surroundings {
     pub issue_queues: Vec<lane::IssueQueue>,
     pub owner_jobs: Vec<lane::Run>,
     pub default_worker: Option<crate::on_a_copy::DefaultWorker>,
-    pub(crate) stack_gates: Vec<lane::RunCheck>,
+    pub(crate) stack_gates: Vec<crate::checks::GateOfStacks>,
     pub default_branch: DefaultBranch,
     pub memory_reserve: u64,
     pub offers: ToolsOffered,

@@ -11,6 +11,7 @@ use test_services::command_in_world;
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 const CHECK: &str = "has_notes";
 const RUNS: [&str; 3] = ["sh", "-c", "cat notes.txt && grep -q two notes.txt"];
+const STACK_GATE: [&str; 3] = ["sh", "-c", "exec grep -q two notes.txt"];
 const TODAY: &str = "2026-02-01T12:00:00Z";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -65,10 +66,15 @@ impl World {
     }
 
     fn git(&self, args: &[&str]) -> String {
+        self.git_at(args, days_ago(0))
+    }
+
+    fn git_at(&self, args: &[&str], at: Timestamp) -> String {
         let ran = Command::new("git")
             .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
+            .env("GIT_COMMITTER_DATE", at.to_string())
             .current_dir(self.root())
             .output()
             .unwrap();
@@ -77,9 +83,13 @@ impl World {
     }
 
     fn lands(&self, notes: &str) -> String {
+        self.lands_at(notes, days_ago(0))
+    }
+
+    fn lands_at(&self, notes: &str, at: Timestamp) -> String {
         std::fs::write(self.root().join("notes.txt"), notes).unwrap();
         self.git(&["add", "-A"]);
-        self.git(&["commit", "-q", "-m", notes]);
+        self.git_at(&["commit", "-q", "-m", notes], at);
         self.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         self.git(&["rev-parse", "HEAD"])
     }
@@ -135,13 +145,58 @@ impl World {
             .collect()
     }
 
-    fn judged(&self, commit: &str, verdict: &str, at: Timestamp) {
+    fn database(&self) -> Connection {
         let state = self.root().join(".wf/state.db");
         if !state.exists() {
             let made = self.factory(&["plan", "show", "lamp"]);
             assert!(made.status.success(), "{made:?}");
         }
-        let db = Connection::open(state).unwrap();
+        Connection::open(state).unwrap()
+    }
+
+    fn stack_gate_ran(&self, commit: &str, exit: i32, at: Timestamp) {
+        let db = self.database();
+        let spec = json!({
+            "command": STACK_GATE,
+            "dir": "/",
+            "output": "/unread",
+            "memory_max": null,
+            "stop_timeout": "PT1S",
+            "env_names": [],
+        });
+        db.execute(
+            "INSERT INTO job (name, tag, state, spec, launched_at, ended_at, ending)
+             VALUES (printf('wf-%032x-%d', 1, ?3), ?1, 'exited', ?2, 0, ?3, ?4)",
+            params![
+                lane::stack_gate_job_tag(None, commit, at),
+                spec.to_string(),
+                at.as_millisecond(),
+                json!({"how": "exited", "code": exit}).to_string(),
+            ],
+        )
+        .unwrap();
+    }
+
+    fn writes_package(&self, name: &str) {
+        let folder = self.root().join("crates").join(name);
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src/lib.rs"), "").unwrap();
+        let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+        std::fs::write(folder.join("Cargo.toml"), manifest).unwrap();
+    }
+
+    fn with_packages(steps: &str) -> World {
+        let world = World::new(steps);
+        let workspace = "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n";
+        std::fs::write(world.root().join("Cargo.toml"), workspace).unwrap();
+        std::fs::write(world.root().join("Cargo.lock"), "version = 4\n").unwrap();
+        world.writes_package("a");
+        world.writes_package("b");
+        world
+    }
+
+    fn judged(&self, commit: &str, verdict: &str, at: Timestamp) {
+        let db = self.database();
         db.execute(
             "INSERT OR IGNORE INTO unit (id, title, state, attempt, created_at) VALUES (1, 'a unit', 'ready', 1, 0)",
             [],
@@ -184,9 +239,25 @@ fn a_step_whose_check_passed_last_week_and_fails_at_the_tip_is_not_done_since_it
     let plan = std::fs::read(world.root().join("plans/lamp.toml")).unwrap();
     assert_eq!(world.stands(), ["done"]);
 
-    let broke = world.lands("one");
     let broke_at = days_ago(3);
-    world.judged(&broke, "fail", broke_at);
+    let broke = world.lands_at("one", broke_at);
+    let since = |judged_at: Timestamp| {
+        world.judged(&broke, "fail", judged_at);
+        let step = world.shown().0["steps"][0].clone();
+        assert_eq!(step["since"], json!(broke_at));
+        assert_eq!(step["since_commit"], json!(broke));
+        step["why"].as_str().unwrap().to_owned()
+    };
+    let why = |judged_at: Timestamp| {
+        format!(
+            "has_notes fails since commit {} of {broke_at}, last judged there at {judged_at}; it last passed on {}",
+            &broke[..12],
+            on(&passed, passed_at)
+        )
+    };
+    for judged_at in [days_ago(2), days_ago(1)] {
+        assert_eq!(since(judged_at), why(judged_at));
+    }
     world.lands("one, unjudged");
     let tip = world.lands("one, still");
     world.judged(&tip, "fail", days_ago(0));
@@ -195,14 +266,8 @@ fn a_step_whose_check_passed_last_week_and_fails_at_the_tip_is_not_done_since_it
     assert_eq!(step["stands"], "not_done", "{human}");
     assert_eq!(step["can_start"], true);
     assert_eq!(step["since"], json!(broke_at));
-    assert_eq!(
-        step["why"],
-        format!(
-            "has_notes fails since {}; it last passed on {}",
-            on(&broke, broke_at),
-            on(&passed, passed_at)
-        )
-    );
+    assert_eq!(step["since_commit"], json!(broke));
+    assert_eq!(step["why"], why(days_ago(1)));
     assert!(human.contains("1. Dim it: not done\n"), "{human}");
 
     let mended = world.lands("two again");
@@ -234,8 +299,9 @@ fn a_failure_on_a_branch_that_was_merged_later_does_not_date_the_step() {
     let why = world.shown().0["steps"][0]["why"].clone();
     assert!(
         why.as_str().unwrap().starts_with(&format!(
-            "has_notes fails since {}; it last passed on {}",
-            on(&tip, at),
+            "has_notes fails since commit {} of {}, last judged there at {at}; it last passed on {}",
+            &tip[..12],
+            days_ago(0),
             &passed[..12]
         )),
         "{why}"
@@ -268,6 +334,77 @@ fn a_check_that_never_ran_at_the_tip_is_not_checked_and_the_command_shown_runs_i
     assert_eq!(world.starts(), [0; 0]);
 
     let ran = world.in_world("sh").args(["-c", run]).output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(world.stands(), ["done", "not_done"]);
+    assert_eq!(world.starts(), [2]);
+}
+
+#[test]
+fn the_stack_landers_gate_judges_a_step_by_the_check_it_stands_for_whatever_its_command() {
+    let world = World::new("[[step]]\ntitle = \"Dim it\"\ndone_when = { check = \"has_notes\" }\n");
+    let passed = world.lands("one two");
+    world.judged(&passed, "pass", days_ago(7));
+    let broke_at = days_ago(2);
+    let broke = world.lands_at("one", broke_at);
+    world.stack_gate_ran(&broke, 1, days_ago(1));
+    let (json, human) = world.shown();
+    let step = &json["steps"][0];
+    assert_eq!(step["stands"], "not_done", "{human}");
+    assert_eq!(step["since"], json!(broke_at));
+    assert_eq!(step["since_commit"], json!(broke));
+
+    let mended = world.lands("two again");
+    assert_eq!(world.stands(), ["not_checked"]);
+    world.stack_gate_ran(&mended, 0, days_ago(0));
+    assert_eq!(world.stands(), ["done"]);
+}
+
+#[test]
+fn the_command_shown_runs_a_check_whose_earlier_pass_would_be_taken_in_its_place() {
+    let world =
+        World::with_packages("[[step]]\ntitle = \"Dim it\"\ndone_when = { check = \"tests:b\" }\n");
+    world.lands("one");
+    let ran = world.factory(&["run-check", "tests:b"]);
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(world.stands(), ["done"]);
+
+    std::fs::write(world.root().join("crates/a/src/lib.rs"), "pub fn a() {}\n").unwrap();
+    world.lands("one");
+    let reused = world.factory(&["run-check", "tests:b"]);
+    assert!(
+        String::from_utf8_lossy(&reused.stdout).contains("was not run: it already passed"),
+        "{reused:?}"
+    );
+    let step = world.shown().0["steps"][0].clone();
+    assert_eq!(step["stands"], "not_checked", "{step}");
+    let run = step["run"].as_str().unwrap();
+    let ran = world.in_world("sh").args(["-c", run]).output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(world.stands(), ["done"]);
+}
+
+#[test]
+fn a_check_on_a_package_the_tip_does_not_have_is_not_done_and_the_step_that_adds_it_is_offered() {
+    let world = World::with_packages(
+        "[[step]]\ntitle = \"Add it\"\ndone_when = { check = \"tests:dimmer\" }\n[[step]]\ntitle = \"Sell it\"\nneeds = [\"Add it\"]\nby_hand = {}\n",
+    );
+    let tip = world.lands("one");
+    let step = world.shown().0["steps"][0].clone();
+    assert_eq!(step["stands"], "not_done");
+    assert_eq!(step["run"], Value::Null);
+    assert_eq!(
+        step["why"],
+        format!(
+            "tests:dimmer is on a package that does not exist on {}, where it could be tests:a, tests:b",
+            &tip[..12]
+        )
+    );
+    assert_eq!(world.starts(), [1]);
+
+    world.writes_package("dimmer");
+    world.lands("two");
+    assert_eq!(world.stands(), ["not_checked", "not_done"]);
+    let ran = world.factory(&["run-check", "tests:dimmer"]);
     assert!(ran.status.success(), "{ran:?}");
     assert_eq!(world.stands(), ["done", "not_done"]);
     assert_eq!(world.starts(), [2]);

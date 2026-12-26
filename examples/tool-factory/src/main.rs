@@ -8,9 +8,9 @@ mod wrapped_tool;
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, Checkout, Cx, Factory, JobTarget, KeepsCurrent, MustRunTests, Outcome, Run,
-    RunCheck, Said, Script, SessionTool, SignedDuration, Stop, ToolFn, ToolScope, Unit, Value,
-    Verdict, json,
+    Ask, Check, Checkout, Cx, EachPackage, Factory, JobTarget, KeepsCurrent, MustRunTests, Outcome,
+    OwnerCheck, Run, RunCheck, Said, Script, SessionTool, SignedDuration, Stop, ToolFn, ToolScope,
+    Unit, Value, Verdict, json,
 };
 
 pub const SERVES_TOOLS_ONLY: &str =
@@ -18,6 +18,8 @@ pub const SERVES_TOOLS_ONLY: &str =
 pub const GROUND_RULES: &str = "Count with the factory's tools rather than by hand.";
 pub const COUNT_IN: &str = "count_in";
 pub const HAS_NOTES: &str = "has_notes";
+pub const TESTS: &str = "tests";
+pub const STACK_GATE: &str = "exec grep -q two notes.txt";
 pub const NOTES: &str = "notes";
 pub const NOTES_WITHOUT_JOBS: &str = "notes-without-jobs";
 pub const SAYS_DONE: &str = "says_done";
@@ -154,7 +156,7 @@ fn main() -> ExitCode {
         None => factory,
     };
     let factory = match std::env::var_os(PLANS_ENV) {
-        Some(_) => plans::register(factory),
+        Some(_) => judges_plans(plans::register(factory)),
         None => factory,
     };
     if std::env::var_os("TOOL_NO_DESCRIPTION").is_some() {
@@ -169,6 +171,23 @@ fn main() -> ExitCode {
     } else {
         factory.main(wf::revision!())
     }
+}
+
+fn judges_plans(factory: Factory) -> Factory {
+    let of_a_package = RunCheck {
+        command: ["sh", "-c", "test ! -e {directory}/broken", "{package}"]
+            .map(String::from)
+            .into(),
+        ..shell_check(TESTS, "")
+    };
+    let each = EachPackage::of_cargo().pass_holds_by_its_files();
+    let factory = match OwnerCheck::from(of_a_package).for_each_package(each) {
+        Ok(check) => factory.owner_check(check),
+        Err(_) => factory,
+    };
+    factory
+        .stack_lander(shell_check(HAS_NOTES, STACK_GATE), "tool-factory/gate")
+        .stack_lander_takes_passes_of(has_notes())
 }
 
 fn proves_new_tests(factory: Factory) -> Factory {

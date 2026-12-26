@@ -3,6 +3,7 @@ use std::fmt;
 use std::path::{Component, Path};
 
 use jiff::civil::Date;
+use lane::{DIRECTORY_PLACE, PACKAGE_PLACE};
 use serde::Serialize;
 use toml::{Table, Value};
 
@@ -288,11 +289,17 @@ fn done_when_of(value: &Value, checks: &[wf::OwnerCheck]) -> Result<DoneWhen, Wr
 }
 
 fn offered(name: &str, checks: &[wf::OwnerCheck]) -> Result<String, Wrong> {
-    if checks.iter().any(|check| check.is_asked_for_by(name)) {
-        return Ok(name.to_owned());
+    if let Some(check) = checks.iter().find(|check| check.is_asked_for_by(name)) {
+        return match check.runs_for_each_package() && names_no_package(check, name) {
+            true => Err(wrong(
+                format!("its check {name:?} names no package"),
+                format!("write {}", as_written(check)),
+            )),
+            false => Ok(name.to_owned()),
+        };
     }
     let what = format!("this factory offers no check named {name:?}");
-    let names: Vec<String> = checks.iter().map(wf::OwnerCheck::name_to_ask_for).collect();
+    let names: Vec<String> = checks.iter().map(as_written).collect();
     Err(match names.is_empty() {
         true => wrong(what, "offer one with Factory::owner_check"),
         false => wrong(
@@ -303,6 +310,25 @@ fn offered(name: &str, checks: &[wf::OwnerCheck]) -> Result<String, Wrong> {
             ),
         ),
     })
+}
+
+fn names_no_package(check: &wf::OwnerCheck, name: &str) -> bool {
+    let package = name
+        .strip_prefix(&check.run.name)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .unwrap_or_default();
+    package.trim().is_empty() || [PACKAGE_PLACE, DIRECTORY_PLACE].contains(&package)
+}
+
+fn as_written(check: &wf::OwnerCheck) -> String {
+    let name = check.name_to_ask_for();
+    if !check.runs_for_each_package() {
+        return name;
+    }
+    match name.ends_with(DIRECTORY_PLACE) {
+        true => format!("{name} with a package's directory in place of {DIRECTORY_PLACE}"),
+        false => format!("{name} with a package's name in place of {PACKAGE_PLACE}"),
+    }
 }
 
 fn in_the_repository(path: &str) -> Result<String, Wrong> {

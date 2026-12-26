@@ -22,9 +22,7 @@ use crate::check_answer::check_and_target;
 use crate::check_fix::CheckFix;
 use crate::check_wait::{Leaves, SharedRun, hold_starts};
 use crate::command::Run;
-use crate::each_package::{
-    OnePackage, PackageFiles, package_asked_for, package_files_in, packages_in,
-};
+use crate::each_package::{OnePackage, PackageFiles, package_files_in};
 use crate::early_failure::{AnswersAt, output_so_far};
 use crate::files_copy::FilesCopy;
 use crate::files_here::{a_commit_can_hold, files_as_they_stand, files_here, git_tree_of};
@@ -578,13 +576,11 @@ impl OwnerScope {
         }
         let mut found = Vec::new();
         for (index, check) in self.may_run.iter().enumerate() {
-            let (Some(packages), Some(_)) = (check.packages(), package_asked_for(&check.run, name))
-            else {
+            if !check.runs_for_each_package() || !check.is_asked_for_by(name) {
                 continue;
-            };
+            }
             let files = files_as_they_stand(&self.checkout, &self.server)?;
-            for package in packages_in(packages.workspace, &self.checkout, git_tree_of(&files))? {
-                let on_it = check.on_one_package(&package);
+            for on_it in check.runs_in(&self.checkout, git_tree_of(&files))? {
                 if on_it.run.name == name {
                     return Ok((index, on_it));
                 }

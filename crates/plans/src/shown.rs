@@ -3,7 +3,7 @@ use std::path::Path;
 
 use jiff::Timestamp;
 use serde::Serialize;
-use wf::{Hand, OwnerCheck};
+use wf::Hand;
 
 use crate::check_history::{AtTheTip, CheckHistory};
 use crate::on_github::OnGithub;
@@ -11,6 +11,7 @@ use crate::plan::{DoneWhen, Judged, Plan};
 use crate::tip::{Tip, short};
 
 const RUN_CHECK: &str = "run-check";
+const EVEN_IF_IT_PASSED: &str = "--restart";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,6 +40,7 @@ pub struct ShownStep {
     pub stands: Stands,
     pub why: String,
     pub since: Option<Timestamp>,
+    pub since_commit: Option<String>,
     pub run: Option<String>,
     pub waits_for: Vec<usize>,
     pub can_start: bool,
@@ -55,7 +57,7 @@ pub struct Shown {
 struct Looked {
     stands: Stands,
     why: String,
-    since: Option<Timestamp>,
+    since: Option<(Timestamp, String)>,
     run: Option<String>,
 }
 
@@ -74,8 +76,7 @@ impl Shown {
     pub fn of(plan: Plan, hand: &mut Hand<'_>) -> anyhow::Result<Shown> {
         let repo = hand.default_branch()?;
         let tip = Tip::of(&repo)?;
-        let offered = hand.owner_checks().to_vec();
-        let mut checks = CheckHistory::new(&tip);
+        let mut checks = CheckHistory::new(&tip, &repo.root, hand.owner_checks().to_vec());
         let mut github = OnGithub::new(hand.gh(), &repo.root, hand.state_dir());
         let mut steps: Vec<ShownStep> = Vec::new();
         for step in plan.steps {
@@ -92,13 +93,7 @@ impl Shown {
                 Judged::By(DoneWhen::Closed(number)) => closed(&mut github, number),
                 Judged::By(DoneWhen::Merged(number)) => merged(&mut github, number),
                 Judged::By(DoneWhen::Check(name)) => {
-                    let offered = offered.iter().find(|check| check.is_asked_for_by(&name));
-                    checked(
-                        checks.at_the_tip(hand, &name, offered)?,
-                        &name,
-                        offered,
-                        &tip,
-                    )?
+                    checked(checks.at_the_tip(hand, &name)?, &name, &tip)?
                 }
             };
             let waits_for: Vec<usize> = step
@@ -108,13 +103,15 @@ impl Shown {
                 .filter(|needed| needed.stands != Stands::Done)
                 .map(|needed| needed.number)
                 .collect();
+            let (since, since_commit) = looked.since.unzip();
             steps.push(ShownStep {
                 number: steps.len() + 1,
                 title: step.title,
                 can_start: looked.stands == Stands::NotDone && waits_for.is_empty(),
                 stands: looked.stands,
                 why: looked.why,
-                since: looked.since,
+                since,
+                since_commit,
                 run: looked.run,
                 waits_for,
             });
@@ -214,20 +211,26 @@ fn not_known(number: u64, why: &str) -> Looked {
     )
 }
 
-fn checked(
-    found: AtTheTip,
-    name: &str,
-    offered: Option<&OwnerCheck>,
-    tip: &Tip,
-) -> anyhow::Result<Looked> {
+fn checked(found: AtTheTip, name: &str, tip: &Tip) -> anyhow::Result<Looked> {
     Ok(match found {
         AtTheTip::Passes(pass) => {
             Looked::plain(Stands::Done, format!("{name} passes on {}", pass.place()))
         }
         AtTheTip::Fails(failing) => Looked {
-            since: Some(failing.since.at),
+            since: Some((failing.broke_at, failing.since.commit.clone())),
             ..Looked::plain(Stands::NotDone, failing.in_words(name))
         },
+        AtTheTip::NoSuchPackage { there } => Looked::plain(
+            Stands::NotDone,
+            format!(
+                "{name} is on a package that does not exist on {}, {}",
+                short(&tip.commit),
+                match there.is_empty() {
+                    true => String::from("which holds no package"),
+                    false => format!("where it could be {}", there.join(", ")),
+                }
+            ),
+        ),
         AtTheTip::NotChecked { before } => {
             let last = before
                 .map(|last| {
@@ -239,7 +242,7 @@ fn checked(
                 })
                 .unwrap_or_default();
             Looked {
-                run: offered.map(|_| command_for(name)).transpose()?,
+                run: Some(command_for(name)?),
                 ..Looked::plain(
                     Stands::NotChecked,
                     format!("{name} has no verdict on {}{last}", short(&tip.commit)),
@@ -255,5 +258,6 @@ fn command_for(name: &str) -> anyhow::Result<String> {
         factory,
         RUN_CHECK.to_owned(),
         name.to_owned(),
+        EVEN_IF_IT_PASSED.to_owned(),
     ]))
 }

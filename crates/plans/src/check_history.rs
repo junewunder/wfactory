@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::path::Path;
 
+use anyhow::Context;
 use jiff::Timestamp;
-use wf::{CheckVerdict, ChecksAt, Hand, OwnerCheck};
+use wf::{CheckVerdict, ChecksAt, Hand, OwnerCheck, RunCheck};
 
 use crate::tip::{Tip, short};
 
@@ -20,10 +22,12 @@ pub enum AtTheTip {
     Passes(Verdict),
     Fails(Failing),
     NotChecked { before: Option<Verdict> },
+    NoSuchPackage { there: Vec<String> },
 }
 
 pub struct Failing {
     pub since: Verdict,
+    pub broke_at: Timestamp,
     pub passed_before: PassedBefore,
 }
 
@@ -35,25 +39,30 @@ pub enum PassedBefore {
 
 pub struct CheckHistory<'t> {
     tip: &'t Tip,
+    root: &'t Path,
+    offered: Vec<OwnerCheck>,
+    runs_at_the_tip: BTreeMap<String, Vec<OwnerCheck>>,
     at: BTreeMap<usize, ChecksAt>,
 }
 
 impl<'t> CheckHistory<'t> {
-    pub fn new(tip: &'t Tip) -> CheckHistory<'t> {
+    pub fn new(tip: &'t Tip, root: &'t Path, offered: Vec<OwnerCheck>) -> CheckHistory<'t> {
         CheckHistory {
             tip,
+            root,
+            offered,
+            runs_at_the_tip: BTreeMap::new(),
             at: BTreeMap::new(),
         }
     }
 
-    pub fn at_the_tip(
-        &mut self,
-        hand: &mut Hand<'_>,
-        name: &str,
-        offered: Option<&OwnerCheck>,
-    ) -> anyhow::Result<AtTheTip> {
+    pub fn at_the_tip(&mut self, hand: &mut Hand<'_>, name: &str) -> anyhow::Result<AtTheTip> {
+        let check = match self.run_at_the_tip(name)? {
+            Ok(check) => check,
+            Err(there) => return Ok(AtTheTip::NoSuchPackage { there }),
+        };
         let mut looks = MOST_LOOKS_BACK;
-        let latest = match self.latest(hand, name, offered, 0, &mut looks)? {
+        let latest = match self.latest(hand, &check, 0, &mut looks)? {
             Looked::Found(latest) => latest,
             Looked::Nothing | Looked::GaveUp => return Ok(AtTheTip::NotChecked { before: None }),
         };
@@ -68,7 +77,7 @@ impl<'t> CheckHistory<'t> {
         let mut since = latest;
         let passed_before = loop {
             let from = since.commits_back + 1;
-            match self.latest(hand, name, offered, from, &mut looks)? {
+            match self.latest(hand, &check, from, &mut looks)? {
                 Looked::Found(earlier) if earlier.verdict == CheckVerdict::Pass => {
                     break PassedBefore::At(earlier);
                 }
@@ -78,16 +87,33 @@ impl<'t> CheckHistory<'t> {
             }
         };
         Ok(AtTheTip::Fails(Failing {
+            broke_at: self.tip.date_of(since.commits_back)?,
             since,
             passed_before,
         }))
     }
 
+    fn run_at_the_tip(&mut self, name: &str) -> anyhow::Result<Result<RunCheck, Vec<String>>> {
+        let offered = self
+            .offered
+            .iter()
+            .find(|check| check.is_asked_for_by(name))
+            .with_context(|| format!("this factory offers no check named {name:?}"))?;
+        let runs = match self.runs_at_the_tip.entry(offered.run.name.clone()) {
+            Entry::Occupied(kept) => kept.into_mut(),
+            Entry::Vacant(empty) => empty.insert(offered.runs_in(self.root, &self.tip.commit)?),
+        };
+        Ok(runs
+            .iter()
+            .find(|check| check.run.name == name)
+            .map(|check| check.run.clone())
+            .ok_or_else(|| runs.iter().map(|check| check.run.name.clone()).collect()))
+    }
+
     fn latest(
         &mut self,
         hand: &mut Hand<'_>,
-        name: &str,
-        offered: Option<&OwnerCheck>,
+        check: &RunCheck,
         from: usize,
         looks: &mut usize,
     ) -> anyhow::Result<Looked> {
@@ -103,7 +129,7 @@ impl<'t> CheckHistory<'t> {
                 Entry::Occupied(kept) => kept.into_mut(),
                 Entry::Vacant(empty) => empty.insert(hand.checks_at(commit)?),
             };
-            let newest = newest_of(checks, name, offered);
+            let newest = newest_of(checks, check);
             let Some(newest) = newest else {
                 break;
             };
@@ -124,9 +150,8 @@ enum Looked {
     GaveUp,
 }
 
-fn newest_of(at: &ChecksAt, name: &str, offered: Option<&OwnerCheck>) -> Option<Verdict> {
-    let is_the_check = |command: &[String]| offered.is_some_and(|check| runs_as(check, command));
-    let of_units = at.check(name).and_then(|latest| {
+fn newest_of(at: &ChecksAt, check: &RunCheck) -> Option<Verdict> {
+    let of_units = at.check(&check.name).and_then(|latest| {
         Some(Verdict {
             verdict: latest.verdict?,
             commit: latest.holds_at.clone(),
@@ -137,7 +162,7 @@ fn newest_of(at: &ChecksAt, name: &str, offered: Option<&OwnerCheck>) -> Option<
     let of_owners = at
         .owner_checks
         .iter()
-        .filter(|latest| latest.check == name && is_the_check(&latest.command))
+        .filter(|latest| latest.check == check.name && latest.command == check.command)
         .map(|latest| {
             (
                 latest.verdict,
@@ -149,7 +174,7 @@ fn newest_of(at: &ChecksAt, name: &str, offered: Option<&OwnerCheck>) -> Option<
     let of_stacks = at
         .stack_gates
         .iter()
-        .filter(|latest| is_the_check(&latest.command))
+        .filter(|latest| latest.command == check.command || latest.stands_for.contains(&check.name))
         .map(|latest| {
             (
                 latest.verdict,
@@ -172,16 +197,6 @@ fn newest_of(at: &ChecksAt, name: &str, offered: Option<&OwnerCheck>) -> Option<
         .min_by_key(|found| (found.commits_back, std::cmp::Reverse(found.at)))
 }
 
-fn runs_as(check: &OwnerCheck, command: &[String]) -> bool {
-    let declared = &check.run.command;
-    let for_each_package = check.runs_for_each_package();
-    declared.len() == command.len()
-        && declared
-            .iter()
-            .zip(command)
-            .all(|(word, ran)| word == ran || (for_each_package && word.contains('{')))
-}
-
 impl Verdict {
     pub fn place(&self) -> String {
         format!("{}, judged at {}", short(&self.commit), self.at)
@@ -197,6 +212,11 @@ impl Failing {
                 String::from("it may have failed longer, since older commits were not looked at")
             }
         };
-        format!("{name} fails since {}; {before}", self.since.place())
+        format!(
+            "{name} fails since commit {} of {}, last judged there at {}; {before}",
+            short(&self.since.commit),
+            self.broke_at,
+            self.since.at
+        )
     }
 }

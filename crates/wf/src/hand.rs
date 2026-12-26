@@ -23,7 +23,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) issue_queues: Vec<lane::IssueQueue>,
     pub(crate) owner_jobs: Vec<lane::Run>,
     pub(crate) default_worker: Option<DefaultWorker>,
-    pub(crate) stack_gates: Vec<lane::RunCheck>,
+    pub(crate) stack_gates: Vec<crate::checks::GateOfStacks>,
     pub(crate) default_branch: DefaultBranch,
     pub(crate) memory_reserve: u64,
     pub(crate) offers: ToolsOffered,

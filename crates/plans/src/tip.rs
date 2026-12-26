@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use anyhow::Context;
+use jiff::Timestamp;
 use lane::{DEFAULT_GIT_LIMIT, Git};
 
 const SHOWN_OF_A_COMMIT: usize = 12;
@@ -7,11 +9,26 @@ const SHOWN_OF_A_COMMIT: usize = 12;
 pub struct Tip {
     pub commit: String,
     pub words: String,
-    first_parents: Vec<String>,
+    first_parents: Vec<Landed>,
+}
+
+struct Landed {
+    commit: String,
+    at: Timestamp,
 }
 
 pub fn short(commit: &str) -> &str {
     commit.get(..SHOWN_OF_A_COMMIT).unwrap_or(commit)
+}
+
+fn landed(line: &str) -> anyhow::Result<Landed> {
+    let (commit, seconds) = line
+        .split_once(' ')
+        .with_context(|| format!("git rev-list gave no date in {line:?}"))?;
+    Ok(Landed {
+        commit: commit.to_owned(),
+        at: Timestamp::from_second(seconds.parse()?)?,
+    })
 }
 
 impl Tip {
@@ -40,10 +57,19 @@ impl Tip {
                 continue;
             }
             let commit = ran.stdout.trim().to_owned();
-            let line = git.run(root, &["rev-list", "--first-parent", &commit])?;
+            let line = git.run(
+                root,
+                &[
+                    "rev-list",
+                    "--first-parent",
+                    "--no-commit-header",
+                    "--format=%H %ct",
+                    &commit,
+                ],
+            )?;
             return Ok(Tip {
                 words: format!("{branch} at {} ({words})", short(&commit)),
-                first_parents: line.lines().map(str::to_owned).collect(),
+                first_parents: line.lines().map(landed).collect::<anyhow::Result<_>>()?,
                 commit,
             });
         }
@@ -53,11 +79,22 @@ impl Tip {
     }
 
     pub fn back(&self, commits: usize) -> Option<&str> {
-        self.first_parents.get(commits).map(String::as_str)
+        self.first_parents
+            .get(commits)
+            .map(|landed| landed.commit.as_str())
+    }
+
+    pub fn date_of(&self, commits_back: usize) -> anyhow::Result<Timestamp> {
+        self.first_parents
+            .get(commits_back)
+            .map(|landed| landed.at)
+            .with_context(|| format!("no commit is {commits_back} before {}", self.commit))
     }
 
     pub fn commits_back_to(&self, commit: &str) -> Option<usize> {
-        self.first_parents.iter().position(|one| one == commit)
+        self.first_parents
+            .iter()
+            .position(|landed| landed.commit == commit)
     }
 
     pub fn holds(&self, root: &Path, path: &str) -> anyhow::Result<bool> {
