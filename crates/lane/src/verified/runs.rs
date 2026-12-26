@@ -16,6 +16,7 @@ use crate::owner::OwnerJobTag;
 use crate::owner_check::{EarlierRun, RanOn, files_of};
 use crate::tests_ran::{NO_TEST_RAN, OUTPUT_GONE_AND_NO_PASS_KEPT, TestsRan};
 use crate::tools::ended_job;
+use crate::tree_asked::tree_mark;
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
 const PASSED_WHILE_FILES_CHANGED: &str =
@@ -203,11 +204,12 @@ impl AskedAbout<'_> {
             });
         }
         for job in Jobs::new(self.store, self.os).tagged_from(OwnerJobTag::PREFIX)? {
-            let of_a_session = job.tag.as_deref().and_then(OwnerJobTag::parse).is_some();
-            if !of_a_session
-                || job.spec.command != check.command
-                || !self.is_this_checkout(&job.spec.dir)
-            {
+            let of_this_checkout = job
+                .tag
+                .as_deref()
+                .and_then(OwnerJobTag::parse)
+                .is_some_and(|tag| tag.is_of_tree(&tree_mark(self.checkout), &job));
+            if !of_this_checkout || job.spec.command != check.command {
                 continue;
             }
             let Some(at) = job.ended_at else {
@@ -234,7 +236,7 @@ impl AskedAbout<'_> {
                     Reuse::WhileFilesStay | Reuse::ByNoGateWithSubmodulesEdited
                 ),
                 on: ran_on.started_on.map_or(RanOnFiles::Unknown, |files| {
-                    self.on(files, behind, Some(&job.spec.dir))
+                    self.on(files, behind, Some(self.checkout))
                 }),
                 ran,
                 at,

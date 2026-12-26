@@ -15,6 +15,7 @@ use store::{Change, Store};
 
 use crate::Error;
 use crate::check::{RunCheck, limit_ms, memory_cap};
+use crate::files_copy::FilesCopy;
 use crate::owner::{OwnerJobTag, OwnerScope};
 use crate::tools::{CheckRunner, SESSION_ACTOR};
 use crate::tree_asked::tree_mark;
@@ -430,7 +431,8 @@ impl OwnerScope {
     pub(crate) fn shared_run(&self, job: &Job) -> Option<SharedRun> {
         let tag = job.tag.as_deref().and_then(OwnerJobTag::parse)?;
         let by_this_session = self.started_with(&tag);
-        let elsewhere = self.runs_elsewhere(job).then(|| job.spec.dir.clone());
+        let elsewhere = (self.runs_elsewhere(job) && FilesCopy::of_the_check_run_as(job).is_none())
+            .then(|| job.spec.dir.clone());
         (!by_this_session || elsewhere.is_some()).then(|| SharedRun {
             started_by: tag.holder.unwrap_or(tag.server),
             since: job.launched_at,

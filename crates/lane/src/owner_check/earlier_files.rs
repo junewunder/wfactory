@@ -4,6 +4,7 @@ use jobs::{JobId, load_job};
 
 use super::{OwnerCheckRun, RanOn};
 use crate::Error;
+use crate::files_copy::FilesCopy;
 use crate::needed_checks::{called_for_in_words, files_that_differ};
 use crate::owner::OwnerScope;
 use crate::tools::CheckRunner;
@@ -40,6 +41,7 @@ pub enum Became {
     Stopped,
     LeftToOthers,
     GoesOn,
+    GoesOnOnItsCopy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +65,9 @@ impl RunOnEarlierFiles {
             ),
             Became::GoesOn => format!(
                 "Job {job} runs on earlier files, and its verdict will not cover these, which changed after it started: {changed}. Call run_check with restart false to keep waiting for it all the same; without restart, the call runs the check on the files as they stand instead."
+            ),
+            Became::GoesOnOnItsCopy => format!(
+                "Job {job} runs on a copy of the files as they were when the check was asked for, and its verdict will be about those. These changed since: {changed}. Call run_check again to hear it, or with restart true to stop it and run the check on the files as they stand."
             ),
         };
         match &self.failures {
@@ -128,11 +133,16 @@ impl OwnerScope {
         let Some(changed) = self.changed_between(started_on.as_deref(), now.as_deref()) else {
             return Ok(None);
         };
-        let output = load_job(runner.store.sql()?, job)?.spec.output;
+        let found = load_job(runner.store.sql()?, job)?;
+        let became = match FilesCopy::of_the_check_run_as(&found) {
+            Some(_) => Became::GoesOnOnItsCopy,
+            None => Became::GoesOn,
+        };
+        let output = found.spec.output;
         Ok(Some(RunOnEarlierFiles {
             job,
             changed,
-            became: Became::GoesOn,
+            became,
             failures: failures_so_far(&output)?,
             output,
         }))

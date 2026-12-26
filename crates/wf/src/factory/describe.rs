@@ -117,6 +117,7 @@ impl Factory {
             for_each_package: false,
             only_when_ready: None,
             pass_holds_by_its_packages_files: false,
+            on_a_copy: false,
             target: None,
             new_tests_target: None,
             fix: None,
@@ -139,6 +140,7 @@ impl Factory {
                 },
             }),
             pass_holds_by_its_packages_files: check.pass_holds_by_its_packages_files(),
+            on_a_copy: check.runs_on_a_copy(),
             target: check
                 .target()
                 .map(|target| unprinted.first_sentence(&target.description)),
@@ -171,6 +173,7 @@ impl Factory {
             for_each_package: false,
             only_when_ready: None,
             pass_holds_by_its_packages_files: false,
+            on_a_copy: false,
             target: None,
             new_tests_target: None,
             fix: None,

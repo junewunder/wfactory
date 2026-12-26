@@ -1,3 +1,4 @@
+mod for_a_check;
 mod trial;
 
 use std::collections::BTreeMap;
@@ -25,6 +26,7 @@ use crate::work::{NameGuard, SessionCopyTag, hold, name_free, name_lock};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
+pub use for_a_check::CHECK_COPIES_DIR;
 pub use trial::{TRIALS_DIR, TrialTree};
 
 pub const OWNER_COPIES_DIR: &str = "owner-copies";

@@ -17,7 +17,7 @@ use crate::files_here::{a_commit_can_hold, git_tree_of};
 use crate::finished_check::FinishedCheck;
 use crate::git::Git;
 use crate::needed_checks::OnTheseFiles;
-use crate::owner::OwnerScope;
+use crate::owner::{OwnerJobTag, OwnerScope};
 use crate::owner_check::{AskedFiles, OwnerChecks, RanOn};
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{Budget, CheckRunner, FAILED_BEFORE_TOOL, Unanswered};
@@ -572,7 +572,12 @@ impl OwnerScope {
             .collect::<Result<_, _>>()?;
         for id in failed {
             let job = load_job(runner.store.sql()?, id)?;
-            if job.spec.dir != self.checkout {
+            let ran_here = job
+                .tag
+                .as_deref()
+                .and_then(OwnerJobTag::parse)
+                .is_some_and(|tag| self.is_of_this_tree(&tag, &job));
+            if !ran_here {
                 continue;
             }
             let on = RanOn::kept(runner.store, id)?.started_on;

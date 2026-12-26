@@ -347,6 +347,7 @@ mod tests {
                 output_tail: String::new(),
                 goes: of_a_first_run(),
                 shared: None,
+                on_a_copy: true,
             },
             OwnerCheckRun::Running {
                 check: check(),
@@ -359,6 +360,7 @@ mod tests {
                 output_tail: String::new(),
                 goes: of_a_first_run(),
                 shared: Some(shared()),
+                on_a_copy: false,
             },
             OwnerCheckRun::WaitingForRoom {
                 check: check(),
@@ -372,6 +374,11 @@ mod tests {
                     why: String::from("`ready` failed (exit 1) and printed nothing"),
                     what_to_do: WhatToDo::StartJob(String::from("install")),
                 },
+            },
+            OwnerCheckRun::NotCopied {
+                check: check(),
+                target: target(),
+                why: String::from("its copy could not be prepared"),
             },
         ]);
         runs
@@ -435,6 +442,7 @@ mod tests {
                 output_tail: printed(),
                 goes: of_a_first_run(),
                 shared: Some(shared()),
+                on_a_copy: false,
             }
             .in_words(),
         ]);

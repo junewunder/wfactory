@@ -90,7 +90,7 @@ impl OwnerJobTag {
         SignedDuration::from_millis(self.limit_ms)
     }
 
-    fn is_of_tree(&self, mark: &str, job: &Job) -> bool {
+    pub(crate) fn is_of_tree(&self, mark: &str, job: &Job) -> bool {
         match &self.tree {
             Some(tree) => tree == mark,
             None => tree_mark(&job.spec.dir) == mark,
@@ -562,7 +562,7 @@ impl OwnerScope {
         let tag = OwnerJobTag {
             server: self.server.clone(),
             holder: self.holder.clone(),
-            tree: is_of_a_tree.then(|| tree_mark(dir)),
+            tree: is_of_a_tree.then(|| tree_mark(&self.checkout)),
             fixes: None,
             of_checkout_as,
             offered,
