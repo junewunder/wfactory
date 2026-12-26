@@ -785,6 +785,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/recaps/src/subagents.rs", Some(&recaps::RECAPS)),
     ("crates/together/src/asked.rs", None),
     ("crates/wf/src/commands/reports.rs", None),
+    ("crates/wf/src/repo_checks_view/sessions.rs", None),
     ("crates/wf/src/report.rs", None),
     ("crates/wf/src/report/checkout.rs", None),
     ("crates/wf/src/report/checkout/removed.rs", None),

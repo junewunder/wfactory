@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use super::{
     LEADING_KEYWORDS, SHELLS, Simple, Word, is_assignment, is_duration, is_number, pipelines,
@@ -716,6 +717,7 @@ enum Location {
 #[derive(Debug, Clone)]
 pub struct PublicShell {
     work_tree: Option<PathBuf>,
+    known_files: Option<Arc<BTreeSet<String>>>,
     starts_in_work_tree: bool,
     moved_to: Option<PathBuf>,
     paths_shown: BTreeSet<String>,
@@ -858,16 +860,27 @@ fn push(parts: &mut Vec<String>, next: String) {
 impl PublicShell {
     pub fn starting_in(work_tree: &Path) -> PublicShell {
         PublicShell {
-            work_tree: work_tree.is_absolute().then(|| normal(work_tree)),
             starts_in_work_tree: true,
-            moved_to: None,
-            paths_shown: BTreeSet::new(),
+            ..Self::starting_anywhere(Some(work_tree))
+        }
+    }
+
+    pub(crate) fn showing_only_files(
+        work_tree: &Path,
+        folder: &Path,
+        files: Arc<BTreeSet<String>>,
+    ) -> PublicShell {
+        PublicShell {
+            known_files: Some(files),
+            moved_to: Some(folder.to_owned()),
+            ..Self::starting_in(work_tree)
         }
     }
 
     pub fn starting_anywhere(work_tree: Option<&Path>) -> PublicShell {
         PublicShell {
             work_tree: work_tree.filter(|tree| tree.is_absolute()).map(normal),
+            known_files: None,
             starts_in_work_tree: false,
             moved_to: None,
             paths_shown: BTreeSet::new(),
@@ -923,7 +936,7 @@ impl PublicShell {
             .filter(|_| self.starts_in_work_tree)?;
         Some(Place {
             directory: self.moved_to.as_ref().unwrap_or(work_tree).clone(),
-            may_climb: may_climb && self.moved_to.is_none(),
+            may_climb: may_climb && (self.moved_to.is_none() || self.known_files.is_some()),
         })
     }
 
@@ -932,6 +945,13 @@ impl PublicShell {
             .and_then(|at| {
                 let inside = at.strip_prefix(self.work_tree.as_ref()?).ok()?;
                 let relative = inside.to_str()?;
+                if self
+                    .known_files
+                    .as_ref()
+                    .is_some_and(|files| !files.contains(relative))
+                {
+                    return None;
+                }
                 Some(if relative.is_empty() { "." } else { relative }.to_owned())
             })
             .map_or(Location::Outside, Location::Inside)
@@ -1094,7 +1114,9 @@ impl PublicShell {
             String::from(QUOTED)
         } else if known_program(text).is_some() || TAKES_NO_FILE_IT_CAN_TELL.contains(&text) {
             text.to_owned()
-        } else if names_a_program_by_its_path(text) {
+        } else if names_a_program_by_its_path(text)
+            || (self.known_files.is_some() && text.contains('/'))
+        {
             match self.locate(text, place) {
                 Location::Inside(relative) if is_plain(&relative) => self.showing(relative),
                 Location::Inside(_) => String::from(UNKNOWN_PROGRAM),
