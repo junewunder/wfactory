@@ -133,4 +133,4 @@ Its first turn only states the question, the options, what each changes and your
 Keep everything else moving meanwhile.
 Tell them at once about a machine you can't reach, a sign-in or the run ending early.
 Whether a notification reaches their phone is unknown until they say one did.
-If the project notes name no outside check, tell them once that a dead machine would go unnoticed, and how to set one up: https://github.com/junewunder/wfactory/blob/main/docs/harness.md#an-outside-check
+If the project notes name no outside check, tell them once that a dead machine goes unnoticed: `bridge.py outside-check` prints how to set one up.
