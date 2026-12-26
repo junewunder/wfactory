@@ -128,7 +128,7 @@ impl ProcessorTime {
 }
 
 impl LastPrinted {
-    fn look(output: &Path, now: Timestamp) -> LastPrinted {
+    pub(crate) fn look(output: &Path, now: Timestamp) -> LastPrinted {
         let found = std::fs::metadata(output).and_then(|file| Ok((file.len(), file.modified()?)));
         let grew = match found {
             Ok((0, _)) => return LastPrinted::Nothing,

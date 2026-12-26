@@ -432,6 +432,12 @@ pub enum Error {
         "the dev server {server} was not started: which ports other programs hold could not be read: {why}"
     )]
     PortsUnread { server: String, why: String },
+    #[error("no dev server {name} runs in {}: {running}", checkout.display())]
+    NoDevServerRunsThere {
+        name: String,
+        checkout: PathBuf,
+        running: String,
+    },
     #[error("job {job} was not started by this session: the jobs it started are {started}")]
     NotStartedBySession { job: i64, started: String },
     #[error(

@@ -166,6 +166,16 @@ impl Factory {
         ) {
             tracing::warn!(name: "mcp.outputs_not_cut", error = %error, "mcp.outputs_not_cut");
         }
+        let checkout = match &session {
+            Served::Lane(scope) => &scope.workspace,
+            Served::Owner(owner) => &owner.scope.checkout,
+        };
+        self.tell_servers_of_gone_checkouts_to_stop(
+            checkout,
+            state_dir,
+            (&mut store, &*os),
+            settings.stop_timeout,
+        );
         crate::scratch::begin_to_remove_unused(
             state_dir.to_path_buf(),
             clock.now(),

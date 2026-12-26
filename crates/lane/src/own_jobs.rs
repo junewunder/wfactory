@@ -8,7 +8,7 @@ use store::Store;
 use crate::Error;
 use crate::check_wait::Leaves;
 use crate::command::{HowItRan, Run};
-use crate::dev_server::server_of_tag;
+use crate::dev_server::dev_server_of_tag;
 use crate::owner::{OwnerJobTag, OwnerScope};
 use crate::owner_check::OwnerChecks;
 use crate::session_build::SessionBuildTag;
@@ -247,7 +247,7 @@ fn why_not_ours(sql: &Connection, id: JobId) -> Result<String, Error> {
             "it was started with `job run` in a shell, not by a tool of this session",
         ));
     }
-    if let Some(server) = server_of_tag(tag) {
+    if let Some(server) = dev_server_of_tag(tag) {
         return Ok(format!(
             "it is the dev server {server}, which runs on for every session of its checkout: stop it there with the `{DEV_SERVER_TOOL}` tool and its name"
         ));

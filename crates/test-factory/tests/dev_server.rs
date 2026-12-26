@@ -114,6 +114,22 @@ impl World {
         text.as_str().unwrap().to_owned()
     }
 
+    fn text(&self, checkout: &str, args: &[&str]) -> (String, String) {
+        let told = self.command(checkout, args).output().unwrap();
+        assert!(told.status.success(), "{args:?}: {told:?}");
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        (text(&told.stdout), text(&told.stderr))
+    }
+
+    fn remove_tree(&self) -> String {
+        let tree = self.at("tree").canonicalize().unwrap();
+        git(
+            &self.at("repo"),
+            &["worktree", "remove", "--force", "../tree"],
+        );
+        tree.display().to_string()
+    }
+
     fn child_of(&self, checkout: &str) -> u32 {
         let shown = self.dev(checkout, &["show", "web"]);
         let log = shown[0]["last_run"]["log"].as_str().unwrap();
@@ -209,6 +225,39 @@ fn a_server_outlives_the_session_that_started_it_and_another_reads_and_stops_it(
     assert!(again.starts_with("not started again: "), "{again}");
     let stopped = world.a_session_calls("repo", "stop");
     assert!(stopped.starts_with("stopped: "), "{stopped}");
+    test_services::until("the server's child to be gone", || !runs(child));
+}
+
+#[test]
+fn the_next_dev_command_stops_the_server_of_a_removed_work_tree_and_says_and_logs_so() {
+    let world = World::new();
+    for checkout in ["repo", "tree"] {
+        world.dev(checkout, &["start", "web"]);
+    }
+    let (room, _) = world.text("repo", &["job", "room"]);
+    let tree = world.remove_tree();
+    assert!(
+        room.contains(&format!("dev server web of {tree}, job 2, holds")),
+        "{room}"
+    );
+    let (listed, said) = world.text("repo", &["dev", "list"]);
+    assert!(
+        said.contains(&format!("stopped the dev server web of {tree}, job 2")),
+        "{said}"
+    );
+    assert!(!listed.contains(&tree), "{listed}");
+    assert!(listed.contains("(this one)"), "{listed}");
+    let (log, _) = world.text("repo", &["log", "--name", "dev_server.checkout_gone"]);
+    assert!(log.contains(&tree), "{log}");
+}
+
+#[test]
+fn a_tool_server_that_starts_stops_the_server_of_a_removed_work_tree() {
+    let world = World::new();
+    world.dev("tree", &["start", "web"]);
+    let child = world.child_of("tree");
+    world.remove_tree();
+    world.a_session_calls("repo", "show");
     test_services::until("the server's child to be gone", || !runs(child));
 }
 

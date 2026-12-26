@@ -1,3 +1,5 @@
+mod everywhere;
+
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,10 @@ use crate::server_readiness::{READY_WITHIN, Readiness, ReadyLooks, ReadyWhen};
 use crate::session::WF_STATE_DIR;
 use crate::tree_asked::{real, tree_mark};
 use crate::{Error, JOBS_DIR, MAX_CHECK_WAIT};
+
+pub use everywhere::{
+    DevServerListed, HowItWent, RunningDevServer, StopAsked, WaitsForTheEnd, dev_server_of_tag,
+};
 
 pub const DEV_COMMAND: &str = "dev";
 const LOOKS_FOR_THE_END_EVERY: SignedDuration = SignedDuration::from_millis(100);
@@ -159,15 +165,14 @@ impl DevServer {
     }
 }
 
-const TAG: &str = "dev:";
+const TAGS_BEGIN_WITH: &str = "dev:";
+const BEFORE_THE_RUN: &str = ".r";
 
 fn tag_of_every_run(server: &str, checkout: &Path) -> String {
-    format!("{TAG}{server}.{}.r", tree_mark(checkout))
-}
-
-pub(crate) fn server_of_tag(tag: &str) -> Option<&str> {
-    let (server, _) = tag.strip_prefix(TAG)?.split_once('.')?;
-    Some(server)
+    format!(
+        "{TAGS_BEGIN_WITH}{server}.{}{BEFORE_THE_RUN}",
+        tree_mark(checkout)
+    )
 }
 
 pub struct DevServers<'a> {
@@ -194,14 +199,15 @@ fn is_up(job: &Job) -> bool {
 impl DevServers<'_> {
     pub fn start(&mut self, name: &str, held: HeldPort) -> Result<StartedDevServer, Error> {
         let server = self.called(name)?.clone();
-        let _entered = self.span("start", name).entered();
+        let checkout = real(self.checkout);
+        let _entered = self.span("start", name, &checkout).entered();
         let (job, already_running) = self.running(&server, held)?;
         let waited = Stopwatch::start(self.clock);
         let (job, readiness) = self.once_ready(&server, job, &waited)?;
         Ok(StartedDevServer {
             already_running,
             waited_ms: i64::try_from(waited.elapsed(self.clock).as_millis()).unwrap_or(i64::MAX),
-            now: self.now(&server, Some((job, readiness)))?,
+            now: self.now(&server, &checkout, Some((job, readiness)))?,
         })
     }
 
@@ -283,12 +289,13 @@ impl DevServers<'_> {
 
     pub fn show(&mut self, name: &str) -> Result<DevServerNow, Error> {
         let server = self.called(name)?.clone();
-        let _entered = self.span("show", name).entered();
+        let checkout = real(self.checkout);
+        let _entered = self.span("show", name, &checkout).entered();
         let latest = self.latest(&tag_of_every_run(name, self.checkout))?;
         let judged = latest
             .map(|latest| self.judged(&server, latest.job))
             .transpose()?;
-        self.now(&server, judged)
+        self.now(&server, &checkout, judged)
     }
 
     pub fn show_all(&mut self) -> Result<Vec<DevServerNow>, Error> {
@@ -297,8 +304,9 @@ impl DevServers<'_> {
     }
 
     pub fn stop(&mut self, name: &str) -> Result<StoppedDevServer, Error> {
-        let server = self.called(name)?.clone();
-        let _entered = self.span("stop", name).entered();
+        self.called(name)?;
+        let checkout = real(self.checkout);
+        let _entered = self.span("stop", name, &checkout).entered();
         let latest = self.latest(&tag_of_every_run(name, self.checkout))?;
         let Some(job) = latest
             .map(|latest| latest.job)
@@ -309,8 +317,24 @@ impl DevServers<'_> {
                 now: self.show(name)?,
             });
         };
+        self.stop_the_run(name, &checkout, job)
+    }
+
+    fn stop_the_run(
+        &mut self,
+        name: &str,
+        checkout: &Path,
+        job: Job,
+    ) -> Result<StoppedDevServer, Error> {
+        let server = self.called(name).cloned().unwrap_or_else(|_| {
+            let memory_max = job.spec.memory_max.unwrap_or_default();
+            DevServer::new(name, job.spec.command.clone(), memory_max)
+        });
         let now = self.clock.now();
-        let note = format!("asked to stop the dev server {name}");
+        let note = format!(
+            "asked to stop the dev server {name} of {}",
+            checkout.display()
+        );
         let actor = self.actor;
         let after = self
             .jobs()
@@ -320,7 +344,7 @@ impl DevServers<'_> {
         let judged = self.judged(&server, ended)?;
         Ok(StoppedDevServer {
             was_running: true,
-            now: self.now(&server, Some(judged))?,
+            now: self.now(&server, checkout, Some(judged))?,
         })
     }
 
@@ -378,12 +402,12 @@ impl DevServers<'_> {
             })
     }
 
-    fn span(&self, action: &str, server: &str) -> tracing::Span {
+    fn span(&self, action: &str, server: &str, checkout: &Path) -> tracing::Span {
         tracing::info_span!(
             "dev_server",
             server,
             action,
-            checkout = %self.checkout.display()
+            checkout = %checkout.display()
         )
     }
 
@@ -470,10 +494,10 @@ impl DevServers<'_> {
     fn now(
         &mut self,
         server: &DevServer,
+        checkout: &Path,
         latest: Option<(Job, Readiness)>,
     ) -> Result<DevServerNow, Error> {
-        let checkout = real(self.checkout);
-        let ports = kept_for(self.store, &checkout, server)?;
+        let ports = kept_for(self.store, checkout, server)?;
         let jobs = self.jobs();
         let last_run = latest
             .map(|(job, readiness)| {
@@ -496,7 +520,7 @@ impl DevServers<'_> {
             .transpose()?;
         Ok(DevServerNow {
             server: server.name.clone(),
-            checkout,
+            checkout: checkout.to_path_buf(),
             ports,
             last_run,
         })

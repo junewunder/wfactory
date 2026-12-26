@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{
@@ -8,7 +8,7 @@ use jobs::{
     Room, Slot, SlotHold, UnderAnotherRunner, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT,
     bytes_in_words, until_then_in_words,
 };
-use os::{ADMISSION_DIR_ENV, Admits, Cores, JobName, Memory, Processes, ProcessesUnread};
+use os::{ADMISSION_DIR_ENV, Admits, Cores, JobName, Memory, Os, Processes, ProcessesUnread};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -329,6 +329,8 @@ pub struct RoomShown {
     waiting_may_have_ended: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     uncounted: Vec<Uncounted>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    dev_servers: Vec<DevServerInTheRoom>,
     #[serde(skip)]
     margin_line: String,
     #[serde(skip)]
@@ -352,6 +354,43 @@ impl Uncounted {
         });
         Ok(uncounted.collect())
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DevServerInTheRoom {
+    pub server: String,
+    pub checkout: PathBuf,
+    pub job: JobId,
+    pub name: JobName,
+    pub holds: Memory,
+}
+
+impl DevServerInTheRoom {
+    pub fn among(jobs: &Jobs<'_>, os: &dyn Os) -> Result<Vec<DevServerInTheRoom>, jobs::Error> {
+        let running = lane::RunningDevServer::all_on_record(jobs)?;
+        Ok(running
+            .into_iter()
+            .map(|running| DevServerInTheRoom {
+                holds: running.memory_in_use(jobs, os),
+                server: running.server,
+                checkout: running.checkout,
+                job: running.job.id,
+                name: running.job.name,
+            })
+            .collect())
+    }
+
+    fn in_words(&self) -> String {
+        format!("dev server {} of {}", self.server, self.checkout.display())
+    }
+}
+
+fn tag_in_words(tag: Option<&str>) -> String {
+    let Some(tag) = tag else {
+        return String::from("-");
+    };
+    lane::dev_server_of_tag(tag)
+        .map_or_else(|| tag.to_owned(), |server| format!("dev server {server}"))
 }
 
 #[derive(Debug, Serialize)]
@@ -423,6 +462,7 @@ impl RoomShown {
             slots,
             factory_of: BTreeMap::new(),
             uncounted: Vec::new(),
+            dev_servers: Vec::new(),
             unseen: room.unseen,
             waiting: queue.waiting,
             refused: queue.refused,
@@ -435,6 +475,21 @@ impl RoomShown {
     pub fn naming(mut self, factory_of: BTreeMap<JobName, String>) -> RoomShown {
         self.factory_of = factory_of;
         self
+    }
+
+    pub fn with_dev_servers(mut self, dev_servers: Vec<DevServerInTheRoom>) -> RoomShown {
+        self.dev_servers = dev_servers;
+        self
+    }
+
+    fn whose_need(&self, promise: &Promise) -> String {
+        self.dev_servers
+            .iter()
+            .find(|server| server.name == promise.name)
+            .map_or_else(
+                || tag_in_words(promise.tag.as_deref()),
+                DevServerInTheRoom::in_words,
+            )
     }
 
     pub fn leaving_out(mut self, uncounted: Vec<Uncounted>) -> RoomShown {
@@ -509,7 +564,7 @@ fn peak_in_words(promise: &Promise) -> String {
     }
 }
 
-fn memory_in_words(memory: &Memory) -> String {
+pub(crate) fn memory_in_words(memory: &Memory) -> String {
     match memory {
         Memory::Known { bytes } => bytes_in_words(*bytes),
         Memory::Unknown { why } => format!("unknown ({why})"),
@@ -628,7 +683,7 @@ impl Render for RoomShown {
                         },
                         |id| id.to_string(),
                     ),
-                    promise.tag.clone().unwrap_or_else(|| String::from("-")),
+                    self.whose_need(promise),
                     bytes_in_words(promise.needed),
                     memory_in_words(&promise.held),
                     memory_in_words(&promise.with_files.in_use),
@@ -643,6 +698,14 @@ impl Render for RoomShown {
         for Uncounted { job, under } in &self.uncounted {
             lines.push(format!("job {job} is not counted here: {under}"));
         }
+        for server in &self.dev_servers {
+            lines.push(format!(
+                "{}, job {}, holds {}",
+                server.in_words(),
+                server.job,
+                memory_in_words(&server.holds)
+            ));
+        }
         lines.push(self.margin_line.clone());
         for held in &self.held_for_merge_checks {
             lines.push(format!(
@@ -656,7 +719,6 @@ impl Render for RoomShown {
         if let Some(why) = &self.waiting_unread {
             lines.push(format!("which commands wait for room is unknown: {why}"));
         }
-        let or_dash = |tag: &Option<String>| tag.clone().unwrap_or_else(|| String::from("-"));
         if !self.waiting.is_empty() {
             lines.push(String::from(WAITING_HEADING));
             if let Some(why) = &self.waiting_may_have_ended {
@@ -678,7 +740,7 @@ impl Render for RoomShown {
                 rows.push([
                     waiting.argv.clone(),
                     waiting.dir.clone(),
-                    or_dash(&waiting.tag),
+                    tag_in_words(waiting.tag.as_deref()),
                     waiting.since.strftime("%Y-%m-%d %H:%M:%S UTC").to_string(),
                     since_in_words(self.now.duration_since(waiting.since)),
                     format!(
@@ -705,7 +767,7 @@ impl Render for RoomShown {
                 rows.push([
                     refused.argv.clone(),
                     refused.dir.clone(),
-                    or_dash(&refused.tag),
+                    tag_in_words(refused.tag.as_deref()),
                     refused.refusals.to_string(),
                     format!(
                         "{} ago",

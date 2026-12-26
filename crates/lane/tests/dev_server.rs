@@ -12,13 +12,13 @@ use std::time::Duration;
 
 use jiff::SignedDuration;
 use lane::{
-    Clock, DevServer, DevServers, Error, HeldPort, ReadyWhen, ServerReadiness, StartedDevServer,
-    VirtualClock,
+    Clock, DevServer, DevServers, Error, HeldPort, HowItWent, ReadyWhen, ServerReadiness,
+    StartedDevServer, StopAsked, VirtualClock, WaitsForTheEnd,
 };
 use machines::job::State;
 use os::{End, How, Observed, PortHolder};
 use store::Store;
-use support::Harness;
+use support::{Harness, captured, git};
 use test_services::Scripted;
 use uuid::Uuid;
 
@@ -125,6 +125,252 @@ impl Place {
         let now = self.servers(|servers| servers.show(name)).unwrap();
         now.last_run.map(|run| run.state)
     }
+}
+
+struct Trees {
+    harness: Harness,
+    folder: tempfile::TempDir,
+    main: Place,
+}
+
+impl Trees {
+    fn of_three_with_a_server_each() -> Trees {
+        let harness = Harness::new();
+        let main = Place::of(&harness);
+        let trees = Trees {
+            harness,
+            folder: tempfile::tempdir().unwrap(),
+            main,
+        };
+        trees.main.start("web");
+        for name in ["a", "b"] {
+            let path = trees.path(name).display().to_string();
+            git(
+                &trees.main.checkout,
+                &["worktree", "add", "-q", "-b", name, &path],
+            );
+            trees.at(name).start("web");
+        }
+        trees.harness.os.on_stop(|_| Some(Observed::Absent));
+        trees
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().canonicalize().unwrap().join(name)
+    }
+
+    fn at(&self, name: &str) -> Place {
+        self.main.at(&self.path(name))
+    }
+
+    fn remove(&self, name: &str) {
+        let path = self.path(name).display().to_string();
+        git(
+            &self.main.checkout,
+            &["worktree", "remove", "--force", &path],
+        );
+    }
+}
+
+impl Place {
+    fn listed(&self) -> Vec<(PathBuf, Option<String>, bool)> {
+        self.servers(|servers| servers.list_of_every_checkout())
+            .unwrap()
+            .into_iter()
+            .map(|listed| (listed.checkout, listed.branch, listed.this_checkout))
+            .collect()
+    }
+
+    fn stop_the_gone(&self) -> Vec<StopAsked> {
+        self.servers(|servers| servers.stop_those_of_gone_checkouts(WaitsForTheEnd::Yes))
+            .unwrap()
+    }
+}
+
+#[test]
+fn the_list_from_any_work_tree_has_the_server_of_each_with_its_branch_memory_and_log() {
+    let trees = Trees::of_three_with_a_server_each();
+    let main = trees.main.checkout.canonicalize().unwrap();
+    let started = trees.harness.os.starts();
+    trees
+        .harness
+        .os
+        .set_held(&started[1].name, os::Memory::Known { bytes: 7 << 20 });
+    std::fs::write(&started[1].output, "listening\n").unwrap();
+    for from in [trees.main.at(&main), trees.at("a"), trees.at("b")] {
+        let mut listed = from.listed();
+        listed.sort();
+        let here = from.checkout.clone();
+        let mut expected = vec![
+            (main.clone(), Some(String::from("main")), main == here),
+            (
+                trees.path("a"),
+                Some(String::from("a")),
+                trees.path("a") == here,
+            ),
+            (
+                trees.path("b"),
+                Some(String::from("b")),
+                trees.path("b") == here,
+            ),
+        ];
+        expected.sort();
+        assert_eq!(listed, expected);
+    }
+    let listed = trees
+        .main
+        .servers(|servers| servers.list_of_every_checkout())
+        .unwrap();
+    let of = |checkout: &Path| {
+        listed
+            .iter()
+            .find(|listed| listed.checkout == checkout)
+            .unwrap()
+    };
+    let a = of(&trees.path("a"));
+    assert_eq!(a.memory_in_use, os::Memory::Known { bytes: 7 << 20 });
+    assert!(a.log_last_grew.is_some());
+    assert_eq!(of(&main).log_last_grew, None);
+
+    let stopped = trees
+        .main
+        .servers(|servers| servers.stop_in("web", &trees.path("a")))
+        .unwrap();
+    assert!(stopped.was_running && stopped.now.has_ended());
+    assert_eq!(trees.main.listed().len(), 2);
+    let refused = trees
+        .main
+        .servers(|servers| servers.stop_in("web", &trees.path("a")))
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains(&format!("web of {}", trees.path("b").display())),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_server_is_stopped_once_git_removed_its_work_tree_and_those_of_the_rest_run_on() {
+    let trees = Trees::of_three_with_a_server_each();
+    assert_eq!(trees.main.stop_the_gone(), []);
+    trees.remove("a");
+    let gone = trees.at("b").stop_the_gone();
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert_eq!(gone[0].checkout, trees.path("a"));
+    assert_eq!(gone[0].how, HowItWent::Stopped);
+    assert_eq!(trees.main.stop_the_gone(), []);
+    assert_eq!(trees.main.state("web"), Some(State::Running));
+    assert_eq!(trees.at("b").state("web"), Some(State::Running));
+}
+
+#[test]
+fn a_checkout_that_is_missing_while_git_lists_it_is_not_gone() {
+    let trees = Trees::of_three_with_a_server_each();
+    let away = trees.path("unmounted");
+    std::fs::rename(trees.path("a"), &away).unwrap();
+    assert_eq!(trees.main.stop_the_gone(), []);
+    assert_eq!(trees.main.listed().len(), 3);
+    std::fs::rename(&away, trees.path("a")).unwrap();
+    assert_eq!(trees.at("a").state("web"), Some(State::Running));
+}
+
+#[test]
+fn a_folder_that_is_there_is_not_gone_though_git_lists_no_work_tree_in_it() {
+    let trees = Trees::of_three_with_a_server_each();
+    trees.remove("a");
+    std::fs::create_dir(trees.path("a")).unwrap();
+    assert_eq!(trees.main.stop_the_gone(), []);
+    assert_eq!(trees.main.listed().len(), 3);
+}
+
+#[test]
+fn stopping_the_others_leaves_this_checkouts_server_running() {
+    let trees = Trees::of_three_with_a_server_each();
+    let stopped = trees
+        .at("b")
+        .servers(|servers| servers.stop_all_but_this_checkouts())
+        .unwrap();
+    assert_eq!(stopped.len(), 2);
+    assert!(stopped.iter().all(StopAsked::has_ended), "{stopped:?}");
+    assert_eq!(
+        trees.main.listed(),
+        [(trees.path("b"), Some(String::from("b")), false)]
+    );
+}
+
+fn transitions_logged_by(work: impl FnOnce()) -> Vec<(String, String, String)> {
+    let ((), capture) = captured(work);
+    let mut logged: Vec<_> = capture
+        .named("transition")
+        .into_iter()
+        .map(|mut fields| {
+            assert_eq!(fields["span.server"], "web");
+            assert_eq!(fields["span.action"], "stop");
+            (
+                fields.remove("span.checkout").unwrap(),
+                fields.remove("to").unwrap(),
+                fields.remove("note").unwrap_or_default(),
+            )
+        })
+        .collect();
+    logged.sort();
+    logged
+}
+
+#[test]
+fn each_stop_is_logged_under_the_checkout_of_the_server_that_is_stopped() {
+    let trees = Trees::of_three_with_a_server_each();
+    let main = trees.main.checkout.canonicalize().unwrap();
+    let both_steps_name = |logged: &[(String, String, String)], stopped: &Path| {
+        let stopped = stopped.display().to_string();
+        let of_it: Vec<_> = logged.iter().filter(|(of, ..)| *of == stopped).collect();
+        let to: Vec<&str> = of_it.iter().map(|(_, to, _)| to.as_str()).collect();
+        assert_eq!(to, ["stopped", "stopping"], "{logged:?}");
+        assert!(
+            of_it[1].2.contains(&format!("web of {stopped}")),
+            "{logged:?}"
+        );
+    };
+
+    let one = transitions_logged_by(|| {
+        trees
+            .main
+            .servers(|servers| servers.stop_in("web", &trees.path("a")))
+            .unwrap();
+    });
+    assert_eq!(one.len(), 2, "{one:?}");
+    both_steps_name(&one, &trees.path("a"));
+
+    trees.at("a").start("web");
+    let others = transitions_logged_by(|| {
+        trees
+            .at("b")
+            .servers(|servers| servers.stop_all_but_this_checkouts())
+            .unwrap();
+    });
+    assert_eq!(others.len(), 4, "{others:?}");
+    both_steps_name(&others, &trees.path("a"));
+    both_steps_name(&others, &main);
+}
+
+#[test]
+fn the_servers_of_another_repositorys_factory_are_neither_listed_nor_touched() {
+    let ours = Trees::of_three_with_a_server_each();
+    let theirs = Harness::new();
+    let mut other = Place::of(&theirs);
+    other.os = ours.harness.os.clone();
+    other.start("web");
+    assert_eq!(ours.main.listed().len(), 3);
+    assert_eq!(other.listed().len(), 1);
+    let stopped = ours
+        .main
+        .servers(|servers| servers.stop_all_but_this_checkouts())
+        .unwrap();
+    assert_eq!(stopped.len(), 2);
+    ours.remove("a");
+    assert_eq!(other.stop_the_gone(), []);
+    assert_eq!(other.state("web"), Some(State::Running));
 }
 
 fn ended(code: i32) -> Observed {

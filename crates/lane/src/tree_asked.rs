@@ -12,6 +12,7 @@ use crate::workspace::hold_trees;
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
 const MARK_BYTES: usize = 8;
+pub(crate) const MARK_CHARS: usize = 2 * MARK_BYTES;
 
 pub(crate) fn tree_mark(tree: &Path) -> String {
     let digest = Sha256::digest(real(tree).as_os_str().as_bytes());

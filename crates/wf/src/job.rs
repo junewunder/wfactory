@@ -19,7 +19,8 @@ use crate::job_run::{self, Asked, NotRun, first_run_need};
 use crate::jobs_heard::{heard_by_this_command, holder_running_this_command};
 use crate::output::{Output, Render};
 use crate::room::{
-    NamesFactoriesWithin, RoomShown, Uncounted, named_elsewhere, queue_in_log, since_in_words,
+    DevServerInTheRoom, NamesFactoriesWithin, RoomShown, Uncounted, named_elsewhere, queue_in_log,
+    since_in_words,
 };
 
 mod earlier;
@@ -302,6 +303,7 @@ fn executed(
         JobCommand::Room => {
             let room = jobs.room(now)?;
             let uncounted = Uncounted::among(&jobs)?;
+            let dev_servers = DevServerInTheRoom::among(&jobs, &*os)?;
             let within = names_within.map(|names| move || names(state_dir));
             let elsewhere = named_elsewhere(&room, jobs.prefix(), within);
             out.show(
@@ -314,6 +316,7 @@ fn executed(
                     now,
                 )
                 .naming(elsewhere)
+                .with_dev_servers(dev_servers)
                 .leaving_out(uncounted),
             )?;
             Ok(ExitCode::SUCCESS)
