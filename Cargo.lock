@@ -414,6 +414,7 @@ dependencies = [
  "facts",
  "lane",
  "logdb",
+ "mining",
  "recaps",
  "rusqlite",
  "same-features",
@@ -421,6 +422,7 @@ dependencies = [
  "store",
  "tempfile",
  "test-services",
+ "uuid",
  "wf",
 ]
 

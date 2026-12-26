@@ -7,7 +7,7 @@ use super::{Counts, FEWEST_SESSIONS, Figure, Figures, Public};
 use crate::facts::Facts;
 
 const WHAT_IT_IS: &str = "Figures about sessions of coding agents in one checkout. It holds counts, spreads and names from fixed lists, and nothing from a transcript.";
-const NO_DEFAULT_BRANCH: &str = "the names of guides and the paths of files, as this checkout has no default branch to tell which files are shared";
+const NO_DEFAULT_BRANCH: &str = "the names of guides, of script tools and of the checks and jobs of a wf.toml, and the paths of files, as this checkout has no default branch to tell which files are shared";
 
 #[derive(Debug, Clone, Copy, Serialize)]
 struct Fields {

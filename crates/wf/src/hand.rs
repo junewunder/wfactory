@@ -156,12 +156,6 @@ impl<S> Hand<'_, S> {
         &self.guards
     }
 
-    pub fn tool_names(&self) -> Vec<String> {
-        let own = self.offers.tools.iter().cloned();
-        own.chain(crate::harness_tools().map(str::to_owned))
-            .collect()
-    }
-
     pub fn owner_jobs(&self) -> &[lane::Run] {
         &self.owner_jobs
     }

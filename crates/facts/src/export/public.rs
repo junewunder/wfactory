@@ -62,7 +62,21 @@ fn known_model(name: &str) -> Option<&'static str> {
     MODELS.iter().copied().find(|known| *known == undated)
 }
 
-fn tracked_on_the_default_branch(hand: &Hand<'_, ()>) -> anyhow::Result<Option<BTreeSet<String>>> {
+struct Landed {
+    tree: WorkTree,
+    tip: String,
+    files: BTreeSet<String>,
+}
+
+impl Landed {
+    fn text_of(&self, file: &str) -> anyhow::Result<String> {
+        let blob = format!("{}:{file}", self.tip);
+        let text = self.tree.git(&["cat-file", "blob", &blob], None, None)?;
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    }
+}
+
+fn landed_on_the_default_branch(hand: &Hand<'_, ()>) -> anyhow::Result<Option<Landed>> {
     let repo = hand.default_branch()?;
     let tree = WorkTree::around(&repo.root)
         .with_context(|| format!("{} is in no git checkout", repo.root.display()))?;
@@ -85,39 +99,42 @@ fn tracked_on_the_default_branch(hand: &Hand<'_, ()>) -> anyhow::Result<Option<B
         None,
         None,
     )?;
-    Ok(Some(
-        listed
-            .split(|byte| *byte == 0)
-            .filter_map(|path| std::str::from_utf8(path).ok())
-            .filter(|path| !path.is_empty())
-            .map(str::to_owned)
-            .collect(),
-    ))
+    let files = listed
+        .split(|byte| *byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect();
+    Ok(Some(Landed { tree, tip, files }))
 }
 
 impl Public {
     pub fn of<K: Keeping>(hand: &Hand<'_, ()>) -> anyhow::Result<Public> {
-        let tracked = tracked_on_the_default_branch(hand)?;
-        let has_a_default_branch = tracked.is_some();
-        let files = tracked.unwrap_or_default();
+        let landed = landed_on_the_default_branch(hand)?;
+        let has_a_default_branch = landed.is_some();
+        let declared = match &landed {
+            Some(landed) => hand.names_declared_in(&landed.files, |file| landed.text_of(file)),
+            None => hand.names_declared_in(&BTreeSet::new(), |file| {
+                anyhow::bail!("{file} is on no default branch")
+            }),
+        }?;
+        let files = landed.map(|landed| landed.files).unwrap_or_default();
         let parts = Parts::with(K::HARNESS)?;
         let guides = files
             .iter()
             .filter(|file| parts.of(file).is_some_and(|part| part.kind == Kind::Guide))
             .filter_map(|file| Some(Path::new(file).file_stem()?.to_str()?.to_owned()))
             .collect();
-        let checks = hand.owner_checks().iter();
-        let jobs = hand.owner_jobs().iter();
         Ok(Public {
-            checks: checks.map(|check| check.run.name.clone()).collect(),
-            jobs: jobs.map(|job| job.name.clone()).collect(),
+            checks: declared.checks,
+            jobs: declared.jobs,
             guards: hand
                 .guards()
                 .iter()
                 .map(|guard| guard.name.to_string())
                 .collect(),
             guides,
-            tools: hand.tool_names().into_iter().collect(),
+            tools: declared.tools,
             files,
             has_a_default_branch,
         })

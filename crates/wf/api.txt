@@ -330,6 +330,9 @@ field Codex::runs_hooks: bool
 field Codex::sessions: Option<std::path::PathBuf>
 field CommitTree::commit: &'c str
 field CommitTree::tree: &'c str
+field DeclaredNames::checks: std::collections::BTreeSet<String>
+field DeclaredNames::jobs: std::collections::BTreeSet<String>
+field DeclaredNames::tools: std::collections::BTreeSet<String>
 field DefaultBranch::fork: Option<String>
 field DefaultBranch::name: String
 field DefaultBranch::remote: String
@@ -2897,6 +2900,7 @@ fn Hand::gh(&self) -> &Gh, in impl<S> Hand<'_, S>
 fn Hand::guards(&self) -> &[guard::Guard], in impl<S> Hand<'_, S>
 fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>, in impl Hand<'_>
 fn Hand::memory_reserve(&self) -> u64, in impl<S> Hand<'_, S>
+fn Hand::names_declared_in(&self, &std::collections::BTreeSet<String>, impl FnOnce(&str) -> anyhow::Result<String>) -> anyhow::Result<DeclaredNames>, in impl<S> Hand<'_, S>
 fn Hand::now(&self) -> jiff::Timestamp, in impl<S> Hand<'_, S>
 fn Hand::on_a_copy(&self, &str) -> anyhow::Result<OnACopy>, in impl Hand<'_>
 fn Hand::opened_session(&mut self, &hook::Event) -> anyhow::Result<Option<tracker::opened_sessions::OpenedSessionId>>, in impl Hand<'_>
@@ -2912,7 +2916,6 @@ fn Hand::show_rows<T: serde::Serialize>(&self, &[T], fn(&T) -> String) -> anyhow
 fn Hand::starting(&self) -> anyhow::Result<Starting>, in impl<S> Hand<'_, S>
 fn Hand::state_dir(&self) -> &std::path::Path, in impl<S> Hand<'_, S>
 fn Hand::time_left_to_answer(&self) -> Option<std::time::Duration>, in impl<S> Hand<'_, S>
-fn Hand::tool_names(&self) -> Vec<String>, in impl<S> Hand<'_, S>
 fn Hand::tracker(&mut self) -> Tracker<'_>, in impl Hand<'_>
 fn Hand::unit_named(&self, &UnitName) -> anyhow::Result<UnitId>, in impl<S> Hand<'_, S>
 fn Hand::verified(&self) -> anyhow::Result<VerifiedHere>, in impl Hand<'_, ()>
@@ -3806,6 +3809,7 @@ impl Clone for ClaudeCode
 impl Clone for Codex
 impl Clone for CommitTree
 impl Clone for DecidingFiles
+impl Clone for DeclaredNames
 impl Clone for DefaultBranch
 impl Clone for DevServer
 impl Clone for EachPackage
@@ -4413,6 +4417,7 @@ impl Copy for wf::install::asks::ShownBy
 impl Default for AlreadyOpen
 impl Default for BaseMoved
 impl Default for Cause
+impl Default for DeclaredNames
 impl Default for DefaultBranch
 impl Default for EarlierText
 impl Default for LabelFilter
@@ -4494,6 +4499,7 @@ impl Eq for Child
 impl Eq for ClaudeCode
 impl Eq for CommitTree
 impl Eq for DecidingFiles
+impl Eq for DeclaredNames
 impl Eq for DevServer
 impl Eq for EachPackage
 impl Eq for EarlierText
@@ -5026,6 +5032,7 @@ impl PartialEq for Child
 impl PartialEq for ClaudeCode
 impl PartialEq for CommitTree
 impl PartialEq for DecidingFiles
+impl PartialEq for DeclaredNames
 impl PartialEq for DevServer
 impl PartialEq for EachPackage
 impl PartialEq for EarlierText
@@ -5881,6 +5888,7 @@ impl std::fmt::Debug for ClaudeCode
 impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
 impl std::fmt::Debug for DecidingFiles
+impl std::fmt::Debug for DeclaredNames
 impl std::fmt::Debug for DefaultBranch
 impl std::fmt::Debug for DevServer
 impl std::fmt::Debug for EachPackage
@@ -6605,6 +6613,7 @@ struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
 struct DecidingFiles
+struct DeclaredNames, open
 struct DefaultBranch, open
 struct DevServer
 struct EachPackage
