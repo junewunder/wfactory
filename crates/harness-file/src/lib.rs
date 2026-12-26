@@ -51,7 +51,38 @@ const KEYS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, Default)]
+pub struct References {
+    pub commands: Vec<CommandAt>,
+    pub tool_folder: Option<PathAt>,
+    pub locks: Vec<PathAt>,
+    pub target_globs: Vec<Glob>,
+    pub advice: Vec<AdviceAt>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PathAt {
+    pub key: String,
+    pub line: usize,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdviceAt {
+    pub guard: String,
+    pub line: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandAt {
+    pub key: String,
+    pub line: usize,
+    pub command: Command,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct HarnessFile {
+    pub references: References,
     pub checks: Vec<Check>,
     pub jobs: Vec<Job>,
     pub globs: Vec<Glob>,
@@ -87,6 +118,7 @@ impl HarnessFile {
             guard_mistakes: Vec::new(),
             guides_switched_on_line: guard::read_guides(&root, &mut found),
             declined: setup::declined(&root, &mut found),
+            references: std::mem::take(&mut found.references),
         };
         let apart = found.only_in_tools_and_guards()?;
         read.tool_mistakes = apart.tools;

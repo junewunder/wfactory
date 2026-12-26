@@ -36,6 +36,7 @@ struct Makefile {
     set_on_a_condition: BTreeSet<String>,
     rules: Vec<Rule>,
     included: Vec<(usize, String)>,
+    may_declare_more: bool,
 }
 
 fn logical_lines(text: &str) -> Vec<Line> {
@@ -278,6 +279,7 @@ impl Makefile {
                 continue;
             }
             if INCLUDES_IF_THERE.contains(&first) {
+                file.may_declare_more = true;
                 continue;
             }
             if first == INCLUDES {
@@ -308,7 +310,7 @@ impl Makefile {
                         .extend(rule(targets, rest, !conditions.is_empty()));
                     in_a_rule = true;
                 }
-                Says::Neither if text.starts_with('$') => {}
+                Says::Neither if text.starts_with('$') => file.may_declare_more = true,
                 Says::Neither => {
                     return Err(format!(
                         "line {}: missing separator: neither a rule, an assignment nor a directive",
@@ -365,21 +367,58 @@ fn rule(targets: &str, rest: &str, may_be_skipped: bool) -> Option<Rule> {
     })
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct OtherTargets {
+    patterns: Vec<String>,
+    may_declare_more: bool,
+}
+
+impl OtherTargets {
+    pub fn might_supply(&self, name: &str) -> bool {
+        self.may_declare_more || self.matches_pattern(name)
+    }
+
+    fn matches_pattern(&self, name: &str) -> bool {
+        self.patterns.iter().any(|pattern| {
+            let target = if pattern.contains('/') {
+                name
+            } else {
+                crate::paths::file_name(name)
+            };
+            pattern.split_once('%').is_some_and(|(before, after)| {
+                target.len() > before.len() + after.len()
+                    && target.starts_with(before)
+                    && target.ends_with(after)
+            })
+        })
+    }
+}
+
 pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
     let file = Makefile::parse(text)?;
     let mut phony = BTreeSet::new();
+    let mut other_targets = OtherTargets {
+        may_declare_more: file.may_declare_more || !file.included.is_empty(),
+        patterns: Vec::new(),
+    };
     let mut declared: Vec<Declared> = Vec::new();
     for rule in &file.rules {
-        let targets = file.expand(&rule.targets);
+        let (targets, conditional) = file.expand_and_tell(&rule.targets, "");
+        other_targets.may_declare_more |= conditional || targets.contains('$');
         let (prerequisites, is_set_on_a_condition) = file.expand_and_tell(&rule.prerequisites, "");
         let prerequisites = words_outside_references(&prerequisites);
         let may_skip_the_prerequisites = rule.may_be_skipped || is_set_on_a_condition;
-        for target in targets.split_whitespace() {
+        for word in words_outside_references(&targets) {
+            let target = word.as_str();
             if target == ".PHONY" {
                 phony.extend(prerequisites.iter().cloned());
                 continue;
             }
-            if target.contains(['$', '%']) || is_special(target) {
+            if target.contains('%') {
+                other_targets.patterns.push(word);
+                continue;
+            }
+            if target.contains('$') || is_special(target) {
                 continue;
             }
             let at = declared
@@ -410,23 +449,10 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
             }
         }
     }
-    let patterns: Vec<String> = file
-        .rules
-        .iter()
-        .flat_map(|rule| words_outside_references(&file.expand(&rule.targets)))
-        .filter(|target| target.contains('%'))
-        .collect();
     for target in &mut declared {
-        let is_made_by = |pattern: &String| {
-            pattern.split_once('%').is_some_and(|(before, after)| {
-                target.name.len() > before.len() + after.len()
-                    && target.name.starts_with(before)
-                    && target.name.ends_with(after)
-            })
-        };
         target.is_made_by_a_pattern = target.runs.is_empty()
             && !phony.contains(&target.name)
-            && patterns.iter().any(is_made_by);
+            && other_targets.matches_pattern(&target.name);
     }
     let default_goal = file.default_goal();
     for target in &mut declared {
@@ -449,6 +475,7 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
         .collect();
     Ok(Contents {
         declared,
+        other_targets,
         left_out,
         ..Contents::default()
     })

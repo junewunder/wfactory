@@ -175,6 +175,19 @@ fn a_crate_where_no_check_looks_is_found() {
     );
 }
 
+#[test]
+fn this_factory_names_only_what_the_checkout_has() {
+    let ran = support::wfactory(&this_repository())
+        .arg("verify")
+        .env_remove("HOME")
+        .output()
+        .unwrap();
+    assert!(
+        ran.status.success(),
+        "correct the declarations that verify found: {ran:?}"
+    );
+}
+
 fn this_repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

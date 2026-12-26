@@ -144,13 +144,27 @@ impl Factory {
             .then(checked_line::where_it_shows)
     }
 
+    #[track_caller]
     pub fn guard(mut self, guard: Guard) -> Factory {
+        self.places
+            .guards
+            .insert(guard.name.clone(), std::panic::Location::caller());
+        self.add_guard(guard)
+    }
+
+    pub(super) fn add_guard(mut self, guard: Guard) -> Factory {
         self.guards.add(guard);
         self.guards.add_those_of_wf();
         self
     }
 
+    #[track_caller]
     pub fn guard_pack(mut self, pack: Pack) -> Factory {
+        for guard in &pack.guards {
+            self.places
+                .guards
+                .insert(guard.name.clone(), std::panic::Location::caller());
+        }
         self.guards.add_pack(pack);
         self.guards.add_those_of_wf();
         self

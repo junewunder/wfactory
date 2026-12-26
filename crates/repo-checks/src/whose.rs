@@ -108,7 +108,8 @@ enum Is<'a> {
 pub fn judge(top: &Path, files: &[(&[u8], String)], named: &Named) -> anyhow::Result<Judged> {
     let names: Vec<&str> = files.iter().map(|(_, name)| name.as_str()).collect();
     let total = held_by_each_folder(names.iter().copied());
-    let is_there = |folder: &str| total.contains_key(folder) || names.contains(&folder);
+    let is_there =
+        |folder: &str| folder == TOP || total.contains_key(folder) || names.contains(&folder);
     let named = Folders::of(named, is_there)?;
     let mut projects = projects(&names);
     let asked: Vec<&[u8]> = files
@@ -245,7 +246,7 @@ impl Folders {
     }
 }
 
-fn installed_or_built<'a>(name: &'a str, below: &str) -> Option<&'a str> {
+pub fn installed_or_built<'a>(name: &'a str, below: &str) -> Option<&'a str> {
     paths::upward(name)
         .take_while(|at| *at != below)
         .filter(|at| INSTALLED_OR_BUILT.contains(&paths::file_name(at)))

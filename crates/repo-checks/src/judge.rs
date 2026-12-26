@@ -71,6 +71,7 @@ impl<'a> Index<'a> {
                 name: Some(name.clone()),
                 at: Where::Here(entry.directory.clone()),
                 is_a_dry_run: false,
+                may_run_program: false,
             });
             (name.as_str(), found)
         })

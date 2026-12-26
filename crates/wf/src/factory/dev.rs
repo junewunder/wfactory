@@ -134,7 +134,11 @@ fn gone_not_told(error: &lane::Error) {
 }
 
 impl Factory {
+    #[track_caller]
     pub fn dev_server(mut self, server: DevServer) -> Factory {
+        self.places
+            .servers
+            .insert(server.name().to_owned(), std::panic::Location::caller());
         self.dev_servers.push(server);
         self
     }

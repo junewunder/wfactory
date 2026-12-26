@@ -435,7 +435,7 @@ pub use crate::left_out::{
 };
 pub use crate::left_to_ci::{LeftToCi, OfCi};
 pub use crate::listed_targets::{
-    ListedTargets, NoTarget, TARGET_PLACE, TargetsOf, has_a_place_for_a_target,
+    ListedTargets, NoTarget, Rule as TargetRule, TARGET_PLACE, TargetsOf, has_a_place_for_a_target,
 };
 pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};

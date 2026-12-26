@@ -21,6 +21,13 @@ pub enum Runner {
 }
 
 impl Runner {
+    pub fn file_names(self) -> &'static [&'static str] {
+        SOURCES
+            .iter()
+            .find(|source| source.runner == self)
+            .map_or(&[], |source| source.names_the_first_wins)
+    }
+
     pub fn call_of(self, name: &str) -> Vec<String> {
         let words: &[&str] = match self {
             Runner::Package => &["npm", "run"],
@@ -80,6 +87,8 @@ pub struct Contents {
     pub package: Option<String>,
     pub left_out: Vec<String>,
     pub missing: Option<String>,
+    pub other_targets: makefile::OtherTargets,
+    pub other_recipes: justfile::OtherRecipes,
 }
 
 #[derive(Debug)]
@@ -93,8 +102,24 @@ pub struct Entry {
 
 pub struct Found {
     pub entries: Vec<Entry>,
+    pub packages: BTreeMap<String, Option<String>>,
+    other_targets: BTreeMap<String, makefile::OtherTargets>,
+    other_recipes: BTreeMap<String, justfile::OtherRecipes>,
     pub not_read: Vec<NotRead>,
     pub no_command: Vec<NoCommand>,
+}
+
+impl Found {
+    pub fn might_supply(&self, file: &str, name: &str) -> bool {
+        if let Some(recipes) = self.other_recipes.get(file) {
+            return recipes.might_supply(name);
+        }
+        self.not_read.iter().any(|item| item.file == file)
+            || self
+                .other_targets
+                .get(file)
+                .is_some_and(|rules| rules.might_supply(name))
+    }
 }
 
 type Reads = fn(&Place<'_>, &str) -> Result<Contents, String>;
@@ -186,6 +211,9 @@ pub fn read_each<R>(
 ) -> Found {
     let mut found = Found {
         entries: Vec::new(),
+        packages: BTreeMap::new(),
+        other_targets: BTreeMap::new(),
+        other_recipes: BTreeMap::new(),
         not_read: Vec::new(),
         no_command: Vec::new(),
     };
@@ -214,6 +242,21 @@ pub fn read_each<R>(
             match contents {
                 Ok(None) => {}
                 Ok(Some(contents)) => {
+                    if source.runner == Runner::Package {
+                        found
+                            .packages
+                            .insert(directory.to_owned(), contents.package.clone());
+                    }
+                    if source.runner == Runner::Make {
+                        found
+                            .other_targets
+                            .insert(file.to_owned(), contents.other_targets);
+                    }
+                    if source.runner == Runner::Just {
+                        found
+                            .other_recipes
+                            .insert(file.to_owned(), contents.other_recipes);
+                    }
                     let named = |error| NotRead {
                         file: file.to_owned(),
                         error,
