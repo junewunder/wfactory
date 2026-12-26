@@ -4,6 +4,7 @@ pub mod finished;
 pub mod paths;
 pub mod ran;
 pub mod reads;
+pub mod uses;
 pub mod words;
 
 use std::cmp::Reverse;
@@ -18,6 +19,7 @@ use crate::personal::ForSession;
 
 pub use self::commands::Started;
 pub use self::reads::Read;
+pub use self::uses::Files;
 pub use self::words::Typed;
 
 pub struct Kind {
@@ -32,13 +34,17 @@ pub struct Kind {
 }
 
 pub enum Heard {
-    Edit(PathBuf),
+    Edit {
+        path: PathBuf,
+        files: Files,
+    },
     Command {
         text: String,
         changes: Vec<PathBuf>,
         ignored: Vec<PathBuf>,
         started: Vec<Started>,
         read: Vec<Read>,
+        files: Files,
     },
     Read(Read),
     Request(Typed),
@@ -82,9 +88,32 @@ pub enum By {
     Read(PathBuf),
     Question,
     Failure(String),
+    Uses {
+        package: String,
+        version_is_not_known: bool,
+    },
 }
 
-pub const KINDS: &[Kind] = &[paths::KIND, words::KIND, commands::KIND, reads::KIND];
+pub const KINDS: &[Kind] = &[
+    paths::KIND,
+    words::KIND,
+    commands::KIND,
+    reads::KIND,
+    uses::KIND,
+];
+
+impl Called {
+    pub fn as_told(&self) -> String {
+        let guide = self.guide.as_told();
+        match &self.by {
+            By::Uses {
+                package,
+                version_is_not_known: true,
+            } => format!("{guide}\n\n{}", uses::note_on(package)),
+            _ => guide,
+        }
+    }
+}
 
 pub fn judge(guide: &Guide, heard: &Heard) -> Judged {
     let of_kinds = KINDS.iter().map(|kind| (kind.judge)(guide, heard));
