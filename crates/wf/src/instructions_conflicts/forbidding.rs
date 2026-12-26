@@ -38,13 +38,98 @@ const TURNS_AWAY: [&str; 28] = [
     "so", "except", "outside", "but", "besides", "than", "instead", "rather", "once", "where",
     "then", "only", "just", "that", "which", "what", "by", "whether",
 ];
-const ASKS_FOR_IT: [&str; 13] = [
+const ASKS_FOR_IT: [&str; 15] = [
     "skip", "skipping", "forget", "omit", "miss", "hesitate", "ignore", "bypass", "need", "fail",
-    "worry", "assume", "neglect",
+    "worry", "assume", "neglect", "leave", "leaving",
+];
+const LEFT_OUT: [&str; 12] = [
+    "left",
+    "unset",
+    "empty",
+    "blank",
+    "missing",
+    "absent",
+    "skipped",
+    "omitted",
+    "forgotten",
+    "ignored",
+    "bypassed",
+    "avoided",
 ];
 const TAKES_IT_AWAY: [&str; 6] = ["remove", "delete", "drop", "disable", "unset", "removing"];
-const BEGINS_ANOTHER_CLAUSE: [&str; 9] = [
-    "is", "are", "does", "has", "will", "can", "must", "should", "would",
+const BEGINS_ANOTHER_CLAUSE: [&str; 22] = [
+    "is", "are", "was", "were", "do", "does", "has", "have", "had", "will", "can", "could", "may",
+    "might", "must", "should", "would", "cannot", "can't", "won't", "doesn't", "isn't",
+];
+const HAPPENS: [&str; 10] = [
+    "fails",
+    "breaks",
+    "crashes",
+    "errors",
+    "stops",
+    "hangs",
+    "complains",
+    "works",
+    "exists",
+    "runs",
+];
+const SAYS_HOW: [&str; 5] = ["already", "always", "also", "still", "now"];
+const SAYS_WHAT_IT_IS: [&str; 44] = [
+    "environment",
+    "env",
+    "variable",
+    "variables",
+    "var",
+    "vars",
+    "file",
+    "files",
+    "lockfile",
+    "lockfiles",
+    "folder",
+    "folders",
+    "directory",
+    "directories",
+    "path",
+    "paths",
+    "command",
+    "commands",
+    "script",
+    "scripts",
+    "program",
+    "programs",
+    "tool",
+    "tools",
+    "target",
+    "targets",
+    "task",
+    "tasks",
+    "step",
+    "steps",
+    "setting",
+    "settings",
+    "option",
+    "options",
+    "flag",
+    "flags",
+    "key",
+    "keys",
+    "value",
+    "values",
+    "call",
+    "calls",
+    "package",
+    "packages",
+];
+const CAREFUL: [&str; 6] = ["care", "careful", "sure", "certain", "cautious", "mindful"];
+const ADVISES: [&str; 8] = [
+    "try",
+    "remember",
+    "prefer",
+    "aim",
+    "important",
+    "best",
+    "better",
+    "ought",
 ];
 const GOES_ON: [&str; 9] = [
     "in", "on", "for", "from", "to", "at", "with", "into", "yourself",
@@ -85,6 +170,15 @@ fn tokens(text: &str, code_spans: &[Range<usize>]) -> Vec<Token> {
 fn add_words(text: &str, tokens: &mut Vec<Token>) {
     let text = text.replace('\u{2019}', "'").to_lowercase();
     for written in text.split_whitespace() {
+        let joins = match written {
+            "/" | "and/or" => Some("or"),
+            "&" => Some("and"),
+            _ => None,
+        };
+        if let Some(joins) = joins {
+            tokens.push(Token::Word(joins.to_owned()));
+            continue;
+        }
         if written.chars().all(|letter| letter == '-') {
             tokens.push(Token::Mark('-'));
             continue;
@@ -146,6 +240,8 @@ impl Sentence<'_> {
             ("can" | "may", "not") if PEOPLE.contains(&before) => ban(Says::NotTo, at + 2),
             ("cannot" | "can't", _) if PEOPLE.contains(&before) => ban(Says::NotTo, at + 1),
             ("avoid", _) if before != "to" => ban(Says::NotTo, at + 1),
+            ("not", "to") if self.tells_not_to(at) => ban(Says::NotTo, at + 2),
+            ("avoided", _) if self.is_to_be(at) => ban(Says::IsForbidden, at + 1),
             ("refrain", "from") | ("stop", "using") => ban(Says::NotTo, at + 2),
             ("instead", "of") | ("rather", "than") if !self.is_in_a_ban(at) => {
                 ban(Says::NotThis, at + 2)
@@ -167,6 +263,32 @@ impl Sentence<'_> {
         }
     }
 
+    fn tells_not_to(&self, at: usize) -> bool {
+        let is_supposed = (at.saturating_sub(4)..at)
+            .any(|it| IF.contains(&self.word(it)) && PEOPLE.contains(&self.word(it + 1)));
+        let Some(before) = at.checked_sub(1).filter(|_| !is_supposed) else {
+            return false;
+        };
+        let (word, earlier) = (self.word(before), self.word_before(before));
+        if CAREFUL.contains(&word) {
+            return !["takes", "is", "was"].contains(&earlier);
+        }
+        if ["is", "are"].contains(&word) {
+            let is_said_of_a_name = before.checked_sub(1).and_then(|it| self.span(it)).is_some();
+            return self.word(at + 2) == "be"
+                || is_said_of_a_name
+                || PEOPLE.contains(&earlier)
+                || earlier == "agents";
+        }
+        ADVISES.contains(&word)
+    }
+
+    fn is_to_be(&self, at: usize) -> bool {
+        let before = || (at.saturating_sub(4)..at).map(|it| self.word(it));
+        before().any(|word| ["must", "should", "shall", "to", "best", "better"].contains(&word))
+            && !before().any(|word| ["not", "never", "if"].contains(&word))
+    }
+
     fn is_only_supposed(&self, at: usize) -> bool {
         let before = at - usize::from(PEOPLE.contains(&self.word_before(at)));
         IF.contains(&self.word_before(before))
@@ -185,7 +307,9 @@ impl Sentence<'_> {
             Says::NotThis => self.after(ban.ends),
             Says::IsForbidden => {
                 let before = self.before(ban.begins);
-                if before.is_empty() {
+                let another_clause_follows = self.tokens.get(ban.ends) == Some(&Token::Mark(','))
+                    || JOINS.contains(&self.word(ban.ends));
+                if before.is_empty() && !another_clause_follows {
                     self.after(ban.ends)
                 } else {
                     before
@@ -198,17 +322,25 @@ impl Sentence<'_> {
                 let follows_a_modal = modal.contains(&self.word_before(ban.begins));
                 let begins = ban.begins - usize::from(follows_a_modal);
                 let ends = ban.ends + usize::from(self.word(ban.ends) == "ever");
-                let is_passive = self.word(ends) == "be"
-                    || ["is", "are"].contains(&self.word_before(ban.begins));
+                let is_not_to = self.word(ban.begins) == "not";
+                let follows_is = ["is", "are"].contains(&self.word_before(ban.begins));
+                let is_passive = self.word(ends) == "be" || (follows_is && !is_not_to);
                 if is_passive {
-                    return self.before(begins);
+                    let done = self.word(ends + usize::from(self.word(ends) == "be"));
+                    return if LEFT_OUT.contains(&done) {
+                        Vec::new()
+                    } else {
+                        self.before(begins)
+                    };
                 }
                 let after = self.after(ends);
                 if !after.is_empty() || self.asks_for_something(ends) {
                     return after;
                 }
-                let has_a_subject = begins.checked_sub(1).and_then(|at| self.span(at));
-                if has_a_subject.is_some() && (is_modal || follows_a_modal) {
+                let subject_ends = begins - usize::from(is_not_to && follows_is);
+                let has_a_subject = subject_ends.checked_sub(1).and_then(|at| self.span(at));
+                let says_so = is_modal || follows_a_modal || (is_not_to && follows_is);
+                if has_a_subject.is_some() && says_so {
                     return self.before(begins);
                 }
                 self.what_it_points_back_to(ban.begins, ends)
@@ -246,6 +378,9 @@ impl Sentence<'_> {
     fn leads_to(&self, from: usize, first: usize) -> bool {
         let is_an_aside = self.tokens.get(from) == Some(&Token::Mark(','));
         (from..first).all(|at| match &self.tokens[at] {
+            Token::Word(word) if JOINS.contains(&word.as_str()) => {
+                self.still_forbids(at, first, self.has_its_object(from, at))
+            }
             Token::Word(word) => {
                 let is_no_duty = word == "have" && self.word(at + 1) == "to";
                 !TURNS_AWAY.contains(&word.as_str())
@@ -264,36 +399,100 @@ impl Sentence<'_> {
         })
     }
 
-    fn next_in_the_list(&self, at: usize) -> Option<usize> {
-        let next = (at + 1..self.tokens.len()).find(|later| self.span(*later).is_some())?;
-        let joined = (at + 1..next).any(|between| JOINS.contains(&self.word(between)));
-        let after = self.word(next + 1);
-        if self.is_glue(at + 1..next) {
-            let begins_a_clause = if joined {
-                BEGINS_ANOTHER_CLAUSE.contains(&after)
-            } else {
-                let goes_on = [&LIST_GLUE[..], &GOES_ON, &TURNS_AWAY];
-                !after.is_empty() && !goes_on.iter().any(|words| words.contains(&after))
-            };
-            return (!begins_a_clause).then_some(next);
+    fn has_its_object(&self, from: usize, join: usize) -> bool {
+        let is_a_comma = |at: &usize| self.tokens[*at] == Token::Mark(',');
+        let words = |between: &[usize]| {
+            let said = between.iter().map(|at| self.word(*at));
+            said.filter(|word| !word.is_empty() && *word != "ever" && !says_how(word))
+                .count()
+        };
+        let before: Vec<usize> = (from..join).collect();
+        let parts: Vec<usize> = before
+            .split(|at| is_a_comma(at) || JOINS.contains(&self.word(*at)))
+            .map(words)
+            .filter(|words| *words > 0)
+            .collect();
+        let is_set_off = join > from && is_a_comma(&(join - 1));
+        parts.iter().any(|words| *words > 1) || (is_set_off && parts.len() == 1)
+    }
+
+    fn still_forbids(&self, join: usize, span: usize, has_an_object: bool) -> bool {
+        let is_set_off = join > 0 && self.tokens[join - 1] == Token::Mark(',');
+        if self.begins_a_clause(span, is_set_off) {
+            return false;
         }
-        let opens = at + 1 + usize::from(self.tokens[at + 1] == Token::Mark(','));
-        let is_another_deed = ["or", "nor"].contains(&self.word(opens))
-            && next - opens <= 4
-            && (opens + 1..next).all(|between| {
+        if self.is_glue(join + 1..span) {
+            return true;
+        }
+        let deed = self.word(join + 1);
+        let shares_the_ban =
+            !has_an_object || ["or", "nor"].contains(&self.word(join)) || deed.ends_with("ing");
+        let is_told_of = LIST_GLUE.contains(&deed) || deed == "ci";
+        shares_the_ban
+            && (join + 1..span).all(|between| {
                 let word = self.word(between);
-                !word.is_empty()
-                    && !TURNS_AWAY.contains(&word)
+                !TURNS_AWAY.contains(&word)
                     && !ASKS_FOR_IT.contains(&word)
                     && !PEOPLE.contains(&word)
                     && !["it", "else"].contains(&word)
-            });
+                    && !(is_told_of && describes(word) && !SAYS_WHAT_IT_IS.contains(&word))
+            })
+    }
+
+    fn past_what_it_is(&self, span: usize) -> usize {
+        (span + 1..self.tokens.len())
+            .find(|at| !SAYS_WHAT_IT_IS.contains(&self.word(*at)))
+            .unwrap_or(self.tokens.len())
+    }
+
+    fn begins_a_clause(&self, span: usize, is_set_off: bool) -> bool {
+        let mut verb = self.past_what_it_is(span);
+        while says_how(self.word(verb)) {
+            verb += 1;
+        }
+        let (word, object) = (self.word(verb), self.word(verb + 1));
+        if BEGINS_ANOTHER_CLAUSE.contains(&word) || HAPPENS.contains(&word) {
+            return true;
+        }
+        if word.is_empty() || goes_on(word) || ["as", "this", "across"].contains(&word) {
+            return false;
+        }
+        let has_an_object =
+            self.span(verb + 1).is_some() || !(object.is_empty() || goes_on(object));
+        ["it", "them"].contains(&object) || (describes(word) && (is_set_off || has_an_object))
+    }
+
+    fn next_in_the_list(&self, at: usize) -> Option<usize> {
+        let next = (at + 1..self.tokens.len()).find(|later| self.span(*later).is_some())?;
+        let join = (at + 1..next).find(|between| JOINS.contains(&self.word(*between)));
+        if self.is_glue(at + 1..next) {
+            let goes_on = if let Some(join) = join {
+                self.still_forbids(join, next, true)
+            } else {
+                let is_an_aside = (at + 1..next).any(|it| self.tokens[it] == Token::Mark('('));
+                let mut after = self.past_what_it_is(next);
+                while says_how(self.word(after)) {
+                    after += 1;
+                }
+                let after = self.word(after);
+                !is_an_aside && (after.is_empty() || goes_on(after))
+            };
+            return goes_on.then_some(next);
+        }
+        let ends = self.past_what_it_is(at);
+        let opens = ends + usize::from(self.tokens[ends] == Token::Mark(','));
+        let is_another_deed = join == Some(opens)
+            && next - opens <= 4
+            && (opens + 1..next).all(|between| !self.word(between).is_empty())
+            && self.still_forbids(opens, next, true);
         is_another_deed.then_some(next)
     }
 
     fn is_glue(&self, between: Range<usize>) -> bool {
         between.into_iter().all(|at| match &self.tokens[at] {
-            Token::Word(word) => LIST_GLUE.contains(&word.as_str()),
+            Token::Word(word) => {
+                LIST_GLUE.contains(&word.as_str()) || SAYS_WHAT_IT_IS.contains(&word.as_str())
+            }
             Token::Mark(mark) => [',', '(', ')'].contains(mark),
             Token::Span(_) => false,
         })
@@ -357,6 +556,16 @@ impl Sentence<'_> {
         }
         governed.iter().filter_map(|at| self.span(*at)).collect()
     }
+}
+
+fn says_how(word: &str) -> bool {
+    word.ends_with("ly") || SAYS_HOW.contains(&word)
+}
+
+fn goes_on(word: &str) -> bool {
+    [&LIST_GLUE[..], &GOES_ON, &TURNS_AWAY]
+        .iter()
+        .any(|words| words.contains(&word))
 }
 
 fn describes(verb: &str) -> bool {
@@ -428,6 +637,48 @@ mod tests {
                 &["gen/"],
             ),
             ("Never delete `gen/`.", &["gen/"]),
+            ("Never edit `gen/`, and `make gen` writes it.", &["gen/"]),
+            (
+                "Never edit `gen/`, or `make gen` overwrites your change.",
+                &["gen/"],
+            ),
+            ("Never edit `gen/`, or `make gen` fails.", &["gen/"]),
+            ("Never edit `gen/` and `make gen` writes it.", &["gen/"]),
+            (
+                "Never edit `gen/`, and the `make gen` command already writes it.",
+                &["gen/"],
+            ),
+            ("Never edit `gen/`, or CI runs `make gen`.", &["gen/"]),
+            ("Never edit `gen/` (`make gen`).", &["gen/"]),
+            (
+                "Never set the `A_B` variable or the `C_D` variable.",
+                &["A_B", "C_D"],
+            ),
+            (
+                "Never edit `gen/` files or `dist/` files.",
+                &["gen/", "dist/"],
+            ),
+            (
+                "Never edit `gen/` files or commit `dist/` files.",
+                &["gen/", "dist/"],
+            ),
+            ("Never set `A_B`/`C_D` locally.", &["A_B", "C_D"]),
+            ("Never set `A_B` and/or `C_D`.", &["A_B", "C_D"]),
+            ("`A_B`/`C_D` must not be set.", &["A_B", "C_D"]),
+            ("Never use `npm` or `yarn` workspaces.", &["npm", "yarn"]),
+            ("Never edit lockfiles, snapshots or `gen/`.", &["gen/"]),
+            ("Never edit lockfiles or commit `gen/`.", &["gen/"]),
+            ("Never edit and commit `gen/`.", &["gen/"]),
+            ("Do not edit, stage, and commit `gen/`.", &["gen/"]),
+            ("Avoid pushing to main and running `npm`.", &["npm"]),
+            ("Take care not to set `A_B`.", &["A_B"]),
+            ("When you deploy, be careful not to set `A_B`.", &["A_B"]),
+            ("You are not to set `A_B`.", &["A_B"]),
+            ("`A_B` is not to be set.", &["A_B"]),
+            ("`A_B` is not to appear in dev.", &["A_B"]),
+            ("`A_B` must be avoided.", &["A_B"]),
+            ("`npm` should be avoided, use `pnpm`.", &["npm"]),
+            ("`npm` is best avoided.", &["npm"]),
         ] {
             let mut found = forbidden_in(text);
             found.sort_by_key(|name| text.find(&format!("`{name}`")));
@@ -456,6 +707,23 @@ mod tests {
             "Run `make test`, and never push to main.",
             "`npm` is not forbidden.",
             "Export `A_B`.",
+            "Never edit generated files, and run `make gen`.",
+            "Never push to main and run `make test` first.",
+            "Don't edit generated files, or `make check` fails.",
+            "Never edit generated files, and `make gen` writes them.",
+            "Never edit generated files, or the build fails in `make check`.",
+            "Never guess, and run `make test`.",
+            "Pushing to main is not allowed, run `make test`.",
+            "Pushing to main should be avoided, and `make test` run first.",
+            "Never leave `A_B` unset.",
+            "Do not leave `A_B` empty.",
+            "`A_B` must not be left empty.",
+            "`A_B` must never be unset.",
+            "If you choose not to set `A_B`, the server fails.",
+            "`make dev` takes care not to set `A_B`.",
+            "The point is not to run `make test`.",
+            "A slow start can be avoided with `A_B`.",
+            "`make test` should not be avoided.",
         ] {
             assert_eq!(forbidden_in(text), [""; 0], "{text}");
         }

@@ -7,17 +7,25 @@ use std::path::{Path, PathBuf};
 use instructions::{App, NotCounted, Sentence, Worded};
 use serde::Serialize;
 
+use self::forbidding::Kind;
 use self::names::{Names, variables};
 use crate::instructions_needed::named::Repository;
 use crate::output::Render;
 
 const SAYS_TO_RUN: [&str; 5] = ["run", "running", "runs", "rerun", "execute"];
+const SAYS_TO_SET: [&str; 6] = ["set", "setting", "sets", "export", "exporting", "unset"];
+const SAYS_IT_IS_A_VARIABLE: [&str; 5] = ["variable", "variables", "environment", "env", "var"];
+const STANDS_BETWEEN: [&str; 9] = [
+    "the", "a", "any", "your", "either", "both", "and", "or", "nor",
+];
 
 #[derive(Debug, Serialize)]
 pub struct InstructionConflicts {
     top: String,
     conflicts: Vec<Conflict>,
     seen_by_no_single_session: Vec<Conflict>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    forbidden_but_not_recognised: Vec<NotRecognised>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     not_counted: Vec<NotCounted>,
 }
@@ -27,6 +35,13 @@ struct Conflict {
     name: String,
     forbidden: Said,
     named: Said,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct NotRecognised {
+    path: String,
+    line: usize,
+    code_span: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -68,7 +83,7 @@ pub fn conflicts(checkout: &Path) -> anyhow::Result<InstructionConflicts> {
         .filter_map(|check| check.script.command.split_whitespace().next());
     let sentences = || found.files.iter().flat_map(|file| &file.sentences);
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let repository = Repository {
+    let mut repository = Repository {
         top: Path::new(&found.top),
         files: &found.repository_files,
         home: home.as_deref(),
@@ -79,15 +94,24 @@ pub fn conflicts(checkout: &Path) -> anyhow::Result<InstructionConflicts> {
     };
     let known_variables: BTreeSet<String> = sentences()
         .flat_map(|sentence| {
-            sentence
-                .code_spans
-                .iter()
-                .map(|at| &sentence.text[at.clone()])
+            let said_to_be = spans_said_to_be_variables(sentence);
+            let spans = sentence.code_spans.iter().zip(said_to_be);
+            spans.flat_map(|(at, is_said_to_be)| {
+                variables(&sentence.text[at.clone()])
+                    .into_iter()
+                    .filter(move |variable| variable.is_surely_one || is_said_to_be)
+            })
         })
-        .flat_map(variables)
-        .filter(|variable| variable.is_surely_one)
         .map(|variable| variable.name.to_owned())
         .collect();
+    let programs_forbidden: Vec<&str> = found
+        .files
+        .iter()
+        .flat_map(|file| Read::of(file, &repository, &known_variables).mentions)
+        .filter(|mention| mention.is_forbidden && mention.names.kind().is_none())
+        .filter_map(|mention| program_if_a_command(mention.written))
+        .collect();
+    repository.programs_seen.extend(programs_forbidden);
     let read: Vec<Read<'_>> = found
         .files
         .iter()
@@ -107,6 +131,7 @@ pub fn conflicts(checkout: &Path) -> anyhow::Result<InstructionConflicts> {
     Ok(InstructionConflicts {
         conflicts: conflicts(together),
         seen_by_no_single_session: conflicts(apart),
+        forbidden_but_not_recognised: read.iter().flat_map(Read::not_recognised).collect(),
         not_counted: found.not_counted,
         top: found.top,
     })
@@ -122,6 +147,46 @@ fn programs_it_says_to_run(sentence: &Sentence) -> impl Iterator<Item = &str> {
             .next()
             .filter(|_| says_so)
     })
+}
+
+fn spans_said_to_be_variables(sentence: &Sentence) -> Vec<bool> {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|letter: char| !letter.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let spans = &sentence.code_spans;
+    let mut said = Vec::with_capacity(spans.len());
+    let mut from = 0;
+    for (n, span) in spans.iter().enumerate() {
+        let until = spans.get(n + 1).map_or(sentence.text.len(), |it| it.start);
+        let before = words(&sentence.text[from..span.start]);
+        let after = words(&sentence.text[span.end..until]);
+        let says_what_it_is = |word: &String| SAYS_IT_IS_A_VARIABLE.contains(&word.as_str());
+        let last = before
+            .iter()
+            .rev()
+            .find(|word| !STANDS_BETWEEN.contains(&word.as_str()));
+        said.push(
+            after.first().is_some_and(says_what_it_is)
+                || match last {
+                    Some(last) => says_what_it_is(last) || SAYS_TO_SET.contains(&last.as_str()),
+                    None => said.last().copied().unwrap_or_default(),
+                },
+        );
+        from = span.end;
+    }
+    said
+}
+
+fn program_if_a_command(span: &str) -> Option<&str> {
+    let (program, _) = span.trim().split_once(char::is_whitespace)?;
+    let is_one = program.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && program
+            .chars()
+            .all(|letter| letter.is_ascii_alphanumeric() || "-_.".contains(letter));
+    is_one.then_some(program)
 }
 
 impl<'a> Read<'a> {
@@ -145,7 +210,13 @@ impl<'a> Read<'a> {
                     (span, names)
                 })
                 .collect();
-            let kinds: Vec<_> = named.iter().map(|(_, names)| names.kind()).collect();
+            let kinds: Vec<_> = named
+                .iter()
+                .map(|(span, names)| {
+                    let may_be_a_command = program_if_a_command(span).map(|_| Kind::Command);
+                    names.kind().or(may_be_a_command)
+                })
+                .collect();
             let forbidden = forbidding::forbidden(&sentence.text, &sentence.code_spans, &kinds);
             let every = named.into_iter().enumerate();
             mentions.extend(every.map(|(n, (written, names))| Mention {
@@ -156,6 +227,20 @@ impl<'a> Read<'a> {
             }));
         }
         Read { file, mentions }
+    }
+
+    fn not_recognised(&self) -> Vec<NotRecognised> {
+        let mut found: Vec<NotRecognised> = self
+            .forbidden()
+            .filter(|mention| mention.names.kind().is_none())
+            .map(|mention| NotRecognised {
+                path: self.file.path.clone(),
+                line: mention.sentence.line,
+                code_span: mention.written.to_owned(),
+            })
+            .collect();
+        found.dedup();
+        found
     }
 
     fn forbidden(&self) -> impl Iterator<Item = &Mention<'a>> {
@@ -263,7 +348,7 @@ impl Render for InstructionConflicts {
         let mut sections = Vec::new();
         if self.conflicts.is_empty() && self.seen_by_no_single_session.is_empty() {
             sections.push(format!(
-                "No instruction file or guide in {} forbids a name in a code span that another names without forbidding it.",
+                "No instruction file or guide in {} forbids a command, variable or path recognised in a code span that another names without forbidding it.",
                 self.top
             ));
         }
@@ -280,6 +365,17 @@ impl Render for InstructionConflicts {
                 self.top
             ));
             sections.extend(told(&self.seen_by_no_single_session));
+        }
+        if !self.forbidden_but_not_recognised.is_empty() {
+            let lines: Vec<String> = self
+                .forbidden_but_not_recognised
+                .iter()
+                .map(|it| format!("{}:{}: `{}`", it.path, it.line, it.code_span))
+                .collect();
+            sections.push(format!(
+                "Forbidden, but not recognised as a command, variable or path, so not looked for in the other files:\n{}",
+                lines.join("\n")
+            ));
         }
         if !self.not_counted.is_empty() {
             let lines: Vec<String> = self

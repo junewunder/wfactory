@@ -708,3 +708,63 @@ fn a_pair_that_no_single_session_sees_is_listed_apart() {
     );
     assert!(text.contains("no single session sees both of:"), "{text}");
 }
+
+#[test]
+fn a_forbidden_command_of_a_program_wf_does_not_know_is_found_in_other_files() {
+    let (_, json) = conflicts(&[
+        ("AGENTS.md", "Never use `wrangler deploy`."),
+        (
+            "guides/ship.md",
+            "+++\ncue = \"Shipping.\"\npaths = [\"a\"]\n+++\nShip with `wrangler deploy --env live`.",
+        ),
+    ]);
+    assert_eq!(
+        pairs(&json["conflicts"]),
+        [["wrangler deploy", "AGENTS.md", "guides/ship.md"]]
+    );
+    assert_eq!(json["forbidden_but_not_recognised"], Value::Null);
+}
+
+#[test]
+fn a_forbidden_code_span_that_is_not_recognised_is_listed_as_such() {
+    let (text, json) = conflicts(&[
+        ("AGENTS.md", "Be kind.\n\nNever use `wrangler`."),
+        (
+            ".cursor/rules/a.mdc",
+            "---\nalwaysApply: true\n---\nShip with `wrangler deploy`.",
+        ),
+    ]);
+    assert_eq!(json["conflicts"], json!([]));
+    assert_eq!(
+        json["forbidden_but_not_recognised"],
+        json!([{"path": "AGENTS.md", "line": 3, "code_span": "wrangler"}])
+    );
+    assert!(
+        text.contains("so not looked for in the other files:\nAGENTS.md:3: `wrangler`"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_name_in_capitals_that_a_sentence_says_to_set_is_a_variable() {
+    for (forbids, names, found) in [
+        ("Never set `PORT`.", "Export `PORT` first.", &["PORT"][..]),
+        ("Never use `PORT`.", "Export `PORT` first.", &["PORT"]),
+        (
+            "Never set `HOST` or `PORT`.",
+            "`HOST` and `PORT` are read at the start.",
+            &["HOST", "PORT"],
+        ),
+        (
+            "Do not use the `DEBUG` variable.",
+            "Turn on `DEBUG` first.",
+            &["DEBUG"],
+        ),
+        ("Never use `TODO`.", "Leave a `TODO` there.", &[]),
+    ] {
+        let rule = format!("---\nalwaysApply: true\n---\n{names}");
+        let (_, json) = conflicts(&[("AGENTS.md", forbids), (".cursor/rules/a.mdc", &rule)]);
+        let conflicts: Vec<&str> = pairs(&json["conflicts"]).iter().map(|it| it[0]).collect();
+        assert_eq!(conflicts, found, "{forbids} {names}");
+    }
+}
