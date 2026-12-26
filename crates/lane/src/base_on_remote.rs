@@ -34,6 +34,7 @@ fn asked(repo: &Repo) -> Result<BaseOnRemote, ToolError> {
         root,
         remote,
         branch,
+        ..
     } = repo;
     let git = Git::limited_to(ASKS_FOR_AT_MOST);
     let url = git.run(root, &["ls-remote", "--get-url", remote])?;

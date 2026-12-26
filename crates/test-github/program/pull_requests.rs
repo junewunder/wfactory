@@ -15,6 +15,11 @@ pub fn list(github: &GitHub, words: &Words) -> Answer {
     }
     let listed = match words.flag("--head")? {
         None | Some("") => open(github)?,
+        Some(branch) if branch.contains(':') => {
+            return Err(Refused::because(format!(
+                "gh pr list --head takes no OWNER:BRANCH, and was given {branch}"
+            )));
+        }
         Some(branch) => on(github, branch, words.flag("--state")?.unwrap_or("open"))?,
     };
     says(format!("[{}]", listed.join(",")))
@@ -28,12 +33,13 @@ fn open(github: &GitHub) -> Answer<Vec<String>> {
         }
         let head = pull_request.head()?;
         listed.push(format!(
-            r#"{{"number":{},"url":"{}","title":"{}","state":"OPEN","isDraft":{},"isCrossRepository":{},"headRefName":"{}","baseRefName":"{}","headRefOid":"{head}","mergeable":"{}","statusCheckRollup":{},"reviewDecision":"{}","reviews":{}}}"#,
+            r#"{{"number":{},"url":"{}","title":"{}","state":"OPEN","isDraft":{},"isCrossRepository":{},"headRepositoryOwner":{{"login":"{}"}},"headRefName":"{}","baseRefName":"{}","headRefOid":"{head}","mergeable":"{}","statusCheckRollup":{},"reviewDecision":"{}","reviews":{}}}"#,
             pull_request.number,
             pull_request.url()?,
             github.first_line(&pull_request.file("title"))?,
             pull_request.has("draft"),
-            pull_request.has("fork"),
+            pull_request.is_from_a_fork(),
+            pull_request.head_owner()?,
             pull_request.branch()?,
             github.text_or(&pull_request.file("base"), "main")?,
             pull_request.mergeable()?,
@@ -59,11 +65,12 @@ fn on(github: &GitHub, branch: &str, wanted: &str) -> Answer<Vec<String>> {
             continue;
         }
         listed.push(format!(
-            r#"{{"number":{},"url":"{}","isDraft":{},"isCrossRepository":{},"state":"{}","baseRefName":"main","mergeCommit":{},"createdAt":"{}","closedAt":{}}}"#,
+            r#"{{"number":{},"url":"{}","isDraft":{},"isCrossRepository":{},"headRepositoryOwner":{{"login":"{}"}},"state":"{}","baseRefName":"main","mergeCommit":{},"createdAt":"{}","closedAt":{}}}"#,
             pull_request.number,
             pull_request.url()?,
             pull_request.has("draft"),
-            pull_request.has("fork"),
+            pull_request.is_from_a_fork(),
+            pull_request.head_owner()?,
             pull_request.text("state")?,
             pull_request.merge()?,
             pull_request.created()?,
@@ -74,15 +81,27 @@ fn on(github: &GitHub, branch: &str, wanted: &str) -> Answer<Vec<String>> {
 }
 
 pub fn create(github: &GitHub, words: &Words) -> Answer {
-    let branch = words.flag("--head")?.unwrap_or_default();
-    if github.commit_at(&format!("refs/heads/{branch}"))?.is_none() {
+    let head = words.flag("--head")?.unwrap_or_default();
+    let (owner, branch) = match head.split_once(':') {
+        Some((owner, branch)) => (Some(owner), branch),
+        None => (None, head),
+    };
+    let tip = match owner {
+        Some(owner) => github.fetched_from_fork(owner, branch)?,
+        None => github.commit_at(&format!("refs/heads/{branch}"))?,
+    };
+    if tip.is_none() {
         return Err(Refused::because(format!(
             "pull request create failed: head branch {branch} does not exist"
         )));
     }
     let opened = github.pull_requests()?;
     for other in &opened {
-        if other.branch()? == branch && other.is_open()? && !other.has("fork") {
+        let has_the_same_head = match owner {
+            Some(owner) => other.has("head_owner") && other.head_owner()? == owner,
+            None => !other.is_from_a_fork(),
+        };
+        if other.branch()? == branch && other.is_open()? && has_the_same_head {
             return Err(Refused::because(format!(
                 "a pull request for branch \"{branch}\" already exists"
             )));
@@ -97,6 +116,9 @@ pub fn create(github: &GitHub, words: &Words) -> Answer {
     }
     github.makes_folder(&format!("pr/{}", made.number))?;
     made.write("branch", &format!("{branch}\n"))?;
+    if let Some(owner) = owner {
+        made.write("head_owner", &format!("{owner}\n"))?;
+    }
     made.write("state", "OPEN\n")?;
     made.write("merge_commit", "")?;
     for (flag, file) in [("--body", "body"), ("--title", "title")] {
@@ -153,7 +175,7 @@ pub fn view(github: &GitHub, words: &Words) -> Answer {
         None => pull_request.head()?,
     };
     says(format!(
-        r#"{{"number":{number},"url":"{}","state":"{}","mergeCommit":{},"headRefOid":"{head}","mergeable":"{}","statusCheckRollup":{},"reviewDecision":"{}","reviewRequests":{},"reviews":{},"comments":{},"headRefName":"{}","createdAt":"{}","isDraft":{},"isCrossRepository":{},"id":"PR_wf_{number}","title":{},"body":{},"baseRefName":"{}","author":{{"login":"{}"}}}}"#,
+        r#"{{"number":{number},"url":"{}","state":"{}","mergeCommit":{},"headRefOid":"{head}","mergeable":"{}","statusCheckRollup":{},"reviewDecision":"{}","reviewRequests":{},"reviews":{},"comments":{},"headRefName":"{}","createdAt":"{}","isDraft":{},"isCrossRepository":{},"headRepositoryOwner":{{"login":"{}"}},"id":"PR_wf_{number}","title":{},"body":{},"baseRefName":"{}","author":{{"login":"{}"}}}}"#,
         pull_request.url()?,
         pull_request.text("state")?,
         pull_request.merge()?,
@@ -166,7 +188,8 @@ pub fn view(github: &GitHub, words: &Words) -> Answer {
         pull_request.branch()?,
         pull_request.created()?,
         pull_request.has("draft"),
-        pull_request.has("fork"),
+        pull_request.is_from_a_fork(),
+        pull_request.head_owner()?,
         quoted(&pull_request.text("title")?),
         quoted(&pull_request.text("body")?),
         github.text_or(&pull_request.file("base"), "main")?,

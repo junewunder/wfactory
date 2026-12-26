@@ -138,6 +138,7 @@ impl Factory {
                     ]
                     .contains(&hooked.name.as_str())
             }),
+            "pushes_to_fork" => self.fork.is_some(),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
             "reads_replies_with" => self.reads_replies_with.is_some(),
             "reads_wf_toml" => self.harness_file.is_some(),
@@ -313,6 +314,7 @@ mod tests {
         ("keeps_the_choice_of_worker", |f| {
             f.keeps_the_choice_of_worker("ask")
         }),
+        ("pushes_to_fork", |f| f.pushes_to_fork("mine")),
         ("max_session_time", |f| {
             f.max_session_time(SignedDuration::from_hours(1))
         }),

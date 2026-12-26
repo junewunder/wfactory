@@ -256,6 +256,7 @@ pub struct Landing {
     pub remote: Printable,
     pub branch: Printable,
     pub branch_chosen_by: ChosenBy,
+    pub pushes_to_fork: Option<Printable>,
     pub lander_chosen_by: ChosenBy,
     pub names_each_units_scope: bool,
     pub scopes: Vec<ScopeShown>,
@@ -789,6 +790,15 @@ impl Landing {
             ),
             fact("lander", lander),
         ];
+        if let Some(fork) = &self.pushes_to_fork {
+            rows.push(fact(
+                "fork",
+                format!(
+                    "{fork}, where each unit's branch is pushed; its pull request is opened on {} and left for the project to merge",
+                    self.remote
+                ),
+            ));
+        }
         if self.names_each_units_scope {
             rows.push(fact(
                 "scopes",

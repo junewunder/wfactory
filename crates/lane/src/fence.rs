@@ -7,6 +7,7 @@ use tracker::{Claim, Fence, FencePullRequest, Tracker};
 
 use crate::claim_part::{ClaimStands, part, shown_login, telling, told_in};
 use crate::ending::EndedBy;
+use crate::fork::{Head, UnitHeads};
 use crate::git::{AUTHOR, Git};
 use crate::pull_request::{LISTED_FOR_A_BRANCH, is_ancestor, open_for};
 use crate::{Error, Gh, Repo};
@@ -421,24 +422,27 @@ pub enum ClosingFrom {
 pub struct Closing {
     pub number: u64,
     pub from: ClosingFrom,
+    pub may_be_ours: bool,
     pub opened: Timestamp,
     pub holder: Option<String>,
     pub stands: Option<ClaimStands>,
 }
 
 impl Closing {
-    fn viewed(viewed: ClosingViewed, repo: &str, opened: Timestamp) -> Closing {
+    fn viewed(viewed: ClosingViewed, repo: &str, heads: &UnitHeads, opened: Timestamp) -> Closing {
+        let may_be_ours = heads.hold(&viewed.head);
+        let is_from_a_strangers_fork = viewed.head.is_from_a_fork() && !may_be_ours;
         let told = told_in(viewed.body.as_deref().unwrap_or_default()).unwrap_or_default();
         let author = viewed.author.and_then(|author| shown_login(&author.login));
         let in_review = (!viewed.is_draft).then_some(ClaimStands::WaitsForReview);
-        let (holder, stands) = match (is_in(&viewed.url, repo), viewed.is_cross_repository) {
+        let (holder, stands) = match (is_in(&viewed.url, repo), is_from_a_strangers_fork) {
             (false, _) => (None, None),
             (true, true) => (author, told.stands.or(in_review)),
             (true, false) => (told.login.or(author), told.stands.or(in_review)),
         };
         let from = if !is_in(&viewed.url, repo) {
             ClosingFrom::AnotherRepository
-        } else if viewed.is_cross_repository {
+        } else if is_from_a_strangers_fork {
             ClosingFrom::Fork { url: viewed.url }
         } else {
             ClosingFrom::Branch {
@@ -449,6 +453,7 @@ impl Closing {
         Closing {
             number: viewed.number,
             from,
+            may_be_ours,
             opened,
             holder,
             stands,
@@ -483,7 +488,7 @@ impl Closing {
     }
 
     pub(crate) fn is_from(&self, branch: &str) -> bool {
-        matches!(&self.from, ClosingFrom::Branch { head, .. } if head == branch)
+        self.may_be_ours && matches!(&self.from, ClosingFrom::Branch { head, .. } if head == branch)
     }
 }
 
@@ -584,7 +589,8 @@ enum PullState {
 #[serde(rename_all = "camelCase")]
 struct ClosedListed {
     number: i64,
-    is_cross_repository: bool,
+    #[serde(flatten)]
+    head: Head,
     created_at: String,
 }
 
@@ -595,7 +601,8 @@ struct ClosingViewed {
     url: String,
     state: String,
     head_ref_name: String,
-    is_cross_repository: bool,
+    #[serde(flatten)]
+    head: Head,
     created_at: String,
     #[serde(default)]
     is_draft: bool,
@@ -624,12 +631,12 @@ impl Site<'_> {
         &self.repo.root
     }
 
-    fn remote(&self) -> &str {
-        &self.repo.remote
+    fn pushes_to(&self) -> &str {
+        self.repo.pushes_to()
     }
 
     fn tracking(&self, branch: &str) -> String {
-        format!("refs/remotes/{}/{branch}", self.remote())
+        format!("refs/remotes/{}/{branch}", self.pushes_to())
     }
 
     pub(crate) fn look(&self, repo: &str, number: u64) -> Result<Looked, Error> {
@@ -655,6 +662,9 @@ impl Site<'_> {
                 closing: Vec::new(),
             });
         }
+        let heads = self.repo.unit_heads()?;
+        let fields = heads
+            .fields("number,url,state,headRefName,isCrossRepository,createdAt,isDraft,body,author");
         let mut open = Vec::new();
         for closing in refs.closed_by_pull_requests_references {
             let ours = is_in(&closing.url, repo);
@@ -664,13 +674,7 @@ impl Site<'_> {
             };
             let viewed = self.gh.run(
                 &self.repo.root,
-                &[
-                    "pr",
-                    "view",
-                    &closing.url,
-                    "--json",
-                    "number,url,state,headRefName,isCrossRepository,createdAt,isDraft,body,author",
-                ],
+                &["pr", "view", &closing.url, "--json", &fields],
             );
             let shown = match repository_of(&closing.url).filter(|_| !ours) {
                 Some(theirs) => viewed.map_err(|error| error.hiding(theirs, ANOTHER_REPOSITORY))?,
@@ -686,7 +690,7 @@ impl Site<'_> {
                 .created_at
                 .parse::<Timestamp>()
                 .map_err(|error| gh_answer(&asked, &unread, error))?;
-            open.push(Closing::viewed(viewed, repo, opened));
+            open.push(Closing::viewed(viewed, repo, &heads, opened));
         }
         Ok(Looked {
             closed: false,
@@ -696,8 +700,8 @@ impl Site<'_> {
 
     pub(crate) fn base(&self) -> Result<String, Error> {
         let git = self.git;
-        git.run(&self.repo.root, &["fetch", "-q", self.remote()])?;
-        let upstream = format!("{}/{}", self.remote(), self.repo.branch);
+        git.run(&self.repo.root, &["fetch", "-q", &self.repo.remote])?;
+        let upstream = format!("{}/{}", self.repo.remote, self.repo.branch);
         Ok(git.run(&self.repo.root, &["rev-parse", &upstream])?)
     }
 
@@ -739,7 +743,11 @@ impl Site<'_> {
     fn remote_tip(&self, branch: &str) -> Result<Option<String>, Error> {
         let listed = self.git.run(
             self.dir(),
-            &["ls-remote", self.remote(), &format!("refs/heads/{branch}")],
+            &[
+                "ls-remote",
+                self.pushes_to(),
+                &format!("refs/heads/{branch}"),
+            ],
         )?;
         Ok(listed.split_whitespace().next().map(str::to_owned))
     }
@@ -748,7 +756,7 @@ impl Site<'_> {
         let tracking = self.tracking(branch);
         let refspec = format!("+refs/heads/{branch}:{tracking}");
         self.git
-            .run(self.dir(), &["fetch", "-q", self.remote(), &refspec])?;
+            .run(self.dir(), &["fetch", "-q", self.pushes_to(), &refspec])?;
         Ok(self.git.run(self.dir(), &["rev-parse", &tracking])?)
     }
 
@@ -828,7 +836,7 @@ impl Site<'_> {
         {
             return Ok(None);
         }
-        if let Some(open) = open_for(self.gh, &self.repo.root, branch)? {
+        if let Some(open) = open_for(self.gh, self.repo, &self.repo.root, branch)? {
             let recorded = ours
                 .fence
                 .and_then(|fence| fence.pull_request.as_ref())
@@ -858,6 +866,8 @@ impl Site<'_> {
         seen: &ClaimSeen,
     ) -> Result<bool, Error> {
         let asked = format!("pr list --head {branch} --state closed");
+        let heads = self.repo.unit_heads()?;
+        let fields = heads.fields("number,createdAt,isCrossRepository");
         let shown = self.gh.run(
             &self.repo.root,
             &[
@@ -870,15 +880,12 @@ impl Site<'_> {
                 "--limit",
                 LISTED_FOR_A_BRANCH,
                 "--json",
-                "number,createdAt,isCrossRepository",
+                &fields,
             ],
         )?;
         let closed: Vec<ClosedListed> =
             serde_json::from_str(&shown).map_err(|error| gh_answer(&asked, &shown, error))?;
-        for listed in closed
-            .into_iter()
-            .filter(|listed| !listed.is_cross_repository)
-        {
+        for listed in closed.into_iter().filter(|listed| heads.hold(&listed.head)) {
             let opened = listed
                 .created_at
                 .parse::<Timestamp>()
@@ -910,7 +917,7 @@ impl Site<'_> {
             lease_on.unwrap_or_default()
         );
         let refspec = format!("{claim}:refs/heads/{branch}");
-        let args = ["push", "-q", &lease, self.remote(), &refspec];
+        let args = ["push", "-q", &lease, self.pushes_to(), &refspec];
         let ran = self.git.ran(self.dir(), &args)?;
         if ran.code != Some(0) {
             tracing::info!(
@@ -970,7 +977,7 @@ impl Site<'_> {
                 }
                 continue;
             }
-            if let Some(open) = open_for(self.gh, &self.repo.root, branch)? {
+            if let Some(open) = open_for(self.gh, self.repo, &self.repo.root, branch)? {
                 return Ok(Hold::Lost {
                     by: EndedBy::ClaimedElsewhere,
                     why: format!(
@@ -1051,7 +1058,7 @@ impl Site<'_> {
         title: &str,
     ) -> Result<Result<FencePullRequest, String>, Error> {
         let root = &self.repo.root;
-        if let Some(open) = open_for(self.gh, root, &fence.branch)? {
+        if let Some(open) = open_for(self.gh, self.repo, root, &fence.branch)? {
             if let Err(why) = self.holds(key, fence)? {
                 return Ok(Err(why));
             }
@@ -1079,6 +1086,7 @@ impl Site<'_> {
                 self.now,
             )
         );
+        let head = self.repo.unit_heads()?.named(&fence.branch);
         self.gh.run(
             root,
             &[
@@ -1086,7 +1094,7 @@ impl Site<'_> {
                 "create",
                 "--draft",
                 "--head",
-                &fence.branch,
+                &head,
                 "--base",
                 &self.repo.branch,
                 "--title",
@@ -1095,7 +1103,7 @@ impl Site<'_> {
                 &body,
             ],
         )?;
-        let open = open_for(self.gh, root, &fence.branch)?.ok_or_else(|| {
+        let open = open_for(self.gh, self.repo, root, &fence.branch)?.ok_or_else(|| {
             gh_answer(
                 &format!("pr list --head {}", fence.branch),
                 "[]",

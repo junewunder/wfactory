@@ -8,6 +8,7 @@ mod clock;
 mod describe;
 mod dev;
 mod dispatch;
+mod fork;
 mod git_hook;
 mod goal_lane;
 mod guards;
@@ -86,6 +87,7 @@ pub struct Factory {
     keeps_the_choice_of_worker: Chosen<Option<String>>,
     remote: Chosen<String>,
     branch: Chosen<String>,
+    fork: Option<String>,
     max_attempts: Chosen<u32>,
     max_sessions: Chosen<Option<u32>>,
     max_tokens: Chosen<Option<lane::MaxTokens>>,
@@ -179,6 +181,7 @@ impl Factory {
             keeps_the_choice_of_worker: Chosen::by_wf(None),
             remote: Chosen::by_wf(String::from("origin")),
             branch: Chosen::by_wf(String::from("main")),
+            fork: None,
             max_attempts: Chosen::by_wf(tracker::DEFAULT_MAX_ATTEMPTS),
             max_sessions: Chosen::by_wf(None),
             max_tokens: Chosen::by_wf(None),
@@ -1071,6 +1074,11 @@ A type is string, integer, number or boolean, and `size`, the most the answer ma
         self
     }
 
+    pub fn pushes_to_fork(mut self, remote: &str) -> Factory {
+        self.fork = Some(remote.to_owned());
+        self
+    }
+
     pub fn max_attempts(mut self, n: u32) -> Factory {
         self.max_attempts = Chosen::by_factory(n);
         self
@@ -1175,6 +1183,7 @@ A type is string, integer, number or boolean, and `size`, the most the answer ma
         crate::hand::DefaultBranch {
             remote: self.remote.clone(),
             name: self.branch.clone(),
+            fork: self.fork.clone(),
         }
     }
 
@@ -1183,6 +1192,7 @@ A type is string, integer, number or boolean, and `size`, the most the answer ma
             root,
             remote: self.remote.clone(),
             branch: self.branch.clone(),
+            fork: self.fork.clone(),
         }
     }
 

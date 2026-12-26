@@ -103,6 +103,15 @@ pub fn unfit_program(starting: Starting, why: &str) -> String {
 const BRANCHES_NAMED: usize = 10;
 const NAME_ANOTHER: &str = "name the ones to land on with .remote(REMOTE, BRANCH) on the factory";
 
+pub fn no_fork_to_push_to(starting: Starting, repo: &lane::Repo, unfit: &lane::Error) -> String {
+    format!(
+        "{}: the factory pushes to the fork {} and opens its pull requests on {}, and {unfit}",
+        starting.did_nothing(),
+        repo.pushes_to(),
+        repo.remote
+    )
+}
+
 pub fn no_base_to_land_on(
     starting: Starting,
     repo: &lane::Repo,
@@ -112,6 +121,7 @@ pub fn no_base_to_land_on(
         root,
         remote,
         branch,
+        ..
     } = repo;
     let in_the_checkout = |args: &[&str]| {
         let root = root.to_string_lossy();

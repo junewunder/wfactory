@@ -94,6 +94,7 @@ fn the_repository_answers(github: &GitHub, words: Words) -> Answer {
     github.runs_the_hook_before(group, verb)?;
     let lock = github.locked()?;
     github.append("calls", &(words.joined() + "\n"))?;
+    github.refuses_to_guess_the_repository()?;
     let words = words.without_how_to_ask_the_api();
     let (group, verb) = (words.get(0), words.get(1));
     let rest = words.after(2);

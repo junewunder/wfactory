@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use tracker::ItsLanding;
 
+use crate::fork::Head;
 use crate::git::Git;
 use crate::pull_request::{LISTED_FOR_A_BRANCH, is_ancestor};
 use crate::{Error, Gh, Repo, issue_of_key};
@@ -38,7 +39,8 @@ struct ListedInAnyState {
     number: u64,
     url: String,
     state: String,
-    is_cross_repository: bool,
+    #[serde(flatten)]
+    head: Head,
     base_ref_name: String,
     created_at: Timestamp,
     #[serde(default)]
@@ -73,6 +75,9 @@ impl<'a> LookOutside<'a> {
     pub fn new(gh: &'a Gh, repo: &'a Repo) -> Result<LookOutside<'a>, Error> {
         let git = Git::limited_to(crate::DEFAULT_GIT_LIMIT);
         git.run(&repo.root, &["fetch", "-q", &repo.remote])?;
+        if let Some(fork) = &repo.fork {
+            git.run(&repo.root, &["fetch", "-q", fork])?;
+        }
         Ok(LookOutside {
             git,
             gh,
@@ -108,6 +113,10 @@ impl<'a> LookOutside<'a> {
     }
 
     fn pull_requests(&self, branch: &str) -> Result<Vec<ListedInAnyState>, Error> {
+        let heads = self.repo.unit_heads()?;
+        let fields = heads.fields(
+            "number,url,state,isCrossRepository,baseRefName,createdAt,closedAt,mergeCommit",
+        );
         let listed: Vec<ListedInAnyState> = self.read(&[
             "pr",
             "list",
@@ -118,11 +127,11 @@ impl<'a> LookOutside<'a> {
             "--limit",
             LISTED_FOR_A_BRANCH,
             "--json",
-            "number,url,state,isCrossRepository,baseRefName,createdAt,closedAt,mergeCommit",
+            &fields,
         ])?;
         Ok(listed
             .into_iter()
-            .filter(|pull| !pull.is_cross_repository)
+            .filter(|pull| heads.hold(&pull.head))
             .collect())
     }
 
@@ -240,7 +249,7 @@ impl<'a> LookOutside<'a> {
     }
 
     fn remote_tip(&self, branch: &str) -> Result<Option<String>, Error> {
-        self.commit_at(&format!("refs/remotes/{}/{branch}", self.repo.remote))
+        self.commit_at(&format!("refs/remotes/{}/{branch}", self.repo.pushes_to()))
     }
 
     fn tip(&self, branch: &str) -> Result<Option<String>, Error> {

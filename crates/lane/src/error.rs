@@ -249,6 +249,18 @@ pub enum Error {
     )]
     LandsThroughItsScope { called: &'static str },
     #[error(
+        "this factory pushes to the fork {fork}, and wf merges nothing into a project it may only read: open a pull request with cx.land_by_pull_request, not cx.land"
+    )]
+    LandsOnlyByPullRequest { fork: String },
+    #[error(
+        "the remote {fork} is a repository of {login}, the account that {project} belongs to as well, and GitHub cannot tell the two apart by account: name a fork that another account owns, or push to the project itself by naming no fork"
+    )]
+    ForkOfItsOwnAccount {
+        fork: String,
+        login: String,
+        project: String,
+    },
+    #[error(
         "unit {unit} starts from commit {commit}, which is not in the checkout: fetch it, or drop the unit and add it again with a --from that resolves here"
     )]
     StartMissing {
