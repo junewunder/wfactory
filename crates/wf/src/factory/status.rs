@@ -102,7 +102,11 @@ impl Factory {
             build.as_ref(),
         )?;
         if self.posts_questions() {
-            super::question_comments::explain_local(&mut store, &mut shown.needs_the_owner)?;
+            super::question_comments::explain_local(
+                &mut store,
+                repo.as_ref().map(|repo| repo.root.as_path()),
+                &mut shown.needs_the_owner,
+            )?;
         }
         shown.job_runner = Some(picked);
         shown.sessions = part("sessions", || {

@@ -24,6 +24,7 @@ const QUESTION_COLUMNS: &str = "question.id, question.name, question.title, ques
   ) ELSE 0 END";
 
 const COMMENTS_CURSOR: &str = "question_comments_cursor";
+const COMMENTS_RETRY: &str = "question_comments_retry";
 
 pub struct QuestionChange {
     pub question: Question,
@@ -50,27 +51,33 @@ pub fn question_changes(
                 question: 0,
                 ..through
             };
-            record_question_comments(store, first)?;
+            record_question_comments(store, first, &[])?;
             first
         }
     };
     let conn = store.sql()?;
     let mut statement = conn.prepare_cached(
-        "SELECT id, NULL FROM question
-         WHERE asked_by_unit IS NOT NULL AND resolved_at IS NULL AND id > ?2 AND id <= ?3
-         UNION ALL
-         SELECT question.id, transition.actor FROM transition
-         JOIN question ON question.id = transition.subject
-         WHERE transition.machine = ?1 AND transition.id > ?4 AND transition.id <= ?5
-           AND question.asked_by_unit IS NOT NULL
-         ORDER BY 1",
+        "WITH changed(id) AS (
+           SELECT id FROM question WHERE resolved_at IS NULL AND id > ?2 AND id <= ?3
+           UNION
+           SELECT subject FROM transition WHERE machine = ?1 AND id > ?4 AND id <= ?5
+           UNION
+           SELECT value FROM json_each((SELECT value FROM meta WHERE key = ?6))
+         )
+         SELECT question.id, transition.actor FROM changed
+         JOIN question ON question.id = changed.id
+         LEFT JOIN transition ON transition.machine = ?1 AND transition.subject = question.id
+         WHERE question.asked_by_unit IS NOT NULL
+           AND (question.resolved_at IS NULL OR transition.id <= ?5)
+         ORDER BY question.id",
     )?;
     let mut rows = statement.query(params![
         State::NAME,
         after.question,
         through.question,
         after.transition,
-        through.transition
+        through.transition,
+        COMMENTS_RETRY
     ])?;
     let mut changes = Vec::new();
     while let Some(row) = rows.next()? {
@@ -83,14 +90,23 @@ pub fn question_changes(
     Ok((through, changes))
 }
 
-pub fn record_question_comments(store: &mut Store, through: Cursor) -> Result<(), Error> {
+pub fn record_question_comments(
+    store: &mut Store,
+    through: Cursor,
+    retry: &[QuestionId],
+) -> Result<(), Error> {
     let change = store.change()?;
     change.sql().execute(
-        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
-        params![COMMENTS_CURSOR, through.to_string()],
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2), (?3, ?4)",
+        params![
+            COMMENTS_CURSOR,
+            through.to_string(),
+            COMMENTS_RETRY,
+            serde_json::to_string(retry)?
+        ],
     )?;
     change.commit()?;
-    tracing::info!(name: "question.comments_recorded", %through, "question.comments_recorded");
+    tracing::info!(name: "question.comments_recorded", %through, ?retry, "question.comments_recorded");
     Ok(())
 }
 

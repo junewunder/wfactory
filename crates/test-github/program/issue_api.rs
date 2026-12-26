@@ -104,6 +104,10 @@ fn comments_on(state: &State, words: &Words) -> Answer {
     if !words.iter().any(|word| word == "--paginate") {
         return Err(refused("a list was read without all its pages"));
     }
+    if state.text("deleted_issue")?.as_deref() == Some(words.field("number")) {
+        let repository = object([("issue", null())]);
+        return says(object([("data", object([("repository", repository)]))]).to_string());
+    }
     let on = text(format!("issues/{}/comments", words.field("number")));
     let by_others = held(state, "comments_by_others")?.unwrap_or(Json::List(Vec::new()));
     let page = |nodes, more: bool| {
@@ -258,6 +262,9 @@ fn fault_at_this_write(state: &State) -> Answer<Fault> {
 }
 
 fn writes(state: &State, path: &str, words: &Words, issues: Vec<Json>) -> Answer {
+    if let Some(why) = state.text("refuse_write")? {
+        return Err(refused(&why));
+    }
     let fault = fault_at_this_write(state)?;
     if matches!(fault, Fault::Refused) {
         return Err(refused("HTTP 422: refused"));

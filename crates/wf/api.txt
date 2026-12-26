@@ -1371,6 +1371,8 @@ field lane::error::Error::NoSharedScope::names: String
 field lane::error::Error::NoSuchCheckByEye::name: String
 field lane::error::Error::NoSuchCheckByEye::names: String
 field lane::error::Error::NoSuchFinding::number: i64
+field lane::error::Error::NoSuchIssue::issue: u64
+field lane::error::Error::NoSuchIssue::repo: String
 field lane::error::Error::NoSuchPackage::name: String
 field lane::error::Error::NoSuchPackage::names: String
 field lane::error::Error::NoSuchPersonCommand::request: i64
@@ -7647,6 +7649,7 @@ variant lane::error::Error::NoScopeNamed {}
 variant lane::error::Error::NoSharedScope {}
 variant lane::error::Error::NoSuchCheckByEye {}
 variant lane::error::Error::NoSuchFinding {}
+variant lane::error::Error::NoSuchIssue {}
 variant lane::error::Error::NoSuchPackage {}
 variant lane::error::Error::NoSuchPersonCommand {}
 variant lane::error::Error::NoSuchReview {}

@@ -1,7 +1,7 @@
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::Path;
 
-use anyhow::Context;
 use jiff::Timestamp;
 use lane::{Gh, IssueRef};
 use secrets::Secrets;
@@ -30,7 +30,13 @@ fn round(store: &mut Store, root: &Path, gh: &Gh, now: Timestamp) -> anyhow::Res
     let lock = File::create(store.state_dir().join("question-comments.lock"))?;
     lock.lock()?;
     let (through, changes) = tracker::question_changes(store, now)?;
+    let secrets = secrets_for(
+        store,
+        Some(root),
+        changes.iter().map(|change| &change.question),
+    );
     let mut failed = None;
+    let mut retry = Vec::new();
     for change in changes {
         let Some(issue) = issue_of(store, &change.question)? else {
             continue;
@@ -45,19 +51,43 @@ fn round(store: &mut Store, root: &Path, gh: &Gh, now: Timestamp) -> anyhow::Res
             issue = issue.number
         )
         .entered();
-        if let Err(error) = reflect(gh, root, &issue, &marker, &change) {
-            failed.get_or_insert(error.context(format!(
+        if let Err(error) = reflect(gh, root, &issue, &marker, &change, &secrets) {
+            if change.settled_by.is_some()
+                && let Some(status) = permanent_refusal(&error)
+            {
+                tracing::warn!(name: "question.comment_unavailable", status, "question.comment_unavailable");
+                continue;
+            }
+            retry.push(question.id);
+            failed.get_or_insert(anyhow::Error::new(error).context(format!(
                 "cannot update {} on {}",
                 question.reference(),
                 issue.key()
             )));
         }
     }
+    tracker::record_question_comments(store, through, &retry)?;
     if let Some(error) = failed {
         return Err(error);
     }
-    tracker::record_question_comments(store, through)?;
     Ok(())
+}
+
+fn permanent_refusal(error: &lane::Error) -> Option<&'static str> {
+    match error {
+        lane::Error::NoSuchIssue { .. } => Some("issue missing"),
+        lane::Error::Tool(lane::ToolError::Failed { stderr, .. })
+            if stderr.contains("HTTP 422") && stderr.to_ascii_lowercase().contains("locked") =>
+        {
+            Some("locked")
+        }
+        lane::Error::Tool(lane::ToolError::Failed { stderr, .. }) => {
+            ["HTTP 403", "HTTP 404", "HTTP 410", "HTTP 423"]
+                .into_iter()
+                .find(|status| stderr.contains(status))
+        }
+        _ => None,
+    }
 }
 
 fn issue_of(store: &mut Store, question: &Question) -> anyhow::Result<Option<IssueRef>> {
@@ -92,9 +122,33 @@ fn valid_issue(issue: &IssueRef) -> bool {
     valid(owner) && valid(name) && issue.number > 0
 }
 
-pub(super) fn explain_local(store: &mut Store, needs: &mut NeedsTheOwner) -> anyhow::Result<()> {
+fn secrets_for<'a>(
+    store: &Store,
+    root: Option<&Path>,
+    questions: impl Iterator<Item = &'a Question>,
+) -> Secrets {
+    let trees: BTreeSet<_> = questions
+        .filter_map(|question| question.asked_by)
+        .map(|by| lane::work_tree(store.state_dir(), by.unit, by.attempt))
+        .collect();
+    if trees.is_empty() {
+        return Secrets::default();
+    }
+    let existing = trees
+        .iter()
+        .filter(|tree| tree.is_dir())
+        .map(|tree| tree.as_path());
+    lane::secrets_near(root.into_iter().chain(existing))
+}
+
+pub(super) fn explain_local(
+    store: &mut Store,
+    root: Option<&Path>,
+    needs: &mut NeedsTheOwner,
+) -> anyhow::Result<()> {
+    let secrets = secrets_for(store, root, needs.questions.iter().map(|line| &line.full));
     for line in &mut needs.questions {
-        if let Err(why) = public_question(&line.full)
+        if let Err(why) = public_question(&line.full, &secrets)
             && issue_of(store, &line.full)?.is_some()
         {
             line.kept_local = Some(why);
@@ -103,28 +157,29 @@ pub(super) fn explain_local(store: &mut Store, needs: &mut NeedsTheOwner) -> any
     Ok(())
 }
 
-fn private(text: &str) -> Option<&'static str> {
+fn private(text: &str, secrets: &Secrets) -> Option<&'static str> {
     let normalized = text.replace('\\', "/").to_ascii_lowercase();
-    if ["/home/", "/users/", "/root/", "$home/", "${home}/"]
-        .iter()
-        .any(|path| normalized.contains(path))
+    let home = std::env::var("HOME").ok();
+    if lane::holds_home_path(text, home.as_deref(), |_| true)
+        || ["$home/", "${home}/"]
+            .iter()
+            .any(|path| normalized.contains(path))
         || normalized.split('~').skip(1).any(|rest| {
             rest.split_once('/').is_some_and(|(user, _)| {
                 user.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
             })
         })
-        || std::env::var("HOME").is_ok_and(|home| home.len() > 1 && text.contains(&home))
     {
         Some("contains a home directory path")
-    } else if Secrets::default().hide(text) != text {
+    } else if secrets.hide(text) != text {
         Some("contains a token or another secret")
     } else {
         None
     }
 }
 
-fn public_question(question: &Question) -> Result<String, &'static str> {
+fn public_question(question: &Question, secrets: &Secrets) -> Result<String, &'static str> {
     let mut text = question.title.clone();
     if !question.detail.is_empty() {
         text.push_str(&format!("\n\n{}", question.detail));
@@ -138,7 +193,12 @@ fn public_question(question: &Question) -> Result<String, &'static str> {
     if let Some(default) = &question.default {
         text.push_str(&format!("\n\nDefault: {default}"));
     }
-    if let Some(why) = private(&text).or_else(|| question.name.as_deref().and_then(private)) {
+    if let Some(why) = private(&text, secrets).or_else(|| {
+        question
+            .name
+            .as_deref()
+            .and_then(|name| private(name, secrets))
+    }) {
         return Err(why);
     }
     Ok(text)
@@ -154,8 +214,8 @@ fn quote(text: &str) -> String {
         .join("\n")
 }
 
-fn settlement(question: &Question, actor: &str) -> String {
-    let actor = if private(actor).is_none() {
+fn settlement(question: &Question, actor: &str, secrets: &Secrets) -> String {
+    let actor = if private(actor, secrets).is_none() {
         actor
     } else {
         "(name kept local)"
@@ -171,7 +231,7 @@ fn settlement(question: &Question, actor: &str) -> String {
         }
     };
     let choice = key.map(|key| format!(" — {key}")).unwrap_or_default();
-    let note = if private(note).is_none() {
+    let note = if private(note, secrets).is_none() {
         note
     } else {
         "(note kept local)"
@@ -185,9 +245,10 @@ fn reflect(
     issue: &IssueRef,
     marker: &str,
     change: &QuestionChange,
-) -> anyhow::Result<()> {
+    secrets: &Secrets,
+) -> Result<(), lane::Error> {
     let question = &change.question;
-    let Ok(text) = public_question(question) else {
+    let Ok(text) = public_question(question, secrets) else {
         return Ok(());
     };
     let repo = &issue.repo;
@@ -202,13 +263,17 @@ fn reflect(
             format!("repos/{repo}/issues/{}/comments", issue.number),
         ),
         (Some(comment), Some(actor)) => {
-            let id: u64 = comment
-                .full_database_id
-                .parse()
-                .context("expected a numeric GitHub comment id")?;
+            let id: u64 =
+                comment
+                    .full_database_id
+                    .parse()
+                    .map_err(|_| lane::Error::Unanswered {
+                        asked: format!("comments on {}", issue.key()),
+                        why: "expected a numeric GitHub comment id".to_owned(),
+                    })?;
             body.push_str(&format!(
                 "\n\n### Resolution\n\n{}",
-                quote(&settlement(question, actor))
+                quote(&settlement(question, actor, secrets))
             ));
             if comment.body.replace("\r\n", "\n").trim_end() == body.trim_end() {
                 return Ok(());

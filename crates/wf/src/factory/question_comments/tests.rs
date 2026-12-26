@@ -298,21 +298,7 @@ fn only_issue_questions_without_private_text_can_reach_github_and_status_says_wh
     ask(&mut store, Some(issue), "See the options", &token);
     world.sync(&mut store).unwrap();
     assert!(world.held("calls").is_empty());
-    let mut shown = status(
-        &mut store,
-        &test_services::Scripted::new(),
-        now(),
-        None,
-        &Landers {
-            branch: "main",
-            scopes: None,
-            landing_limit: lane::LANDING_LIMIT,
-            fetched_base: None,
-        },
-        None,
-    )
-    .unwrap();
-    explain_local(&mut store, &mut shown.needs_the_owner).unwrap();
+    let shown = shown(&mut store, &world);
     let json = serde_json::to_value(&shown.needs_the_owner).unwrap();
     assert!(json["questions"][1].get("kept_local").is_none());
     for i in 2..5 {
@@ -346,4 +332,199 @@ fn private_answer_text_stays_local_even_when_the_question_is_public() {
     let body = comments[0][1].as_str().unwrap();
     assert!(body.contains("Answered by owner — old"));
     assert!(!body.contains("/Users/"));
+}
+
+fn shown(store: &mut Store, world: &World) -> crate::status::Status {
+    let mut shown = status(
+        store,
+        &test_services::Scripted::new(),
+        now(),
+        None,
+        &Landers {
+            branch: "main",
+            scopes: None,
+            landing_limit: lane::LANDING_LIMIT,
+            fetched_base: None,
+        },
+        None,
+    )
+    .unwrap();
+    explain_local(store, Some(world.dir.path()), &mut shown.needs_the_owner).unwrap();
+    shown
+}
+
+#[test]
+fn a_deleted_issue_retries_only_its_own_question_until_it_is_settled() {
+    let world = World::new();
+    let mut store = world.store("state");
+    fs::write(world.dir.path().join("api/deleted_issue"), "7").unwrap();
+    let missing = claim(&mut store, "github:o/r#7");
+    ask(&mut store, Some(missing), "Which account?", "Migrate");
+    ask_on_issue(&mut store);
+    assert!(world.sync(&mut store).is_err());
+    assert_eq!(world.held("comments").len(), 1);
+    let first = world.held("calls").len();
+    drop(store);
+    let mut store = world.store("state");
+    assert!(world.sync(&mut store).is_err());
+    let calls = world.held("calls");
+    assert_eq!(calls.len(), first + 1, "retry only the failed question");
+    assert_eq!(calls[first].as_array().unwrap().last().unwrap(), "number=7");
+    cli(&store, &["withdraw", "1", "--note", "obsolete"]);
+    world.sync(&mut store).unwrap();
+    let calls = world.held("calls");
+    assert_eq!(calls.len(), first + 2, "combine retry and settlement");
+    world.sync(&mut store).unwrap();
+    assert_eq!(
+        world.held("calls"),
+        calls,
+        "retire a settled question on a deleted issue"
+    );
+}
+
+#[test]
+fn a_locked_conversation_ends_retries_of_a_settled_edit() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.sync(&mut store).unwrap();
+    cli(&store, &["answer", "1", "old", "--note", "keep it"]);
+    fs::write(
+        world.dir.path().join("api/refuse_write"),
+        "This conversation has been locked (HTTP 403)",
+    )
+    .unwrap();
+    world.sync(&mut store).unwrap();
+    let calls = world.held("calls");
+    assert_eq!(calls.last().unwrap()[3], "PATCH");
+    world.sync(&mut store).unwrap();
+    assert_eq!(world.held("calls"), calls);
+}
+
+#[test]
+fn a_rate_limited_settlement_is_retried_after_the_wait() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.sync(&mut store).unwrap();
+    cli(&store, &["answer", "1", "old", "--note", "keep it"]);
+    let refusal = world.dir.path().join("api/refuse_write");
+    fs::write(
+        &refusal,
+        "HTTP 403: You have exceeded a secondary rate limit.",
+    )
+    .unwrap();
+    assert!(world.sync(&mut store).is_err());
+    fs::remove_file(refusal).unwrap();
+    world.gh.clock.sleep(SignedDuration::from_hours(2));
+    world.sync(&mut store).unwrap();
+    assert!(
+        world.held("comments")[0][1]
+            .as_str()
+            .unwrap()
+            .contains("keep it")
+    );
+}
+
+#[test]
+fn web_routes_and_files_can_be_posted_but_a_home_in_a_project_folder_cannot() {
+    let world = World::new();
+    let mut store = world.store("state");
+    let by = claim(&mut store, "github:o/r#4");
+    ask(
+        &mut store,
+        Some(by),
+        "Should GET /users/search return 404?",
+        "Move web/home/page.tsx",
+    );
+    ask(
+        &mut store,
+        Some(by),
+        "Read projects/-home-ann-repo",
+        "Migrate",
+    );
+    world.sync(&mut store).unwrap();
+    let comments = world.held("comments");
+    assert_eq!(comments.len(), 1);
+    assert!(comments[0][1].as_str().unwrap().contains("/users/search"));
+    let status = shown(&mut store, &world);
+    let questions = status.needs_the_owner.questions;
+    assert_eq!(questions[0].kept_local, None);
+    assert_eq!(
+        questions[1].kept_local,
+        Some("contains a home directory path")
+    );
+    let url = "https://a.example/home/page";
+    cli(&store, &["answer", "1", "old", "--note", url]);
+    world.sync(&mut store).unwrap();
+    assert!(world.held("comments")[0][1].as_str().unwrap().contains(url));
+}
+
+#[test]
+fn checkout_and_work_tree_secrets_stay_out_of_questions_and_answer_notes() {
+    let world = World::new();
+    let mut store = world.store("state");
+    let by = claim(&mut store, "github:o/r#4");
+    let root = world.dir.path();
+    let tree = lane::work_tree(store.state_dir(), by.unit, by.attempt);
+    let git = lane::Git::limited_to(lane::DEFAULT_GIT_LIMIT);
+    for (dir, value) in [
+        (root, "plum-otter-lantern"),
+        (tree.as_path(), "amber-fjord-kite"),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+        git.run(dir, &["init", "-q"]).unwrap();
+        fs::write(dir.join(".gitignore"), ".env\n").unwrap();
+        fs::write(dir.join(".env"), format!("SERVICE_TOKEN={value}\n")).unwrap();
+        ask(
+            &mut store,
+            Some(by),
+            &format!("The service refuses {value}, which account should I use?"),
+            "Migrate",
+        );
+    }
+    let words = root.join("words");
+    fs::write(&words, "saffron\n").unwrap();
+    git.run(
+        root,
+        &["config", "wf.keptOutWords", words.to_str().unwrap()],
+    )
+    .unwrap();
+    ask(&mut store, Some(by), "Read the proposal", "Use saffron");
+    ask(&mut store, Some(by), "Read the proposal", "Migrate");
+    world.sync(&mut store).unwrap();
+    assert_eq!(
+        world.held("comments").len(),
+        1,
+        "keep questions with checkout secrets local"
+    );
+    let status = shown(&mut store, &world);
+    for line in &status.needs_the_owner.questions[..3] {
+        assert_eq!(line.kept_local, Some("contains a token or another secret"));
+    }
+    cli(
+        &store,
+        &[
+            "answer",
+            "4",
+            "new",
+            "--note",
+            "The service accepts plum-otter-lantern",
+        ],
+    );
+    world.sync(&mut store).unwrap();
+    let comments = world.held("comments");
+    assert!(
+        comments[0][1]
+            .as_str()
+            .unwrap()
+            .contains("(note kept local)")
+    );
+    for secret in ["plum-otter-lantern", "amber-fjord-kite", "saffron"] {
+        assert!(
+            !serde_json::to_string(&world.held("calls"))
+                .unwrap()
+                .contains(secret)
+        );
+    }
 }
