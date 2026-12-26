@@ -404,8 +404,8 @@ impl Start<'_> {
         }
         let mut refused = String::new();
         for _ in 0..FENCE_ROUNDS {
-            let local_was = self.can_be_placed(lapsed.as_deref())?;
             let base = self.site.base()?;
+            let local_was = self.can_be_placed(lapsed.as_deref())?;
             let claim = self.claim_on(&base)?;
             self.remember(&claim)?;
             let branch = &self.subject.branch;
@@ -617,12 +617,29 @@ impl Start<'_> {
         Ok(checked_out_in(self.root(), &self.local())?)
     }
 
-    fn has_local_work(&self, local: &str, remote_tip: Option<&str>) -> Result<bool, ToolError> {
+    fn has_local_work(&self, local: &str, remote_tip: Option<&str>) -> Result<bool, Error> {
         let remote = self.site.repo.pushes_to();
         let exclude = format!("--exclude={remote}/{}", self.subject.branch);
-        let mut revisions = vec![local, "--not", &exclude, "--remotes"];
-        revisions.extend(remote_tip);
-        holds_what_no_other_has(self.root(), &revisions)
+        let mut args = vec!["rev-list", "-n2", "--parents", local, "--not"];
+        args.extend([exclude.as_str(), "--remotes"]);
+        args.extend(remote_tip);
+        let listed = GIT.run(self.root(), &args)?;
+        let mut commits = listed.lines();
+        let Some(first) = commits.next() else {
+            return Ok(false);
+        };
+        if commits.next().is_some() {
+            return Ok(true);
+        }
+        let ids = first.split_whitespace().collect::<Vec<_>>();
+        let [commit, parent] = ids.as_slice() else {
+            return Ok(true);
+        };
+        let trailer = |name| trailer_of(&GIT, self.root(), commit, name);
+        let tree_of = |id: &str| GIT.run(self.root(), &["rev-parse", &format!("{id}^{{tree}}")]);
+        Ok(trailer(CLAIM_TRAILER)?.as_ref() != Some(&self.subject.key)
+            || trailer(STARTED_BY_TRAILER)?.is_none()
+            || tree_of(commit)? != tree_of(parent)?)
     }
 
     fn can_be_placed(&self, remote_tip: Option<&str>) -> Result<Option<String>, StartRefused> {
