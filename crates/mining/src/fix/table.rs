@@ -5,6 +5,7 @@ use crate::check_reruns::CHECK_RERUN_UNCHANGED;
 use crate::detectors::ASSIGNMENT_REREAD;
 use crate::friction::Kind;
 use crate::offered_commands::OFFERED_COMMAND_IN_SHELL;
+use crate::state_lookups::STATE_LOOKUP;
 use crate::{jobs_directory, sleep_poll};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Display, IntoStaticStr)]
@@ -120,6 +121,13 @@ pub const TABLE: &[Entry] = &[
             "A lookup made before the first edit is a tool: one call gives what sessions go back for.",
         ),
         guide("If the assignment already holds it, a guide says where."),
+    ),
+    of_detour(
+        STATE_LOOKUP,
+        tool(
+            "State that every session looks up before its first edit is a tool: one call gives all of it.",
+        ),
+        guide("If a tool gives it already, a guide names that tool."),
     ),
     of_detour(
         jobs_directory::DETOUR,

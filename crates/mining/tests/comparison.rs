@@ -271,6 +271,34 @@ job test: used",
 }
 
 #[test]
+fn state_lookups_are_compared_by_the_name_of_their_detour() {
+    let looks = |from: i64, command: &'static str| -> Vec<Ran> {
+        side(from, 9, 0)
+            .into_iter()
+            .map(|session| Ran {
+                commands: vec![command],
+                ..session
+            })
+            .collect()
+    };
+    let sessions = [
+        looks(0, "git fetch; git log; git status"),
+        looks(SPLIT, "git log -S name -- file"),
+    ]
+    .concat();
+    let asked = Asked {
+        friction: "detour:state-lookup".parse().unwrap(),
+        ..asked(periods(), None)
+    };
+    let found = compare(&sessions, &asked).unwrap();
+    assert_eq!(
+        (counts(&found.before), counts(&found.after)),
+        ((9, 9, 4), (0, 9, 0))
+    );
+    assert_eq!(found.change.verdict, Verdict::Gone);
+}
+
+#[test]
 fn none_of_three_after_is_too_few_sessions_to_say_and_never_gone() {
     let sessions = [side(0, 3, 1), side(SPLIT, 3, 0)].concat();
     let found = compare(&sessions, &asked(periods(), None)).unwrap();
