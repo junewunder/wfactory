@@ -1,5 +1,5 @@
 use std::fs::{File, Metadata};
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -52,17 +52,30 @@ impl KeptDigests {
         }
     }
 
+    #[cfg(test)]
+    pub fn nowhere() -> KeptDigests {
+        KeptDigests { dir: None }
+    }
+
     pub fn build_of(&self, path: &Path) -> Result<Build, BuildUnread> {
         let unread = |error: std::io::Error| BuildUnread {
             path: path.to_path_buf(),
             why: error.to_string(),
         };
-        let mut file = File::open(path).map_err(unread)?;
+        self.build_of_open(path, &File::open(path).map_err(unread)?)
+    }
+
+    pub fn build_of_open(&self, path: &Path, mut file: &File) -> Result<Build, BuildUnread> {
+        let unread = |error: std::io::Error| BuildUnread {
+            path: path.to_path_buf(),
+            why: error.to_string(),
+        };
         let exact = ExactFile::of(&file.metadata().map_err(unread)?);
         if let Some(build) = self.kept(&exact) {
             return Ok(build);
         }
         let begun = self.begin();
+        file.rewind().map_err(unread)?;
         let build = Build::read_whole(&mut file).map_err(unread)?;
         let after = ExactFile::of(&file.metadata().map_err(unread)?);
         let not_kept = begun
@@ -325,7 +338,7 @@ mod tests {
     fn a_digest_that_cannot_be_kept_is_still_worked_out() {
         let world = World::new();
         let image = world.image("one");
-        let nowhere = KeptDigests { dir: None };
+        let nowhere = KeptDigests::nowhere();
         let under_a_file = KeptDigests {
             dir: Some(image.join("builds")),
         };
