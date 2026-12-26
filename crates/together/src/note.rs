@@ -9,6 +9,7 @@ use wf::hook::{App, Event};
 use crate::calls::Calls;
 use crate::kept::{Folder, Locked, as_file_name};
 use crate::known::KnownFiles;
+use crate::look::STARTS;
 use crate::move_out::Move;
 use crate::path_text::{self, AnyPath};
 use crate::shared::Heard;
@@ -385,7 +386,8 @@ impl Notes {
         Move::forget_those_of(&locked, session)?;
         let had_notices = Heard::forget(&locked, session)?;
         let knew_files = locked.remove(&KnownFiles::file_of(session))?;
-        Ok(locked.remove(&session.file())? || had_notices || knew_files)
+        let knew_start = locked.remove(&session.file_in(STARTS))?;
+        Ok(locked.remove(&session.file())? || had_notices || knew_files || knew_start)
     }
 }
 
