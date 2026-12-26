@@ -127,7 +127,7 @@ impl Looker<'_> {
             log_bytes: noted.heads_before.log_bytes.unwrap_or_default(),
         });
         for other in watched.iter().skip(1) {
-            note_new_commits(locked, other, &calls.0)?;
+            note_new_commits(locked, other, &mut calls)?;
         }
         Looker {
             locked,
@@ -146,9 +146,38 @@ impl Looker<'_> {
     }
 
     fn look(self, calls: &mut Calls) -> anyhow::Result<()> {
-        let at = self.locked.time_files_get_now()?;
-        calls.give_up_the_dead(at)?;
+        calls.give_up_the_dead(self.locked.time_files_get_now()?)?;
         let new = NewCommits::since_the_last_look(self.locked, &self.tree, &calls.0)?;
+        let elsewhere = new.work_trees().into_iter();
+        for top in elsewhere.filter(|top| *top != self.tree.folder()) {
+            Looker::at_what_ran_in(self.locked, top, calls)?;
+        }
+        self.look_at_files(calls, Some(new))
+    }
+
+    pub fn at_what_ran_in(
+        locked: &Locked<'_>,
+        top: &Path,
+        calls: &mut Calls,
+    ) -> anyhow::Result<()> {
+        let tree = WorkTree::around(top).filter(|tree| tree.folder() == top);
+        let Some(tree) = tree.filter(|tree| {
+            let mut calls = calls.0.iter();
+            calls.any(|call| git::is_in(tree, &call.work_tree))
+        }) else {
+            return Ok(());
+        };
+        let known = git::baseline_of(locked, &tree)?;
+        Looker {
+            locked,
+            tree,
+            known,
+        }
+        .look_at_files(calls, None)
+    }
+
+    fn look_at_files(self, calls: &mut Calls, new: Option<NewCommits>) -> anyhow::Result<()> {
+        let at = self.locked.time_files_get_now()?;
         let heads = Heads::of(&self.tree)?;
         let status = git::status(&self.tree)?;
         let here: Vec<&NotedCall> = calls
@@ -157,7 +186,8 @@ impl Looker<'_> {
             .filter(|call| git::is_in(&self.tree, &call.work_tree))
             .collect();
         let made_here = self.made_during(&here, status.head.as_deref())?;
-        let asked: BTreeSet<&str> = made_here.ids().chain(new.ids()).collect();
+        let new_ids = new.iter().flat_map(NewCommits::ids);
+        let asked: BTreeSet<&str> = made_here.ids().chain(new_ids).collect();
         let read = CommitsRead::of(&self.tree, &asked)?;
         let committed = made_here.with_files(&self.tree, &read)?;
         let uncommitted_files = status.uncommitted.len();
@@ -269,7 +299,9 @@ impl Looker<'_> {
         for (session, found) in found {
             note::add_what_a_look_found(self.locked, &session, found)?;
         }
-        new.note(self.locked, &self.tree, &read, &calls.0)?;
+        if let Some(new) = new {
+            new.note(self.locked, &self.tree, &read)?;
+        }
         let baseline = Baseline {
             at,
             head: status.head,

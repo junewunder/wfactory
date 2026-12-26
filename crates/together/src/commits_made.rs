@@ -2,16 +2,18 @@ mod held;
 mod replaced;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use wf::first_look::WorkTree;
 
 use self::held::Holding;
 use self::replaced::replaced_in;
-use crate::calls::NotedCall;
+use crate::calls::{Calls, NotedCall};
+use crate::command::CommitsIn;
 use crate::git::{CommitsRead, kept_when_rewritten};
 use crate::kept::Locked;
 use crate::logs::{Act, Line, Logs, NewLine, Rebase, is_of_a_head, rebases_in, work_tree_of};
+use crate::look::Looker;
 use crate::note::{self, MadeCommit, Session, Whose, WorkOf};
 use crate::on_disk::NANOS_IN_A_SECOND;
 use crate::path_text::AnyPath;
@@ -22,7 +24,7 @@ const NOTES_AT_MOST_FILES: usize = 1_000;
 struct New {
     line: Line,
     work_tree: Option<PathBuf>,
-    may_be_from_before: bool,
+    could: Vec<NotedCall>,
 }
 
 pub struct NewCommits {
@@ -35,21 +37,49 @@ pub struct NewCommits {
 pub fn note_new_commits(
     locked: &Locked<'_>,
     tree: &WorkTree,
-    calls: &[NotedCall],
+    calls: &mut Calls,
 ) -> anyhow::Result<()> {
-    let new = NewCommits::since_the_last_look(locked, tree, calls)?;
+    let new = NewCommits::since_the_last_look(locked, tree, &calls.0)?;
+    for top in new.work_trees() {
+        Looker::at_what_ran_in(locked, top, calls)?;
+    }
     let read = CommitsRead::of(tree, &new.ids().collect())?;
-    new.note(locked, tree, &read, calls)
+    new.note(locked, tree, &read)
 }
 
 impl NotedCall {
-    fn may_have_committed(&self, repository: &str, new: &New) -> bool {
+    fn may_have_committed(&self, repository: &str, new: &NewLine) -> bool {
         let second = new.line.at.as_second();
         let of = |at: i64| at.div_euclid(NANOS_IN_A_SECOND);
         self.only_files.is_none()
             && self.repositories.iter().any(|known| known == repository)
             && self.ended.is_none_or(|ended| of(ended) >= second)
             && (!new.may_be_from_before || of(self.began) <= second)
+    }
+
+    fn was_in(&self, work_tree: Option<&Path>) -> bool {
+        work_tree.is_some_and(|top| {
+            let asks_there = |asked: &CommitsIn| match asked {
+                CommitsIn::Tree(tree) => Path::new(tree) == top,
+                CommitsIn::SomewhereNotKnown => false,
+            };
+            Path::new(&self.work_tree) == top || self.asks_for_commits_in.iter().any(asks_there)
+        })
+    }
+
+    fn asks_for_a_commit_in(&self, work_tree: Option<&Path>) -> bool {
+        self.asks_for_commits_in
+            .iter()
+            .any(|asked| match (asked, work_tree) {
+                (CommitsIn::Tree(tree), Some(top)) => Path::new(tree) == top,
+                (CommitsIn::SomewhereNotKnown, _) | (_, None) => true,
+            })
+    }
+
+    fn asks_only_elsewhere(&self, work_tree: Option<&Path>) -> bool {
+        !self.asks_for_commits_in.is_empty()
+            && !self.asks_for_a_commit_in(work_tree)
+            && !self.was_in(work_tree)
     }
 }
 
@@ -69,30 +99,38 @@ impl NewCommits {
         };
         let mut commits: Vec<New> = Vec::new();
         let mut rebased = BTreeSet::new();
-        for NewLine {
-            line,
-            log,
-            may_be_from_before,
-        } in &lines
-        {
-            let is_known = commits.iter().any(|known| known.line.to == line.to);
-            if is_known || !line.act.makes_a_commit() || line.from == line.to {
+        let mut met: BTreeSet<&str> = BTreeSet::new();
+        for new in &lines {
+            let NewLine { line, log, .. } = new;
+            if !line.act.makes_a_commit() || line.from == line.to || !met.insert(&line.to) {
                 continue;
             }
-            let new = New {
-                line: line.clone(),
-                work_tree: work_tree_of(log),
-                may_be_from_before: *may_be_from_before,
-            };
-            if calls
+            let mut could: Vec<&NotedCall> = calls
                 .iter()
-                .any(|call| call.may_have_committed(&repository, &new))
-            {
-                if line.act.replays() && is_of_a_head(log) {
-                    rebased.insert(log);
-                }
-                commits.push(new);
+                .filter(|call| call.may_have_committed(&repository, new))
+                .collect();
+            if could.is_empty() {
+                continue;
             }
+            let work_tree = work_tree_of(log);
+            let top = work_tree.as_deref();
+            if top.is_some_and(|top| locked.is_a_units_tree(top)) {
+                could.retain(|call| call.was_in(top));
+            }
+            if could.is_empty() {
+                continue;
+            }
+            if line.act.replays() && is_of_a_head(log) {
+                rebased.insert(log);
+            }
+            let could = could.into_iter();
+            commits.push(New {
+                line: line.clone(),
+                could: could
+                    .map(NotedCall::without_what_was_there_before)
+                    .collect(),
+                work_tree,
+            });
         }
         let mut rebases = Vec::new();
         for log in rebased {
@@ -104,6 +142,11 @@ impl NewCommits {
             commits,
             rebases,
         })
+    }
+
+    pub fn work_trees(&self) -> BTreeSet<&Path> {
+        let commits = self.commits.iter();
+        commits.filter_map(|new| new.work_tree.as_deref()).collect()
     }
 
     pub fn ids(&self) -> impl Iterator<Item = &str> {
@@ -120,10 +163,9 @@ impl NewCommits {
         locked: &Locked<'_>,
         tree: &WorkTree,
         read: &CommitsRead,
-        calls: &[NotedCall],
     ) -> anyhow::Result<()> {
         if !self.commits.is_empty() {
-            let found = self.found(locked, tree, read, calls)?;
+            let found = self.found(locked, tree, read)?;
             tracing::info!(
                 name: "together.commits_noted",
                 repository = self.repository,
@@ -147,7 +189,6 @@ impl NewCommits {
         locked: &Locked<'_>,
         tree: &WorkTree,
         read: &CommitsRead,
-        calls: &[NotedCall],
     ) -> anyhow::Result<BTreeMap<Session, Vec<MadeCommit>>> {
         let notes = note::all(locked)?;
         let mut noted: HashMap<&str, Vec<(&Session, &MadeCommit)>> = HashMap::new();
@@ -183,16 +224,12 @@ impl NewCommits {
             if noted.contains_key(line.to.as_str()) {
                 continue;
             }
-            let could: Vec<&NotedCall> = calls
-                .iter()
-                .filter(|call| call.may_have_committed(&self.repository, new))
-                .collect();
             let files: BTreeSet<&PathBuf> =
                 commit.files.iter().map(|listed| &listed.path).collect();
             let only_replays = line.act.replays();
             let holds = match &new.work_tree {
                 Some(work_tree) if !only_replays => {
-                    let sessions = could.iter().map(|call| &call.session).collect();
+                    let sessions = new.could.iter().map(|call| &call.session).collect();
                     holding.work_in(line, work_tree, &files, &sessions)?
                 }
                 _ => Vec::new(),
@@ -215,10 +252,14 @@ impl NewCommits {
                 },
                 only_replays,
                 holds,
+                its_call_was_in_that_tree: false,
             };
-            for (session, whose) in who_made(&could, &made.holds) {
+            let top = new.work_tree.as_deref();
+            for (session, whose) in new.makers(&made.holds) {
+                let mut its_calls = new.could.iter().filter(|call| call.session == session);
                 let its = MadeCommit {
                     whose,
+                    its_call_was_in_that_tree: its_calls.any(|call| call.was_in(top)),
                     ..made.clone()
                 };
                 found.entry(session).or_default().push(its);
@@ -228,29 +269,45 @@ impl NewCommits {
     }
 }
 
-fn who_made(could: &[&NotedCall], holds: &[WorkOf]) -> Vec<(Session, Whose)> {
-    let asks = |call: &NotedCall| call.asks_for_a_commit;
-    let ran = |work: &&WorkOf| could.iter().any(|call| call.session == work.session);
-    let whose_work = |surely: bool| -> BTreeSet<&Session> {
-        let work = holds.iter().filter(ran);
-        work.filter(|work| work.surely || !surely)
-            .map(|work| &work.session)
-            .collect()
-    };
-    let mut chosen = whose_work(true);
-    if chosen.is_empty() {
-        chosen = whose_work(false);
+impl New {
+    fn most_likely_calls(&self) -> Vec<&NotedCall> {
+        let top = self.work_tree.as_deref();
+        let that = |may: &dyn Fn(&NotedCall) -> bool| -> Vec<&NotedCall> {
+            self.could.iter().filter(|call| may(call)).collect()
+        };
+        let ask_for_it = that(&|call| call.asks_for_a_commit_in(top));
+        if !ask_for_it.is_empty() {
+            return ask_for_it;
+        }
+        let ask_for_no_other = that(&|call| !call.asks_only_elsewhere(top));
+        if !ask_for_no_other.is_empty() {
+            return ask_for_no_other;
+        }
+        self.could.iter().collect()
     }
-    if chosen.is_empty() {
-        return makers(could, asks);
+
+    fn makers(&self, holds: &[WorkOf]) -> Vec<(Session, Whose)> {
+        let asks = |call: &NotedCall| call.asks_for_a_commit_in(self.work_tree.as_deref());
+        let ran = |work: &&WorkOf| self.could.iter().any(|call| call.session == work.session);
+        let whose_work = |surely: bool| -> BTreeSet<&Session> {
+            let work = holds.iter().filter(ran);
+            work.filter(|work| work.surely || !surely)
+                .map(|work| &work.session)
+                .collect()
+        };
+        let likely = self.most_likely_calls();
+        let mut chosen = whose_work(true);
+        if chosen.is_empty() {
+            chosen = whose_work(false);
+        }
+        if chosen.is_empty() {
+            return makers(&likely, asks);
+        }
+        let likely: BTreeSet<&Session> = likely.into_iter().map(|call| &call.session).collect();
+        if chosen.is_disjoint(&likely) {
+            chosen.extend(likely);
+        }
+        let could: Vec<&NotedCall> = self.could.iter().collect();
+        makers_among(&could, &chosen, asks)
     }
-    let askers: BTreeSet<&Session> = could
-        .iter()
-        .filter(|call| asks(call))
-        .map(|call| &call.session)
-        .collect();
-    if chosen.is_disjoint(&askers) {
-        chosen.extend(askers);
-    }
-    makers_among(could, &chosen, asks)
 }

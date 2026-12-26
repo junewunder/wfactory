@@ -96,7 +96,10 @@ pub fn whose_commit(calls: &[&NotedCall], commit: &Commit) -> Vec<(Session, Whos
     could.whose()
 }
 
-pub fn makers(calls: &[&NotedCall], asks_for_it: fn(&NotedCall) -> bool) -> Vec<(Session, Whose)> {
+pub fn makers(
+    calls: &[&NotedCall],
+    asks_for_it: impl Fn(&NotedCall) -> bool,
+) -> Vec<(Session, Whose)> {
     let some_ask_for_it = calls.iter().any(|call| asks_for_it(call));
     let mut could = Could::default();
     for call in calls {
@@ -111,7 +114,7 @@ pub fn makers(calls: &[&NotedCall], asks_for_it: fn(&NotedCall) -> bool) -> Vec<
 pub fn makers_among(
     calls: &[&NotedCall],
     sessions: &BTreeSet<&Session>,
-    asks_for_it: fn(&NotedCall) -> bool,
+    asks_for_it: impl Fn(&NotedCall) -> bool,
 ) -> Vec<(Session, Whose)> {
     let mut could = Could::default();
     for call in calls {

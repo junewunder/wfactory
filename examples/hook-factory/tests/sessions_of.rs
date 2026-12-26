@@ -9,6 +9,7 @@ use test_services::command_in_world;
 
 const ONE: &str = "session-one";
 const TWO: &str = "session-two";
+const THREE: &str = "session-three";
 const GIT_THAT_COUNTS: &str =
     "#!/bin/sh\necho \"$*\" >> \"$GIT_CALLS\"\nexec \"$REAL_GIT\" \"$@\"\n";
 
@@ -106,8 +107,12 @@ impl World {
     }
 
     fn call(&self, session: &str, event: &str, command: &str) {
+        self.call_in("repo", session, event, command);
+    }
+
+    fn call_in(&self, folder: &str, session: &str, event: &str, command: &str) {
         let call = json!({"tool_name": "Bash", "tool_use_id": command, "tool_input": {"command": command}, "tool_response": {}});
-        self.hook(session, "repo", event, &call);
+        self.hook(session, folder, event, &call);
     }
 
     fn runs(&self, session: &str, script: &str) {
@@ -333,4 +338,136 @@ fn a_commit_made_by_hand_between_two_calls_is_not_the_next_calls() {
     world.runs(ONE, "git commit -qm own one");
     assert_eq!(world.of("HEAD~1")["known"], false);
     assert_eq!(world.makers("HEAD"), [ONE]);
+}
+
+#[test]
+fn a_commit_in_another_work_tree_is_not_that_of_a_call_that_commits_in_its_own() {
+    let world = World::new();
+    let ships = "sh ../ship.sh";
+    let commits = "git commit -qm b two";
+    sh(&world.at("repo"), "echo b >> two");
+    world.call_in("other", ONE, "PreToolUse", ships);
+    world.call(TWO, "PreToolUse", commits);
+    sh(
+        &world.at("other"),
+        "echo a >> one; git commit -qam shipped; echo a > new; git add new; git commit -qm more",
+    );
+    sh(&world.at("repo"), commits);
+    world.call(TWO, "PostToolUse", commits);
+    for shipped in ["side", "side~1"] {
+        assert_eq!(world.makers(shipped), [ONE], "{shipped}");
+    }
+    world.call_in("other", ONE, "PostToolUse", ships);
+    for (commit, by) in [("side", ONE), ("side~1", ONE), ("main", TWO)] {
+        assert_eq!(world.makers(commit), [by], "{commit}");
+    }
+    assert_eq!(world.of("main")["made_by"][0]["perhaps"], false);
+}
+
+#[test]
+fn a_script_that_commits_in_another_work_tree_is_named_beside_a_call_that_runs_there() {
+    let world = World::new();
+    let ships = "sh ship.sh";
+    world.call_in("other", ONE, "PreToolUse", "make");
+    world.call(TWO, "PreToolUse", ships);
+    sh(
+        &world.at("repo"),
+        "git -C ../other commit -q --allow-empty -m shipped",
+    );
+    world.call(TWO, "PostToolUse", ships);
+    assert_eq!(world.makers("side"), [ONE, TWO]);
+
+    let commits = "git -C ../other commit -q --allow-empty -m asked";
+    world.runs(TWO, commits);
+    assert_eq!(world.makers("side"), [TWO]);
+}
+
+#[test]
+fn a_call_that_begins_before_the_committing_one_ended_does_not_hide_whose_work_the_commit_holds() {
+    let world = World::new();
+    let commits = "git commit -qam swept";
+    world.call(ONE, "PreToolUse", "make");
+    sh(&world.at("repo"), "echo one >> one");
+    a_second_later();
+    world.call(TWO, "PreToolUse", commits);
+    sh(&world.at("repo"), commits);
+    world.call(THREE, "PreToolUse", "make");
+    world.call(THREE, "PostToolUse", "make");
+    world.call(TWO, "PostToolUse", commits);
+    world.call(ONE, "PostToolUse", "make");
+    let of = world.of("HEAD");
+    assert_eq!(ids(&of["made_by"]), [ONE, TWO], "{of:#}");
+    let holds = &of["holds_changes_of"][0];
+    assert_eq!(holds["id"], ONE, "{of:#}");
+    assert_eq!(holds["files"], json!(["one"]), "{of:#}");
+}
+
+#[test]
+fn a_script_that_edits_and_commits_is_named_though_another_call_asks_for_a_commit_and_a_third_begins()
+ {
+    let world = World::new();
+    world.call(ONE, "PreToolUse", "sh ship.sh");
+    sh(&world.at("repo"), "echo a >> one");
+    a_second_later();
+    world.call(TWO, "PreToolUse", "git commit -qm b");
+    sh(&world.at("repo"), "git commit -qam shipped");
+    world.call(THREE, "PreToolUse", "make");
+    world.call(TWO, "PostToolUse", "git commit -qm b");
+    world.call(ONE, "PostToolUse", "sh ship.sh");
+    assert_eq!(world.makers("HEAD"), [ONE, TWO]);
+}
+
+#[test]
+fn a_units_commit_is_the_units_and_not_that_of_a_session_whose_call_ran_elsewhere() {
+    let world = World::new();
+    let sql = rusqlite::Connection::open(world.at("state/state.db")).unwrap();
+    sql.execute_batch("INSERT INTO unit (id, title, state, attempt, created_at) VALUES (1, 'Fold', 'queued', 1, 0), (2, 'Bind', 'queued', 1, 0)")
+        .unwrap();
+    let handed_in = |unit: i64, tree: &str| {
+        let made = format!(
+            "cd {tree}; echo x > made; git add .; git commit -qm by-unit-{unit}; git rev-parse HEAD HEAD~1"
+        );
+        let made = sh(&world.at("repo"), &made);
+        let (commit, base) = made.split_once('\n').unwrap();
+        sql.execute(
+            "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks) VALUES (?1, 1, ?2, ?3, 0, '{}', '[]')",
+            rusqlite::params![unit, commit, base],
+        )
+        .unwrap();
+        commit.to_owned()
+    };
+    sh(
+        &world.at("repo"),
+        "git worktree add -q -b unit-1 ../state/work/unit-1-a1; git worktree add -q -b unit-2 ../state/work/unit-2-a1",
+    );
+    let commits = "git commit -q --allow-empty -m own";
+    world.call(ONE, "PreToolUse", "make");
+    world.call(TWO, "PreToolUse", commits);
+    let stays = handed_in(1, "../state/work/unit-1-a1");
+    let goes = handed_in(2, "../state/work/unit-2-a1");
+    sh(
+        &world.at("repo"),
+        "git worktree remove ../state/work/unit-2-a1",
+    );
+    sh(&world.at("repo"), commits);
+    world.call(TWO, "PostToolUse", commits);
+    world.call(ONE, "PostToolUse", "make");
+    for (commit, unit) in [(&stays, 1), (&goes, 2)] {
+        let of = world.of(commit);
+        assert_eq!(of["units"][0]["id"], unit, "{of:#}");
+        for nobodys in ["made_by", "wrote_a_file_as_it_holds_it", "rebased_by"] {
+            assert_eq!(of[nobodys], json!([]), "{of:#}");
+        }
+    }
+    sh(&world.at("repo"), "git switch -q --detach unit-2");
+    let told = world.told("repo");
+    assert!(told.ends_with("\n  By unit 2 \"Bind\"\n"), "{told}");
+    assert_eq!(world.makers("main"), [TWO]);
+
+    let there = "git commit -q --allow-empty -m by-hand";
+    let tree = "state/work/unit-1-a1";
+    world.call_in(tree, ONE, "PreToolUse", there);
+    sh(&world.at(tree), there);
+    world.call_in(tree, ONE, "PostToolUse", there);
+    assert_eq!(world.makers("unit-1"), [ONE]);
 }

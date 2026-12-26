@@ -120,6 +120,8 @@ pub struct MadeCommit {
     pub only_replays: bool,
     #[serde(default)]
     pub holds: Vec<WorkOf>,
+    #[serde(default)]
+    pub its_call_was_in_that_tree: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
