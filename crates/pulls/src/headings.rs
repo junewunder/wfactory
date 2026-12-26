@@ -1,9 +1,10 @@
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::LazyLock;
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use regex::Regex;
+use regex::{Captures, Regex};
 
 const SENTINEL: &str = "<!-- the text before this is closed -->";
 
@@ -88,6 +89,40 @@ pub fn without_comments(text: &str) -> Cow<'_, str> {
         Some(comment) => comment.replace_all(text, ""),
         None => Cow::Borrowed(text),
     }
+}
+
+pub fn comments(text: &str) -> impl Iterator<Item = &str> {
+    COMMENT
+        .iter()
+        .flat_map(|comment| comment.find_iter(text))
+        .map(|found| found.as_str())
+}
+
+pub fn without_the_comments_of<'t>(text: &'t str, template: &str) -> Cow<'t, str> {
+    let words = |comment: &str| comment.split_whitespace().collect::<Vec<_>>().join(" ");
+    let hints: BTreeSet<String> = comments(template).map(words).collect();
+    match COMMENT.as_ref() {
+        Some(comment) => comment.replace_all(text, |found: &Captures<'_>| {
+            let whole = &found[0];
+            match hints.contains(&words(whole)) {
+                true => String::new(),
+                false => whole.to_owned(),
+            }
+        }),
+        None => Cow::Borrowed(text),
+    }
+}
+
+pub fn before_the_first_heading(text: &str) -> &str {
+    let options = Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    let starts = match Parser::new_ext(text, options).into_offset_iter().next() {
+        Some((Event::Start(Tag::MetadataBlock(_)), at)) => at.end,
+        _ => 0,
+    };
+    let ends = headings(text)
+        .first()
+        .map_or(text.len(), |first| first.at.start);
+    text.get(starts..ends).unwrap_or_default()
 }
 
 pub fn swallows_what_follows(text: &str) -> bool {

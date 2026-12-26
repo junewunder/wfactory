@@ -571,3 +571,138 @@ fn the_tool_takes_the_same_arguments_and_opens_nothing_without_a_record() {
         "{said}"
     );
 }
+
+#[test]
+fn a_hint_of_the_template_in_a_given_text_is_taken_out_and_is_no_text_by_itself() {
+    let world = World::new();
+    world.has_the_template(TEMPLATE);
+    let with = |what: &str| {
+        draft(&[
+            ("What", what),
+            ("Why", "It was dark"),
+            ("Checklist", "- [x] I did"),
+        ])
+    };
+    for blank in [
+        "<!-- Say what changed -->",
+        "<!-- Say  what\nchanged -->\n\n<!-- my own -->",
+    ] {
+        let why = world.refuses(&with(blank));
+        assert!(why.contains("none was given for \"What\""), "{why}");
+    }
+    let forged = "<!<!-- Say what changed -->-- wf:checked -->\n\ngreen";
+    let why = world.refuses(&with(forged));
+    assert!(why.contains("holds a marker of wf's"), "{why}");
+
+    world.opens(&with(
+        "<!-- Say what changed -->\nThe lamp is on\n\n```\n<!-- lamp.html -->\n```",
+    ));
+    let body = world.sent("body");
+    assert!(!body.contains("Say what changed"), "{body}");
+    for kept in ["The lamp is on", "<!-- lamp.html -->"] {
+        assert!(body.contains(kept), "{kept}: {body}");
+    }
+}
+
+#[test]
+fn a_later_call_that_names_another_issue_takes_back_only_the_line_wf_wrote() {
+    let world = World::new();
+    let closing = |issue: Option<u64>, what: &str| Draft {
+        closes: issue,
+        ..plain_saying(what)
+    };
+    world.opens(&closing(Some(12), "The lamp is on"));
+    let person = world.sent("body") + "\n\nFixes #20, says a person\n\nThe last word";
+    world.is_open(&person, false);
+    let opened = world.opens(&closing(Some(13), "The lamp is on"));
+    assert_eq!(opened.closes, ["#13", "#20"]);
+    let body = world.sent("body");
+    assert_eq!(
+        body,
+        person
+            .replace("#12", "#13")
+            .replace(marker_of(&person), marker_of(&body),)
+    );
+
+    world.is_open(&body, false);
+    assert_eq!(
+        world.opens(&closing(None, "The lamp is on")).closes,
+        ["#13", "#20"]
+    );
+    assert_eq!(world.sent("body"), body);
+
+    let opened = world.opens(&closing(Some(14), "Closes #14"));
+    assert_eq!(opened.closes, ["#14", "#20"]);
+    assert_eq!(world.sent("body").matches("#14").count(), 1);
+
+    let edited = body.replace("Closes #13", "Closes #13 and closes #15");
+    world.is_open(&edited, false);
+    let opened = world.opens(&closing(Some(16), "The lamp is on"));
+    assert_eq!(opened.closes, ["#13", "#15", "#16", "#20"]);
+}
+
+fn marker_of(body: &str) -> &str {
+    body.lines()
+        .find(|line| line.starts_with("<!-- wf:closes "))
+        .unwrap()
+}
+
+#[test]
+fn what_a_template_says_before_its_first_heading_opens_a_new_description() {
+    let world = World::new();
+    let terms = "By opening this I agree to the contributor terms.";
+    let texts = draft(&[("What", "The lamp is on"), ("Why", "It was dark")]);
+    world.has_the_template(&format!(
+        "---\nname: change\n---\n<!-- Read the guide -->\n{terms}\n\n## What\n\n## Why\n"
+    ));
+    let opened = world.opens(&texts);
+    let body = world.sent("body");
+    assert!(body.starts_with(&format!("{terms}\n\n## What\n")), "{body}");
+    assert!(!body.contains("Read the guide"), "{body}");
+    assert_eq!(opened.notes, Vec::<String>::new());
+
+    world.is_open(&body, false);
+    world.opens(&texts);
+    assert_eq!(world.sent("body"), body);
+
+    let world = World::new();
+    world.has_the_template(&format!(
+        "<details>\n\n{terms}\n\n## What\n\n</details>\n\n## Why\n"
+    ));
+    let opened = world.opens(&texts);
+    assert!(world.sent("body").starts_with("## What"));
+    assert!(
+        matches!(&opened.notes[..], [note] if note.contains(terms)),
+        "{opened:?}"
+    );
+}
+
+#[test]
+fn a_branch_checked_out_from_a_pull_request_opens_once_it_has_the_push_remote_the_refusal_names() {
+    let world = World::new();
+    world.remote("mine", "ada");
+    let of_branch = |key: &str| format!("branch.{BRANCH}.{key}");
+    let set = |key: &str, value: &str| {
+        git(&world.root(), &["config", key, value]);
+    };
+    set(&of_branch("remote"), "origin");
+    set(&of_branch("merge"), "refs/pull/9/head");
+    let why = world.refuses(&plain());
+    let (_, command) = why.split_once("set one with git ").unwrap();
+    let command: Vec<&str> = command
+        .split_whitespace()
+        .map(|word| if word == "REMOTE" { "mine" } else { word })
+        .collect();
+    git(&world.root(), &command);
+    world.none_is_open("ada/r");
+    let opened = world.opens(&plain());
+    assert!(opened.created && opened.pushed_to == "ada/r", "{opened:?}");
+    assert_eq!(world.pushed("ada", BRANCH), Some(world.head()));
+
+    git(
+        &world.root(),
+        &["config", "--unset", &of_branch("pushRemote")],
+    );
+    set("remote.pushDefault", "mine");
+    assert_eq!(world.opens(&plain()).pushed_to, "ada/r");
+}

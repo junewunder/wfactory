@@ -99,6 +99,18 @@ fn checked_out_by_number(root: &Path, branch: &str) -> anyhow::Result<Option<u64
     }))
 }
 
+fn names_a_push_remote(root: &Path, branch: &str) -> anyhow::Result<bool> {
+    for key in [
+        format!("branch.{branch}.pushRemote"),
+        String::from("remote.pushDefault"),
+    ] {
+        if git(root, &["config", "--get", &key])?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 struct OfHead {
     numbers: Vec<u64>,
     repository: String,
@@ -208,7 +220,9 @@ impl PushedHead {
         let local = branch_here(root)?.context(
             "HEAD is on no branch here, and a pull request comes from a branch: make one with git switch -c NAME",
         )?;
-        if let Some(number) = checked_out_by_number(root, &local)? {
+        if let Some(number) = checked_out_by_number(root, &local)?
+            && !names_a_push_remote(root, &local)?
+        {
             bail!(
                 "the branch {local} was checked out from pull request {number}, and git has no place to push it to: set one with git config branch.{local}.pushRemote REMOTE"
             );

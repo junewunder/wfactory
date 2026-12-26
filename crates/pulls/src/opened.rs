@@ -7,7 +7,10 @@ use wf::{Checkout, VerifiedHere};
 
 use crate::body::{Merged, Part, holds_a_mark, merged, outside_the_checked_part};
 use crate::branch::{CommitHere, PushedHead, commit_here, not_committed};
-use crate::headings::{headings, is_named, prose, swallows_what_follows, without_comments};
+use crate::headings::{
+    before_the_first_heading, headings, is_named, prose, swallows_what_follows, without_comments,
+    without_the_comments_of,
+};
 use crate::machine_paths::MachinePaths;
 use crate::reading::{Described, described};
 use crate::rules::files::{Template, text_of};
@@ -84,9 +87,26 @@ impl Opened {
 }
 
 struct Form {
+    opening: String,
     parts: Vec<Part>,
     source: String,
     notes: Vec<String>,
+}
+
+impl Form {
+    fn opens_a_new_description(&mut self) -> String {
+        if self.opening.is_empty() {
+            return String::new();
+        }
+        if holds_a_mark(&self.opening) || swallows_what_follows(&self.opening) {
+            self.notes.push(format!(
+                "the template's text before its first heading is not in the description, since it leaves a block open or holds a marker of wf's, which would hide what follows it: {}",
+                one_line(&self.opening)
+            ));
+            return String::new();
+        }
+        std::mem::take(&mut self.opening)
+    }
 }
 
 fn plain_form() -> Form {
@@ -97,6 +117,7 @@ fn plain_form() -> Form {
         text: None,
     };
     Form {
+        opening: String::new(),
         parts: PLAIN_SECTIONS.into_iter().map(part).collect(),
         source: String::from("this repository has no template, so its description has three"),
         notes: Vec::new(),
@@ -176,7 +197,7 @@ fn form(checkout: &Checkout<'_>, rules: &Rules, draft: &Draft) -> anyhow::Result
         }
     };
     let Some(template) = chosen(templates, draft.template.as_deref())? else {
-        return filled(plain_form(), draft, &[]);
+        return filled(plain_form(), draft, &[], "");
     };
     let text = text_of(checkout.gh, checkout.root, template, &rules.repository)?;
     let text = text.replace("\r\n", "\n");
@@ -189,34 +210,45 @@ fn form(checkout: &Checkout<'_>, rules: &Rules, draft: &Draft) -> anyhow::Result
         form.notes.push(format!(
             "the template {path} has no heading, so the description has three plain sections and none of the template's text"
         ));
-        return filled(form, draft, &[]);
+        return filled(form, draft, &[], &text);
     }
+    let opening = without_comments(before_the_first_heading(&text));
     let form = Form {
+        opening: opening.trim().to_owned(),
         parts: wanted.iter().map(|one| one.part.clone()).collect(),
         source: format!("the template {path} has"),
         notes: Vec::new(),
     };
-    filled(form, draft, &wanted)
+    filled(form, draft, &wanted, &text)
 }
 
-fn filled(mut form: Form, draft: &Draft, wanted: &[Wanted]) -> anyhow::Result<Form> {
+fn filled(
+    mut form: Form,
+    draft: &Draft,
+    wanted: &[Wanted],
+    template: &str,
+) -> anyhow::Result<Form> {
     let mut left: Vec<&Section> = draft.sections.iter().collect();
     let mut missing = Vec::new();
     for (at, part) in form.parts.iter_mut().enumerate() {
         let given = left
             .iter()
             .position(|section| is_named(&part.heading, &section.heading))
-            .map(|at| left.remove(at))
-            .filter(|section| !section.text.trim().is_empty());
+            .map(|at| without_the_comments_of(&left.remove(at).text, template).into_owned())
+            .filter(|text| !without_comments(text).trim().is_empty());
         let of_template = wanted.get(at);
-        if let Some(section) = given {
-            if part.own.contains(TO_TICK) && !section.text.contains("- [") {
+        if let Some(text) = given {
+            if part.own.contains(TO_TICK) && !text.contains("- [") {
                 form.notes.push(format!(
                     "the template has boxes to tick under \"{}\", and your text for it has none",
                     one_line(&part.heading)
                 ));
             }
-            part.text = Some(section.text.trim().to_owned());
+            refuse_what_wf_alone_may_write(
+                &format!("the text for \"{}\"", one_line(&part.heading)),
+                &text,
+            )?;
+            part.text = Some(text.trim().to_owned());
         } else if !of_template.is_some_and(|one| one.only_holds_others) {
             let hint = of_template.map_or("", |one| &one.hint);
             missing.push(match hint {
@@ -251,6 +283,18 @@ fn filled(mut form: Form, draft: &Draft, wanted: &[Wanted]) -> anyhow::Result<Fo
     Ok(form)
 }
 
+fn refuse_what_wf_alone_may_write(place: &str, text: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !holds_a_mark(text),
+        "{place} holds a marker of wf's, <!-- wf:…, and only wf writes those: take it out"
+    );
+    anyhow::ensure!(
+        !swallows_what_follows(text),
+        "{place} leaves a comment, a code block or another block open, which would hide what follows it: close it"
+    );
+    Ok(())
+}
+
 fn refuse_what_may_not_be_sent(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<()> {
     let title = draft.title.trim();
     anyhow::ensure!(
@@ -273,14 +317,7 @@ fn refuse_what_may_not_be_sent(checkout: &Checkout<'_>, draft: &Draft) -> anyhow
                 "line {line} of {place} names a path of this machine, {path}: write it from the top of the repository, or with ~ for the home folder"
             );
         }
-        anyhow::ensure!(
-            !holds_a_mark(text),
-            "{place} holds a marker of wf's, <!-- wf:…, and only wf writes those: take it out"
-        );
-        anyhow::ensure!(
-            !swallows_what_follows(text),
-            "{place} leaves a comment, a code block or another block open, which would hide what follows it: close it"
-        );
+        refuse_what_wf_alone_may_write(&place, text)?;
     }
     Ok(())
 }
@@ -386,16 +423,21 @@ pub fn open(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<Opened> {
             head.repository
         );
     }
-    let form = form(checkout, &rules, draft)?;
+    let mut form = form(checkout, &rules, draft)?;
     let here = commit_here(root)?;
     let verified = verified_on(checkout, &here)?;
     let existing = already.as_ref().map_or("", |open| open.body.as_str());
     let block = checked_block(&verified, &here.commit);
-    let mut merged = merged(existing, &form.parts, &block)?;
-    if let Some(issue) = draft.closes
-        && !closed_by(&merged.body, &rules.repository).contains(&format!("#{issue}"))
-    {
-        merged.put_before_the_checked_part(&format!("Closes #{issue}"))?;
+    let starts_from = match existing.trim() {
+        "" => form.opens_a_new_description(),
+        _ => existing.to_owned(),
+    };
+    let mut merged = merged(&starts_from, &form.parts, &block)?;
+    if let Some(issue) = draft.closes {
+        let named = format!("#{issue}");
+        merged.close_with(&format!("Closes {named}"), |body| {
+            closed_by(body, &rules.repository).contains(&named)
+        })?;
     }
     let closes = closed_by(&merged.body, &rules.repository);
     let mut notes = notes(form, &merged, &rules, title, &closes);

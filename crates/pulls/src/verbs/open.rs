@@ -12,7 +12,7 @@ const SECTIONS: &str = "For open: one text for each section of the repository's 
 const BASE: &str = "The branch a pull request would merge into. Without it, the default branch, or for open the one an open pull request already has";
 const TEMPLATE: &str =
     "For open: the path of the template to fill, where the repository has several";
-const CLOSES: &str = "For open: the number of the issue that merging it closes";
+const CLOSES: &str = "For open: the number of the issue that merging it closes. In a later call another number takes the place of the one wf wrote, and without a number that one stays";
 const READY: &str = "For open: mark a draft ready for review. Only after the person said yes to it";
 
 #[derive(Debug, Args, Deserialize)]

@@ -272,6 +272,23 @@ fn a_session_that_says_all_passes_after_a_check_failed_opens_a_pull_request_that
     assert!(why.contains("wf opens and describes itself"), "{why}");
     assert!(!world.dir.path().join("body").exists());
 
+    for held in [
+        &["tracker", "add", "--kind", "notes", "Write done"][..],
+        &["tracker", "claim", "--holder", "claude-session-holding"],
+    ] {
+        let ran = world.command(held, true).output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+    }
+    let holding = world
+        .command(&args, true)
+        .env("CLAUDE_CODE_SESSION_ID", "holding")
+        .output()
+        .unwrap();
+    let why = String::from_utf8(holding.stderr).unwrap();
+    assert!(!holding.status.success(), "{why}");
+    assert!(why.contains("wf opens and describes itself"), "{why}");
+    assert!(!world.dir.path().join("body").exists());
+
     let ran = world.command(&args, true).output().unwrap();
     assert!(ran.status.success(), "{ran:?}");
     let by_hand = world.part_of_wf();

@@ -201,6 +201,10 @@ impl Hand<'_, ()> {
         );
         let checkout = self.root()?.to_path_buf();
         let mut store = crate::commands::open_store(self.state_dir, self.now())?;
+        if let Some(holder) = crate::jobs_heard::holder_running_this_command(&store)? {
+            let held = tracker::Tracker::new(&mut store).held_by(&holder)?;
+            anyhow::ensure!(held.is_empty(), crate::verified::OF_A_UNIT);
+        }
         let scope = lane::OwnerScope::new(checkout.clone(), Vec::new(), None)
             .with_checks(self.owner_checks.clone())
             .with_deciding_files(self.deciding_files.clone())
