@@ -1,3 +1,4 @@
+mod around;
 mod checkout;
 mod history;
 mod parts;
@@ -7,8 +8,10 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+pub use self::around::{Around, OnNeitherSide, Side};
 pub(crate) use self::checkout::Checkout;
-pub(crate) use self::history::{Change, Changed, History, State};
+pub use self::history::Change;
+pub(crate) use self::history::{Changed, History, State};
 pub use self::parts::{
     Brings, Brought, Holds, INSTRUCTION_FILES, Kind, Part, Parts, files_in_no_part,
     globs_of_no_file,
@@ -55,7 +58,7 @@ pub struct Harness {
     pub unknown: Option<Unknown>,
 }
 
-pub(crate) fn short(commit: &str) -> &str {
+pub fn short(commit: &str) -> &str {
     commit.get(..SHORT_COMMIT).unwrap_or(commit)
 }
 

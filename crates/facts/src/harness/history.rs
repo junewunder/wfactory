@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 use serde::Serialize;
 
+use super::around::Met;
 use super::checkout::{Checkout, Line};
 use super::parts::Kind;
 use super::pieces::{Fingerprint, Pieces};
@@ -48,7 +49,7 @@ pub struct History {
     pub unchanged: Vec<String>,
 }
 
-fn states_of(name: &str, line: &Line) -> (Option<Kind>, Vec<State>) {
+pub(super) fn states_of(name: &str, line: &Line) -> (Option<Kind>, Vec<State>) {
     let mut states = Vec::new();
     let mut before = line.starts_with.get(name);
     let mut kind = before.map(|piece| piece.kind);
@@ -86,23 +87,17 @@ fn states_of(name: &str, line: &Line) -> (Option<Kind>, Vec<State>) {
 
 fn count(mut changed: Changed, met: &[&Harness]) -> Changed {
     for harness in met {
-        let Some(pieces) = &harness.pieces else {
-            continue;
-        };
-        let known = match pieces.get(&changed.piece) {
-            None if harness.may_have_had_untracked(&changed.piece) => {
+        let known = match harness.met(&changed.piece) {
+            Met::Nothing(_) => continue,
+            Met::MayHaveIt => {
                 changed.sessions_unknown += 1;
                 continue;
             }
-            None => {
+            Met::Without => {
                 changed.sessions_without_it += 1;
                 None
             }
-            Some(None) => {
-                changed.sessions_unknown += 1;
-                continue;
-            }
-            Some(Some(known)) => Some(known),
+            Met::Under(known) => Some(known),
         };
         let mut is_listed = false;
         for state in &mut changed.states {
@@ -118,6 +113,15 @@ fn count(mut changed: Changed, met: &[&Harness]) -> Changed {
     changed
 }
 
+pub(super) fn names_in(line: &Line) -> BTreeSet<String> {
+    let later = line.states.iter().map(|(_, pieces)| pieces);
+    std::iter::once(&line.starts_with)
+        .chain(later)
+        .flat_map(Pieces::keys)
+        .cloned()
+        .collect()
+}
+
 impl History {
     pub(crate) fn of(
         checkout: &Checkout,
@@ -126,11 +130,6 @@ impl History {
         met: &[&Harness],
     ) -> anyhow::Result<History> {
         let line = checkout.line(tip, since)?;
-        let names = |pieces: &Pieces| pieces.keys().cloned().collect::<Vec<_>>();
-        let every: BTreeSet<String> = names(&line.starts_with)
-            .into_iter()
-            .chain(line.states.iter().flat_map(|(_, pieces)| names(pieces)))
-            .collect();
         let mut with_no_known_harness = BTreeMap::new();
         for why in met.iter().filter_map(|harness| harness.unknown) {
             *with_no_known_harness.entry(why).or_default() += 1;
@@ -145,7 +144,7 @@ impl History {
             changed: Vec::new(),
             unchanged: Vec::new(),
         };
-        for piece in every {
+        for piece in names_in(&line) {
             let (kind, states) = states_of(&piece, &line);
             match kind {
                 Some(kind) if states.iter().any(|state| state.at.is_some()) => {

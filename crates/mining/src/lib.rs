@@ -2,6 +2,7 @@
 
 mod added_lines;
 mod assignment;
+mod before_after;
 mod call_failures;
 mod calls;
 mod change;
@@ -53,6 +54,7 @@ mod waited;
 
 pub use crate::added_lines::{ADDED_LINES_FORMAT, AddedLine, added_lines};
 pub use crate::assignment::AssignmentFiles;
+pub use crate::before_after::before_after;
 pub use crate::call_failures::WorkedNext;
 pub use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
 pub use crate::change::{Change, HadIt, Verdict};

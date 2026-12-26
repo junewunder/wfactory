@@ -470,6 +470,13 @@ impl Log {
         self.lanes.contains_key(session)
     }
 
+    pub(crate) fn session_of_job(&self, job: i64) -> Option<&str> {
+        self.lanes
+            .iter()
+            .find(|(_, runs)| runs.contains_key(&job))
+            .map(|(session, _)| session.as_str())
+    }
+
     pub(crate) fn whose(&self, session: &str) -> Of {
         match self.lanes.get(session) {
             None => Of::SomeoneOpened,

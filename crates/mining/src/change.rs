@@ -107,7 +107,7 @@ fn chance_of_so_few(before: HadIt, after: HadIt) -> f64 {
     so_few / any
 }
 
-fn percent(share: f64) -> String {
+pub(crate) fn percent(share: f64) -> String {
     let percent = share * 100.0;
     if percent <= 0.0 {
         String::from("0%")

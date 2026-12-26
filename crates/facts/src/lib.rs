@@ -22,6 +22,7 @@ mod sessions;
 mod tip;
 mod view;
 mod views;
+mod worked;
 
 pub use crate::check::{Checks, InShell, NamedChecks, Outcome};
 pub use crate::event::{Event, What};
@@ -46,3 +47,4 @@ pub use crate::search::{SEARCH_INDEX, find_tool};
 pub use crate::sessions::{Listed, OpenedTranscripts, Sessions, TranscriptsRead};
 pub use crate::view::{View, register, register_with};
 pub use crate::views::{folders, since, since_arg, transcripts_arg};
+pub use crate::worked::Worked;

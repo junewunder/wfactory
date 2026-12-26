@@ -353,6 +353,12 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         writer: Writer::PrivateCodeIn("crates/guides/src/given.rs"),
         reader: FACTS,
     },
+    ReadEvent {
+        name: "harness_change.looked_at",
+        fields: &["piece", "commit", "measure"],
+        writer: Writer::PrivateCodeIn("crates/mining/src/before_after.rs"),
+        reader: "looked_at_before in crates/mining/src/before_after.rs, which counts the measures looked at for one change",
+    },
     told_by_the_idle_log("lane.nothing_to_take"),
     told_by_the_idle_log("lane.idle_ended"),
     told_by_the_idle_log("lane.waiting"),
