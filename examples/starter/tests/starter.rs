@@ -63,6 +63,25 @@ impl World {
         said(&output)
     }
 
+    fn hook(&self, session: &str, event: &str, fields: &Value) -> Output {
+        let mut input = json!({"session_id": session, "cwd": self.repo, "hook_event_name": event});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let mut hook = self
+            .command(&["hook", "claude-code"])
+            .env_remove("CLAUDE_PID")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = hook.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        hook.wait_with_output().unwrap()
+    }
+
     fn owners_session(&self) -> OwnersSession {
         self.owners_session_on(None)
     }
@@ -299,25 +318,58 @@ fn the_job_runs_in_the_checkout() {
 }
 
 #[test]
+fn the_everyday_pack_refuses_to_stash_what_another_open_session_changed() {
+    let world = World::new();
+    let theirs = world.repo.join("theirs");
+    std::fs::write(&theirs, "first\n").unwrap();
+    world.git(&["add", "."]);
+    world.git(&[
+        "-c",
+        "user.name=Synthetic",
+        "-c",
+        "user.email=synthetic@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "Add a file",
+    ]);
+    for session in ["synthetic-session", "another-session"] {
+        world.hook(session, "SessionStart", &json!({"source": "startup"}));
+    }
+    let edits = |response: Option<Value>| {
+        let mut call = json!({"tool_name": "Bash", "tool_use_id": "edit", "tool_input": {"command": "make it so"}});
+        if let Some(response) = response {
+            call["tool_response"] = response;
+        }
+        call
+    };
+    world.hook("another-session", "PreToolUse", &edits(None));
+    std::fs::write(&theirs, "second\n").unwrap();
+    world.hook("another-session", "PostToolUse", &edits(Some(json!({}))));
+    let output = world.hook(
+        "synthetic-session",
+        "PreToolUse",
+        &json!({"tool_name": "Bash", "tool_use_id": "stash", "tool_input": {"command": "git stash"}}),
+    );
+    let said: Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+    let said = &said["hookSpecificOutput"];
+    assert_eq!(said["permissionDecision"], "deny", "{said}");
+    let why = said["permissionDecisionReason"].as_str().unwrap();
+    assert!(why.contains("theirs of session another-session"), "{why}");
+}
+
+#[test]
 fn the_everyday_pack_refuses_a_kill_that_would_hit_the_sessions_own_shell() {
     let world = World::new();
-    let call = json!({
-        "session_id": "synthetic-session",
-        "cwd": world.repo,
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "tool_input": {"command": "pkill -f synthetic-server-of-the-starter"},
-    });
-    let mut hook = world
-        .command(&["hook", "claude-code"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = hook.stdin.take().unwrap();
-    stdin.write_all(call.to_string().as_bytes()).unwrap();
-    drop(stdin);
-    let output = hook.wait_with_output().unwrap();
+    let output = world.hook(
+        "synthetic-session",
+        "PreToolUse",
+        &json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": "pkill -f synthetic-server-of-the-starter"},
+        }),
+    );
     let said: Value =
         serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
     let said = &said["hookSpecificOutput"];

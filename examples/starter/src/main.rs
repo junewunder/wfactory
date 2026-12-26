@@ -40,7 +40,7 @@ fn main() -> ExitCode {
             before_tool: LONGEST_LOOK_OF_A_GUARD,
             ..Limits::default()
         });
-    kept::register(factory).main(wf::revision!())
+    kept::register(together::register(factory)).main(wf::revision!())
 }
 
 fn where_work_stands(checkout: &Checkout<'_>, _: &Value) -> Result<String, String> {

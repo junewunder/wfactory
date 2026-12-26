@@ -226,14 +226,15 @@ fn the_manifest_has_the_edition_and_dependencies_the_starter_is_compiled_with() 
 }
 
 #[test]
-fn wf_and_its_guards_come_from_the_url_and_revision_given_and_no_path_of_this_machine_is_written() {
+fn wf_and_the_crates_beside_it_come_from_the_url_and_revision_given_and_no_path_of_this_machine_is_written()
+ {
     let world = World::new();
     world.written("sample", &FROM_GIT);
     let from = toml::Table::from_iter([
         (String::from("git"), toml::Value::from(URL)),
         (String::from("rev"), toml::Value::from(REV)),
     ]);
-    for name in ["guards", "wf"] {
+    for name in ["guards", "together", "wf"] {
         assert_eq!(
             world.manifest()["dependencies"][name],
             toml::Value::Table(from.clone()),
@@ -250,10 +251,10 @@ fn wf_and_its_guards_come_from_the_url_and_revision_given_and_no_path_of_this_ma
 }
 
 #[test]
-fn a_relative_wf_path_is_written_as_the_crate_it_names_and_the_guards_beside_it() {
+fn a_relative_wf_path_is_written_as_the_crate_it_names_and_the_crates_beside_it() {
     let world = World::new();
     world.written("sample", &["--wf-path", "../../crates/wf"]);
-    for name in ["guards", "wf"] {
+    for name in ["guards", "together", "wf"] {
         let there = workspace().join("crates").join(name);
         assert_eq!(
             world.manifest()["dependencies"][name]["path"].as_str(),

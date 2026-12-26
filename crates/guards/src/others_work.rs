@@ -1,8 +1,10 @@
+mod given;
 mod narrower;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use machines::opened_session::State;
 use store::Store;
@@ -14,12 +16,17 @@ use wf::report::shell::git::{Act, Does, Stash, what_git_would_do};
 use wf::report::shell::{Ran, RanIn};
 use wf::{DATABASE_FILE, Hand, shell_join};
 
-use self::narrower::{Switching, for_files};
+use self::narrower::{
+    OwnFiles, Switching, for_files, is_a_hard_reset, paths_whose_staged_files_it_takes,
+    takes_ignored, takes_untracked,
+};
 use crate::git_words::{named, subcommand};
 use crate::shared_stash::puts_away;
 use crate::uncommitted::always_discards;
 
 const SWITCHES: [&str; 2] = ["switch", "checkout"];
+const STAGES: [&str; 2] = ["add", "stage"];
+const STAGES_ALL: [&str; 2] = ["add", "--all"];
 const DIR: &str = "others-work-told";
 const OPEN_WITH_NO_KNOWN_PROCESS_FOR: SignedDuration = SignedDuration::from_mins(30);
 
@@ -88,6 +95,79 @@ fn may_switch(ran: &Ran) -> bool {
     })
 }
 
+fn stages(ran: &Ran) -> bool {
+    ran.program == "git" && subcommand(&ran.args).is_some_and(|(name, _)| STAGES.contains(&name))
+}
+
+fn acts_of(ran: &Ran, folder: &Path) -> anyhow::Result<Option<Vec<Act>>> {
+    let does = what_git_would_do(ran, folder)?.map(|git| git.does);
+    Ok(match does {
+        Some(Does::Acts(acts)) => Some(acts),
+        Some(Does::OnlyReads) => Some(Vec::new()),
+        _ => None,
+    })
+}
+
+fn untracked_staged_by(acts: Vec<Act>) -> BTreeSet<PathBuf> {
+    acts.into_iter()
+        .filter_map(|act| match act {
+            Act::Stages { untracked, .. } => Some(untracked),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+fn git_with(args: Vec<String>) -> Ran {
+    Ran {
+        program: String::from("git"),
+        args_as_sh_splits_them: args.clone(),
+        args,
+        paths_named: Vec::new(),
+        read_from: Vec::new(),
+        code: None,
+    }
+}
+
+fn git(words: &[&str]) -> Ran {
+    git_with(words.iter().map(|word| (*word).to_owned()).collect())
+}
+
+fn has_been_read<T>(read: Option<T>, asked: &str, top: &Path) -> anyhow::Result<T> {
+    read.with_context(|| {
+        format!(
+            "git does not say what `git {asked}` in {} takes",
+            top.display()
+        )
+    })
+}
+
+impl Staged {
+    fn is_empty(&self) -> bool {
+        self.surely.is_empty() && self.perhaps.is_empty()
+    }
+
+    fn add(&mut self, does: Does, top: &Path) -> anyhow::Result<()> {
+        match does {
+            Does::OnlyReads => {}
+            Does::Acts(acts) => self.surely.extend(untracked_staged_by(acts)),
+            _ => {
+                let acts = acts_of(&git(&STAGES_ALL), top)?;
+                let acts = has_been_read(acts, &STAGES_ALL.join(" "), top)?;
+                self.perhaps.extend(untracked_staged_by(acts));
+            }
+        }
+        Ok(())
+    }
+
+    fn among(&self, files: &BTreeSet<PathBuf>) -> Staged {
+        Staged {
+            surely: self.surely.intersection(files).cloned().collect(),
+            perhaps: self.perhaps.intersection(files).cloned().collect(),
+        }
+    }
+}
+
 fn open_sessions(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<BTreeSet<Session>> {
     let database = hand.state_dir().join(DATABASE_FILE);
     if !database.exists() {
@@ -129,8 +209,23 @@ struct Told {
     advice: Advice,
 }
 
+#[derive(Debug, Clone, Default)]
+struct Staged {
+    surely: BTreeSet<PathBuf>,
+    perhaps: BTreeSet<PathBuf>,
+}
+
+struct Taking {
+    would: &'static str,
+    files: BTreeSet<PathBuf>,
+    unsure: BTreeSet<PathBuf>,
+    untracked_until_staged: BTreeSet<PathBuf>,
+}
+
 struct Call<'a> {
     ran: &'a Ran,
+    folder: &'a Path,
+    staged: &'a Staged,
     tree: &'a WorkTree,
     is_here: bool,
     others: &'a Others,
@@ -170,10 +265,11 @@ fn told_of(event: &Event, ran: Vec<RanIn>, hand: &Hand<'_, ()>) -> anyhow::Resul
     }
     let here = event.folder.canonicalize().ok();
     let mut told: Vec<Told> = Vec::new();
+    let mut staged: BTreeMap<PathBuf, Staged> = BTreeMap::new();
     for found in ran {
         let Some(folder) = found
             .folder
-            .filter(|_| acts_on_a_whole_checkout(&found.ran))
+            .filter(|_| stages(&found.ran) || acts_on_a_whole_checkout(&found.ran))
         else {
             continue;
         };
@@ -184,9 +280,16 @@ fn told_of(event: &Event, ran: Vec<RanIn>, hand: &Hand<'_, ()>) -> anyhow::Resul
         let Some(tree) = top.and_then(|top| WorkTree::around(&top)) else {
             continue;
         };
+        let staged_here = staged.entry(tree.folder().to_path_buf()).or_default();
+        if stages(&found.ran) {
+            staged_here.add(git.does, tree.folder())?;
+            continue;
+        }
         let others = Others::in_tree(hand.state_dir(), &tree, &Session::of(event), &open)?;
         let call = Call {
             ran: &found.ran,
+            folder: &folder,
+            staged: staged_here,
             is_here: here.as_deref() == Some(tree.folder()),
             tree: &tree,
             others: &others,
@@ -244,19 +347,94 @@ impl Call<'_> {
                 return Ok(self.would_switch(&switching));
             }
         }
-        for act in acts {
-            let (files, would) = match act {
-                Act::Discards { files } => (files, "discard"),
-                Act::RemovesUntracked { files } => (files, "delete"),
-                Act::Stashes(Stash::Puts { files, .. }) => (files, "stash away"),
-                _ => continue,
-            };
-            let left = self.others.have_uncommitted(files)?;
+        for taking in self.takings(does)? {
+            let files: Vec<PathBuf> = taking.files.iter().cloned().collect();
+            let left = self.others.have_uncommitted(&files)?;
             if !left.is_empty() {
-                return Ok(Some(self.would_take(would, files, &left)));
+                return Ok(Some(self.would_take(&taking, &files, &left)));
             }
         }
         Ok(None)
+    }
+
+    fn takings(&self, does: &Does) -> anyhow::Result<Vec<Taking>> {
+        let widest;
+        let (acts, is_read) = match does {
+            Does::Acts(acts) => (acts, true),
+            _ => {
+                widest = self.at_most()?;
+                (&widest, false)
+            }
+        };
+        let is_sure = is_read || is_a_hard_reset(self.ran);
+        let mut staged = self.staged_it_takes(is_read)?;
+        let mut takings = Vec::new();
+        for act in acts {
+            let (files, would, takes_the_staged) = match act {
+                Act::Discards { files } => (files, "discard", true),
+                Act::RemovesUntracked { files } => (files, "delete", false),
+                Act::Stashes(Stash::Puts { files, .. }) => (files, "stash away", true),
+                _ => continue,
+            };
+            let mut files: BTreeSet<PathBuf> = files.iter().cloned().collect();
+            let mut unsure = if is_sure {
+                BTreeSet::new()
+            } else {
+                files.clone()
+            };
+            let mut untracked_until_staged = BTreeSet::new();
+            if takes_the_staged {
+                let Staged { surely, perhaps } = std::mem::take(&mut staged);
+                let only_perhaps = perhaps.difference(&surely).cloned();
+                unsure.extend(only_perhaps.filter(|file| !files.contains(file)));
+                if !is_sure {
+                    unsure.extend(surely.iter().cloned());
+                }
+                let all = surely.into_iter().chain(perhaps);
+                untracked_until_staged = all.filter(|file| !files.contains(file)).collect();
+                files.extend(untracked_until_staged.iter().cloned());
+            }
+            takings.push(Taking {
+                would,
+                files,
+                unsure,
+                untracked_until_staged,
+            });
+        }
+        Ok(takings)
+    }
+
+    fn at_most(&self) -> anyhow::Result<Vec<Act>> {
+        let widest: &[&str] = match subcommand(&self.ran.args) {
+            Some(("clean", _)) if takes_ignored(self.ran) => &["clean", "-fdx"],
+            Some(("clean", _)) => &["clean", "-fd"],
+            Some(("stash", _)) if takes_untracked(self.ran) => &["stash", "push", "-u"],
+            Some(("stash", _)) => &["stash", "push"],
+            _ => &["reset", "--hard"],
+        };
+        let top = self.tree.folder();
+        has_been_read(acts_of(&git(widest), top)?, &widest.join(" "), top)
+    }
+
+    fn staged_it_takes(&self, is_read: bool) -> anyhow::Result<Staged> {
+        if self.staged.is_empty() {
+            return Ok(Staged::default());
+        }
+        let Some(paths) = paths_whose_staged_files_it_takes(self.ran, self.tree) else {
+            return Ok(Staged::default());
+        };
+        if paths.is_empty() || !is_read {
+            return Ok(self.staged.clone());
+        }
+        let after = subcommand(&self.ran.args).map_or(0, |(_, args)| args.len() + 1);
+        let mut args = self.ran.args[..self.ran.args.len() - after].to_vec();
+        args.extend(STAGES_ALL.map(str::to_owned));
+        args.push(String::from("--"));
+        args.extend(paths);
+        Ok(match acts_of(&git_with(args), self.folder)? {
+            Some(acts) => self.staged.among(&untracked_staged_by(acts)),
+            None => self.staged.clone(),
+        })
     }
 
     fn branch(&self) -> Option<String> {
@@ -298,9 +476,17 @@ impl Call<'_> {
         })
     }
 
-    fn would_take(&self, would: &str, files: &[PathBuf], left: &[Left]) -> Told {
+    fn would_take(&self, taking: &Taking, files: &[PathBuf], left: &[Left]) -> Told {
         let theirs: BTreeSet<&PathBuf> = left.iter().flat_map(|left| &left.files).collect();
-        let surely = left.iter().any(|left| left.surely);
+        let is_sure_to_take = |file: &&PathBuf| !taking.unsure.contains(*file);
+        let surely = left
+            .iter()
+            .any(|left| left.surely && left.files.iter().any(|file| is_sure_to_take(&file)));
+        let would = if theirs.iter().any(is_sure_to_take) {
+            "would"
+        } else {
+            "may"
+        };
         let whose: Vec<String> = left
             .iter()
             .map(|left| {
@@ -319,7 +505,15 @@ impl Call<'_> {
                 "Nothing else it takes is known to be this session's work, so leave those files as they are.",
             )
         } else {
-            for_files(self.ran, self.elsewhere(), &own)
+            for_files(
+                self.ran,
+                self.tree,
+                self.elsewhere(),
+                &OwnFiles {
+                    all: &own,
+                    untracked_until_staged: &taking.untracked_until_staged,
+                },
+            )
         };
         Told {
             surely,
@@ -333,8 +527,9 @@ impl Call<'_> {
                 .collect(),
             advice: Advice {
                 reason: format!(
-                    "`{}` would {would} uncommitted work in {} that another open session is still at: {}.",
+                    "`{}` {would} {} uncommitted work in {} that another open session is still at: {}.",
                     self.as_written(),
+                    taking.would,
                     self.tree.top,
                     whose.join("; "),
                 ),

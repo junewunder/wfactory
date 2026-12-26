@@ -198,7 +198,10 @@ fn offered(why: &str) -> &str {
 
 #[test]
 fn what_takes_anothers_file_is_refused_and_the_same_for_its_own_passes() {
-    let world = World::with_a_file_of_each();
+    let world = World::new();
+    in_shell(&world.repo(), "git commit -q --allow-empty -m second");
+    world.runs(OTHER, "echo more >> theirs");
+    world.runs(OWN, "echo more >> own");
     world.runs(OTHER, "echo new > theirs-new");
     world.runs(OWN, "echo new > own-new");
     for (command, narrower) in [
@@ -209,10 +212,33 @@ fn what_takes_anothers_file_is_refused_and_the_same_for_its_own_passes() {
             "git stash push -m 'my work' -- own",
         ),
         ("git restore .", "git restore -- own"),
-        ("git checkout .", "git restore -- own"),
+        (
+            "git stash push -um 'my work'",
+            "git stash push -um 'my work' -- own own-new",
+        ),
+        ("git stash -qmwork", "git stash push -qmwork -- own"),
+        (
+            "git stash save my work",
+            "git stash push -m 'my work' -- own",
+        ),
+        (
+            "git restore -SWs HEAD~1 .",
+            "git restore -SWs 'HEAD~1' -- own",
+        ),
+        ("git checkout .", "git checkout -- own"),
         ("git checkout -- .", "git checkout -- own"),
+        ("git checkout HEAD .", "git checkout HEAD -- own"),
+        ("git checkout other .", "git checkout other -- own"),
+        ("git checkout other -- .", "git checkout other -- own"),
+        ("git checkout own theirs", "git checkout -- own"),
+        ("git checkout -qf .", "git checkout -qf -- own"),
         ("git reset --hard", "git restore --staged --worktree -- own"),
+        (
+            "git reset --hard HEAD~1",
+            "git restore '--source=HEAD~1' --staged --worktree -- own",
+        ),
         ("git clean -fd", "git clean -fd -- own-new"),
+        ("git clean -fde keep", "git clean -fde keep -- own-new"),
     ] {
         let why = world.refusal(command);
         assert!(why.contains("theirs"), "{command}: {why}");
@@ -246,6 +272,10 @@ fn a_switch_is_refused_while_another_session_has_only_committed_work_here() {
         ("git switch other", "../repo-other other"),
         ("git switch -c new", "-b new ../repo-new"),
         ("git checkout -b newer", "-b newer ../repo-newer"),
+        ("git checkout -qb joined", "-b joined ../repo-joined"),
+        ("git checkout -bword", "-b word ../repo-word"),
+        ("git switch -cshort main", "-b short ../repo-short main"),
+        ("git switch -qC moved", "-B moved ../repo-moved"),
         ("git switch --detach", "--detach ../repo-HEAD HEAD"),
         ("git branch late && git switch late", "../repo-late late"),
         ("git checkout \"$SOMEWHERE\"", "../repo-BRANCH BRANCH"),
@@ -382,4 +412,82 @@ fn work_that_may_be_either_sessions_is_refused_only_once() {
     world.runs(OTHER, "echo more >> theirs");
     world.refusal("git stash");
     world.refusal("git stash");
+}
+
+#[test]
+fn a_call_only_the_shell_can_fill_in_is_judged_by_all_it_may_take() {
+    let world = World::with_a_file_of_each();
+    let from_a_revision = "git restore --source=REVISION --staged --worktree -- own";
+    for command in [
+        "git reset --hard \"$BASE\"",
+        "BASE=$(git merge-base main HEAD); git reset --hard $BASE",
+        "git reset --hard $(git merge-base main HEAD)",
+    ] {
+        for _ in 0..2 {
+            let why = world.refusal(command);
+            assert!(why.contains(OTHER), "{command}: {why}");
+            assert_eq!(offered(&why), from_a_revision, "{command}: {why}");
+        }
+    }
+    world.passes("git reset \"$BASE\"");
+    let why = world.refusal("git checkout \"$BASE\" -- \"$FILE\"");
+    assert!(why.contains("may discard"), "{why}");
+    assert_eq!(offered(&why), "git checkout REVISION -- own", "{why}");
+    world.passes("git checkout \"$BASE\" -- \"$FILE\"");
+}
+
+#[test]
+fn an_untracked_file_that_a_clean_or_stash_only_the_shell_knows_may_take_is_refused_once() {
+    for command in ["git clean -fd \"$DIR\"", "git stash push -u -- \"$DIR\""] {
+        let world = World::new();
+        world.runs(OTHER, "echo new > theirs-new");
+        let why = world.refusal(command);
+        assert!(why.contains("theirs-new"), "{command}: {why}");
+        world.passes(command);
+    }
+}
+
+#[test]
+fn a_new_file_the_same_call_stages_first_is_among_what_it_takes() {
+    let world = World::new();
+    world.runs(OTHER, "echo new > theirs-new");
+    world.runs(OWN, "echo new > own-new; echo more >> own");
+    let restores = "git restore --staged --worktree -- own own-new";
+    for (command, narrower) in [
+        ("git add -A && git stash", "git stash push -- own own-new"),
+        ("git add -A && git reset --hard", restores),
+        ("git stage . && git reset --hard", restores),
+        (
+            "cd sub && git add -A && git stash",
+            "git stash push -- own own-new",
+        ),
+    ] {
+        for _ in 0..2 {
+            let why = world.refusal(command);
+            assert!(why.contains("theirs-new"), "{command}: {why}");
+            assert_eq!(
+                offered(&why),
+                format!("git add -- own-new && {narrower}"),
+                "{command}: {why}"
+            );
+        }
+    }
+    for command in [
+        "git add own-new && git stash",
+        "git add -A && git stash push -- own own-new",
+        "git add -An && git stash",
+        "git add -A && git restore .",
+    ] {
+        world.passes(command);
+    }
+    world.refusal("git add \"$FILE\" && git stash");
+    world.passes("git add \"$FILE\" && git stash");
+    in_shell(
+        &world.repo(),
+        "git add -- own-new && git stash push -q -- own own-new",
+    );
+    assert_eq!(
+        in_shell(&world.repo(), "git status --porcelain"),
+        "?? theirs-new\n"
+    );
 }
