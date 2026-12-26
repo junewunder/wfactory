@@ -134,14 +134,14 @@ fn is_folder(path: &Path) -> bool {
 pub(crate) fn git_folder_of(top: &Path) -> Option<PathBuf> {
     let git = top.join(GIT);
     if git.is_dir() {
-        return Some(git);
+        return os::has_checkout(top).then_some(git);
     }
     let pointer = std::fs::read_to_string(&git).ok()?;
     Some(top.join(pointer.strip_prefix(POINTS_TO)?.trim()))
 }
 
 pub(crate) fn is_in_no_repository(folder: &Path) -> bool {
-    let holds_none = |folder: &Path| matches!(folder.join(GIT).try_exists(), Ok(false));
+    let holds_none = |folder: &Path| matches!(os::try_has_checkout(folder), Ok(false));
     folder
         .canonicalize()
         .is_ok_and(|real| real.ancestors().all(holds_none))
@@ -183,7 +183,7 @@ impl WorkTree {
         let real = path
             .ancestors()
             .find_map(|folder| folder.canonicalize().ok())?;
-        let top = real.ancestors().find(|folder| folder.join(GIT).exists())?;
+        let top = real.ancestors().find(|folder| os::has_checkout(folder))?;
         Some(WorkTree {
             top: top.to_str()?.to_owned(),
             repository: repository_of(top)?.to_str()?.to_owned(),
@@ -446,7 +446,24 @@ impl WorkTree {
 mod tests {
     use jiff::Timestamp;
 
-    use super::Made;
+    use super::{Made, WorkTree, is_in_no_repository};
+
+    #[test]
+    fn an_empty_git_directory_does_not_start_a_checkout_or_hide_one_above_it() {
+        let held = tempfile::tempdir().unwrap();
+        let top = held.path().canonicalize().unwrap();
+        let nested = top.join("scratch");
+        std::fs::create_dir_all(nested.join(".git")).unwrap();
+        assert!(
+            is_in_no_repository(&nested),
+            "ignore empty .git folders left by a sandbox"
+        );
+        assert_eq!(WorkTree::around(&nested), None);
+        std::fs::create_dir(top.join(".git")).unwrap();
+        std::fs::write(top.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(WorkTree::around(&nested).unwrap().folder(), top);
+        assert!(!is_in_no_repository(&nested));
+    }
 
     #[test]
     fn only_a_commit_made_within_the_time_is_read_from_the_log_of_head() {

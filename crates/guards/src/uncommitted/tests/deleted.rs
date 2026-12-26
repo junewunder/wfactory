@@ -605,6 +605,19 @@ fn with_a_submodule_in_a_work_tree() -> Fixture {
 }
 
 #[test]
+fn an_empty_git_folder_does_not_report_the_parent_work_as_the_submodules() {
+    let fixture = with_a_submodule_in_a_work_tree();
+    let git = fixture.top("w").join("sub/.git");
+    std::fs::remove_file(&git).unwrap();
+    std::fs::create_dir(git).unwrap();
+    let told = fixture.told("git worktree remove --force ../w");
+    assert!(
+        told.contains("sub (a submodule that git cannot read)"),
+        "{told}"
+    );
+}
+
+#[test]
 fn work_only_a_submodule_of_a_removed_work_tree_holds_is_told_to_be_in_no_copy() {
     let fixture = with_a_submodule_in_a_work_tree();
     let command = "git worktree remove --force ../w";

@@ -226,7 +226,12 @@ mod tests {
     #[test]
     fn a_command_in_a_repository_or_work_tree_inside_the_checkout_is_left_alone() {
         let checkout = tempfile::tempdir().unwrap();
-        for folder in [".git", "crates", "other/.git", "other/crates"] {
+        for folder in [
+            ".git/refs",
+            "crates/.git",
+            "other/.git/refs",
+            "other/crates",
+        ] {
             std::fs::create_dir_all(checkout.path().join(folder)).unwrap();
         }
         let opened = opened(checkout.path(), &cargo_jobs());

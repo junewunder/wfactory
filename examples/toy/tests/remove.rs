@@ -571,6 +571,24 @@ fn a_work_tree_that_lost_its_git_or_shuts_a_folder_does_not_cut_the_removal_off(
 }
 
 #[test]
+fn an_empty_git_folder_does_not_let_a_clean_parent_checkout_hide_uncommitted_work() {
+    let world = World::new(&[(".gitignore", "/.wf/\n")]);
+    let (_, tree) = world.a_unit_with_a_branch();
+    world.hands_the_unit_back();
+    std::fs::remove_file(tree.join(".git")).unwrap();
+    std::fs::create_dir(tree.join(".git")).unwrap();
+    std::fs::write(tree.join("work"), "uncommitted").unwrap();
+    assert!(world.git(&["status", "--porcelain"]).is_empty());
+
+    let refused = world.refuses(&["remove", "--yes"]);
+    assert!(refused.contains("has lost its .git"), "{refused}");
+    assert!(
+        tree.join("work").exists(),
+        "keep the work until the owner discards it"
+    );
+}
+
+#[test]
 fn a_landed_units_squashed_branch_goes_and_what_came_after_the_landing_stops_the_removal() {
     let world = World::new(&[]);
     let (branch, tree) = world.a_unit_with_a_branch();

@@ -21,7 +21,7 @@ fn found(command: &str, folder: &Path) -> Vec<Install> {
 fn a_root_counts_as_the_projects_when_it_lies_in_its_checkout() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
-    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join(".git/refs")).unwrap();
     std::fs::create_dir_all(repo.join("deep/er")).unwrap();
     for (root, is_for_the_machine) in [
         ("tools", false),

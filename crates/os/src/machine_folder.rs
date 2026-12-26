@@ -73,11 +73,7 @@ fn runtime_dir_of(uid: u32) -> PathBuf {
 fn linux_runtime_dir(env: impl Fn(&str) -> Option<OsString>, uid: u32) -> PathBuf {
     absolute(&env, "XDG_RUNTIME_DIR")
         .or_else(|| Some(runtime_dir_of(uid)).filter(|dir| dir.is_dir()))
-        .unwrap_or_else(|| {
-            env("TMPDIR")
-                .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
-                .join(format!("wf-{uid}"))
-        })
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/wf-{uid}")))
 }
 
 #[cfg(test)]
@@ -93,6 +89,7 @@ mod tests {
     use crate::{Admission, NotAdmitted};
 
     const TAKES_THE_LOCK_IN: &str = "WF_TEST_TAKES_THE_MACOS_LOCK_IN";
+    const REPORTS_RUNTIME_DIR: &str = "WF_TEST_REPORTS_RUNTIME_DIR";
     const TAKEN: &str = "the lock was taken";
     const BUSY: &str = "the lock was busy";
     const NOBODY: u32 = u32::MAX - 7;
@@ -145,16 +142,53 @@ mod tests {
         if owned.is_dir() {
             assert_eq!(linux_runtime_dir(env(&[]), own_uid()), owned);
         }
-        for (set, dir) in [
-            (vec![], "/tmp"),
-            (vec![("TMPDIR", "/t")], "/t"),
-            (vec![("TMPDIR", "/t"), ("XDG_RUNTIME_DIR", "run")], "/t"),
+        for set in [
+            vec![],
+            vec![("TMPDIR", "/t")],
+            vec![("TMPDIR", "/t"), ("XDG_RUNTIME_DIR", "run")],
         ] {
             assert_eq!(
                 linux_runtime_dir(env(&set), NOBODY),
-                Path::new(dir).join(format!("wf-{NOBODY}"))
+                PathBuf::from(format!("/tmp/wf-{NOBODY}"))
             );
         }
+    }
+
+    #[test]
+    fn a_process_reporting_the_linux_runtime_dir_without_a_run_user_folder() {
+        if let Some(output) = std::env::var_os(REPORTS_RUNTIME_DIR) {
+            let dir = linux_runtime_dir(|name| std::env::var_os(name), NOBODY);
+            std::fs::write(output, dir.as_os_str().as_encoded_bytes()).unwrap();
+        }
+    }
+
+    #[test]
+    fn on_linux_without_a_runtime_dir_the_lane_and_session_share_the_machine_folder() {
+        let session = crate::new_job_tmpdir().unwrap();
+        let reported = |tmpdir: Option<&Path>| {
+            let output = tempfile::NamedTempFile::new().unwrap();
+            let mut process = Command::new(std::env::args_os().next().unwrap());
+            process
+                .args([
+                    "--exact",
+                    "machine_folder::tests::a_process_reporting_the_linux_runtime_dir_without_a_run_user_folder",
+                ])
+                .env(REPORTS_RUNTIME_DIR, output.path())
+                .env_remove("XDG_RUNTIME_DIR")
+                .env_remove("TMPDIR");
+            if let Some(dir) = tmpdir {
+                process.env("TMPDIR", dir);
+            }
+            assert!(process.output().unwrap().status.success());
+            std::fs::read_to_string(output.path()).unwrap()
+        };
+        let lane = reported(None);
+        assert_eq!(lane, format!("/tmp/wf-{NOBODY}"));
+        assert_eq!(
+            reported(Some(session.path())),
+            lane,
+            "keep the admission lock and supervisor records outside the session's TMPDIR"
+        );
     }
 
     #[test]

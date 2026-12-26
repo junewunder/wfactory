@@ -52,7 +52,7 @@ impl PrepareTree<'_> {
                 self.tree.display()
             ));
         }
-        let fenced_holds = if self.tree.join(".git").symlink_metadata().is_ok() {
+        let fenced_holds = if os::has_checkout(self.tree) {
             None
         } else {
             Some(held_by_its_source(self.tree).map_err(|error| {

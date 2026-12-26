@@ -960,7 +960,7 @@ impl LostHere {
                     .take_while(|folder| {
                         !folder.as_os_str().is_empty()
                             && !kept.contains(folder)
-                            && !top.join(folder).join(".git").exists()
+                            && !os::has_checkout(&top.join(folder))
                     })
                     .last();
                 match whole_folder {

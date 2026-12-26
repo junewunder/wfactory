@@ -230,6 +230,8 @@ fn a_folder_that_neither_git_nor_wf_made_is_refused() {
         ..trees.prepare()
     };
     refused(prepare.copy(&["data"]), &["neither", "bare"]);
+    std::fs::create_dir(bare.join(".git")).unwrap();
+    refused(prepare.copy(&["data"]), &["neither", "bare"]);
 }
 
 fn brings_in_what_the_project_ignores(tree: &PrepareTree<'_>) -> Result<(), String> {

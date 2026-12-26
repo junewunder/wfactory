@@ -260,6 +260,10 @@ fn a_transcript_read_with_any_program_is_the_raw_way() {
     let id = earlier(1);
     for command in [
         format!("jq -r .message {one} | head"),
+        format!("jq . ~/.claude/projects/-w/$CLAUDE_CODE_SESSION_ID.jsonl {one}"),
+        format!(
+            "CLAUDE_CODE_SESSION_ID={id}; jq . ~/.claude/projects/-w/$CLAUDE_CODE_SESSION_ID.jsonl"
+        ),
         format!("grep -n greeting {one}"),
         format!("cd ~/.claude/projects/-w && tail -n 5 {id}.jsonl"),
         format!("P=~/.claude/projects/-w; jq . $P/{id}.jsonl"),
@@ -390,6 +394,14 @@ fn what_is_no_other_sessions_does_not_count() {
         String::from("grep -rn --include=*.md greeting ~/.claude/projects/-w"),
         String::from("ls -t ~/.claude/projects/-w/*.jsonl | head"),
         format!("jq . {own}.jsonl"),
+        String::from("jq . ~/.claude/projects/-w/$CLAUDE_CODE_SESSION_ID.jsonl"),
+        String::from("jq . ~/.claude/projects/-w/${CLAUDE_CODE_SESSION_ID}.jsonl"),
+        String::from(
+            r#"find ~/.claude/projects -name "$CLAUDE_CODE_SESSION_ID.jsonl" | xargs jq ."#,
+        ),
+        String::from(
+            r#"find ~/.claude/projects -name "${CLAUDE_CODE_SESSION_ID}.jsonl" | xargs jq ."#,
+        ),
         format!("cat {own}/subagents/agent-a1.jsonl"),
         format!("cat {own}/tool-results/b.txt"),
         String::from("f=$(ls -t ~/.claude/projects/-w/*.jsonl | head -1); jq . \"$f\""),

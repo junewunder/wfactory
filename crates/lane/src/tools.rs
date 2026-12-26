@@ -263,7 +263,7 @@ impl CheckRunner<'_> {
         Ok(())
     }
 
-    pub(crate) fn admitting(&mut self) -> Jobs<'_> {
+    fn admitting(&mut self, request: &Request) -> Jobs<'_> {
         let policy = Policy {
             memory_reserve: self.memory_reserve,
             machine_file: self.machine_file.map(Path::to_path_buf),
@@ -275,6 +275,7 @@ impl CheckRunner<'_> {
         Jobs::new(self.store, self.os)
             .with_policy(policy)
             .taking_slots(takes_slots)
+            .with_own_tmpdir(crate::needs_own_tmpdir(request))
     }
 
     pub(crate) fn launch_within<'p>(
@@ -298,7 +299,7 @@ impl CheckRunner<'_> {
         if budget.of.is_zero() && later.is_none() {
             let held = ready(self)?;
             let now = self.clock.now();
-            return match self.admitting().launch(request, SESSION_ACTOR, now) {
+            return match self.admitting(request).launch(request, SESSION_ACTOR, now) {
                 Ok(job) => Ok(Ok((job, held))),
                 Err(jobs::Error::NoRoom(no_room)) if !no_room.room.disk.refuses() => {
                     Ok(Err(no_room))
@@ -319,9 +320,9 @@ impl CheckRunner<'_> {
                 }
             };
             let now = self.clock.now();
-            let launched = self
-                .admitting()
-                .launch_or_wait(request, SESSION_ACTOR, &mut wait, now);
+            let launched =
+                self.admitting(request)
+                    .launch_or_wait(request, SESSION_ACTOR, &mut wait, now);
             match launched {
                 Ok(job) => return Ok(Ok((job, held))),
                 Err(jobs::Error::NoRoom(no_room)) => {

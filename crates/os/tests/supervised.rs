@@ -140,7 +140,7 @@ fn said_by_a_job_of_a_shell_that(does: &str, unit: &Unit, script: &str) -> Strin
 #[test]
 fn a_job_sees_six_variables_of_its_caller_and_no_other_nor_its_path() {
     let unit = Unit::new("clean");
-    let sets = "export MADE_UP=of-the-caller LANG=made-up-language PATH=\"$PATH:/made-up/bin\"";
+    let sets = "export MADE_UP=of-the-caller LANG=made-up-language TMPDIR=/ordinary PATH=\"$PATH:/made-up/bin\"";
     let said = said_by_a_job_of_a_shell_that(sets, &unit, "exec env");
     let set_by_a_shell = ["PWD", "OLDPWD", "SHLVL", "_"];
     for line in said.lines() {
@@ -153,7 +153,37 @@ fn a_job_sees_six_variables_of_its_caller_and_no_other_nor_its_path() {
         );
     }
     assert!(said.contains("LANG=made-up-language\n"), "{said}");
+    assert!(said.contains("TMPDIR=/ordinary\n"), "{said}");
     assert!(!said.contains("/made-up/bin"), "{said}");
+}
+
+#[test]
+fn a_job_can_make_temporary_files_after_the_session_that_started_it_ends() {
+    let unit = Unit::new("outlives-session");
+    let session = os::new_job_tmpdir().unwrap();
+    let waits = test_services::wait_in_sh!(until "[ -f ended ]", "the session to end");
+    let starter = command_in_world(std::env::args_os().next().unwrap(), unit.dir.path());
+    let started = starting_a_job(starter, &unit, Path::new(SUPERVISOR))
+        .env("TMPDIR", session.path())
+        .env(
+            STARTS_THE_SCRIPT,
+            format!("{waits}; echo \"$TMPDIR\"; file=$(mktemp) && rm \"$file\""),
+        )
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let private = session.path().to_owned();
+    session.close().unwrap();
+    std::fs::write(unit.dir.path().join("ended"), "").unwrap();
+    let ended = unit.ended();
+    let said = std::fs::read_to_string(unit.output()).unwrap();
+    assert_ne!(
+        Path::new(said.lines().next().unwrap()),
+        private,
+        "do not inherit a session's private TMPDIR"
+    );
+    assert_eq!(ended.how, How::Exited { code: 0 }, "{said}");
 }
 
 #[test]

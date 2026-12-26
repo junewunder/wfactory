@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::on_disk::{Seen, hash_of, look_at};
 
-const GIT: &str = ".git";
 const KIND_BITS: u32 = 0o170_000;
 const LINK: u32 = 0o120_000;
 const RUNS_FOR_ITS_OWNER: u32 = 0o100;
@@ -28,8 +27,7 @@ impl There {
             return Ok(There::Nothing);
         };
         if there.is_dir() {
-            let is_a_repository = file.join(GIT).exists();
-            return Ok(if is_a_repository {
+            return Ok(if os::has_checkout(&file) {
                 There::Repository
             } else {
                 There::Nothing
@@ -83,4 +81,20 @@ pub fn is_below_a_link(top: &Path, path: &Path) -> anyhow::Result<bool> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_git_folder_does_not_make_a_repository() {
+        let top = tempfile::tempdir().unwrap();
+        let path = Path::new("other");
+        let git = top.path().join(path).join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        assert_eq!(There::at(top.path(), path).unwrap(), There::Nothing);
+        std::fs::create_dir(git.join("refs")).unwrap();
+        assert_eq!(There::at(top.path(), path).unwrap(), There::Repository);
+    }
 }

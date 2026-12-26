@@ -1,16 +1,47 @@
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 pub const PATH: &str = "PATH";
-pub const FROM_THE_CALLER: [&str; 6] = ["HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR"];
+pub(crate) const TMPDIR: &str = "TMPDIR";
+pub const FROM_THE_CALLER: [&str; 6] = ["HOME", "USER", "LOGNAME", "SHELL", "LANG", TMPDIR];
 pub const OPEN_FILES: u64 = 10240;
 
 const HOME: &str = "HOME";
 const PATH_WHEN_NONE_IS_GIVEN: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 const TOOLS_IN_A_HOME: &str = ".cargo/bin";
 const TOOLS_OF_A_MAC: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+const TEMPORARY_ROOT: &str = "/var/tmp";
+const TEMPORARY_PREFIX: &str = "wf-job-";
+const RANDOM_CHARACTERS: usize = 16;
+
+pub fn new_job_tmpdir() -> std::io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(TEMPORARY_PREFIX)
+        .rand_bytes(RANDOM_CHARACTERS)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(TEMPORARY_ROOT)
+}
+
+fn is_job_tmpdir_name(name: &str) -> bool {
+    name.strip_prefix(TEMPORARY_PREFIX).is_some_and(|suffix| {
+        suffix.len() == RANDOM_CHARACTERS && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    })
+}
+
+pub fn job_tmpdir_path(name: &str) -> Option<PathBuf> {
+    is_job_tmpdir_name(name).then(|| Path::new(TEMPORARY_ROOT).join(name))
+}
+
+fn in_job_tmpdir(path: &Path) -> bool {
+    path.strip_prefix(TEMPORARY_ROOT)
+        .or_else(|_| path.strip_prefix("/private/var/tmp"))
+        .ok()
+        .and_then(|relative| relative.iter().next()?.to_str())
+        .is_some_and(is_job_tmpdir_name)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobPath {
@@ -71,7 +102,8 @@ impl JobPath {
 pub(crate) fn from_the_caller(caller: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
     let passed = FROM_THE_CALLER
         .into_iter()
-        .filter_map(|name| Some((name.to_owned(), caller(name)?)));
+        .filter_map(|name| Some((name.to_owned(), caller(name)?)))
+        .filter(|(name, value)| name != TMPDIR || !in_job_tmpdir(Path::new(value)));
     passed
         .chain([(PATH.to_owned(), PATH_WHEN_NONE_IS_GIVEN.to_owned())])
         .collect()
@@ -149,6 +181,19 @@ mod tests {
             ["HOME", "LANG", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER"]
         );
         assert!(!env["PATH"].contains("made-up"));
+    }
+
+    #[test]
+    fn only_temporary_folders_of_jobs_are_left_out_of_the_callers_environment() {
+        for (dir, passed) in [
+            ("/var/tmp/wf-job-0123456789abcdef", false),
+            ("/private/var/tmp/wf-job-0123456789abcdef/build", false),
+            ("/var/tmp/wf-job-logs", true),
+            ("/other/wf-job-0123456789abcdef", true),
+        ] {
+            let env = from_the_caller(|name| (name == "TMPDIR").then(|| dir.to_owned()));
+            assert_eq!(env.contains_key("TMPDIR"), passed, "{dir}");
+        }
     }
 
     #[test]

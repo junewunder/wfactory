@@ -121,9 +121,7 @@ fn with_plain_line_ends(text: &str) -> String {
 fn committed(file: &Path) -> Option<String> {
     let file = file.canonicalize().ok()?;
     let folder = file.parent()?;
-    folder
-        .ancestors()
-        .find(|above| above.join(".git").exists())?;
+    folder.ancestors().find(|above| os::has_checkout(above))?;
     let mut git = Command::new("git");
     for variable in proof::POINTS_GIT_ELSEWHERE {
         git.env_remove(variable);

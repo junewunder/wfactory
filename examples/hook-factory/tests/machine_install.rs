@@ -28,7 +28,7 @@ impl World {
         let world = World {
             dir: tempfile::tempdir().unwrap(),
         };
-        for folder in ["home", "repo/.git"] {
+        for folder in ["home", "repo/.git/refs"] {
             std::fs::create_dir_all(world.at(folder)).unwrap();
         }
         world
@@ -163,10 +163,19 @@ fn what_stays_in_the_project_or_only_looks_passes() {
 #[test]
 fn a_session_in_the_home_folder_is_asked_also_where_that_is_a_checkout() {
     let world = World::new();
+    assert!(
+        os::has_checkout(&world.at("repo")),
+        "give repo a nonempty .git"
+    );
     for is_a_checkout in [false, true] {
         if is_a_checkout {
-            std::fs::create_dir(world.at("home/.git")).unwrap();
+            std::fs::create_dir_all(world.at("home/.git/refs")).unwrap();
         }
+        assert_eq!(
+            os::has_checkout(&world.at("home")),
+            is_a_checkout,
+            "exercise both a plain home and one with a nonempty .git"
+        );
         for run in [
             "cargo install --root ~/.local x",
             "cargo install --root ~/.cargo x",

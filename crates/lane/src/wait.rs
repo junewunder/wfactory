@@ -317,6 +317,7 @@ impl Cx<'_> {
             let policy = self.policy();
             match Jobs::new(self.store, self.os)
                 .with_policy(policy)
+                .with_own_tmpdir(crate::needs_own_tmpdir(&request))
                 .launch_or_wait(&request, &self.settings.holder, &mut wait, now)
             {
                 Ok(job) => break Ok(job),

@@ -23,7 +23,7 @@ pub struct Marked {
 }
 
 pub fn mark_on(top: &Path, path: &Path) -> anyhow::Result<Option<Marked>> {
-    if !top.join(".git").exists() {
+    if !os::has_checkout(top) {
         return Ok(None);
     }
     let mut asks = path.as_os_str().as_bytes().to_vec();

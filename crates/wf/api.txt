@@ -1071,6 +1071,7 @@ field jobs::error::Error::Sqlite::0: rusqlite::Error
 field jobs::error::Error::Store::0: store::error::Error
 field jobs::error::Error::TagTaken::job: JobId
 field jobs::error::Error::TagTaken::tag: String
+field jobs::error::Error::TemporaryFolder::0: std::io::Error
 field jobs::error::Error::UnderAnotherRunner::id: JobId
 field jobs::error::Error::UnderAnotherRunner::under: jobs::runner::UnderAnotherRunner
 field jobs::error::Error::Unreachable::0: os::Unreachable
@@ -3715,6 +3716,7 @@ fn report::shell::Scope::given_to(&self, &report::shell::Simple) -> report::shel
 fn report::shell::Scope::inside(&self) -> report::shell::Scope, in impl report::shell::Scope
 fn report::shell::Scope::is_in_a_subshell(&self) -> bool, in impl report::shell::Scope
 fn report::shell::Scope::ran(&self, &report::shell::Simple) -> Option<report::shell::Ran>, in impl report::shell::Scope
+fn report::shell::Scope::ran_in_the_past_with_folders_as_named(self, &str, &std::path::Path) -> Vec<report::shell::RanIn>, in impl report::shell::Scope
 fn report::shell::Scope::script_of(&self, &report::shell::Simple) -> Option<String>, in impl report::shell::Scope
 fn report::shell::Scope::sets(&self, &report::shell::Simple) -> Vec<report::shell::Set>, in impl report::shell::Scope
 fn report::shell::Scope::value(&self, &str) -> Option<&str>, in impl report::shell::Scope
@@ -7563,6 +7565,7 @@ variant jobs::error::Error::NotReserved()
 variant jobs::error::Error::Sqlite()
 variant jobs::error::Error::Store()
 variant jobs::error::Error::TagTaken {}
+variant jobs::error::Error::TemporaryFolder()
 variant jobs::error::Error::UnderAnotherRunner {}
 variant jobs::error::Error::Unreachable()
 variant jobs::error::Error::Withdrawn()
