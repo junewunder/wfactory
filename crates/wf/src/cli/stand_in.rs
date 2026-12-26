@@ -126,6 +126,7 @@ impl FactoryCommand {
             | FactoryCommand::Saw(_)
             | FactoryCommand::SettleFinding(_)
             | FactoryCommand::AttachPicture(_)
+            | FactoryCommand::Trees(_)
             | FactoryCommand::NewTestsInACopy { .. }
             | FactoryCommand::SubmitReview(_)
             | FactoryCommand::BuildItself

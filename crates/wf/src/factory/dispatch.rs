@@ -366,6 +366,11 @@ impl Factory {
                 lane::ATTACH_PICTURE_COMMAND,
                 |state_dir, clock, out| self.attach_picture(args, state_dir, clock, out),
             ),
+            FactoryCommand::Trees(command) => {
+                crate::run(&cli.global, "trees", |state_dir, _, out| {
+                    self.trees(command, state_dir, out)
+                })
+            }
             FactoryCommand::RunCheck(args) => {
                 let ran = crate::run(&cli.global, "run-check", |state_dir, _, out| {
                     self.run_check(args, state_dir, out)
