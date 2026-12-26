@@ -9,6 +9,7 @@ mod picked_up;
 mod rework;
 mod show;
 mod time;
+mod week;
 
 use std::path::PathBuf;
 
@@ -23,10 +24,11 @@ use crate::view::View;
 
 pub use self::forget::forget_the_old;
 
-pub const fn views<K: Keeping>() -> [View; 11] {
+pub const fn views<K: Keeping>() -> [View; 12] {
     [
         list::view::<K>(),
         show::view::<K>(),
+        week::view::<K>(),
         time::view(),
         find::view(),
         harness::view::<K>(),

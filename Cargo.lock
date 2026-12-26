@@ -411,7 +411,9 @@ dependencies = [
 name = "facts-factory"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "facts",
+ "jiff",
  "lane",
  "logdb",
  "recaps",

@@ -8,11 +8,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
 facts.workspace = true
 recaps.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+jiff.workspace = true
 lane.workspace = true
 logdb.workspace = true
 rusqlite.workspace = true
