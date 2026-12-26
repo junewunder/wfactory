@@ -271,6 +271,8 @@ pub enum NoManager {
     #[error("this machine has no program that asks the service manager: {why}")]
     Missing { why: String },
     #[error(transparent)]
+    Refused(Unreachable),
+    #[error(transparent)]
     NoAnswer(#[from] Unreachable),
 }
 

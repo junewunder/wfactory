@@ -8,6 +8,7 @@ mod clock;
 mod describe;
 mod dev;
 mod dispatch;
+mod doctor;
 mod fork;
 mod git_hook;
 mod goal_lane;

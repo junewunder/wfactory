@@ -35,7 +35,7 @@ pub use asks::Asks;
 pub(crate) use before::BeforeInstall;
 pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
 pub(crate) use hooks::have_claude_ask;
-pub(crate) use pinned::{PINNED_LAUNCHER, Pinned, write_pinned_launcher};
+pub(crate) use pinned::{PINNED_LAUNCHER, Pinned, PinnedServer, write_pinned_launcher};
 pub use private_entries::OwnApp;
 pub(crate) use private_entries::{Edit, OwnSettings, PrivateLauncher, write_launcher};
 pub(crate) use taken_out::{TakenOut, What, take_out_of_a_checkout};
@@ -72,6 +72,14 @@ pub enum App {
     #[value(name = "opencode")]
     OpenCode,
     Gemini,
+}
+
+struct Plans {
+    server: [Planned; 2],
+    hooks: [Planned; 2],
+    codex: Option<Planned>,
+    codex_hooks: Option<Planned>,
+    apps: Vec<apps::PlannedFor>,
 }
 
 fn plain(word: &str) -> bool {
@@ -426,24 +434,41 @@ impl Install {
         self.write_entries_and_keep(top, named, None)
     }
 
+    fn plans(&self, top: &Path, named: &[App]) -> anyhow::Result<Plans> {
+        self.checks_repo(top)?;
+        Ok(Plans {
+            server: [
+                self.plan_mcp_json(top)?,
+                self.plan_launcher(top, Which::Mcp)?,
+            ],
+            hooks: [
+                self.claude_hooks().plan(top)?,
+                self.plan_launcher(top, Which::Hook)?,
+            ],
+            codex: self.plan_codex_config(top, named.contains(&App::Codex))?,
+            codex_hooks: self.plan_codex_hooks(top)?,
+            apps: self.plan_apps(top, named)?,
+        })
+    }
+
+    pub(crate) fn why_mcp_install_would_refuse(&self, top: &Path) -> Option<String> {
+        let refused = self.plans(top, &[]).err()?;
+        Some(format!("{refused:#}"))
+    }
+
     pub(crate) fn write_entries_and_keep(
         &self,
         top: &Path,
         named: &[App],
         before: Option<&BeforeInstall>,
     ) -> anyhow::Result<McpInstalled> {
-        self.checks_repo(top)?;
-        let server = [
-            self.plan_mcp_json(top)?,
-            self.plan_launcher(top, Which::Mcp)?,
-        ];
-        let hooks = [
-            self.claude_hooks().plan(top)?,
-            self.plan_launcher(top, Which::Hook)?,
-        ];
-        let codex = self.plan_codex_config(top, named.contains(&App::Codex))?;
-        let codex_hooks = self.plan_codex_hooks(top)?;
-        let apps = self.plan_apps(top, named)?;
+        let Plans {
+            server,
+            hooks,
+            codex,
+            codex_hooks,
+            apps,
+        } = self.plans(top, named)?;
         for planned in server
             .iter()
             .chain(&hooks)
@@ -967,10 +992,19 @@ impl McpJsonDrift {
     pub fn line(&self) -> String {
         drift_line(MCP_JSON, self.found, "sessions you start here", &self.run)
     }
+
+    pub(crate) fn what(&self) -> String {
+        what_and_what_first(MCP_JSON, self.found).0
+    }
 }
 
 fn drift_line(file: &str, found: Found, sessions: &str, run: &str) -> String {
-    let (what, first) = match found {
+    let (what, first) = what_and_what_first(file, found);
+    format!("{what}, so {sessions} may not get wf's tools: {first}run `{run}`")
+}
+
+fn what_and_what_first(file: &str, found: Found) -> (String, &'static str) {
+    match found {
         Found::NoFile => (format!("the repo has no {file}"), ""),
         Found::NotJson => (format!("the repo's {file} is not JSON"), ""),
         Found::NotToml => (format!("the repo's {file} is not TOML"), ""),
@@ -996,8 +1030,7 @@ fn drift_line(file: &str, found: Found, sessions: &str, run: &str) -> String {
             ),
             "",
         ),
-    };
-    format!("{what}, so {sessions} may not get wf's tools: {first}run `{run}`")
+    }
 }
 
 impl Render for McpJsonDrift {

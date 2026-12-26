@@ -140,6 +140,8 @@ crate you wrote stays unless you add `--with-harness`.
 
 `mcp --install` gives the sessions you start in the
 repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
+When the harness does not work, `myfactory doctor` says what is wrong on
+this machine, such as a missing program, and how to fix each fault.
 Where the repo has a `.codex` folder with more in it than wf's hooks, or
 with `--app codex`, it also writes `.codex/config.toml`, which gives Codex
 sessions the same tools once you trust the project there.

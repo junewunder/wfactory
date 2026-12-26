@@ -82,3 +82,16 @@ pub enum Error {
     #[error("the state database: {0}")]
     Sqlite(#[from] rusqlite::Error),
 }
+
+impl Error {
+    pub fn is_damage(&self) -> bool {
+        match self {
+            Error::NoStoreId | Error::Corrupt { .. } => true,
+            Error::Sqlite(error) => matches!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+            ),
+            _ => false,
+        }
+    }
+}

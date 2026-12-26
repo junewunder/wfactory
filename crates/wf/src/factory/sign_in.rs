@@ -152,6 +152,20 @@ impl Factory {
         Ok((held == lane::HeldSignIn::Missing).then_some(host))
     }
 
+    pub(super) fn sign_in_of_a_session(
+        &self,
+        root: &Path,
+    ) -> Result<(String, lane::HeldSignIn), lane::ToolError> {
+        let own_env = lane::SIGN_IN_ENV
+            .iter()
+            .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
+            .collect();
+        let question = self.sign_in_question_with(root, own_env, self.passed_env());
+        let host = question.host()?;
+        let held = question.held_for(&host)?;
+        Ok((host, held))
+    }
+
     pub(super) fn github_sign_in_for_up(
         &self,
         root: &Path,

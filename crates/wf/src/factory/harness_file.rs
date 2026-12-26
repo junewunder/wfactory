@@ -18,6 +18,7 @@ use crate::own_harness::{
 use crate::script_tools::{LeftOut, Sources, ToolsOfAFile};
 
 const PLAIN_WF: &str = "wf";
+const HOW_IT_IS_ACCEPTED: &str = "A person has to look at its commands and accept them, by running this in a terminal of their own";
 
 pub(super) enum Loaded {
     Whole(OfTheFile),
@@ -36,6 +37,24 @@ pub(super) struct OfTheFile {
     checks: Range<usize>,
     jobs: Range<usize>,
     tools: ToolsOfAFile,
+}
+
+impl HeldBack {
+    pub(super) fn what(&self) -> String {
+        format!(
+            "The checks, jobs and tools of this repository's {FILE} are held back: {}",
+            self.why
+        )
+    }
+
+    pub(super) fn how_it_is_accepted(&self) -> Option<String> {
+        match self.why {
+            WhyHeldBack::NeverAccepted | WhyHeldBack::RemoteChanged | WhyHeldBack::OtherVersion => {
+                Some(format!("{HOW_IT_IS_ACCEPTED}: {}", line_to_type(&self.top)))
+            }
+            WhyHeldBack::Unreadable(_) => None,
+        }
+    }
 }
 
 impl Factory {
@@ -129,6 +148,13 @@ impl Factory {
         }
     }
 
+    pub(super) fn held_back(&self) -> Option<&HeldBack> {
+        match &self.harness_file {
+            Some(Loaded::HeldBack(held_back)) => Some(held_back),
+            Some(Loaded::Whole(_) | Loaded::Refused(_)) | None => None,
+        }
+    }
+
     fn names_nothing_twice(&self, read: &HarnessFile, private: &Path) -> Result<(), String> {
         let place_of = |at: usize, of: fn(&OfTheFile) -> &Range<usize>| match &self.harness_file {
             Some(Loaded::Whole(shared)) if of(shared).contains(&at) => {
@@ -203,18 +229,16 @@ impl Factory {
     }
 
     pub(super) fn held_back_file(&self) -> Option<String> {
-        let Some(Loaded::HeldBack(held_back)) = &self.harness_file else {
-            return None;
-        };
+        let held_back = self.held_back()?;
         Some(format!(
-            "The checks, jobs and tools of this repository's {FILE} are held back: {}. A person has to look at its commands and accept them, by running this in a terminal of their own:\n\n{}\n\nA session cannot do it for them: show them that line as it is. A session started after that has them.",
-            held_back.why,
+            "{}. {HOW_IT_IS_ACCEPTED}:\n\n{}\n\nA session cannot do it for them: show them that line as it is. A session started after that has them.",
+            held_back.what(),
             line_to_type(&held_back.top)
         ))
     }
 
     pub(super) fn held_back_commands(&self) -> Vec<(&str, Vec<String>)> {
-        let Some(Loaded::HeldBack(held_back)) = &self.harness_file else {
+        let Some(held_back) = self.held_back() else {
             return Vec::new();
         };
         let HarnessFile {
@@ -460,6 +484,7 @@ fn goes_on_without_the_file(command: &FactoryCommand) -> bool {
         FactoryCommand::Wf(_)
         | FactoryCommand::Hook(_)
         | FactoryCommand::GitHook(_)
+        | FactoryCommand::Doctor
         | FactoryCommand::Guards(_)
         | FactoryCommand::Down(_)
         | FactoryCommand::RunByPerson { .. }
