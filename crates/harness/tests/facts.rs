@@ -59,7 +59,7 @@ impl Checkout {
         work_tree
     }
 
-    fn write_transcript(&self, folder: &Path, session: &str) {
+    fn write_transcript(&self, folder: &Path, session: &str) -> PathBuf {
         let started_in = folder;
         let folder = self
             .config
@@ -67,11 +67,9 @@ impl Checkout {
             .join(lane::PROJECTS_DIR)
             .join(lane::project_dir_name(folder));
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(
-            folder.join(format!("{session}.jsonl")),
-            transcript(started_in),
-        )
-        .unwrap();
+        let path = folder.join(format!("{session}.jsonl"));
+        std::fs::write(&path, transcript(started_in)).unwrap();
+        path
     }
 
     fn log(&self, write: impl FnOnce()) {
@@ -309,6 +307,31 @@ fn a_lanes_session_and_an_opened_one_with_one_transcript_differ_only_in_who_star
         facts["started_by"].take();
     }
     assert_eq!(opened, lanes);
+}
+
+#[test]
+fn list_and_show_read_a_lanes_transcript_when_its_subagents_folder_holds_only_model_calls() {
+    let checkout = Checkout::new();
+    checkout.log_the_lanes_session();
+    checkout.write_transcript(&checkout.root(), OPENED);
+    let own = checkout.write_transcript(&checkout.work_tree(), LANES);
+    checkout.write(
+        &own.with_extension(""),
+        &[("subagents/model-calls/calls.jsonl.record", "{}\n")],
+    );
+
+    let listed = answers(checkout.facts(&["list", "--since", "36500d", "--json"]));
+    let sessions = listed["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2, "{listed}");
+    for id in [LANES, OPENED] {
+        assert!(
+            sessions
+                .iter()
+                .any(|facts| facts["session"] == id && facts["read_from"] == "transcript"),
+            "keep reading {id} when a lane has no subagent transcripts: {listed}"
+        );
+    }
+    assert_eq!(checkout.show(LANES)["read_from"], "transcript");
 }
 
 fn codex_history(thread: &str, session: &str, folder: &Path) -> String {
