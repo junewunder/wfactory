@@ -1,0 +1,3 @@
+What it gives: A session that pipes a check into tail or grep hears that the check failed when its output says so and the call came back as a success.
+Worth it for: sessions that run tests and builds in the shell. An owner_check it ran is named, with the call that runs it.
+Shortest call: .tells_a_session_of_a_failure_a_pipe_hid()

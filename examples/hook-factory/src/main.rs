@@ -85,6 +85,16 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_HIDDEN_BY_A_PIPE").is_some() {
+        factory
+            .owner_check(OwnerCheck::from(RunCheck {
+                command: ["cargo", "test"].map(String::from).to_vec(),
+                ..check_of_the_checkout("tests")
+            }))
+            .tells_a_session_of_a_failure_a_pipe_hid()
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_MISSING_TOOLS").is_some() {
         factory
             .ground_rules("Fold by hand. Start a build with start_job.")

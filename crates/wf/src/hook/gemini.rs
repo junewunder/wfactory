@@ -32,6 +32,7 @@ const WORDS: Words = Words {
 };
 
 const EXIT_CODE: &str = "Exit Code:";
+const OUTPUT_BEGINS: &str = "Output: ";
 
 #[derive(Deserialize)]
 struct Input {
@@ -131,6 +132,14 @@ pub fn exit_code(answer: &Value) -> Option<i64> {
     let text = answer["llmContent"].as_str()?;
     let mut last_first = text.lines().rev();
     last_first.find_map(|line| line.strip_prefix(EXIT_CODE)?.trim().parse().ok())
+}
+
+pub fn printed(answer: &Value) -> Option<String> {
+    let text = answer["llmContent"].as_str()?;
+    let lines = text
+        .lines()
+        .map(|line| line.strip_prefix(OUTPUT_BEGINS).unwrap_or(line));
+    Some(lines.collect::<Vec<_>>().join("\n"))
 }
 
 fn ended(response: Value) -> Ended {

@@ -2168,6 +2168,7 @@ dependencies = [
  "change-notes",
  "checked-out",
  "clap",
+ "failures",
  "globset",
  "instructions",
  "jiff",
