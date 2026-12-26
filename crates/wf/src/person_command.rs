@@ -31,6 +31,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     says: "Hand one command to the person, who runs it in a terminal of their own, and hear how it ended.",
     lanes_sessions: false,
     owners_sessions: |_| true,
+    waits: true,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Owner(_) => Some(tool()),
