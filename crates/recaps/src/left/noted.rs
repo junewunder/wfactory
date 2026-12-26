@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use together::{Changed, Content, Made, Note, Session, Whose, content_of};
 use wf::first_look::WorkTree;
 
-use super::reading::{Blob, Commit, blobs_at, fits_a_line, sha256_of};
+use super::in_a_file::is_still_in;
+use super::reading::{Blob, Commit, blobs_at, contents_of, fits_a_line, sha256_of};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,14 +45,35 @@ struct Held {
     blob: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct TakenBack<'h> {
+    from: Option<&'h str>,
+    to: Option<&'h str>,
+}
+
 struct AtHead {
     newest_first: Vec<Held>,
     content: Option<Content>,
 }
 
 impl AtHead {
-    fn since(&self) -> Option<i64> {
-        self.newest_first.first().map(|held| held.since)
+    fn has_not_moved_since(&self, second: i64) -> bool {
+        self.newest_first
+            .first()
+            .is_none_or(|now| now.since <= second)
+    }
+
+    fn taken_back_since(&self, second: i64) -> Option<TakenBack<'_>> {
+        self.same_as_now_by(second)?;
+        let (now, before) = self.newest_first.split_first()?;
+        let from = before
+            .iter()
+            .rfind(|held| held.since >= second && held.blob != now.blob)
+            .or(before.first())?;
+        Some(TakenBack {
+            from: from.blob.as_deref(),
+            to: now.blob.as_deref(),
+        })
     }
 
     fn same_as_now_by(&self, second: i64) -> Option<i64> {
@@ -183,7 +205,7 @@ impl<'a> Noted<'a> {
             .iter()
             .zip(noted)
             .map(|(path, noted)| match at_head.get(*path) {
-                Some(at_head) => still_there(&tree.folder().join(path), at_head, noted),
+                Some(at_head) => still_there(tree, path, at_head, noted),
                 None => Ok(Vec::new()),
             })
             .collect()
@@ -286,15 +308,42 @@ fn at_head(tree: &WorkTree, paths: &[&Path]) -> anyhow::Result<HashMap<PathBuf, 
     Ok(found)
 }
 
+impl TakenBack<'_> {
+    fn is_still_in_the_file(self, tree: &WorkTree, now: &[u8]) -> anyhow::Result<bool> {
+        let blobs = self.from.into_iter().chain(self.to).collect();
+        let contents = contents_of(tree, &blobs)?;
+        let content = |blob: Option<&str>| match blob {
+            Some(id) => contents.get(id).map(Vec::as_slice),
+            None => Some(&[][..]),
+        };
+        Ok(content(self.from)
+            .zip(content(self.to))
+            .is_some_and(|(from, to)| is_still_in(now, from, to)))
+    }
+}
+
+fn bytes_now(file: &Path, now: &Content) -> Option<Vec<u8>> {
+    match now {
+        Content::Deleted => Some(Vec::new()),
+        Content::NotRead => None,
+        Content::Sha256(_) if file.is_symlink() => {
+            Some(file.read_link().ok()?.into_os_string().into_vec())
+        }
+        Content::Sha256(_) => std::fs::read(file).ok(),
+    }
+}
+
 fn still_there<'a>(
-    file: &Path,
+    tree: &WorkTree,
+    path: &Path,
     at_head: &AtHead,
     noted: ByOneSession<'a, Changed>,
 ) -> anyhow::Result<Vec<Its<'a>>> {
     if noted.is_empty() {
         return Ok(Vec::new());
     }
-    let now = content_of(file)?;
+    let file = tree.folder().join(path);
+    let now = content_of(&file)?;
     let is_as_at_head = |changed: &Changed| at_head.content.as_ref() == Some(&changed.content);
     let back_at = noted
         .iter()
@@ -314,18 +363,34 @@ fn still_there<'a>(
         .filter(|(_, changed)| still_holds(changed))
         .map(|(_, changed)| changed.at)
         .max();
-    let was_committed = |changed: &Changed| {
+    let settled_unless_taken_back = |changed: &Changed| {
         let second = changed.at.as_second();
-        match held_since {
-            Some(held) if changed.at <= held => {
-                second < at_head.uncommitted_since(held.as_second())
-            }
-            _ => at_head.since().is_some_and(|since| second < since),
+        let is_in_what_is_held = held_since.is_some_and(|held| {
+            changed.at <= held && second >= at_head.uncommitted_since(held.as_second())
+        });
+        !is_in_what_is_held && !at_head.has_not_moved_since(second)
+    };
+    let mut still_in_it: HashMap<TakenBack<'_>, bool> = HashMap::new();
+    let mut was_committed = |changed: &Changed| -> anyhow::Result<bool> {
+        if !settled_unless_taken_back(changed) {
+            return Ok(false);
         }
+        let Some(taken_back) = at_head.taken_back_since(changed.at.as_second()) else {
+            return Ok(true);
+        };
+        if let Some(is_in_it) = still_in_it.get(&taken_back) {
+            return Ok(!is_in_it);
+        }
+        let is_in_it = match bytes_now(&file, &now) {
+            Some(bytes) => taken_back.is_still_in_the_file(tree, &bytes)?,
+            None => false,
+        };
+        still_in_it.insert(taken_back, is_in_it);
+        Ok(!is_in_it)
     };
     let mut last: Vec<(&Session, &Changed)> = Vec::new();
     for (session, changed) in noted {
-        let was_settled = back_at.is_some_and(|back| changed.at <= back) || was_committed(changed);
+        let was_settled = back_at.is_some_and(|back| changed.at <= back) || was_committed(changed)?;
         if was_settled {
             continue;
         }

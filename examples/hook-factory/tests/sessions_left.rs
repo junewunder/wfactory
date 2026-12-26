@@ -559,6 +559,111 @@ fn work_taken_back_out_of_a_commit_is_still_the_sessions_that_wrote_it() {
     );
 }
 
+const COMMITS: &str = "echo written >> one; echo written >> two; git commit -qam 'In one'";
+
+fn trees_with_uncommitted_work(entry: &Value) -> Vec<(PathBuf, Vec<&str>)> {
+    let trees = entry["uncommitted"].as_array().unwrap();
+    let mut trees: Vec<_> = trees
+        .iter()
+        .map(|tree| (tree["work_tree"].as_str().unwrap().into(), paths(tree)))
+        .collect();
+    trees.sort_unstable();
+    trees
+}
+
+#[test]
+fn work_taken_back_out_of_a_commit_stays_its_sessions_when_the_file_is_edited_afterwards() {
+    let world = World::new();
+    let resets = [
+        ("linked", "git reset -q HEAD~1"),
+        ("repo", "git reset -q --soft HEAD~1"),
+    ];
+    world.starts(ONE, "write");
+    world.starts(TWO, "write too");
+    for (tree, _) in resets {
+        world.runs(ONE, tree, COMMITS);
+    }
+    a_second_later();
+    for (tree, reset) in resets {
+        world.runs(ONE, tree, reset);
+    }
+    a_second_later();
+    for (tree, _) in resets {
+        world.runs(TWO, tree, "echo two >> one");
+        sh(&world.at(tree), "echo hand >> two");
+    }
+    world.ends(ONE);
+    world.ends(TWO);
+
+    let left = world.left();
+    assert!(holds_nothing(&left["session_not_known"]), "{left:#}");
+    let in_both = |paths: &[&'static str]| resets.map(|(tree, _)| (world.at(tree), paths.to_vec()));
+    assert_eq!(
+        trees_with_uncommitted_work(of(&left, ONE)),
+        in_both(&["one", "two"])
+    );
+    assert_eq!(
+        trees_with_uncommitted_work(of(&left, TWO)),
+        in_both(&["one"])
+    );
+    let told = world.told("repo", &[]);
+    for says in [
+        "one, 2 lines, also changed since by session session-two",
+        "one, 2 lines, also changed before by session session-one",
+        "two, 2 lines, changed since by no session known",
+    ] {
+        assert_eq!(told.matches(says).count(), 2, "{says:?} in {told}");
+    }
+}
+
+#[test]
+fn work_that_went_from_the_file_with_its_commit_is_no_longer_its_sessions() {
+    let world = World::new();
+    let by_hand = [
+        ("linked", "git reset -q --hard HEAD~1"),
+        ("reverted", "git revert --no-edit HEAD"),
+        ("switched", "git switch -q --detach main"),
+    ];
+    sh(
+        &world.at("repo"),
+        "for tree in reverted switched; do git worktree add -q -b $tree ../$tree; done",
+    );
+    world.starts(ONE, "write");
+    world.starts(TWO, "undo");
+    for tree in by_hand.map(|(tree, _)| tree).into_iter().chain(["repo"]) {
+        world.runs(ONE, tree, COMMITS);
+    }
+    a_second_later();
+    world.runs(TWO, "repo", "git reset -q --hard HEAD~1");
+    for (tree, undoes) in by_hand {
+        sh(&world.at(tree), undoes);
+    }
+    a_second_later();
+    world.runs(TWO, "repo", "echo two >> one");
+    for (tree, _) in by_hand {
+        sh(&world.at(tree), "echo hand >> one");
+    }
+    world.ends(ONE);
+    world.ends(TWO);
+
+    let left = world.left();
+    let of_one = left["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["id"] == ONE)
+        .flat_map(trees_with_uncommitted_work);
+    assert_eq!(of_one.collect::<Vec<_>>(), [], "{left:#}");
+    assert_eq!(
+        trees_with_uncommitted_work(of(&left, TWO)),
+        [(world.at("repo"), vec!["one"])]
+    );
+    assert_eq!(
+        trees_with_uncommitted_work(&left["session_not_known"]),
+        by_hand.map(|(tree, _)| (world.at(tree), vec!["one"]))
+    );
+}
+
 #[test]
 fn a_commit_that_lands_during_the_look_after_another_call_is_listed_once() {
     const COMMITS_BEFORE_A_STATUS: &str = "#!/bin/sh\ncase \" $* \" in *' status '*) if mkdir \"$COMMITTED\" 2>/dev/null; then \"$REAL_GIT\" -c user.name=a -c user.email=a@example.com commit -qam 'By two' || exit 1; fi;; esac\nexec \"$REAL_GIT\" \"$@\"\n";

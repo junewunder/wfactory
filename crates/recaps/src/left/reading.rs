@@ -495,6 +495,23 @@ pub fn sha256_of(
     tree: &WorkTree,
     blobs: &HashSet<&str>,
 ) -> anyhow::Result<HashMap<String, String>> {
+    of_each_blob(tree, blobs, |content| {
+        format!("{:x}", Sha256::digest(content))
+    })
+}
+
+pub fn contents_of(
+    tree: &WorkTree,
+    blobs: &HashSet<&str>,
+) -> anyhow::Result<HashMap<String, Vec<u8>>> {
+    of_each_blob(tree, blobs, <[u8]>::to_vec)
+}
+
+fn of_each_blob<T>(
+    tree: &WorkTree,
+    blobs: &HashSet<&str>,
+    reads: impl Fn(&[u8]) -> T,
+) -> anyhow::Result<HashMap<String, T>> {
     let mut found = HashMap::new();
     if blobs.is_empty() {
         return Ok(found);
@@ -519,7 +536,7 @@ pub fn sha256_of(
         let content = rest
             .get(..size)
             .with_context(|| format!("git gave less of the file {id} than it said"))?;
-        found.insert(id.to_owned(), format!("{:x}", Sha256::digest(content)));
+        found.insert(id.to_owned(), reads(content));
         rest = rest.get(size + 1..).unwrap_or_default();
     }
     Ok(found)
