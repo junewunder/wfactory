@@ -6,7 +6,7 @@ use guards::heavy::{self, Heavy};
 use os::{HeldFolder, JobName, JobRunner, JobSpec, Observed};
 use test_services::Scripted;
 use wf::hook::Limits;
-use wf::{Cx, DevServer, Factory, Outcome, Run, Script, SignedDuration, Stop, Unit};
+use wf::{Cx, DevServer, Factory, Outcome, ReadyWhen, Run, Script, SignedDuration, Stop, Unit};
 
 const STARTS_ENV: &str = "WF_TEST_STARTS";
 const PROCESS_OF_A_JOB_ENV: &str = "WF_TEST_PROCESS_OF_A_JOB";
@@ -17,6 +17,10 @@ const ROOM_ONCE_THERE_IS_ENV: &str = "WF_TEST_ROOM_ONCE_THERE_IS";
 const GUARD_THAT_ASKS_THE_RUNNER: &str = "killing";
 const BUILD_FOLDER: &str = "the-build-folder";
 const DEV_SERVER_ENV: &str = "WF_TEST_DEV_SERVER";
+const READY_LINE_ENV: &str = "WF_TEST_DEV_SERVER_READY_LINE";
+const READY_ADDRESS_ENV: &str = "WF_TEST_DEV_SERVER_READY_ADDRESS";
+const READY_WITHIN_SECS_ENV: &str = "WF_TEST_DEV_SERVER_READY_WITHIN_SECS";
+const LISTENS_ENV: &str = "WF_TEST_LISTENS_ON";
 const RUNNER: &str = "the runner of this test";
 
 const FAILED: os::End = os::End {
@@ -116,7 +120,34 @@ fn scripted() -> JobRunner {
     runner
 }
 
+fn dev_server(script: &str) -> DevServer {
+    let server = DevServer::new("web", ["sh", "-c", script], 1 << 30);
+    let told = |name: &str| std::env::var(name).ok();
+    let when = told(READY_LINE_ENV)
+        .map(ReadyWhen::LogHas)
+        .or_else(|| told(READY_ADDRESS_ENV).map(ReadyWhen::Accepts));
+    let server = match when {
+        Some(when) => server.ready_when(when),
+        None => server,
+    };
+    match told(READY_WITHIN_SECS_ENV).and_then(|secs| secs.parse().ok()) {
+        Some(secs) => server.ready_within(SignedDuration::from_secs(secs)),
+        None => server,
+    }
+}
+
+fn listens_until_stopped(address: &str) -> ExitCode {
+    let Ok(listener) = std::net::TcpListener::bind(address) else {
+        return ExitCode::FAILURE;
+    };
+    for _ in listener.incoming() {}
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
+    if let Ok(address) = std::env::var(LISTENS_ENV) {
+        return listens_until_stopped(&address);
+    }
     let runner = if std::env::var_os(SUPERVISES_ENV).is_some() {
         Arc::new(os::Supervised::new())
     } else if std::env::var_os(HAS_NO_MANAGER_ENV).is_some() {
@@ -139,7 +170,7 @@ fn main() -> ExitCode {
         session_ends: limit,
     });
     let factory = match std::env::var(DEV_SERVER_ENV) {
-        Ok(script) => factory.dev_server(DevServer::new("web", ["sh", "-c", &script], 1 << 30)),
+        Ok(script) => factory.dev_server(dev_server(&script)),
         Err(_) => factory,
     };
     guards::all()

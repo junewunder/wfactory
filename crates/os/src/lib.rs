@@ -23,6 +23,7 @@ mod kept_digests;
 mod kept_file;
 mod launch;
 mod line;
+mod listeners;
 mod locks;
 mod logged;
 mod mac;
@@ -91,6 +92,7 @@ pub use crate::held::{
 pub use crate::jobs_slice::JOBS_SLICE;
 pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, Placed, STALL_A_CALL_OUTLASTS};
 pub use crate::line::{InLine, MemoryHeld, Place, SaidInLine, Ticket};
+pub use crate::listeners::{Listeners, listeners_at};
 pub use crate::locks::{FlockHolders, PROC_LOCKS, parse_flock_holders, read_flock_holders};
 pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
 pub use crate::mac::{MacPrograms, parse_sysctl, parse_vm_loadavg, parse_vm_stat};

@@ -224,3 +224,66 @@ fn a_server_that_died_is_shown_with_its_last_lines_and_start_begins_a_new_one() 
     assert_eq!(started["last_run"]["job"], 2, "{started}");
     assert_eq!(world.state("repo"), "running");
 }
+
+fn started_with(world: &World, script: &str, env: &[(&str, &str)]) -> (bool, Value) {
+    let told = world
+        .command("repo", &["--json", "dev", "start", "web"])
+        .env("WF_TEST_DEV_SERVER", script)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    (told.status.success(), json_of(&told))
+}
+
+fn a_free_address() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().to_string()
+}
+
+#[test]
+fn start_answers_when_the_line_is_printed_and_at_once_when_the_server_ends_before() {
+    let world = World::new();
+    let on_the_line = [("WF_TEST_DEV_SERVER_READY_LINE", "ready in")];
+    let (succeeded, died) = started_with(&world, "echo no config; exit 3", &on_the_line);
+    let run = &died["last_run"];
+    assert!(!succeeded, "{died}");
+    assert_eq!(run["ended"], json!({"how": "exited", "code": 3}), "{died}");
+    assert_eq!(run["log_tail"], "no config\n");
+    assert!(died["waited_ms"].as_i64().unwrap() < 30_000, "{died}");
+
+    let serves = "sleep 2; echo ready in 2 s; exec sleep 300";
+    let (succeeded, ready) = started_with(&world, serves, &on_the_line);
+    let readiness = &ready["last_run"]["readiness"];
+    assert!(succeeded, "{ready}");
+    assert_eq!(readiness["is"], "ready", "{ready}");
+    assert!(readiness["within_ms"].as_i64().unwrap() >= 1900, "{ready}");
+    assert_eq!(ready["last_run"]["log_tail"], "ready in 2 s\n");
+}
+
+#[test]
+fn a_port_makes_the_server_ready_that_holds_it_and_not_one_beside_the_program_that_does() {
+    let world = World::new();
+    let address = a_free_address();
+    let own = [("WF_TEST_DEV_SERVER_READY_ADDRESS", address.as_str())];
+    let serves = format!(
+        "WF_TEST_LISTENS_ON={address} '{}' & wait",
+        env!("CARGO_BIN_EXE_own-runner")
+    );
+    let (succeeded, ready) = started_with(&world, &serves, &own);
+    assert!(succeeded, "{ready}");
+    assert_eq!(ready["last_run"]["readiness"]["is"], "ready", "{ready}");
+    world.dev("repo", &["stop", "web"]);
+
+    let others = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = others.local_addr().unwrap().to_string();
+    let env = [
+        ("WF_TEST_DEV_SERVER_READY_ADDRESS", taken.as_str()),
+        ("WF_TEST_DEV_SERVER_READY_WITHIN_SECS", "1"),
+    ];
+    let (succeeded, beside) = started_with(&world, "exec sleep 300", &env);
+    let readiness = &beside["last_run"]["readiness"];
+    assert!(!succeeded, "{beside}");
+    assert_eq!(readiness["is"], "not_ready", "{beside}");
+    assert!(readiness["why"].as_str().unwrap().contains("cannot tell"));
+    assert_eq!(beside["last_run"]["state"], "running");
+}

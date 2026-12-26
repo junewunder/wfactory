@@ -170,6 +170,8 @@ pub struct DevServerShown {
     pub server: Printable,
     pub command: Printable,
     pub memory_max: u64,
+    pub ready_when: Option<Printable>,
+    pub ready_within: Option<Time>,
 }
 
 #[derive(Debug, Serialize)]
@@ -528,9 +530,14 @@ fn dev_servers_human(servers: &[DevServerShown]) -> String {
     let rows: Vec<_> = servers
         .iter()
         .map(|server| {
+            let readiness = match (&server.ready_when, &server.ready_within) {
+                (Some(when), Some(limit)) => format!("ready when {when}, within {limit}"),
+                _ => String::from("no way to tell when it is ready"),
+            };
             vec![
                 server.server.to_string(),
                 format!("at most {}", jobs::bytes_in_words(server.memory_max)),
+                readiness,
                 server.command.to_string(),
             ]
         })

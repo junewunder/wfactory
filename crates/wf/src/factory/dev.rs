@@ -103,7 +103,7 @@ impl Factory {
             DevCommand::Start { name } => {
                 let started = servers.start(name)?;
                 out.show(&started)?;
-                success_if(started.now.is_up())
+                success_if(started.may_be_used())
             }
             DevCommand::Show { name } => {
                 let shown = match name {
@@ -124,7 +124,8 @@ impl Factory {
 
 #[cfg(test)]
 mod tests {
-    use lane::DevServer;
+    use jiff::SignedDuration;
+    use lane::{DevServer, ReadyWhen};
 
     use super::Factory;
     use crate::cli::FactoryCli;
@@ -176,6 +177,30 @@ mod tests {
             (serving("--web"), "needs a name"),
             (DevServer::new("web", nothing, 1), "has no command"),
             (DevServer::new("web", ["serve"], 0), "memory cap of 0"),
+            (
+                serving("web").ready_when(ReadyWhen::log_has("")),
+                "an empty text",
+            ),
+            (
+                serving("web").ready_when(ReadyWhen::accepts("http://localhost:80")),
+                "give a loopback address",
+            ),
+            (
+                serving("web").ready_within(SignedDuration::from_secs(5)),
+                "no way to tell",
+            ),
+            (
+                serving("web")
+                    .ready_when(ReadyWhen::log_has("ready"))
+                    .ready_within(SignedDuration::ZERO),
+                "above zero",
+            ),
+            (
+                serving("web")
+                    .ready_when(ReadyWhen::log_has("ready"))
+                    .ready_within(SignedDuration::from_hours(1)),
+                "up to 20m",
+            ),
         ] {
             let why = refusal(Factory::new("f").dev_server(server)).unwrap();
             assert!(why.contains(says), "{why}");

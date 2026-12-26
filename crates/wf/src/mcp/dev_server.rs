@@ -72,7 +72,7 @@ impl Server<'_> {
         let answered = match args.action {
             Action::Start => servers
                 .start(&args.name)
-                .map(|started| (started.now.is_up(), started.in_words())),
+                .map(|started| (started.may_be_used(), started.in_words())),
             Action::Show => servers.show(&args.name).map(|now| (true, now.in_words())),
             Action::Stop => servers
                 .stop(&args.name)
@@ -90,17 +90,20 @@ fn dev_server_tool(servers: &[DevServer]) -> Value {
     let listed: Vec<String> = servers
         .iter()
         .map(|server| {
-            format!(
-                "{}: `{}`",
-                server.name(),
-                lane::shell_join(server.command())
-            )
+            let command = lane::shell_join(server.command());
+            let readiness = match server.readiness() {
+                Some((when, limit)) => {
+                    format!("ready when {}, within {limit:#}", when.in_words())
+                }
+                None => String::from("start cannot tell when it is ready"),
+            };
+            format!("{}: `{command}`, {readiness}", server.name())
         })
         .collect();
     json!({
         "name": DEV_SERVER_TOOL,
         "description": format!(
-            "Start, show or stop a dev server of this checkout by its name. Use it instead of starting one in the background or killing processes by name. A checkout has at most one of each: start answers with the one that already runs, whichever session started it. It has no time limit and runs on when this session ends, so stop it when nobody needs it. show says whether it runs, since when, where its log is and how the log ends. stop ends it with every process it started, and leaves the servers of other checkouts. Servers: {}.",
+            "Start, show or stop a dev server of this checkout by its name. Use it instead of starting one in the background or killing processes by name. A checkout has at most one of each: start answers with the one that already runs, whichever session started it. start waits until the server is ready and says how long that took, or answers with the end of its log when it ended or is not ready in time, so do not sleep or search the log yourself. It has no time limit and runs on when this session ends, so stop it when nobody needs it. show says whether it runs, since when, whether it has been ready since it started, where its log is and how the log ends. stop ends it with every process it started, and leaves the servers of other checkouts. Servers: {}.",
             listed.join("; ")
         ),
         "inputSchema": {

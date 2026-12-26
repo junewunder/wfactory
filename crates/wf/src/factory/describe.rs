@@ -240,10 +240,15 @@ impl Factory {
     fn dev_servers_shown(&self, unprinted: &Unprinted) -> Vec<DevServerShown> {
         self.dev_servers
             .iter()
-            .map(|server| DevServerShown {
-                server: unprinted.prose(server.name()),
-                command: unprinted.command(server.command()),
-                memory_max: server.memory_max(),
+            .map(|server| {
+                let readiness = server.readiness();
+                DevServerShown {
+                    server: unprinted.prose(server.name()),
+                    command: unprinted.command(server.command()),
+                    memory_max: server.memory_max(),
+                    ready_when: readiness.map(|(when, _)| unprinted.prose(&when.in_words())),
+                    ready_within: readiness.map(|(_, limit)| limit.into()),
+                }
             })
             .collect()
     }
