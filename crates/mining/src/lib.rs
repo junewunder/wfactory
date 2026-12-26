@@ -58,7 +58,7 @@ mod waited;
 
 pub use crate::added_lines::{ADDED_LINES_FORMAT, AddedLine, added_lines};
 pub use crate::assignment::AssignmentFiles;
-pub use crate::before_after::before_after;
+pub use crate::before_after::{Effect, Effected, before_after, effect};
 pub use crate::call_failures::WorkedNext;
 pub use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
 pub use crate::change::{Change, HadIt, Verdict};
@@ -76,7 +76,7 @@ pub use crate::draft::{Draft, MAX_DRAFTED_EXAMPLES};
 pub use crate::empty_inputs::{EmptyInput, GatherUnit};
 pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
 pub use crate::figures::FIGURES;
-pub use crate::fix::{Fix, InSessions, MARK, Refused, Remedy, Written};
+pub use crate::fix::{Fix, InSessions, MARK, Refused, Remedy, Written, names_of_the_draft};
 pub use crate::friction::{
     Detour, Example, Friction, FrictionList, InSession, Kind, MAX_EXAMPLES, friction,
     friction_and_the_everyday,

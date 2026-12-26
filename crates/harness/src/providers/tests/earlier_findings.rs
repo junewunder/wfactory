@@ -1,6 +1,7 @@
 use tracker::Tracker;
 use wf::Outcome;
 
+use super::approaches::MUST_CHOOSE;
 use super::support::{self, Reading, Readings, SessionPlan};
 use super::{ASKED_WHAT_ELSE, Factory, passes, stops};
 use crate::earlier_findings::GATHERED;
@@ -63,24 +64,8 @@ fn names_the_file(factory: &Factory) -> Vec<bool> {
 }
 
 #[test]
-fn review_findings_left_over_when_the_rounds_ran_out_are_the_units_cause_in_the_store() {
-    let factory = Factory::new(&[], None);
-    for greeting in ["one", "two", "three", "four"] {
-        factory
-            .session(writes(greeting))
-            .session(asks_for(NEVER_LIT));
-    }
-    let settled = factory.work();
-    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
-        panic!("{settled:?}");
-    };
-    assert!(why.contains(NEVER_LIT), "{why}");
-    let stuck = tracker::stuck_units(factory.harness.store().sql().unwrap()).unwrap();
-    assert_eq!(stuck[0].cause.to_string(), REVIEW_ROUNDS);
-}
-
-#[test]
-fn from_the_second_fix_on_sessions_and_reviewers_get_every_finding_also_after_a_requeue() {
+fn from_the_second_fix_on_every_finding_is_given_the_third_review_must_choose_and_those_left_are_the_cause()
+ {
     let factory = Factory::new(&[], None);
     let readings = Readings::default();
     reading(
@@ -93,17 +78,31 @@ fn from_the_second_fix_on_sessions_and_reviewers_get_every_finding_also_after_a_
             asks_for(NEVER_LIT),
             writes("three"),
             asks_for(STILL_TWICE),
-            stops(),
+            writes("four"),
+            asks_for(NEVER_LIT),
         ],
     );
     let settled = factory.work();
-    assert!(
-        matches!(settled[0].ended, Ok(Outcome::Cant { .. })),
-        "{settled:?}"
-    );
+    let Ok(Outcome::Cant { why }) = &settled[0].ended else {
+        panic!("{settled:?}");
+    };
+    assert!(why.contains(NEVER_LIT), "{why}");
+    let stuck = tracker::stuck_units(factory.harness.store().sql().unwrap()).unwrap();
+    assert_eq!(stuck[0].cause.to_string(), REVIEW_ROUNDS);
+    let reviews: Vec<String> = support::starts_of(&factory.harness, "claude")
+        .iter()
+        .map(support::prompt_of)
+        .filter(|prompt| prompt.contains("another-approach") || prompt.contains("another_approach"))
+        .collect();
+    let must_choose: Vec<bool> = reviews
+        .iter()
+        .map(|prompt| prompt.contains(MUST_CHOOSE))
+        .collect();
+    assert_eq!(must_choose, [false, false, true, true], "{reviews:#?}");
+
     let commits = reviewed_commits(&factory);
-    let [first, second, third] = &commits[..] else {
-        panic!("three reviews: {commits:?}");
+    let [first, second, third, fourth] = &commits[..] else {
+        panic!("four reviews: {commits:?}");
     };
     let rounds = format!(
         "## Round 1, attempt 1, commit {first}\n\n{RINGS_TWICE}\n\n## Round 2, attempt 1, commit {second}\n\n{NEVER_LIT}\n"
@@ -112,8 +111,8 @@ fn from_the_second_fix_on_sessions_and_reviewers_get_every_finding_also_after_a_
     let read = given(&readings);
     assert_eq!(
         read.len(),
-        3,
-        "the third session, its reviewer and the session of the last fixes: {read:?}"
+        4,
+        "the third session, the session of the last fixes and the reviewer of each: {read:?}"
     );
     for one in &read[..2] {
         assert!(one.content.ends_with(&rounds), "{}", one.content);
@@ -138,7 +137,7 @@ fn from_the_second_fix_on_sessions_and_reviewers_get_every_finding_also_after_a_
     };
     assert_eq!(one.attempt, 2);
     let rounds = format!(
-        "\n- `crates/bell/src/ring.rs`: 3 reviews, in rounds 1, 2, 3\n- `crates/lamp/src/lamp.rs`: 2 reviews, in rounds 2, 3\n\n{}\n## Round 3, attempt 1, commit {third}\n\n{STILL_TWICE}\n",
+        "\n- `crates/bell/src/ring.rs`: 4 reviews, in rounds 1, 2, 3, 4\n- `crates/lamp/src/lamp.rs`: 3 reviews, in rounds 2, 3, 4\n\n{}\n## Round 3, attempt 1, commit {third}\n\n{STILL_TWICE}\n\n## Round 4, attempt 1, commit {fourth}\n\n{NEVER_LIT}\n",
         rounds
     );
     assert!(one.content.ends_with(&rounds), "{}", one.content);

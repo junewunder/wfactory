@@ -6,6 +6,7 @@ use mining::{Fix, Past, Pattern};
 use crate::answers::{Answer, Answers, Declined};
 use crate::cost_before::CostBefore;
 use crate::covered::Here;
+use crate::taken_out::{Useless, first_to_take_out};
 
 pub const WORTH_A_FIX: SignedDuration = SignedDuration::from_mins(5);
 
@@ -30,6 +31,7 @@ pub struct Answered {
 
 #[derive(Default)]
 pub struct Next<'a> {
+    pub to_take_out: Option<Useless>,
     pub suggestion: Option<Suggestion<'a>>,
     pub passed_over: Vec<PassedOver>,
     pub answered: Answered,
@@ -44,7 +46,13 @@ pub fn next<'a>(
     today: Date,
     before: &CostBefore<'_>,
 ) -> anyhow::Result<Next<'a>> {
-    let mut found = Next::default();
+    let mut found = Next {
+        to_take_out: first_to_take_out(answers, &here.root)?,
+        ..Next::default()
+    };
+    if found.to_take_out.is_some() {
+        return Ok(found);
+    }
     let offered = here.offered.clone().and(past.calls.offered_lately());
     for pattern in past.costliest_first()? {
         if pattern.cost.lost() < WORTH_A_FIX {
@@ -57,9 +65,9 @@ pub fn next<'a>(
         let standing = answers.standing(&id, &pattern.cost, today, before)?;
         match standing.state {
             State::Open => {}
-            State::Accepted => found.answered.accepted += 1,
             State::Declined => found.answered.declined += 1,
             State::Later => found.answered.later += 1,
+            _ => found.answered.accepted += 1,
         }
         if standing.state != State::Open {
             continue;

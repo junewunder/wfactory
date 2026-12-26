@@ -5,6 +5,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use rusqlite::{Connection, params};
 use support::{answers, git, make_an_empty_state, succeeds, wfactory};
 use wf::{Value, json};
 
@@ -14,6 +15,17 @@ const CHECK: &str = "cargo xtask check";
 const SLEEPS: &str = "sleep 60; wfactory job show 7";
 const UNCHECKED: &str = "unchecked-last-edits";
 const SLEEP_POLL: &str = "detour:sleep-poll";
+const DRAFTED: &str = "guides/detour-sleep-poll.md";
+const DRAFTED_WORDS: &str =
+    "+++\ncue = \"This waits by hand.\"\ncommands = [\"sleep\"]\n+++\n\nWait with the job tool.\n";
+const SLEEPS_NO_MORE: Lane = Lane {
+    is_given_the_guide: true,
+    ..USUAL
+};
+const SLEEPER: Lane = Lane {
+    sleeps: true,
+    ..USUAL
+};
 
 #[derive(Clone, Copy)]
 struct Lane {
@@ -24,6 +36,8 @@ struct Lane {
     tokens: u64,
     sleeps: bool,
     has_a_transcript: bool,
+    is_given_the_guide: bool,
+    day: u8,
 }
 
 const USUAL: Lane = Lane {
@@ -34,6 +48,8 @@ const USUAL: Lane = Lane {
     tokens: 100,
     sleeps: false,
     has_a_transcript: true,
+    is_given_the_guide: false,
+    day: 10,
 };
 
 struct Checkout {
@@ -46,13 +62,41 @@ struct Checkout {
 
 impl Checkout {
     fn new() -> Checkout {
+        Checkout::where_lands(GUIDE, "Greet everyone.")
+    }
+
+    fn with_an_accepted_guide(piece: &str) -> Checkout {
+        Checkout::where_lands(piece, DRAFTED_WORDS).accepts_on("2026-01-08")
+    }
+
+    fn accepts_on(self, day: &str) -> Checkout {
+        let accepted = json!({
+            "counted_in": "sessions", "seen_in": 9, "calls": 9, "calls_not_timed": 0, "waited_seconds": 600
+        });
+        let answer = improve::Answer::of(
+            "accept".parse().unwrap(),
+            day.parse().unwrap(),
+            serde_json::from_value(accepted).unwrap(),
+        );
+        improve::Answers::default()
+            .take(
+                SLEEP_POLL,
+                answer,
+                &self.root(),
+                &improve::CostBefore::never_read(),
+            )
+            .unwrap();
+        self
+    }
+
+    fn where_lands(piece: &str, text: &str) -> Checkout {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
         std::fs::write(root.join(".gitignore"), "/.wf\n").unwrap();
         make_an_empty_state(&root.join(".wf"));
         let before = lands(&root, "2026-01-01", LINTS, "");
-        let after = lands(&root, "2026-01-10", GUIDE, "Greet everyone.");
+        let after = lands(&root, "2026-01-10", piece, text);
         Checkout {
             dir,
             config: tempfile::tempdir().unwrap(),
@@ -77,14 +121,22 @@ impl Checkout {
         self
     }
 
-    fn ran_with_it(mut self, count: usize, lane: Lane) -> Checkout {
+    fn ran_with_it(self, count: usize, lane: Lane) -> Checkout {
         let commit = self.after.clone();
+        self.ran_at(&commit, count, lane)
+    }
+
+    fn ran_at(mut self, commit: &str, count: usize, lane: Lane) -> Checkout {
         self.lanes
-            .extend((0..count).map(|_| (commit.clone(), lane)));
+            .extend((0..count).map(|_| (commit.to_owned(), lane)));
         self
     }
 
     fn logged(self) -> Checkout {
+        self.logged_from(1)
+    }
+
+    fn logged_from(self, first: i64) -> Checkout {
         let (layer, guard) = logdb::open(
             &wf::log_path(&self.state()),
             String::from("fixture"),
@@ -92,7 +144,7 @@ impl Checkout {
         )
         .unwrap();
         test_log::captured_by(layer, || {
-            for (n, (commit, lane)) in (1i64..).zip(&self.lanes) {
+            for (n, (commit, lane)) in (first..).zip(&self.lanes) {
                 self.log_a_session(n, commit, lane);
             }
         });
@@ -132,6 +184,11 @@ impl Checkout {
                 ..lane::Transcript::default()
             },
         });
+        if lane.is_given_the_guide {
+            tracing::info!(
+                name: "guide.delivered", session, guide = "detour-sleep-poll", "guide.delivered"
+            );
+        }
         if lane.has_a_transcript {
             let folder = self
                 .config
@@ -144,10 +201,26 @@ impl Checkout {
         }
     }
 
+    fn improve(&self, args: &[&str]) -> Command {
+        self.command("improve", args)
+    }
+
+    fn accepted(&self) -> Value {
+        answers(self.improve(&["list", "--json"]))["accepted"][0].clone()
+    }
+
+    fn kept(&self) -> String {
+        std::fs::read_to_string(self.root().join(improve::FILE)).unwrap()
+    }
+
     fn facts(&self, args: &[&str]) -> Command {
+        self.command("facts", args)
+    }
+
+    fn command(&self, name: &str, args: &[&str]) -> Command {
         let mut command = wfactory(self.dir.path());
         command
-            .arg("facts")
+            .arg(name)
             .args(args)
             .current_dir(self.dir.path())
             .env(lane::CONFIG_DIR_VAR, self.config.path());
@@ -175,14 +248,57 @@ fn lands(root: &Path, day: &str, file: &str, text: &str) -> String {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
     git(root, &["add", "--all"]);
+    commits_on(root, day, &["commit", "-q", "-m", "land"])
+}
+
+fn lands_by_a_merge(root: &Path, day: &str, file: &str, text: &str) -> [String; 2] {
+    git(root, &["checkout", "-q", "-b", "work"]);
+    let on_the_branch = lands(root, day, file, text);
+    git(root, &["checkout", "-q", "main"]);
+    let merge = ["merge", "-q", "--no-ff", "-m", "merge", "work"];
+    [on_the_branch, commits_on(root, day, &merge)]
+}
+
+fn commits_on(root: &Path, day: &str, args: &[&str]) -> String {
     let mut commit = Command::new("git");
     commit
         .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
-        .args(["-c", "commit.gpgsign=false", "commit", "-q", "-m", "land"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
         .env("GIT_COMMITTER_DATE", format!("{day}T12:00:00Z"))
         .current_dir(root);
     succeeds(commit);
     git(root, &["rev-parse", "HEAD"])
+}
+
+#[allow(clippy::disallowed_methods)]
+fn now() -> jiff::Timestamp {
+    jiff::Timestamp::now()
+}
+
+fn starts_with_an_empty_input(state: &Path, name: &str) {
+    let ended = now().as_millisecond();
+    let input = json!({"name": name}).to_string();
+    let result = json!({"gathered": "content", "content": "{}"}).to_string();
+    let store = Connection::open(state.join(wf::DATABASE_FILE)).unwrap();
+    for unit in 1..=5 {
+        wf::add_unit(state, "one", "", "issue").unwrap();
+        for seq in 0..6 {
+            store
+                .execute(
+                    "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                     VALUES (?1, 1, ?2, 'gather', ?3, ?4)",
+                    params![unit, seq, input, ended],
+                )
+                .unwrap();
+        }
+    }
+    store
+        .execute(
+            "UPDATE effect SET result = ?1, ended_at = ?2",
+            params![result, ended],
+        )
+        .unwrap();
 }
 
 fn transcript(session: &str, work_tree: &Path, lane: &Lane) -> String {
@@ -225,7 +341,12 @@ fn transcript(session: &str, work_tree: &Path, lane: &Lane) -> String {
             line["version"] = json!(lane.version);
             line["cwd"] = json!(work_tree);
             line["entrypoint"] = json!("sdk-cli");
-            line["timestamp"] = json!(format!("2026-01-10T00:{:02}:{:02}Z", n / 60, n % 60));
+            line["timestamp"] = json!(format!(
+                "2026-01-{:02}T00:{:02}:{:02}Z",
+                lane.day,
+                n / 60,
+                n % 60
+            ));
             format!("{line}\n")
         })
         .collect()
@@ -440,4 +561,194 @@ fn a_piece_that_is_not_there_or_a_measure_that_is_none_says_what_to_give() {
         let words = String::from_utf8(output.stderr).unwrap();
         assert!(words.contains(said), "{said:?} is not in: {words}");
     }
+}
+
+#[test]
+fn an_accepted_piece_whose_pattern_vanished_worked_and_the_verdict_is_taken_once() {
+    let mut checkout = Checkout::with_an_accepted_guide(DRAFTED)
+        .ran_before(20, SLEEPER)
+        .ran_with_it(19, SLEEPS_NO_MORE)
+        .logged();
+    let early = checkout.accepted();
+    assert_eq!(early["verdict"], "too early", "{early}");
+    assert_eq!(
+        early["too_early"],
+        format!("19 of 20 sessions ran with {DRAFTED} so far")
+    );
+    assert!(!checkout.kept().contains("found_"));
+
+    checkout.lanes.clear();
+    let mut checkout = checkout.ran_with_it(1, SLEEPS_NO_MORE).logged_from(40);
+    let told = checkout.accepted();
+    assert_eq!(told["verdict"], "worked", "{told}");
+    let looked = &told["looked"];
+    assert_eq!(looked["before"], json!({"sessions": 20, "judged": 20}));
+    assert_eq!(looked["after"], json!({"sessions": 0, "judged": 20}));
+    assert_eq!(looked["costs"]["words_each_time"], 5);
+    assert_eq!(looked["costs"]["times"], 20);
+    let kept = checkout.kept();
+
+    checkout.lanes.clear();
+    let checkout = checkout.ran_with_it(25, SLEEPER).logged_from(41);
+    assert_eq!(checkout.accepted(), told);
+    assert_eq!(checkout.kept(), kept);
+    let again = answers(checkout.improve(&["look", SLEEP_POLL, "--json"]));
+    assert_eq!(
+        again["looked"]["after"],
+        json!({"sessions": 25, "judged": 45})
+    );
+}
+
+#[test]
+fn a_piece_whose_pattern_had_already_stopped_has_no_clear_effect_and_is_offered_to_be_taken_out() {
+    let on = |day, lane| Lane { day, ..lane };
+    let checkout = Checkout::with_an_accepted_guide(DRAFTED)
+        .ran_before(12, on(2, SLEEPER))
+        .ran_before(12, on(6, USUAL))
+        .ran_with_it(20, on(12, USUAL))
+        .logged();
+    let told = checkout.accepted();
+    assert_eq!(told["verdict"], "no clear effect", "{told}");
+    assert_eq!(
+        told["looked"]["because"],
+        "it had stopped before the piece was there"
+    );
+    let next = answers(checkout.improve(&["next", "--json"]));
+    assert_eq!(next["take_out"]["id"], SLEEP_POLL, "{next}");
+    assert_eq!(next["suggestion"], Value::Null);
+    let out = answers(checkout.improve(&["take-out", SLEEP_POLL, "--json"]));
+    let how = out["how"].as_str().unwrap();
+    assert!(
+        how.contains(&format!("experiment retire --title 'Take out {DRAFTED}'")),
+        "{how}"
+    );
+    assert!(how.contains("add the guide to RETIRED"), "{how}");
+    assert!(checkout.root().join(DRAFTED).exists());
+    let next = answers(checkout.improve(&["next", "--json"]));
+    assert_eq!(next["take_out"], Value::Null);
+}
+
+#[test]
+fn what_cannot_be_told_stands_after_forty_sessions_and_is_not_asked_again() {
+    let other = Lane {
+        model: "model-b",
+        ..USUAL
+    };
+    let elsewhere = "guides/waiting.md";
+    let mut checkout = Checkout::with_an_accepted_guide(elsewhere)
+        .ran_before(20, SLEEPER)
+        .ran_with_it(39, other)
+        .logged();
+    let early = checkout.accepted();
+    let why = early["too_early"].as_str().unwrap();
+    assert!(why.contains("--piece PATH"), "{why}");
+    let look = ["look", SLEEP_POLL, "--piece", elsewhere, "--json"];
+    let early = answers(checkout.improve(&look));
+    let why = early["too_early"].as_str().unwrap();
+    assert!(why.contains("since the model changed too"), "{why}");
+
+    checkout.lanes.clear();
+    let checkout = checkout.ran_with_it(1, other).logged_from(60);
+    let told = checkout.accepted();
+    assert_eq!(told["verdict"], "no clear effect", "{told}");
+    assert_eq!(
+        told["looked"]["because"],
+        "whether it helped cannot be told: the model changed too"
+    );
+    let kept = checkout.kept();
+    assert_eq!(checkout.accepted(), told);
+    assert_eq!(checkout.kept(), kept);
+}
+
+#[test]
+fn a_pattern_that_paused_and_came_back_with_the_piece_waits_for_the_forty_sessions() {
+    let on = |day, lane| Lane { day, ..lane };
+    let checkout = Checkout::with_an_accepted_guide(DRAFTED)
+        .ran_before(12, on(2, SLEEPER))
+        .ran_before(12, on(6, USUAL))
+        .ran_with_it(12, on(12, SLEEPER))
+        .ran_with_it(8, on(12, USUAL))
+        .logged();
+    let early = checkout.accepted();
+    assert_eq!(early["verdict"], "too early", "{early}");
+    let why = early["too_early"].as_str().unwrap();
+    assert!(why.contains("no clear effect yet"), "{why}");
+}
+
+#[test]
+fn a_piece_in_a_file_that_was_there_is_judged_from_the_commit_that_brought_it() {
+    let checkout = Checkout::where_lands(GUIDE, DRAFTED_WORDS).accepts_on("2026-01-11");
+    let root = checkout.root();
+    let reworded = format!("{DRAFTED_WORDS}\nGreet everyone.\n");
+    let unrelated = lands(&root, "2026-01-12", GUIDE, &reworded);
+    let with_the_piece = format!("{reworded}\nNever sleep.\n");
+    let [on_the_branch, brought] = lands_by_a_merge(&root, "2026-01-14", GUIDE, &with_the_piece);
+    let checkout = checkout
+        .ran_with_it(12, SLEEPER)
+        .ran_at(&unrelated, 20, SLEEPER)
+        .ran_at(&brought, 20, USUAL)
+        .logged();
+
+    let look = ["look", SLEEP_POLL, "--json", "--piece", GUIDE];
+    let early = answers(checkout.improve(&look));
+    assert_eq!(early["verdict"], "too early", "{early}");
+    let why = early["too_early"].as_str().unwrap();
+    for named in ["--commit COMMIT", &brought[..9], &unrelated[..9]] {
+        assert!(why.contains(named), "{named:?} is not in: {why}");
+    }
+    assert_eq!(checkout.accepted()["too_early"], why);
+
+    let kept = checkout.kept();
+    let in_commit = |commit: &str| {
+        let mut asked = checkout.improve(&look);
+        asked.args(["--commit", commit]);
+        asked
+    };
+    let refused = in_commit(&on_the_branch).output().unwrap();
+    assert!(!refused.status.success());
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(said.contains(&brought[..9]), "{said}");
+    assert_eq!(checkout.kept(), kept);
+
+    let told = answers(in_commit(&brought[..9]));
+    assert_eq!(told["verdict"], "worked", "{told}");
+    let looked = &told["looked"];
+    assert_eq!(looked["commit"], brought);
+    assert_eq!(looked["before"], json!({"sessions": 32, "judged": 32}));
+    assert_eq!(looked["after"], json!({"sessions": 0, "judged": 20}));
+    assert_eq!(answers(checkout.improve(&look))["looked"], *looked);
+
+    let out = answers(checkout.improve(&["take-out", SLEEP_POLL, "--json"]));
+    let how = out["how"].as_str().unwrap();
+    assert!(how.contains("--text TEXT"), "{how}");
+    assert!(!how.contains("RETIRED"), "{how}");
+    let shows = ["show", "--first-parent", &brought, "--", GUIDE];
+    assert!(how.contains(&format!("git {}", shows.join(" "))), "{how}");
+    let shown = git(&root, &shows);
+    assert!(shown.contains("+Never sleep."), "{shown}");
+    assert!(!shown.contains("+Greet everyone."), "{shown}");
+}
+
+#[test]
+fn the_draft_for_an_empty_input_is_found_once_it_landed_under_the_name_accept_gave_it() {
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    starts_with_an_empty_input(&checkout.state(), "ledger.md");
+    let next = answers(checkout.improve(&["next", "--json"]));
+    let id = next["suggestion"]["id"].as_str().unwrap();
+    assert!(id.starts_with("empty-input:"), "{id}");
+    let accepted = answers(checkout.improve(&["accept", id, "--json"]));
+    let draft = Path::new(accepted["draft"].as_str().unwrap());
+    assert!(!checkout.kept().contains("ledger"), "{}", checkout.kept());
+
+    let name = draft.file_name().unwrap().to_str().unwrap();
+    let piece = format!("crates/harness/src/chosen_tests/{name}");
+    std::fs::create_dir_all(root.join(&piece).parent().unwrap()).unwrap();
+    std::fs::rename(draft, root.join(&piece)).unwrap();
+    git(&root, &["add", &piece]);
+    git(&root, &["commit", "-q", "-m", "land the draft"]);
+    assert_eq!(
+        checkout.accepted()["too_early"],
+        format!("0 of 20 sessions ran with {piece} so far")
+    );
 }

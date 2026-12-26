@@ -343,7 +343,7 @@ fn wrote_repaired_and_fixed_reading(factory: &Factory, readings: Option<&Reading
 #[test]
 fn a_fix_the_reviewer_refuses_is_neither_posted_as_passed_nor_landed_and_the_next_session_hears_why()
  {
-    let factory = Factory::new(&[], None);
+    let factory = Factory::new(&[], codex_never_reviews(0));
     let checks = factory.gh_state.join("checks");
     std::fs::write(&checks, FAILED).unwrap();
     let greeting =
@@ -382,6 +382,12 @@ fn a_fix_the_reviewer_refuses_is_neither_posted_as_passed_nor_landed_and_the_nex
     let starts = support::starts_of(&factory.harness, "claude");
     let next = support::prompt_of(&starts[4 + ASKED_WHAT_ELSE]);
     assert!(next.contains("say it louder"), "{next}");
+    assert_eq!(
+        factory.asked(),
+        ["claude"; 5 + ASKED_WHAT_ELSE],
+        "with its reviews off, Codex reviews nothing Claude wrote"
+    );
+    assert!(!factory.body().contains("was held"), "{}", factory.body());
 }
 
 #[test]
@@ -649,13 +655,7 @@ fn a_label_picks_the_writer_whatever_the_share_and_the_share_picks_without_one()
 }
 
 #[test]
-fn with_reviews_off_claude_reviews_whoever_wrote() {
-    let factory = Factory::new(&[], codex_never_reviews(0));
-    assert_eq!(
-        wrote_repaired_and_fixed(&factory),
-        ["claude"; 6 + ASKED_WHAT_ELSE]
-    );
-    assert!(!factory.body().contains("was held"), "{}", factory.body());
+fn with_reviews_off_claude_reviews_what_codex_wrote() {
     let factory = Factory::new(&[], codex_never_reviews(100));
     factory.session(wrote()).session(finds()).session(stops());
     factory.work();

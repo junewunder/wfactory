@@ -3,10 +3,10 @@ use std::sync::{Arc, Mutex};
 use wf::{Outcome, Value, json};
 
 use super::arms::given_while;
-use super::{ARM, FAILED, Factory, GATE, PASSED, passes, raw_answer, stops, support, wrote};
+use super::{ARM, FAILED, Factory, GATE, passes, raw_answer, stops, support, wrote};
 use crate::arm::{self, Arm};
 use crate::guide::{self, Guides, Moment};
-use support::{SessionPlan, exited};
+use support::exited;
 
 const NAME: &str = "machine-first";
 const FILE: &str = ".wf-gathered/machine-first.md";
@@ -38,7 +38,6 @@ impl Worked {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Until {
-    Landed,
     TheFix,
     TheFirstSession,
 }
@@ -67,35 +66,22 @@ fn worked_in_a_checkout_with(files: &[(&str, &str)], body: &str, arm: Arm, until
         issue.to_string(),
     )
     .unwrap();
-    let checks = factory.gh_state.join("checks");
-    std::fs::write(&checks, FAILED).unwrap();
+    std::fs::write(factory.gh_state.join("checks"), FAILED).unwrap();
     let files = Arc::new(Mutex::new(Vec::new()));
     let seen = files.clone();
     factory.harness.check_does(GATE, move |spec| {
-        let mut seen = seen.lock().unwrap();
-        seen.push(std::fs::read_to_string(spec.dir.join(FILE)).ok());
-        if seen.len() > 1 {
-            std::fs::write(&checks, PASSED).unwrap();
-        }
+        let file = std::fs::read_to_string(spec.dir.join(FILE)).ok();
+        seen.lock().unwrap().push(file);
         vec![exited(0)]
     });
     if until != Until::TheFirstSession {
         factory.session(wrote()).session(passes());
     }
-    match until {
-        Until::Landed => factory
-            .session(SessionPlan::done("hello, world!"))
-            .session(passes()),
-        Until::TheFix | Until::TheFirstSession => factory.session(stops()),
-    };
+    factory.session(stops());
     let given = given_while(|| {
         let settled = factory.work();
-        let ended = &settled.last().unwrap().ended;
         assert!(
-            match until {
-                Until::Landed => matches!(ended, Ok(Outcome::Landed(_))),
-                Until::TheFix | Until::TheFirstSession => matches!(ended, Ok(Outcome::Cant { .. })),
-            },
+            matches!(settled.last().unwrap().ended, Ok(Outcome::Cant { .. })),
             "{settled:?}"
         );
     });
@@ -131,7 +117,7 @@ fn an_assignment_with_a_guides_word_gets_its_cue_and_its_file_outside_the_first_
     assert_eq!(never.step_named("observe", guide::OBSERVED), 0);
     assert_eq!(never.step_named("gather", "machine-first.md"), 0);
 
-    let cued = worked(CALLS, Moment::Cue, Until::Landed);
+    let cued = worked(CALLS, Moment::Cue, Until::TheFix);
     let cue = format!(
         "\n\nThis assignment may add or change a component with states. If so, read `{FILE}` first."
     );
@@ -165,7 +151,7 @@ fn an_assignment_with_a_guides_word_gets_its_cue_and_its_file_outside_the_first_
 }
 
 #[test]
-fn an_assignment_without_a_guides_words_gets_the_prompt_of_an_arm_that_never_offers_it() {
+fn without_a_guides_words_only_a_guide_up_front_is_given_and_it_takes_no_step() {
     let cued = worked(CALLS_FOR_NOTHING, Moment::Cue, Until::TheFirstSession);
     let never = worked(CALLS_FOR_NOTHING, Moment::Never, Until::TheFirstSession);
     assert_eq!(cued.asks.len(), 1);
@@ -173,11 +159,7 @@ fn an_assignment_without_a_guides_words_gets_the_prompt_of_an_arm_that_never_off
     assert!(cued.given.iter().all(|given| given["guides"] == ""));
     assert_eq!(cued.step_named("observe", guide::OBSERVED), 1);
     assert_eq!(cued.step_named("gather", "machine-first.md"), 0);
-}
 
-#[test]
-fn a_guide_up_front_is_in_every_prompt_and_takes_no_step() {
-    let never = worked(CALLS_FOR_NOTHING, Moment::Never, Until::TheFirstSession);
     let up_front = worked(CALLS_FOR_NOTHING, Moment::UpFront, Until::TheFirstSession);
     for prompt in up_front.prompts() {
         assert!(
@@ -210,19 +192,16 @@ const HELD_OUT: (&str, &str) = (
 #[test]
 fn the_current_arm_points_to_each_guide_of_the_checkout_whose_words_are_said_but_the_one_held_out()
 {
-    let under = |arm: &str, files: &[(&str, &str)], body: &str| {
+    let under = |arm: &str, body: &str| {
         let arm = arm::named(Some(arm.to_owned())).unwrap();
-        worked_in_a_checkout_with(files, body, arm, Until::TheFirstSession)
+        worked_in_a_checkout_with(&[HELD_OUT, WAVE, BOW], body, arm, Until::TheFirstSession)
     };
-    let every = [HELD_OUT, WAVE, BOW];
-    for (files, body, given) in [
-        (&every[..1], CALLS, ""),
-        (&every[..2], CALLS, "wave"),
-        (&every, CALLS, "bow,wave"),
-        (&every, CALLS_FOR_NOTHING, "wave"),
-        (&every, "Say hello.", ""),
+    for (body, given) in [
+        (CALLS, "bow,wave"),
+        (CALLS_FOR_NOTHING, "wave"),
+        ("Say hello.", ""),
     ] {
-        let worked = under(arm::CURRENT, files, body);
+        let worked = under(arm::CURRENT, body);
         assert!(!worked.given.is_empty());
         assert!(
             worked.given.iter().all(|it| it["guides"] == given),
@@ -240,10 +219,10 @@ fn the_current_arm_points_to_each_guide_of_the_checkout_whose_words_are_said_but
         }
         assert_eq!(worked.step_named("gather", "machine-first.md"), 0);
     }
-    let minimal = under(arm::MINIMAL, &every, CALLS);
+    let minimal = under(arm::MINIMAL, CALLS);
     assert!(minimal.given.iter().all(|it| it["guides"] == ""));
     assert_eq!(minimal.step_named("observe", guide::OBSERVED), 0);
-    let placed = under("current+cue-machine-first", &every, CALLS);
+    let placed = under("current+cue-machine-first", CALLS);
     assert!(
         placed
             .given

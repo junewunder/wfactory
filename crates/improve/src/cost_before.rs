@@ -23,6 +23,12 @@ impl<'a> CostBefore<'a> {
         }
     }
 
+    pub fn never_read() -> CostBefore<'a> {
+        CostBefore::new(|_| {
+            anyhow::bail!("what an accepted improvement cost before does not decide its verdict")
+        })
+    }
+
     pub fn lost_here_by(&self, id: &str, day: Date) -> anyhow::Result<SignedDuration> {
         let known = self.lost_by_day.borrow().contains_key(&day);
         if !known {

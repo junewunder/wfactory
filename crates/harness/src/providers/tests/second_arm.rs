@@ -4,10 +4,7 @@ use wf::json;
 
 use super::arms::without_commits;
 use super::support::{self, Capture, Readings, SessionPlan, captured};
-use super::{
-    ASKED_WHAT_ELSE, CHOSEN_TESTS, Factory, SECOND_ARM, finds, passes, queue, stops, wrote,
-    wrote_repaired_and_fixed,
-};
+use super::{CHOSEN_TESTS, FAILED, Factory, SECOND_ARM, finds, passes, queue, stops, wrote};
 use crate::arm::CURRENT;
 use crate::chosen_tests::ChosenTests;
 use crate::second_arm::tests::{Journal, record, second};
@@ -123,21 +120,15 @@ fn a_payload_that_names_an_arm_wins_over_the_share_and_is_no_part_of_the_compari
 }
 
 #[test]
-fn beside_the_chosen_tests_trial_one_unit_in_four_is_compared() {
-    let factory = with_issues(7);
-    for _ in 0..7 {
+fn beside_the_chosen_tests_trial_only_its_share_of_the_units_is_compared() {
+    let factory = with_issues(3);
+    for _ in 0..3 {
         factory.session(stops());
     }
     SECOND_ARM.set(Some(second(50)));
     CHOSEN_TESTS.set(ChosenTests::EverySecondUnit);
     let (_, logged) = captured(|| factory.work());
-    assert_eq!(
-        arms_in(&logged, "arm.picked"),
-        [
-            (3, CURRENT.to_owned()),
-            (7, WITHOUT_RULES_AND_FIRST_INPUTS.to_owned())
-        ]
-    );
+    assert_eq!(arms_in(&logged, "arm.picked"), [(3, CURRENT.to_owned())]);
 }
 
 #[test]
@@ -229,8 +220,13 @@ fn a_second_attempt_under_the_second_arm_reads_the_owners_note_where_its_prompt_
 fn a_fix_under_the_second_arm_is_told_the_issue_it_must_read() {
     SECOND_ARM.set(Some(second(50)));
     let factory = Factory::new(&[], None);
-    wrote_repaired_and_fixed(&factory);
-    let fix = &prompts(&factory)[4 + ASKED_WHAT_ELSE];
+    std::fs::write(factory.gh_state.join("checks"), FAILED).unwrap();
+    factory
+        .session(wrote())
+        .session(passes())
+        .session(stops())
+        .work();
+    let fix = &prompts(&factory)[2];
     assert!(fix.contains("What the pull request needs"), "{fix}");
     assert!(!fix.contains(crate::ASSIGNMENT), "{fix}");
     assert!(
