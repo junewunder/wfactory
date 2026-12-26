@@ -49,6 +49,7 @@ proof = { path = "crates/proof" }
 pulls = { path = "crates/pulls" }
 public-api = { path = "crates/public-api" }
 pulldown-cmark = { version = "0.13.6", default-features = false }
+quick-xml = "0.42.0"
 quote = { version = "1.0.47", default-features = false }
 ra-ap-rustc_lexer = "0.189.0"
 repo-checks = { path = "crates/repo-checks" }

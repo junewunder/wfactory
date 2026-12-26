@@ -524,6 +524,39 @@ fn with_no_new_test_it_says_so_and_runs_nothing() {
 }
 
 #[test]
+fn a_go_file_is_named_as_not_read_and_a_typescript_test_is_read_from_its_report() {
+    let checkout = Checkout::new();
+    checkout.writes(
+        "jest.sh",
+        r#"grep -q '{ 2 }' src/lib.rs && how=passed || how=failed
+printf '{"testResults":[{"name":"%s/e2e.ts","assertionResults":[{"ancestorTitles":["cart"],"title":"adds","status":"%s"}]}]}\n' "$(pwd -P)" $how
+"#,
+    );
+    checkout.commits("a base with a stand-in for jest");
+    checkout.writes("cart_test.go", "package cart\n");
+    let mut mcp = checkout.mcp(None);
+    let said = mcp.answer(asked());
+    assert!(
+        said.starts_with("Could not tell whether the files as they stand add a test to HEAD")
+            && said.ends_with("\n- cart_test.go"),
+        "{said}"
+    );
+    assert_eq!(checkout.jobs(), Vec::<Value>::new());
+
+    std::fs::remove_file(checkout.root.join("cart_test.go")).unwrap();
+    checkout.writes("src/lib.rs", FIXED);
+    checkout.writes(
+        "e2e.ts",
+        "describe('cart', () => { it('adds', () => { go(); }); });\n",
+    );
+    let said = mcp.answer(json!({"check": "run_tests", "target": "jest.sh"}));
+    assert!(
+        said.starts_with("e2e.ts: cart > adds: fails without the change\n"),
+        "{said}"
+    );
+}
+
+#[test]
 fn work_that_is_committed_already_is_read_from_the_commit_before_it() {
     let checkout = Checkout::with_a_fix_and_two_tests();
     checkout.commits("fix");

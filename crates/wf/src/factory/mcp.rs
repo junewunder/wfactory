@@ -676,11 +676,8 @@ impl Factory {
 
     fn proving(&self) -> anyhow::Result<Proving> {
         Ok(Proving {
-            command: vec![
-                Factory::exe()?,
-                String::from(crate::new_tests::IN_A_COPY),
-                String::from("--base"),
-            ],
+            command: vec![Factory::exe()?, String::from(crate::new_tests::IN_A_COPY)],
+            test_files: self.test_files.clone(),
             in_owners_sessions: self.proves_new_tests,
             remote: self.remote.clone(),
             branch: self.branch.clone(),

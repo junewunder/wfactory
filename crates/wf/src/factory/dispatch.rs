@@ -351,10 +351,16 @@ impl Factory {
                 crate::session_end::COPY_CALLS,
                 |state_dir, _, _| self.copy_calls(left, state_dir),
             ),
-            FactoryCommand::NewTestsInACopy { base, command } => crate::run(
+            FactoryCommand::NewTestsInACopy {
+                base,
+                test_files,
+                command,
+            } => crate::run(
                 &cli.global,
                 crate::new_tests::IN_A_COPY,
-                |state_dir, _, _| crate::new_tests::prove_in_a_copy(state_dir, base, command),
+                |state_dir, _, _| {
+                    crate::new_tests::prove_in_a_copy(state_dir, base, test_files, command)
+                },
             ),
             FactoryCommand::SubmitReview(args) => crate::run(
                 &cli.global,

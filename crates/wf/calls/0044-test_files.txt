@@ -1,0 +1,3 @@
+What it gives: The proof that a new test fails without the change reads the files you name as tests, in place of those Vitest, Jest and pytest find by default.
+Worth it for: factories that prove new tests in JavaScript, TypeScript or Python kept in files of other names.
+Shortest call: .test_files(TestFiles::new(["e2e/**/*.ts"])?)
