@@ -237,7 +237,7 @@ fn a_detour_six_of_ten_took_and_none_of_nine_after_is_gone_and_its_job_used() {
         (counts(&found.before), counts(&found.after)),
         ((6, 10, 4), (0, 9, 0))
     );
-    assert_eq!(found.verdict, Verdict::Gone);
+    assert_eq!(found.change.verdict, Verdict::Gone);
     let tool = found.tool.as_ref().unwrap();
     assert_eq!(
         (tool.kind, tool.verdict),
@@ -263,7 +263,7 @@ after, 1970-01-01T00:16:40Z to 1970-01-01T00:33:20Z:
   sessions with it: 0 of 9 judged, units: 0
   sessions examined: 9, judged: 9, not judged: 0
   job test: called in 7 of 9 sessions offered it
-verdict: gone
+verdict: gone (chance of so few after if nothing had changed: 0.8%)
 job test: used",
             found.name
         )
@@ -278,7 +278,7 @@ fn none_of_three_after_is_too_few_sessions_to_say_and_never_gone() {
         (counts(&found.before), counts(&found.after)),
         ((1, 3, 1), (0, 3, 0))
     );
-    assert_eq!(found.verdict, Verdict::TooFewSessionsToSay);
+    assert_eq!(found.change.verdict, Verdict::TooFewSessionsToSay);
     assert!(
         found.human().contains("verdict: too few sessions to say"),
         "{}",
@@ -291,11 +291,14 @@ fn either_side_alone_can_have_too_few_sessions() {
     for (before, after, verdict) in [
         (7, 8, Verdict::TooFewSessionsToSay),
         (8, 7, Verdict::TooFewSessionsToSay),
-        (8, 8, Verdict::Gone),
+        (8, 8, Verdict::NotSeenSinceButCouldBeChance),
     ] {
         let sessions = [side(0, before, 1), side(SPLIT, after, 0)].concat();
         let found = compare(&sessions, &asked(periods(), None)).unwrap();
-        assert_eq!(found.verdict, verdict, "{before} before and {after} after");
+        assert_eq!(
+            found.change.verdict, verdict,
+            "{before} before and {after} after"
+        );
     }
 }
 
@@ -319,7 +322,7 @@ fn a_session_not_judged_or_logged_twice_adds_nothing_to_the_minimum() {
             if filler.calls_lost { 6 } else { 7 }
         );
         assert_eq!(
-            found.verdict,
+            found.change.verdict,
             Verdict::TooFewSessionsToSay,
             "Count judged sessions, each once, toward the minimum: {filler:?}"
         );
@@ -335,7 +338,7 @@ fn a_single_call_after_is_still_there_and_an_offered_job_nobody_called_is_not_us
     sessions[0].starts = vec!["test"];
     let found = compare(&sessions, &asked(periods(), Some("job:test"))).unwrap();
     assert_eq!(counts(&found.after), (1, 8, 1));
-    assert_eq!(found.verdict, Verdict::StillThere);
+    assert_eq!(found.change.verdict, Verdict::StillThereButClearlyRarer);
     assert_eq!(
         found.tool.unwrap().verdict,
         ToolVerdict::NotUsed,
@@ -361,7 +364,7 @@ fn a_session_belongs_to_the_build_of_its_step_even_where_two_builds_interleave()
         ((10, 10, 1), (0, 10, 0)),
         "Take the build from the session's own step, not from when it ran"
     );
-    assert_eq!(found.verdict, Verdict::Gone);
+    assert_eq!(found.change.verdict, Verdict::Gone);
     assert_eq!(found.sessions_of_unknown_build, Some(1));
     let written = serde_json::to_value(&found).unwrap();
     assert_eq!(written["after"]["build"], json!(build(NEW)));
@@ -385,17 +388,31 @@ fn a_session_that_ended_as_the_first_period_ends_counts_only_in_the_second() {
 }
 
 #[test]
-fn gone_says_so_when_no_session_before_had_it_either() {
+fn a_friction_no_session_before_had_is_never_called_gone() {
     let mut sessions = [side(0, 8, 0), side(SPLIT, 8, 0)].concat();
     sessions.push(ran(3 * SPLIT).detoured());
     let found = compare(&sessions, &asked(periods(), None)).unwrap();
-    assert_eq!(found.verdict, Verdict::Gone);
+    assert_eq!(found.change.verdict, Verdict::NotSeenSinceButCouldBeChance);
+    let human = found.human();
     assert!(
-        found
-            .human()
-            .contains("verdict: gone (no judged session before had it either)"),
-        "{}",
-        found.human()
+        human.contains("no judged session before had it either"),
+        "{human}"
+    );
+}
+
+#[test]
+fn a_rare_friction_not_seen_since_names_the_clean_sessions_still_needed() {
+    let sessions = [side(0, 40, 2), side(SPLIT, 8, 0)].concat();
+    let found = compare(&sessions, &asked(periods(), None)).unwrap();
+    let written = serde_json::to_value(&found).unwrap();
+    assert_eq!(
+        (&written["verdict"], &written["clean_sessions_still_needed"]),
+        (&json!("not_seen_since_but_could_be_chance"), &json!(130))
+    );
+    let human = found.human();
+    assert!(
+        human.contains("could be chance: 130 more clean sessions would settle it"),
+        "{human}"
     );
 }
 

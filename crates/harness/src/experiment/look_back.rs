@@ -4,7 +4,7 @@ use experiments::{
     Adopted, Adoptions, ArmSessions, DefaultArm, FEWEST_JUDGED_SESSIONS, LookBack, LookBacks,
     LookedBack,
 };
-use mining::{ArmsGiven, Calls, FrictionName, SessionsGiven, StateLog};
+use mining::{ArmsGiven, Calls, Change, FrictionName, HadIt, SessionsGiven, StateLog};
 use wf::anyhow::Result;
 use wf::{Hand, SignedDuration, Timestamp, Value, json};
 
@@ -214,6 +214,9 @@ impl Look {
                     shown["after"] = side_as_json(after);
                     shown["recorded_at"] = json!(recorded_at);
                 }
+                if answer == LookedBack::Compared {
+                    shown["change"] = json!(change(before, after));
+                }
                 shown
             }
         }
@@ -244,9 +247,10 @@ impl Seen {
                 judged(after)
             ),
             LookedBack::Compared => format!(
-                "before {}, after {}; {}",
+                "before {}, after {}; {}; {}",
                 rate(before),
                 rate(after),
+                change(before, after).human(had_it(before), had_it(after)),
                 recorded_at.map_or_else(
                     || format!("the scheduled function {FUNCTION} has yet to record it"),
                     |at| format!("recorded {}", at.strftime("%Y-%m-%d %H:%M UTC"))
@@ -254,6 +258,17 @@ impl Seen {
             ),
         }
     }
+}
+
+fn had_it(side: &ArmSessions) -> HadIt {
+    HadIt {
+        sessions: side.matching,
+        judged: side.judged,
+    }
+}
+
+fn change(before: &ArmSessions, after: &ArmSessions) -> Change {
+    Change::between(had_it(before), had_it(after), FEWEST_JUDGED_SESSIONS)
 }
 
 fn judged(side: &ArmSessions) -> String {
