@@ -568,6 +568,9 @@ fn awk_writes_assigned_values_and_strings_after_quoted_patterns() {
         "gawk --assign=h=quill-desk -e 'BEGIN {print h}'",
         r#"awk '/"/ {print "quill-desk"}' tracked"#,
         r#"awk '$0 ~ /a\/"b/ {print "quill-desk"}' tracked"#,
+        r#"awk 'BEGIN {p = "a/b"; sub(/[^/]*$/, "quill-desk", p); sub(/[^/]*$/, "", p); print p}'"#,
+        r#"awk 'BEGIN {p = "a/b"; sub(/[^/]*$/, "quill-desk", p); print p}'"#,
+        r#"awk '/[/"]/ {print "quill-desk"}'"#,
         r#"awk '{print $1 / 2, "quill-desk"}' tracked"#,
         r#"awk 'BEGIN {print n++ / 2, "quill-desk", 4 / 2}'"#,
         r#"awk 'BEGIN {print n-- / 2, "quill-desk", 4 / 2}'"#,
@@ -584,6 +587,9 @@ fn awk_writes_assigned_values_and_strings_after_quoted_patterns() {
         r#"awk -v ann=clean '/"quill-desk"/ {print ann}' > new && git add new && git commit -m x"#,
     );
     world.is_not_looked_through("awk '/one\ntwo/' > new && git add new && git commit -m x");
+    world.is_not_looked_through(
+        r#"awk '/[/"]/ {print "clean"}' > new && git add new && git commit -m x"#,
+    );
 }
 
 #[test]

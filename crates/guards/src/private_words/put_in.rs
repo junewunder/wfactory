@@ -123,9 +123,24 @@ fn skip_the_command(letters: &mut Peekable<Chars<'_>>) {
 }
 
 fn skip_awk_pattern(letters: &mut Peekable<Chars<'_>>) -> bool {
+    let mut in_brackets = false;
+    let mut is_understood = true;
     while let Some(letter) = letters.next_if(|&letter| letter != '\n') {
         match letter {
-            '/' => return true,
+            '/' if in_brackets => is_understood = false,
+            '/' => return is_understood,
+            '[' if !in_brackets => {
+                in_brackets = true;
+                letters.next_if_eq(&'^');
+                letters.next_if_eq(&']');
+            }
+            '[' if letters.next_if_eq(&':').is_some() => {
+                while letters.next_if(char::is_ascii_alphabetic).is_some() {}
+                if letters.next_if_eq(&':').is_some() {
+                    letters.next_if_eq(&']');
+                }
+            }
+            ']' => in_brackets = false,
             '\\' => {
                 letters.next_if(|&letter| letter != '\n');
             }
@@ -338,6 +353,24 @@ mod tests {
             assert_eq!(read.text, "two\n", "{script}");
             assert!(read.is_understood, "{script}");
         }
+    }
+
+    #[test]
+    fn awk_reads_past_a_slash_in_brackets_but_warns_when_it_is_unescaped() {
+        for script in [
+            r#"/[/"]/ {print "two"}"#,
+            r#"/[]/"]/ {print "two"}"#,
+            r#"/[^]/"]/ {print "two"}"#,
+            r#"/[[:alpha:]/"]/ {print "two"}"#,
+            r#"/[^/]*$/ {print "two"}"#,
+        ] {
+            let read = Language::Awk.put_in_by(script);
+            assert_eq!(read.text, "two\n", "{script}");
+            assert!(!read.is_understood, "{script}");
+        }
+        let read = Language::Awk.put_in_by(r#"/[\/"]/ {print "two"}"#);
+        assert_eq!(read.text, "two\n");
+        assert!(read.is_understood);
     }
 
     #[test]
