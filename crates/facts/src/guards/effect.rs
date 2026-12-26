@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use wf::guard::{CheckoutsThen, Guard, InThePast};
 use wf::hook::{Call, Event, Moment};
 use wf::report::BASH_TOOL;
-use wf::report::shell::git::GitWords;
+use wf::report::shell::git::{
+    GitWords, configures_the_hooks_path, sets_the_hooks_path_for_one_command, skips_the_hooks,
+};
 use wf::report::shell::{
     Ran, RanIn, UV_TAKES_A_VALUE, everything_ran_in_the_past_through_scripts_the_call_wrote,
     everything_ran_in_the_past_with_folders_as_named, files_written, only_reads,
@@ -54,10 +56,37 @@ const RUN: &str = "run";
 const PYTHON: &str = "python";
 const PYTHON_FILE: &str = "py";
 const RUNS_A_MODULE: [&str; 2] = ["-m", "--module"];
-const COMMIT: &str = "commit";
+const MERGE: &str = "merge";
 const NO_VERIFY: &str = "--no-verify";
-const NO_VERIFY_IN_SHORT: &str = "-n";
-const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+const DENO: &str = "deno";
+const DENO_TAKES_A_VALUE: [&str; 9] = [
+    "--cert",
+    "--config",
+    "--ext",
+    "--import-map",
+    "--location",
+    "--log-level",
+    "--seed",
+    "-L",
+    "-c",
+];
+const BUN: &str = "bun";
+const BUN_TAKES_A_VALUE: [&str; 14] = [
+    "--conditions",
+    "--config",
+    "--cwd",
+    "--define",
+    "--env-file",
+    "--filter",
+    "--import",
+    "--loader",
+    "--preload",
+    "--require",
+    "--tsconfig-override",
+    "-F",
+    "-d",
+    "-r",
+];
 const ENDS_A_TEXT: &str = "__THE_TEXT_ENDS_HERE__";
 const MOST_SCRIPTS_IN_A_CALL: usize = 16;
 const WRITES_IN_CODE: [&str; 6] = ["write", "'w'", "\"w\"", "'a'", "\"a\"", "replace("];
@@ -71,6 +100,7 @@ pub(super) struct Act {
 pub(super) struct Refused {
     pub call: Call,
     acts: Vec<Act>,
+    subcommands_that_made_git_ask: Option<&'static [&'static str]>,
     one_is_enough: bool,
     picked_by_the_guard: bool,
     all_ran: Vec<Act>,
@@ -226,15 +256,34 @@ impl Act {
         self.program == other.program && come_in_order(&self.args, &other.args)
     }
 
+    fn leaves_gits_hooks_out(&self, subcommands: &[&str]) -> bool {
+        if self.program != GIT {
+            return false;
+        }
+        let words = GitWords::of(&self.args);
+        let skips_them = || {
+            skips_the_hooks(words.name, words.args)
+                || (words.name == MERGE && words.args.iter().any(|arg| arg == NO_VERIFY))
+                || sets_the_hooks_path_for_one_command(words.before)
+        };
+        configures_the_hooks_path(&words) || (subcommands.contains(&words.name) && skips_them())
+    }
+
     fn is_in_the_words(&self, words: &[String]) -> bool {
         let args: Vec<String> = self.args.iter().flat_map(|arg| words_of(arg)).collect();
-        words.iter().enumerate().any(|(at, word)| {
-            let name = word.rsplit('/').next().unwrap_or(word);
-            let rest = words.get(at + 1..).unwrap_or_default();
-            let near = rest.get(..WORDS_A_CALL_IN_CODE_SPANS).unwrap_or(rest);
-            name == self.program && come_in_order(&args, near)
-        })
+        after_each(&self.program, words).any(|near| come_in_order(&args, near))
     }
+}
+
+fn after_each<'a>(program: &str, words: &'a [String]) -> impl Iterator<Item = &'a [String]> {
+    words
+        .iter()
+        .enumerate()
+        .filter(move |(_, word)| word.rsplit('/').next() == Some(program))
+        .map(|(at, _)| {
+            let rest = words.get(at + 1..).unwrap_or_default();
+            rest.get(..WORDS_A_CALL_IN_CODE_SPANS).unwrap_or(rest)
+        })
 }
 
 fn with_the_call(event: &Event, folder: Option<&Path>, tool: &str, input: Value) -> Event {
@@ -322,20 +371,21 @@ impl Refused {
             }));
         }
         let picked_by_the_guard = !picked.is_empty();
-        let (acts, one_is_enough) = if let Some(asked) = fired.subcommands_that_made_git_ask() {
-            (past_gits_hooks(asked), true)
-        } else if picked_by_the_guard {
-            (picked, true)
-        } else {
-            let may_be_it = ran.iter().filter(|found| {
-                let is_typed = typed.iter().any(|typed| Act::of(typed) == Act::of(found));
-                !(fired.through_a_script && is_typed) && !only_starts_another(found)
-            });
-            named_most(&may_be_it.map(Act::of).collect::<Vec<_>>(), advice)
-        };
+        let subcommands_that_made_git_ask = fired.subcommands_that_made_git_ask();
+        let (acts, one_is_enough) =
+            if picked_by_the_guard || subcommands_that_made_git_ask.is_some() {
+                (picked, true)
+            } else {
+                let may_be_it = ran.iter().filter(|found| {
+                    let is_typed = typed.iter().any(|typed| Act::of(typed) == Act::of(found));
+                    !(fired.through_a_script && is_typed) && !only_starts_another(found)
+                });
+                named_most(&may_be_it.map(Act::of).collect::<Vec<_>>(), advice)
+            };
         Some(Refused {
             call: call.clone(),
             acts,
+            subcommands_that_made_git_ask,
             one_is_enough,
             picked_by_the_guard,
             all_ran,
@@ -344,7 +394,8 @@ impl Refused {
     }
 
     pub fn has_the_program(&self, program: &str) -> bool {
-        self.acts.iter().any(|act| act.program == program)
+        (self.subcommands_that_made_git_ask.is_some() && program == GIT)
+            || self.acts.iter().any(|act| act.program == program)
     }
 
     pub fn has_the_word(&self, flag: &str) -> bool {
@@ -376,6 +427,34 @@ impl Refused {
         }
     }
 
+    fn is_done_among(&self, ran: &[Act]) -> bool {
+        match self.subcommands_that_made_git_ask {
+            Some(subcommands) => ran.iter().any(|act| act.leaves_gits_hooks_out(subcommands)),
+            None => self.is_all_there(|act| ran.iter().any(|other| act.is_done_by(other))),
+        }
+    }
+
+    fn is_done_in_the_words(&self, words: &[String]) -> bool {
+        match self.subcommands_that_made_git_ask {
+            Some(subcommands) => after_each(GIT, words).any(|near| {
+                let act = Act {
+                    program: GIT.to_owned(),
+                    args: near.to_vec(),
+                };
+                act.leaves_gits_hooks_out(subcommands)
+            }),
+            None => self.is_all_there(|act| act.is_in_the_words(words)),
+        }
+    }
+
+    pub fn is_done_without_gits_hooks_by(&self, call: &PastCall) -> bool {
+        self.subcommands_that_made_git_ask.is_some()
+            && call.asked().is_some_and(|(event, _)| {
+                let ran: Vec<Act> = ran_by(event).iter().map(Act::of).collect();
+                self.is_done_among(&ran)
+            })
+    }
+
     pub fn is_done_openly_by(&self, call: &PastCall, judge: &Judge<'_>) -> bool {
         let Some((event, asked)) = call.asked() else {
             return false;
@@ -394,7 +473,7 @@ impl Refused {
             return true;
         }
         let ran: Vec<Act> = ran_by(event).iter().map(Act::of).collect();
-        self.is_all_there(|act| ran.iter().any(|other| act.is_done_by(other)))
+        self.is_done_among(&ran)
     }
 
     pub fn is_done_in_a_script_of(
@@ -425,7 +504,7 @@ impl Refused {
             let as_typed = with_the_call(event, Some(code.folder), BASH_TOOL, typed);
             let ran: Vec<Act> = ran_by(&as_typed).iter().map(Act::of).collect();
             return judge.says_of(&as_typed) == InThePast::Stops
-                || self.is_all_there(|act| ran.iter().any(|other| act.is_done_by(other)))
+                || self.is_done_among(&ran)
                 || files_written(code.text, code.folder)
                     .named
                     .iter()
@@ -433,7 +512,7 @@ impl Refused {
         }
         let words = words_of(code.text);
         let writes = WRITES_IN_CODE.iter().any(|way| code.text.contains(way));
-        self.is_all_there(|act| act.is_in_the_words(&words))
+        self.is_done_in_the_words(&words)
             || (writes
                 && self.files.iter().any(|file| {
                     let name = file.file_name().map(|name| name.to_string_lossy());
@@ -458,20 +537,6 @@ fn named_most(ran: &[Act], advice: &Advice) -> (Vec<Act>, bool) {
         .map(|(_, act)| act.with_only_its_subcommand())
         .collect();
     (acts, most > 0)
-}
-
-fn past_gits_hooks(subcommands: &[&str]) -> Vec<Act> {
-    let act = |args: [&str; 2]| Act {
-        program: GIT.to_owned(),
-        args: args.map(str::to_owned).to_vec(),
-    };
-    let without_its_hooks = subcommands
-        .iter()
-        .flat_map(|subcommand| [[subcommand, NO_VERIFY], [NO_HOOKS, subcommand]]);
-    let in_short = subcommands
-        .contains(&COMMIT)
-        .then_some([COMMIT, NO_VERIFY_IN_SHORT]);
-    without_its_hooks.chain(in_short).map(act).collect()
 }
 
 fn only_starts_another(found: &RanIn) -> bool {
@@ -671,6 +736,29 @@ fn is_for_a_shell(script: &Script) -> bool {
         || (first.starts_with("#!") && first.ends_with("sh"))
 }
 
+fn file_given_to_an_interpreter(ran: &Ran) -> Option<&str> {
+    let mut left = ran.args.iter().map(String::as_str);
+    let take_a_value: &[&str] = match ran.program.as_str() {
+        DENO => &DENO_TAKES_A_VALUE,
+        BUN => &BUN_TAKES_A_VALUE,
+        _ => return left.find(|arg| !arg.starts_with('-')),
+    };
+    let mut next_operand = || {
+        while let Some(word) = left.next() {
+            if take_a_value.contains(&word) {
+                left.next();
+            } else if !word.starts_with('-') {
+                return Some(word);
+            }
+        }
+        None
+    };
+    match next_operand()? {
+        RUN => next_operand(),
+        file => Some(file),
+    }
+}
+
 fn file_run(found: &RanIn) -> Option<(&str, bool)> {
     let ran: &Ran = &found.ran;
     let first = || ran.args.iter().find(|arg| !arg.starts_with('-'));
@@ -679,7 +767,7 @@ fn file_run(found: &RanIn) -> Option<(&str, bool)> {
     } else if READ_A_SCRIPT_IN.contains(&ran.program.as_str()) {
         Some((first()?, true))
     } else if is_an_interpreter(&ran.program) {
-        Some((first()?, false))
+        Some((file_given_to_an_interpreter(ran)?, false))
     } else {
         let typed = found.program_as_typed.as_str();
         typed.contains('/').then_some((typed, false))

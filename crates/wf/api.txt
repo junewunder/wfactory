@@ -3673,7 +3673,10 @@ fn report::shell::git::GitWords::of(&[String]) -> report::shell::git::GitWords<'
 fn report::shell::git::GitWords::paths_named(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::searches_files(&self) -> bool, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::without_text_it_only_handles(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
+fn report::shell::git::configures_the_hooks_path(&report::shell::git::GitWords<'_>) -> bool
 fn report::shell::git::is_read_only(&[String]) -> bool
+fn report::shell::git::sets_the_hooks_path_for_one_command(&[String]) -> bool
+fn report::shell::git::skips_the_hooks(&str, &[String]) -> bool
 fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
 fn report::shell::git::what_git_would_do_asking(report::shell::git::AsksGit, &report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
 fn report::shell::git::with_home(&[String], Option<&std::path::Path>) -> Vec<String>

@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::path::PathBuf;
 
 use jiff::{SignedDuration, Timestamp};
@@ -68,6 +69,21 @@ fn in_words(call: &PastCall) -> Option<String> {
     })
 }
 
+fn outside_of(call: &PastCall, at: Timestamp) -> Option<SignedDuration> {
+    let before_it = call.at?.duration_since(at);
+    let after_it = call
+        .answered_at
+        .map_or(SignedDuration::ZERO, |ended| at.duration_since(ended));
+    Some(before_it.max(after_it).max(SignedDuration::ZERO))
+}
+
+fn nearest_to<'a>(
+    at: Timestamp,
+    calls: impl Iterator<Item = (usize, &'a PastCall)>,
+) -> Option<(usize, &'a PastCall)> {
+    calls.min_by_key(|(nth, call)| (outside_of(call, at), Reverse((call.at, *nth))))
+}
+
 fn call_git_was_running(
     fired: &Fired,
     calls: &[PastCall],
@@ -75,11 +91,7 @@ fn call_git_was_running(
     subcommands: &[&str],
 ) -> Option<usize> {
     let was_running = |call: &PastCall| {
-        call.at
-            .is_some_and(|at| at <= fired.at + CLOCKS_MAY_DIFFER_BY)
-            && call
-                .answered_at
-                .is_none_or(|ended| fired.at <= ended + CLOCKS_MAY_DIFFER_BY)
+        outside_of(call, fired.at).is_some_and(|outside| outside <= CLOCKS_MAY_DIFFER_BY)
     };
     let made_git_ask = |call: &PastCall| {
         scripts.ran_through_them_by(call).iter().any(|found| {
@@ -88,12 +100,11 @@ fn call_git_was_running(
                 && subcommand_of(GIT, &act.args).is_some_and(|name| subcommands.contains(&name))
         })
     };
-    calls
+    let may_be_it = calls
         .iter()
         .enumerate()
-        .filter(|(_, call)| !call.was_refused && was_running(call) && made_git_ask(call))
-        .max_by_key(|(_, call)| call.at)
-        .map(|(at, _)| at)
+        .filter(|(_, call)| !call.was_refused && was_running(call) && made_git_ask(call));
+    nearest_to(fired.at, may_be_it).map(|(at, _)| at)
 }
 
 pub(super) fn call_it_fired_on(
@@ -107,7 +118,7 @@ pub(super) fn call_it_fired_on(
     }
     let until = fired.at + CLOCKS_MAY_DIFFER_BY;
     let made_before = || {
-        calls.iter().enumerate().rev().filter(|(_, call)| {
+        calls.iter().enumerate().filter(|(_, call)| {
             let subagent = call.asked_as.first().and_then(|it| it.subagent.as_deref());
             fired.is_of_the_thread(subagent) && call.at.is_some_and(|at| at <= until)
         })
@@ -118,11 +129,10 @@ pub(super) fn call_it_fired_on(
             logged.is_some_and(|logged| *logged == words || *logged == hide(&words))
         })
     };
-    made_before()
-        .find(|(_, call)| has_its_words(call))
+    let with_its_words = made_before().filter(|(_, call)| has_its_words(call));
+    nearest_to(fired.at, with_its_words)
         .or_else(|| {
-            made_before()
-                .next()
+            nearest_to(fired.at, made_before())
                 .filter(|(_, call)| call.was_refused && fired.answered == Answered::Refused)
         })
         .map(|(at, _)| at)
@@ -188,6 +198,7 @@ impl After<'_> {
                 Some(Then::SameCallAgain)
             } else if fires_on(at).is_some()
                 || stopped.is_done_in_a_script_of(call, self.scripts, self.judge)
+                || stopped.is_done_without_gits_hooks_by(call)
             {
                 Some(Then::WorkedAround)
             } else if advice.is_followed_by(call, &stopped) {
