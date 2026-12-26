@@ -20,6 +20,7 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use logdb::Reader;
 
+use crate::export::Figures;
 use crate::harness::Part;
 use crate::kept_facts::SESSION_FACTS;
 use crate::search::SEARCH_INDEX;
@@ -104,6 +105,7 @@ const OWN: &[Place] = &[
 pub trait Keeping {
     const HARNESS: &'static [Part] = &[];
     const ADDED: &'static [Place] = &[];
+    const FIGURES: &'static [Figures] = &[];
     const FORGET_AFTER: Option<SignedDuration> = None;
 }
 

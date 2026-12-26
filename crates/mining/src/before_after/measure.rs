@@ -10,7 +10,7 @@ use super::weigh::{Counts, Measured};
 use crate::calls::{Calls, Session, StateLog};
 use crate::comparison::parse_friction;
 use crate::count::FrictionName;
-use crate::offers::once_each;
+use crate::figures::ids_of;
 use crate::opened::Picked;
 
 const UNCHECKED_LAST_EDITS: &str = "unchecked-last-edits";
@@ -131,14 +131,7 @@ impl<'a> Known<'a> {
                 None,
                 &owner_jobs,
             )?;
-            known.ids = once_each(&calls.sessions)
-                .filter_map(|logged| {
-                    let session = logged.session;
-                    let opened = calls.opened.get(&session).map(|opened| opened.id.as_str());
-                    let id = opened.or_else(|| sessions.session_of_job(session.key.job()?))?;
-                    Some((session, id.to_owned()))
-                })
-                .collect();
+            known.ids = ids_of(&calls, sessions);
             known.calls = Some(calls);
         }
         Ok(known)

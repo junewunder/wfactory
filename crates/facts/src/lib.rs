@@ -4,6 +4,7 @@ mod by_session;
 mod check;
 pub mod codex;
 mod event;
+mod export;
 mod facts;
 mod formats;
 pub mod harness;
@@ -27,6 +28,7 @@ mod worked;
 
 pub use crate::check::{Checks, InShell, NamedChecks, Outcome};
 pub use crate::event::{Event, What};
+pub use crate::export::{About, Counts, Figure, Figures, Here, Seen};
 pub use crate::facts::{DerivedAs, Ended, Facts, Source, StartedBy};
 pub use crate::formats::{Fact, Format, NAME_LIMIT_CHARS};
 pub use crate::harness::{Harness, INSTRUCTION_FILES, Kind, Part};

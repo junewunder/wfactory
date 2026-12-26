@@ -698,6 +698,9 @@ const READS_THROUGH_FACTS: &[&str] = &[
 
 const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/cost/src/opened.rs", None),
+    ("crates/facts/src/export.rs", None),
+    ("crates/facts/src/export/file.rs", None),
+    ("crates/facts/src/export/own.rs", None),
     ("crates/facts/src/lib.rs", None),
     ("crates/facts/src/past.rs", None),
     ("crates/facts/src/picked_up.rs", None),
@@ -709,6 +712,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/facts/src/search/tool.rs", None),
     ("crates/facts/src/sessions.rs", Some(&facts::SESSION_FACTS)),
     ("crates/facts/src/views.rs", None),
+    ("crates/facts/src/views/export.rs", None),
     ("crates/facts/src/views/find.rs", None),
     ("crates/facts/src/views/forget.rs", None),
     ("crates/facts/src/views/formats.rs", None),
@@ -736,6 +740,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/mining/src/before_after.rs", None),
     ("crates/mining/src/before_after/measure.rs", None),
     ("crates/mining/src/call_failures.rs", None),
+    ("crates/mining/src/figures.rs", None),
     ("crates/mining/src/opened.rs", None),
     ("crates/mining/src/picked.rs", None),
     ("crates/recaps/src/checked.rs", None),
