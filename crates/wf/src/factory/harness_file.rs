@@ -221,7 +221,7 @@ impl Factory {
             return None;
         };
         Some(format!(
-            "The checks, jobs, tools and guards of this repository's {FILE} are held back: {}. A person has to look at its commands and accept them, by running this in a terminal of their own:\n\n{}\n\nA session cannot do it for them: show them that line as it is. A session started after that has them.",
+            "The checks, jobs, tools and guards of this repository's {FILE} are held back: {}. A person has to look at what the file holds and accept it, by running this in a terminal of their own:\n\n{}\n\nA session cannot do it for them: show them that line as it is. A session started after that has them.",
             held_back.why,
             line_to_type(&held_back.top)
         ))
