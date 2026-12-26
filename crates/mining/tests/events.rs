@@ -98,6 +98,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "session.fresh_instead",
     "session.lost_its_tools",
     "together.call",
+    "together.shared_change",
     "tools.offered",
     "trial.leaks",
 ];
@@ -402,6 +403,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "tidy.left_for_later",
     "tidy.not_given_back",
     "tidy.stopped",
+    "together.request_unread",
     "tool.change_not_undone",
     "tools_watch.unread",
     "tree.starts_empty",

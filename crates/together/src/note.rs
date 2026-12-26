@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use wf::first_look::work_tree_holding;
@@ -10,8 +9,10 @@ use wf::hook::{App, Event};
 use crate::calls::Calls;
 use crate::kept::{Folder, Locked, as_file_name};
 use crate::path_text;
+use crate::shared::Heard;
 
 const NOTES: &str = "notes";
+const EARLIER_VERSIONS_AT_MOST: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Session {
@@ -35,6 +36,21 @@ pub enum Whose {
     OneOf(Vec<Session>),
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Likely {
+    #[default]
+    Less,
+    AsMuchAs(Vec<Session>),
+    Most,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub at: Timestamp,
+    pub content: Content,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Changed {
     pub work_tree: PathBuf,
@@ -43,6 +59,10 @@ pub struct Changed {
     pub at: Timestamp,
     pub content: Content,
     pub whose: Whose,
+    #[serde(default)]
+    pub likely: Likely,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<Version>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,8 +113,12 @@ impl Session {
     }
 
     pub(crate) fn file(&self) -> String {
+        self.file_in(NOTES)
+    }
+
+    pub(crate) fn file_in(&self, folder: &str) -> String {
         format!(
-            "{NOTES}/{}.{}.json",
+            "{folder}/{}.{}.json",
             as_file_name(&self.app),
             as_file_name(&self.id)
         )
@@ -104,6 +128,25 @@ impl Session {
 impl Changed {
     pub fn file(&self) -> PathBuf {
         self.work_tree.join(&self.path)
+    }
+
+    pub(crate) fn versions(&self) -> impl Iterator<Item = Version> {
+        let last = Version {
+            at: self.at,
+            content: self.content.clone(),
+        };
+        self.earlier.iter().cloned().chain([last])
+    }
+
+    fn is_known_as_well_as(&self, other: &Changed) -> bool {
+        self.whose == other.whose && self.likely == other.likely
+    }
+
+    fn followed_by(&self, next: Changed) -> Changed {
+        let mut earlier: Vec<Version> = self.versions().collect();
+        let too_many = earlier.len().saturating_sub(EARLIER_VERSIONS_AT_MOST);
+        earlier.drain(..too_many);
+        Changed { earlier, ..next }
     }
 }
 
@@ -130,6 +173,16 @@ impl Note {
             .rfind(|changed| changed.path == place && changed.work_tree == tree.folder())
     }
 
+    pub(crate) fn changes_of<'a>(
+        &'a self,
+        tree: &'a Path,
+        path: &'a Path,
+    ) -> impl Iterator<Item = &'a Changed> {
+        self.changed
+            .iter()
+            .filter(move |changed| changed.path == path && changed.work_tree == tree)
+    }
+
     fn add_changes(&mut self, added: Vec<Changed>) {
         let mut last: HashMap<(PathBuf, PathBuf), usize> = self
             .changed
@@ -140,7 +193,9 @@ impl Note {
         for changed in added {
             let file = (changed.work_tree.clone(), changed.path.clone());
             match last.get(&file).and_then(|nth| self.changed.get_mut(*nth)) {
-                Some(known) if known.whose == changed.whose => *known = changed,
+                Some(known) if known.is_known_as_well_as(&changed) => {
+                    *known = known.followed_by(changed);
+                }
                 _ => {
                     last.insert(file, self.changed.len());
                     self.changed.push(changed);
@@ -162,19 +217,7 @@ impl Notes {
     }
 
     pub fn all(&self) -> anyhow::Result<Vec<Note>> {
-        let dir = self.folder.path(NOTES);
-        if !dir.exists() {
-            return Ok(Vec::new());
-        }
-        let unread = || format!("cannot list {}", dir.display());
-        let mut notes = Vec::new();
-        for entry in dir.read_dir().with_context(unread)? {
-            let name = entry.with_context(unread)?.file_name();
-            let Some(name) = name.to_str().filter(|name| name.ends_with(".json")) else {
-                continue;
-            };
-            notes.extend(self.folder.read(&format!("{NOTES}/{name}"))?);
-        }
+        let mut notes: Vec<Note> = self.folder.read_all(NOTES)?;
         notes.sort_by(|one: &Note, other: &Note| one.session.cmp(&other.session));
         Ok(notes)
     }
@@ -185,7 +228,8 @@ impl Notes {
         }
         let locked = self.folder.lock()?;
         Calls::forget_those_of(&locked, session)?;
-        locked.remove(&session.file())
+        let had_notices = Heard::forget(&locked, session)?;
+        Ok(locked.remove(&session.file())? || had_notices)
     }
 }
 

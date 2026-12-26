@@ -302,6 +302,10 @@ pub fn opened_sessions(conn: &Connection) -> Result<Vec<OpenedSession>, Error> {
     select(conn, "ORDER BY id")
 }
 
+pub fn sessions_held_open(conn: &Connection) -> Result<Vec<OpenedSession>, Error> {
+    select(conn, "WHERE state = 'open' ORDER BY id")
+}
+
 fn select(conn: &Connection, which: &str) -> Result<Vec<OpenedSession>, Error> {
     conn.prepare_cached(&format!("SELECT {COLUMNS} FROM opened_session {which}"))?
         .query_map([], OpenedRow::read)?

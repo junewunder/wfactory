@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::path::Path;
 
 use facts::{Goes, Held, Place};
@@ -7,11 +8,12 @@ use jiff::Timestamp;
 use crate::calls::Calls;
 use crate::kept::{DIR, Folder};
 use crate::note::{Notes, Session};
+use crate::shared::{Heard, SHARED};
 
 pub const CHANGED_FILES: Place = Place {
     name: "changed-files",
     path: DIR,
-    holds: "the paths of the files each session changed and read, when, a SHA-256 of what it changed, and after which of its calls the work tree was looked at; a change no call was running for is in no note, and one a detached process made later counts for the session whose call ran then",
+    holds: "the paths of the files each session changed and read, when, a SHA-256 of what it changed, and after which of its calls the work tree was looked at, and of which files it was told that another session changed them too; a change no call was running for is in no note, and one a detached process made later counts for the session whose call ran then",
     typed_by_a_person: false,
     count,
     remove,
@@ -25,6 +27,24 @@ fn by_session(state_dir: &Path) -> anyhow::Result<BTreeMap<Session, Held>> {
         let sessions = vec![note.session.id.clone()];
         if let Some(held) = Held::of_file(&path, sessions, None)? {
             found.insert(note.session, held);
+        }
+    }
+    for heard in Heard::all(&folder)? {
+        let path = folder.path(&heard.session.file_in(SHARED));
+        let sessions = vec![heard.session.id.clone()];
+        let Some(held) = Held::of_file(&path, sessions, None)? else {
+            continue;
+        };
+        match found.entry(heard.session) {
+            Entry::Vacant(none) => {
+                none.insert(held);
+            }
+            Entry::Occupied(mut note) => {
+                let note = note.get_mut();
+                note.bytes += held.bytes;
+                note.first = note.first.into_iter().chain(held.first).min();
+                note.last = note.last.max(held.last);
+            }
         }
     }
     for call in Calls::under_way(&folder)? {

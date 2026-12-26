@@ -8,7 +8,7 @@ use lane::{JobNow, JobStop};
 use recaps::{Asked, Evidence, MOST_LINES, Made, Recap, recap_of};
 use serde_json::{Value, json};
 use test_services::command_in_world;
-use together::{Changed, Content, LookedAfter, Note, Session, Whose};
+use together::{Changed, Content, Likely, LookedAfter, Note, Session, Whose};
 use wf::hook::App;
 
 const TESTS: &str = "cargo test";
@@ -184,6 +184,8 @@ fn note(tree: &Path, changed: &[(&str, usize)]) -> Note {
                 at: at(*second).parse().unwrap(),
                 content: Content::NotRead,
                 whose: Whose::Its,
+                likely: Likely::Most,
+                earlier: Vec::new(),
             })
             .collect(),
         read: Vec::new(),

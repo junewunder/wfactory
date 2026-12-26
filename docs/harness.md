@@ -129,6 +129,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    - what a session must know when it touches certain files, commands or libraries → a guide, with `guides::register` of `crates/guides`;
    - something to tell at a set moment in every session → `Factory::on_hook`, as in `examples/hook-factory`, or `Factory::start_line`;
    - which files each session changed, and what one did that nobody remembers → `crates/together` and `crates/recaps`;
+   - two sessions changing one uncommitted file of one checkout → `together::tells_of_shared_files`;
    - what units cost and what sessions stumble over → `crates/cost` and `crates/mining`, as in `examples/toy`;
    - a rule no check can hold → a line of `Factory::ground_rules`.
      Every session pays for those, so keep them few.

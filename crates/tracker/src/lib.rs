@@ -194,7 +194,7 @@ pub use crate::news::{
 pub use crate::opened_sessions::{
     Identity, OpenedSession, OpenedSessionId, OpenedSessions, Reached, ReachedBy,
     SEEN_WRITTEN_EVERY, SILENT_AFTER, ServerWas, opened_session, opened_session_of,
-    opened_sessions, other_session_running_in_its_thread, session_that_started,
+    opened_sessions, other_session_running_in_its_thread, session_that_started, sessions_held_open,
     sessions_of_process,
 };
 pub use crate::out_of_work::{Look, OUT_OF_WORK_AFTER, why_it_stops};

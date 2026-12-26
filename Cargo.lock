@@ -1902,6 +1902,7 @@ dependencies = [
  "machines",
  "os",
  "same-features",
+ "secrets",
  "serde",
  "serde_json",
  "sha2",
@@ -1909,6 +1910,7 @@ dependencies = [
  "store",
  "tempfile",
  "tracing",
+ "tracker",
  "wf",
 ]
 

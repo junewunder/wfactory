@@ -166,14 +166,20 @@ impl Looker<'_> {
                     (Some(_), Some(sha256)) => Content::Sha256(sha256.clone()),
                     (Some(_), None) => Content::NotRead,
                 };
-                for (session, whose) in whose(&here, &path, when) {
-                    found.entry(session).or_default().changed.push(Changed {
-                        work_tree: self.tree.folder().to_path_buf(),
-                        path: path.clone(),
-                        at: as_time(when.time())?,
-                        content: content.clone(),
-                        whose,
-                    });
+                for credit in whose(&here, &path, when) {
+                    found
+                        .entry(credit.session)
+                        .or_default()
+                        .changed
+                        .push(Changed {
+                            work_tree: self.tree.folder().to_path_buf(),
+                            path: path.clone(),
+                            at: as_time(when.time())?,
+                            content: content.clone(),
+                            whose: credit.whose,
+                            likely: credit.likely,
+                            earlier: Vec::new(),
+                        });
                 }
             }
             if candidate.is_uncommitted {
