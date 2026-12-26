@@ -17,6 +17,8 @@ fn check(name: &str, runs: &str, directory: &str, kind: Kind) -> Check {
             file: String::from("package.json"),
             needs: Vec::new(),
             calls: Vec::new(),
+            advice: None,
+            guides: Vec::new(),
         },
         kind,
         from: Some(Evidence {
@@ -188,6 +190,31 @@ fn scripts_that_call_each_other_are_judged_to_an_end() {
     for name in ["check", "verify"] {
         let left_out = why_left_out(&listing, &format!("npm run {name}"));
         assert_eq!(left_out.as_deref(), REWRITES, "{name}");
+    }
+}
+
+#[test]
+fn a_command_a_guide_discourages_or_only_a_guide_names_is_no_proposal() {
+    let listing = listed(&[
+        (
+            "package.json",
+            r#"{"scripts": {"lint": "eslint .", "test": "jest"}}"#,
+        ),
+        (
+            "AGENTS.md",
+            "Never run `npm run lint`.\n\nRun `cargo test`.\n",
+        ),
+    ]);
+    for (command, why) in [
+        (
+            "npm run lint",
+            Some("AGENTS.md:1 discourages it: Never run `npm run lint`."),
+        ),
+        ("cargo test", Some("only the text of AGENTS.md names it")),
+        ("npm run test", None),
+    ] {
+        let left_out = why_left_out(&listing, command);
+        assert_eq!(left_out.as_deref(), why, "{command}");
     }
 }
 

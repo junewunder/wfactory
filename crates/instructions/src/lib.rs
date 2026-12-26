@@ -2,7 +2,9 @@ mod apps;
 mod beside;
 mod carried;
 mod files;
+mod forbidding;
 mod front;
+mod links;
 mod markdown;
 mod named;
 mod paths;
@@ -16,9 +18,13 @@ use serde::Serialize;
 
 pub use crate::beside::{BesideCode, Session, beside_code, not_loaded};
 pub use crate::carried::{Carried, CarriedPart, Opens, carried_by_every_session};
+pub use crate::forbidding::{NameKind, asked_for, forbidden};
 pub use crate::front::{split as split_front_matter, values_at_any_depth};
+pub use crate::links::{file_linked, files_linked_in};
 pub use crate::named::{IMPORT_HOPS, imported_by, is_read_by_an_app, path_from};
-pub use crate::sentences::{InSentences, Sentence, Worded, in_sentences};
+pub use crate::sentences::{
+    CodeBlock, InSentences, Passage, Sentence, Worded, in_sentences, passages,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
 #[serde(rename_all = "snake_case")]

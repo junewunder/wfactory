@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use repo_checks::{Check, Effect, Kind, Listing, Script, build_word_in, says_it_checks};
+use repo_checks::{Advice, Check, Effect, Kind, Listing, Script, build_word_in, says_it_checks};
 use serde::Serialize;
 use toml_edit::Value;
 
@@ -136,10 +136,28 @@ fn place_of(script: &Script) -> Place<'_> {
     (&script.command, &script.directory)
 }
 
+fn why_the_guides_leave_it_out(script: &Script) -> Option<String> {
+    if script.advice == Some(Advice::Discouraged) {
+        let mut said = script.guides.iter();
+        let said = said.find(|said| said.advice == script.advice)?;
+        let sentence = said.sentence.as_deref().unwrap_or_default();
+        return Some(format!(
+            "{}:{} discourages it: {sentence}",
+            said.file, said.line
+        ));
+    }
+    script
+        .is_only_in_a_guide()
+        .then(|| format!("only the text of {} names it", script.file))
+}
+
 fn judged<'a>(check: &'a Check, by_place: &ByPlace<'a>) -> Result<Fit<'a>, String> {
     let script = &check.script;
     if !script.needs.is_empty() {
         return Err(format!("takes arguments: {}", script.needs.join(", ")));
+    }
+    if let Some(why) = why_the_guides_leave_it_out(script) {
+        return Err(why);
     }
     let effects = effects(
         script,

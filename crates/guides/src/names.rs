@@ -217,7 +217,7 @@ impl Text {
     }
 
     fn links_to(&self, target: &str) -> Option<Asked<'_>> {
-        let path = spans::file_linked(target)?;
+        let path = instructions::file_linked(target)?;
         let from_the_top = [String::new()];
         let folders = if path.starts_with('/') {
             &from_the_top[..]

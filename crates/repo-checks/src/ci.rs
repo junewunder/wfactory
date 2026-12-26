@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::files::Files;
 use crate::followed::Followed;
 use crate::judge::Index;
-use crate::{Called, NotRead};
+use crate::{Called, NotRead, Said};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
 #[serde(rename_all = "snake_case")]
@@ -192,6 +192,8 @@ pub struct Step {
     pub because: Vec<Reason>,
     #[serde(skip)]
     pub also_on: Vec<System>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<Said>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, strum::Display)]

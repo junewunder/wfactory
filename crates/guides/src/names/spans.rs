@@ -80,40 +80,6 @@ fn without_line_numbers(path: &str) -> &str {
     path
 }
 
-pub fn file_linked(target: &str) -> Option<String> {
-    let has_a_scheme = target.split_once(':').is_some_and(|(scheme, _)| {
-        scheme.starts_with(|first: char| first.is_ascii_alphabetic())
-            && scheme
-                .chars()
-                .all(|it| it.is_ascii_alphanumeric() || "+-.".contains(it))
-    });
-    let path = target.split(['#', '?']).next().unwrap_or_default();
-    (!has_a_scheme && !path.is_empty() && !path.starts_with("//")).then(|| decoded(path))
-}
-
-fn decoded(path: &str) -> String {
-    let mut bytes = Vec::with_capacity(path.len());
-    let mut rest = path.as_bytes();
-    while let Some((first, after)) = rest.split_first() {
-        let code = after
-            .get(..2)
-            .filter(|code| *first == b'%' && code.iter().all(u8::is_ascii_hexdigit))
-            .and_then(|code| std::str::from_utf8(code).ok())
-            .and_then(|code| u8::from_str_radix(code, 16).ok());
-        match code {
-            Some(byte) => {
-                bytes.push(byte);
-                rest = &after[2..];
-            }
-            None => {
-                bytes.push(*first);
-                rest = after;
-            }
-        }
-    }
-    String::from_utf8(bytes).unwrap_or_else(|_| path.to_owned())
-}
-
 pub fn is_a_placeholder(word: &str) -> bool {
     !word.contains(|it: char| it.is_ascii_lowercase())
         || word.contains(|it: char| !(it.is_ascii_alphanumeric() || "-_:.@".contains(it)))
@@ -135,10 +101,6 @@ mod tests {
                 Written::Link(String::from("x.png")),
             ]
         );
-        assert_eq!(file_linked("docs/a%20b.md#part").unwrap(), "docs/a b.md");
-        for outside in ["https://a.example/b", "mailto:a", "#part", "//a.example/b"] {
-            assert_eq!(file_linked(outside), None, "{outside}");
-        }
     }
 
     #[test]
