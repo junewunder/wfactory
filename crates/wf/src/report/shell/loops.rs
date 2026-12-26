@@ -1,7 +1,7 @@
 use std::ops::Range;
 
-use super::reading::{Place, RanIn};
-use super::{Joint, Part, Ran, Scope, Simple, is_keyword, parts};
+use super::reading::{Place, RanIn, Reading, Sight, read_body};
+use super::{FilesWritten, Joint, Part, Ran, Scope, Simple, is_keyword, parts};
 
 const NEGATES: &str = "!";
 const ENDS_A_LOOP: &str = "done";
@@ -22,9 +22,40 @@ pub struct Loop {
     pub condition: Vec<Asks>,
     pub ran_in_condition: Vec<RanIn>,
     pub ran_in_body: Vec<RanIn>,
+    body: Vec<Part>,
     pub place: Place,
     pub shells_around_hold: Vec<String>,
     pub is_ended_by_timeout: bool,
+}
+
+impl Loop {
+    fn list(&self) -> Option<(&RanIn, &str, &[String])> {
+        let header = self.ran_in_condition.first()?;
+        let [variable, keyword, values @ ..] = header.ran.args_as_sh_splits_them.as_slice() else {
+            return None;
+        };
+        (header.ran.program == "for" && keyword == "in").then_some((header, variable, values))
+    }
+
+    pub(crate) fn with_list_filled_in<'a>(
+        &'a self,
+        sight: Sight<'a>,
+    ) -> impl Iterator<Item = (Reading, FilesWritten)> + 'a {
+        self.list()
+            .into_iter()
+            .flat_map(move |(header, variable, values)| {
+                values.iter().map(move |value| {
+                    let mut variables = header.variables.clone();
+                    variables.insert(variable.to_owned(), value.clone());
+                    read_body(
+                        &self.body,
+                        Scope::from(variables),
+                        header.folder.clone(),
+                        sight,
+                    )
+                })
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +131,7 @@ pub(super) struct FoundLoop {
     condition: Vec<Asks>,
     condition_ran: Range<usize>,
     body_ran: Range<usize>,
+    body: Vec<Part>,
     place: Place,
     shells_around_hold: Vec<String>,
     is_ended_by_timeout: bool,
@@ -112,6 +144,7 @@ impl FoundLoop {
             condition: self.condition,
             ran_in_condition: ran[self.condition_ran].to_vec(),
             ran_in_body: ran[self.body_ran].to_vec(),
+            body: self.body,
             place: self.place,
             shells_around_hold: self.shells_around_hold,
             is_ended_by_timeout: self.is_ended_by_timeout,
@@ -123,11 +156,14 @@ struct OpenLoop {
     goes_on: GoesOn,
     condition: Vec<Asks>,
     condition_from: usize,
-    body_from: Option<usize>,
+    body_from: Option<(usize, usize)>,
 }
 
 #[derive(Default)]
-pub(super) struct OpenLoops(Vec<OpenLoop>);
+pub(super) struct OpenLoops<'a> {
+    open: Vec<OpenLoop>,
+    parts: &'a [Part],
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct Around {
@@ -136,14 +172,21 @@ pub(super) struct Around {
     pub(super) is_ended_by_timeout: bool,
 }
 
-impl OpenLoops {
+impl<'a> OpenLoops<'a> {
+    pub(super) fn in_parts(parts: &'a [Part]) -> Self {
+        Self {
+            parts,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn reach(
         &mut self,
         simple: &Simple,
         begins_a_pipeline: Option<Joint>,
         scope: &Scope,
         around: &Around,
-        found: usize,
+        (step, found): (usize, usize),
     ) -> Option<FoundLoop> {
         if simple.is_only_data() {
             self.go_on_with(simple, begins_a_pipeline, scope);
@@ -156,8 +199,8 @@ impl OpenLoops {
                 "while" => self.open(GoesOn::WhileItsConditionHolds, found),
                 "until" => self.open(GoesOn::UntilItsConditionHolds, found),
                 "do" => {
-                    if let Some(open) = self.0.last_mut() {
-                        open.body_from.get_or_insert(found);
+                    if let Some(open) = self.open.last_mut() {
+                        open.body_from.get_or_insert((step, found));
                     }
                     continue;
                 }
@@ -165,7 +208,8 @@ impl OpenLoops {
             }
             opens = true;
         }
-        let first = simple.words.get(keywords.count());
+        let at = keywords.count();
+        let first = simple.words.get(at);
         let first = first.filter(|word| !word.quoted);
         let program = first.map_or("", |word| word.text.as_str());
         if COUNTS_THROUGH.contains(&program) {
@@ -173,7 +217,7 @@ impl OpenLoops {
             return None;
         }
         if program == ENDS_A_LOOP {
-            return self.close(around, found);
+            return self.close(around, step, found);
         }
         let begins = begins_a_pipeline.or(opens.then_some(Joint::Sequence));
         self.go_on_with(simple, begins, scope);
@@ -181,7 +225,7 @@ impl OpenLoops {
     }
 
     fn open(&mut self, goes_on: GoesOn, found: usize) {
-        self.0.push(OpenLoop {
+        self.open.push(OpenLoop {
             goes_on,
             condition: Vec::new(),
             condition_from: found,
@@ -189,9 +233,9 @@ impl OpenLoops {
         });
     }
 
-    fn close(&mut self, around: &Around, found: usize) -> Option<FoundLoop> {
-        let open = self.0.pop()?;
-        let body_from = open.body_from?;
+    fn close(&mut self, around: &Around, step: usize, found: usize) -> Option<FoundLoop> {
+        let open = self.open.pop()?;
+        let (first, body_from) = open.body_from?;
         let Around {
             place,
             shells_hold,
@@ -202,6 +246,11 @@ impl OpenLoops {
             condition: open.condition,
             condition_ran: open.condition_from..body_from,
             body_ran: body_from..found,
+            body: if open.goes_on == GoesOn::ThroughAList {
+                self.parts.get(first..step).unwrap_or_default().to_vec()
+            } else {
+                Vec::new()
+            },
             place,
             shells_around_hold: shells_hold,
             is_ended_by_timeout,
@@ -209,7 +258,7 @@ impl OpenLoops {
     }
 
     fn go_on_with(&mut self, simple: &Simple, begins: Option<Joint>, scope: &Scope) {
-        let Some(open) = self.0.last_mut() else {
+        let Some(open) = self.open.last_mut() else {
             return;
         };
         if open.body_from.is_some() || open.goes_on == GoesOn::ThroughAList {
@@ -235,7 +284,7 @@ mod tests {
 
     use super::super::{Joint, read_command};
     use super::{Asks, GoesOn, Loop};
-    use crate::report::shell::Place;
+    use crate::report::shell::{Place, Sight};
 
     fn loops(command: &str) -> Vec<Loop> {
         read_command(command, Path::new("/")).loops
@@ -301,6 +350,39 @@ mod tests {
         assert_eq!(told(&substituted[0][0]), "a | b");
         let first = substituted[0][0].commands[0].ran.as_ref().unwrap();
         assert_eq!(first.args, ["x"]);
+    }
+
+    #[test]
+    fn each_word_of_a_for_list_goes_only_where_its_variable_is_used() {
+        let command = r#"
+            dir=jobs
+            for file in "$dir/a b" "$dir/c"; do
+                cat '$file' "$files"
+                cp "$file" "${file}.bak"
+                for file in copy; do rm "$file"; done
+            done
+            rm "$file"
+        "#;
+        let found = loops(command);
+        let calls: Vec<_> = found
+            .iter()
+            .flat_map(|each| each.with_list_filled_in(Sight::of_the_call_alone()))
+            .flat_map(|(read, _)| read.ran)
+            .filter(|found| matches!(found.ran.program.as_str(), "cp" | "rm" | "cat"))
+            .map(|found| found.ran.args)
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                vec!["copy"],
+                vec!["$file", "$files"],
+                vec!["jobs/a b", "jobs/a b.bak"],
+                vec!["$file"],
+                vec!["$file", "$files"],
+                vec!["jobs/c", "jobs/c.bak"],
+                vec!["$file"],
+            ]
+        );
     }
 
     #[test]
