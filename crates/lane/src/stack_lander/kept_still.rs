@@ -220,7 +220,9 @@ impl StackLander {
         }
         let (tree, base) = self.at_the_branch()?;
         let known_to_pass = pass_by(&self.passed, &base, StackGate::Full).is_some();
-        if known_to_pass || !asked.iter().any(|one| self.is_held_back(&tree, &base, one)) {
+        let mut waits_behind_another =
+            |one: &Finished| !self.has_left(one) && self.is_held_back(&tree, &base, one);
+        if known_to_pass || !asked.iter().any(&mut waits_behind_another) {
             return Ok(Base::Passes);
         }
         self.passes_alone(&base, StackGate::Full, gate)

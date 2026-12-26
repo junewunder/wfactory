@@ -1895,6 +1895,147 @@ fn one_that_fails_the_quick_check_alone_goes_back_before_any_full_check_and_is_s
     }
 }
 
+impl Stacks {
+    fn sends_back(&self, number: u64) {
+        let head = self.gh.head_of(number);
+        self.gh.has_status(&head, STACK_LANDER_STATUS, "failure");
+    }
+
+    fn quick_round_while(
+        &self,
+        happens_at: impl Fn(&ToGate<'_>) -> bool,
+        happens: impl Fn(&Stacks),
+    ) -> (StackRound, Vec<(StackGate, Vec<u64>)>, support::Capture) {
+        let mut checked = Vec::new();
+        let mut lander = self.quick_lander();
+        let (round, capture) = captured(|| {
+            lander
+                .round(&mut |asked: &ToGate<'_>| {
+                    checked.push((asked.check, asked.pull_requests.to_vec()));
+                    let gated = self.gate(asked);
+                    if happens_at(asked) {
+                        happens(self);
+                    }
+                    Ok::<_, lane::Error>(gated)
+                })
+                .unwrap()
+        });
+        (round, checked, capture)
+    }
+
+    fn refuses_to_list(&self) {
+        self.gh.hook_before("pr-list", "exit 1");
+    }
+}
+
+fn both_in_the_quick_check(asked: &ToGate<'_>) -> bool {
+    asked.check == StackGate::Quick && asked.pull_requests == [1, 2]
+}
+
+#[test]
+fn one_that_left_during_the_quick_check_is_not_in_the_full_check_and_the_other_lands() {
+    type Leaves = fn(&Stacks);
+    let leaves: [(&str, Leaves); 3] = [
+        ("sent back", |stacks| stacks.sends_back(1)),
+        ("closed", |stacks| {
+            stacks.gh.run(&["pr", "close", "1"]);
+        }),
+        ("another head", |stacks| {
+            let branch = "wf/part-1.txt";
+            let new = stacks.pushes(branch, &format!("origin/{branch}"), "more.txt", "text");
+            stacks.gh.has_status(&new, GATE, "success");
+        }),
+    ];
+    for (why, leaves) in leaves {
+        let stacks = Stacks::new();
+        stacks.finishes_parts(2, None);
+        support::git(&stacks.writer, &["fetch", "-q", "origin"]);
+        let (round, checked, capture) = stacks.quick_round_while(both_in_the_quick_check, leaves);
+        assert_eq!(
+            checked,
+            [
+                (StackGate::Quick, vec![1, 2]),
+                (StackGate::Quick, vec![2]),
+                (StackGate::Full, vec![2]),
+            ],
+            "{why}"
+        );
+        assert_eq!(landings(&round), [[2]], "{why}: {round:?}");
+        assert!(stacks.landed_as(1).is_empty(), "{why}");
+        assert_eq!(stacks.failures_posted(), 0, "{why}");
+        let left = capture.named("stack_lander.left_during_the_round");
+        assert_eq!(left.len(), 1, "{why}: {left:?}");
+        assert_eq!(left[0]["pull_request"], "1");
+        assert!(left[0]["why"].contains(why), "{why}: {left:?}");
+    }
+}
+
+#[test]
+fn one_sent_back_during_a_check_that_fails_is_neither_sorted_nor_checked_again() {
+    let stacks = Stacks::new();
+    stacks.finishes_as_number(1, DOES_NOT_COMPILE, 4);
+    let first = |asked: &ToGate<'_>| asked.pull_requests == [1, 2, 3, 4];
+    let (round, checked, _) = stacks.quick_round_while(first, |stacks| stacks.sends_back(1));
+    assert_eq!(
+        checked,
+        [
+            (StackGate::Quick, vec![1, 2, 3, 4]),
+            (StackGate::Quick, vec![2, 3, 4]),
+            (StackGate::Full, vec![2, 3, 4]),
+        ]
+    );
+    assert_eq!(landings(&round), [[2, 3, 4]], "{round:?}");
+    assert!(round.sent_back.is_empty(), "{round:?}");
+    assert!(stacks.comments().is_empty());
+}
+
+#[test]
+fn one_alone_sent_back_while_it_fails_is_not_checked_again_nor_told_twice() {
+    let stacks = Stacks::new();
+    stacks.finishes(BAD);
+    let full = |asked: &ToGate<'_>| asked.check == StackGate::Full;
+    let (round, checked, _) = stacks.quick_round_while(full, |stacks| stacks.sends_back(1));
+    assert_eq!(
+        checked,
+        [(StackGate::Quick, vec![1]), (StackGate::Full, vec![1])]
+    );
+    assert!(round.did_nothing(), "{round:?}");
+    assert!(stacks.comments().is_empty());
+}
+
+#[test]
+fn a_list_github_does_not_give_before_the_full_check_leaves_the_stack_as_it_was() {
+    let stacks = Stacks::new();
+    stacks.finishes_parts(2, None);
+    let (checked, capture) = captured(|| {
+        let mut checked = Vec::new();
+        let stopped = stacks
+            .quick_lander()
+            .round(&mut |asked: &ToGate<'_>| {
+                checked.push((asked.check, asked.pull_requests.to_vec()));
+                if asked.check == StackGate::Full {
+                    return Ok(Gated::Stopped {
+                        why: String::from("told to stop"),
+                    });
+                }
+                stacks.sends_back(1);
+                stacks.refuses_to_list();
+                Ok::<_, lane::Error>(stacks.gate(asked))
+            })
+            .unwrap();
+        assert_eq!(stopped.no_verdict.as_deref(), Some("told to stop"));
+        checked
+    });
+    assert_eq!(
+        checked,
+        [
+            (StackGate::Quick, vec![1, 2]),
+            (StackGate::Full, vec![1, 2])
+        ]
+    );
+    assert_eq!(capture.named("stack_lander.list_not_read_again").len(), 1);
+}
+
 fn holds_one_and_four(tree: &Path) -> bool {
     tree.join("one.txt").exists() && tree.join("four.txt").exists()
 }

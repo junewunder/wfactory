@@ -1,4 +1,6 @@
-use super::{Finished, Stack, StackLander};
+use std::collections::BTreeMap;
+
+use super::{Finished, LISTED_AT_MOST, STACK_LANDER_STATUS, Stack, StackLander};
 use crate::Error;
 use crate::brings_back::lost_in;
 use crate::fence::merged_tree;
@@ -15,9 +17,112 @@ pub(super) enum Lands {
     Without { at: usize, why: String },
 }
 
+struct Listed {
+    head: String,
+    is_sent_back: bool,
+}
+
+#[derive(Default)]
+pub(super) struct ListedNow {
+    open: BTreeMap<u64, Listed>,
+    may_lack_some: bool,
+    a_check_started_since: bool,
+}
+
+impl ListedNow {
+    fn of(open: &[Finished]) -> ListedNow {
+        let listed = |one: &Finished| Listed {
+            head: one.head().to_owned(),
+            is_sent_back: one.is_sent_back(),
+        };
+        ListedNow {
+            open: open.iter().map(|one| (one.number(), listed(one))).collect(),
+            may_lack_some: open.len() >= LISTED_AT_MOST,
+            a_check_started_since: false,
+        }
+    }
+
+    pub(super) fn a_check_starts(&mut self) {
+        self.a_check_started_since = true;
+    }
+
+    fn why_left(&self, number: u64, head: &str) -> Option<Left> {
+        match self.open.get(&number) {
+            None => (!self.may_lack_some).then_some(Left::Closed),
+            Some(now) if now.head != head => Some(Left::Replaced),
+            Some(now) => now.is_sent_back.then_some(Left::SentBack),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    SentBack,
+    Closed,
+    Replaced,
+}
+
+impl Left {
+    fn why(self) -> &'static str {
+        match self {
+            Left::SentBack => "it was sent back",
+            Left::Closed => "it was closed, or merges into another branch now",
+            Left::Replaced => "its branch has another head now",
+        }
+    }
+}
+
+impl Finished {
+    fn is_sent_back(&self) -> bool {
+        self.viewed.status_check_rollup.iter().any(|check| {
+            check.context.as_deref() == Some(STACK_LANDER_STATUS)
+                && check.standing() == Standing::Failed
+        })
+    }
+}
+
 impl StackLander {
-    pub(super) fn lands(&mut self, stack: &Stack) -> Result<Lands, Error> {
+    pub(super) fn listed(&mut self) -> Result<Vec<Finished>, Error> {
         let open = self.open()?;
+        self.listed_now = ListedNow::of(&open);
+        Ok(open)
+    }
+
+    pub(super) fn look_who_left_since_a_check(&mut self) {
+        if !std::mem::take(&mut self.listed_now.a_check_started_since) {
+            return;
+        }
+        if let Err(why) = self.listed() {
+            tracing::warn!(name: "stack_lander.list_not_read_again", why = %why, "stack_lander.list_not_read_again");
+        }
+    }
+
+    fn why_left(&self, one: &Finished) -> Option<Left> {
+        self.listed_now.why_left(one.number(), one.head())
+    }
+
+    pub(super) fn has_left(&self, one: &Finished) -> bool {
+        self.why_left(one).is_some()
+    }
+
+    pub(super) fn passes_over_if_it_left(&mut self, one: &Finished) -> bool {
+        let Some(left) = self.why_left(one) else {
+            return false;
+        };
+        tracing::info!(name: "stack_lander.left_during_the_round", pull_request = one.number(), head = one.head(), why = left.why(), "stack_lander.left_during_the_round");
+        if left != Left::Replaced {
+            self.no_longer_waits(&[one.number()]);
+        }
+        true
+    }
+
+    pub(super) fn any_left_before_the_next_check(&mut self, stack: &Stack) -> bool {
+        self.look_who_left_since_a_check();
+        stack.on.iter().any(|one| self.has_left(one))
+    }
+
+    pub(super) fn lands(&mut self, stack: &Stack) -> Result<Lands, Error> {
+        let open = self.listed()?;
         let root = &self.repo.root;
         self.git.run(root, &["fetch", "-q", &self.repo.remote])?;
         let tip = format!("refs/remotes/{}/{}", self.repo.remote, self.repo.branch);

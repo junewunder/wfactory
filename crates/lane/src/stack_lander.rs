@@ -50,7 +50,7 @@ pub use conflicts::{
 pub use gives_back::remove_stack_lander_builds;
 use kept_still::KeptStill;
 pub use kept_still::{KEPT_STILL_AT_MOST, KEPT_STILL_DIR};
-use moved::Lands;
+use moved::{Lands, ListedNow};
 pub use solved_before::SOLVED_CONFLICTS_DIR;
 use to_try::ToTry;
 
@@ -390,6 +390,7 @@ pub struct StackLander {
     failed: BTreeMap<(StackGate, String), Failures>,
     sent_back: BTreeSet<(u64, String)>,
     still_to_land: Option<BTreeMap<u64, String>>,
+    listed_now: ListedNow,
     left_out_and_not_judged: BTreeMap<(u64, String), Vec<String>>,
     failed_alone_in_the_sort: BTreeMap<(u64, String), FailedAlone>,
     set_apart: BTreeMap<(u64, String), String>,
@@ -441,6 +442,7 @@ impl StackLander {
             failed: BTreeMap::new(),
             sent_back: BTreeSet::new(),
             still_to_land: None,
+            listed_now: ListedNow::default(),
             left_out_and_not_judged: BTreeMap::new(),
             failed_alone_in_the_sort: BTreeMap::new(),
             set_apart: BTreeMap::new(),
@@ -687,7 +689,10 @@ impl StackLander {
                     return Ok(round);
                 }
             }
-            let answer = self.answered(&stack, gate)?;
+            let Some(answer) = self.answered(&stack, gate)? else {
+                to_try.try_next(stack.on);
+                continue;
+            };
             if answer.gated.lands() {
                 if self.landed(&stack, &mut round, &mut to_try)? {
                     continue;
@@ -697,6 +702,10 @@ impl StackLander {
             if let Gated::Stopped { why } = answer.gated {
                 round.no_verdict = Some(why);
                 return Ok(round);
+            }
+            if self.any_left_before_the_next_check(&stack) {
+                to_try.try_next(stack.on);
+                continue;
             }
             if stack.on.len() > 1 {
                 if let Gated::NoVerdict { why } = &answer.gated
@@ -766,7 +775,10 @@ impl StackLander {
                 self.git
                     .restore(&self.tree(), &stack.commit)
                     .map_err(Error::from)?;
-                let again = self.answered(&stack, gate)?;
+                let Some(again) = self.answered(&stack, gate)? else {
+                    to_try.try_next(stack.on);
+                    continue;
+                };
                 if again.gated.lands() {
                     if self.landed(&stack, &mut round, &mut to_try)? {
                         continue;
@@ -1091,6 +1103,9 @@ impl StackLander {
         self.git
             .restore(&self.tree(), &stack.commit)
             .map_err(Error::from)?;
+        if self.any_left_before_the_next_check(stack) {
+            return Ok(Alone::NotToBlame);
+        }
         let again = self.sorting_gated(stack, tests, gate)?;
         Ok(match again.gated {
             Gated::Failed { why, output, .. } if again.by == failed_by => {
@@ -1295,7 +1310,7 @@ impl StackLander {
     }
 
     fn finished_and_not(&mut self) -> Result<(Vec<Finished>, Vec<Finished>), Error> {
-        let mut open = self.open()?;
+        let mut open = self.listed()?;
         if let Some(conflicts) = &self.conflicts {
             for one in &mut open {
                 one.a_merge_tells_whether_it_conflicts();
@@ -1511,6 +1526,7 @@ impl StackLander {
         if asked.is_empty() {
             return Ok(None);
         }
+        self.look_who_left_since_a_check();
         let (tree, base) = self.at_the_branch()?;
         let moved_back_from = self.moved_back_from(&tree)?;
         self.frees_what_took_too_long();
@@ -1521,7 +1537,7 @@ impl StackLander {
             if on.len() == self.most {
                 break;
             }
-            if self.sent_back.contains(&one.key()) {
+            if self.sent_back.contains(&one.key()) || self.passes_over_if_it_left(one) {
                 continue;
             }
             let commit = format!("{}^{{commit}}", one.head());
@@ -1743,21 +1759,27 @@ impl StackLander {
         &mut self,
         stack: &Stack,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
-    ) -> Result<Answer, E> {
+    ) -> Result<Option<Answer>, E> {
+        if self.any_left_before_the_next_check(stack) {
+            return Ok(None);
+        }
         let passed_the_sort = self.files_of_the_part_that_passed.take();
         if self.quick_check_first && passed_the_sort.as_ref() != Some(&stack.files) {
             let by = StackGate::Quick;
             let gated = self.gated(stack, by, gate)?;
             if gated.passed_by(by) != Some(by) {
-                return Ok(Answer { by, gated });
+                return Ok(Some(Answer { by, gated }));
             }
             self.git
                 .restore(&self.tree(), &stack.commit)
                 .map_err(Error::from)?;
+            if self.any_left_before_the_next_check(stack) {
+                return Ok(None);
+            }
         }
         let by = StackGate::Full;
         let gated = self.gated(stack, by, gate)?;
-        Ok(Answer { by, gated })
+        Ok(Some(Answer { by, gated }))
     }
 
     fn gated<E: From<Error>>(
@@ -1838,6 +1860,7 @@ impl StackLander {
         self.waits_no_longer();
         let tree = self.tree();
         self.unmeasured_since_a_gate = true;
+        self.listed_now.a_check_starts();
         if !stack.on.is_empty() {
             if let Some(conflicts) = &self.conflicts {
                 conflicts.is_checked(
