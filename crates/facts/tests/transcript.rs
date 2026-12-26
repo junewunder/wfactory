@@ -2,7 +2,7 @@
 
 use facts::{
     Checks, Ended, Event, Fact, Facts, Format, NAME_LIMIT_CHARS, NamedChecks, Sender, StartedBy,
-    What, facts_of, read,
+    ToldOf, What, facts_of, read, read_with_what_it_was_told_of, skill_called_for_in,
 };
 use serde_json::{Value, json};
 
@@ -995,4 +995,55 @@ fn shell_calls_without_a_command_leave_edits_and_checks_unknown_and_calls_known(
         (Some(0), Some(checks(0, 0, 0)))
     );
     assert_eq!(refused.lacking("assistant.Bash.input.command"), 0);
+}
+
+#[test]
+fn a_session_is_told_of_skills_and_agents_in_each_shape_the_app_wrote_and_an_odd_one_breaks_no_line()
+ {
+    let attached = [
+        json!({"type": "skill_listing", "names": ["ship", "a:b"], "content": "- other: No."}),
+        json!({"type": "skill_listing", "content": "- tidy: Tidy up: all of it.\n- bare\n  more"}),
+        json!({"type": "agent_listing_delta", "addedTypes": ["finder"], "removedTypes": []}),
+        json!({"type": "skill_listing", "names": 3}),
+        json!({"type": "agent_listing_delta", "addedTypes": "finder"}),
+        json!({"type": "date_change"}),
+    ];
+    let session = attached.into_iter().fold(Session::new(), |session, told| {
+        session.line("attachment", json!({"attachment": told}))
+    });
+    let mut told_of = ToldOf::default();
+    let text = session.lines.join("\n");
+    let broken = read_with_what_it_was_told_of(
+        text.as_bytes(),
+        |_| {},
+        |told| {
+            told_of.skills.extend(told.skills);
+            told_of.agents.extend(told.agents);
+        },
+    )
+    .unwrap();
+    assert_eq!(broken, 0);
+    assert_eq!(
+        told_of,
+        ToldOf {
+            skills: ["ship", "a:b", "tidy", "bare"].map(String::from).into(),
+            agents: ["finder"].map(String::from).into(),
+        }
+    );
+}
+
+#[test]
+fn a_message_calls_for_a_skill_only_where_it_starts_with_its_name() {
+    let by_the_app = "<command-message>ship</command-message>\n<command-name>/ship</command-name>";
+    for (message, skill) in [
+        ("/ship", Some("ship")),
+        ("  /a:b now please", Some("a:b")),
+        (by_the_app, Some("ship")),
+        ("Please /ship it", None),
+        ("See <command-name>/ship</command-name>", None),
+        ("/ ship", None),
+        ("", None),
+    ] {
+        assert_eq!(skill_called_for_in(message), skill, "{message}");
+    }
 }

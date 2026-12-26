@@ -3,7 +3,7 @@ use std::io::{BufRead, Read as _, Seek, SeekFrom};
 
 use crate::event::{Event, events_of};
 use crate::formats::NotUnderstood;
-use crate::line::Line;
+use crate::line::{Line, ToldOf};
 
 pub const LINE_LIMIT_BYTES: usize = 64 << 20;
 const LOOKED_AT_ONCE_BYTES: u64 = 64 << 10;
@@ -19,9 +19,20 @@ pub(crate) enum Read {
     End,
 }
 
-pub fn read(lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result<u64> {
+pub fn read(lines: impl BufRead, take: impl FnMut(Event)) -> std::io::Result<u64> {
+    read_with_what_it_was_told_of(lines, take, |_| {})
+}
+
+pub fn read_with_what_it_was_told_of(
+    lines: impl BufRead,
+    mut take: impl FnMut(Event),
+    mut hear: impl FnMut(ToldOf),
+) -> std::io::Result<u64> {
     read_lines(lines, |seen| {
         if let Seen::Line(line) = seen {
+            if let Line::Attachment(attached) = &*line {
+                attached.told_of().into_iter().for_each(&mut hear);
+            }
             events_of(*line).into_iter().for_each(&mut take);
         }
     })

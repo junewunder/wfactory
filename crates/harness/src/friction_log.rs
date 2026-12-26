@@ -9,8 +9,10 @@ use crate::trial::ISSUE;
 
 const ASSIGNMENT_FILES: [&str; 2] = [ASSIGNMENT, ISSUE];
 
+const RECORDS_A_RETIREMENT: &str = "wfactory experiment retire";
+
 pub fn register(factory: Factory) -> Factory {
-    let factory = mining::register_with_assignment_in(factory, &ASSIGNMENT_FILES);
+    let factory = mining::register_naming(factory, &ASSIGNMENT_FILES, Some(RECORDS_A_RETIREMENT));
     improve::register_with_assignment_in(factory, &ASSIGNMENT_FILES)
 }
 

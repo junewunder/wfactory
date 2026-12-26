@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use jiff::Timestamp;
@@ -37,6 +37,8 @@ const STOPPED_WHILE_IT_RAN: &str = "this call was stopped while running, not ref
 const ADDED_BESIDE_A_MESSAGE: &[&str] =
     &["<system-reminder>", "<user-prompt-submit-hook>", "<ide_"];
 const KEPT_BY_THE_APP: [&str; 3] = ["<local-command-", "<command-name>", "<bash-"];
+const COMMAND_TAG: &str = "<command-";
+const COMMAND_NAME: &str = "<command-name>";
 const COMPACTED: &str = "compact_boundary";
 const PROVIDER_FAILED: &str = "api_error";
 const STOPPED_FOR_A_CALL: &str = "tool_use";
@@ -265,8 +267,44 @@ pub struct Attached {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Attachment {
     QueuedCommand(Queued),
+    SkillListing(SkillsListed),
+    #[serde(rename_all = "camelCase")]
+    AgentListingDelta {
+        #[serde(default)]
+        added_types: Value,
+    },
     #[serde(other)]
     Other,
+}
+
+#[derive(Deserialize)]
+struct SkillsListed {
+    #[serde(default)]
+    names: Value,
+    #[serde(default)]
+    content: Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToldOf {
+    pub skills: BTreeSet<String>,
+    pub agents: BTreeSet<String>,
+}
+
+fn texts_in(list: &Value) -> Option<BTreeSet<String>> {
+    let texts = list.as_array()?.iter().filter_map(Value::as_str);
+    Some(texts.map(str::to_owned).collect())
+}
+
+impl SkillsListed {
+    fn skills(&self) -> BTreeSet<String> {
+        texts_in(&self.names).unwrap_or_else(|| {
+            let lines = self.content.as_str().unwrap_or_default().lines();
+            lines
+                .filter_map(|line| Some(line.strip_prefix("- ")?.split(": ").next()?.to_owned()))
+                .collect()
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -555,6 +593,20 @@ impl System {
 }
 
 impl Attached {
+    pub(crate) fn told_of(&self) -> Option<ToldOf> {
+        match &self.attachment {
+            Attachment::SkillListing(listed) => Some(ToldOf {
+                skills: listed.skills(),
+                ..ToldOf::default()
+            }),
+            Attachment::AgentListingDelta { added_types } => Some(ToldOf {
+                agents: texts_in(added_types).unwrap_or_default(),
+                ..ToldOf::default()
+            }),
+            _ => None,
+        }
+    }
+
     pub fn sender(&self) -> Option<Sender> {
         let Attachment::QueuedCommand(queued) = &self.attachment else {
             return None;
@@ -573,7 +625,7 @@ impl Attached {
             Attachment::QueuedCommand(queued) => {
                 self.typed().unwrap_or_else(|| queued.prompt.message())
             }
-            Attachment::Other => String::new(),
+            _ => String::new(),
         }
     }
 
@@ -590,6 +642,20 @@ impl Attached {
         }
         queued.prompt.typed()
     }
+}
+
+pub fn skill_called_for_in(message: &str) -> Option<&str> {
+    let message = message.trim_start();
+    let named_by_the_app = message
+        .split_once(COMMAND_NAME)
+        .filter(|_| message.starts_with(COMMAND_TAG));
+    let called = named_by_the_app
+        .map_or(message, |(_, after)| after)
+        .strip_prefix('/')?;
+    called
+        .split(|letter: char| letter.is_whitespace() || letter == '<')
+        .next()
+        .filter(|name| !name.is_empty())
 }
 
 pub enum Said {

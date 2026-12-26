@@ -260,6 +260,8 @@ impl Server<'_> {
                 owner_session = owner.scope.server,
                 kind = Submitter::Session.kind(),
                 tools = %names,
+                checks = %names_in(owner.scope.may_run.iter().map(|check| &check.run.name)),
+                jobs = %names_in(owner.scope.may_start.iter().map(|job| &job.name)),
                 tool_bytes,
                 instruction_bytes,
                 factory_tools_bytes,
@@ -701,6 +703,10 @@ fn protocol_version(params: &Value) -> &str {
     asked
         .filter(|asked| PROTOCOL_VERSIONS.contains(asked))
         .unwrap_or(PROTOCOL_VERSIONS[0])
+}
+
+fn names_in<'a>(names: impl Iterator<Item = &'a String>) -> Value {
+    names.map(String::as_str).collect()
 }
 
 fn error_reply(id: Value, error: RpcError) -> Value {

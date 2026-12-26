@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use anyhow::Context;
-use facts::{Event, OpenedTranscripts, Threads, What};
+use facts::{Event, OpenedTranscripts, Threads, ToldOf, What};
 use jiff::Timestamp;
 use lane::ToolCall;
 use secrets::Secrets;
@@ -22,6 +22,7 @@ use crate::call_failures::FailureRules;
 use crate::calls::{Call, Session, SessionCalls, StateLog, call_of};
 use crate::detectors::DETECTORS;
 use crate::given::MICROS_IN_A_MILLI;
+use crate::repo_pieces::Piece;
 
 const MOST_READERS: usize = 4;
 const RESULT_END_CHARS: usize = 1000;
@@ -74,6 +75,13 @@ pub struct Opened {
     pub id: String,
     pub units: BTreeSet<i64>,
     trees: Vec<PathBuf>,
+    pub(crate) pieces: PiecesMet,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PiecesMet {
+    pub told_of: ToldOf,
+    pub used: Vec<(Piece, Timestamp)>,
 }
 
 impl Opened {
@@ -194,6 +202,7 @@ struct Reading {
     broken_lines: u64,
     calls: Vec<Made>,
     by_id: HashMap<String, usize>,
+    pieces: PiecesMet,
 }
 
 impl Reading {
@@ -210,6 +219,8 @@ impl Reading {
                 if let Some(id) = id {
                     self.by_id.insert(id, self.calls.len());
                 }
+                let used = Piece::used_by(&tool, &input).into_iter();
+                self.pieces.used.extend(used.map(|piece| (piece, event.at)));
                 let beside_the_session = file == 0 && event.by_subagent;
                 self.calls.push(Made {
                     at: event.at,
@@ -232,6 +243,8 @@ impl Reading {
                     .and_then(|call| self.by_id.get(&call))
                     .and_then(|at| self.calls.get_mut(*at));
                 if let Some(made) = made {
+                    let used = Piece::ran_as_needed(&made.tool, &made.input, &said).into_iter();
+                    self.pieces.used.extend(used.map(|piece| (piece, made.at)));
                     made.result = Some(CallResult {
                         failed,
                         refused,
@@ -242,8 +255,13 @@ impl Reading {
                     });
                 }
             }
-            What::Message { .. }
-            | What::Answer { .. }
+            What::Message { text, .. } => {
+                let called = facts::skill_called_for_in(&text).map(Piece::skill);
+                self.pieces
+                    .used
+                    .extend(called.map(|piece| (piece, event.at)));
+            }
+            What::Answer { .. }
             | What::Tokens { .. }
             | What::Compaction
             | What::Interruption
@@ -297,8 +315,18 @@ fn read(
     for (file, path) in found.files().enumerate() {
         let cannot_read = || format!("cannot read the transcript {}", path.display());
         let lines = BufReader::new(File::open(path).with_context(cannot_read)?);
-        reading.broken_lines +=
-            facts::read(lines, |event| reading.take(file, event)).with_context(cannot_read)?;
+        let mut told_of = ToldOf::default();
+        reading.broken_lines += facts::read_with_what_it_was_told_of(
+            lines,
+            |event| reading.take(file, event),
+            |told| {
+                told_of.skills.extend(told.skills);
+                told_of.agents.extend(told.agents);
+            },
+        )
+        .with_context(cannot_read)?;
+        reading.pieces.told_of.skills.extend(told_of.skills);
+        reading.pieces.told_of.agents.extend(told_of.agents);
     }
     let Some((first, last)) = reading.first.zip(reading.last) else {
         return Ok(None);
@@ -326,6 +354,7 @@ fn read(
             id: found.session.clone(),
             units: BTreeSet::new(),
             trees: started_in.iter().cloned().collect(),
+            pieces: reading.pieces,
         },
         held: Vec::new(),
         started_in,
@@ -646,7 +675,16 @@ impl StateLog {
                     whole
                 }
             };
-            opened.insert(whole.session, Opened { id, units, trees });
+            let pieces = PiecesMet::default();
+            opened.insert(
+                whole.session,
+                Opened {
+                    id,
+                    units,
+                    trees,
+                    pieces,
+                },
+            );
             sessions.push(whole);
         }
         for mut read in transcripts {

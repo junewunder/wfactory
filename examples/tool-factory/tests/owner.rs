@@ -828,6 +828,8 @@ fn an_owners_session_logs_the_tools_it_was_offered_under_its_own_id() {
             "owner_session": started[0]["fields"]["owner_session"],
             "kind": "session",
             "tools": json!(names).to_string(),
+            "checks": json!(["has_notes"]).to_string(),
+            "jobs": json!(["count_notes", "count_slowly", "count_too_long"]).to_string(),
             "tool_bytes": tools.to_string().len(),
             "instruction_bytes": instruction_bytes,
             "factory_tools_bytes": factory_tools_bytes,

@@ -83,15 +83,30 @@ pub(crate) fn offered_and_used(
     run_in_shell(calls, offered, call)
         .into_iter()
         .chain(asked_for(offered, call))
-        .map(|named| {
-            let kind = if named.asked_with == lane::RUN_CHECK_TOOL {
-                OfferKind::Check
-            } else {
-                OfferKind::Job
-            };
-            (kind, named.name.to_owned())
-        })
+        .map(OfferedName::with_its_kind)
         .collect()
+}
+
+pub(crate) fn run_by_hand(
+    calls: &Calls,
+    offered: &Offered,
+    call: &Call,
+) -> Vec<(OfferKind, String)> {
+    run_in_shell(calls, offered, call)
+        .into_iter()
+        .map(OfferedName::with_its_kind)
+        .collect()
+}
+
+impl OfferedName<'_> {
+    fn with_its_kind(self) -> (OfferKind, String) {
+        let kind = if self.asked_with == lane::RUN_CHECK_TOOL {
+            OfferKind::Check
+        } else {
+            OfferKind::Job
+        };
+        (kind, self.name.to_owned())
+    }
 }
 
 pub(crate) fn words_of_those_run(calls: &Calls, behind: &[&Call]) -> BTreeSet<String> {
