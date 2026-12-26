@@ -140,6 +140,11 @@ fn matching(entry: &Entry<'_>, pattern: &str, found: &mut Found<'_>) -> Option<T
         found.add(entry.at, &entry.path, wrong, WRITE_TARGETS);
         return None;
     }
+    found.references.target_globs.push(crate::Glob {
+        pattern: pattern.to_owned(),
+        key: entry.path.clone(),
+        line: found.line_at(entry.at),
+    });
     Some(Targets::Matching(pattern.to_owned()))
 }
 

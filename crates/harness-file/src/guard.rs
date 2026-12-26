@@ -247,7 +247,7 @@ fn named_in_the_file(
     found.add(
         entry.at,
         &entry.path,
-        format!("this file has no {kind} of that name"),
+        format!("this file has no {kind} named {name:?}"),
         fix,
     );
     None

@@ -51,6 +51,7 @@ mod up;
 mod update;
 mod usage;
 mod verified;
+mod verify;
 mod why;
 mod work_lane;
 
@@ -118,7 +119,7 @@ pub struct Factory {
     checkout_jobs: BTreeSet<String>,
     dev_servers: Vec<lane::DevServer>,
     owner_checks: Vec<lane::OwnerCheck>,
-    checks_named_in_rust: Vec<(String, &'static std::panic::Location<'static>)>,
+    places: verify::Places,
     checks_by_eye: Vec<lane::CheckByEye>,
     left_to_ci: Vec<lane::LeftToCi>,
     deciding_files: Option<lane::DecidingFiles>,
@@ -222,7 +223,7 @@ impl Factory {
             checkout_jobs: BTreeSet::new(),
             dev_servers: Vec::new(),
             owner_checks: Vec::new(),
-            checks_named_in_rust: Vec::new(),
+            places: verify::Places::default(),
             checks_by_eye: Vec::new(),
             left_to_ci: Vec::new(),
             deciding_files: None,
@@ -345,7 +346,11 @@ impl Factory {
         Ok(())
     }
 
+    #[track_caller]
     pub fn scope(mut self, scope: lane::Scope) -> Factory {
+        for check in scope.checks() {
+            self.places.landing(check);
+        }
         self.scopes.push(scope);
         self
     }
@@ -663,21 +668,27 @@ impl Factory {
         self
     }
 
+    #[track_caller]
     pub fn stack_lander(mut self, gate: lane::RunCheck, gate_status: &str) -> Factory {
+        self.places.landing(&gate);
         self.stack_lander = Some((gate, gate_status.to_owned()));
         self
     }
 
+    #[track_caller]
     pub fn stack_lander_quick_check(mut self, check: lane::RunCheck) -> Factory {
+        self.places.landing(&check);
         self.stack_lander_quick_check = Some(check);
         self
     }
 
+    #[track_caller]
     pub fn stack_lander_sorts_by_tests(
         mut self,
         failed: lane::FailureNames,
         run_them: lane::RunCheck,
     ) -> Factory {
+        self.places.landing(&run_them);
         self.stack_lander_named_tests = Some(crate::stack_lander::NamedTests {
             failed,
             run: run_them,
@@ -685,13 +696,27 @@ impl Factory {
         self
     }
 
+    #[track_caller]
     pub fn stack_lander_takes_passes_of(mut self, same_check: lane::RunCheck) -> Factory {
+        self.places.landing(&same_check);
         self.stack_lander_same_check.push(same_check);
         self
     }
 
     pub fn stack_lander_same_check(&self) -> &[lane::RunCheck] {
         &self.stack_lander_same_check
+    }
+
+    fn landing_checks(&self) -> impl Iterator<Item = &lane::RunCheck> {
+        self.scopes
+            .iter()
+            .flat_map(lane::Scope::checks)
+            .chain(self.stack_lander.iter().map(|(gate, _)| gate))
+            .chain(&self.stack_lander_quick_check)
+            .chain(&self.stack_lander_same_check)
+            .chain(&self.stack_lander_settles_with)
+            .chain(&self.stack_lander_checks_reused_with)
+            .chain(self.stack_lander_named_tests.iter().map(|tests| &tests.run))
     }
 
     pub(crate) fn stack_gates(&self) -> Vec<crate::checks::GateOfStacks> {
@@ -724,12 +749,16 @@ impl Factory {
         self
     }
 
+    #[track_caller]
     pub fn stack_lander_settles_conflicts_with(mut self, command: lane::RunCheck) -> Factory {
+        self.places.landing(&command);
         self.stack_lander_settles_with = Some(command);
         self
     }
 
+    #[track_caller]
     pub fn stack_lander_checks_reused_conflicts_with(mut self, check: lane::RunCheck) -> Factory {
+        self.places.landing(&check);
         self.stack_lander_checks_reused_with = Some(check);
         self
     }
@@ -862,11 +891,16 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
+    #[track_caller]
     pub fn owner_job(mut self, run: lane::Run) -> Factory {
+        self.places
+            .jobs
+            .insert(run.name.clone(), std::panic::Location::caller());
         self.owner_jobs.push(run);
         self
     }
 
+    #[track_caller]
     pub fn checkout_job(mut self, run: lane::Run) -> Factory {
         self.checkout_jobs.insert(run.name.clone());
         self.owner_job(run)
@@ -927,7 +961,7 @@ A declaration that cannot be used is named as the server starts, and the other t
     pub fn owner_check(mut self, check: impl Into<lane::OwnerCheck>) -> Factory {
         let check = check.into();
         let named_at = (check.run.name.clone(), std::panic::Location::caller());
-        self.checks_named_in_rust.push(named_at);
+        self.places.checks.push(named_at);
         self.owner_checks.push(check);
         self
     }
@@ -940,7 +974,7 @@ A declaration that cannot be used is named as the server starts, and the other t
     #[track_caller]
     pub fn check_by_eye(mut self, check: lane::CheckByEye) -> Factory {
         let named_at = (check.name().to_owned(), std::panic::Location::caller());
-        self.checks_named_in_rust.push(named_at);
+        self.places.checks.push(named_at);
         self.checks_by_eye.push(check);
         self
     }

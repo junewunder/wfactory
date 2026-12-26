@@ -36,12 +36,20 @@ pub(super) struct HeldBack {
     why: WhyHeldBack,
 }
 
+pub(super) struct ReferencesInFile<'a> {
+    pub path: &'a Path,
+    pub references: &'a harness_file::References,
+    pub globs: &'a [Glob],
+    pub mistakes: &'a [harness_file::Mistake],
+}
+
 pub(super) struct OfTheFile {
     file: PathBuf,
     checks: Range<usize>,
     lines_of_checks: Vec<usize>,
     jobs: Range<usize>,
     globs: Vec<Glob>,
+    references: harness_file::References,
     job_targets: Range<usize>,
     tools: ToolsOfAFile,
     guards: GuardsOfAFile,
@@ -60,7 +68,7 @@ impl HeldBack {
             WhyHeldBack::NeverAccepted | WhyHeldBack::RemoteChanged | WhyHeldBack::OtherVersion => {
                 Some(format!("{HOW_IT_IS_ACCEPTED}: {}", line_to_type(&self.top)))
             }
-            WhyHeldBack::Unreadable(_) => None,
+            WhyHeldBack::Verifying | WhyHeldBack::Unreadable(_) => None,
         }
     }
 }
@@ -100,6 +108,13 @@ impl Factory {
         let plain = Factory::plain_wf();
         Some(match read_file(top) {
             Err(refused) => plain.refusing_the_file(refused),
+            Ok((_, file)) if crate::pinned_version::verifying() => {
+                plain.holding_the_file_back(HeldBack {
+                    top: top.to_path_buf(),
+                    file,
+                    why: WhyHeldBack::Verifying,
+                })
+            }
             Ok((text, file)) => match FileTrust::stands_of(top, &text) {
                 Stands::Accepted => plain.with_the_file_read(file, top),
                 Stands::HeldBack(why) => plain.holding_the_file_back(HeldBack {
@@ -270,6 +285,7 @@ impl Factory {
             return Vec::new();
         };
         let HarnessFile {
+            references: _,
             checks,
             jobs,
             globs: _,
@@ -334,12 +350,12 @@ impl Factory {
         let runs_ended = self.runs_ended_with_the_session.clone();
         let lines_of_checks = read.checks.iter().map(|check| check.line).collect();
         self.owner_checks.extend(checks);
-        let with_both = read.jobs.into_iter().fold(self, |factory, job| {
+        for job in read.jobs {
             let command = command_with_its_env(&job.runs);
             let of = TargetsOf::Job(job.name.clone());
             let targets = listed_targets(of, &job.runs, &runs_ended);
             let takes = targets.map(|targets| TakesATarget::listed(&job.name, targets));
-            let mut factory = factory.owner_job(lane::Run {
+            self.owner_jobs.push(lane::Run {
                 name: job.name,
                 command,
                 time_limit: job.runs.time_limit,
@@ -347,20 +363,36 @@ impl Factory {
                 memory_needed: None,
                 slots: job.runs.slots,
             });
-            factory.job_targets.extend(takes);
-            factory
-        });
+            self.job_targets.extend(takes);
+        }
         let of_the_file = OfTheFile {
             file: file.to_owned(),
-            checks: first_check..with_both.owner_checks.len(),
+            checks: first_check..self.owner_checks.len(),
             lines_of_checks,
-            jobs: first_job..with_both.owner_jobs.len(),
+            jobs: first_job..self.owner_jobs.len(),
             globs: read.globs,
-            job_targets: first_target..with_both.job_targets.len(),
+            references: read.references,
+            job_targets: first_target..self.job_targets.len(),
             tools,
             guards,
         };
-        (with_both, of_the_file)
+        (self, of_the_file)
+    }
+
+    pub(super) fn references_in_files(&self) -> impl Iterator<Item = ReferencesInFile<'_>> {
+        let held = self.held_back().map(|held| ReferencesInFile {
+            path: Path::new(FILE),
+            references: &held.file.references,
+            globs: &held.file.globs,
+            mistakes: &held.file.guard_mistakes,
+        });
+        let whole = self.whole_files().map(|file| ReferencesInFile {
+            path: &file.tools.file,
+            references: &file.references,
+            globs: &file.globs,
+            mistakes: &file.guards.mistakes,
+        });
+        held.into_iter().chain(whole)
     }
 
     pub(super) fn globs_that_match_no_file(&self) -> anyhow::Result<Vec<GlobOfNoFile>> {
@@ -427,7 +459,7 @@ impl Factory {
                 .filter(|(check, _)| check.run.name == name)
                 .map(move |(_, line)| format!("{shown}:{line}"))
         });
-        let in_rust = self.checks_named_in_rust.iter();
+        let in_rust = self.places.checks.iter();
         let in_rust = in_rust
             .filter(|(named, _)| named == name)
             .map(|(_, at)| format!("{}:{}", at.file(), at.line()));
@@ -590,6 +622,7 @@ fn goes_on_without_the_file(command: &FactoryCommand) -> bool {
         FactoryCommand::Wf(_)
         | FactoryCommand::Hook(_)
         | FactoryCommand::GitHook(_)
+        | FactoryCommand::Verify
         | FactoryCommand::Doctor
         | FactoryCommand::Guards(_)
         | FactoryCommand::Down(_)

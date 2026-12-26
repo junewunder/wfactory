@@ -43,6 +43,80 @@ fn listed(files: &[(&str, &str)]) -> Listing {
     Repo::of(files).list()
 }
 
+#[test]
+fn verifying_a_command_finds_only_the_names_in_the_source_it_calls() {
+    let repo = Repo::of(&[
+        ("package.json", &scripts(&[("lint:js", "exit 1")])),
+        (
+            "apps/ui/package.json",
+            r#"{"name":"frontend","scripts":{"lint":"exit 1"}}"#,
+        ),
+        ("web/package.json", r#"{"name":"empty"}"#),
+        ("tools/Makefile", "build:\n\texit 1\n"),
+        ("justfile", "alias c := check\ncheck arg:\n    exit 1\n"),
+        (
+            ".cargo/config.toml",
+            "[alias]\nxtask = 'run --package xtask --'\n",
+        ),
+        ("tools/Cargo.toml", "[package]\nname = 'xtask'\n"),
+        ("scripts/test.py", "exit(1)"),
+    ]);
+    let known = repo_checks::References::of(repo.0.path()).unwrap();
+    let verify = |text: &str| {
+        let words: Vec<_> = text.split_whitespace().map(str::to_owned).collect();
+        known.verify(&words)
+    };
+    for text in [
+        "npm run lint:js",
+        "pnpm --filter frontend lint",
+        "npm --workspace frontend run lint",
+        "yarn workspace frontend run lint",
+        "make -C tools build",
+        "just c argument",
+        "cargo test -p xtask -- -p unrelated",
+        "cargo xtask check",
+        "python3 -u scripts/test.py",
+        "./scripts/test.py",
+    ] {
+        assert_eq!(verify(text), Some(vec![]), "{text}");
+    }
+    for (text, wanted) in [
+        ("npm run lint", "lint:js"),
+        ("npm --prefix moved run lint:js", "moved"),
+        ("pnpm --filter web test", "no package \"web\""),
+        ("pnpm --filter empty test", "no package script \"test\""),
+        ("just fmt", "fmt"),
+        ("make -C tools build old", "old"),
+        ("cargo test -p xtask --package=gone", "gone"),
+        ("sh scripts/gone.sh", "scripts/gone.sh"),
+        ("node gone.js", "gone.js"),
+        ("./scripts/gone", "scripts/gone"),
+    ] {
+        let findings = verify(text).unwrap();
+        assert_eq!(findings.len(), 1, "{text}: {findings:?}");
+        assert!(findings[0].contains(wanted), "{text}: {findings:?}");
+    }
+    let shell = ["sh", "-c", "npm run lint"].map(str::to_owned);
+    assert_eq!(known.verify(&shell), verify("npm run lint"));
+}
+
+#[test]
+fn dynamic_commands_and_scripts_in_unreadable_files_are_not_judged() {
+    let repo = Repo::of(&[("package.json", "{")]);
+    let known = repo_checks::References::of(repo.0.path()).unwrap();
+    for words in [
+        vec!["npm", "run", "lint"],
+        vec!["sh", "-c", "make check | cat"],
+        vec!["sh", "-c", "just $recipe"],
+        vec!["cargo", "test", "-p", "{package}"],
+        vec!["pnpm", "--filter", "apps/*", "test"],
+        vec!["unknown-tool"],
+    ] {
+        let given: Vec<String> = words.iter().copied().map(str::to_owned).collect();
+        assert_eq!(known.verify(&given), None, "{words:?}");
+    }
+}
+
 fn scripts(scripts: &[(&str, &str)]) -> String {
     let scripts: serde_json::Map<String, serde_json::Value> = scripts
         .iter()

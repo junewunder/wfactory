@@ -1,0 +1,2 @@
+What changed: Every factory has a command `verify`. It looks for missing references in this checkout without running the commands or accepting a wf.toml. It reports each finding with its file and line and counts commands it could not judge. It exits 1 on a finding.
+What to do: Rename any command of the factory's own named `verify` so the factory can start.

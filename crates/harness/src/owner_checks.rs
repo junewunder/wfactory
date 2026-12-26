@@ -5,12 +5,11 @@ use crate::{check, test_target};
 const LINT: &str = "xtask_lint";
 const TESTS: &str = "tests";
 const PACKAGES: [&str; 3] = ["crates/**", "examples/**", "xtask/**"];
-const ALL_BUT_PROSE: [&str; 13] = [
+const ALL_BUT_PROSE: &[&str] = &[
     ".*",
     ".*/**",
     "*.lock",
-    "*.toml",
-    "rust-toolchain",
+    "{*.toml,rust-toolchain}",
     "README.md",
     "docs/harness.md",
     "docs/overseer.md",
@@ -32,7 +31,7 @@ fn offered() -> Result<[OwnerCheck; 3], String> {
         .map_err(|why| why.to_string())?;
     let full = OwnerCheck::from(check())
         .on_a_target(test_target::check_target())
-        .covers(ALL_BUT_PROSE)
+        .covers(ALL_BUT_PROSE.iter().copied())
         .map_err(|why| why.to_string())?;
     Ok([OwnerCheck::from(lint()), tests, full])
 }

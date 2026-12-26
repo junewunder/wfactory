@@ -21,6 +21,13 @@ pub enum Runner {
 }
 
 impl Runner {
+    pub fn file_names(self) -> &'static [&'static str] {
+        SOURCES
+            .iter()
+            .find(|source| source.runner == self)
+            .map_or(&[], |source| source.names_the_first_wins)
+    }
+
     pub fn call_of(self, name: &str) -> Vec<String> {
         let words: &[&str] = match self {
             Runner::Package => &["npm", "run"],
@@ -93,6 +100,7 @@ pub struct Entry {
 
 pub struct Found {
     pub entries: Vec<Entry>,
+    pub packages: BTreeMap<String, String>,
     pub not_read: Vec<NotRead>,
     pub no_command: Vec<NoCommand>,
 }
@@ -186,6 +194,7 @@ pub fn read_each<R>(
 ) -> Found {
     let mut found = Found {
         entries: Vec::new(),
+        packages: BTreeMap::new(),
         not_read: Vec::new(),
         no_command: Vec::new(),
     };
@@ -214,6 +223,9 @@ pub fn read_each<R>(
             match contents {
                 Ok(None) => {}
                 Ok(Some(contents)) => {
+                    if let Some(name) = &contents.package {
+                        found.packages.insert(directory.to_owned(), name.clone());
+                    }
                     let named = |error| NotRead {
                         file: file.to_owned(),
                         error,

@@ -260,6 +260,133 @@ fn choices(tools: &[Value], tool: &str, argument: &str) -> Value {
     found["inputSchema"]["properties"][argument]["enum"].clone()
 }
 
+#[test]
+fn verify_reads_unaccepted_commands_without_a_home_or_a_service_and_runs_none() {
+    let file = r#"format = 1
+[check.style]
+command = ["npm", "run", "lint"]
+time = "1m"
+for = ["package.json", "old/**"]
+not_for = ["scratch/**"]
+[job.ui]
+command = "pnpm --filter web test"
+time = "1m"
+[check.piped]
+command = ["sh", "-c", "touch ran | cat"]
+time = "1m"
+"#;
+    let checkout = Checkout::holding(&[file, A_GUARD].concat());
+    let top = &checkout.root;
+    std::fs::write(
+        top.join("package.json"),
+        r#"{"scripts":{"lint:js":"touch ran"}}"#,
+    )
+    .unwrap();
+    git(top, &["add", "package.json"]);
+    std::fs::create_dir(top.join("old")).unwrap();
+    std::fs::write(top.join("old/untracked"), "").unwrap();
+    let ran = checkout
+        .command_in(&top.join("old"), &["verify"])
+        .env_remove("HOME")
+        .env_remove(test_services::RUNTIME_DIR_ENV)
+        .env_remove("XDG_STATE_HOME")
+        .output()
+        .unwrap();
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let told = String::from_utf8(ran.stdout).unwrap();
+    let lines: Vec<_> = told.lines().collect();
+    assert_eq!(lines.len(), 6, "{told}");
+    for (where_, what) in [
+        ("wf.toml:3: check.style", "lint:js"),
+        ("wf.toml:5: check.style.for", "old/**"),
+        ("wf.toml:6: check.style.not_for", "scratch/**"),
+        ("wf.toml:8: job.ui", "web"),
+        ("wf.toml:19: guard.instead.job", "sweep"),
+    ] {
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with(where_) && line.contains(what)),
+            "missing {where_} {what} in {told}"
+        );
+    }
+    assert_eq!(lines.last(), Some(&"1 not judged"));
+    assert_eq!(checkout.kept(), 0);
+    for path in [".wf", "ran", "old/ran", "old/.wf"] {
+        assert!(!top.join(path).exists(), "verify created {path}");
+    }
+}
+
+#[test]
+fn verify_counts_an_opaque_command_even_when_every_reference_it_can_read_exists() {
+    let file = r#"format = 1
+[check.style]
+command = "make style"
+time = "1m"
+for = ["Makefile"]
+[job.sweep]
+command = "touch ran | cat"
+time = "1m"
+"#;
+    let checkout = Checkout::accepted(&[file, A_GUARD].concat());
+    std::fs::write(checkout.root.join("Makefile"), "style:\n\ttouch ran\n").unwrap();
+    git(&checkout.root, &["add", "Makefile"]);
+    let ran = checkout.wf(&["verify"]);
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(ran.stdout, b"1 not judged\n");
+    assert_eq!(
+        checkout.json(&["verify"]),
+        json!({"findings": [], "not_judged": 1})
+    );
+    assert!(!checkout.root.join("ran").exists());
+}
+
+#[test]
+fn verify_checks_target_folders_and_the_commands_that_would_list_targets_or_prepare_a_check() {
+    let checkout = Checkout::holding(
+        r#"format = 1
+[ready]
+command = ["sh", "ready.sh"]
+remedy = "make prepare"
+[check.unit]
+command = ["make", "{target}"]
+time = "1m"
+targets = "apps/*"
+[check.other]
+command = ["just", "{target}"]
+time = "1m"
+targets = { command = ["node", "list.js"] }
+"#,
+    );
+    let findings = |checkout: &Checkout| {
+        let ran = checkout.wf(&["--json", "verify"]);
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        let report: Value = serde_json::from_slice(&ran.stdout).unwrap();
+        assert_eq!(report["not_judged"], 2, "{report}");
+        report["findings"].as_array().unwrap().clone()
+    };
+    let missing = findings(&checkout);
+    for (line, name) in [
+        (3, "ready.sh"),
+        (4, "prepare"),
+        (8, "apps/*"),
+        (12, "list.js"),
+    ] {
+        assert!(
+            missing
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|message| message.starts_with(&format!("wf.toml:{line}:"))
+                    && message.contains(name)),
+            "{missing:?}"
+        );
+    }
+    std::fs::create_dir_all(checkout.root.join("apps/one")).unwrap();
+    std::fs::write(checkout.root.join("apps/one/index.js"), "").unwrap();
+    git(&checkout.root, &["add", "apps"]);
+    assert_eq!(findings(&checkout).len(), 3);
+}
+
 fn said(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
@@ -1430,7 +1557,7 @@ fn a_bad_guard_is_told_to_the_session_and_in_status_while_the_checks_and_other_g
         .replace("sweep", "swep");
     let checkout = Checkout::accepted(&[CHECKS_AND_JOBS, &bad, A_GUARD].concat());
     let told = checkout.wrong_in_the_file();
-    let expected = "guard.instead.job: this file has no job of that name; name one of sweep";
+    let expected = "guard.instead.job: this file has no job named \"swep\"; name one of sweep";
     assert!(told.len() == 1 && told[0].ends_with(expected), "{told:?}");
     let mut mcp = checkout.mcp_in(&checkout.root);
     assert!(mcp.instructions.contains(expected), "{}", mcp.instructions);

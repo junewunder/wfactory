@@ -84,7 +84,7 @@ fn a_mistake_in_one_guard_is_told_with_its_line_and_leaves_out_that_guard_alone(
                 "instead = { check = \"types\" }",
             ],
             8,
-            "guard.instead.check: this file has no check of that name; name one of lint",
+            "guard.instead.check: this file has no check named \"types\"; name one of lint",
         ),
         (
             &[
@@ -96,7 +96,7 @@ fn a_mistake_in_one_guard_is_told_with_its_line_and_leaves_out_that_guard_alone(
                 "job = \"lint\"",
             ],
             9,
-            "guard.instead.job: this file has no job of that name; declare it",
+            "guard.instead.job: this file has no job named \"lint\"; declare it",
         ),
         (
             &[NAMED, COMMANDS, ANSWER, REASON, "instead = {}"],

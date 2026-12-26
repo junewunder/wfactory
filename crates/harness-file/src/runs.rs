@@ -40,6 +40,14 @@ pub enum Command {
 }
 
 impl Command {
+    pub(crate) fn record(&self, entry: &Entry<'_>, found: &mut Found<'_>) {
+        found.references.commands.push(crate::CommandAt {
+            key: entry.path.clone(),
+            line: found.line_at(entry.at),
+            command: self.clone(),
+        });
+    }
+
     pub fn words(&self) -> Vec<String> {
         match self {
             Command::Words(words) => words.clone(),
@@ -107,6 +115,7 @@ pub(crate) fn command(entry: &Entry<'_>, fix: &str, found: &mut Found<'_>) -> Op
         found.add(entry.at, &entry.path, "this names no program to run", fix);
         return None;
     }
+    command.record(entry, found);
     Some(command)
 }
 

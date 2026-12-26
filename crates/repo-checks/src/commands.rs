@@ -7,9 +7,9 @@ use crate::tools::{self, Meaning};
 use crate::wrappers::{self, Wrapped, is_assignment};
 use crate::{Does, Kind};
 
-const PYTHONS: &[&str] = &["python", "python3", "python2"];
-const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash"];
-const RUN_A_FILE: &[&str] = &[
+pub const PYTHONS: &[&str] = &["python", "python3", "python2"];
+pub const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash"];
+pub const RUN_A_FILE: &[&str] = &[
     "node", "bun", "deno", "tsx", "ts-node", "ruby", "perl", "php", "source", ".",
 ];
 const PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];

@@ -26,6 +26,8 @@ const GIT: Git<'static> = Git::limited_to(Duration::from_secs(60));
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WhyHeldBack {
+    #[error("verify only reads the declarations")]
+    Verifying,
     #[error("nobody has accepted the commands of this repository on this machine yet")]
     NeverAccepted,
     #[error("the remote of this clone has another URL than when its commands were accepted")]

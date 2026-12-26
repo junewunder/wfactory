@@ -130,7 +130,9 @@ impl<'t> Shared<'t> {
             return Some(Remedy::Job(text.to_owned()));
         }
         if text.contains(char::is_whitespace) {
-            return told_as_written(entry, Command::Shell(text.to_owned()), found);
+            let command = Command::Shell(text.to_owned());
+            command.record(entry, found);
+            return told_as_written(entry, command, found);
         }
         let fix = match meant(text, &self.jobs) {
             Some(job) => format!("write {job}"),
