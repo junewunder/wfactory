@@ -4,8 +4,10 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::check_reports::{A_RUN_LEFT_NOTHING, left_by_job};
 use crate::job_log::{in_the_log, whole_log_of};
-use crate::{Error, Gh, ToolAnswer};
+use crate::pull_request::may_be_read_later;
+use crate::{Error, Gh, ToolAnswer, ToolError};
 
 pub const NOT_THE_FACTORYS_WORDS: &str = "another account wrote its text or edited it last, and a label does not make that safe to read: copy it into an issue of your own and label that one";
 pub const LEFT_OUT: &str = "leftOut";
@@ -16,6 +18,7 @@ pub(crate) const GITHUBS_NAME_FOR_A_DELETED_ACCOUNT: &str = "ghost";
 pub(crate) const BOT_SUFFIX: &str = "[bot]";
 const ASKED_AT_ONCE: usize = 100;
 const END_OF_A_LOG_BYTES: usize = 24 * 1024;
+const NO_LOG_THERE: [&str; 2] = ["log not found", "HTTP 410"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WordsFrom {
@@ -50,6 +53,13 @@ struct Repository {
 }
 
 impl Account {
+    pub(crate) fn of_app(slug: String) -> Account {
+        Account {
+            login: slug,
+            kind: String::from("Bot"),
+        }
+    }
+
     pub(crate) fn login_to_ask_about(self) -> String {
         match self.kind.as_str() {
             "User" => self.login,
@@ -59,7 +69,7 @@ impl Account {
         }
     }
 
-    fn name(&self) -> Option<String> {
+    pub(crate) fn name(&self) -> Option<String> {
         let login = self.login.trim().to_ascii_lowercase();
         if login.is_empty() || login == GITHUBS_NAME_FOR_A_DELETED_ACCOUNT {
             return None;
@@ -86,6 +96,11 @@ struct Written {
     last_edited_at: Option<String>,
 }
 
+pub(crate) enum JobSaid {
+    Log(String),
+    WithoutALog(String),
+}
+
 #[derive(Debug)]
 pub(crate) enum Judge {
     TrustsAll,
@@ -93,7 +108,7 @@ pub(crate) enum Judge {
 }
 
 impl Judge {
-    fn trusts_account(&self, account: Option<&Account>) -> bool {
+    pub(crate) fn trusts_account(&self, account: Option<&Account>) -> bool {
         match self {
             Judge::TrustsAll => true,
             Judge::Trusts(names) => account
@@ -113,6 +128,14 @@ impl Judge {
         Ok(self.trusts_account(written.author.as_ref())
             && (!edited || self.trusts_account(written.editor.as_ref())))
     }
+}
+
+fn says_there_is_no_log(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Tool(ToolError::Failed { stderr, .. })
+            if NO_LOG_THERE.iter().any(|words| stderr.contains(words))
+    )
 }
 
 impl WordsFrom {
@@ -230,13 +253,35 @@ impl Gh {
         Ok(trusted)
     }
 
-    pub(crate) fn job_log(&self, dir: &Path, job: &str) -> Result<String, Error> {
+    pub(crate) fn job_log(&self, dir: &Path, job: &str) -> Result<JobSaid, Error> {
         if self.words_from != WordsFrom::Everyone && !self.trusts_the_run_of(dir, job)? {
             return Err(Error::LogLeftOut {
                 job: job.to_owned(),
             });
         }
-        Ok(self.run(dir, &["run", "view", "--job", job, "--log-failed"])?)
+        let args = ["run", "view", "--job", job, "--log-failed"];
+        let unread = match self.run(dir, &args).map_err(Error::from) {
+            Ok(log) if !log.trim().is_empty() => return Ok(JobSaid::Log(log)),
+            Ok(_) => None,
+            Err(error) if may_be_read_later(&error) => return Err(error),
+            Err(error) => Some(error),
+        };
+        match (left_by_job(self, dir, job), unread) {
+            (Ok(Some(left)), Some(unread)) if !says_there_is_no_log(&unread) => {
+                Ok(JobSaid::WithoutALog(format!(
+                    "The failed log of this job could not be read: {unread}\n\nThe job left this:\n\n{left}"
+                )))
+            }
+            (Ok(Some(left)), _) => Ok(JobSaid::WithoutALog(format!(
+                "GitHub has no failed log of this job. The job left this:\n\n{left}"
+            ))),
+            (Ok(None), None) => Ok(JobSaid::WithoutALog(format!(
+                "GitHub has no failed log of this job, and {A_RUN_LEFT_NOTHING}"
+            ))),
+            (Err(error), _) if may_be_read_later(&error) => Err(error),
+            (_, Some(unread)) => Err(unread),
+            (Err(error), None) => Err(error),
+        }
     }
 
     fn trusts_the_run_of(&self, dir: &Path, job: &str) -> Result<bool, Error> {
@@ -297,11 +342,15 @@ pub fn github_read(
             "id,number,title,body,state,url,headRefOid,reviews,comments,statusCheckRollup",
         ),
         GithubRead::Job => {
-            let log = gh.job_log(dir, &number)?;
-            return Ok(ToolAnswer::from(whole_log_of([number.as_str()])).outside(
-                format!("the failed log of job {number}"),
-                in_the_log(&number, &log, END_OF_A_LOG_BYTES),
-            ));
+            return Ok(match gh.job_log(dir, &number)? {
+                JobSaid::Log(log) => ToolAnswer::from(whole_log_of([number.as_str()])).outside(
+                    format!("the failed log of job {number}"),
+                    in_the_log(&number, &log, END_OF_A_LOG_BYTES),
+                ),
+                JobSaid::WithoutALog(said) => {
+                    ToolAnswer::new().outside(format!("what job {number} left on GitHub"), said)
+                }
+            });
         }
     };
     let of = match kind {

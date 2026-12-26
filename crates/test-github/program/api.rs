@@ -12,6 +12,7 @@ const NAMED_REPOSITORY: &str = "repos/o/r/collaborators/";
 const OWN_PERMISSION: &str = "viewerPermission";
 const PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
 const FIRST_COMMENT: usize = 7000;
+const REPORTED_CHECKS: &str = "query ReportedChecks(";
 const CHECKS_OF_A_COMMIT: &str = "object(oid:$commit)";
 const IN_THE_MERGE_QUEUE: &str = "isInMergeQueue";
 const MERGED_PULL_REQUESTS: &str = "query MergedPullRequests(";
@@ -62,6 +63,13 @@ pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
             github.shows_if_there("inline")
         }
         ["pulls", number] => pull_request(github, number),
+        ["check-runs", run] => says(github.text_or(
+            &format!("check-run-{run}"),
+            r#"{"output":{"title":null,"summary":null,"text":null,"annotations_count":0}}"#,
+        )?),
+        ["check-runs", run, asked] if asked.starts_with("annotations") => {
+            says(github.text_or(&format!("notes-{run}"), "[]")?)
+        }
         ["actions", "jobs", ..] => says("7"),
         ["actions", "runs", ..] if github.has("run") => github.shows("run"),
         ["actions", "runs", ..] => {
@@ -164,8 +172,14 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
     if asked.contains(REMARKS) {
         return remarks(github, words.field("number"));
     }
+    if asked.contains(REPORTED_CHECKS) {
+        let nodes = checks_of(github, words.field("commit"))?;
+        return says(format!(
+            r#"{{"data":{{"viewer":{viewer},"repository":{{"object":{{"statusCheckRollup":{{"contexts":{{"nodes":{nodes}}}}}}}}}}}}}"#
+        ));
+    }
     if asked.contains(CHECKS_OF_A_COMMIT) {
-        return checks_of(github, words.field("commit"));
+        return says(checks_of(github, words.field("commit"))?);
     }
     github.shows(if asked.contains("--cache") {
         "listing"
@@ -251,7 +265,7 @@ fn remarks(github: &GitHub, number: &str) -> Answer {
     ))
 }
 
-fn checks_of(github: &GitHub, commit: &str) -> Answer {
+fn checks_of(github: &GitHub, commit: &str) -> Answer<String> {
     let told = format!("checks.{commit}");
     let mut asked = PullRequest::new(github, "");
     for pull_request in github.pull_requests()? {
@@ -259,7 +273,7 @@ fn checks_of(github: &GitHub, commit: &str) -> Answer {
             asked = pull_request;
         }
     }
-    says(asked.checks(commit)?)
+    asked.checks(commit)
 }
 
 fn comments(github: &GitHub, number: &str, words: &Words) -> Answer {

@@ -361,7 +361,7 @@ mod tests {
     fn two_reports_of_the_same_failed_tests_run_those_tests_again() {
         let tests = sent_back("xtask_check", &format!("Error: tests: 1 failed:\n{HERE}"));
         for other in [
-            noted("no log GitHub Actions can show"),
+            noted("it left no description on GitHub, and it has no link"),
             noted("The change that landed meanwhile renamed what this test reads."),
             noted(HERE),
             tests.clone(),
@@ -383,8 +383,12 @@ mod tests {
             sent_back("xtask_check", &format!("Error: tests: 2 failed:\n{HERE}")),
             noted("error: a lint"),
             noted("Error: tests: 1 failed:"),
-            format!("{HEADING}{STACK_LANDER_STATUS} failed\n\nno log GitHub Actions can show"),
-            format!("{HEADING}another failed\n\nno log GitHub Actions can show"),
+            format!(
+                "{HEADING}{STACK_LANDER_STATUS} failed\n\nit left no description on GitHub, and it has no link"
+            ),
+            format!(
+                "{HEADING}another failed\n\nit left no description on GitHub, and it has no link"
+            ),
         ] {
             for known in &known {
                 let failure = format!("{known}\n\n{other}");
