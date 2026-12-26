@@ -85,6 +85,10 @@ impl PersonCommand {
         self.state.is_final()
     }
 
+    pub fn gives_the_reason(&self, reason: &str) -> bool {
+        self.reason == in_one_line(reason)
+    }
+
     fn read(row: &Row<'_>) -> rusqlite::Result<PersonCommand> {
         let time = |column: usize| -> rusqlite::Result<Timestamp> {
             Ok(row

@@ -29,7 +29,7 @@ pub struct OwnerSession {
     pub session_lock: Option<Result<lane::NameGuard, String>>,
     pub opened: Option<Opened>,
     pub hands_over_to: Option<lane::Repo>,
-    pub command: String,
+    pub command_from_any_folder: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

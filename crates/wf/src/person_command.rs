@@ -1,15 +1,16 @@
 use std::io::{BufRead, IsTerminal, Write};
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use jiff::Timestamp;
 use lane::{
-    A_PERSON_ANSWERS_WITHIN, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, PersonCommand, PersonCommandEnd,
-    PersonCommandStands, RUN_BY_PERSON_COMMAND, RUN_BY_PERSON_TOOL, shell_join,
+    DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, PersonCommand, PersonCommandEnd, PersonCommandStands,
+    RUN_BY_PERSON_COMMAND, RUN_BY_PERSON_TOOL, shell_join,
 };
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use signal_hook::consts::{SIGINT, SIGQUIT};
@@ -19,6 +20,11 @@ use crate::output::{Output, Render};
 use crate::tool_answer::Answer;
 
 const SHELL: &str = "/bin/sh";
+const TERMINAL_CLOSED: &str = "its terminal was closed before it ended";
+const AT_ONCE: Timespec = Timespec {
+    tv_sec: 0,
+    tv_nsec: 0,
+};
 
 pub(crate) const TOOL: HarnessTool = HarnessTool {
     name: RUN_BY_PERSON_TOOL,
@@ -113,6 +119,7 @@ impl Server<'_> {
                     .map_err(|error| error.to_string())?;
                 return Ok(Answer::ok(show_the_line(
                     &request,
+                    &reason,
                     &line_to_type(owner, &self.state_dir, request.id),
                 )));
             }
@@ -140,7 +147,19 @@ impl Server<'_> {
     }
 }
 
+fn from_any_folder(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub(crate) fn program_from_any_folder(program: PathBuf) -> PathBuf {
+    match program.to_string_lossy().contains('/') {
+        true => from_any_folder(&program),
+        false => program,
+    }
+}
+
 fn line_to_type(owner: &OwnerSession, state_dir: &Path, request: i64) -> String {
+    let state_dir = from_any_folder(state_dir);
     let checkout = shell_join(&[owner.scope.checkout.to_string_lossy().into_owned()]);
     let found_there =
         crate::logging::find_state_dir(None).is_ok_and(|found| found.dir == state_dir);
@@ -153,19 +172,25 @@ fn line_to_type(owner: &OwnerSession, state_dir: &Path, request: i64) -> String 
     };
     format!(
         "cd {checkout} && {}{state_dir} {RUN_BY_PERSON_COMMAND} {request}",
-        owner.command
+        owner.command_from_any_folder
     )
 }
 
-fn show_the_line(request: &PersonCommand, line: &str) -> String {
+fn show_the_line(request: &PersonCommand, reason: &str, line: &str) -> String {
     let id = request.id;
-    if let PersonCommandStands::Running { .. } = request.stands {
+    let PersonCommandStands::Asked { until } = request.stands else {
         return how_it_stands(request);
-    }
+    };
+    let first_reason_stands = match request.gives_the_reason(reason) {
+        true => String::new(),
+        false => format!(
+            "\n\nThis command was asked for before, and the person sees the reason given then, not the new one: {}\nTo show them the new one, withdraw request {id} and ask again.",
+            request.reason
+        ),
+    };
     format!(
-        "Show the person this line as it is, to run in a terminal of their own:\n\n{line}\n\nIt shows them the reason, the folder {} and the whole command, asks for a yes, and runs it there. It can be run once, within {:#}. Then call {RUN_BY_PERSON_TOOL} with request {id} to wait for how it ends.",
-        request.dir.display(),
-        A_PERSON_ANSWERS_WITHIN
+        "Show the person this line as it is, to run in a terminal of their own:\n\n{line}\n\nIt shows them the reason, the folder {} and the whole command, asks for a yes, and runs it there. It can be run once, until {until}. Then call {RUN_BY_PERSON_TOOL} with request {id} to wait for how it ends.{first_reason_stands}",
+        request.dir.display()
     )
 }
 
@@ -240,6 +265,16 @@ fn end_of(ran: std::io::Result<ExitStatus>) -> Result<i32, String> {
     }
 }
 
+fn terminal_is_gone() -> bool {
+    let stdin = std::io::stdin();
+    let mut asked = [PollFd::new(&stdin, PollFlags::empty())];
+    let hung_up = poll(&mut asked, Some(&AT_ONCE)).is_ok()
+        && asked[0]
+            .revents()
+            .intersects(PollFlags::HUP | PollFlags::ERR);
+    hung_up || !stdin.is_terminal()
+}
+
 pub fn run_by_person(
     state_dir: &Path,
     request: i64,
@@ -274,7 +309,10 @@ pub fn run_by_person(
         .args(["-c", &asked.command])
         .current_dir(&asked.dir)
         .status();
-    let ended = end_of(ran);
+    let ended = match terminal_is_gone() {
+        true => Err(String::from(TERMINAL_CLOSED)),
+        false => end_of(ran),
+    };
     let told = lane::person_command_ended(
         &mut opened()?,
         request,
@@ -293,7 +331,57 @@ pub fn run_by_person(
 
 #[cfg(test)]
 mod tests {
-    use super::yes_or_no;
+    use std::path::{Path, PathBuf};
+
+    use jiff::{SignedDuration, Timestamp};
+    use serde_json::json;
+
+    use super::{program_from_any_folder, yes_or_no};
+    use crate::mcp::for_tests::{owner_session, serving};
+
+    #[test]
+    fn a_command_asked_for_again_says_when_the_first_request_ends_and_which_reason_stands() {
+        let dir = tempfile::tempdir().unwrap();
+        let os = test_services::Scripted::new();
+        let clock = lane::VirtualClock::new(Timestamp::UNIX_EPOCH);
+        let mut server = serving(owner_session(false), dir.path(), &os);
+        server.clock = &clock;
+        let mut asks = |reason: &str| {
+            let asked = json!({"command": "login", "reason": reason});
+            format!("{:?}", server.run_by_person(asked).unwrap())
+        };
+        let first = asks("It signs in to the first place");
+        assert!(first.contains("until 1970-01-02T00:00:00Z"), "{first}");
+        assert!(!first.contains("asked for before"), "{first}");
+
+        lane::Clock::sleep(&clock, SignedDuration::from_hours(23));
+        let same = asks(" It signs in  to the first place ");
+        assert_eq!(same, first);
+        let other = asks("It signs in to the second place");
+        assert!(other.contains("until 1970-01-02T00:00:00Z"), "{other}");
+        assert!(
+            other.contains("not the new one: It signs in to the first place"),
+            "{other}"
+        );
+        assert!(
+            other.contains("withdraw request 1 and ask again"),
+            "{other}"
+        );
+    }
+
+    #[test]
+    fn a_program_named_by_a_path_is_found_from_any_folder_and_a_bare_name_stays_one() {
+        let here = std::env::current_dir().unwrap();
+        for (started_as, named) in [
+            ("bin/f", here.join("bin/f")),
+            ("./f", here.join("f")),
+            ("/opt/f", PathBuf::from("/opt/f")),
+            ("f", PathBuf::from("f")),
+        ] {
+            let found = program_from_any_folder(Path::new(started_as).to_path_buf());
+            assert_eq!(found, named, "{started_as}");
+        }
+    }
 
     #[test]
     fn only_a_plain_yes_is_a_yes_and_anything_else_is_asked_again() {

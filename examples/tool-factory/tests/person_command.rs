@@ -81,8 +81,11 @@ impl Checkout {
     }
 
     fn session(&self) -> Session {
-        let mut child = self
-            .command(FACTORY)
+        self.session_of(&mut self.command(FACTORY))
+    }
+
+    fn session_of(&self, factory: &mut Command) -> Session {
+        let mut child = factory
             .arg("mcp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -351,6 +354,49 @@ fn a_terminal_closed_in_the_middle_is_heard_as_an_end_without_a_result() {
     let heard = session.hears(1);
     assert!(heard.contains("ended without a result"), "{heard}");
     assert!(!heard.contains("exited with code"), "{heard}");
+}
+
+#[test]
+fn a_command_that_exits_since_its_terminal_closed_has_no_result_where_wf_outlives_the_hang_up() {
+    let checkout = Checkout::new();
+    let mut session = checkout.session();
+    let line = session.asks("echo ran >> runs; read -r typed");
+    let mut terminal = checkout.terminal(&format!("trap '' HUP; {line}"));
+    terminal.shows("Type yes or no:");
+    terminal.types("yes");
+    until("the command to run", || checkout.runs() == 1);
+    terminal.closes();
+    let heard = session.hears(1);
+    assert!(
+        heard.contains("ended without a result: its terminal was closed"),
+        "{heard}"
+    );
+    assert!(!heard.contains("exited with code"), "{heard}");
+}
+
+#[test]
+fn the_line_works_for_a_server_started_in_a_subfolder_with_a_relative_program_and_state_directory()
+{
+    let checkout = Checkout::new();
+    let below = checkout.root().join("below");
+    std::fs::create_dir(&below).unwrap();
+    std::os::unix::fs::symlink(FACTORY, below.join("factory")).unwrap();
+    let mut session = checkout.session_of(
+        checkout
+            .command("./factory")
+            .current_dir(&below)
+            .env("WF_STATE_DIR", "state"),
+    );
+    let line = session.asks("echo ran >> runs");
+    let mut terminal = checkout.terminal(&line);
+    terminal.shows("Type yes or no:");
+    terminal.types("yes");
+    let (code, shown) = terminal.ends();
+    assert_eq!(code, Some(0), "{shown}");
+    assert_eq!(checkout.runs(), 1);
+    let heard = session.hears(1);
+    assert!(heard.contains("exited with code 0"), "{heard}");
+    assert!(!checkout.root().join("state").exists());
 }
 
 #[test]
