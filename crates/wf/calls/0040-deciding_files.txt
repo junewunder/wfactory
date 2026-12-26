@@ -1,0 +1,3 @@
+What it gives: The command and tool verified name each changed file that decides what the checks do. Without it they look at CI files and the scripts the checks name.
+Worth it for: factories whose checks also hang on lint settings or a crate that runs them.
+Shortest call: .deciding_files(DecidingFiles::new(["clippy.toml"])?)

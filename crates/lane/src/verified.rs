@@ -1,6 +1,7 @@
 mod at_a_stop;
 mod checks;
 mod in_words;
+mod loosened;
 mod runs;
 mod uncovered;
 
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use os::Os;
+use proof::TestsHeld;
 use serde::Serialize;
 use store::Store;
 
@@ -18,7 +20,8 @@ use crate::owner::OwnerScope;
 use crate::owner_check::OwnerChecks;
 use crate::{Error, Repo};
 
-pub const VERIFIED_PARTS: [VerifiedPart; 2] = [checks::lines, uncovered::lines];
+pub const VERIFIED_PARTS: &[VerifiedPart] = &[checks::lines, uncovered::lines, loosened::lines];
+pub const PARTS_AT_A_STOP: &[VerifiedPart] = &[checks::lines, uncovered::lines];
 
 pub type VerifiedPart = fn(&mut AskedAbout<'_>) -> Result<Vec<VerifiedLine>, Error>;
 
@@ -37,6 +40,7 @@ pub enum VerifiedLine {
     Checked(CheckedLine),
     Failed(FailedLine),
     NotChecked(NotCheckedLine),
+    Loosened(LoosenedLine),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -130,6 +134,24 @@ pub enum NotCheckedSince {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LoosenedLine {
+    pub file: String,
+    #[serde(flatten)]
+    pub by: LoosenedBy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum LoosenedBy {
+    TestFileRemoved { held: Option<TestsHeld> },
+    TestRemoved { test: String },
+    TestSkipped { line: usize, text: String },
+    OtherTestsSkipped { line: usize, text: String },
+    LintAllowed { line: usize, text: String },
+    DecidesTheChecks,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Verified {
     pub headline: String,
     pub since: String,
@@ -138,6 +160,7 @@ pub struct Verified {
     pub checked: Vec<CheckedLine>,
     pub failed: Vec<FailedLine>,
     pub not_checked: Vec<NotCheckedLine>,
+    pub loosened: Vec<LoosenedLine>,
 }
 
 impl OwnerScope {
@@ -185,12 +208,14 @@ impl Verified {
             checked: Vec::new(),
             failed: Vec::new(),
             not_checked: Vec::new(),
+            loosened: Vec::new(),
         };
         for line in lines {
             match line {
                 VerifiedLine::Checked(line) => verified.checked.push(line),
                 VerifiedLine::Failed(line) => verified.failed.push(line),
                 VerifiedLine::NotChecked(line) => verified.not_checked.push(line),
+                VerifiedLine::Loosened(line) => verified.loosened.push(line),
             }
         }
         verified.headline = verified.in_one_line();

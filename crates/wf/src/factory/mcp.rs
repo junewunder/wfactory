@@ -874,6 +874,7 @@ impl Factory {
             holder.clone().filter(|_| holds_the_lock),
         )
         .with_checks(self.owner_checks.clone())
+        .with_deciding_files(self.deciding_files.clone())
         .taking_over_from(took_over_from);
         let repo = self.repo(scope.checkout.clone());
         let has_programs = self.programs.kinds().next().is_some();

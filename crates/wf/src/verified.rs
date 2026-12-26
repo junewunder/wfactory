@@ -46,7 +46,7 @@ struct VerifiedArgs {
 fn tool() -> Value {
     json!({
         "name": VERIFIED_TOOL,
-        "description": "Say what was and was not verified about this checkout's change, from the harness's record. Call it before you tell anyone that the work is checked. It lists the checks that passed on exactly these files, those that failed, and what was not checked: checks that never ran, ran on earlier files or gave no verdict, and changed files no check covers. It runs nothing.",
+        "description": "Say what was and was not verified about this checkout's change, from the harness's record. Call it before you tell anyone that the work is checked. It lists the checks that passed on exactly these files, those that failed, and what was not checked: checks that never ran, ran on earlier files or gave no verdict, and changed files no check covers. It then lists what the change itself loosened: tests removed or newly skipped, lints newly allowed, and changes to files that decide what the checks do. It runs nothing.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -79,7 +79,7 @@ impl Server<'_> {
             self.clock.now(),
             &owner.repo,
             &owner.checks,
-            &VERIFIED_PARTS,
+            VERIFIED_PARTS,
         ) {
             Ok(verified) => verified,
             Err(error) => return Answer::refused(error.to_string()),

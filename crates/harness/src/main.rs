@@ -163,6 +163,7 @@ fn usual_factory() -> Result<Factory, String> {
         .max_sessions(MAX_SESSIONS)
         .ground_rules(rules::text())
         .owner_check(OwnerCheck::from(check()).on_a_target(test_target::check_target()))
+        .deciding_files(judge_changes::deciding_files()?)
         .issue_lane("issues", QUEUE)
         .every("issue-needs", SignedDuration::from_mins(1), |hand| {
             hand.issue_needs(QUEUE)

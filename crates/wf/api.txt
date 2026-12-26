@@ -1114,6 +1114,8 @@ field lane::error::Error::AskedToCallFirst::tools: String
 field lane::error::Error::BadCoveredPattern::check: String
 field lane::error::Error::BadCoveredPattern::pattern: String
 field lane::error::Error::BadCoveredPattern::why: String
+field lane::error::Error::BadDecidingPattern::pattern: String
+field lane::error::Error::BadDecidingPattern::why: String
 field lane::error::Error::BadFailuresPattern::pattern: String
 field lane::error::Error::BadFailuresPattern::why: String
 field lane::error::Error::BadKeepsPattern::pattern: String
@@ -1166,6 +1168,8 @@ field lane::error::Error::LandingIllegal::0: machines::Illegal
 field lane::error::Error::LandingWorksInItsCandidate::asked: &'static str
 field lane::error::Error::LandsThroughItsScope::called: &'static str
 field lane::error::Error::LogLeftOut::job: String
+field lane::error::Error::LoosenedNotRead::since: String
+field lane::error::Error::LoosenedNotRead::why: String
 field lane::error::Error::MeasuresAwayFromItsBranch::branch: String
 field lane::error::Error::MergeMissingFromBase::base: String
 field lane::error::Error::MergeMissingFromBase::commit: String
@@ -2433,6 +2437,8 @@ fn Cx::with_what_failed(&mut self, &Workspace, &Candidate, &[Check]) -> Result<V
 fn Cx::workspace(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
+fn DecidingFiles::new(impl IntoIterator<Item = impl Into<String>>) -> Result<DecidingFiles, lane::error::Error>, in impl DecidingFiles
+fn DecidingFiles::patterns(&self) -> &[String], in impl DecidingFiles
 fn Effort::name(self) -> &'static str, in impl Effort
 fn EndValue::of<T: serde::Serialize + ?Sized>(&T) -> Result<EndValue, ValueRefused>, in impl EndValue
 fn Ensured::id(&self) -> UnitId, in impl Ensured
@@ -2442,6 +2448,7 @@ fn Factory::built_from(self, &str, &str) -> Factory, in impl Factory
 fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
+fn Factory::deciding_files(self, DecidingFiles) -> Factory, in impl Factory
 fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::drops_guard(self, &str) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
@@ -3372,6 +3379,7 @@ impl Clone for Child
 impl Clone for ClaudeCode
 impl Clone for Codex
 impl Clone for CommitTree
+impl Clone for DecidingFiles
 impl Clone for EarlierText
 impl Clone for Effort
 impl Clone for EndValue
@@ -3977,6 +3985,7 @@ impl Eq for ChecksAt
 impl Eq for Child
 impl Eq for ClaudeCode
 impl Eq for CommitTree
+impl Eq for DecidingFiles
 impl Eq for EarlierText
 impl Eq for Effort
 impl Eq for EndValue
@@ -4458,6 +4467,7 @@ impl PartialEq for ChecksAt
 impl PartialEq for Child
 impl PartialEq for ClaudeCode
 impl PartialEq for CommitTree
+impl PartialEq for DecidingFiles
 impl PartialEq for EarlierText
 impl PartialEq for Effort
 impl PartialEq for EndValue
@@ -5242,6 +5252,7 @@ impl std::fmt::Debug for Child
 impl std::fmt::Debug for ClaudeCode
 impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
+impl std::fmt::Debug for DecidingFiles
 impl std::fmt::Debug for EarlierText
 impl std::fmt::Debug for Effort
 impl std::fmt::Debug for EndValue
@@ -5881,6 +5892,7 @@ struct ClaudeCode, open
 struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
+struct DecidingFiles
 struct EarlierText, open
 struct EndValue
 struct EndedAttempt, open
@@ -6655,6 +6667,7 @@ variant lane::closed_issues::ClosedBy::AnotherRepository
 variant lane::closed_issues::ClosedBy::PullRequest()
 variant lane::error::Error::AskedToCallFirst {}
 variant lane::error::Error::BadCoveredPattern {}
+variant lane::error::Error::BadDecidingPattern {}
 variant lane::error::Error::BadFailuresPattern {}
 variant lane::error::Error::BadKeepsPattern {}
 variant lane::error::Error::BadPattern {}
@@ -6693,6 +6706,7 @@ variant lane::error::Error::LandingStartsNoJob
 variant lane::error::Error::LandingWorksInItsCandidate {}
 variant lane::error::Error::LandsThroughItsScope {}
 variant lane::error::Error::LogLeftOut {}
+variant lane::error::Error::LoosenedNotRead {}
 variant lane::error::Error::MeasuresAwayFromItsBranch {}
 variant lane::error::Error::MergeMissingFromBase {}
 variant lane::error::Error::MovedOn

@@ -67,6 +67,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.owner_job(lane::Run::from(&check("fold")))
     }),
     ("owner_checks", |f| f.owner_check(check("folded"))),
+    ("deciding_files", |f| {
+        f.deciding_files(lane::DecidingFiles::new(["fold/**"]).unwrap())
+    }),
     ("proves_new_tests", Factory::proves_new_tests),
     ("job_targets", |f| f.job_target(target("fold"))),
     ("env", |f| f.env("FOLD_MODE", "tight")),

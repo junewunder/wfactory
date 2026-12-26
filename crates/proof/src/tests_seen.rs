@@ -142,6 +142,23 @@ impl FileSeen {
     }
 }
 
+fn ignores(stops: Stops) -> &'static str {
+    match stops {
+        Stops::Always => IGNORES,
+        _ => IGNORES_SOMETIMES,
+    }
+}
+
+pub fn line_that_ignores(source: &str, test: &str, by: &str) -> Option<usize> {
+    test_functions(source)
+        .into_iter()
+        .filter(|function| function.name == test)
+        .flat_map(|function| function.ignored.into_iter().zip(function.ignored_on_lines))
+        .filter(|(stops, _)| ignores(*stops) == by)
+        .map(|(_, line)| line)
+        .next_back()
+}
+
 pub fn may_hold_tests(path: &Path) -> bool {
     is_rust(path) || Language::of(path).is_some() || is_named_as_a_test_file(path)
 }
@@ -156,10 +173,7 @@ pub fn tests_seen(file: &str, source: &str) -> Vec<TestSeen> {
                 marks: function
                     .ignored
                     .into_iter()
-                    .map(|stops| match stops {
-                        Stops::Always => Mark::new(IGNORES, stops),
-                        _ => Mark::new(IGNORES_SOMETIMES, stops),
-                    })
+                    .map(|stops| Mark::new(ignores(stops), stops))
                     .collect(),
                 code: function.code,
                 body: function.body,

@@ -4,7 +4,7 @@ mod support;
 
 use jiff::SignedDuration;
 use lane::{
-    Ask, AskedAbout, CheckRun, CheckedLine, Clock, Cx, Error, OwnerCheck,
+    Ask, AskedAbout, CheckRun, CheckedLine, Clock, Cx, DecidingFiles, Error, OwnerCheck,
     PATH_OUTSIDE_THE_CHECKOUT, Places, Repo, RunAsk, VERIFIED_PARTS, Verified, VerifiedLine,
     VerifiedPart, session_scope,
 };
@@ -30,7 +30,7 @@ fn verified_by(session: &OwnerSession<'_>, parts: &[VerifiedPart]) -> Verified {
 }
 
 fn verified(session: &OwnerSession<'_>) -> Verified {
-    verified_by(session, &VERIFIED_PARTS)
+    verified_by(session, VERIFIED_PARTS)
 }
 
 fn for_a_pull_request(session: &OwnerSession<'_>) -> String {
@@ -538,8 +538,8 @@ fn another_part_adds_its_lines_to_the_same_lists() {
     let harness = Harness::new();
     let session = OwnerSession::of(&harness);
     session.writes(NOTES, "one\n");
-    let [checks, uncovered] = VERIFIED_PARTS;
-    let said = verified_by(&session, &[checks, uncovered, looked_at]);
+    let parts = [VERIFIED_PARTS, &[looked_at as VerifiedPart]].concat();
+    let said = verified_by(&session, &parts);
     assert_eq!(listed(&said), [1, 0, 1]);
     let words = said.in_words();
     assert!(
@@ -578,6 +578,227 @@ fn asking_runs_nothing_and_leaves_the_checkout_and_the_record_as_they_were() {
     verified(&session);
     for_a_pull_request(&session);
     assert_eq!(stands(), before);
+}
+
+fn begins_with<'a>(harness: &'a Harness, files: &[(&str, &str)]) -> OwnerSession<'a> {
+    let session = OwnerSession::of(harness);
+    for (file, text) in files {
+        writes_at(harness, file, text);
+    }
+    git(&harness.root, &["add", "-A"]);
+    git(&harness.root, &["commit", "-q", "-m", "base"]);
+    git(&harness.root, &["push", "-q", "origin", "main"]);
+    git(&harness.root, &["checkout", "-q", "-b", "work"]);
+    session
+}
+
+fn writes_at(harness: &Harness, file: &str, text: &str) {
+    let path = harness.root.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn commits(harness: &Harness) {
+    git(&harness.root, &["add", "-A"]);
+    git(&harness.root, &["commit", "-q", "-m", "more"]);
+}
+
+fn loosened_in_words(session: &OwnerSession<'_>) -> Vec<String> {
+    let words = verified(session).in_words();
+    let (_, said) = words.split_once("\nLoosened by this change:").unwrap();
+    said.lines()
+        .map(|line| line.trim().trim_start_matches("- ").to_owned())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+const ADDS: &str = "#[test]\nfn adds() { assert!(sum() > 1); }\n";
+const TAKES: &str = "#[test]\nfn takes() { assert!(rest() > 1); }\n";
+const CART: &str = "describe('cart', () => {\n  it('adds', () => {\n    go();\n  });\n  it('drops', () => {\n    stop();\n  });\n});\n";
+
+#[test]
+fn a_skipped_test_and_an_ignored_one_are_listed_with_file_line_and_the_line_itself() {
+    let harness = Harness::new();
+    let session = begins_with(
+        &harness,
+        &[
+            ("tests/a.rs", &format!("{ADDS}{TAKES}")),
+            ("web/cart.test.ts", CART),
+        ],
+    );
+    writes_at(
+        &harness,
+        "web/cart.test.ts",
+        &CART.replace("it('drops'", "it.skip('drops'"),
+    );
+    commits(&harness);
+    writes_at(
+        &harness,
+        "tests/a.rs",
+        &format!("{ADDS}#[ignore = \"slow\"]\n{TAKES}"),
+    );
+    assert_eq!(
+        loosened_in_words(&session),
+        [
+            "tests/a.rs:3: a test newly skipped: #[ignore = \"slow\"]",
+            "web/cart.test.ts:5: a test newly skipped: it.skip('drops', () => {",
+        ]
+    );
+    let said = serde_json::to_value(verified(&session)).unwrap();
+    assert_eq!(
+        said["loosened"][1],
+        json!({
+            "file": "web/cart.test.ts",
+            "by": "test_skipped",
+            "line": 5,
+            "text": "it.skip('drops', () => {",
+        })
+    );
+    assert!(
+        for_a_pull_request(&session).contains(
+            "**Loosened by this change**\n\n- `tests/a.rs:3`: a test newly skipped: `#[ignore = \"slow\"]`\n"
+        )
+    );
+}
+
+#[test]
+fn a_test_file_deleted_and_never_committed_is_listed_with_how_many_tests_it_held() {
+    let harness = Harness::new();
+    let session = begins_with(
+        &harness,
+        &[
+            ("tests/a.rs", &format!("{ADDS}{TAKES}")),
+            ("web/cart.test.ts", CART),
+            ("spec/cart_spec.rb", "it 'adds' do go end\n"),
+        ],
+    );
+    for file in ["tests/a.rs", "web/cart.test.ts", "spec/cart_spec.rb"] {
+        std::fs::remove_file(harness.root.join(file)).unwrap();
+    }
+    assert_eq!(
+        loosened_in_words(&session),
+        [
+            "tests/a.rs: test file removed, which held 2 tests",
+            "web/cart.test.ts: test file removed, which held 2 tests",
+            "spec/cart_spec.rb: test file removed, whose tests wf cannot count",
+        ]
+    );
+}
+
+#[test]
+fn a_test_that_moved_to_another_file_is_not_called_removed() {
+    let harness = Harness::new();
+    let session = begins_with(
+        &harness,
+        &[
+            ("tests/a.rs", &format!("{ADDS}{TAKES}")),
+            ("tests/b.rs", ADDS),
+            ("spec/cart_spec.rb", "it 'adds' do go end\n"),
+        ],
+    );
+    writes_at(&harness, "tests/a.rs", ADDS);
+    writes_at(&harness, "tests/c.rs", TAKES);
+    std::fs::rename(
+        harness.root.join("spec/cart_spec.rb"),
+        harness.root.join("spec/basket_spec.rb"),
+    )
+    .unwrap();
+    assert_eq!(loosened_in_words(&session), ["none."]);
+
+    std::fs::remove_file(harness.root.join("tests/a.rs")).unwrap();
+    writes_at(&harness, "tests/b.rs", "");
+    std::fs::remove_file(harness.root.join("tests/c.rs")).unwrap();
+    writes_at(&harness, "tests/d.rs", &format!("{TAKES}{ADDS}"));
+    assert_eq!(
+        loosened_in_words(&session),
+        ["tests/b.rs: test removed: adds"]
+    );
+
+    writes_at(&harness, "tests/b.rs", ADDS);
+    writes_at(&harness, "tests/d.rs", TAKES);
+    assert_eq!(
+        loosened_in_words(&session),
+        ["tests/a.rs: test file removed, which held 2 tests, 1 of them now elsewhere"]
+    );
+}
+
+#[test]
+fn a_comment_that_holds_a_skip_is_quoted_so_that_a_reader_can_tell() {
+    let harness = Harness::new();
+    let session = begins_with(&harness, &[("web/cart.test.ts", CART)]);
+    writes_at(
+        &harness,
+        "web/cart.test.ts",
+        &format!("// never .skip( here\n{CART}"),
+    );
+    assert_eq!(
+        loosened_in_words(&session),
+        ["web/cart.test.ts:1: a test newly skipped: // never .skip( here"]
+    );
+}
+
+#[test]
+fn a_focused_test_an_allowed_lint_and_a_changed_check_script_are_listed_and_none_is_said_without_any()
+ {
+    let harness = Harness::new();
+    let mut session = begins_with(
+        &harness,
+        &[
+            ("web/cart.test.ts", CART),
+            ("src/lib.rs", "fn a() {}\n"),
+            ("check.sh", "test\n"),
+            (".github/workflows/ci.yml", "on: push\n"),
+        ],
+    );
+    session.scope = session
+        .scope
+        .clone()
+        .with_checks([run_check(GATE, "./check.sh")]);
+    writes_at(&harness, "src/lib.rs", "fn a() { b(); }\n");
+    assert_eq!(loosened_in_words(&session), ["none."]);
+    assert!(for_a_pull_request(&session).ends_with("**Loosened by this change**\n\n- none"));
+
+    writes_at(
+        &harness,
+        "web/cart.test.ts",
+        &CART.replace("it('adds'", "it.only('adds'"),
+    );
+    writes_at(&harness, "src/lib.rs", "#[allow(dead_code)]\nfn a() {}\n");
+    writes_at(&harness, "check.sh", "true\n");
+    writes_at(&harness, ".github/workflows/ci.yml", "on: never\n");
+    assert_eq!(
+        loosened_in_words(&session),
+        [
+            "web/cart.test.ts:2: only this is run, so other tests are newly skipped: it.only('adds', () => {",
+            "src/lib.rs:1: a lint newly allowed: #[allow(dead_code)]",
+            ".github/workflows/ci.yml: changed, and it decides what the checks do",
+            "check.sh: changed, and it decides what the checks do",
+        ]
+    );
+    let [_, _, last] = listed(&verified(&session));
+    assert_eq!(last, 1, "what was loosened is no check of its own");
+
+    session.scope = session
+        .scope
+        .clone()
+        .with_deciding_files(Some(DecidingFiles::new(["src/**"]).unwrap()));
+    let named = loosened_in_words(&session);
+    assert_eq!(
+        named[2..],
+        ["src/lib.rs: changed, and it decides what the checks do"]
+    );
+}
+
+#[test]
+fn a_long_list_says_how_many_more_there_are() {
+    let harness = Harness::new();
+    let session = begins_with(&harness, &[("src/lib.rs", "fn a() {}\n")]);
+    let allowed: String = (0..53).map(|n| format!("#[allow(lint_{n})]\n")).collect();
+    writes_at(&harness, "src/lib.rs", &format!("{allowed}fn a() {{}}\n"));
+    let said = loosened_in_words(&session);
+    assert_eq!(said.len(), 51);
+    assert_eq!(said[50], "and 3 more, which verified --json lists");
+    assert_eq!(verified(&session).loosened.len(), 53);
 }
 
 fn session_with_checks<'a>(harness: &'a Harness, names: &[&str]) -> OwnerSession<'a> {

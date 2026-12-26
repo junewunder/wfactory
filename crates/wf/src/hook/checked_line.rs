@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use lane::{OwnerChecks, OwnerScope, VERIFIED_PARTS};
+use lane::{OwnerChecks, OwnerScope, PARTS_AT_A_STOP};
 use serde::{Deserialize, Serialize};
 
 use super::kept::KeptForSession;
@@ -116,7 +116,7 @@ fn line_at_a_stop(kept: &KeptForSession, hand: &Hand<'_, ()>) -> anyhow::Result<
         hand.now(),
         &hand.default_branch.of(&scope.checkout),
         &OwnerChecks::new(),
-        &VERIFIED_PARTS,
+        PARTS_AT_A_STOP,
     )?;
     let shown = Shown {
         line: verified.at_a_stop(),

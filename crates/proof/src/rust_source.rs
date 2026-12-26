@@ -36,6 +36,7 @@ pub struct TestFunction {
     pub code: String,
     pub body: Option<String>,
     pub ignored: Vec<Stops>,
+    pub ignored_on_lines: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +56,7 @@ struct Block<'a> {
 struct Marks {
     test: bool,
     ignored: Vec<Stops>,
+    ignored_at: Vec<usize>,
 }
 
 fn words(source: &str) -> Vec<Word<'_>> {
@@ -344,7 +346,10 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
             ("#", "[") => {
                 let after = after_group(&words, at + 1);
                 marks.test |= marks_a_test(&words[at..after]);
-                marks.ignored.extend(marks_as_ignored(&words[at..after]));
+                if let Some(stops) = marks_as_ignored(&words[at..after]) {
+                    marks.ignored.push(stops);
+                    marks.ignored_at.push(word.at);
+                }
                 at = after;
                 continue;
             }
@@ -354,7 +359,7 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
             }
             ("async" | "unsafe" | "const" | "extern", _) => {}
             ("fn", name) if marks.test && name != "$" => {
-                let ignored = std::mem::take(&mut marks).ignored;
+                let marks = std::mem::take(&mut marks);
                 let opening = (at..words.len())
                     .find(|at| text(&words, *at) == "{")
                     .unwrap_or(words.len());
@@ -369,7 +374,12 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
                     name: path.collect::<Vec<_>>().join("::"),
                     code: joined(&words[at..after]),
                     body: (body.len() > WORDS_OF_AN_EMPTY_BLOCK).then(|| joined(body)),
-                    ignored,
+                    ignored: marks.ignored,
+                    ignored_on_lines: marks
+                        .ignored_at
+                        .into_iter()
+                        .map(|at| 1 + source[..at].matches('\n').count())
+                        .collect(),
                 });
                 at = after;
                 continue;

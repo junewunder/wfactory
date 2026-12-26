@@ -92,6 +92,7 @@ pub struct Factory {
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
     owner_checks: Vec<lane::OwnerCheck>,
+    deciding_files: Option<lane::DecidingFiles>,
     proves_new_tests: bool,
     job_targets: Vec<JobTarget>,
     env: Vec<(String, String)>,
@@ -174,6 +175,7 @@ impl Factory {
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
             owner_checks: Vec::new(),
+            deciding_files: None,
             proves_new_tests: false,
             job_targets: Vec::new(),
             env: Vec::new(),
@@ -703,6 +705,11 @@ impl Factory {
 
     pub fn owner_check(mut self, check: impl Into<lane::OwnerCheck>) -> Factory {
         self.owner_checks.push(check.into());
+        self
+    }
+
+    pub fn deciding_files(mut self, files: lane::DecidingFiles) -> Factory {
+        self.deciding_files = Some(files);
         self
     }
 

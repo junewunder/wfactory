@@ -2,12 +2,14 @@ use jiff::{SignedDuration, Timestamp};
 
 use super::at_a_stop::NEVER_RUN;
 use super::{
-    CheckedLine, FailedLine, KeptRun, NotCheckedLine, NotCheckedSince, RanTo, SettledNothing,
-    Verified,
+    CheckedLine, FailedLine, KeptRun, LoosenedBy, LoosenedLine, NotCheckedLine, NotCheckedSince,
+    RanTo, SettledNothing, Verified,
 };
 use crate::needed_checks::{FilesOfRun, PATHS_NAMED_PER_CHECK};
 use crate::places::{Places, without_climbing_paths};
 
+const LOOSENED_LINES_SAID: usize = 50;
+const LETTERS_QUOTED: usize = 160;
 const SOURCE: &str = "This is from wf's own record.";
 
 enum Reader<'a> {
@@ -29,6 +31,17 @@ impl Reader<'_> {
         match self {
             Reader::AtThisMachine => path.to_owned(),
             Reader::OfThePullRequest(_) => in_code(path),
+        }
+    }
+
+    fn quoted(&self, line: &str) -> String {
+        let mut quoted: String = line.chars().take(LETTERS_QUOTED).collect();
+        if quoted.len() < line.len() {
+            quoted.push('\u{2026}');
+        }
+        match self {
+            Reader::AtThisMachine => quoted.replace(char::is_control, " "),
+            Reader::OfThePullRequest(_) => self.free(&quoted),
         }
     }
 
@@ -235,6 +248,49 @@ impl NotCheckedSince {
     }
 }
 
+impl LoosenedLine {
+    fn said(&self, reader: &Reader<'_>) -> String {
+        let file = reader.file(&self.file);
+        let on_a_line = |line: &usize, what: &str, text: &str| {
+            format!(
+                "{}: {what}: {}",
+                reader.file(&format!("{}:{line}", self.file)),
+                reader.quoted(text)
+            )
+        };
+        match &self.by {
+            LoosenedBy::TestFileRemoved { held: None } => {
+                format!("{file}: test file removed, whose tests wf cannot count")
+            }
+            LoosenedBy::TestFileRemoved { held: Some(held) } => {
+                let tests = match held.tests {
+                    1 => String::from("1 test"),
+                    tests => format!("{tests} tests"),
+                };
+                let elsewhere = match held.now_elsewhere {
+                    0 => String::new(),
+                    1 => String::from(", 1 of them now elsewhere"),
+                    count => format!(", {count} of them now elsewhere"),
+                };
+                format!("{file}: test file removed, which held {tests}{elsewhere}")
+            }
+            LoosenedBy::TestRemoved { test } => {
+                format!("{file}: test removed: {}", reader.quoted(test))
+            }
+            LoosenedBy::TestSkipped { line, text } => on_a_line(line, "a test newly skipped", text),
+            LoosenedBy::OtherTestsSkipped { line, text } => on_a_line(
+                line,
+                "only this is run, so other tests are newly skipped",
+                text,
+            ),
+            LoosenedBy::LintAllowed { line, text } => on_a_line(line, "a lint newly allowed", text),
+            LoosenedBy::DecidesTheChecks => {
+                format!("{file}: changed, and it decides what the checks do")
+            }
+        }
+    }
+}
+
 impl Verified {
     pub(super) fn in_one_line(&self) -> String {
         if self.changed == 0 {
@@ -275,7 +331,23 @@ impl Verified {
         )
     }
 
-    fn lists(&self, reader: &Reader<'_>) -> [(&'static str, Vec<String>); 3] {
+    fn loosened_lines(&self, reader: &Reader<'_>) -> Vec<String> {
+        let mut said: Vec<String> = self
+            .loosened
+            .iter()
+            .take(LOOSENED_LINES_SAID)
+            .map(|line| line.said(reader))
+            .collect();
+        if let Some(more) = self.loosened.len().checked_sub(said.len() + 1) {
+            said.push(format!(
+                "and {} more, which verified --json lists",
+                more + 1
+            ));
+        }
+        said
+    }
+
+    fn lists(&self, reader: &Reader<'_>) -> [(&'static str, Vec<String>); 4] {
         [
             (
                 "Checked",
@@ -292,6 +364,7 @@ impl Verified {
                     .map(|line| line.said(reader))
                     .collect(),
             ),
+            ("Loosened by this change", self.loosened_lines(reader)),
         ]
     }
 
