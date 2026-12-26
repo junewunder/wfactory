@@ -12,6 +12,7 @@ anyhow.workspace = true
 clap.workspace = true
 facts.workspace = true
 jiff.workspace = true
+jobs.workspace = true
 lane.workspace = true
 machines.workspace = true
 os.workspace = true
@@ -27,7 +28,6 @@ tracker.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
-jobs.workspace = true
 same-features.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 test-services.workspace = true

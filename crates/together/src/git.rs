@@ -392,6 +392,27 @@ pub fn uncommitted(tree: &WorkTree) -> anyhow::Result<Vec<PathBuf>> {
         .collect())
 }
 
+pub fn last_commit_of(tree: &WorkTree, path: &Path) -> anyhow::Result<Option<Timestamp>> {
+    let answer = tree.git(&["log", "-1", "--format=%ct"], Some(path), None)?;
+    let second = String::from_utf8_lossy(&answer);
+    if second.trim().is_empty() {
+        return Ok(None);
+    }
+    second
+        .trim()
+        .parse()
+        .ok()
+        .and_then(|second| Timestamp::from_second(second).ok())
+        .map(Some)
+        .with_context(|| format!("cannot read when {} was committed", path.display()))
+}
+
+pub fn branch(tree: &WorkTree) -> anyhow::Result<Option<String>> {
+    let answer = tree.git(&["branch", "--show-current"], None, None)?;
+    let name = String::from_utf8_lossy(&answer).trim().to_owned();
+    Ok((!name.is_empty()).then_some(name))
+}
+
 fn commits_made_in(log: &[u8]) -> Vec<String> {
     let mut made = Vec::new();
     for line in String::from_utf8_lossy(log).lines() {

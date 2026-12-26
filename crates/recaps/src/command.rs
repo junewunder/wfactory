@@ -15,6 +15,7 @@ use together::{Notes, Session};
 
 use crate::evidence::Evidence;
 use crate::kept::{keep, kept_of};
+use crate::listed;
 use crate::make::{Asked, checks_to_know, recap_of};
 use crate::recap::{Made, Recap};
 
@@ -37,9 +38,10 @@ pub fn register(factory: Factory) -> Factory {
         .about("Write the recap of a session that has just stopped")
         .hide(true)
         .arg(id().help("The session's id"));
-    factory.subcommands(
-        Command::new(SESSIONS).about("A short recap of each session, taken from what happened"),
+    factory.command_with_subcommands(
+        listed::declare(),
         FAILED,
+        WithoutStore(listed::list),
         [
             (show, WithoutStore(print_recap)),
             (write, WithoutStore(write_recap)),

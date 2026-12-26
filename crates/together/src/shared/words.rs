@@ -80,11 +80,12 @@ fn ago(at: Timestamp, now: Timestamp) -> String {
 }
 
 pub fn start_of_its_request(session: &Session) -> Option<String> {
-    let asked = first_asked(session, LETTERS_READ).unwrap_or_else(|error| {
+    let asked = first_asked(session).unwrap_or_else(|error| {
         tracing::warn!(name: "together.request_unread", about = session.id, error = format!("{error:#}"), "together.request_unread");
         None
     });
     asked
+        .map(|text| text.chars().take(LETTERS_READ).collect::<String>())
         .map(|text| on_one_line(&Secrets::default().hide(&text)))
         .filter(|text| !text.is_empty())
 }
