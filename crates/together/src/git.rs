@@ -59,6 +59,12 @@ pub struct Listed {
     pub is_new: bool,
 }
 
+#[derive(Default)]
+pub struct CommittedHere {
+    pub commits: Vec<Commit>,
+    pub files: Vec<Listed>,
+}
+
 pub struct Status {
     pub head: Option<String>,
     pub uncommitted: Vec<Listed>,
@@ -166,7 +172,8 @@ pub fn committed_here(
     tree: &WorkTree,
     since: &Since<'_>,
     head: Option<&str>,
-) -> anyhow::Result<Vec<Listed>> {
+) -> anyhow::Result<CommittedHere> {
+    let mut commits = Vec::new();
     let answer = match log_of_head(tree)? {
         Some(log) => {
             let added = log
@@ -174,13 +181,14 @@ pub fn committed_here(
                 .unwrap_or_default();
             let made = commits_made_in(added);
             if made.is_empty() {
-                return Ok(Vec::new());
+                return Ok(CommittedHere::default());
             }
+            commits = commits_that_stand_in(added);
             files_of(tree, &made)?
         }
         None => match (since.head, head) {
-            (then, now) if then == now => return Ok(Vec::new()),
-            (_, None) => return Ok(Vec::new()),
+            (then, now) if then == now => return Ok(CommittedHere::default()),
+            (_, None) => return Ok(CommittedHere::default()),
             (Some(then), Some(now)) => {
                 let mut asked = COMMITTED_FILES.to_vec();
                 asked.extend([then, now]);
@@ -189,6 +197,13 @@ pub fn committed_here(
             (None, Some(now)) => files_of(tree, &[now.to_owned()])?,
         },
     };
+    Ok(CommittedHere {
+        commits,
+        files: listed_in(&answer),
+    })
+}
+
+fn listed_in(answer: &[u8]) -> Vec<Listed> {
     let mut parts = answer
         .split(|byte| *byte == 0)
         .filter(|part| !part.is_empty());
@@ -199,7 +214,19 @@ pub fn committed_here(
             is_new: letters.contains(&b'A'),
         });
     }
-    Ok(listed)
+    listed
+}
+
+pub fn files_committed_in(tree: &WorkTree, commits: &[Commit]) -> anyhow::Result<Vec<PathBuf>> {
+    if commits.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
+    let answer = files_of(tree, &ids)?;
+    Ok(listed_in(&answer)
+        .into_iter()
+        .map(|listed| listed.path)
+        .collect())
 }
 
 const COMMITS_WITH_FILES: [&str; 8] = [

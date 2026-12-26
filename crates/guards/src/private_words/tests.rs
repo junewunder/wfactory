@@ -1,27 +1,38 @@
 use std::cell::OnceCell;
 use std::process::Command;
 
+use test_services::MadeOnce;
 use wf::guard::where_it_is_or_would_be;
 use wf::report::shell::{everything_ran_from, files_written};
 
 use super::*;
-use crate::git::write_settings;
+use crate::git::{MadeFolder, write_settings};
 
 const HOME: &str = "/home/adalove";
 const HOST: &str = "quill-desk";
 
 struct World {
-    dir: tempfile::TempDir,
+    dir: MadeFolder,
     lists_at_first: OnceCell<Lists>,
 }
 
 impl World {
     fn new() -> World {
-        let dir = tempfile::tempdir().unwrap();
-        let world = World {
+        static MADE: MadeOnce = MadeOnce::new();
+        World::at(MadeFolder::copy_of(&MADE, |dir| {
+            World::at(dir).pushes_a_first_commit();
+        }))
+    }
+
+    fn at(dir: MadeFolder) -> World {
+        World {
             dir,
             lists_at_first: OnceCell::new(),
-        };
+        }
+    }
+
+    fn pushes_a_first_commit(&self) {
+        let world = self;
         world.git_in(".", &["init", "-q", "--bare", "-b", "main", "remote"]);
         world.git_in(".", &["init", "-q", "-b", "main", "a"]);
         let list = world.dir.path().join("list");
@@ -40,7 +51,6 @@ impl World {
         world.commits("first");
         world.git(&["remote", "add", "origin", "../remote"]);
         world.git(&["push", "-q", "-u", "origin", "main"]);
-        world
     }
 
     fn on_github(self) -> World {

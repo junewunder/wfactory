@@ -13,6 +13,7 @@ const CRATE: &str = "harness";
 const MANIFEST: &str = "harness/Cargo.toml";
 const IGNORED: &str = "/target\n";
 const GUARDS_BESIDE_WF: &str = "../guards";
+const TOGETHER_BESIDE_WF: &str = "../together";
 const FETCHED_ANYWHERE: [&str; 3] = ["https://", "http://", "ssh://"];
 
 #[derive(Parser)]
@@ -32,7 +33,7 @@ struct Args {
         requires = "rev",
         required_unless_present = "wf_path",
         conflicts_with = "wf_path",
-        help = "The git URL of wfactory, which the crate takes wf and its guards from"
+        help = "The git URL of wfactory, which the crate takes wf, its guards and together from"
     )]
     git: Option<String>,
     #[arg(
@@ -45,7 +46,7 @@ struct Args {
     #[arg(
         long,
         value_name = "DIR",
-        help = "The wf crate on this machine, crates/wf in a checkout of wfactory with crates/guards beside it, in place of --git and --rev: the crate then builds on this machine only"
+        help = "The wf crate on this machine, crates/wf in a checkout of wfactory with crates/guards and crates/together beside it, in place of --git and --rev: the crate then builds on this machine only"
     )]
     wf_path: Option<PathBuf>,
 }
@@ -84,6 +85,7 @@ fn write_factory(args: &Args) -> anyhow::Result<String> {
 
 struct Dependencies {
     guards: String,
+    together: String,
     wf: String,
 }
 
@@ -93,6 +95,7 @@ fn dependencies(args: &Args) -> anyhow::Result<Dependencies> {
             let at = |dir: &str| format!("{{ path = {} }}", quoted(dir));
             Ok(Dependencies {
                 guards: at(&crate_at(&path.join(GUARDS_BESIDE_WF), "guards")?),
+                together: at(&crate_at(&path.join(TOGETHER_BESIDE_WF), "together")?),
                 wf: at(&crate_at(path, "wf")?),
             })
         }
@@ -109,6 +112,7 @@ fn dependencies(args: &Args) -> anyhow::Result<Dependencies> {
             let fetched = format!("{{ git = {}, rev = {} }}", quoted(url), quoted(rev));
             Ok(Dependencies {
                 guards: fetched.clone(),
+                together: fetched.clone(),
                 wf: fetched,
             })
         }
@@ -141,9 +145,14 @@ fn quoted(text: &str) -> String {
     json!(text).to_string()
 }
 
-fn manifest(Dependencies { guards, wf }: &Dependencies) -> String {
+fn manifest(dependencies: &Dependencies) -> String {
+    let Dependencies {
+        guards,
+        together,
+        wf,
+    } = dependencies;
     format!(
-        "[package]\nname = \"{CRATE}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nguards = {guards}\nwf = {wf}\n\n[workspace]\n"
+        "[package]\nname = \"{CRATE}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nguards = {guards}\ntogether = {together}\nwf = {wf}\n\n[workspace]\n"
     )
 }
 

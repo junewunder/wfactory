@@ -42,13 +42,13 @@ fn remotes(to: &GoesTo) -> anyhow::Result<Vec<String>> {
     let clone = CloneHere { folder: &to.folder };
     match &to.remote {
         Some(remote) => clone.remotes_at(remote),
-        None => clone.lines(&["remote"]),
+        None => clone.remotes(),
     }
 }
 
 fn defaults_then(to: &GoesTo, moment: Moment) -> anyhow::Result<Vec<String>> {
     let clone = CloneHere { folder: &to.folder };
-    if !clone.has_a_remote()? {
+    if clone.remotes()?.is_empty() {
         let before = match moment {
             Moment::AfterItCommitted => "HEAD~1",
             Moment::BeforeItRuns | Moment::AfterItSent => "HEAD",

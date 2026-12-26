@@ -4,7 +4,9 @@ use std::path::Path;
 use machines::agent_call::State;
 
 use crate::calls::NotedCall;
+use crate::git::Commit;
 use crate::note::{Likely, Session, Whose};
+use crate::on_disk::NANOS_IN_A_SECOND;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
@@ -83,6 +85,28 @@ impl NotedCall {
             },
         }
     }
+}
+
+fn made_within(call: &NotedCall, commit: &Commit) -> bool {
+    let second = commit.at.as_second();
+    call.only_files.is_none()
+        && second >= call.began.div_euclid(NANOS_IN_A_SECOND)
+        && call
+            .ended
+            .is_none_or(|ended| second <= ended.div_euclid(NANOS_IN_A_SECOND))
+}
+
+pub fn whose_commit(calls: &[&NotedCall], commit: &Commit) -> Vec<(Session, Whose)> {
+    let mut could = Could::default();
+    for call in calls.iter().filter(|call| made_within(call, commit)) {
+        let how = if call.state.surely_ran() {
+            How::ByACallThatRan
+        } else {
+            How::InDoubt
+        };
+        could.add(&call.session, how);
+    }
+    could.whose()
 }
 
 impl Could {

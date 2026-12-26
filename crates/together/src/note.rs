@@ -90,17 +90,28 @@ pub struct LookedAfter {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Committed {
+    pub work_tree: PathBuf,
+    pub id: String,
+    pub at: Timestamp,
+    pub whose: Whose,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
     pub session: Session,
     pub changed: Vec<Changed>,
     pub read: Vec<Read>,
     #[serde(default)]
     pub looked_after: Vec<LookedAfter>,
+    #[serde(default)]
+    pub committed: Vec<Committed>,
 }
 
 #[derive(Debug, Default)]
 pub struct Found {
     pub changed: Vec<Changed>,
+    pub committed: Vec<Committed>,
     pub looked_after: Vec<LookedAfter>,
 }
 
@@ -179,6 +190,7 @@ impl Note {
             changed: Vec::new(),
             read: Vec::new(),
             looked_after: Vec::new(),
+            committed: Vec::new(),
         }
     }
 
@@ -186,6 +198,15 @@ impl Note {
         self.looked_after
             .retain(|known| !added.iter().any(|look| look.call == known.call));
         self.looked_after.extend(added);
+    }
+
+    fn add_commits(&mut self, added: Vec<Committed>) {
+        self.committed.retain(|known| {
+            !added
+                .iter()
+                .any(|made| made.id == known.id && made.work_tree == known.work_tree)
+        });
+        self.committed.extend(added);
     }
 
     pub fn last_change_of(&self, file: &Path) -> Option<&Changed> {
@@ -288,6 +309,7 @@ pub fn add_what_a_look_found(
     let mut note = read_or_empty(locked, session)?;
     note.add_changes(found.changed);
     note.add_looks(found.looked_after);
+    note.add_commits(found.committed);
     locked.write(&session.file(), &note)
 }
 

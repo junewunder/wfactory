@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::note::Content;
 
-const NANOS_IN_A_SECOND: i64 = 1_000_000_000;
+pub const NANOS_IN_A_SECOND: i64 = 1_000_000_000;
 const READ_AT_ONCE: usize = 1 << 16;
 const NOT_SETTLED: i64 = 0;
 const OPENS_AT_MOST_FILES: usize = 2_000;

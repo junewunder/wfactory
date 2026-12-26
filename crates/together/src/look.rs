@@ -10,13 +10,13 @@ use wf::hook::{Call, Ended, Event};
 
 use crate::calls::{Calls, NotedCall};
 use crate::command::place_of;
-use crate::git::{self, Baseline, Heads, KnownFile, Listed, Since};
+use crate::git::{self, Baseline, CommittedHere, Heads, KnownFile, Listed, Since};
 use crate::kept::{Folder, Locked};
-use crate::note::{self, Changed, Content, Found, LookedAfter, Session};
+use crate::note::{self, Changed, Committed, Content, Found, LookedAfter, Session};
 use crate::on_disk::{Budget, Seen, changed_at, look_at};
 use crate::own_call::Began;
 use crate::path_text::AnyPath;
-use crate::whose::{Could, When, how_likely, was_named};
+use crate::whose::{Could, When, how_likely, was_named, whose_commit};
 
 #[derive(Debug, Clone, Default)]
 pub struct SeenAfterACall {
@@ -55,6 +55,27 @@ impl Looker<'_> {
         Looker {
             locked,
             tree,
+            known,
+        }
+        .look(&mut calls)
+    }
+
+    pub fn while_others_run(
+        folder: &Folder,
+        tree: &WorkTree,
+        session: &Session,
+    ) -> anyhow::Result<()> {
+        let is_anothers =
+            |call: &NotedCall| call.session != *session && git::is_in(tree, &call.work_tree);
+        if !Calls::under_way(folder)?.iter().any(is_anothers) {
+            return Ok(());
+        }
+        let locked = folder.lock()?;
+        let mut calls = Calls::read(&locked)?;
+        let known = git::baseline_of(&locked, tree)?;
+        Looker {
+            locked: &locked,
+            tree: tree.clone(),
             known,
         }
         .look(&mut calls)
@@ -126,7 +147,7 @@ impl Looker<'_> {
             .collect();
         let committed = self.committed_during(&here, status.head.as_deref())?;
         let uncommitted_files = status.uncommitted.len();
-        let candidates = self.candidates(&here, status.uncommitted, committed);
+        let candidates = self.candidates(&here, status.uncommitted, committed.files);
         let known: HashMap<&OsStr, &KnownFile> = self
             .known
             .iter()
@@ -146,6 +167,16 @@ impl Looker<'_> {
         let mut budget = Budget::of_one_look();
         let mut files = Vec::new();
         let mut found: BTreeMap<Session, Found> = BTreeMap::new();
+        for commit in &committed.commits {
+            for (session, whose) in whose_commit(&here, commit) {
+                found.entry(session).or_default().committed.push(Committed {
+                    work_tree: self.tree.folder().to_path_buf(),
+                    id: commit.id.clone(),
+                    at: commit.at,
+                    whose,
+                });
+            }
+        }
         for (path, candidate) in candidates {
             let path = PathBuf::from(path);
             let file = self.tree.folder().join(&path);
@@ -254,13 +285,13 @@ impl Looker<'_> {
         &self,
         here: &[&NotedCall],
         head: Option<&str>,
-    ) -> anyhow::Result<Vec<Listed>> {
+    ) -> anyhow::Result<CommittedHere> {
         let first = here
             .iter()
             .map(|call| call.heads_before.log_bytes.unwrap_or_default())
             .min();
         let Some(first) = first else {
-            return Ok(Vec::new());
+            return Ok(CommittedHere::default());
         };
         let known = self.known.as_ref();
         let last_looked = known.and_then(|known| known.heads.log_bytes);

@@ -92,12 +92,15 @@ impl CloneHere<'_> {
             .collect())
     }
 
-    pub fn has_a_remote(&self) -> anyhow::Result<bool> {
-        Ok(!self.lines(&["remote"])?.is_empty())
+    pub fn remotes(&self) -> anyhow::Result<Vec<String>> {
+        self.lines(&["remote"])
     }
 
     pub fn remotes_at(&self, named: &str) -> anyhow::Result<Vec<String>> {
-        let remotes = self.lines(&["remote"])?;
+        self.remotes_of(&self.remotes()?, named)
+    }
+
+    pub fn remotes_of(&self, remotes: &[String], named: &str) -> anyhow::Result<Vec<String>> {
         if remotes.iter().any(|remote| remote == named) {
             return Ok(vec![named.to_owned()]);
         }
@@ -143,7 +146,7 @@ impl CloneHere<'_> {
 
     pub fn tracked_by_a_remote(&self, branch: &str) -> anyhow::Result<Option<String>> {
         let mut found = Vec::new();
-        for remote in self.lines(&["remote"])? {
+        for remote in self.remotes()? {
             if self
                 .commit(&format!("{REMOTE_BRANCHES}{remote}/{branch}"))?
                 .is_some()

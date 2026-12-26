@@ -1,22 +1,32 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use test_services::MadeOnce;
 use wf::report::shell::everything_ran_from;
 
 use super::*;
-use crate::git::write_settings;
+use crate::git::{MadeFolder, write_settings};
 
 const MERGE: &str = "`git fetch origin topic` and then `git merge origin/topic`";
 
 struct Clones {
-    folder: tempfile::TempDir,
+    folder: MadeFolder,
 }
 
 impl Clones {
+    fn copy_of(made_once: &MadeOnce, make: impl FnOnce(&Clones)) -> Clones {
+        Clones {
+            folder: MadeFolder::copy_of(made_once, |folder| make(&Clones { folder })),
+        }
+    }
+
     fn new() -> Clones {
-        let clones = Clones {
-            folder: tempfile::tempdir().unwrap(),
-        };
+        static MADE: MadeOnce = MadeOnce::new();
+        Clones::copy_of(&MADE, Clones::push_a_topic)
+    }
+
+    fn push_a_topic(&self) {
+        let clones = self;
         clones.git_in(".", &["init", "-q", "--bare", "-b", "main", "remote"]);
         for (name, author) in [("mine", "Mine"), ("theirs", "Theirs")] {
             clones.git_in(".", &["clone", "-q", "remote", name]);
@@ -39,15 +49,16 @@ impl Clones {
         clones.git_in("mine", &["checkout", "-q", "-b", "topic"]);
         clones.commit("mine", "Fix the login");
         clones.git_in("mine", &["push", "-q", "-u", "origin", "topic"]);
-        clones
     }
 
     fn where_theirs_was_fetched() -> Clones {
-        let clones = Clones::new();
-        clones.they_push("Explain the login");
-        clones.git_in("mine", &["fetch", "-q"]);
-        clones.amend();
-        clones
+        static MADE: MadeOnce = MadeOnce::new();
+        Clones::copy_of(&MADE, |clones| {
+            clones.push_a_topic();
+            clones.they_push("Explain the login");
+            clones.git_in("mine", &["fetch", "-q"]);
+            clones.amend();
+        })
     }
 
     fn they_push(&self, title: &str) {

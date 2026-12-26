@@ -15,6 +15,7 @@ mod move_out;
 mod moves;
 mod note;
 mod on_disk;
+mod others;
 mod own_call;
 mod path_text;
 mod place;
@@ -24,6 +25,7 @@ mod state_text;
 mod whose;
 mod words;
 
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use wf::hook::{
@@ -41,9 +43,10 @@ pub use crate::git::{Commit, branch, commits_made, last_commit_of, uncommitted};
 pub use crate::kept::as_file_name;
 pub use crate::move_out::{MOVED_OUT, move_out_command};
 pub use crate::note::{
-    Changed, Content, Likely, LookedAfter, Note, Notes, Read, Session, Version, Whose,
+    Changed, Committed, Content, Likely, LookedAfter, Note, Notes, Read, Session, Version, Whose,
 };
 pub use crate::on_disk::content_of;
+pub use crate::others::{Left, Others, Worked};
 pub use crate::place::CHANGED_FILES;
 pub use crate::same_issue::{SAME_ISSUE, register_same_issue};
 pub use crate::shared::{SHARED_FILES, tells_of_shared_files};
@@ -158,6 +161,13 @@ fn keep(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
         Moment::BeforeTool(_) => {}
     }
     Ok(Answer::Nothing)
+}
+
+pub fn was_refused(event: &Event, state_dir: &Path) -> anyhow::Result<()> {
+    match &event.moment {
+        Moment::BeforeTool(call) => Calls::give_up_one(&Folder::of(state_dir), event, call),
+        _ => Ok(()),
+    }
 }
 
 type Seen = Result<SeenAfterACall, String>;
