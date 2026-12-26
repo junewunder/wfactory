@@ -1,0 +1,8 @@
+stateDiagram-v2
+    [*] --> waits_for_a_person
+    waits_for_a_person --> as_it_should_be: seen_right
+    waits_for_a_person --> not_as_it_should_be: seen_wrong
+    as_it_should_be --> as_it_should_be: seen_right
+    as_it_should_be --> not_as_it_should_be: seen_wrong
+    not_as_it_should_be --> as_it_should_be: seen_right
+    not_as_it_should_be --> not_as_it_should_be: seen_wrong
