@@ -25,6 +25,7 @@ mod saw_args;
 mod schedule_command;
 mod scratch_command;
 mod settings_command;
+mod setup_args;
 mod stand_in;
 mod submit_outcome;
 #[cfg(test)]
@@ -72,6 +73,7 @@ pub use self::saw_args::*;
 pub use self::schedule_command::*;
 pub use self::scratch_command::*;
 pub use self::settings_command::*;
+pub use self::setup_args::*;
 pub use self::stand_in::{FOR_ITS_RUN, STAND_IN, StandInArgs};
 pub use self::submit_outcome::*;
 pub use self::tracker_args::*;
@@ -108,12 +110,14 @@ pub fn revision_in(version_line: &str) -> Option<&str> {
 }
 
 #[derive(Debug, Parser)]
-#[command(
-    name = "wf",
+#[
+command(
+name = "wf",
     version = version(),
     about = "wfactory 2: a queue of units that agents claim, work and hand back",
-    after_help = "In a checkout with a wf.toml at its top, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks and jobs the file names. A linked worktree's own file counts there. None of its commands runs or is offered until a person has accepted the file with wf trust, which wf trust --help explains. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate, which can keep the file through Factory::reads_wf_toml."
-)]
+    after_help = "In a checkout with a wf.toml at its top, or a private one from setup --private, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks and jobs the file names. A linked worktree's own file counts there. None of the commands in the repository's file runs or is offered until a person has accepted it with wf trust, which wf trust --help explains; a private file needs no yes. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate, which can keep the file through Factory::reads_wf_toml."
+)
+]
 pub struct Cli {
     #[command(flatten)]
     pub global: Global,
@@ -682,8 +686,13 @@ pub enum Command {
     )]
     WriteLauncher(WriteLauncherAsked),
     #[command(
+        about = "Use a harness in this repository without committing or changing any of its files, and share it later",
+        after_help = "--private makes .wf/private in the main checkout, which git ignores with the rest of the state directory: wf.toml for your checks and jobs, a guides folder, and wf.sh, which starts the wf you chose. No file of the repository changes, .gitignore included. Run again, it keeps what is there.\n\nThe server starts from your own settings, for this checkout and every worktree of it, made before or later. Claude Code has a place for one repository in ~/.claude.json, or .claude.json in $CLAUDE_CONFIG_DIR. Codex has none outside the checkout, so ~/.codex/config.toml, or the one in $CODEX_HOME, gets one server for all repositories: wf-private.sh beside it holds the list of those with a private harness, and offers nothing in any other. Neither gets hooks from it.\n\nWhere the repository has a harness, yours adds to it: another check, another job. A name in both is a mistake, and the answer names both files. A factory in a Rust crate reads your file by itself, so your settings stay as they are there. Guides in .wf/private/guides reach the sessions you open where the factory gives guides; plain wf gives none yet. status says which entries are private.\n\n--share moves wf.toml and the guides to the top of the checkout it runs in, or adds them to the wf.toml there, and the private copies are gone. A wf.sh that pins a release is copied there if it has none. Your own settings go on starting the server. Where plain wf reads that wf.toml, its checks and jobs are held back until you accept it with wf trust. It commits nothing.\n\nremove takes all of it out again, a private file you did not share included."
+    )]
+    Setup(SetupAsked),
+    #[command(
         about = "Say what wf has put into this repository and on this machine for it, by kind and size, and take it out again with --yes",
-        after_help = "Without --yes it only looks. With --yes these go: wf's entries and hooks in the settings of agent apps, its launchers, the git hooks it wrote, its services, the work trees, branches of units and refs it made, its command in ~/.local/bin, and last the state directory with everything in it, the log and the build cache included.\n\nA settings file nobody changed since mcp --install gets back the bytes it had before, and one that install made is deleted. In a file that changed since, only wf's own lines are taken out, and it is deleted only if nothing else is left in it. A server named wf that wf did not write stays. It edits the main checkout and the one it is run in, and commits nothing.\n\nThe factory's crate, its guides and wf.toml are your own work, so they stay unless --with-harness is given, which refuses while any of it is not committed.\n\nWork that is nowhere else stops it, and then nothing at all is removed: an open run, a unit somebody holds, a running job, a branch with commits on no other branch, changes in a work tree that are not committed, a work tree that git does not list, and a copy the kept guard made of work a git command discarded. The answer names each. Commits that landed are no such work, even squashed. --yes does not override that. For a branch, a work tree or a copy --discard NAME does, one name at a time; the rest has to end first.\n\nThis machine's limits, the wf that sh wf.sh fetched and every other repository stay as they are."
+        after_help = "Without --yes it only looks. With --yes these go: wf's entries and hooks in the settings of agent apps, its launchers, the git hooks it wrote, its services, the work trees, branches of units and refs it made, its command in ~/.local/bin, what setup --private put into your own settings, and last the state directory with everything in it, the log, the build cache and a private wf.toml included.\n\nA settings file nobody changed since mcp --install gets back the bytes it had before, and one that install made is deleted. In a file that changed since, only wf's own lines are taken out, and it is deleted only if nothing else is left in it. A server named wf that wf did not write stays. It edits the main checkout and the one it is run in, and commits nothing.\n\nThe factory's crate, its guides and wf.toml are your own work, so they stay unless --with-harness is given, which refuses while any of it is not committed.\n\nWork that is nowhere else stops it, and then nothing at all is removed: an open run, a unit somebody holds, a running job, a branch with commits on no other branch, changes in a work tree that are not committed, a work tree that git does not list, and a copy the kept guard made of work a git command discarded. The answer names each. Commits that landed are no such work, even squashed. --yes does not override that. For a branch, a work tree or a copy --discard NAME does, one name at a time; the rest has to end first.\n\nThis machine's limits, the wf that sh wf.sh fetched and every other repository stay as they are."
     )]
     Remove(RemoveAsked),
     #[command(
@@ -775,6 +784,7 @@ impl Command {
             Command::RepoChecks(_) => "repo-checks",
             Command::TryChecks(_) => "try-checks",
             Command::WriteLauncher(_) => "write-launcher",
+            Command::Setup(_) => "setup",
             Command::Remove(_) => "remove",
             Command::Cache(CacheCommand::List) => "cache list",
             Command::Cache(CacheCommand::Why { .. }) => "cache why",

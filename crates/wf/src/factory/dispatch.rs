@@ -21,6 +21,7 @@ impl Factory {
     pub fn main(mut self, revision: store::Revision) -> ExitCode {
         revision.names_this_program();
         self = self.with_planned_variables(|name| std::env::var(name).ok());
+        self = self.with_this_persons_private_file();
         self = match self.checked() {
             Ok(factory) => factory,
             Err(refused) => {
@@ -114,6 +115,7 @@ impl Factory {
                 crate::now(),
                 Output::of(cli.global.json),
             ),
+            FactoryCommand::Wf(Command::Setup(asked)) => self.setup(asked, &cli.global),
             FactoryCommand::Wf(command) if self.is_plain_wf() => {
                 crate::run_as_plain_wf(&cli.global, command, &acting)
             }
@@ -496,8 +498,13 @@ impl Factory {
 
     fn about(&self) -> String {
         if self.is_plain_wf() {
+            let whose = if self.harness_file.is_some() {
+                "this repository's"
+            } else {
+                "your private"
+            };
             return format!(
-                "{}: the harness that this repository's {} describes",
+                "{}: the harness that {whose} {} describes",
                 self.name,
                 harness_file::FILE
             );

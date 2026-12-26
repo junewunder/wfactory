@@ -54,6 +54,7 @@ mod on_machine;
 mod opened;
 mod output;
 mod own_build;
+mod own_harness;
 mod owner_take;
 #[cfg(test)]
 mod page_names;
@@ -125,6 +126,7 @@ pub use crate::mcp::{
 };
 pub use crate::on_a_copy::{CheckOnACopy, EndedOnACopy, OnACopy, SessionOnACopy};
 pub use crate::own_build::KeepsCurrent;
+pub use crate::own_harness::private_guides;
 pub use crate::run_copy::{Holds, RunCopy};
 pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
@@ -288,6 +290,9 @@ fn run_command(
         let factory = removal::OfTheFactory::default();
         let state_dir = global.state_dir.as_deref();
         return removal::remove(asked, state_dir, factory, now(), Output::of(global.json));
+    }
+    if let Command::Setup(asked) = command {
+        return own_harness::setup(asked, global, &own_harness::ServedBy::PlainWf);
     }
     if let Command::SuperviseJob { folder, detached } = command {
         os::supervise_job(folder, *detached)?;

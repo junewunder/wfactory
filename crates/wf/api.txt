@@ -3612,6 +3612,7 @@ fn os::surroundings::JobPath::ending_in(self, impl IntoIterator<Item = std::path
 fn parse_issue(&str, &str) -> Result<Issue, lane::error::Error>
 fn parse_report_window(&str) -> Result<jiff::SignedDuration, String>
 fn plain_main(Revision) -> std::process::ExitCode
+fn private_guides(&std::path::Path) -> Option<std::path::PathBuf>
 fn report::LoggedCall::directory<'a>(&'a self, &'a std::collections::HashMap<report::SessionKey, std::path::PathBuf>) -> Option<&'a std::path::Path>, in impl report::LoggedCall
 fn report::LoggedCall::edits(&self, &std::collections::HashMap<report::SessionKey, std::path::PathBuf>) -> bool, in impl report::LoggedCall
 fn report::LoggedCall::input_reached_limit(&self) -> bool, in impl report::LoggedCall

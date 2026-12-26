@@ -296,7 +296,13 @@ fn list<U: ForUnits>(asked_for_personal: bool, hand: &Hand<'_>) -> anyhow::Resul
         }
     } else {
         let tree = tree_around(root)?;
-        let Read { guides, faults } = personal::kept_for(&tree)?;
+        let of_the_repo = guides;
+        let Read { guides, mut faults } = personal::kept_for(&tree)?;
+        faults.extend(personal::private_ones_named_as_the_repos(
+            &tree,
+            &guides,
+            &of_the_repo,
+        ));
         if asked_for_personal || !guides.is_empty() || !faults.is_empty() {
             human.push(String::from(
                 "Your own, which only sessions you open on this machine get:",
