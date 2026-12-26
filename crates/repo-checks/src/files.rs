@@ -74,6 +74,11 @@ impl Files {
         self.names.contains(name)
     }
 
+    pub fn holds(&self, path: &str) -> bool {
+        let below = format!("{path}/");
+        self.has(path) || self.names().any(|name| name.starts_with(&below))
+    }
+
     pub fn is_there(&self, name: &str) -> bool {
         self.has(name) || self.top.join(name).exists()
     }

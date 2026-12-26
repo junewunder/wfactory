@@ -1,6 +1,7 @@
 mod arguments;
 mod ci;
 mod commands;
+mod conventions;
 mod covered;
 mod files;
 mod followed;
@@ -16,6 +17,8 @@ mod wrappers;
 use std::path::Path;
 
 use serde::Serialize;
+
+use crate::followed::{Followed, Follower};
 
 pub use crate::ci::{
     Job, NotFollowed, NotFollowedBecause, Reason, Runner, Runs, RunsHere, Step, System, Trigger,
@@ -59,6 +62,7 @@ pub enum SaidBy {
     Name,
     Tools,
     Calls,
+    Convention,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -106,10 +110,17 @@ pub struct NotRead {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NoCommand {
+    pub file: String,
+    pub missing: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Listing {
     pub top: String,
     pub checks: Vec<Check>,
     pub not_checks: Vec<NotACheck>,
+    pub no_command: Vec<NoCommand>,
     pub ci: Vec<Job>,
     pub not_read: Vec<NotRead>,
 }
@@ -122,16 +133,26 @@ pub fn list_as_on(folder: &Path, here: System) -> anyhow::Result<Listing> {
     let tracked = files::Files::of(folder)?;
     let found = sources::read(&tracked);
     let index = judge::Index::of(&found.entries);
-    let (checks, not_checks) = judge::sorted(&index);
+    let stated = judge::sorted(&index);
+    let already_run: Vec<Followed> = stated
+        .listed_as_checks
+        .iter()
+        .flat_map(|check| Follower::new(&index, &tracked).run_by(*check))
+        .collect();
+    let usual = conventions::read(&tracked, &already_run, here);
+    let mut checks = stated.checks;
+    checks.extend(judge::sorted(&judge::Index::of(&usual.entries)).checks);
     let ci = ci::read(&tracked, &index, here);
     let mut not_read = found.not_read;
+    not_read.extend(usual.not_read);
     not_read.extend(ci.not_read);
     not_read.sort();
     not_read.dedup();
     Ok(Listing {
         top: tracked.top().display().to_string(),
         checks,
-        not_checks,
+        not_checks: stated.not_checks,
+        no_command: usual.no_command,
         ci: ci.jobs,
         not_read,
     })

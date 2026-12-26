@@ -34,23 +34,23 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
         Some(Value::Table(tools)) => tools,
         Some(_) => return Err(String::from("its tool is not a table")),
     };
-    let run_by = LOCK_FILES
-        .iter()
-        .find(|(lock, _)| place.has_upward(lock))
-        .map_or("", |(_, run)| run);
+    let run_by = run_by(place);
     let declared = TOOLS
         .iter()
         .filter(|(section, _)| has_section(tools, section))
-        .map(|(_, command)| Declared {
-            command: format!("{run_by}{command}"),
-            runs: vec![(*command).to_owned()],
-            ..Declared::default()
-        })
+        .map(|(_, command)| Declared::usual((*command).to_owned(), run_by))
         .collect();
     Ok(Contents {
         declared,
         ..Contents::default()
     })
+}
+
+pub fn run_by(place: &Place<'_>) -> &'static str {
+    LOCK_FILES
+        .iter()
+        .find(|(lock, _)| place.has_upward(lock))
+        .map_or("", |(_, run)| run)
 }
 
 fn has_section(tools: &Table, section: &[&str]) -> bool {

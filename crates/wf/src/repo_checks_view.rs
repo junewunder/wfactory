@@ -1,10 +1,14 @@
-use repo_checks::{Called, Evidence, Job, Listing, Script, Step, Trigger, What};
+use repo_checks::{Called, Evidence, Job, Listing, SaidBy, Script, Step, Trigger, What};
 
 use crate::commands::table;
 use crate::output::Render;
 
 fn from(evidence: &Evidence) -> String {
-    format!("{}: {}", evidence.by, evidence.words.join(", "))
+    let said = format!("{}: {}", evidence.by, evidence.words.join(", "));
+    match evidence.by {
+        SaidBy::Convention => format!("{said}, written in no script or recipe"),
+        SaidBy::Name | SaidBy::Tools | SaidBy::Calls => said,
+    }
 }
 
 fn calls(called: &[Called], from: &str) -> String {
@@ -150,6 +154,14 @@ impl Render for Listing {
                 .iter()
                 .map(|not| row(&not.script, not.does.to_string(), from(&not.from)));
             parts.push(format!("Not checks:\n{}", headed("DOES", rows)));
+        }
+        if !self.no_command.is_empty() {
+            let lines: Vec<String> = self
+                .no_command
+                .iter()
+                .map(|no| format!("{}: {}", no.file, no.missing))
+                .collect();
+            parts.push(format!("No command known:\n{}", lines.join("\n")));
         }
         parts.extend(self.ci.iter().map(job));
         if !self.not_read.is_empty() {
