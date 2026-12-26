@@ -238,6 +238,7 @@ fn only_a_name_friction_list_could_give_is_taken() {
         "command:1a2b3c4d",
         "inline-script:00000000",
         "detour:assignment-reread",
+        "detour:state-lookup",
         "detour:jobs-directory-search",
         "detour:offered-command-in-shell",
     ] {

@@ -45,6 +45,7 @@ mod spent;
 mod spent_command;
 mod spent_jobs;
 mod spent_trend;
+mod state_lookups;
 mod subcommands;
 mod telling;
 mod unit_work;
@@ -109,4 +110,5 @@ pub use crate::spent_trend::{
     Both, CheckOfAChange, CheckRuns, CheckTrend, FullCheck, LastHour, MIN_WHOLE_RUNS, PeriodTrend,
     RunsPerChange, Trend, trend,
 };
+pub use crate::state_lookups::{NeverEdited, OnSubject, STATE_LOOKUP, StateLookups, Subject};
 pub use crate::unit_work::{Checkout, NamedUnit, Unread, is_in_flight};

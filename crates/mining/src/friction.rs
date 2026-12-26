@@ -21,6 +21,7 @@ use crate::offered_commands::{self, OfferedCommandUse};
 use crate::opened::{ByGroup, Groups, InGroup, Picked};
 use crate::owners::OwnerSessions;
 use crate::sleep_poll;
+use crate::state_lookups::{STATE_LOOKUP, StateLookups};
 
 pub const MAX_EXAMPLES: usize = 5;
 const EXAMPLE_CHARS: usize = lane::BASH_COMMAND_CHARS;
@@ -143,6 +144,8 @@ pub struct Friction {
     pub loops_by_session: Vec<InSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detour: Option<Detour>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_lookups: Option<StateLookups>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worked_next: Option<WorkedNext>,
     pub examples: Vec<Example>,
@@ -310,6 +313,9 @@ impl Friction {
             } else {
                 Vec::new()
             },
+            state_lookups: (kind == Kind::Detour && shape == STATE_LOOKUP).then(|| {
+                StateLookups::of(calls, behind, |session| !not_judged.contains_key(&session))
+            }),
             title: title_of(kind, shape),
             kind,
             sessions: sessions.len(),
@@ -356,6 +362,7 @@ impl Friction {
             lines.extend(self.loops_by_session.iter().map(InSession::human));
         }
         lines.extend(self.detour.as_ref().map(Detour::human));
+        lines.extend(self.state_lookups.as_ref().map(StateLookups::human));
         lines.extend(
             self.worked_next
                 .as_ref()
@@ -426,6 +433,10 @@ impl FrictionList {
                 judged.extend(self.friction.iter().filter_map(|friction| {
                     let detour = friction.detour?;
                     Some(format!("{}, {}", friction.name, detour.human()))
+                }));
+                judged.extend(self.friction.iter().filter_map(|friction| {
+                    let looked = friction.state_lookups.as_ref()?;
+                    Some(format!("{}, {}", friction.name, looked.human()))
                 }));
                 judged.extend(self.friction.iter().filter_map(|friction| {
                     let next = friction.worked_next.as_ref()?;

@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use mining::{
-    AssignmentFiles, Friction, FrictionList, Kind, MAX_EXAMPLES, NotJudged, Reason, StateLog,
-    UnjudgedSession, friction,
+    AssignmentFiles, Friction, FrictionList, Kind, MAX_EXAMPLES, NeverEdited, NotJudged, Reason,
+    StateLog, StateLookups, Subject, UnjudgedSession, friction,
 };
 use serde_json::{Value, json};
 
@@ -1254,6 +1254,105 @@ fn an_input_cut_after_the_first_edit_leaves_the_detour_judged() {
         vec![read_inputs(), read_inputs(), edit()],
     ]);
     assert_eq!(reread(&found).unwrap().coverage.sessions_judged, 2);
+}
+
+fn state_lookup(list: &FrictionList) -> Option<&Friction> {
+    list.named("detour:state-lookup")
+}
+
+fn on_each_subject(looked: &StateLookups) -> Vec<(Subject, [usize; 3])> {
+    looked
+        .by_subject
+        .iter()
+        .map(|on| (on.subject, [on.lookups, on.calls, on.sessions]))
+        .collect()
+}
+
+#[test]
+fn one_shell_line_with_three_lookups_before_the_first_edit_is_one_call_on_one_subject() {
+    let line = "git fetch -q && git log --oneline -5 && git status";
+    let found = with_an_issue(vec![vec![bash(line), bash("ls"), edit(), bash(line)]]);
+    let detour = state_lookup(&found).unwrap();
+    assert_eq!(
+        (detour.kind, detour.sessions, detour.calls),
+        (Kind::Detour, 1, 1),
+        "Count nothing after the first edit"
+    );
+    let looked = detour.state_lookups.as_ref().unwrap();
+    assert_eq!(
+        on_each_subject(looked),
+        [
+            (Subject::BranchAndRemote, [3, 1, 1]),
+            (Subject::WorkTrees, [0, 0, 0]),
+            (Subject::Tracker, [0, 0, 0]),
+            (Subject::Machine, [0, 0, 0]),
+        ]
+    );
+    for human in [detour.human(), found.human()] {
+        for said in [
+            "what the branch and its remote hold: 3 lookups in 1 call of 1 session",
+            "median in a session that took it: 1 calls, 50% of its calls before the first edit",
+        ] {
+            assert!(human.contains(said), "{human}");
+        }
+    }
+}
+
+#[test]
+fn a_session_that_only_looks_after_its_first_edit_or_reads_code_has_no_state_lookup() {
+    let found = with_an_issue(vec![
+        vec![
+            edit(),
+            bash("git fetch; git log; git status"),
+            bash("free -g"),
+        ],
+        vec![
+            bash("git log -S name -- file"),
+            bash("git show HEAD~1:src/a.rs"),
+            github_read("job", 9),
+            edit(),
+        ],
+    ]);
+    assert_eq!(state_lookup(&found), None);
+}
+
+#[test]
+fn the_lookups_divide_over_the_four_subjects_and_sessions_that_never_edited_are_told() {
+    let found = with_an_issue(vec![
+        vec![
+            bash("git status; free -g; df -h"),
+            github_read("issue", OWN_ISSUE),
+            edit(),
+        ],
+        vec![
+            bash("git worktree list"),
+            bash("gh pr list"),
+            github_read("pr", 7),
+            served(lane::SUBMIT_TOOL, json!({"outcome": "cant"})),
+        ],
+        vec![bash("ls")],
+    ]);
+    let detour = state_lookup(&found).unwrap();
+    assert_eq!((detour.sessions, detour.calls), (2, 5));
+    let looked = detour.state_lookups.as_ref().unwrap();
+    assert_eq!(
+        on_each_subject(looked),
+        [
+            (Subject::BranchAndRemote, [1, 1, 1]),
+            (Subject::WorkTrees, [1, 1, 1]),
+            (Subject::Tracker, [3, 3, 2]),
+            (Subject::Machine, [2, 1, 1]),
+        ]
+    );
+    assert_eq!(
+        looked.never_edited,
+        NeverEdited {
+            sessions_judged: 2,
+            sessions: 1
+        }
+    );
+    let said = "judged sessions that never edited, counted by every call they made: 2, 1 of them with a lookup";
+    assert!(detour.human().contains(said), "{}", detour.human());
 }
 
 const PULL_REQUEST: Offer = ("pull_request", "cargo test -p lane --test pull_request");

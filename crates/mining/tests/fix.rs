@@ -437,6 +437,7 @@ fn a_detour_of_a_lane_is_drafted_from_what_the_lane_was_offered_and_where_jobs_w
             let calls: Vec<Value> = [
                 &bash("just gate"),
                 &bash(&search),
+                &bash("git fetch && git status"),
                 &read_inputs,
                 &read_inputs,
                 &made(
@@ -470,7 +471,11 @@ fn a_detour_of_a_lane_is_drafted_from_what_the_lane_was_offered_and_where_jobs_w
     let fix = |name: &str| Fix::of_calls(&calls, &name.parse().unwrap(), 3).unwrap();
     let offered = fix("detour:offered-command-in-shell");
     assert_eq!(guide_in(&offered).called_for_by("commands"), ["just gate"]);
-    for lookup in ["detour:jobs-directory-search", "detour:assignment-reread"] {
+    for lookup in [
+        "detour:jobs-directory-search",
+        "detour:assignment-reread",
+        "detour:state-lookup",
+    ] {
         assert_eq!(fix(lookup).remedy(), Remedy::Tool, "{lookup}");
     }
     let requested = |title| fix_of(&calls, Kind::Request, Some(title));

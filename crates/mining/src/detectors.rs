@@ -10,6 +10,7 @@ use crate::jobs_directory;
 use crate::offered_commands;
 use crate::script_work::work_of;
 use crate::sleep_poll;
+use crate::state_lookups::{self, STATE_LOOKUP};
 
 #[derive(Debug)]
 pub struct Detector {
@@ -95,6 +96,19 @@ pub const DETECTORS: &[Detector] = &[
             calls: rereads,
         },
         sessions_do: "fetch their assignment again before their first edit",
+    },
+    Detector {
+        kind: Kind::Detour,
+        detours: &[STATE_LOOKUP],
+        reads_events: the_calls_of,
+        reads_tool: state_lookups::reads_tool,
+        reads_offer: false,
+        reads_results: false,
+        finds: Finds::BeforeFirstEdit {
+            detour: STATE_LOOKUP,
+            calls: state_lookups::calls_that_look,
+        },
+        sessions_do: "look up the state of the repository, the tracker or the machine before their first edit",
     },
     Detector {
         kind: Kind::Detour,

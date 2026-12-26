@@ -218,6 +218,13 @@ impl Calls {
             .collect()
     }
 
+    pub(crate) fn never_edits(&self, session: &SessionCalls) -> bool {
+        !session
+            .calls
+            .iter()
+            .any(|call| !call.submits && call.logged.edits(&self.workspaces))
+    }
+
     pub fn directory<'a>(&'a self, call: &'a Call) -> Option<&'a Path> {
         let of_the_run = self
             .workspaces
