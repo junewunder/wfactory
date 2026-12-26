@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
+use rustix::process::{Pid, Signal, kill_process_group};
 use wait_timeout::ChildExt;
 
 use crate::logged::logged_call;
@@ -136,6 +138,78 @@ pub fn run_given_only(
     let mut command = Command::new(program);
     command.args(args).current_dir(dir).env_clear().envs(env);
     ran_within(command, || without_the_jobs_command(program, args), limit)
+}
+
+const A_GROUP_OF_ITS_OWN: i32 = 0;
+const END_OF_THE_OUTPUT_BYTES: u64 = 64 * 1024;
+
+pub struct RanInAGroup {
+    pub code: Option<i32>,
+    pub output_tail: String,
+}
+
+pub fn run_in_a_group(
+    env: &BTreeMap<String, String>,
+    dir: &Path,
+    command: &[String],
+    limit: Duration,
+) -> Result<RanInAGroup, RunError> {
+    let Some((program, args)) = command.split_first() else {
+        return Err(RunError::Failed(String::from("there is no command to run")));
+    };
+    let failed = |what: &str, error: std::io::Error| {
+        RunError::Failed(format!("cannot {what} {program}: {error}"))
+    };
+    let mut output = tempfile::tempfile().map_err(|error| failed("keep the output of", error))?;
+    let shared = || {
+        output
+            .try_clone()
+            .map_err(|error| failed("keep the output of", error))
+    };
+    let mut child = Command::new(crate::program_in_dir(&OsString::from(program), dir))
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(shared()?)
+        .stderr(shared()?)
+        .process_group(A_GROUP_OF_ITS_OWN)
+        .spawn()
+        .map_err(|error| failed("run", error))?;
+    let group = Pid::from_child(&child);
+    let waited = child.wait_timeout(limit);
+    let _ = kill_process_group(group, Signal::KILL);
+    let status = match waited {
+        Ok(Some(status)) => status,
+        Ok(None) => {
+            let _ = child.wait();
+            return Err(RunError::NoAnswer(format!(
+                "{program} gave no answer within {limit:?}"
+            )));
+        }
+        Err(error) => {
+            let _ = child.wait();
+            return Err(failed("wait for", error));
+        }
+    };
+    let mut tail = Vec::new();
+    output
+        .metadata()
+        .and_then(|file| {
+            let from = file.len().saturating_sub(END_OF_THE_OUTPUT_BYTES);
+            output.seek(SeekFrom::Start(from))
+        })
+        .and_then(|_| {
+            (&mut output)
+                .take(END_OF_THE_OUTPUT_BYTES)
+                .read_to_end(&mut tail)
+        })
+        .map_err(|error| failed("read the output of", error))?;
+    Ok(RanInAGroup {
+        code: status.code(),
+        output_tail: String::from_utf8_lossy(&tail).into_owned(),
+    })
 }
 
 fn run_within(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, RunError> {

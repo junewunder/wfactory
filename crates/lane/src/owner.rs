@@ -141,6 +141,7 @@ pub struct OwnerScope {
     pub may_run: Vec<OwnerCheck>,
     pub deciding_files: Option<DecidingFiles>,
     pub by_eye: Vec<CheckByEye>,
+    pub starts_jobs_here: bool,
 }
 
 struct Reached {
@@ -178,6 +179,7 @@ impl OwnerScope {
             may_run: Vec::new(),
             deciding_files: None,
             by_eye: Vec::new(),
+            starts_jobs_here: true,
         }
     }
 

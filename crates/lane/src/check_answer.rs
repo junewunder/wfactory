@@ -135,6 +135,7 @@ mod tests {
     use crate::check_wait::SharedRun;
     use crate::finished_check::{FinishedCheck, Reuse};
     use crate::owner_check::{EarlierRun, OwnerCheckRun};
+    use crate::ready_first::{NotReady, WhatToDo};
     use crate::session_build::WrittenBy;
     use crate::tests_ran::TestsRan;
     use crate::tools::CheckRun;
@@ -345,6 +346,14 @@ mod tests {
                 target: target(),
                 no_room: no_room(),
             },
+            OwnerCheckRun::NotReady {
+                check: check(),
+                target: target(),
+                not_ready: NotReady {
+                    why: String::from("`ready` failed (exit 1) and printed nothing"),
+                    what_to_do: WhatToDo::StartJob(String::from("install")),
+                },
+            },
         ]);
         runs
     }
@@ -356,11 +365,10 @@ mod tests {
         let answers = units
             .iter()
             .map(|run| (run.in_words(), run.verdict(), job_logged_for(run)))
-            .chain(
-                owners
-                    .iter()
-                    .map(|run| (run.in_words(), run.verdict(), Some(JOB.0))),
-            );
+            .chain(owners.iter().map(|run| {
+                let job = run.job().map(|job| job.0);
+                (run.in_words(), run.verdict(), job)
+            }));
         for (words, verdict, job) in answers {
             let read = CheckAnswer::in_words(&words);
             assert!(read.is_some(), "{words}");

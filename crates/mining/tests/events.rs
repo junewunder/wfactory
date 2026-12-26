@@ -54,6 +54,8 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "check.not_compared_with_before",
     "check.other_trees_unread",
     "check.packages_unread",
+    "check.readiness_asked",
+    "check.readiness_cut_off",
     "check.run_joined",
     "check.run_left_to_others",
     "check.tried_by_owner_session",

@@ -116,8 +116,31 @@ pub struct CheckShown {
     pub run_by: Printable,
     pub covers: Option<Vec<Printable>>,
     pub for_each_package: bool,
+    pub only_when_ready: Option<ReadinessShown>,
     pub target: Option<Printable>,
     pub new_tests_target: Option<Printable>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReadinessShown {
+    pub command: Printable,
+    pub time_limit: Time,
+    pub job: Option<Printable>,
+    pub what_to_do: Option<Printable>,
+}
+
+impl ReadinessShown {
+    fn human(&self) -> String {
+        let remedy = match (&self.job, &self.what_to_do) {
+            (Some(job), _) => format!("the job {job}"),
+            (None, Some(words)) => words.to_string(),
+            (None, None) => String::new(),
+        };
+        format!(
+            "; only when `{}` succeeds, limit {}, or else: {remedy}",
+            self.command, self.time_limit
+        )
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -437,8 +460,13 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 limit.unwrap_or_default(),
                 check.run_by.to_string(),
                 format!(
-                    "{}{each}{}{}{}",
+                    "{}{each}{}{}{}{}",
                     judged_by,
+                    check
+                        .only_when_ready
+                        .as_ref()
+                        .map(ReadinessShown::human)
+                        .unwrap_or_default(),
                     covers.unwrap_or_default(),
                     may_take.unwrap_or_default(),
                     target.unwrap_or_default()

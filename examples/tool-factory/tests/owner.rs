@@ -1784,6 +1784,51 @@ fn a_check_with_no_verdict_or_no_such_name_exits_2_and_says_why() {
 }
 
 #[test]
+fn a_check_that_needs_an_install_names_the_job_and_runs_on_the_same_files_once_it_is_done() {
+    let checkout = Checkout::new();
+    std::fs::write(checkout.root.join("packages.lock"), "one 1.0\n").unwrap();
+    std::fs::write(checkout.root.join(".git/info/exclude"), "installed/\n").unwrap();
+    let command = |args: &[&str]| {
+        let mut command = checkout.command(args);
+        command.env("TOOL_FACTORY_NEEDS_INSTALLING", "1");
+        command
+    };
+    let by_name = || answered(&command(&["run-check", "types"]).output().unwrap());
+    let (code, said) = by_name();
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said.contains("gave no verdict and did not run")
+            && said.contains("its last line is: packages.lock is not what is installed")
+            && said.contains("run `sh -c 'mkdir -p installed && cp packages.lock installed/'` in"),
+        "{said}"
+    );
+    assert!(checkout.jobs().is_empty(), "{:?}", checkout.jobs());
+
+    let mut mcp = mcp_from(command(&["mcp"]), &checkout.root, None);
+    let (refused, told) = mcp.call("run_check", json!({"check": "types"}));
+    assert!(
+        !refused && told.contains("start the job install with start_job"),
+        "{told}"
+    );
+    assert!(checkout.jobs().is_empty(), "{:?}", checkout.jobs());
+    let (_, started) = mcp.call("start_job", json!({"name": "install"}));
+    assert!(
+        started.contains("started the job install as job 1"),
+        "{started}"
+    );
+    let (_, ended) = mcp.call("job", json!({"id": 1}));
+    assert!(ended.contains("succeeded"), "{ended}");
+    let (_, told) = mcp.call("run_check", json!({"check": "types"}));
+    assert!(told.contains("the check types passed."), "{told}");
+    assert_eq!(checkout.jobs().len(), 2);
+
+    std::fs::write(checkout.root.join("notes.txt"), "only this\n").unwrap();
+    let (code, said) = by_name();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("the check types failed: exit 1."), "{said}");
+}
+
+#[test]
 fn a_signal_to_a_check_run_by_name_stops_the_check() {
     let checkout = Checkout::new();
     let notes = checkout.root.join("notes.txt");

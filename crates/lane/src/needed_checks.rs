@@ -4,6 +4,7 @@ use std::path::Path;
 use jiff::Timestamp;
 use jobs::JobId;
 use os::Os;
+use packages::Package;
 use serde::Serialize;
 use store::Store;
 
@@ -12,12 +13,13 @@ use crate::check::{Globs, RunCheck};
 use crate::check_by_eye::NeededByEye;
 use crate::each_package::{
     CalledFor, Calls, EachPackage, ForPackages, PackagesUnread, calls_of, name_with_a_place,
-    package_asked_for, started_as,
+    on_package, package_asked_for, readiness_on, started_as,
 };
 use crate::files_here::{files_as_they_stand, git_tree_of};
 use crate::git::Git;
 use crate::owner::OwnerScope;
 use crate::owner_check::{CheckTarget, EarlierRun, OwnerChecks, files_of, on_record};
+use crate::ready_first::Readiness;
 use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
 
 pub const PATHS_NAMED_PER_CHECK: usize = 10;
@@ -28,6 +30,7 @@ pub struct OwnerCheck {
     covers: Option<Globs>,
     target: Option<CheckTarget>,
     packages: Option<ForPackages>,
+    readiness: Option<Readiness>,
 }
 
 impl From<RunCheck> for OwnerCheck {
@@ -37,6 +40,7 @@ impl From<RunCheck> for OwnerCheck {
             covers: None,
             target: None,
             packages: None,
+            readiness: None,
         }
     }
 }
@@ -63,6 +67,17 @@ impl OwnerCheck {
             target: Some(target),
             ..self
         }
+    }
+
+    pub fn only_when_ready(self, readiness: Readiness) -> Result<OwnerCheck, Error> {
+        Ok(OwnerCheck {
+            readiness: Some(readiness.that_can_be_asked(&self.run.name)?),
+            ..self
+        })
+    }
+
+    pub fn readiness(&self) -> Option<&Readiness> {
+        self.readiness.as_ref()
     }
 
     pub fn for_each_package(self, each: EachPackage) -> Result<OwnerCheck, Error> {
@@ -94,10 +109,14 @@ impl OwnerCheck {
         self.packages.as_ref()
     }
 
-    pub(crate) fn on_one_package(&self, run: RunCheck) -> OwnerCheck {
+    pub(crate) fn on_one_package(&self, package: &Package) -> OwnerCheck {
         OwnerCheck {
-            run,
+            run: on_package(&self.run, package),
             packages: None,
+            readiness: self
+                .readiness
+                .as_ref()
+                .map(|readiness| readiness_on(readiness, package)),
             ..self.clone()
         }
     }
@@ -193,7 +212,7 @@ pub struct NeededCheck {
     #[serde(skip)]
     pub(crate) offered: usize,
     #[serde(skip)]
-    pub(crate) run: RunCheck,
+    pub(crate) asks_for: OwnerCheck,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
     pub covers: Option<Vec<String>>,
@@ -220,9 +239,9 @@ impl NeededCheck {
 impl CalledFor {
     fn needed(self, on_these_files: OnTheseFiles) -> NeededCheck {
         NeededCheck {
-            check: self.check.name.clone(),
+            check: self.check.run.name.clone(),
             offered: self.offered,
-            run: self.check,
+            asks_for: self.check,
             package: self.package,
             covers: self.covers,
             called_for_by: self.by,
@@ -318,7 +337,8 @@ impl StagedFiles {
         self.call_for
             .iter()
             .map(|called| {
-                let on_these_files = on_record(store, &called.check, OnFiles::Commit(&self.tree))?;
+                let on_these_files =
+                    on_record(store, &called.check.run, OnFiles::Commit(&self.tree))?;
                 Ok(called.clone().needed(on_these_files))
             })
             .collect()
@@ -412,7 +432,7 @@ impl OwnerScope {
                 (store, os),
                 now,
                 self.offer_of_check(called.offered),
-                &called.check,
+                &called.check.run,
                 known,
             )?;
             let on_these_files = match so_far.to_hear() {
@@ -420,7 +440,7 @@ impl OwnerScope {
                     job,
                     started_on: files_of(store, job, &change.files)?,
                 },
-                None => known.verdict_on(store, &called.check, &change.files)?,
+                None => known.verdict_on(store, &called.check.run, &change.files)?,
             };
             checks.push(called.needed(on_these_files));
         }

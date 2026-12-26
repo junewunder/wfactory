@@ -543,6 +543,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "run_by": "an owner's session",
             "covers": null,
             "for_each_package": false,
+            "only_when_ready": null,
             "target": null,
             "new_tests_target": null,
         }])
@@ -602,6 +603,41 @@ fn the_paths_a_check_covers_are_shown_with_it() {
     let human = human_of(&factory);
     let line = "run-folded; covers maps/**, *.fold\n";
     assert!(human.contains(line), "{human}");
+}
+
+#[test]
+fn what_tells_that_a_check_can_run_is_shown_with_what_to_do_when_it_cannot() {
+    for (remedy, job, what_to_do, said) in [
+        (
+            lane::Remedy::job("press"),
+            json!("press"),
+            Value::Null,
+            "the job press",
+        ),
+        (
+            lane::Remedy::words("Dry the paper."),
+            Value::Null,
+            json!("Dry the paper."),
+            "Dry the paper.",
+        ),
+    ] {
+        let folded = lane::OwnerCheck::from(check("folded"))
+            .only_when_ready(lane::Readiness::told_by(["is-dry"], remedy))
+            .unwrap();
+        let factory = Factory::new("f").owner_check(folded);
+        assert_eq!(
+            json_of(&factory)["checks"][0]["only_when_ready"],
+            json!({
+                "command": "is-dry",
+                "time_limit": "10s",
+                "job": job,
+                "what_to_do": what_to_do,
+            })
+        );
+        let line = format!("run-folded; only when `is-dry` succeeds, limit 10s, or else: {said}\n");
+        let human = human_of(&factory);
+        assert!(human.contains(&line), "{human}");
+    }
 }
 
 #[test]

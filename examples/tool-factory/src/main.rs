@@ -1,5 +1,6 @@
 mod crashing_tool;
 mod fresh_reviewer;
+mod needs_installing;
 mod opened_tool;
 mod wrapped_tool;
 
@@ -132,6 +133,7 @@ fn main() -> ExitCode {
         Some(_) => factory.tells_a_session_what_it_still_holds(),
         None => factory,
     };
+    let factory = needs_installing::register(factory);
     let factory = match std::env::var_os(PULLS_ENV) {
         Some(_) => pulls::register(factory),
         None => factory,

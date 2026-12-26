@@ -18,7 +18,7 @@ pub(super) fn lines(about: &mut AskedAbout<'_>) -> Result<Vec<VerifiedLine>, Err
     let mut behind: Option<BTreeSet<String>> = None;
     let mut lines = Vec::new();
     for needed in &needed.checks {
-        let check = &needed.run;
+        let check = &needed.asks_for.run;
         let not_checked = |reason| {
             VerifiedLine::NotChecked(NotCheckedLine {
                 what: check.name.clone(),
