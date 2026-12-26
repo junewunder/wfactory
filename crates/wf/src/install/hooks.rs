@@ -311,11 +311,25 @@ impl HookFile {
 
     fn put_directly(&self, listed: &mut Vec<Value>, hook: &Value) -> Written {
         let own = listed.iter().filter(|held| self.is_own(held)).count();
-        if own == 1 && listed.contains(hook) {
+        self.put_once(listed, hook.clone(), own)
+    }
+
+    fn put_in_groups(&self, groups: &mut Vec<Value>, hook: &Value) -> Written {
+        let own = groups
+            .iter()
+            .filter_map(|group| group["hooks"].as_array())
+            .flatten()
+            .filter(|hook| self.is_own(hook))
+            .count();
+        self.put_once(groups, json!({ "hooks": [hook] }), own)
+    }
+
+    fn put_once(&self, listed: &mut Vec<Value>, entry: Value, own: usize) -> Written {
+        if own == 1 && listed.contains(&entry) {
             return Written::Unchanged;
         }
-        listed.retain(|held| !self.is_own(held));
-        listed.push(hook.clone());
+        self.take_own_out(listed);
+        listed.push(entry);
         if own == 0 {
             Written::Added
         } else {
@@ -323,31 +337,51 @@ impl HookFile {
         }
     }
 
-    fn put_in_groups(&self, groups: &mut Vec<Value>, hook: &Value) -> Written {
-        let group = json!({ "hooks": [hook] });
-        let own = groups
-            .iter()
-            .filter_map(|group| group["hooks"].as_array())
-            .flatten()
-            .filter(|hook| self.is_own(hook))
-            .count();
-        if own == 1 && groups.contains(&group) {
-            return Written::Unchanged;
-        }
-        groups.retain_mut(|group| {
-            let Some(hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
-                return true;
-            };
-            let before = hooks.len();
-            hooks.retain(|hook| !self.is_own(hook));
-            hooks.len() == before || !hooks.is_empty()
+    fn take_own_out(&self, listed: &mut Vec<Value>) {
+        listed.retain_mut(|held| match self.listed {
+            Listed::Directly { .. } => !self.is_own(held),
+            Listed::InGroups => {
+                let Some(hooks) = held.get_mut("hooks").and_then(Value::as_array_mut) else {
+                    return true;
+                };
+                let before = hooks.len();
+                hooks.retain(|hook| !self.is_own(hook));
+                hooks.len() == before || !hooks.is_empty()
+            }
         });
-        groups.push(group);
-        if own == 0 {
-            Written::Added
-        } else {
-            Written::Updated
+    }
+
+    pub(super) fn without_these(&self, text: &str) -> Result<String, Unfit> {
+        let form = Form::JsonWithComments;
+        let Some(Value::Object(events)) = form.value_at(text, &["hooks"])? else {
+            return Ok(text.to_owned());
+        };
+        let mut left = text.to_owned();
+        for (event, held) in &events {
+            let Value::Array(held) = held else {
+                continue;
+            };
+            let mut others = held.clone();
+            self.take_own_out(&mut others);
+            let at = ["hooks", event.as_str()];
+            if others.is_empty() && !held.is_empty() {
+                left = form.without(&left, &at)?;
+            } else if others != *held {
+                left = form.with(&left, &at, &Value::Array(others))?;
+            }
         }
+        if left == text {
+            return Ok(left);
+        }
+        if form.value_at(&left, &["hooks"])? == Some(json!({})) {
+            left = form.without(&left, &["hooks"])?;
+        }
+        if let Listed::Directly { version } = self.listed
+            && form.value(&left)? == json!({ "version": version })
+        {
+            left = form.without(&left, &["version"])?;
+        }
+        Ok(left)
     }
 }
 
@@ -358,5 +392,50 @@ fn all_told(done: &[Written]) -> Written {
         Written::Added
     } else {
         Written::Updated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::json_in_place::Form;
+    use crate::install::Install;
+
+    #[test]
+    fn hooks_taken_out_leave_those_of_another_tool_and_nothing_where_there_were_none() {
+        let install = Install::new("toy", "harness/Cargo.toml", "toy").unwrap();
+        let others =
+            json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other stop"}]}]}});
+        for hooks in [
+            install.claude_hooks(),
+            install.codex_hooks(),
+            install.gemini_hooks(),
+            install.cursor_hooks(),
+        ] {
+            let (alone, _) = hooks.with_these("").unwrap();
+            assert_eq!(hooks.without_these(&alone).unwrap().trim(), "{}");
+            let beside = serde_json::to_string_pretty(&others).unwrap();
+            let (both, _) = hooks.with_these(&beside).unwrap();
+            let left = hooks.without_these(&both).unwrap();
+            let mut left = Form::Json.value(&left).unwrap();
+            if let Some(file) = left.as_object_mut() {
+                file.shift_remove("version");
+            }
+            assert_eq!(left, others, "{}", hooks.path);
+        }
+    }
+
+    #[test]
+    fn a_hook_a_person_put_into_the_group_of_wfs_stays_in_it() {
+        let install = Install::new("toy", "harness/Cargo.toml", "toy").unwrap();
+        let hooks = install.claude_hooks();
+        let mine = json!({"type": "command", "command": "mine"});
+        let shared = json!({"hooks": {"Stop": [{"hooks": [install.claude_hook(), mine]}]}});
+        let left = hooks.without_these(&shared.to_string()).unwrap();
+        assert_eq!(
+            Form::Json.value(&left).unwrap(),
+            json!({"hooks": {"Stop": [{"hooks": [mine]}]}})
+        );
     }
 }

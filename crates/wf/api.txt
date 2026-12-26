@@ -3370,6 +3370,7 @@ fn os::Os::observe(&self, &os::name::JobName) -> os::Observed
 fn os::Os::path_for_a_job(&self, &std::collections::BTreeMap<String, String>) -> os::surroundings::JobPath
 fn os::Os::picked_now(&self) -> Option<&dyn os::Os>
 fn os::Os::promised(&self) -> Result<Vec<os::promised::Promised>, os::Unreachable>
+fn os::Os::remove_service(&self, &os::name::JobName) -> Result<(), os::service::InstallError>
 fn os::Os::remove_timer(&self, &os::name::JobName) -> Result<(), os::service::InstallError>
 fn os::Os::reserved(&self) -> Result<Vec<os::reservation::Reserved>, os::Unreachable>
 fn os::Os::runner_name(&self) -> &'static str

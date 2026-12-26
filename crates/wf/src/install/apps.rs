@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::asks::Asks;
 use super::codex_entry::is_in_or_linked_from;
 use super::hooks::HookFile;
 use super::json_in_place::{Form, Unfit};
 use super::mcp_entry::refused;
+use super::taken_out::TakesOut;
 use super::{App, HooksInstalled, Install, MCP_SERVER, Planned, Written};
 use cursor::Cursor;
 use gemini::GeminiCli;
@@ -192,6 +193,58 @@ impl Install {
             executable: false,
         })
     }
+}
+
+impl Install {
+    pub(super) fn files_of_apps<'a>(&'a self, top: &'a Path) -> Vec<(PathBuf, TakesOut<'a>)> {
+        let mut files: Vec<(PathBuf, TakesOut<'a>)> = Vec::new();
+        for app in APPS {
+            files.push((
+                PathBuf::from(app.settings(top)),
+                Box::new(move |text| Ok(self.without_its_server(app, top, text)?)),
+            ));
+            if let Some(hooks) = app.hooks(self) {
+                files.push((
+                    PathBuf::from(hooks.path),
+                    Box::new(move |text| Ok(hooks.without_these(text)?)),
+                ));
+            }
+        }
+        files
+    }
+
+    fn without_its_server(
+        &self,
+        app: &dyn AgentApp,
+        top: &Path,
+        text: &str,
+    ) -> Result<String, Unfit> {
+        let form = Form::JsonWithComments;
+        let mut left = text.to_owned();
+        for Shape { servers, .. } in app.shapes(self, &form.value(text)?) {
+            let at = [servers, &[MCP_SERVER]].concat();
+            if let Some(held) = form.value_at(&left, &at)?
+                && self.wrote(top, &app.as_in_mcp_json(&held))
+            {
+                left = without_the_server_and_what_it_leaves_empty(form, &left, &at)?;
+            }
+        }
+        Ok(left)
+    }
+}
+
+pub(super) fn without_the_server_and_what_it_leaves_empty(
+    form: Form,
+    text: &str,
+    at: &[&str],
+) -> Result<String, Unfit> {
+    let mut left = form.without(text, at)?;
+    for depth in (1..at.len()).rev() {
+        if form.value_at(&left, &at[..depth])? == Some(json!({})) {
+            left = form.without(&left, &at[..depth])?;
+        }
+    }
+    Ok(left)
 }
 
 fn text_of(path: &Path) -> anyhow::Result<String> {

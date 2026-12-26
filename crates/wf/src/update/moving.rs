@@ -21,7 +21,7 @@ use crate::output::{Output, Render};
 use crate::wf_source::{MANIFEST_NAME, Manifests, PACKAGE, Source, crates_used};
 
 pub(crate) const UPDATES_DIR: &str = "update";
-const BRANCHES: &str = "wf-update/";
+pub(crate) const BRANCHES: &str = "wf-update/";
 const TREE: &str = "tree";
 const TARGET: &str = "target";
 const LOCK_FILE: &str = "Cargo.lock";

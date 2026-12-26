@@ -52,6 +52,7 @@ mod owner_take;
 #[cfg(test)]
 mod page_names;
 mod panics;
+mod removal;
 mod repo_checks_view;
 pub mod report;
 mod restore;
@@ -261,6 +262,11 @@ fn run_command(
     if let Command::WriteLauncher(asked) = command {
         Output::of(global.json).show(&install::write_pinned_launcher(asked)?)?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::Remove(asked) = command {
+        let factory = removal::OfTheFactory::default();
+        let state_dir = global.state_dir.as_deref();
+        return removal::remove(asked, state_dir, factory, now(), Output::of(global.json));
     }
     if let Command::SuperviseJob { folder, detached } = command {
         os::supervise_job(folder, *detached)?;

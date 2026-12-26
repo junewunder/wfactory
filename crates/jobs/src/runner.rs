@@ -234,6 +234,10 @@ impl Os for PickedAtEachUse {
         self.now().disable_service(name)
     }
 
+    fn remove_service(&self, name: &JobName) -> Result<(), InstallError> {
+        self.now().remove_service(name)
+    }
+
     fn set_timer(&self, timed: &TimedCommand) -> Result<(), InstallError> {
         self.now().set_timer(timed)
     }

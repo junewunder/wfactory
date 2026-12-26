@@ -1,12 +1,13 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::Context;
 
 use super::{Built, Factory};
 use crate::commands::{DATABASE_FILE, open_store};
-use crate::install::{App, CODEX_FOLDER};
+use crate::install::{App, BeforeInstall};
 use crate::output::Output;
+use crate::removal::OfTheFactory;
 
 impl Factory {
     pub(super) fn install(&self) -> anyhow::Result<crate::install::Install> {
@@ -22,14 +23,17 @@ impl Factory {
         };
         let mut install = crate::install::Install::new(&self.name, manifest, bin)?;
         install.remote.clone_from(&self.remote);
-        let set = |name: &str| std::env::var_os(name).map(PathBuf::from);
-        install.codex_homes = set("CODEX_HOME")
-            .into_iter()
-            .chain(set("HOME").map(|home| home.join(CODEX_FOLDER)))
-            .filter(|home| home.is_absolute())
-            .collect();
-        install.own_app_folders = crate::install::a_persons_own_folders(&set);
-        Ok(install)
+        Ok(install.beside_this_persons_own_settings())
+    }
+
+    pub(super) fn knows_for_its_removal(&self) -> OfTheFactory {
+        OfTheFactory {
+            install: self.install().ok(),
+            has_guides: self
+                .commands
+                .iter()
+                .any(|own| own.command.get_name() == "guides"),
+        }
     }
 
     pub(super) fn mcp_json_drift(
@@ -55,7 +59,8 @@ impl Factory {
         let install = self.install()?;
         self.owner_text(state_dir, &install.cargo_run(), true, None)
             .refuse_if_cut()?;
-        let mut installed = install.write_entries(&top, apps)?;
+        let mut installed =
+            install.write_entries_and_keep(&top, apps, Some(&BeforeInstall::kept_in(state_dir)))?;
         if !state_dir.join(DATABASE_FILE).try_exists()? {
             open_store(state_dir, now)?;
         }
