@@ -23,8 +23,8 @@ use serde_json::Value;
 use strum::{EnumIter, IntoEnumIterator};
 use uuid::Uuid;
 
-use crate::carry::{open_to_write, texts, without_triggers};
-use crate::schema::{OpenRun, Understands};
+use crate::carry::{texts, without_triggers};
+use crate::schema::{OpenRun, Understands, open_to_write};
 
 pub use crate::carry::{Carry, Found, FoundRun, find, open_again, set_aside, shut, swap_in};
 pub use crate::error::{Error, install_wf, is_a_refused_write};
@@ -446,9 +446,7 @@ impl Store {
             Err(Error::RunOnAnotherBuild { .. }) => {}
             opened => return Ok(opened?.reporting_moves()),
         }
-        let mut conn =
-            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        conn.busy_handler(Some(os::retry_while_busy))?;
+        let conn = open_to_write(path)?;
         keep_statements_prepared(&conn)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.execute_batch(schema::RUNNING_BUILD)?;
