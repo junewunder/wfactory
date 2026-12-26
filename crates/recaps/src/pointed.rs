@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use facts::{Mention, in_a_launched_chat, mentions_in};
 use jiff::Timestamp;
 use lane::{SessionIds, T3_CLAUDE_DRIVER, ThreadSession};
 use machines::opened_session::State;
@@ -20,7 +21,6 @@ use wf::{Factory, Hand};
 
 use crate::command::{Maker, SESSIONS, SHOW};
 use crate::kept::{Told, kept_of};
-use crate::mentions::{Mention, in_a_launched_chat, mentions_in};
 use crate::recap::{Made, Recap, counted, cut_to};
 
 pub const POINTED_AT: &str = "recaps of named sessions";

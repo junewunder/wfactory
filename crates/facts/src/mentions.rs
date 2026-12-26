@@ -71,7 +71,7 @@ fn read(text: &str) -> Vec<Mention> {
     .collect()
 }
 
-fn is_a_uuid(text: &str) -> bool {
+pub(crate) fn is_a_uuid(text: &str) -> bool {
     text.len() == LETTERS_OF_A_UUID
         && text
             .bytes()
@@ -86,7 +86,7 @@ fn is_hex(byte: u8) -> bool {
     matches!(byte, b'0'..=b'9' | b'a'..=b'f')
 }
 
-fn uuids_in(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn uuids_in(text: &str) -> impl Iterator<Item = &str> {
     let bytes = text.as_bytes();
     let ends_a_word = |byte: Option<&u8>| !byte.is_some_and(u8::is_ascii_alphanumeric);
     (0..text.len()).filter_map(move |at| {

@@ -22,7 +22,7 @@ use crate::reading::Reading;
 
 const HEAD: &str = "HEAD";
 const SUBAGENTS_DIR: &str = "subagents";
-const SUBAGENTS_FILE_PREFIX: &str = "agent-";
+pub(crate) const SUBAGENTS_FILE_PREFIX: &str = "agent-";
 
 struct Transcript {
     path: PathBuf,
@@ -344,7 +344,7 @@ fn written_at(path: &Path) -> anyhow::Result<Timestamp> {
         .with_context(|| format!("cannot look at the transcript {}", path.display()))
 }
 
-fn session_that_started(subagent: &Path) -> anyhow::Result<Option<String>> {
+pub(crate) fn session_that_started(subagent: &Path) -> anyhow::Result<Option<String>> {
     let of_its_folder = subagent
         .ancestors()
         .skip_while(|folder| folder.file_name().is_some_and(|name| name != SUBAGENTS_DIR))
