@@ -834,6 +834,7 @@ impl Lexer {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Part {
     pipeline: Pipeline,
     redirects_alone: Vec<Simple>,

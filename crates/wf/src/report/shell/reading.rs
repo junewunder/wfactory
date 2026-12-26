@@ -312,6 +312,24 @@ pub(super) fn walk_with(command: &str, scope: Scope, folder: &Path, sight: Sight
     walked
 }
 
+pub(super) fn read_body(
+    parts: &[Part],
+    scope: Scope,
+    folder: Option<PathBuf>,
+    sight: Sight<'_>,
+) -> (Reading, super::FilesWritten) {
+    let mut walked = Walked::default();
+    Walk::here(sight).steps(
+        parts.iter().map(Step::of),
+        OpenLoops::in_parts(parts),
+        scope,
+        folder,
+        &mut walked,
+    );
+    let written = super::written::in_the_body(&mut walked);
+    (walked.reading(), written)
+}
+
 pub(super) fn ran_in_steps<'a>(
     steps: impl Iterator<Item = Step<'a>>,
     scope: Scope,
@@ -319,7 +337,13 @@ pub(super) fn ran_in_steps<'a>(
     is_there: IsThere,
 ) -> Vec<Found> {
     let mut walked = Walked::default();
-    Walk::here(Sight::with(is_there)).steps(steps, scope, folder, &mut walked);
+    Walk::here(Sight::with(is_there)).steps(
+        steps,
+        OpenLoops::default(),
+        scope,
+        folder,
+        &mut walked,
+    );
     walked
         .found
         .retain(|found| found.ran_in.place == Place::ThisMachine);
@@ -439,7 +463,13 @@ impl<'s> Walk<'s> {
             walked.cannot_read(text, WhyUnread::SomethingIsLeftOpen);
         }
         let before = walked.found.len();
-        let left_in = self.steps(read.parts.iter().map(Step::of), scope, folder, walked);
+        let left_in = self.steps(
+            read.parts.iter().map(Step::of),
+            OpenLoops::in_parts(&read.parts),
+            scope,
+            folder,
+            walked,
+        );
         for deeper in &mut walked.found[before..] {
             deeper.itself_in_step = None;
         }
@@ -449,6 +479,7 @@ impl<'s> Walk<'s> {
     fn steps<'a>(
         &self,
         steps: impl Iterator<Item = Step<'a>>,
+        mut open_loops: OpenLoops<'_>,
         mut scope: Scope,
         mut folder: Option<PathBuf>,
         walked: &mut Walked,
@@ -462,7 +493,6 @@ impl<'s> Walk<'s> {
             folder,
             before_the_command: walked.found.len(),
         };
-        let mut open_loops = OpenLoops::default();
         let mut open: &[usize] = &[];
         let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
         let mut steps_began: Vec<usize> = Vec::new();
@@ -510,7 +540,7 @@ impl<'s> Walk<'s> {
                     begins_a_pipeline,
                     &scope,
                     &self.around,
-                    walked.found.len(),
+                    (nth, walked.found.len()),
                 ));
                 let (found_before, opened_before) = (walked.found.len(), walked.opened.len());
                 last_began = found_before;
@@ -519,7 +549,6 @@ impl<'s> Walk<'s> {
                     .iter_mut()
                     .find(|found| found.itself_in_step == Some(nth));
                 if let Some(itself) = itself {
-                    open_loops.uses_in_body(simple, found_before);
                     let around = (&steps[..nth], (step, at), &steps[nth + 1..]);
                     itself.ran_in.runs_output_of =
                         whose_output_it_runs(&itself.ran_in, simple, around, &scope);

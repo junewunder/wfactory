@@ -266,7 +266,7 @@ fn the_state_directory_is_read_and_never_written() {
 
 #[test]
 fn a_scratch_folder_is_the_agents_to_write_and_the_rest_of_scratch_is_not() {
-    let world = World::new();
+    let world = with_state_ignored();
     for who in [Who::SomeoneOpened, Who::TheLaneOf(1)] {
         for kind in ["new", "shared"] {
             let made = world
@@ -277,6 +277,11 @@ fn a_scratch_folder_is_the_agents_to_write_and_the_rest_of_scratch_is_not() {
             let made = String::from_utf8(made.stdout).unwrap();
             let folder = made.trim_end();
             assert!(std::path::Path::new(folder).is_dir(), "{made}");
+            std::fs::write(format!("{folder}/keep"), "tracked").unwrap();
+            world.git(&["add", "-f", &format!("{folder}/keep")]);
+            std::fs::write(format!("{folder}/notes"), "a").unwrap();
+            world.passes(who, &format!("cd {folder} && git clean -fx"));
+            world.passes(who, &format!("git -C {folder} clean -fdx"));
             world.passes(who, &format!("echo a > {folder}/notes"));
             world.passes(who, &format!("cd {folder} && sqlite3 calls.db 'vacuum'"));
             world.passes(who, &format!("rm -r {folder}/old"));
@@ -321,6 +326,17 @@ fn a_for_loop_can_read_job_output_but_cannot_change_it() {
     let who = Who::SomeoneOpened;
     for command in [
         r#"for f in .wf/jobs/*; do rm "$f"; done"#,
+        r#"for f in .wf/jobs/*; do sed -i s/a/b/ "$f"; done"#,
+        r#"for f in .wf/jobs/*; do : > "$f"; done"#,
+        r#"for f in .wf/jobs/*; do echo x | tee "$f"; done"#,
+        r#"for f in .wf/jobs/*; do touch "$f"; done"#,
+        r#"for f in .wf/jobs/1.out .wf/jobs/2.out; do > "$f"; done"#,
+        r#"for f in .wf/jobs/1.out; do echo x; > "$f"; done"#,
+        r#"for f in .wf/jobs/1.out; do { echo x; } > "$f"; done"#,
+        r#"for d in .wf/jobs; do for f in "$d"/*; do rm "$f"; done; done"#,
+        r#"for d in .wf/jobs; do ls -d "$d"/* | xargs rm; done"#,
+        r#"for f in .wf/jobs/*; do echo "$f" | xargs rm; done"#,
+        r#"for d in .wf/jobs; do f="$d/1.out"; rm "$f"; done"#,
         r#"for file in copy .wf/jobs/1.out; do sed -i s/a/b/ "${file}"; done"#,
         r#"for dir in .wf/jobs; do echo x > "$dir/1.out"; done"#,
     ] {
@@ -328,6 +344,12 @@ fn a_for_loop_can_read_job_output_but_cannot_change_it() {
     }
     for command in [
         r#"for f in .wf/jobs/*; do tail -n 3 "$f"; done"#,
+        r#"for f in .wf/jobs/*; do tail "$f" > copy; done"#,
+        r#"for f in .wf/jobs/*; do < "$f"; done"#,
+        r#"for d in .wf/jobs; do for f in "$d"/*; do tail "$f"; done; done"#,
+        r#"for d in .wf/jobs; do ls -d "$d"/* | xargs tail; done"#,
+        r#"for f in .wf/jobs/*; do echo "$f" | xargs tail; done"#,
+        r#"for d in .wf/jobs; do f="$d/1.out"; tail "$f"; done"#,
         r#"for f in .wf/jobs/*; do cp "$f" copy; done"#,
         r#"for f in .wf/jobs/*; do rm '$f' "$file"; done"#,
         r#"for f in .wf/jobs/*; do cat "$f"; done; for f in copies/*; do rm "$f"; done"#,

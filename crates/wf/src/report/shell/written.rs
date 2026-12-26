@@ -322,7 +322,7 @@ pub struct RanAndWrote {
 }
 
 pub fn everything_ran_with_the_files_it_wrote(command: &str, folder: &Path) -> Vec<RanAndWrote> {
-    let walked = walk_with(
+    let mut walked = walk_with(
         command,
         Scope::that_tells_its_folder(),
         folder,
@@ -332,7 +332,7 @@ pub fn everything_ran_with_the_files_it_wrote(command: &str, folder: &Path) -> V
         },
     );
     let mut all = Vec::new();
-    each_with_what_it_wrote(walked, folder, |found, wrote| {
+    each_with_what_it_wrote(&mut walked, Writes::from(folder), |found, wrote| {
         all.push(RanAndWrote {
             ran: found.map(|found| found.ran_in.clone()),
             shows: found.map_or_else(Vec::new, |found| Writes::from(folder).shown_by(found)),
@@ -350,8 +350,8 @@ fn written_in_order(
 ) -> WrittenAround {
     let mut around = WrittenAround::default();
     let mut now = Now::Before;
-    let walked = walk_telling_its_folder(command, folder, sight);
-    each_with_what_it_wrote(walked, folder, |found, wrote| {
+    let mut walked = walk_telling_its_folder(command, folder, sight);
+    each_with_what_it_wrote(&mut walked, Writes::from(folder), |found, wrote| {
         now = now.then(
             found.is_some_and(|found| is_the_one(&found.ran_in.ran)),
             found.is_some_and(|found| matches!(found.input, Input::FromAPipe)),
@@ -365,18 +365,25 @@ fn written_in_order(
     around
 }
 
+pub(super) fn in_the_body(walked: &mut Walked) -> FilesWritten {
+    let mut written = FilesWritten::default();
+    let here = Writes {
+        names_patterns: true,
+        ..Writes::from(Path::new("/"))
+    };
+    each_with_what_it_wrote(walked, here, |_, wrote| written.add(wrote));
+    written
+}
+
 fn each_with_what_it_wrote(
-    walked: Walked,
-    folder: &Path,
+    walked: &mut Walked,
+    mut here: Writes<'_>,
     mut take: impl FnMut(Option<&Found>, FilesWritten),
 ) {
-    let Walked {
-        found, mut opened, ..
-    } = walked;
+    let Walked { found, opened, .. } = walked;
     opened.sort_by_key(|opened| opened.before_the_command);
     let mut opened = opened.iter().peekable();
-    let mut here = Writes::from(folder);
-    let mut in_a_container = Writes::from(folder);
+    let mut in_a_container = Writes::from(here.base);
     let open = |opened: &Opened, here: &mut Writes<'_>, in_a_container: &mut Writes<'_>| {
         match opened.place {
             Place::ThisMachine => here.opened(opened),
@@ -424,6 +431,7 @@ fn written_so_far(here: &mut Writes<'_>, in_a_container: &mut Writes<'_>) -> Fil
 }
 
 struct Writes<'a> {
+    names_patterns: bool,
     base: &'a Path,
     files: FilesWritten,
     folders_made: BTreeSet<PathBuf>,
@@ -501,6 +509,7 @@ enum Named {
 impl<'a> Writes<'a> {
     fn from(base: &'a Path) -> Writes<'a> {
         Writes {
+            names_patterns: false,
             base,
             files: FilesWritten::default(),
             folders_made: BTreeSet::new(),
@@ -693,7 +702,7 @@ impl<'a> Writes<'a> {
             (at.clone(), word)
         };
         let is_known_only_when_it_runs = the_shell_changes(rest)
-            || rest.contains(['*', '?'])
+            || (!self.names_patterns && rest.contains(['*', '?']))
             || rest.contains(FILLED_IN_LATER)
             || rest.starts_with('~');
         if is_known_only_when_it_runs {
