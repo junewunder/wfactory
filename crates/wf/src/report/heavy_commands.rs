@@ -62,6 +62,13 @@ impl Offered {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn leaves_out(&self, name: &str, typed: &str) -> bool {
+        let top = Path::new("/");
+        let is_known = matches!(read_as_a_job(typed, top, top), Typed::Runs(job) if self.has(&job));
+        is_known && self.names.contains(name)
+    }
+
     fn has(&self, job: &AsAJob) -> bool {
         let argv = job.argv();
         let is_one = |offered: &OfferedCommand| {
@@ -178,31 +185,31 @@ fn how_long_a_heavy_call_took(call: &KeptCall) -> Option<Took> {
     }
 }
 
-#[derive(Clone)]
 struct StoodIn {
     folder: PathBuf,
     top: PathBuf,
     repository: Option<String>,
 }
 
-#[derive(Default)]
-struct Folders(HashMap<PathBuf, StoodIn>);
-
-impl Folders {
-    fn of(&mut self, cwd: &Path) -> &StoodIn {
-        self.0.entry(cwd.to_path_buf()).or_insert_with(|| {
-            let real = cwd.canonicalize().ok();
-            let tree = real.as_deref().and_then(WorkTree::around);
-            let folder = real.unwrap_or_else(|| cwd.to_path_buf());
-            StoodIn {
-                top: tree
-                    .as_ref()
-                    .map_or_else(|| folder.clone(), |tree| tree.folder().to_path_buf()),
-                repository: tree.map(|tree| tree.repository),
-                folder,
-            }
-        })
-    }
+fn where_it_stood(cwd: &Path, file: &KeptFile) -> Option<StoodIn> {
+    let started = file.started_in(cwd);
+    let Ok(folder) = cwd.canonicalize() else {
+        let removed_with_all_below_it = started.filter(|started| !started.exists())?;
+        return Some(StoodIn {
+            folder: cwd.to_path_buf(),
+            top: removed_with_all_below_it.to_path_buf(),
+            repository: None,
+        });
+    };
+    let (top, repository) = match WorkTree::around(&folder) {
+        Some(tree) => (tree.folder().to_path_buf(), Some(tree.repository)),
+        None => (started?.canonicalize().ok()?, None),
+    };
+    Some(StoodIn {
+        folder,
+        top,
+        repository,
+    })
 }
 
 struct Found {
@@ -218,7 +225,6 @@ fn heavy_runs(files: &[KeptFile], asked: &Asked<'_>) -> Found {
     let is_of_another = |stood: &StoodIn| {
         stood.repository.is_some() && repository.is_some() && stood.repository != repository
     };
-    let mut folders = Folders::default();
     let mut seen = HashSet::new();
     let mut found = Found {
         runs: Vec::new(),
@@ -226,6 +232,7 @@ fn heavy_runs(files: &[KeptFile], asked: &Asked<'_>) -> Found {
     };
     for file in files {
         let session = file.session();
+        let mut folders: HashMap<&Path, Option<StoodIn>> = HashMap::new();
         for call in &file.kept.calls {
             if call.call.name != BASH_TOOL {
                 continue;
@@ -240,7 +247,16 @@ fn heavy_runs(files: &[KeptFile], asked: &Asked<'_>) -> Found {
             if is_copied_into_a_resumed_session {
                 continue;
             }
-            let stood = folders.of(call.cwd.as_deref().unwrap_or(Path::new("/")));
+            let stood = call.cwd.as_deref().and_then(|cwd| {
+                let stood = folders.entry(cwd);
+                stood.or_insert_with(|| where_it_stood(cwd, file)).as_ref()
+            });
+            let Some(stood) = stood else {
+                let anywhere = Path::new("/");
+                let read = read_as_a_job(&call.call.input, anywhere, anywhere);
+                found.not_read += usize::from(read != Typed::OnlyWaitsOrPrepares);
+                continue;
+            };
             if is_of_another(stood) {
                 continue;
             }

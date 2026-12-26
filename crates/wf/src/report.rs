@@ -848,6 +848,14 @@ impl KeptFile {
             _ => self.path.with_extension(""),
         }
     }
+
+    pub(crate) fn started_in<'c>(&self, cwd: &'c Path) -> Option<&'c Path> {
+        cwd.ancestors().find(|folder| {
+            let name = lane::project_dir_name(folder);
+            let mut above = self.path.ancestors().skip(1);
+            above.any(|above| above.file_name().is_some_and(|found| *found == *name))
+        })
+    }
 }
 
 pub(crate) fn kept_transcripts(

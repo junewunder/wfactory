@@ -3,11 +3,10 @@ use std::path::{Path, PathBuf};
 use jiff::SignedDuration;
 use lane::shell_join;
 
-use super::git::with_home;
 use super::scope::HOME;
-use super::through::{TIMEOUT, as_one_word};
+use super::through::TIMEOUT;
 use super::{
-    Joint, Part, Pipeline, SHELLS, Simple, TIME_FLAG, WHERE_THE_CHECKOUT_BEGINS, Word, assigned_by,
+    Joint, Part, Pipeline, SHELLS, Simple, TIME_FLAG, WHERE_THE_CHECKOUT_BEGINS, Word,
     is_assignment, is_duration, normal, only_reads, parts, program_named, program_of,
 };
 
@@ -28,6 +27,34 @@ const STARTS_WHAT_FOLLOWS: [&str; 3] = ["command", "exec", "nohup"];
 const FOLLOWS_A_FILE: [&str; 3] = ["-f", "-F", "--follow"];
 const TIMEOUT_FLAGS_WITH_A_VALUE: [&str; 4] = ["-k", "-s", "--kill-after", "--signal"];
 const GIVES_A_SCRIPT: [&str; 2] = ["-c", "-lc"];
+const RUNS_WHAT_FOLLOWS_ITS_FLAGS: [&str; 11] = [
+    "command", "env", "exec", "ionice", "nice", "nohup", "setsid", "stdbuf", "sudo", "time",
+    TIMEOUT,
+];
+const CANNOT_BE_READ_OR_GIVEN_TO_BASH: [&str; 5] =
+    ["autoload", "eval", "noglob", "setopt", "unsetopt"];
+const ONLY_A_SHELL_HAS: [&str; 7] = [
+    "alias", "export", "read", "readonly", "trap", "unalias", "unset",
+];
+const SH_LACKS_OR_READS_OTHERWISE: [&str; 13] = [
+    ".",
+    "builtin",
+    "declare",
+    "disown",
+    "echo",
+    "enable",
+    "let",
+    "local",
+    "mapfile",
+    "readarray",
+    "shopt",
+    "source",
+    "typeset",
+];
+const LOST_IN_READING: [&str; 2] = ["|&", ">|"];
+const MAY_MEAN_ANOTHER_THING_IN_SH: [&str; 10] =
+    ["$", "`", "(", "[", "{", "**", "<<<", "&>", "|&", "source "];
+const EVERY_FOLDER_BELOW_IN_SOME_SHELLS: &str = "**";
 const ARITHMETIC: &str = "$((";
 const HOLDS_WHAT_IS_THROWN_AWAY: [&str; 3] = ["/dev/", "/tmp/", "/var/tmp/"];
 const ENDS_A_LOG: [&str; 4] = [".err", ".log", ".out", ".txt"];
@@ -92,7 +119,13 @@ fn read(command: &str, folder: &Path, top: &Path) -> Result<Typed, NotAJob> {
         .iter()
         .flat_map(|part| &part.pipeline.commands)
         .any(steers);
-    if found.is_cut_off || steers {
+    let lacks_a_target = found.parts.iter().any(|part| {
+        let commands = part.pipeline.commands.iter().chain(&part.redirects_alone);
+        commands
+            .flat_map(|simple| &simple.redirects)
+            .any(|(op, target)| target.is_none() && op.ends_with(['<', '>', '&']))
+    });
+    if found.is_cut_off || steers || lacks_a_target {
         return Err(NotAJob);
     }
     let mut stands_in = Some(folder.to_path_buf());
@@ -156,13 +189,16 @@ fn read(command: &str, folder: &Path, top: &Path) -> Result<Typed, NotAJob> {
     }
     let stands_in = first.folder.clone().ok_or(NotAJob)?;
     if let [Weighed { part, .. }] = kept.as_slice()
-        && let Some(script) = script_given_to_a_shell(&part.pipeline)
+        && let Some(given) = script_given_to_a_shell(&part.pipeline, command)?
     {
-        return read(script, &stands_in, top);
+        return match read(given.script, &stands_in, top)? {
+            Typed::Runs(job) => job.within(&given).map(Typed::Runs),
+            other => Ok(other),
+        };
     }
     let below = stands_in.strip_prefix(top).map_err(|_| NotAJob)?;
     let mut ended_after = None;
-    let steps = kept
+    let steps: Vec<Step> = kept
         .iter()
         .map(|kept| {
             let commands = &kept.part.pipeline.commands;
@@ -182,6 +218,12 @@ fn read(command: &str, folder: &Path, top: &Path) -> Result<Typed, NotAJob> {
             })
         })
         .collect::<Result<_, NotAJob>>()?;
+    let keeps_a_pipe_or_redirect = steps.iter().any(|step| {
+        step.stages.len() > 1 || step.stages.iter().any(|stage| !stage.redirects.is_empty())
+    });
+    if keeps_a_pipe_or_redirect && LOST_IN_READING.iter().any(|lost| command.contains(lost)) {
+        return Err(NotAJob);
+    }
     Ok(Typed::Runs(AsAJob {
         below: Some(below.to_string_lossy().into_owned()).filter(|below| !below.is_empty()),
         ended_after,
@@ -250,7 +292,7 @@ fn weight(pipeline: &Pipeline) -> Weight {
     }
 }
 
-fn moves_to(simple: &Simple) -> Result<Option<String>, NotAJob> {
+fn moves_to(simple: &Simple) -> Result<Option<Word>, NotAJob> {
     let Some((program, args)) = the_command_itself(&simple.words).words.split_first() else {
         return Ok(None);
     };
@@ -260,19 +302,22 @@ fn moves_to(simple: &Simple) -> Result<Option<String>, NotAJob> {
     let [target] = args else {
         return Err(NotAJob);
     };
-    let starts_at_the_checkout = target.text.starts_with(WHERE_THE_CHECKOUT_BEGINS);
-    if target.text.starts_with('-') || (!starts_at_the_checkout && word(target, "").is_err()) {
-        return Err(NotAJob);
-    }
-    Ok(Some(target.text.clone()))
+    let is_known = if target.text.starts_with(WHERE_THE_CHECKOUT_BEGINS) {
+        target.variables.is_empty() && target.live.is_empty() && target.substitutions.len() == 1
+    } else {
+        !target.text.starts_with('-') && !word(target, "")?.is_filled_in_by_the_shell
+    };
+    is_known.then(|| Some(target.clone())).ok_or(NotAJob)
 }
 
-fn moved(from: &Path, target: &str, top: &Path) -> Option<PathBuf> {
-    if let Some(below) = target.strip_prefix(WHERE_THE_CHECKOUT_BEGINS) {
+fn moved(from: &Path, target: &Word, top: &Path) -> Option<PathBuf> {
+    if let Some(below) = target.text.strip_prefix(WHERE_THE_CHECKOUT_BEGINS) {
         return Some(normal(&top.join(below.trim_start_matches('/'))));
     }
-    let home = std::env::home_dir();
-    let there = with_home(&[target.to_owned()], home.as_deref()).pop()?;
+    let mut there = target.text.clone();
+    for home in target.variables.iter().rev() {
+        there.replace_range(home.at.clone(), std::env::home_dir()?.to_str()?);
+    }
     let to = normal(&from.join(there));
     let real = to.canonicalize().ok();
     Some(real.filter(|real| real.starts_with(top)).unwrap_or(to))
@@ -338,27 +383,81 @@ fn length_of(duration: &str) -> Option<SignedDuration> {
     SignedDuration::try_from_secs_f64(length * seconds).ok()
 }
 
-fn script_given_to_a_shell(pipeline: &Pipeline) -> Option<&str> {
+fn is_given_a_script(words: &[Word]) -> bool {
+    let is_a_shell = |word: &Word| SHELLS.contains(&program_of(word).as_str());
+    let runs_another = words
+        .first()
+        .is_some_and(|program| RUNS_WHAT_FOLLOWS_ITS_FLAGS.contains(&program_of(program).as_str()));
+    let shell_at = if runs_another {
+        words.iter().position(is_a_shell)
+    } else {
+        words.first().filter(|first| is_a_shell(first)).map(|_| 0)
+    };
+    let Some(shell_at) = shell_at else {
+        return false;
+    };
+    let mut rest = words[shell_at + 1..].iter().map(|word| word.text.as_str());
+    while let Some(flag) = rest.next().filter(|word| word.starts_with(['-', '+'])) {
+        if flag.starts_with("--") {
+            continue;
+        }
+        if flag.contains('c') {
+            return true;
+        }
+        if flag.ends_with(['o', 'O']) {
+            rest.next();
+        }
+    }
+    false
+}
+
+struct GivenToAShell<'s> {
+    script: &'s str,
+    sets: Vec<JobWord>,
+    ended_after: Option<SignedDuration>,
+}
+
+fn script_given_to_a_shell<'p>(
+    pipeline: &'p Pipeline,
+    command: &str,
+) -> Result<Option<GivenToAShell<'p>>, NotAJob> {
     let [simple] = pipeline.commands.as_slice() else {
-        return None;
+        return Ok(None);
     };
-    let Itself {
-        sets,
-        words,
-        ended_after,
-    } = the_command_itself(&simple.words);
-    let [shell, gives, script] = words else {
-        return None;
+    let itself = the_command_itself(&simple.words);
+    if !is_given_a_script(itself.words) {
+        return Ok(None);
+    }
+    let [_, gives, script] = itself.words else {
+        return Err(NotAJob);
     };
-    let is_a_script = SHELLS.contains(&program_of(shell).as_str())
-        && GIVES_A_SCRIPT.contains(&gives.text.as_str())
+    let is_read_whole = GIVES_A_SCRIPT.contains(&gives.text.as_str())
         && script.variables.is_empty()
         && script.substitutions.is_empty()
-        && sets.is_empty()
-        && ended_after.is_none()
+        && script.live.is_empty()
         && simple.heredoc.is_none()
-        && simple.here_string.is_none();
-    is_a_script.then_some(script.text.as_str())
+        && simple.here_string.is_none()
+        && simple
+            .redirects
+            .iter()
+            .all(|(op, target)| a_job_keeps_what_goes_there(op, target.as_ref()));
+    if !is_read_whole {
+        return Err(NotAJob);
+    }
+    let sets = itself.sets.into_iter().map(|set| word(set, command));
+    Ok(Some(GivenToAShell {
+        script: &script.text,
+        sets: sets.collect::<Result<_, _>>()?,
+        ended_after: itself.ended_after,
+    }))
+}
+
+fn only_bash_has(program: &str) -> bool {
+    SH_LACKS_OR_READS_OTHERWISE.contains(&program)
+}
+
+fn only_a_shell_has(program: &str) -> bool {
+    ONLY_A_SHELL_HAS.contains(&program) || (only_bash_has(program) && program != "echo")
 }
 
 fn stage(
@@ -370,6 +469,14 @@ fn stage(
         return Err(NotAJob);
     }
     let itself = the_command_itself(&simple.words);
+    let program = itself.words.first().map(|program| program.text.as_str());
+    let is_only_in_a_shell = program.is_some_and(only_a_shell_has);
+    if is_given_a_script(itself.words)
+        || program.is_some_and(|program| CANNOT_BE_READ_OR_GIVEN_TO_BASH.contains(&program))
+        || (is_only_in_a_shell && !itself.sets.is_empty())
+    {
+        return Err(NotAJob);
+    }
     let redirects: Vec<(String, Option<Word>)> = simple
         .redirects
         .iter()
@@ -423,13 +530,17 @@ fn word(word: &Word, command: &str) -> Result<JobWord, NotAJob> {
     let text = &word.text;
     let needs_the_sessions_shell = word.array.is_some()
         || text.contains(ARITHMETIC)
+        || word.live.contains(['$', '~'])
         || word.variables.iter().any(|variable| variable.name != HOME);
     if needs_the_sessions_shell {
         return Err(NotAJob);
     }
     let mut outside = text.clone();
     for script in &word.substitutions {
-        if word.quoted || script.contains(['$', '`']) {
+        let is_unsure = MAY_MEAN_ANOTHER_THING_IN_SH
+            .iter()
+            .any(|unsure| script.contains(unsure));
+        if word.quoted || is_unsure {
             return Err(NotAJob);
         }
         outside = outside.replacen(&format!("$({script})"), "", 1).replacen(
@@ -438,9 +549,8 @@ fn word(word: &Word, command: &str) -> Result<JobWord, NotAJob> {
             1,
         );
     }
-    let has_a_pattern = !word.quoted && outside.contains(['*', '?', '[']);
-    let has_a_choice =
-        !word.quoted && outside.contains('{') && (outside.contains(',') || outside.contains(".."));
+    let has_a_pattern = word.live.contains(['*', '?', '[']);
+    let has_a_choice = word.live.contains('{') && (outside.contains(',') || outside.contains(".."));
     let is_filled_in_by_the_shell = !word.substitutions.is_empty() || has_a_pattern;
     let can_stand_unquoted = outside
         .chars()
@@ -450,7 +560,10 @@ fn word(word: &Word, command: &str) -> Result<JobWord, NotAJob> {
         .any(|escaped| command.contains(escaped));
     if has_a_choice
         || (is_filled_in_by_the_shell && !can_stand_unquoted)
-        || (has_a_pattern && escapes_a_pattern)
+        || (has_a_pattern
+            && (word.quoted
+                || escapes_a_pattern
+                || outside.contains(EVERY_FOLDER_BELOW_IN_SOME_SHELLS)))
     {
         return Err(NotAJob);
     }
@@ -462,13 +575,10 @@ fn word(word: &Word, command: &str) -> Result<JobWord, NotAJob> {
 
 impl JobWord {
     fn typed(&self) -> String {
-        let is_an_assignment = assigned_by(&self.text).is_some();
         if self.is_filled_in_by_the_shell {
             self.text.clone()
-        } else if is_an_assignment {
-            shell_join(std::slice::from_ref(&self.text))
         } else {
-            as_one_word(&self.text)
+            shell_join(std::slice::from_ref(&self.text))
         }
     }
 }
@@ -497,12 +607,40 @@ impl Stage {
         typed.join(" ")
     }
 
+    fn is_only_in_a_shell(&self) -> bool {
+        let program = self.words.first();
+        program.is_some_and(|program| only_a_shell_has(&program.text))
+    }
+
+    fn needs_bash(&self) -> bool {
+        let program = self.words.first().map(|program| program.text.as_str());
+        program.is_some_and(only_bash_has)
+            || self
+                .redirects
+                .iter()
+                .any(|(op, _)| op.starts_with('&') || op.ends_with('&'))
+    }
+
     fn program(&self) -> Option<String> {
         self.words.first().map(|word| program_named(&word.text))
     }
 }
 
 impl AsAJob {
+    fn within(mut self, given: &GivenToAShell<'_>) -> Result<AsAJob, NotAJob> {
+        self.ended_after = match (self.ended_after, given.ended_after) {
+            (Some(inner), Some(outer)) => Some(inner.min(outer)),
+            (inner, outer) => inner.or(outer),
+        };
+        for stage in self.steps.iter_mut().flat_map(|step| &mut step.stages) {
+            if stage.is_only_in_a_shell() && !given.sets.is_empty() {
+                return Err(NotAJob);
+            }
+            stage.sets.splice(0..0, given.sets.iter().cloned());
+        }
+        Ok(self)
+    }
+
     fn joined(&self, of_a_stage: impl Fn(&Stage) -> String) -> String {
         let mut text = String::new();
         for (nth, step) in self.steps.iter().enumerate() {
@@ -530,6 +668,7 @@ impl AsAJob {
             && let [step] = self.steps.as_slice()
             && let [stage] = step.stages.as_slice()
             && stage.redirects.is_empty()
+            && !stage.is_only_in_a_shell()
             && !stage
                 .words_with_what_it_sets()
                 .any(|word| word.is_filled_in_by_the_shell)
@@ -544,12 +683,18 @@ impl AsAJob {
         let text = self.joined(Stage::typed);
         let text = match &self.below {
             Some(below) => {
-                let below = as_one_word(&format!("./{below}"));
+                let below = shell_join(&[format!("./{below}")]);
                 format!("cd {below} && {text}")
             }
             None => text,
         };
-        vec![String::from("sh"), String::from("-c"), text]
+        let mut stages = self.steps.iter().flat_map(|step| &step.stages);
+        let shell = if stages.any(Stage::needs_bash) {
+            "bash"
+        } else {
+            "sh"
+        };
+        vec![String::from(shell), String::from("-c"), text]
     }
 
     pub(crate) fn programs(&self) -> Vec<String> {
@@ -655,11 +800,80 @@ mod tests {
         ] {
             assert_eq!(job(typed).argv(), ["sh", "-c", script], "{typed}");
         }
+        assert_eq!(job("lint src/'*.rs'").argv(), ["lint", "src/*.rs"]);
+        assert_eq!(job("lint '{a,b}' > made").argv()[2], "lint '{a,b}' >made");
         assert_eq!(
             job("A='b c' make \"it's\" | tail").argv(),
             ["env", "A=b c", "make", "it's"]
         );
         assert_eq!(job("find . -name '*.rs' -exec wc {} +").argv()[3], "*.rs");
+    }
+
+    #[test]
+    fn what_sh_lacks_or_reads_otherwise_is_given_to_bash() {
+        for (typed, script) in [
+            (
+                "source .venv/bin/activate && pytest 2>&1 | tail -20",
+                "source .venv/bin/activate && pytest",
+            ),
+            (". activate; make", ". activate; make"),
+            ("source build.sh", "source build.sh"),
+            ("make &> made.bin", "make &>made.bin"),
+            ("make >& made.bin", "make >&made.bin"),
+        ] {
+            assert_eq!(job(typed).argv(), ["bash", "-c", script], "{typed}");
+        }
+        assert_eq!(
+            job("export A=1 && make").argv(),
+            ["sh", "-c", "export A=1 && make"]
+        );
+    }
+
+    #[test]
+    fn a_script_given_to_a_shell_is_read_with_the_limit_and_variables_set_around_it() {
+        let limited = job("timeout 600 bash -c 'cargo test 2>&1 | tail -20'");
+        assert_eq!(limited.argv(), ["cargo", "test"]);
+        assert_eq!(limited.shape(), "cargo test");
+        assert_eq!(limited.ended_after, Some(SignedDuration::from_mins(10)));
+        for typed in [
+            "timeout 60 bash -c 'timeout 600 make'",
+            "timeout 600 bash -c 'timeout 60 make'",
+        ] {
+            let shorter = Some(SignedDuration::from_mins(1));
+            assert_eq!(job(typed).ended_after, shorter, "{typed}");
+        }
+        assert_eq!(
+            job("A=1 B=2 timeout 60 sh -c 'B=3 make all | tail'").argv(),
+            ["env", "A=1", "B=2", "B=3", "make", "all"]
+        );
+        assert_eq!(
+            job("A=1 sh -c 'make a && make b'").argv()[2],
+            "env A=1 make a && env A=1 make b"
+        );
+    }
+
+    #[test]
+    fn a_move_through_the_home_variable_goes_where_the_shell_goes() {
+        let top = std::env::home_dir().unwrap().join("no such/repo");
+        let read = |typed: &str| read_as_a_job(typed, &top, &top);
+        for home in ["~", "$HOME", "${HOME}"] {
+            let quoted = if home == "~" {
+                String::from("~/'no such/repo")
+            } else {
+                format!("\"{home}/no such/repo")
+            };
+            let end = if home == "~" { "'" } else { "\"" };
+            let Typed::Runs(at_the_top) = read(&format!("cd {quoted}{end} && cargo test")) else {
+                panic!("{home}");
+            };
+            assert_eq!(at_the_top.argv(), ["cargo", "test"], "{home}");
+            let Typed::Runs(below) = read(&format!("cd {quoted}/web{end} && cargo test")) else {
+                panic!("{home}");
+            };
+            assert_eq!(below.below.as_deref(), Some("web"), "{home}");
+            let elsewhere = read(&format!("cd {home}/other && cargo test"));
+            assert_eq!(elsewhere, Typed::CannotTell, "{home}");
+        }
     }
 
     #[test]
@@ -671,6 +885,7 @@ mod tests {
             "tail -f log | grep ready",
             "wait",
             "timeout 90 sleep 100",
+            "timeout 90 bash -c 'sleep 60'",
         ] {
             assert_eq!(read(typed), Typed::OnlyWaitsOrPrepares, "{typed}");
         }
@@ -689,6 +904,29 @@ mod tests {
             "make a || make b",
             "cat <<EOF | sh\nmake\nEOF",
             "make 'left open",
+            "pytest \"tests\"/*.py | tail",
+            "prettier --check 'src'/*.ts",
+            "prettier --check src/**/*.ts",
+            "lint 'a'{1,2}",
+            "make ${TARGET:-all}",
+            "make \"$1\"",
+            "cd ~ada/x && make",
+            "cd web* && make",
+            "python compare.py <(sort a.txt)",
+            "python compare.py <(cat a.txt)",
+            "python compare.py <(grep x a.txt) <(grep x b.txt)",
+            "cargo test > >(grep x)",
+            "cargo test | tee >(grep x)",
+            "make |& convert",
+            "make >| made.bin",
+            "timeout 300 bash -c 'until grep -q done log; do sleep 5; done'",
+            "bash -c \"make $TARGET\"",
+            "bash -euo pipefail -c 'make | tail'",
+            "nice -n 5 bash -c 'sleep 60'",
+            "bash -c 'make a' && make b",
+            "bash -c 'make a' > made.bin",
+            "A=1 bash -c 'source env.sh && make'",
+            "eval 'make | tail'",
         ] {
             assert_eq!(read(typed), Typed::CannotTell, "{typed}");
         }

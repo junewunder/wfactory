@@ -75,6 +75,7 @@ struct Word {
     quoted: bool,
     is_data: bool,
     is_pattern: bool,
+    live: String,
     array: Option<Vec<Word>>,
     substitutions: Vec<String>,
     variables: Vec<VariableUse>,
@@ -420,8 +421,15 @@ impl Lexer {
         let after_name = before_name + name.len() + subscript;
         let closed = !braced || self.peek(after_name) == Some('}');
         if !is_variable_name(&name) || !closed {
+            let is_filled_in = self
+                .peek(1)
+                .is_some_and(|next| next.is_ascii_digit() || "{@*#?$!-".contains(next));
             self.at += 1;
-            self.word().text.push('$');
+            let word = self.word();
+            word.text.push('$');
+            if is_filled_in {
+                word.live.push('$');
+            }
             return;
         }
         let end = self.at + after_name + usize::from(braced);
@@ -804,7 +812,11 @@ impl Lexer {
                 }
                 c => {
                     self.at += 1;
-                    self.word().text.push(c);
+                    let word = self.word();
+                    if "*?[{".contains(c) || (c == '~' && word.text.is_empty()) {
+                        word.live.push(c);
+                    }
+                    word.text.push(c);
                 }
             }
         }

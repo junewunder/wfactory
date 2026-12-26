@@ -429,7 +429,7 @@ impl Factory {
         crate::exit_code(ran)
     }
 
-    fn offers_as_a_job_or_check(&self) -> Offered {
+    pub(super) fn offers_as_a_job_or_check(&self) -> Offered {
         let mut offered = Offered::by(&self.name);
         for run in &self.owner_jobs {
             let takes_a_target = self.job_targets.iter().any(|target| target.job == run.name);
@@ -454,7 +454,9 @@ impl Factory {
             .iter()
             .map(|(gate, _)| gate)
             .chain(&self.stack_lander_quick_check)
-            .chain(&self.stack_lander_same_check);
+            .chain(&self.stack_lander_same_check)
+            .chain(&self.stack_lander_settles_with)
+            .chain(&self.stack_lander_checks_reused_with);
         for check in of_scopes.chain(of_the_stack_lander) {
             offered.add(&check.name, &check.command, false);
         }

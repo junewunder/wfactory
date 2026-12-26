@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
@@ -50,12 +50,35 @@ impl World {
     }
 
     fn file(&self, file: &str, session: &str, by_subagent: bool, calls: &[(&str, i64, Ends)]) {
+        let folder = self.transcripts_of(&self.repo());
+        self.file_in(
+            &folder.join(file),
+            &self.repo(),
+            session,
+            by_subagent,
+            calls,
+        );
+    }
+
+    fn transcripts_of(&self, started_in: &Path) -> PathBuf {
+        let projects = self.dir.path().join("config/projects");
+        projects.join(lane::project_dir_name(started_in))
+    }
+
+    fn file_in(
+        &self,
+        path: &Path,
+        cwd: &Path,
+        session: &str,
+        by_subagent: bool,
+        calls: &[(&str, i64, Ends)],
+    ) {
         let mut at: jiff::Timestamp = "2026-01-02T03:00:00Z".parse().unwrap();
         let mut text = String::new();
         for (nth, (command, seconds, ends)) in calls.iter().enumerate() {
-            let id = format!("toolu_{file}_{nth}");
+            let id = format!("toolu_{}_{nth}", path.display());
             let asked = json!({
-                "type": "assistant", "sessionId": session, "cwd": self.repo(),
+                "type": "assistant", "sessionId": session, "cwd": cwd,
                 "timestamp": at.to_string(), "isSidechain": by_subagent,
                 "message": {"content": [
                     {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}
@@ -81,12 +104,6 @@ impl World {
             });
             text.push_str(&format!("{asked}\n{answered}\n"));
         }
-        let path = self
-            .dir
-            .path()
-            .join("config/projects")
-            .join(lane::project_dir_name(&self.repo()))
-            .join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
@@ -323,6 +340,50 @@ fn a_slow_call_that_is_no_single_command_is_counted_and_not_guessed_at() {
     assert_eq!(report["not_read_as_one_command"], 3);
     let text = world.text();
     assert!(text.contains("not listed: 3 calls"), "{text}");
+}
+
+#[test]
+fn a_call_in_a_folder_since_removed_is_placed_by_where_its_session_started_or_not_read() {
+    let world = World::new();
+    let gone = world.repo().with_file_name("gone");
+    let unnamed = world.dir.path().join("unnamed");
+    let started_in_gone = world.transcripts_of(&gone);
+    let slow = [("npm test", 60, Ends::Well)];
+    let written = |folder: &Path, cwd: &Path| {
+        for nth in 1..=3 {
+            let session = format!("{}-{nth}", cwd.file_name().unwrap().display());
+            let path = folder.join(format!("{session}.jsonl"));
+            world.file_in(&path, cwd, &session, false, &slow);
+        }
+    };
+    let report = |folder: &Path| {
+        let folder = folder.to_str().unwrap();
+        let args = [
+            "--json",
+            "report",
+            "heavy-commands",
+            "--transcripts",
+            folder,
+        ];
+        serde_json::from_slice::<Value>(&world.run(&args).stdout).unwrap()
+    };
+
+    written(&started_in_gone, &gone.join("web"));
+    let below = report(&started_in_gone);
+    assert_eq!(only(&below)["command"], "sh -c 'cd ./web && npm test'");
+    written(&started_in_gone, &gone);
+    let both = report(&started_in_gone);
+    assert_eq!(shapes(&both), ["cd web && npm test", "npm test"]);
+    assert_eq!(both["commands"][1]["sessions"], 3, "{both}");
+
+    written(&unnamed, &gone.join("web"));
+    let of_the_repo = world.transcripts_of(&world.repo());
+    written(&of_the_repo, &world.repo().join("removed"));
+    for folder in [&unnamed, &of_the_repo] {
+        let unknown = report(folder);
+        assert_eq!(unknown["commands"], json!([]), "{unknown}");
+        assert_eq!(unknown["not_read_as_one_command"], 3, "{unknown}");
+    }
 }
 
 #[test]
