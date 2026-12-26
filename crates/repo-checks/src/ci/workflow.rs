@@ -2,9 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
+use super::carried::Carried;
 use super::expression::{self, OPENS, World};
 use super::step::{Around, Named, Runners, filled, named, setting};
-use super::{Found, Job, NotFollowed, NotFollowedBecause, System, Trigger, matrix, text, texts};
+use super::{
+    Found, Job, NotFollowed, NotFollowedBecause, System, Trigger, condition, matrix, text, texts,
+};
 use crate::files::Files;
 use crate::judge::Index;
 use crate::{NotRead, paths};
@@ -151,22 +154,20 @@ pub fn read(files: &Files, scripts: &Index<'_>, here: System) -> Found {
     reader.found
 }
 
-fn is_settled_as(condition: &str, on: &[Trigger], expected: bool) -> bool {
-    on.iter().all(|trigger| {
-        let world = World {
-            event: &trigger.event,
-            system: None,
-            known: None,
-        };
-        expression::holds(condition, &world) == Some(expected)
+fn worlds(on: &[Trigger]) -> impl Iterator<Item = World<'_>> {
+    on.iter().map(|trigger| World {
+        event: &trigger.event,
+        system: None,
+        known: None,
     })
 }
 
-fn condition(job: &Value) -> Option<String> {
-    Some(text(job.get("if")?)?.trim().to_owned())
+fn is_settled_as(condition: &str, on: &[Trigger], expected: bool) -> bool {
+    worlds(on).all(|world| expression::holds(condition, &world) == Some(expected))
 }
 
 fn left_out<'a>(jobs: &'a Map<String, Value>, on: &[Trigger]) -> BTreeSet<&'a str> {
+    let condition = |job: &Value| condition(job).ok().flatten();
     let mut out: BTreeSet<&str> = jobs
         .iter()
         .filter(|(_, job)| {
@@ -177,8 +178,9 @@ fn left_out<'a>(jobs: &'a Map<String, Value>, on: &[Trigger]) -> BTreeSet<&'a st
     loop {
         let before = out.len();
         for (id, job) in jobs {
-            let runs_anyway =
-                condition(job).is_some_and(|words| expression::runs_after_a_skipped_job(&words));
+            let runs_anyway = condition(job).is_some_and(|words| {
+                worlds(on).any(|world| expression::runs_after_a_skipped_job(&words, &world))
+            });
             let waits_for_one = texts(job.get("needs"))
                 .iter()
                 .any(|needed| out.contains(needed.as_str()));
@@ -226,10 +228,13 @@ impl<'a> Reader<'a> {
             if left_out.contains(id.as_str()) {
                 continue;
             }
-            if job.is_object() {
-                self.job(file, workflow, (id, job), within);
-            } else {
+            if !job.is_object() {
                 self.not_read(file, format!("its job {id} is not a mapping"));
+                continue;
+            }
+            match condition(job) {
+                Ok(condition) => self.job(file, workflow, (id, job, condition), within),
+                Err(error) => self.not_read(file, format!("its job {id}: {error}")),
             }
         }
     }
@@ -238,7 +243,7 @@ impl<'a> Reader<'a> {
         &mut self,
         file: &'a str,
         workflow: &'a Map<String, Value>,
-        (id, job): (&str, &'a Value),
+        (id, job, condition): (&str, &'a Value, Option<String>),
         within: &Within<'_>,
     ) {
         let nothing = Named::new();
@@ -257,7 +262,7 @@ impl<'a> Reader<'a> {
         let mut names = within.names.clone();
         names.push(name);
         let mut conditions = within.conditions.clone();
-        conditions.extend(condition(job).filter(|words| !is_settled_as(words, within.on, true)));
+        conditions.extend(condition.filter(|words| !is_settled_as(words, within.on, true)));
         let runners = Runners::of(job.get("runs-on"), &within.inputs, &matrices);
         let mut listed = Job {
             name: names.join(" / "),
@@ -322,8 +327,13 @@ impl<'a> Reader<'a> {
             self.not_read(file, format!("the steps of its job {id} are not a list"));
             return;
         };
+        let mut carried = Carried::default();
         for (at, step) in steps.iter().enumerate() {
-            match around.step(step) {
+            let read = around.step(step, &carried);
+            if !matches!(read, Ok(None)) {
+                around.carry_on(step, &mut carried);
+            }
+            match read {
                 Ok(step) => listed.steps.extend(step),
                 Err(error) => {
                     self.not_read(file, format!("step {} of its job {id}: {error}", at + 1));

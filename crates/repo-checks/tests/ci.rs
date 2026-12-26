@@ -226,6 +226,9 @@ fn a_condition_is_applied_when_the_file_settles_it_and_else_shown_in_its_own_wor
   never: {runs-on: ubuntu-latest, if: github.event_name == 'push', steps: [{run: a}]}
   after-never: {runs-on: ubuntu-latest, needs: never, steps: [{run: a}]}
   in-any-case: {runs-on: ubuntu-latest, needs: [never], if: always(), steps: [{run: a}]}
+  after-a-failure: {runs-on: ubuntu-latest, needs: never, if: '${{ !success() }}', steps: [{run: a}]}
+  after-that: {runs-on: ubuntu-latest, needs: after-a-failure, steps: [{run: a}]}
+  not-after-never: {runs-on: ubuntu-latest, needs: never, if: success(), steps: [{run: a}]}
   unread:
     runs-on: ubuntu-latest
     if: ${{ contains(github.event.pull_request.labels.*.name, 'slow') }}
@@ -234,9 +237,25 @@ fn a_condition_is_applied_when_the_file_settles_it_and_else_shown_in_its_own_wor
       - {run: b, if: false}
       - {run: c, if: failure()}
       - {run: d, if: always()}
+      - {run: e, if: '${{ !success() }}'}
+      - {run: f, if: }
+      - {run: g, if: ''}
 ",
     );
-    assert_eq!(names(&listing), ["settled", "in-any-case", "unread"]);
+    assert_eq!(
+        names(&listing),
+        [
+            "settled",
+            "in-any-case",
+            "after-a-failure",
+            "after-that",
+            "unread"
+        ]
+    );
+    assert_eq!(
+        job(&listing, "after-a-failure").conditions,
+        ["${{ !success() }}"]
+    );
     assert_eq!(job(&listing, "settled").conditions, Vec::<String>::new());
     let unread = job(&listing, "unread");
     assert_eq!(
@@ -254,8 +273,180 @@ fn a_condition_is_applied_when_the_file_settles_it_and_else_shown_in_its_own_wor
             ("a", Some("steps.x.outputs.changed == 'true'")),
             ("c", Some("failure()")),
             ("d", None),
+            ("e", Some("${{ !success() }}")),
+            ("f", None),
+            ("g", None),
         ]
     );
+}
+
+#[test]
+fn a_condition_that_is_not_text_is_named_and_never_taken_for_no_condition() {
+    let listing = listed(&[(
+        ".github/workflows/ci.yml",
+        "
+on: pull_request
+jobs:
+  tagged: {runs-on: ubuntu-latest, steps: [{run: a}]}
+  whole:
+    runs-on: ubuntu-latest
+    if: !cancelled()
+    steps: [{run: a}]
+  one-step:
+    runs-on: ubuntu-latest
+    steps:
+      - run: a
+      - run: b
+        if: !cancelled()
+      - {run: c, if: [x]}
+",
+    )]);
+    assert_eq!(names(&listing), ["tagged", "one-step"]);
+    let steps = &job(&listing, "one-step").steps;
+    assert_eq!(steps.len(), 1);
+    assert_eq!(command(&steps[0]).0, "a");
+    let errors: Vec<&str> = listing
+        .not_read
+        .iter()
+        .map(|not| not.error.as_str())
+        .collect();
+    let what = "its if is not text, so put it in quotes or between ${{ and }}";
+    assert_eq!(
+        errors,
+        [
+            format!("its job whole: {what}"),
+            format!("step 2 of its job one-step: {what}"),
+            format!("step 3 of its job one-step: {what}"),
+        ]
+    );
+}
+
+#[test]
+fn a_step_is_joined_with_the_scripts_its_matrix_names() {
+    let scripts = r#"{"scripts": {"lint": "eslint .", "test": "vitest run"}}"#;
+    let listing = listed(&[
+        ("package.json", scripts),
+        ("web/package.json", scripts),
+        ("api/package.json", scripts),
+        (
+            ".github/workflows/ci.yml",
+            "
+on: pull_request
+jobs:
+  tasks:
+    runs-on: ubuntu-latest
+    strategy: {matrix: {task: [lint, test]}}
+    steps: [{run: 'npm run ${{ matrix.task }}'}]
+  packages:
+    runs-on: ubuntu-latest
+    strategy: {matrix: {package: [web, api]}}
+    steps:
+      - run: npm run lint
+        working-directory: ${{ matrix.package }}
+  pairs:
+    runs-on: ubuntu-latest
+    strategy: {matrix: {include: [{package: web, task: lint}, {package: api, task: test}]}}
+    defaults: {run: {working-directory: './${{ matrix.package }}'}}
+    steps: [{run: 'npm run ${{ matrix.task }}'}]
+",
+        ),
+    ]);
+    assert_eq!(listing.not_read, []);
+    let steps: Vec<_> = listing
+        .ci
+        .iter()
+        .map(|job| {
+            assert_eq!(job.steps.len(), 1);
+            assert_eq!(job.steps[0].runs_here, RunsHere::Yes);
+            command(&job.steps[0])
+        })
+        .collect();
+    let (lint, test) = ("npm run lint", "npm run test");
+    let by_task = "npm run ${{ matrix.task }}";
+    assert_eq!(
+        steps,
+        [
+            (by_task, ".", vec![(lint, "."), (test, ".")]),
+            (
+                lint,
+                "${{ matrix.package }}",
+                vec![(lint, "api"), (lint, "web")]
+            ),
+            (
+                by_task,
+                "./${{ matrix.package }}",
+                vec![(lint, "web"), (test, "api")]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_variable_an_earlier_step_wrote_is_an_earlier_output() {
+    let listing = with_jobs(
+        r#"
+  named:
+    runs-on: ubuntu-latest
+    env: {VERSION: declared}
+    steps:
+      - run: ./package.sh "$VERSION"
+      - run: echo "VERSION=$(./version.sh)" >> "$GITHUB_ENV"
+      - run: ./package.sh "$VERSION"
+      - run: ./package.sh ${{ env.VERSION }}
+      - run: ./package.sh
+      - {run: './package.sh "$VERSION"', env: {VERSION: own}}
+  unread:
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./version.sh >> ${{ github.env }}
+      - run: ./package.sh "$VERSION"
+      - run: ./package.sh ${{ env.VERSION }}
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - {run: 'open(os.environ["GITHUB_ENV"], "a").write(x)', shell: python}
+      - run: make
+  never-written:
+    runs-on: ubuntu-latest
+    steps:
+      - {run: 'echo A=1 >> $GITHUB_ENV', if: false}
+      - run: make "$A"
+"#,
+    );
+    let after_the_write = |name: &str, skipped: usize| -> Vec<(RunsHere, Vec<Reason>)> {
+        let steps = &job(&listing, name).steps;
+        steps[skipped..]
+            .iter()
+            .map(|step| (step.runs_here, step.because.clone()))
+            .collect()
+    };
+    let may_read = |names: &[&str]| {
+        let names = names.iter().map(|name| String::from(*name)).collect();
+        (
+            RunsHere::CannotTell,
+            vec![Reason::MayReadAnEarlierOutput { names }],
+        )
+    };
+    let yes = (RunsHere::Yes, vec![]);
+    assert_eq!(after_the_write("named", 0)[0], yes);
+    assert_eq!(
+        after_the_write("named", 2),
+        [
+            (RunsHere::No, vec![needs_an_output("$VERSION")]),
+            (RunsHere::No, vec![needs_an_output("env.VERSION")]),
+            may_read(&["$VERSION"]),
+            yes.clone(),
+        ]
+    );
+    assert_eq!(
+        after_the_write("unread", 1),
+        [
+            may_read(&["$GITHUB_ENV"]),
+            may_read(&["$GITHUB_ENV", "env.VERSION"])
+        ]
+    );
+    assert_eq!(after_the_write("python", 1), [may_read(&["$GITHUB_ENV"])]);
+    assert_eq!(after_the_write("never-written", 0), [yes]);
 }
 
 #[test]
@@ -365,7 +556,7 @@ fn a_step_runs_here_only_when_nothing_in_the_file_says_otherwise() {
         "
   set-around:
     runs-on: ubuntu-latest
-    env: {TOKEN: '${{ secrets.T }}', PLAIN: x, FROM: '${{ needs.a.outputs.b }}'}
+    env: {TOKEN: '${{ secrets.T }}', PLAIN: x, FROM: '${{ needs.a.outputs.b }}', REF: '${{ github.head_ref }}'}
     steps:
       - run: make
       - run: curl -H \"$TOKEN\"
@@ -376,6 +567,10 @@ fn a_step_runs_here_only_when_nothing_in_the_file_says_otherwise() {
       - run: git diff ${{ github.sha }}
       - run: gh pr list
         env: {GH_TOKEN: '${{ github.token }}'}
+  from-a-job:
+    runs-on: ubuntu-latest
+    env: {DATABASE_URL: '${{ needs.db.outputs.url }}'}
+    steps: [{run: npm test}]
   own-runner: {runs-on: [self-hosted, gpu], steps: [{run: make}]}
   own-linux: {runs-on: [self-hosted, linux], steps: [{run: make}]}
   chosen: {runs-on: \"${{ vars.R || 'ubuntu-latest' }}\", steps: [{run: make}]}
@@ -391,21 +586,41 @@ fn a_step_runs_here_only_when_nothing_in_the_file_says_otherwise() {
         let steps = &job(&listing, name).steps;
         steps.iter().map(|step| step.because.clone()).collect()
     };
-    let may_read = Reason::MayReadASecret {
+    let secret = Reason::MayReadASecret {
         names: vec![String::from("T")],
     };
+    let output = Reason::MayReadAnEarlierOutput {
+        names: vec![String::from("needs.a.outputs.b")],
+    };
+    let value = Reason::MayReadAValueFromGithub {
+        names: vec![String::from("github.head_ref")],
+    };
+    let and_around = |reason: Reason| vec![reason, secret.clone(), output.clone(), value.clone()];
+    let only_around = vec![secret.clone(), output.clone(), value.clone()];
     assert_eq!(
         reasons("set-around"),
         [
-            vec![may_read.clone()],
-            vec![reads_a_secret("T")],
-            vec![may_read.clone()],
-            vec![],
-            vec![needs_an_output("needs.a.outputs.b"), may_read.clone()],
-            vec![needs_a_value("$GITHUB_OUTPUT"), may_read.clone()],
-            vec![needs_a_value("github.sha"), may_read.clone()],
-            vec![reads_a_secret("GITHUB_TOKEN"), may_read],
+            only_around.clone(),
+            vec![reads_a_secret("T"), output.clone(), value.clone()],
+            only_around,
+            vec![output.clone(), value.clone()],
+            vec![
+                needs_an_output("needs.a.outputs.b"),
+                secret.clone(),
+                value.clone()
+            ],
+            and_around(needs_a_value("$GITHUB_OUTPUT")),
+            and_around(needs_a_value("github.sha")),
+            and_around(reads_a_secret("GITHUB_TOKEN")),
         ]
+    );
+    let from_a_job = &job(&listing, "from-a-job").steps[0];
+    assert_eq!(from_a_job.runs_here, RunsHere::CannotTell);
+    assert_eq!(
+        from_a_job.because,
+        [Reason::MayReadAnEarlierOutput {
+            names: vec![String::from("needs.db.outputs.url")]
+        }]
     );
     let set_around = &job(&listing, "set-around").steps;
     assert_eq!(set_around[0].runs_here, RunsHere::CannotTell);

@@ -73,6 +73,15 @@ fn because(reason: &Reason) -> String {
         Reason::MayReadASecret { names } => {
             format!("the secret {} is set around it", names.join(", "))
         }
+        Reason::MayReadAnEarlierOutput { names } => {
+            format!("the earlier output {} is set around it", names.join(", "))
+        }
+        Reason::MayReadAValueFromGithub { names } => {
+            format!(
+                "the value {} from GitHub is set around it",
+                names.join(", ")
+            )
+        }
         Reason::CannotTellTheSystem { runners } => {
             format!("runs on {}", runners.join(" or "))
         }

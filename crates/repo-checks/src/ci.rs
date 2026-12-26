@@ -1,3 +1,4 @@
+mod carried;
 mod expression;
 mod matrix;
 mod step;
@@ -68,6 +69,8 @@ pub enum Reason {
     NeedsAnEarlierOutput { names: Vec<String> },
     NeedsAValueFromGithub { names: Vec<String> },
     MayReadASecret { names: Vec<String> },
+    MayReadAnEarlierOutput { names: Vec<String> },
+    MayReadAValueFromGithub { names: Vec<String> },
     CannotTellTheSystem { runners: Vec<String> },
     ExpectsServices { names: Vec<String> },
     RunsInAContainer { image: String },
@@ -82,6 +85,8 @@ impl Reason {
             | Reason::NeedsAnEarlierOutput { .. }
             | Reason::NeedsAValueFromGithub { .. } => true,
             Reason::MayReadASecret { .. }
+            | Reason::MayReadAnEarlierOutput { .. }
+            | Reason::MayReadAValueFromGithub { .. }
             | Reason::CannotTellTheSystem { .. }
             | Reason::ExpectsServices { .. }
             | Reason::RunsInAContainer { .. } => false,
@@ -193,6 +198,18 @@ fn text(value: &Value) -> Option<String> {
         Value::Number(number) => Some(number.to_string()),
         Value::Bool(is_true) => Some(is_true.to_string()),
         Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+fn condition(of: &Value) -> Result<Option<String>, &'static str> {
+    match of.get("if") {
+        None | Some(Value::Null) => Ok(None),
+        Some(condition) => {
+            let words = text(condition)
+                .ok_or("its if is not text, so put it in quotes or between ${{ and }}")?;
+            let words = words.trim();
+            Ok((!words.is_empty()).then(|| words.to_owned()))
+        }
     }
 }
 

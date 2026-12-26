@@ -112,6 +112,7 @@ impl Value {
 struct Judge<'a> {
     rest: &'a [Token],
     world: &'a World<'a>,
+    has_all_passed: Option<bool>,
 }
 
 impl Judge<'_> {
@@ -184,7 +185,7 @@ impl Judge<'_> {
                 Token::Text(text) => Value::Text(text.clone()),
                 Token::Word(name) if self.takes("(") => {
                     let given = self.given()?;
-                    called(name, &given)
+                    self.called(name, &given)
                 }
                 Token::Word(name) => self.named(name),
             }
@@ -235,13 +236,14 @@ impl Judge<'_> {
             },
         }
     }
-}
 
-fn called(name: &str, given: &[Value]) -> Value {
-    match (name.to_ascii_lowercase().as_str(), given) {
-        ("always" | "success", []) => Value::Decided(true),
-        ("startswith", [text, start]) => Value::of(text.starts_with(start)),
-        _ => Value::Unknown,
+    fn called(&self, name: &str, given: &[Value]) -> Value {
+        match (name.to_ascii_lowercase().as_str(), given) {
+            ("always", []) => Value::Decided(true),
+            ("success", []) => Value::of(self.has_all_passed),
+            ("startswith", [text, start]) => Value::of(text.starts_with(start)),
+            _ => Value::Unknown,
+        }
     }
 }
 
@@ -254,7 +256,7 @@ pub fn without_braces(condition: &str) -> &str {
         .map_or(condition, str::trim)
 }
 
-pub fn holds(condition: &str, world: &World<'_>) -> Option<bool> {
+fn judged(condition: &str, world: &World<'_>, has_all_passed: Option<bool>) -> Option<bool> {
     let tokens = tokens(without_braces(condition))?;
     if tokens.len() > LONGEST_JUDGED {
         return None;
@@ -262,18 +264,29 @@ pub fn holds(condition: &str, world: &World<'_>) -> Option<bool> {
     let mut judge = Judge {
         rest: &tokens,
         world,
+        has_all_passed,
     };
     let value = judge.any()?;
     judge.rest.is_empty().then(|| value.truth()).flatten()
 }
 
-pub fn runs_after_a_skipped_job(condition: &str) -> bool {
-    tokens(without_braces(condition)).is_none_or(|tokens| {
+pub fn holds(condition: &str, world: &World<'_>) -> Option<bool> {
+    let in_any_case = judged(condition, world, None);
+    in_any_case.or_else(|| judged(condition, world, Some(true)).filter(|holds| *holds))
+}
+
+pub fn runs_after_a_skipped_job(condition: &str, world: &World<'_>) -> bool {
+    let Some(tokens) = tokens(without_braces(condition)) else {
+        return true;
+    };
+    let asks = |functions: &[&str]| {
         tokens.iter().any(|token| {
             matches!(token, Token::Word(name)
-                if ["always", "cancelled", "failure"].contains(&name.to_ascii_lowercase().as_str()))
+                if functions.contains(&name.to_ascii_lowercase().as_str()))
         })
-    })
+    };
+    asks(&["always", "cancelled", "failure"])
+        || (asks(&["success"]) && judged(condition, world, Some(false)) != Some(false))
 }
 
 pub fn next(text: &str) -> Option<(Range<usize>, &str)> {
@@ -364,6 +377,10 @@ mod tests {
             ("matrix.os == 'ubuntu-latest'", Some(true)),
             ("matrix.node == 'x'", None),
             ("failure()", None),
+            ("success()", Some(true)),
+            ("!success()", None),
+            ("${{ !(success() && true) }}", None),
+            ("!success() && github.event_name == 'push'", Some(false)),
             ("!cancelled()", None),
             ("github['event_name'] == 'push'", None),
             ("contains(github.event.labels.*.name, 'x')", None),

@@ -2,17 +2,36 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use super::carried::Carried;
 use super::expression::{self, OPENS, World};
-use super::{Reason, Runner, RunsHere, Step, System, What, matrix, text, texts};
+use super::{Reason, Runner, RunsHere, Step, System, What, condition, matrix, text, texts};
 use crate::judge::Index;
-use crate::paths;
+use crate::{Called, paths};
 
 pub type Named = BTreeMap<String, String>;
 
 const DEEPEST: usize = 8;
+const USUAL_SHELL: &str = "bash";
 const SHELLS_LIKE_SH: &[&str] = &["sh", "bash", "pwsh", "powershell", "cmd"];
 const SET_BY_GITHUB: &[&str] = &["GITHUB_", "RUNNER_"];
 const STANDS_FOR_AN_EXPRESSION: &str = "$_";
+const FILE_FOR_LATER_STEPS: &str = "$GITHUB_ENV";
+
+fn is_like_sh(shell: &str) -> bool {
+    let program = shell.split_whitespace().next().unwrap_or_default();
+    SHELLS_LIKE_SH.contains(&paths::file_name(program))
+}
+
+fn without_expressions(text: &str) -> String {
+    expression::filled(text, |name| {
+        let stands_for_it = if name == "github.env" {
+            FILE_FOR_LATER_STEPS
+        } else {
+            STANDS_FOR_AN_EXPRESSION
+        };
+        Some(stands_for_it.to_owned())
+    })
+}
 
 pub fn filled(text: &str, inputs: &Named, env: &Named) -> String {
     expression::filled(text, |name| {
@@ -109,24 +128,42 @@ pub struct Around<'a> {
     pub container: Option<String>,
 }
 
-#[derive(Default)]
-struct Reads {
+struct Reads<'a> {
+    matrices: &'a [Value],
+    carried: &'a Carried,
     secrets: BTreeSet<String>,
     outputs: BTreeSet<String>,
     from_github: BTreeSet<String>,
+    may_be_outputs: BTreeSet<String>,
 }
 
-impl Reads {
-    fn add(&mut self, text: &str, matrices: &[Value], depth: usize) {
+impl<'a> Reads<'a> {
+    fn of(matrices: &'a [Value], carried: &'a Carried) -> Reads<'a> {
+        Reads {
+            matrices,
+            carried,
+            secrets: BTreeSet::new(),
+            outputs: BTreeSet::new(),
+            from_github: BTreeSet::new(),
+            may_be_outputs: BTreeSet::new(),
+        }
+    }
+
+    fn add(&mut self, text: &str) {
+        self.add_at(text, 0);
+    }
+
+    fn add_at(&mut self, text: &str, depth: usize) {
         for name in expression::all_in(text)
             .into_iter()
             .flat_map(expression::names_in)
         {
             let lowercase = name.to_ascii_lowercase();
             let context = lowercase.split('.').next().unwrap_or_default();
+            let key = name.get(context.len() + 1..).unwrap_or_default();
             match context {
                 "secrets" => {
-                    let secret = name.split_once('.').map_or("every secret", |(_, key)| key);
+                    let secret = if key.is_empty() { "every secret" } else { key };
                     self.secrets.insert(secret.to_owned());
                 }
                 "github" if lowercase == "github.token" => {
@@ -135,11 +172,16 @@ impl Reads {
                 "steps" | "needs" => {
                     self.outputs.insert(name);
                 }
-                "matrix" if lowercase != context => {
-                    let key = &name[context.len() + 1..];
-                    for value in matrix::values(matrices, key) {
+                "env" if self.carried.names.contains(key) => {
+                    self.outputs.insert(name);
+                }
+                "env" if self.carried.has_unread_names => {
+                    self.may_be_outputs.insert(name);
+                }
+                "matrix" if !key.is_empty() => {
+                    for value in matrix::values(self.matrices, key) {
                         if depth < DEEPEST {
-                            self.add(&value, matrices, depth + 1);
+                            self.add_at(&value, depth + 1);
                         }
                     }
                 }
@@ -172,12 +214,12 @@ struct Condition<'a> {
 }
 
 impl Around<'_> {
-    fn condition(&self, step: &Value) -> Option<Condition<'_>> {
-        let Some(words) = step.get("if").and_then(text) else {
-            return Some(Condition {
+    fn condition(&self, step: &Value) -> Result<Option<Condition<'_>>, &'static str> {
+        let Some(words) = condition(step)? else {
+            return Ok(Some(Condition {
                 words: None,
                 runners: self.runners.each.iter().collect(),
-            });
+            }));
         };
         let mut always = true;
         let mut runners = Vec::new();
@@ -199,10 +241,10 @@ impl Around<'_> {
                 runners.push(runner);
             }
         }
-        (!runners.is_empty()).then(|| Condition {
-            words: (!always).then(|| words.trim().to_owned()),
+        Ok((!runners.is_empty()).then(|| Condition {
+            words: (!always).then_some(words),
             runners,
-        })
+        }))
     }
 
     fn of_the_system(&self, runners: &[&Runner]) -> Option<Reason> {
@@ -226,25 +268,59 @@ impl Around<'_> {
         })
     }
 
-    fn command(&self, step: &Value, command: &str, env: &Named) -> What {
-        let given = |name: &str, otherwise: &Option<String>| {
-            let written = step.get(name).and_then(text);
-            let written = written.or_else(|| otherwise.clone())?;
-            Some(filled(&written, self.inputs, env))
+    fn given(
+        &self,
+        step: &Value,
+        name: &str,
+        otherwise: Option<&String>,
+        env: &Named,
+    ) -> Option<String> {
+        let written = step.get(name).and_then(text);
+        let written = written.or_else(|| otherwise.cloned())?;
+        Some(filled(&written, self.inputs, env))
+    }
+
+    fn scripts_called(&self, command: &str, directory: &str, shell: &str) -> Vec<Called> {
+        let mut calls = Vec::new();
+        for [command, directory, shell] in
+            matrix::filled_in_together([command, directory, shell], self.matrices)
+        {
+            if !is_like_sh(&shell) {
+                continue;
+            }
+            let directory = paths::joined(paths::TOP, &directory);
+            let read = without_expressions(&command);
+            for called in self.scripts.scripts_called(&read, directory.as_deref()) {
+                if !calls.contains(&called) {
+                    calls.push(called);
+                }
+            }
+        }
+        calls
+    }
+
+    pub fn carry_on(&self, step: &Value, carried: &mut Carried) {
+        let Some(command) = step.get("run").and_then(text) else {
+            return;
         };
-        let shell = given("shell", &self.shell);
-        let written = given("working-directory", &self.directory);
-        let directory = paths::joined(paths::TOP, written.as_deref().unwrap_or(paths::TOP));
-        let is_like_sh = shell.as_deref().is_none_or(|shell| {
-            let program = shell.split_whitespace().next().unwrap_or_default();
-            SHELLS_LIKE_SH.contains(&paths::file_name(program))
-        });
-        let calls = if is_like_sh {
-            let read = expression::filled(command, |_| Some(STANDS_FOR_AN_EXPRESSION.to_owned()));
-            self.scripts.scripts_called(&read, directory.as_deref())
+        let command = without_expressions(&filled(&command, self.inputs, &self.env));
+        let shell = self.given(step, "shell", self.shell.as_ref(), &self.env);
+        if shell.as_deref().is_none_or(is_like_sh) {
+            carried.add_written_by(&command);
         } else {
-            Vec::new()
-        };
+            carried.add_written_by_another_language(&command);
+        }
+    }
+
+    fn command(&self, step: &Value, command: &str, env: &Named) -> What {
+        let shell = self.given(step, "shell", self.shell.as_ref(), env);
+        let written = self.given(step, "working-directory", self.directory.as_ref(), env);
+        let directory = paths::joined(paths::TOP, written.as_deref().unwrap_or(paths::TOP));
+        let calls = self.scripts_called(
+            command,
+            written.as_deref().unwrap_or(paths::TOP),
+            shell.as_deref().unwrap_or(USUAL_SHELL),
+        );
         What::Command {
             command: command.to_owned(),
             directory: match directory {
@@ -256,15 +332,17 @@ impl Around<'_> {
         }
     }
 
-    pub fn step(&self, step: &Value) -> Result<Option<Step>, &'static str> {
-        let Some(Condition { words, runners }) = self.condition(step) else {
+    pub fn step(&self, step: &Value, carried: &Carried) -> Result<Option<Step>, &'static str> {
+        let Some(Condition { words, runners }) = self.condition(step)? else {
             return Ok(None);
         };
-        let own_env = named(step.get("env"), self.inputs, &self.env);
-        let mut env = self.env.clone();
+        let mut set_around = self.env.clone();
+        set_around.retain(|name, _| !carried.names.contains(name));
+        let own_env = named(step.get("env"), self.inputs, &set_around);
+        let mut env = set_around.clone();
         env.extend(own_env.clone());
-        let mut reads = Reads::default();
-        let mut add = |text: &str| reads.add(text, self.matrices, 0);
+        let mut reads = Reads::of(self.matrices, carried);
+        let mut add = |text: &str| reads.add(text);
         own_env.values().for_each(|value| add(value));
         let mut because = Vec::new();
         let (what, mentioned) = match (step.get("run"), step.get("uses").and_then(text)) {
@@ -291,17 +369,27 @@ impl Around<'_> {
             }
             _ => return Err("it has neither a run nor a uses, or both"),
         };
-        let mut around = Reads::default();
-        for (name, value) in &self.env {
-            if own_env.contains_key(name) {
-                continue;
-            }
+        let mut around = Reads::of(self.matrices, carried);
+        let is_set_around = |name: &String| !own_env.contains_key(name);
+        for (name, value) in set_around.iter().filter(|(name, _)| is_set_around(name)) {
             if mentioned.contains(name) {
-                reads.add(value, self.matrices, 0);
+                reads.add(value);
             } else {
-                around.add(value, self.matrices, 0);
+                around.add(value);
             }
         }
+        for name in carried.names.iter().filter(|name| is_set_around(name)) {
+            if mentioned.contains(name) {
+                reads.outputs.insert(format!("${name}"));
+            } else if !reads.outputs.contains(&format!("env.{name}")) {
+                around.outputs.insert(format!("${name}"));
+            }
+        }
+        if carried.has_unread_names {
+            around.outputs.insert(FILE_FOR_LATER_STEPS.to_owned());
+        }
+        around.outputs.append(&mut around.may_be_outputs);
+        around.outputs.append(&mut reads.may_be_outputs);
         reads.from_github.extend(
             mentioned
                 .iter()
@@ -309,10 +397,14 @@ impl Around<'_> {
                 .filter(|name| SET_BY_GITHUB.iter().any(|start| name.starts_with(start)))
                 .map(|name| format!("${name}")),
         );
-        let mut may_read = around.secrets;
-        may_read.retain(|name| !reads.secrets.contains(name));
+        let besides = |around: BTreeSet<String>, read: &BTreeSet<String>| -> BTreeSet<String> {
+            around.difference(read).cloned().collect()
+        };
+        let may_read_secrets = besides(around.secrets, &reads.secrets);
+        let may_read_outputs = besides(around.outputs, &reads.outputs);
+        let may_read_from_github = besides(around.from_github, &reads.from_github);
         type OfNames = fn(Vec<String>) -> Reason;
-        let of_names: [(BTreeSet<String>, OfNames); 5] = [
+        let of_names: [(BTreeSet<String>, OfNames); 7] = [
             (reads.secrets, |names| Reason::ReadsASecret { names }),
             (reads.outputs, |names| Reason::NeedsAnEarlierOutput {
                 names,
@@ -320,7 +412,13 @@ impl Around<'_> {
             (reads.from_github, |names| Reason::NeedsAValueFromGithub {
                 names,
             }),
-            (may_read, |names| Reason::MayReadASecret { names }),
+            (may_read_secrets, |names| Reason::MayReadASecret { names }),
+            (may_read_outputs, |names| Reason::MayReadAnEarlierOutput {
+                names,
+            }),
+            (may_read_from_github, |names| {
+                Reason::MayReadAValueFromGithub { names }
+            }),
             (self.services.iter().cloned().collect(), |names| {
                 Reason::ExpectsServices { names }
             }),
