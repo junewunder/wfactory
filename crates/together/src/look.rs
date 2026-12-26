@@ -267,6 +267,7 @@ impl Looker<'_> {
                         likely,
                         most_likely: could.most_likely().cloned(),
                         earlier: Vec::new(),
+                        first_at: None,
                     });
                 }
             }

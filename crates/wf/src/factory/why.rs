@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use anyhow::Context;
 use jiff::Timestamp;
 use lane::{IssueQueue, IssueRef, LaneKind, Settings, Setup};
 use machines::unit::State;
@@ -610,6 +611,33 @@ fn no_run() -> Held {
 
 impl Factory {
     pub(super) fn answers_why(
+        &self,
+        which: &UnitName,
+        state_dir: &Path,
+        clock: &dyn Fn() -> Timestamp,
+        out: Output,
+    ) -> anyhow::Result<ExitCode> {
+        let Some(lines) = which.as_lines() else {
+            return self.answers_why_of_a_unit(which, state_dir, clock, out);
+        };
+        if !lines.file.is_file() {
+            return self
+                .answers_why_of_a_unit(which, state_dir, clock, out)
+                .with_context(|| {
+                    format!(
+                        "there is no file {} here, so {which} was taken for the key of a unit",
+                        lines.file.display()
+                    )
+                });
+        }
+        let tells = self.tells_of_lines.context(
+            "this factory cannot tell who wrote a line: call recaps::register, of wf's crate recaps, on it, or Factory::why_tells_of_lines with a function of your own",
+        )?;
+        tells(&lines, &self.hand(state_dir, clock, out))?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    fn answers_why_of_a_unit(
         &self,
         which: &UnitName,
         state_dir: &Path,

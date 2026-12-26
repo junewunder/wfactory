@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use facts::line::Line;
+use jiff::Timestamp;
 use serde::Deserialize;
 use wf::hook::App;
 
@@ -14,6 +15,7 @@ const REQUEST_BELOW_WHAT_AN_EDITOR_ADDED: &str = "## My request for Codex:";
 
 #[derive(Deserialize)]
 struct CodexLine {
+    timestamp: Option<Timestamp>,
     payload: CodexEvent,
 }
 
@@ -90,24 +92,47 @@ fn typed_in_claude_code(line: &[u8]) -> Option<String> {
     }
 }
 
-fn typed_in_codex(line: &[u8]) -> Option<String> {
-    let line: CodexLine = serde_json::from_slice(line).ok()?;
-    let message = match line.payload {
-        CodexEvent::UserMessage { message } => message,
-        CodexEvent::ItemCompleted {
-            item: CodexItem::UserMessage { content },
-        } => {
-            let texts: Vec<String> = content.into_iter().filter_map(|part| part.text).collect();
-            texts.join("\n")
-        }
-        _ => return None,
+pub fn typed_in_codex_session(session: &str) -> anyhow::Result<Option<Vec<(Timestamp, String)>>> {
+    let Some(history) = lane::Codex::new("").history_of(session) else {
+        return Ok(None);
     };
-    let typed = match message.trim_start().starts_with(ADDED_BY_AN_EDITOR) {
-        true => message.split_once(REQUEST_BELOW_WHAT_AN_EDITOR_ADDED)?.1,
-        false => message.as_str(),
+    every_one_in(&history).map(Some)
+}
+
+fn every_one_in(history: &Path) -> anyhow::Result<Vec<(Timestamp, String)>> {
+    let unread = || format!("cannot read the transcript {}", history.display());
+    let lines = BufReader::new(File::open(history).with_context(unread)?);
+    let mut typed: Vec<(Timestamp, String)> = Vec::new();
+    for line in lines.split(b'\n') {
+        let line = serde_json::from_slice(&line.with_context(unread)?).ok();
+        typed.extend(line.and_then(|line: CodexLine| Some((line.timestamp?, line.typed()?))));
     }
-    .trim();
-    (!typed.is_empty()).then(|| typed.to_owned())
+    Ok(typed)
+}
+
+fn typed_in_codex(line: &[u8]) -> Option<String> {
+    serde_json::from_slice::<CodexLine>(line).ok()?.typed()
+}
+
+impl CodexLine {
+    fn typed(self) -> Option<String> {
+        let message = match self.payload {
+            CodexEvent::UserMessage { message } => message,
+            CodexEvent::ItemCompleted {
+                item: CodexItem::UserMessage { content },
+            } => {
+                let texts: Vec<String> = content.into_iter().filter_map(|part| part.text).collect();
+                texts.join("\n")
+            }
+            _ => return None,
+        };
+        let typed = match message.trim_start().starts_with(ADDED_BY_AN_EDITOR) {
+            true => message.split_once(REQUEST_BELOW_WHAT_AN_EDITOR_ADDED)?.1,
+            false => message.as_str(),
+        }
+        .trim();
+        (!typed.is_empty()).then(|| typed.to_owned())
+    }
 }
 
 pub fn transcript_of(projects: &Path, session: &str) -> anyhow::Result<Option<PathBuf>> {
@@ -127,7 +152,7 @@ pub fn transcript_of(projects: &Path, session: &str) -> anyhow::Result<Option<Pa
 
 #[cfg(test)]
 mod tests {
-    use super::{first_in, transcript_of, typed_in_claude_code, typed_in_codex};
+    use super::{every_one_in, first_in, transcript_of, typed_in_claude_code, typed_in_codex};
 
     #[test]
     fn the_first_thing_a_person_typed_is_told_without_what_was_put_in_front_of_it() {
@@ -174,5 +199,33 @@ mod tests {
         ] {
             assert_eq!(typed_in_codex(typed.as_bytes()).as_deref(), Some("fold it"));
         }
+    }
+
+    #[test]
+    fn everything_typed_in_codex_is_told_with_its_time() {
+        let history = tempfile::NamedTempFile::new().unwrap();
+        let typed = |second: u32, text: &str| {
+            format!(
+                r#"{{"timestamp":"2026-01-01T00:00:0{second}Z","type":"event_msg","payload":{{"type":"user_message","message":"{text}"}}}}"#
+            )
+        };
+        let lines = [
+            typed(1, "fold it"),
+            String::from("cut sho"),
+            typed(2, "staple it"),
+        ];
+        std::fs::write(history.path(), lines.join("\n")).unwrap();
+        let found: Vec<String> = every_one_in(history.path())
+            .unwrap()
+            .into_iter()
+            .map(|(at, text)| format!("{at} {text}"))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "2026-01-01T00:00:01Z fold it",
+                "2026-01-01T00:00:02Z staple it"
+            ]
+        );
     }
 }

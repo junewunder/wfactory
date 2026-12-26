@@ -1,0 +1,2 @@
+What changed: In a factory that calls recaps::register, why also takes a line of a file or a range, as why src/main.rs:3-9. It prints the commit the lines come from and its pull request, the session that made it, and the last message the person typed before that session first changed the file. For a unit it prints the title and the command that shows the unit. why UNIT answers as before. Factory::why_tells_of_lines lets a factory answer in a way of its own.
+What to do: Nothing.

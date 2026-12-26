@@ -3,7 +3,7 @@ mod in_a_file;
 mod landed;
 pub mod noted;
 pub mod reading;
-mod sessions;
+pub mod sessions;
 mod shown;
 
 use std::collections::{BTreeMap, BTreeSet};

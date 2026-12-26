@@ -19,6 +19,7 @@ use crate::work::{Changes, settled, trees};
 
 use self::checks::Checks;
 use self::outside::{Around, Outside, files_outside};
+pub use self::place::quoted;
 use self::place::{Elsewhere, Place, commits_elsewhere};
 pub use self::words::{MOST_WORDS_OF_A_HAND_OVER, MOST_WORDS_OF_A_NOTE};
 use self::words::{Piece, Room, count, few_of, items, within_the_limit};

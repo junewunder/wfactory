@@ -453,6 +453,9 @@ field LatestStackGate::commits_back: u32
 field LatestStackGate::holds_at: String
 field LatestStackGate::job: JobId
 field LatestStackGate::verdict: CheckVerdict
+field LinesNamed::file: std::path::PathBuf
+field LinesNamed::first: usize
+field LinesNamed::last: usize
 field ListedIssues::checkout: &'a std::path::Path
 field ListedIssues::open: &'a [Issue]
 field ListedIssues::pull_requests: &'a [OpenPullRequest]
@@ -2786,6 +2789,7 @@ fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
 fn Factory::updates_with(self, &str) -> Factory, in impl Factory
 fn Factory::watches_guard(self, &str) -> Factory, in impl Factory
+fn Factory::why_tells_of_lines(self, TellsOfLines) -> Factory, in impl Factory
 fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
 fn FailureNames::named_in(&self, impl std::io::BufRead) -> std::io::Result<Vec<String>>, in impl FailureNames
 fn FailureNames::new(&str) -> Result<FailureNames, lane::error::Error>, in impl FailureNames
@@ -3758,6 +3762,7 @@ impl Clone for LatestCheck
 impl Clone for LatestOwnerCheck
 impl Clone for LatestStackGate
 impl Clone for LeftToCi
+impl Clone for LinesNamed
 impl Clone for MadeAgain
 impl Clone for MayChange
 impl Clone for Measured
@@ -4413,6 +4418,7 @@ impl Eq for LatestCheck
 impl Eq for LatestOwnerCheck
 impl Eq for LatestStackGate
 impl Eq for LeftToCi
+impl Eq for LinesNamed
 impl Eq for MadeAgain
 impl Eq for MayChange
 impl Eq for Measured
@@ -4933,6 +4939,7 @@ impl PartialEq for LatestCheck
 impl PartialEq for LatestOwnerCheck
 impl PartialEq for LatestStackGate
 impl PartialEq for LeftToCi
+impl PartialEq for LinesNamed
 impl PartialEq for MadeAgain
 impl PartialEq for MayChange
 impl PartialEq for Measured
@@ -5777,6 +5784,7 @@ impl std::fmt::Debug for LatestCheck
 impl std::fmt::Debug for LatestOwnerCheck
 impl std::fmt::Debug for LatestStackGate
 impl std::fmt::Debug for LeftToCi
+impl std::fmt::Debug for LinesNamed
 impl std::fmt::Debug for MadeAgain
 impl std::fmt::Debug for MayChange
 impl std::fmt::Debug for Measured
@@ -6467,6 +6475,7 @@ struct LatestCheck, open
 struct LatestOwnerCheck, open
 struct LatestStackGate, open
 struct LeftToCi
+struct LinesNamed, open
 struct ListedIssues<'a>, open
 struct MadeAgain
 struct MayChange
@@ -6820,6 +6829,7 @@ type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
 type SearchesSessions = fn(&std::path::Path, &Sought) -> anyhow::Result<Vec<String>>
+type TellsOfLines = fn(&LinesNamed, &Hand<'_, ()>) -> anyhow::Result<()>
 type guard::Compares = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Advice>>
 type guard::FollowsCommands = fn(&guard::Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<guard::ToLog>>
 type guard::LooksAfter = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::WhatRan>>

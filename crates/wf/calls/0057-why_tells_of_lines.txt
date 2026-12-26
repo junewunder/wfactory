@@ -1,0 +1,3 @@
+What it gives: why FILE:LINE, or FILE:FIRST-LAST, tells who wrote those lines, with a function of the factory's own. recaps::register makes this call: it names the commit, its pull request, the session and what the person had asked for.
+Worth it for: factories that know from elsewhere who wrote a line.
+Shortest call: .why_tells_of_lines(|lines, hand| hand.say(&who_wrote(lines)?))

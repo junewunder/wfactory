@@ -71,6 +71,8 @@ pub struct Changed {
     pub likely: Likely,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<Version>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,8 +229,12 @@ impl Changed {
     fn followed_by(&self, next: Changed) -> Changed {
         let mut earlier: Vec<Version> = self.versions().collect();
         let too_many = earlier.len().saturating_sub(EARLIER_VERSIONS_AT_MOST);
-        earlier.drain(..too_many);
-        Changed { earlier, ..next }
+        let first_dropped = earlier.drain(..too_many).next().map(|version| version.at);
+        Changed {
+            earlier,
+            first_at: self.first_at.or(first_dropped),
+            ..next
+        }
     }
 }
 
@@ -278,6 +284,29 @@ impl Note {
         self.changed
             .iter()
             .rfind(|changed| changed.path == place && changed.work_tree == tree.folder())
+    }
+
+    pub fn first_change_of(
+        &self,
+        path: &Path,
+        until: Option<Timestamp>,
+        is_of_the_repository: impl Fn(&Path) -> bool,
+    ) -> Option<Timestamp> {
+        let is_in_time =
+            |at: &Timestamp| until.is_none_or(|until| at.as_second() <= until.as_second());
+        self.changed
+            .iter()
+            .filter(|changed| {
+                changed.path == path
+                    && changed.may_be_by(&self.session)
+                    && is_of_the_repository(&changed.work_tree)
+            })
+            .flat_map(|changed| {
+                let versions = changed.versions().map(|version| version.at);
+                versions.chain(changed.first_at)
+            })
+            .filter(is_in_time)
+            .min()
     }
 
     pub(crate) fn changes_of<'a>(
@@ -441,4 +470,42 @@ pub fn add_reads(
     note.read
         .extend(files.into_iter().map(|file| Read { file, at }));
     locked.write(&session.file(), &note)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use jiff::Timestamp;
+    use wf::hook::App;
+
+    use super::{Changed, Content, EARLIER_VERSIONS_AT_MOST, Likely, Note, Session, Whose};
+
+    #[test]
+    fn the_first_change_of_a_file_is_known_after_its_version_is_dropped() {
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let changed = |second| Changed {
+            work_tree: "/repo".into(),
+            path: "file".into(),
+            at: at(second),
+            content: Content::NotRead,
+            mode: None,
+            whose: Whose::Its,
+            most_likely: None,
+            named_by_its_call: false,
+            likely: Likely::Most,
+            earlier: Vec::new(),
+            first_at: None,
+        };
+        let mut note = Note::empty(&Session::new(App::ClaudeCode, "one"));
+        for second in 1..100 {
+            note.add_changes(vec![changed(second)]);
+        }
+        assert_eq!(note.changed[0].earlier.len(), EARLIER_VERSIONS_AT_MOST);
+        let first = |path: &str, until| note.first_change_of(Path::new(path), until, |_| true);
+        assert_eq!(first("file", None), Some(at(1)));
+        assert_eq!(first("file", Some(at(1))), Some(at(1)));
+        assert_eq!(first("file", Some(at(0))), None);
+        assert_eq!(first("other", None), None);
+    }
 }

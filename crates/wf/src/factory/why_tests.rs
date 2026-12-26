@@ -1212,3 +1212,28 @@ fn json_has_one_fixed_word_for_each_reason() {
     assert_eq!(held["until"], Value::Null);
     assert!(held["why"].is_string() && held["ends_when"].is_string());
 }
+
+#[test]
+fn a_line_is_refused_with_what_to_call_where_the_factory_tells_of_none_and_as_a_unit_where_no_file_is()
+ {
+    let world = World::with_a_queue();
+    let refused = |name: &str| {
+        let which: UnitName = format!("{}/{name}:1", world.repo().display())
+            .parse()
+            .unwrap();
+        let out = Output::of(false);
+        let error = world
+            .factory
+            .answers_why(&which, &world.state(), &start, out);
+        format!("{:#}", error.unwrap_err())
+    };
+    std::fs::write(world.repo().join("file"), "a\n").unwrap();
+    let no_function = refused("file");
+    assert!(no_function.contains("recaps::register"), "{no_function}");
+    assert!(
+        no_function.contains("Factory::why_tells_of_lines"),
+        "{no_function}"
+    );
+    let no_file = refused("nowhere");
+    assert!(no_file.contains("there is no file"), "{no_file}");
+}
