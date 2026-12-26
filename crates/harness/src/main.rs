@@ -232,6 +232,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = flaky_tests::register(factory);
     factory = over_budget::register(factory);
     factory = overlap::register(factory);
+    factory = plans::register(factory);
     factory = propose::register(factory);
     factory = readiness_command::register(factory);
     factory = readings::register(factory);
