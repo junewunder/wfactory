@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use guides::Guide;
@@ -103,21 +103,29 @@ pub fn offered_in(hand: &Hand<'_>) -> Offered {
 }
 
 impl Here<'_> {
-    pub fn covers(&self, pattern: &Pattern<'_>, calls: &Calls) -> anyhow::Result<Option<String>> {
+    pub fn covers(
+        &self,
+        pattern: &Pattern<'_>,
+        calls: &Calls,
+        offered: &Offered,
+    ) -> anyhow::Result<Option<String>> {
         let looked_at = pattern.one_call_of_each_session(MOST_SESSIONS_LOOKED_AT);
         if let Some(guard) = self.guard_that_stops(pattern, &looked_at) {
             return Ok(Some(format!("the guard {guard}")));
         }
-        if let Some(offered) = self.check_or_job_that_runs(pattern, calls, &looked_at) {
+        if let Some(offered) = check_or_job_that_runs(offered, pattern, calls, &looked_at) {
             return Ok(Some(offered));
         }
         if let Some(guide) = self.guide_that_is_given(pattern, calls, &looked_at)? {
             return Ok(Some(format!("the guide {guide}")));
         }
-        if let Some(unit) = self.unit_that_names(&pattern.name) {
-            return Ok(Some(unit));
-        }
-        Ok(self.issues.open_one_that_names(&pattern.name))
+        let names = BTreeSet::from([pattern.id(), pattern.name.clone()]);
+        let unit = names.iter().find_map(|name| self.unit_that_names(name));
+        Ok(unit.or_else(|| {
+            names
+                .iter()
+                .find_map(|name| self.issues.open_one_that_names(name))
+        }))
     }
 
     fn guard_that_stops(&self, pattern: &Pattern<'_>, looked_at: &[&Call]) -> Option<&str> {
@@ -136,36 +144,6 @@ impl Here<'_> {
                     .find(|guard| in_most(looked_at, |call| stops(guard, call)))
             })
             .map(|guard| guard.name.as_str())
-    }
-
-    fn check_or_job_that_runs(
-        &self,
-        pattern: &Pattern<'_>,
-        calls: &Calls,
-        looked_at: &[&Call],
-    ) -> Option<String> {
-        let names = pattern.names_of_its_draft();
-        let declared = [("check", &self.offered.checks), ("job", &self.offered.jobs)]
-            .into_iter()
-            .flat_map(|(what, all)| all.iter().map(move |one| (what, &one.name)))
-            .find(|(_, name)| names.contains(name));
-        if let Some((what, name)) = declared {
-            return Some(format!("the {what} {name}"));
-        }
-        if !matches!(pattern.kind, Kind::Command | Kind::Request) {
-            return None;
-        }
-        let mut counted: BTreeMap<(OfferKind, String), usize> = BTreeMap::new();
-        for call in looked_at {
-            for used in calls.offered_ones_used_by(&self.offered, call) {
-                *counted.entry(used).or_default() += 1;
-            }
-        }
-        counted
-            .into_iter()
-            .filter(|((kind, _), _)| pattern.kind == Kind::Command || *kind == OfferKind::Check)
-            .find(|(_, sessions)| 2 * sessions > looked_at.len())
-            .map(|((kind, name), _)| format!("the {} {name}", kind.as_str()))
     }
 
     fn guide_that_is_given(
@@ -221,6 +199,36 @@ impl Here<'_> {
             .find(|unit| unit.title.contains(name) || unit.body.contains(name))
             .map(|unit| format!("the open unit {:?} (unit {})", unit.title, unit.id))
     }
+}
+
+fn check_or_job_that_runs(
+    offered: &Offered,
+    pattern: &Pattern<'_>,
+    calls: &Calls,
+    looked_at: &[&Call],
+) -> Option<String> {
+    let names = pattern.names_of_its_draft();
+    let declared = [("check", &offered.checks), ("job", &offered.jobs)]
+        .into_iter()
+        .flat_map(|(what, all)| all.iter().map(move |one| (what, &one.name)))
+        .find(|(_, name)| names.contains(name));
+    if let Some((what, name)) = declared {
+        return Some(format!("the {what} {name}"));
+    }
+    if !matches!(pattern.kind, Kind::Command | Kind::Request) {
+        return None;
+    }
+    let mut counted: BTreeMap<(OfferKind, String), usize> = BTreeMap::new();
+    for call in looked_at {
+        for used in calls.offered_ones_used_by(offered, call) {
+            *counted.entry(used).or_default() += 1;
+        }
+    }
+    counted
+        .into_iter()
+        .filter(|((kind, _), _)| pattern.kind == Kind::Command || *kind == OfferKind::Check)
+        .find(|(_, sessions)| 2 * sessions > looked_at.len())
+        .map(|((kind, name), _)| format!("the {} {name}", kind.as_str()))
 }
 
 fn in_most(looked_at: &[&Call], is_covered: impl Fn(&Call) -> bool) -> bool {

@@ -10,7 +10,7 @@ use support::{answers, git, succeeds, wfactory};
 use test_github::{FakeGh, Place};
 use wf::{Value, json};
 
-const SLOW: &str = "quillonctl rebuild private-ledger";
+const SLOW: &str = "quillonctl rebuild private-ledger notes/plan --word=hush-hush";
 
 #[allow(clippy::disallowed_methods)]
 fn now() -> jiff::Timestamp {
@@ -131,6 +131,9 @@ fn a_no_is_kept_in_the_tracked_file_without_a_word_of_a_session_and_holds() {
     let private = checkout.root().join("notes/plan").display().to_string();
     for why in [
         "quillonctl is slow on purpose",
+        "private-ledger is slow on purpose",
+        "What is in notes/plan is slow on purpose",
+        "It has to say hush-hush each time",
         private.as_str(),
         "  ",
         "one\ntwo",
@@ -143,7 +146,15 @@ fn a_no_is_kept_in_the_tracked_file_without_a_word_of_a_session_and_holds() {
     let kept = std::fs::read_to_string(checkout.root().join(improve::FILE)).unwrap();
     assert!(kept.contains(&id) && kept.contains("It is slow on purpose."));
     let root = checkout.root().display().to_string();
-    for word in ["quillonctl", "rebuild", "ledger", "s0", root.as_str()] {
+    for word in [
+        "quillonctl",
+        "rebuild",
+        "ledger",
+        "plan",
+        "hush",
+        "s0",
+        root.as_str(),
+    ] {
         assert!(!kept.contains(word), "{word} in {kept}");
     }
     let after = checkout.next();

@@ -712,10 +712,12 @@ dependencies = [
  "facts",
  "guides",
  "jiff",
+ "jobs",
  "lane",
  "logdb",
  "machines",
  "mining",
+ "rusqlite",
  "same-features",
  "secrets",
  "serde",
@@ -726,6 +728,8 @@ dependencies = [
  "thiserror",
  "toml",
  "tracing",
+ "tracker",
+ "uuid",
  "wf",
 ]
 

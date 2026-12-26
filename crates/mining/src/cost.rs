@@ -1,11 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
-use wf::report::shell::{Variables, everything_ran};
-use wf::report::{BASH_TOOL, one_line};
+use wf::report::one_line;
 
-use crate::calls::{Call, Calls, Session, SessionCalls};
+use crate::calls::{Call, Calls, Session};
 use crate::detectors::DETECTORS;
 use crate::everyday::is_everyday;
 use crate::fix::names_of_the_draft;
@@ -13,11 +12,10 @@ use crate::friction::{Kind, hashed_name_of, name_of, title_of};
 use crate::judged::Findings;
 use crate::past::Past;
 use crate::review_findings::review_findings;
-use crate::sample::{public_call, words};
 use crate::sent_back::sent_back;
+use crate::waited::waited_for_it_alone;
 
 pub const EACH_CALL: SignedDuration = SignedDuration::from_secs(10);
-const MOST_CALLS_FOR_PHRASES: usize = 50;
 pub const LONGEST_CALL: SignedDuration = SignedDuration::from_mins(10);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,13 +61,18 @@ impl Cost {
         )
     }
 
-    fn of(behind: &[&Call]) -> Cost {
+    fn of(behind: &[&Call], waited_for_it_alone: impl Fn(&Call) -> bool) -> Cost {
         let mut waited: BTreeMap<Session, Vec<(i64, i64)>> = BTreeMap::new();
         let mut calls_not_timed = 0;
         for call in behind {
             let of_session = waited.entry(call.session).or_default();
             let ended = call.result.as_ref().map(|result| result.at_micros);
-            match call.logged.at_micros.zip(ended) {
+            let span = call
+                .logged
+                .at_micros
+                .zip(ended)
+                .filter(|_| waited_for_it_alone(call));
+            match span {
                 Some((from, to)) => {
                     let longest = i64::try_from(LONGEST_CALL.as_micros()).unwrap_or(i64::MAX);
                     of_session.push((from, to.clamp(from, from.saturating_add(longest))));
@@ -130,42 +133,6 @@ impl Pattern<'_> {
             .take(most)
             .copied()
             .collect()
-    }
-
-    pub fn phrases_of_sessions(&self, calls: &Calls) -> BTreeSet<String> {
-        let sessions: HashMap<Session, &SessionCalls> = calls
-            .sessions
-            .iter()
-            .map(|session| (session.session, session))
-            .collect();
-        let mut phrases = BTreeSet::new();
-        if matches!(self.kind, Kind::Command | Kind::Read | Kind::EmptyInput) {
-            phrases.insert(self.title.clone());
-        }
-        if self.kind == Kind::Read {
-            phrases.extend(self.title.rsplit('/').next().map(String::from));
-        }
-        for call in self.one_call_of_each_session(MOST_CALLS_FOR_PHRASES) {
-            if call.logged.tool != BASH_TOOL {
-                continue;
-            }
-            phrases.insert(one_line(&call.logged.input));
-            let shown = sessions
-                .get(&call.session)
-                .map(|session| public_call(calls, session, call).text)
-                .unwrap_or_default();
-            let public: BTreeSet<&str> = words(&shown).collect();
-            for ran in everything_ran(&call.pipelines_besides_submit, Variables::new()) {
-                if let Some(first) = ran.args.first() {
-                    phrases.insert(format!("{} {first}", ran.program));
-                }
-                if !public.contains(ran.program.as_str()) {
-                    phrases.insert(ran.program);
-                }
-            }
-        }
-        phrases.retain(|phrase| !phrase.trim().is_empty());
-        phrases
     }
 
     fn of_units(name: &str, kind: Kind, title: &str, cost: Cost) -> Pattern<'static> {
@@ -261,8 +228,10 @@ fn in_calls(calls: &Calls) -> Vec<Pattern<'_>> {
                 .map(move |(shape, behind)| Pattern {
                     name: name_of(kind, &shape),
                     kind,
+                    cost: Cost::of(&behind, |call| {
+                        waited_for_it_alone(kind, &shape, calls, call)
+                    }),
                     title: one_line(&title_of(kind, shape)),
-                    cost: Cost::of(&behind),
                     behind,
                     failed_check: None,
                 })

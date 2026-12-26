@@ -26,10 +26,12 @@ pub fn seen_in(cost: &Cost) -> String {
 fn what_it_cost(cost: &Cost) -> String {
     let not_timed = match cost.calls_not_timed {
         0 => String::new(),
-        none if none == cost.calls => {
-            String::from(" How long they took is not recorded, so the real cost is higher.")
-        }
-        some => format!(" How long {some} of them took is not recorded."),
+        none if none == cost.calls => String::from(
+            " How long it waited for this in them is not known, so the real cost is higher.",
+        ),
+        some => format!(
+            " How long it waited for this in {some} of them is not known, since that is not recorded or other commands ran in the same call."
+        ),
     };
     format!(
         "about {:#}: {:#} of waiting, and {:#} for each of {} to make it and read its answer.{not_timed}",
@@ -69,16 +71,25 @@ fn what_the_fix_costs(fix: &Fix) -> String {
 }
 
 fn came_back(suggestion: &Suggestion<'_>) -> Option<String> {
-    let earlier = suggestion.earlier.as_ref()?;
-    let then = match earlier.answer {
-        Event::Decline => format!(
-            "It was declined {} It cost about {:#} then, and at least twice that now.",
-            ended(&earlier.in_words()),
-            earlier.cost.lost()
-        ),
-        _ => format!("It was put off {}", ended(&earlier.in_words())),
-    };
-    Some(format!("Asked before: {then}"))
+    let declined = suggestion.declined.as_ref().map(|no| {
+        let now = if no.doubled_since {
+            ", and at least twice that now"
+        } else {
+            ""
+        };
+        format!(
+            "It was declined {} It cost about {:#} then{now}.",
+            ended(&no.answer.in_words()),
+            no.lost_then
+        )
+    });
+    let put_off = suggestion
+        .earlier
+        .as_ref()
+        .filter(|earlier| earlier.answer == Event::PutOff)
+        .map(|earlier| format!("It was put off {}", ended(&earlier.in_words())));
+    let said: Vec<String> = declined.into_iter().chain(put_off).collect();
+    (!said.is_empty()).then(|| format!("Asked before: {}", said.join(" ")))
 }
 
 fn ended(sentence: &str) -> String {
@@ -147,6 +158,7 @@ impl Suggestion<'_> {
             "fix_costs": self.fix.in_sessions(),
             "guard_would_have_refused": self.fix.refused(),
             "earlier": self.earlier,
+            "declined": self.declined.as_ref().map(|no| &no.answer),
         })
     }
 }

@@ -26,7 +26,11 @@ wf.workspace = true
 
 [dev-dependencies]
 facts.workspace = true
+jobs.workspace = true
 logdb.workspace = true
+rusqlite.workspace = true
 same-features.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 test-log.workspace = true
+tracker.workspace = true
+uuid.workspace = true

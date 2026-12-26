@@ -3,7 +3,8 @@ use jiff::civil::Date;
 use machines::improvement::State;
 use mining::{Fix, Past, Pattern};
 
-use crate::answers::{Answer, Answers};
+use crate::answers::{Answer, Answers, Declined};
+use crate::cost_before::CostBefore;
 use crate::covered::Here;
 
 pub const WORTH_A_FIX: SignedDuration = SignedDuration::from_mins(5);
@@ -12,6 +13,7 @@ pub struct Suggestion<'a> {
     pub pattern: Pattern<'a>,
     pub fix: Fix,
     pub earlier: Option<Answer>,
+    pub declined: Option<Declined>,
 }
 
 pub struct PassedOver {
@@ -40,8 +42,10 @@ pub fn next<'a>(
     answers: &Answers,
     min_sessions: usize,
     today: Date,
+    before: &CostBefore<'_>,
 ) -> anyhow::Result<Next<'a>> {
     let mut found = Next::default();
+    let offered = here.offered.clone().and(past.calls.offered_lately());
     for pattern in past.costliest_first()? {
         if pattern.cost.lost() < WORTH_A_FIX {
             break;
@@ -50,7 +54,7 @@ pub fn next<'a>(
             continue;
         }
         let id = pattern.id();
-        let standing = answers.standing(&id, &pattern.cost, today)?;
+        let standing = answers.standing(&id, &pattern.cost, today, before)?;
         match standing.state {
             State::Open => {}
             State::Accepted => found.answered.accepted += 1,
@@ -60,13 +64,14 @@ pub fn next<'a>(
         if standing.state != State::Open {
             continue;
         }
-        if let Some(covered_by) = here.covers(&pattern, &past.calls)? {
+        if let Some(covered_by) = here.covers(&pattern, &past.calls, &offered)? {
             found.passed_over.push(PassedOver { id, covered_by });
             continue;
         }
         let fix = past.fix(&pattern.name, min_sessions)?;
         found.suggestion = Some(Suggestion {
             earlier: standing.last.cloned(),
+            declined: standing.declined,
             pattern,
             fix,
         });

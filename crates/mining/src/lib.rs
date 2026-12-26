@@ -30,6 +30,7 @@ mod offers;
 mod opened;
 mod owners;
 mod past;
+mod phrases;
 mod picked;
 mod queued;
 mod review_findings;
@@ -46,6 +47,7 @@ mod spent_trend;
 mod subcommands;
 mod telling;
 mod unit_work;
+mod waited;
 
 pub use crate::added_lines::{ADDED_LINES_FORMAT, AddedLine, added_lines};
 pub use crate::assignment::AssignmentFiles;

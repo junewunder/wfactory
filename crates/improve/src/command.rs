@@ -4,25 +4,26 @@ use anyhow::{Context, ensure};
 use clap::{Arg, ArgMatches, Command, value_parser};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
 use machines::improvement::Event;
 use mining::{AssignmentFiles, Past, Pattern};
 use serde_json::json;
 use wf::{Factory, Hand};
 
 use crate::answers::{Answer, Answers, FILE};
+use crate::cost_before::{CostBefore, LOOKS_BACK};
 use crate::covered::{GithubIssues, Here, offered_in};
 use crate::next::next;
 use crate::reason::holds_words_of_a_session;
 
 pub const DRAFTS: &str = "improvement-drafts";
 const MIN_SESSIONS: usize = 5;
-const LOOKS_BACK_DAYS: i64 = 28;
+const LOOKS_BACK_DAYS: i64 = LOOKS_BACK.as_hours() / 24;
 
 struct Asked {
     past: Past,
     root: PathBuf,
     today: Date,
+    files: AssignmentFiles,
 }
 
 pub fn register(factory: Factory) -> Factory {
@@ -52,7 +53,7 @@ fn command(assignment_files: &[&str]) -> Command {
             Command::new("next")
                 .about("Show the pattern that cost sessions the most, and a draft of its fix")
                 .after_help(format!(
-                    "Reads the last {LOOKS_BACK_DAYS} days. The cost is the time sessions waited for the calls, and {:#} for each call to make it and read its answer. A pattern that a guard, check, job, guide, open unit or open issue covers already is passed over. Changes nothing.",
+                    "Reads the last {LOOKS_BACK_DAYS} days. The cost is the time sessions waited for the calls, and {:#} for each call to make it and read its answer. A wait counts only where nothing but everyday commands ran in the same call. A pattern that a guard, check, job, guide, open unit or open issue covers already is passed over. Changes nothing.",
                     mining::EACH_CALL
                 )),
         )
@@ -111,10 +112,12 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         .subcommand()
         .context("improve needs a subcommand: improve --help lists them")?;
     let now = hand.now();
+    let files = mining::assignment_files(matches);
     let here = Asked {
         root: hand.root()?.to_path_buf(),
-        past: past(now, mining::assignment_files(matches), hand)?,
+        past: Past::since(now.checked_sub(LOOKS_BACK)?, files.clone(), hand)?,
         today: TimeZone::UTC.to_datetime(now).date(),
+        files,
     };
     match name {
         "next" => show_next(&here, hand),
@@ -123,11 +126,6 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         "later" => later(asked, &here, hand),
         other => anyhow::bail!("improve has no subcommand {other}: improve --help lists them"),
     }
-}
-
-fn past(now: Timestamp, files: AssignmentFiles, hand: &Hand<'_>) -> anyhow::Result<Past> {
-    let since = now.checked_sub(SignedDuration::from_hours(24 * LOOKS_BACK_DAYS))?;
-    Past::since(since, files, hand)
 }
 
 fn show_next(asked: &Asked, hand: &mut Hand<'_>) -> anyhow::Result<()> {
@@ -142,7 +140,14 @@ fn show_next(asked: &Asked, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         units,
         issues: &issues,
     };
-    let found = next(&asked.past, &here, &answers, MIN_SESSIONS, asked.today)?;
+    let found = next(
+        &asked.past,
+        &here,
+        &answers,
+        MIN_SESSIONS,
+        asked.today,
+        &asked.before(hand),
+    )?;
     hand.show(
         &found.in_words(LOOKS_BACK_DAYS, MIN_SESSIONS),
         &found.json(),
@@ -160,14 +165,15 @@ fn accept(matches: &ArgMatches, asked: &Asked, hand: &Hand<'_>) -> anyhow::Resul
         until: None,
         cost: pattern.cost,
     };
-    answers.may_take(id, &answer)?;
+    let before = asked.before(hand);
+    answers.may_take(id, &answer, &before)?;
     let folder = matches
         .get_one::<PathBuf>("to")
         .cloned()
         .unwrap_or_else(|| asked.root.join(DRAFTS));
     let fix = asked.past.fix(&pattern.name, MIN_SESSIONS)?;
     let written = fix.write_to(&folder)?;
-    answers.take(id, answer, &asked.root)?;
+    answers.take(id, answer, &asked.root, &before)?;
     hand.show(
         &format!(
             "The draft of the {} is in {}, and what it rests on in {}.\nNothing uses it yet: finish what it leaves open, move it to where it belongs, and commit it with {FILE}.",
@@ -205,7 +211,7 @@ fn decline(matches: &ArgMatches, asked: &Asked, hand: &Hand<'_>) -> anyhow::Resu
         until: None,
         cost,
     };
-    answers.take(id, answer, &asked.root)?;
+    answers.take(id, answer, &asked.root, &asked.before(hand))?;
     hand.show(
         &format!(
             "Declined. It is not suggested again until it costs twice as much. Commit {FILE}, so that this holds for everyone."
@@ -235,7 +241,7 @@ fn later(matches: &ArgMatches, asked: &Asked, hand: &Hand<'_>) -> anyhow::Result
         until: Some(until),
         cost,
     };
-    answers.take(id, answer, &asked.root)?;
+    answers.take(id, answer, &asked.root, &asked.before(hand))?;
     hand.show(
         &format!("Put off until {until}. Commit {FILE}, so that this holds for everyone."),
         &json!({"id": id, "answer": "later", "until": until}),
@@ -243,6 +249,10 @@ fn later(matches: &ArgMatches, asked: &Asked, hand: &Hand<'_>) -> anyhow::Result
 }
 
 impl Asked {
+    fn before<'a>(&'a self, hand: &'a Hand<'_>) -> CostBefore<'a> {
+        CostBefore::new(|since| Past::since(since, self.files.clone(), hand))
+    }
+
     fn pattern(&self, id: &str) -> anyhow::Result<Option<Pattern<'_>>> {
         Ok(self
             .past

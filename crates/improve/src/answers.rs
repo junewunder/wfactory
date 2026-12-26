@@ -4,11 +4,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use jiff::SignedDuration;
 use jiff::civil::Date;
 use machines::improvement::{Event, State};
 use machines::{Machine, step};
 use mining::Cost;
 use serde::{Deserialize, Serialize};
+
+use crate::cost_before::CostBefore;
 
 pub const FILE: &str = "improvements.toml";
 const HEADING: &str = "# What people here answered to the suggestions of the improve command, oldest first.\n# Commit this file, so that a no holds for everyone. It names a pattern only by its kind and a hash.\n\n";
@@ -27,9 +30,17 @@ pub struct Answer {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declined {
+    pub answer: Answer,
+    pub lost_then: SignedDuration,
+    pub doubled_since: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing<'a> {
     pub state: State,
     pub last: Option<&'a Answer>,
+    pub declined: Option<Declined>,
     pub came_back_by: Option<Event>,
 }
 
@@ -103,14 +114,39 @@ impl Answers {
         Ok(answers)
     }
 
-    pub fn standing(&self, id: &str, cost: &Cost, today: Date) -> anyhow::Result<Standing<'_>> {
+    pub fn standing(
+        &self,
+        id: &str,
+        cost: &Cost,
+        today: Date,
+        before: &CostBefore<'_>,
+    ) -> anyhow::Result<Standing<'_>> {
         let given = self.by_pattern.get(id).map_or(&[][..], Vec::as_slice);
         let state = state_after(given)?;
         let last = given.last();
+        let mut declined = given
+            .iter()
+            .rfind(|answer| answer.answer == Event::Decline)
+            .map(|no| Declined {
+                answer: no.clone(),
+                lost_then: no.cost.lost(),
+                doubled_since: false,
+            });
         let comes_back = match (state, last) {
-            (State::Declined, Some(no)) => (cost.lost() >= no.cost.lost().saturating_mul(2)
-                && cost.calls > 0)
-                .then_some(Event::CostDoubled),
+            (State::Declined, Some(no)) => {
+                let twice = |lost: SignedDuration| cost.lost() >= lost.saturating_mul(2);
+                let mut lost_then = no.cost.lost();
+                if cost.calls > 0 && twice(lost_then) {
+                    lost_then = lost_then.max(before.lost_here_by(id, no.on)?);
+                }
+                let doubled_since = cost.calls > 0 && twice(lost_then);
+                declined = declined.map(|declined| Declined {
+                    lost_then,
+                    doubled_since,
+                    ..declined
+                });
+                doubled_since.then_some(Event::CostDoubled)
+            }
             (State::Later, Some(later)) => later
                 .until
                 .is_none_or(|until| today >= until)
@@ -121,6 +157,7 @@ impl Answers {
         Ok(Standing {
             state,
             last,
+            declined,
             came_back_by: comes_back,
         })
     }
@@ -129,8 +166,13 @@ impl Answers {
         Some(self.by_pattern.get(id)?.last()?.cost)
     }
 
-    pub fn may_take(&self, id: &str, answer: &Answer) -> anyhow::Result<State> {
-        let standing = self.standing(id, &answer.cost, answer.on)?;
+    pub fn may_take(
+        &self,
+        id: &str,
+        answer: &Answer,
+        before: &CostBefore<'_>,
+    ) -> anyhow::Result<State> {
+        let standing = self.standing(id, &answer.cost, answer.on, before)?;
         step(standing.state, answer.answer).map_err(|_| {
             Refused {
                 id: id.to_owned(),
@@ -147,13 +189,19 @@ impl Answers {
         })
     }
 
-    pub fn take(&mut self, id: &str, answer: Answer, root: &Path) -> anyhow::Result<()> {
-        let to = self.may_take(id, &answer)?;
+    pub fn take(
+        &mut self,
+        id: &str,
+        answer: Answer,
+        root: &Path,
+        before: &CostBefore<'_>,
+    ) -> anyhow::Result<()> {
+        let to = self.may_take(id, &answer, before)?;
         let Standing {
             state,
             came_back_by,
             ..
-        } = self.standing(id, &answer.cost, answer.on)?;
+        } = self.standing(id, &answer.cost, answer.on, before)?;
         let mut moves = Vec::new();
         let mut given = self.by_pattern.get(id).cloned().unwrap_or_default();
         if let Some(event) = came_back_by {

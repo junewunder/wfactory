@@ -4,17 +4,20 @@ use std::path::Path;
 use std::process::Command;
 
 use facts::OpenedTranscripts;
-use improve::{Answer, Answers, Here, Issues, Next, Refused, next};
+use improve::{Answer, Answers, CostBefore, Here, Issues, Next, Refused, next};
 use jiff::Timestamp;
 use jiff::civil::{Date, date};
 use machines::improvement::{Event, State};
 use mining::{Cost, NamedCommand, Offered, Past, Picked, StateLog};
-use serde_json::json;
+use serde_json::{Value, json};
 use wf::guard::{Advice, CommandLine, Example, Examples, Guard};
 
 const SLOW: &str = "quillonctl rebuild ledger";
 const CHEAP: &str = "vextool status";
 const TODAY: Date = date(2026, 3, 2);
+const DAY_OF_THE_NO: Date = date(2026, 2, 20);
+const THE_DAY_BEFORE: &str = "2026-03-01";
+const BEFORE_THE_NO: &str = "2026-02-10";
 const MIN: usize = 5;
 
 struct OnGithub(Vec<String>);
@@ -35,12 +38,13 @@ impl Issues for OnGithub {
 struct World {
     folder: tempfile::TempDir,
     past: Past,
+    found: Vec<OpenedTranscripts>,
 }
 
-fn session(state: &Path, name: &str, command: &str, seconds: i64) -> OpenedTranscripts {
-    let began: Timestamp = "2026-03-01T00:00:00Z".parse().unwrap();
+fn session(state: &Path, name: &str, command: &str, seconds: i64, day: &str) -> OpenedTranscripts {
+    let began: Timestamp = format!("{day}T00:00:00Z").parse().unwrap();
     let ended = began + jiff::SignedDuration::from_secs(seconds);
-    let line = |kind: &str, at: Timestamp, content: serde_json::Value| {
+    let line = |kind: &str, at: Timestamp, content: Value| {
         json!({
             "type": kind, "uuid": format!("{name}-{kind}"), "sessionId": name,
             "timestamp": at.to_string(), "isSidechain": false, "entrypoint": "cli", "cwd": "/w",
@@ -64,6 +68,69 @@ fn session(state: &Path, name: &str, command: &str, seconds: i64) -> OpenedTrans
     }
 }
 
+fn past_since(state: &Path, found: &[OpenedTranscripts], since: Timestamp) -> Past {
+    let calls = StateLog::open(state)
+        .unwrap()
+        .calls_picked(Picked::Both, found, Some(since.as_microsecond()), &[])
+        .unwrap();
+    Past::of_calls(calls, since)
+}
+
+fn sql(state: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(state.join(wf::DATABASE_FILE)).unwrap()
+}
+
+fn step(state: &Path, of: (i64, i64), kind: &str, input: &Value, result: &Value) {
+    let store = sql(state);
+    store
+        .execute(
+            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, 1, ?2, ?3, ?4, 0)",
+            rusqlite::params![of.0, of.1, kind, input.to_string()],
+        )
+        .unwrap();
+    store
+        .execute(
+            "UPDATE effect SET result = ?1, ended_at = 1 WHERE id = ?2",
+            rusqlite::params![result.to_string(), store.last_insert_rowid()],
+        )
+        .unwrap();
+}
+
+fn lane_session(state: &Path, job: i64, check: &NamedCommand, calls: usize) {
+    let offered = json!({
+        "may_run": [{"name": check.name, "command": check.command}], "may_start": [],
+    });
+    let ended = json!({"said": "silent", "job": job});
+    step(state, (1, job), "session", &offered, &ended);
+    let call = json!({"type": "assistant", "message": {"content": [{
+        "type": "tool_use", "name": lane::served_name(lane::RUN_CHECK_TOOL),
+        "input": {"check": check.name},
+    }]}});
+    lane::log_session_ended(&lane::SessionEnded {
+        unit: tracker::UnitId(1),
+        attempt: 1,
+        effect: job,
+        job: jobs::JobId(job),
+        workspace: Path::new("/w"),
+        submit_command: &[],
+        said: &lane::Said::Silent,
+        transcript: &lane::parse_stream_json(&format!("{call}\n").repeat(calls)),
+    });
+}
+
+fn empty_input(state: &Path, unit: i64, times: i64) {
+    let ended = json!({"gathered": "content", "content": "[]"});
+    for seq in 0..times {
+        step(
+            state,
+            (unit, seq),
+            "gather",
+            &json!({"name": "ledger"}),
+            &ended,
+        );
+    }
+}
+
 fn git(folder: &Path, args: &[&str]) {
     let ran = Command::new("git").args(args).current_dir(folder).output();
     assert!(ran.unwrap().status.success());
@@ -71,6 +138,14 @@ fn git(folder: &Path, args: &[&str]) {
 
 impl World {
     fn of(ran: &[(usize, &str, i64)]) -> World {
+        let ran: Vec<_> = ran
+            .iter()
+            .map(|(sessions, command, seconds)| (*sessions, *command, *seconds, THE_DAY_BEFORE))
+            .collect();
+        World::on_days(&ran, |_| {})
+    }
+
+    fn on_days(ran: &[(usize, &str, i64, &str)], and: impl FnOnce(&Path)) -> World {
         let folder = tempfile::tempdir().unwrap();
         let state = folder.path();
         git(state, &["init", "-q"]);
@@ -79,20 +154,39 @@ impl World {
             panic!("{error}")
         })
         .unwrap();
-        test_log::captured_by(layer, || {});
+        test_log::captured_by(layer, || and(state));
         drop(guard);
         let mut found = Vec::new();
-        for (at, (sessions, command, seconds)) in ran.iter().enumerate() {
+        for (at, (sessions, command, seconds, day)) in ran.iter().enumerate() {
             for n in 0..*sessions {
-                found.push(session(state, &format!("s{at}-{n}"), command, *seconds));
+                found.push(session(
+                    state,
+                    &format!("s{at}-{n}"),
+                    command,
+                    *seconds,
+                    day,
+                ));
             }
         }
-        let calls = StateLog::open(state)
-            .unwrap()
-            .calls_picked(Picked::Both, &found, None, &[])
-            .unwrap();
-        let past = Past::of_calls(calls, Timestamp::UNIX_EPOCH);
-        World { folder, past }
+        let past = past_since(state, &found, Timestamp::UNIX_EPOCH);
+        World {
+            folder,
+            past,
+            found,
+        }
+    }
+
+    fn before(&self) -> CostBefore<'_> {
+        CostBefore::new(|since| Ok(past_since(self.root(), &self.found, since)))
+    }
+
+    fn cost_of(&self, title: &str) -> Cost {
+        let patterns = self.past.costliest_first().unwrap();
+        let found = patterns.iter().find(|pattern| pattern.title == title);
+        let titles: Vec<&str> = patterns.iter().map(|one| one.title.as_str()).collect();
+        found
+            .unwrap_or_else(|| panic!("no {title} in {titles:#?}"))
+            .cost
     }
 
     fn root(&self) -> &Path {
@@ -118,7 +212,7 @@ impl World {
         };
         here(&mut found);
         let answers = Answers::read(self.root()).unwrap();
-        next(&self.past, &found, &answers, MIN, TODAY).unwrap()
+        next(&self.past, &found, &answers, MIN, TODAY, &self.before()).unwrap()
     }
 
     fn next(&self) -> Next<'_> {
@@ -127,7 +221,9 @@ impl World {
 
     fn answered(&self, id: &str, answer: Answer) {
         let mut answers = Answers::read(self.root()).unwrap();
-        answers.take(id, answer, self.root()).unwrap();
+        answers
+            .take(id, answer, self.root(), &self.before())
+            .unwrap();
     }
 }
 
@@ -147,7 +243,7 @@ fn cost_of(found: &Next<'_>) -> Cost {
 fn no(cost: Cost) -> Answer {
     Answer {
         answer: Event::Decline,
-        on: TODAY,
+        on: DAY_OF_THE_NO,
         why: Some(String::from("It is slow on purpose.")),
         until: None,
         cost,
@@ -213,7 +309,10 @@ fn a_no_holds_while_the_cost_grows_a_little_and_ends_with_its_reason_once_it_dou
     world.answered(&id, no(now));
     let answers = Answers::read(world.root()).unwrap();
     assert_eq!(
-        answers.standing(&id, &now, TODAY).unwrap().state,
+        answers
+            .standing(&id, &now, TODAY, &world.before())
+            .unwrap()
+            .state,
         State::Declined
     );
     assert_eq!(shown(&world.next()), None);
@@ -234,7 +333,7 @@ fn one_put_off_comes_back_on_its_day_and_one_accepted_never_by_itself() {
     assert_eq!(world.next().answered.later, 1);
     let mut answers = Answers::read(world.root()).unwrap();
     let state = |answers: &Answers, on: Date, cost: &Cost| {
-        let standing = answers.standing(&id, cost, on).unwrap();
+        let standing = answers.standing(&id, cost, on, &world.before()).unwrap();
         standing.state
     };
     assert_eq!(state(&answers, TODAY, &cost), State::Later);
@@ -246,13 +345,17 @@ fn one_put_off_comes_back_on_its_day_and_one_accepted_never_by_itself() {
         why: None,
         ..no(cost)
     };
-    answers.take(&id, accepted.clone(), world.root()).unwrap();
+    answers
+        .take(&id, accepted.clone(), world.root(), &world.before())
+        .unwrap();
     let ten_times = Cost {
         waited_seconds: 10 * cost.waited_seconds,
         ..cost
     };
     assert_eq!(state(&answers, tomorrow, &ten_times), State::Accepted);
-    let again = answers.take(&id, accepted, world.root()).unwrap_err();
+    let again = answers
+        .take(&id, accepted, world.root(), &world.before())
+        .unwrap_err();
     assert!(again.downcast_ref::<Refused>().is_some(), "{again:#}");
 }
 
@@ -325,7 +428,7 @@ fn with_nothing_that_cost_enough_in_enough_sessions_it_says_so() {
         said.starts_with("Nothing is worth suggesting now"),
         "{said}"
     );
-    assert_eq!(found.json()["suggestion"], serde_json::Value::Null);
+    assert_eq!(found.json()["suggestion"], Value::Null);
 }
 
 #[test]
@@ -345,4 +448,171 @@ fn answers_that_cannot_follow_each_other_are_refused_with_the_file_to_mend() {
         said.contains("improvements.toml") && said.contains(&id),
         "{said}"
     );
+}
+
+#[test]
+fn a_no_from_another_machine_holds_until_the_cost_on_this_one_has_doubled_too() {
+    let had_lost = (5, SLOW, 300, BEFORE_THE_NO);
+    let elsewhere = |cost: Cost| {
+        no(Cost {
+            waited_seconds: 600,
+            calls: 2,
+            ..cost
+        })
+    };
+    let world = World::on_days(&[had_lost], |_| {});
+    let found = world.next();
+    let (id, cost) = (id_of(&found), cost_of(&found));
+    world.answered(&id, elsewhere(cost));
+    let after = world.next();
+    assert_eq!(shown(&after), None);
+    assert_eq!(after.answered.declined, 1);
+
+    let world = World::on_days(&[had_lost, (5, SLOW, 300, THE_DAY_BEFORE)], |_| {});
+    world.answered(&id, elsewhere(cost));
+    let after = world.next();
+    assert_eq!(id_of(&after), id);
+    let said = after.in_words(28, MIN);
+    assert!(
+        said.contains("It cost about 25m 50s then, and at least twice that now."),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_reason_is_still_shown_once_what_came_back_was_put_off() {
+    let world = World::of(&[(10, SLOW, 300)]);
+    let found = world.next();
+    let (id, cost) = (id_of(&found), cost_of(&found));
+    world.answered(
+        &id,
+        no(Cost {
+            waited_seconds: 600,
+            calls: 2,
+            ..cost
+        }),
+    );
+    world.answered(
+        &id,
+        Answer {
+            answer: Event::PutOff,
+            on: TODAY.yesterday().unwrap(),
+            why: None,
+            until: Some(TODAY),
+            cost,
+        },
+    );
+    let after = world.next();
+    let said = after.in_words(28, MIN);
+    for part in [
+        "It was declined on 2026-02-20, because: It is slow on purpose.",
+        "It was put off on 2026-03-01, until 2026-03-02.",
+    ] {
+        assert!(said.contains(part), "no {part:?} in {said}");
+    }
+    let suggestion = &after.json()["suggestion"];
+    assert_eq!(suggestion["earlier"]["answer"], "put_off");
+    assert_eq!(suggestion["declined"]["why"], "It is slow on purpose.");
+}
+
+#[test]
+fn a_wait_counts_only_for_what_ran_alone_besides_everyday_commands() {
+    let both = format!("{SLOW} && {CHEAP}");
+    let after_a_read = format!("cat notes.md; {SLOW}");
+    let world = World::of(&[(10, &both, 300), (10, &after_a_read, 300)]);
+    let cheap = world.cost_of(CHEAP);
+    assert_eq!((cheap.waited_seconds, cheap.calls_not_timed), (0, 10));
+    let read = world.cost_of("notes.md");
+    assert_eq!((read.waited_seconds, read.calls_not_timed), (0, 10));
+
+    let found = world.next();
+    assert!(shown(&found).unwrap().starts_with("quillonctl"));
+    let slow = cost_of(&found);
+    assert_eq!((slow.waited_seconds, slow.calls_not_timed), (3000, 10));
+    let said = found.in_words(28, MIN);
+    assert!(said.contains("in 10 of them is not known"), "{said}");
+    world.answered(&id_of(&found), no(slow));
+    assert_eq!(shown(&world.next()), None);
+
+    for (command, title, waited) in [
+        ("cat notes.md", "notes.md", 300),
+        ("cat notes.md plan.md", "notes.md", 0),
+        (
+            "cd /w && vextool status 2>&1 | tail -n 5",
+            "vextool status 2>&1 | tail -n <n>",
+            300,
+        ),
+        ("sleep 290; vextool status", CHEAP, 0),
+        (
+            "vextool status \"$(quillonctl rebuild ledger)\"",
+            "vextool status <str>",
+            0,
+        ),
+        ("python3 -c 'import sqlite3'; vextool status", CHEAP, 0),
+        (
+            "python3 -c 'import sqlite3'",
+            "a script that queries SQLite",
+            300,
+        ),
+    ] {
+        let cost = World::of(&[(1, command, 300)]).cost_of(title);
+        assert_eq!(cost.waited_seconds, waited, "{command}");
+    }
+}
+
+#[test]
+fn a_check_only_lanes_are_offered_covers_who_asks_for_it_and_who_types_its_command() {
+    let check = NamedCommand {
+        name: String::from("rebuilds"),
+        command: SLOW.split(' ').map(String::from).collect(),
+    };
+    let world = World::on_days(&[(10, SLOW, 300, THE_DAY_BEFORE)], |state| {
+        for job in 0..10 {
+            lane_session(state, 100 + job, &check, 3);
+        }
+    });
+    let found = world.next();
+    assert_eq!(shown(&found), None);
+    assert_eq!(covered_by(&found), ["the check rebuilds"; 2]);
+    let ids: Vec<&str> = found
+        .passed_over
+        .iter()
+        .map(|one| one.id.as_str())
+        .collect();
+    assert!(
+        ids[0].starts_with("command:") && ids[1].starts_with("request:"),
+        "{ids:?}"
+    );
+}
+
+#[test]
+fn an_issue_or_unit_that_names_the_id_or_the_name_of_an_empty_input_covers_it() {
+    let world = World::on_days(&[], |state| {
+        for unit in 1..=6 {
+            if unit > 1 {
+                wf::add_unit(state, &format!("unit {unit}"), "", "fix").unwrap();
+            }
+            empty_input(state, unit, 6);
+        }
+    });
+    let found = world.next();
+    let id = id_of(&found);
+    let name = found.suggestion.as_ref().unwrap().pattern.name.clone();
+    assert_ne!(id, name);
+    for named in [&id, &name] {
+        let issues = OnGithub(vec![format!("{named} is empty")]);
+        let after = world.next_with(|_| {}, &issues);
+        assert_eq!(
+            covered_by(&after),
+            ["the open issue \"Make it quick\" (#7)"]
+        );
+        assert_eq!(after.passed_over[0].id, id);
+    }
+    wf::add_unit(world.root(), &format!("Fill {id}"), "", "fix").unwrap();
+    let path = world.root().join(wf::DATABASE_FILE);
+    let mut store = store::Store::open(&path, uuid::Uuid::from_u128(1)).unwrap();
+    let units = tracker::Tracker::new(&mut store).list(None).unwrap();
+    let none = OnGithub(Vec::new());
+    let after = world.next_with(|here| here.units = units, &none);
+    assert!(covered_by(&after)[0].starts_with("the open unit "));
 }
