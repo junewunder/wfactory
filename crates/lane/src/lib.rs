@@ -141,6 +141,7 @@ mod run_times;
 mod scope;
 mod script;
 mod sent_back;
+mod server_readiness;
 mod session;
 mod session_build;
 mod session_entries;
@@ -448,6 +449,7 @@ pub use crate::run_times::RunTimes;
 pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
 pub use crate::sent_back::{SentBack, SentBackFor};
+pub use crate::server_readiness::{Readiness as ServerReadiness, ReadyWhen};
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, SESSION_STEP, Said,
     SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript,
