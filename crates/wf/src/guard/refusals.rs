@@ -66,6 +66,7 @@ pub(crate) struct RefusedCall<'a> {
 pub struct Settled {
     pub silent: BTreeSet<String>,
     pub code: Option<String>,
+    is_new: bool,
 }
 
 impl Refusal {
@@ -267,6 +268,7 @@ fn settle_under_the_lock(
     let (let_through, still_refused): (BTreeSet<String>, BTreeSet<String>) =
         call.refused_by.into_iter().partition(is_let_through);
     let mut code = None;
+    let known = refusals.len();
     if still_refused.is_empty() {
         for guard in let_through.difference(&silent) {
             let allowance = refusals
@@ -296,7 +298,40 @@ fn settle_under_the_lock(
         kept.write(&refusals, now)?;
     }
     silent.extend(let_through);
-    Ok(Settled { silent, code })
+    Ok(Settled {
+        silent,
+        code,
+        is_new: refusals.len() > known,
+    })
+}
+
+pub(crate) fn take_back_the_untold(
+    settled: &Settled,
+    session: &str,
+    state_dir: &Path,
+    now: Timestamp,
+) {
+    let Some(code) = settled.code.as_ref().filter(|_| settled.is_new) else {
+        return;
+    };
+    if let Err(error) = take_back_under_the_lock(code, &kept_for(state_dir, session), now) {
+        tracing::warn!(name: "guard.refusal_not_taken_back", error = format!("{error:#}"), "guard.refusal_not_taken_back");
+    }
+}
+
+fn take_back_under_the_lock(
+    code: &str,
+    kept: &KeptForSession,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    let _lock = kept.lock()?;
+    let mut refusals = read(&kept.file)?;
+    refusals.retain(|refusal| refusal.code != code);
+    if refusals.is_empty() {
+        kept.remove(now)
+    } else {
+        kept.write(&refusals, now)
+    }
 }
 
 fn refused_again_or_anew(

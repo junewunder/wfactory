@@ -254,3 +254,22 @@ fn only_the_sessions_asked_for_are_forgotten() {
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].session, "s2");
 }
+
+#[test]
+fn a_refusal_nobody_was_told_of_is_taken_back_and_one_told_of_before_stays() {
+    let world = World::new();
+    let take_back = |settled: &Settled| {
+        take_back_the_untold(settled, "s1", world.state.path(), world.at(0));
+    };
+    let untold = world.settles(0, &wet("s1"), &["g"]);
+    take_back(&untold);
+    let refused = world.refuses_to_allow(0, &untold.code.unwrap());
+    assert!(refused.contains("no refusal"), "{refused}");
+    assert_eq!(kept_refusals(world.state.path()).unwrap(), []);
+
+    let code = world.code(0, &wet("s1"), &["g"]);
+    let again = world.settles(0, &wet("s1"), &["g"]);
+    assert_eq!(again.code.as_ref(), Some(&code));
+    take_back(&again);
+    world.allows(0, &code, Allowance::Once).unwrap();
+}
