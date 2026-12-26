@@ -1020,7 +1020,6 @@ fn a_fork_is_accepted_only_for_a_part_of_its_own() {
 fn a_later_commit_to_a_file_written_in_the_shell_does_not_show_that_it_holds_the_work() {
     let checkout = Checkout::new();
     let root = checkout.root();
-    checkout.github_has(&[&[]]);
     let writes = "cat > gone.txt <<'EOF'\nwork\nEOF";
     let in_the_shell = || Session::default().runs(checkout.ago(201), writes, "");
     for branch in ["deleted", "kept"] {
@@ -1032,7 +1031,26 @@ fn a_later_commit_to_a_file_written_in_the_shell_does_not_show_that_it_holds_the
         checkout.has_a_session(branch, branch, wrote);
     }
     git(&root, &["branch", "-q", "-D", "deleted"]);
+    let writes_and_is_told_of = |session: &str, file: &str, commit: &str| {
+        let said = format!("[{session} {}] work", &commit[..7]);
+        let wrote = Session::default()
+            .runs(checkout.ago(201), &format!("echo work > {file}"), "")
+            .runs(checkout.ago(200), "git commit -am work", &said);
+        checkout.has_a_session(session, session, wrote);
+    };
+    for (session, file) in [("rebased", "rebased.txt"), ("squashed", "squashed.txt")] {
+        git(&root, &["switch", "-q", "-c", session]);
+        let commit = checkout.commits_text(200, "work", &[(file, "hello Ada\nand Bob\n")]);
+        git(&root, &["switch", "-q", "main"]);
+        writes_and_is_told_of(session, file, &commit);
+    }
+    writes_and_is_told_of("told-of-one-that-is-gone", "gone.txt", GONE);
+    checkout.git_at(160, &["merge", "-q", "--squash", "squashed"]);
+    checkout.git_at(160, &["commit", "-q", "-m", "Greet (#7)"]);
+    git(&root, &["branch", "-q", "-D", "squashed"]);
     checkout.commits(150, "Another text", &["gone.txt"]);
+    checkout.git_at(140, &["rebase", "-q", "main", "rebased"]);
+    git(&root, &["switch", "-q", "main"]);
     checkout.fetches();
     checkout.has_a_session("told-of-no-commit", "main", in_the_shell());
     let draft = root.join("draft.txt");
@@ -1041,18 +1059,25 @@ fn a_later_commit_to_a_file_written_in_the_shell_does_not_show_that_it_holds_the
     let untouched = Session::default().runs(checkout.ago(201), "echo x > never.txt", "");
     checkout.has_a_session("in-no-commit-at-all", "main", untouched);
     let unfinished = |session| (session, "left_unfinished", "in_no_commit_a_week_later");
+    let held = |session| {
+        let why = "in_a_commit_that_is_linked_to_no_change";
+        (session, "not_known", why)
+    };
     assert_eq!(
         ended_for_the_person(&checkout.listed()),
         [
             unfinished("beside-known-lines"),
             unfinished("deleted"),
             unfinished("in-no-commit-at-all"),
-            (
-                "kept",
-                "not_known",
-                "in_a_commit_that_is_linked_to_no_change"
-            ),
+            held("kept"),
+            held("rebased"),
+            held("squashed"),
             ("told-of-no-commit", "not_known", "its_lines_are_not_known"),
+            (
+                "told-of-one-that-is-gone",
+                "not_known",
+                "its_lines_are_not_known"
+            ),
         ]
     );
 }
