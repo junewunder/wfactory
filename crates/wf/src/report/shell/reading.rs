@@ -6,6 +6,7 @@ use super::files_run::{
     TextWritten, UpTo, as_a_script, first_lines, with_commands_whole,
 };
 use super::loops::{Around, FoundLoop, Loop, OpenLoops};
+use super::printed::whose_output_it_runs;
 use super::scope::{Input, Target};
 use super::sure::{Spot, Stand, Sure};
 use super::through::{self, EVAL, Elsewhere, ExitOfTheWrapper, TIMEOUT};
@@ -23,12 +24,17 @@ pub(super) const MOVES_THE_SHELL: [&str; 3] = ["cd", "pushd", "popd"];
 #[non_exhaustive]
 pub struct RanIn {
     pub ran: Ran,
+    pub program_as_typed: String,
+    pub is_run_by_sudo: bool,
     pub folder: Option<PathBuf>,
     pub place: Place,
     pub redirected_into: Vec<String>,
     pub filled_in_later: Vec<String>,
+    pub(crate) fed_by: Vec<RanIn>,
     pub given_on_its_input: Option<String>,
+    pub runs_output_of: Vec<Ran>,
     pub variables: Variables,
+    pub shell_script_is_read_whole: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +289,7 @@ struct Runs<'a> {
     simple: &'a Simple,
     ran: &'a Ran,
     typed: &'a str,
+    nth_found: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -403,7 +410,7 @@ impl<'s> Walk<'s> {
         let mut open_loops = OpenLoops::default();
         let mut open: &[usize] = &[];
         let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
-        for (nth, step) in steps.into_iter().enumerate() {
+        for (nth, step) in steps.iter().copied().enumerate() {
             let still_open = open
                 .iter()
                 .zip(step.subshells)
@@ -421,6 +428,7 @@ impl<'s> Walk<'s> {
                 let opened = opening(scope.clone(), folder.clone(), walked);
                 self.opens(simple, &opened, stand, &sure, walked);
             }
+            let mut fed_by: Vec<RanIn> = Vec::new();
             for (at, simple) in step.commands.iter().enumerate() {
                 scope.enter(simple);
                 let spot = (nth, at);
@@ -448,6 +456,17 @@ impl<'s> Walk<'s> {
                 ));
                 let (found_before, opened_before) = (walked.found.len(), walked.opened.len());
                 let next = self.simple(simple, nth, &scope, folder.as_deref(), walked);
+                let itself = walked.found[found_before..]
+                    .iter_mut()
+                    .find(|found| found.itself_in_step == Some(nth));
+                if let Some(itself) = itself {
+                    let around = (&steps[..nth], (step, at), &steps[nth + 1..]);
+                    itself.ran_in.runs_output_of =
+                        whose_output_it_runs(&itself.ran_in, simple, around, &scope);
+                    let feeds_the_next = itself.ran_in.clone();
+                    itself.ran_in.fed_by.clone_from(&fed_by);
+                    fed_by.push(feeds_the_next);
+                }
                 if !sure.is_sure_of(simple) {
                     for found in &mut walked.found[found_before..] {
                         found.is_sure = false;
@@ -511,6 +530,7 @@ impl<'s> Walk<'s> {
     ) -> Option<PathBuf> {
         let folder_before = || folder.map(Path::to_path_buf);
         let read = scope.read(simple);
+        let nth_found = walked.found.len();
         let its_folder = folder_before().filter(|_| !read.runs_in_another_folder);
         let home = read.home_the_call_sets().map(str::to_owned);
         if let Some(ran) = &read.ran {
@@ -525,6 +545,8 @@ impl<'s> Walk<'s> {
             walked.found.push(Found {
                 ran_in: RanIn {
                     ran: ran.clone(),
+                    program_as_typed: read.typed.clone(),
+                    is_run_by_sudo: read.is_run_by_sudo,
                     folder: its_folder.clone(),
                     place: self.around.place.clone(),
                     redirected_into: scope.redirected_into(simple),
@@ -534,8 +556,11 @@ impl<'s> Walk<'s> {
                         .cloned()
                         .chain(read.filled_in_later)
                         .collect(),
+                    fed_by: Vec::new(),
                     given_on_its_input: read.input.text().map(str::to_owned),
+                    runs_output_of: Vec::new(),
                     variables,
+                    shell_script_is_read_whole: false,
                 },
                 itself_in_step: Some(nth),
                 exit: read.exit,
@@ -571,6 +596,7 @@ impl<'s> Walk<'s> {
             simple,
             ran: &ran,
             typed: &read.typed,
+            nth_found,
         };
         if let Some(LeftIn(there)) =
             self.held_with_its_input(runs, scope, its_folder, read.input, walked)
@@ -661,7 +687,7 @@ impl<'s> Walk<'s> {
 
     fn file_run_by(
         &self,
-        Runs { simple, ran, typed }: Runs<'_>,
+        runs: Runs<'_>,
         scope: &Scope,
         folder: Option<PathBuf>,
         walked: &mut Walked,
@@ -672,7 +698,7 @@ impl<'s> Walk<'s> {
         if !is_opened {
             return None;
         }
-        let run = FileRun::by(ran, typed)?;
+        let run = FileRun::by(runs.ran, runs.typed)?;
         let file = self.file_named(&run.word, folder.as_deref())?;
         if self.files_around.contains(&file) {
             return None;
@@ -683,8 +709,8 @@ impl<'s> Walk<'s> {
         {
             return None;
         }
-        let text = match self.text_to_follow(&file, walked) {
-            Ok(text) => text?,
+        let TextWritten { text, is_whole } = match self.text_to_follow(&file, walked) {
+            Ok(written) => written?,
             Err(why) => {
                 self.could_not_read(&file, why);
                 return None;
@@ -696,14 +722,17 @@ impl<'s> Walk<'s> {
             _ => text,
         };
         let in_shell = run.shell_text(&in_sight)?;
+        walked.found[runs.nth_found]
+            .ran_in
+            .shell_script_is_read_whole = is_whole && run.is_in_shell(&in_sight);
         walked.scripts.push(ScriptRun {
             file: file.path().to_path_buf(),
             lines,
             in_shell: in_shell.clone(),
         });
-        let mut inside = self.of_what_is_given_to(simple);
+        let mut inside = self.of_what_is_given_to(runs.simple);
         inside.files_around.push(file);
-        let left_in = inside.text(&in_shell, scope.given_to(simple), folder, walked);
+        let left_in = inside.text(&in_shell, scope.given_to(runs.simple), folder, walked);
         run.in_this_shell.then_some(LeftIn(left_in))
     }
 
@@ -717,7 +746,11 @@ impl<'s> Walk<'s> {
         FileNamed::by(word, folder, |file| self.sight.on_disk(file))
     }
 
-    fn text_to_follow(&self, file: &FileNamed, walked: &Walked) -> Result<Option<String>, NotRead> {
+    fn text_to_follow(
+        &self,
+        file: &FileNamed,
+        walked: &Walked,
+    ) -> Result<Option<TextWritten>, NotRead> {
         if walked.scripts.len() >= MOST_FILES_IN_A_CALL {
             return Err(NotRead::TooMany);
         }
@@ -745,7 +778,7 @@ impl<'s> Walk<'s> {
         if self.files_around.len() >= DEEPEST_FILE_READ {
             return Err(NotRead::TooDeep);
         }
-        Ok(Some(text))
+        Ok(Some(TextWritten { text, is_whole }))
     }
 
     fn keeps_a_text_written(
@@ -892,6 +925,67 @@ mod tests {
             .into_iter()
             .map(|part| part.because)
             .collect()
+    }
+
+    #[test]
+    fn a_python_environment_is_held_as_the_folder_it_is_from_anywhere() {
+        for (command, removed) in [
+            (
+                ". .venv/bin/activate && cd /tmp && rm $VIRTUAL_ENV",
+                "/w/.venv",
+            ),
+            ("source ../a/Scripts/activate.fish; rm $VIRTUAL_ENV", "/a"),
+            (". bin/activate; rm $VIRTUAL_ENV", "/w"),
+            (". /a/bin/activate; rm $VIRTUAL_ENV", "/a"),
+            (". ~/a/bin/activate; rm $VIRTUAL_ENV", "~/a"),
+            (". \"$HOME/a/bin/activate\"; rm $VIRTUAL_ENV", "$HOME/a"),
+            (
+                "cd $A; . .venv/bin/activate; rm $VIRTUAL_ENV",
+                "$VIRTUAL_ENV",
+            ),
+            (". $(pwd)/a/bin/activate; rm $VIRTUAL_ENV", "$VIRTUAL_ENV"),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/w"));
+            let last = ran.iter().find(|found| found.ran.program == "rm").unwrap();
+            assert_eq!(last.ran.args, [removed], "{command}");
+            assert_eq!(last.variables["VIRTUAL_ENV"], removed, "{command}");
+        }
+    }
+
+    #[test]
+    fn only_the_scripts_of_a_python_environment_enter_one() {
+        for (command, name, held) in [
+            (". bin/activate-hermit", "VIRTUAL_ENV", None),
+            (". ./sbin/activate", "VIRTUAL_ENV", None),
+            (". ./activate", "VIRTUAL_ENV", None),
+            (". a/bin/activate/b", "VIRTUAL_ENV", None),
+            (". a/bin/activate; deactivate", "VIRTUAL_ENV", None),
+            (". /c/bin/activate a", "CONDA_DEFAULT_ENV", Some("a")),
+            ("conda activate --stack a", "CONDA_DEFAULT_ENV", Some("a")),
+            ("conda activate", "CONDA_DEFAULT_ENV", Some("base")),
+        ] {
+            let ran = everything_ran_from(&format!("{command}; ls"), Path::new("/w"));
+            let last = ran.last().unwrap();
+            let told = last.variables.get(name).map(String::as_str);
+            assert_eq!(told, held, "{command}");
+        }
+    }
+
+    #[test]
+    fn sudo_leaves_the_environment_outside_and_is_told_for_all_it_runs() {
+        for (command, is_run_by_sudo, held) in [
+            (". /a/bin/activate; ls", false, Some("/a")),
+            (". /a/bin/activate; sudo ls", true, None),
+            (". /a/bin/activate; sudo -E nice sh -c 'ls'", true, None),
+            ("sudo sh -c '. /a/bin/activate; ls'", true, Some("/a")),
+            (". /a/bin/activate; sudo true; ls", false, Some("/a")),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/w"));
+            let last = ran.iter().find(|found| found.ran.program == "ls").unwrap();
+            assert_eq!(last.is_run_by_sudo, is_run_by_sudo, "{command}");
+            let told = last.variables.get("VIRTUAL_ENV").map(String::as_str);
+            assert_eq!(told, held, "{command}");
+        }
     }
 
     #[test]

@@ -109,6 +109,7 @@ impl Factory {
                 .iter()
                 .any(|function| function.name == REMOTE_BRANCHES_FUNCTION),
             "drops_guard" => self.guards.drops_any(),
+            "explains_failures" => !self.explains_failures.is_empty(),
             "fetches_the_branch_every" => by_factory(&self.fetches_the_branch_every),
             "guard_pack" => self.guards.has_a_pack(),
             "holds_messages_in" => self.quiet_hours.is_some(),
@@ -231,6 +232,9 @@ mod tests {
             f.deletes_landed_remote_branches_every(SignedDuration::from_hours(1))
         }),
         ("drops_guard", |f| f.drops_guard("no-fold")),
+        ("explains_failures", |f| {
+            f.explains_failures(|_, _| Ok(None))
+        }),
         ("fetches_the_branch_every", |f| {
             f.fetches_the_branch_every(SignedDuration::from_hours(1))
         }),

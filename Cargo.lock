@@ -622,6 +622,7 @@ dependencies = [
  "anyhow",
  "clap",
  "facts",
+ "failures",
  "globset",
  "instructions",
  "jiff",
@@ -682,6 +683,7 @@ version = "0.1.0"
 dependencies = [
  "guards",
  "guides",
+ "jobs",
  "logdb",
  "os",
  "recaps",

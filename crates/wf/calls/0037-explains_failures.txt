@@ -1,0 +1,3 @@
+What it gives: What is known about a failure ends the answer that tells a session of a failed check or job.
+Worth it for: factories whose checks fail with text they do not write, such as a linker's. guides::register makes the call too.
+Shortest call: .explains_failures(|failed, hand| Ok(None))

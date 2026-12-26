@@ -241,6 +241,7 @@ pub struct Setup {
     pub hook_handlers: Vec<Printable>,
     pub guards: Vec<Printable>,
     pub start_lines: Vec<Printable>,
+    pub explains_failures: bool,
     pub tells_of_named_issues: bool,
     pub fetches_the_branch_every: Option<Time>,
     pub news_moved: Vec<NewsMoved>,
@@ -778,6 +779,12 @@ impl Setup {
                     "{}, the lowest rank left out first",
                     listed(&self.start_lines)
                 ),
+            ));
+        }
+        if self.explains_failures {
+            rows.push(fact(
+                "failed runs",
+                "the factory may add what it knows of a failure to the answer about a failed check or job",
             ));
         }
         if self.tells_of_named_issues {

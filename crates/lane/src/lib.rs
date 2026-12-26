@@ -148,9 +148,11 @@ mod taken_in;
 mod text_as_of;
 mod told;
 mod tools;
+mod tree_asked;
 mod tries;
 mod unapproved;
 mod undo;
+mod unfinished_checks;
 mod unit_refs;
 mod unit_time;
 mod unlanded;
@@ -197,6 +199,7 @@ pub use crate::being_checked::{
     BEING_CHECKED_FOR, BEING_CHECKED_REFS, LEFT_TO_ITS_LANE, SAID_AGAIN_EVERY, SETTLES_CONFLICTS,
     STACK_LANDER_RUNS_REFS, stack_lander_runs,
 };
+pub use crate::brings_back::{LET_THROUGH_REFS, OWN_WORK_DIR};
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
     PLACE_STEP, Placed, TREE_REMADE, step_writing, waits_for_builder,
@@ -440,9 +443,11 @@ pub use crate::tools::{
     SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
     VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
 };
+pub use crate::tree_asked::TreeAsked;
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
+pub use crate::unfinished_checks::{CheckInTree, UnfinishedChecks};
 pub use crate::unit_time::{
     Piece, Stretch, TimedStep, UnitTime, WaitedFor, covers, is_over, timed_steps,
 };
@@ -473,7 +478,7 @@ pub use crate::work::{
     expected_length, expected_length_under, expire_claims_of_gone_holders, expire_lapsed,
     finishes_waits, hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander,
     holder_gone, lander_gone, sees_a_lander, session_is_served, stack_lander_gone, stops_claiming,
-    tidy, too_long_kinds, usage_pause, work, work_one, work_tree_of,
+    tidy, too_long_kinds, unit_of_ref, usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};

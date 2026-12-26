@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use facts::{Event, InShell, NamedChecks, Outcome, Sender, What};
 use jiff::{SignedDuration, Timestamp};
-use lane::{CheckAnswer, RunTimes};
+use lane::{CheckAnswer, CheckInTree, RunTimes, UnfinishedChecks};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wf::hook::{App, Call};
@@ -76,6 +76,12 @@ pub struct MayChange {
     pub commits_told: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LeftRunning {
+    pub what: String,
+    pub ran_in: RanIn,
+}
+
 #[derive(Debug, Default)]
 pub struct Evidence {
     pub first: Option<Timestamp>,
@@ -85,7 +91,7 @@ pub struct Evidence {
     pub edited: Vec<Edited>,
     pub may_change: Vec<MayChange>,
     pub checks: Vec<CheckRun>,
-    pub left_running: Vec<String>,
+    pub left_running: Vec<LeftRunning>,
     pub question: Option<Timestamp>,
     pub unread_lines: u64,
 }
@@ -93,7 +99,11 @@ pub struct Evidence {
 enum Awaited {
     Edits(Vec<PathBuf>),
     Shell(Ran),
-    Check { name: String, starts_over: bool },
+    Check {
+        name: String,
+        directory: Option<PathBuf>,
+        starts_over: bool,
+    },
     JobStarts(String),
     JobAsked,
     TaskAsked,
@@ -145,7 +155,7 @@ struct Reading<'a> {
     without_an_id: Vec<Pending>,
     tasks: HashMap<String, Task>,
     jobs: HashMap<String, Served>,
-    asked_checks: HashMap<String, Served>,
+    asked_checks: UnfinishedChecks<Served>,
 }
 
 impl Between {
@@ -153,6 +163,21 @@ impl Between {
         Between {
             earliest: at,
             latest: at,
+        }
+    }
+}
+
+impl RanIn {
+    fn the_tree(tree: Option<PathBuf>) -> RanIn {
+        tree.map_or(RanIn::TheSessionsFolder, RanIn::Folder)
+    }
+}
+
+impl LeftRunning {
+    fn in_the_sessions_folder(what: String) -> LeftRunning {
+        LeftRunning {
+            what,
+            ran_in: RanIn::TheSessionsFolder,
         }
     }
 }
@@ -213,10 +238,10 @@ impl Served {
         }
     }
 
-    fn into_run(self, name: String) -> CheckRun {
+    fn into_run(self, name: String, ran_in: RanIn) -> CheckRun {
         CheckRun {
             name,
-            ran_in: RanIn::TheSessionsFolder,
+            ran_in,
             call: None,
             asked: self.asked,
             began: self.began.map(|began| began.earliest),
@@ -237,7 +262,7 @@ impl Evidence {
             without_an_id: Vec::new(),
             tasks: HashMap::new(),
             jobs: HashMap::new(),
-            asked_checks: HashMap::new(),
+            asked_checks: UnfinishedChecks::default(),
         };
         let unread_lines = facts::read(transcript, |event| reading.take(event))?;
         Ok(reading.end(unread_lines))
@@ -367,6 +392,7 @@ impl Reading<'_> {
         } else if served(lane::RUN_CHECK_TOOL) {
             Awaited::Check {
                 name: named("check").to_owned(),
+                directory: call.input["directory"].as_str().map(PathBuf::from),
                 starts_over: call.input["restart"] == true,
             }
         } else if served(lane::START_JOB_TOOL) {
@@ -429,19 +455,32 @@ impl Reading<'_> {
                 let ended = Some(Between::exactly(at));
                 self.checks_ran((pending.call, pending.began), ended, &ran, verdict);
             }
-            Awaited::Check { name, .. } if !answer.failed && name == lane::ALL_NEEDED => {
-                for check in CheckAnswer::not_counted_in_words(said) {
-                    self.asked_checks.remove(check);
+            Awaited::Check {
+                name,
+                directory,
+                starts_over,
+            } if !answer.failed => {
+                let tree = self
+                    .asked_checks
+                    .tree_answered_about(directory.as_deref(), said);
+                let in_the_tree = |check: &str| CheckInTree {
+                    check: check.to_owned(),
+                    tree: tree.clone(),
+                };
+                if name == lane::ALL_NEEDED {
+                    for check in CheckAnswer::not_counted_in_words(said) {
+                        self.asked_checks.runs.remove(&in_the_tree(check));
+                    }
+                    for (check, answer) in CheckAnswer::each_in_words(said) {
+                        self.check_said(in_the_tree(check), pending.began, at, answer);
+                    }
+                } else {
+                    let of = in_the_tree(&name);
+                    if starts_over {
+                        self.asked_checks.runs.remove(&of);
+                    }
+                    self.check_said(of, pending.began, at, said);
                 }
-                for (check, answer) in CheckAnswer::each_in_words(said) {
-                    self.check_said(check.to_owned(), pending.began, at, answer);
-                }
-            }
-            Awaited::Check { name, starts_over } if !answer.failed => {
-                if starts_over {
-                    self.asked_checks.remove(&name);
-                }
-                self.check_said(name, pending.began, at, said);
             }
             Awaited::JobStarts(name) if !answer.failed => {
                 if let Some(job) = job_started_in(said) {
@@ -492,13 +531,13 @@ impl Reading<'_> {
             }));
     }
 
-    fn check_said(&mut self, name: String, asked: Timestamp, at: Timestamp, said: &str) {
+    fn check_said(&mut self, of: CheckInTree, asked: Timestamp, at: Timestamp, said: &str) {
         let times = RunTimes::in_words(said);
         let job = CheckAnswer::job_in_words(said);
         let verdict = match CheckAnswer::in_words(said) {
             Some(CheckAnswer::Passed) => Verdict::Passed,
             Some(CheckAnswer::AlreadyPassed) => {
-                self.asked_checks.remove(&name);
+                self.asked_checks.runs.remove(&of);
                 Verdict::Passed
             }
             Some(CheckAnswer::Failed) => Verdict::Failed,
@@ -506,43 +545,45 @@ impl Reading<'_> {
             Some(CheckAnswer::NotStarted) => return,
             Some(CheckAnswer::Running) => {
                 let mut run = self
-                    .asked_before(&name, job)
-                    .unwrap_or_else(|| Served::asked_for(name.clone(), asked, Some(at)));
+                    .asked_before(&of, job)
+                    .unwrap_or_else(|| Served::asked_for(of.check.clone(), asked, Some(at)));
                 run.runs_still(at, times);
                 run.call_without_an_answer = None;
                 run.job = job.map(str::to_owned).or(run.job);
-                self.asked_checks.insert(name, run);
+                self.asked_checks.runs.insert(of, run);
                 return;
             }
             None => {
-                self.no_answer_to(name, asked);
+                self.no_answer_to(of, asked);
                 return;
             }
         };
-        let (mut run, ended) = match self.asked_before(&name, job) {
+        let (mut run, ended) = match self.asked_before(&of, job) {
             Some(run) => {
                 let ended = run.end_told(at, times);
                 (run, ended)
             }
             None => {
-                let run = Served::asked_for(name.clone(), asked, Some(at));
+                let run = Served::asked_for(of.check.clone(), asked, Some(at));
                 (run, Between::exactly(at))
             }
         };
         run.ended = Some((ended, verdict));
-        self.found.checks.push(run.into_run(name));
+        let run = run.into_run(of.check, RanIn::the_tree(of.tree));
+        self.found.checks.push(run);
     }
 
-    fn no_answer_to(&mut self, check: String, asked: Timestamp) {
+    fn no_answer_to(&mut self, of: CheckInTree, asked: Timestamp) {
         self.asked_checks
-            .entry(check)
-            .or_insert_with_key(|name| Served::without_an_answer(name.clone(), asked))
+            .runs
+            .entry(of)
+            .or_insert_with_key(|of| Served::without_an_answer(of.check.clone(), asked))
             .call_without_an_answer
             .get_or_insert(asked);
     }
 
-    fn asked_before(&mut self, check: &str, job: Option<&str>) -> Option<Served> {
-        self.asked_checks.remove(check)?.unless_another_than(job)
+    fn asked_before(&mut self, of: &CheckInTree, job: Option<&str>) -> Option<Served> {
+        self.asked_checks.runs.remove(of)?.unless_another_than(job)
     }
 
     fn job_said(&mut self, at: Timestamp, said: &str) {
@@ -609,11 +650,13 @@ impl Reading<'_> {
         in_the_background.sort_by_key(|pending| pending.began);
         for pending in &in_the_background {
             if let Awaited::Shell(ran) = &pending.awaited {
-                self.found.left_running.push(ran.command.clone());
+                let left = LeftRunning::in_the_sessions_folder(ran.command.clone());
+                self.found.left_running.push(left);
             }
         }
         for run in self.jobs.values().filter(|run| run.ended.is_none()) {
-            self.found.left_running.push(format!("job {}", run.name));
+            let left = LeftRunning::in_the_sessions_folder(format!("job {}", run.name));
+            self.found.left_running.push(left);
         }
         let unanswered: Vec<Pending> = self
             .pending
@@ -628,20 +671,27 @@ impl Reading<'_> {
                     let asked = (pending.call, pending.began);
                     self.checks_ran(asked, None, &ran, |_| Verdict::EndNotSeen);
                 }
-                Awaited::Check { name, .. } => {
-                    self.no_answer_to(name, pending.began);
+                Awaited::Check {
+                    name, directory, ..
+                } => {
+                    let tree = self.asked_checks.tree_asked_about(directory.as_deref());
+                    self.no_answer_to(CheckInTree { check: name, tree }, pending.began);
                 }
                 _ => {}
             }
             self.found.may_change.extend(pending.may_change);
         }
-        for (name, run) in self.asked_checks.drain() {
-            self.found.left_running.push(format!("check {name}"));
-            self.found.checks.push(run.into_run(name));
+        for (CheckInTree { check, tree }, run) in self.asked_checks.runs {
+            let ran_in = RanIn::the_tree(tree);
+            self.found.left_running.push(LeftRunning {
+                what: format!("check {check}"),
+                ran_in: ran_in.clone(),
+            });
+            self.found.checks.push(run.into_run(check, ran_in));
         }
         let jobs = self.jobs.into_values().map(|run| {
             let name = format!("job {}", run.name);
-            run.into_run(name)
+            run.into_run(name, RanIn::TheSessionsFolder)
         });
         self.found.checks.extend(jobs);
         self.found

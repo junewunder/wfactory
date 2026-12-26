@@ -3,6 +3,7 @@ pub(crate) mod at_git;
 mod by_name;
 pub(crate) mod packs;
 mod past;
+pub(crate) mod reaches_into_wf;
 pub(crate) mod refusals;
 mod script_line;
 pub(crate) mod standing;
@@ -26,7 +27,7 @@ use self::refusals::{AskedBy, RefusedCall, Settled};
 use self::script_line::ScriptLine;
 use self::standing::Tried;
 use crate::hand::Hand;
-use crate::hook::hearing::{Ask, Asking, Failure};
+use crate::hook::hearing::{Ask, Asking, Failure, Surroundings};
 use crate::hook::{self, App, Call, Event, Moment};
 use crate::panics::caught;
 use crate::report::shell::{
@@ -91,10 +92,13 @@ pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Fou
 
 pub type LooksAfter = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<WhatRan>>;
 
+pub type Compares = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Advice>>;
+
 #[derive(Debug, Clone)]
 pub enum AfterTheCall {
     Tells(WhatRan),
     Looks(LooksAfter),
+    Compares(Compares),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -545,7 +549,7 @@ fn nothing_where_there_is_no_repository<T>(
     })
 }
 
-struct Spoken {
+pub(crate) struct Spoken {
     found: Found,
     script_line: Option<ScriptLine>,
     undo: Option<String>,
@@ -564,6 +568,41 @@ impl From<WhatRan> for Spoken {
             script_line: None,
             undo: Some(ran.undo),
         }
+    }
+}
+
+impl From<Advice> for Spoken {
+    fn from(advice: Advice) -> Spoken {
+        Spoken {
+            found: Found {
+                answer: Answer::Warn,
+                advice,
+            },
+            script_line: None,
+            undo: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LooksBack {
+    Tells(LooksAfter),
+    Compares(Compares),
+}
+
+impl LooksBack {
+    fn spoken(self, asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Spoken>> {
+        Ok(match self {
+            LooksBack::Tells(looks) => looks(asked, hand)?.map(Spoken::from),
+            LooksBack::Compares(compares) => compares(asked, hand)?.map(Spoken::from),
+        })
+    }
+
+    pub(crate) fn with_what_is_around(
+        surroundings: impl Fn() -> anyhow::Result<Surroundings> + Clone + Send + 'static,
+    ) -> impl Fn(LooksBack, &Asked<'_>) -> anyhow::Result<Option<Spoken>> + Clone + Send + 'static
+    {
+        move |looks, asked| looks.spoken(asked, &surroundings()?.hand())
     }
 }
 
@@ -586,8 +625,10 @@ impl Fired<'_> {
             Some(line) => format!("Found in {line}, a script this call ran. {reason}"),
             None => reason.clone(),
         };
-        let undo = self.undo.as_deref().unwrap_or(UNDO_WHAT_CAN_BE);
-        format!("{reason}\nTo undo it: {undo}\nNext time: {instead}")
+        match &self.undo {
+            Some(undo) => format!("{reason}\nTo undo it: {undo}\nNext time: {instead}"),
+            None => format!("{reason} {instead}"),
+        }
     }
 
     fn words(&self, call_goes_through: bool) -> String {
@@ -721,7 +762,7 @@ impl WatchedCall {
 }
 
 pub(crate) struct Judged<'g> {
-    guards: &'g [InForce],
+    guards: Vec<&'g InForce>,
     fired: Vec<Fired<'g>>,
     watching: Vec<Fired<'g>>,
     broken: Vec<Broken<'g>>,
@@ -730,7 +771,7 @@ pub(crate) struct Judged<'g> {
 }
 
 pub(crate) struct Judging<'g> {
-    guards: &'g [InForce],
+    guards: Vec<&'g InForce>,
     asking: Asking<Option<Spoken>>,
     scripts: Arc<Scripts>,
     limit: Duration,
@@ -748,8 +789,8 @@ impl<'g> Judging<'g> {
         L: Fn(LooksAgain, &Asked<'_>) -> anyhow::Result<Option<Found>> + Clone + Send + 'static,
     {
         let guards = match event.moment {
-            Moment::BeforeTool(_) => guards,
-            _ => &[],
+            Moment::BeforeTool(_) => guards.iter().collect(),
+            _ => Vec::new(),
         };
         Judging::asks(guards, limit, |guard, answer_by, scripts| {
             let (event, look_again) = (Arc::clone(event), look_again.clone());
@@ -762,16 +803,20 @@ impl<'g> Judging<'g> {
 
     pub(crate) fn of_a_call_that_ran<L>(
         guards: &'g [InForce],
-        event: &Arc<Event>,
-        look_after: L,
+        (event, ran_unjudged): (&Arc<Event>, bool),
+        look_back: L,
         limit: Duration,
     ) -> Judging<'g>
     where
-        L: Fn(LooksAfter, &Asked<'_>) -> anyhow::Result<Option<WhatRan>> + Clone + Send + 'static,
+        L: Fn(LooksBack, &Asked<'_>) -> anyhow::Result<Option<Spoken>> + Clone + Send + 'static,
     {
+        let guards = guards
+            .iter()
+            .filter(|held| ran_unjudged || held.guard.compares_after_the_call())
+            .collect();
         Judging::asks(guards, limit, |guard, answer_by, scripts| {
-            let (event, look_after) = (Arc::clone(event), look_after.clone());
-            Box::new(move || guard.finds_what_ran(&event, &scripts, answer_by, look_after))
+            let (event, look_back) = (Arc::clone(event), look_back.clone());
+            Box::new(move || guard.finds_what_ran(&event, &scripts, answer_by, look_back))
         })
     }
 
@@ -800,7 +845,7 @@ impl<'g> Judging<'g> {
     }
 
     fn asks(
-        guards: &'g [InForce],
+        guards: Vec<&'g InForce>,
         limit: Duration,
         ask: impl Fn(Guard, Instant, Arc<Scripts>) -> Ask<Option<Spoken>>,
     ) -> Judging<'g> {
@@ -812,9 +857,10 @@ impl<'g> Judging<'g> {
                 Box::new(move || nothing_where_there_is_no_repository(looks()));
             (guard.name.clone(), ask)
         });
+        let asking = Asking::all_at_once(asked, limit);
         Judging {
             guards,
-            asking: Asking::all_at_once(asked, limit),
+            asking,
             scripts,
             limit,
             a_person_can_be_asked: false,
@@ -830,7 +876,7 @@ impl<'g> Judging<'g> {
 
     pub(crate) fn judged(self) -> Judged<'g> {
         let mut judged = Judged {
-            guards: self.guards,
+            guards: self.guards.clone(),
             fired: Vec::new(),
             watching: Vec::new(),
             broken: Vec::new(),
@@ -838,7 +884,7 @@ impl<'g> Judging<'g> {
             limit: self.limit,
         };
         let can_be_asked = self.a_person_can_be_asked;
-        for (InForce { guard, way }, said) in self.guards.iter().zip(self.asking.said()) {
+        for (InForce { guard, way }, said) in self.guards.into_iter().zip(self.asking.said()) {
             match said.answer {
                 Ok(None) => {}
                 Ok(Some(Spoken {
@@ -1201,15 +1247,20 @@ impl Guard {
         }))
     }
 
+    pub(crate) fn compares_after_the_call(&self) -> bool {
+        matches!(self.after_the_call, Some(AfterTheCall::Compares(_)))
+    }
+
     fn finds_what_ran(
         &self,
         event: &Event,
         scripts: &Scripts,
         answer_by: Instant,
-        look_after: impl Fn(LooksAfter, &Asked<'_>) -> anyhow::Result<Option<WhatRan>>,
+        look_back: impl Fn(LooksBack, &Asked<'_>) -> anyhow::Result<Option<Spoken>>,
     ) -> anyhow::Result<Option<Spoken>> {
         let looks = match self.after_the_call {
-            Some(AfterTheCall::Looks(looks)) => Some(looks),
+            Some(AfterTheCall::Looks(looks)) => Some(LooksBack::Tells(looks)),
+            Some(AfterTheCall::Compares(compares)) => Some(LooksBack::Compares(compares)),
             _ => None,
         };
         let Some(asked) = Asked::of(event, looks.map(|_| answer_by)) else {
@@ -1219,21 +1270,21 @@ impl Guard {
         if !self.stops.matches(&asked)? {
             return Ok(None);
         }
-        let ran = match looks {
-            Some(looks) => look_after(looks, &asked)?,
-            None => Some(self.what_ran_by_its_words()),
+        let spoken = match looks {
+            Some(looks) => look_back(looks, &asked)?,
+            None => Some(Spoken::from(self.what_ran_by_its_words())),
         };
-        Ok(ran.map(|ran| {
-            let spoken = Spoken::from(ran);
-            Spoken {
-                script_line: self.script_line(
-                    (&asked, Some(answer_by)),
-                    &spoken.found,
-                    Duration::ZERO,
-                    |_, _| Ok(None),
-                ),
-                ..spoken
-            }
+        if self.compares_after_the_call() {
+            return Ok(spoken);
+        }
+        Ok(spoken.map(|spoken| Spoken {
+            script_line: self.script_line(
+                (&asked, Some(answer_by)),
+                &spoken.found,
+                Duration::ZERO,
+                |_, _| Ok(None),
+            ),
+            ..spoken
         }))
     }
 

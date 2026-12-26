@@ -6,7 +6,7 @@ use super::look::{
     Untracked,
 };
 use super::only_reads::writes_a_file_or_runs_a_program;
-use super::{Act, Acts, Stash, push};
+use super::{Act, Acts, Cleaning, Stash, push};
 use crate::report::shell::options::{Options, Words};
 
 pub(super) type Reader = fn(&Look, &[String]) -> Acts;
@@ -558,11 +558,45 @@ fn clean(look: &Look, args: &[String]) -> Acts {
     let Some(words) = CLEAN.read(args) else {
         return Ok(None);
     };
-    let is_allowed =
-        words.has_any(&["force", "interactive"]) || look.is_turned_off("clean.requireForce")?;
-    if words.has("dry-run") || !is_allowed {
+    if !cleans(look, &words)? {
         return Ok(Some(Vec::new()));
     }
+    Ok(Some(vec![Act::RemovesUntracked {
+        files: look.would_clean(&what_to_clean(&words), words.operands())?,
+    }]))
+}
+
+pub(super) fn cleaning(args: &[String]) -> Option<Cleaning> {
+    let words = CLEAN.read_as_written(args)?;
+    Some(Cleaning {
+        paths: words.operands().to_vec(),
+        takes_ignored_files: words.has_any(&["x", "X"]),
+        goes_into_folders: words.has("d"),
+        is_forced: words.has("force") && !words.has("dry-run"),
+        spares_what_it_excludes: words.values("exclude").next().is_some() && !words.has("X"),
+    })
+}
+
+pub(super) fn would_clean_whole(
+    look: &Look,
+    args: &[String],
+    paths: &[String],
+) -> anyhow::Result<Vec<PathBuf>> {
+    match CLEAN.read_as_written(args) {
+        Some(words) if cleans(look, &words)? => {
+            look.would_clean_whole(&what_to_clean(&words), paths)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn cleans(look: &Look, words: &Words) -> anyhow::Result<bool> {
+    Ok(!words.has("dry-run")
+        && (words.has_any(&["force", "interactive"])
+            || look.is_turned_off("clean.requireForce")?))
+}
+
+fn what_to_clean(words: &Words) -> Vec<&str> {
     let mut options = vec!["--force"; words.times("force")];
     for (name, given) in [("d", "-d"), ("x", "-x"), ("X", "-X")] {
         if words.has(name) {
@@ -572,9 +606,7 @@ fn clean(look: &Look, args: &[String]) -> Acts {
     for pattern in words.values("exclude") {
         options.extend(["-e", pattern]);
     }
-    Ok(Some(vec![Act::RemovesUntracked {
-        files: look.would_clean(&options, words.operands())?,
-    }]))
+    options
 }
 
 const ADD: Options = Options(&[
@@ -927,6 +959,28 @@ fn lists(words: &Words) -> bool {
     words.has_any(LISTS) || words.operands().is_empty()
 }
 
+fn tag_only_lists(words: &Words) -> bool {
+    !words.has("delete") && (lists(words) || words.has_any(&["verify", "n"]))
+}
+
+pub(super) fn only_lists(name: &str, args: &[String]) -> bool {
+    match name {
+        "branch" => BRANCH
+            .read(&with_the_value_git_assumes(args))
+            .is_some_and(|words| !words.has_any(&["delete", "D"]) && lists(&words)),
+        "tag" => TAG
+            .read(&with_the_value_git_assumes(args))
+            .is_some_and(|words| tag_only_lists(&words)),
+        "stash" => args.split_first().is_some_and(|(act, rest)| {
+            STASH_LISTS.contains(&act.as_str()) && !writes_a_file_or_runs_a_program(act, rest)
+        }),
+        "clean" => CLEAN
+            .read_as_written(args)
+            .is_some_and(|words| words.has("dry-run")),
+        _ => false,
+    }
+}
+
 fn branch(look: &Look, args: &[String]) -> Acts {
     let Some(words) = BRANCH.read(&with_the_value_git_assumes(args)) else {
         return Ok(None);
@@ -998,8 +1052,7 @@ fn tag(_: &Look, args: &[String]) -> Acts {
             refs: refs.map(|name| format!("{TAGS}{name}")).collect(),
         }]));
     }
-    let reads = lists(&words) || words.has_any(&["verify", "n"]);
-    Ok(reads.then(Vec::new))
+    Ok(tag_only_lists(&words).then(Vec::new))
 }
 
 const UPDATE_REF: Options = Options(&[
@@ -1024,6 +1077,7 @@ fn update_ref(_: &Look, args: &[String]) -> Acts {
     })
 }
 
+const STASH_LISTS: [&str; 2] = ["list", "show"];
 const STASH_PUSH: Options = Options(&[
     "keep-index/k",
     "staged/S",
@@ -1053,7 +1107,9 @@ fn stash(look: &Look, args: &[String]) -> Acts {
         Some((name, rest)) => (name.as_str(), rest),
     };
     match name {
-        "list" | "show" => Ok((!writes_a_file_or_runs_a_program(name, rest)).then(Vec::new)),
+        name if STASH_LISTS.contains(&name) => {
+            Ok((!writes_a_file_or_runs_a_program(name, rest)).then(Vec::new))
+        }
         "clear" if rest.is_empty() => Ok(Some(vec![Act::Stashes(Stash::Clears)])),
         "push" | "save" => {
             let Some(words) = STASH_PUSH.read(rest) else {

@@ -96,7 +96,7 @@ fn tests_to_text(tests: &TestChanges) -> String {
             "Tests newly marked #[ignore]",
             tests.newly_ignored.iter().map(named).collect(),
         ),
-        ("Tests moved, matched by name", moved.collect()),
+        ("Tests moved or renamed", moved.collect()),
     ]
     .map(|(what, items)| format!("\n{what}:\n{}\n", listed_or_none(&items)))
     .concat()
@@ -326,7 +326,7 @@ mod tests {
         Ok(())
     }
 
-    const NO_TEST_LOST: &str = "\nTest files removed:\nnone\n\nTests removed:\nnone\n\nTests newly marked #[ignore]:\nnone\n\nTests moved, matched by name:\nnone\n";
+    const NO_TEST_LOST: &str = "\nTest files removed:\nnone\n\nTests removed:\nnone\n\nTests newly marked #[ignore]:\nnone\n\nTests moved or renamed:\nnone\n";
 
     fn tests(names: &[&str]) -> String {
         names
@@ -365,7 +365,7 @@ mod tests {
         let text = fixture.changes(&commit)?.to_text();
         assert!(
             text.ends_with(
-                "\nTest files removed:\nnone\n\nTests removed:\n- crates/a/tests/it.rs: deleted\n\nTests newly marked #[ignore]:\n- crates/a/tests/it.rs: skipped\n\nTests moved, matched by name:\n- crates/a/tests/it.rs: moved, now crates/a/src/lib.rs: tests::moved\n"
+                "\nTest files removed:\nnone\n\nTests removed:\n- crates/a/tests/it.rs: deleted\n\nTests newly marked #[ignore]:\n- crates/a/tests/it.rs: skipped\n\nTests moved or renamed:\n- crates/a/tests/it.rs: moved, now crates/a/src/lib.rs: tests::moved\n"
             ),
             "{text}"
         );
@@ -416,7 +416,7 @@ mod tests {
         let text = fixture.changes(&commit)?.to_text();
         assert!(
             text.ends_with(
-                "\nTests removed:\nnone\n\nTests newly marked #[ignore]:\n- tests/b.rs: one\n\nTests moved, matched by name:\n- tests/a.rs: one, now tests/b.rs: one\n"
+                "\nTests removed:\nnone\n\nTests newly marked #[ignore]:\n- tests/b.rs: one\n\nTests moved or renamed:\n- tests/a.rs: one, now tests/b.rs: one\n"
             ),
             "{text}"
         );

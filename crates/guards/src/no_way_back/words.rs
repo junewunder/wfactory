@@ -2,18 +2,9 @@ use std::path::Path;
 
 use wf::report::shell::Ran;
 
-const ENDS_THE_FLAGS: &str = "--";
-const RUNS_A_MODULE: &str = "-m";
-const PYTHON: &str = "python";
-const UVX: &str = "uvx";
-const DRY_RUN: &str = "--dry-run";
-const SAYS_NO: &str = "false";
+use crate::tool_words::{CARGO, NPM, Tool, UV, Words, behind_python};
 
-struct Tool {
-    program: &'static str,
-    take_the_next_word: &'static [&'static str],
-    only_show: &'static [&'static str],
-}
+const UVX: &str = "uvx";
 
 const GH: Tool = Tool {
     program: "gh",
@@ -66,118 +57,6 @@ const GH: Tool = Tool {
     ],
     only_show: &["--help"],
 };
-const NPM: Tool = Tool {
-    program: "npm",
-    take_the_next_word: &[
-        "-C",
-        "-w",
-        "--access",
-        "--cache",
-        "--loglevel",
-        "--otp",
-        "--prefix",
-        "--provenance-file",
-        "--registry",
-        "--scope",
-        "--tag",
-        "--userconfig",
-        "--workspace",
-    ],
-    only_show: &[DRY_RUN, "--help", "-h"],
-};
-const CARGO: Tool = Tool {
-    program: "cargo",
-    take_the_next_word: &[
-        "-C",
-        "-F",
-        "-Z",
-        "-j",
-        "-p",
-        "--color",
-        "--config",
-        "--exclude",
-        "--features",
-        "--index",
-        "--jobs",
-        "--manifest-path",
-        "--package",
-        "--registry",
-        "--target",
-        "--target-dir",
-        "--token",
-    ],
-    only_show: &[DRY_RUN, "-n", "--help", "-h"],
-};
-const UV: Tool = Tool {
-    program: "uv",
-    take_the_next_word: &[
-        "-C",
-        "-P",
-        "-b",
-        "-c",
-        "-f",
-        "-i",
-        "-p",
-        "-t",
-        "-u",
-        "-w",
-        "--allow-insecure-host",
-        "--build-constraints",
-        "--cache-dir",
-        "--check-url",
-        "--color",
-        "--config-file",
-        "--config-setting",
-        "--config-settings-package",
-        "--constraints",
-        "--default-index",
-        "--directory",
-        "--env-file",
-        "--exclude-newer",
-        "--exclude-newer-package",
-        "--extra",
-        "--extra-index-url",
-        "--find-links",
-        "--fork-strategy",
-        "--from",
-        "--group",
-        "--index",
-        "--index-strategy",
-        "--index-url",
-        "--keyring-provider",
-        "--link-mode",
-        "--no-binary-package",
-        "--no-build-isolation-package",
-        "--no-build-package",
-        "--no-editable-package",
-        "--no-extra",
-        "--no-group",
-        "--no-sources-package",
-        "--only-group",
-        "--overrides",
-        "--package",
-        "--password",
-        "--prerelease",
-        "--prerelease-package",
-        "--project",
-        "--publish-url",
-        "--python",
-        "--python-platform",
-        "--refresh-package",
-        "--reinstall-package",
-        "--resolution",
-        "--token",
-        "--torch-backend",
-        "--trusted-publishing",
-        "--upgrade-group",
-        "--upgrade-package",
-        "--username",
-        "--with",
-        "--with-editable",
-        "--with-requirements",
-    ],
-    only_show: &[DRY_RUN, "--help", "-h"],
-};
 const TWINE: Tool = Tool {
     program: "twine",
     take_the_next_word: &[
@@ -200,81 +79,6 @@ const TWINE: Tool = Tool {
     only_show: &["--help", "-h"],
 };
 
-#[derive(Default)]
-struct Words<'a> {
-    operands: Vec<&'a str>,
-    flags: Vec<(&'a str, Option<&'a str>)>,
-}
-
-impl<'a> Words<'a> {
-    fn of(tool: &Tool, args: &'a [String]) -> Words<'a> {
-        let mut words = Words::default();
-        let mut rest = args.iter().map(String::as_str);
-        while let Some(word) = rest.next() {
-            if word == ENDS_THE_FLAGS {
-                words.operands.extend(rest.by_ref());
-            } else if word.starts_with("--") {
-                let (name, mut value) = match word.split_once('=') {
-                    Some((name, value)) => (name, Some(value)),
-                    None => (word, None),
-                };
-                if value.is_none() && tool.take_the_next_word.contains(&name) {
-                    value = rest.next();
-                }
-                words.flags.push((name, value));
-            } else if word.len() > 1 && word.starts_with('-') {
-                words.read_letters(tool, word, &mut rest);
-            } else {
-                words.operands.push(word);
-            }
-        }
-        words
-    }
-
-    fn read_letters(
-        &mut self,
-        tool: &Tool,
-        word: &'a str,
-        rest: &mut impl Iterator<Item = &'a str>,
-    ) {
-        for (at, letter) in word.char_indices().skip(1) {
-            let after = &word[at + letter.len_utf8()..];
-            let known = |among: &[&'static str]| {
-                among.iter().copied().find(|flag| {
-                    flag.strip_prefix('-') == Some(&word[at..word.len() - after.len()])
-                })
-            };
-            if let Some(flag) = known(tool.take_the_next_word) {
-                let value = if after.is_empty() {
-                    rest.next()
-                } else {
-                    Some(after.trim_start_matches('='))
-                };
-                self.flags.push((flag, value));
-                return;
-            }
-            if let Some(flag) = known(tool.only_show) {
-                self.flags.push((flag, None));
-            }
-        }
-    }
-
-    fn is_on(&self, flag: &str) -> bool {
-        self.flags
-            .iter()
-            .rev()
-            .find(|(name, _)| *name == flag)
-            .is_some_and(|(_, value)| *value != Some(SAYS_NO))
-    }
-
-    fn values(&self, flags: &[&str]) -> impl Iterator<Item = &'a str> {
-        self.flags
-            .iter()
-            .filter(|(name, _)| flags.contains(name))
-            .filter_map(|(_, value)| *value)
-    }
-}
-
 pub fn makes_something_public(ran: &Ran) -> bool {
     let (program, args) = behind_python(ran);
     let Some(tool) = [GH, NPM, CARGO, UV, TWINE]
@@ -284,12 +88,13 @@ pub fn makes_something_public(ran: &Ran) -> bool {
         return false;
     };
     let words = Words::of(&tool, args);
-    if tool.only_show.iter().any(|flag| words.is_on(flag)) {
+    if words.only_shows(&tool) {
         return false;
     }
-    let operands = match words.operands.as_slice() {
-        [toolchain, rest @ ..] if program == CARGO.program && toolchain.starts_with('+') => rest,
-        operands => operands,
+    let operands = if program == CARGO.program {
+        words.operands_after_a_toolchain()
+    } else {
+        &words.operands
     };
     match (program, operands) {
         ("gh", ["repo", "create" | "new", ..]) => words.is_on("--public"),
@@ -306,15 +111,6 @@ pub fn makes_something_public(ran: &Ran) -> bool {
                     .any(|field| field.starts_with("visibility=") || field.starts_with("private="))
         }
         _ => false,
-    }
-}
-
-fn behind_python(ran: &Ran) -> (&str, &[String]) {
-    match ran.args.as_slice() {
-        [flag, module, rest @ ..] if flag == RUNS_A_MODULE && ran.program.starts_with(PYTHON) => {
-            (module, rest)
-        }
-        args => (&ran.program, args),
     }
 }
 

@@ -320,6 +320,7 @@ impl OwnerScope {
 
     fn check_run_as(&self, job: &Job) -> Option<&RunCheck> {
         let tag = job.tag.as_deref().and_then(crate::OwnerJobTag::parse)?;
+        self.is_of_this_tree(&tag, job).then_some(())?;
         let (offered, _) = self.offer_of(&tag, job)?;
         let index = offered.checked_sub(self.offer_of_check(0))?;
         self.may_run.get(index).map(|check| &check.run)

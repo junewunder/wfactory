@@ -309,6 +309,13 @@ field Entry::Miss::0: Writer<'c>
 field FailedAt::commit: String
 field FailedAt::failures: Vec<String>
 field FailedAt::unit: UnitId
+field FailedHere::checkout: std::path::PathBuf
+field FailedHere::runs: Vec<FailedRun>
+field FailedHere::session: String
+field FailedHere::step: Option<hook::Step>
+field FailedRun::job: JobId
+field FailedRun::name: String
+field FailedRun::output: std::path::PathBuf
 field Findings::check: String
 field Findings::exit: Option<i32>
 field Findings::output_tail: String
@@ -829,6 +836,7 @@ field first_look::WorkTree::repository: String
 field first_look::WorkTree::top: String
 field guard::Advice::instead: String
 field guard::Advice::reason: String
+field guard::AfterTheCall::Compares::0: guard::Compares
 field guard::AfterTheCall::Looks::0: guard::LooksAfter
 field guard::AfterTheCall::Tells::0: guard::WhatRan
 field guard::AtGit::looks: guard::LooksAtGit
@@ -1159,6 +1167,8 @@ field lane::error::Error::NameTaken::holder: String
 field lane::error::Error::NoScopeNamed::named: String
 field lane::error::Error::NoScopeNamed::names: String
 field lane::error::Error::NoSharedScope::names: String
+field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
+field lane::error::Error::NotATreeToCheck::trees: String
 field lane::error::Error::NotLandable::checked: String
 field lane::error::Error::NotLandable::clean: bool
 field lane::error::Error::NotLandable::head: String
@@ -1637,9 +1647,13 @@ field report::shell::Ran::read_from: Vec<String>
 field report::shell::RanIn::filled_in_later: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::given_on_its_input: Option<String>
+field report::shell::RanIn::is_run_by_sudo: bool
 field report::shell::RanIn::place: report::shell::Place
+field report::shell::RanIn::program_as_typed: String
 field report::shell::RanIn::ran: report::shell::Ran
 field report::shell::RanIn::redirected_into: Vec<String>
+field report::shell::RanIn::runs_output_of: Vec<report::shell::Ran>
+field report::shell::RanIn::shell_script_is_read_whole: bool
 field report::shell::RanIn::variables: report::shell::Variables
 field report::shell::Reading::loops: Vec<report::shell::Loop>
 field report::shell::Reading::ran: Vec<report::shell::RanIn>
@@ -2139,6 +2153,8 @@ field tracker::take_unit::NotTaken::LeftRunning::job: JobId
 field tracker::take_unit::NotTaken::Needs::unmet: Vec<String>
 field tracker::take_unit::NotTaken::PastTheWork::state: UnitState
 field tracker::take_unit::NotTaken::WaitNotOver::on: Vec<String>
+field tracker::take_unit::NotTaken::WaitNotOver::only_an_answer_ends_it: bool
+field tracker::take_unit::NotTaken::WaitNotOver::since: jiff::Timestamp
 field tracker::told_messages::GivenIn::AnswerOf::0: String
 field tracker::told_messages::GivenIn::PromptOfJob::0: String
 field tracker::told_messages::GivenTo::at: jiff::Timestamp
@@ -2420,6 +2436,7 @@ fn Factory::drops_guard(self, &str) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::explains_failures(self, ExplainsFailures) -> Factory, in impl Factory
 fn Factory::fetches_the_branch_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
@@ -2624,7 +2641,7 @@ fn LanderOf::scope(&self) -> Option<&str>, in impl LanderOf
 fn LanderOf::takes(&self, Option<&Scopes>) -> tracker::lander_takes::LanderTakes, in impl LanderOf
 fn LanderOf::taking(Option<&Scopes>, Option<&str>) -> LanderOf, in impl LanderOf
 fn LaneKind::issue_queue(&self) -> Option<IssueQueue>, in impl LaneKind
-fn LaneKind::issue_to_claim(&self, &Unit, &std::path::Path, &Gh) -> Result<Option<String>, String>, in impl LaneKind
+fn LaneKind::issue_to_claim(&self, &Unit, &std::path::Path) -> Result<Option<String>, String>, in impl LaneKind
 fn LaneKind::issues(&str, IssueQueue) -> LaneKind, in impl LaneKind
 fn LaneKind::name(&self) -> &str, in impl LaneKind
 fn LaneKind::new(&str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> LaneKind, in impl LaneKind
@@ -3307,6 +3324,7 @@ fn tracker::types::TakesDefault::left(&self) -> jiff::SignedDuration, in impl tr
 fn tracker::waits::Waiting::only_the_owner_moves(&self) -> Option<Vec<&Standing>>, in impl tracker::waits::Waiting
 fn tracker::waits::Waiting::woke(&self) -> Woke, in impl tracker::waits::Waiting
 fn uuid_v7(jiff::Timestamp) -> uuid::Uuid
+fn wait_until_logged(std::time::Duration)
 fn wf::install::McpJsonDrift::line(&self) -> String, in impl wf::install::McpJsonDrift
 fn wf::install::codex_entry::CodexDrift::line(&self) -> String, in impl wf::install::codex_entry::CodexDrift
 impl Clone for AnotherApproach
@@ -3336,6 +3354,8 @@ impl Clone for EndValue
 impl Clone for EndedAttempt
 impl Clone for Ensured
 impl Clone for FailedAt
+impl Clone for FailedHere
+impl Clone for FailedRun
 impl Clone for FailureNames
 impl Clone for Findings
 impl Clone for FixGate
@@ -3938,6 +3958,8 @@ impl Eq for EndValue
 impl Eq for EndedAttempt
 impl Eq for Ensured
 impl Eq for FailedAt
+impl Eq for FailedHere
+impl Eq for FailedRun
 impl Eq for FailureNames
 impl Eq for Findings
 impl Eq for FixGate
@@ -4416,6 +4438,8 @@ impl PartialEq for EndValue
 impl PartialEq for EndedAttempt
 impl PartialEq for Ensured
 impl PartialEq for FailedAt
+impl PartialEq for FailedHere
+impl PartialEq for FailedRun
 impl PartialEq for FailureNames
 impl PartialEq for Findings
 impl PartialEq for FixGate
@@ -5197,6 +5221,8 @@ impl std::fmt::Debug for EndValue
 impl std::fmt::Debug for EndedAttempt
 impl std::fmt::Debug for Ensured
 impl std::fmt::Debug for FailedAt
+impl std::fmt::Debug for FailedHere
+impl std::fmt::Debug for FailedRun
 impl std::fmt::Debug for FailureNames
 impl std::fmt::Debug for Findings
 impl std::fmt::Debug for FixGate
@@ -5832,6 +5858,8 @@ struct EndValue
 struct EndedAttempt, open
 struct Factory
 struct FailedAt, open
+struct FailedHere, open
+struct FailedRun, open
 struct FailureNames
 struct Findings, open
 struct FixGate, open
@@ -6185,6 +6213,7 @@ type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
 type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<std::process::ExitCode>
+type ExplainsFailures = fn(&FailedHere, &Hand<'_, ()>) -> anyhow::Result<Option<String>>
 type GateOrWhyNone = Result<FixGate, String>
 type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, IssueHold>, String>
 type Lander = fn(&mut lane::lander::Desk<'_, '_>, &[lane::lander::Entry]) -> Vec<lane::lander::Landing>
@@ -6193,6 +6222,7 @@ type ProbeFn = fn(&str) -> Result<Option<String>, String>
 type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
+type guard::Compares = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Advice>>
 type guard::FollowsCommands = fn(&guard::Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<guard::ToLog>>
 type guard::LooksAfter = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::WhatRan>>
 type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Found>>
@@ -6505,6 +6535,7 @@ variant first_look::ChangedBefore::AndSince, open
 variant first_look::ChangedBefore::AndUntouchedSince, open
 variant first_look::ChangedBefore::No, open
 variant first_look::ChangedBefore::NotKnown, open
+variant guard::AfterTheCall::Compares(), open
 variant guard::AfterTheCall::Looks(), open
 variant guard::AfterTheCall::Tells(), open
 variant guard::Answer::Ask, open
@@ -6638,6 +6669,7 @@ variant lane::error::Error::NameTaken {}
 variant lane::error::Error::NoLandingToWorkIn
 variant lane::error::Error::NoScopeNamed {}
 variant lane::error::Error::NoSharedScope {}
+variant lane::error::Error::NotATreeToCheck {}
 variant lane::error::Error::NotHeldByHand
 variant lane::error::Error::NotLandable {}
 variant lane::error::Error::NotMayRun {}

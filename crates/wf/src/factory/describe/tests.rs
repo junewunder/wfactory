@@ -45,6 +45,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("lander", |f| f.lander(lane::serial)),
     ("session_tools", |f| f.session_tools(false)),
     ("tools", |f| f.tool(tool("fold_map", "Fold a map."))),
+    ("explains_failures", |f| {
+        f.explains_failures(|_, _| Ok(None))
+    }),
     ("ground_rules", |f| f.ground_rules("Fold by hand.")),
     ("hooks", |f| f.on_hook("greets", greets())),
     ("guards", |f| f.guard(guard("no-fold"))),

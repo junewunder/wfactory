@@ -6,14 +6,15 @@ use std::sync::mpsc::Sender;
 use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use lane::{
-    ByKey, DEFAULT_CHECK_WAIT, Gh, Handing, Handover, LaneKind, MAX_CHECK_WAIT, Pause, Plan,
-    PlanWithLevel, Prompted, Repo, SessionScope, Settings, Submitted, Submitter, TAKE_TOOL, Took,
+    ByKey, Clock, DEFAULT_CHECK_WAIT, Gh, Handing, Handover, LaneKind, MAX_CHECK_WAIT, Pause, Plan,
+    PlanWithLevel, Prompted, Repo, SessionScope, Settings, Stopwatch, Submitted, Submitter,
+    TAKE_TOOL, Took,
 };
 use machines::unit::State;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::{Claim, HeldByLevel, Tracker, Unit, UnitId, Wait};
+use tracker::{Claim, HeldByLevel, NotTaken, Probe, Probes, Tracker, Unit, UnitId, Wait};
 
 use crate::mcp::{HarnessTool, Place, Served, Server};
 use crate::tool_answer::Answer;
@@ -38,6 +39,8 @@ pub const WAITS_REFUSED: &str =
     "waits is refused, so nothing was submitted and the unit is still this session's";
 pub const WAITS_NEEDS_THE_LOCK: &str = "waits is refused: only the server that holds this session's lock can let its unit wait on a job, and this one does not hold it";
 
+const AN_ANSWER_IS_FRESH_FOR: SignedDuration = SignedDuration::from_secs(5);
+
 pub struct Taking {
     pub holder: Option<String>,
     pub lease: SignedDuration,
@@ -50,6 +53,7 @@ pub struct Taking {
     pub git_limit: std::time::Duration,
     pub gh: Gh,
     pub held_while_paused: Option<LanesPlan>,
+    pub probes: Vec<Probe>,
 }
 
 pub struct LanesPlan {
@@ -157,6 +161,45 @@ impl Display for Named {
     }
 }
 
+#[derive(Debug)]
+enum Untaken {
+    WaitNotOver {
+        says: String,
+        only_an_answer_ends_it: bool,
+    },
+    Ended(String),
+    Refused(String),
+}
+
+impl From<String> for Untaken {
+    fn from(why: String) -> Untaken {
+        Untaken::Refused(why)
+    }
+}
+
+struct Patience {
+    spent: Stopwatch,
+    of: SignedDuration,
+}
+
+impl Patience {
+    fn start(clock: &dyn Clock, of: SignedDuration) -> Patience {
+        Patience {
+            spent: Stopwatch::start(clock),
+            of,
+        }
+    }
+
+    fn left(&self, clock: &dyn Clock) -> SignedDuration {
+        if clock.is_called_off() {
+            return SignedDuration::ZERO;
+        }
+        self.of
+            .saturating_sub(self.spent.elapsed(clock))
+            .max(SignedDuration::ZERO)
+    }
+}
+
 pub fn waited(seconds: Option<u64>, shape: &str) -> Result<SignedDuration, String> {
     match seconds {
         None => Ok(DEFAULT_CHECK_WAIT),
@@ -184,7 +227,7 @@ fn std_duration(wait: SignedDuration) -> std::time::Duration {
 fn take_tool() -> Value {
     json!({
         "name": TAKE_TOOL,
-        "description": "Take one of the factory's units for this session, by its id or its key: the factory claims it for this session, runs its program here, and answers with what the program asks of you. The program then checks and lands the work as it would a lane's. With no unit, it answers where the unit this session holds stands, waiting up to wait_seconds for its program to ask something or end; that is also how to pick a unit up again after the server restarted.",
+        "description": "Take one of the factory's units for this session, by its id or its key: the factory claims it for this session, runs its program here, and answers with what the program asks of you. The program then checks and lands the work as it would a lane's. With no unit, it answers where the unit this session holds stands, waiting up to wait_seconds for its program to ask something or end; that is also how to pick a unit up again after the server restarted. While the unit's program waits, such as for its pull request, take waits along for up to wait_seconds and goes on once the wait is over; it answers at once when only a person's answer to a question ends the wait.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -197,7 +240,7 @@ fn take_tool() -> Value {
                     "minimum": 0,
                     "maximum": MAX_CHECK_WAIT.as_secs(),
                     "default": DEFAULT_CHECK_WAIT.as_secs(),
-                    "description": "How long to wait for the program to ask something or end before answering"
+                    "description": "How long to wait for the program to ask something or end, or for what it waits on, before answering"
                 }
             },
             "additionalProperties": false
@@ -404,12 +447,13 @@ impl Server<'_> {
             Ok(held) => held,
             Err(text) => return Answer::refused(text),
         };
+        let patience = Patience::start(self.clock, wait);
         match (held, named) {
             (Some(claim), Some(named)) if !named.names(&claim) => Answer::refused(format!(
                 "this session holds unit {} ({}) already: submit it or hand it back before taking another",
                 claim.unit.id, claim.unit.title
             )),
-            (Some(claim), _) => Answer::ok(self.progress(&claim, wait, None)),
+            (Some(claim), _) => self.follow(claim, &patience),
             (None, None) => match self
                 .handover()
                 .map(|handover| handover.unheard_ending(std_duration(wait)))
@@ -417,41 +461,103 @@ impl Server<'_> {
                 Some(Some(how)) => Answer::ok(how),
                 Some(None) | None => Answer::refused(self.no_unit_words()),
             },
-            (None, Some(named)) => match self.take_named(&named) {
-                Ok(claim) => {
-                    tracing::info!(
-                        name: "mcp.owner_took",
-                        unit = claim.unit.id.0,
-                        attempt = claim.attempt,
-                        "mcp.owner_took"
-                    );
-                    if let Some(taking) = self.taking() {
-                        taking.handover.wait_while(
-                            |handing| {
-                                matches!(handing, Handing::Running { unit, attempt, .. }
-                                    if (*unit, *attempt) == (claim.unit.id, claim.attempt))
-                            },
-                            std_duration(wait),
-                        );
-                        taking
-                            .handover
-                            .set(Handing::running(claim.unit.id, claim.attempt));
-                        if let Some(program) = &taking.program
-                            && program.send(claim.clone()).is_err()
-                        {
-                            return Answer::refused(String::from(
-                                "the thread that runs the unit's program has ended: restart the session's server",
-                            ));
-                        }
-                    }
-                    Answer::ok(self.progress(&claim, wait, None))
+            (None, Some(named)) => match self.take_once_its_wait_is_over(&named, &patience) {
+                Ok(claim) => match self.run_its_program(&claim, &patience) {
+                    Ok(()) => self.follow(claim, &patience),
+                    Err(text) => Answer::refused(text),
+                },
+                Err(Untaken::Ended(says)) => Answer::ok(says),
+                Err(Untaken::WaitNotOver { says, .. } | Untaken::Refused(says)) => {
+                    Answer::refused(says)
                 }
-                Err(text) => Answer::refused(text),
             },
         }
     }
 
-    fn take_named(&mut self, named: &Named) -> Result<Claim, String> {
+    fn follow(&mut self, mut claim: Claim, patience: &Patience) -> Answer {
+        loop {
+            let says = self.progress(&claim, patience.left(self.clock), None);
+            if patience.left(self.clock).is_zero() || !self.waits_after(&claim) {
+                return Answer::ok(says);
+            }
+            let named = Named::Id(claim.unit.id);
+            claim = match self.take_once_its_wait_is_over(&named, patience) {
+                Ok(claim) => claim,
+                Err(Untaken::WaitNotOver { says, .. } | Untaken::Ended(says)) => {
+                    return Answer::ok(format!("{says}. This session holds no unit now."));
+                }
+                Err(Untaken::Refused(says)) => return Answer::refused(says),
+            };
+            if let Err(text) = self.run_its_program(&claim, patience) {
+                return Answer::refused(text);
+            }
+        }
+    }
+
+    fn waits_after(&mut self, claim: &Claim) -> bool {
+        Tracker::new(&mut self.store)
+            .show(claim.unit.id)
+            .is_ok_and(|(unit, _)| unit.state == State::Waiting && unit.attempt == claim.attempt)
+    }
+
+    fn run_its_program(&mut self, claim: &Claim, patience: &Patience) -> Result<(), String> {
+        tracing::info!(
+            name: "mcp.owner_took",
+            unit = claim.unit.id.0,
+            attempt = claim.attempt,
+            "mcp.owner_took"
+        );
+        let Some(taking) = self.taking() else {
+            return Ok(());
+        };
+        taking.handover.wait_while(
+            |handing| {
+                matches!(handing, Handing::Running { unit, attempt, .. }
+                    if (*unit, *attempt) == (claim.unit.id, claim.attempt))
+            },
+            std_duration(patience.left(self.clock)),
+        );
+        taking
+            .handover
+            .set(Handing::running(claim.unit.id, claim.attempt));
+        if let Some(program) = &taking.program
+            && program.send(claim.clone()).is_err()
+        {
+            return Err(String::from(
+                "the thread that runs the unit's program has ended: restart the session's server",
+            ));
+        }
+        Ok(())
+    }
+
+    fn take_once_its_wait_is_over(
+        &mut self,
+        named: &Named,
+        patience: &Patience,
+    ) -> Result<Claim, Untaken> {
+        let mut answer_no_older_than = AN_ANSWER_IS_FRESH_FOR;
+        let mut waited = false;
+        loop {
+            match self.take_named(named, answer_no_older_than) {
+                Err(Untaken::WaitNotOver {
+                    only_an_answer_ends_it: false,
+                    ..
+                }) if !patience.left(self.clock).is_zero() => {
+                    self.clock.sleep(self.poll.min(patience.left(self.clock)));
+                    answer_no_older_than = SignedDuration::MAX;
+                    waited = true;
+                }
+                Err(Untaken::Ended(says)) if !waited => return Err(Untaken::Refused(says)),
+                taken => return taken,
+            }
+        }
+    }
+
+    fn take_named(
+        &mut self,
+        named: &Named,
+        answer_no_older_than: SignedDuration,
+    ) -> Result<Claim, Untaken> {
         let id = match named {
             Named::Id(id) => Some(*id),
             Named::Key(key) => {
@@ -465,7 +571,7 @@ impl Server<'_> {
             None => None,
         };
         let Some(taking) = self.taking() else {
-            return Err(String::from(TAKE_A_UNIT_FIRST));
+            return Err(String::from(TAKE_A_UNIT_FIRST).into());
         };
         let holder = taking.holder.clone().unwrap_or_default();
         let lease = taking.lease;
@@ -485,8 +591,16 @@ impl Server<'_> {
                 why = pause.why,
                 "mcp.owner_take_held"
             );
-            return Err(held_for_usage(&named.to_string(), &pause.to_string()));
+            return Err(held_for_usage(&named.to_string(), &pause.to_string()).into());
         }
+        if let Some(id) = id {
+            let probes = taking.probes.clone();
+            let clock = self.clock;
+            Probes::new(&mut self.store)
+                .run_for_the_wait_of(id, &probes, answer_no_older_than, &|| clock.now())
+                .map_err(|error| error.to_string())?;
+        }
+        let now = self.clock.now();
         jobs::Jobs::new(&mut self.store, self.os)
             .observe_all(now)
             .map_err(|error| error.to_string())?;
@@ -497,7 +611,7 @@ impl Server<'_> {
                     Some(id) => id,
                     None => {
                         let levels = self.levels_of_new_units(now)?;
-                        return self.take_outside(key, &holder, &levels, now);
+                        return Ok(self.take_outside(key, &holder, &levels, now)?);
                     }
                 }
             }
@@ -507,13 +621,15 @@ impl Server<'_> {
             .map_err(|e| e.to_string())?;
         if let Some(taking) = self.taking() {
             for kind in &taking.kinds {
-                if let Some(key) = kind.issue_to_claim(&unit, &taking.repo.root, &taking.gh)? {
+                if let Some(key) = kind.issue_to_claim(&unit, &taking.repo.root)? {
                     if lane::unit_with_key(&self.store, &key).map_err(|e| e.to_string())?
                         != Some(id)
                     {
-                        return Err(format!("unit {id} is no longer the current unit for {key}"));
+                        return Err(
+                            format!("unit {id} is no longer the current unit for {key}").into()
+                        );
                     }
-                    return self.take_outside(&key, &holder, &HeldByLevel::default(), now);
+                    return Ok(self.take_outside(&key, &holder, &HeldByLevel::default(), now)?);
                 }
             }
         }
@@ -524,10 +640,31 @@ impl Server<'_> {
                     .show(id)
                     .map(|(unit, _)| unit.title)
                     .unwrap_or_default();
-                Err(format!("unit {id} ({title}) is not taken: {not}"))
+                let says = format!("unit {id} ({title}) is not taken: {not}");
+                Err(match not {
+                    NotTaken::WaitNotOver {
+                        only_an_answer_ends_it,
+                        ..
+                    } => Untaken::WaitNotOver {
+                        says,
+                        only_an_answer_ends_it,
+                    },
+                    NotTaken::PastTheWork {
+                        state: State::Done | State::Dropped,
+                    } => Untaken::Ended(match self.landed(id)? {
+                        Some(commit) => format!("{says}, landed {commit}"),
+                        None => says,
+                    }),
+                    _ => Untaken::Refused(says),
+                })
             }
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(error.to_string().into()),
         }
+    }
+
+    fn landed(&self, id: UnitId) -> Result<Option<String>, String> {
+        let conn = self.store.sql().map_err(|error| error.to_string())?;
+        tracker::landed_commit(conn, id).map_err(|error| error.to_string())
     }
 
     fn levels_of_new_units(&self, now: Timestamp) -> Result<HeldByLevel, String> {
@@ -856,13 +993,22 @@ fn scope_of(prompted: Prompted) -> SessionScope {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
     use jiff::{SignedDuration, Timestamp};
+    use lane::{Clock, Handing};
+    use machines::unit::State;
     use store::Store;
-    use tracker::{Acting, NewSetting, Outside, Runs, SetFor, SettingValue, Tracker};
+    use tracker::{
+        Acting, Claim, NewQuestion, NewSetting, On, Outside, Probe, QuestionRef, Resume, Runs,
+        SetFor, SettingValue, Tracker, UnitId, WaitInput,
+    };
 
     use super::{LanesPlan, Named};
     use crate::mcp::Served;
-    use crate::mcp::for_tests::{every_job_runs, owner_session, serving};
+    use crate::mcp::for_tests::{every_job_runs, lane_session, owner_session, serving};
+    use crate::tool_answer::Sent;
 
     fn lanes_plan(dir: &std::path::Path, left: u32, now: Timestamp) -> LanesPlan {
         let mut settings = lane::Settings::new(
@@ -942,13 +1088,19 @@ mod tests {
             if let Some(percent) = kinds_level {
                 set_level(&mut server.store, SetFor::Kind("issue"), percent, now);
             }
-            let took = server.take_named(&Named::Key(String::from("task-7")));
+            let took = server.take_named(
+                &Named::Key(String::from("task-7")),
+                super::AN_ANSWER_IS_FRESH_FOR,
+            );
             assert_eq!(
                 took.is_ok(),
                 takes,
                 "{left}% left, {kinds_level:?}: {took:?}"
             );
             if let Err(why) = took {
+                let super::Untaken::Refused(why) = why else {
+                    panic!("{why:?}");
+                };
                 assert!(why.contains("holds an owner's take while"), "{why}");
                 assert!(why.contains("of the 5-hour window is left"), "{why}");
                 assert!(
@@ -958,5 +1110,313 @@ mod tests {
                 );
             }
         }
+    }
+
+    const EVERY: SignedDuration = SignedDuration::from_mins(1);
+    const UNITS_KEY: &str = "github:o/r#7";
+    const SESSION: &str = "owner-session";
+
+    fn on_probe(name: &str) -> On {
+        On::Probe {
+            name: name.to_owned(),
+            arg: String::from("7"),
+        }
+    }
+
+    fn suspends(store: &mut Store, claim: &Claim, on: On, now: Timestamp) {
+        let input = serde_json::to_string(&WaitInput {
+            on: vec![on],
+            wake_on_stalled: false,
+            give_up_after: None,
+        })
+        .unwrap();
+        let change = store.change().unwrap();
+        change
+            .sql()
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+                 VALUES (?1, ?2, (SELECT count(*) FROM effect WHERE unit = ?1), ?3, ?4, ?5)",
+                (
+                    claim.unit.id.0,
+                    claim.attempt,
+                    tracker::WAIT_STEP,
+                    input,
+                    now.as_millisecond(),
+                ),
+            )
+            .unwrap();
+        change.commit().unwrap();
+        Tracker::new(store)
+            .suspend(claim.unit.id, claim.attempt, "waits", now)
+            .unwrap();
+    }
+
+    fn met_at_look(name: &str, met_at: u32) -> (Probe, Arc<AtomicU32>) {
+        let looks = Arc::new(AtomicU32::new(0));
+        let counted = looks.clone();
+        let probe = Probe::new(name, EVERY, move |_| {
+            let look = counted.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok((look >= met_at).then(|| String::from("merged")))
+        });
+        (probe, looks)
+    }
+
+    enum Then {
+        Asks,
+        WaitsOn(On),
+        Lands,
+    }
+
+    struct Waits {
+        dir: tempfile::TempDir,
+        clock: Arc<lane::VirtualClock>,
+        os: test_services::Scripted,
+        unit: UnitId,
+    }
+
+    impl Waits {
+        fn on(on: On) -> Waits {
+            let dir = tempfile::tempdir().unwrap();
+            let clock = Arc::new(lane::VirtualClock::new(Timestamp::UNIX_EPOCH));
+            let now = clock.now();
+            let mut store = crate::commands::open_store(dir.path(), now).unwrap();
+            let claim = Tracker::new(&mut store)
+                .claim_outside(
+                    "lane-1",
+                    EVERY,
+                    now,
+                    &[Outside::new(UNITS_KEY, "say hello", "issue")],
+                )
+                .unwrap()
+                .unwrap();
+            suspends(&mut store, &claim, on, now);
+            Waits {
+                dir,
+                clock,
+                os: every_job_runs(),
+                unit: claim.unit.id,
+            }
+        }
+
+        fn store(&self) -> Store {
+            crate::commands::open_store(self.dir.path(), self.clock.now()).unwrap()
+        }
+
+        fn takes(&self, probes: Vec<Probe>, wait_seconds: u64, program: Vec<Then>) -> Sent {
+            let mut server = serving(owner_session(true), self.dir.path(), &self.os);
+            server.clock = &self.clock;
+            let (send, claims) = std::sync::mpsc::channel::<Claim>();
+            let handover = Arc::new(lane::Handover::new());
+            if let Served::Owner(owner) = &mut server.session
+                && let Some(taking) = &mut owner.taking
+            {
+                taking.holder = Some(String::from(SESSION));
+                taking.lease = SignedDuration::from_hours(1);
+                taking.probes = probes;
+                taking.program = Some(send);
+                taking.handover = handover.clone();
+                taking.gh.program = self.dir.path().join("no-gh-is-asked");
+                taking.kinds = vec![lane::LaneKind::issues(
+                    "issues",
+                    lane::IssueQueue {
+                        kind: "issue",
+                        label: "ready",
+                        repository: |_| Ok(String::from("o/r")),
+                        prerequisites: None,
+                        holds: None,
+                    },
+                )];
+            }
+            let (mut store, clock) = (self.store(), self.clock.clone());
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    for (claim, then) in claims.iter().zip(program) {
+                        handover.set(plays(&mut store, &claim, then, clock.now()));
+                    }
+                });
+                let answer = server.take(serde_json::json!({
+                    "unit": self.unit.0,
+                    "wait_seconds": wait_seconds
+                }));
+                drop(server);
+                answer.within_limit()
+            })
+        }
+
+        fn waited(&self) -> SignedDuration {
+            self.clock.now().duration_since(Timestamp::UNIX_EPOCH)
+        }
+    }
+
+    fn plays(store: &mut Store, claim: &Claim, then: Then, now: Timestamp) -> Handing {
+        let ended = |how: &str| Handing::Ended {
+            unit: claim.unit.id,
+            attempt: claim.attempt,
+            how: how.to_owned(),
+            heard: false,
+        };
+        match then {
+            Then::Asks => {
+                let Served::Lane(scope) = lane_session(lane::Submitter::Session, Vec::new()) else {
+                    panic!("a lane's session");
+                };
+                Handing::Prompt(Box::new(lane::Prompted {
+                    unit: claim.unit.clone(),
+                    attempt: claim.attempt,
+                    effect: 9,
+                    session: scope.session,
+                    prompt: String::from("Fix what the review found."),
+                    ask: scope.ask,
+                    workspace: scope.workspace,
+                }))
+            }
+            Then::WaitsOn(on) => {
+                suspends(store, claim, on, now);
+                ended("it waits")
+            }
+            Then::Lands => {
+                Tracker::new(store)
+                    .finish(claim.unit.id, claim.attempt, "landed", now)
+                    .unwrap();
+                ended("unit 1 at attempt 1: landed")
+            }
+        }
+    }
+
+    #[test]
+    fn one_take_waits_along_holding_nothing_and_answers_with_the_prompt_soon_after_the_change() {
+        let waits = Waits::on(on_probe("merges"));
+        let (probe, looks) = met_at_look("merges", 4);
+        let (dir, unit) = (waits.dir.path().to_path_buf(), waits.unit);
+        waits.clock.on_sleep(move |now| {
+            let mut store = crate::commands::open_store(&dir, now).unwrap();
+            let (unit, _) = Tracker::new(&mut store).show(unit).unwrap();
+            assert_eq!((unit.state, unit.holder), (State::Waiting, None));
+        });
+        let sent = waits.takes(vec![probe], 900, vec![Then::Asks]);
+        assert!(!sent.refused, "{sent:?}");
+        assert!(sent.text.contains("Fix what the review found."), "{sent:?}");
+        assert_eq!(looks.load(Ordering::SeqCst), 4);
+        assert!(
+            waits.waited() <= EVERY * 4,
+            "it changed after three looks, and the call took {:#}",
+            waits.waited()
+        );
+    }
+
+    #[test]
+    fn a_program_that_waits_again_is_followed_to_its_landing_in_the_same_call() {
+        let waits = Waits::on(on_probe("checks"));
+        let (checks, _) = met_at_look("checks", 2);
+        let (merges, _) = met_at_look("merges", 3);
+        let program = vec![Then::WaitsOn(on_probe("merges")), Then::Lands];
+        let sent = waits.takes(vec![checks, merges], 900, program);
+        assert!(!sent.refused && sent.text.contains("landed"), "{sent:?}");
+        assert!(waits.waited() <= EVERY * 4, "{:#}", waits.waited());
+    }
+
+    #[test]
+    fn a_take_whose_time_runs_out_says_what_the_unit_waits_for_and_since_when() {
+        for (program, first_met, refused) in [
+            (Vec::new(), u32::MAX, true),
+            (vec![Then::WaitsOn(on_probe("merges"))], 2, false),
+        ] {
+            let waits = Waits::on(on_probe("checks"));
+            let (checks, _) = met_at_look("checks", first_met);
+            let (merges, _) = met_at_look("merges", u32::MAX);
+            let sent = waits.takes(vec![checks, merges], 600, program);
+            assert_eq!(sent.refused, refused, "{sent:?}");
+            assert!(
+                sent.text
+                    .contains("its program waits since 1970-01-01T00:0")
+                    && sent.text.contains("not met when checked at 1970-01-01T00:"),
+                "{sent:?}"
+            );
+            assert_eq!(waits.waited(), SignedDuration::from_mins(10));
+        }
+    }
+
+    #[test]
+    fn a_take_of_0_seconds_looks_once_unless_the_last_answer_is_fresh_and_answers_at_once() {
+        let waits = Waits::on(on_probe("merges"));
+        let (probe, looks) = met_at_look("merges", 3);
+        for (seconds_later, looked) in [(0, 1), (4, 1), (2, 2)] {
+            waits
+                .clock
+                .advance(SignedDuration::from_secs(seconds_later));
+            let before = waits.waited();
+            let sent = waits.takes(vec![probe.clone()], 0, Vec::new());
+            assert!(sent.refused, "{sent:?}");
+            assert!(sent.text.contains("the wait is not over"), "{sent:?}");
+            assert_eq!(looks.load(Ordering::SeqCst), looked, "{sent:?}");
+            assert_eq!(waits.waited(), before);
+        }
+        waits.clock.advance(SignedDuration::from_secs(6));
+        let sent = waits.takes(vec![probe], 0, Vec::new());
+        assert!(!sent.refused, "{sent:?}");
+        let (unit, _) = Tracker::new(&mut waits.store()).show(waits.unit).unwrap();
+        assert_eq!(unit.holder.as_deref(), Some(SESSION));
+    }
+
+    #[test]
+    fn a_lane_that_takes_the_unit_ends_the_call_which_says_so_or_that_it_landed() {
+        for (lands, says) in [(false, "it is claimed by lane-2"), (true, "it is done")] {
+            let waits = Waits::on(on_probe("merges"));
+            let (probe, _) = met_at_look("merges", u32::MAX);
+            let dir = waits.dir.path().to_path_buf();
+            let taken = AtomicBool::new(false);
+            waits.clock.on_sleep(move |now| {
+                if now < Timestamp::UNIX_EPOCH + EVERY || taken.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let mut store = crate::commands::open_store(&dir, now).unwrap();
+                let (met, _) = met_at_look("merges", 1);
+                tracker::Probes::new(&mut store)
+                    .run_due(&[met], &|| now)
+                    .unwrap();
+                let mut tracker = Tracker::new(&mut store);
+                let resumed = tracker.resume("lane-2", EVERY, now).unwrap();
+                let Resume::Resumed(claim) = resumed else {
+                    panic!("{resumed:?}");
+                };
+                if lands {
+                    tracker
+                        .finish(claim.unit.id, claim.attempt, "landed", now)
+                        .unwrap();
+                }
+            });
+            let sent = waits.takes(vec![probe], 900, Vec::new());
+            assert_eq!(sent.refused, !lands, "{sent:?}");
+            assert!(sent.text.contains(says), "{sent:?}");
+            assert_eq!(waits.waited(), EVERY);
+        }
+    }
+
+    #[test]
+    fn a_unit_that_only_an_answer_moves_is_not_waited_for_and_the_open_question_is_named() {
+        let waits = Waits::on(on_probe("merges"));
+        let now = waits.clock.now();
+        let question = Tracker::new(&mut waits.store())
+            .add_question(
+                &NewQuestion {
+                    title: "Which greeting?",
+                    ..NewQuestion::default()
+                },
+                now,
+            )
+            .unwrap();
+        let (probe, _) = met_at_look("merges", 1);
+        let on = On::Question(QuestionRef::Id(question.id));
+        let sent = waits.takes(vec![probe], 900, vec![Then::WaitsOn(on)]);
+        assert!(
+            sent.text.contains("\"Which greeting?\" is open"),
+            "{sent:?}"
+        );
+        let sent = waits.takes(Vec::new(), 900, Vec::new());
+        assert!(
+            sent.refused && sent.text.contains("\"Which greeting?\" is open"),
+            "{sent:?}"
+        );
+        assert_eq!(waits.waited(), SignedDuration::ZERO);
     }
 }

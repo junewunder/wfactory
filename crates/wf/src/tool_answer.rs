@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crate::mcp::FailedRun;
+
 pub const ANSWER_LIMIT_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +22,8 @@ pub(crate) struct Answer {
     refused: bool,
     keeps: Keeps,
     inputs: Vec<InputEnd>,
+    failed: Option<Box<(PathBuf, Vec<FailedRun>)>>,
+    ends_with: Option<Box<str>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -36,6 +40,8 @@ impl Answer {
             refused: false,
             keeps: Keeps::Beginning,
             inputs: Vec::new(),
+            failed: None,
+            ends_with: None,
         }
     }
 
@@ -53,6 +59,29 @@ impl Answer {
         }
     }
 
+    pub(crate) fn with_failed(
+        self,
+        checkout: PathBuf,
+        runs: impl IntoIterator<Item = FailedRun>,
+    ) -> Answer {
+        let runs: Vec<FailedRun> = runs.into_iter().collect();
+        Answer {
+            failed: (!runs.is_empty()).then(|| Box::new((checkout, runs))),
+            ..self
+        }
+    }
+
+    pub(crate) fn failed(&self) -> Option<&(PathBuf, Vec<FailedRun>)> {
+        self.failed.as_deref()
+    }
+
+    pub(crate) fn ending_with(self, text: Option<String>) -> Answer {
+        Answer {
+            ends_with: text.map(String::into_boxed_str),
+            ..self
+        }
+    }
+
     pub(crate) fn push_input(&mut self, heading: &str, content: &str, path: PathBuf) {
         self.text.push_str(&format!("# {heading}\n\n{content}"));
         self.inputs.push(InputEnd {
@@ -64,20 +93,22 @@ impl Answer {
 
     pub(crate) fn within_limit(self) -> Sent {
         let whole = self.text.len();
-        if whole <= ANSWER_LIMIT_BYTES {
+        let ending = self
+            .ends_with
+            .map(|text| format!("\n\n{text}"))
+            .unwrap_or_default();
+        let room = ANSWER_LIMIT_BYTES.saturating_sub(ending.len());
+        if whole <= room {
             return Sent {
-                text: self.text,
+                text: self.text + &ending,
                 refused: self.refused,
                 left_out_bytes: None,
             };
         }
         let (kept, end) = match self.keeps {
-            Keeps::Beginning => (
-                &self.text[..self.text.floor_char_boundary(ANSWER_LIMIT_BYTES)],
-                "last",
-            ),
+            Keeps::Beginning => (&self.text[..self.text.floor_char_boundary(room)], "last"),
             Keeps::End => (
-                &self.text[self.text.ceil_char_boundary(whole - ANSWER_LIMIT_BYTES)..],
+                &self.text[self.text.ceil_char_boundary(whole - room)..],
                 "first",
             ),
         };
@@ -94,7 +125,7 @@ impl Answer {
         };
         Sent {
             text: format!(
-                "{kept}\n\nwf left out the {end} {left_out} bytes of this answer, since a tool answers with at most {ANSWER_LIMIT_BYTES}{read_instead}."
+                "{kept}\n\nwf left out the {end} {left_out} bytes of this answer, since a tool answers with at most {ANSWER_LIMIT_BYTES}{read_instead}.{ending}"
             ),
             refused: self.refused,
             left_out_bytes: Some(left_out),
@@ -122,6 +153,27 @@ mod tests {
                 "{whole}\n\nwf left out the last 1 bytes of this answer, since a tool answers with at most 32768."
             )
         );
+    }
+
+    #[test]
+    fn what_an_answer_ends_with_stays_whole_and_the_rest_gives_way() {
+        let guide = "Mind the lamp.";
+        let ends = |answer: Answer| answer.ending_with(Some(guide.to_owned())).within_limit();
+        let sent = ends(Answer::ok(String::from("It failed.")));
+        assert_eq!(sent.text, format!("It failed.\n\n{guide}"));
+        assert_eq!(sent.left_out_bytes, None);
+        let room = ANSWER_LIMIT_BYTES - guide.len() - 2;
+        let sent = ends(Answer::ok("x".repeat(room)));
+        assert_eq!(
+            (sent.text.len(), sent.left_out_bytes),
+            (ANSWER_LIMIT_BYTES, None)
+        );
+        for answer in [Answer::ok, Answer::log] {
+            let sent = ends(answer("x".repeat(ANSWER_LIMIT_BYTES)));
+            assert_eq!(sent.left_out_bytes, Some(guide.len() + 2));
+            assert_eq!(sent.text.matches('x').count(), room);
+            assert!(sent.text.ends_with(&format!("32768.\n\n{guide}")));
+        }
     }
 
     #[test]

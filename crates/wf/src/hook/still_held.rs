@@ -162,6 +162,7 @@ fn running_line(
         job,
         since,
         followed_with,
+        dir,
     }: &StillRuns,
     waits: &Waits<'_>,
 ) -> String {
@@ -174,7 +175,8 @@ fn running_line(
             (waits.command)(*job)
         ),
         FollowedWith::RunOwnersCheck => format!(
-            "This session's check {name} (job {job}) has been running since {since}: call run_check with check {name} to hear how it ends."
+            "This session's check {name} (job {job}) has been running since {since}: call run_check with check {name} and directory {} to hear how it ends.",
+            dir.display()
         ),
         FollowedWith::RunUnitsCheck => format!(
             "The check {name} of this session's unit (job {job}) has been running since {since}: call run_check with check {name} to hear how it ends."

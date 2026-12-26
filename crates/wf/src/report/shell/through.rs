@@ -3,9 +3,10 @@ use std::path::PathBuf;
 use super::reading::Place;
 use super::{Ran, SHELLS, Word};
 
-pub(super) const FILLED_IN_LATER: &str = "{}";
+pub(crate) const FILLED_IN_LATER: &str = "{}";
 const ENDS_THE_FLAGS: &str = "--";
 pub(super) const TIMEOUT: &str = "timeout";
+pub(super) const SUDO: &str = "sudo";
 const XARGS: &str = "xargs";
 const FLOCK: &str = "flock";
 const SYSTEMD_RUN: &str = "systemd-run";
@@ -28,7 +29,7 @@ const NEVER_READS_ITS_INPUT: [&str; 48] = [
     "type",
 ];
 
-struct Flags {
+pub(crate) struct Flags {
     short_with_a_value: &'static str,
     short_with_a_value_only_attached: &'static str,
     long: Long,
@@ -46,7 +47,10 @@ struct Wrapper {
     is_told_when_it_runs_nothing: bool,
 }
 
-const fn flags(short_with_a_value: &'static str, long: &'static [&'static str]) -> Flags {
+pub(crate) const fn flags(
+    short_with_a_value: &'static str,
+    long: &'static [&'static str],
+) -> Flags {
     Flags {
         short_with_a_value,
         short_with_a_value_only_attached: "",
@@ -80,7 +84,7 @@ const WRAPPERS: [Wrapper; 13] = [
     hidden("exec", flags("a", &[]), 0),
     hidden("nice", flags("n", &["adjustment"]), 0),
     told(
-        "sudo",
+        SUDO,
         flags(
             "ughpCDRrtTU",
             &[
@@ -223,22 +227,22 @@ const CONTAINER_FLAGS: Flags = Flags {
     ]),
 };
 
-struct Flag<'a> {
+pub(crate) struct Flag<'a> {
     name: &'a str,
     value: Option<&'a str>,
 }
 
-struct Given<'a> {
+pub(crate) struct Given<'a> {
     flags: Vec<Flag<'a>>,
     taken: usize,
 }
 
 impl<'a> Given<'a> {
-    fn has(&self, names: &[&str]) -> bool {
+    pub(crate) fn has(&self, names: &[&str]) -> bool {
         self.flags.iter().any(|flag| names.contains(&flag.name))
     }
 
-    fn value(&self, names: &[&str]) -> Option<&'a str> {
+    pub(crate) fn value(&self, names: &[&str]) -> Option<&'a str> {
         self.flags
             .iter()
             .rev()
@@ -266,6 +270,28 @@ impl Flags {
             taken += usize::from(takes_the_next && next.is_some());
         }
         Given { flags, taken }
+    }
+
+    pub(crate) fn read_among_operands<'a>(&self, words: &[&'a str]) -> (Given<'a>, Vec<&'a str>) {
+        let mut flags = Vec::new();
+        let mut operands = Vec::new();
+        let mut rest = words;
+        loop {
+            let given = self.read(rest);
+            let (read, after) = rest.split_at(given.taken);
+            flags.extend(given.flags);
+            if read.last() == Some(&ENDS_THE_FLAGS) {
+                operands.extend(after);
+                break;
+            }
+            let Some((operand, after)) = after.split_first() else {
+                break;
+            };
+            operands.push(*operand);
+            rest = after;
+        }
+        let taken = words.len();
+        (Given { flags, taken }, operands)
     }
 
     fn read_long<'a>(
@@ -378,7 +404,7 @@ pub(super) fn wrapped_by(program: &str, words: &[Word]) -> Wrapped {
 
 fn runs_no_argument(program: &str, given: &Given<'_>, command: &[Word]) -> bool {
     match program {
-        "sudo" => given.has(&["e", "edit", "l", "list"]),
+        SUDO => given.has(&["e", "edit", "l", "list"]),
         "ionice" => given.has(&["p", "pid", "P", "pgid", "u", "uid"]),
         FLOCK => is_a_script_flag(&command[0].text),
         SYSTEMD_RUN => runs_elsewhere(given).is_some(),
@@ -404,7 +430,7 @@ fn with_the_arguments_left_open(given: &Given<'_>, command: &[Word]) -> Vec<Word
 fn runs_in_another_folder(program: &str, given: &Given<'_>) -> bool {
     match program {
         "env" => given.has(&["C", "chdir"]),
-        "sudo" => given.has(&["D", "chdir", "R", "chroot", "i", "login"]),
+        SUDO => given.has(&["D", "chdir", "R", "chroot", "i", "login"]),
         SYSTEMD_RUN => given.has(&["working-directory"]) || !given.has(&["scope", "d", "same-dir"]),
         _ => false,
     }
@@ -416,7 +442,7 @@ fn exit_of(program: &str, given: &Given<'_>) -> ExitOfTheWrapper {
             ExitOfTheWrapper::IsItsOwnWhenZero
         }
         XARGS => ExitOfTheWrapper::SaysNothingOfIt,
-        "sudo" if given.has(&["b", "background"]) => ExitOfTheWrapper::SaysNothingOfIt,
+        SUDO if given.has(&["b", "background"]) => ExitOfTheWrapper::SaysNothingOfIt,
         "setsid" if given.has(&["f", "fork"]) && !given.has(&["w", "wait"]) => {
             ExitOfTheWrapper::SaysNothingOfIt
         }
@@ -548,12 +574,16 @@ pub(super) fn never_reads_its_input(program: &str) -> bool {
     NEVER_READS_ITS_INPUT.contains(&program)
 }
 
-fn run_by_find(words: &[&str]) -> HeldScript {
+pub(crate) struct RunByFind<'a> {
+    pub(crate) words: Vec<&'a str>,
+    pub(crate) runs_beside_what_it_finds: bool,
+}
+
+pub(crate) fn commands_find_runs<'a>(words: &[&'a str]) -> Vec<RunByFind<'a>> {
     let mut commands = Vec::new();
-    let mut runs_in_another_folder = false;
     let mut rest = words;
     while let Some(flag) = rest.iter().position(|word| FIND_RUNS.contains(word)) {
-        runs_in_another_folder |= FIND_RUNS_BESIDE.contains(&rest[flag]);
+        let runs_beside_what_it_finds = FIND_RUNS_BESIDE.contains(&rest[flag]);
         rest = &rest[flag + 1..];
         let end = (0..rest.len())
             .find(|at| {
@@ -561,16 +591,25 @@ fn run_by_find(words: &[&str]) -> HeldScript {
                     || (rest[*at] == "+" && *at > 0 && rest[*at - 1] == FILLED_IN_LATER)
             })
             .unwrap_or(rest.len());
-        commands.push(typed(&rest[..end]));
+        commands.push(RunByFind {
+            words: rest[..end].to_vec(),
+            runs_beside_what_it_finds,
+        });
         rest = &rest[end..];
     }
+    commands
+}
+
+fn run_by_find(words: &[&str]) -> HeldScript {
+    let commands = commands_find_runs(words);
+    let scripts: Vec<String> = commands.iter().map(|run| typed(&run.words)).collect();
     HeldScript {
-        script: commands.join("\n"),
-        runs_in_another_folder,
+        script: scripts.join("\n"),
+        runs_in_another_folder: commands.iter().any(|run| run.runs_beside_what_it_finds),
     }
 }
 
-pub(super) fn typed(words: &[&str]) -> String {
+pub(crate) fn typed(words: &[&str]) -> String {
     let typed: Vec<String> = words.iter().map(|word| as_one_word(word)).collect();
     typed.join(" ")
 }
