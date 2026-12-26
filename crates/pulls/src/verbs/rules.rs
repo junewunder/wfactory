@@ -29,6 +29,7 @@ impl Verb for OfRepository {
         Ok(Said {
             human: rules.human(),
             json: serde_json::to_value(&rules)?,
+            exit: 0,
         })
     }
 }

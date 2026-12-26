@@ -18,11 +18,14 @@ const NEVER_IN_A_TRIAL: &str = "this state directory is a trial's, which never r
 pub struct Said {
     pub human: String,
     pub json: Value,
+    pub exit: u8,
 }
 
 pub trait Verb: Args + DeserializeOwned {
     const NAME: &'static str;
     const ABOUT: &'static str;
+    const MORE: Option<&'static str> = None;
+    const ONLY_BY_COMMAND: bool = false;
 
     fn properties() -> Value;
 
@@ -32,6 +35,7 @@ pub trait Verb: Args + DeserializeOwned {
 pub struct Entry {
     name: &'static str,
     about: &'static str,
+    only_by_command: bool,
     properties: fn() -> Value,
     declare: fn() -> Command,
     by_hand: fn(&ArgMatches, &Hand<'_, ()>) -> anyhow::Result<ExitCode>,
@@ -43,6 +47,7 @@ impl Entry {
         Entry {
             name: V::NAME,
             about: V::ABOUT,
+            only_by_command: V::ONLY_BY_COMMAND,
             properties: V::properties,
             declare: declare::<V>,
             by_hand: by_hand::<V>,
@@ -52,7 +57,7 @@ impl Entry {
 }
 
 fn declare<V: Verb>() -> Command {
-    V::augment_args(Command::new(V::NAME).about(V::ABOUT))
+    V::augment_args(Command::new(V::NAME).about(V::ABOUT).after_help(V::MORE))
 }
 
 fn by_hand<V: Verb>(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
@@ -63,7 +68,7 @@ fn by_hand<V: Verb>(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result
     };
     let said = answered(&V::from_arg_matches(matches)?, &checkout)?;
     hand.show(&said.human, &said.json)?;
-    Ok(ExitCode::SUCCESS)
+    Ok(ExitCode::from(said.exit))
 }
 
 fn by_tool<V: Verb>(checkout: &Checkout<'_>, arguments: Value) -> anyhow::Result<Said> {
@@ -95,14 +100,20 @@ pub fn register(factory: Factory) -> Factory {
 pub fn tool() -> SessionTool {
     let told: Vec<String> = VERBS
         .iter()
-        .map(|verb| format!("{}: {}.", verb.name, verb.about))
+        .map(|verb| match verb.only_by_command {
+            false => format!("{}: {}.", verb.name, verb.about),
+            true => format!(
+                "In the shell only, as the factory's command {NAME} {}: {}.",
+                verb.name, verb.about
+            ),
+        })
         .collect();
     let mut properties = Map::new();
     properties.insert(
         VERB.to_owned(),
         json!({"type": "string", "enum": names(), "description": "What to ask"}),
     );
-    for verb in VERBS {
+    for verb in by_tool_too() {
         if let Value::Object(own) = (verb.properties)() {
             properties.extend(own);
         }
@@ -120,8 +131,12 @@ pub fn tool() -> SessionTool {
     }
 }
 
+fn by_tool_too() -> impl Iterator<Item = &'static Entry> {
+    VERBS.iter().filter(|verb| !verb.only_by_command)
+}
+
 fn names() -> Vec<&'static str> {
-    VERBS.iter().map(|verb| verb.name).collect()
+    by_tool_too().map(|verb| verb.name).collect()
 }
 
 fn call(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
@@ -129,8 +144,7 @@ fn call(checkout: &Checkout<'_>, arguments: &Value) -> Result<String, String> {
     let asked = arguments
         .as_object_mut()
         .and_then(|given| given.shift_remove(VERB));
-    let verb = VERBS
-        .iter()
+    let verb = by_tool_too()
         .find(|verb| asked.as_ref().and_then(Value::as_str) == Some(verb.name))
         .ok_or_else(|| format!("{NAME} takes {VERB}, one of: {}", names().join(", ")))?;
     (verb.by_tool)(checkout, arguments)

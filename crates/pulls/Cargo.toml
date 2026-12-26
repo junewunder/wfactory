@@ -11,9 +11,11 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 lane.workspace = true
+machines.workspace = true
 pulldown-cmark.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tracing.workspace = true
 wf.workspace = true
 
 [dev-dependencies]

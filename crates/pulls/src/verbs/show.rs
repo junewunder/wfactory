@@ -1,11 +1,14 @@
+use std::path::Path;
+
 use clap::Args;
+use lane::Gh;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use wf::Checkout;
 
 use crate::branch::pull_request_of_the_branch;
 use crate::judged::{Shown, judge};
-use crate::reading::{read, required_checks};
+use crate::reading::{Read, read, required_checks};
 use crate::verb::{Said, Verb};
 
 const NUMBER: &str =
@@ -32,6 +35,7 @@ impl Verb for Show {
         Ok(Said {
             human: shown.human(),
             json: serde_json::to_value(&shown)?,
+            exit: 0,
         })
     }
 }
@@ -41,14 +45,20 @@ pub fn shown(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<Sho
         Some(number) => number,
         None => pull_request_of_the_branch(checkout)?,
     };
-    let gh = checkout.gh.asking_about(crate::NAME, [number]);
-    let read = read(&gh, checkout.root, number)?;
+    let (_, shown) = read_and_judged(checkout.gh, checkout.root, number)?;
+    Ok(shown)
+}
+
+pub fn read_and_judged(gh: &Gh, root: &Path, number: u64) -> anyhow::Result<(Read, Shown)> {
+    let gh = gh.asking_about(crate::NAME, [number]);
+    let read = read(&gh, root, number)?;
     let required = if read.is_open() {
-        required_checks(&gh, checkout.root, number)
+        required_checks(&gh, root, number)
     } else {
         Ok(Vec::new())
     };
     let texts = read.texts();
-    let trusted = gh.trusted(checkout.root, &texts)?;
-    Ok(judge(&read, &required, &trusted))
+    let trusted = gh.trusted(root, &texts)?;
+    let shown = judge(&read, &required, &trusted);
+    Ok((read, shown))
 }

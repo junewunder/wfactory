@@ -155,7 +155,7 @@ impl World {
 }
 
 fn of_repository(repository: Value) -> Value {
-    json!({"data": {"repository": repository}})
+    json!({"data": {"viewer": user("ada"), "repository": repository}})
 }
 
 fn page(nodes: &[Value]) -> Value {
@@ -174,7 +174,7 @@ fn mergeable() -> Value {
     json!({
         "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp",
         "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-        "reviewDecision": null, "headRefOid": HEAD, "baseRefName": "main", "author": user("ada"),
+        "reviewDecision": null, "headRefOid": HEAD, "headRefName": BRANCH, "baseRefName": "main", "author": user("ada"),
         "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]), "reviewThreads": page(&[]),
         "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]},
     })
@@ -194,7 +194,7 @@ fn checks(page: Value) -> Value {
 
 fn run_of(workflow: &str, name: &str, started: Option<&str>, ended: Option<&str>) -> Value {
     json!({
-        "__typename": "CheckRun", "name": name, "startedAt": started, "conclusion": ended,
+        "__typename": "CheckRun", "id": name, "name": name, "startedAt": started, "conclusion": ended,
         "status": if ended.is_some() { "COMPLETED" } else { "IN_PROGRESS" },
         "detailsUrl": format!("https://github.com/o/r/runs/{name}"), "isRequired": true,
         "checkSuite": {"app": {"slug": "github-actions"}, "workflowRun": {"event": "push", "workflow": {"name": workflow}}},
@@ -305,7 +305,7 @@ fn a_check_the_branch_does_not_require_is_listed_apart_as_not_in_the_way() {
             not_required(run("spelling", Some("FAILURE"))),
             not_required(run("nightly", None)),
             run("build", Some("TIMED_OUT")),
-            json!({"__typename": "StatusContext", "context": "gate", "state": "ERROR", "targetUrl": null, "isRequired": true}),
+            json!({"__typename": "StatusContext", "id": "gate", "context": "gate", "state": "ERROR", "targetUrl": null, "isRequired": true}),
         ])),
     )]));
     let shown = world.shown();

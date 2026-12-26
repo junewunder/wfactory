@@ -1232,6 +1232,7 @@ dependencies = [
  "anyhow",
  "clap",
  "lane",
+ "machines",
  "os",
  "pulldown-cmark",
  "same-features",
@@ -1239,6 +1240,7 @@ dependencies = [
  "serde_json",
  "store",
  "tempfile",
+ "tracing",
  "wf",
 ]
 
