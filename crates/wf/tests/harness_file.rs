@@ -399,7 +399,6 @@ fn commands_that_work_units_say_a_crate_is_needed_and_leave_no_run_open() {
         &["at", "23:59", "--", "up"],
         &["mcp", "--install"],
         &["install"],
-        &["update"],
     ] {
         let refused = checkout.wf(args);
         assert_eq!(refused.status.code(), Some(1), "{args:?}: {refused:?}");

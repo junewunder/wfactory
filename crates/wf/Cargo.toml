@@ -27,6 +27,7 @@ proof.workspace = true
 repo-checks.workspace = true
 rustix = { workspace = true, features = ["event"] }
 secrets.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

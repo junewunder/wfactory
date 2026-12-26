@@ -166,6 +166,7 @@ impl Command {
             | Command::WriteLauncher(_)
             | Command::Setup(_)
             | Command::Remove(_)
+            | Command::AnswerUpdate(_)
             | Command::SuperviseJob { .. }
             | Command::HoldForProcess { .. } => false,
         }

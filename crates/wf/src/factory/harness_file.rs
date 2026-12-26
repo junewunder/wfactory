@@ -339,7 +339,8 @@ impl Factory {
 
     pub(super) fn refuse_what_needs_the_file(&self, cli: &FactoryCli) -> anyhow::Result<()> {
         let lists_every_factory = cli.machine.as_deref() == Some("");
-        if goes_on_without_the_file(&cli.command) || lists_every_factory {
+        let moves_the_pin = self.is_plain_wf() && matches!(cli.command, FactoryCommand::Update(_));
+        if goes_on_without_the_file(&cli.command) || lists_every_factory || moves_the_pin {
             return Ok(());
         }
         self.refused_file().map_err(anyhow::Error::msg)?;
@@ -376,6 +377,13 @@ fn takes_no_word_of_wfs(read: HarnessFile, file: &Path) -> Result<HarnessFile, S
         )),
         None => Ok(read),
     }
+}
+
+pub(crate) fn takes_the_file(text: &str, file: &Path) -> Result<(), String> {
+    let read = HarnessFile::parse(text).map_err(|mistakes| mistakes.to_string())?;
+    let read = takes_no_word_of_wfs(read, file)?;
+    let (factory, _) = Factory::plain_wf().with_the_checks_and_jobs_of(read, file);
+    factory.fits_with_its_files()
 }
 
 pub(super) fn line_to_type(top: &Path) -> String {
