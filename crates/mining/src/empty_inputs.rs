@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::calls::StateLog;
+use crate::cost::OnceInUnit;
 use crate::friction::{Kind, MAX_EXAMPLES, name_of};
+use crate::given::MICROS_IN_A_MILLI;
 use crate::judged::session_in_words;
 
 #[derive(Deserialize)]
@@ -20,6 +22,7 @@ struct Gathers {
     examined: usize,
     units: Vec<GatherUnit>,
     by_unit: HashMap<i64, usize>,
+    empty: Vec<OnceInUnit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,6 +43,8 @@ pub struct EmptyInput {
     pub empty: usize,
     pub failed: usize,
     pub units: Vec<GatherUnit>,
+    #[serde(skip)]
+    pub(crate) times: Vec<OnceInUnit>,
 }
 
 fn is_empty(content: &str) -> bool {
@@ -62,16 +67,16 @@ impl StateLog {
     ) -> anyhow::Result<Vec<EmptyInput>> {
         let since = since_micros.unwrap_or(i64::MIN);
         let gathers = self.reader.query(&format!(
-            "SELECT unit, json_extract(input, '$.name'), result
+            "SELECT unit, json_extract(input, '$.name'), result, ended_at
              FROM state.effect
              WHERE kind = 'gather' AND ended_at * 1000 >= {since} AND json_valid(input)
              ORDER BY id"
         ))?;
         let mut inputs: BTreeMap<&str, Gathers> = BTreeMap::new();
         for row in &gathers.rows {
-            let [unit, name, result] = row.as_slice() else {
+            let [unit, name, result, ended_at] = row.as_slice() else {
                 anyhow::bail!(
-                    "the journal gave a gather with {} columns, not 3",
+                    "the journal gave a gather with {} columns, not 4",
                     row.len()
                 );
             };
@@ -87,6 +92,14 @@ impl StateLog {
                 Gather::Content { content } => {
                     input.examined += 1;
                     if is_empty(&content) {
+                        let ended_at_ms = ended_at
+                            .as_i64()
+                            .context("the time a gather ended is not an integer")?;
+                        input.empty.push(OnceInUnit {
+                            unit,
+                            at_micros: ended_at_ms.saturating_mul(MICROS_IN_A_MILLI),
+                            waited_ms: None,
+                        });
                         let affected = input.affected_unit(unit, unit_titles);
                         affected.empty += 1;
                         *affected.empty_by_bytes.entry(content.len()).or_default() += 1;
@@ -129,6 +142,7 @@ impl EmptyInput {
             empty: gathers.units.iter().map(|unit| unit.empty).sum(),
             failed: gathers.units.iter().map(|unit| unit.failed).sum(),
             units: gathers.units,
+            times: gathers.empty,
         }
     }
 

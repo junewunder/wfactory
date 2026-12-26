@@ -4,10 +4,10 @@ use jiff::SignedDuration;
 
 use super::{Chosen, ChosenBy, Factory};
 use crate::describe::{
-    Amount, BuiltFrom, CheckShown, Description, FunctionShown, Functions, Group, JobShown,
-    KindShown, Kinds, Landing, LaneShown, LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE,
-    Printable, ResolverShown, ScopeShown, Setup, StackLanderShown, Time, ToolShown, Tools,
-    Unprinted, WorkerShown, names_a_secret, wf_tools,
+    Amount, BuiltFrom, CheckShown, Description, DevServerShown, FixShown, FunctionShown, Functions,
+    Group, JobShown, KindShown, Kinds, Landing, LaneShown, LeftToCiShown, LimitShown, NewsMoved,
+    OwnersSession, PROGRAMS_CHOOSE, Printable, ReadinessShown, ResolverShown, ScopeShown, Setup,
+    StackLanderShown, Time, ToolShown, Tools, Unprinted, WorkerShown, names_a_secret, wf_tools,
 };
 use crate::guard::Answer;
 use crate::guard::packs::{InForce, Way};
@@ -25,6 +25,8 @@ impl Factory {
             kinds: wants(Group::Kinds).then(|| self.kinds_shown(&unprinted)),
             checks: wants(Group::Checks).then(|| self.checks_shown(&unprinted)),
             jobs: wants(Group::Jobs).then(|| self.jobs_shown(&unprinted)),
+            dev_servers: (wants(Group::Jobs) && !self.dev_servers.is_empty())
+                .then(|| self.dev_servers_shown(&unprinted)),
             tools: wants(Group::Tools).then(|| self.tools_shown(&unprinted)),
             functions: wants(Group::Functions).then(|| self.functions_shown(&unprinted)),
             workers: wants(Group::Workers).then(|| self.workers_shown(&unprinted)),
@@ -112,14 +114,30 @@ impl Factory {
             run_by: unprinted.prose(run_by),
             covers: None,
             for_each_package: false,
+            only_when_ready: None,
+            pass_holds_by_its_packages_files: false,
             target: None,
             new_tests_target: None,
+            fix: None,
         };
         let owners = self.owner_checks.iter().map(|check| CheckShown {
             covers: check
                 .covered_patterns()
                 .map(|paths| paths.iter().map(|path| unprinted.setting(path)).collect()),
             for_each_package: check.runs_for_each_package(),
+            only_when_ready: check.readiness().map(|readiness| ReadinessShown {
+                command: unprinted.command(readiness.command()),
+                time_limit: Time::from(readiness.limit()),
+                job: match readiness.remedy() {
+                    lane::Remedy::Job(job) => Some(unprinted.prose(job)),
+                    lane::Remedy::Words(_) => None,
+                },
+                what_to_do: match readiness.remedy() {
+                    lane::Remedy::Job(_) => None,
+                    lane::Remedy::Words(words) => Some(unprinted.prose(words)),
+                },
+            }),
+            pass_holds_by_its_packages_files: check.pass_holds_by_its_packages_files(),
             target: check
                 .target()
                 .map(|target| unprinted.first_sentence(&target.description)),
@@ -127,6 +145,12 @@ impl Factory {
                 .proves_new_tests
                 .then(|| self.target_shown(&check.run.name, unprinted))
                 .flatten(),
+            fix: check.fix().map(|fix| FixShown {
+                job: unprinted.prose(&fix.run.name),
+                command: unprinted.command(&fix.run.command),
+                time_limit: Time::from(fix.run.time_limit),
+                on_changed_files: fix.takes_files(),
+            }),
             ..shown(&check.run, "an owner's session")
         });
         let by_eye = self.checks_by_eye.iter().map(|check| CheckShown {
@@ -144,8 +168,11 @@ impl Factory {
                     .collect(),
             ),
             for_each_package: false,
+            only_when_ready: None,
+            pass_holds_by_its_packages_files: false,
             target: None,
             new_tests_target: None,
+            fix: None,
         });
         let of_scopes = self.scopes.iter().flat_map(|scope| {
             scope
@@ -210,12 +237,25 @@ impl Factory {
         owners.chain(only_in_programs).collect()
     }
 
+    fn dev_servers_shown(&self, unprinted: &Unprinted) -> Vec<DevServerShown> {
+        self.dev_servers
+            .iter()
+            .map(|server| DevServerShown {
+                server: unprinted.prose(server.name()),
+                command: unprinted.command(server.command()),
+                memory_max: server.memory_max(),
+            })
+            .collect()
+    }
+
     pub(super) fn of_an_owners_session(&self) -> OwnersSession {
         OwnersSession {
             takes_units: self.programs.kinds().next().is_some(),
             has_checks: !self.owner_checks.is_empty(),
             has_checks_by_eye: !self.checks_by_eye.is_empty(),
-            has_jobs: !self.owner_jobs.is_empty(),
+            has_jobs: !self.owner_jobs.is_empty()
+                || self.owner_checks.iter().any(|check| check.fix().is_some()),
+            has_dev_servers: !self.dev_servers.is_empty(),
             proves_new_tests: self.proves_new_tests,
             offers_reviews: self.fresh_reviewer.is_some(),
             hands_over: self.stack_lander.is_some(),
@@ -617,6 +657,14 @@ impl Factory {
                     .map(|pattern| unprinted.setting(pattern))
                     .collect()
             }),
+            left_to_ci: self
+                .left_to_ci
+                .iter()
+                .map(|left| LeftToCiShown {
+                    step: unprinted.prose(left.step()),
+                    because: unprinted.prose(left.because()),
+                })
+                .collect(),
             ground_rules: self
                 .ground_rules
                 .iter()

@@ -15,10 +15,14 @@ use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::deciding_files::DecidingFiles;
 use crate::files_copy::FilesCopy;
+use crate::left_to_ci::LeftToCi;
 use crate::needed_checks::OwnerCheck;
 use crate::session::WF_STATE_DIR;
 use crate::session_jobs::{JobNow, JobStart, follow_job, why_never_started};
-use crate::tools::{Budget, CheckRunner, SESSION_ACTOR, Unanswered, past_its_limit};
+use crate::tools::{
+    Budget, CheckRunner, Patience, RoomWithin, SESSION_ACTOR, StartsLater, Unanswered,
+    past_its_limit,
+};
 use crate::tree_asked::tree_mark;
 use crate::{Error, JOBS_DIR};
 
@@ -30,6 +34,7 @@ pub struct OwnerJobTag {
     pub server: String,
     pub holder: Option<String>,
     pub tree: Option<String>,
+    pub fixes: Option<String>,
     pub offered: usize,
     pub run: u32,
     pub limit_ms: i64,
@@ -48,15 +53,8 @@ impl OwnerJobTag {
             }
             None => (None, rest),
         };
-        let (tree, rest) = match rest.strip_prefix('w') {
-            Some(rest) => {
-                let (tree, rest) = rest.split_once('.')?;
-                let marks = !tree.is_empty() && tree.chars().all(|c| c.is_ascii_hexdigit());
-                marks.then_some(())?;
-                (Some(tree.to_owned()), rest)
-            }
-            None => (None, rest),
-        };
+        let (tree, rest) = hex_after('w', rest)?;
+        let (fixes, rest) = hex_after('f', rest)?;
         let rest = rest.strip_prefix('j')?;
         let (offered, rest) = rest.split_once(".r")?;
         let (run, limit_ms) = rest.split_once(".l")?;
@@ -66,6 +64,7 @@ impl OwnerJobTag {
             server: server.to_owned(),
             holder,
             tree,
+            fixes,
             offered: offered.parse().ok()?,
             run: run.parse().ok()?,
             limit_ms: limit_ms.parse().ok()?,
@@ -100,9 +99,13 @@ impl std::fmt::Display for OwnerJobTag {
             .tree
             .as_deref()
             .map_or_else(String::new, |tree| format!("w{tree}."));
+        let fixes = self
+            .fixes
+            .as_deref()
+            .map_or_else(String::new, |files| format!("f{files}."));
         write!(
             f,
-            "{}{}.{holder}{tree}j{}.r{}.l{}",
+            "{}{}.{holder}{tree}{fixes}j{}.r{}.l{}",
             OwnerJobTag::PREFIX,
             self.server,
             self.offered,
@@ -110,6 +113,15 @@ impl std::fmt::Display for OwnerJobTag {
             self.limit_ms
         )
     }
+}
+
+fn hex_after(mark: char, rest: &str) -> Option<(Option<String>, &str)> {
+    let Some(marked) = rest.strip_prefix(mark) else {
+        return Some((None, rest));
+    };
+    let (hex, rest) = marked.split_once('.')?;
+    let is_hex = !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit());
+    is_hex.then(|| (Some(hex.to_owned()), rest))
 }
 
 fn holder_in_hex(holder: &str) -> String {
@@ -141,6 +153,8 @@ pub struct OwnerScope {
     pub may_run: Vec<OwnerCheck>,
     pub deciding_files: Option<DecidingFiles>,
     pub by_eye: Vec<CheckByEye>,
+    pub left_to_ci: Vec<LeftToCi>,
+    pub starts_jobs_here: bool,
 }
 
 struct Reached {
@@ -178,6 +192,8 @@ impl OwnerScope {
             may_run: Vec::new(),
             deciding_files: None,
             by_eye: Vec::new(),
+            left_to_ci: Vec::new(),
+            starts_jobs_here: true,
         }
     }
 
@@ -200,6 +216,10 @@ impl OwnerScope {
 
     pub fn with_checks_by_eye(self, by_eye: Vec<CheckByEye>) -> OwnerScope {
         OwnerScope { by_eye, ..self }
+    }
+
+    pub fn with_steps_left_to_ci(self, left_to_ci: Vec<LeftToCi>) -> OwnerScope {
+        OwnerScope { left_to_ci, ..self }
     }
 
     pub fn names_a_check(&self) -> bool {
@@ -237,7 +257,15 @@ impl OwnerScope {
         self.offer_of_copies() + 1
     }
 
-    fn offers_a_check_at(&self, offered: usize) -> bool {
+    pub(crate) fn offer_of_fix(&self, index: usize) -> usize {
+        self.offer_of_reviews() + 1 + index
+    }
+
+    fn offers_a_fix_at(&self, offered: usize) -> bool {
+        offered >= self.offer_of_fix(0)
+    }
+
+    pub(crate) fn offers_a_check_at(&self, offered: usize) -> bool {
         (self.offer_of_check(0)..self.offer_of_copies()).contains(&offered)
     }
 
@@ -249,6 +277,11 @@ impl OwnerScope {
         self.may_start.iter().map(|run| run.name.as_str()).collect()
     }
 
+    pub fn names_to_start(&self) -> Vec<&str> {
+        let fixes = self.fixes().map(|fix| fix.run.name.as_str());
+        self.job_names().into_iter().chain(fixes).collect()
+    }
+
     pub(crate) fn live(job: &Job) -> bool {
         !job.state.is_final() && job.state != State::Stopping
     }
@@ -258,6 +291,9 @@ impl OwnerScope {
             return None;
         }
         let command = &job.spec.command;
+        if tag.fixes.is_some() {
+            return self.fix_started_as(tag, command);
+        }
         let offers = self.offers_as_started(command);
         let at_its_offer = |fits: &dyn Fn(&Run) -> bool| {
             offers
@@ -281,8 +317,9 @@ impl OwnerScope {
         runner: &mut CheckRunner<'_>,
         name: &str,
         wait_for_room: SignedDuration,
+        unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
-        self.start_job_with(runner, name, &[], wait_for_room)
+        self.start_job_with(runner, name, &[], wait_for_room, unanswered)
     }
 
     pub fn start_job_with(
@@ -291,6 +328,31 @@ impl OwnerScope {
         name: &str,
         more_args: &[String],
         wait_for_room: SignedDuration,
+        unanswered: &mut Unanswered,
+    ) -> Result<JobStart, Error> {
+        let within = RoomWithin::TheCall(wait_for_room);
+        self.start_with_room(runner, name, more_args, within, unanswered)
+    }
+
+    pub fn start_job_later(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        name: &str,
+        more_args: &[String],
+        later: &StartsLater<'_>,
+        unanswered: &mut Unanswered,
+    ) -> Result<JobStart, Error> {
+        let within = RoomWithin::TheJobsLimit(later);
+        self.start_with_room(runner, name, more_args, within, unanswered)
+    }
+
+    fn start_with_room(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        name: &str,
+        more_args: &[String],
+        within: RoomWithin<'_>,
+        unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
         let Some((offered, run)) = self
             .may_start
@@ -300,7 +362,7 @@ impl OwnerScope {
         else {
             return Err(Error::NotMayStart {
                 name: name.to_owned(),
-                names: self.job_names().join(", "),
+                names: self.names_to_start().join(", "),
             });
         };
         let run = run.with_args(more_args);
@@ -309,15 +371,13 @@ impl OwnerScope {
         let now = runner.clock.now();
         let earlier = self.earlier_runs((runner.store, runner.os), now, offered, &run)?;
         if let Some(job) = earlier.live {
-            return Ok(JobStart::Started {
-                name: run.name,
-                job,
-                already_running: true,
-            });
+            let job = jobs::load_job(runner.store.sql()?, job)?;
+            return JobStart::of_running(runner, run.name, &job, unanswered);
         }
-        let budget = Budget::start(runner.clock, wait_for_room);
-        let launched = self.begin(runner, (offered, name), &run, earlier.last_run + 1, budget)?;
-        Ok(JobStart::of_launch(run.name, launched))
+        let nth = within.numbered_after(earlier.last_run);
+        let patience = within.patience(runner.clock, &run);
+        let launched = self.begin(runner, (offered, name), &run, nth, patience)?;
+        JobStart::of_launch(runner, run.name, launched)
     }
 
     pub(crate) fn earlier_runs(
@@ -340,15 +400,16 @@ impl OwnerScope {
             live: None,
             last_run: last_run.unwrap_or(0),
         };
+        let is_a_fix = self.offers_a_fix_at(offered);
         let mut jobs = Jobs::new(store, os);
         for (tag, job) in found.into_iter().flat_map(Reached::in_each_place) {
             if self.offer_of(&tag, &job).map(|(at, _)| at) != Some(offered) {
                 continue;
             }
-            if earlier.live.is_some() || job.spec.command != run.command {
+            if earlier.live.is_some() || (!is_a_fix && job.spec.command != run.command) {
                 continue;
             }
-            if self.offers_a_check_at(offered) && !self.is_of_this_tree(&tag, &job) {
+            if (is_a_fix || self.offers_a_check_at(offered)) && !self.is_of_this_tree(&tag, &job) {
                 continue;
             }
             let job = jobs.observe(job.id, now)?;
@@ -359,49 +420,49 @@ impl OwnerScope {
         Ok(earlier)
     }
 
-    pub(crate) fn begin(
+    pub(crate) fn begin<'p>(
         &self,
         runner: &mut CheckRunner<'_>,
         (offered, called): (usize, &str),
         run: &Run,
         nth: u32,
-        budget: Budget,
+        patience: impl Into<Patience<'p>>,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         self.begin_in(
             runner,
             &self.checkout,
             (offered, nth),
             (called, run),
-            budget,
+            patience,
         )
     }
 
-    pub(crate) fn begin_in(
+    pub(crate) fn begin_in<'p>(
         &self,
         runner: &mut CheckRunner<'_>,
         dir: &Path,
         (offered, nth): (usize, u32),
         (called, run): (&str, &Run),
-        budget: Budget,
+        patience: impl Into<Patience<'p>>,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let launched = self.begin_once(
             runner,
             dir,
             (offered, nth),
             (called, run),
-            (budget, |_: &mut CheckRunner<'_>| Ok(())),
+            (patience, |_: &mut CheckRunner<'_>| Ok(())),
         )?;
         Ok(launched.map(|(job, ())| job))
     }
 
-    pub(crate) fn begin_once<Held>(
+    pub(crate) fn begin_once<'p, Held>(
         &self,
         runner: &mut CheckRunner<'_>,
         dir: &Path,
         (offered, nth): (usize, u32),
         (called, run): (&str, &Run),
-        (budget, ready): (
-            Budget,
+        (patience, ready): (
+            impl Into<Patience<'p>>,
             impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
         ),
     ) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
@@ -409,11 +470,53 @@ impl OwnerScope {
             server: self.server.clone(),
             holder: self.holder.clone(),
             tree: self.offers_a_check_at(offered).then(|| tree_mark(dir)),
+            fixes: None,
             offered,
             run: nth,
-            limit_ms: i64::try_from(run.time_limit.as_millis()).unwrap_or(i64::MAX),
+            limit_ms: limit_in_ms(run),
         };
-        let launched = launch(runner, dir, run, tag.to_string(), (budget, ready))?;
+        self.begin_tagged(runner, dir, &tag, (called, run), (patience, ready))
+    }
+
+    pub(crate) fn begin_fix(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        (offered, nth): (usize, u32),
+        run: &Run,
+        started_on: &str,
+        budget: Budget,
+    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        let tag = OwnerJobTag {
+            server: self.server.clone(),
+            holder: self.holder.clone(),
+            tree: Some(tree_mark(&self.checkout)),
+            fixes: Some(started_on.to_owned()),
+            offered,
+            run: nth,
+            limit_ms: limit_in_ms(run),
+        };
+        let launched = self.begin_tagged(
+            runner,
+            &self.checkout,
+            &tag,
+            (&run.name, run),
+            (budget, |_: &mut CheckRunner<'_>| Ok(())),
+        )?;
+        Ok(launched.map(|(job, ())| job))
+    }
+
+    fn begin_tagged<'p, Held>(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        dir: &Path,
+        tag: &OwnerJobTag,
+        (called, run): (&str, &Run),
+        (patience, ready): (
+            impl Into<Patience<'p>>,
+            impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
+        ),
+    ) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
+        let launched = launch(runner, dir, run, tag.to_string(), (patience, ready))?;
         if let Ok((job, _)) = &launched
             && why_never_started(job).is_none()
         {
@@ -673,6 +776,10 @@ impl OwnerScope {
     }
 }
 
+fn limit_in_ms(run: &Run) -> i64 {
+    i64::try_from(run.time_limit.as_millis()).unwrap_or(i64::MAX)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StoppedOrLeft {
     pub stopped: Vec<JobId>,
@@ -688,13 +795,13 @@ fn log_stopped_left(server: &str, job: JobId) {
     );
 }
 
-fn launch<Held>(
+fn launch<'p, Held>(
     runner: &mut CheckRunner<'_>,
     dir: &Path,
     run: &Run,
     tag: String,
-    (budget, ready): (
-        Budget,
+    (patience, ready): (
+        impl Into<Patience<'p>>,
         impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
     ),
 ) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
@@ -723,7 +830,7 @@ fn launch<Held>(
         time_limit: Some(run.time_limit),
         tag: Some(tag),
     };
-    runner.launch_holding(&request, budget, ready)
+    runner.launch_holding(&request, patience, ready)
 }
 
 #[cfg(test)]
@@ -740,6 +847,7 @@ mod tests {
             server: String::from("0193abcdef"),
             holder: None,
             tree: None,
+            fixes: None,
             offered: 2,
             run: 3,
             limit_ms: 60_000,
@@ -787,13 +895,18 @@ mod tests {
                 ..tag.clone()
             });
             assert_ne!(one.to_string(), other.to_string());
-            for of_a_tree in [one, other] {
+            let of_a_fix = OwnerJobTag {
+                fixes: Some(String::from("4b825dc642cb6eb9a060e54bf8d69288fbee4904")),
+                ..other.clone()
+            };
+            for of_a_tree in [one, other, of_a_fix] {
                 let shown = of_a_tree.to_string();
                 assert_eq!(OwnerJobTag::parse(&shown), Some(of_a_tree), "{shown}");
             }
         }
         assert!(OwnerJobTag::parse("o0193abcdef.w.j2.r3.l60000").is_none());
         assert!(OwnerJobTag::parse("o0193abcdef.wxyz.j2.r3.l60000").is_none());
+        assert!(OwnerJobTag::parse("o0193abcdef.fxyz.j2.r3.l60000").is_none());
         assert!(OwnerJobTag::parse("o0193abcdef.hzz.j2.r3.l60000").is_none());
         assert!(OwnerJobTag::parse("o0193abcdef.h.j2.r3.l60000").is_none());
     }

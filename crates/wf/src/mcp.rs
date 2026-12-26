@@ -1,5 +1,6 @@
 mod ask_owner;
 mod conversation;
+mod dev_server;
 mod factory_tool;
 mod failed_run;
 mod github_read;
@@ -37,7 +38,7 @@ use self::factory_tool::factory_tool_json;
 use crate::new_tests::Proving;
 
 pub use self::conversation::CallNamingTheSession;
-pub use self::factory_tool::{Checkout, SessionTool, ToolFn, ToolScope, check_tools};
+pub use self::factory_tool::{Checkout, InParts, SessionTool, ToolFn, ToolScope, check_tools};
 pub use self::failed_run::{Explainers, ExplainsFailures, FailedHere, FailedRun};
 pub use self::harness_tool::{HarnessTool, Place};
 pub(crate) use self::instructions::holds_line;
@@ -65,6 +66,7 @@ pub const HARNESS_TOOLS: &[HarnessTool] = &[
     ask_owner::TOOL,
     start_job::START_JOB,
     start_job::JOB,
+    dev_server::TOOL,
     crate::new_tests::TOOL,
     crate::asked_review::TOOL,
     crate::review_findings::TOOL,
@@ -96,6 +98,7 @@ pub struct Server<'a> {
     pub harness_tools: &'a [HarnessTool],
     pub tools: &'a [SessionTool],
     pub job_targets: &'a [JobTarget],
+    pub dev_servers: &'a [lane::DevServer],
     pub passed_env: BTreeMap<String, String>,
     pub memory_reserve: u64,
     pub machine_file: Option<PathBuf>,
@@ -114,6 +117,7 @@ pub struct Server<'a> {
     pub panics: ToolPanics,
     pub guards: GuardsHere,
     pub explainers: Explainers,
+    pub room_waits: Option<crate::room_waits::RoomWaits>,
 }
 
 struct RpcError {
@@ -169,6 +173,7 @@ impl Server<'_> {
             if line.trim().is_empty() {
                 continue;
             }
+            self.remember_what_started_after_a_wait();
             let reply = match serde_json::from_str::<Value>(&line) {
                 Ok(message) if is_tool_call(&message) => match self.store.moved() {
                     Ok(Some(moved)) => {
@@ -482,6 +487,7 @@ mod tests {
                 has_checks: true,
                 has_checks_by_eye: false,
                 has_jobs: true,
+                has_dev_servers: true,
                 proves_new_tests: true,
                 offers_reviews: true,
                 hands_over: kind == "an owner's session that can take",
@@ -532,6 +538,7 @@ mod tests {
             has_checks: true,
             has_checks_by_eye: false,
             has_jobs: true,
+            has_dev_servers: true,
             proves_new_tests: true,
             offers_reviews: true,
             hands_over: true,

@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::{SignedDuration, Timestamp};
 
+use super::conflicts::SettledAgain;
 use super::{Finished, Merged, Stack, StackGate, StackLander, StackRound, ToGate, numbers};
 use crate::Error;
-use crate::company::{LoneChange, WaitsForCompany};
+use crate::company::{A_SETTLING_IS_WAITED_FOR, LoneChange, WaitsForCompany, WaitsForSettling};
 use crate::hand_over::HANDED_OVER_STATUS;
 use crate::pull_request::Standing;
 
@@ -70,6 +71,70 @@ impl StackLander {
     pub fn a_lone_change_waits(mut self, at_most: Option<SignedDuration>) -> StackLander {
         self.lone_change_waits = at_most;
         self
+    }
+
+    pub fn still_waits_for_a_settling(&self) -> bool {
+        let runs = self.settled_again_now();
+        let waited_for = self.settling_waited_for.as_ref();
+        runs.is_some_and(|runs| waited_for.is_some_and(|(settling, _)| *settling == runs))
+    }
+
+    pub(super) fn settled_again_now(&self) -> Option<SettledAgain> {
+        self.conflicts.as_ref()?.settled_again_now()
+    }
+
+    pub(super) fn waits_for_settling(
+        &mut self,
+        settling: SettledAgain,
+        stack: &Stack,
+    ) -> Option<WaitsForSettling> {
+        let (number, head) = &settling.of;
+        let still_to_land = self.still_to_land.as_ref()?;
+        if settling.onto != stack.base
+            || still_to_land.get(number) != Some(head)
+            || numbers(&stack.on).contains(number)
+        {
+            return None;
+        }
+        let now = (self.read_clock)();
+        let known = self.settling_waited_for.take();
+        let waits = match known {
+            Some((waited_for, waits)) if waited_for == settling => waits,
+            _ => {
+                let after = |since: Timestamp, wait: SignedDuration| {
+                    since.saturating_add(wait).unwrap_or(Timestamp::MAX)
+                };
+                let longest =
+                    A_SETTLING_IS_WAITED_FOR.max(self.lone_change_waits.unwrap_or_default());
+                let held_until = after(self.held_since.unwrap_or(now), longest);
+                WaitsForSettling {
+                    pull_request: *number,
+                    since: now,
+                    until: after(now, A_SETTLING_IS_WAITED_FOR).min(held_until),
+                }
+            }
+        };
+        self.settling_waited_for = Some((settling, waits.clone()));
+        (now < waits.until).then_some(waits)
+    }
+
+    pub(super) fn keeps_how_it_waits(&mut self, round: &StackRound) {
+        if let Some(settling) = &round.waits_for_settling {
+            self.company_wait
+                .waits_for_settling(settling, &self.state_dir);
+        } else if let Some(alone) = &round.waits_for_company {
+            self.company_wait.waits(alone, &self.state_dir);
+        } else {
+            self.waits_no_longer();
+            return;
+        }
+        let now = (self.read_clock)();
+        self.held_since.get_or_insert(now);
+    }
+
+    pub(super) fn waits_no_longer(&mut self) {
+        self.held_since = None;
+        self.company_wait.over(&self.state_dir);
     }
 
     pub(super) fn waits_for_company<E: From<Error>>(

@@ -154,6 +154,8 @@ in a Codex session there.
 With `tells_a_session_what_it_still_holds` a session whose conversation was
 compacted or resumed is told its unit, its running jobs and the jobs that
 ended unheard.
+With `tells_a_session_when_its_job_ended` a session is told once, with its next
+tool call, that a job it started has ended and how.
 With `tells_a_session_what_it_left_unchecked` a session that is about to stop
 goes on once if a check its own changes call for failed, still runs or never
 ran, and is told which and how to run it.
@@ -161,7 +163,7 @@ With `tells_a_session_of_a_failure_a_pipe_hid` a session that pipes a check
 into a program such as `tail` is told when the output shows that the check
 failed, since the exit code is then `tail`'s.
 `guards install-git-hooks` writes git hooks that ask the guards at each commit
-and push, and name the checks that have not passed on exactly the staged files.
+and push, and name the checks with no pass that counts for the staged files.
 With `refuses_commits_left_unchecked` such a commit is refused.
 With `tells_the_person_when_tools_are_missing` the Claude Code hooks tell
 you when wf's tools do not reach your session, and why. With

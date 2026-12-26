@@ -56,6 +56,11 @@ impl Factory {
         if let Err(refused) = crate::on_machine::refuse_a_name_left_over(&matches) {
             return crate::exit_code(Err(refused));
         }
+        if self.is_dev_command(&matches)
+            && let Some((_, sub)) = matches.subcommand()
+        {
+            return crate::exit_code(self.answer_dev(sub));
+        }
         if let Some((name, sub)) = matches.subcommand()
             && let Some(own) = self
                 .commands
@@ -441,11 +446,16 @@ impl Factory {
         self.checked_queue_cap()?;
         self.checked_kinds_worked_from_a_body()?;
         self.checked_question_defaults()?;
-        crate::schedule::check_own_names(&FactoryCli::command(), &self.commands, &self.scheduled)?;
+        crate::schedule::check_own_names(
+            &FactoryCli::command().subcommands(self.dev_command()),
+            &self.commands,
+            &self.scheduled,
+        )?;
         crate::schedule::check_own_help(&self.commands)?;
         self.scoped = self.checked_scopes()?;
         self.refused_owner_checks()?;
         self.refused_checks_by_eye()?;
+        self.refused_dev_servers()?;
         self.refused_reviewer()?;
         self.checked_own_build()?;
         self.guards.checked()?;
@@ -471,15 +481,18 @@ impl Factory {
     }
 
     pub(super) fn is_its_own_command(&self, matches: &clap::ArgMatches) -> bool {
-        matches.subcommand_name().is_some_and(|name| {
-            self.commands
-                .iter()
-                .any(|own| own.command.get_name() == name)
-        })
+        self.is_dev_command(matches)
+            || matches.subcommand_name().is_some_and(|name| {
+                self.commands
+                    .iter()
+                    .any(|own| own.command.get_name() == name)
+            })
     }
 
     fn with_own_commands(&self, command: clap::Command) -> clap::Command {
-        command.subcommands(self.commands.iter().map(|own| own.command.clone()))
+        command
+            .subcommands(self.dev_command())
+            .subcommands(self.commands.iter().map(|own| own.command.clone()))
     }
 
     fn own_command(

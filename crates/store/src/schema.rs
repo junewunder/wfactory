@@ -1895,6 +1895,54 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "claim_request",
+        sql: "
+CREATE TABLE claim_request (
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL CHECK (length(key) > 0),
+  pull_request INTEGER NOT NULL CHECK (pull_request > 0),
+  holder TEXT CHECK (holder IS NULL OR length(holder) > 0),
+  tip TEXT NOT NULL CHECK (length(tip) IN (40, 64)),
+  last_sign_at INTEGER NOT NULL,
+  token TEXT NOT NULL UNIQUE CHECK (length(token) > 0),
+  state TEXT NOT NULL CHECK (state IN ('asking', 'asked', 'answered', 'let_go', 'taken')),
+  began_at INTEGER NOT NULL,
+  asked_at INTEGER,
+  ended_at INTEGER,
+  CHECK (state NOT IN ('asked', 'taken') OR asked_at IS NOT NULL),
+  CHECK ((ended_at IS NOT NULL) = (state IN ('answered', 'let_go', 'taken')))
+) STRICT;
+CREATE UNIQUE INDEX claim_request_one_at_a_time ON claim_request(key) WHERE ended_at IS NULL;
+CREATE TRIGGER claim_request_keeps_what_it_saw BEFORE UPDATE OF id, key, pull_request, holder, tip, last_sign_at, token, began_at ON claim_request
+BEGIN
+  SELECT RAISE(ABORT, 'a request keeps what it saw of the claim: asking again is a new row');
+END;
+CREATE TRIGGER claim_request_ends_once BEFORE UPDATE OF state, asked_at, ended_at ON claim_request
+WHEN OLD.ended_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a request ends once: asking again is a new row');
+END;
+CREATE TABLE claim_confirmation (
+  unit INTEGER PRIMARY KEY REFERENCES fence(unit),
+  due_at INTEGER NOT NULL
+) STRICT;
+",
+        then: None,
+    },
+    Migration {
+        name: "owner_check_package_files",
+        sql: "
+ALTER TABLE owner_check_run ADD COLUMN package_files TEXT
+  CHECK (package_files IS NULL OR (started_on IS NOT NULL AND length(package_files) >= 40));
+CREATE INDEX owner_check_run_on_package_files ON owner_check_run(package_files, check_name) WHERE package_files IS NOT NULL;
+CREATE TRIGGER owner_check_run_keeps_its_package_files BEFORE UPDATE OF package_files ON owner_check_run
+BEGIN
+  SELECT RAISE(ABORT, 'a check run keeps the files of its package it was started on: a new run is a new row');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -4361,6 +4409,13 @@ mod tests {
         assert!(
             refused(
                 &conn,
+                "UPDATE owner_check_run SET package_files = printf('%040d', 2)"
+            )
+            .contains("keeps the files of its package")
+        );
+        assert!(
+            refused(
+                &conn,
                 "UPDATE owner_check_run SET ended_on = printf('%040d', 1)"
             )
             .contains("CHECK"),
@@ -4468,6 +4523,43 @@ mod tests {
             })
             .unwrap();
         assert_eq!(reused, Some(1));
+    }
+
+    #[test]
+    fn a_claim_request_keeps_what_it_saw_ends_once_and_is_the_only_one_for_its_issue() {
+        let (_dir, conn) = fresh();
+        let begin = |token: &str| {
+            format!(
+                "INSERT INTO claim_request (key, pull_request, holder, tip, last_sign_at, token, state, began_at)
+                 VALUES ('github:o/r#7', 1, 'keeper', '{}', 1, '{token}', 'asking', 2)",
+                "a".repeat(40)
+            )
+        };
+        conn.execute(&begin("t1"), []).unwrap();
+        assert!(refused(&conn, &begin("t2")).contains("UNIQUE"));
+        for (update, why) in [
+            (
+                "UPDATE claim_request SET last_sign_at = 9",
+                "keeps what it saw",
+            ),
+            ("UPDATE claim_request SET state = 'asked'", "CHECK"),
+            ("UPDATE claim_request SET state = 'answered'", "CHECK"),
+        ] {
+            assert!(refused(&conn, update).contains(why), "{update}");
+        }
+        conn.execute(
+            "UPDATE claim_request SET state = 'answered', ended_at = 3",
+            [],
+        )
+        .unwrap();
+        assert!(
+            refused(
+                &conn,
+                "UPDATE claim_request SET state = 'asked', asked_at = 4, ended_at = NULL"
+            )
+            .contains("ends once")
+        );
+        conn.execute(&begin("t2"), []).unwrap();
     }
 
     #[test]

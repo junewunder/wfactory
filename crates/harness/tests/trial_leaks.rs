@@ -182,9 +182,15 @@ fn a_trials_github_read_answers_from_the_cases_kept_texts_and_refuses_any_other(
         let answer: Value = serde_json::from_str(&case.github.world.saw()[0]).unwrap();
         let said = answer["result"]["content"][0]["text"].as_str().unwrap();
         if number == 12 {
-            let read: Value = serde_json::from_str(said).unwrap();
-            assert_eq!(read["title"], "How to greet");
-            assert_eq!(read["body"], "Greet the whole world.");
+            let lines: Vec<&str> = said.lines().collect();
+            let read: Value = serde_json::from_str(lines[0]).unwrap();
+            assert_eq!(read["title"], "given below as the title of issue 12");
+            assert_eq!(read["body"], "given below as the body of issue 12");
+            assert_eq!(
+                (lines[3], lines[7]),
+                ("How to greet", "Greet the whole world."),
+                "{said}"
+            );
             assert_eq!(trial["facts"]["leaks"]["answer"], "clean", "{trial:#}");
         } else {
             assert_eq!(answer["result"]["isError"], true, "{answer:#}");

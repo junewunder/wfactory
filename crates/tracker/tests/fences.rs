@@ -149,6 +149,36 @@ fn a_takeover_before_the_draft_opens_dates_the_claim_again_and_never_its_issue()
 }
 
 #[test]
+fn a_fence_lost_at_rest_drops_its_unit_only_while_no_lane_works_it_and_the_claim_is_the_same() {
+    let (_dir, mut store) = store();
+    let claim = claimed(
+        Tracker::new(&mut store)
+            .claim_outside_fenced("lane-1", TTL, at(0), &issue(5), &fence(5, CLAIM))
+            .unwrap(),
+    );
+    let id = claim.unit.id;
+    let held = fence_of(store.sql().unwrap(), id).unwrap().unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    assert_eq!(tracker.lose_at_rest(&held, "taken", at(1)).unwrap(), None);
+    tracker.release(id, claim.attempt, "later", at(2)).unwrap();
+    let earlier = tracker::Fence {
+        claim: LATER_CLAIM.to_owned(),
+        ..held.clone()
+    };
+    assert_eq!(
+        tracker.lose_at_rest(&earlier, "taken", at(3)).unwrap(),
+        None
+    );
+    let lost = tracker
+        .lose_at_rest(&held, "taken", at(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(lost.state, State::Dropped);
+    assert_eq!(tracker.show(id).unwrap().1.last().unwrap().note, "taken");
+    assert_eq!(tracker.lose_at_rest(&held, "again", at(5)).unwrap(), None);
+}
+
+#[test]
 fn a_lost_fence_lets_go_and_drops_in_one_transaction_and_frees_the_key() {
     let (_dir, mut store) = store();
     let claim = claimed(

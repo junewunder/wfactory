@@ -6,6 +6,8 @@ use crate::{Answer, Refused, says};
 
 const OF_THIS_REPOSITORY: &str = "repos/{owner}/{repo}/";
 const PUSHED_BY_FORCE: &str = "activity?ref=refs/heads/main&activity_type=force_push&";
+const PUSHED_TO: &str = "activity?ref=refs/heads/";
+const ONLY_THE_LAST: &str = "&per_page=1";
 const NAMED_REPOSITORY: &str = "repos/o/r/collaborators/";
 const OWN_PERMISSION: &str = "viewerPermission";
 const PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
@@ -39,6 +41,10 @@ pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
     };
     if path.starts_with(PUSHED_BY_FORCE) {
         return github.shows_if_there("moved_back_from");
+    }
+    if let Some(branch) = path.strip_prefix(PUSHED_TO) {
+        let branch = branch.trim_end_matches(ONLY_THE_LAST).replace('/', "-");
+        return says(github.text_or(&format!("pushed-to-{branch}"), "[]")?);
     }
     let parts: Vec<&str> = path.split('/').collect();
     match parts[..] {

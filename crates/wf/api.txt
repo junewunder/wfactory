@@ -59,6 +59,7 @@ const start::LEFT: start::StartLine
 const start::START_TEXT: &str
 const start::UNCOMMITTED: start::StartLine
 const start::WORK: start::StartLine
+enum AnswerPart, open
 enum BaseMoved, open
 enum Built, open
 enum CacheError, open
@@ -74,6 +75,7 @@ enum Got, open
 enum Handler, open
 enum Holds, open
 enum HowItRan, open
+enum InParts, open
 enum InputKind, open
 enum Judged, open
 enum LanderOf, open
@@ -93,6 +95,7 @@ enum QuestionRef, open
 enum QueueCap, open
 enum Rebase, open
 enum Refusal, open
+enum Remedy, open
 enum Reply, open
 enum Reviewed, open
 enum Said, open
@@ -213,6 +216,9 @@ field AnotherApproach::must_choose_after_fixes: u32
 field Answer::question: QuestionId
 field Answer::reply: Reply
 field Answer::title: String
+field AnswerPart::Outside::source: String
+field AnswerPart::Outside::text: String
+field AnswerPart::Own::0: String
 field Ask::asks_once_for: Vec<String>
 field Ask::continues: Option<SessionRef>
 field Ask::may_prove: Vec<Run>
@@ -274,6 +280,7 @@ field Cause::MissingCheckProgram::program: String
 field Cause::Named::0: String
 field Check::MayChange::0: MayChange
 field Check::Run::0: RunCheck
+field CheckFix::run: Run
 field CheckOnACopy::command: &'a [String]
 field CheckOnACopy::copy: &'a std::path::Path
 field CheckOnACopy::env: &'a [(String, String)]
@@ -361,6 +368,10 @@ field Holds::CannotTell::why: String
 field HowItRan::Exited::code: i32
 field HowItRan::Lost::why: String
 field HowItRan::TimedOut::limit: jiff::SignedDuration
+field InParts::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<ToolAnswer, String>
+field InParts::InOpenedSessions::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<ToolAnswer, String>
+field InParts::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<ToolAnswer, String>
+field InParts::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<ToolAnswer, String>
 field Input::digest: String
 field Input::kind: InputKind
 field Input::name: String
@@ -566,6 +577,8 @@ field RefusedTry::attempt: u32
 field RefusedTry::commit: String
 field RefusedTry::put_back: bool
 field RefusedTry::why: String
+field Remedy::Job::0: String
+field Remedy::Words::0: String
 field Replies::read_up_to: Option<String>
 field Replies::texts: Vec<String>
 field Reply::Answered::note: String
@@ -759,6 +772,7 @@ field ToolError::TimedOut::limit: std::time::Duration
 field ToolError::TimedOut::program: String
 field ToolFn::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::InOpenedSessions::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
+field ToolFn::InParts::0: InParts
 field ToolFn::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolScope::answers: &'a [Answer]
@@ -1138,12 +1152,17 @@ field lane::error::Error::BadDecidingPattern::pattern: String
 field lane::error::Error::BadDecidingPattern::why: String
 field lane::error::Error::BadFailuresPattern::pattern: String
 field lane::error::Error::BadFailuresPattern::why: String
+field lane::error::Error::BadFixPattern::fix: String
+field lane::error::Error::BadFixPattern::pattern: String
+field lane::error::Error::BadFixPattern::why: String
 field lane::error::Error::BadKeepsPattern::pattern: String
 field lane::error::Error::BadKeepsPattern::why: String
 field lane::error::Error::BadPattern::pattern: String
 field lane::error::Error::BadPattern::why: String
 field lane::error::Error::BadReadPattern::pattern: String
 field lane::error::Error::BadReadPattern::why: String
+field lane::error::Error::BadReadiness::check: String
+field lane::error::Error::BadReadiness::why: String
 field lane::error::Error::BadResolverPattern::pattern: String
 field lane::error::Error::BadResolverPattern::resolver: String
 field lane::error::Error::BadResolverPattern::why: String
@@ -1171,6 +1190,8 @@ field lane::error::Error::Corrupt::value: String
 field lane::error::Error::CorruptCandidate::candidate: i64
 field lane::error::Error::CorruptCandidate::column: &'static str
 field lane::error::Error::CorruptCandidate::value: String
+field lane::error::Error::DevServerStillStops::job: i64
+field lane::error::Error::DevServerStillStops::name: String
 field lane::error::Error::FenceKeptMoving::branch: String
 field lane::error::Error::FenceKeptMoving::rounds: u32
 field lane::error::Error::FenceKeptMoving::why: String
@@ -1185,6 +1206,7 @@ field lane::error::Error::FindingsNotAnswered::left: String
 field lane::error::Error::GhAnswer::answer: String
 field lane::error::Error::GhAnswer::asked: String
 field lane::error::Error::GhAnswer::why: String
+field lane::error::Error::HolderNotAsked::why: String
 field lane::error::Error::InUse::by: Vec<lane::clean::InTheWay>
 field lane::error::Error::Io::path: std::path::PathBuf
 field lane::error::Error::Io::source: std::io::Error
@@ -1199,6 +1221,8 @@ field lane::error::Error::LanderTaken::branch: String
 field lane::error::Error::LandingIllegal::0: machines::Illegal
 field lane::error::Error::LandingWorksInItsCandidate::asked: &'static str
 field lane::error::Error::LandsThroughItsScope::called: &'static str
+field lane::error::Error::LeftToCiLacks::needs: &'static str
+field lane::error::Error::LeftToCiLacks::step: String
 field lane::error::Error::LogLeftOut::job: String
 field lane::error::Error::LoosenedNotRead::since: String
 field lane::error::Error::LoosenedNotRead::why: String
@@ -1211,6 +1235,8 @@ field lane::error::Error::NameTaken::holder: String
 field lane::error::Error::NoChangeToShowAfter::check: String
 field lane::error::Error::NoChangeToShowAfter::checkout: std::path::PathBuf
 field lane::error::Error::NoChangeToShowAfter::covers: String
+field lane::error::Error::NoFileToFix::check: String
+field lane::error::Error::NoFileToFix::fix: String
 field lane::error::Error::NoFindingToClaim::here: String
 field lane::error::Error::NoFindingToClaim::number: i64
 field lane::error::Error::NoPlaceForAPackage::check: String
@@ -1223,6 +1249,8 @@ field lane::error::Error::NoSuchFinding::number: i64
 field lane::error::Error::NoSuchPackage::name: String
 field lane::error::Error::NoSuchPackage::names: String
 field lane::error::Error::NoSuchReview::review: i64
+field lane::error::Error::NotADevServer::name: String
+field lane::error::Error::NotADevServer::names: String
 field lane::error::Error::NotAPictureToAttach::file: std::path::PathBuf
 field lane::error::Error::NotAPictureToAttach::why: String
 field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
@@ -2043,6 +2071,13 @@ field tracker::exemptions::Exemption::key: String
 field tracker::exemptions::Exemption::title: Option<String>
 field tracker::exemptions::Exemption::unit: Option<UnitId>
 field tracker::exemptions::Exemption::why: String
+field tracker::fences::Fence::branch: String
+field tracker::fences::Fence::claim: String
+field tracker::fences::Fence::issue: u64
+field tracker::fences::Fence::key: Option<String>
+field tracker::fences::Fence::pull_request: Option<tracker::fences::FencePullRequest>
+field tracker::fences::Fence::repo: String
+field tracker::fences::Fence::unit: UnitId
 field tracker::fences::FencePullRequest::number: u64
 field tracker::fences::FencePullRequest::url: String
 field tracker::fences::NewFence::claim: String
@@ -2429,6 +2464,9 @@ fn CheckByEye::covered_patterns(&self) -> &[String], in impl CheckByEye
 fn CheckByEye::look(&self) -> &WhatToLookAt, in impl CheckByEye
 fn CheckByEye::name(&self) -> &str, in impl CheckByEye
 fn CheckByEye::new(&str, WhatToLookAt, impl IntoIterator<Item = impl Into<String>>) -> Result<CheckByEye, lane::error::Error>, in impl CheckByEye
+fn CheckFix::on_changed_files(self, impl IntoIterator<Item = impl Into<String>>) -> Result<CheckFix, lane::error::Error>, in impl CheckFix
+fn CheckFix::runs_in_words(&self) -> String, in impl CheckFix
+fn CheckFix::takes_files(&self) -> bool, in impl CheckFix
 fn CheckVerdict::name(self) -> &'static str, in impl CheckVerdict
 fn Checked::checks(&self) -> &[String], in impl Checked
 fn Checked::commit(&self) -> &str, in impl Checked
@@ -2502,8 +2540,14 @@ fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn DecidingFiles::new(impl IntoIterator<Item = impl Into<String>>) -> Result<DecidingFiles, lane::error::Error>, in impl DecidingFiles
 fn DecidingFiles::patterns(&self) -> &[String], in impl DecidingFiles
+fn DevServer::command(&self) -> &[String], in impl DevServer
+fn DevServer::memory_max(&self) -> u64, in impl DevServer
+fn DevServer::name(&self) -> &str, in impl DevServer
+fn DevServer::new(&str, impl IntoIterator<Item = impl Into<String>>, u64) -> DevServer, in impl DevServer
+fn DevServer::refused(&self) -> Option<String>, in impl DevServer
 fn EachPackage::of_cargo() -> EachPackage, in impl EachPackage
 fn EachPackage::of_javascript() -> EachPackage, in impl EachPackage
+fn EachPackage::pass_holds_by_its_files(self) -> EachPackage, in impl EachPackage
 fn EachPackage::reached_from_outside_by(self, impl IntoIterator<Item = impl Into<String>>) -> EachPackage, in impl EachPackage
 fn Effort::name(self) -> &'static str, in impl Effort
 fn EndValue::of<T: serde::Serialize + ?Sized>(&T) -> Result<EndValue, ValueRefused>, in impl EndValue
@@ -2517,6 +2561,7 @@ fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
 fn Factory::deciding_files(self, DecidingFiles) -> Factory, in impl Factory
 fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::dev_server(self, DevServer) -> Factory, in impl Factory
 fn Factory::drops_guard(self, &str) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
@@ -2541,6 +2586,7 @@ fn Factory::keeps_the_choice_of_worker(self, &str) -> Factory, in impl Factory
 fn Factory::lander(self, Lander) -> Factory, in impl Factory
 fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> Factory, in impl Factory
 fn Factory::lease(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::left_to_ci(self, LeftToCi) -> Factory, in impl Factory
 fn Factory::looks_at_jobs_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::looks_for_work_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::main(self, Revision) -> std::process::ExitCode, in impl Factory
@@ -2601,6 +2647,7 @@ fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap:
 fn Factory::tells_a_session_of_a_failure_a_pipe_hid(self) -> Factory, in impl Factory
 fn Factory::tells_a_session_what_it_left_unchecked(self) -> Factory, in impl Factory
 fn Factory::tells_a_session_what_it_still_holds(self) -> Factory, in impl Factory
+fn Factory::tells_a_session_when_its_job_ended(self) -> Factory, in impl Factory
 fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_when_tools_are_missing(self) -> Factory, in impl Factory
@@ -2747,6 +2794,9 @@ fn LaneKind::queued(&str, &[&str]) -> LaneKind, in impl LaneKind
 fn LaneKind::take(&self, &mut Take<'_>) -> Result<Took, TakeFailed>, in impl LaneKind
 fn LaneKind::unit_kinds(&self) -> Option<&[String]>, in impl LaneKind
 fn LaneKind::work_is_listed(&self) -> bool, in impl LaneKind
+fn LeftToCi::because(&self) -> &str, in impl LeftToCi
+fn LeftToCi::new(&str, &str) -> Result<LeftToCi, lane::error::Error>, in impl LeftToCi
+fn LeftToCi::step(&self) -> &str, in impl LeftToCi
 fn ListedIssues::failed_at(&self, &str, &RunCheck) -> Result<Option<FailedAt>, lane::error::Error>, in impl ListedIssues<'_>
 fn MayChange::allows(&self, &str) -> bool, in impl MayChange
 fn MayChange::new(impl IntoIterator<Item = impl Into<String>>) -> Result<MayChange, lane::error::Error>, in impl MayChange
@@ -2767,10 +2817,15 @@ fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
 fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
 fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::fix(&self) -> Option<&CheckFix>, in impl OwnerCheck
+fn OwnerCheck::fixed_by(self, impl Into<CheckFix>) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::for_each_package(self, EachPackage) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::is_asked_for_by(&self, &str) -> bool, in impl OwnerCheck
 fn OwnerCheck::name_to_ask_for(&self) -> String, in impl OwnerCheck
 fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
+fn OwnerCheck::only_when_ready(self, Readiness) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::pass_holds_by_its_packages_files(&self) -> bool, in impl OwnerCheck
+fn OwnerCheck::readiness(&self) -> Option<&Readiness>, in impl OwnerCheck
 fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
@@ -2793,6 +2848,11 @@ fn QuietHours::are_on(&self, jiff::Timestamp, &jiff::tz::TimeZone) -> bool, in i
 fn QuietHours::new(Hours) -> QuietHours, in impl QuietHours
 fn Ran::output_tail(&self) -> Result<String, lane::error::Error>, in impl Ran
 fn Ran::succeeded(&self) -> bool, in impl Ran
+fn Readiness::command(&self) -> &[String], in impl Readiness
+fn Readiness::limit(&self) -> jiff::SignedDuration, in impl Readiness
+fn Readiness::remedy(&self) -> &Remedy, in impl Readiness
+fn Readiness::told_by(impl IntoIterator<Item = impl Into<String>>, Remedy) -> Readiness, in impl Readiness
+fn Readiness::within(self, jiff::SignedDuration) -> Readiness, in impl Readiness
 fn RedAtBase::describe(&self) -> String, in impl RedAtBase
 fn Refusal::describe(&self) -> String, in impl Refusal
 fn Refusal::is_verdict_on_the_work(&self) -> bool, in impl Refusal
@@ -2804,6 +2864,8 @@ fn Rehearsed::lane_kinds(&self) -> Vec<String>, in impl Rehearsed
 fn Rehearsed::next_looks(&self, &Stage<'_>) -> anyhow::Result<Vec<tracker::probes::NextLook>>, in impl Rehearsed
 fn Rehearsed::program_kinds(&self) -> Vec<String>, in impl Rehearsed
 fn Rehearsed::works_once(&self, &str, &Stage<'_>) -> anyhow::Result<Vec<String>>, in impl Rehearsed
+fn Remedy::job(&str) -> Remedy, in impl Remedy
+fn Remedy::words(&str) -> Remedy, in impl Remedy
 fn Resolver::name(&self) -> &str, in impl Resolver
 fn Resolver::new(impl Into<String>, impl IntoIterator<Item = impl Into<String>>, ResolveFn) -> Result<Resolver, lane::error::Error>, in impl Resolver
 fn Resolver::numbers(impl Into<String>, impl AsRef<str>) -> Resolver, in impl Resolver
@@ -2814,6 +2876,7 @@ fn Resolver::writes_again(impl Into<String>, impl Into<String>, impl Into<String
 fn Reviewed::name(&self) -> &'static str, in impl Reviewed
 fn Revision::names_this_program(self), in impl Revision
 fn Revision::of_wf(&'static str) -> Revision, in impl Revision, const
+fn Run::with_args(&self, &[String]) -> Run, in impl Run
 fn RunCheck::judged_by_tests_ran(&self, Judged, &std::path::Path) -> Result<(Judged, lane::tests_ran::TestsRan), lane::error::Error>, in impl RunCheck
 fn RunCheck::posts_status(&str, &str, &str) -> RunCheck, in impl RunCheck
 fn RunCopy::holds(&self, &std::path::Path, &str) -> Holds, in impl RunCopy
@@ -2859,6 +2922,10 @@ fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a
 fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn TestFiles::new(impl IntoIterator<Item = impl Into<String>>) -> anyhow::Result<TestFiles>, in impl TestFiles
 fn TestFiles::patterns(&self) -> &[String], in impl TestFiles
+fn ToolAnswer::new() -> ToolAnswer, in impl ToolAnswer
+fn ToolAnswer::outside(self, impl Into<String>, impl Into<String>) -> ToolAnswer, in impl ToolAnswer
+fn ToolAnswer::own(self, impl Into<String>) -> ToolAnswer, in impl ToolAnswer
+fn ToolAnswer::parts(&self) -> &[AnswerPart], in impl ToolAnswer
 fn ToolCall::input_hiding(&self, &secrets::Secrets) -> String, in impl ToolCall
 fn ToolCall::input_shown(&self) -> String, in impl ToolCall
 fn ToolCall::made(String, &serde_json::Value) -> ToolCall, in impl ToolCall
@@ -2935,6 +3002,7 @@ fn Tracker::let_go_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timesta
 fn Tracker::list(&self, Option<UnitState>) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::list_labelled(&self, Option<UnitState>, &[String]) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::lose(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::lose_at_rest(&mut self, &tracker::fences::Fence, &str, jiff::Timestamp) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::lose_with_cause(&mut self, UnitId, u32, &str, Cause, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::made_from(&self, UnitId) -> Result<Vec<Unit>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::made_like(&self, UnitId) -> Result<Option<Unit>, tracker::error::Error>, in impl Tracker<'_>
@@ -3449,6 +3517,7 @@ fn wf::install::McpJsonDrift::line(&self) -> String, in impl wf::install::McpJso
 fn wf::install::codex_entry::CodexDrift::line(&self) -> String, in impl wf::install::codex_entry::CodexDrift
 impl Clone for AnotherApproach
 impl Clone for Answer
+impl Clone for AnswerPart
 impl Clone for Ask
 impl Clone for BaseMoved
 impl Clone for Build
@@ -3461,6 +3530,7 @@ impl Clone for CandidateId
 impl Clone for Cause
 impl Clone for Check
 impl Clone for CheckByEye
+impl Clone for CheckFix
 impl Clone for CheckOnACopy
 impl Clone for CheckTarget
 impl Clone for CheckVerdict
@@ -3472,6 +3542,7 @@ impl Clone for ClaudeCode
 impl Clone for Codex
 impl Clone for CommitTree
 impl Clone for DecidingFiles
+impl Clone for DevServer
 impl Clone for EachPackage
 impl Clone for EarlierText
 impl Clone for Effort
@@ -3496,6 +3567,7 @@ impl Clone for HandedValue
 impl Clone for Holds
 impl Clone for Hours
 impl Clone for HowItRan
+impl Clone for InParts
 impl Clone for Input
 impl Clone for InputKind
 impl Clone for Install
@@ -3519,6 +3591,7 @@ impl Clone for LatestCall
 impl Clone for LatestCheck
 impl Clone for LatestOwnerCheck
 impl Clone for LatestStackGate
+impl Clone for LeftToCi
 impl Clone for MayChange
 impl Clone for Measured
 impl Clone for MergeMethod
@@ -3553,10 +3626,12 @@ impl Clone for QueueCap
 impl Clone for QueueHeld
 impl Clone for QuietHours
 impl Clone for Ran
+impl Clone for Readiness
 impl Clone for Rebase
 impl Clone for RedAtBase
 impl Clone for Refusal
 impl Clone for RefusedTry
+impl Clone for Remedy
 impl Clone for Replies
 impl Clone for Reply
 impl Clone for Resolver
@@ -3586,6 +3661,7 @@ impl Clone for TakeWait
 impl Clone for TestFiles
 impl Clone for Tier
 impl Clone for Took
+impl Clone for ToolAnswer
 impl Clone for ToolCall
 impl Clone for ToolFn
 impl Clone for ToolScope
@@ -3831,6 +3907,7 @@ impl Clone for tracker::edits::Edited
 impl Clone for tracker::edits::NewText
 impl Clone for tracker::effort::UnknownEffort
 impl Clone for tracker::exemptions::Exemption
+impl Clone for tracker::fences::Fence
 impl Clone for tracker::fences::FencePullRequest
 impl Clone for tracker::fences::NewFence
 impl Clone for tracker::find::Found
@@ -3923,6 +4000,7 @@ impl Copy for CommitTree
 impl Copy for Effort
 impl Copy for Got
 impl Copy for Hours
+impl Copy for InParts
 impl Copy for InputKind
 impl Copy for IssueQueue
 impl Copy for JobId
@@ -4030,6 +4108,7 @@ impl Default for NewUnit
 impl Default for PermissionMode
 impl Default for QueueHeld
 impl Default for Replies
+impl Default for ToolAnswer
 impl Default for ToolCall
 impl Default for Transcript
 impl Default for Try
@@ -4075,6 +4154,7 @@ impl Drop for os::line::Place
 impl Drop for os::reservation::Reservation
 impl Eq for AnotherApproach
 impl Eq for Answer
+impl Eq for AnswerPart
 impl Eq for Ask
 impl Eq for BaseMoved
 impl Eq for Build
@@ -4087,6 +4167,7 @@ impl Eq for CandidateId
 impl Eq for Cause
 impl Eq for Check
 impl Eq for CheckByEye
+impl Eq for CheckFix
 impl Eq for CheckTarget
 impl Eq for CheckVerdict
 impl Eq for Checked
@@ -4095,6 +4176,7 @@ impl Eq for Child
 impl Eq for ClaudeCode
 impl Eq for CommitTree
 impl Eq for DecidingFiles
+impl Eq for DevServer
 impl Eq for EachPackage
 impl Eq for EarlierText
 impl Eq for Effort
@@ -4138,6 +4220,7 @@ impl Eq for LatestCall
 impl Eq for LatestCheck
 impl Eq for LatestOwnerCheck
 impl Eq for LatestStackGate
+impl Eq for LeftToCi
 impl Eq for MayChange
 impl Eq for Measured
 impl Eq for MergeMethod
@@ -4171,10 +4254,12 @@ impl Eq for QueueCap
 impl Eq for QueueHeld
 impl Eq for QuietHours
 impl Eq for Ran
+impl Eq for Readiness
 impl Eq for Rebase
 impl Eq for RedAtBase
 impl Eq for Refusal
 impl Eq for RefusedTry
+impl Eq for Remedy
 impl Eq for Replies
 impl Eq for Reply
 impl Eq for Resolver
@@ -4200,6 +4285,7 @@ impl Eq for Submitter
 impl Eq for TakeWait
 impl Eq for Tier
 impl Eq for Took
+impl Eq for ToolAnswer
 impl Eq for ToolCall
 impl Eq for Transcript
 impl Eq for Transition
@@ -4410,6 +4496,7 @@ impl Eq for tracker::checks::VerdictRun
 impl Eq for tracker::edits::NewText
 impl Eq for tracker::effort::UnknownEffort
 impl Eq for tracker::exemptions::Exemption
+impl Eq for tracker::fences::Fence
 impl Eq for tracker::fences::FencePullRequest
 impl Eq for tracker::fences::NewFence
 impl Eq for tracker::find::Found
@@ -4492,9 +4579,11 @@ impl From<LatestCheck> for NoVerdictRun
 impl From<Option<String>> for Probing
 impl From<PayloadMisfit> for Stop
 impl From<Result<tracker::types::Claim, TakeWait>> for Took
+impl From<Run> for CheckFix
 impl From<RunCheck> for OwnerCheck
 impl From<String> for IssueHold
 impl From<String> for TakeFailed
+impl From<String> for ToolAnswer
 impl From<ToolError> for lane::error::Error
 impl From<Transition> for Tried
 impl From<ValueMisfit> for Stop
@@ -4567,6 +4656,7 @@ impl Ord for tracker::session_settings::SettingPlace
 impl Ord for tracker::types::QueuePlace
 impl PartialEq for AnotherApproach
 impl PartialEq for Answer
+impl PartialEq for AnswerPart
 impl PartialEq for Ask
 impl PartialEq for BaseMoved
 impl PartialEq for Build
@@ -4579,6 +4669,7 @@ impl PartialEq for CandidateId
 impl PartialEq for Cause
 impl PartialEq for Check
 impl PartialEq for CheckByEye
+impl PartialEq for CheckFix
 impl PartialEq for CheckTarget
 impl PartialEq for CheckVerdict
 impl PartialEq for Checked
@@ -4587,6 +4678,7 @@ impl PartialEq for Child
 impl PartialEq for ClaudeCode
 impl PartialEq for CommitTree
 impl PartialEq for DecidingFiles
+impl PartialEq for DevServer
 impl PartialEq for EachPackage
 impl PartialEq for EarlierText
 impl PartialEq for Effort
@@ -4630,6 +4722,7 @@ impl PartialEq for LatestCall
 impl PartialEq for LatestCheck
 impl PartialEq for LatestOwnerCheck
 impl PartialEq for LatestStackGate
+impl PartialEq for LeftToCi
 impl PartialEq for MayChange
 impl PartialEq for Measured
 impl PartialEq for MergeMethod
@@ -4664,10 +4757,12 @@ impl PartialEq for QueueCap
 impl PartialEq for QueueHeld
 impl PartialEq for QuietHours
 impl PartialEq for Ran
+impl PartialEq for Readiness
 impl PartialEq for Rebase
 impl PartialEq for RedAtBase
 impl PartialEq for Refusal
 impl PartialEq for RefusedTry
+impl PartialEq for Remedy
 impl PartialEq for Replies
 impl PartialEq for Reply
 impl PartialEq for Resolver
@@ -4693,6 +4788,7 @@ impl PartialEq for Submitter
 impl PartialEq for TakeWait
 impl PartialEq for Tier
 impl PartialEq for Took
+impl PartialEq for ToolAnswer
 impl PartialEq for ToolCall
 impl PartialEq for Transcript
 impl PartialEq for Transition
@@ -4919,6 +5015,7 @@ impl PartialEq for tracker::edits::Edited
 impl PartialEq for tracker::edits::NewText
 impl PartialEq for tracker::effort::UnknownEffort
 impl PartialEq for tracker::exemptions::Exemption
+impl PartialEq for tracker::fences::Fence
 impl PartialEq for tracker::fences::FencePullRequest
 impl PartialEq for tracker::fences::NewFence
 impl PartialEq for tracker::find::Found
@@ -5363,6 +5460,7 @@ impl std::error::Error for tracker::grants::NotGranted
 impl std::error::Error for tracker::plan::PlanFault
 impl std::fmt::Debug for AnotherApproach
 impl std::fmt::Debug for Answer
+impl std::fmt::Debug for AnswerPart
 impl std::fmt::Debug for Ask
 impl std::fmt::Debug for BaseMoved
 impl std::fmt::Debug for Build
@@ -5376,6 +5474,7 @@ impl std::fmt::Debug for CandidateId
 impl std::fmt::Debug for Cause
 impl std::fmt::Debug for Check
 impl std::fmt::Debug for CheckByEye
+impl std::fmt::Debug for CheckFix
 impl std::fmt::Debug for CheckOnACopy
 impl std::fmt::Debug for CheckTarget
 impl std::fmt::Debug for CheckVerdict
@@ -5387,6 +5486,7 @@ impl std::fmt::Debug for ClaudeCode
 impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
 impl std::fmt::Debug for DecidingFiles
+impl std::fmt::Debug for DevServer
 impl std::fmt::Debug for EachPackage
 impl std::fmt::Debug for EarlierText
 impl std::fmt::Debug for Effort
@@ -5411,6 +5511,7 @@ impl std::fmt::Debug for HandedValue
 impl std::fmt::Debug for Holds
 impl std::fmt::Debug for Hours
 impl std::fmt::Debug for HowItRan
+impl std::fmt::Debug for InParts
 impl std::fmt::Debug for Input
 impl std::fmt::Debug for InputKind
 impl std::fmt::Debug for Install
@@ -5434,6 +5535,7 @@ impl std::fmt::Debug for LatestCall
 impl std::fmt::Debug for LatestCheck
 impl std::fmt::Debug for LatestOwnerCheck
 impl std::fmt::Debug for LatestStackGate
+impl std::fmt::Debug for LeftToCi
 impl std::fmt::Debug for MayChange
 impl std::fmt::Debug for Measured
 impl std::fmt::Debug for MergeMethod
@@ -5468,10 +5570,12 @@ impl std::fmt::Debug for QueueCap
 impl std::fmt::Debug for QueueHeld
 impl std::fmt::Debug for QuietHours
 impl std::fmt::Debug for Ran
+impl std::fmt::Debug for Readiness
 impl std::fmt::Debug for Rebase
 impl std::fmt::Debug for RedAtBase
 impl std::fmt::Debug for Refusal
 impl std::fmt::Debug for RefusedTry
+impl std::fmt::Debug for Remedy
 impl std::fmt::Debug for Replies
 impl std::fmt::Debug for Reply
 impl std::fmt::Debug for Resolver
@@ -5503,6 +5607,7 @@ impl std::fmt::Debug for TakeWait
 impl std::fmt::Debug for TestFiles
 impl std::fmt::Debug for Tier
 impl std::fmt::Debug for Took
+impl std::fmt::Debug for ToolAnswer
 impl std::fmt::Debug for ToolCall
 impl std::fmt::Debug for ToolError
 impl std::fmt::Debug for ToolFn
@@ -5761,6 +5866,7 @@ impl std::fmt::Debug for tracker::effort::UnknownEffort
 impl std::fmt::Debug for tracker::error::Error
 impl std::fmt::Debug for tracker::error::KeyMisfit
 impl std::fmt::Debug for tracker::exemptions::Exemption
+impl std::fmt::Debug for tracker::fences::Fence
 impl std::fmt::Debug for tracker::fences::FencePullRequest
 impl std::fmt::Debug for tracker::fences::NewFence
 impl std::fmt::Debug for tracker::find::Found
@@ -6029,6 +6135,7 @@ struct Cache
 struct Candidate
 struct CandidateId, open
 struct CheckByEye
+struct CheckFix
 struct CheckOnACopy<'a>, open
 struct CheckTarget, open
 struct Checked
@@ -6040,6 +6147,7 @@ struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
 struct DecidingFiles
+struct DevServer
 struct EachPackage
 struct EarlierText, open
 struct EndValue
@@ -6083,6 +6191,7 @@ struct LatestCall, open
 struct LatestCheck, open
 struct LatestOwnerCheck, open
 struct LatestStackGate, open
+struct LeftToCi
 struct ListedIssues<'a>, open
 struct MayChange
 struct Measured, open
@@ -6106,6 +6215,7 @@ struct QuestionOption, open
 struct QueueHeld, open
 struct QuietHours, open
 struct Ran, open
+struct Readiness
 struct RedAtBase, open
 struct RefusedTry, open
 struct Rehearsed
@@ -6131,6 +6241,7 @@ struct Started, open
 struct SystemClock, open
 struct Take<'a>
 struct TestFiles
+struct ToolAnswer
 struct ToolCall, open
 struct ToolScope<'a>, open
 struct Tracker<'store>
@@ -6324,6 +6435,7 @@ struct tracker::edits::NewText<'a>, unnamed
 struct tracker::effort::UnknownEffort, unnamed
 struct tracker::error::KeyMisfit, unnamed
 struct tracker::exemptions::Exemption, unnamed
+struct tracker::fences::Fence, unnamed
 struct tracker::fences::FencePullRequest, unnamed
 struct tracker::fences::NewFence, unnamed
 struct tracker::find::Found, unnamed
@@ -6436,6 +6548,8 @@ use Value from serde_json::Value
 use anyhow from anyhow
 use clap from clap
 use json from serde_json::json
+variant AnswerPart::Outside {}, open
+variant AnswerPart::Own(), open
 variant BaseMoved::MergesAsChecked, open
 variant BaseMoved::Rechecks {}, open
 variant Built::Failed(), open
@@ -6506,6 +6620,10 @@ variant Holds::NotHeld, open
 variant HowItRan::Exited {}, open
 variant HowItRan::Lost {}, open
 variant HowItRan::TimedOut {}, open
+variant InParts::Anywhere(), open
+variant InParts::InOpenedSessions(), open
+variant InParts::OnUnit(), open
+variant InParts::OnWork(), open
 variant InputKind::Content, open
 variant InputKind::Entry, open
 variant InputKind::Path, open
@@ -6595,6 +6713,8 @@ variant Refusal::Conflict {}, open
 variant Refusal::Failed(), open
 variant Refusal::KeptMoving {}, open
 variant Refusal::NoVerdict {}, open
+variant Remedy::Job(), open
+variant Remedy::Words(), open
 variant Reply::Answered {}, open
 variant Reply::Defaulted {}, open
 variant Reply::Withdrawn {}, open
@@ -6678,6 +6798,7 @@ variant ToolError::Spawn {}, open
 variant ToolError::TimedOut {}, open
 variant ToolFn::Anywhere(), open
 variant ToolFn::InOpenedSessions(), open
+variant ToolFn::InParts(), open
 variant ToolFn::OnUnit(), open
 variant ToolFn::OnWork(), open
 variant Trust::Fenced, open
@@ -6829,9 +6950,11 @@ variant lane::error::Error::AskedToCallFirst {}
 variant lane::error::Error::BadCoveredPattern {}
 variant lane::error::Error::BadDecidingPattern {}
 variant lane::error::Error::BadFailuresPattern {}
+variant lane::error::Error::BadFixPattern {}
 variant lane::error::Error::BadKeepsPattern {}
 variant lane::error::Error::BadPattern {}
 variant lane::error::Error::BadReadPattern {}
+variant lane::error::Error::BadReadiness {}
 variant lane::error::Error::BadResolverPattern {}
 variant lane::error::Error::BadScopeName {}
 variant lane::error::Error::BadSeenPath {}
@@ -6850,6 +6973,7 @@ variant lane::error::Error::ClaimHoldIllegal()
 variant lane::error::Error::ClaimsAlreadyHeld
 variant lane::error::Error::Corrupt {}
 variant lane::error::Error::CorruptCandidate {}
+variant lane::error::Error::DevServerStillStops {}
 variant lane::error::Error::FenceKeptMoving {}
 variant lane::error::Error::FenceLetGo {}
 variant lane::error::Error::FenceLost {}
@@ -6861,6 +6985,7 @@ variant lane::error::Error::FindingsNotAnswered {}
 variant lane::error::Error::FixAsksForNothing
 variant lane::error::Error::FixWithoutFindings
 variant lane::error::Error::GhAnswer {}
+variant lane::error::Error::HolderNotAsked {}
 variant lane::error::Error::InUse {}
 variant lane::error::Error::Io {}
 variant lane::error::Error::IssueByOthers {}
@@ -6875,6 +7000,7 @@ variant lane::error::Error::LandingIllegal()
 variant lane::error::Error::LandingStartsNoJob
 variant lane::error::Error::LandingWorksInItsCandidate {}
 variant lane::error::Error::LandsThroughItsScope {}
+variant lane::error::Error::LeftToCiLacks {}
 variant lane::error::Error::LogLeftOut {}
 variant lane::error::Error::LoosenedNotRead {}
 variant lane::error::Error::MeasuresAwayFromItsBranch {}
@@ -6882,6 +7008,7 @@ variant lane::error::Error::MergeMissingFromBase {}
 variant lane::error::Error::MovedOn
 variant lane::error::Error::NameTaken {}
 variant lane::error::Error::NoChangeToShowAfter {}
+variant lane::error::Error::NoFileToFix {}
 variant lane::error::Error::NoFindingToClaim {}
 variant lane::error::Error::NoLandingToWorkIn
 variant lane::error::Error::NoPlaceForAPackage {}
@@ -6891,6 +7018,7 @@ variant lane::error::Error::NoSuchCheckByEye {}
 variant lane::error::Error::NoSuchFinding {}
 variant lane::error::Error::NoSuchPackage {}
 variant lane::error::Error::NoSuchReview {}
+variant lane::error::Error::NotADevServer {}
 variant lane::error::Error::NotAPictureToAttach {}
 variant lane::error::Error::NotATreeToCheck {}
 variant lane::error::Error::NotHeldByHand
@@ -6921,6 +7049,7 @@ variant lane::error::Error::StepFromAnotherBuild {}
 variant lane::error::Error::StillRunning {}
 variant lane::error::Error::Store()
 variant lane::error::Error::SubmittedAlready {}
+variant lane::error::Error::SubmittedMeanwhile
 variant lane::error::Error::SuspendedWithoutWaiting {}
 variant lane::error::Error::Tool()
 variant lane::error::Error::Tracker()

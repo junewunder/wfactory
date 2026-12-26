@@ -37,6 +37,7 @@ goals = { path = "crates/goals" }
 guards = { path = "crates/guards" }
 guides = { path = "crates/guides" }
 harness-file = { path = "crates/harness-file" }
+improve = { path = "crates/improve" }
 instructions = { path = "crates/instructions" }
 jiff = { version = "1.1.0", features = ["serde"] }
 libproc = "0.15.0"

@@ -122,6 +122,8 @@ pub(crate) fn job() -> Run {
 }
 
 static REVIEWER: LazyLock<FreshReviewer> = LazyLock::new(|| FreshReviewer::new("Look."));
+static DEV_SERVERS: LazyLock<Vec<lane::DevServer>> =
+    LazyLock::new(|| vec![lane::DevServer::new("web", ["serve"], 1 << 30)]);
 static NO_WORKER: lane::Script = lane::Script {
     command: Vec::new(),
 };
@@ -142,6 +144,7 @@ pub(crate) fn serving<'a>(
         harness_tools: super::HARNESS_TOOLS,
         tools: &[],
         job_targets: &[],
+        dev_servers: &DEV_SERVERS,
         passed_env: BTreeMap::new(),
         memory_reserve: 0,
         machine_file: None,
@@ -174,6 +177,7 @@ pub(crate) fn serving<'a>(
         panics: super::ToolPanics::default(),
         guards: super::GuardsHere::default(),
         explainers: super::Explainers::default(),
+        room_waits: None,
     }
 }
 

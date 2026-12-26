@@ -23,6 +23,13 @@ fn is_a_workflow(file: &str) -> bool {
     paths::parent(file) == FOLDER && ENDINGS.iter().any(|ending| file.ends_with(ending))
 }
 
+pub fn is_there(files: &Files) -> bool {
+    files
+        .names()
+        .chain(files.unreadable_names().iter().map(String::as_str))
+        .any(is_a_workflow)
+}
+
 fn parsed(text: &str) -> Result<Map<String, Value>, String> {
     let value: yaml_serde::Value =
         yaml_serde::from_str(text).map_err(|error| format!("it is not valid YAML: {error}"))?;
@@ -90,6 +97,7 @@ struct Within<'a> {
 struct Reader<'a> {
     workflows: &'a BTreeMap<String, Map<String, Value>>,
     scripts: &'a Index<'a>,
+    files: &'a Files,
     here: System,
     found: Found,
 }
@@ -123,6 +131,7 @@ pub fn read(files: &Files, scripts: &Index<'_>, here: System) -> Found {
     let mut reader = Reader {
         workflows: &workflows,
         scripts,
+        files,
         here,
         found: Found {
             jobs: Vec::new(),
@@ -309,6 +318,7 @@ impl<'a> Reader<'a> {
         let services = job.get("services").and_then(Value::as_object);
         let around = Around {
             scripts: self.scripts,
+            files: self.files,
             here: self.here,
             events: within.on.iter().map(|on| on.event.as_str()).collect(),
             inputs: &within.inputs,

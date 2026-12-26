@@ -108,8 +108,16 @@ pub enum Error {
         pattern: String,
         why: String,
     },
+    #[error("the pattern {pattern:?} of the files the fix {fix} takes does not parse: {why}")]
+    BadFixPattern {
+        fix: String,
+        pattern: String,
+        why: String,
+    },
     #[error("the check by eye {check:?} lacks {needs}: give it to CheckByEye::new")]
     CheckByEyeLacks { check: String, needs: &'static str },
+    #[error("the step {step:?} left to CI lacks {needs}: give it to LeftToCi::new")]
+    LeftToCiLacks { step: String, needs: &'static str },
     #[error(
         "{name:?} is not a check of this factory that a person does by eye: it has {}. Name one with Factory::check_by_eye",
         if names.is_empty() { "none" } else { names }
@@ -278,6 +286,8 @@ pub enum Error {
     FenceLost { why: String },
     #[error("{why}")]
     FenceLetGo { why: String },
+    #[error("{why}")]
+    HolderNotAsked { why: String },
     #[error("gh {asked} answered {answer:?}, which is not what was asked for: {why}")]
     GhAnswer {
         asked: String,
@@ -345,6 +355,8 @@ pub enum Error {
     LandingWorksInItsCandidate { asked: &'static str },
     #[error("this session's unit has moved on: nothing was recorded")]
     MovedOn,
+    #[error("the unit was submitted, and a job starts for it only before that")]
+    SubmittedMeanwhile,
     #[error("a review does not ask the owner: its verdict is pass or fix")]
     ReviewDoesNotAsk,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
@@ -357,6 +369,10 @@ pub enum Error {
         crate::DIRECTORY_PLACE
     )]
     NoPlaceForAPackage { check: String },
+    #[error(
+        "the check {check} is to run only when it is ready, and what tells so is refused: {why}"
+    )]
+    BadReadiness { check: String, why: String },
     #[error("the check {name} takes no target: call run_check with its name alone")]
     CheckTakesNoTarget { name: String },
     #[error("the check {name} was not started on that target: {why}")]
@@ -372,6 +388,16 @@ pub enum Error {
     NotATreeToCheck { given: PathBuf, trees: String },
     #[error("{name:?} is not a job this session may start: start_job's name is one of: {names}")]
     NotMayStart { name: String, names: String },
+    #[error(
+        "the fix {fix} was not started: it is given files, and this change touches none that it takes and the check {check} covers. If the check failed on a file outside the change, look at its output"
+    )]
+    NoFileToFix { fix: String, check: String },
+    #[error("{name:?} is not a dev server this factory names: name one of {names}")]
+    NotADevServer { name: String, names: String },
+    #[error(
+        "the dev server {name} was not started: its last run, job {job}, was told to stop and has not ended yet. Ask again in a moment"
+    )]
+    DevServerStillStops { name: String, job: i64 },
     #[error("job {job} was not started by this session: the jobs it started are {started}")]
     NotStartedBySession { job: i64, started: String },
     #[error(

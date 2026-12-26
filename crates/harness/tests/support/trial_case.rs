@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
+use test_services::MadeOnce;
 
 use super::github::GitHub;
 use super::runner::Runner;
@@ -70,6 +71,28 @@ fi"#
 
 pub const PRINTS_NOTHING: &str = "exec >/dev/null";
 
+static WORKED_ISSUE: MadeOnce = MadeOnce::new();
+
+fn holds_what_working_the_issue_left(github: &GitHub) {
+    let worked = github.world.at("worked");
+    WORKED_ISSUE
+        .put_in(&worked, |worked| {
+            let first = GitHub::whose_stack_gate_never_runs(super::issue());
+            first.works_the_issue();
+            first.world.leaves_its_journal_in(worked);
+            let repo = first.world.repo().display().to_string();
+            git(worked, &["clone", "-q", "--mirror", &repo, "commits.git"]);
+        })
+        .unwrap();
+    for kept in [wf::DATABASE_FILE, "prompts"] {
+        std::fs::rename(worked.join(kept), github.world.at("state").join(kept)).unwrap();
+    }
+    let commits = worked.join("commits.git").display().to_string();
+    let every_ref = "refs/*:refs/worked/*";
+    git(&github.world.repo(), &["fetch", "-q", &commits, every_ref]);
+    std::fs::remove_dir_all(worked).unwrap();
+}
+
 pub struct Case {
     pub github: GitHub,
 }
@@ -79,8 +102,15 @@ impl Case {
         Case::whose_base_holds(split, &[])
     }
 
-    pub fn whose_base_holds(split: &str, files: &[(&str, &str)]) -> Case {
+    pub fn whose_pull_request_waits_to_land(split: &str) -> Case {
         let github = GitHub::with_a_ready_issue();
+        let base = git(&github.world.repo(), &["rev-parse", "HEAD"]);
+        github.works_the_issue();
+        Case::of_the_worked_issue(github, split, &base)
+    }
+
+    pub fn whose_base_holds(split: &str, files: &[(&str, &str)]) -> Case {
+        let github = GitHub::whose_stack_gate_never_runs(super::issue());
         let repo = github.world.repo();
         if !files.is_empty() {
             for (name, text) in files {
@@ -92,7 +122,16 @@ impl Case {
             git(&repo, &["push", "-q", "origin", "main"]);
         }
         let base = git(&repo, &["rev-parse", "HEAD"]);
-        github.works_the_issue();
+        if files.is_empty() {
+            holds_what_working_the_issue_left(&github);
+        } else {
+            github.works_the_issue();
+        }
+        Case::of_the_worked_issue(github, split, &base)
+    }
+
+    fn of_the_worked_issue(github: GitHub, split: &str, base: &str) -> Case {
+        let repo = github.world.repo();
         std::fs::write(repo.join(EDITED), "hello, world\n").unwrap();
         std::fs::create_dir(repo.join("checks")).unwrap();
         os::write_program(
@@ -116,7 +155,7 @@ impl Case {
 
     pub fn synthetic(gate: &str) -> Case {
         let case = Case {
-            github: GitHub::with_a_ready_issue(),
+            github: GitHub::whose_stack_gate_never_runs(super::issue()),
         };
         case.adds_a_synthetic("greet", gate);
         case

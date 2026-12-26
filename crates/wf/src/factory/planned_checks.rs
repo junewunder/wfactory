@@ -828,6 +828,7 @@ impl Factory {
             | TrackerCommand::Finish(_)
             | TrackerCommand::Release(_)
             | TrackerCommand::Escalate(_)
+            | TrackerCommand::AskHolder(_)
             | TrackerCommand::Undo(_) => Ok(()),
         }
     }

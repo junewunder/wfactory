@@ -40,6 +40,7 @@ pub struct StillRuns {
 pub struct HasEnded {
     pub job: JobId,
     pub how: String,
+    pub is_shown_by_job_tool: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +64,7 @@ struct Started {
     run: Run,
     followed_with: FollowedWith,
     dir: PathBuf,
+    is_shown_by_job_tool: bool,
 }
 
 impl OwnerScope {
@@ -74,6 +76,23 @@ impl OwnerScope {
         was_told: impl Fn(&Job) -> bool,
         now: Timestamp,
     ) -> Result<JobsOfSession, Error> {
+        self.jobs_of_session_asking_when(store, (os, || true), held, was_told, now)
+    }
+
+    pub fn jobs_of_session_asking_when(
+        &self,
+        store: &mut Store,
+        (os, mut may_ask): (&dyn os::Os, impl FnMut() -> bool),
+        held: Option<&Claim>,
+        was_told: impl Fn(&Job) -> bool,
+        now: Timestamp,
+    ) -> Result<JobsOfSession, Error> {
+        let mut as_it_stands = |store: &mut Store, job: Job| {
+            if job.state.is_final() || !may_ask() {
+                return Ok(job);
+            }
+            Jobs::new(store, os).observe(job.id, now)
+        };
         let mut started = self.started_in_any_state(store.sql()?)?;
         if let Some(held) = held {
             started.extend(started_for_the_prompt_of(store, held)?);
@@ -84,12 +103,10 @@ impl OwnerScope {
             run,
             followed_with,
             dir,
+            is_shown_by_job_tool,
         } in started
         {
-            let job = match job.state.is_final() {
-                true => job,
-                false => Jobs::new(store, os).observe(job.id, now)?,
-            };
+            let job = as_it_stands(store, job)?;
             if OwnerScope::live(&job) {
                 found.running.push(StillRuns {
                     name: run.name,
@@ -99,15 +116,17 @@ impl OwnerScope {
                     dir,
                 });
             } else if !was_told(&job) {
-                found.ended.extend(has_ended(store, &run, &job)?);
+                let ended = has_ended(store, &run, &job, is_shown_by_job_tool)?;
+                found.ended.extend(ended);
             }
         }
         if let Some(holder) = &self.holder {
             for (unit, job) in left_waiting_by(store, holder, now)? {
-                let job = Jobs::new(store, os).observe(job, now)?;
+                let job = jobs::load_job(store.sql()?, job)?;
+                let job = as_it_stands(store, job)?;
                 let run = run_as_recorded(store.sql()?, &job)?;
                 if !was_told(&job) {
-                    found.ended.extend(has_ended(store, &run, &job)?);
+                    found.ended.extend(has_ended(store, &run, &job, false)?);
                 }
                 found.left_waiting.push(LeftWaiting {
                     unit: unit.id,
@@ -135,7 +154,7 @@ impl OwnerScope {
                 continue;
             }
             let (run, followed_with) = match self.offer_of(&tag, &job) {
-                Some((offered, run)) if offered >= self.offer_of_check(0) => {
+                Some((offered, run)) if self.offers_a_check_at(offered) => {
                     let is_whole = self
                         .may_run
                         .get(offered - self.offer_of_check(0))
@@ -153,11 +172,13 @@ impl OwnerScope {
                 time_limit: tag.time_limit(),
                 ..run
             };
+            let is_shown_by_job_tool = self.is_ours(&tag.server) || waits.began_by(self, job.id);
             started.extend(waits.places(&tag, &job).into_iter().map(|placed| Started {
                 run: run.clone(),
                 job: job.clone(),
                 followed_with,
                 dir: placed.checkout,
+                is_shown_by_job_tool,
             }));
         }
         Ok(started)
@@ -205,11 +226,20 @@ fn left_waiting_by(
     Ok(started)
 }
 
-fn has_ended(store: &Store, run: &Run, job: &Job) -> Result<Option<HasEnded>, Error> {
+fn has_ended(
+    store: &Store,
+    run: &Run,
+    job: &Job,
+    is_shown_by_job_tool: bool,
+) -> Result<Option<HasEnded>, Error> {
     if !job.state.is_final() {
         return Ok(None);
     }
-    Ok(how_it_ended(store, run, job)?.map(|how| HasEnded { job: job.id, how }))
+    Ok(how_it_ended(store, run, job)?.map(|how| HasEnded {
+        job: job.id,
+        how,
+        is_shown_by_job_tool,
+    }))
 }
 
 fn started_for_the_prompt_of(store: &Store, held: &Claim) -> Result<Vec<Started>, Error> {
@@ -232,6 +262,7 @@ fn started_for_the_prompt_of(store: &Store, held: &Claim) -> Result<Vec<Started>
             dir: job.spec.dir.clone(),
             job,
             followed_with: FollowedWith::Job,
+            is_shown_by_job_tool: true,
         });
     }
     for job in jobs::jobs_tagged_from(sql, &CheckRunTag::of_session(unit, attempt, effect))? {
@@ -240,6 +271,7 @@ fn started_for_the_prompt_of(store: &Store, held: &Claim) -> Result<Vec<Started>
             dir: job.spec.dir.clone(),
             job,
             followed_with: FollowedWith::RunUnitsCheck,
+            is_shown_by_job_tool: false,
         });
     }
     Ok(started)

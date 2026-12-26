@@ -1,0 +1,2 @@
+What changed: The answers of job, run_check and start_job about a run that goes on say how long the last good runs of its command took, or that there is none, how much processor time it used since the session last looked, and when its output last grew. A start_job answer about a job already running also says how long it has run, and one about a new job says only what the earlier runs took. These are facts: wf judges nothing by them and stops nothing.
+What to do: Nothing.

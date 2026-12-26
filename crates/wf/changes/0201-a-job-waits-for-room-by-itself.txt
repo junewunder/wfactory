@@ -1,0 +1,2 @@
+What changed: In a session someone opened, start_job answers after a few seconds when there is no room, and wf starts the job by itself once there is. The same call meanwhile answers with that wait and begins no second one. The tool job takes the job's name in place of its id there, and says since when the job waits and what it lacks. A wait ends with the session, when the unit it is for is submitted, or at the job's own time limit counted from the request. A lane's session is answered as before.
+What to do: Nothing.

@@ -800,6 +800,18 @@ impl Issues {
                 Ok(None)
             };
         }
+        let takes_over = if take.by_key() {
+            crate::claim_request::to_take_over(
+                take.store,
+                &site,
+                key,
+                &branch,
+                existing_fence.as_ref(),
+                &looked,
+            )?
+        } else {
+            None
+        };
         let own_closing = existing.as_ref().and_then(|_| {
             looked
                 .closing
@@ -807,12 +819,19 @@ impl Issues {
                 .find(|closing| closing.is_from(&branch))
                 .map(|closing| closing.number)
         });
-        let elsewhere = looked
-            .closing
-            .into_iter()
-            .find(|closing| existing.is_none() || !closing.is_from(&branch));
+        let elsewhere = looked.closing.into_iter().find(|closing| {
+            !closing.is_from(&branch) || (existing.is_none() && takes_over.is_none())
+        });
         if let Some(closing) = elsewhere {
-            let why = held_elsewhere(key, &closing, take.now);
+            let mut why = held_elsewhere(key, &closing, take.now);
+            if closing.is_from(&branch)
+                && closing.stands != Some(crate::ClaimStands::WaitsForReview)
+            {
+                why.push_str(&format!(
+                    ". If its holder has gone silent, `tracker ask-holder {}` asks them for it",
+                    at.key().trim_start_matches(GITHUB_KEY_PREFIX)
+                ));
+            }
             let relook = take.passed_over_as_held_elsewhere(key, shared.as_ref());
             tracing::info!(
                 name: "issue.held_elsewhere",
@@ -834,7 +853,9 @@ impl Issues {
             fence: existing_fence.as_ref(),
             closing: own_closing,
         };
-        if let Some(why) = site.branch_held_elsewhere(take.store, key, &branch, &ours)? {
+        if takes_over.is_none()
+            && let Some(why) = site.branch_held_elsewhere(take.store, key, &branch, &ours)?
+        {
             let relook = take.passed_over_as_held_elsewhere(key, shared.as_ref());
             tracing::info!(
                 name: "issue.branch_held_elsewhere",
@@ -853,6 +874,7 @@ impl Issues {
         }
         drop(shared);
         let base = match (&existing, &existing_fence) {
+            _ if let Some(tip) = &takes_over => tip.clone(),
             (Some(unit), None) => match site.remote_tip_fetched(&branch)? {
                 Some(tip) => tip,
                 None => match &unit.starts_from {
@@ -865,10 +887,14 @@ impl Issues {
             },
             _ => site.base()?,
         };
+        let taken_over_by = takes_over
+            .as_ref()
+            .and_then(|_| gh.signed_in_login(take.checkout()).ok())
+            .and_then(|login| crate::claim_part::shown_login(&login));
         let fence = NewFence {
             repo: at.repo.clone(),
             issue: at.number,
-            claim: site.claim_commit(key, take.holder, &base)?,
+            claim: site.claim_commit(key, take.holder, &base, taken_over_by.as_deref())?,
         };
         let (holder, ttl, now) = (take.holder, take.ttl, take.now);
         let claim = match take

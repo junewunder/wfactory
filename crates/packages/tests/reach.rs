@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use packages::{BothEnds, Files, Reads, Workspace};
+use packages::{BothEnds, BuiltFrom, Files, Reads, Workspace};
 
 const LOCKED: &str = "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n";
 
@@ -281,4 +281,49 @@ fn a_nested_package_is_named_by_its_folder_from_the_top() {
         let packages = Workspace::Cargo.packages(files).unwrap();
         assert_eq!(packages[0].directory(), "crates/a");
     });
+}
+
+fn kept_for<'p>(here: &Repository, package: &str, paths: &[&'p str]) -> Option<Vec<&'p str>> {
+    let packages = here
+        .written(|files| Workspace::Cargo.packages(files))
+        .unwrap();
+    let package = packages.iter().find(|one| one.name == package).unwrap();
+    let built_from = BuiltFrom::of(package, &packages)?;
+    let kept = paths
+        .iter()
+        .copied()
+        .filter(|path| built_from.or_no_package_holds(path));
+    Some(kept.collect())
+}
+
+#[test]
+fn a_package_is_built_from_itself_what_it_depends_on_and_the_files_of_no_package() {
+    let here = Repository::of_crates(&[("a", ""), ("b", ON_A), ("c", TESTED_WITH_B)]);
+    let paths = ["Cargo.lock", "crates/a/x", "crates/b/x", "crates/c/x"];
+    assert_eq!(kept_for(&here, "a", &paths).unwrap(), paths[..2]);
+    assert_eq!(kept_for(&here, "b", &paths).unwrap(), paths[..3]);
+    assert_eq!(kept_for(&here, "c", &paths).unwrap(), paths);
+}
+
+#[test]
+fn a_package_that_depends_on_a_folder_that_is_no_member_is_built_from_nobody_knows_what() {
+    let mut here = Repository::of_crates(&[
+        ("b", "[dependencies]\nleft = { path = \"../c/left\" }\n"),
+        ("c", ""),
+    ]);
+    here.files[0].1 = LOCKED.replace(
+        "[\"crates/*\"]",
+        "[\"crates/*\"]\nexclude = [\"crates/c/left\"]",
+    );
+    here.files.push(
+        (
+            "crates/c/left/Cargo.toml",
+            "[package]\nname = \"left\"\nversion = \"0.1.0\"\n",
+        )
+            .into_strings(),
+    );
+    here.files
+        .push(("crates/c/left/src/lib.rs", "").into_strings());
+    assert_eq!(kept_for(&here, "b", &["Cargo.lock"]), None);
+    assert!(kept_for(&here, "c", &["Cargo.lock"]).is_some());
 }

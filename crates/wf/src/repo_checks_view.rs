@@ -1,4 +1,4 @@
-use repo_checks::{Called, Evidence, Job, Listing, Reason, Script, Step, Trigger, What};
+use repo_checks::{Called, Evidence, Job, Listing, Script, Step, Trigger, What};
 
 use crate::commands::table;
 use crate::output::Render;
@@ -56,42 +56,6 @@ fn on(trigger: &Trigger) -> String {
     format!("{}{limits}", trigger.event)
 }
 
-fn because(reason: &Reason) -> String {
-    match reason {
-        Reason::ReadsASecret { names } => format!("reads the secret {}", names.join(", ")),
-        Reason::NeedsAnotherSystem { systems } => {
-            let systems: Vec<String> = systems.iter().map(ToString::to_string).collect();
-            format!("needs {}", systems.join(" or "))
-        }
-        Reason::UsesAnAction { .. } => String::from("uses an action"),
-        Reason::NeedsAnEarlierOutput { names } => {
-            format!("needs an earlier output, {}", names.join(", "))
-        }
-        Reason::NeedsAValueFromGithub { names } => {
-            format!("needs a value from GitHub, {}", names.join(", "))
-        }
-        Reason::MayReadASecret { names } => {
-            format!("the secret {} is set around it", names.join(", "))
-        }
-        Reason::MayReadAnEarlierOutput { names } => {
-            format!("the earlier output {} is set around it", names.join(", "))
-        }
-        Reason::MayReadAValueFromGithub { names } => {
-            format!(
-                "the value {} from GitHub is set around it",
-                names.join(", ")
-            )
-        }
-        Reason::CannotTellTheSystem { runners } => {
-            format!("runs on {}", runners.join(" or "))
-        }
-        Reason::ExpectsServices { names } => {
-            format!("expects the services {}", names.join(", "))
-        }
-        Reason::RunsInAContainer { image } => format!("runs in the container {image}"),
-    }
-}
-
 fn on_one_line(text: &str) -> String {
     text.lines().collect::<Vec<_>>().join(" \u{23ce} ")
 }
@@ -117,7 +81,7 @@ fn step_row(step: &Step) -> [String; 5] {
     let runs_here = if step.because.is_empty() {
         step.runs_here.to_string()
     } else {
-        let because: Vec<String> = step.because.iter().map(because).collect();
+        let because: Vec<String> = step.because.iter().map(ToString::to_string).collect();
         format!("{}: {}", step.runs_here, because.join("; "))
     };
     let condition = step.condition.as_deref();

@@ -29,6 +29,13 @@ struct Made {
     commit: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SettledAgain {
+    pub(super) of: Head,
+    pub(super) onto: String,
+    settling: u64,
+}
+
 #[derive(Debug)]
 struct Conflict {
     of: Head,
@@ -38,6 +45,8 @@ struct Conflict {
     could_not_run: u32,
     ran_for_another_since: bool,
     made: Option<Made>,
+    settles_onto: Option<(u64, String)>,
+    missed: bool,
 }
 
 impl Conflict {
@@ -49,6 +58,9 @@ impl Conflict {
                 self.state = to;
                 if to != State::Settled {
                     self.made = None;
+                }
+                if to != State::Settling {
+                    self.settles_onto = None;
                 }
                 tracing::info!(name: "conflict.moved", machine = State::NAME, pull_request = number, head, from = %from, event = %event, to = %to, tries = self.tries, reuses = self.reuses, why, "conflict.moved");
             }
@@ -76,6 +88,7 @@ struct Board {
     hands_over_at: Option<Timestamp>,
     news: bool,
     kept_still: KeptStill,
+    settlings: u64,
 }
 
 impl Board {
@@ -94,6 +107,8 @@ impl Board {
                 could_not_run: 0,
                 ran_for_another_since: false,
                 made: None,
+                settles_onto: None,
+                missed: false,
             });
         }
         if let Some(conflict) = self.of(head) {
@@ -253,7 +268,7 @@ impl Conflicts {
         self.board().settles && !self.left_to_its_lane(head)
     }
 
-    fn starts(&self, head: &Head) -> bool {
+    fn starts(&self, head: &Head, onto: &str) -> bool {
         let mut board = self.board();
         if board
             .of(head)
@@ -267,10 +282,30 @@ impl Conflicts {
             return false;
         }
         board.moved(head, Event::Start, "");
+        board.settlings += 1;
+        let settling = board.settlings;
         if let Some(conflict) = board.of(head) {
             conflict.tries += 1;
+            conflict.settles_onto = Some((settling, onto.to_owned()));
         }
         true
+    }
+
+    fn missed(&self, head: &Head) {
+        if let Some(conflict) = self.board().of(head) {
+            conflict.missed = true;
+        }
+    }
+
+    pub(super) fn settled_again_now(&self) -> Option<SettledAgain> {
+        self.board().conflicts.iter().find_map(|one| {
+            let (settling, onto) = one.settles_onto.as_ref().filter(|_| one.missed)?;
+            Some(SettledAgain {
+                of: one.of.clone(),
+                onto: onto.clone(),
+                settling: *settling,
+            })
+        })
     }
 
     fn moved(&self, head: &Head, event: Event, why: &str) {
@@ -625,7 +660,7 @@ impl ConflictSettler {
             let why = last.why.clone();
             return Ok(Turn::CouldNotRun { why });
         }
-        if !self.conflicts.starts(&head) {
+        if !self.conflicts.starts(&head, &onto) {
             return Ok(Turn::LeftToItsLane {
                 pull_request,
                 why: format!("it conflicted again after {MOST_TRIES_AT_A_CONFLICT} tries"),
@@ -875,6 +910,9 @@ impl StackLander {
             return Ok(true);
         }
         let no_longer_fits = |why: &str| {
+            if let Some(conflicts) = &self.conflicts {
+                conflicts.missed(&one.key());
+            }
             tracing::info!(name: "stack_lander.settled_conflict_no_longer_fits", pull_request = one.number(), head = one.head(), settled_onto = onto, onto = before, why, "stack_lander.settled_conflict_no_longer_fits");
         };
         for held in &onto_holds {

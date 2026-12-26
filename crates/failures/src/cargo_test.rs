@@ -113,6 +113,36 @@ impl Panic {
     }
 }
 
+#[derive(Default)]
+pub struct FirstPanic {
+    panic: Option<Panic>,
+    message_ended: bool,
+}
+
+impl FirstPanic {
+    pub fn line(&mut self, line: &str) {
+        match &mut self.panic {
+            None => self.panic = Panic::begins(line),
+            Some(_) if self.message_ended => {}
+            Some(panic) => {
+                self.message_ended = is_not_from_the_panic(line) || Panic::begins(line).is_some();
+                if !self.message_ended {
+                    panic.said.message.push(line);
+                }
+            }
+        }
+    }
+
+    pub fn into_failure(self) -> Option<Failure> {
+        self.panic.map(|panic| Failure {
+            name: format!("thread '{}' panicked", panic.thread),
+            package: None,
+            at: panic.said.at,
+            message: panic.said.message.into_lines(),
+        })
+    }
+}
+
 struct CapturedOutput {
     name: String,
     first_line: usize,

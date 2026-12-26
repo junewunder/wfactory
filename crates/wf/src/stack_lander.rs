@@ -194,17 +194,24 @@ impl GateJobs<'_> {
         }
     }
 
-    fn told_to_end_within(&mut self, wait: SignedDuration) -> anyhow::Result<Option<ExitCode>> {
+    fn told_to_end_within(
+        &mut self,
+        wait: SignedDuration,
+        still_waits: &dyn Fn() -> bool,
+    ) -> anyhow::Result<Option<ExitCode>> {
         let mut left = wait;
         loop {
-            let slice = left.min(LOOKS_WHETHER_TO_LET_GO_EVERY);
+            let slice = match still_waits() {
+                true => left.min(LOOKS_WHETHER_TO_LET_GO_EVERY),
+                false => SignedDuration::ZERO,
+            };
             if self.told_to_stop_within(slice)?
                 && let Some(signal) = self.ended
             {
                 return Ok(Some(ended_by_signal(signal)));
             }
             left = left.saturating_sub(slice);
-            if !left.is_positive() {
+            if !left.is_positive() || slice.is_zero() {
                 return Ok(None);
             }
             if let Some(why) = self.let_go()? {
@@ -654,14 +661,18 @@ fn land_until_told(
         }
         let round = gate.round(lander);
         let until = round.as_ref().ok().and_then(|_| lander.waits_until());
-        let mut company_until = None;
+        let mut waits_until = None;
+        let mut waits_for_settling = false;
         let again = match round {
             Ok(round) => {
                 if !round.did_nothing() && round != said {
                     out.show(&round)?;
                 }
                 let again = round.look_again_now();
-                company_until = round.waits_for_company.as_ref().map(|alone| alone.until);
+                let alone = round.waits_for_company.as_ref().map(|alone| alone.until);
+                let settling = round.waits_for_settling.as_ref();
+                waits_for_settling = settling.is_some();
+                waits_until = settling.map(|settling| settling.until).or(alone);
                 said = round;
                 again
             }
@@ -674,7 +685,7 @@ fn land_until_told(
         let mut wait = if again {
             SignedDuration::ZERO
         } else {
-            company_until.map_or(args.idle, |until| {
+            waits_until.map_or(args.idle, |until| {
                 let left = until.duration_since((gate.clock)());
                 args.idle.min(left).max(SignedDuration::ZERO)
             })
@@ -689,7 +700,9 @@ fn land_until_told(
             return Ok(ExitCode::SUCCESS);
         }
         loop {
-            if let Some(ended) = gate.told_to_end_within(wait)? {
+            if let Some(ended) = gate.told_to_end_within(wait, &|| {
+                !waits_for_settling || lander.still_waits_for_a_settling()
+            })? {
                 return Ok(ended);
             }
             let left = until.map(|until| until.duration_since((gate.clock)()));
@@ -710,6 +723,14 @@ pub fn waits_in_words(alone: &lane::WaitsForCompany) -> String {
         "#{} is finished and waits for company until {}, so that one full check covers it and the next: it has not stalled",
         alone.pull_request,
         crate::up::local_time(alone.until)
+    )
+}
+
+pub fn waits_for_settling_in_words(settling: &lane::WaitsForSettling) -> String {
+    format!(
+        "the next stack waits until {} at most for the conflict of #{} to be settled, so that it goes first in that stack: landing has not stalled",
+        crate::up::local_time(settling.until),
+        settling.pull_request
     )
 }
 
@@ -810,6 +831,8 @@ impl Render for StackRound {
             ));
         }
         said.extend(self.waits_for_company.as_ref().map(waits_in_words));
+        let settling = self.waits_for_settling.as_ref();
+        said.extend(settling.map(waits_for_settling_in_words));
         if let Some(why) = &self.no_verdict {
             said.push(format!("the gate gave no verdict: {why}"));
         }

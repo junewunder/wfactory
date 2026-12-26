@@ -332,6 +332,7 @@ pub(crate) fn being_landed(units: &[Unit], unit: UnitId, attempt: u32) -> bool {
 pub fn tidy(setup: &mut Setup<'_>) -> Result<Tidied, Error> {
     let now = setup.clock.now();
     crate::draft_close::tidy(setup, now)?;
+    crate::claim_confirm::tidy(setup, now)?;
     let units = Tracker::new(setup.store).list(None)?;
     let mut tidied = Tidied::default();
     let listed = Jobs::new(setup.store, setup.os).list(None)?;

@@ -779,6 +779,13 @@ fn a_sessions_build_still_running_when_the_call_ends_is_answered_as_building_and
             .in_words()
             .contains("the build out it uses is still running")
     );
+    assert!(
+        answer
+            .in_words()
+            .contains(" Its command has no earlier good run. How much processor time it used "),
+        "{}",
+        answer.in_words()
+    );
     let building = &starts_of(&harness, MAKE)[0];
     assert!(
         answer

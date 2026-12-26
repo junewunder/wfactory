@@ -102,11 +102,19 @@ pub fn check() -> RunCheck {{
     )
 }
 
-pub fn tool(seen: &Seen) -> String {
-    let description = for_a_person(&format!(
+pub fn body_of_a_guide(guide: &str) -> &str {
+    guide.rsplit("+++\n").next().unwrap_or(guide)
+}
+
+pub fn description_of_a_tool(seen: &Seen) -> String {
+    for_a_person(&format!(
         "what it answers and when to call it, for sessions that {}",
         seen.they_do
-    ));
+    ))
+}
+
+pub fn tool(seen: &Seen) -> String {
+    let description = description_of_a_tool(seen);
     let answer = for_a_person("look the answer up here");
     format!(
         "use wf::{{Checkout, SessionTool, ToolFn, Value, json}};
@@ -198,6 +206,14 @@ impl DraftedGuard {
             after_the_call: None,
             at_git: None,
         }
+    }
+
+    pub fn advice_words(&self) -> usize {
+        let Advice { reason, instead } = &self.advice;
+        [reason, instead]
+            .into_iter()
+            .map(|said| said.split_whitespace().count())
+            .sum()
     }
 
     fn refuses(&self, command: &str) -> Option<bool> {

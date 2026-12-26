@@ -4,22 +4,57 @@ use serde_json::Value;
 
 use super::carried::Carried;
 use super::expression::{self, OPENS, World};
-use super::{Reason, Runner, RunsHere, Step, System, What, condition, matrix, text, texts};
+use super::{Reason, Runner, Runs, RunsHere, Step, System, What, condition, matrix, text, texts};
+use crate::files::Files;
+use crate::followed::{Followed, Follower};
 use crate::judge::Index;
-use crate::{Called, paths};
+use crate::{Called, paths, shell, wrappers};
 
 pub type Named = BTreeMap<String, String>;
 
 const DEEPEST: usize = 8;
 const USUAL_SHELL: &str = "bash";
 const SHELLS_LIKE_SH: &[&str] = &["sh", "bash", "pwsh", "powershell", "cmd"];
+const BY_HAND: &[&str] = &["sh", "bash"];
 const SET_BY_GITHUB: &[&str] = &["GITHUB_", "RUNNER_"];
 const STANDS_FOR_AN_EXPRESSION: &str = "$_";
+const BETWEEN_SETTINGS: &str = "\0";
 const FILE_FOR_LATER_STEPS: &str = "$GITHUB_ENV";
 
 fn is_like_sh(shell: &str) -> bool {
     let program = shell.split_whitespace().next().unwrap_or_default();
     SHELLS_LIKE_SH.contains(&paths::file_name(program))
+}
+
+fn is_one_plain_command(command: &str) -> bool {
+    command
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || " _@%+=:,./-".contains(c))
+}
+
+fn by_hand(settings: &[String], command: &str, directory: &str, shell: &str) -> Option<String> {
+    let program = shell.split_whitespace().next().map(paths::file_name)?;
+    if command.contains(OPENS) || !BY_HAND.contains(&program) {
+        return None;
+    }
+    let mut set = String::new();
+    for setting in settings {
+        let (name, value) = setting.split_once('=')?;
+        if value.contains(OPENS) || !wrappers::is_assignment(setting) {
+            return None;
+        }
+        set.push_str(&format!("{name}={} ", shell::quoted(value)));
+    }
+    let needs_a_shell = !settings.is_empty() && !is_one_plain_command(command);
+    let command = if needs_a_shell || command.contains('\n') {
+        format!("{program} -ec {}", shell::quoted(command))
+    } else {
+        command.to_owned()
+    };
+    Some(match directory {
+        paths::TOP => format!("{set}{command}"),
+        directory => format!("cd {} && {set}{command}", shell::quoted(directory)),
+    })
 }
 
 fn without_expressions(text: &str) -> String {
@@ -116,6 +151,7 @@ impl Runners {
 
 pub struct Around<'a> {
     pub scripts: &'a Index<'a>,
+    pub files: &'a Files,
     pub here: System,
     pub events: Vec<&'a str>,
     pub inputs: &'a Named,
@@ -299,6 +335,48 @@ impl Around<'_> {
         calls
     }
 
+    fn runs(&self, own_env: &Named, command: &str, directory: &str, shell: &str) -> Runs {
+        let mut runs = Runs::default();
+        let settings: Vec<String> = own_env
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        let settings = settings.join(BETWEEN_SETTINGS);
+        for (at, [command, directory, shell, settings]) in
+            matrix::filled_in_together([command, directory, shell, &settings], self.matrices)
+                .into_iter()
+                .enumerate()
+        {
+            let directory = paths::joined(paths::TOP, &directory);
+            let settings: Vec<String> = settings
+                .split(BETWEEN_SETTINGS)
+                .filter(|setting| !setting.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if at == 0 {
+                runs.by_hand = directory
+                    .as_deref()
+                    .and_then(|directory| by_hand(&settings, &command, directory, &shell));
+            }
+            let followed = if is_like_sh(&shell) {
+                let read = without_expressions(&command);
+                let settings: Vec<String> = settings
+                    .iter()
+                    .map(|setting| without_expressions(setting))
+                    .collect();
+                Follower::new(self.scripts, self.files).step(&settings, &read, directory.as_deref())
+            } else {
+                vec![Followed::not_a_shells(&command)]
+            };
+            for one in followed {
+                if !runs.followed.contains(&one) {
+                    runs.followed.push(one);
+                }
+            }
+        }
+        runs
+    }
+
     pub fn carry_on(&self, step: &Value, carried: &mut Carried) {
         let Some(command) = step.get("run").and_then(text) else {
             return;
@@ -312,15 +390,14 @@ impl Around<'_> {
         }
     }
 
-    fn command(&self, step: &Value, command: &str, env: &Named) -> What {
+    fn command(&self, step: &Value, command: &str, env: &Named, own_env: &Named) -> What {
         let shell = self.given(step, "shell", self.shell.as_ref(), env);
         let written = self.given(step, "working-directory", self.directory.as_ref(), env);
         let directory = paths::joined(paths::TOP, written.as_deref().unwrap_or(paths::TOP));
-        let calls = self.scripts_called(
-            command,
-            written.as_deref().unwrap_or(paths::TOP),
-            shell.as_deref().unwrap_or(USUAL_SHELL),
-        );
+        let from = written.as_deref().unwrap_or(paths::TOP);
+        let by = shell.as_deref().unwrap_or(USUAL_SHELL);
+        let calls = self.scripts_called(command, from, by);
+        let runs = self.runs(own_env, command, from, by);
         What::Command {
             command: command.to_owned(),
             directory: match directory {
@@ -329,6 +406,7 @@ impl Around<'_> {
             },
             shell,
             calls,
+            runs,
         }
     }
 
@@ -350,7 +428,7 @@ impl Around<'_> {
                 let command = text(run).ok_or("its run is not text")?;
                 let command = filled(command.trim_end(), self.inputs, &env);
                 add(&command);
-                let what = self.command(step, &command, &env);
+                let what = self.command(step, &command, &env, &own_env);
                 if let What::Command { directory, .. } = &what {
                     add(directory);
                 }
@@ -424,6 +502,11 @@ impl Around<'_> {
             }),
         ];
         because.extend(self.of_the_system(&runners));
+        let also_on: BTreeSet<System> = runners
+            .iter()
+            .filter_map(|runner| runner.system)
+            .filter(|system| *system != self.here)
+            .collect();
         because.extend(
             of_names
                 .into_iter()
@@ -444,6 +527,7 @@ impl Around<'_> {
             condition: words,
             runs_here: RunsHere::given(&because),
             because,
+            also_on: also_on.into_iter().collect(),
         }))
     }
 }
