@@ -220,8 +220,8 @@ pub use crate::probes::{
 };
 pub use crate::question_defaults::log_time_changed_by_asker;
 pub use crate::questions::{
-    Asked, answers, ask_in_session, asked_in, check_resolution, insert_question, load_question,
-    log_question_added, past_answers, same_question,
+    Asked, Sought, answers, ask_in_session, asked_in, check_resolution, insert_question,
+    load_question, log_question_added, past_answers, plain_question, same_question,
 };
 pub use crate::queue_cap::{NewQueueCap, QueueCap};
 pub use crate::queued_drops::QueuedDrop;

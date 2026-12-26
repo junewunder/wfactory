@@ -179,6 +179,7 @@ pub(crate) fn serving<'a>(
         panics: super::ToolPanics::default(),
         guards: super::GuardsHere::default(),
         explainers: super::Explainers::default(),
+        searches_sessions: None,
         room_waits: None,
     }
 }

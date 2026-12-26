@@ -110,8 +110,8 @@ pub use crate::job_variables::JobVariables;
 pub use crate::kept_answers::KeptAnswers;
 pub use crate::logging::{log_path, wait_until_logged};
 pub use crate::mcp::{
-    Checkout, ExplainsFailures, FailedHere, FailedRun, InParts, JobTarget, SessionTool, ToolFn,
-    ToolScope, WithData, harness_tools,
+    Checkout, ExplainsFailures, FailedHere, FailedRun, InParts, JobTarget, SearchesSessions,
+    SessionTool, ToolFn, ToolScope, WithData, harness_tools,
 };
 pub use crate::on_a_copy::{CheckOnACopy, EndedOnACopy, OnACopy, SessionOnACopy};
 pub use crate::own_build::KeepsCurrent;
@@ -158,8 +158,8 @@ pub use tracker::{
     Answer, CandidateId, Cause, CheckVerdict, Child, CommitTree, DEEPEST_END_VALUE_LEVELS,
     EarlierText, EndValue, Ensured, FACTORY_ACTOR, FlakyTest, HandedValue, LARGEST_END_VALUE_BYTES,
     LabelFilter, LatestCheck, NewUnit, NoVerdictRun, On, Outside, Parent, PayloadMisfit,
-    QuestionId, QuestionOption, QuestionRef, QueueCap, QueueHeld, Reply, Tracker, Transition, Unit,
-    UnitId, ValueMisfit, ValueRefused,
+    QuestionId, QuestionOption, QuestionRef, QueueCap, QueueHeld, Reply, Sought, Tracker,
+    Transition, Unit, UnitId, ValueMisfit, ValueRefused,
 };
 pub use tracker::{EndedAttempt, Tried};
 pub use tracker::{

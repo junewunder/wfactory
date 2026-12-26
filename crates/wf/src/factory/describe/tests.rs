@@ -51,6 +51,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("explains_failures", |f| {
         f.explains_failures(|_, _| Ok(None))
     }),
+    ("searches_sessions", |f| {
+        f.past_answers_search_sessions(|_, _| Ok(Vec::new()))
+    }),
     ("ground_rules", |f| f.ground_rules("Fold by hand.")),
     ("hooks", |f| f.on_hook("greets", greets())),
     ("guards", |f| f.guard(guard("no-fold"))),

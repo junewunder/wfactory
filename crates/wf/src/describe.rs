@@ -314,6 +314,7 @@ pub struct Setup {
     pub start_lines: Vec<Printable>,
     pub explains_failures: bool,
     pub tells_of_named_issues: bool,
+    pub searches_sessions: bool,
     pub fetches_the_branch_every: Option<Time>,
     pub refuses_commits_left_unchecked: bool,
     pub news_moved: Vec<NewsMoved>,
@@ -1003,6 +1004,12 @@ impl Setup {
             rows.push(fact(
                 "named issues",
                 "a session whose prompt names an issue is told where its unit stands",
+            ));
+        }
+        if self.searches_sessions {
+            rows.push(fact(
+                "past answers",
+                "past_answers also finds, for a session a person opened, what was answered and refused in such sessions",
             ));
         }
         if let Some(every) = &self.fetches_the_branch_every {

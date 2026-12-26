@@ -134,6 +134,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    - something to tell at a set moment in every session → `Factory::on_hook`, as in `examples/hook-factory`, or `Factory::start_line`;
    - which files each session changed, and what one did that nobody remembers → `crates/together` and `crates/recaps`;
    - a session that looks up again what it did before its conversation was compacted → `recaps::register_after_compaction`;
+   - a question a person already answered in another chat → `recaps::register_hook`, whose recaps `past_answers` searches;
    - a session that reasons from a file someone else has changed since → `together::tells_of_changes_elsewhere`;
    - two sessions asked to work the same issue → `together::register_same_issue`;
    - two sessions changing one uncommitted file of one checkout → `together::tells_of_shared_files`;

@@ -6,6 +6,7 @@ use wf::hook::{Answer, App, Event, Handler, Moment, StateDir};
 use wf::{Factory, Hand};
 
 use crate::command::{SESSIONS, WRITE};
+use crate::past_answers::past_answers;
 
 pub const NAME: &str = "recaps";
 pub const HANDLER: Handler = Handler::WithoutStore(write_apart);
@@ -17,7 +18,9 @@ const PASSED_ON: [&str; 3] = ["HOME", "PATH", lane::CONFIG_DIR_VAR];
 const LONGEST_SESSION_IN_A_NAME: usize = 64;
 
 pub fn register_hook(factory: Factory) -> Factory {
-    factory.on_hook_where(NAME, is_concerned_by, HANDLER)
+    factory
+        .on_hook_where(NAME, is_concerned_by, HANDLER)
+        .past_answers_search_sessions(past_answers)
 }
 
 fn is_concerned_by(event: &Event, _: &StateDir) -> bool {

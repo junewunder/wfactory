@@ -764,6 +764,7 @@ impl Factory {
                 .collect(),
             explains_failures: !self.explains_failures.is_empty(),
             tells_of_named_issues: self.tells_of_named_issues,
+            searches_sessions: self.searches_sessions.is_some(),
             fetches_the_branch_every: self.fetches_the_branch_every.map(Time::from),
             refuses_commits_left_unchecked: self.refuses_commits_left_unchecked,
             sends_messages: self.sends_messages_with.is_some(),

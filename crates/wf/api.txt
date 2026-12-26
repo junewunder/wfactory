@@ -2725,6 +2725,7 @@ fn Factory::on_hook_where(self, &str, hook::Concerns, hook::Handler) -> Factory,
 fn Factory::owner_check(self, impl Into<OwnerCheck>) -> Factory, in impl Factory
 fn Factory::owner_job(self, Run) -> Factory, in impl Factory
 fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::past_answers_search_sessions(self, SearchesSessions) -> Factory, in impl Factory
 fn Factory::pause_below(self, u32) -> Factory, in impl Factory
 fn Factory::prepare(self, Prepare) -> Factory, in impl Factory
 fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuration, fn(&str) -> Result<Said, String>) -> Factory, in impl Factory
@@ -3032,6 +3033,8 @@ fn Scopes::unit_scope_names(&self) -> Vec<String>, in impl Scopes
 fn SessionRef::id(&self) -> &str, in impl SessionRef
 fn SessionStart::id(&self) -> &str, in impl SessionStart
 fn SessionTool::reads(self, impl IntoIterator<Item = impl Into<String>>) -> SessionTool, in impl SessionTool
+fn Sought::count_in(&self, &str) -> usize, in impl Sought
+fn Sought::new(&str) -> Sought, in impl Sought
 fn Standing::for_the_owner(&self) -> String, in impl Standing
 fn Standing::waits_on_the_owner(&self) -> bool, in impl Standing
 fn Stands::ended(&self) -> bool, in impl Stands
@@ -3804,6 +3807,7 @@ impl Clone for SessionRef
 impl Clone for SessionStart
 impl Clone for SessionTool
 impl Clone for SincePass
+impl Clone for Sought
 impl Clone for Standing
 impl Clone for Stands
 impl Clone for Started
@@ -4453,6 +4457,7 @@ impl Eq for SessionEnv
 impl Eq for SessionRef
 impl Eq for SessionStart
 impl Eq for SincePass
+impl Eq for Sought
 impl Eq for Standing
 impl Eq for Stands
 impl Eq for Started
@@ -4973,6 +4978,7 @@ impl PartialEq for SessionEnv
 impl PartialEq for SessionRef
 impl PartialEq for SessionStart
 impl PartialEq for SincePass
+impl PartialEq for Sought
 impl PartialEq for Standing
 impl PartialEq for Stands
 impl PartialEq for Started
@@ -5819,6 +5825,7 @@ impl std::fmt::Debug for SessionRef
 impl std::fmt::Debug for SessionStart
 impl std::fmt::Debug for SessionTool
 impl std::fmt::Debug for SincePass
+impl std::fmt::Debug for Sought
 impl std::fmt::Debug for Standing
 impl std::fmt::Debug for Stands
 impl std::fmt::Debug for Started
@@ -6488,6 +6495,7 @@ struct SessionOnACopy<'a>, open
 struct SessionRef
 struct SessionTool, open
 struct SincePass, open
+struct Sought
 struct Stage<'a>, open
 struct Standing, open
 struct Started, open
@@ -6794,6 +6802,7 @@ type ProbeFn = fn(&str) -> Result<Option<String>, String>
 type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
+type SearchesSessions = fn(&std::path::Path, &Sought) -> anyhow::Result<Vec<String>>
 type guard::Compares = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Advice>>
 type guard::FollowsCommands = fn(&guard::Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<guard::ToLog>>
 type guard::LooksAfter = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::WhatRan>>
