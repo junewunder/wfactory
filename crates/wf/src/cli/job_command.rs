@@ -62,7 +62,7 @@ pub enum JobCommand {
         stop_timeout: SignedDuration,
         #[arg(
             long,
-            help = "On a Mac, keep the machine awake while the job runs, on battery too as long as the lid is open. It cannot keep a laptop awake whose lid is shut on battery. Checks and the jobs a session starts have a time limit and do so without being asked. Elsewhere, or where caffeinate fails, the job runs all the same and the log says why the machine may sleep (awake.not_held)"
+            help = "On a Mac, keep the machine awake while the job runs, on battery too as long as the lid is open. It cannot keep a laptop awake whose lid is shut on battery. Checks and the jobs a session starts have a time limit and do so without being asked. Elsewhere, or where caffeinate fails, the job runs all the same and the log says why the machine may sleep (awake.not_held). A caffeinate that fails later in the job is logged when wf next looks at the job, as job wait does"
         )]
         stay_awake: bool,
         #[arg(long, value_name = "DURATION", value_parser = parse_duration, help = "Wait this long for room, such as 30m or 8h, when the job is refused for disk space, memory or a slot, in place of exiting: wf says why once on stderr and again when what it waits for changes, asks again every --poll, and at least every 15 seconds while it is in line for a slot or every 5 when it is next, and starts the job as soon as it is admitted. Past it the job is refused as it is without --wait")]

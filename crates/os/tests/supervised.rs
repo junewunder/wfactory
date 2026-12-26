@@ -1175,38 +1175,86 @@ fn starts_logged(os: &Supervised, spec: &JobSpec) -> Vec<String> {
     logged.not_awake()
 }
 
-#[test]
-fn a_job_whose_caffeinate_is_missing_or_fails_runs_to_its_end_and_the_log_says_why_once() {
-    let missing = Unit::new("nocaffeinate");
-    let (mac, caffeinate) = a_mac_whose_caffeinate(&missing, "exit 0");
-    std::fs::remove_file(caffeinate).unwrap();
-    let ends_when_told = format!(
+fn ends_on_the_word(unit: &Unit) -> JobSpec {
+    let script = format!(
         "{}; exit 3",
         test_services::wait_in_sh!(until "[ -e go ]", "the word to end")
     );
-    let spec = |unit: &Unit| JobSpec {
+    JobSpec {
         time_limit: Some(Duration::from_secs(300)),
-        ..unit.spec(&["sh", "-c", &ends_when_told])
-    };
-    let logged = starts_logged(&mac, &spec(&missing));
-    let [line] = logged.as_slice() else {
-        panic!("{logged:?}");
+        ..unit.spec(&["sh", "-c", &script])
+    }
+}
+
+fn say(unit: &Unit, word: &str) {
+    std::fs::write(unit.dir.path().join(word), "").unwrap();
+}
+
+fn assert_said_once(unit: &Unit, logged: &Logged, why: &str) {
+    let lines = logged.not_awake();
+    let [line] = lines.as_slice() else {
+        panic!("{lines:?}");
     };
     assert!(
-        line.contains(missing.name.as_str()) && line.contains("cannot start"),
+        line.contains(unit.name.as_str()) && line.contains(why),
         "{line}"
     );
+}
 
-    let fails = Unit::new("badcaffeinate");
-    let (mac, _) = a_mac_whose_caffeinate(&fails, "echo 'no assertion today' >&2; exit 1");
-    mac.start(&spec(&fails)).unwrap();
-    for (unit, why) in [(&missing, "cannot start"), (&fails, "no assertion today")] {
-        test_services::until("the log to say why", || log_of(unit).contains(why));
-        std::fs::write(unit.dir.path().join("go"), "").unwrap();
-        assert_eq!(unit.ended().how, How::Exited { code: 3 });
-        let log = log_of(unit);
-        assert_eq!(log.matches(os::AWAKE_NOT_HELD_EVENT).count(), 1, "{log}");
+fn a_mac_whose_caffeinate_fails_on_the_word(unit: &Unit) -> Supervised {
+    let word = unit.dir.path().join("fail");
+    let waits = test_services::wait_in_sh!(until "[ -e \"$word\" ]", "the word to fail");
+    let does = format!(
+        "word='{}'\n{waits}\necho 'no assertion today' >&2; exit 1",
+        word.display()
+    );
+    a_mac_whose_caffeinate(unit, &does).0
+}
+
+#[test]
+fn a_job_whose_caffeinate_is_missing_or_fails_runs_to_its_end_and_the_log_says_why_once() {
+    let missing = Unit::new("nocaffeinate");
+    let (without, caffeinate) = a_mac_whose_caffeinate(&missing, "exit 0");
+    std::fs::remove_file(caffeinate).unwrap();
+    let at_once = Unit::new("badcaffeinate");
+    let (fails, _) = a_mac_whose_caffeinate(&at_once, "echo 'no assertion today' >&2; exit 1");
+    let late = Unit::new("latecaffeinate");
+    let fails_late = a_mac_whose_caffeinate_fails_on_the_word(&late);
+    for (unit, mac, why, said_by_start) in [
+        (&missing, without, "cannot start", Some(1)),
+        (&at_once, fails, "no assertion today", None),
+        (&late, fails_late, "no assertion today", Some(0)),
+    ] {
+        let logged = Logged::default();
+        test_log::captured_by(logged.clone(), || {
+            mac.start(&ends_on_the_word(unit)).unwrap();
+            if let Some(lines) = said_by_start {
+                assert_eq!(logged.not_awake().len(), lines, "{:?}", logged.not_awake());
+            }
+            say(unit, "fail");
+            test_services::until("the log to say why", || {
+                assert!(matches!(mac.observe(&unit.name), Observed::Running { .. }));
+                !logged.not_awake().is_empty()
+            });
+            say(unit, "go");
+            assert_eq!(unit.ended().how, How::Exited { code: 3 });
+            mac.forget(&unit.name, None).unwrap();
+        });
+        assert_said_once(unit, &logged, why);
     }
+}
+
+#[test]
+fn a_caffeinate_that_failed_after_the_last_look_at_its_job_is_logged_when_the_job_is_forgotten() {
+    let unit = Unit::new("unseencaffeinate");
+    let mac = a_mac_whose_caffeinate_fails_on_the_word(&unit);
+    mac.start(&ends_on_the_word(&unit)).unwrap();
+    let kept = folder_in(unit.dir.path(), &unit).join("why-the-machine-may-sleep");
+    say(&unit, "fail");
+    test_services::until("the supervisor to see it fail", || kept.exists());
+    let logged = Logged::default();
+    test_log::captured_by(logged.clone(), || mac.forget(&unit.name, None)).unwrap();
+    assert_said_once(&unit, &logged, "no assertion today");
 }
 
 #[cfg(target_os = "linux")]

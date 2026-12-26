@@ -22,7 +22,7 @@ use crate::supervised_record::{
     FileOfAJobAround, JobFolder, Record, SeenRunning, alone_with_the_records, is_folder_of_a_job,
 };
 use crate::surroundings::raise_open_files;
-use crate::{AWAKE_NOT_HELD_EVENT, End, How, Ps, RUNNING_IMAGE, program_in_dir};
+use crate::{End, How, Ps, RUNNING_IMAGE, program_in_dir};
 
 pub const SUPERVISE_JOB: &str = "supervise-job";
 pub const DETACHED: &str = "--detached";
@@ -32,6 +32,7 @@ const READS_ITS_MEMORY_EVERY: Duration = Duration::from_secs(1);
 const LOOKS_AT_THE_PROCESSES_EVERY: Duration = Duration::from_secs(1);
 const LOOKS_WHILE_ENDING_EVERY: Duration = Duration::from_millis(250);
 const KILLED_PROCESSES_END_WITHIN: Duration = Duration::from_secs(3);
+const CAFFEINATE_FAILS_AT_ONCE_WITHIN: Duration = Duration::from_millis(250);
 const ABOVE_THE_DESCRIPTORS_SCRIPTS_USE: i32 = 90;
 
 const _: () = assert!(
@@ -54,7 +55,6 @@ pub(crate) struct Order {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Answer {
     Runs,
-    RunsWhileTheMachineMaySleep { why: String },
     CannotRun { why: String },
 }
 
@@ -132,7 +132,10 @@ fn supervise(folder: &JobFolder) -> Result<()> {
     });
     match running {
         Ok((running, limits, awake)) => {
-            answer(&awake.map_or(Answer::Runs, |awake| how_it_stays_awake(awake, folder)));
+            if let Some(awake) = awake {
+                stays_awake(awake, folder, CAFFEINATE_FAILS_AT_ONCE_WITHIN);
+            }
+            answer(&Answer::Runs);
             running.until_it_ends(folder, &mut record, &limits)
         }
         Err(why) => {
@@ -143,26 +146,22 @@ fn supervise(folder: &JobFolder) -> Result<()> {
     }
 }
 
-fn how_it_stays_awake(
+fn stays_awake(
     awake: std::result::Result<AwakeWhileThisProcessRuns, String>,
     folder: &JobFolder,
-) -> Answer {
-    let says = |folder: &JobFolder, why: &str| {
-        folder.note(&format!(
-            "{AWAKE_NOT_HELD_EVENT}: the machine may sleep under the job: {why}"
-        ));
+    fails_at_once_within: Duration,
+) {
+    let awake = match awake {
+        Ok(awake) => awake,
+        Err(why) => return folder.keep_why_the_machine_may_sleep(&why),
     };
-    match awake.and_then(AwakeWhileThisProcessRuns::unless_it_ended_already) {
-        Ok(awake) => {
-            let folder = folder.clone();
-            std::thread::spawn(move || says(&folder, &awake.why_it_ended()));
-            Answer::Runs
-        }
-        Err(why) => {
-            says(folder, &why);
-            Answer::RunsWhileTheMachineMaySleep { why }
-        }
-    }
+    let (tells, told) = mpsc::channel();
+    let folder = folder.clone();
+    std::thread::spawn(move || {
+        folder.keep_why_the_machine_may_sleep(&awake.why_it_ended());
+        let _ = tells.send(());
+    });
+    let _ = told.recv_timeout(fails_at_once_within);
 }
 
 fn taken_over(folder: &JobFolder) -> Result<Option<Record>> {
@@ -499,9 +498,10 @@ mod tests {
 
     use machines::supervised_job::Event;
 
-    use super::{Limits, Order, supervises_a_job, why_end_it};
+    use super::{Limits, Order, stays_awake, supervises_a_job, why_end_it};
     use crate::asleep::BothClocks;
     use crate::asleep::tests::{HOUR, MINUTE};
+    use crate::awake::AwakeWhileThisProcessRuns;
     use crate::supervised_record::JobFolder;
 
     #[test]
@@ -534,6 +534,19 @@ mod tests {
                 Some(Event::PassLimit)
             );
         }
+    }
+
+    #[test]
+    fn a_caffeinate_that_fails_at_once_is_known_before_the_supervisor_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = JobFolder::at(dir.path().to_owned());
+        let caffeinate = dir.path().join("caffeinate");
+        let fails = "#!/bin/sh\necho 'no assertion today' >&2\nexit 1\n";
+        crate::write_program(&caffeinate, fails).unwrap();
+        stays_awake(AwakeWhileThisProcessRuns::by(&caffeinate), &folder, MINUTE);
+        let why = folder.take_why_the_machine_may_sleep().unwrap();
+        assert!(why.contains("no assertion today"), "{why}");
+        assert_eq!(folder.take_why_the_machine_may_sleep(), None);
     }
 
     #[test]

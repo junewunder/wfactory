@@ -119,13 +119,6 @@ impl AwakeWhileThisProcessRuns {
             .map(|helper| AwakeWhileThisProcessRuns { program, helper })
     }
 
-    pub(crate) fn unless_it_ended_already(mut self) -> Result<AwakeWhileThisProcessRuns, String> {
-        match self.helper.try_wait() {
-            Ok(None) => Ok(self),
-            _ => Err(self.why_it_ended()),
-        }
-    }
-
     pub(crate) fn why_it_ended(self) -> String {
         let program = self.program;
         match self.helper.wait_with_output() {

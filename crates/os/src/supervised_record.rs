@@ -11,6 +11,7 @@ use machines::supervised_job::{Event, State};
 use serde::{Deserialize, Serialize};
 
 use crate::asleep::Asleep;
+use crate::awake::log_job_does_not_keep_awake;
 use crate::job_memory::{JobMemory, MemoryRead};
 use crate::machine_folder::create_for_owner_alone;
 use crate::run::call_ended;
@@ -23,6 +24,7 @@ const FOLDER: &str = "supervised-jobs";
 const LOCK: &str = "lock";
 const RECORD: &str = "record.json";
 const LOG: &str = "supervisor.log";
+const MAY_SLEEP: &str = "why-the-machine-may-sleep";
 const STOP_ASKED: &str = "stop";
 const BEING_WRITTEN: &str = ".new-";
 const BEING_REMOVED: &str = ".gone-";
@@ -344,6 +346,36 @@ impl JobFolder {
         Ok(())
     }
 
+    pub(crate) fn keep_why_the_machine_may_sleep(&self, why: &str) {
+        let kept = tempfile::Builder::new()
+            .prefix(BEING_WRITTEN)
+            .tempfile_in(&self.path)
+            .and_then(|mut file| {
+                file.write_all(why.as_bytes())?;
+                file.persist(self.path.join(MAY_SLEEP))?;
+                Ok(())
+            });
+        if let Err(error) = kept {
+            self.note(&format!(
+                "the machine may sleep under the job, which could not be kept for the log: {why}: {error}"
+            ));
+        }
+    }
+
+    pub(crate) fn take_why_the_machine_may_sleep(&self) -> Option<String> {
+        let path = self.path.join(MAY_SLEEP);
+        let why = std::fs::read(&path).ok()?;
+        std::fs::remove_file(&path).ok()?;
+        Some(String::from_utf8_lossy(&why).into_owned())
+    }
+
+    pub(crate) fn log_once_why_the_machine_may_sleep(&self) {
+        if let Some(why) = self.take_why_the_machine_may_sleep() {
+            let job = self.path.file_name().unwrap_or_default();
+            log_job_does_not_keep_awake(&job.to_string_lossy(), &why);
+        }
+    }
+
     fn remove(&self) -> Result<()> {
         let apart = tempfile::Builder::new()
             .prefix(BEING_REMOVED)
@@ -369,6 +401,7 @@ impl JobFolder {
         next.state = to;
         change(&mut next);
         let kept = if to.is_final() {
+            self.log_once_why_the_machine_may_sleep();
             self.remove()
         } else {
             self.write(&next)

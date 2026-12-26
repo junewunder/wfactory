@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use machines::supervised_job::{Event, State};
 
-use crate::awake::{log_flag_that_only_a_mac_heeds, log_job_does_not_keep_awake};
+use crate::awake::log_flag_that_only_a_mac_heeds;
 use crate::boot::this_boot;
 use crate::cores::{LOADAVG, ONLINE, read_cores};
 use crate::fence::{given_only, hidden_by_every_fence, refused_by_env};
@@ -216,11 +216,6 @@ impl Supervised {
         match told.recv_timeout(LAUNCH_LIMITS.first_try) {
             Ok(answer) => answer.map(|answer| match answer {
                 Answer::Runs => Launch::Runs,
-                Answer::RunsWhileTheMachineMaySleep { why } => {
-                    let job = folder.path().file_name().unwrap_or_default();
-                    log_job_does_not_keep_awake(&job.to_string_lossy(), &why);
-                    Launch::Runs
-                }
                 Answer::CannotRun { why } => Launch::CannotRun(why),
             }),
             Err(_) => Some(Launch::NoAnswer(format!(
@@ -478,6 +473,7 @@ impl Os for Supervised {
                 if self.mac.is_none() {
                     log_flag_that_only_a_mac_heeds(spec);
                 }
+                folder.log_once_why_the_machine_may_sleep();
                 (ANSWERED, Ok(()))
             }
             Launch::CannotRun(why) => ("refused", Err(refused(why))),
@@ -489,7 +485,10 @@ impl Os for Supervised {
     }
 
     fn observe(&self, name: &JobName) -> Observed {
-        let looked = self.folder_of(name).and_then(|folder| self.look(&folder));
+        let looked = self.folder_of(name).and_then(|folder| {
+            folder.log_once_why_the_machine_may_sleep();
+            self.look(&folder)
+        });
         let record = match looked {
             Ok(Look::Kept(record)) => record,
             Ok(Look::Absent | Look::FromAnEarlierBoot) => return Observed::Absent,
