@@ -46,6 +46,7 @@ pub const PARTS: &[Part] = &[
         &[
             ".codex/config.toml",
             ".mcp.json",
+            "crates/facts/src/search/tool.rs",
             "crates/guides/src/{ask,correction}.rs",
             "crates/harness/mcp.sh",
             "crates/harness/src/experiment/tried.rs",

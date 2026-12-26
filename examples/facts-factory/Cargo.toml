@@ -12,6 +12,7 @@ facts.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+lane.workspace = true
 logdb.workspace = true
 rusqlite.workspace = true
 same-features.workspace = true

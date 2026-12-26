@@ -8,6 +8,7 @@ use logdb::{EventRow, Filter, Reader};
 use serde::Deserialize;
 use serde_json::Value;
 use wf::first_look::WorkTree;
+use wf::guard::CheckoutsThen;
 use wf::hook::App;
 use wf::report::{BASH_TOOL, SessionKey, session_of};
 
@@ -453,6 +454,13 @@ impl Log {
             let workspaces = runs.values().filter_map(|run| run.workspace.clone());
             (session.as_str(), workspaces.collect())
         })
+    }
+
+    pub(crate) fn recorded_checkouts(&self) -> CheckoutsThen {
+        let of_lanes = self.lane_sessions().flat_map(|(_, workspaces)| workspaces);
+        let looked_at = self.first_looks.values().flatten();
+        let of_opened = looked_at.map(|(work_tree, _)| work_tree.clone());
+        CheckoutsThen::new(of_lanes.chain(of_opened), [])
     }
 
     pub(crate) fn has_a_lane_session(&self, session: &str) -> bool {

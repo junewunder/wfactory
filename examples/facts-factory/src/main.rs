@@ -9,5 +9,7 @@ impl facts::Keeping for KeptForAMonth {
 }
 
 fn main() -> ExitCode {
-    facts::register::<KeptForAMonth>(Factory::new("facts-factory")).main(wf::revision!())
+    facts::register::<KeptForAMonth>(Factory::new("facts-factory"))
+        .tool(facts::find_tool())
+        .main(wf::revision!())
 }

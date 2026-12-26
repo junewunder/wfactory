@@ -360,6 +360,8 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "schedule.failed",
     "scratch.not_removed",
     "scratch.pass_not_begun",
+    "search_index.commits_unread",
+    "search_index.unread",
     "secrets.env_files_not_read",
     "session.tree_at_start_unread",
     "session_word.file_passed_over",
@@ -687,8 +689,14 @@ const READS_THROUGH_FACTS: &[&str] = &[
 const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/facts/src/lib.rs", None),
     ("crates/facts/src/past.rs", None),
+    (
+        "crates/facts/src/search/found.rs",
+        Some(&facts::SEARCH_INDEX),
+    ),
+    ("crates/facts/src/search/tool.rs", None),
     ("crates/facts/src/sessions.rs", None),
     ("crates/facts/src/views.rs", None),
+    ("crates/facts/src/views/find.rs", None),
     ("crates/facts/src/views/forget.rs", None),
     ("crates/facts/src/views/harness.rs", None),
     ("crates/facts/src/views/list.rs", None),
