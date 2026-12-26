@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, bail, ensure};
-use harness_file::{FILE, HarnessFile};
+use harness_file::{Check, FILE, HarnessFile};
 use serde::Serialize;
 
 use super::{GUIDES, ServedBy, guides_in};
@@ -120,8 +120,13 @@ fn holds_all_of(whole: &HarnessFile, parts: [&HarnessFile; 2]) -> bool {
         && whole.tool_folder.as_ref() == folder
         && whole.declined.iter().eq(declined)
         && checks.iter().all(|check| {
-            let mut now = whole.checks.iter();
-            now.any(|now| now.name == check.name && now.runs == check.runs)
+            whole.checks.iter().any(|now| {
+                let line = now.line;
+                *now == Check {
+                    line,
+                    ..(*check).clone()
+                }
+            })
         })
         && jobs.iter().all(|job| whole.jobs.contains(job))
         && tools
@@ -180,7 +185,7 @@ impl Share {
                     .is_ok_and(|whole| holds_all_of(&whole, [&read_theirs, &read_ours]));
                 ensure!(
                     is_whole,
-                    "nothing was moved: {} cannot be added below what {} holds: write each entry of both as a table of its own, such as [check.lint]",
+                    "nothing was moved: {} cannot be added below what {} holds: write each entry of both as a table of its own, such as [check.lint], and where one of them has a [ready] for all its checks, write ready in each check instead",
                     private_file.display(),
                     shared_file.display()
                 );

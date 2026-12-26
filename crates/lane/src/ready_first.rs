@@ -1,3 +1,5 @@
+mod as_locked;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -41,8 +43,14 @@ fn on_one_line(text: &str) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TellsReady {
+    Command(Vec<String>),
+    InstalledAsLocked { lock: String, installed: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Readiness {
-    command: Vec<String>,
+    tells: TellsReady,
     limit: SignedDuration,
     remedy: Remedy,
 }
@@ -53,7 +61,22 @@ impl Readiness {
         remedy: Remedy,
     ) -> Readiness {
         Readiness {
-            command: command.into_iter().map(Into::into).collect(),
+            tells: TellsReady::Command(command.into_iter().map(Into::into).collect()),
+            limit: READY_LIMIT,
+            remedy,
+        }
+    }
+
+    pub fn installed_as_locked(
+        lock: impl Into<String>,
+        installed: impl Into<String>,
+        remedy: Remedy,
+    ) -> Readiness {
+        Readiness {
+            tells: TellsReady::InstalledAsLocked {
+                lock: lock.into(),
+                installed: installed.into(),
+            },
             limit: READY_LIMIT,
             remedy,
         }
@@ -63,8 +86,8 @@ impl Readiness {
         Readiness { limit, ..self }
     }
 
-    pub fn command(&self) -> &[String] {
-        &self.command
+    pub fn tells(&self) -> &TellsReady {
+        &self.tells
     }
 
     pub fn limit(&self) -> SignedDuration {
@@ -80,10 +103,20 @@ impl Readiness {
             check: check.to_owned(),
             why,
         };
-        if self.command.first().is_none_or(String::is_empty) {
-            return Err(bad(String::from(
-                "it has no command: give one that exits 0 when the check can run",
-            )));
+        match &self.tells {
+            TellsReady::Command(command) if command.first().is_none_or(String::is_empty) => {
+                return Err(bad(String::from(
+                    "it has no command: give one that exits 0 when the check can run",
+                )));
+            }
+            TellsReady::InstalledAsLocked { lock, installed }
+                if lock.is_empty() || installed.is_empty() =>
+            {
+                return Err(bad(String::from(
+                    "it lacks a file to compare: name the lock file and the file its installer writes",
+                )));
+            }
+            TellsReady::Command(_) | TellsReady::InstalledAsLocked { .. } => {}
         }
         if self.remedy.text().trim().is_empty() {
             return Err(bad(String::from(
@@ -101,7 +134,17 @@ impl Readiness {
 
     pub(crate) fn with_each_word(&self, fill: impl Fn(&String) -> String) -> Readiness {
         Readiness {
-            command: self.command.iter().map(&fill).collect(),
+            tells: match &self.tells {
+                TellsReady::Command(command) => {
+                    TellsReady::Command(command.iter().map(&fill).collect())
+                }
+                TellsReady::InstalledAsLocked { lock, installed } => {
+                    TellsReady::InstalledAsLocked {
+                        lock: fill(lock),
+                        installed: fill(installed),
+                    }
+                }
+            },
             limit: self.limit,
             remedy: match &self.remedy {
                 Remedy::Words(words) => Remedy::Words(fill(words)),
@@ -174,43 +217,39 @@ impl OwnerScope {
         readiness: &Readiness,
     ) -> Option<NotReady> {
         let began = os::call_began();
-        let ran = os::run_in_a_group(
-            &self.env_of_a_job(runner),
-            dir,
-            &readiness.command,
-            readiness.limit.unsigned_abs(),
-        );
-        let took_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let asked = shell_join(&readiness.command);
-        let why = match ran {
-            Ok(ran) if ran.code == Some(0) => None,
-            Ok(ran) => {
-                let how = ran
-                    .code
-                    .map_or_else(|| String::from("a signal"), |code| format!("exit {code}"));
-                Some(match last_line(&ran.output_tail) {
-                    Some(line) => format!("`{asked}` failed ({how}), and its last line is: {line}"),
-                    None => format!("`{asked}` failed ({how}) and printed nothing"),
-                })
+        let took_ms = || u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let why = match &readiness.tells {
+            TellsReady::InstalledAsLocked { lock, installed } => {
+                as_locked::why_not_installed(dir, lock, installed)
             }
-            Err(RunError::NoAnswer(_)) => {
-                tracing::warn!(
-                    name: "check.readiness_cut_off",
-                    owner_session = self.server,
-                    check,
-                    took_ms,
-                    "check.readiness_cut_off"
-                );
-                return None;
+            TellsReady::Command(command) => {
+                let limit = readiness.limit.unsigned_abs();
+                let ran = os::run_in_a_group(&self.env_of_a_job(runner), dir, command, limit);
+                match ran {
+                    Err(RunError::NoAnswer(_)) => {
+                        tracing::warn!(
+                            name: "check.readiness_cut_off",
+                            owner_session = self.server,
+                            check,
+                            took_ms = took_ms(),
+                            "check.readiness_cut_off"
+                        );
+                        return None;
+                    }
+                    Err(RunError::Failed(why)) => {
+                        Some(format!("`{}` did not run: {why}", shell_join(command)))
+                    }
+                    Ok(ran) if ran.code == Some(0) => None,
+                    Ok(ran) => Some(how_it_failed(command, ran.code, &ran.output_tail)),
+                }
             }
-            Err(RunError::Failed(why)) => Some(format!("`{asked}` did not run: {why}")),
         };
         tracing::info!(
             name: "check.readiness_asked",
             owner_session = self.server,
             check,
             ready = why.is_none(),
-            took_ms,
+            took_ms = took_ms(),
             "check.readiness_asked"
         );
         why.map(|why| NotReady {
@@ -250,6 +289,15 @@ impl OwnerScope {
         let path = runner.os.path_for_a_job(runner.passed_env).path;
         env.extend(path.map(|path| (String::from(os::PATH), path)));
         env
+    }
+}
+
+fn how_it_failed(command: &[String], code: Option<i32>, output: &str) -> String {
+    let asked = shell_join(command);
+    let how = code.map_or_else(|| String::from("a signal"), |code| format!("exit {code}"));
+    match last_line(output) {
+        Some(line) => format!("`{asked}` failed ({how}), and its last line is: {line}"),
+        None => format!("`{asked}` failed ({how}) and printed nothing"),
     }
 }
 

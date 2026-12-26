@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use harness_file::{Command, FILE, HarnessFile, Runs, Targets, Tool};
+use harness_file::{Command, FILE, HarnessFile, Ready, Remedy, Runs, Targets, ToldBy, Tool};
 use jiff::SignedDuration;
 use serde::Serialize;
 
@@ -13,7 +13,10 @@ type Entries<'f> = BTreeMap<(&'static str, &'f str), Entry<'f>>;
 
 #[derive(PartialEq, Eq)]
 enum Entry<'f> {
-    Runs(&'f Runs),
+    Runs {
+        runs: &'f Runs,
+        ready: Option<&'f Ready>,
+    },
     Tool {
         command: &'f Command,
         time_limit: Option<SignedDuration>,
@@ -59,9 +62,21 @@ fn over_lines(text: &str) -> String {
 
 fn entries(file: &HarnessFile) -> Entries<'_> {
     let checks = file.checks.iter();
-    let checks = checks.map(|check| (("check", check.name.as_str()), Entry::Runs(&check.runs)));
+    let checks = checks.map(|check| {
+        let entry = Entry::Runs {
+            runs: &check.runs,
+            ready: check.ready.as_ref(),
+        };
+        (("check", check.name.as_str()), entry)
+    });
     let jobs = file.jobs.iter();
-    let jobs = jobs.map(|job| (("job", job.name.as_str()), Entry::Runs(&job.runs)));
+    let jobs = jobs.map(|job| {
+        let entry = Entry::Runs {
+            runs: &job.runs,
+            ready: None,
+        };
+        (("job", job.name.as_str()), entry)
+    });
     let tools = file.tools.iter();
     let tools = tools.map(|tool| (("tool", tool.name.as_str()), Entry::of_a_tool(tool)));
     let folder = file.tool_folder.as_deref().and_then(Path::to_str);
@@ -69,11 +84,33 @@ fn entries(file: &HarnessFile) -> Entries<'_> {
     checks.chain(jobs).chain(tools).chain(folder).collect()
 }
 
-fn command_shown(command: &Command) -> String {
+pub(crate) fn command_in_words(command: &Command) -> String {
     match command {
-        Command::Shell(line) => over_lines(line),
-        Command::Words(words) => over_lines(&lane::shell_join(words)),
+        Command::Shell(line) => line.clone(),
+        Command::Words(words) => lane::shell_join(words),
     }
+}
+
+fn what_tells_it_can_run(ready: &Ready) -> String {
+    let first = match &ready.told_by {
+        ToldBy::Command(command) => {
+            format!("  first:   {}\n", command_shown(command))
+        }
+        ToldBy::SameAsLocked { lock, installed } => format!(
+            "  first:   compares {} with {}\n",
+            plain(lock),
+            plain(installed)
+        ),
+    };
+    let or_else = match &ready.remedy {
+        Remedy::Job(job) => format!("job {}", plain(job)),
+        Remedy::Command(command) => command_shown(command),
+    };
+    format!("{first}  or else: {or_else}\n")
+}
+
+fn command_shown(command: &Command) -> String {
+    over_lines(&command_in_words(command))
 }
 
 fn command_line(command: &Command) -> String {
@@ -82,7 +119,9 @@ fn command_line(command: &Command) -> String {
 
 fn what_runs(entry: &Entry<'_>) -> String {
     match entry {
-        Entry::Runs(runs) => what_a_run_runs(runs),
+        Entry::Runs { runs, ready } => {
+            ready.map(what_tells_it_can_run).unwrap_or_default() + &what_a_run_runs(runs)
+        }
         Entry::Tool {
             command,
             time_limit,
@@ -127,7 +166,7 @@ fn every_command(file: &HarnessFile) -> String {
     }
     let each: Vec<String> = entries
         .iter()
-        .map(|((kind, name), runs)| format!("{kind} {}\n{}", plain(name), what_runs(runs)))
+        .map(|((kind, name), entry)| format!("{kind} {}\n{}", plain(name), what_runs(entry)))
         .collect();
     each.join("\n")
 }
@@ -136,16 +175,16 @@ fn what_changed(before: &HarnessFile, now: &HarnessFile) -> String {
     let (before, now) = (entries(before), entries(now));
     let mut each = Vec::new();
     let mut same = 0;
-    for ((kind, name), runs) in &now {
+    for ((kind, name), entry) in &now {
         let shown = plain(name);
         match before.get(&(*kind, *name)) {
-            Some(was) if was == runs => same += 1,
+            Some(was) if was == entry => same += 1,
             Some(was) => each.push(format!(
                 "{kind} {shown} is another command now:\n{}  and was:\n{}",
-                what_runs(runs),
+                what_runs(entry),
                 what_runs(was)
             )),
-            None => each.push(format!("{kind} {shown} is new:\n{}", what_runs(runs))),
+            None => each.push(format!("{kind} {shown} is new:\n{}", what_runs(entry))),
         }
     }
     for (kind, name) in before.keys().filter(|entry| !now.contains_key(*entry)) {
@@ -274,6 +313,30 @@ mod tests {
         );
         let same = what_changed(&now, &now);
         assert!(same.starts_with("Every command is as it was"), "{same}");
+    }
+
+    #[test]
+    fn what_a_check_runs_first_is_shown_and_another_one_is_another_command() {
+        let with = |first: &str| {
+            file(&format!(
+                "[ready]\ncommand = \"{first}\"\nremedy = \"npm ci\"\n[check.a]\ncommand = \"one\"\ntime = \"1m\"\n"
+            ))
+        };
+        let shown = every_command(&with("true"));
+        assert_eq!(
+            shown,
+            "check a\n  first:   true\n  or else: npm ci\n  runs:    one\n  limits:  1m\n"
+        );
+        let changed = what_changed(&with("true"), &with("touch ran"));
+        assert!(changed.contains("check a is another command now:\n  first:   touch ran"));
+        let compares = file(
+            "[ready]\nlock = \"a.lock\"\ninstalled = \"b/a.lock\"\nremedy = \"c\"\n[check.a]\ncommand = \"one\"\ntime = \"1m\"\n[job.c]\ncommand = \"two\"\ntime = \"1m\"\n",
+        );
+        let shown = every_command(&compares);
+        assert!(
+            shown.contains("  first:   compares a.lock with b/a.lock\n  or else: job c\n"),
+            "{shown}"
+        );
     }
 
     #[test]

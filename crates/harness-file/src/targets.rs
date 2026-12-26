@@ -4,7 +4,7 @@ use globset::GlobBuilder;
 use toml::de::DeValue;
 
 use crate::mistake::Found;
-use crate::runs::{COMMAND, Command, command, needed};
+use crate::runs::{COMMAND, Command, command_to_run, needed};
 use crate::table::{Entry, Table};
 
 pub(crate) const KEY: &str = "targets";
@@ -154,5 +154,5 @@ fn printed(entry: &Entry<'_>, found: &mut Found<'_>) -> Option<Targets> {
         return None;
     };
     table.allow_only(&[COMMAND], found);
-    needed(&table, COMMAND, WRITE_TARGETS, found, command).map(Targets::PrintedBy)
+    needed(&table, COMMAND, WRITE_TARGETS, found, command_to_run).map(Targets::PrintedBy)
 }

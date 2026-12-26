@@ -156,6 +156,35 @@ fn a_factory_that_names_no_paths_gets_every_check_for_any_change_and_none_for_no
 }
 
 #[test]
+fn a_path_a_check_does_not_cover_never_calls_for_it() {
+    let harness = on_a_branch_after(&[]);
+    let but_prose = |check: OwnerCheck| check.does_not_cover(["**/*.md"]).unwrap();
+    let checks = || {
+        vec![
+            but_prose(covering(SRC, "src/**")),
+            but_prose(OwnerCheck::from(run_check("rest", "rest"))),
+        ]
+    };
+    writes(&harness.root, "src/notes.md", "new\n");
+    let needed = asked(&harness, checks());
+    assert_eq!(called_for(&needed), []);
+    assert_eq!(needed.covered_by_no_check, ["src/notes.md"]);
+    writes(&harness.root, "src/a.rs", "new\n");
+    let needed = asked(&harness, checks());
+    assert_eq!(
+        called_for(&needed),
+        [(SRC, vec!["src/a.rs"]), ("rest", vec!["src/a.rs"])]
+    );
+    let json = serde_json::to_value(&needed).unwrap();
+    assert_eq!(
+        json["checks"][1]["does_not_cover"],
+        serde_json::json!(["**/*.md"])
+    );
+    let words = needed.in_words();
+    assert!(!words.contains("every change"), "{words}");
+}
+
+#[test]
 fn what_the_default_branch_gained_and_the_branch_merged_is_not_its_change() {
     let harness = on_a_branch_after(&[]);
     writes(&harness.root, "docs/a.md", "new\n");
