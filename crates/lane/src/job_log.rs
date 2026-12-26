@@ -1,11 +1,38 @@
-use failures::{Failure, WhatFailed};
+use std::path::Path;
+
+use failures::{AllThatFailed, Failure, WhatFailed};
 use jiff::Timestamp;
 
+use crate::git::ToolError;
+use crate::pull_request::Gh;
 use crate::shown_output::end_as_shown;
 use crate::what_failed::in_short;
 
+const ESCAPES_ALLOWED: &str = "--allow-escape-sequences";
+const GH_KNOWS_NO_FLAG: &str = "unknown flag: --allow-escape-sequences";
 const GH_KNOWS_NO_STEP: &str = "UNKNOWN STEP";
 const BYTE_ORDER_MARK: char = '\u{feff}';
+
+pub fn failures_in_job(gh: &Gh, dir: &Path, job: u64) -> Result<AllThatFailed, ToolError> {
+    let log = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job}/logs");
+    let with_its_colours = gh.run(dir, &["api", &log, ESCAPES_ALLOWED]);
+    let log = match with_its_colours {
+        Err(ToolError::Failed { stderr, .. }) if stderr.contains(GH_KNOWS_NO_FLAG) => {
+            gh.run(dir, &["api", &log])
+        }
+        answered => answered,
+    }?;
+    Ok(failures_in(&log))
+}
+
+fn failures_in(log: &str) -> AllThatFailed {
+    messages_by_step(log)
+        .iter()
+        .map(|(_, messages)| {
+            failures::all_that_failed_in_an_actions_log(messages.iter().map(String::as_str))
+        })
+        .fold(AllThatFailed::default(), AllThatFailed::and)
+}
 
 pub(crate) struct FailedJob<'a> {
     job: &'a str,
@@ -133,7 +160,7 @@ fn without_its_time(said: &str) -> Option<&str> {
     time.parse::<Timestamp>().is_ok().then_some(text)
 }
 
-fn steps_of(log: &str) -> Vec<FailedStep> {
+fn messages_by_step(log: &str) -> Vec<(Option<&str>, Vec<String>)> {
     let mut steps: Vec<(Option<&str>, Vec<String>)> = Vec::new();
     let mut before = None;
     for raw in log.lines() {
@@ -160,6 +187,10 @@ fn steps_of(log: &str) -> Vec<FailedStep> {
         steps.push((None, Vec::new()));
     }
     steps
+}
+
+fn steps_of(log: &str) -> Vec<FailedStep> {
+    messages_by_step(log)
         .into_iter()
         .map(|(name, messages)| FailedStep::read(name.map(str::to_owned), &messages))
         .collect()

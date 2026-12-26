@@ -22,7 +22,8 @@ pub struct CargoTest {
     section: Section,
     failed: Vec<Failed>,
     printed_by_passing_tests: Vec<std::ops::RangeInclusive<usize>>,
-    started_and_not_finished: Vec<String>,
+    started_and_not_finished: Vec<Named>,
+    stopped_without_a_name: u64,
     ran: u64,
     skipped: u64,
     a_binary_gave_no_totals: bool,
@@ -46,6 +47,7 @@ struct Binary {
     running_long: Vec<String>,
     panics: Vec<Panic>,
     reads_a_panic: bool,
+    crashed: bool,
 }
 
 #[derive(Clone, Default)]
@@ -478,6 +480,7 @@ impl CargoTest {
 
     fn end_binary_with(&mut self, totals: Option<&Totals>) {
         let binary = std::mem::take(&mut self.binary);
+        let tests_in = binary.tests_in();
         for panic in binary.panics {
             let Panic {
                 thread,
@@ -513,9 +516,19 @@ impl CargoTest {
                 self.a_binary_gave_no_totals |= title.is_some() || binary.lists_tests;
                 self.ran += binary.finished;
                 self.skipped += binary.ignored;
-                self.started_and_not_finished.extend(binary.running_long);
-                self.started_and_not_finished
-                    .extend(binary.begun_on_an_open_line);
+                let names_where_it_stopped = binary.begun_on_an_open_line.is_some()
+                    || (!binary.crashed && !binary.running_long.is_empty());
+                let stopped = binary.crashed || binary.lists_tests;
+                self.stopped_without_a_name += u64::from(stopped && !names_where_it_stopped);
+                let running = binary.running_long.into_iter();
+                self.started_and_not_finished.extend(
+                    running
+                        .chain(binary.begun_on_an_open_line)
+                        .map(|name| Named {
+                            name,
+                            found_in: tests_in.clone(),
+                        }),
+                );
             }
         }
     }
@@ -572,6 +585,7 @@ impl CargoTest {
 
     fn crashed(&mut self, number: usize, line: &str) {
         self.recognised = true;
+        self.binary.crashed = true;
         let name = self
             .binary
             .title
@@ -769,6 +783,7 @@ impl Format for CargoTest {
                 .collect(),
             printed_by_passing_tests: self.printed_by_passing_tests,
             started_and_not_finished: self.started_and_not_finished,
+            stopped_without_a_name: self.stopped_without_a_name,
             counted: vec![Counted {
                 on: None,
                 ran: self.ran,

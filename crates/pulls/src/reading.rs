@@ -154,6 +154,10 @@ impl Account {
     pub fn is_an_app(&self) -> bool {
         self.kind == "Bot"
     }
+
+    pub fn is_an_organization(&self) -> bool {
+        self.kind == "Organization"
+    }
 }
 
 #[derive(Deserialize)]
@@ -250,6 +254,7 @@ pub enum Check {
         conclusion: Option<String>,
         started_at: Option<String>,
         details_url: Option<String>,
+        #[serde(default)]
         is_required: bool,
         check_suite: Suite,
     },
@@ -259,12 +264,13 @@ pub enum Check {
         context: String,
         state: String,
         target_url: Option<String>,
+        #[serde(default)]
         is_required: bool,
     },
 }
 
 #[derive(PartialEq, Eq)]
-struct SameCheck<'a> {
+pub struct SameCheck<'a> {
     app: Option<&'a str>,
     workflow: Option<&'a str>,
     event: Option<&'a str>,
@@ -300,7 +306,22 @@ impl Check {
         }
     }
 
-    fn same(&self) -> SameCheck<'_> {
+    pub fn conclusion(&self) -> Option<&str> {
+        match self {
+            Check::CheckRun { conclusion, .. } => conclusion.as_deref(),
+            Check::StatusContext { .. } => None,
+        }
+    }
+
+    pub fn is_the_same_whatever_started_it(&self, other: &Check) -> bool {
+        let whatever_started_it = |check| SameCheck {
+            event: None,
+            ..Check::same(check)
+        };
+        whatever_started_it(self) == whatever_started_it(other)
+    }
+
+    pub fn same(&self) -> SameCheck<'_> {
         let suite = match self {
             Check::CheckRun { check_suite, .. } => Some(check_suite),
             Check::StatusContext { .. } => None,
@@ -314,7 +335,11 @@ impl Check {
         }
     }
 
-    fn began(&self) -> (bool, &str) {
+    pub fn workflow(&self) -> Option<&str> {
+        self.same().workflow
+    }
+
+    pub fn began(&self) -> (bool, &str) {
         match self {
             Check::CheckRun { started_at, .. } => (
                 started_at.is_none(),
@@ -395,6 +420,10 @@ impl Read {
         self.facts.state == "OPEN"
     }
 
+    pub fn is_merged(&self) -> bool {
+        self.facts.state == "MERGED"
+    }
+
     pub fn open_threads(&self) -> impl Iterator<Item = &Thread> {
         self.threads
             .items
@@ -411,15 +440,7 @@ impl Read {
     }
 
     pub fn latest_checks(&self) -> Vec<&Check> {
-        let mut latest: Vec<&Check> = Vec::new();
-        for check in &self.checks.items {
-            match latest.iter_mut().find(|seen| seen.same() == check.same()) {
-                Some(seen) if seen.began() <= check.began() => *seen = check,
-                Some(_) => {}
-                None => latest.push(check),
-            }
-        }
-        latest
+        latest_of(&self.checks.items)
     }
 
     pub fn cut(&self) -> Vec<String> {
@@ -433,6 +454,18 @@ impl Read {
         .flatten()
         .collect()
     }
+}
+
+pub fn latest_of(checks: &[Check]) -> Vec<&Check> {
+    let mut latest: Vec<&Check> = Vec::new();
+    for check in checks {
+        match latest.iter_mut().find(|seen| seen.same() == check.same()) {
+            Some(seen) if seen.began() <= check.began() => *seen = check,
+            Some(_) => {}
+            None => latest.push(check),
+        }
+    }
+    latest
 }
 
 fn naming_the_query(mut error: ToolError, query: &str) -> ToolError {

@@ -3,6 +3,7 @@ pub mod base;
 pub mod behind;
 pub mod change;
 pub mod done;
+pub mod failed;
 pub mod issue;
 pub mod later;
 pub mod left;
@@ -33,6 +34,7 @@ pub const VERBS: &[Entry] = &[
     Entry::of::<base::Base>(),
     Entry::of::<remarks::List>(),
     Entry::of::<answer::Settle>(),
+    Entry::of::<failed::Failed>(),
     Entry::of::<left::Halfway>(),
     Entry::of::<wait::UntilItNeedsYou>(),
     Entry::of::<merge::Merge>(),

@@ -23,7 +23,7 @@ pub use crate::clean::{lines_in, without_escapes};
 pub use crate::excerpt::{MESSAGE_LINE_CHARS, MESSAGE_LINES};
 use crate::reader::Reader;
 pub use crate::reader::SoFar;
-pub use crate::results::{Before, FoundIn, Named, Results, Told};
+pub use crate::results::{AllThatFailed, Before, FoundIn, Named, Results, Told};
 pub use crate::verdict::{Verdict, read_with_verdict, verdict};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -55,10 +55,14 @@ pub struct Failure {
 
 impl Failure {
     pub fn name_with_its_package(&self) -> String {
-        match &self.package {
-            Some(package) => format!("{package}: {}", self.name),
-            None => self.name.clone(),
-        }
+        with_its_package(self.package.as_deref(), &self.name)
+    }
+}
+
+fn with_its_package(package: Option<&str>, name: &str) -> String {
+    match package {
+        Some(package) => format!("{package}: {name}"),
+        None => name.to_owned(),
     }
 }
 
@@ -133,7 +137,8 @@ struct Found {
     failures: Vec<Shown>,
     failed_without_a_name: u64,
     printed_by_passing_tests: Vec<RangeInclusive<usize>>,
-    started_and_not_finished: Vec<String>,
+    started_and_not_finished: Vec<Named>,
+    stopped_without_a_name: u64,
     counted: Vec<Counted>,
     a_binary_gave_no_totals: bool,
     passed: Vec<Named>,
@@ -191,6 +196,22 @@ pub fn read_actions_log<'a>(messages: impl IntoIterator<Item = &'a str>) -> Opti
     reader.into_whole().map(|read| read.what_failed)
 }
 
+pub fn all_that_failed_in_an_actions_log<'a>(
+    messages: impl IntoIterator<Item = &'a str>,
+) -> AllThatFailed {
+    let mut reader = Reader::of_an_actions_log();
+    for message in messages {
+        reader.message(message);
+    }
+    reader
+        .into_whole()
+        .map_or_else(AllThatFailed::default, |read| AllThatFailed {
+            failed: read.results.failed,
+            not_finished: read.not_finished,
+            without_a_name: read.failed_without_a_name + read.stopped_without_a_name,
+        })
+}
+
 pub fn results(output: impl BufRead) -> std::io::Result<Option<Results>> {
     Ok(read_whole(output)?.map(|read| read.results))
 }
@@ -207,6 +228,8 @@ struct Whole {
     results: Results,
     a_binary_gave_no_totals: bool,
     failed_without_a_name: u64,
+    not_finished: Vec<Named>,
+    stopped_without_a_name: u64,
 }
 
 fn found_in(formats: Vec<Box<dyn Format>>) -> Vec<Found> {
@@ -261,6 +284,8 @@ struct Together {
     results: Results,
     a_binary_gave_no_totals: bool,
     failed_without_a_name: u64,
+    not_finished: Vec<Named>,
+    stopped_without_a_name: u64,
 }
 
 impl Together {
@@ -300,9 +325,14 @@ impl Together {
             }
             self.shown.extend(of_its_own);
             printed.extend(format.printed_by_passing_tests);
-            self.all
-                .started_and_not_finished
-                .extend(format.started_and_not_finished);
+            for test in format.started_and_not_finished {
+                self.not_finished.push(Named {
+                    name: with_its_package(package, &test.name),
+                    found_in: test.found_in,
+                });
+                self.all.started_and_not_finished.push(test.name);
+            }
+            self.stopped_without_a_name += format.stopped_without_a_name;
             self.failed_without_a_name += format.failed_without_a_name;
             self.a_binary_gave_no_totals |= format.a_binary_gave_no_totals;
             self.results.passed.extend(format.passed);
@@ -331,6 +361,8 @@ impl Together {
             results: self.results,
             a_binary_gave_no_totals: self.a_binary_gave_no_totals,
             failed_without_a_name: self.failed_without_a_name,
+            not_finished: self.not_finished,
+            stopped_without_a_name: self.stopped_without_a_name,
         })
     }
 }

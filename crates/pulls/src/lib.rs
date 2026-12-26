@@ -9,6 +9,7 @@ mod brought_in;
 mod change;
 mod discussion;
 mod done;
+mod failed;
 mod halfway;
 mod headings;
 mod held;
@@ -41,6 +42,12 @@ pub use crate::change::{
 };
 pub use crate::discussion::How;
 pub use crate::done::{Done, DoneLine, Every, Fate, Part};
+pub use crate::failed::elsewhere::{
+    OnBase, OnPullRequest, OtherPullRequests, Ran, Which as WhichCommit,
+};
+pub use crate::failed::here::{Outcome, RunHere};
+pub use crate::failed::rerun::{EarlierRerun, NotStarted, Rerun};
+pub use crate::failed::{FailedCheck, FailedChecks, Verdict, failed};
 pub use crate::halfway::{Kind, LeftHalfway, LeftOne, OfUnits, STOPPED_AFTER, Stands};
 pub use crate::host::{BranchShown, Described, MergedHere, RulesHere, merge_here};
 pub use crate::issue::link::Asked;
