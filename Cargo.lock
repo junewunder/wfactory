@@ -1437,6 +1437,7 @@ dependencies = [
  "globset",
  "proof",
  "regex",
+ "rustix",
  "same-features",
  "serde",
  "serde_json",

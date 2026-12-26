@@ -116,7 +116,7 @@ pub fn execute(
             crate::job::hold_while_it_runs(*process, Timestamp::from_millisecond(*since_ms)?);
             Ok(())
         }
-        Command::RepoChecks(asked) => out.show(&repo_checks::list(&asked.folder)?),
+        Command::RepoChecks(asked) => out.show(&asked.listing()?),
         Command::TryChecks(asked) => {
             return crate::try_checks::execute(asked, state_dir, clock, memory_reserve, out);
         }

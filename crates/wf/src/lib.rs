@@ -279,7 +279,7 @@ fn run_command(
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::RepoChecks(asked) = command {
-        Output::of(global.json).show(&repo_checks::list(&asked.folder)?)?;
+        Output::of(global.json).show(&asked.listing()?)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::WriteLauncher(asked) = command {
