@@ -5,6 +5,7 @@ use machines::Machine;
 use machines::unit::{Event, State};
 use rusqlite::named_params;
 
+use crate::brought::{log_brought, record_brought};
 use crate::needs::CLAIMABLE_BY_NAME;
 use crate::waits::wait_of;
 use crate::{
@@ -33,6 +34,9 @@ pub enum NotTaken {
     },
     LeftRunning {
         job: jobs::JobId,
+        attempt: u32,
+    },
+    GoesOnInItsTree {
         attempt: u32,
     },
 }
@@ -64,6 +68,10 @@ impl Display for NotTaken {
             NotTaken::LeftRunning { job, attempt } => write!(
                 f,
                 "job {job}, which its attempt {attempt} left running, may still write in that attempt's work tree; take it once the job ends, at its limit at the latest, or stop it with job stop {job}"
+            ),
+            NotTaken::GoesOnInItsTree { attempt } => write!(
+                f,
+                "its attempt {attempt} waits and goes on in the work tree it has, so no commits can be brought into it: take it without bring_commits, then merge them there"
             ),
             NotTaken::PastTheWork { state } => match state {
                 State::ReadyToLand | State::Landing | State::Recalling => {
@@ -97,6 +105,7 @@ impl Tracker<'_> {
                 until,
             })
         };
+        let brings = self.brings.clone();
         let mut change = self.begin()?;
         let unit = load(change.sql(), id)?;
         let mut events = Vec::new();
@@ -104,6 +113,11 @@ impl Tracker<'_> {
             State::Queued => {}
             State::Stuck => events.push(Event::Requeue),
             State::Parked => events.push(Event::Unpark),
+            State::Waiting if brings.is_some() => {
+                return Ok(Err(NotTaken::GoesOnInItsTree {
+                    attempt: unit.attempt,
+                }));
+            }
             State::Waiting => {
                 let waiting = wait_of(change.sql(), id, now)?;
                 match waiting {
@@ -184,8 +198,12 @@ impl Tracker<'_> {
             return Ok(Err(NotTaken::Needs { unmet }));
         }
         let unit = apply(&mut change, id, Event::Claim, holder, "", now, hold())?;
+        if let Some(brings) = &brings {
+            record_brought(change.sql(), id, unit.attempt, brings, now)?;
+        }
         change.commit()?;
         log_taken(id, unit.attempt, holder, Event::Claim);
+        log_brought(id, unit.attempt, brings.as_ref());
         Ok(Ok(Claim {
             attempt: unit.attempt,
             unit,

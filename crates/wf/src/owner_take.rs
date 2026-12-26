@@ -1,5 +1,5 @@
 use std::fmt::{self, Display};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -15,7 +15,9 @@ use machines::unit::State;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::{Claim, FiledAs, HeldByLevel, NotTaken, Probe, Probes, Tracker, Unit, UnitId, Wait};
+use tracker::{
+    Brought, Claim, FiledAs, HeldByLevel, NotTaken, Probe, Probes, Tracker, Unit, UnitId, Wait,
+};
 
 use crate::mcp::{Beside, HarnessTool, Place, Served, Server};
 use crate::tool_answer::Answer;
@@ -142,6 +144,8 @@ struct TakeArgs {
     #[serde(default)]
     unit: Option<Value>,
     #[serde(default)]
+    bring_commits: bool,
+    #[serde(default)]
     wish: Option<WishArgs>,
     #[serde(default)]
     wait_seconds: Option<u64>,
@@ -267,13 +271,18 @@ pub(crate) fn held_for_usage(named: &str, why: &str) -> String {
 fn take_tool(takes_wishes: bool) -> Value {
     let mut tool = json!({
         "name": TAKE_TOOL,
-        "description": "Take one of the factory's units for this session, by its id or its key: the factory claims it for this session, runs its program here, and answers with what the program asks of you. The program then checks and lands the work as it would a lane's. With no unit, it answers where the unit this session holds stands, waiting up to wait_seconds for its program to ask something or end; that is also how to pick a unit up again after the server restarted. While the unit's program waits, such as for its pull request, take waits along for up to wait_seconds and goes on once the wait is over; it answers at once when only a person's answer to a question ends the wait.",
+        "description": "Take one of the factory's units for this session, by its id or its key: the factory claims it for this session, runs its program here, and answers with what the program asks of you. The program then checks and lands the work as it would a lane's. With no unit, it answers where the unit this session holds stands, waiting up to wait_seconds for its program to ask something or end; that is also how to pick a unit up again after the server restarted. While the unit's program waits, such as for its pull request, take waits along for up to wait_seconds and goes on once the wait is over; it answers at once when only a person's answer to a question ends the wait. With bring_commits, the commits this session already made on its checkout's branch become the start of the unit's branch, and the checkout stays as it is.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "unit": {
                     "type": "string",
                     "description": "The unit's id, such as 12, or its key, such as an outside item's; leave it out to see where this session's unit stands"
+                },
+                "bring_commits": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Bring the commits of this checkout's branch that the remote's base lacks, merged with any earlier work of the unit. Nothing is taken when the checkout has uncommitted changes, when a commit is on the local default branch and not on the remote, or when the commits conflict with the unit's earlier work"
                 },
                 "wait_seconds": {
                     "type": "integer",
@@ -448,7 +457,7 @@ impl Server<'_> {
     pub(crate) fn take(&mut self, arguments: Value) -> Answer {
         let takes_wishes = self.taking().is_some_and(|taking| taking.wishes.is_some());
         let shape = format!(
-            "take takes unit, a unit's id or key, left out to see where this session's unit stands, {}and wait_seconds, from 0 to {}",
+            "take takes unit, a unit's id or key, left out to see where this session's unit stands, {}bring_commits, true to bring the commits of this checkout's branch, and wait_seconds, from 0 to {}",
             if takes_wishes {
                 "or in its place wish, with title, why, words and perhaps none_of, "
             } else {
@@ -496,13 +505,19 @@ impl Server<'_> {
         };
         let patience = Patience::start(self.clock, wait);
         if let Some(wish) = &args.wish {
-            return self.take_a_wish(wish, held, &patience);
+            return self.take_a_wish(wish, held, &patience, args.bring_commits);
         }
         match (held, named) {
             (Some(claim), Some(named)) if !named.names(&claim) => {
                 Answer::refused(holds_another(&claim))
             }
+            (Some(claim), _) if args.bring_commits && !self.brought_commits_to(&claim) => {
+                Answer::refused(brings_only_as_taken(&claim))
+            }
             (Some(claim), _) => self.follow(claim, &patience),
+            (None, None) if args.bring_commits => Answer::refused(format!(
+                "{shape}: bring_commits needs the unit to bring them into"
+            )),
             (None, None) => match self
                 .handover()
                 .map(|handover| self.unheard_ending(&patience, &handover))
@@ -510,7 +525,7 @@ impl Server<'_> {
                 Some(Some(how)) => Answer::ok(how),
                 Some(None) | None => Answer::refused(self.no_unit_words()),
             },
-            (None, Some(named)) => match self.take_once_its_wait_is_over(&named, &patience) {
+            (None, Some(named)) => match self.take_first(&named, &patience, args.bring_commits) {
                 Ok(claim) => match self.run_its_program(&claim, &patience) {
                     Ok(()) => self.follow(claim, &patience),
                     Err(text) => Answer::refused(text),
@@ -523,10 +538,64 @@ impl Server<'_> {
         }
     }
 
-    fn take_a_wish(&mut self, wish: &WishArgs, held: Option<Claim>, patience: &Patience) -> Answer {
+    fn brought_commits_to(&self, claim: &Claim) -> bool {
+        self.store.sql().is_ok_and(|conn| {
+            matches!(
+                tracker::brought_at(conn, claim.unit.id, claim.attempt),
+                Ok(Some(_))
+            )
+        })
+    }
+
+    fn owners_checkout(&self) -> Option<PathBuf> {
+        match &self.session {
+            Served::Owner(owner) => Some(owner.scope.checkout.clone()),
+            Served::Lane(_) => None,
+        }
+    }
+
+    fn take_first(
+        &mut self,
+        named: &Named,
+        patience: &Patience,
+        bring_commits: bool,
+    ) -> Result<Claim, Untaken> {
+        let (Some(taking), Some(checkout)) = (self.taking(), self.owners_checkout()) else {
+            return Err(String::from(TAKE_A_UNIT_FIRST).into());
+        };
+        if !bring_commits {
+            return self.take_once_its_wait_is_over(named, patience, None);
+        }
+        let (repo, git_limit) = (taking.repo.clone(), taking.git_limit);
+        let brought = lane::commits_to_bring(&repo, &checkout, git_limit)
+            .map_err(|refused| refused.to_string())?;
+        let taken = self.take_once_its_wait_is_over(named, patience, Some(&brought));
+        if taken.is_err()
+            && let Err(error) = lane::let_go_of_brought(&self.store, &repo, &brought, git_limit)
+        {
+            tracing::warn!(
+                name: "mcp.brought_ref_kept",
+                head = brought.head,
+                error = %error,
+                "mcp.brought_ref_kept"
+            );
+        }
+        taken
+    }
+
+    fn take_a_wish(
+        &mut self,
+        wish: &WishArgs,
+        held: Option<Claim>,
+        patience: &Patience,
+        bring_commits: bool,
+    ) -> Answer {
         if let Some(claim) = held {
             return match self.wish_filed_before(wish) {
                 Ok(Some(filed)) if claim.unit.key.as_ref() == Some(&filed.key) => {
+                    if bring_commits && !self.brought_commits_to(&claim) {
+                        return Answer::refused(brings_only_as_taken(&claim));
+                    }
                     self.follow(claim, patience)
                 }
                 Ok(_) => Answer::refused(holds_another(&claim)),
@@ -539,7 +608,7 @@ impl Server<'_> {
         };
         let FiledAs { key, shown } = &filed;
         let taken = self
-            .take_once_its_wait_is_over(&Named::Key(key.clone()), patience)
+            .take_first(&Named::Key(key.clone()), patience, bring_commits)
             .and_then(|claim| {
                 self.run_its_program(&claim, patience)?;
                 Ok(claim)
@@ -598,7 +667,7 @@ impl Server<'_> {
                 return Ok(says);
             }
             let named = Named::Id(claim.unit.id);
-            claim = match self.take_once_its_wait_is_over(&named, patience) {
+            claim = match self.take_once_its_wait_is_over(&named, patience, None) {
                 Ok(claim) => claim,
                 Err(Untaken::WaitNotOver { says, .. } | Untaken::Ended(says)) => {
                     return Ok(format!("{says}. This session holds no unit now."));
@@ -646,11 +715,12 @@ impl Server<'_> {
         &mut self,
         named: &Named,
         patience: &Patience,
+        brings: Option<&Brought>,
     ) -> Result<Claim, Untaken> {
         let mut answer_no_older_than = AN_ANSWER_IS_FRESH_FOR;
         let mut waited = false;
         loop {
-            match self.take_named(named, answer_no_older_than) {
+            match self.take_named(named, answer_no_older_than, brings) {
                 Err(Untaken::WaitNotOver {
                     only_an_answer_ends_it: false,
                     ..
@@ -669,6 +739,7 @@ impl Server<'_> {
         &mut self,
         named: &Named,
         answer_no_older_than: SignedDuration,
+        brings: Option<&Brought>,
     ) -> Result<Claim, Untaken> {
         let id = match named {
             Named::Id(id) => Some(*id),
@@ -706,7 +777,7 @@ impl Server<'_> {
                     Some(id) => id,
                     None => {
                         let levels = self.levels_of_new_units(now)?;
-                        return Ok(self.take_outside(key, &holder, &levels, now)?);
+                        return Ok(self.take_outside(key, (&holder, brings), &levels, now)?);
                     }
                 }
             }
@@ -714,6 +785,13 @@ impl Server<'_> {
         let (unit, _) = Tracker::new(&mut self.store)
             .show(id)
             .map_err(|e| e.to_string())?;
+        if let Some(brings) = brings
+            && let (Some(taking), Some(checkout)) = (self.taking(), self.owners_checkout())
+        {
+            let at = (&taking.repo, self.state_dir.as_path(), taking.git_limit);
+            lane::refuse_what_the_unit_cannot_take(&self.store, at, &checkout, &unit, brings)
+                .map_err(|refused| refused.to_string())?;
+        }
         if let Some(taking) = self.taking() {
             for kind in &taking.kinds {
                 if let Some(key) = kind.issue_to_claim(&unit, &taking.repo.root)? {
@@ -724,11 +802,19 @@ impl Server<'_> {
                             format!("unit {id} is no longer the current unit for {key}").into()
                         );
                     }
-                    return Ok(self.take_outside(&key, &holder, &HeldByLevel::default(), now)?);
+                    return Ok(self.take_outside(
+                        &key,
+                        (&holder, brings),
+                        &HeldByLevel::default(),
+                        now,
+                    )?);
                 }
             }
         }
-        match Tracker::new(&mut self.store).take_unit(id, &holder, lease, now) {
+        match Tracker::new(&mut self.store)
+            .bringing(brings.cloned())
+            .take_unit(id, &holder, lease, now)
+        {
             Ok(Ok(claim)) => Ok(claim),
             Ok(Err(not)) => {
                 let title = Tracker::new(&mut self.store)
@@ -800,7 +886,7 @@ impl Server<'_> {
     fn take_outside(
         &mut self,
         key: &str,
-        holder: &str,
+        (holder, brings): (&str, Option<&Brought>),
         held_by_level: &HeldByLevel,
         now: Timestamp,
     ) -> Result<Claim, String> {
@@ -821,7 +907,7 @@ impl Server<'_> {
             gh: &gh,
             held_by_level,
         };
-        match lane::take_by_key(&mut self.store, &kinds, &by_key) {
+        match lane::take_by_key_bringing(&mut self.store, &kinds, &by_key, brings) {
             Ok(Took::Claimed(claim)) => Ok(*claim),
             Ok(Took::Nothing(Wait::UnderTheirLevel { why, .. })) => {
                 tracing::info!(
@@ -1106,6 +1192,13 @@ fn holds_another(claim: &Claim) -> String {
     )
 }
 
+fn brings_only_as_taken(claim: &Claim) -> String {
+    format!(
+        "this session holds unit {} ({}) already, and commits are brought only as a unit is taken: merge them in the unit's work tree instead",
+        claim.unit.id, claim.unit.title
+    )
+}
+
 fn scope_of(prompted: Prompted) -> SessionScope {
     SessionScope {
         submitter: Submitter::Session,
@@ -1219,6 +1312,7 @@ mod tests {
             let took = server.take_named(
                 &Named::Key(String::from("task-7")),
                 super::AN_ANSWER_IS_FRESH_FOR,
+                None,
             );
             assert_eq!(
                 took.is_ok(),

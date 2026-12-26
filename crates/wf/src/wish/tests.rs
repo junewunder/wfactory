@@ -269,7 +269,7 @@ fn a_factory_that_does_not_ask_for_wishes_serves_take_as_before() {
         let properties = tool["inputSchema"]["properties"].as_object().unwrap();
         properties.keys().cloned().collect()
     };
-    assert_eq!(names(&without), ["unit", "wait_seconds"]);
+    assert_eq!(names(&without), ["unit", "bring_commits", "wait_seconds"]);
     assert!(!without.to_string().contains("wish"), "{without}");
     assert!(names(&with).contains(&String::from("wish")));
     let refused = world.call(None, json!({"wish": {}}));

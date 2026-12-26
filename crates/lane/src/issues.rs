@@ -196,6 +196,7 @@ fn settle_at_take(
     cause: Cause,
     why_for: impl FnOnce(tracker::UnitId) -> String,
 ) -> Result<Option<Took>, TakeFailed> {
+    take.brings = None;
     let (holder, ttl, now) = (take.holder, take.ttl, take.now);
     let claim =
         match take
@@ -887,6 +888,19 @@ impl Issues {
             },
             _ => site.base()?,
         };
+        if let Some(brings) = take.brings
+            && existing_fence.is_none()
+        {
+            let git = crate::git::Git::limited_to(take.git_limit);
+            crate::brought::refuse_a_conflict(
+                &git,
+                take.checkout(),
+                brings,
+                &base,
+                "what the unit's branch starts from",
+            )
+            .map_err(|refused| refused.to_string())?;
+        }
         let taken_over_by = takes_over
             .as_ref()
             .and_then(|_| gh.signed_in_login(take.checkout()).ok())
@@ -906,7 +920,11 @@ impl Issues {
             Err(wait) => return Ok(Some(Took::Nothing(wait))),
         };
         let (id, attempt) = (claim.unit.id, claim.attempt);
-        match site.hold(take.store, &claim) {
+        let held = site.hold(take.store, &claim);
+        if take.brings.is_some() && !matches!(held, Ok(Hold::Held)) {
+            Tracker::new(take.store).forget_brought(id, attempt)?;
+        }
+        match held {
             Ok(Hold::Held) => {
                 take.passed_on_github = PassedOnGithub::Nothing;
                 let branch = crate::unit_branch(take.store, id)?;

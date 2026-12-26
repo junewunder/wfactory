@@ -1238,6 +1238,12 @@ field lane::error::Error::BadSeenPath::path: String
 field lane::error::Error::BadTouchesEverythingPattern::pattern: String
 field lane::error::Error::BadTouchesEverythingPattern::why: String
 field lane::error::Error::BringsBack::why: String
+field lane::error::Error::BroughtConflicts::branch: String
+field lane::error::Error::BroughtConflicts::files: String
+field lane::error::Error::BroughtConflicts::head: String
+field lane::error::Error::BroughtConflicts::unit: UnitId
+field lane::error::Error::BroughtToNoBranch::head: String
+field lane::error::Error::BroughtToNoBranch::unit: UnitId
 field lane::error::Error::BuildUnread::0: os::build::BuildUnread
 field lane::error::Error::BuildUsesItself::cycle: String
 field lane::error::Error::Cache::0: CacheError
@@ -1974,6 +1980,8 @@ field store::error::Error::SchemaTooNew::install: String
 field store::error::Error::SchemaTooNew::supported: i64
 field store::error::Error::Sqlite::0: rusqlite::Error
 field tracker::branch_turns::TurnId::0: i64
+field tracker::brought::Brought::base: String
+field tracker::brought::Brought::head: String
 field tracker::check_by_eye::AnsweredByEye::as_it_should_be: bool
 field tracker::check_by_eye::AnsweredByEye::at: jiff::Timestamp
 field tracker::check_by_eye::AnsweredByEye::said: String
@@ -2412,6 +2420,7 @@ field tracker::settled::SetAsideOpened::pull_request: u64
 field tracker::settled::SetAsideOpened::sent_back_at: Option<jiff::Timestamp>
 field tracker::settled::SetAsideOpened::unit: UnitId
 field tracker::take_unit::NotTaken::ClosingDraft::url: String
+field tracker::take_unit::NotTaken::GoesOnInItsTree::attempt: u32
 field tracker::take_unit::NotTaken::HeldBy::holder: String
 field tracker::take_unit::NotTaken::HeldBy::until: Option<jiff::Timestamp>
 field tracker::take_unit::NotTaken::LeftRunning::attempt: u32
@@ -3154,6 +3163,7 @@ fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, tracker::error::Error>
 fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::any_waiting_to_finish(&self, &tracker::runs::Run, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::begin_to_file_a_wish(&mut self, &str, &str, jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::bringing(self, Option<tracker::brought::Brought>) -> Self, in impl Tracker<'_>
 fn Tracker::broken_bases_waiting(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<String>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::candidates(&self, UnitId) -> Result<Vec<tracker::types::Candidate>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::candidates_passed_over_for_level(&self, &tracker::lander_takes::LanderTakes, Option<&str>) -> Result<Vec<tracker::held_by_level::PassedOverForLevel>, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -3190,6 +3200,7 @@ fn Tracker::find(&self, &str, Option<tracker::find::Place>) -> Result<tracker::f
 fn Tracker::finish(&mut self, UnitId, u32, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::finish_with(&mut self, UnitId, u32, &str, Option<EndValue>, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::flaky_tests(&self) -> Result<Vec<FlakyTest>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::forget_brought(&mut self, UnitId, u32) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::hand_off(&mut self, UnitId, u32, &tracker::types::HandOff, jiff::Timestamp) -> Result<(Unit, CandidateId), tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::has_a_unit_its_level_lets_start(&self, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::held(&self) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -4157,6 +4168,7 @@ impl Clone for store::Transition
 impl Clone for store::Unlogged
 impl Clone for tracker::acting::Acting
 impl Clone for tracker::branch_turns::TurnId
+impl Clone for tracker::brought::Brought
 impl Clone for tracker::check_by_eye::AnsweredByEye
 impl Clone for tracker::check_by_eye::AskedByEye
 impl Clone for tracker::checks::OnTree
@@ -4787,6 +4799,7 @@ impl Eq for store::Moved
 impl Eq for store::Unlogged
 impl Eq for tracker::acting::Acting
 impl Eq for tracker::branch_turns::TurnId
+impl Eq for tracker::brought::Brought
 impl Eq for tracker::check_by_eye::AnsweredByEye
 impl Eq for tracker::check_by_eye::AskedByEye
 impl Eq for tracker::checks::OnTree
@@ -5331,6 +5344,7 @@ impl PartialEq for store::Transition
 impl PartialEq for store::Unlogged
 impl PartialEq for tracker::acting::Acting
 impl PartialEq for tracker::branch_turns::TurnId
+impl PartialEq for tracker::brought::Brought
 impl PartialEq for tracker::check_by_eye::AnsweredByEye
 impl PartialEq for tracker::check_by_eye::AskedByEye
 impl PartialEq for tracker::checks::OnTree
@@ -6230,6 +6244,7 @@ impl std::fmt::Debug for store::Unlogged
 impl std::fmt::Debug for store::error::Error
 impl std::fmt::Debug for tracker::acting::Acting
 impl std::fmt::Debug for tracker::branch_turns::TurnId
+impl std::fmt::Debug for tracker::brought::Brought
 impl std::fmt::Debug for tracker::check_by_eye::AnsweredByEye
 impl std::fmt::Debug for tracker::check_by_eye::AskedByEye
 impl std::fmt::Debug for tracker::checks::OnTree
@@ -6850,6 +6865,7 @@ struct store::Store, unnamed
 struct store::Transition, unnamed
 struct tracker::acting::Acting, unnamed
 struct tracker::branch_turns::TurnId, unnamed
+struct tracker::brought::Brought, unnamed
 struct tracker::check_by_eye::AnsweredByEye, unnamed
 struct tracker::check_by_eye::AskedByEye, unnamed
 struct tracker::checks::OnTree<'t>, unnamed
@@ -7410,6 +7426,8 @@ variant lane::error::Error::BadTouchesEverythingPattern {}
 variant lane::error::Error::BegunMeanwhile
 variant lane::error::Error::BlankFinding
 variant lane::error::Error::BringsBack {}
+variant lane::error::Error::BroughtConflicts {}
+variant lane::error::Error::BroughtToNoBranch {}
 variant lane::error::Error::BuildUnread()
 variant lane::error::Error::BuildUsesItself {}
 variant lane::error::Error::Cache()
@@ -7901,6 +7919,7 @@ variant tracker::session_settings::SettingPlace::Kind()
 variant tracker::session_settings::SettingPlace::Run()
 variant tracker::session_settings::SettingPlace::Unit()
 variant tracker::take_unit::NotTaken::ClosingDraft {}
+variant tracker::take_unit::NotTaken::GoesOnInItsTree {}
 variant tracker::take_unit::NotTaken::HeldBy {}
 variant tracker::take_unit::NotTaken::LeftRunning {}
 variant tracker::take_unit::NotTaken::Needs {}

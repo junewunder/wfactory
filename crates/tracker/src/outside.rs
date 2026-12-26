@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::added::{insert_unit, log_added, refuse_unfit};
 use crate::branches::NamedBy;
+use crate::brought::{log_brought, record_brought};
 use crate::fences::{NewFence, record_fence};
 use crate::needs::CLAIMABLE_BY_NAME;
 use crate::parked_issues::{give_what_its_issue_kept, is_parked};
@@ -104,6 +105,7 @@ impl Tracker<'_> {
         let held_by_level = self.held_by_level.clone();
         let works_on = self.works_on.clone();
         let takes_parked_issues = self.takes_parked_issues;
+        let brings = self.brings.clone();
         let mut change = self.begin()?;
         if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
             return Ok(Err(moves));
@@ -198,6 +200,9 @@ impl Tracker<'_> {
         if let Some(fence) = fence {
             record_fence(change.sql(), id, fence, now)?;
         }
+        if let Some(brings) = &brings {
+            record_brought(change.sql(), id, unit.attempt, brings, now)?;
+        }
         change.commit()?;
         if added {
             log_added(id, &candidate.as_new_unit(), Some(&candidate.key));
@@ -213,6 +218,7 @@ impl Tracker<'_> {
             fenced = fence.is_some(),
             "unit.claimed_outside"
         );
+        log_brought(id, unit.attempt, brings.as_ref());
         Ok(Ok(Claim {
             attempt: unit.attempt,
             unit,

@@ -276,6 +276,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "look.moved",
     "look.not_kept",
     "mcp.answer_not_kept",
+    "mcp.brought_ref_kept",
     "mcp.build_passed_over",
     "mcp.call_not_begun",
     "mcp.copies_not_removed",
