@@ -10,6 +10,7 @@ use wf::Checkout;
 use crate::branch::merged_one_meant;
 use crate::done::here::Here;
 use crate::done::{Done, Every, Finishing, asked, found};
+use crate::left::LeftNotes;
 use crate::verb::{Chosen, Said, Verb};
 use crate::verbs::number_property;
 
@@ -35,7 +36,7 @@ pub struct Finish {
 
 impl Verb for Finish {
     const NAME: &'static str = "done";
-    const ABOUT: &'static str = "Finish after a merge: close the issue the pull request names with a word such as closes, remove its work tree and its local and remote branch, and bring the local base up to date. What holds work that was not in the pull request is kept and named";
+    const ABOUT: &'static str = "Finish after a merge: close the issue the pull request names with a word such as closes, file or show as the factory chose what it left for later, remove its work tree and its local and remote branch, and bring the local base up to date. What holds work that was not in the pull request is kept and named";
 
     fn properties() -> Value {
         json!({
@@ -45,18 +46,18 @@ impl Verb for Finish {
         })
     }
 
-    fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, chosen: &Chosen) -> anyhow::Result<Said> {
         let (human, json, failed) = match (self.every, self.number) {
             (true, Some(_)) => bail!("give either number or every, not both"),
             (false, _) if self.yes => {
                 bail!("yes goes with every: without every, one pull request is finished right away")
             }
             (true, None) => {
-                let every = every_merged(checkout, self.yes)?;
+                let every = every_merged(checkout, chosen.left_notes, self.yes)?;
                 (every.human(), serde_json::to_value(&every)?, every.failed())
             }
             (false, number) => {
-                let done = done(checkout, number)?;
+                let done = done(checkout, chosen.left_notes, number)?;
                 (done.human(), serde_json::to_value(&done)?, done.failed())
             }
         };
@@ -81,7 +82,11 @@ fn store_of(checkout: &Checkout<'_>) -> anyhow::Result<Option<Store>> {
         .with_context(|| format!("cannot read the state at {}", database.display()))
 }
 
-pub fn done(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<Done> {
+pub fn done(
+    checkout: &Checkout<'_>,
+    left_notes: LeftNotes,
+    number: Option<u64>,
+) -> anyhow::Result<Done> {
     let number = merged_one_meant(checkout, number)?;
     let gh = checkout.gh.asking_about(crate::NAME, [number]);
     let merged = asked::pull_request(&gh, checkout.root, number)?;
@@ -93,13 +98,17 @@ pub fn done(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<Done
     }
     let store = store_of(checkout)?;
     let mut here = Here::of(checkout, store.as_ref());
-    let mut finishing = Finishing::new(&gh, &mut here, &merged, true);
+    let mut finishing = Finishing::new(&gh, &mut here, &merged, left_notes, true);
     finishing.all_but_the_base();
     finishing.base();
     Ok(finishing.done())
 }
 
-pub fn every_merged(checkout: &Checkout<'_>, yes: bool) -> anyhow::Result<Every> {
+pub fn every_merged(
+    checkout: &Checkout<'_>,
+    left_notes: LeftNotes,
+    yes: bool,
+) -> anyhow::Result<Every> {
     let store = store_of(checkout)?;
     let mut here = Here::of(checkout, store.as_ref());
     let found = found::merged_with_a_branch_here(checkout.gh, &here)?;
@@ -120,7 +129,7 @@ pub fn every_merged(checkout: &Checkout<'_>, yes: bool) -> anyhow::Result<Every>
         if merged.state != "MERGED" {
             continue;
         }
-        let mut finishing = Finishing::new(&gh, &mut here, &merged, yes);
+        let mut finishing = Finishing::new(&gh, &mut here, &merged, left_notes, yes);
         finishing.all_but_the_base();
         if bases.insert(merged.base_ref_name.clone()) {
             finishing.base();

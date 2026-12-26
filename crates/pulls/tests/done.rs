@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use pulls::{Done, Every, Fate, Part, done, every_merged};
+use pulls::{Done, Every, Fate, LeftNotes, Part, done, every_merged};
 use serde_json::{Value, json};
 use wf::{AnswerPart, CheckRecord, Checkout, DefaultBranch, Gh, Starting, Timestamp, ToolFn};
 
@@ -14,7 +14,16 @@ cd 'DIR'
 echo "$*" >> calls
 number=$(printf '%s\n' "$*" | sed -n 's/.*number=\([0-9]*\).*/\1/p' | tail -n 1)
 case "$*" in
-  "issue close "*) echo closed > "closed.$3"; exit 0;;
+  "issue close "*) if [ -f "refuses-close.$3" ]; then echo no >&2; exit 1; fi; echo closed > "closed.$3"; exit 0;;
+  "pr edit "*) for given in "$@"; do body=$given; done; printf %s "$body" > sent; [ ! -f refuses-edits ]; exit;;
+  "api -X POST repos/o/r/issues "*)
+    if [ -f refuses-issues ]; then echo no >&2; exit 1; fi
+    filed=$(($(cat filed 2>/dev/null || echo 20) + 1)); echo $filed > filed
+    printf %s "${6#title=}" > "title.$filed"; printf %s "${8#body=}" > "body.$filed"
+    echo "{\"number\": $filed, \"html_url\": \"https://github.com/o/r/issues/$filed\"}"; exit 0;;
+  *"query IssuesSince("*) asked=IssuesSince; if [ -f filed ] && [ -f IssuesSince.filed ]; then asked=IssuesSince.filed; fi;;
+  *"query OpenIssues("*) asked=OpenIssues;;
+  *"query PullRequestNotes("*) asked=PullRequestNotes;;
   *"query IssueStands("*) if [ -f "closed.$number" ]; then asked=closed; else asked="IssueStands.$number"; fi;;
   *"query PullRequestMerged("*) asked="PullRequestMerged.$number";;
   *"query UsesOfTheHead("*) asked=UsesOfTheHead;;
@@ -201,13 +210,72 @@ impl World {
     }
 
     fn done(&self, number: u64) -> Done {
-        self.from(&self.root(), |checkout| done(checkout, Some(number)))
-            .unwrap()
+        self.from(&self.root(), |checkout| {
+            done(checkout, LeftNotes::Shown, Some(number))
+        })
+        .unwrap()
+    }
+
+    fn files(&self, number: u64) -> Done {
+        self.from(&self.root(), |checkout| {
+            done(checkout, LeftNotes::Filed, Some(number))
+        })
+        .unwrap()
+    }
+
+    fn left(&self, body: &str, changes: &[(&str, Value)]) {
+        let mut one = vec![("body", json!(body))];
+        one.extend(changes.iter().cloned());
+        let head = "0".repeat(40);
+        self.pull_request(7, "gone", &head, &one);
+        let mut merged: Value =
+            serde_json::from_slice(&std::fs::read(self.at("PullRequestMerged.7")).unwrap())
+                .unwrap();
+        merged["data"]["repository"]["viewerPermission"] = json!("WRITE");
+        self.answers("PullRequestMerged.7", merged.clone());
+        self.answers("PullRequestNotes", merged);
+    }
+
+    fn issues(&self, asked: &str, issues: &[Value]) {
+        self.answers(
+            asked,
+            of_repository(json!({"issues": {
+                "totalCount": issues.len(), "nodes": issues,
+                "pageInfo": {"hasNextPage": false, "endCursor": null},
+            }})),
+        );
+    }
+
+    fn issues_cut(&self, asked: &str) {
+        self.answers(
+            asked,
+            of_repository(json!({"issues": {
+                "totalCount": 2400, "nodes": [],
+                "pageInfo": {"hasNextPage": true, "endCursor": "more"},
+            }})),
+        );
+    }
+
+    fn filed(&self, number: u64) -> Value {
+        let said =
+            |what: &str| std::fs::read_to_string(self.at(&format!("{what}.{number}"))).unwrap();
+        listed_issue(number, &said("title"), &said("body"))
+    }
+
+    fn last_filed(&self) -> Option<String> {
+        let last = std::fs::read_to_string(self.at("filed")).ok()?;
+        Some(last.trim().to_owned())
+    }
+
+    fn sent(&self) -> String {
+        std::fs::read_to_string(self.at("sent")).unwrap()
     }
 
     fn every(&self, yes: bool) -> Every {
-        self.from(&self.root(), |checkout| every_merged(checkout, yes))
-            .unwrap()
+        self.from(&self.root(), |checkout| {
+            every_merged(checkout, LeftNotes::Shown, yes)
+        })
+        .unwrap()
     }
 
     fn has(&self, branch: &str) -> bool {
@@ -227,6 +295,19 @@ impl World {
             .collect()
     }
 }
+
+fn listed_issue(number: u64, title: &str, body: &str) -> Value {
+    json!({
+        "number": number, "url": format!("https://github.com/o/r/issues/{number}"),
+        "title": title, "body": body, "state": "OPEN", "viewerDidAuthor": true,
+    })
+}
+
+fn mark(name: &str) -> String {
+    format!("<!-- wf:left-by #7 {name} -->")
+}
+
+const TWO_NOTES: &str = "It is on.\n\n<!-- wf:left -->\n\n## Left for later\n\n- Retry the upload <!-- wf:note aaa -->\n  - Why: It needs a clock\n  - Where: `src/send.rs:40`\n- Name the lamp <!-- wf:note bbb -->\n  - Why: It has none\n  - Where: `src/lamp.rs`\n\n<!-- /wf:left -->";
 
 fn has(repository: &Path, branch: &str) -> bool {
     let name = format!("refs/heads/{branch}");
@@ -362,7 +443,9 @@ fn the_tree_this_is_asked_from_stays_and_the_command_for_later_removes_it() {
             "nodes": [{"number": 7, "headRepository": {"nameWithOwner": "o/r"}}],
         }}}}),
     );
-    let done = world.from(&tree, |checkout| done(checkout, None)).unwrap();
+    let done = world
+        .from(&tree, |checkout| done(checkout, LeftNotes::Shown, None))
+        .unwrap();
     assert_eq!(done.number, 7);
     let later = kept(&done, Part::WorkTree).later.clone().unwrap();
     assert!(tree.exists() && world.has("fix-lamp"));
@@ -378,7 +461,7 @@ fn what_the_tree_this_is_asked_from_holds_is_named_and_no_command_removes_it() {
     let (tree, _) = world.merged(7, "fix-lamp", &[]);
     let says = |held: &str| {
         let done = world
-            .from(&tree, |checkout| done(checkout, Some(7)))
+            .from(&tree, |checkout| done(checkout, LeftNotes::Shown, Some(7)))
             .unwrap();
         let line = kept(&done, Part::WorkTree);
         assert!(line.what.contains("asked from inside it"), "{}", line.what);
@@ -636,7 +719,9 @@ fn a_pull_request_that_is_not_merged_is_refused_and_nothing_is_touched() {
     let world = World::new();
     let (tree, head) = world.pushed("fix-lamp");
     world.pull_request(7, "fix-lamp", &head, &[("state", json!("OPEN"))]);
-    let refused = world.from(&world.root(), |checkout| done(checkout, Some(7)));
+    let refused = world.from(&world.root(), |checkout| {
+        done(checkout, LeftNotes::Shown, Some(7))
+    });
     assert!(refused.unwrap_err().to_string().contains("not merged"));
     assert!(tree.exists() && world.hub_has("fix-lamp"));
 }
@@ -706,4 +791,316 @@ fn the_tool_says_what_failed_as_an_error_and_yes_needs_every() {
         panic!("done gives its own words alone: {answer:?}");
     };
     assert!(said.contains("deleted branch fix-lamp on origin"), "{said}");
+}
+
+#[test]
+fn each_note_is_filed_once_by_whichever_mark_a_later_session_finds() {
+    let world = World::new();
+    world.left(TWO_NOTES, &[]);
+    world.issues("IssuesSince", &[]);
+    world.issues("OpenIssues", &[]);
+    let done = world.files(7);
+    assert_eq!(
+        fates(&done),
+        [(Part::Note, Fate::Did), (Part::Note, Fate::Did)],
+        "{}",
+        done.human()
+    );
+    let first = world.filed(21);
+    assert_eq!(first["title"], "Retry the upload");
+    let body = first["body"].as_str().unwrap();
+    for said in [
+        "It needs a clock",
+        "`src/send.rs:40`",
+        "https://github.com/o/r/pull/7",
+    ] {
+        assert!(body.contains(said), "{said}: {body}");
+    }
+    let calls = std::fs::read_to_string(world.at("calls")).unwrap();
+    assert!(!calls.contains("label"), "{calls}");
+    let settled = world.sent();
+    assert!(settled.starts_with("It is on."), "{settled}");
+    assert!(
+        settled.contains("- Issue: #21") && settled.contains("- Issue: #22"),
+        "{settled}"
+    );
+
+    world.issues("IssuesSince", &[world.filed(22), first]);
+    let without_the_description = world.files(7);
+    assert_eq!(
+        fates(&without_the_description),
+        [(Part::Note, Fate::Kept), (Part::Note, Fate::Kept)]
+    );
+    assert_eq!(world.sent(), settled);
+
+    world.left(&settled, &[]);
+    world.issues("IssuesSince", &[]);
+    assert_eq!(world.files(7).lines, []);
+    assert_eq!(world.last_filed().as_deref(), Some("22"));
+}
+
+#[test]
+fn an_edit_that_fails_or_an_issue_github_refuses_is_said_and_the_next_call_goes_on() {
+    let world = World::new();
+    world.left(TWO_NOTES, &[]);
+    world.issues("IssuesSince", &[]);
+    world.issues("OpenIssues", &[]);
+    std::fs::write(world.at("refuses-issues"), "").unwrap();
+    let failed = world.files(7);
+    assert!(failed.failed() && world.last_filed().is_none());
+    std::fs::remove_file(world.at("refuses-issues")).unwrap();
+    std::fs::write(world.at("refuses-edits"), "").unwrap();
+    let failed = world.files(7);
+    assert!(failed.failed(), "{}", failed.human());
+    std::fs::remove_file(world.at("refuses-edits")).unwrap();
+    world.issues("IssuesSince", &[world.filed(21), world.filed(22)]);
+    let done = world.files(7);
+    assert!(!done.failed(), "{}", done.human());
+    assert_eq!(world.last_filed().as_deref(), Some("22"));
+    assert!(world.sent().contains("- Issue: #22"));
+}
+
+#[test]
+fn of_two_sessions_that_file_a_note_at_once_the_later_closes_its_own_issue() {
+    let world = World::new();
+    world.left(TWO_NOTES, &[]);
+    world.issues("IssuesSince", &[]);
+    world.issues("OpenIssues", &[]);
+    world.issues(
+        "IssuesSince.filed",
+        &[
+            listed_issue(22, "Name the lamp", &mark("bbb")),
+            listed_issue(21, "Retry the upload", &mark("aaa")),
+            listed_issue(19, "Retry the upload", &mark("aaa")),
+        ],
+    );
+    let done = world.files(7);
+    let closed = world.closes();
+    assert_eq!(closed.len(), 1, "{}", done.human());
+    assert!(closed[0].starts_with("issue close 21 "), "{closed:?}");
+    let sent = world.sent();
+    assert!(
+        sent.contains("- Issue: #19") && !sent.contains("#21"),
+        "{sent}"
+    );
+}
+
+#[test]
+fn a_double_that_could_not_be_closed_is_named_and_the_next_call_closes_it() {
+    let world = World::new();
+    world.left(TWO_NOTES, &[]);
+    world.issues("IssuesSince", &[]);
+    world.issues("OpenIssues", &[]);
+    let of_both = [
+        listed_issue(22, "Name the lamp", &mark("bbb")),
+        listed_issue(21, "Retry the upload", &mark("aaa")),
+        listed_issue(19, "Retry the upload", &mark("aaa")),
+        listed_issue(18, "Name the lamp", &mark("bbb")),
+    ];
+    world.issues("IssuesSince.filed", &of_both);
+    std::fs::write(world.at("refuses-close.21"), "").unwrap();
+    let failed = world.files(7);
+    assert!(failed.failed());
+    let human = failed.human();
+    assert!(
+        human.contains("later: gh issue close 21 --repo o/r") && human.contains("closed issue #22"),
+        "{human}"
+    );
+    let settled = world.sent();
+    assert!(
+        settled.contains("- Issue: #19") && settled.contains("- Issue: #18"),
+        "{settled}"
+    );
+
+    std::fs::remove_file(world.at("refuses-close.21")).unwrap();
+    world.left(&settled, &[]);
+    let mut left_open = of_both;
+    left_open[0]["state"] = json!("CLOSED");
+    world.issues("IssuesSince.filed", &left_open);
+    let healed = world.files(7);
+    assert_eq!(
+        fates(&healed),
+        [(Part::Note, Fate::Did)],
+        "{}",
+        healed.human()
+    );
+    assert!(
+        world
+            .closes()
+            .last()
+            .unwrap()
+            .starts_with("issue close 21 ")
+    );
+    left_open[1]["state"] = json!("CLOSED");
+    world.issues("IssuesSince.filed", &left_open);
+    assert_eq!(world.files(7).lines, []);
+    assert_eq!(world.last_filed().as_deref(), Some("22"));
+}
+
+#[test]
+fn a_second_listing_that_fails_leaves_what_the_next_call_settles_to_one_open_issue() {
+    for the_other_wrote in [None, Some("#19"), Some("#21")] {
+        let world = World::new();
+        world.left(TWO_NOTES, &[]);
+        world.issues("IssuesSince", &[]);
+        world.issues("OpenIssues", &[]);
+        std::fs::write(world.at("IssuesSince.filed"), "not an answer").unwrap();
+        let failed = world.files(7);
+        assert!(failed.failed() && failed.human().contains("make the same call again"));
+        assert!(world.closes().is_empty() && !world.at("sent").exists());
+
+        if let Some(issue) = the_other_wrote {
+            let place = "  - Where: `src/send.rs:40`";
+            let written = TWO_NOTES.replace(place, &format!("{place}\n  - Issue: {issue}"));
+            world.left(&written, &[]);
+        }
+        world.issues(
+            "IssuesSince.filed",
+            &[
+                world.filed(22),
+                world.filed(21),
+                listed_issue(19, "Retry the upload", &mark("aaa")),
+            ],
+        );
+        let healed = world.files(7);
+        assert!(!healed.failed(), "{}", healed.human());
+        let closed = world.closes();
+        assert_eq!(closed.len(), 1, "{closed:?}");
+        assert!(closed[0].starts_with("issue close 21 "), "{closed:?}");
+        let sent = world.sent();
+        assert!(
+            sent.contains("- Issue: #19") && sent.contains("- Issue: #22") && !sent.contains("#21"),
+            "{sent}"
+        );
+        assert_eq!(world.last_filed().as_deref(), Some("22"));
+    }
+}
+
+#[test]
+fn an_issue_closed_by_hand_in_favour_of_its_double_leaves_the_double_open() {
+    let world = World::new();
+    world.left(TWO_NOTES, &[]);
+    let mut closed = listed_issue(19, "Retry the upload", &mark("aaa"));
+    closed["state"] = json!("CLOSED");
+    let open = listed_issue(21, "Retry the upload", &mark("aaa"));
+    let lamp = listed_issue(22, "Name the lamp", &mark("bbb"));
+    world.issues("IssuesSince", &[lamp, open, closed]);
+    let done = world.files(7);
+    assert!(world.closes().is_empty(), "{}", done.human());
+    assert!(world.sent().contains("- Issue: #21"));
+}
+
+#[test]
+fn a_list_of_issues_that_was_cut_is_said_and_files_nothing_that_may_be_filed_already() {
+    let world = World::new();
+    world.left(TWO_NOTES, &[]);
+    world.issues("IssuesSince", &[]);
+    world.issues_cut("OpenIssues");
+    let done = world.files(7);
+    let what = &kept(&done, Part::Note).what;
+    assert!(
+        what.contains("only the newest were compared") && what.contains("of 2400 were read"),
+        "{what}"
+    );
+    assert_eq!(world.last_filed().as_deref(), Some("22"));
+
+    world.issues_cut("IssuesSince");
+    let failed = world.files(7);
+    assert!(failed.failed());
+    assert!(failed.human().contains("2 notes were not filed"));
+    assert_eq!(world.last_filed().as_deref(), Some("22"));
+    world.left(&world.sent(), &[]);
+    let settled = world.files(7);
+    assert!(!settled.failed(), "{}", settled.human());
+    assert!(
+        kept(&settled, Part::Note)
+            .what
+            .contains("may stand open unseen")
+    );
+}
+
+#[test]
+fn every_lists_the_double_it_would_close_and_the_note_it_would_file() {
+    let world = World::new();
+    world.merged(7, "fix-lamp", &[]);
+    let mut merged: Value =
+        serde_json::from_slice(&std::fs::read(world.at("PullRequestMerged.7")).unwrap()).unwrap();
+    merged["data"]["repository"]["viewerPermission"] = json!("WRITE");
+    merged["data"]["repository"]["pullRequest"]["body"] = json!(TWO_NOTES);
+    let head = merged["data"]["repository"]["pullRequest"]["headRefOid"].clone();
+    world.answers("PullRequestMerged.7", merged);
+    world.answers(
+        "MergedOfBranches",
+        of_repository(json!({"b0": {"nodes": [
+            {"number": 7, "headRefOid": head, "headRepository": {"nameWithOwner": "o/r"}},
+        ]}, "b1": {"nodes": []}})),
+    );
+    let twice = [21, 19].map(|number| listed_issue(number, "Retry the upload", &mark("aaa")));
+    world.issues("IssuesSince", &twice);
+    let listed = world
+        .from(&world.root(), |checkout| {
+            every_merged(checkout, LeftNotes::Filed, false)
+        })
+        .unwrap()
+        .human();
+    assert!(
+        listed.contains("would: close issue #21")
+            && listed.contains("would: file the note \"Name the lamp\""),
+        "{listed}"
+    );
+    assert!(world.closes().is_empty() && world.last_filed().is_none());
+}
+
+#[test]
+fn an_open_issue_with_a_close_title_is_named_and_none_is_filed_for_that_note() {
+    let world = World::new();
+    world.left(TWO_NOTES, &[]);
+    world.issues("IssuesSince", &[]);
+    world.issues("OpenIssues", &[listed_issue(5, "Retry uploads", "")]);
+    let done = world.files(7);
+    let line = kept(&done, Part::Note);
+    assert!(
+        line.what.contains("Retry the upload")
+            && line.what.contains("https://github.com/o/r/issues/5"),
+        "{}",
+        line.what
+    );
+    assert_eq!(world.last_filed().as_deref(), Some("21"));
+    assert_eq!(world.filed(21)["title"], "Name the lamp");
+    assert!(world.sent().contains("- Issue: #5"));
+}
+
+#[test]
+fn nothing_is_filed_by_default_or_where_the_account_may_not_push_or_from_anothers_words() {
+    let world = World::new();
+    world.left(TWO_NOTES, &[]);
+    let shown = world.done(7);
+    assert!(
+        shown
+            .human()
+            .contains("Retry the upload (src/send.rs:40): It needs a clock"),
+        "{}",
+        shown.human()
+    );
+    let mut merged: Value =
+        serde_json::from_slice(&std::fs::read(world.at("PullRequestMerged.7")).unwrap()).unwrap();
+    merged["data"]["repository"]["viewerPermission"] = json!("READ");
+    world.answers("PullRequestMerged.7", merged);
+    let of_a_contributor = world.files(7);
+    let what = &kept(&of_a_contributor, Part::Note).what;
+    assert!(what.contains("may not push to o/r"), "{what}");
+
+    world.left(TWO_NOTES, &[("viewerDidAuthor", json!(false))]);
+    let of_another = world.files(7).human();
+    assert!(
+        of_another.contains("another account opened #7")
+            && !of_another.contains("Retry the upload"),
+        "{of_another}"
+    );
+    world.left(TWO_NOTES, &[("state", json!("CLOSED"))]);
+    let refused = world.from(&world.root(), |checkout| {
+        done(checkout, LeftNotes::Filed, Some(7))
+    });
+    assert!(refused.unwrap_err().to_string().contains("not merged"));
+    assert!(world.last_filed().is_none() && !world.at("sent").exists());
 }

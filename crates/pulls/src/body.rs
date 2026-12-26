@@ -8,6 +8,8 @@ use crate::headings::{Heading, headings, is_named, without_comments};
 
 pub const CHECKED_STARTS: &str = "<!-- wf:checked -->";
 pub const CHECKED_ENDS: &str = "<!-- /wf:checked -->";
+pub const LEFT_STARTS: &str = "<!-- wf:left -->";
+pub const LEFT_ENDS: &str = "<!-- /wf:left -->";
 const STARTS_END: &str = " -->";
 const TEXT: Marks = Marks {
     starts: "<!-- wf:text ",
@@ -58,7 +60,7 @@ pub fn holds_a_mark(text: &str) -> bool {
     MARKS.iter().any(|mark| text.contains(mark))
 }
 
-fn digest(text: &str) -> String {
+pub fn digest(text: &str) -> String {
     let hash = Sha256::digest(text.trim().as_bytes());
     let mut digest = hash.iter().fold(String::new(), |mut digest, byte| {
         let _ = write!(digest, "{byte:02x}");
@@ -106,22 +108,49 @@ impl Marks {
     }
 }
 
-fn checked_part(body: &str) -> anyhow::Result<Option<Range<usize>>> {
+fn part_between(body: &str, starts: &str, ends: &str) -> anyhow::Result<Option<Range<usize>>> {
     let count = |mark: &str| body.matches(mark).count();
-    match (count(CHECKED_STARTS), count(CHECKED_ENDS)) {
+    match (count(starts), count(ends)) {
         (0, 0) => return Ok(None),
         (1, 1) => {}
         _ => bail!(
-            "the description has {CHECKED_STARTS} or {CHECKED_ENDS} without the other, or more than once, so where wf's part ends cannot be told: take these markers and what stands between them out of it, then call open again"
+            "the description has {starts} or {ends} without the other, or more than once, so where wf's part ends cannot be told: take these markers and what stands between them out of it, then make the same call again"
         ),
     }
-    let ends = body.find(CHECKED_ENDS).map(|at| at + CHECKED_ENDS.len());
-    match (body.find(CHECKED_STARTS), ends) {
+    let end = body.find(ends).map(|at| at + ends.len());
+    match (body.find(starts), end) {
         (Some(start), Some(end)) if start < end => Ok(Some(start..end)),
         _ => bail!(
-            "the description has {CHECKED_ENDS} before {CHECKED_STARTS}: take both markers out of it, then call open again"
+            "the description has {ends} before {starts}: take both markers out of it, then make the same call again"
         ),
     }
+}
+
+fn checked_part(body: &str) -> anyhow::Result<Option<Range<usize>>> {
+    part_between(body, CHECKED_STARTS, CHECKED_ENDS)
+}
+
+pub fn left_part(body: &str) -> anyhow::Result<Option<Range<usize>>> {
+    part_between(body, LEFT_STARTS, LEFT_ENDS)
+}
+
+fn parts_of_wf(body: &str) -> anyhow::Result<Vec<Range<usize>>> {
+    let parts = [checked_part(body)?, left_part(body)?];
+    Ok(parts.into_iter().flatten().collect())
+}
+
+fn end_of_the_texts(body: &str, parts: &[Range<usize>]) -> usize {
+    parts
+        .iter()
+        .map(|part| part.start)
+        .min()
+        .unwrap_or(body.len())
+}
+
+pub fn put_before_the_checked_part(body: &mut String, block: &str) -> anyhow::Result<()> {
+    let end = checked_part(body)?.map_or(body.len(), |part| part.start);
+    put(body, end, block);
+    Ok(())
 }
 
 pub fn outside_the_checked_part(body: &str) -> String {
@@ -178,7 +207,7 @@ pub fn with_the_checks_renewed(existing: &str, checked: &str) -> anyhow::Result<
     Ok(Some(body))
 }
 
-fn put(body: &mut String, at: usize, block: &str) {
+pub fn put(body: &mut String, at: usize, block: &str) {
     let (before, after) = (body[..at].trim_end(), body[at..].trim_start());
     let joined: Vec<&str> = [before, block, after]
         .into_iter()
@@ -187,14 +216,10 @@ fn put(body: &mut String, at: usize, block: &str) {
     *body = joined.join("\n\n");
 }
 
-fn headings_of_the_page(
-    body: &str,
-    texts: &[TextOfWf],
-    checked: Option<&Range<usize>>,
-) -> Vec<Heading> {
+fn headings_of_the_page(body: &str, texts: &[TextOfWf], parts: &[Range<usize>]) -> Vec<Heading> {
     let of_wf = |at: usize| {
         texts.iter().any(|text| text.whole.contains(&at))
-            || checked.is_some_and(|part| part.contains(&at))
+            || parts.iter().any(|part| part.contains(&at))
     };
     let mut found = headings(body);
     found.retain(|heading| !of_wf(heading.at.start));
@@ -224,8 +249,8 @@ impl Merged {
     fn set(&mut self, part: &Part, earlier: usize) -> anyhow::Result<()> {
         let body = &mut self.body;
         let texts = TEXT.found_in(body);
-        let checked = checked_part(body)?;
-        let page = headings_of_the_page(body, &texts, checked.as_ref());
+        let of_wf = parts_of_wf(body)?;
+        let page = headings_of_the_page(body, &texts, &of_wf);
         let found = page
             .iter()
             .enumerate()
@@ -236,7 +261,7 @@ impl Merged {
                 Some(text) => format!("{}\n\n{}", part.line, TEXT.around(text)),
                 None => part.line.clone(),
             };
-            let end = checked.map_or(body.len(), |part| part.start);
+            let end = end_of_the_texts(body, &of_wf);
             put(body, end, &block);
             return Ok(());
         };
@@ -245,9 +270,11 @@ impl Merged {
         };
         let starts = heading.at.end;
         let after = &page[at + 1..];
-        let of_wf = checked
+        let of_wf = of_wf
+            .iter()
             .map(|part| part.start)
-            .filter(|start| *start >= starts);
+            .filter(|start| *start >= starts)
+            .min();
         let ends_before = |next: Option<&Heading>| {
             let next = next.map(|next| next.at.start);
             next.into_iter().chain(of_wf).min().unwrap_or(body.len())
@@ -300,7 +327,7 @@ impl Merged {
         if is_closed_in(&self.body) {
             return Ok(());
         }
-        let end = checked_part(&self.body)?.map_or(self.body.len(), |part| part.start);
+        let end = end_of_the_texts(&self.body, &parts_of_wf(&self.body)?);
         put(&mut self.body, at.unwrap_or(end), &CLOSING.around(line));
         Ok(())
     }
@@ -316,7 +343,7 @@ pub fn merged(
         body: existing.replace("\r\n", "\n").trim().to_owned(),
         left_as_they_were: Vec::new(),
     };
-    checked_part(&merged.body)?;
+    parts_of_wf(&merged.body)?;
     for (at, part) in parts.iter().enumerate() {
         let earlier = parts[..at]
             .iter()

@@ -9,7 +9,7 @@ use test_services::command_in_world;
 
 const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
 const MERGES_ENV: &str = "TOOL_FACTORY_MERGES";
-const LISTED: &str = "  pr                Start the work on an issue, pick up an older pull request, open a pull request of this repository, bring the base into the branch of one, settle the remarks on one, tidy up after its merge, or ask about one or the issue behind it";
+const LISTED: &str = "  pr                Start the work on an issue, pick up an older pull request, open a pull request of this repository, bring the base into the branch of one, settle the remarks on one, note what one leaves for later, tidy up after its merge, or ask about one or the issue behind it";
 
 const ISSUE_URL: &str = "https://github.com/o/r/issues/42";
 
@@ -160,8 +160,8 @@ fn one_call_adds_one_command_and_one_tool_and_without_it_nothing_else_differs() 
     assert_eq!(
         pr["inputSchema"]["properties"]["verb"]["enum"],
         json!([
-            "show", "rules", "issue", "start", "resume", "change", "behind", "open", "base",
-            "remarks", "answer", "merge", "done"
+            "show", "rules", "issue", "start", "resume", "change", "behind", "open", "later",
+            "base", "remarks", "answer", "merge", "done"
         ])
     );
     assert_eq!(tools, world.tools(false));
@@ -317,6 +317,26 @@ fn one_call_lets_sessions_merge_and_never_one_that_works_a_unit() {
     );
     let refused = asked(Some("4"));
     assert!(refused.contains("leave the merge to wf"), "{refused}");
+}
+
+#[test]
+fn a_session_that_works_a_unit_is_told_to_report_what_it_leaves_for_later() {
+    let world = World::new();
+    let asked = |unit: Option<&str>, args: &[&str]| {
+        let mut command = world.command(&["pr", "later", "7"], true);
+        command
+            .args(args)
+            .envs(unit.map(|unit| (lane::WF_UNIT, unit)));
+        let ran = command.output().unwrap();
+        assert!(!ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stderr).unwrap()
+    };
+    assert!(asked(Some("4"), &[]).contains("in the report you submit"));
+    let refused = asked(None, &["--title", "Retry the upload"]);
+    assert!(
+        refused.contains("--reason") && refused.contains("--place"),
+        "{refused}"
+    );
 }
 
 #[derive(Debug, Clone, Copy)]

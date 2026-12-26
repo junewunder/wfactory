@@ -337,7 +337,7 @@ fn filled(
     Ok(form)
 }
 
-fn refuse_what_wf_alone_may_write(place: &str, text: &str) -> anyhow::Result<()> {
+pub fn refuse_what_wf_alone_may_write(place: &str, text: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         !holds_a_mark(text),
         "{place} holds a marker of wf's, <!-- wf:…, and only wf writes those: take it out"
@@ -408,7 +408,7 @@ fn checked_block(verified: &VerifiedHere, commit: &str) -> String {
     )
 }
 
-fn closed_by(body: &str, repository: &str) -> Vec<String> {
+pub fn closed_by(body: &str, repository: &str) -> Vec<String> {
     let said = prose(&outside_the_checked_part(body));
     let mut closed: Vec<String> = Vec::new();
     for found in CLOSES.iter().flat_map(|closes| closes.captures_iter(&said)) {

@@ -10,10 +10,12 @@ mod change;
 mod discussion;
 mod done;
 mod headings;
+mod held;
 mod host;
 mod issue;
 mod judged;
 mod last_shown;
+mod left;
 mod machine_paths;
 mod merging;
 mod opened;
@@ -28,7 +30,7 @@ mod waiting;
 pub use crate::background::{IssueBehind, MergedToo};
 pub use crate::base_since::{BaseSince, Landed};
 pub use crate::behind::{Behind, MergeTheBase, Touched};
-pub use crate::body::{CHECKED_ENDS, CHECKED_STARTS};
+pub use crate::body::{CHECKED_ENDS, CHECKED_STARTS, LEFT_ENDS, LEFT_STARTS};
 pub use crate::brought_in::{BaseTold, MergedBy};
 pub use crate::change::moved_on::{Files, MovedOn, OfDescription};
 pub use crate::change::{
@@ -45,6 +47,7 @@ pub use crate::issue::tried::branches::{Branches, LeftBranch};
 pub use crate::issue::tried::pull_requests::{ClosedUnmerged, LastWords, MergedOne, PullRequests};
 pub use crate::issue::tried::units::{Noted, UnitTried};
 pub use crate::judged::{LeftOut, Line, Shown, Turn, Way};
+pub use crate::left::{LeftNotes, Note};
 pub use crate::merging::{MergeOutcome, Merging, Which, merge};
 pub use crate::opened::{Draft, Opened, Section};
 pub use crate::reading::MOST_PAGES;
@@ -54,8 +57,8 @@ pub use crate::rules::release_notes::{AlsoTouched, ReleaseNotes};
 pub use crate::rules::titles::{TitleForm, Titles, WithForm};
 pub use crate::rules::{Known, MergeMethod, Requires, Rules, RulesLine, Share, SignOff};
 pub use crate::verb::{
-    NAME, register, register_merging, register_merging_with, register_with, tool, tool_merging,
-    tool_merging_with, tool_with,
+    Choices, NAME, register, register_merging, register_merging_with, register_with, tool,
+    tool_merging, tool_merging_with, tool_with,
 };
 pub use crate::verbs::answer::{Answered, NotAsked};
 pub use crate::verbs::base::{base_undone, bring_in_base};
@@ -63,6 +66,7 @@ pub use crate::verbs::behind::behind;
 pub use crate::verbs::change::change;
 pub use crate::verbs::done::{done, every_merged};
 pub use crate::verbs::issue::issue;
+pub use crate::verbs::later::{Left, NoteAsk, NoteDid, later};
 pub use crate::verbs::open::opened;
 pub use crate::verbs::remarks::{Comment, MadeIn, OpenRemark, OpenRemarks, remarks};
 pub use crate::verbs::resume::NOT_PICKED_UP_EXIT;

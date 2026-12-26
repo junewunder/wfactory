@@ -3,12 +3,13 @@ use std::path::Path;
 use lane::Gh;
 use serde::Deserialize;
 
+use crate::left::may_push;
 use crate::reading::{Nodes, OfRepository, asked};
 
 const NO_SUCH_ISSUE: &str = "could not resolve to an issue";
 
 const MERGED: &str = "query=query PullRequestMerged($owner:String!,$name:String!,$number:Int!){\
-    repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name} pullRequest(number:$number){\
+    repository(owner:$owner,name:$name){nameWithOwner viewerPermission defaultBranchRef{name} pullRequest(number:$number){\
     number url state mergedAt body viewerDidAuthor headRefName headRefOid baseRefName \
     headRepository{nameWithOwner defaultBranchRef{name}} \
     closingIssuesReferences(first:100){nodes{number state repository{nameWithOwner}}}}}}";
@@ -51,6 +52,7 @@ pub struct Linked {
 #[serde(rename_all = "camelCase")]
 struct Repository {
     name_with_owner: String,
+    viewer_permission: Option<String>,
     default_branch_ref: Option<Branch>,
     pull_request: PullRequest,
 }
@@ -73,6 +75,7 @@ struct PullRequest {
 
 pub struct Merged {
     pub repository: String,
+    pub viewer_may_push: bool,
     default_branch: Option<String>,
     pub number: u64,
     pub url: String,
@@ -119,6 +122,7 @@ pub fn pull_request(gh: &Gh, root: &Path, number: u64) -> anyhow::Result<Merged>
     let repository = answer.repository;
     let one = repository.pull_request;
     Ok(Merged {
+        viewer_may_push: may_push(repository.viewer_permission.as_deref()),
         repository: repository.name_with_owner,
         default_branch: repository.default_branch_ref.map(|branch| branch.name),
         number: one.number,
