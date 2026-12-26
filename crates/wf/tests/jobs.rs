@@ -1001,49 +1001,155 @@ fn poll_is_refused_without_wait_past_a_minute_and_under_a_tenth_of_a_second() {
 }
 
 #[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "reads from /proc which signals a process ignores"
-)]
 fn a_start_that_waits_under_nohup_outlives_a_hangup_and_is_still_ended_by_a_sigterm() {
     let factory = Factory::new();
-    let mut waiting = command_in_world("nohup", factory.state_dir())
-        .arg(env!("CARGO_BIN_EXE_wf-without-guides"))
-        .args(["job", "start", "--wait", "5m", "--poll", "200ms"])
-        .args(TOO_MUCH)
-        .args(["--", "sleep", "30"])
-        .env("WF_STATE_DIR", factory.state_dir())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let listed = || {
-        json(&factory.run(&["--json", "job", "room"]))["waiting"]
-            .as_array()
-            .unwrap()
-            .len()
-    };
-    until("the wait to be listed", || (listed() == 1).then_some(()));
-    let signal = |name: &str, to: u32| {
-        let sent = Command::new("kill")
-            .args([name, &to.to_string()])
-            .status()
-            .unwrap();
-        assert!(sent.success());
-    };
-    signal("-HUP", waiting.id());
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert_eq!(waiting.try_wait().unwrap(), None, "a hangup ended it");
-    assert_eq!(listed(), 1);
+    let mut waiting = waiting_for_memory(&factory, true);
+    waiting.signal("HUP");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(waiting.child.try_wait().unwrap(), None, "a hangup ended it");
+    assert_eq!(waiting_count(&factory), 1);
     assert!(logged(&factory, "job.left_without_room").is_empty());
-    signal("-TERM", waiting.id());
-    let ended = waiting.wait().unwrap();
-    assert_eq!(ended.code(), Some(128 + 15), "{ended:?}");
-    assert_eq!(listed(), 0);
+    waiting.signal("TERM");
+    assert_eq!(waiting.ends().0, Some(128 + 15));
+    assert_eq!(waiting_count(&factory), 0);
     let left = logged(&factory, "job.left_without_room");
     assert_eq!(left.len(), 1, "{left:?}");
     assert_eq!(left[0]["why"], "interrupted by signal 15");
+}
+
+fn start_counting_shells(factory: &Factory, nohup: bool) -> Command {
+    let dir = factory.state_dir();
+    os::write_program(
+        dir.join("sh"),
+        "#!/bin/sh\necho called >> \"$0.calls\"\nexec /bin/sh \"$@\"\n",
+    )
+    .unwrap();
+    let wf = env!("CARGO_BIN_EXE_wf-without-guides");
+    let mut command = command_in_world(if nohup { "nohup" } else { wf }, dir);
+    if nohup {
+        command.arg(wf);
+    }
+    let path = std::env::var("PATH").unwrap();
+    command
+        .args(START)
+        .env("PATH", format!("{}:{path}", dir.display()))
+        .env("WF_STATE_DIR", dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped());
+    command
+}
+
+fn waiting_count(factory: &Factory) -> usize {
+    json(&factory.run(&["--json", "job", "room"]))["waiting"]
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+fn waiting_for_memory(factory: &Factory, nohup: bool) -> Shell {
+    let dir = factory.state_dir();
+    std::fs::write(
+        dir.join(os::MEMINFO_IN_ITS_FOLDER),
+        "MemTotal: 1073741824 kB\nMemAvailable: 0 kB\n",
+    )
+    .unwrap();
+    let waiting = Shell::typing(start_counting_shells(factory, nohup).args([
+        "--wait",
+        "30s",
+        "--poll",
+        "200ms",
+        "--memory-needed",
+        "1G",
+        "--",
+        "true",
+    ]));
+    until("job start to wait for memory", || {
+        (waiting_count(factory) == 1).then_some(())
+    });
+    waiting
+}
+
+fn waiting_without_proc(factory: &Factory, nohup: bool) -> Shell {
+    let dir = factory.state_dir();
+    std::fs::create_dir(dir.join("proc")).unwrap();
+    let waiting = waiting_for_memory(factory, nohup);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("sh.calls")).unwrap(),
+        "called\n"
+    );
+    waiting
+}
+
+#[test]
+fn without_proc_a_wait_under_nohup_survives_a_hangup_and_starts_when_room_returns() {
+    let factory = Factory::new();
+    let waiting = waiting_without_proc(&factory, true);
+    waiting.signal("HUP");
+    let dir = factory.state_dir();
+    std::fs::write(
+        dir.join("more-memory"),
+        "MemTotal: 1073741824 kB\nMemAvailable: 1073741824 kB\n",
+    )
+    .unwrap();
+    std::fs::rename(dir.join("more-memory"), dir.join(os::MEMINFO_IN_ITS_FOLDER)).unwrap();
+    let (code, said) = waiting.ends();
+    assert_eq!(
+        code,
+        Some(0),
+        "keep waiting under nohup after SIGHUP: {said}"
+    );
+    let started: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(factory.wait(&started["id"].to_string()).0, Some(0));
+    assert_eq!(logged(&factory, "job.found_room").len(), 1);
+    assert!(logged(&factory, "job.left_without_room").is_empty());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("sh.calls")).unwrap(),
+        "called\n"
+    );
+}
+
+#[test]
+fn without_proc_a_hangup_ends_an_ordinary_wait_and_sigterm_ends_either_wait() {
+    for (nohup, signal, number) in [(false, "HUP", 1), (false, "TERM", 15), (true, "TERM", 15)] {
+        let factory = Factory::new();
+        let waiting = waiting_without_proc(&factory, nohup);
+        waiting.signal(signal);
+        assert_eq!(
+            waiting.ends(),
+            (Some(128 + number), String::new()),
+            "watch {signal} with nohup={nohup}"
+        );
+        let left = logged(&factory, "job.left_without_room");
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0]["why"], format!("interrupted by signal {number}"));
+        assert_eq!(
+            json(&factory.run(&["--json", "job", "list"])),
+            serde_json::json!([])
+        );
+    }
+}
+
+#[test]
+fn only_a_wait_without_process_status_asks_a_shell() {
+    let factory = Factory::new();
+    let dir = factory.state_dir();
+    std::fs::create_dir_all(dir.join("proc/self")).unwrap();
+    let mut start = start_counting_shells(&factory, false);
+    let refused = start.args(TOO_MUCH).args(["--", "true"]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(
+        !dir.join("sh.calls").exists(),
+        "skip the shell without --wait"
+    );
+
+    std::fs::write(dir.join("proc/self/status"), "SigIgn:\t0000000000000000\n").unwrap();
+    let waiting = waiting_for_memory(&factory, false);
+    waiting.signal("TERM");
+    assert_eq!(waiting.ends().0, Some(143));
+    assert!(
+        !dir.join("sh.calls").exists(),
+        "read SigIgn without a shell"
+    );
 }
 
 fn check_script(dir: &Path, says: &str) {
