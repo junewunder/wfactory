@@ -202,6 +202,7 @@ const LIST_SOURCE_FILES: &[Test] = &[
     THE_LISTS_HERE,
     only(HARNESS, "trial_run::candidate::tests::every_source"),
     only(HARNESS, "guide::"),
+    only(HARNESS, "harness_parts::"),
     only("-p mining --test events", "every_writer_listed"),
 ];
 
