@@ -7,13 +7,15 @@ use serde::Serialize;
 use wf::report::BASH_TOOL;
 use wf::report::shell::git::GitWords;
 use wf::report::shell::{
-    SEARCHES, Scope, Simple, Variables, everything_ran, may_have_given_the_failure,
+    Pipeline, Ran, SEARCHES, Scope, Simple, Variables, everything_ran, may_have_given_the_failure,
+    pipelines,
 };
 
 use crate::calls::{Call, Calls, Session};
 use crate::detectors::{commands_shaped, inline_scripts};
 use crate::everyday::is_everyday_command;
 use crate::opened::CallResult;
+use crate::sample::{are_shown_in, public_call, public_tool};
 use crate::telling::Rules;
 
 const MOST_CHARS: usize = 200;
@@ -313,12 +315,27 @@ fn program_run_by(command: &Simple) -> Option<(String, Vec<String>)> {
     Some(ran.map_or_else(as_written, |ran| (ran.program, ran.args)))
 }
 
-pub(crate) fn commands_that_failed(command: &str) -> Vec<(String, Vec<String>)> {
-    may_have_given_the_failure(command)
-        .iter()
-        .filter(|command| !gives_no_failure(command))
-        .filter_map(program_run_by)
-        .collect()
+pub(crate) fn commands_that_failed(command: &str) -> Vec<Ran> {
+    let mut ran = ran_among(
+        &may_have_given_the_failure(command),
+        &pipelines(command),
+        Scope::default(),
+    );
+    ran.retain(|ran| !GIVE_NO_FAILURE_OF_THEIR_OWN.contains(&ran.program.as_str()));
+    ran
+}
+
+fn ran_among(sought: &[Simple], pipelines: &[Pipeline], mut scope: Scope) -> Vec<Ran> {
+    let mut found = Vec::new();
+    for command in pipelines.iter().flat_map(|pipeline| &pipeline.commands) {
+        scope.enter(command);
+        found.extend(ran_among(sought, &command.substitutions(), scope.inside()));
+        if sought.contains(command) {
+            found.extend(scope.ran(command));
+        }
+        scope.follow(command);
+    }
+    found
 }
 
 fn gives_no_failure(command: &Simple) -> bool {
@@ -367,7 +384,10 @@ pub(crate) fn shapes(_: &Calls, call: &Call) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn worked_next(calls: &Calls, behind: &[&Call]) -> Option<WorkedNext> {
+fn calls_that_worked_next<'a>(
+    calls: &'a Calls,
+    behind: &[&Call],
+) -> BTreeMap<Session, Vec<&'a Call>> {
     let mut failed_at: BTreeMap<Session, BTreeSet<i64>> = BTreeMap::new();
     for call in behind {
         failed_at
@@ -375,12 +395,12 @@ pub(crate) fn worked_next(calls: &Calls, behind: &[&Call]) -> Option<WorkedNext>
             .or_default()
             .insert(call.logged.n);
     }
-    let mut sessions: BTreeMap<String, usize> = BTreeMap::new();
+    let mut worked: BTreeMap<Session, Vec<&Call>> = BTreeMap::new();
     for logged in &calls.sessions {
         let Some(failed) = failed_at.get(&logged.session) else {
             continue;
         };
-        let next: BTreeSet<String> = logged
+        let next = logged
             .calls
             .iter()
             .enumerate()
@@ -390,7 +410,18 @@ pub(crate) fn worked_next(calls: &Calls, behind: &[&Call]) -> Option<WorkedNext>
                     next.agent == failed.agent
                         && next.result.as_ref().is_some_and(|result| !result.failed)
                 })
-            })
+            });
+        worked.entry(logged.session).or_default().extend(next);
+    }
+    worked
+}
+
+pub(crate) fn worked_next(calls: &Calls, behind: &[&Call]) -> Option<WorkedNext> {
+    let failed_in: BTreeSet<Session> = behind.iter().map(|call| call.session).collect();
+    let mut sessions: BTreeMap<String, usize> = BTreeMap::new();
+    for next in calls_that_worked_next(calls, behind).into_values() {
+        let next: BTreeSet<String> = next
+            .into_iter()
             .flat_map(|next| called(calls, next))
             .collect();
         for call in next {
@@ -399,9 +430,38 @@ pub(crate) fn worked_next(calls: &Calls, behind: &[&Call]) -> Option<WorkedNext>
     }
     sessions
         .into_iter()
-        .filter(|(_, sessions)| *sessions > 1 && 2 * sessions > failed_at.len())
+        .filter(|(_, sessions)| *sessions > 1 && 2 * sessions > failed_in.len())
         .max_by_key(|(call, sessions)| (*sessions, !is_everyday(call), call.len()))
         .map(|(call, sessions)| WorkedNext { call, sessions })
+}
+
+pub(crate) fn may_show_what_worked_next(
+    calls: &Calls,
+    behind: &[&Call],
+    next: &WorkedNext,
+) -> bool {
+    let Some(command) = next
+        .call
+        .strip_prefix(BASH_TOOL)
+        .and_then(|call| call.strip_prefix(": "))
+    else {
+        let tool = next.call.split(' ').next().unwrap_or_default();
+        return public_tool(tool) == tool;
+    };
+    let shown: Vec<String> = calls_that_worked_next(calls, behind)
+        .into_iter()
+        .filter_map(|(session, worked)| {
+            let session = calls.sessions.iter().find(|one| one.session == session)?;
+            Some((session, worked))
+        })
+        .flat_map(|(session, worked)| {
+            worked
+                .into_iter()
+                .filter(|call| called(calls, call).contains(&next.call))
+                .map(|call| public_call(calls, session, call).text)
+        })
+        .collect();
+    are_shown_in(command, &shown)
 }
 
 fn is_everyday(call: &str) -> bool {

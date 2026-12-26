@@ -14,15 +14,18 @@ use lane::{FailedCheckStep, FixAsked};
 use wf::report::BASH_TOOL;
 
 use self::pieces::{Cue, DraftedGuard};
-use self::shared_command::{SharedCommand, words};
+use self::shared_command::SharedCommand;
 use self::table::{Entry, Proposal, entry_for};
+use crate::call_failures::{WorkedNext, may_show_what_worked_next};
 use crate::calls::{Call, Calls, Session};
 use crate::count::FrictionName;
+use crate::detectors::requested;
 use crate::draft::{Draft, Failure};
 use crate::friction::{Kind, title_of};
-use crate::offered::counted;
-use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, words_of_those_run};
+use crate::offered::{OfferKind, counted};
+use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, offered_and_used, words_of_those_run};
 use crate::review_findings::review_findings;
+use crate::sample::are_shown_in;
 use crate::sent_back::sent_back;
 use crate::shared_fixes::SharedFix;
 
@@ -32,15 +35,12 @@ pub use self::table::Remedy;
 
 const MOST_FILES_OF_A_GUIDE: usize = 5;
 const MOST_COMMANDS_OF_A_GUIDE: usize = 5;
-const HIDES: &str = "<";
-const BETWEEN_COMMANDS: &str = "|";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
     name: String,
     situation: String,
     they_do: String,
-    fails_when: String,
     failure: Option<Failure>,
     examples: Vec<String>,
 }
@@ -118,8 +118,9 @@ impl Fix {
             name: name.to_owned(),
             situation: draft.situation(),
             they_do: friction.sessions_do().to_owned(),
-            fails_when: format!("sessions {}", friction.sessions_do()),
-            failure: draft.failure().cloned(),
+            failure: draft
+                .failure()
+                .map(|failure| failure.with_only_a_public_way_round(calls, name, behind)),
             examples: draft.examples().to_vec(),
         };
         if entry.first.remedy == Remedy::Guard {
@@ -137,7 +138,7 @@ impl Fix {
                 pieces::guide(&seen, &cue)
             }
             Remedy::Job => pieces::job(&seen, public_shape(shape, &seen.examples).as_deref()),
-            Remedy::Check => pieces::check(&seen),
+            Remedy::Check => pieces::check(&seen, &what_was_asked_for(calls, name, behind)),
             Remedy::Guard | Remedy::Tool => pieces::tool(&seen),
         };
         Ok(Fix::first(entry, seen, piece))
@@ -179,8 +180,9 @@ impl Fix {
             ),
             (Some(command), Some((says, next))) => {
                 let drafted = DraftedGuard::new(&seen, command, &says, &next);
-                let counted = Refused::by(&drafted.guard(), calls)?;
-                if !counted.one_worked_in_most_sessions() {
+                let counted = Refused::by(&drafted.guard(), calls, behind)?;
+                let stops_the_failure = counted.refuses_the_failure_in_most_sessions();
+                if stops_the_failure && !counted.one_worked_in_most_sessions() {
                     let piece = drafted.in_rust();
                     return Ok(Fix {
                         refused: Some(counted),
@@ -188,7 +190,11 @@ impl Fix {
                     });
                 }
                 refused = Some(counted);
-                String::from("a call it would have refused had worked in most sessions")
+                String::from(if stops_the_failure {
+                    "a call it would have refused had worked in most sessions"
+                } else {
+                    "it would not have refused the calls that failed in most of their sessions"
+                })
             }
         };
         let piece = pieces::guide(&seen, &cue);
@@ -315,7 +321,10 @@ impl Fix {
                 units: found.units.len(),
                 times: counted(found.lines.len(), "added line"),
                 they_do: "add the same lines to the same file",
-                fails_when: format!("{} lacks these lines", found.path),
+                fails_when: format!(
+                    "{} lacks the lines that friction shared shows for {}",
+                    found.path, found.name
+                ),
                 title: Some(&found.path),
                 period: format!("They were in flight at {now}."),
             },
@@ -327,7 +336,13 @@ impl Fix {
         let entry = entry_of(of.kind, of.name)?;
         let seen = Seen::of_units(of, min_units)?;
         let piece = match entry.first.remedy {
-            Remedy::Check => pieces::check(&seen),
+            Remedy::Check => pieces::check(
+                &seen,
+                &format!(
+                    "a program, and each of its arguments, that fails when {}",
+                    of.fails_when
+                ),
+            ),
             Remedy::Guide => pieces::guide(&seen, &Cue::Unknown),
             Remedy::Tool | Remedy::Guard => pieces::tool(&seen),
             Remedy::Job => pieces::job(&seen, None),
@@ -470,7 +485,6 @@ impl Seen {
                 of.period
             ),
             they_do: of.they_do.to_owned(),
-            fails_when: of.fails_when.clone(),
             failure: None,
             examples: Vec::new(),
         })
@@ -483,6 +497,48 @@ impl Failure {
             .split_once(": ")
             .map_or(self.says.as_str(), |(_, message)| message)
     }
+
+    fn with_only_a_public_way_round(&self, calls: &Calls, name: &str, behind: &[&Call]) -> Failure {
+        let shown = |next: &WorkedNext| {
+            if may_show_what_worked_next(calls, behind, next) {
+                next.call.clone()
+            } else {
+                pieces::for_a_person(&format!(
+                    "the call, which friction show {name} gives and which holds a word that may be private"
+                ))
+            }
+        };
+        Failure {
+            says: self.says.clone(),
+            worked_next: self.worked_next.as_ref().map(|next| WorkedNext {
+                call: shown(next),
+                sessions: next.sessions,
+            }),
+        }
+    }
+}
+
+fn what_was_asked_for(calls: &Calls, name: &str, behind: &[&Call]) -> String {
+    let offered: BTreeSet<(OfferKind, String)> = behind
+        .iter()
+        .filter_map(|call| Some((calls.offers.get(&call.session)?, call)))
+        .flat_map(|(offered, call)| offered_and_used(calls, offered, call))
+        .collect();
+    let has_a_target = behind
+        .iter()
+        .filter_map(|call| requested(call))
+        .any(|asked| asked.target.is_some());
+    let asked_for = match offered.first() {
+        Some((kind, asked)) if has_a_target => format!(
+            "the {} {asked} runs on the target that friction show {name} gives",
+            kind.as_str()
+        ),
+        Some((kind, asked)) => format!("the {} {asked} runs", kind.as_str()),
+        None => format!(
+            "the check or job runs that friction show {name} names, since its name may be private"
+        ),
+    };
+    format!("the program, and each of its arguments, that {asked_for}")
 }
 
 fn entry_of(kind: Kind, name: &str) -> anyhow::Result<&'static Entry> {
@@ -562,11 +618,7 @@ fn is_in_the_work_tree(path: &str) -> bool {
 }
 
 fn public_shape(shape: &str, examples: &[String]) -> Option<String> {
-    let public: BTreeSet<&str> = examples.iter().flat_map(|text| words(text)).collect();
-    shape
-        .split_whitespace()
-        .all(|word| word.starts_with(HIDES) || word == BETWEEN_COMMANDS || public.contains(word))
-        .then(|| title_of(Kind::Command, shape.to_owned()))
+    are_shown_in(shape, examples).then(|| title_of(Kind::Command, shape.to_owned()))
 }
 
 #[cfg(test)]

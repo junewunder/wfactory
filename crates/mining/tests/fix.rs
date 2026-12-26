@@ -264,6 +264,65 @@ fn a_guard_that_would_have_refused_what_worked_in_most_sessions_gives_way_to_a_g
 }
 
 #[test]
+fn a_guard_is_drafted_from_the_variables_a_call_sets_as_past_calls_are_read() {
+    let fetches = "url=http://a; curl -sf \"$url\"";
+    for (failing, works_later) in [
+        (fetches, fetches),
+        ("g=git; $g push", "git push"),
+        ("g=git; out=$($g push)", "git push"),
+    ] {
+        let sessions = opened(&times(3, || {
+            vec![fails(failing, NOT_ALLOWED), bash("ls"), bash(works_later)]
+        }));
+        let fix = fix_of(&sessions.calls, Kind::CallFailure, None);
+        let refused = fix.refused().unwrap();
+        assert_eq!(
+            (refused.failed, refused.sessions_where_one_worked),
+            (3, 3),
+            "{failing}"
+        );
+        assert_eq!(fix.remedy(), Remedy::Guide, "{failing}");
+        assert!(
+            fix.why().contains("had worked in most sessions"),
+            "{}",
+            fix.why()
+        );
+    }
+    let never_works = opened(&times(3, || vec![fails(fetches, NOT_ALLOWED), bash("ls")]));
+    let fix = fix_of(&never_works.calls, Kind::CallFailure, None);
+    assert_eq!(fix.remedy(), Remedy::Guard);
+    let refused = fix.refused().unwrap();
+    assert_eq!((refused.failed, refused.worked), (3, 0));
+}
+
+#[test]
+fn a_guard_that_would_not_have_refused_the_failure_it_is_for_gives_way_to_a_guide() {
+    let known_only_by_its_folder = ". .venv/bin/activate; git push $VIRTUAL_ENV";
+    let sessions = opened(&times(3, || {
+        vec![
+            fails(known_only_by_its_folder, NOT_ALLOWED),
+            bash("git fetch"),
+        ]
+    }));
+    let fix = fix_of(&sessions.calls, Kind::CallFailure, None);
+    assert_eq!(fix.remedy(), Remedy::Guide);
+    assert!(
+        fix.why().starts_with(
+            "A guard is not proposed: it would not have refused the calls that failed in most of their sessions. A guide "
+        ),
+        "{}",
+        fix.why()
+    );
+    let evidence = fix.evidence();
+    assert!(
+        evidence.contains(
+            "It would have refused the failure it is for in 0 of the 3 sessions that ran into it."
+        ),
+        "{evidence}"
+    );
+}
+
+#[test]
 fn a_failure_with_no_known_way_round_or_no_command_in_common_is_no_guard() {
     let nothing_after = opened(&times(3, || vec![fails(FORCED, NOT_ALLOWED)]));
     let no_command = opened(&times(3, || {
@@ -337,6 +396,12 @@ fn every_kind_of_pattern_in_the_calls_of_sessions_gives_a_draft_of_its_kind() {
     ] {
         assert_eq!(drafted(kind, title).remedy(), remedy, "{kind:?}");
     }
+    let request = drafted(Kind::Request, None);
+    let asks_for = format!(
+        "{MARK} the program, and each of its arguments, that the check or job runs that friction show {} names",
+        request.name()
+    );
+    assert!(request.piece().contains(&asks_for), "{}", request.piece());
     let fix = drafted(Kind::Command, Some("just check"));
     assert_eq!(fix.remedy(), Remedy::Job);
     let job = fix.piece();
@@ -348,8 +413,10 @@ fn a_detour_of_a_lane_is_drafted_from_what_the_lane_was_offered_and_where_jobs_w
     let state = tempfile::tempdir().unwrap();
     wf::add_unit(state.path(), "one", "", "fix").unwrap();
     let store = Connection::open(state.path().join(wf::DATABASE_FILE)).unwrap();
-    let offer =
-        json!({"may_run": [{"name": "gate", "command": ["just", "gate"]}], "may_start": []});
+    let offer = json!({
+        "may_run": [{"name": "gate", "command": ["just", "gate"]}],
+        "may_start": [{"name": "test", "command": ["just", "test"]}],
+    });
     let search = format!("ls {}", state.path().join(lane::JOBS_DIR).display());
     log_in(state.path(), || {
         for effect in 1..=3 {
@@ -372,6 +439,14 @@ fn a_detour_of_a_lane_is_drafted_from_what_the_lane_was_offered_and_where_jobs_w
                 &bash(&search),
                 &read_inputs,
                 &read_inputs,
+                &made(
+                    &lane::served_name(lane::RUN_CHECK_TOOL),
+                    json!({"check": "gate"}),
+                ),
+                &made(
+                    &lane::served_name(lane::START_JOB_TOOL),
+                    json!({"name": "test", "target": "a"}),
+                ),
             ]
             .map(|made| json!({"type": "tool_use", "name": made.tool, "input": made.input}))
             .to_vec();
@@ -397,6 +472,25 @@ fn a_detour_of_a_lane_is_drafted_from_what_the_lane_was_offered_and_where_jobs_w
     assert_eq!(guide_in(&offered).called_for_by("commands"), ["just gate"]);
     for lookup in ["detour:jobs-directory-search", "detour:assignment-reread"] {
         assert_eq!(fix(lookup).remedy(), Remedy::Tool, "{lookup}");
+    }
+    let requested = |title| fix_of(&calls, Kind::Request, Some(title));
+    let check = requested("run_check gate");
+    let job = requested("start_job test a");
+    let target = format!(
+        "that the job test runs on the target that friction show {} gives",
+        job.name()
+    );
+    for (request, asks_for) in [
+        (check, "that the check gate runs\""),
+        (job, target.as_str()),
+    ] {
+        assert_eq!(request.remedy(), Remedy::Check);
+        assert!(request.piece().contains(asks_for), "{}", request.piece());
+        assert!(
+            !request.piece().contains("fails when"),
+            "{}",
+            request.piece()
+        );
     }
 }
 
@@ -440,6 +534,13 @@ fn what_recurs_across_units_gives_a_draft_and_shows_no_title_of_a_unit() {
     };
     let shared = Fix::of_shared_fix(&shared, Timestamp::from_second(9).unwrap(), 3).unwrap();
     assert_eq!(shared.remedy(), Remedy::Check);
+    assert!(
+        shared.piece().contains(
+            "src/a.rs lacks the lines that friction shared shows for shared-fix:1a2b3c4d"
+        ),
+        "{}",
+        shared.piece()
+    );
 
     for fix in [finding, gate, shared] {
         let evidence = fix.evidence();
@@ -539,6 +640,39 @@ fn a_program_that_may_be_private_is_marked_in_place_of_its_name() {
         assert!(!fix.evidence().contains("quillon"), "{}", fix.evidence());
         assert!(fix.piece().contains(MARK), "{}", fix.piece());
     }
+}
+
+#[test]
+fn a_way_round_that_runs_a_program_that_may_be_private_is_marked_and_not_named() {
+    let then = |after: &[&str]| {
+        opened(&times(3, || {
+            std::iter::once(fails("quillonctl push", NOT_ALLOWED))
+                .chain(after.iter().map(|command| bash(command)))
+                .collect()
+        }))
+    };
+    let guarded = then(&["quillonctl pull"]);
+    let guided = then(&["quillonctl pull", "quillonctl push"]);
+    for (sessions, remedy) in [(guarded, Remedy::Guard), (guided, Remedy::Guide)] {
+        let fix = fix_of(&sessions.calls, Kind::CallFailure, None);
+        assert_eq!(fix.remedy(), remedy);
+        assert!(!fix.piece().contains("quillon"), "{}", fix.piece());
+        assert!(!fix.evidence().contains("quillon"), "{}", fix.evidence());
+        let pointer = format!(
+            "in 3 sessions: {MARK} the call, which friction show {} gives",
+            fix.name()
+        );
+        assert!(fix.piece().contains(&pointer), "{}", fix.piece());
+    }
+    let public = then(&["git fetch", "quillonctl push"]);
+    let public = fix_of(&public.calls, Kind::CallFailure, None);
+    assert!(
+        public
+            .piece()
+            .contains("What worked next in 3 sessions: Bash: git fetch"),
+        "{}",
+        public.piece()
+    );
 }
 
 #[test]

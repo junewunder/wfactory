@@ -4,6 +4,7 @@ use wf::report::shell::git::GitWords;
 
 use crate::call_failures::commands_that_failed;
 use crate::calls::{Call, Session};
+use crate::sample::words;
 
 const GIT: &str = "git";
 
@@ -26,10 +27,10 @@ impl SharedCommand {
         let sessions: BTreeSet<Session> = failed.iter().map(|call| call.session).collect();
         let mut by_program: BTreeMap<String, Ran> = BTreeMap::new();
         for call in failed {
-            for (program, args) in commands_that_failed(&call.logged.input) {
-                let ran = by_program.entry(program).or_default();
+            for failed in commands_that_failed(&call.logged.input) {
+                let ran = by_program.entry(failed.program).or_default();
                 ran.sessions.insert(call.session);
-                ran.args.push(args);
+                ran.args.push(failed.args);
             }
         }
         let (program, ran) = by_program
@@ -70,12 +71,6 @@ impl SharedCommand {
         self.may_show(&self.program)
             .then(|| joined(&self.program, &self.first_args))
     }
-}
-
-pub fn words(shown: &str) -> impl Iterator<Item = &str> {
-    shown
-        .split(|letter: char| letter.is_whitespace() || letter == ';')
-        .filter(|word| !word.is_empty())
 }
 
 fn joined(program: &str, args: &[String]) -> String {

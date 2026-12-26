@@ -79,11 +79,8 @@ pub fn guide(seen: &Seen, cue: &Cue) -> String {
     )
 }
 
-pub fn check(seen: &Seen) -> String {
-    let command = for_a_person(&format!(
-        "a program, and each of its arguments, that fails when {}",
-        seen.fails_when
-    ));
+pub fn check(seen: &Seen, runs: &str) -> String {
+    let command = for_a_person(runs);
     format!(
         "use wf::{{MustRunTests, RunCheck, SignedDuration}};
 

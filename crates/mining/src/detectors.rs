@@ -218,7 +218,7 @@ fn jobs_directory_searches(calls: &Calls, call: &Call) -> Vec<String> {
 pub(crate) struct Requested {
     pub tool: &'static str,
     pub name: String,
-    target: Option<String>,
+    pub target: Option<String>,
 }
 
 pub(crate) fn requested(call: &Call) -> Option<Requested> {
