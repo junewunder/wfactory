@@ -198,6 +198,37 @@ fn a_session_from_before_gets_its_recap_from_its_transcript_and_nothing_is_kept(
 }
 
 #[test]
+fn a_question_put_by_a_subagent_is_found_in_its_own_transcript() {
+    let world = World::new();
+    world.types(1, "greet the reader");
+    let folder = world.projects().join(SESSION).join("subagents");
+    std::fs::create_dir_all(&folder).unwrap();
+    let put = json!({"id": "r", "stop_reason": "tool_use", "content": [{
+        "type": "tool_use", "id": "its-call", "name": "AskUserQuestion",
+        "input": {"questions": [{"question": "Which colour?", "options": [{"label": "Blue"}]}]},
+    }]});
+    let given = json!({"content": [{
+        "type": "tool_result", "tool_use_id": "its-call",
+        "content": "Your questions have been answered: \"Which colour?\"=\"Blue\". You can now continue",
+    }]});
+    let repo = world.at("repo");
+    let lines = line(2, "assistant", &put, &repo) + &line(3, "user", &given, &repo);
+    std::fs::write(folder.join("agent-a1b2.jsonl"), lines).unwrap();
+    let about = json!({"agentType": "Explore"}).to_string();
+    std::fs::write(folder.join("agent-a1b2.meta.json"), about).unwrap();
+    let shown = world.shown();
+    assert!(shown.contains("by the subagent Explore (a1b2)"), "{shown}");
+    assert!(shown.contains("- chose: Blue"), "{shown}");
+
+    std::fs::write(folder.join("agent-c3d4.jsonl"), "broken\n").unwrap();
+    let shown = world.shown();
+    assert!(
+        shown.contains("whether a subagent put more questions"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn a_recap_is_never_written_over_by_one_that_began_earlier() {
     let world = World::new();
     world.types(1, "greet the reader");

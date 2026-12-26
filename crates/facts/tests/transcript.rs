@@ -485,3 +485,54 @@ fn a_transcript_becomes_typed_events() {
     assert_eq!(id, call);
     assert_eq!((used.input_tokens, used.output_tokens), (Some(3), Some(4)));
 }
+
+#[test]
+fn only_a_person_refuses_with_the_words_kept_for_a_person() {
+    let refused = "The user doesn't want to proceed with this tool use. The tool use was rejected";
+    let saying = "To tell you how to proceed, the user said:\n";
+    let subagent = "Permission for this tool use was denied. The tool use was rejected (eg.).";
+    let by_a_person = |said: &str| {
+        let session = Session::new()
+            .calls("Bash", json!({"command": "ls"}))
+            .result(json!({"content": said, "is_error": true}), json!("Error"));
+        let mut refusals = session
+            .events()
+            .into_iter()
+            .filter_map(|event| match event.what {
+                What::Result {
+                    refused_by_a_person,
+                    ..
+                } => Some(refused_by_a_person.map(|refused| refused.reason)),
+                _ => None,
+            });
+        refusals.next_back().unwrap()
+    };
+    let because = |reason: &str| Some(Some(reason.to_owned()));
+    for (said, refusal) in [
+        (format!("{refused}. STOP"), Some(None)),
+        (
+            format!("{refused}. {saying}use a branch"),
+            because("use a branch"),
+        ),
+        (format!("{refused}. {saying} \n"), Some(None)),
+        (
+            format!(
+                "{refused}. {saying}no\n\nNote: The user's next message may contain a correction or preference. Pay"
+            ),
+            because("no"),
+        ),
+        (format!("{subagent} The user said:\nno"), because("no")),
+        (format!("{subagent} Try a different approach"), Some(None)),
+        (
+            format!(
+                "{refused}. STOP. Correction to the text above: this call was stopped while running, not refused before it ran."
+            ),
+            None,
+        ),
+        (String::from("This command requires approval"), None),
+        (String::from("PreToolUse:Bash hook error: no"), None),
+        (String::from("Exit code 1"), None),
+    ] {
+        assert_eq!(by_a_person(&said), refusal, "{said}");
+    }
+}

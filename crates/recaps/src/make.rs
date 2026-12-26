@@ -9,9 +9,10 @@ use wf::Hand;
 use wf::first_look::WorkTree;
 
 use crate::evidence::{CheckRun, Evidence, MayChange, RanIn, Verdict};
+use crate::exchanges::{Exchanges, OfferedOption, Part, Question, RefusedCall, Reply};
 use crate::recap::{
     ChangedSince, Check, Commit, Cut, File, MOST_CHECKS, MOST_COMMITS, MOST_FILES, MOST_RUNNING,
-    MOST_TYPED, MOST_UNCOMMITTED, Made, Open, Recap, Typed, Uncommitted, counted,
+    MOST_TYPED, MOST_UNCOMMITTED, Made, Open, Recap, Typed, Uncommitted, counted, on_one_line,
 };
 use crate::work::{Changes, commits, settled, trees, uncommitted};
 
@@ -60,13 +61,16 @@ impl Text {
         Text(lane::secrets_near(folders))
     }
 
+    fn whole(&self, text: &str) -> String {
+        self.0.hide(text)
+    }
+
+    fn whole_of(&self, text: Option<&String>) -> Option<String> {
+        text.map(|text| self.whole(text))
+    }
+
     pub fn on_one_line(&self, text: &str) -> String {
-        self.0
-            .hide(text)
-            .split(|letter: char| letter.is_whitespace() || letter.is_control())
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
+        on_one_line(&self.0.hide(text))
     }
 
     fn short(&self, text: &str, longest: usize) -> String {
@@ -207,6 +211,53 @@ fn checks(
         .collect()
 }
 
+fn reply(reply: &Reply, text: &Text) -> Reply {
+    match reply {
+        Reply::Chose(chosen) => Reply::Chose(chosen.iter().map(|one| text.whole(one)).collect()),
+        Reply::Typed(typed) => Reply::Typed(text.whole(typed)),
+        Reply::ChoseAndTyped(both) => Reply::ChoseAndTyped(text.whole(both)),
+        Reply::Unanswered(why) => Reply::Unanswered(*why),
+        Reply::NotKnown => Reply::NotKnown,
+    }
+}
+
+fn questions(exchanges: &Exchanges, text: &Text) -> Vec<Question> {
+    let part = |part: &Part| Part {
+        question: text.whole(&part.question),
+        options: part
+            .options
+            .iter()
+            .map(|option| OfferedOption {
+                label: text.whole(&option.label),
+                description: text.whole(&option.description),
+            })
+            .collect(),
+        reply: reply(&part.reply, text),
+        note: text.whole_of(part.note.as_ref()),
+    };
+    exchanges
+        .questions
+        .iter()
+        .map(|question| Question {
+            parts: question.parts.iter().map(part).collect(),
+            typed_instead: text.whole_of(question.typed_instead.as_ref()),
+            ..question.clone()
+        })
+        .collect()
+}
+
+fn refused_calls(exchanges: &Exchanges, text: &Text) -> Vec<RefusedCall> {
+    exchanges
+        .refused
+        .iter()
+        .map(|refused| RefusedCall {
+            what: text.name(&refused.what),
+            reason: text.whole_of(refused.reason.as_ref()),
+            ..refused.clone()
+        })
+        .collect()
+}
+
 fn uncommitted_of(
     files: Vec<PathBuf>,
     changes: &Changes,
@@ -232,6 +283,7 @@ pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> 
     let near = evidence
         .folders
         .iter()
+        .chain(&evidence.exchanges.folders_of_subagents)
         .map(PathBuf::as_path)
         .filter(|folder| folder.is_dir());
     let text = Text::near(near.chain(trees.iter().map(|tree| tree.folder())));
@@ -278,6 +330,9 @@ pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> 
         made: asked.made,
         unread_lines: evidence.unread_lines,
         typed: Cut::to_the_first_and_the_last(typed.collect(), MOST_TYPED),
+        questions: questions(&evidence.exchanges, &text),
+        refused: refused_calls(&evidence.exchanges, &text),
+        some_exchanges_unread: evidence.exchanges.some_unread,
         files: Cut::to(files.collect(), MOST_FILES),
         more_files_may_have_changed: changes.some_may_be_unseen(evidence, &trees),
         commits: Cut::to(made.collect(), MOST_COMMITS),

@@ -4,6 +4,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::evidence::Verdict;
+use crate::exchanges::{Question, RefusedCall};
+use crate::told_whole::told_whole;
 
 pub const MOST_LINES: usize = 60;
 pub(crate) const MOST_TYPED: usize = 10;
@@ -21,6 +23,7 @@ const OPEN_HEADING: usize = 1;
 const FAILED_LINE: usize = 1;
 const QUESTION_LINE: usize = 1;
 const SHORTER_AND_SHORTER: [(usize, usize); 5] = [(6, 200), (4, 160), (3, 120), (2, 100), (1, 70)];
+const CHANGED_FILES: &str = "Changed files";
 const CUT_SHORT: &str = "(cut short)";
 const LONGEST_RECAP: usize = HEADER_LINES
     + MOST_TYPED
@@ -127,6 +130,12 @@ pub struct Recap {
     pub made: Made,
     pub unread_lines: u64,
     pub typed: Cut<Typed>,
+    #[serde(default)]
+    pub questions: Vec<Question>,
+    #[serde(default)]
+    pub refused: Vec<RefusedCall>,
+    #[serde(default)]
+    pub some_exchanges_unread: bool,
     pub files: Cut<File>,
     pub more_files_may_have_changed: bool,
     pub commits: Cut<Commit>,
@@ -279,8 +288,15 @@ fn listed<T: fmt::Display>(lines: &mut Vec<String>, heading: &str, cut: &Cut<T>)
     }
 }
 
-fn letters_in(lines: &[String]) -> usize {
+pub(crate) fn letters_in(lines: &[String]) -> usize {
     lines.iter().map(|line| line.chars().count() + 1).sum()
+}
+
+pub(crate) fn on_one_line(text: &str) -> String {
+    text.split(|letter: char| letter.is_whitespace() || letter.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub(crate) fn cut_to(line: &str, longest: usize) -> String {
@@ -293,12 +309,28 @@ pub(crate) fn cut_to(line: &str, longest: usize) -> String {
 
 impl Recap {
     pub fn within(&self, letters: usize) -> Vec<String> {
-        let mut lines = self.lines();
+        let whole = self.lines();
+        if letters_in(&whole) <= letters {
+            return whole;
+        }
+        let exchanges = told_whole(self, Some(letters / 2));
+        let letters = letters.saturating_sub(letters_in(&exchanges));
+        let mut lines = self.shortened_to(letters);
+        let after_the_typed = lines
+            .iter()
+            .position(|line| line.starts_with(CHANGED_FILES))
+            .unwrap_or(lines.len());
+        lines.splice(after_the_typed..after_the_typed, exchanges);
+        lines
+    }
+
+    fn shortened_to(&self, letters: usize) -> Vec<String> {
+        let mut lines = self.lines_around(Vec::new());
         for (most_items, longest_line) in SHORTER_AND_SHORTER {
             if letters_in(&lines) <= letters {
                 return lines;
             }
-            lines = self.with_at_most(most_items).lines();
+            lines = self.with_at_most(most_items).lines_around(Vec::new());
             for line in &mut lines {
                 *line = cut_to(line, longest_line);
             }
@@ -333,8 +365,13 @@ impl Recap {
     }
 
     pub fn lines(&self) -> Vec<String> {
+        self.lines_around(told_whole(self, None))
+    }
+
+    fn lines_around(&self, exchanges: Vec<String>) -> Vec<String> {
         let mut lines = self.header();
         self.say_what_was_typed(&mut lines);
+        lines.extend(exchanges);
         self.say_what_changed(&mut lines);
         self.say_what_was_checked(&mut lines);
         self.say_what_is_open(&mut lines);
@@ -379,9 +416,9 @@ impl Recap {
 
     fn say_what_changed(&self, lines: &mut Vec<String>) {
         if self.files.shown.is_empty() {
-            lines.push(String::from("Changed files: no change was seen"));
+            lines.push(format!("{CHANGED_FILES}: no change was seen"));
         } else {
-            listed(lines, "Changed files", &self.files);
+            listed(lines, CHANGED_FILES, &self.files);
         }
         if self.more_files_may_have_changed {
             lines.push(String::from(

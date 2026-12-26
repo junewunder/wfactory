@@ -23,7 +23,7 @@ pub use crate::kept::{
     PRINTED, PROMPTS, Place, REFUSALS, REFUSED_CALLS, SharedRow, Threads, WORDS_IN_EVENTS,
     WORDS_IN_SPANS,
 };
-pub use crate::line::{Sender, Usage};
+pub use crate::line::{PersonsAnswers, RefusedByAPerson, Sender, Usage};
 pub use crate::logged::{GUIDES, GUIDES_AFTER_SHELL, GUIDES_NOTES_IN_A_LANE};
 pub use crate::read::{LINE_LIMIT_BYTES, read};
 pub use crate::reading::{Reading, facts_of};

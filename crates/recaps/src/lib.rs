@@ -3,6 +3,7 @@
 mod answers;
 mod command;
 mod evidence;
+mod exchanges;
 mod hook;
 mod kept;
 mod left;
@@ -11,10 +12,14 @@ mod make;
 mod mentions;
 mod pointed;
 mod recap;
+mod told_whole;
 mod work;
 
 pub use crate::command::register;
 pub use crate::evidence::{CheckRun, Evidence, Verdict};
+pub use crate::exchanges::{
+    Exchanges, OfferedOption, Part, Question, RefusedCall, Reply, Unanswered,
+};
 pub use crate::hook::{HANDLER, NAME, register_hook};
 pub use crate::kept::{RECAPS, kept_of};
 pub use crate::make::{Asked, checks_to_know, recap_of};

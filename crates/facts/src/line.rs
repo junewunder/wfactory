@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
@@ -15,7 +16,16 @@ pub const INTERRUPTED: [&str; 2] = [
     "[Request interrupted by user for tool use]",
 ];
 pub const REFUSED: &str = "The user doesn't want to proceed with this tool use.";
-const REFUSED_SAYING: &str = "To tell you how to proceed, the user said:\n";
+const REFUSED_TO_A_SUBAGENT: &str =
+    "Permission for this tool use was denied. The tool use was rejected";
+const PLAN_REFUSED: &str = "The agent proposed a plan that was rejected by the user.";
+const REFUSED_SAYING: [&str; 2] = [
+    "To tell you how to proceed, the user said:\n",
+    "The user said:\n",
+];
+const ADDED_AFTER_A_REASON: &str =
+    "\n\nNote: The user's next message may contain a correction or preference.";
+const STOPPED_WHILE_IT_RAN: &str = "this call was stopped while running, not refused before it ran";
 const ADDED_BESIDE_A_MESSAGE: &[&str] =
     &["<system-reminder>", "<user-prompt-submit-hook>", "<ide_"];
 const KEPT_BY_THE_APP: [&str; 3] = ["<local-command-", "<command-name>", "<bash-"];
@@ -50,6 +60,7 @@ pub struct Head {
     pub timestamp: Timestamp,
     #[serde(default)]
     pub is_sidechain: bool,
+    pub agent_id: Option<String>,
     #[serde(default)]
     is_meta: bool,
     entrypoint: Option<String>,
@@ -72,7 +83,83 @@ pub struct User {
 #[serde(untagged)]
 enum AboutResult {
     Shell(ShellRan),
+    Questions(QuestionsAnswered),
     Other(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuestionsAnswered {
+    #[serde(rename = "questions")]
+    _questions: Vec<IgnoredAny>,
+    answers: HashMap<String, String>,
+    response: Option<String>,
+    annotations: Option<HashMap<String, Annotation>>,
+    afk_timeout_ms: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct Annotation {
+    notes: Option<String>,
+    unanswered: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersonsAnswers {
+    pub to_each: HashMap<String, String>,
+    pub notes: HashMap<String, String>,
+    pub why_unanswered: HashMap<String, String>,
+    pub typed_instead: Option<String>,
+    pub ran_out_of_time: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedByAPerson {
+    pub reason: Option<String>,
+}
+
+impl RefusedByAPerson {
+    fn in_words(said: &str) -> Option<RefusedByAPerson> {
+        let how = [REFUSED, REFUSED_TO_A_SUBAGENT, PLAN_REFUSED]
+            .iter()
+            .find_map(|start| said.strip_prefix(start))?;
+        let reason = REFUSED_SAYING
+            .iter()
+            .filter_map(|saying| how.split_once(saying))
+            .min_by_key(|(before, _)| before.len())
+            .map(|(_, reason)| reason);
+        if reason.is_none() && how.contains(STOPPED_WHILE_IT_RAN) {
+            return None;
+        }
+        let reason = reason
+            .map(|reason| {
+                reason
+                    .rsplit_once(ADDED_AFTER_A_REASON)
+                    .map_or(reason, |(typed, _)| typed)
+            })
+            .filter(|reason| !reason.trim().is_empty())
+            .map(str::to_owned);
+        Some(RefusedByAPerson { reason })
+    }
+}
+
+impl QuestionsAnswered {
+    fn by_the_person(&self) -> PersonsAnswers {
+        let about = |of: fn(&Annotation) -> Option<&String>| {
+            self.annotations
+                .iter()
+                .flatten()
+                .filter_map(|(question, about)| Some((question.clone(), of(about)?.clone())))
+                .collect()
+        };
+        PersonsAnswers {
+            to_each: self.answers.clone(),
+            notes: about(|about| about.notes.as_ref()),
+            why_unanswered: about(|about| about.unanswered.as_ref()),
+            typed_instead: self.response.clone(),
+            ran_out_of_time: self.afk_timeout_ms.is_some(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -222,11 +309,7 @@ impl Content {
                 is_error: Some(true),
                 content: Some(content),
                 ..
-            } => {
-                let answer = content.texts().join("\n");
-                let (_, reason) = answer.strip_prefix(REFUSED)?.split_once(REFUSED_SAYING)?;
-                (!reason.trim().is_empty()).then(|| reason.to_owned())
-            }
+            } => RefusedByAPerson::in_words(&content.texts().join("\n"))?.reason,
             _ => None,
         })
     }
@@ -269,6 +352,8 @@ pub struct Answered {
     pub call: Option<String>,
     pub failed: bool,
     pub refused: bool,
+    pub refused_by_a_person: Option<RefusedByAPerson>,
+    pub answers: Option<PersonsAnswers>,
     pub exit: Option<i32>,
     pub left_running: Option<String>,
     pub said: String,
@@ -300,6 +385,10 @@ impl User {
                     call: tool_use_id.clone(),
                     failed,
                     refused: failed && starts_with_any(&said, &NEVER_RAN),
+                    refused_by_a_person: failed
+                        .then(|| RefusedByAPerson::in_words(&said))
+                        .flatten(),
+                    answers: self.answers_of_the_person(),
                     exit,
                     left_running: self.left_running(),
                     said,
@@ -319,6 +408,13 @@ impl User {
                 exit_meaning: None,
             }))
         )
+    }
+
+    fn answers_of_the_person(&self) -> Option<PersonsAnswers> {
+        match &self.tool_use_result {
+            Some(AboutResult::Questions(answered)) => Some(answered.by_the_person()),
+            _ => None,
+        }
     }
 
     fn left_running(&self) -> Option<String> {

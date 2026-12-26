@@ -14,6 +14,7 @@ use wf::{Factory, Hand};
 use together::{Notes, Session};
 
 use crate::evidence::Evidence;
+use crate::exchanges::Exchanges;
 use crate::kept::{keep, kept_of};
 use crate::left::print_left;
 use crate::listed;
@@ -33,8 +34,8 @@ fn id() -> Arg {
 
 pub fn register(factory: Factory) -> Factory {
     let show = Command::new(SHOW)
-        .about("Print the recap of one session: what was asked, changed, checked and left open")
-        .after_help("Prints the recap written after the session's last stop, or makes one from its transcript when none was written. It comes from the messages a person typed, the tool calls and their results, git and the files seen to change, never from what the agent said. What was not seen is left out or called not known. Passwords and tokens wf knows by their shape, their name or an ignored .env file are written as (hidden); others stay, so read it before you share it. facts forget removes the recap of a session.")
+        .about("Print the recap of one session: what was asked, answered, refused, changed, checked and left open")
+        .after_help("Prints the recap written after the session's last stop, or makes one from its transcript when none was written. It comes from the messages a person typed, the tool calls and their results, git and the files seen to change, never from what the agent said. Each question put with the question tool is there whole, with its options and what a person chose or typed, and so is the reason given for each call a person refused; the call id beside it finds its place in the transcript, or in that of the subagent named. A question asked in plain text is not told as one. What was not seen is left out or called not known. Passwords and tokens wf knows by their shape, their name or an ignored .env file are written as (hidden); others stay, so read it before you share it. facts forget removes the recap of a session.")
         .arg(id().help("The session's id, as facts list shows it"));
     let left = Command::new(LEFT)
         .about("List the unfinished work in this repository by the session that left it")
@@ -89,11 +90,28 @@ impl Maker {
             at: self.now,
             made,
         };
-        let evidence = File::open(transcript)
+        let mut evidence = File::open(transcript)
             .and_then(|file| Evidence::read(BufReader::new(file), &self.checks))
             .with_context(|| format!("cannot read the transcript {}", transcript.display()))?;
+        if let Some(projects) = transcript.parent().and_then(Path::parent) {
+            read_subagents(projects, session, &mut evidence.exchanges);
+        }
         let note = Notes::in_state(&self.state_dir).of(session)?;
         Ok(recap_of(&asked, &evidence, note.as_ref()))
+    }
+}
+
+fn read_subagents(projects: &Path, session: &Session, exchanges: &mut Exchanges) {
+    let subagents = lane::subagent_transcripts(projects, &session.id);
+    exchanges.some_unread |= subagents.some_not_listed;
+    for subagent in subagents.found {
+        let name = match subagent.agent_type {
+            Some(kind) => format!("{kind} ({})", subagent.id),
+            None => subagent.id,
+        };
+        let read = File::open(&subagent.path)
+            .and_then(|file| exchanges.read_subagent(&name, BufReader::new(file)));
+        exchanges.some_unread |= read.is_err();
     }
 }
 

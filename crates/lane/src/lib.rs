@@ -282,6 +282,7 @@ pub use crate::claude::{
     latest_stream_json_call, limit_ended_by, mcp_config, parse_kept_transcript, parse_stream_json,
     project_dir_name, rate_limits_of, transcript_files,
 };
+pub use crate::claude_calls::{SubagentTranscript, SubagentTranscripts, subagent_transcripts};
 pub use crate::clean::{Clean, Cleared, InTheWay, Left, Stays, WouldGo};
 pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
 pub use crate::closed_issues::{ClosedBy, FoundClosed};
