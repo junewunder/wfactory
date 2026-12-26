@@ -29,7 +29,7 @@ struct Plan {
     services: Services,
     settings: Vec<Edit>,
     folders: BTreeSet<PathBuf>,
-    protected: BTreeSet<PathBuf>,
+    protected: BTreeSet<(PathBuf, Option<PathBuf>)>,
     quiet: Vec<fs::File>,
 }
 
@@ -86,22 +86,12 @@ impl Plan {
             };
             let dir = &listed.state_dir;
             self.file(here.file_of(dir), Kind::MachineList)?;
-            self.protected.insert(dir.clone());
-            if let Some(top) = &listed.repository {
-                self.protected.insert(top.clone());
-                if top.is_dir() && dir.is_dir() {
-                    let quote = |path: &Path| lane::shell_join(&[path.display().to_string()]);
-                    let state = if dir == &top.join(STATE_DIR_NAME)
-                        && std::env::var_os(lane::WF_STATE_DIR).is_none()
-                    {
-                        String::new()
-                    } else {
-                        format!(" --state-dir {}", quote(dir))
-                    };
-                    self.shown
-                        .repositories
-                        .push(format!("cd {} && wf remove --yes{state}", quote(top)));
-                }
+            self.protected
+                .insert((dir.clone(), listed.repository.clone()));
+            if let Some(top) = &listed.repository
+                && top.is_dir()
+            {
+                self.shown.repositories.push(repository_command(top, dir)?);
             }
             if let Err(why) = self.check(&listed) {
                 self.shown.in_the_way.push(format!(
@@ -137,7 +127,7 @@ impl Plan {
         let live = dir.join(DATABASE_FILE);
         if !live.try_exists()? {
             if let Ok(id) = listed.store.parse() {
-                self.services.keeper(id)?;
+                self.services.without_store(id, entries(&unit_dir())?)?;
             }
             return Ok(());
         }
@@ -165,35 +155,57 @@ impl Plan {
         self.shared(home)?;
         self.settings = OwnSettings::of_this_person().without_private_servers(None)?;
         let mut disk = DiskWalk::default();
-        for edit in &self.settings {
-            self.outside(&edit.path)?;
-        }
         super::private::show(&self.settings, &mut self.shown, &mut disk);
         for (path, kind) in &self.files {
-            self.outside(path)?;
             self.shown.items.push(Item {
                 kind: *kind,
                 what: path.display().to_string(),
                 used: Some(disk.measure(path)),
             });
         }
-        let units = std::env::var_os(SERVICE_DIR_ENV)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| jobs::config_dir().join("systemd/user"));
+        let units = unit_dir();
         self.services.show(&mut self.shown);
-        for name in self.services.names() {
-            self.outside(&units.join(name.systemd_unit()))?;
-            self.folders.insert(units.clone());
+        let mut unit_files = Vec::new();
+        for name in self.services.unit_files() {
+            let path = units.join(name);
+            if path.try_exists()? {
+                unit_files.push(path);
+            }
+        }
+        if !unit_files.is_empty() {
+            self.folders.insert(units);
+        }
+        let real_home = home.canonicalize().unwrap_or_else(|_| home.to_owned());
+        for path in self
+            .files
+            .keys()
+            .chain(self.settings.iter().map(|edit| &edit.path))
+            .chain(&self.folders)
+            .chain(&unit_files)
+        {
+            if let Err(why) = self.outside(path, home, &real_home) {
+                self.shown.in_the_way.push(format!("{why:#}"));
+            }
         }
         self.shown.items.sort_by_key(|item| item.kind);
         Ok(())
     }
 
-    fn outside(&self, path: &Path) -> anyhow::Result<()> {
-        let real = path.canonicalize()?;
+    fn outside(&self, path: &Path, home: &Path, real_home: &Path) -> anyhow::Result<()> {
+        let real = path
+            .canonicalize()
+            .with_context(|| format!("cannot check where {} leads", path.display()))?;
+        let directly_at_home = path
+            .strip_prefix(home)
+            .is_ok_and(|part| real_home.join(part) == real);
         ensure!(
-            !self.protected.iter().any(|root| real.starts_with(root)),
-            "removed nothing: {} is inside a listed repository or its state directory",
+            !self.protected.iter().any(|(dir, top)| {
+                real.starts_with(dir)
+                    || top.as_ref().is_some_and(|top| {
+                        real.starts_with(top) && !(top == real_home && directly_at_home)
+                    })
+            }),
+            "{} is inside a listed repository or its state directory: remove the harness there first or move the file",
             path.display()
         );
         Ok(())
@@ -233,7 +245,6 @@ impl Plan {
                 }
             }
             if builds.is_dir() {
-                self.outside(&builds)?;
                 self.folders.insert(builds);
             }
         }
@@ -323,6 +334,40 @@ impl Plan {
         }
         Ok(())
     }
+}
+
+fn repository_command(top: &Path, dir: &Path) -> anyhow::Result<String> {
+    let quote = |path: &Path| lane::shell_join(&[path.display().to_string()]);
+    let pinned_in = |folder: &Path| {
+        folder.join(pinned::PINNED_LAUNCHER).is_file()
+            && matches!(pinned::PinnedHere::of_the_launcher_in(folder), Ok(Some(_)))
+    };
+    let private = crate::own_harness::folder_of(top);
+    let program = if pinned_in(top) {
+        format!("sh {}", pinned::PINNED_LAUNCHER)
+    } else if pinned_in(&private) {
+        let launcher = private.strip_prefix(top)?.join(pinned::PINNED_LAUNCHER);
+        format!("sh {}", quote(&launcher))
+    } else {
+        crate::person_command::this_program_from_any_folder()
+            .context("cannot tell which program to run to remove the harness")?
+    };
+    let state = if dir == top.join(STATE_DIR_NAME) && std::env::var_os(lane::WF_STATE_DIR).is_none()
+    {
+        String::new()
+    } else {
+        format!(" --state-dir {}", quote(dir))
+    };
+    Ok(format!(
+        "cd {} && {program} remove --yes{state}",
+        quote(top)
+    ))
+}
+
+fn unit_dir() -> PathBuf {
+    std::env::var_os(SERVICE_DIR_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| jobs::config_dir().join("systemd/user"))
 }
 
 fn entries(dir: &Path) -> std::io::Result<Vec<PathBuf>> {

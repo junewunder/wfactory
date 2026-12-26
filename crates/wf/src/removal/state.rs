@@ -24,10 +24,40 @@ pub(super) struct Services {
 }
 
 impl Services {
-    pub(super) fn keeper(&mut self, id: uuid::Uuid) -> anyhow::Result<()> {
+    fn keeper(&mut self, id: uuid::Uuid) -> anyhow::Result<()> {
         let name = keeper_of(id)?;
         if systemd().service_env(&name)?.is_some() {
             self.keepers.insert(name);
+        }
+        Ok(())
+    }
+
+    pub(super) fn without_store(
+        &mut self,
+        store: uuid::Uuid,
+        units: Vec<PathBuf>,
+    ) -> anyhow::Result<()> {
+        self.keeper(store)?;
+        for path in units {
+            if !matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("service" | "timer")
+            ) {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let Some(id) = stem
+                .rsplit_once('-')
+                .and_then(|(_, id)| id.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            let name = planned_command_of(store, id)?;
+            if name.as_str() == stem && path.symlink_metadata()?.is_file() {
+                self.planned.insert(name);
+            }
         }
         Ok(())
     }
@@ -44,8 +74,14 @@ impl Services {
         Ok(())
     }
 
-    pub(super) fn names(&self) -> impl Iterator<Item = &JobName> {
+    fn names(&self) -> impl Iterator<Item = &JobName> {
         self.keepers.iter().chain(&self.planned)
+    }
+
+    pub(super) fn unit_files(&self) -> impl Iterator<Item = String> {
+        self.names()
+            .map(JobName::systemd_unit)
+            .chain(self.planned.iter().map(os::timer_unit))
     }
 
     pub(super) fn show(&self, shown: &mut Removal) {

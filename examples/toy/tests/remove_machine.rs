@@ -76,6 +76,7 @@ impl World {
                 .output()
                 .unwrap(),
         );
+        wrote(&self.at(name).join("examples/toy/Cargo.toml"), "");
         let mut add = self.command(TOY, name);
         if let Some(state) = state {
             add.env("WF_STATE_DIR", self.at(state));
@@ -159,7 +160,7 @@ fn after_three_repositories_the_two_left_keep_every_byte_and_the_home_is_as_it_b
         assert!(preview.contains(what), "missing {what} in {preview}");
     }
     assert!(!preview.contains("gone"), "{preview}");
-    assert_eq!(preview.matches("wf remove").count(), 2, "{preview}");
+    assert_eq!(preview.matches(" remove --yes").count(), 2, "{preview}");
     let removed = success(world.run(WF, "", REMOVE));
     assert!(removed.contains("other repo"), "{removed}");
     let after = files(world.0.path());
@@ -171,6 +172,159 @@ fn after_three_repositories_the_two_left_keep_every_byte_and_the_home_is_as_it_b
         "a repository changed"
     );
     assert_eq!(files(&home), original);
+}
+
+#[test]
+fn the_printed_command_removes_the_harness_when_only_toy_was_installed() {
+    let world = World::new();
+    let repo = "a repo";
+    world.repository(repo, Some("external state"));
+    for args in [&["install"][..], &["mcp", "--install"]] {
+        success(
+            world
+                .command(TOY, repo)
+                .env("WF_STATE_DIR", world.at("external state"))
+                .args(args)
+                .output()
+                .unwrap(),
+        );
+    }
+    let entry = world.at(repo).join(".mcp.json");
+    assert!(entry.is_file());
+    let bin = world.at("home/.local/bin");
+    assert!(bin.join("toy").is_file());
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let preview = success(
+        world
+            .command(TOY, "")
+            .env("PATH", &path)
+            .args(["remove", "--machine"])
+            .output()
+            .unwrap(),
+    );
+    let command = preview
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("cd "))
+        .unwrap();
+    success(
+        world
+            .command("sh", "")
+            .env("PATH", path)
+            .args(["-c", command])
+            .output()
+            .unwrap(),
+    );
+    assert!(!entry.exists(), "{preview}");
+    assert!(!world.at("external state").exists(), "{preview}");
+}
+
+#[test]
+fn a_repository_that_lost_its_state_still_gets_a_command_for_its_harness() {
+    let world = World::new();
+    world.repository("first", None);
+    wrote(
+        &world.at("SHA256SUMS"),
+        &format!(
+            "{}  wf-1.2.3-x86_64-unknown-linux-musl.tar.gz\n",
+            "a".repeat(64)
+        ),
+    );
+    success(world.run(WF, "first", &["write-launcher", "../SHA256SUMS"]));
+    fs::remove_dir_all(world.at("first/.wf")).unwrap();
+    let before = files(&world.at("first"));
+    let removed = success(world.run(WF, "", REMOVE));
+    assert!(
+        removed.contains(&format!("cd {} && ", world.at("first").display())),
+        "{removed}"
+    );
+    assert!(removed.contains("sh wf.sh remove --yes"), "{removed}");
+    assert_eq!(files(&world.at("first")), before);
+}
+
+#[test]
+fn a_checkout_at_home_keeps_its_harness_and_loses_the_machine_files() {
+    let world = World::new();
+    world.repository("home", None);
+    success(world.run(TOY, "home", &["install"]));
+    success(world.run(TOY, "home", &["mcp", "--install"]));
+    let state = files(&world.at("home/.wf"));
+    let preview = success(world.run(WF, "", &["remove", "--machine"]));
+    assert!(
+        preview.contains(&format!("cd {} && ", world.at("home").display())),
+        "{preview}"
+    );
+    assert!(preview.contains(".local/bin/toy"), "{preview}");
+    success(world.run(WF, "", REMOVE));
+    assert!(!world.at("home/.local/bin/toy").exists());
+    assert!(!world.at("home/.local/state/wf/factories").exists());
+    assert!(world.at("home/.mcp.json").exists());
+    assert_eq!(files(&world.at("home/.wf")), state);
+}
+
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "user units of systemd")]
+fn a_deleted_repositorys_timers_are_listed_disabled_and_removed_by_store() {
+    let world = World::new();
+    world.repository("gone", None);
+    let store = store::identify(&world.at("gone/.wf/state.db")).unwrap();
+    let id = store.id.simple().to_string();
+    let prefix = format!("wf-at-{}", &id[id.len() - 8..]);
+    fs::remove_dir_all(world.at("gone")).unwrap();
+    let units = world.at("home/.config/systemd/user");
+    let timed = format!("{prefix}-42");
+    let other = format!("wf-at-{:08x}-42", (store.id.as_u128() ^ 1) as u32);
+    let keep = [
+        other.as_str(),
+        &format!("{prefix}-other"),
+        &format!("{prefix}-1-2"),
+    ];
+    for name in keep.into_iter().chain([timed.as_str()]) {
+        for extension in ["service", "timer"] {
+            wrote(&units.join(format!("{name}.{extension}")), "");
+        }
+    }
+    wrote(&units.join(format!("{prefix}-17.timer")), "");
+    let asked = world.at("asked");
+    os::write_program(
+        world.at("systemctl"),
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", asked.display()),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        success(
+            world
+                .command(WF, "")
+                .env("PATH", format!("{}:/usr/bin:/bin", world.at("").display()))
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    };
+    let preview = run(&["remove", "--machine"]);
+    assert!(
+        preview.contains(&timed) && preview.contains(&format!("{prefix}-17")),
+        "{preview}"
+    );
+    assert!(!asked.exists());
+    run(REMOVE);
+    let calls = fs::read_to_string(asked).unwrap();
+    for verb in ["stop", "disable"] {
+        assert!(
+            calls
+                .lines()
+                .any(|line| line.contains(verb) && line.contains(&format!("{timed}.timer"))),
+            "{calls}"
+        );
+    }
+    assert!(!units.join(format!("{prefix}-17.timer")).exists());
+    for extension in ["service", "timer"] {
+        assert!(!units.join(format!("{timed}.{extension}")).exists());
+        for name in keep {
+            assert!(units.join(format!("{name}.{extension}")).exists());
+            assert!(!calls.contains(name), "{calls}");
+        }
+    }
 }
 
 #[test]
@@ -250,17 +404,26 @@ fn machine_removal_leaves_repository_options_to_repository_removal() {
 
 #[test]
 fn a_machine_setting_inside_a_listed_repository_cannot_be_removed_through_a_link() {
-    let world = World::new();
-    world.repository("first", None);
-    let file = world.at("first/wf/machine.toml");
-    wrote(&file, "mine");
-    std::os::unix::fs::symlink(world.at("first"), world.at("home/.config")).unwrap();
-    let ran = world.run(WF, "", REMOVE);
-    assert!(!ran.status.success(), "{ran:?}");
-    assert!(
-        String::from_utf8_lossy(&ran.stderr).contains("inside a listed repository"),
-        "{ran:?}"
-    );
-    assert_eq!(fs::read_to_string(file).unwrap(), "mine");
-    assert!(world.at("home/.local/state/wf/factories").exists());
+    for repo in ["first", "home"] {
+        let world = World::new();
+        world.repository(repo, None);
+        let settings = world.at(repo).join("settings");
+        let file = settings.join("wf/machine.toml");
+        wrote(&file, "mine");
+        std::os::unix::fs::symlink(settings, world.at("home/.config")).unwrap();
+        let preview = success(world.run(WF, "", &["remove", "--machine"]));
+        assert!(
+            preview.contains(&format!("cd {} && ", world.at(repo).display())),
+            "{preview}"
+        );
+        assert!(preview.contains("inside a listed repository"), "{preview}");
+        let ran = world.run(WF, "", REMOVE);
+        assert!(!ran.status.success(), "{ran:?}");
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("inside a listed repository"),
+            "{ran:?}"
+        );
+        assert_eq!(fs::read_to_string(file).unwrap(), "mine");
+        assert!(world.at("home/.local/state/wf/factories").exists());
+    }
 }
