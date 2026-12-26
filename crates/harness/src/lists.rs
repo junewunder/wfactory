@@ -72,22 +72,26 @@ fn settle(tree: &Path, file: &str) -> io::Result<()> {
     if path.extension().is_some_and(|extension| extension == "rs") {
         return settle_code(tree, file, sides);
     }
-    let settled = if file == OVERSEERS_GUIDE {
-        prose::merged(tree, sides)?
-    } else if budgets::FILES.contains(&file) {
-        merged_by_entry(sides, |sides| {
-            budgets::merged(sides, |test| tree.join(test).is_file())
-        })
-    } else {
-        merged_by_entry(sides, manifest::merged)
-    };
-    match settled {
+    match merged_text(tree, file, sides)? {
         Some(settled) => {
             fs::write(&path, settled)?;
             stage(tree, file)
         }
         None => Ok(()),
     }
+}
+
+fn merged_text(tree: &Path, file: &str, sides: [&str; 3]) -> io::Result<Option<String>> {
+    if file == OVERSEERS_GUIDE {
+        return prose::merged(tree, sides);
+    }
+    Ok(if budgets::FILES.contains(&file) {
+        merged_by_entry(sides, |sides| {
+            budgets::merged(sides, |test| tree.join(test).is_file())
+        })
+    } else {
+        merged_by_entry(sides, manifest::merged)
+    })
 }
 
 fn merged_by_entry(
@@ -510,12 +514,19 @@ mod tests {
 
     fn unmerge(tree: &Path, file: &str, stages: &[(u8, &str)]) -> io::Result<()> {
         fs::create_dir_all(tree.join(file).parent().unwrap_or(tree))?;
-        let mut entries = String::new();
+        let mut hash = vec![String::from("hash-object"), String::from("-w")];
         for (stage, content) in stages {
+            let staged = format!(".git/stage-{stage}");
+            fs::write(tree.join(&staged), content)?;
             fs::write(tree.join(file), content)?;
-            let object = git(tree, &["hash-object", "-w", file])?;
-            entries.push_str(&format!("100644 {} {stage}\t{file}\n", object.trim()));
+            hash.push(staged);
         }
+        let hash: Vec<&str> = hash.iter().map(String::as_str).collect();
+        let entries: String = git(tree, &hash)?
+            .lines()
+            .zip(stages)
+            .map(|(object, (stage, _))| format!("100644 {object} {stage}\t{file}\n"))
+            .collect();
         let listed = tree.join("stages");
         fs::write(&listed, entries)?;
         assert!(
@@ -536,8 +547,11 @@ mod tests {
     fn settled_in(file: &str, ancestor: &str, base: &str, pr: &str) -> io::Result<Option<String>> {
         let dir = tempfile::tempdir()?;
         let tree = dir.path();
-        git(tree, &["init", "-q"])?;
-        git(tree, &["config", "core.autocrlf", "false"])?;
+        git(tree, &["init", "-q", "--template="])?;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(tree.join(".git/config"))?
+            .write_all(b"[core]\n\tautocrlf = false\n")?;
         unmerge(tree, file, &[(1, ancestor), (3, base), (2, pr)])?;
         assert!(resolver().is_ok_and(|resolver| resolver.settles(file)));
         resolve(tree, &[String::from(file)]).map_err(io::Error::other)?;
@@ -1026,6 +1040,10 @@ mod tests {
     #[test]
     fn a_budget_both_sides_changed_is_the_larger_and_one_removed_stays_removed()
     -> wf::anyhow::Result<()> {
+        let tree = tempfile::tempdir()?;
+        for test in ["a.rs", "b.rs", "c.rs", "d.rs"] {
+            fs::write(tree.path().join(test), "")?;
+        }
         let listed = "\"a.rs\" = 20\n\"b.rs\" = 30\n\"c.rs\" = 40\n";
         for (what, one, other, merged) in [
             (
@@ -1065,10 +1083,10 @@ mod tests {
                 "\"a.rs\" = 20\n\"b.rs\" = 31\n\"c.rs\" = 40\n",
             ),
         ] {
-            for sides in [[one, other], [other, one]] {
+            for [base, pr] in [[one, other], [other, one]] {
                 assert_eq!(
-                    after_merging_each(listed, &sides.map(|side| (side, &[][..])))?,
-                    merged,
+                    merged_text(tree.path(), budgets::FILE, [base, listed, pr])?.as_deref(),
+                    Some(merged),
                     "{what}"
                 );
             }
@@ -1129,18 +1147,16 @@ mod tests {
         settled: Option<&str>,
         what: &str,
     ) -> io::Result<()> {
+        let no_tree = Path::new("/no/work/tree");
         for ending in ["\n", "\r\n"] {
             let with_ending = |text: &str| text.replace('\n', ending);
-            assert_eq!(
-                settled_in(
-                    file,
-                    &with_ending(ancestor),
-                    &with_ending(base),
-                    &with_ending(pr)
-                )?,
-                settled.map(with_ending),
-                "{what}"
-            );
+            let [ancestor, base, pr] = [ancestor, base, pr].map(with_ending);
+            let decided = if file.ends_with(".rs") {
+                settled_in(file, &ancestor, &base, &pr)?
+            } else {
+                merged_text(no_tree, file, [&base, &ancestor, &pr])?
+            };
+            assert_eq!(decided, settled.map(with_ending), "{what}");
         }
         Ok(())
     }
@@ -1222,18 +1238,18 @@ mod tests {
             "examples/later/Cargo.toml",
             "xtask/Cargo.toml",
         ] {
-            in_each_line_ending(
-                file,
-                [
-                    "[package]\nname = \"any\"\n\n[dependencies]\nkept.workspace = true\n",
-                    "[package]\nname = \"any\"\n\n[dependencies]\nkept.workspace = true\nzebra = { workspace = true, features = [\n    \"one\",\n] }\n\n[dev-dependencies]\nyak.workspace = true\n",
-                    "[package]\nname = \"any\"\n\n[dependencies]\nkept.workspace = true\napple.workspace = true\n\n[dev-dependencies]\nbear.workspace = true\n",
-                ],
-                Some(
-                    "[package]\nname = \"any\"\n\n[dependencies]\nkept.workspace = true\nzebra = { workspace = true, features = [\n    \"one\",\n] }\napple.workspace = true\n\n[dev-dependencies]\nyak.workspace = true\nbear.workspace = true\n",
-                ),
-                file,
-            )?;
+            let [ancestor, base, pr] = [
+                "[package]\nname = \"any\"\n\n[dependencies]\nkept.workspace = true\n",
+                "[package]\nname = \"any\"\n\n[dependencies]\nkept.workspace = true\nzebra = { workspace = true, features = [\n    \"one\",\n] }\n\n[dev-dependencies]\nyak.workspace = true\n",
+                "[package]\nname = \"any\"\n\n[dependencies]\nkept.workspace = true\napple.workspace = true\n\n[dev-dependencies]\nbear.workspace = true\n",
+            ];
+            let merged = "[package]\nname = \"any\"\n\n[dependencies]\nkept.workspace = true\nzebra = { workspace = true, features = [\n    \"one\",\n] }\napple.workspace = true\n\n[dev-dependencies]\nyak.workspace = true\nbear.workspace = true\n";
+            in_each_line_ending(file, [ancestor, base, pr], Some(merged), file)?;
+            assert_eq!(
+                settled_in(file, ancestor, base, pr)?.as_deref(),
+                Some(merged),
+                "{file} is staged"
+            );
         }
         Ok(())
     }

@@ -1,5 +1,6 @@
 use std::ops::AddAssign;
 
+pub(crate) use facts::grouped;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,18 +45,6 @@ pub(crate) fn tokens_in_words(tokens: Option<u64>, usage_unknown: u64) -> String
         Some(tokens) => grouped(tokens),
         None => String::from("unknown"),
     }
-}
-
-pub(crate) fn grouped(number: u64) -> String {
-    let digits = number.to_string();
-    let mut shown = String::new();
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            shown.push(',');
-        }
-        shown.push(digit);
-    }
-    shown
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -14,7 +14,7 @@ use archive::Archive;
 use asks_for::{AsksFor, NEWEST_GLIBC_ALLOWED, System};
 
 const PROGRAM: &str = "wf";
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PACKED_IN: &str = "target/pack";
 const BUILT_IN: &str = "target/pack/build";
 const FLAGS_FROM_OUTSIDE: [&str; 5] = [
@@ -49,7 +49,7 @@ struct Asked {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-enum Target {
+pub enum Target {
     #[value(name = "x86_64-unknown-linux-musl")]
     X86_64,
     #[value(name = "aarch64-unknown-linux-musl")]
@@ -57,10 +57,17 @@ enum Target {
 }
 
 impl Target {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Target::X86_64 => "x86_64-unknown-linux-musl",
             Target::Aarch64 => "aarch64-unknown-linux-musl",
+        }
+    }
+
+    pub fn runner(self) -> &'static str {
+        match self {
+            Target::X86_64 => "ubuntu-24.04",
+            Target::Aarch64 => "ubuntu-24.04-arm",
         }
     }
 

@@ -226,6 +226,10 @@ impl Os for AsksBriefly<'_> {
         self.os.admits()
     }
 
+    fn memory_limit(&self) -> Option<u64> {
+        self.os.memory_limit()
+    }
+
     fn memory_total(&self) -> Memory {
         self.os.memory_total()
     }

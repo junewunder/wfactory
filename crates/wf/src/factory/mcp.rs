@@ -21,7 +21,7 @@ use crate::opened::Opened;
 use crate::output::{Output, Render};
 use crate::own_build::{FailedBuild, Keeps, Moves};
 use crate::room_waits::RoomWaits;
-use crate::script_tools::{LeftOut, ScriptTools};
+use crate::script_tools::{ScriptTools, Sources, ToolsOfAFile};
 use crate::session_end::{CallsLeft, EndsAs, EndsOnce, SessionEnd};
 use crate::session_input::{Closed, Lines, SessionInput, UntilClosed};
 use crate::session_server;
@@ -189,16 +189,25 @@ impl Factory {
             (&mut store, &*os),
             settings.stop_timeout,
         );
-        for LeftOut { file, why } in &scripts.left_out {
+        for left in &scripts.left_out {
             tracing::warn!(
                 name: "mcp.script_tool_left_out",
-                file = %file.display(),
-                why,
+                file = left.place(),
+                why = left.why,
                 "mcp.script_tool_left_out"
             );
         }
+        let reads_github = !matches!(lane::KeptTexts::in_state_dir(state_dir), Ok(None))
+            || self.reads_github_from(checkout);
         if let Served::Owner(owner) = &mut session {
             owner.instructions.without_script_tools(&scripts.left_out);
+            if let Some(held_back) = self.held_back_file() {
+                tracing::warn!(name: "mcp.harness_file_held_back", why = held_back, "mcp.harness_file_held_back");
+                owner.instructions.without_the_file(held_back);
+            }
+            if !reads_github {
+                owner.instructions.without_github_read();
+            }
         }
         let tools: Vec<SessionTool> = self.tools.iter().cloned().chain(scripts.tools).collect();
         crate::scratch::begin_to_remove_unused(
@@ -249,6 +258,7 @@ impl Factory {
                 || handed
                     .as_ref()
                     .is_some_and(|handed| handed.instructions_unheard),
+            reads_github,
             copies: lane::FilesCopies::new(),
             moves: self.moves_to_its_own_build(),
             proving: self.proving()?,
@@ -668,14 +678,25 @@ impl Factory {
         Ok(ended_for_a_moved_store(call.moved))
     }
 
+    pub(super) fn script_sources(&self) -> Sources {
+        let files: Vec<ToolsOfAFile> = self.tools_of_the_files().cloned().collect();
+        let mut folders = self.script_folders.clone();
+        for folder in files.iter().filter_map(|file| file.folder.as_ref()) {
+            if !folders.contains(folder) {
+                folders.push(folder.clone());
+            }
+        }
+        Sources { folders, files }
+    }
+
     pub(super) fn script_tools_in(&self, checkout: &Path, runs: &os::RunsWithInput) -> ScriptTools {
-        ScriptTools::of(&self.script_folders, checkout, &self.tools, runs)
+        ScriptTools::of(&self.script_sources(), checkout, &self.tools, runs)
     }
 
     pub(super) fn try_tools(&self, args: &TryToolsArgs, out: Output) -> anyhow::Result<ExitCode> {
         anyhow::ensure!(
-            !self.script_folders.is_empty(),
-            "{} has no script tools: a factory names their folder with Factory::script_tools",
+            !self.script_sources().are_none(),
+            "{} has no script tools: a factory names their folder with Factory::script_tools, and a wf.toml with tools = \"FOLDER\" or [tool.NAME]",
             self.name
         );
         let checkout = crate::logging::toplevel_by_files_or_git()
@@ -687,11 +708,12 @@ impl Factory {
     }
 
     pub(super) fn script_tool_names(&self) -> Vec<String> {
-        if self.script_folders.is_empty() {
+        let sources = self.script_sources();
+        if sources.are_none() {
             return Vec::new();
         }
         crate::logging::toplevel_by_files_or_git()
-            .map(|top| ScriptTools::names_in(&self.script_folders, &top))
+            .map(|top| sources.names(&top))
             .unwrap_or_default()
     }
 
@@ -1059,6 +1081,18 @@ impl Factory {
         })
     }
 
+    pub(super) fn reads_github_from(&self, checkout: &Path) -> bool {
+        match self.gh.forge_of(checkout) {
+            Ok(lane::Forge::ServedByGh) => true,
+            Ok(lane::Forge::Another) => false,
+            Ok(lane::Forge::NoHostNamed) => self.programs.kinds().next().is_some(),
+            Err(error) => {
+                tracing::warn!(name: "mcp.remotes_unread", error = %error, "mcp.remotes_unread");
+                true
+            }
+        }
+    }
+
     pub(super) fn owner_text(
         &self,
         state_dir: &Path,
@@ -1081,6 +1115,7 @@ impl Factory {
                 (true, false) => crate::mcp::Takes::NoSessionId,
                 (true, true) => crate::mcp::Takes::Units,
             },
+            has_commands: !self.commands.is_empty(),
             other_code,
             hands_over: self.stack_lander.is_some(),
         })

@@ -7,9 +7,9 @@ use wf::{Outcome, Stop, UnitState};
 
 const UNIT: UnitId = UnitId(1);
 
-fn waits_after_a_session_took_it(checks: &str) -> Factory {
+fn waits_after_a_session_took_it() -> Factory {
     let factory = Factory::new(&[], None);
-    std::fs::write(factory.gh_state.join("checks"), checks).unwrap();
+    std::fs::write(factory.gh_state.join("checks"), FAILED).unwrap();
     let harness = &factory.harness;
     let claim = harness.take(UNIT);
     let taken = harness.owners_session();
@@ -52,15 +52,8 @@ fn a_lane_lands_it(factory: &Factory) -> Vec<Settled> {
 }
 
 #[test]
-fn a_lane_with_a_codex_share_finishes_a_unit_a_session_took_once_its_pull_request_landed() {
-    let factory = waits_after_a_session_took_it(PASSED);
-    a_lane_lands_it(&factory);
-    assert_eq!(factory.asked(), ["claude"], "the landing asks nobody");
-}
-
-#[test]
-fn a_lane_with_a_codex_share_repairs_a_pull_request_sent_back_to_a_unit_a_session_took() {
-    let factory = waits_after_a_session_took_it(FAILED);
+fn a_lane_with_a_codex_share_repairs_and_lands_the_pull_request_of_a_unit_a_session_took() {
+    let factory = waits_after_a_session_took_it();
     let fixed = "hello, world!";
     let checks = factory.gh_state.join("checks");
     factory.harness.check_does(GATE, move |spec| {
@@ -74,6 +67,6 @@ fn a_lane_with_a_codex_share_repairs_a_pull_request_sent_back_to_a_unit_a_sessio
     assert_eq!(
         factory.asked(),
         ["claude"; 3],
-        "the attempt keeps the worker it began with for the repair and its review"
+        "the attempt keeps the worker it began with for the repair and its review, and the landing asks nobody"
     );
 }

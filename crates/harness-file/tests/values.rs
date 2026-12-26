@@ -33,8 +33,8 @@ time = \"10m\"
         env: BTreeMap::new(),
     };
     let words = |words: &[&str]| Command::Words(words.iter().map(ToString::to_string).collect());
-    let expected = HarnessFile {
-        checks: vec![
+    let expected = (
+        vec![
             Check {
                 name: "test:unit".to_owned(),
                 runs: Runs {
@@ -52,16 +52,21 @@ time = \"10m\"
                 runs: plain(words(&["make"]), SignedDuration::from_mins(10)),
             },
         ],
-        jobs: vec![Job {
+        vec![Job {
             name: "build".to_owned(),
             runs: plain(
                 Command::Shell("make | tee log".to_owned()),
                 SignedDuration::from_secs(90),
             ),
         }],
-    };
-    assert_eq!(HarnessFile::parse(text)?, expected);
-    assert_eq!(HarnessFile::parse(&text.replace('\n', "\r\n"))?, expected);
+    );
+    for text in [text.to_owned(), text.replace('\n', "\r\n")] {
+        let read = HarnessFile::parse(&text)?;
+        assert_eq!(
+            (read.checks, read.jobs),
+            (expected.0.clone(), expected.1.clone())
+        );
+    }
     Ok(())
 }
 
@@ -75,6 +80,9 @@ fn a_command_in_one_text_is_run_by_a_shell_and_a_list_as_it_stands() {
 
 #[test]
 fn a_file_with_only_its_format_holds_nothing() -> Result<(), Mistakes> {
-    assert_eq!(HarnessFile::parse("format = 1\n")?, HarnessFile::default());
+    let read = HarnessFile::parse("format = 1\n")?;
+    assert!(read.checks.is_empty() && read.jobs.is_empty());
+    assert!(read.tools.is_empty() && read.tool_mistakes.is_empty());
+    assert_eq!(read.tool_folder, None);
     Ok(())
 }

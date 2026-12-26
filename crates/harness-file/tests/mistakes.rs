@@ -72,7 +72,9 @@ fn a_misspelt_key_is_told_once_with_the_key_that_was_meant() {
     );
     assert_eq!(
         told("format = 1\nrules = \"be kind\"\n"),
-        ["wf.toml:2: rules: there is no such key; the keys here are format, check, job"]
+        [
+            "wf.toml:2: rules: there is no such key; the keys here are format, check, job, tools, tool"
+        ]
     );
 }
 
@@ -209,13 +211,13 @@ fn a_line_that_is_no_toml_is_told_beside_the_other_mistakes_and_causes_none() {
     assert_told(
         "format = 1\n[check.lint\ncommand = \"make\"\ntime = \"1m\"\n",
         &[
-            "wf.toml:2: check.lint: unclosed table, expected `]`; write [check.NAME] or [job.NAME] on a line of its own",
+            "wf.toml:2: check.lint: unclosed table, expected `]`; write [check.NAME], [job.NAME] or [tool.NAME] on a line of its own",
         ],
     );
     assert_told(
         "format = 1\ncheck.lint]\ncommand = \"make\"\ntime = \"1m\"\n",
         &[
-            "wf.toml:2: check.lint: key with no value, expected `=`; write [check.NAME] or [job.NAME] on a line of its own",
+            "wf.toml:2: check.lint: key with no value, expected `=`; write [check.NAME], [job.NAME] or [tool.NAME] on a line of its own",
         ],
     );
     assert_told(

@@ -7,7 +7,7 @@ use wf::{Outcome, Value, json};
 use super::support::{self, Reading, Readings};
 use super::{
     ASKED_WHAT_ELSE, FAILED, Factory, SessionPlan, Submitted, finds, passes, stops, wrote,
-    wrote_repaired_and_fixed, wrote_repaired_and_fixed_reading,
+    wrote_repaired_and_fixed_reading,
 };
 use crate::arm;
 use crate::arm::tests::standing::one_candidate_per_kind_of_change;
@@ -90,36 +90,7 @@ fn a_payload_that_names_the_arm_it_would_get_anyway_is_told_from_one_that_names_
 }
 
 #[test]
-fn an_issue_planned_by_three_agents_lands_and_its_fix_session_is_told_of_the_other_plans() {
-    let payload = json!({"repo": "o/r", "number": 42, "arm": "current+three-plans"});
-    let factory = Factory::with_payload(&[], None, &payload);
-    for plan in ["say hello", "say hi", "wave"] {
-        factory.session(SessionPlan::says(Submitted::Done, plan));
-    }
-    assert_eq!(
-        wrote_repaired_and_fixed(&factory),
-        ["claude"; 9 + ASKED_WHAT_ELSE]
-    );
-    let starts = support::starts_of(&factory.harness, "claude");
-    for planner in &starts[..3] {
-        assert_eq!(
-            support::arg_after(planner, "--permission-mode"),
-            Some("dontAsk"),
-            "Start a planner read-only"
-        );
-    }
-    let fix = support::prompt_of(&starts[7 + ASKED_WHAT_ELSE]);
-    for part in [
-        "If a review's findings are among what the pull request needs",
-        "`.wf-gathered/plan-3.md`",
-        "git restore --source=\"$(git merge-base HEAD origin/main)\"",
-    ] {
-        assert!(fix.contains(part), "{part}: {fix}");
-    }
-}
-
-#[test]
-fn each_session_after_a_refused_fix_is_told_to_read_the_plans_not_built() {
+fn three_agents_plan_read_only_and_each_fix_session_is_told_to_read_the_plans_not_built() {
     let payload = json!({"repo": "o/r", "number": 42, "arm": "current+three-plans"});
     let factory = Factory::with_payload(&[], None, &payload);
     std::fs::write(factory.gh_state.join("checks"), FAILED).unwrap();
@@ -144,6 +115,21 @@ fn each_session_after_a_refused_fix_is_told_to_read_the_plans_not_built() {
     );
     let starts = support::starts_of(&factory.harness, "claude");
     assert_eq!(starts.len(), 10 + 2 * ASKED_WHAT_ELSE);
+    for planner in &starts[..3] {
+        assert_eq!(
+            support::arg_after(planner, "--permission-mode"),
+            Some("dontAsk"),
+            "Start a planner read-only"
+        );
+    }
+    let first_fix = support::prompt_of(&starts[5]);
+    for part in [
+        "If a review's findings are among what the pull request needs",
+        "`.wf-gathered/plan-3.md`",
+        "git restore --source=\"$(git merge-base HEAD origin/main)\"",
+    ] {
+        assert!(first_fix.contains(part), "{part}: {first_fix}");
+    }
     for (at, findings) in [
         (7 + ASKED_WHAT_ELSE, "say it louder"),
         (9 + 2 * ASKED_WHAT_ELSE, "still too quiet"),

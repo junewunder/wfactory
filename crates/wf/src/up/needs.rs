@@ -187,14 +187,27 @@ pub fn no_manager_for_the_jobs_of(os: &dyn Os, starting: Starting) -> Option<Str
 }
 
 pub fn needs_systemd(os: &dyn Os, starting: Starting) -> Option<String> {
-    (os.runner_name() == os::JOB_SUPERVISOR).then(|| {
-        format!(
-            "{}: up, lanes and landers need Linux with systemd, and jobs on this machine run under {}. On Linux with a systemd user session, take job_runner out of {}",
-            starting.did_nothing(),
-            os::JOB_SUPERVISOR,
+    let supervised = os.runner_name() == os::JOB_SUPERVISOR;
+    let picked = supervised.then(|| jobs::job_runner_and_why(os::READ_LIMITS).ok());
+    let why = picked?.map(|(_, picked)| picked.why);
+    Some(supervised_and_not_systemd(starting, why.as_ref()))
+}
+
+fn supervised_and_not_systemd(starting: Starting, why: Option<&jobs::WhyThisRunner>) -> String {
+    let advice = match why {
+        Some(jobs::WhyThisRunner::NoUserManager { seen }) => format!(
+            "This user has no service manager here ({seen}). On Linux with systemd, log in as this user through ssh or a console, or run loginctl enable-linger for this user"
+        ),
+        _ => format!(
+            "On Linux with a systemd user session, take job_runner out of {}",
             jobs::machine_file().display()
-        )
-    })
+        ),
+    };
+    format!(
+        "{}: up, lanes and landers need Linux with systemd, and jobs on this machine run under {}. {advice}",
+        starting.did_nothing(),
+        os::JOB_SUPERVISOR
+    )
 }
 
 pub fn no_manager_for_jobs(
@@ -282,7 +295,14 @@ mod tests {
             let supervised = test_services::Scripted::called(os::JOB_SUPERVISOR);
             let said = super::needs_systemd(&supervised, starting).unwrap();
             assert!(said.starts_with(nothing), "{said}");
+            let said = super::supervised_and_not_systemd(starting, None);
             assert!(said.contains("take job_runner out of"), "{said}");
+            let nobody = jobs::WhyThisRunner::NoUserManager {
+                seen: String::from("none was seen"),
+            };
+            let said = super::supervised_and_not_systemd(starting, Some(&nobody));
+            assert!(said.contains("(none was seen)"), "{said}");
+            assert!(!said.contains("job_runner"), "{said}");
             let systemd = test_services::Scripted::new();
             assert_eq!(super::needs_systemd(&systemd, starting), None);
         }

@@ -12,23 +12,32 @@ use crate::opened::Picked;
 
 const SESSIONS: &str = "sessions";
 
-pub(crate) fn sessions_arg() -> Arg {
+fn one_of(choices: &[Picked], by_default: Picked) -> Arg {
     Arg::new(SESSIONS)
         .long(SESSIONS)
         .value_name("WHICH")
         .value_parser(
-            PossibleValuesParser::new(Picked::ALL.map(Picked::as_str)).map(|word| {
+            PossibleValuesParser::new(choices.iter().map(|picked| picked.as_str())).map(|word| {
                 Picked::ALL
                     .into_iter()
                     .find(|picked| picked.as_str() == word)
                     .unwrap_or_default()
             }),
         )
-        .default_value(Picked::default().as_str())
+        .default_value(by_default.as_str())
+}
+
+pub(crate) fn lanes_or_opened_arg() -> Arg {
+    one_of(&[Picked::Lanes, Picked::Opened], Picked::Lanes)
+        .help("Whose sessions to count: lanes for those of lanes and reviewers, from the log; opened for the sessions someone opened, whole, from the transcripts of this checkout and its worktrees")
+}
+
+pub(crate) fn sessions_arg() -> Arg {
+    one_of(&Picked::ALL, Picked::default())
         .help("Whose sessions to count: lanes for what the log holds of lanes and reviewers, and of each session someone opened while it had a unit; opened for the sessions someone opened, whole, from the transcripts of this checkout and its worktrees; both for every session once")
 }
 
-fn picked(asked: &ArgMatches) -> Picked {
+pub(crate) fn picked(asked: &ArgMatches) -> Picked {
     asked
         .get_one::<Picked>(SESSIONS)
         .copied()

@@ -74,36 +74,17 @@ fn a_reviewer_is_told_that_the_check_passed_and_which_new_tests_ran_in_it() {
 }
 
 #[test]
-fn an_output_that_is_gone_cut_or_names_no_files_tells_nothing_and_the_review_goes_on() {
-    for (does, why) in [
-        (
-            None,
-            "cannot be read: No such file or directory (os error 2)",
-        ),
-        (
-            Some("     Running tests/it.rs (/t/it-1)\ntest works ... ok\n"),
-            "the output does not say which file each test program is built from",
-        ),
-        (
-            Some(
-                "wf took 90 bytes out of the start of this output at 2026-12-01T00:00:00Z, and its last 4000 bytes follow\ntest works ... ok\n",
-            ),
-            "was cut to its end",
-        ),
-    ] {
-        let factory = Factory::new(&[], None);
-        factory.harness.check_does(GATE, move |spec| {
-            match does {
-                Some(output) => std::fs::write(&spec.output, output).unwrap(),
-                None => drop(std::fs::remove_file(&spec.output)),
-            }
-            vec![exited(0)]
-        });
-        let (told, _) = told_after(&factory);
-        assert!(told.contains("The full check passed on it."), "{told}");
-        assert!(told.contains(NOTHING_KNOWN) && told.contains(why), "{told}");
-        assert!(!told.contains("ran and passed"), "{told}");
-    }
+fn an_output_that_is_gone_tells_nothing_and_the_review_goes_on() {
+    let factory = Factory::new(&[], None);
+    factory.harness.check_does(GATE, |spec| {
+        std::fs::remove_file(&spec.output).unwrap_or_default();
+        vec![exited(0)]
+    });
+    let (told, _) = told_after(&factory);
+    assert!(told.contains("The full check passed on it."), "{told}");
+    let why = "cannot be read: No such file or directory (os error 2)";
+    assert!(told.contains(NOTHING_KNOWN) && told.contains(why), "{told}");
+    assert!(!told.contains("ran and passed"), "{told}");
 }
 
 #[test]

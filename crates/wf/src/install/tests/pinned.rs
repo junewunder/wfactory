@@ -583,3 +583,27 @@ fn a_wf_sh_that_wf_did_not_write_stays_and_its_own_is_written_again() {
         "#!/bin/sh\necho mine\n"
     );
 }
+
+#[test]
+fn a_launcher_is_read_back_as_what_it_pins_and_a_changed_one_that_could_run_more_is_not() {
+    let sums = format!(
+        "{0}  wf-1.2.3-aarch64-apple-darwin.tar.gz\n{0}  wf-1.2.3-{1}.tar.gz\n",
+        checksum(b""),
+        "x86_64-unknown-linux-musl"
+    );
+    let pinned = Pinned::from_checksums(&sums)
+        .unwrap()
+        .released_at("https://mirror.example/download");
+    let script = pinned.launcher();
+    assert_eq!(Pinned::from_launcher(&script).unwrap(), pinned);
+    for (held, instead) in [
+        ("version=1.2.3", "version=1.2.3;x"),
+        ("example/download'", "example/'$(x)'download'"),
+        ("written by wf", "written by me"),
+        (&checksum(b""), "0a"),
+    ] {
+        let changed = script.replace(held, instead);
+        assert_ne!(changed, script, "{held}");
+        assert!(Pinned::from_launcher(&changed).is_err(), "{instead}");
+    }
+}

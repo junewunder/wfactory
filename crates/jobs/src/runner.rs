@@ -12,7 +12,7 @@ use os::{
 };
 use serde::Serialize;
 
-use crate::machine::runner_for;
+use crate::machine::{RunnerPicked, WhyThisRunner, runner_for};
 use crate::{BadMachineFile, Job, machine_file};
 
 const A_JOB_INSIDE_A_JOB_IS_FOUND_FIRST: [RunnerKind; 2] =
@@ -23,10 +23,22 @@ pub fn job_runner() -> Result<JobRunner, BadMachineFile> {
 }
 
 pub fn job_runner_read_within(limits: ReadLimits) -> Result<JobRunner, BadMachineFile> {
-    match os::what_stands_in_for_the_job_runner() {
-        Some(runner) => Ok(runner),
-        None => Ok(os::runner_of_kind(runner_for(&machine_file())?, limits)),
-    }
+    Ok(job_runner_and_why(limits)?.0)
+}
+
+pub fn job_runner_and_why(limits: ReadLimits) -> Result<(JobRunner, RunnerPicked), BadMachineFile> {
+    let (runner, why) = match os::what_stands_in_for_the_job_runner() {
+        Some(runner) => (runner, WhyThisRunner::PickedByThisProgram),
+        None => {
+            let (kind, why) = runner_for(&machine_file(), &os::why_there_is_no_user_manager)?;
+            (os::runner_of_kind(kind, limits), why)
+        }
+    };
+    let picked = RunnerPicked {
+        runner: os::runner_in_a_word(&*runner),
+        why,
+    };
+    Ok((runner, picked))
 }
 
 pub fn job_runner_picked_at_each_use() -> Result<JobRunner, BadMachineFile> {
@@ -34,7 +46,11 @@ pub fn job_runner_picked_at_each_use() -> Result<JobRunner, BadMachineFile> {
         return Ok(runner);
     }
     let of_kind = |kind| os::runner_of_kind(kind, READ_LIMITS);
-    Ok(Arc::new(PickedAtEachUse::by(machine_file(), of_kind)?))
+    Ok(Arc::new(PickedAtEachUse::by(
+        machine_file(),
+        os::why_there_is_no_user_manager,
+        of_kind,
+    )?))
 }
 
 pub fn job_of_process_under_any_runner(process: u32) -> Option<JobName> {
@@ -49,6 +65,7 @@ pub fn job_of_process_under_any_runner(process: u32) -> Option<JobName> {
 
 struct PickedAtEachUse {
     file: PathBuf,
+    no_user_manager: fn() -> Option<String>,
     systemd: JobRunner,
     supervisor: JobRunner,
     last_read: Mutex<RunnerKind>,
@@ -57,13 +74,15 @@ struct PickedAtEachUse {
 impl PickedAtEachUse {
     fn by(
         file: PathBuf,
+        no_user_manager: fn() -> Option<String>,
         of_kind: impl Fn(RunnerKind) -> JobRunner,
     ) -> Result<PickedAtEachUse, BadMachineFile> {
         Ok(PickedAtEachUse {
-            last_read: Mutex::new(runner_for(&file)?),
+            last_read: Mutex::new(runner_for(&file, &no_user_manager)?.0),
             systemd: of_kind(RunnerKind::Systemd),
             supervisor: of_kind(RunnerKind::Supervisor),
             file,
+            no_user_manager,
         })
     }
 
@@ -72,7 +91,7 @@ impl PickedAtEachUse {
             .last_read
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Ok(kind) = runner_for(&self.file) {
+        if let Ok((kind, _)) = runner_for(&self.file, &self.no_user_manager) {
             *last_read = kind;
         }
         match *last_read {
@@ -141,6 +160,10 @@ impl Os for PickedAtEachUse {
 
     fn memory_total(&self) -> Memory {
         self.now().memory_total()
+    }
+
+    fn memory_limit(&self) -> Option<u64> {
+        self.now().memory_limit()
     }
 
     fn disk(&self, dir: &Path) -> Result<Disk, String> {
@@ -317,10 +340,14 @@ mod tests {
             runner.set_job_of_process(7, &JobName::new(format!("wf-{}", name.len())).unwrap());
             Arc::new(runner)
         });
-        let picked = PickedAtEachUse::by(file.clone(), |kind| match kind {
-            RunnerKind::Systemd => own[0].clone(),
-            RunnerKind::Supervisor => own[1].clone(),
-        })
+        let picked = PickedAtEachUse::by(
+            file.clone(),
+            || None,
+            |kind| match kind {
+                RunnerKind::Systemd => own[0].clone(),
+                RunnerKind::Supervisor => own[1].clone(),
+            },
+        )
         .unwrap();
         let usual = os::runner_in_a_word(&picked);
         assert_eq!(usual, RunnerKind::usual_on(os::System::HERE).in_a_word());

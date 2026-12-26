@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }} ${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.1"
+
+jobs:
+  tag:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      builds: ${{ steps.tag.outputs.builds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Compare the tag with the workspace and list the builds
+        id: tag
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: cargo xtask release-builds "$GITHUB_REF_NAME" --on "origin/$DEFAULT_BRANCH" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: tag
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.tag.outputs.builds) }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust and a C compiler for the target
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update --target "$TARGET"
+          sudo apt-get update
+          sudo apt-get install --yes musl-tools
+      - name: Pack
+        run: |
+          export "CC_${TARGET//-/_}=musl-gcc"
+          cargo xtask pack --target "$TARGET"
+      - name: Start the packed program on an older system
+        env:
+          OLDER_SYSTEM: debian:10-slim@sha256:bb3dc79fddbca7e8903248ab916bb775c96ec61014b3d02b4f06043b604726dc
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          said=$(docker run --rm --network none --volume "$PWD/target/pack:/pack:ro" \
+            --env PACKED="wf-$version-$TARGET" "$OLDER_SYSTEM" \
+            sh -ec 'tar -xzf "/pack/$PACKED.tar.gz" -C /tmp && "/tmp/$PACKED/wf" --version')
+          printf '%s\n' "$said"
+          [[ $said == "wf wfactory $version "* ]]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            target/pack/*.tar.gz
+            target/pack/SHA256SUMS
+          if-no-files-found: error
+
+  draft:
+    name: Draft the release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: packed
+      - name: Join the archives and their checksums
+        run: |
+          mkdir release
+          mv packed/*/*.tar.gz release/
+          sort -k 2 packed/*/SHA256SUMS > release/SHA256SUMS
+          cd release
+          sha256sum --check --strict SHA256SUMS
+      - name: Draft the release, unless the tag has one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          there=$(gh api --paginate 'repos/{owner}/{repo}/releases' \
+            --jq '.[] | select(.tag_name == env.GITHUB_REF_NAME) | .html_url')
+          if [ -n "$there" ]; then
+            echo "::error::$GITHUB_REF_NAME has a release or a draft already, and this run changes neither: $there"
+            exit 1
+          fi
+          tagged=$(gh api "repos/{owner}/{repo}/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::$GITHUB_REF_NAME now names $tagged, and these archives are of $GITHUB_SHA"
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "wf ${GITHUB_REF_NAME#v}" --notes "Built from $GITHUB_SHA." release/*

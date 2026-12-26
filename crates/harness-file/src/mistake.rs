@@ -2,11 +2,12 @@ use std::collections::BTreeSet;
 
 use crate::mended::{self, Mended};
 use crate::open_value;
+use crate::tool::ToolMistake;
 
 pub const FILE: &str = "wf.toml";
 const GIVEN_TWICE: &str = "duplicate key";
 const AS_TOML: &str = "write each line as key = value, with text in \"quotes\" and a list in [\"square\", \"brackets\"]";
-const AS_HEADER: &str = "write [check.NAME] or [job.NAME] on a line of its own";
+const AS_HEADER: &str = "write [check.NAME], [job.NAME] or [tool.NAME] on a line of its own";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{FILE}:{line}: {}{wrong}; {fix}", before_the_rest(.key))]
@@ -213,11 +214,23 @@ impl<'t> Found<'t> {
         }
     }
 
-    pub(crate) fn or<T>(mut self, read: T) -> Result<T, Mistakes> {
-        if self.mistakes.is_empty() {
-            return Ok(read);
-        }
+    pub(crate) fn only_in_tools(mut self) -> Result<Vec<ToolMistake>, Mistakes> {
         self.mistakes.sort_by_key(|mistake| mistake.line);
-        Err(Mistakes(self.mistakes))
+        let of_tools = self.mistakes.iter().map(|mistake| {
+            Some(ToolMistake {
+                tool: self.tool_of(mistake)?,
+                mistake: mistake.clone(),
+            })
+        });
+        let of_tools: Option<Vec<ToolMistake>> = of_tools.collect();
+        of_tools.ok_or(Mistakes(self.mistakes))
+    }
+
+    fn tool_of(&self, mistake: &Mistake) -> Option<String> {
+        let is_unreadable = self.unreadable.contains(&mistake.line);
+        if is_unreadable && self.mended.may_hide_a_table(mistake.line) {
+            return None;
+        }
+        self.mended.tool_on(mistake.line)
     }
 }

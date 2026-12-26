@@ -25,6 +25,7 @@ mod saw_args;
 mod schedule_command;
 mod scratch_command;
 mod settings_command;
+mod setup_args;
 mod stand_in;
 mod submit_outcome;
 #[cfg(test)]
@@ -32,8 +33,10 @@ mod tests;
 mod tracker_args;
 mod tracker_command;
 mod trees_command;
+mod trust_command;
 mod try_checks_command;
 mod try_tools_command;
+mod update_args;
 mod view_args;
 mod where_no_state_is;
 mod worker_args;
@@ -71,13 +74,16 @@ pub use self::saw_args::*;
 pub use self::schedule_command::*;
 pub use self::scratch_command::*;
 pub use self::settings_command::*;
+pub use self::setup_args::*;
 pub use self::stand_in::{FOR_ITS_RUN, STAND_IN, StandInArgs};
 pub use self::submit_outcome::*;
 pub use self::tracker_args::*;
 pub use self::tracker_command::*;
 pub use self::trees_command::*;
+pub use self::trust_command::*;
 pub use self::try_checks_command::*;
 pub use self::try_tools_command::*;
+pub use self::update_args::*;
 pub use self::view_args::*;
 pub use self::worker_args::*;
 pub use self::write_launcher_command::*;
@@ -97,6 +103,11 @@ pub fn schema_in(version_line: &str) -> Option<i64> {
     after.split_once(')')?.0.parse().ok()
 }
 
+pub fn change_note_in(version_line: &str) -> Option<u32> {
+    let (_, number) = version_line.trim_end().rsplit_once(", change note ")?;
+    number.parse().ok()
+}
+
 pub fn revision_in(version_line: &str) -> Option<&str> {
     let (before, _) = version_line.split_once(" (store schema ")?;
     let revision = before.split_whitespace().next_back()?;
@@ -110,7 +121,7 @@ pub fn revision_in(version_line: &str) -> Option<&str> {
     name = "wf",
     version = version(),
     about = "wfactory 2: a queue of units that agents claim, work and hand back",
-    after_help = "In a checkout with a wf.toml at its top, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks and jobs the file names. A linked worktree's own file counts there. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate, which can keep the file through Factory::reads_wf_toml."
+    after_help = "In a checkout with a wf.toml at its top, or a private one from setup --private, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks, jobs and tools the file names. tools = \"FOLDER\", above every table, serves the scripts of that folder that have a declaration beside them, as Factory::script_tools does. A table such as [tool.find] declares the tool find in place, with the keys of such a declaration and command, a list of words or one text for sh -c. It runs at the top of the checkout, and the inputs reach it as such a script gets them, as JSON on stdin and as variables such as \"$INPUT_WORD\", never in the command. A mistake in one tool leaves out that tool alone. A linked worktree's own file counts there. None of the commands in the repository's file runs or is offered until a person has accepted it with wf trust, which wf trust --help explains; a private file needs no yes. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate, which can keep the file through Factory::reads_wf_toml."
 )]
 pub struct Cli {
     #[command(flatten)]
@@ -264,7 +275,7 @@ pub enum FactoryCommand {
     },
     #[command(
         about = "Run the examples that script tools carry in their declarations, and say of each whether its answer still holds what it should",
-        after_help = "The tools are those of the folders given to Factory::script_tools, in the checkout you stand in. An example is a table [[example]] in a tool's TOML file:\n\n[[example]]\ninput = { word = \"lamp\" }\ncontains = \"a lamp\"\nfolder = \"lookups/fixtures/notes\"\n\n`contains` is a part of the answer. With refused = true the call must be refused instead, by the declaration or by a script that exits non-zero, and `contains` is then a part of the refusal: write it, or a script that breaks in another way passes too. A script that does not start, reaches its time limit or is ended by a signal fails every example.\n\nEach example is called as a session's call is, with the same check of the input and the same limits on time and size. All start at once, so one that hangs delays no other, and each prints its line as it ends.\n\n`folder`, relative to the top of the checkout, holds files to run on in place of the checkout. The script runs at the top of a copy of it outside the checkout, a git repository of its own with every file added. Of the checkout, the copy holds only the script, at its usual path: put whatever else it reads or calls into the folder. A variable that names a path in the checkout, also through a link, is unset, and PATH loses its folders in the checkout and keeps the rest. A path to the checkout written out in the script itself is not caught, nor is a link into the checkout that lies in a folder outside it.\n\nExits 0 when every example passed, and 1 when one failed or a declaration cannot be used. A tool without an example is named, and fails the command only with --require-examples. Ctrl-C, SIGTERM or SIGHUP ends the scripts and exits 128 plus the signal.\n\nA script tool breaks without a sound when a file it reads moves. So make a RunCheck of cargo run --quiet --manifest-path harness/Cargo.toml -- try-tools --require-examples, with the path of your factory's own crate. Put it as a Check::Run in the gate of each program that can change a script or what one reads, so that it runs before the change lands, and give it to Factory::owner_check for an owner's session.\n\nWith --json it prints one object at the end: passed, examples (each with tool, example, input, passed and why), without_example, left_out and interrupted_by."
+        after_help = "The tools are those of the folders given to Factory::script_tools and those of a wf.toml the harness reads, in the checkout you stand in. An example is a table [[example]] in a tool's TOML file, or in wf.toml an example under the tool, as in [[tool.find.example]]:\n\n[[example]]\ninput = { word = \"lamp\" }\ncontains = \"a lamp\"\nfolder = \"lookups/fixtures/notes\"\n\n`contains` is a part of the answer. With refused = true the call must be refused instead, by the declaration or by a script that exits non-zero, and `contains` is then a part of the refusal: write it, or a script that breaks in another way passes too. A script that does not start, reaches its time limit or is ended by a signal fails every example.\n\nEach example is called as a session's call is, with the same check of the input and the same limits on time and size. All start at once, so one that hangs delays no other, and each prints its line as it ends.\n\n`folder`, relative to the top of the checkout, holds files to run on in place of the checkout. The script runs at the top of a copy of it outside the checkout, a git repository of its own with every file added. Of the checkout, the copy holds only the script, at its usual path, which for a tool of wf.toml is the first file its command names, unless the folder has its own: put whatever else it reads or calls into the folder. A variable that names a path in the checkout, also through a link, is unset, and PATH loses its folders in the checkout and keeps the rest. A path to the checkout written out in the script itself is not caught, nor is a link into the checkout that lies in a folder outside it.\n\nExits 0 when every example passed, and 1 when one failed or a declaration cannot be used. A tool without an example is named, and fails the command only with --require-examples. Ctrl-C, SIGTERM or SIGHUP ends the scripts and exits 128 plus the signal.\n\nA script tool breaks without a sound when a file it reads moves. So make a RunCheck of cargo run --quiet --manifest-path harness/Cargo.toml -- try-tools --require-examples, with the path of your factory's own crate. Put it as a Check::Run in the gate of each program that can change a script or what one reads, so that it runs before the change lands, and give it to Factory::owner_check for an owner's session.\n\nWith --json it prints one object at the end: passed, examples (each with tool, example, input, passed and why), without_example, left_out and interrupted_by."
     )]
     TryTools(TryToolsArgs),
     #[command(
@@ -666,7 +677,7 @@ pub enum Command {
     Checks(ChecksAsked),
     #[command(
         about = "List the checks a repository already has in its package.json scripts, make targets, just recipes, cargo aliases and pyproject.toml tools, and what its GitHub workflows run on a pull request, before it has any factory",
-        after_help = "It runs none of them, needs no factory and leaves no state directory behind. It reads the files git tracks and the new ones git does not ignore, and none under node_modules, target or a submodule.\n\nKIND is format, lint, types, tests, build or cannot tell, and FROM says what it was read from: the name, the tools the command runs, or the scripts it calls. A script that deploys, publishes, installs or starts a server, itself or through one it calls, is listed apart as not a check. That is read from the text of the command alone, so look at a script before you run it: what a program it starts does is not seen. For pyproject.toml the command is the usual one for each tool that has a section.\n\nThe jobs of .github/workflows that run on a pull request follow, each under the name GitHub shows, with its triggers and path filters, its runners and the values of its matrix. A workflow without a pull request trigger is listed when it runs on a push to any branch. An `if:` that the file alone settles is applied, and any other is shown in its own words. RUNS HERE is no when a step reads a secret, needs another system, uses an action, or reads the output of an earlier step, a variable an earlier step wrote to $GITHUB_ENV or a value only GitHub has. It is cannot tell when such a secret, output or value is set around the step but its command does not name it, when an earlier step wrote variables to $GITHUB_ENV whose names cannot be read, when the job has services or a container, or when the runner's labels name no system. CALLS names the scripts of the first list that a step runs, with any value of its matrix. A reusable workflow of the same repository is followed, and one from elsewhere is only named.\n\nA file that does not parse is named with its error."
+        after_help = "It runs none of them, needs no factory and leaves no state directory behind. It reads the files git tracks and the new ones git does not ignore, and none under node_modules, target or a submodule.\n\nOther people's code kept in the repository is left out too: paths .gitattributes marks linguist-vendored or linguist-generated, and a folder below the top that holds a licence, a readme and a CI folder such as .github side by side. Each folder left out is named with the reason and its number of files. --include FOLDER reads one whole again and --exclude FOLDER leaves one out, for this one call. For every command that reads this list, write it in .gitattributes: `FOLDER/** linguist-vendored` leaves a folder out, and `FOLDER -linguist-vendored` keeps a project of its own in. Tracked files that are not on disk, as in a sparse checkout, are skipped and counted.\n\nKIND is format, lint, types, tests, build or cannot tell, and FROM says what it was read from: the name, the tools the command runs, or the scripts it calls. A script that deploys, publishes, installs or starts a server, itself or through one it calls, is listed apart as not a check. That is read from the text of the command alone, so look at a script before you run it: what a program it starts does is not seen. For pyproject.toml the command is the usual one for each tool that has a section.\n\nThe jobs of .github/workflows that run on a pull request follow, each under the name GitHub shows, with its triggers and path filters, its runners and the values of its matrix. A workflow without a pull request trigger is listed when it runs on a push to any branch. An `if:` that the file alone settles is applied, and any other is shown in its own words. RUNS HERE is no when a step reads a secret, needs another system, uses an action, or reads the output of an earlier step, a variable an earlier step wrote to $GITHUB_ENV or a value only GitHub has. It is cannot tell when such a secret, output or value is set around the step but its command does not name it, when an earlier step wrote variables to $GITHUB_ENV whose names cannot be read, when the job has services or a container, or when the runner's labels name no system. CALLS names the scripts of the first list that a step runs, with any value of its matrix. A reusable workflow of the same repository is followed, and one from elsewhere is only named.\n\nA file that does not parse is named with its error."
     )]
     RepoChecks(RepoChecksAsked),
     #[command(
@@ -676,12 +687,17 @@ pub enum Command {
     TryChecks(TryChecksAsked),
     #[command(
         about = "Write wf.sh at the top of this checkout: a script to commit that fetches the wf this repository pins, checks it and runs it",
-        after_help = "It pins the release whose SHA256SUMS it is given: its version, and the checksum of its archive for each system. Commit wf.sh, and `sh wf.sh COMMAND` runs that wf for everyone who clones the repository, on Linux and macOS, with nothing installed by hand.\n\nThe first run on a machine fetches the archive from the project's releases into ~/.cache/wf, or wf in $XDG_CACHE_HOME, and later runs fetch nothing. An archive with another checksum than the one in wf.sh is refused, and nothing of it is unpacked or started. `sh wf.sh get` only fetches. Started as an agent app's server, `sh wf.sh mcp`, it fetches nothing: without the program it answers the app itself, and names `sh wf.sh get`.\n\nGiven another release, it writes its own wf.sh again. A wf.sh it did not write is left. It needs no factory and leaves no state directory behind."
+        after_help = "It pins the release whose SHA256SUMS it is given: its version, and the checksum of its archive for each system. Commit wf.sh, and `sh wf.sh COMMAND` runs that wf for everyone who clones the repository, on Linux and macOS, with nothing installed by hand.\n\nThe first run on a machine fetches the archive from the project's releases into ~/.cache/wf, or wf in $XDG_CACHE_HOME, and later runs fetch nothing. An archive with another checksum than the one in wf.sh is refused, and nothing of it is unpacked or started. `sh wf.sh get` only fetches. Started as an agent app's server, `sh wf.sh mcp`, it fetches nothing: without the program it answers the app itself, and names `sh wf.sh get`.\n\nGiven another release, it writes its own wf.sh again. A wf.sh it did not write is left. With a wf.toml beside it, `sh wf.sh update` moves wf.sh to a newer release. It needs no factory and leaves no state directory behind."
     )]
     WriteLauncher(WriteLauncherAsked),
     #[command(
+        about = "Use a harness in this repository without committing or changing any of its files, and share it later",
+        after_help = "--private makes .wf/private in the main checkout, which git ignores with the rest of the state directory: wf.toml for your checks, jobs and tools, a guides folder, and wf.sh, which starts the wf you chose. No file of the repository changes, .gitignore included. Run again, it keeps what is there.\n\nThe server starts from your own settings, for this checkout and every worktree of it, made before or later. Claude Code has a place for one repository in ~/.claude.json, or .claude.json in $CLAUDE_CONFIG_DIR. Codex has none outside the checkout, so ~/.codex/config.toml, or the one in $CODEX_HOME, gets one server for all repositories: wf-private.sh beside it holds the list of those with a private harness, and offers nothing in any other. Neither gets hooks from it.\n\nWhere the repository has a harness, yours adds to it: another check, another job, another tool. A name in both is a mistake, and the answer names both files. A factory in a Rust crate reads your file by itself, so your settings stay as they are there. Guides in .wf/private/guides reach the sessions you open where the factory gives guides; plain wf gives none yet. status says which entries are private.\n\n--share moves wf.toml and the guides to the top of the checkout it runs in, or adds them to the wf.toml there, and the private copies are gone. A wf.sh that pins a release is copied there if it has none. Your own settings go on starting the server. Where plain wf reads that wf.toml, its checks, jobs and tools are held back until you accept it with wf trust. It commits nothing.\n\nremove takes all of it out again, a private file you did not share included."
+    )]
+    Setup(SetupAsked),
+    #[command(
         about = "Say what wf has put into this repository and on this machine for it, by kind and size, and take it out again with --yes",
-        after_help = "Without --yes it only looks. With --yes these go: wf's entries and hooks in the settings of agent apps, its launchers, the git hooks it wrote, its services, the work trees, branches of units and refs it made, its command in ~/.local/bin, and last the state directory with everything in it, the log and the build cache included.\n\nA settings file nobody changed since mcp --install gets back the bytes it had before, and one that install made is deleted. In a file that changed since, only wf's own lines are taken out, and it is deleted only if nothing else is left in it. A server named wf that wf did not write stays. It edits the main checkout and the one it is run in, and commits nothing.\n\nThe factory's crate, its guides and wf.toml are your own work, so they stay unless --with-harness is given, which refuses while any of it is not committed.\n\nWork that is nowhere else stops it, and then nothing at all is removed: an open run, a unit somebody holds, a running job, a branch with commits on no other branch, changes in a work tree that are not committed, a work tree that git does not list, and a copy the kept guard made of work a git command discarded. The answer names each. Commits that landed are no such work, even squashed. --yes does not override that. For a branch, a work tree or a copy --discard NAME does, one name at a time; the rest has to end first.\n\nThis machine's limits, the wf that sh wf.sh fetched and every other repository stay as they are."
+        after_help = "Without --yes it only looks. With --yes these go: wf's entries and hooks in the settings of agent apps, its launchers, the git hooks it wrote, its services, the work trees, branches of units and refs it made, its command in ~/.local/bin, what setup --private put into your own settings, and last the state directory with everything in it, the log, the build cache and a private wf.toml included.\n\nA settings file nobody changed since mcp --install gets back the bytes it had before, and one that install made is deleted. In a file that changed since, only wf's own lines are taken out, and it is deleted only if nothing else is left in it. A server named wf that wf did not write stays. It edits the main checkout and the one it is run in, and commits nothing.\n\nThe factory's crate, its guides and wf.toml are your own work, so they stay unless --with-harness is given, which refuses while any of it is not committed.\n\nWork that is nowhere else stops it, and then nothing at all is removed: an open run, a unit somebody holds, a running job, a branch with commits on no other branch, changes in a work tree that are not committed, a work tree that git does not list, and a copy the kept guard made of work a git command discarded. The answer names each. Commits that landed are no such work, even squashed. --yes does not override that. For a branch, a work tree or a copy --discard NAME does, one name at a time; the rest has to end first.\n\nThis machine's limits, the wf that sh wf.sh fetched and every other repository stay as they are."
     )]
     Remove(RemoveAsked),
     #[command(
@@ -717,6 +733,13 @@ pub enum Command {
     Machines,
     #[command(about = "Print the state directory this invocation resolves to")]
     StateDir,
+    #[command(
+        hide = true,
+        name = ANSWER_UPDATE,
+        about = "Say what changes for a repository that moves to this wf: the notes, the launcher and the harness file as this wf reads it",
+        after_help = "Started by the update of the wf a repository pins now, not by hand. It prints one JSON object and writes nothing."
+    )]
+    AnswerUpdate(AnswerUpdateAsked),
     #[command(
         hide = true,
         name = os::SUPERVISE_JOB,
@@ -773,6 +796,7 @@ impl Command {
             Command::RepoChecks(_) => "repo-checks",
             Command::TryChecks(_) => "try-checks",
             Command::WriteLauncher(_) => "write-launcher",
+            Command::Setup(_) => "setup",
             Command::Remove(_) => "remove",
             Command::Cache(CacheCommand::List) => "cache list",
             Command::Cache(CacheCommand::Why { .. }) => "cache why",
@@ -781,6 +805,7 @@ impl Command {
             Command::Machine(machine) => machine.name(),
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
+            Command::AnswerUpdate(_) => ANSWER_UPDATE,
             Command::SuperviseJob { .. } => os::SUPERVISE_JOB,
             Command::HoldForProcess { .. } => crate::job::HOLD_FOR_PROCESS,
         }

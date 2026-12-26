@@ -1,11 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::{BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::sync::LazyLock;
 
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use test_services::{command_in_world, until_the_digest_of_can_be_kept};
 
 const CHECKS_AND_JOBS: &str = r#"format = 1
 
@@ -26,6 +29,26 @@ const ONE_OTHER_CHECK: &str =
     "format = 1\n\n[check.of-the-tree]\ncommand = \"true\"\ntime = \"1m\"\n";
 const TWO_MISTAKES: &str =
     "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = 5\n\n[job.sweep]\ntime = \"1m\"\n";
+
+const LINT: &str = "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = \"1m\"\n";
+const LINT_AND_TYPES: &str = "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = \"1m\"\n\n[check.types]\ncommand = \"echo typed\"\ntime = \"1m\"\n";
+const LINT_AND_A_STRANGERS: &str = "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = \"1m\"\n\n[check.strange]\ncommand = \"touch ran\"\ntime = \"1m\"\n";
+
+static HOLDS_THE_DIGEST_OF_WF: LazyLock<PathBuf> = LazyLock::new(|| {
+    let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness_file_cache");
+    let aside = tempfile::tempdir().unwrap();
+    let wf = Path::new(env!("CARGO_BIN_EXE_wf"));
+    until_the_digest_of_can_be_kept(wf).unwrap();
+    let made = command_in_world(wf, aside.path())
+        .args(["tracker", "add", "one"])
+        .current_dir(aside.path())
+        .env("WF_STATE_DIR", aside.path().join("state"))
+        .env("XDG_CACHE_HOME", &cache)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    cache
+});
 
 struct Checkout {
     dir: tempfile::TempDir,
@@ -58,6 +81,93 @@ impl Checkout {
         checkout
     }
 
+    fn accepted(file: &str) -> Checkout {
+        let checkout = Checkout::holding(file);
+        checkout.accepts();
+        checkout
+    }
+
+    fn cloned_from_one_holding(file: &str) -> Checkout {
+        let dir = tempfile::tempdir().unwrap();
+        let world = dir.path().canonicalize().unwrap();
+        let checkout = Checkout {
+            dir,
+            root: world.join("repo"),
+        };
+        let upstream = checkout.upstream();
+        std::fs::create_dir(&upstream).unwrap();
+        git(&upstream, &["init", "-q", "-b", "main"]);
+        checkout.commit_upstream(file);
+        git(&world, &["clone", "-q", upstream.to_str().unwrap(), "repo"]);
+        checkout
+    }
+
+    fn upstream(&self) -> PathBuf {
+        self.root.with_file_name("upstream")
+    }
+
+    fn commit_upstream(&self, file: &str) {
+        commit(&self.upstream(), file);
+    }
+
+    fn offered(&self) -> Vec<String> {
+        let tools = self.mcp_in(&self.root).tools();
+        if tools.iter().all(|tool| tool["name"] != "run_check") {
+            return Vec::new();
+        }
+        serde_json::from_value(choices(&tools, "run_check", "check")).unwrap()
+    }
+
+    fn kept(&self) -> usize {
+        let kept = std::fs::read_dir(self.dir.path().join("trusted"));
+        kept.map_or(0, Iterator::count)
+    }
+
+    fn trust_in_a_terminal(&self, folder: &Path, typed: &str, set: &[(&str, &str)]) -> Shown {
+        self.in_a_terminal(folder, &["trust"], typed, set)
+    }
+
+    fn in_a_terminal(
+        &self,
+        folder: &Path,
+        args: &[&str],
+        typed: &str,
+        set: &[(&str, &str)],
+    ) -> Shown {
+        let master =
+            openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let name = ptsname(&master, Vec::new()).unwrap();
+        let screen = || {
+            let mut options = File::options();
+            options.read(true).write(true);
+            options.open(name.to_str().unwrap()).unwrap()
+        };
+        let mut person = File::from(master);
+        let mut command = self.command_in(folder, args);
+        command.stdin(screen()).stdout(screen()).stderr(screen());
+        let mut child = command.envs(set.iter().copied()).spawn().unwrap();
+        drop(command);
+        writeln!(person, "{typed}").unwrap();
+        let mut shown = Vec::new();
+        let _fails_once_the_last_screen_closed = person.read_to_end(&mut shown);
+        Shown {
+            code: child.wait().unwrap().code(),
+            shown: String::from_utf8(shown).unwrap().replace("\r\n", "\n"),
+        }
+    }
+
+    fn accepts_in(&self, folder: &Path) -> String {
+        let trusted = self.trust_in_a_terminal(folder, "yes", &[]);
+        assert_eq!(trusted.code, Some(0), "{}", trusted.shown);
+        trusted.shown
+    }
+
+    fn accepts(&self) -> String {
+        self.accepts_in(&self.root)
+    }
+
     fn write(&self, file: &str) {
         std::fs::write(self.root.join("wf.toml"), file).unwrap();
     }
@@ -65,16 +175,16 @@ impl Checkout {
     fn command_in(&self, folder: &Path, args: &[&str]) -> Command {
         let mut command = command_in_world(env!("CARGO_BIN_EXE_wf"), self.dir.path());
         command.args(args).current_dir(folder);
-        for name in [
+        let of_a_session = [
             "WF_STATE_DIR",
-            "WF_UNIT",
             "WF_ATTEMPT",
             "WF_EFFECT",
             "T3CODE_THREAD_ID",
-            "CLAUDE_CODE_SESSION_ID",
-        ] {
+        ];
+        for name in of_a_session.iter().chain(wf::SET_BY_AN_AGENT_APP) {
             command.env_remove(name);
         }
+        command.env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_WF);
         command
     }
 
@@ -101,16 +211,30 @@ impl Checkout {
             stdin: child.stdin.take().unwrap(),
             stdout: BufReader::new(child.stdout.take().unwrap()),
             child,
+            instructions: String::new(),
         };
-        mcp.request(
+        let mut started = mcp.request(
             "initialize",
             &json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
         );
+        mcp.instructions = serde_json::from_value(started["instructions"].take()).unwrap();
         mcp
     }
 }
 
+struct Shown {
+    code: Option<i32>,
+    shown: String,
+}
+
+fn commit(folder: &Path, file: &str) {
+    std::fs::write(folder.join("wf.toml"), file).unwrap();
+    git(folder, &["add", "wf.toml"]);
+    git(folder, &["commit", "-qm", "change the file"]);
+}
+
 struct Mcp {
+    instructions: String,
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -157,8 +281,27 @@ fn said(output: &Output) -> String {
 }
 
 #[test]
+fn no_wf_these_tests_start_reads_its_whole_program_again_whatever_the_home_folder_keeps() {
+    let checkout = Checkout::without_the_file();
+    let mut command = checkout.command_in(&checkout.root, &["tracker", "add", "a lamp"]);
+    let added = command.env("HOME", checkout.dir.path()).output().unwrap();
+    assert!(added.status.success(), "{added:?}");
+    let log = rusqlite::Connection::open(checkout.root.join(".wf/log.db")).unwrap();
+    let count = |which: &str| -> i64 {
+        let counted = format!("SELECT count(*) FROM event WHERE {which}");
+        log.query_row(&counted, [], |row| row.get(0)).unwrap()
+    };
+    assert!(count("true") > 0);
+    assert_eq!(
+        count("name = 'build.hashed'"),
+        0,
+        "start wf through Checkout::command_in, which gives it the digest in HOLDS_THE_DIGEST_OF_WF: a wf that hashes itself at every start costs this file its time budget"
+    );
+}
+
+#[test]
 fn a_repository_with_only_the_file_serves_its_checks_and_jobs_and_no_units() {
-    let checkout = Checkout::holding(CHECKS_AND_JOBS);
+    let checkout = Checkout::accepted(CHECKS_AND_JOBS);
     let mut mcp = checkout.mcp_in(&checkout.root);
     let tools = mcp.tools();
     let checks = choices(&tools, "run_check", "check");
@@ -198,7 +341,7 @@ fn a_repository_with_only_the_file_serves_its_checks_and_jobs_and_no_units() {
 
 #[test]
 fn a_session_that_lost_the_id_of_its_job_finds_it_and_stops_it_with_its_children() {
-    let checkout = Checkout::holding(
+    let checkout = Checkout::accepted(
         "format = 1\n\n[job.sweep]\ncommand = [\"sh\", \"-c\", \"sleep 300 & echo $! > child; wait\"]\ntime = \"5m\"\n",
     );
     let mut mcp = checkout.mcp_in(&checkout.root);
@@ -246,6 +389,7 @@ fn a_linked_worktree_offers_the_checks_of_its_own_file() {
     git(&checkout.root, &["worktree", "add", "-q", "../tree"]);
     let tree = checkout.root.with_file_name("tree");
     std::fs::write(tree.join("wf.toml"), ONE_OTHER_CHECK).unwrap();
+    checkout.accepts_in(&tree);
     let below = tree.join("below");
     std::fs::create_dir(&below).unwrap();
     for folder in [&tree, &below] {
@@ -282,7 +426,7 @@ fn a_file_with_mistakes_stops_what_needs_it_with_the_readers_words_and_nothing_e
 
 #[test]
 fn commands_that_work_units_say_a_crate_is_needed_and_leave_no_run_open() {
-    let checkout = Checkout::holding(CHECKS_AND_JOBS);
+    let checkout = Checkout::accepted(CHECKS_AND_JOBS);
     checkout.json(&["tracker", "add", "a lamp"]);
     for args in [
         &["up", "--lanes", "1"][..],
@@ -292,7 +436,6 @@ fn commands_that_work_units_say_a_crate_is_needed_and_leave_no_run_open() {
         &["at", "23:59", "--", "up"],
         &["mcp", "--install"],
         &["install"],
-        &["update"],
     ] {
         let refused = checkout.wf(args);
         assert_eq!(refused.status.code(), Some(1), "{args:?}: {refused:?}");
@@ -322,4 +465,509 @@ fn without_the_file_plain_wf_is_no_factory() {
     let without = checkout.json(&["tracker", "list"]);
     checkout.write(CHECKS_AND_JOBS);
     assert_eq!(checkout.json(&["tracker", "list"]), without);
+}
+
+const DECLARED: &str = "description = \"Say a word\"\ntime = \"20s\"\n";
+const WORD: &str = "input.word]\ntype = \"string\"\ndescription = \"The word\"\n";
+const SAYS: &str = "#!/bin/sh\nprintf '%s|' \"$INPUT_WORD\"; cat; pwd\n";
+
+impl Checkout {
+    fn put(&self, path: &str, text: &str) {
+        let file = self.root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        if text.starts_with("#!") {
+            os::write_program(file, text).unwrap();
+        } else {
+            std::fs::write(file, text).unwrap();
+        }
+    }
+
+    fn with_tools(tools: &str) -> Checkout {
+        let checkout = Checkout::accepted(&format!("format = 1\ntools = \"lookups\"\n{tools}"));
+        checkout.put("lookups/say.toml", &format!("{DECLARED}[{WORD}"));
+        checkout.put("lookups/say.sh", SAYS);
+        checkout
+    }
+
+    fn try_tools(&self, args: &[&str]) -> (Option<i32>, String) {
+        let ran = self.wf(&[&["try-tools"], args].concat());
+        let said = [ran.stdout, ran.stderr].concat();
+        (ran.status.code(), String::from_utf8(said).unwrap())
+    }
+}
+
+fn in_the_file(name: &str, command: &str, more: &str) -> String {
+    format!("\n[tool.{name}]\ncommand = {command}\n{DECLARED}{more}\n[tool.{name}.{WORD}")
+}
+
+fn names(tools: &[Value]) -> Vec<&str> {
+    let names = tools.iter().map(|tool| tool["name"].as_str().unwrap());
+    names.collect()
+}
+
+#[test]
+fn a_tool_of_the_file_is_the_tool_its_script_has_with_a_declaration_beside_it() {
+    let tools = [
+        in_the_file("words", "[\"lookups/say.sh\"]", ""),
+        in_the_file("by_a_program", "[\"sh\", \"lookups/say.sh\"]", ""),
+        in_the_file("by_a_shell", "\"cat | lookups/say.sh\"", ""),
+    ];
+    let checkout = Checkout::with_tools(&tools.concat());
+    let below = checkout.root.join("below");
+    std::fs::create_dir(&below).unwrap();
+    let mut mcp = checkout.mcp_in(&below);
+    let listed = mcp.tools();
+    let one = |name: &str| {
+        let mut tool = listed.iter().find(|tool| tool["name"] == name).cloned();
+        let tool = tool
+            .as_mut()
+            .unwrap_or_else(|| panic!("{name}: {listed:?}"));
+        tool.as_object_mut().unwrap().remove("name");
+        tool.take()
+    };
+    let word = "a \"b\" 'c'\n$(touch x) `touch x`; touch x";
+    let given = json!({ "word": word });
+    let beside = mcp.call("say", &given);
+    assert_eq!(
+        beside,
+        format!("{word}|{given}{}\n", checkout.root.display())
+    );
+    for name in ["words", "by_a_program", "by_a_shell"] {
+        assert_eq!(one(name), one("say"));
+        assert_eq!(mcp.call(name, &given), beside, "{name}");
+        let wrong = json!({"name": name, "arguments": {"word": 3}});
+        let refused = mcp.request("tools/call", &wrong);
+        assert_eq!(refused["isError"], true, "{refused}");
+    }
+    for folder in [&checkout.root, &below, &checkout.root.join("lookups")] {
+        assert!(!folder.join("x").exists());
+    }
+}
+
+#[test]
+fn a_mistake_in_a_tool_is_told_with_its_place_and_the_others_are_served() {
+    let tools = [
+        in_the_file("good", "\"lookups/say.sh\"", ""),
+        in_the_file("slow", "\"true\"", "").replace("20s", "20"),
+        in_the_file("unquoted", "\"true\"", "size = 4K\n"),
+        in_the_file("unknown", "\"true\"", "sise = \"4K\"\n"),
+        in_the_file("typed", "\"true\"", "").replace("\"string\"", "\"text\""),
+        String::from("\n[tool.mute]\ncommand = \"true\"\ntime = \"1s\"\n"),
+        in_the_file("submit", "\"true\"", ""),
+        in_the_file("say", "\"true\"", ""),
+    ];
+    let checkout = Checkout::with_tools(&tools.concat());
+    checkout.put("lookups/broken.toml", "description = \"a\"\ntime 1\n");
+    let file = std::fs::read_to_string(checkout.root.join("wf.toml")).unwrap();
+    let line = |header: &str, below: usize| {
+        let at = file.lines().position(|line| line == header).unwrap();
+        at + 1 + below
+    };
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let served = mcp.tools();
+    let served = names(&served);
+    assert!(served.contains(&"good"), "{served:?}");
+    for left_out in [
+        "slow", "unquoted", "unknown", "typed", "mute", "say", "broken",
+    ] {
+        assert!(!served.contains(&left_out), "{left_out}: {served:?}");
+    }
+    assert_eq!(
+        mcp.call("good", &json!({"word": "a"})).split('|').next(),
+        Some("a")
+    );
+    let (code, said) = checkout.try_tools(&[]);
+    assert_eq!(code, Some(1), "{said}");
+    for (line, wrong) in [
+        (
+            line("[tool.slow]", 3),
+            "tool.slow: time = \"20\" is no time limit",
+        ),
+        (line("[tool.unquoted]", 4), "tool.unquoted.size: "),
+        (
+            line("[tool.unknown]", 4),
+            "tool.unknown: unknown field `sise`",
+        ),
+        (
+            line("[tool.typed.input.word]", 1),
+            "tool.typed: unknown variant `text`",
+        ),
+        (line("[tool.mute]", 0), "tool.mute: it has no description"),
+        (
+            line("[tool.submit]", 0),
+            "tool.submit: the factory tool \"submit\" has the name of a harness tool",
+        ),
+        (
+            line("[tool.say]", 0),
+            "tool.say: lookups/say.toml declares a tool of this name too",
+        ),
+    ] {
+        let expected = format!("cannot be used: wf.toml:{line}: {wrong}");
+        assert!(said.contains(&expected), "no {expected} in\n{said}");
+    }
+    assert!(said.contains("lookups/broken.toml: line 2: "), "{said}");
+    let told = mcp.request("initialize", &json!({"protocolVersion": "2025-06-18"}));
+    let told = told["instructions"].as_str().unwrap();
+    assert!(
+        told.contains(&format!("wf.toml:{}: tool.slow: ", line("[tool.slow]", 3))),
+        "{told}"
+    );
+}
+
+#[test]
+fn an_example_of_a_tool_in_the_file_runs_with_its_script_in_a_copy_of_its_folder() {
+    let example = |name: &str| {
+        format!(
+            "\n[[tool.{name}.example]]\ninput = {{ word = \"a\" }}\ncontains = \"a lamp\"\nfolder = \"lamps\"\n"
+        )
+    };
+    let tools: String = [
+        ("words", "[\"sh\", \"bin/show\", \"notes\"]"),
+        ("by_a_shell", "\"true && 'bin/show' notes\""),
+        ("piped", "\"bin/show notes|cat\""),
+        ("substituted", "'echo \"$(bin/show notes)\"'"),
+    ]
+    .map(|(name, command)| in_the_file(name, command, "") + &example(name))
+    .concat();
+    let checkout = Checkout::with_tools(&tools);
+    checkout.put("bin/show", "#!/bin/sh\ncat \"$1\"\n");
+    checkout.put("notes", "a lamp\n");
+    checkout.put("lamps/other", "nothing\n");
+    let (code, said) = checkout.try_tools(&["words", "by_a_shell", "piped", "substituted"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("0 passed, 4 failed"), "{said}");
+    checkout.put("lamps/notes", "a lamp\n");
+    checkout.put("notes", "a moth\n");
+    let (code, said) = checkout.try_tools(&["words", "by_a_shell", "piped", "substituted"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("4 passed, 0 failed"), "{said}");
+}
+
+#[test]
+fn a_kept_answer_of_a_tool_in_the_file_is_made_again_once_its_script_changes() {
+    let checkout = Checkout::with_tools(&in_the_file(
+        "shows",
+        "[\"sh\", \"bin/show\"]",
+        "reads = [\"notes\"]\n",
+    ));
+    checkout.put("notes", "a lamp\n");
+    checkout.put("bin/show", "#!/bin/sh\necho one; cat notes\n");
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let mut call = || mcp.call("shows", &json!({"word": "a"}));
+    assert_eq!(call(), "one\na lamp\n");
+    let kept = call();
+    assert!(
+        kept.starts_with("one\na lamp\n") && kept.contains("wf answered from its cache"),
+        "{kept}"
+    );
+    checkout.put("bin/show", "#!/bin/sh\necho two; cat notes\n");
+    assert_eq!(call(), "two\na lamp\n");
+    let file = std::fs::read_to_string(checkout.root.join("wf.toml")).unwrap();
+    checkout.write(&file.replace("bin/show\"]", "bin/show\", \"more\"]"));
+    for _ in 0..2 {
+        assert_eq!(call(), "two\na lamp\n");
+    }
+}
+
+#[test]
+fn a_kept_answer_is_made_again_however_the_command_names_its_script() {
+    let checkout = Checkout::holding("");
+    let in_full = checkout.root.join("bin/show");
+    let commands = [
+        ("piped", String::from("\"bin/show|cat\"")),
+        ("then", String::from("\"bin/show;true\"")),
+        ("redirected", String::from("\"bin/show 2>&1>/dev/stdout\"")),
+        ("substituted", String::from("'echo \"$(bin/show)\"'")),
+        ("in_backticks", String::from("\"echo `bin/show`\"")),
+        ("moved", String::from("\"cd bin&&./show\"")),
+        ("in_full", format!("[\"sh\", {in_full:?}]")),
+        ("in_full_piped", format!("\"{}|cat\"", in_full.display())),
+    ];
+    let tools = commands
+        .iter()
+        .map(|(name, command)| in_the_file(name, command, "reads = [\"notes\"]\n"));
+    checkout.write(&format!("format = 1\n{}", tools.collect::<String>()));
+    checkout.accepts();
+    checkout.put("notes", "a lamp\n");
+    checkout.put("bin/show", "#!/bin/sh\necho one\n");
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let mut call = |name: &str| mcp.call(name, &json!({"word": "a"}));
+    for (name, _) in &commands {
+        assert_eq!(call(name), "one\n", "{name}");
+        let kept = call(name);
+        assert!(
+            kept.contains("wf answered from its cache"),
+            "{name}: {kept}"
+        );
+    }
+    checkout.put("bin/show", "#!/bin/sh\necho two\n");
+    for (name, _) in &commands {
+        assert_eq!(call(name), "two\n", "{name}");
+    }
+}
+
+#[test]
+fn a_new_clone_runs_and_offers_nothing_of_the_file_until_a_person_accepts_it() {
+    let with_a_job = "\n[job.sweep]\ncommand = \"touch ran\"\ntime = \"1m\"\n";
+    let file = [LINT_AND_A_STRANGERS, with_a_job].concat();
+    let checkout = Checkout::cloned_from_one_holding(&file);
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let tools = mcp.tools();
+    for tool in ["run_check", "start_job"] {
+        assert!(tools.iter().all(|offered| offered["name"] != tool));
+        let refused = mcp.request(
+            "tools/call",
+            &json!({"name": tool, "arguments": {"check": "strange"}}),
+        );
+        assert_eq!(refused, Value::Null);
+    }
+    let told = &mcp.instructions;
+    let line = format!("cd {} && ", checkout.root.display());
+    assert!(told.contains(&line) && told.contains(" trust\n"), "{told}");
+    assert!(!told.contains("strange"), "{told}");
+    let refused = checkout.wf(&["run-check", "strange"]);
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(said(&refused).contains(&line), "{refused:?}");
+    assert!(!checkout.root.join("ran").exists());
+
+    let shown = checkout.accepts();
+    for of_the_file in [
+        "check lint",
+        "check strange",
+        "job sweep",
+        "runs:    touch ran",
+    ] {
+        assert!(shown.contains(of_the_file), "{shown}");
+    }
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    assert!(!mcp.instructions.contains("held back"));
+    let tools = mcp.tools();
+    let checks = choices(&tools, "run_check", "check");
+    for check in ["lint", "strange"] {
+        assert!(checks.as_array().unwrap().contains(&json!(check)));
+    }
+    assert_eq!(choices(&tools, "start_job", "name"), json!(["sweep"]));
+}
+
+#[test]
+fn a_new_clone_offers_no_tool_of_the_file_until_a_person_was_shown_it_and_accepts() {
+    let tool = in_the_file("words", "[\"sh\", \"lookups/say.sh\"]", "");
+    let file = format!("format = 1\ntools = \"lookups\"\n{tool}");
+    let checkout = Checkout::cloned_from_one_holding(&file);
+    checkout.put("lookups/say.toml", &format!("{DECLARED}[{WORD}"));
+    checkout.put("lookups/say.sh", SAYS);
+    let offers = |name: &str| {
+        let tools = checkout.mcp_in(&checkout.root).tools();
+        names(&tools).contains(&name)
+    };
+    assert!(!offers("words") && !offers("say"));
+    let (_, refused) = checkout.try_tools(&[]);
+    assert!(refused.contains("held back"), "{refused}");
+    let shown = checkout.accepts();
+    for of_the_file in [
+        "tool words\n  runs:    sh lookups/say.sh",
+        "tools lookups\n",
+    ] {
+        assert!(shown.contains(of_the_file), "{shown}");
+    }
+    assert!(offers("words") && offers("say"));
+}
+
+fn a_person_answers_what_was_asked_through(checkout: &Checkout, mcp: &mut Mcp) {
+    let asked = json!({"command": "echo signed in > answered", "reason": "It signs in"});
+    let shown = mcp.call("run_by_person", &asked);
+    let line = shown.lines().find(|line| line.starts_with("cd ")).unwrap();
+    let (_, request) = line.split_once(" run-by-person ").unwrap();
+    let answered = checkout.in_a_terminal(&checkout.root, &["run-by-person", request], "yes", &[]);
+    assert_eq!(answered.code, Some(0), "{}", answered.shown);
+    assert!(answered.shown.contains("It signs in"), "{}", answered.shown);
+    let answer = checkout.root.join("answered");
+    assert_eq!(std::fs::read_to_string(&answer).unwrap(), "signed in\n");
+    std::fs::remove_file(answer).unwrap();
+    let request: i64 = request.parse().unwrap();
+    let heard = mcp.call("run_by_person", &json!({"request": request}));
+    assert!(heard.contains("exit"), "{heard}");
+}
+
+#[test]
+fn a_person_answers_a_sessions_request_while_the_file_is_held_back_or_broken() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    let mut held_back = checkout.mcp_in(&checkout.root);
+    assert!(held_back.instructions.contains("held back"));
+    a_person_answers_what_was_asked_through(&checkout, &mut held_back);
+    drop(held_back);
+
+    checkout.accepts();
+    let mut open = checkout.mcp_in(&checkout.root);
+    assert!(!open.instructions.contains("held back"));
+    for edited in [LINT_AND_A_STRANGERS, TWO_MISTAKES] {
+        checkout.write(edited);
+        a_person_answers_what_was_asked_through(&checkout, &mut open);
+    }
+}
+
+#[test]
+fn commands_that_status_names_and_that_take_nothing_from_the_file_work_while_it_is_held_back() {
+    let checkout = Checkout::holding(LINT);
+    checkout.json(&["tracker", "add", "a lamp"]);
+    let status = checkout.wf(&["status"]);
+    assert!(said(&status).contains("held back"), "{status:?}");
+    assert_eq!(checkout.json(&["at", "list"]), json!([]));
+    checkout.json(&["hosts", "list"]);
+    for of_the_file in [
+        &["run-check", "lint"][..],
+        &["needed-checks"],
+        &["describe"],
+    ] {
+        let refused = checkout.wf(of_the_file);
+        assert!(!refused.status.success(), "{refused:?}");
+        assert!(said(&refused).contains("held back"), "{refused:?}");
+    }
+}
+
+#[test]
+fn only_a_yes_typed_in_a_terminal_that_no_agent_app_started_accepts() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    let refused = checkout.wf(&["trust"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let why = said(&refused);
+    assert!(why.contains("a person in a terminal"), "{why}");
+    assert!(why.contains("nothing was accepted"), "{why}");
+    assert!(why.contains(&format!("cd {} && ", checkout.root.display())));
+    let agents = checkout.trust_in_a_terminal(&checkout.root, "yes", &[("CLAUDECODE", "1")]);
+    assert_eq!(agents.code, Some(1), "{}", agents.shown);
+    assert!(agents.shown.contains("CLAUDECODE"), "{}", agents.shown);
+    let no = checkout.trust_in_a_terminal(&checkout.root, "no", &[]);
+    assert_eq!(no.code, Some(1), "{}", no.shown);
+    assert!(no.shown.contains("Nothing was accepted"), "{}", no.shown);
+    assert_eq!(checkout.kept(), 0);
+    assert!(!checkout.root.join(".wf").exists());
+    assert!(checkout.offered().is_empty());
+}
+
+#[test]
+fn every_version_the_default_branch_has_had_is_accepted_without_asking_again() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    git(&checkout.root, &["branch", "older"]);
+    checkout.accepts();
+    checkout.commit_upstream(LINT_AND_TYPES);
+    git(&checkout.root, &["pull", "-q", "--ff-only"]);
+    let offered = checkout.offered();
+    assert!(offered.contains(&String::from("types")), "{offered:?}");
+    checkout.commit_upstream(ONE_OTHER_CHECK);
+    git(&checkout.root, &["fetch", "-q"]);
+    let offered = checkout.offered();
+    assert!(offered.contains(&String::from("types")), "{offered:?}");
+    git(&checkout.root, &["checkout", "-q", "older"]);
+    let offered = checkout.offered();
+    assert!(offered.contains(&String::from("lint")), "{offered:?}");
+}
+
+#[test]
+fn a_version_the_default_branch_never_had_is_held_back_and_accepted_by_its_content_alone() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    checkout.accepts();
+    git(&checkout.root, &["checkout", "-qb", "a-strangers"]);
+    commit(&checkout.root, LINT_AND_A_STRANGERS);
+    assert!(checkout.offered().is_empty());
+    let shown = checkout.accepts();
+    assert!(shown.contains("check strange is new:"), "{shown}");
+    assert!(!shown.contains("check lint"), "{shown}");
+    assert!(checkout.offered().contains(&String::from("strange")));
+    checkout.write(&LINT_AND_A_STRANGERS.replace("touch ran", "touch ran again"));
+    assert!(checkout.offered().is_empty());
+}
+
+#[test]
+fn a_version_that_only_a_merged_branch_had_on_its_way_is_held_back() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    checkout.accepts();
+    let upstream = checkout.upstream();
+    git(&upstream, &["checkout", "-qb", "a-strangers"]);
+    commit(&upstream, LINT_AND_A_STRANGERS);
+    commit(&upstream, LINT_AND_TYPES);
+    git(&upstream, &["checkout", "-q", "main"]);
+    git(
+        &upstream,
+        &["merge", "-q", "--no-ff", "-m", "merge", "a-strangers"],
+    );
+    git(&checkout.root, &["pull", "-q", "--ff-only"]);
+    assert!(!checkout.offered().is_empty());
+    git(&checkout.root, &["checkout", "-q", "HEAD^2~1"]);
+    assert!(checkout.offered().is_empty());
+}
+
+#[test]
+fn another_url_for_the_remote_in_the_clones_settings_asks_again() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    checkout.accepts();
+    let upstream = checkout.upstream();
+    let upstream = upstream.to_str().unwrap();
+    let elsewhere = checkout.root.with_file_name("elsewhere");
+    let elsewhere = elsewhere.to_str().unwrap();
+    let instead = format!("url.{elsewhere}.insteadOf");
+    git(&checkout.root, &["config", &instead, upstream]);
+    assert!(checkout.offered().is_empty());
+    git(&checkout.root, &["config", "--unset", &instead]);
+    assert!(!checkout.offered().is_empty());
+    git(&checkout.root, &["remote", "set-url", "origin", elsewhere]);
+    assert!(checkout.offered().is_empty());
+    let shown = checkout.accepts();
+    assert!(shown.contains(&format!("which was {upstream}")), "{shown}");
+    assert!(!checkout.offered().is_empty());
+    git(&checkout.root, &["remote", "set-url", "origin", upstream]);
+    assert!(checkout.offered().is_empty());
+}
+
+#[test]
+fn another_user_in_an_ssh_url_is_another_remote_and_the_person_sees_both() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    let points_at = |url: &str| git(&checkout.root, &["remote", "set-url", "origin", url]);
+    points_at("ssh://alice:synthetic-password@git.example/~/repo");
+    let shown = checkout.accepts();
+    assert!(!shown.contains("synthetic-password"), "{shown}");
+    assert!(!checkout.offered().is_empty());
+    points_at("ssh://bob@git.example/~/repo");
+    assert!(checkout.offered().is_empty());
+    let shown = checkout.accepts();
+    for url in [
+        "which was ssh://alice@git.example/~/repo",
+        "the branch main of ssh://bob@git.example/~/repo",
+    ] {
+        assert!(shown.contains(url), "{shown}");
+    }
+}
+
+#[test]
+fn a_clone_without_a_remote_accepts_each_version_by_its_content() {
+    let checkout = Checkout::accepted(LINT);
+    assert!(!checkout.offered().is_empty());
+    commit(&checkout.root, LINT_AND_TYPES);
+    assert!(checkout.offered().is_empty());
+    let shown = checkout.accepts();
+    assert!(shown.contains("check types is new:"), "{shown}");
+}
+
+#[test]
+fn a_clone_that_does_not_know_the_remotes_default_branch_asks_the_remote_for_it() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    git(&checkout.root, &["remote", "set-head", "origin", "-d"]);
+    let shown = checkout.accepts();
+    assert!(
+        shown.contains("every version the branch main of"),
+        "{shown}"
+    );
+    checkout.commit_upstream(LINT_AND_TYPES);
+    git(&checkout.root, &["pull", "-q", "--ff-only"]);
+    assert!(!checkout.offered().is_empty());
+}
+
+#[test]
+fn remove_takes_out_what_was_accepted() {
+    let checkout = Checkout::accepted(LINT);
+    assert_eq!(checkout.kept(), 1);
+    let removed = checkout.wf(&["remove", "--yes"]);
+    assert!(removed.status.success(), "{removed:?}");
+    assert_eq!(checkout.kept(), 0);
+    assert!(checkout.root.join("wf.toml").exists());
 }

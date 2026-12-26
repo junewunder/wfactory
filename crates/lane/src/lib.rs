@@ -64,6 +64,7 @@ mod files_here;
 mod findings;
 mod finished_check;
 mod fixes_asked;
+mod forge;
 mod forgotten;
 mod fork;
 mod from_the_checkout;
@@ -327,7 +328,10 @@ pub use crate::dev_server::{
     RunningDevServer, StartedDevServer, StopAsked, StoppedDevServer, WaitsForTheEnd,
     dev_server_of_tag,
 };
-pub use crate::each_package::{DIRECTORY_PLACE, EachPackage, PACKAGE_PLACE, PackagesUnread};
+pub use crate::each_package::{
+    DIRECTORY_PLACE, EachPackage, PACKAGE_PLACE, PackagesUnread, has_a_place,
+    is_the_word_with_its_places_filled,
+};
 pub use crate::earlier_branch::{
     BranchStands, CommitSeen, EarlierBranch, ForcedPush, LocalBranch, NotPickedUp, PickedUp,
     UnitOfBranch, WhoseCommits,
@@ -357,6 +361,7 @@ pub use crate::files_copy::{
 pub use crate::findings::{Finding, FindingKind, STILL_OPEN, as_one_list};
 pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};
 pub use crate::fixes_asked::{FixAsked, fixes_asked};
+pub use crate::forge::Forge;
 pub use crate::forgotten::{FORGOTTEN_DIR, Forgetting, Forgotten, forgotten_on_request};
 pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,

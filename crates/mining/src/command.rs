@@ -18,6 +18,7 @@ use crate::subcommands::compare::asked_to_compare;
 use crate::unit_work::is_in_flight;
 
 const ASSIGNMENT_FILE: &str = "assignment-file";
+const RETIRES_WITH: &str = "retires-with";
 const LOOK_FOR_SHARED_FIXES: &str = "shared-fixes";
 const LOOK_EVERY: SignedDuration = SignedDuration::from_mins(15);
 
@@ -28,6 +29,7 @@ pub struct Subcommand {
 
 pub struct InThisFactory {
     pub owner_jobs: Vec<String>,
+    pub retires_with: Option<String>,
     assignment_files: AssignmentFiles,
 }
 
@@ -38,12 +40,20 @@ impl InThisFactory {
 }
 
 pub fn register(factory: Factory) -> Factory {
-    register_with_assignment_in(factory, &[])
+    register_naming(factory, &[], None)
 }
 
-pub fn register_with_assignment_in(factory: Factory, files: &[&str]) -> Factory {
+pub fn register_naming(
+    factory: Factory,
+    assignment_files: &[&str],
+    command_that_records_a_retirement: Option<&str>,
+) -> Factory {
+    let retires_with = Arg::new(RETIRES_WITH)
+        .long(RETIRES_WITH)
+        .hide(true)
+        .default_values(command_that_records_a_retirement.map(str::to_owned));
     crate::spent_command::register(factory)
-        .command(command(files), run)
+        .command(command(assignment_files).arg(retires_with), run)
         .every(LOOK_FOR_SHARED_FIXES, LOOK_EVERY, |hand| {
             look_for_shared_fixes(hand).map_err(|error| format!("{error:#}"))
         })
@@ -65,6 +75,7 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             .iter()
             .map(|job| job.name.clone())
             .collect(),
+        retires_with: matches.get_one(RETIRES_WITH).cloned(),
         assignment_files: assignment_files(matches),
     };
     let (name, asked) = matches

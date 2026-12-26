@@ -4,6 +4,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::files::Files;
+use crate::whose::Named;
 
 const CARGO: &str = "Cargo.toml";
 const PYPROJECT: &str = "pyproject.toml";
@@ -59,7 +60,7 @@ struct Text {
 
 impl Lints {
     pub fn of(folder: &Path) -> anyhow::Result<Lints> {
-        let files = Files::of(folder)?;
+        let files = Files::of(folder, &Named::default())?;
         let mut lints = Lints::default();
         for file in files.names() {
             let name = file.rsplit('/').next().unwrap_or(file);

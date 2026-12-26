@@ -1,13 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use rusqlite::Connection;
 use tempfile::TempDir;
-use test_services::command_in_world;
+use test_services::{command_in_world, until_the_digest_of_can_be_kept};
 
 const WF: &str = env!("CARGO_BIN_EXE_wf");
 
@@ -20,21 +18,8 @@ impl World {
     fn new() -> World {
         let root = tempfile::tempdir().unwrap();
         let cache = root.path().join("cache");
-        let world = World { root, cache };
-        world.wait_until_the_executables_change_is_a_second_old();
-        world
-    }
-
-    fn wait_until_the_executables_change_is_a_second_old(&self) {
-        let changed = std::fs::metadata(WF).unwrap().ctime();
-        let probe = self.root.path().join("probe");
-        loop {
-            std::fs::write(&probe, "now").unwrap();
-            if std::fs::metadata(&probe).unwrap().mtime() > changed {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        until_the_digest_of_can_be_kept(Path::new(WF)).unwrap();
+        World { root, cache }
     }
 
     fn start(&self, state: &str) -> Command {

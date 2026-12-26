@@ -5,7 +5,7 @@ use globset::{Glob, GlobBuilder, GlobSetBuilder};
 use jiff::SignedDuration;
 use wf::Hand;
 
-use super::{LIMIT, and_more, day, how_many_changes, limit_arg, since, since_arg};
+use super::{and_more, day, how_many_changes, limit, limit_arg, since, since_arg};
 use crate::harness::short;
 use crate::rework::{Asked, Counted, Judged, Rework, rework};
 use crate::view::View;
@@ -243,10 +243,7 @@ fn run(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
             left_out: left_out.build()?,
         },
     )?;
-    let limit = asked.get_one::<u32>(LIMIT).copied().unwrap_or_default();
-    hand.show(
-        &in_words(&shown, usize::try_from(limit)?),
-        &serde_json::to_value(&shown)?,
-    )?;
+    let limit = limit(asked)?;
+    hand.show(&in_words(&shown, limit), &serde_json::to_value(&shown)?)?;
     Ok(ExitCode::SUCCESS)
 }

@@ -418,6 +418,10 @@ fn lookups(calls: &Calls, call: &Call) -> Vec<Subject> {
     .collect()
 }
 
+pub(crate) fn asks_the_tracker_in_the_shell(calls: &Calls, call: &Call) -> bool {
+    call.logged.tool == BASH_TOOL && lookups(calls, call).contains(&Subject::Tracker)
+}
+
 pub(crate) fn calls_that_look<'a>(calls: &Calls, before_first_edit: &[&'a Call]) -> Vec<&'a Call> {
     before_first_edit
         .iter()

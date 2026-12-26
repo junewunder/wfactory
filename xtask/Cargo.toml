@@ -32,3 +32,4 @@ wait4.workspace = true
 
 [dev-dependencies]
 same-features.workspace = true
+yaml_serde.workspace = true

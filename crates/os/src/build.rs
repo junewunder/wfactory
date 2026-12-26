@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 
+use crate::executable::AtStart;
 use crate::kept_digests::KeptDigests;
 
 pub const RUNNING_IMAGE: &str = "/proc/self/exe";
@@ -30,7 +31,9 @@ impl Build {
 
     pub fn running() -> Result<Build, BuildUnread> {
         static RUNNING: OnceLock<Result<Build, BuildUnread>> = OnceLock::new();
-        RUNNING.get_or_init(read_running).clone()
+        RUNNING
+            .get_or_init(|| AtStart::of_this_process().build(&KeptDigests::of_this_user()))
+            .clone()
     }
 
     pub fn of_file(path: &Path) -> Result<Build, BuildUnread> {
@@ -126,19 +129,6 @@ fn is_the_running_image(found: std::io::Result<std::fs::Metadata>) -> bool {
         (Ok(found), Ok(running)) => which(found) == which(running),
         _ => false,
     }
-}
-
-fn read_running() -> Result<Build, BuildUnread> {
-    let kept = KeptDigests::of_this_user();
-    let image = Path::new(RUNNING_IMAGE);
-    if image.exists() {
-        return kept.build_of(image);
-    }
-    let path = crate::executable().map_err(|error| BuildUnread {
-        path: image.to_path_buf(),
-        why: format!("there is no {RUNNING_IMAGE} here, and {error}"),
-    })?;
-    kept.build_of(&path)
 }
 
 #[cfg(test)]

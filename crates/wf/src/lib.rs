@@ -13,12 +13,14 @@ mod checkout_files;
 mod checks;
 mod cli;
 mod commands;
+mod declared_names;
 mod describe;
 mod disk_usage;
 mod every_machine;
 mod factories_here;
 mod factory;
 mod failed_before;
+mod file_trust;
 pub mod first_look;
 pub mod guard;
 mod hand;
@@ -52,6 +54,7 @@ mod on_machine;
 mod opened;
 mod output;
 mod own_build;
+mod own_harness;
 mod owner_take;
 #[cfg(test)]
 mod page_names;
@@ -107,11 +110,12 @@ pub use crate::checked_tree::{TreeChecked, TreeToCheck, TreeVerdict};
 pub use crate::checks::{ChecksAt, LatestOwnerCheck, LatestStackGate};
 pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};
+pub use crate::declared_names::DeclaredNames;
 pub use crate::factory::{
     DEFAULT_MODEL, Factory, Rehearsed, SET_BY_AN_AGENT_APP, Stage, SystemClock, set_by_an_agent_app,
 };
 pub use crate::hand::{DefaultBranch, Hand};
-pub use crate::install::{Install, without_a_sign_in};
+pub use crate::install::{Install, MCP_SERVER, without_a_sign_in};
 pub use crate::job_variables::JobVariables;
 pub use crate::kept_answers::KeptAnswers;
 pub use crate::lines_named::{LinesNamed, TellsOfLines};
@@ -122,6 +126,7 @@ pub use crate::mcp::{
 };
 pub use crate::on_a_copy::{CheckOnACopy, EndedOnACopy, OnACopy, SessionOnACopy};
 pub use crate::own_build::KeepsCurrent;
+pub use crate::own_harness::private_guides;
 pub use crate::run_copy::{Holds, RunCopy};
 pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
@@ -274,17 +279,24 @@ fn run_command(
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::RepoChecks(asked) = command {
-        Output::of(global.json).show(&repo_checks::list(&asked.folder)?)?;
+        Output::of(global.json).show(&asked.listing()?)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::WriteLauncher(asked) = command {
         Output::of(global.json).show(&install::write_pinned_launcher(asked)?)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::AnswerUpdate(asked) = command {
+        Output::of(true).show(&update::ReleaseAnswer::to(asked)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Command::Remove(asked) = command {
         let factory = removal::OfTheFactory::default();
         let state_dir = global.state_dir.as_deref();
         return removal::remove(asked, state_dir, factory, now(), Output::of(global.json));
+    }
+    if let Command::Setup(asked) = command {
+        return own_harness::setup(asked, global, &own_harness::ServedBy::PlainWf);
     }
     if let Command::SuperviseJob { folder, detached } = command {
         os::supervise_job(folder, *detached)?;

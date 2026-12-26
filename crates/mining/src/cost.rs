@@ -8,7 +8,7 @@ use crate::calls::{Call, Calls, Session};
 use crate::detectors::DETECTORS;
 use crate::everyday::is_everyday;
 use crate::fix::names_of_the_draft;
-use crate::friction::{Kind, hashed_name_of, name_of, title_of};
+use crate::friction::{Kind, id_of, name_of, title_of};
 use crate::given::MICROS_IN_A_MILLI;
 use crate::judged::Findings;
 use crate::past::Past;
@@ -51,6 +51,7 @@ pub struct Pattern<'a> {
     pub title: String,
     pub cost: Cost,
     pub behind: Vec<&'a Call>,
+    pub units: BTreeSet<i64>,
     pub failed_check: Option<FailedCheck>,
 }
 
@@ -124,15 +125,14 @@ fn at_once(spans: &mut [(i64, i64)]) -> i64 {
 
 impl Pattern<'_> {
     pub fn id(&self) -> String {
-        if self.kind == Kind::EmptyInput {
-            hashed_name_of(self.kind, &self.title)
-        } else {
-            self.name.clone()
-        }
+        id_of(self.kind, &self.name, &self.title)
     }
 
-    pub fn names_of_its_draft(&self) -> [String; 2] {
-        names_of_the_draft(&self.name)
+    pub fn names_of_its_draft(&self) -> BTreeSet<String> {
+        [self.id().as_str(), &self.name]
+            .into_iter()
+            .flat_map(names_of_the_draft)
+            .collect()
     }
 
     pub fn one_call_of_each_session(&self, most: usize) -> Vec<&Call> {
@@ -152,6 +152,7 @@ impl Pattern<'_> {
             title: one_line(title),
             cost: Cost::of_units(times),
             behind: Vec::new(),
+            units: times.iter().map(|once| once.unit).collect(),
             failed_check: None,
         }
     }
@@ -279,6 +280,7 @@ fn in_calls(calls: &Calls, until_micros: Option<i64>) -> Vec<Pattern<'_>> {
                     }),
                     title: one_line(&title_of(kind, shape)),
                     behind,
+                    units: BTreeSet::new(),
                     failed_check: None,
                 })
         })

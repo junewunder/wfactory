@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::promised::PROMISE_ENV;
-use crate::{JobSpec, Sandbox};
+use crate::{JobSpec, Sandbox, System};
 
 pub const SHARED_MEMORY: &str = "/dev/shm";
+
+const TEMPORARY_ON_A_MAC: [&str; 3] = ["/private/tmp", "/private/var/tmp", "/private/var/folders"];
 
 pub const NO_OWN_NETWORK_EXIT: i32 = 225;
 
@@ -52,6 +55,9 @@ pub fn hidden_by_every_fence() -> Vec<PathBuf> {
         candidates.push(PathBuf::from(format!("/run/user/{}", own.uid())));
     }
     candidates.push(PathBuf::from(SHARED_MEMORY));
+    if System::HERE == System::MacOs {
+        candidates.extend(TEMPORARY_ON_A_MAC.map(PathBuf::from));
+    }
     let mut hidden: Vec<PathBuf> = Vec::new();
     for path in candidates {
         for form in [Some(path.clone()), std::fs::canonicalize(&path).ok()]
@@ -95,6 +101,10 @@ pub fn fence_refusal(spec: &JobSpec) -> Option<String> {
     if let Some(why) = sandbox_path_refusal(sandbox) {
         return Some(why);
     }
+    refused_by_env(spec)
+}
+
+pub(crate) fn refused_by_env(spec: &JobSpec) -> Option<String> {
     if let Some(name) = PROMISE_ENV
         .iter()
         .copied()
@@ -132,21 +142,21 @@ pub fn fence_refusal(spec: &JobSpec) -> Option<String> {
 }
 
 pub fn fenced_command(spec: &JobSpec, host: &Host) -> Vec<OsString> {
-    let mut command: Vec<OsString> = [
-        "sh",
-        "-c",
-        OWN_NETWORK_GUARD,
-        host.network.as_str(),
-        "env",
-        "-i",
-        "--",
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect();
+    ["sh", "-c", OWN_NETWORK_GUARD, host.network.as_str()]
+        .into_iter()
+        .map(OsString::from)
+        .chain(given_only("env", &spec.env, spec))
+        .collect()
+}
+
+pub(crate) fn given_only(
+    program: &str,
+    env: &BTreeMap<String, String>,
+    spec: &JobSpec,
+) -> Vec<OsString> {
+    let mut command: Vec<OsString> = [program, "-i", "--"].map(OsString::from).to_vec();
     command.extend(
-        spec.env
-            .iter()
+        env.iter()
             .map(|(name, value)| OsString::from(format!("{name}={value}"))),
     );
     command.extend(spec.command_in_dir());

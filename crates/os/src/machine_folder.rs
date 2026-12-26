@@ -51,7 +51,7 @@ pub(crate) fn create_for_owner_alone(dir: &Path) -> std::io::Result<()> {
         .create(dir)
 }
 
-fn own_uid() -> u32 {
+pub(crate) fn own_uid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
@@ -59,9 +59,20 @@ fn absolute(env: impl Fn(&str) -> Option<OsString>, name: &str) -> Option<PathBu
     env(name).map(PathBuf::from).filter(|dir| dir.is_absolute())
 }
 
+pub(crate) fn runtime_dirs() -> Vec<PathBuf> {
+    absolute(|name| std::env::var_os(name), "XDG_RUNTIME_DIR")
+        .into_iter()
+        .chain([runtime_dir_of(own_uid())])
+        .collect()
+}
+
+fn runtime_dir_of(uid: u32) -> PathBuf {
+    PathBuf::from(format!("/run/user/{uid}"))
+}
+
 fn linux_runtime_dir(env: impl Fn(&str) -> Option<OsString>, uid: u32) -> PathBuf {
     absolute(&env, "XDG_RUNTIME_DIR")
-        .or_else(|| Some(PathBuf::from(format!("/run/user/{uid}"))).filter(|dir| dir.is_dir()))
+        .or_else(|| Some(runtime_dir_of(uid)).filter(|dir| dir.is_dir()))
         .unwrap_or_else(|| {
             env("TMPDIR")
                 .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)

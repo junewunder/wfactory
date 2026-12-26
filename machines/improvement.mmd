@@ -10,3 +10,31 @@ stateDiagram-v2
     declined --> open: cost_doubled
     declined --> accepted: accept
     accepted --> declined: decline
+    accepted --> accepted: place
+    accepted --> worked: found_worked
+    accepted --> no_clear_effect: found_no_clear_effect
+    accepted --> worse: found_worse
+    accepted --> taken_out: take_out
+    worked --> accepted: place
+    worked --> worked: found_worked
+    worked --> no_clear_effect: found_no_clear_effect
+    worked --> worse: found_worse
+    worked --> taken_out: take_out
+    no_clear_effect --> accepted: place
+    no_clear_effect --> worked: found_worked
+    no_clear_effect --> no_clear_effect: found_no_clear_effect
+    no_clear_effect --> worse: found_worse
+    no_clear_effect --> kept: keep
+    no_clear_effect --> taken_out: take_out
+    worse --> accepted: place
+    worse --> worked: found_worked
+    worse --> no_clear_effect: found_no_clear_effect
+    worse --> worse: found_worse
+    worse --> kept: keep
+    worse --> taken_out: take_out
+    kept --> accepted: place
+    kept --> worked: found_worked
+    kept --> no_clear_effect: found_no_clear_effect
+    kept --> worse: found_worse
+    kept --> taken_out: take_out
+    taken_out --> accepted: accept

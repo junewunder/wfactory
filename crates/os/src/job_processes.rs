@@ -16,16 +16,16 @@ use crate::{ListedProcess, Processes, ProcessesUnread, Ps, StartedProcess};
 
 const PROC: &str = "/proc";
 const PASSES_OVER_PROC_AT_MOST: usize = 100;
-const LSOF: &str = "/usr/sbin/lsof";
-const LSOF_TELLS_PIDS_AND_NAMES: &[&str] = &["-n", "-P", "-w", "-F", "pn"];
+pub(crate) const LSOF: &str = "/usr/sbin/lsof";
+pub(crate) const LSOF_TELLS_PIDS_AND_NAMES: &[&str] = &["-n", "-P", "-w", "-F", "pn"];
 const ONLY_OF_PROCESS: [&str; 2] = ["-a", "-p"];
-const LSOF_ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+pub(crate) const LSOF_ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 const LSOF_ASKED_WHILE_FILES_VANISH_AT_MOST: usize = 5;
 const READS_IN_A_LOOK_AT_MOST: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Holding {
-    pid: u32,
+    pub(crate) pid: u32,
     file: PathBuf,
 }
 
@@ -169,7 +169,7 @@ fn lsof_of(lsof: &Path, files: &[FileOfAJobAround], only_of: Option<u32>) -> std
     run(lsof, &args, LSOF_ANSWERS_WITHIN).map_err(|error| Error::other(error.why()))
 }
 
-fn parse_lsof(told: &str) -> Vec<Holding> {
+pub(crate) fn parse_lsof(told: &str) -> Vec<Holding> {
     let mut holdings = Vec::new();
     let mut of = None;
     for line in told.lines() {

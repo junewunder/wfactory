@@ -5,7 +5,7 @@ use wf::report::shell::everything_ran_from;
 use wf::report::shell::git::GitWords;
 
 use super::ran::{
-    self, Below, FILLED_IN_BY_THE_SHELL, InATree, Ran, any_file_in, in_a_tree_of_ours, placed, real,
+    self, Below, FILLED_IN_BY_THE_SHELL, InATree, Ran, any_file_in, in_a_tree_of_ours, placed,
 };
 use super::{By, Called, Distance, Heard, Judged, Kind, that_may_apply, those_called_for};
 use crate::guide::Guide;
@@ -144,7 +144,12 @@ impl Started {
         let files: Vec<(PathBuf, Vec<String>)> = itself
             .into_iter()
             .chain(ran.file_given_to_a_shell_and_its_args())
-            .filter_map(|(file, args)| Some((real(placed(file, folder)?), args.to_vec())))
+            .filter_map(|(file, args)| {
+                Some((
+                    os::where_it_is_or_would_be(&placed(file, folder)?),
+                    args.to_vec(),
+                ))
+            })
             .collect();
         let of_the_folder = in_a_tree(started_in.clone()).map(|below| Below {
             place: any_file_in(&below.place),
@@ -154,7 +159,7 @@ impl Started {
         Started {
             program: ran.program.clone(),
             args: args.to_vec(),
-            folder: real(started_in),
+            folder: os::where_it_is_or_would_be(&started_in),
             places: of_the_folder.into_iter().chain(of_the_files).collect(),
             files,
         }
@@ -183,7 +188,8 @@ impl Started {
             return false;
         };
         if program.contains('/') {
-            let meant = placed(program, guides_stand_in).map(real);
+            let meant =
+                placed(program, guides_stand_in).map(|meant| os::where_it_is_or_would_be(&meant));
             return self
                 .files
                 .iter()

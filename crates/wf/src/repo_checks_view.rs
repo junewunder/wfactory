@@ -1,7 +1,9 @@
-use repo_checks::{Called, Evidence, Job, Listing, Script, Step, Trigger, What};
+use repo_checks::{Called, Evidence, Job, LeftOut, Listing, Script, Step, Trigger, What};
 
 use crate::commands::table;
 use crate::output::Render;
+
+const FOLDERS_SHOWN: usize = 20;
 
 fn from(evidence: &Evidence) -> String {
     format!("{}: {}", evidence.by, evidence.words.join(", "))
@@ -132,6 +134,34 @@ fn job(job: &Job) -> String {
     lines.join("\n")
 }
 
+fn left_out(all: &[LeftOut]) -> String {
+    let mut largest_first: Vec<&LeftOut> = all.iter().collect();
+    largest_first.sort_by_key(|left| std::cmp::Reverse(left.files));
+    let heads = ["FOLDER", "FILES", "WHY"].map(String::from);
+    let rows = largest_first.iter().take(FOLDERS_SHOWN).map(|left| {
+        let files = if left.files == left.of {
+            left.files.to_string()
+        } else {
+            format!("{} of {}", left.files, left.of)
+        };
+        [left.folder.clone(), files, left.why.to_string()]
+    });
+    let rows: Vec<_> = std::iter::once(heads).chain(rows).collect();
+    let mut text = format!(
+        "Left out as not the repository's own (--include FOLDER reads one):\n{}",
+        table(&rows)
+    );
+    let rest = largest_first.iter().skip(FOLDERS_SHOWN);
+    let files: usize = rest.map(|left| left.files).sum();
+    if files > 0 {
+        text.push_str(&format!(
+            "\nand {} more with {files} files, which --json lists",
+            all.len() - FOLDERS_SHOWN
+        ));
+    }
+    text
+}
+
 impl Render for Listing {
     fn human(&self) -> String {
         let mut parts = Vec::new();
@@ -159,6 +189,15 @@ impl Render for Listing {
                 .map(|not| format!("{}: {}", not.file, not.error))
                 .collect();
             parts.push(format!("Not read:\n{}", lines.join("\n")));
+        }
+        if !self.left_out.is_empty() {
+            parts.push(left_out(&self.left_out));
+        }
+        if self.not_on_disk > 0 {
+            parts.push(format!(
+                "Tracked files skipped since they are not on disk: {}",
+                self.not_on_disk
+            ));
         }
         parts.join("\n\n")
     }

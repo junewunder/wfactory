@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Ended, Ending, Job};
+use jobs::{Ended, Ending, Job, StoredSpec};
+use os::RunnerKind;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -338,16 +340,46 @@ pub const COULD_NOT_RUN: [i32; 3] = [75, 126, 127];
 
 pub const CANNOT_FENCE: &str = "could not run inside the fence outside its tree";
 
-pub fn fenced_verdict(ended: &Ended, judged: Judged) -> Judged {
-    match ended {
-        Ended::Exited { code } if os::SETUP_EXIT_CODES.contains(code) => Judged::NoVerdict {
-            why: format!(
-                "{CANNOT_FENCE}: exit {code}, which systemd gives when it cannot set a job up and wf's network guard gives when systemd skipped the job's own network; a fenced command that itself exits {} to {} gets no verdict too, since the two cannot be told apart, so make the command exit otherwise",
-                os::SETUP_EXIT_CODES.start(),
-                os::SETUP_EXIT_CODES.end()
-            ),
-        },
-        _ => judged,
+const SAID_BY_SANDBOX_EXEC: &str = "sandbox-exec: ";
+
+pub fn fenced_verdict(spec: &StoredSpec, ended: &Ended, judged: Judged) -> Result<Judged, Error> {
+    let runner = spec.runner.as_deref().and_then(|word| word.parse().ok());
+    let runner = runner.unwrap_or(RunnerKind::Systemd);
+    let code = match ended {
+        Ended::Exited { code } if runner.may_say_the_fence_failed(*code) => *code,
+        _ => return Ok(judged),
+    };
+    let why = match runner {
+        RunnerKind::Systemd => format!(
+            "{CANNOT_FENCE}: exit {code}, which systemd gives when it cannot set a job up and wf's network guard gives when systemd skipped the job's own network; a fenced command that itself exits {} to {} gets no verdict too, since the two cannot be told apart, so make the command exit otherwise",
+            os::SETUP_EXIT_CODES.start(),
+            os::SETUP_EXIT_CODES.end()
+        ),
+        RunnerKind::Supervisor => {
+            let [not_accepted, not_applied] = os::SANDBOX_EXEC_EXIT_CODES;
+            let said = first_line(&spec.output)?
+                .filter(|line| line.starts_with(SAID_BY_SANDBOX_EXEC))
+                .map_or_else(String::new, |line| format!(" (it said {line:?})"));
+            format!(
+                "{CANNOT_FENCE}: exit {code}{said}, which macOS's sandbox-exec gives when it does not accept the profile wf wrote ({not_accepted}) or cannot apply it, as inside another sandbox ({not_applied}); a fenced command that itself exits {not_accepted} or {not_applied} gets no verdict too, since the two cannot be told apart, so make the command exit otherwise"
+            )
+        }
+    };
+    Ok(Judged::NoVerdict { why })
+}
+
+fn first_line(output: &Path) -> Result<Option<String>, Error> {
+    let mut line = Vec::new();
+    let read = std::fs::File::open(output)
+        .and_then(|file| BufReader::new(file.take(OUTPUT_TAIL_BYTES)).read_until(b'\n', &mut line));
+    match read {
+        Ok(_) => Ok(Some(String::from_utf8_lossy(&line).trim_end().to_owned())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::Io {
+            what: "read",
+            path: output.to_path_buf(),
+            source,
+        }),
     }
 }
 
@@ -915,7 +947,7 @@ impl Cx<'_> {
         let ending = ending_of(&waited.job);
         let judged = verdict_of(&ending, waited.timed_out(), check.time_limit);
         let judged = if key.is_some() {
-            fenced_verdict(&ending.ended, judged)
+            fenced_verdict(&waited.job.spec, &ending.ended, judged)?
         } else {
             judged
         };

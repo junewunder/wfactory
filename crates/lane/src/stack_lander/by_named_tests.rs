@@ -1,4 +1,7 @@
-use super::{Answer, Base, Finished, Gated, Stack, StackGate, StackLander, numbers, pass_by};
+use super::{
+    Answer, Base, FAILURES_BELIEVED_ALONE, Finished, Gated, Stack, StackGate, StackLander, numbers,
+    pass_by,
+};
 use crate::{EarlierPasses, Error, ToGate};
 
 pub(super) struct FailedTests {
@@ -101,12 +104,56 @@ impl StackLander {
 
     fn they_fail_only_sometimes(&mut self, stack: &Stack, tests: &[String]) -> Split {
         let checked_again = self.checked_whole_again.insert(stack.files.clone());
-        tracing::warn!(name: "stack_lander.tests_fail_only_sometimes", pull_requests = ?numbers(&stack.on), commit = stack.commit, tests = ?tests, checked_again, "stack_lander.tests_fail_only_sometimes");
+        say_they_fail_only_sometimes(stack, tests, checked_again);
         if !checked_again {
             return Split::Halve;
         }
         self.failed.remove(&(StackGate::Full, stack.files.clone()));
         Split::CheckWholeAgain
+    }
+
+    pub(super) fn confirmed_by_its_tests<E: From<Error>>(
+        &mut self,
+        stack: &Stack,
+        by: StackGate,
+        failed: &Gated,
+        gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
+    ) -> Result<Option<Gated>, E> {
+        let tests = match failed {
+            Gated::Failed { failed_tests, .. }
+                if self.sorts_by_named_tests && by == StackGate::Full =>
+            {
+                failed_tests
+            }
+            _ => return Ok(None),
+        };
+        self.look_at_the_toolchain();
+        let key = (by, stack.files.clone());
+        let failed_once = self
+            .failed
+            .get(&key)
+            .is_some_and(|known| known.times < FAILURES_BELIEVED_ALONE);
+        if tests.is_empty() || !failed_once {
+            return Ok(None);
+        }
+        let again = self.tests_gated(stack, tests, gate)?;
+        match &again {
+            Gated::Failed { .. } => {
+                if let Some(known) = self.failed.get_mut(&key) {
+                    known.times = FAILURES_BELIEVED_ALONE;
+                }
+                return Ok(Some(failed.clone()));
+            }
+            Gated::Stopped { .. } => return Ok(Some(again)),
+            Gated::Passed { .. } | Gated::PassedBefore { .. } => {
+                say_they_fail_only_sometimes(stack, tests, true);
+            }
+            Gated::NoVerdict { .. } | Gated::DiskFull { .. } => {}
+        }
+        self.git
+            .restore(&self.tree(), &stack.commit)
+            .map_err(Error::from)?;
+        Ok(None)
     }
 
     pub(super) fn sorting_gated<E: From<Error>>(
@@ -200,4 +247,8 @@ impl StackLander {
             .cloned()
             .unwrap_or_default()
     }
+}
+
+fn say_they_fail_only_sometimes(stack: &Stack, tests: &[String], checked_again: bool) {
+    tracing::warn!(name: "stack_lander.tests_fail_only_sometimes", pull_requests = ?numbers(&stack.on), commit = stack.commit, tests = ?tests, checked_again, "stack_lander.tests_fail_only_sometimes");
 }

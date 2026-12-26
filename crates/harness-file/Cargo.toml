@@ -12,6 +12,7 @@ jiff.workspace = true
 strsim.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+toml_edit.workspace = true
 
 [dev-dependencies]
 same-features.workspace = true

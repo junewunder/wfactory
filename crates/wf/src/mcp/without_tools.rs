@@ -1,3 +1,4 @@
+use crate::declared_names::ReadFromFiles;
 use crate::install::Install;
 
 const SERVED_AS: &str = "mcp__wf__";
@@ -10,6 +11,8 @@ pub struct ToolsOffered {
     pub install: Option<Install>,
     pub ground_rules: Vec<String>,
     pub tools: Vec<String>,
+    pub script_tools: Vec<String>,
+    pub from_files: ReadFromFiles,
     pub to_owners_sessions: Vec<&'static str>,
 }
 
@@ -20,7 +23,12 @@ impl ToolsOffered {
 
     pub fn rules_without_tools(&self) -> Option<String> {
         let mut names: Vec<&str> = super::harness_tools().collect();
-        names.extend(self.tools.iter().map(String::as_str));
+        names.extend(
+            self.tools
+                .iter()
+                .chain(&self.script_tools)
+                .map(String::as_str),
+        );
         let rules: Vec<String> = self
             .ground_rules
             .iter()
@@ -73,6 +81,19 @@ fn is_named(tool: &str, sentence: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{HEADING, ToolsOffered};
+
+    #[test]
+    fn a_sentence_that_names_a_script_tool_is_left_out_too() {
+        let offered = ToolsOffered {
+            ground_rules: vec![String::from("Call say_when first. Fold by hand.")],
+            script_tools: vec![String::from("say_when")],
+            ..ToolsOffered::default()
+        };
+        assert_eq!(
+            offered.rules_without_tools(),
+            Some(format!("{HEADING}\nFold by hand."))
+        );
+    }
 
     fn left_of(rules: &str) -> Option<String> {
         let offered = ToolsOffered {

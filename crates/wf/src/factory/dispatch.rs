@@ -11,7 +11,9 @@ use super::news::attend;
 use super::run_changes::{go_on, grant, hold, resize};
 use super::status::shows_every_factory;
 use crate::branch_fetch::FETCH_BRANCH;
-use crate::cli::{Command, FactoryCli, FactoryCommand, Global, ReportCommand};
+use crate::cli::{
+    Command, FactoryCli, FactoryCommand, Global, ReportCommand, UPDATE, of_a_pinned_release,
+};
 use crate::hand::Hand;
 use crate::output::{self, Output};
 use crate::report::heavy_commands::Offered;
@@ -21,6 +23,7 @@ impl Factory {
     pub fn main(mut self, revision: store::Revision) -> ExitCode {
         revision.names_this_program();
         self = self.with_planned_variables(|name| std::env::var(name).ok());
+        self = self.with_this_persons_private_file();
         self = match self.checked() {
             Ok(factory) => factory,
             Err(refused) => {
@@ -37,6 +40,7 @@ impl Factory {
             FactoryCli::command()
                 .name(self.name.clone())
                 .about(about.clone())
+                .mut_subcommand(UPDATE, |update| self.says_what_it_updates(update))
         };
         let command = named();
         let words: Vec<OsString> = std::env::args_os().collect();
@@ -61,6 +65,9 @@ impl Factory {
             && let Some((_, sub)) = matches.subcommand()
         {
             return crate::exit_code(self.answer_dev(sub));
+        }
+        if self.is_trust_command(&matches) {
+            return crate::exit_code(self.answer_trust(&matches));
         }
         if let Some((name, sub)) = matches.subcommand()
             && let Some(own) = self
@@ -111,6 +118,7 @@ impl Factory {
                 crate::now(),
                 Output::of(cli.global.json),
             ),
+            FactoryCommand::Wf(Command::Setup(asked)) => self.setup(asked, &cli.global),
             FactoryCommand::Wf(command) if self.is_plain_wf() => {
                 crate::run_as_plain_wf(&cli.global, command, &acting)
             }
@@ -339,6 +347,9 @@ impl Factory {
                     self.usage(state_dir, clock, out)
                 })
             }
+            FactoryCommand::Update(args) if self.is_plain_wf() => {
+                crate::update::moves_the_pin(args, &cli.global)
+            }
             FactoryCommand::Update(args) => {
                 crate::run(&cli.global, "update", |state_dir, clock, out| {
                     if args.check {
@@ -467,6 +478,9 @@ impl Factory {
                 offered.add(&fix.run.name, &fix.run.command, fix.takes_files());
             }
         }
+        for (name, command) in self.held_back_commands() {
+            offered.add(name, &command, false);
+        }
         for server in &self.dev_servers {
             offered.add(server.name(), server.command(), false);
         }
@@ -490,8 +504,13 @@ impl Factory {
 
     fn about(&self) -> String {
         if self.is_plain_wf() {
+            let whose = if self.harness_file.is_some() {
+                "this repository's"
+            } else {
+                "your private"
+            };
             return format!(
-                "{}: the harness that this repository's {} describes",
+                "{}: the harness that {whose} {} describes",
                 self.name,
                 harness_file::FILE
             );
@@ -502,6 +521,14 @@ impl Factory {
             self.name,
             kinds.join(", ")
         )
+    }
+
+    fn says_what_it_updates(&self, update: clap::Command) -> clap::Command {
+        if self.is_plain_wf() {
+            of_a_pinned_release(update)
+        } else {
+            update
+        }
     }
 
     pub(super) fn checked(mut self) -> Result<Factory, String> {
@@ -547,6 +574,7 @@ impl Factory {
 
     pub(super) fn is_its_own_command(&self, matches: &clap::ArgMatches) -> bool {
         self.is_dev_command(matches)
+            || self.is_trust_command(matches)
             || matches.subcommand_name().is_some_and(|name| {
                 self.commands
                     .iter()
@@ -557,6 +585,7 @@ impl Factory {
     fn with_own_commands(&self, command: clap::Command) -> clap::Command {
         command
             .subcommands(self.dev_command())
+            .subcommands(self.trust_command())
             .subcommands(self.commands.iter().map(|own| own.command.clone()))
     }
 

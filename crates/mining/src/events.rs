@@ -27,11 +27,13 @@ const DETECTORS: &str = "any detector in crates/mining/src/detectors.rs that cou
 const CHECKS_TRIED: &str = "StateLog::check_reruns in crates/mining/src/check_reruns.rs, StateLog::looked_in_on_while_running in crates/mining/src/looks.rs and answers_of_checks in crates/facts/src/logged.rs";
 const FACTS: &str =
     "Log::open in crates/facts/src/logged.rs, for facts list, facts show and facts harness";
+const GUARDS: &str = "Heard::since in crates/facts/src/guards/fired.rs, for facts guards";
 const KEPT: &str = "groups in crates/facts/src/kept/copied.rs and Whose::read in crates/facts/src/kept/whose.rs, for facts kept and facts forget";
 const UNITS_TAKEN: &str =
     "units_sessions_took in crates/facts/src/kept/units.rs, for cost sessions";
 const LOOKS: &str = "StateLog::looked_in_on_while_running in crates/mining/src/looks.rs";
 const OWNER_SESSIONS: &str = "StateLog::owner_sessions in crates/mining/src/owners.rs";
+const OFFERED_TO_OPENED: &str = "StateLog::tools_served in crates/mining/src/opened_offers.rs";
 const TAKINGS: &str = "StateLog::takings in crates/mining/src/opened.rs, which counts a session once though its transcript holds the same calls";
 
 const WORKER_SESSIONS_STARTED: &str =
@@ -159,6 +161,18 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         fields: &["unit", "attempt", "effect", "kind", "tools"],
         writer: HARNESS_TOOLS,
         reader: "StateLog::tool_offers in crates/mining/src/offered.rs",
+    },
+    ReadEvent {
+        name: "tools.offered",
+        fields: &["owner_session", "tools", "checks", "jobs"],
+        writer: HARNESS_TOOLS,
+        reader: OFFERED_TO_OPENED,
+    },
+    ReadEvent {
+        name: "mcp.owner_session_started",
+        fields: &["owner_session", "opened_session"],
+        writer: Writer::PrivateCodeIn(OWNER_SERVER),
+        reader: OFFERED_TO_OPENED,
     },
     ReadEvent {
         name: "tool.called",
@@ -312,6 +326,20 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         fields: &["session", "guard", "watching"],
         writer: Writer::PrivateCodeIn("crates/wf/src/guard.rs"),
         reader: FACTS,
+    },
+    ReadEvent {
+        name: "guard.fired",
+        fields: &[
+            "guard", "answer", "session", "subagent", "call", "instead", "script", "watching",
+        ],
+        writer: Writer::PrivateCodeIn("crates/wf/src/guard.rs"),
+        reader: GUARDS,
+    },
+    ReadEvent {
+        name: "guard.new_in_pack",
+        fields: &["guard"],
+        writer: Writer::PrivateCodeIn("crates/wf/src/guard/packs.rs"),
+        reader: GUARDS,
     },
     ReadEvent {
         name: "guard.fired",

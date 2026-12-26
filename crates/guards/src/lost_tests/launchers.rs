@@ -1,3 +1,5 @@
+use wf::report::shell::UV_TAKES_A_VALUE;
+
 struct Launcher {
     program: &'static str,
     goes_on: &'static [&'static str],
@@ -107,46 +109,6 @@ const LAUNCHERS: [Launcher; 13] = [
             "workspace",
         ],
     },
-];
-const UV_TAKES_A_VALUE: &[&str] = &[
-    "--allow-insecure-host",
-    "--cache-dir",
-    "--color",
-    "--config-file",
-    "--config-setting",
-    "--default-index",
-    "--directory",
-    "--env-file",
-    "--exclude-newer",
-    "--extra",
-    "--extra-index-url",
-    "--find-links",
-    "--from",
-    "--group",
-    "--index",
-    "--index-strategy",
-    "--index-url",
-    "--link-mode",
-    "--no-extra",
-    "--no-group",
-    "--only-group",
-    "--package",
-    "--prerelease",
-    "--project",
-    "--python",
-    "--refresh-package",
-    "--reinstall-package",
-    "--resolution",
-    "--upgrade-package",
-    "--with",
-    "--with-editable",
-    "--with-requirements",
-    "-C",
-    "-P",
-    "-f",
-    "-i",
-    "-p",
-    "-w",
 ];
 
 pub fn launched_by<'w, 'a>(program: &str, args: &'w [&'a str]) -> Option<&'w [&'a str]> {

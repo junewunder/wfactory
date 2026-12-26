@@ -151,6 +151,7 @@ fn executed(
             slots,
             inside,
             stop_timeout,
+            stay_awake,
             wait,
             poll,
             command,
@@ -180,10 +181,12 @@ fn executed(
                 time_limit: None,
                 tag: None,
             };
-            let mut jobs = jobs.taking_slots(match inside {
-                Some(hold) => TakesSlots::InsideHold(JobId(*hold)),
-                None => TakesSlots::WhileItRuns,
-            });
+            let mut jobs = jobs
+                .taking_slots(match inside {
+                    Some(hold) => TakesSlots::InsideHold(JobId(*hold)),
+                    None => TakesSlots::WhileItRuns,
+                })
+                .keeping_the_machine_awake(*stay_awake);
             let when_no_room = WhenNoRoom {
                 wait: *wait,
                 poll: *poll,

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
-use super::worked::Worked;
+use super::worked::{Made, Worked};
 
 const A_COMMIT_MAY_COME_LATER_BY: SignedDuration = SignedDuration::from_hours(24);
 
@@ -41,6 +41,13 @@ pub struct Change {
 }
 
 impl Change {
+    pub fn is_made_of(&self, made: &Made) -> bool {
+        let of_the_change = self.own.iter().map(|own| &own.id);
+        of_the_change
+            .chain(&self.commit)
+            .any(|id| id.starts_with(&made.id))
+    }
+
     pub fn began(&self) -> Timestamp {
         let first = self.own.iter().map(|own| own.authored).min();
         let first = first.map_or(self.landed, |first| first.min(self.landed));
@@ -82,10 +89,7 @@ impl<'a> Seen<'a> {
     }
 
     fn was_told_of_a_commit(&self, change: &Change) -> bool {
-        let of_the_change = change.own.iter().map(|own| &own.id);
-        of_the_change
-            .chain(&change.commit)
-            .any(|id| (self.worked.made.iter()).any(|made| id.starts_with(&made.id)))
+        (self.worked.made.iter()).any(|made| change.is_made_of(made))
     }
 
     fn edited_most_of(&self, files: &[String], until: Timestamp) -> bool {
@@ -113,12 +117,13 @@ impl<'a> Seen<'a> {
     fn linked_by(&self, change: &Change, landed_before: Option<Timestamp>) -> Option<LinkedBy> {
         let on_its_branch = self.worked_on_its_branch(change, landed_before);
         let made_a_commit = self.was_told_of_a_commit(change);
-        let is_named = |numbers: &std::collections::BTreeSet<u64>| {
-            (change.pull_request).is_some_and(|number| numbers.contains(&number))
-        };
+        let is_named =
+            (change.pull_request).is_some_and(|number| self.worked.named.contains(&number));
+        let opened_it =
+            (self.worked.opened.iter()).any(|opened| change.pull_request == Some(opened.number));
         let had_a_hand_in_it =
             || on_its_branch || made_a_commit || self.edited_most_of(&change.files, change.landed);
-        if is_named(&self.worked.opened) || (is_named(&self.worked.named) && had_a_hand_in_it()) {
+        if opened_it || (is_named && had_a_hand_in_it()) {
             Some(LinkedBy::PullRequest)
         } else if on_its_branch {
             Some(LinkedBy::Branch)
@@ -170,8 +175,11 @@ pub fn link(changes: &[Change], sessions: &[Worked]) -> Vec<Vec<Link>> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use jiff::Timestamp;
 
+    use super::super::lines::Lines;
     use super::super::worked::{Edit, Worked};
     use super::{Change, LinkedBy, Own, link};
 
@@ -189,7 +197,10 @@ mod tests {
                 .map(|file| Edit {
                     at: at(hour),
                     file: (*file).to_owned(),
+                    checkout: PathBuf::from("/w/r"),
                     branch: branch.map(str::to_owned),
+                    in_reply: None,
+                    lines: Lines::Unknown,
                 })
                 .collect(),
             ..Worked::default()

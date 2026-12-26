@@ -8,11 +8,13 @@ pub mod sample;
 pub mod sent_back;
 pub mod shared;
 pub mod show;
+pub mod together;
 
 use crate::command::Subcommand;
 
 pub const SUBCOMMANDS: &[Subcommand] = &[
     list::SUBCOMMAND,
+    together::SUBCOMMAND,
     shared::SUBCOMMAND,
     news::SUBCOMMAND,
     offered::SUBCOMMAND,

@@ -416,6 +416,7 @@ dependencies = [
  "jiff",
  "lane",
  "logdb",
+ "mining",
  "recaps",
  "rusqlite",
  "same-features",
@@ -423,6 +424,7 @@ dependencies = [
  "store",
  "tempfile",
  "test-services",
+ "uuid",
  "wf",
 ]
 
@@ -666,6 +668,7 @@ dependencies = [
  "strsim",
  "thiserror",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -923,6 +926,7 @@ dependencies = [
  "tracker",
  "uuid",
  "wait-timeout",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -1037,6 +1041,7 @@ dependencies = [
  "follow-ups",
  "globset",
  "guides",
+ "instructions",
  "jiff",
  "jobs",
  "lane",
@@ -1433,6 +1438,7 @@ dependencies = [
  "globset",
  "proof",
  "regex",
+ "rustix",
  "same-features",
  "serde",
  "serde_json",
@@ -1533,6 +1539,12 @@ dependencies = [
  "same-features",
  "serde_json",
 ]
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
@@ -2345,6 +2357,7 @@ dependencies = [
  "rustix",
  "same-features",
  "secrets",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -2472,6 +2485,7 @@ dependencies = [
  "test-services",
  "toml",
  "wait4",
+ "yaml_serde",
 ]
 
 [[package]]

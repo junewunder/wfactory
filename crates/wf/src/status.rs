@@ -407,6 +407,8 @@ pub struct KeyLine {
     pub by: String,
     pub job: Option<i64>,
     pub waiting: Vec<WaitingProcess>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cannot_tell: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -441,6 +443,9 @@ impl KeyLine {
                 })
                 .collect();
             line.push_str(&format!("; waiting on it: {}", waiting.join(", ")));
+        }
+        if let Some(cannot_tell) = &self.cannot_tell {
+            line.push_str(&format!("; cannot tell {cannot_tell}"));
         }
         line
     }
@@ -683,6 +688,8 @@ pub struct Status {
     pub not_read: Vec<NotRead>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_written: Vec<NotWritten>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private: Option<crate::own_harness::PrivateEntries>,
     pub mcp_json: Option<crate::install::McpJsonDrift>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_config: Option<crate::install::CodexDrift>,
@@ -749,6 +756,8 @@ pub struct Status {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<SessionLine>,
     pub may_sleep: Vec<MaySleep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_runner: Option<jobs::RunnerPicked>,
     pub branch: String,
     pub turns: Vec<TurnLine>,
     pub owner_sessions: Vec<OwnersLine>,
@@ -1223,6 +1232,9 @@ impl Render for Status {
             .as_ref()
             .map(|drift| format!("{}\n", drift.line()))
             .unwrap_or_default();
+        if let Some(private) = &self.private {
+            text.push_str(&private.line());
+        }
         if let Some(drift) = &self.codex_config {
             text.push_str(&drift.human());
         }
@@ -1298,6 +1310,9 @@ impl Render for Status {
         }
         if !owner.low_disk {
             self.disk_lines(&mut text, "");
+        }
+        if let Some(picked) = &self.job_runner {
+            text.push_str(&format!("{picked}\n"));
         }
         if !self.faults.is_empty() {
             text.push_str("faults:\n");
@@ -1840,19 +1855,63 @@ pub fn keys_written(
     state_dir: &std::path::Path,
     now: Timestamp,
 ) -> anyhow::Result<Vec<KeyLine>> {
+    keys_written_as_read_by(&os::read_flock_holders, store, os, state_dir, now)
+}
+
+fn keys_written_as_read_by(
+    read: &dyn Fn(&std::path::Path) -> std::io::Result<os::FlockHolders>,
+    store: &mut Store,
+    os: &dyn Os,
+    state_dir: &std::path::Path,
+    now: Timestamp,
+) -> anyhow::Result<Vec<KeyLine>> {
     let entries = cache::Entries::of(state_dir);
     let mut lines = Vec::new();
     for row in cache::entries_in(store.sql()?, Some(machines::entry::State::Building))? {
         let since = cache::last_claimed_at(store.sql()?, &row.key)?;
-        let holders = flock_holders(&entries.writing_lock(&row.key), &row.key);
-        let mut waiting_pids = holders.waiting.clone();
-        for pid in flock_holders(&entries.waiting_lock(&row.key), &row.key).holding {
+        let recorded = match &row.builder {
+            Some(cache::Builder::Process(writer)) => Some(writer.pid),
+            _ => None,
+        };
+        let writing = flock_holders(read, &entries.writing_lock(&row.key), &row.key)
+            .map(|holders| holders.with_recorded_holder(recorded));
+        let polling = flock_holders(read, &entries.waiting_lock(&row.key), &row.key);
+        let cannot_tell = match (&writing, &polling) {
+            (Err(why), _) if recorded.is_some() => Some(format!(
+                "whether that process still writes it, or who waits on it: {why}"
+            )),
+            (Err(why), _) | (_, Err(why)) => Some(format!("who waits on it: {why}")),
+            (Ok(_), Ok(_)) => None,
+        };
+        let mut waiting_pids = writing
+            .as_ref()
+            .map(|holders| holders.waiting.clone())
+            .unwrap_or_default();
+        let polling = polling.unwrap_or_default();
+        for pid in polling
+            .holding
+            .into_iter()
+            .chain(polling.holding_or_waiting)
+        {
             if !waiting_pids.contains(&pid) {
                 waiting_pids.push(pid);
             }
         }
+        let still_writes = |pid| {
+            writing
+                .as_ref()
+                .map(|holders| holders.holding.contains(&pid))
+        };
         let (by, job) = match &row.builder {
-            Some(cache::Builder::Process(writer)) if holders.holding.contains(&writer.pid) => {
+            Some(cache::Builder::Process(writer)) if still_writes(writer.pid).is_err() => {
+                let job = job_of_process(store, os, writer.pid)?;
+                let by = match job {
+                    Some(job) => format!("process {} in job {job}", writer.pid),
+                    None => format!("process {}", writer.pid),
+                };
+                (by, job)
+            }
+            Some(cache::Builder::Process(writer)) if still_writes(writer.pid) == Ok(true) => {
                 let job = job_of_process(store, os, writer.pid)?;
                 let by = match job {
                     Some(job) => format!("process {} in job {job}", writer.pid),
@@ -1894,20 +1953,21 @@ pub fn keys_written(
             by,
             job,
             waiting,
+            cannot_tell,
         });
     }
     Ok(lines)
 }
 
-fn flock_holders(lock: &std::path::Path, key: &str) -> os::FlockHolders {
-    match os::read_flock_holders(lock) {
-        Ok(holders) => holders,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => os::FlockHolders::default(),
-        Err(error) => {
-            tracing::warn!(name: "status.locks_unread", key, lock = %lock.display(), why = %error, "status.locks_unread");
-            os::FlockHolders::default()
-        }
-    }
+fn flock_holders(
+    read: &dyn Fn(&std::path::Path) -> std::io::Result<os::FlockHolders>,
+    lock: &std::path::Path,
+    key: &str,
+) -> Result<os::FlockHolders, String> {
+    read(lock).map_err(|error| {
+        tracing::warn!(name: "status.locks_unread", key, lock = %lock.display(), why = %error, "status.locks_unread");
+        error.to_string()
+    })
 }
 
 fn job_of_process(store: &mut Store, os: &dyn Os, pid: u32) -> anyhow::Result<Option<i64>> {
@@ -2041,6 +2101,7 @@ pub fn status(
         faults_not_judged: Vec::new(),
         faults_not_over: Vec::new(),
         evidence,
+        private: None,
         mcp_json: None,
         codex_config: None,
         opened_sessions: None,
@@ -2091,6 +2152,7 @@ pub fn status(
         no_stack_lander: false,
         sessions: Vec::new(),
         may_sleep: Vec::new(),
+        job_runner: None,
         branch: landers.branch.to_owned(),
         turns,
         owner_sessions,

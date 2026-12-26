@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use toml::de::{DeTable, DeValue, Error};
 
 use crate::open_value::{self, Entries};
-use crate::{check, job, runs};
+use crate::{check, job, runs, tool};
 
 const ENDS_THE_FILE_FOR_TOML: &[&str] = &[
     "key with no value",
@@ -18,6 +18,7 @@ const OF_AN_OPEN_VALUE: &[&str] = &[
 ];
 const OF_AN_EMPTY_NAME: &str = "unquoted keys cannot be empty";
 const OF_A_KEY_IN_LONG_TEXT: &str = "keys cannot be multi-line";
+const NAMED_TABLES: [&str; 3] = [check::KEY, job::KEY, tool::KEY];
 const LIST_END: &str = "]";
 
 pub(crate) struct Unreadable {
@@ -141,9 +142,33 @@ impl Mended {
     }
 
     pub(crate) fn line_at(&self, at: usize) -> usize {
-        let before = self.text.get(..at).unwrap_or(&self.text);
-        let last = self.text.lines().count().max(1);
-        (before.matches('\n').count() + 1).min(last)
+        line_at(&self.text, at)
+    }
+
+    pub(crate) fn tool_on(&self, line: usize) -> Option<String> {
+        let entry = self.entries.line_of(line);
+        let header = self.header_above(entry);
+        let mut path = self.line(header).to_owned();
+        if entry != header {
+            let key = self.line(entry).split('=').next().unwrap_or_default();
+            path.push_str(&format!("\n{key} = 0"));
+        }
+        let (root, _) = DeTable::parse_recoverable(&path);
+        let tools = root.get_ref().get(tool::KEY)?.get_ref().as_table()?;
+        tools.keys().next().map(|name| name.get_ref().to_string())
+    }
+
+    pub(crate) fn may_hide_a_table(&self, line: usize) -> bool {
+        let entry = self.entries.line_of(line);
+        let mut below = entry + 1..=self.text.lines().count();
+        below.any(|below| {
+            let written = self.line(below).trim_start_matches('[');
+            self.entries.line_of(below) == entry
+                && self.line(below).starts_with('[')
+                && NAMED_TABLES
+                    .iter()
+                    .any(|kind| written.starts_with(&format!("{kind}.")))
+        })
     }
 
     fn is_in_a_broken_header(&self, error: &Error) -> bool {
@@ -185,6 +210,12 @@ fn ends_the_file(wrong: &str) -> bool {
     ends.any(|end| wrong.starts_with(end))
 }
 
+pub(crate) fn line_at(text: &str, at: usize) -> usize {
+    let before = text.get(..at).unwrap_or(text);
+    let last = text.lines().count().max(1);
+    (before.matches('\n').count() + 1).min(last)
+}
+
 pub(crate) fn nth_line(text: &str, line: usize) -> &str {
     let index = line.checked_sub(1);
     index
@@ -195,7 +226,7 @@ pub(crate) fn nth_line(text: &str, line: usize) -> &str {
 
 fn header_start(written: &str) -> Option<usize> {
     let written = open_value::without_comment(written);
-    let starts = [check::KEY, job::KEY].map(|kind| written.find(&format!("[{kind}.")));
+    let starts = NAMED_TABLES.map(|kind| written.find(&format!("[{kind}.")));
     let start = starts.into_iter().flatten().min();
     start.filter(|start| !written[..*start].trim_start_matches('=').contains('='))
 }
@@ -226,11 +257,11 @@ fn header(written: &str, line: usize) -> Option<String> {
         Some(format!("[{first_word}]")),
     ];
     let mut read_as = read_as.into_iter().flatten();
-    let named = read_as.find(|header| names_a_check_or_job(header));
+    let named = read_as.find(|header| has_a_name(header));
     Some(named.unwrap_or_else(|| format!("[unnamed-{line}]")))
 }
 
-fn names_a_check_or_job(header: &str) -> bool {
+fn has_a_name(header: &str) -> bool {
     let (root, errors) = DeTable::parse_recoverable(header);
     let is_named = |kind: &str| {
         let tables = root.get_ref().get(kind).map(|table| table.get_ref());
@@ -239,7 +270,7 @@ fn names_a_check_or_job(header: &str) -> bool {
             .is_some_and(|tables| tables.keys().any(|name| !name.get_ref().is_empty()))
     };
     let is_whole = !errors.iter().any(|error| ends_the_file(error.message()));
-    is_whole && (is_named(check::KEY) || is_named(job::KEY))
+    is_whole && NAMED_TABLES.into_iter().any(is_named)
 }
 
 fn entry(written: &str) -> Option<String> {
@@ -269,7 +300,7 @@ fn starts_anew(written: &str, is_in_a_list: bool) -> bool {
     let starts_a_table = written.strip_prefix('[').is_some_and(|name| {
         let kind = split_key(name.trim_start_matches(['[', ' '])).map(|(name, _)| name);
         let kind = kind.and_then(|name| name.split('.').next());
-        is_in_a_list || kind.is_some_and(|kind| [check::KEY, job::KEY].contains(&kind))
+        is_in_a_list || kind.is_some_and(|kind| NAMED_TABLES.contains(&kind))
     });
     let starts_an_entry = split_key(written).is_some_and(|(key, rest)| {
         let is_known = runs::KEYS.contains(&key);

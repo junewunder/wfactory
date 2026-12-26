@@ -1,6 +1,7 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
 use crate::line::{Line, PersonsAnswers, RefusedByAPerson, Said, Sender, Usage};
@@ -49,11 +50,62 @@ pub enum What {
         used: Option<Usage>,
         is_its_last_count: bool,
     },
-    Compaction,
+    HookAnswered {
+        call: Option<String>,
+        command: String,
+        took: SignedDuration,
+    },
+    Compaction {
+        tokens_before: Option<u64>,
+        tokens_after: Option<u64>,
+    },
     Interruption,
     ProviderError {
         ends_the_turn: bool,
     },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepliesMade {
+    began: Option<Timestamp>,
+    last: Option<Timestamp>,
+    ids: HashSet<String>,
+    without_an_id: usize,
+}
+
+impl RepliesMade {
+    pub fn see(&mut self, event: &Event) {
+        self.began = Some(self.began.map_or(event.at, |began| began.min(event.at)));
+        if event.is_copied_from_another_session {
+            return;
+        }
+        if let What::Tokens { reply, .. } = &event.what {
+            self.last = self.last.max(Some(event.at));
+            match reply {
+                Some(id) => {
+                    self.ids.insert(id.clone());
+                }
+                None => self.without_an_id += 1,
+            }
+        }
+    }
+
+    pub fn sorts_the_maker_before_its_copies(
+        &self,
+    ) -> (Option<Timestamp>, Option<Timestamp>, usize) {
+        let replies = self.ids.len() + self.without_an_id;
+        (self.began, self.last, replies)
+    }
+
+    pub(crate) fn that_no_earlier_session_made(
+        self,
+        made_before: &mut HashSet<String>,
+    ) -> HashSet<String> {
+        self.ids
+            .into_iter()
+            .filter(|id| made_before.insert(id.clone()))
+            .collect()
+    }
 }
 
 pub(crate) fn events_of(line: Line) -> Vec<Event> {
@@ -83,15 +135,20 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
             (user.head, what)
         }
         Line::Attachment(attached) => {
-            let what = attached.sender().map(|from| What::Message {
-                from,
-                text: attached.words(),
+            let what = attached.hook_before_a_call().or_else(|| {
+                attached.sender().map(|from| What::Message {
+                    from,
+                    text: attached.words(),
+                })
             });
             (attached.head, what.into_iter().collect())
         }
         Line::System(system) => {
             let what = if system.compacts() {
-                Some(What::Compaction)
+                Some(What::Compaction {
+                    tokens_before: system.tokens_before_it_compacted(),
+                    tokens_after: system.tokens_after_it_compacted(),
+                })
             } else {
                 system
                     .tells_of_a_provider_error()

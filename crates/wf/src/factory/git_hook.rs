@@ -11,7 +11,7 @@ mod checks;
 
 use super::Factory;
 use crate::cli::{GIT_HOOK, GitHook, GitHookArgs, Global};
-use crate::guard::at_git::{GitAct, InGit, RefSent};
+use crate::guard::at_git::{ASKED_AT_A_COMMIT, ASKED_AT_A_PUSH, GitAct, InGit, RefSent};
 use crate::guard::packs::InForce;
 use crate::guard::refusals::Settled;
 use crate::guard::ways::Ways;
@@ -295,12 +295,12 @@ fn in_words(act: &GitAct) -> String {
                 .filter(|written| written.status.success())
                 .map(|written| String::from_utf8_lossy(&written.stdout).trim().to_owned())
                 .unwrap_or_else(|| String::from("not known"));
-            format!("git's pre-commit hook, for a commit of the tree {tree}")
+            format!("{ASKED_AT_A_COMMIT}, for a commit of the tree {tree}")
         }
         GitAct::Push { remote, refs } => {
             let refs: Vec<String> = refs.iter().map(RefSent::in_words).collect();
             format!(
-                "git's pre-push hook, for a push to {} of {}",
+                "{ASKED_AT_A_PUSH}, for a push to {} of {}",
                 crate::install::without_a_sign_in(remote),
                 refs.join(", ")
             )

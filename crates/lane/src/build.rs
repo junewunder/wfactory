@@ -477,10 +477,11 @@ pub(crate) fn judged_job(
     time_limit: SignedDuration,
 ) -> Result<Judged, Error> {
     let (ending, stopped_past_limit) = crate::tools::ended_job(job, store)?;
-    Ok(fenced_verdict(
+    fenced_verdict(
+        &job.spec,
         &ending.ended,
         verdict_of(&ending, stopped_past_limit, time_limit),
-    ))
+    )
 }
 
 pub(crate) fn finish_entry(
@@ -838,9 +839,10 @@ impl Cx<'_> {
         let waited = self.wait(job.id, build.time_limit, None)?;
         let ending = crate::check::ending_of(&waited.job);
         let judged = fenced_verdict(
+            &waited.job.spec,
             &ending.ended,
             verdict_of(&ending, waited.timed_out(), build.time_limit),
-        );
+        )?;
         let row = entry_of(self.store.sql()?, key)?;
         let ours = row
             .as_ref()

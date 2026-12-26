@@ -39,6 +39,25 @@ impl World {
 }
 
 #[test]
+fn a_place_is_held_in_any_case_where_case_does_not_matter() {
+    let world = World::new();
+    let git_entry = world.at("home/.git");
+    std::fs::write(&git_entry, "gitdir: ../store").unwrap();
+    if !world.at("home/.GIT").exists() {
+        assert_eq!(world.held("repo", "home/.ZSHRC"), None);
+        std::fs::hard_link(&git_entry, world.at("home/.GIT")).unwrap();
+    }
+    for file in [
+        "home/.ZSHRC",
+        "home/.SSH/config",
+        "home/.Config/Fish/config.fish",
+    ] {
+        assert!(world.held("repo", file).is_some(), "{file}");
+    }
+    assert_eq!(world.held("repo", "home/.zshrc.BAK"), None);
+}
+
+#[test]
 fn the_places_of_the_person_are_held_and_everything_else_passes() {
     let world = World::new();
     for (file, kind) in [

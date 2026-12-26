@@ -9,6 +9,11 @@ pub enum State {
     Accepted,
     Declined,
     Later,
+    Worked,
+    NoClearEffect,
+    Worse,
+    Kept,
+    TakenOut,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, EnumIter, IntoStaticStr)]
@@ -19,6 +24,12 @@ pub enum Event {
     PutOff,
     TimeIsUp,
     CostDoubled,
+    Place,
+    FoundWorked,
+    FoundNoClearEffect,
+    FoundWorse,
+    Keep,
+    TakeOut,
 }
 
 use Event as E;
@@ -39,11 +50,41 @@ impl Machine for State {
         (S::Declined, E::CostDoubled, S::Open),
         (S::Declined, E::Accept, S::Accepted),
         (S::Accepted, E::Decline, S::Declined),
+        (S::Accepted, E::Place, S::Accepted),
+        (S::Accepted, E::FoundWorked, S::Worked),
+        (S::Accepted, E::FoundNoClearEffect, S::NoClearEffect),
+        (S::Accepted, E::FoundWorse, S::Worse),
+        (S::Accepted, E::TakeOut, S::TakenOut),
+        (S::Worked, E::Place, S::Accepted),
+        (S::Worked, E::FoundWorked, S::Worked),
+        (S::Worked, E::FoundNoClearEffect, S::NoClearEffect),
+        (S::Worked, E::FoundWorse, S::Worse),
+        (S::Worked, E::TakeOut, S::TakenOut),
+        (S::NoClearEffect, E::Place, S::Accepted),
+        (S::NoClearEffect, E::FoundWorked, S::Worked),
+        (S::NoClearEffect, E::FoundNoClearEffect, S::NoClearEffect),
+        (S::NoClearEffect, E::FoundWorse, S::Worse),
+        (S::NoClearEffect, E::Keep, S::Kept),
+        (S::NoClearEffect, E::TakeOut, S::TakenOut),
+        (S::Worse, E::Place, S::Accepted),
+        (S::Worse, E::FoundWorked, S::Worked),
+        (S::Worse, E::FoundNoClearEffect, S::NoClearEffect),
+        (S::Worse, E::FoundWorse, S::Worse),
+        (S::Worse, E::Keep, S::Kept),
+        (S::Worse, E::TakeOut, S::TakenOut),
+        (S::Kept, E::Place, S::Accepted),
+        (S::Kept, E::FoundWorked, S::Worked),
+        (S::Kept, E::FoundNoClearEffect, S::NoClearEffect),
+        (S::Kept, E::FoundWorse, S::Worse),
+        (S::Kept, E::TakeOut, S::TakenOut),
+        (S::TakenOut, E::Accept, S::Accepted),
     ];
 }
 
 #[cfg(test)]
 mod tests {
+    use strum::IntoEnumIterator;
+
     use super::{Event, State};
     use crate::Machine;
 
@@ -67,5 +108,31 @@ mod tests {
         for event in [Event::TimeIsUp, Event::CostDoubled] {
             assert_eq!(State::Accepted.on(event), None, "{event}");
         }
+    }
+
+    #[test]
+    fn only_what_showed_no_effect_or_did_harm_waits_for_a_keep() {
+        for state in State::iter() {
+            assert_eq!(
+                state.on(Event::Keep).is_some(),
+                matches!(state, State::NoClearEffect | State::Worse),
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_verdict_is_for_what_was_accepted_and_what_was_taken_out_gets_none() {
+        for verdict in [
+            Event::FoundWorked,
+            Event::FoundNoClearEffect,
+            Event::FoundWorse,
+        ] {
+            assert!(State::Accepted.on(verdict).is_some(), "{verdict}");
+            for state in [State::Open, State::Declined, State::Later, State::TakenOut] {
+                assert_eq!(state.on(verdict), None, "{state} {verdict}");
+            }
+        }
+        assert_eq!(State::TakenOut.on(Event::Accept), Some(State::Accepted));
     }
 }

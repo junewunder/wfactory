@@ -58,6 +58,7 @@ fn spec() -> JobSpec {
         cpu_weight: None,
         launched_at: Timestamp::from_second(1_800_000_000).unwrap(),
         until_stopped: false,
+        keeps_awake: false,
         slots: vec![String::from("heavy"), String::from("gpu")],
         stop_timeout: Duration::from_secs(1),
         time_limit: None,

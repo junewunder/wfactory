@@ -491,7 +491,7 @@ impl Cx<'_> {
         if let Some(taken) = self.taken_by
             && held
                 .iter()
-                .any(|holder| crate::taken_by::same_dir(Path::new(holder), &taken.checkout))
+                .any(|holder| os::is_same_folder(Path::new(holder), &taken.checkout))
         {
             return Err(Error::OwnersCheckoutOnTheUnitsBranch {
                 unit: self.unit.id,

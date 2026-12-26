@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use os::LetterCase;
 use wf::guard::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK, where_it_is_or_would_be};
 
 use crate::git::{Git, fields, path_of};
@@ -119,6 +120,7 @@ fn settings_in(top: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 pub fn has_a_name_that_may_hold(file: &Path) -> bool {
+    let file = LetterCase::around(file).as_compared(file);
     let is_called = |names: &[&str]| {
         file.file_name()
             .is_some_and(|name| names.iter().any(|called| name == *called))
@@ -189,10 +191,19 @@ impl PersonsFolders {
     }
 
     pub fn settings_changed_by(&self, file: &Path) -> bool {
-        self.records.iter().any(|record| record == file)
-            || self.folders.iter().any(|folder| folder == file)
-            || self.places.iter().any(|place| file.starts_with(place))
+        let case = LetterCase::around(file);
+        let mut themselves = self.records.iter().chain(&self.folders);
+        themselves.any(|place| is_the_same(case, place, file))
+            || self
+                .places
+                .iter()
+                .any(|place| case.below(place, file).is_some())
     }
+}
+
+fn is_the_same(case: LetterCase, one: &Path, other: &Path) -> bool {
+    case.below(one, other)
+        .is_some_and(|rest| rest.as_os_str().is_empty())
 }
 
 struct HooksFolder {
@@ -264,15 +275,18 @@ impl Checkout {
     }
 
     fn has_settings_that_lead_to(&self, file: &Path) -> bool {
+        let case = LetterCase::around(file);
         self.settings_lead_to
             .iter()
-            .any(|place| file.starts_with(place))
+            .any(|place| case.below(place, file).is_some())
     }
 
     fn has_settings_changed_by(&self, file: &Path, top: &Path) -> bool {
+        let case = LetterCase::around(file);
         self.has_settings_that_lead_to(file)
             || self.settings.iter().any(|place| {
-                file.starts_with(place) || place.starts_with(file) && file != top && place.exists()
+                let is_around_it = || case.below(file, place).is_some();
+                case.below(place, file).is_some() || is_around_it() && file != top && place.exists()
             })
     }
 }
@@ -430,5 +444,33 @@ mod tests {
                 "{file}"
             );
         }
+    }
+
+    #[test]
+    fn a_persons_settings_are_theirs_in_any_case_only_where_case_does_not_matter() {
+        let made = tempfile::tempdir().unwrap();
+        let home = made.path().canonicalize().unwrap();
+        std::fs::write(home.join(".git"), "gitdir: ../store").unwrap();
+        let person = PersonsFolders::named_by(|name| (name == "HOME").then(|| home.clone()));
+        let in_another_case = [
+            ".claude/Settings.json",
+            ".Claude/hooks/a.sh",
+            ".CLAUDE",
+            ".Claude.json",
+        ];
+        let is_theirs = |file: &str| {
+            let file = home.join(file);
+            person.settings_changed_by(&file)
+        };
+        if !home.join(".GIT").exists() {
+            for file in in_another_case {
+                assert!(!is_theirs(file), "{file}");
+            }
+            std::fs::hard_link(home.join(".git"), home.join(".GIT")).unwrap();
+        }
+        for file in in_another_case {
+            assert!(is_theirs(file), "{file}");
+        }
+        assert!(!is_theirs(".claude/Projects/a.jsonl"));
     }
 }

@@ -1,10 +1,13 @@
 mod acts;
+mod held;
 mod history;
 mod ignored;
+mod lines;
 mod link;
+mod rival;
 mod worked;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use anyhow::Context;
 use jiff::Timestamp;
@@ -13,16 +16,18 @@ use serde::Serialize;
 use wf::Hand;
 use wf::first_look::WorkTree;
 
+pub use self::held::{Held, held_by_commits};
 use self::history::{Commit, History, Step};
 use self::ignored::ignored_by_git;
-use self::link::{Change, Own, link};
-pub use self::link::{Link, LinkedBy};
-use self::worked::{Checkouts, Worked};
+pub use self::link::{Change, Link, LinkedBy};
+use self::link::{Own, link};
+pub use self::rival::{Rivals, rivals};
+use self::worked::Checkouts;
+pub use self::worked::Worked;
+use crate::read::read_side_by_side;
 use crate::rework::patches::PULL_REQUEST_MERGED;
 use crate::sessions::{Sessions, Written};
-use crate::tip::tip_of_the_default_branch;
-
-const MOST_READERS: usize = 4;
+use crate::tip::{Tip, tip_of_the_default_branch};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Landed {
@@ -50,6 +55,8 @@ pub struct Changes {
     pub changes: Vec<Landed>,
     pub sessions_linked_to_nothing: Vec<LedToNothing>,
     pub sessions_without_a_transcript: usize,
+    #[serde(skip)]
+    pub last_work_of_sessions: BTreeMap<String, Timestamp>,
 }
 
 fn own(commit: &Commit) -> Own {
@@ -96,7 +103,7 @@ fn merged(pull: &MergedPullRequest, history: &History, ours: &[String]) -> Chang
     }
 }
 
-fn on_one_line(text: &str) -> String {
+pub fn on_one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -184,29 +191,15 @@ fn read_each(
     checkouts: &Checkouts,
     ours: &[String],
 ) -> anyhow::Result<Vec<Worked>> {
-    let readers = std::thread::available_parallelism().map_or(1, usize::from);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let read_some = || {
-        let mut read = Vec::new();
-        while let Some(one) = written.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-            read.push(Worked::read(one, checkouts, ours)?);
-        }
-        anyhow::Ok(read)
-    };
-    let mut worked = Vec::new();
-    std::thread::scope(|scope| {
-        let reading: Vec<_> = (0..readers.min(MOST_READERS))
-            .map(|_| scope.spawn(read_some))
-            .collect();
-        for read in reading {
-            let read = read
-                .join()
-                .map_err(|_| anyhow::anyhow!("a reader of transcripts panicked"))?;
-            worked.extend(read?);
-        }
-        anyhow::Ok(())
-    })?;
-    worked.sort_by(|one, other| (one.first, &one.session).cmp(&(other.first, &other.session)));
+    let mut worked = read_side_by_side(written, |one| Worked::read(one, checkouts, ours))?;
+    worked.sort_by(|one, other| {
+        let key = |worked: &Worked| worked.replies.sorts_the_maker_before_its_copies();
+        (key(one), &one.session).cmp(&(key(other), &other.session))
+    });
+    let mut made_before = HashSet::new();
+    for one in &mut worked {
+        one.keep_only_what_no_earlier_session_did(&mut made_before);
+    }
     Ok(worked)
 }
 
@@ -255,11 +248,22 @@ fn led_to_nothing(
     })
 }
 
-pub fn changes(
-    hand: &Hand<'_, ()>,
+pub struct LinkedChanges {
+    pub tree: WorkTree,
+    pub tip: Tip,
+    pub default: lane::Repo,
+    pub github_not_read: Option<String>,
+    pub history_is_cut_short: bool,
+    pub landed: Vec<Change>,
+    pub links: Vec<Vec<Link>>,
+    pub worked: Vec<Worked>,
+}
+
+pub fn linked_changes<S>(
+    hand: &Hand<'_, S>,
     sessions: &Sessions,
     since: Timestamp,
-) -> anyhow::Result<Changes> {
+) -> anyhow::Result<LinkedChanges> {
     let root = hand.root()?;
     let tree = WorkTree::around(root)
         .context("this factory runs in no git checkout, so there are no changes to read")?;
@@ -302,7 +306,33 @@ pub fn changes(
         worked.edits.retain(|edit| !ignored.contains(&edit.file));
     }
     let links = link(&landed, &worked);
+    Ok(LinkedChanges {
+        tree,
+        tip,
+        default,
+        github_not_read,
+        history_is_cut_short: history.is_cut_short,
+        landed,
+        links,
+        worked,
+    })
+}
 
+pub fn changes<S>(
+    hand: &Hand<'_, S>,
+    sessions: &Sessions,
+    since: Timestamp,
+) -> anyhow::Result<Changes> {
+    let LinkedChanges {
+        tree,
+        tip,
+        default,
+        github_not_read,
+        history_is_cut_short,
+        landed,
+        links,
+        worked,
+    } = linked_changes(hand, sessions, since)?;
     let linked: HashSet<&str> = links
         .iter()
         .flatten()
@@ -319,7 +349,7 @@ pub fn changes(
         of: tip.shown_as,
         since,
         github_not_read,
-        history_is_cut_short: history.is_cut_short,
+        history_is_cut_short,
         changes: landed
             .into_iter()
             .zip(links)
@@ -333,6 +363,10 @@ pub fn changes(
             .collect(),
         sessions_linked_to_nothing: nothing,
         sessions_without_a_transcript: sessions.that_edited_and_are_gone(since)?,
+        last_work_of_sessions: worked
+            .iter()
+            .filter_map(|worked| Some((worked.session.clone(), worked.last_work()?.0)))
+            .collect(),
     })
 }
 

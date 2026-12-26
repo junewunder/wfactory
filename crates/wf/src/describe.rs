@@ -356,6 +356,7 @@ pub struct OwnersSession {
     pub has_checks_by_eye: bool,
     pub has_jobs: bool,
     pub has_dev_servers: bool,
+    pub reads_github: bool,
     pub proves_new_tests: bool,
     pub offers_reviews: bool,
     pub hands_over: bool,
@@ -365,6 +366,7 @@ pub fn wf_tools(owners: &OwnersSession) -> Vec<WfTool> {
     crate::mcp::HARNESS_TOOLS
         .iter()
         .filter(|tool| tool.name != lane::DEV_SERVER_TOOL || owners.has_dev_servers)
+        .filter(|tool| tool.name != lane::GITHUB_READ_TOOL || owners.reads_github)
         .map(|tool| WfTool {
             name: tool.name,
             says: tool.says,

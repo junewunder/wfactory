@@ -11,20 +11,26 @@ use machines::supervised_job::{Event, State};
 use serde::{Deserialize, Serialize};
 
 use crate::asleep::Asleep;
+use crate::awake::log_job_does_not_keep_awake;
 use crate::job_memory::{JobMemory, MemoryRead};
 use crate::machine_folder::create_for_owner_alone;
 use crate::run::call_ended;
-use crate::{End, JobName, ListedProcess, Process, Processes, ProcessesUnread, Ps, StartedProcess};
+use crate::{
+    End, JobName, ListedProcess, Process, Processes, ProcessesUnread, Ps, StartedProcess,
+    remove_tree,
+};
 
 const FOLDER: &str = "supervised-jobs";
 const LOCK: &str = "lock";
 const RECORD: &str = "record.json";
 const LOG: &str = "supervisor.log";
+const MAY_SLEEP: &str = "why-the-machine-may-sleep";
 const STOP_ASKED: &str = "stop";
 const BEING_WRITTEN: &str = ".new-";
 const BEING_REMOVED: &str = ".gone-";
 const INSIDE: &str = "job";
 const GIVEN_TO_THE_JOB: &str = "given-to-the-job";
+pub(crate) const TEMPORARY: &str = "tmp";
 const KEPT_AFTER_THE_END: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,14 +346,47 @@ impl JobFolder {
         Ok(())
     }
 
+    pub(crate) fn keep_why_the_machine_may_sleep(&self, why: &str) {
+        let kept = tempfile::Builder::new()
+            .prefix(BEING_WRITTEN)
+            .tempfile_in(&self.path)
+            .and_then(|mut file| {
+                file.write_all(why.as_bytes())?;
+                file.persist(self.path.join(MAY_SLEEP))?;
+                Ok(())
+            });
+        if let Err(error) = kept {
+            self.note(&format!(
+                "the machine may sleep under the job, which could not be kept for the log: {why}: {error}"
+            ));
+        }
+    }
+
+    pub(crate) fn take_why_the_machine_may_sleep(&self) -> Option<String> {
+        let path = self.path.join(MAY_SLEEP);
+        let why = std::fs::read(&path).ok()?;
+        std::fs::remove_file(&path).ok()?;
+        Some(String::from_utf8_lossy(&why).into_owned())
+    }
+
+    pub(crate) fn log_once_why_the_machine_may_sleep(&self) {
+        if let Some(why) = self.take_why_the_machine_may_sleep() {
+            let job = self.path.file_name().unwrap_or_default();
+            log_job_does_not_keep_awake(&job.to_string_lossy(), &why);
+        }
+    }
+
     fn remove(&self) -> Result<()> {
         let apart = tempfile::Builder::new()
             .prefix(BEING_REMOVED)
             .tempdir_in(self.all()?)?;
-        match std::fs::rename(&self.path, apart.path().join(INSIDE)) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            renamed => renamed,
+        let removed = apart.path().join(INSIDE);
+        match std::fs::rename(&self.path, &removed) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            renamed => renamed?,
         }
+        let _ = remove_tree(&removed);
+        Ok(())
     }
 
     pub(crate) fn step(
@@ -362,6 +401,7 @@ impl JobFolder {
         next.state = to;
         change(&mut next);
         let kept = if to.is_final() {
+            self.log_once_why_the_machine_may_sleep();
             self.remove()
         } else {
             self.write(&next)
@@ -388,6 +428,10 @@ impl JobFolder {
 
     pub(crate) fn path_for_the_job(&self) -> Result<PathBuf> {
         Ok(self.path.canonicalize()?.join(GIVEN_TO_THE_JOB))
+    }
+
+    pub(crate) fn make_a_temporary_folder(&self) -> Result<()> {
+        std::fs::create_dir(self.path.join(TEMPORARY))
     }
 
     pub(crate) fn file_for_the_job(&self) -> Result<(PathBuf, File)> {

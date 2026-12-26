@@ -5,7 +5,7 @@ use jiff::SignedDuration;
 use wf::{Hand, json};
 
 use super::{
-    LIMIT, SINCE, and_more, folders, limit_arg, refuse_the_forgotten, since, since_arg,
+    SINCE, and_more, folders, limit, limit_arg, refuse_the_forgotten, since, since_arg,
     transcripts_arg,
 };
 use crate::sessions::Sessions;
@@ -137,7 +137,7 @@ fn head_of(session: &SessionTime) -> String {
 
 fn run(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
     let sessions = Sessions::find(hand, &folders(asked))?;
-    let limit = usize::try_from(asked.get_one::<u32>(LIMIT).copied().unwrap_or_default())?;
+    let limit = limit(asked)?;
     let (head, timed) = match asked.get_one::<String>(SESSION) {
         Some(session) => {
             refuse_the_forgotten(&sessions, session)?;

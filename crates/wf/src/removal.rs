@@ -1,5 +1,6 @@
 mod harness;
 mod in_git;
+mod private;
 mod shown;
 mod state;
 
@@ -15,7 +16,8 @@ use os::DiskWalk;
 
 use crate::cli::RemoveAsked;
 use crate::factories_here::FactoriesHere;
-use crate::install::{BeforeInstall, Install, TakenOut, What, take_out_of_a_checkout};
+use crate::file_trust::FileTrust;
+use crate::install::{BeforeInstall, Edit, Install, TakenOut, What, take_out_of_a_checkout};
 use crate::logging::{NoMainCheckout, find_state_dir, git_toplevel, main_checkout};
 use crate::output::Output;
 use harness::Harness;
@@ -66,10 +68,12 @@ struct Plan {
     install: Option<Install>,
     main: Option<PathBuf>,
     checkouts: Vec<Checkout>,
+    private: Vec<Edit>,
     in_git: InGit,
     state: State,
     harness: Vec<Harness>,
     shim: Option<PathBuf>,
+    file_trust: Option<PathBuf>,
 }
 
 impl Plan {
@@ -112,6 +116,10 @@ impl Plan {
                 &mut disk,
             )?);
         }
+        let private = match &main {
+            Some(main) => private::look(main, &state.dir, &mut shown, &mut disk)?,
+            None => Vec::new(),
+        };
         let git = Git::limited_to(GIT_LIMIT);
         let mut harness = Vec::new();
         for top in &tops {
@@ -141,16 +149,27 @@ impl Plan {
             .map(|install| shim_of(install, &state.dir, &mut shown, &mut disk))
             .transpose()?
             .flatten();
+        let file_trust = main.as_deref().map(FileTrust::kept_for).transpose()?;
+        let file_trust = file_trust.flatten();
+        if let Some(file) = &file_trust {
+            shown.items.push(Item {
+                kind: Kind::FileTrust,
+                what: file.display().to_string(),
+                used: Some(disk.measure(file)),
+            });
+        }
         shown.items.sort_by_key(|item| item.kind);
         Ok(Plan {
             shown,
             install,
             main,
             checkouts,
+            private,
             in_git,
             state,
             harness,
             shim,
+            file_trust,
         })
     }
 
@@ -158,6 +177,9 @@ impl Plan {
         self.state
             .refuse_what_began_since(self.main.as_deref(), crate::now())?;
         self.state.remove_services(&mut self.shown)?;
+        for edit in &self.private {
+            edit.make()?;
+        }
         for checkout in &self.checkouts {
             for change in &checkout.taken_out.changes {
                 change.make(&checkout.top)?;
@@ -172,9 +194,9 @@ impl Plan {
         if let Some(main) = &self.main {
             self.in_git.remove(&Git::limited_to(GIT_LIMIT), main)?;
         }
-        if let Some(shim) = &self.shim {
-            std::fs::remove_file(shim)
-                .with_context(|| format!("cannot remove {}", shim.display()))?;
+        for file in self.shim.iter().chain(&self.file_trust) {
+            std::fs::remove_file(file)
+                .with_context(|| format!("cannot remove {}", file.display()))?;
         }
         self.state.remove()
     }

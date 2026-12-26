@@ -9,11 +9,11 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     name: GITHUB_READ_TOOL,
     says: "Read this checkout's repository on GitHub: an issue or pull request with its comments, a list of either, the files a pull request changes and their diff, its failed checks, the threads of comments on its files, or the failed log of a GitHub Actions job.",
     lanes_sessions: true,
-    owners_sessions: |_| true,
+    owners_sessions: |owners| owners.reads_github,
     waits: false,
     beside: Beside::AnyCall,
     place: |_| Place::AfterTheFactorys,
-    offer: |_| Some(github_read_tool()),
+    offer: |server| server.reads_github.then(github_read_tool),
     call: |server, arguments| server.github_read(arguments),
 };
 

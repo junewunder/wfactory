@@ -31,17 +31,26 @@ pub(crate) use public::normal;
 pub use public::{PublicCommand, PublicShell};
 pub use readers::{command_only_reads, only_reads};
 pub use reading::{
-    Place, RanIn, Reading, Unread, WHERE_THE_CHECKOUT_BEGINS, WhyUnread, everything_ran,
-    everything_ran_from, everything_ran_in_the_past_with_folders_as_named,
-    everything_ran_with_folders_as_named, in_the_checkout_around, read_command,
+    Place, RanIn, Reading, Unread, WHERE_THE_CHECKOUT_BEGINS, WhyUnread, WrittenInAFile,
+    everything_ran, everything_ran_from, everything_ran_in_the_past_through_scripts_the_call_wrote,
+    everything_ran_in_the_past_with_folders_as_named, everything_ran_with_folders_as_named,
+    in_the_checkout_around, read_command, texts_written_in_the_past,
 };
 pub(crate) use reading::{Sight, ran_here, read_through, was_there};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
+pub use through::UV_TAKES_A_VALUE;
 pub(crate) use through::{FILLED_IN_LATER, Flags, commands_find_runs, flags, typed};
 pub use well_known::is_well_known;
 pub(crate) use written::files_written_seen;
-pub use written::{FilesWritten, WrittenAround, files_written, files_written_around};
+pub use written::{
+    FilesWritten, RanAndWrote, WrittenAround, everything_ran_with_the_files_it_wrote,
+    files_written, files_written_around,
+};
+
+const ENDS_A_PATH_INSIDE_A_WORD: &[char] = &[
+    ' ', '\t', '\n', '"', '\'', '`', ';', '|', '&', '<', '>', '(', ')', '{', '}', '=', ':', ',',
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
@@ -886,6 +895,38 @@ pub fn pipelines(command: &str) -> Vec<Pipeline> {
         .map(|part| part.pipeline)
         .filter(|pipeline| !pipeline.commands.is_empty())
         .collect()
+}
+
+pub(crate) fn words_at_any_depth(command: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    add_words_at_any_depth(command, &mut found);
+    found
+}
+
+fn add_words_at_any_depth(command: &str, found: &mut Vec<String>) {
+    let mut lexer = Lexer::new(command.chars().collect(), 0);
+    lexer.scan_all();
+    let words = lexer.tokens.into_iter().filter_map(|token| match token {
+        Token::Word(word) => Some(word),
+        _ => None,
+    });
+    for word in words.chain(lexer.bodies) {
+        if found.contains(&word.text) {
+            continue;
+        }
+        found.push(word.text.clone());
+        for inside in &word.substitutions {
+            add_words_at_any_depth(inside, found);
+        }
+        if word.text != command {
+            add_words_at_any_depth(&word.text, found);
+        }
+        for piece in word.text.split(ENDS_A_PATH_INSIDE_A_WORD) {
+            if !piece.is_empty() && !found.iter().any(|known| known == piece) {
+                found.push(piece.to_owned());
+            }
+        }
+    }
 }
 
 fn parts(command: &str) -> Parts {

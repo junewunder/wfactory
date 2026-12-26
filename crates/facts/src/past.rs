@@ -6,13 +6,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use lane::{ALL_NEEDED, CheckAnswer, RUN_CHECK_TOOL, check_asked_for, served_name};
 use logdb::Reader;
 use serde::Serialize;
 use serde_json::{Value, json};
 use wf::first_look::WorkTree;
-use wf::guard::CheckoutsThen;
+use wf::guard::{CheckoutsThen, HOOK_LAUNCHER};
 use wf::hook::{App, Call, Event, Moment, Step};
 use wf::report::checkout::folders_of;
 use wf::report::{self, BASH_TOOL, EDIT_TOOLS, LoggedCall, SessionKey, Sources, read_path};
@@ -34,6 +34,7 @@ const EVERY_FILE_EVER_ADDED: [&str; 7] = [
     "-z",
 ];
 const APP: App = App::ClaudeCode;
+const ASKS_WF_ITSELF: &str = " hook claude-code";
 
 const SESSIONS_OF_JOBS: &str = "
 SELECT json_extract(fields, '$.job'), json_extract(fields, '$.session') FROM event
@@ -85,6 +86,18 @@ pub struct PastCall {
     pub was_refused: bool,
     pub checks_passed: Vec<String>,
     pub at: Option<Timestamp>,
+    pub answered_at: Option<Timestamp>,
+    pub wfs_hook_took: Option<SignedDuration>,
+}
+
+impl PastCall {
+    pub(crate) fn asked(&self) -> Option<(&Event, &Call)> {
+        let event = self.asked_as.first()?;
+        match &event.moment {
+            Moment::BeforeTool(call) => Some((event, call)),
+            _ => None,
+        }
+    }
 }
 
 pub struct PastRequest {
@@ -208,9 +221,28 @@ pub struct Transcripts {
 
 impl Transcripts {
     pub fn find<S>(hand: &Hand<'_, S>) -> anyhow::Result<Transcripts> {
+        Transcripts::find_also_in(hand, &[])
+    }
+
+    pub(crate) fn find_also_in<S>(
+        hand: &Hand<'_, S>,
+        folders: &[PathBuf],
+    ) -> anyhow::Result<Transcripts> {
         Ok(Transcripts {
-            sessions: Sessions::find(hand, &[])?,
+            sessions: Sessions::find(hand, folders)?,
         })
+    }
+
+    pub(crate) fn recorded_checkouts(&self) -> CheckoutsThen {
+        self.sessions.recorded_checkouts()
+    }
+
+    pub(crate) fn that_wf_started(&self) -> impl Iterator<Item = (&str, Timestamp)> {
+        self.sessions.that_wf_started()
+    }
+
+    pub(crate) fn forgotten(&self, session: &str) -> bool {
+        self.sessions.forgotten_since(session).is_some()
     }
 
     pub fn each_of(
@@ -361,6 +393,8 @@ fn add_transcript(
                 was_refused: false,
                 checks_passed: Vec::new(),
                 at: Some(event.at),
+                answered_at: None,
+                wfs_hook_took: None,
             });
         }
         What::Result {
@@ -376,6 +410,7 @@ fn add_transcript(
                     made.checks_passed = checks_passed(&made.asked_as, &said);
                 }
                 made.was_refused = refused;
+                made.answered_at = left_running.is_none().then_some(event.at);
                 made.end = match (failed, left_running) {
                     (true, _) => End::Failed,
                     (false, None) => End::Succeeded,
@@ -383,8 +418,24 @@ fn add_transcript(
                 };
             }
         }
+        What::HookAnswered {
+            call: Some(call),
+            command,
+            took,
+        } if is_wfs_own(&command) => {
+            if let Some(made) = by_id.get(&call).and_then(|at| calls.get_mut(*at)) {
+                made.wfs_hook_took = Some(took);
+            }
+        }
         _ => {}
     })?)
+}
+
+fn is_wfs_own(command: &str) -> bool {
+    let by_the_launcher = command
+        .split_once(HOOK_LAUNCHER)
+        .is_some_and(|(_, given)| given.trim_start_matches(['"', '\'']).starts_with(" claude"));
+    by_the_launcher || command.contains(ASKS_WF_ITSELF)
 }
 
 #[derive(Default)]
@@ -477,6 +528,8 @@ fn in_the_log(
             at: logged
                 .at_micros
                 .and_then(|micros| Timestamp::from_microsecond(micros).ok()),
+            answered_at: None,
+            wfs_hook_took: None,
         });
     }
     Ok(sessions.into_values().collect())

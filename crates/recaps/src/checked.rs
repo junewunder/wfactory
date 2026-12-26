@@ -8,11 +8,11 @@ use std::io::BufReader;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use facts::{Ended, Facts, Sessions, Source};
+use facts::{Checkouts, Ended, Facts, Sessions, Source};
 use jiff::Timestamp;
 use wf::hook::App;
 
-use self::order::{AfterTheLastEdit, Checkouts, Order};
+use self::order::{AfterTheLastEdit, Order};
 use self::report::{Report, Session, WhyUnknown};
 use crate::evidence::Evidence;
 

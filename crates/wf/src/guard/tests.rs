@@ -120,6 +120,28 @@ fn a_glob_is_read_from_the_top_of_the_checkout_and_an_absolute_one_from_the_root
 }
 
 #[test]
+fn a_file_about_to_be_made_is_seen_in_the_checkout_however_the_call_spells_it() {
+    let checkout = tempfile::tempdir().unwrap();
+    let at = |name: &str| checkout.path().join(name);
+    std::fs::write(at(".git"), "gitdir: ../store").unwrap();
+    std::fs::create_dir(at("docs")).unwrap();
+    let seen = |file: &str| {
+        let mut event = Example::edits(file).event();
+        event.folder = checkout.path().to_path_buf();
+        let asked = Asked::of(&event, None).unwrap();
+        let paths = asked.edited_paths_in_checkout();
+        paths.first().map(|path| path.to_path_buf())
+    };
+    if !at(".GIT").exists() {
+        assert_eq!(seen("Docs/new.md"), Some(PathBuf::from("Docs/new.md")));
+        std::fs::hard_link(at(".git"), at(".GIT")).unwrap();
+    }
+    for file in ["Docs/new.md", "gone/../docs/new.md", "./DOCS/new.md"] {
+        assert_eq!(seen(file), Some(PathBuf::from("docs/new.md")), "{file}");
+    }
+}
+
+#[test]
 fn a_file_is_written_by_an_edit_or_a_shell_call_and_found_through_a_link() {
     let checkout = tempfile::tempdir().unwrap();
     let top = checkout.path().canonicalize().unwrap();

@@ -27,6 +27,7 @@ proof.workspace = true
 repo-checks.workspace = true
 rustix = { workspace = true, features = ["event"] }
 secrets.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -51,6 +52,7 @@ change-notes.workspace = true
 pulldown-cmark.workspace = true
 public-api.workspace = true
 rusqlite.workspace = true
+rustix = { workspace = true, features = ["pty"] }
 same-features.workspace = true
 shell-cases.workspace = true
 store = { workspace = true, features = ["older-stores"] }

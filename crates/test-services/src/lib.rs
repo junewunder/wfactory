@@ -28,7 +28,7 @@ pub use scripted::{
     Call, NOT_SCRIPTED, OnStart, OnStop, RefusesService, RefusesStart, SavedScript, Scripted,
 };
 pub use stand_in::{RUNTIME_DIR_ENV, StandIn};
-pub use wait::{PATIENCE, until};
+pub use wait::{PATIENCE, until, until_the_digest_of_can_be_kept};
 
 pub const OWNER_ENV: &str = "WF_TEST_OWNER";
 pub const SERVICES_ENV: &str = "WF_TEST_SERVICES";

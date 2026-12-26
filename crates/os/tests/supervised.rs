@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use os::{
@@ -232,25 +233,8 @@ fn a_started_job_runs_as_soon_as_start_returns_and_the_starter_keeps_no_child() 
 }
 
 #[test]
-fn what_a_later_change_adds_and_a_service_are_refused_and_nothing_is_started() {
-    let unit = Unit::new("refused");
-    let asked = || unit.spec(&["true"]);
-    let fenced = JobSpec {
-        sandbox: Some(Sandbox {
-            hidden: Vec::new(),
-            writable: Vec::new(),
-            read_only: Vec::new(),
-        }),
-        ..asked()
-    };
-    let refused = unit.os.start(&fenced).unwrap_err();
-    assert!(
-        matches!(&refused, StartError::SandboxRefused { message, .. } if message.contains("fence")),
-        "{refused:?}"
-    );
-    assert_eq!(unit.os.names("").unwrap(), []);
-    assert!(!unit.output().exists());
-
+fn a_service_is_refused() {
+    let unit = Unit::new("noservice");
     let service = os::Service {
         name: unit.name.clone(),
         description: String::from("a service"),
@@ -261,6 +245,124 @@ fn what_a_later_change_adds_and_a_service_are_refused_and_nothing_is_started() {
     };
     let refused = unit.os.install_service(&service).unwrap_err().to_string();
     assert!(refused.contains("no persistent services"), "{refused}");
+}
+
+fn fenced(unit: &Unit, command: &[&str]) -> JobSpec {
+    let at = |folder: &str| {
+        let folder = unit.dir.path().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    };
+    JobSpec {
+        sandbox: Some(Sandbox {
+            hidden: vec![at("home")],
+            writable: vec![at("home/tree")],
+            read_only: Vec::new(),
+        }),
+        ..unit.spec(command)
+    }
+}
+
+fn assert_no_fence(unit: &Unit, os: &Supervised, spec: &JobSpec, says: &str) {
+    let refused = os.start(spec).unwrap_err();
+    assert!(
+        matches!(&refused, StartError::SandboxRefused { message, .. } if message.contains(says)),
+        "{refused:?}"
+    );
+    assert_eq!(unit.os.names("").unwrap(), []);
+    assert!(!unit.output().exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_the_supervisor_refuses_a_fenced_job_and_starts_nothing() {
+    let unit = Unit::new("nofence");
+    assert_no_fence(&unit, &unit.os, &fenced(&unit, &["true"]), "behind a fence");
+}
+
+fn a_mac_whose_sandbox_exec(unit: &Unit, does: &str) -> Supervised {
+    let sandbox_exec = unit.dir.path().join("sandbox-exec");
+    os::write_program(&sandbox_exec, format!("#!/bin/sh\n{does}\n")).unwrap();
+    unit.os.clone().on_a_mac_with(MacPrograms {
+        sandbox_exec,
+        ..MacPrograms::default()
+    })
+}
+
+#[test]
+fn on_a_mac_a_fenced_job_runs_behind_sandbox_exec_with_only_what_it_was_given_and_its_own_temporary_folder()
+ {
+    let unit = Unit::new("macfence");
+    let mac = a_mac_whose_sandbox_exec(
+        &unit,
+        "[ \"$1\" = -p ] || exit 9; printf %s \"$2\" > \"${0%/*}/profile\"; shift 2; exec \"$@\"",
+    );
+    let mut spec = fenced(
+        &unit,
+        &["sh", "-c", "env; echo kept > \"$TMPDIR/file\" && echo made"],
+    );
+    spec.env = [("PASSED", "a value"), (os::PATH, "/usr/bin:/bin")]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .into();
+    mac.start(&spec).unwrap();
+    assert_eq!(unit.ended().how, How::Exited { code: 0 });
+    let said = std::fs::read_to_string(unit.output()).unwrap();
+    assert!(said.contains("PASSED=a value\n"), "{said}");
+    assert!(said.contains("\nmade\n"), "{said}");
+    let set_by_a_shell = ["PWD", "OLDPWD", "SHLVL", "_"];
+    for (name, _) in said.lines().filter_map(|line| line.split_once('=')) {
+        assert!(
+            ["PASSED", os::PATH, "TMPDIR"].contains(&name) || set_by_a_shell.contains(&name),
+            "{name} reached the job: {said}"
+        );
+    }
+    let temporary = said
+        .lines()
+        .find_map(|line| line.strip_prefix("TMPDIR="))
+        .unwrap();
+    let profile = std::fs::read_to_string(unit.dir.path().join("profile")).unwrap();
+    let real = unit.dir.path().canonicalize().unwrap();
+    for (rule, path) in [
+        ("deny", real.join("home")),
+        ("allow", real.join("home/tree")),
+        ("allow", PathBuf::from(temporary)),
+    ] {
+        let rule = format!(
+            "({rule} file-read* file-map-executable process-exec* file-write* (subpath \"{}\"))",
+            path.display()
+        );
+        assert!(profile.contains(&rule), "{rule} in {profile}");
+    }
+    for path in os::hidden_by_every_fence() {
+        let path = path.canonicalize().unwrap();
+        assert!(profile.contains(&format!("file-write* (subpath \"{}\")", path.display())));
+    }
+    unit.os.forget(&unit.name, None).unwrap();
+    assert!(!Path::new(temporary).exists());
+}
+
+#[test]
+fn on_a_mac_a_fence_that_cannot_be_written_or_a_promise_in_its_environment_starts_nothing() {
+    let unit = Unit::new("badfence");
+    let mac = a_mac_whose_sandbox_exec(&unit, "exit 65");
+    let mut unresolved = fenced(&unit, &["true"]);
+    let sandbox = unresolved.sandbox.as_mut().unwrap();
+    sandbox.hidden.push(unit.dir.path().join("gone"));
+    assert_no_fence(&unit, &mac, &unresolved, "cannot resolve");
+    let mut promises = fenced(&unit, &["true"]);
+    promises
+        .env
+        .insert(os::SLOTS_ENV.to_owned(), String::from("heavy"));
+    assert_no_fence(&unit, &mac, &promises, os::SLOTS_ENV);
+    let absent = unit.os.clone().on_a_mac_with(MacPrograms {
+        sandbox_exec: "/nonexistent/sandbox-exec".into(),
+        ..MacPrograms::default()
+    });
+    let refused = absent.start(&fenced(&unit, &["true"])).unwrap_err();
+    assert!(
+        matches!(&refused, StartError::SandboxRefused { message, .. } if message.contains("/nonexistent/sandbox-exec")),
+        "{refused:?}"
+    );
 }
 
 #[test]
@@ -962,6 +1064,7 @@ fn on_a_mac_memory_and_cores_come_from_its_programs_unless_the_folder_holds_a_me
             "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 5.\nPages inactive: 2.\nPages speculative: 1.\n",
         ),
         sysctl: program("sysctl", "10\n{ 2.01 2.19 2.20 }\n"),
+        ..MacPrograms::default()
     });
     assert_eq!(mac.memory_available(), Memory::Known { bytes: 8 * 16384 });
     assert_eq!(
@@ -974,4 +1077,215 @@ fn on_a_mac_memory_and_cores_come_from_its_programs_unless_the_folder_holds_a_me
     let given = dir.path().join(os::MEMINFO_IN_ITS_FOLDER);
     std::fs::write(given, "MemAvailable: 7 kB\n").unwrap();
     assert_eq!(mac.memory_available(), Memory::Known { bytes: 7 * 1024 });
+}
+
+const WATCHES_THE_PID_IT_IS_GIVEN: &str = concat!(
+    "[ \"$3\" = -w ] || exec sleep 60\n",
+    test_services::wait_in_sh!(until "! kill -0 \"$4\" 2>/dev/null", "the watched process to end")
+);
+
+fn a_mac_whose_caffeinate(unit: &Unit, does: &str) -> (Supervised, PathBuf) {
+    let caffeinate = unit.dir.path().join("caffeinate");
+    os::write_program(&caffeinate, format!("#!/bin/sh\n{does}\n")).unwrap();
+    let mac = unit.os.clone().on_a_mac_with(MacPrograms {
+        caffeinate: caffeinate.clone(),
+        ..MacPrograms::default()
+    });
+    (mac, caffeinate)
+}
+
+fn arguments_of_each_that_runs(program: &Path) -> Vec<String> {
+    let listed = os::Processes::list(&os::Ps::default()).unwrap();
+    listed
+        .iter()
+        .filter(|listed| !listed.ended)
+        .filter_map(|listed| listed.command.split_once(program.to_str().unwrap()))
+        .map(|(_, arguments)| arguments.trim().to_owned())
+        .collect()
+}
+
+fn parent_of(pid: Pid) -> u32 {
+    let listed = os::Processes::process(&os::Ps::default(), raw(pid));
+    listed.unwrap().unwrap().parent
+}
+
+#[test]
+fn on_a_mac_a_job_with_a_limit_or_the_flag_keeps_it_awake_while_its_supervisor_runs_and_no_other_does()
+ {
+    for (time_limit, keeps_awake) in [
+        (Some(Duration::from_secs(300)), false),
+        (None, true),
+        (None, false),
+    ] {
+        let unit = Unit::new("awake");
+        let (mac, caffeinate) = a_mac_whose_caffeinate(&unit, WATCHES_THE_PID_IT_IS_GIVEN);
+        let spec = JobSpec {
+            time_limit,
+            keeps_awake,
+            ..unit.spec(&["sleep", "300"])
+        };
+        mac.start(&spec).unwrap();
+        let supervisor = parent_of(pid_of(&unit.observe()));
+        let running = arguments_of_each_that_runs(&caffeinate);
+        if time_limit.is_none() && !keeps_awake {
+            assert!(running.is_empty(), "{running:?}");
+            continue;
+        }
+        assert_eq!(running, [format!("-i -s -w {supervisor}")]);
+        unit.os.stop(&unit.name).unwrap();
+        assert_eq!(unit.ended().how, How::Signaled { signal: 15 });
+        test_services::until("caffeinate to end with the job", || {
+            arguments_of_each_that_runs(&caffeinate).is_empty()
+        });
+    }
+}
+
+#[test]
+fn a_supervisor_that_is_killed_leaves_nothing_that_keeps_the_mac_awake() {
+    let unit = Unit::new("awakekilled");
+    let (mac, caffeinate) = a_mac_whose_caffeinate(&unit, WATCHES_THE_PID_IT_IS_GIVEN);
+    let spec = JobSpec {
+        time_limit: Some(Duration::from_secs(300)),
+        ..unit.spec(&["sleep", "300"])
+    };
+    mac.start(&spec).unwrap();
+    assert_eq!(arguments_of_each_that_runs(&caffeinate).len(), 1);
+    let job = killed_supervisor_of(&unit);
+    test_services::until("caffeinate to end with the supervisor", || {
+        arguments_of_each_that_runs(&caffeinate).is_empty()
+    });
+    assert_eq!(pid_of(&unit.observe()), job);
+}
+
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<String>>>);
+
+struct Said<'a>(&'a mut String);
+
+impl tracing::field::Visit for Said<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push_str(&format!(" {field}={value:?}"));
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logged {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = event.metadata().name().to_owned();
+        event.record(&mut Said(&mut line));
+        self.0.lock().unwrap().push(line);
+    }
+}
+
+impl Logged {
+    fn not_awake(&self) -> Vec<String> {
+        let lines = self.0.lock().unwrap().clone();
+        lines
+            .into_iter()
+            .filter(|line| line.starts_with(os::AWAKE_NOT_HELD_EVENT))
+            .collect()
+    }
+}
+
+fn starts_logged(os: &Supervised, spec: &JobSpec) -> Vec<String> {
+    let logged = Logged::default();
+    test_log::captured_by(logged.clone(), || os.start(spec)).unwrap();
+    logged.not_awake()
+}
+
+fn ends_on_the_word(unit: &Unit) -> JobSpec {
+    let script = format!(
+        "{}; exit 3",
+        test_services::wait_in_sh!(until "[ -e go ]", "the word to end")
+    );
+    JobSpec {
+        time_limit: Some(Duration::from_secs(300)),
+        ..unit.spec(&["sh", "-c", &script])
+    }
+}
+
+fn say(unit: &Unit, word: &str) {
+    std::fs::write(unit.dir.path().join(word), "").unwrap();
+}
+
+fn assert_said_once(unit: &Unit, logged: &Logged, why: &str) {
+    let lines = logged.not_awake();
+    let [line] = lines.as_slice() else {
+        panic!("{lines:?}");
+    };
+    assert!(
+        line.contains(unit.name.as_str()) && line.contains(why),
+        "{line}"
+    );
+}
+
+fn a_mac_whose_caffeinate_fails_on_the_word(unit: &Unit) -> Supervised {
+    let word = unit.dir.path().join("fail");
+    let waits = test_services::wait_in_sh!(until "[ -e \"$word\" ]", "the word to fail");
+    let does = format!(
+        "word='{}'\n{waits}\necho 'no assertion today' >&2; exit 1",
+        word.display()
+    );
+    a_mac_whose_caffeinate(unit, &does).0
+}
+
+#[test]
+fn a_job_whose_caffeinate_is_missing_or_fails_runs_to_its_end_and_the_log_says_why_once() {
+    let missing = Unit::new("nocaffeinate");
+    let (without, caffeinate) = a_mac_whose_caffeinate(&missing, "exit 0");
+    std::fs::remove_file(caffeinate).unwrap();
+    let at_once = Unit::new("badcaffeinate");
+    let (fails, _) = a_mac_whose_caffeinate(&at_once, "echo 'no assertion today' >&2; exit 1");
+    let late = Unit::new("latecaffeinate");
+    let fails_late = a_mac_whose_caffeinate_fails_on_the_word(&late);
+    for (unit, mac, why, said_by_start) in [
+        (&missing, without, "cannot start", Some(1)),
+        (&at_once, fails, "no assertion today", None),
+        (&late, fails_late, "no assertion today", Some(0)),
+    ] {
+        let logged = Logged::default();
+        test_log::captured_by(logged.clone(), || {
+            mac.start(&ends_on_the_word(unit)).unwrap();
+            if let Some(lines) = said_by_start {
+                assert_eq!(logged.not_awake().len(), lines, "{:?}", logged.not_awake());
+            }
+            say(unit, "fail");
+            test_services::until("the log to say why", || {
+                assert!(matches!(mac.observe(&unit.name), Observed::Running { .. }));
+                !logged.not_awake().is_empty()
+            });
+            say(unit, "go");
+            assert_eq!(unit.ended().how, How::Exited { code: 3 });
+            mac.forget(&unit.name, None).unwrap();
+        });
+        assert_said_once(unit, &logged, why);
+    }
+}
+
+#[test]
+fn a_caffeinate_that_failed_after_the_last_look_at_its_job_is_logged_when_the_job_is_forgotten() {
+    let unit = Unit::new("unseencaffeinate");
+    let mac = a_mac_whose_caffeinate_fails_on_the_word(&unit);
+    mac.start(&ends_on_the_word(&unit)).unwrap();
+    let kept = folder_in(unit.dir.path(), &unit).join("why-the-machine-may-sleep");
+    say(&unit, "fail");
+    test_services::until("the supervisor to see it fail", || kept.exists());
+    let logged = Logged::default();
+    test_log::captured_by(logged.clone(), || mac.forget(&unit.name, None)).unwrap();
+    assert_said_once(&unit, &logged, "no assertion today");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_only_a_job_with_the_flag_logs_that_it_does_not_keep_the_machine_awake() {
+    for (keeps_awake, lines) in [(true, 1), (false, 0)] {
+        let unit = Unit::new("linuxawake");
+        let spec = JobSpec {
+            time_limit: Some(Duration::from_secs(300)),
+            keeps_awake,
+            ..unit.spec(&["true"])
+        };
+        let logged = starts_logged(&unit.os, &spec);
+        assert_eq!(logged.len(), lines, "{logged:?}");
+        assert_eq!(unit.ended().how, How::Exited { code: 0 });
+    }
 }

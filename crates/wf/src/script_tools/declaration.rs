@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::SignedDuration;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
+use toml::Spanned;
 
 use crate::kept_answers::Patterns;
 use crate::tool_answer::ANSWER_LIMIT_BYTES;
@@ -57,16 +58,45 @@ pub(crate) enum InputKind {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Written {
+    description: Option<Spanned<String>>,
+    time: Option<Spanned<String>>,
+    size: Option<Spanned<String>>,
+    reads: Option<Spanned<Vec<String>>>,
     #[serde(default)]
-    description: String,
-    time: Option<String>,
-    size: Option<String>,
+    input: BTreeMap<Spanned<String>, Input>,
     #[serde(default)]
-    reads: Vec<String>,
-    #[serde(default)]
-    input: BTreeMap<String, Input>,
-    #[serde(default)]
-    example: Vec<Example>,
+    example: Vec<Spanned<Example>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Wrong {
+    pub(crate) at: Option<usize>,
+    pub(crate) why: String,
+}
+
+impl Wrong {
+    fn here<T>(written: &Spanned<T>, why: impl Into<String>) -> Wrong {
+        Wrong {
+            at: Some(written.span().start),
+            why: why.into(),
+        }
+    }
+
+    fn missing(why: impl Into<String>) -> Wrong {
+        Wrong {
+            at: None,
+            why: why.into(),
+        }
+    }
+}
+
+impl From<toml::de::Error> for Wrong {
+    fn from(error: toml::de::Error) -> Wrong {
+        Wrong {
+            at: Some(error.span().map_or(0, |span| span.start)),
+            why: error.message().to_owned(),
+        }
+    }
 }
 
 impl InputKind {
@@ -91,40 +121,68 @@ impl InputKind {
 
 impl Declaration {
     pub(crate) fn parse(text: &str) -> Result<Declaration, String> {
-        let written: Written = toml::from_str(text).map_err(|error| unread(text, &error))?;
-        if written.description.trim().is_empty() {
-            return Err(String::from(
-                "it has no description: say in description = \"...\" when to use the tool, which is all a session has to find it by",
-            ));
-        }
+        let read = toml::Deserializer::parse(text).map_err(Wrong::from);
+        read.and_then(Declaration::read)
+            .map_err(|Wrong { at, why }| {
+                let before = at.map(|at| text.get(..at).unwrap_or_default());
+                before.map_or(why.clone(), |before| {
+                    format!("line {}: {why}", before.matches('\n').count() + 1)
+                })
+            })
+    }
+
+    pub(crate) fn read<'d>(
+        from: impl Deserializer<'d, Error = toml::de::Error>,
+    ) -> Result<Declaration, Wrong> {
+        let written = Written::deserialize(from)?;
+        let description = described(written.description.as_ref())?;
         for (name, input) in &written.input {
-            if !is_input_name(name) {
-                return Err(format!(
-                    "the input {name:?} needs a name of a-z, 0-9 and _ with a letter first, since a script also gets it as a variable"
+            if !is_input_name(name.get_ref()) {
+                return Err(Wrong::here(
+                    name,
+                    format!(
+                        "the input {:?} needs a name of a-z, 0-9 and _ with a letter first, since a script also gets it as a variable",
+                        name.get_ref()
+                    ),
                 ));
             }
             if input.description.trim().is_empty() {
-                return Err(format!(
-                    "the input {name:?} has no description: say what it is for in description = \"...\" under [input.{name}]"
+                return Err(Wrong::here(
+                    name,
+                    format!(
+                        "the input {0:?} has no description: say what it is for in description = \"...\" beside its type",
+                        name.get_ref()
+                    ),
                 ));
             }
         }
-        Patterns::new(&written.reads)?;
+        if let Some(reads) = &written.reads {
+            Patterns::new(reads.get_ref()).map_err(|why| Wrong::here(reads, why))?;
+        }
         for (at, example) in written.example.iter().enumerate() {
             example
+                .get_ref()
                 .expects_something()
-                .map_err(|why| format!("example {} {why}", at + 1))?;
+                .map_err(|why| Wrong::here(example, format!("example {} {why}", at + 1)))?;
         }
         Ok(Declaration {
-            description: written.description,
-            inputs: written.input,
-            time_limit: time_limit(written.time.as_deref())?,
+            description,
+            time_limit: time_limit(written.time.as_ref())?,
             answer_kib: written
                 .size
-                .as_deref()
+                .as_ref()
                 .map_or(Ok(LARGEST_ANSWER_KIB), answer_kib)?,
-            reads: written.reads,
-            examples: written.example,
+            inputs: written
+                .input
+                .into_iter()
+                .map(|(name, input)| (name.into_inner(), input))
+                .collect(),
+            reads: written.reads.map(Spanned::into_inner).unwrap_or_default(),
+            examples: written
+                .example
+                .into_iter()
+                .map(Spanned::into_inner)
+                .collect(),
         })
     }
 
@@ -170,10 +228,13 @@ impl Example {
     }
 }
 
-fn unread(text: &str, error: &toml::de::Error) -> String {
-    let before = error.span().and_then(|span| text.get(..span.start));
-    let line = before.map_or(1, |before| before.matches('\n').count() + 1);
-    format!("line {line}: {}", error.message())
+fn described(written: Option<&Spanned<String>>) -> Result<String, Wrong> {
+    const WHY: &str = "it has no description: say in description = \"...\" when to use the tool, which is all a session has to find it by";
+    let written = written.ok_or_else(|| Wrong::missing(WHY))?;
+    match written.get_ref().trim().is_empty() {
+        true => Err(Wrong::here(written, WHY)),
+        false => Ok(written.get_ref().clone()),
+    }
 }
 
 fn is_input_name(name: &str) -> bool {
@@ -183,25 +244,33 @@ fn is_input_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-fn time_limit(written: Option<&str>) -> Result<Duration, String> {
-    let written = written.ok_or_else(|| format!("it has no time limit: {WRITE_TIME}"))?;
-    written
-        .parse::<SignedDuration>()
-        .ok()
+fn time_limit(written: Option<&Spanned<String>>) -> Result<Duration, Wrong> {
+    let written =
+        written.ok_or_else(|| Wrong::missing(format!("it has no time limit: {WRITE_TIME}")))?;
+    let limit = written.get_ref().parse::<SignedDuration>().ok();
+    limit
         .filter(SignedDuration::is_positive)
         .map(SignedDuration::unsigned_abs)
-        .ok_or_else(|| format!("time = {written:?} is no time limit: {WRITE_TIME}"))
+        .ok_or_else(|| {
+            let why = format!(
+                "time = {:?} is no time limit: {WRITE_TIME}",
+                written.get_ref()
+            );
+            Wrong::here(written, why)
+        })
 }
 
-fn answer_kib(written: &str) -> Result<usize, String> {
-    written
-        .strip_suffix('K')
+fn answer_kib(written: &Spanned<String>) -> Result<usize, Wrong> {
+    let number = written.get_ref().strip_suffix('K');
+    number
         .and_then(|number| number.parse().ok())
         .filter(|kib| (1..=LARGEST_ANSWER_KIB).contains(kib))
         .ok_or_else(|| {
-            format!(
-                "size = {written:?} is no size limit: write the most its answer may hold, from \"1K\" to \"{LARGEST_ANSWER_KIB}K\""
-            )
+            let why = format!(
+                "size = {:?} is no size limit: write the most its answer may hold, from \"1K\" to \"{LARGEST_ANSWER_KIB}K\"",
+                written.get_ref()
+            );
+            Wrong::here(written, why)
         })
 }
 

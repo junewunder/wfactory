@@ -1,4 +1,5 @@
 mod acts;
+mod hooks;
 mod look;
 mod only_reads;
 mod push;
@@ -7,6 +8,7 @@ mod words;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+pub use hooks::{configures_the_hooks_path, sets_the_hooks_path_for_one_command, skips_the_hooks};
 pub use push::{Force, Push, PushedRef, RefChange};
 pub use words::GitWords;
 

@@ -161,6 +161,7 @@ pub(crate) fn serving<'a>(
         prepare: None,
         starting: lane::Starting::of(lane::Repo::new("/repo")),
         instructions_unheard: false,
+        reads_github: true,
         copies: lane::FilesCopies::new(),
         moves: None,
         proving: Proving {

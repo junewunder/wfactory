@@ -1,0 +1,9 @@
+stateDiagram-v2
+    [*] --> not_accepted
+    not_accepted --> versions_accepted: accept_version
+    not_accepted --> default_branch_accepted: accept_default_branch
+    versions_accepted --> versions_accepted: accept_version
+    versions_accepted --> default_branch_accepted: accept_default_branch
+    versions_accepted --> not_accepted: remote_changes
+    default_branch_accepted --> default_branch_accepted: accept_version
+    default_branch_accepted --> not_accepted: remote_changes

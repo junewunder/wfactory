@@ -76,10 +76,9 @@ impl Offered {
                 let is_as_long = argv.len() == form.len()
                     || (offered.takes_more_words && argv.len() > form.len());
                 is_as_long
-                    && form
-                        .iter()
-                        .zip(&argv)
-                        .all(|(offered, typed)| is_the_word(offered, typed))
+                    && form.iter().zip(&argv).all(|(offered, typed)| {
+                        lane::is_the_word_with_its_places_filled(offered, typed)
+                    })
             })
         };
         self.commands.iter().any(is_one) || job.commands().iter().any(|words| self.is_run_by(words))
@@ -91,18 +90,6 @@ impl Offered {
             || words
                 .windows(2)
                 .any(|pair| pair[0] == JOB && STARTS_OR_FOLLOWS_A_JOB.contains(&pair[1]))
-    }
-}
-
-fn is_the_word(offered: &str, typed: &str) -> bool {
-    let place = [lane::PACKAGE_PLACE, lane::DIRECTORY_PLACE]
-        .into_iter()
-        .find_map(|place| offered.split_once(place));
-    match place {
-        Some((before, after)) => typed
-            .strip_prefix(before)
-            .is_some_and(|rest| rest.ends_with(after)),
-        None => offered == typed,
     }
 }
 

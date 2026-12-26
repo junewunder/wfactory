@@ -15,12 +15,14 @@ pub(super) enum Kind {
     GitHook,
     Service,
     Harness,
+    Private,
     WorkTree,
     Branch,
     Ref,
     BuildFolder,
     Program,
     MachineList,
+    FileTrust,
     State,
 }
 
@@ -32,12 +34,14 @@ impl Kind {
             Kind::GitHook => "git hooks",
             Kind::Service => "services",
             Kind::Harness => "the harness",
+            Kind::Private => "your private harness, in the state directory",
             Kind::WorkTree => "work trees, in the state directory",
             Kind::Branch => "branches of units",
             Kind::Ref => "refs of wf",
             Kind::BuildFolder => "output of builds, in the git directory",
             Kind::Program => "program on the PATH",
             Kind::MachineList => "entry in this machine's list of factories",
+            Kind::FileTrust => "acceptance of the commands in wf.toml",
             Kind::State => "state directory",
         }
     }

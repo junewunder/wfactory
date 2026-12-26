@@ -303,6 +303,45 @@ fn a_lane_under_the_current_arm_gets_each_guide_of_its_checkout_once_but_the_one
 }
 
 #[test]
+fn a_guide_reaches_an_edit_however_the_session_spells_its_path() {
+    let checkout = fixture();
+    let git_entry = checkout.path().join(".git");
+    let store = tempfile::tempdir().unwrap();
+    let moved = store.path().join("store");
+    git(
+        checkout.path(),
+        &["init", "-q", "--separate-git-dir", moved.to_str().unwrap()],
+    );
+    let other_case = checkout.path().join(".GIT");
+    if !other_case.exists() {
+        std::fs::hard_link(git_entry, other_case).unwrap();
+    }
+    std::fs::create_dir(checkout.path().join("greetings")).unwrap();
+    let worked = Worked::under(None).in_a_checkout(checkout.path());
+    for (session, spelled) in [
+        ("one", "Greetings/new.txt"),
+        ("two", "gone/../greetings/new.txt"),
+        ("three", "./GREETINGS/deeper/new.txt"),
+    ] {
+        let printed = worked.edits("7", session, spelled);
+        assert_eq!(context(&printed), "Greet everyone.", "{spelled}");
+    }
+    let paths: Vec<Value> = worked
+        .deliveries()
+        .iter()
+        .map(|delivered| delivered["path"].clone())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "greetings/new.txt",
+            "greetings/new.txt",
+            "greetings/deeper/new.txt"
+        ]
+    );
+}
+
+#[test]
 fn an_arm_that_places_the_held_out_guide_gives_it_too_and_minimal_gives_none() {
     let checkout = fixture();
     let on_edit = Worked::under(Some(ON_EDIT)).in_a_checkout(checkout.path());

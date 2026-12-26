@@ -73,6 +73,10 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
         ],
     },
     Judged {
+        files: &[".github/workflows/release.yml"],
+        by: &[only("-p xtask --bin xtask", "release_builds::")],
+    },
+    Judged {
         files: &[".cargo/config.toml"],
         by: &[
             whole("-p checked-out --test programs"),
@@ -182,6 +186,7 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
             "crates/wf/src/factory/hook.rs",
             "crates/wf/src/factory/mcp.rs",
             "crates/wf/src/guard.rs",
+            "crates/wf/src/guard/packs.rs",
             "crates/wf/src/guard/refusals.rs",
             "crates/wf/src/lib.rs",
             "crates/wf/src/mcp.rs",

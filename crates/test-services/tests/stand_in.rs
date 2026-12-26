@@ -135,6 +135,7 @@ impl Manager {
             memory_earlier_curve: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
             until_stopped: false,
+            keeps_awake: false,
             slots: Vec::new(),
             stop_timeout: LONG,
             time_limit: None,

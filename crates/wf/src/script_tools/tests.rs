@@ -5,12 +5,19 @@ use lane::{AnswerPart, Submitter};
 use os::RunsWithInput;
 use serde_json::{Value, json};
 
-use super::{LeftOut, ScriptTools};
+use super::{LeftOut, ScriptTools, Sources};
 use crate::mcp::{Checkout, SessionTool};
 
 const FOLDER: &str = "lookups";
 const SAYS: &str = "description = \"Say it\"\ntime = \"20s\"\n";
 const WORD: &str = "[input.word]\ntype = \"string\"\ndescription = \"A word\"\n";
+
+fn in_folders(folders: &[&str]) -> Sources {
+    Sources {
+        folders: folders.iter().map(PathBuf::from).collect(),
+        ..Sources::default()
+    }
+}
 
 struct Here(tempfile::TempDir);
 
@@ -36,8 +43,12 @@ impl Here {
     }
 
     fn found(&self, beside: &[SessionTool]) -> ScriptTools {
-        let folders = [PathBuf::from(FOLDER)];
-        ScriptTools::of(&folders, self.0.path(), beside, &RunsWithInput::default())
+        ScriptTools::of(
+            &in_folders(&[FOLDER]),
+            self.0.path(),
+            beside,
+            &RunsWithInput::default(),
+        )
     }
 
     fn call(&self, tool: &SessionTool, arguments: &Value) -> Result<String, String> {
@@ -114,12 +125,12 @@ fn a_declaration_that_cannot_be_used_is_named_with_its_file_and_the_others_are_t
 fn a_folder_that_is_not_there_is_named_and_the_next_one_is_read() {
     let here = Here::new();
     here.declares("say", SAYS).script("say.sh", ":");
-    let folders = ["gone", FOLDER].map(PathBuf::from);
+    let folders = in_folders(&["gone", FOLDER]);
     let found = ScriptTools::of(&folders, here.0.path(), &[], &RunsWithInput::default());
     assert_eq!(found.tools.len(), 1);
     assert_eq!(found.left_out.len(), 1);
     assert_eq!(found.left_out[0].file, Path::new("gone"));
-    assert_eq!(ScriptTools::names_in(&folders, here.0.path()), ["say"]);
+    assert_eq!(folders.names(here.0.path()), ["say"]);
 }
 
 #[test]

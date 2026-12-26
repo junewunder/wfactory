@@ -16,6 +16,7 @@ mod draft;
 mod empty_inputs;
 mod events;
 mod everyday;
+mod figures;
 mod finding_text;
 mod fix;
 mod friction;
@@ -30,11 +31,14 @@ mod offered;
 mod offered_commands;
 mod offers;
 mod opened;
+mod opened_offers;
 mod owners;
 mod past;
 mod phrases;
 mod picked;
 mod queued;
+mod read_together;
+mod repo_pieces;
 mod review_findings;
 mod sample;
 mod script_work;
@@ -54,16 +58,14 @@ mod waited;
 
 pub use crate::added_lines::{ADDED_LINES_FORMAT, AddedLine, added_lines};
 pub use crate::assignment::AssignmentFiles;
-pub use crate::before_after::before_after;
+pub use crate::before_after::{Effect, Effected, before_after, effect};
 pub use crate::call_failures::WorkedNext;
 pub use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
 pub use crate::change::{Change, HadIt, Verdict};
 pub use crate::check_reruns::{
     After, CHECK_RERUN_UNCHANGED, CheckRerun, CheckReruns, RerunTotal, RunsNotJudged,
 };
-pub use crate::command::{
-    assignment_files, assignment_files_arg, register, register_with_assignment_in,
-};
+pub use crate::command::{assignment_files, assignment_files_arg, register, register_naming};
 pub use crate::comparison::{
     Asked, Comparison, Period, Side, SideOf, Sides, ToolName, ToolRead, ToolSide, ToolVerdict,
 };
@@ -73,7 +75,8 @@ pub use crate::detectors::{ASSIGNMENT_REREAD, DETECTORS, Detector, Finds};
 pub use crate::draft::{Draft, MAX_DRAFTED_EXAMPLES};
 pub use crate::empty_inputs::{EmptyInput, GatherUnit};
 pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
-pub use crate::fix::{Fix, InSessions, MARK, Refused, Remedy, Written};
+pub use crate::figures::FIGURES;
+pub use crate::fix::{Fix, InSessions, MARK, Refused, Remedy, Written, names_of_the_draft};
 pub use crate::friction::{
     Detour, Example, Friction, FrictionList, InSession, Kind, MAX_EXAMPLES, friction,
     friction_and_the_everyday,
@@ -92,8 +95,14 @@ pub use crate::offered::{OfferKind, OfferUse, OfferedReport};
 pub use crate::offered_commands::{OFFERED_COMMAND_IN_SHELL, OfferedCommandUse};
 pub use crate::offers::{LoggedSession, NamedCommand, Offer, Offered};
 pub use crate::opened::{ByGroup, CallResult, InGroup, Opened, Picked};
+pub use crate::opened_offers::{OfferedToOpened, PieceUse, Standing};
 pub use crate::owners::{OwnerJobUse, OwnerSessions, OwnerToolUse};
 pub use crate::past::Past;
+pub use crate::read_together::{
+    FEWEST_SESSIONS_FOR_ANY_GROUP, FEWEST_SESSIONS_OF_A_GROUP, FileOfAGroup, Group, ReadIn,
+    ReadTogether, read_together,
+};
+pub use crate::repo_pieces::{Piece, PieceKind};
 pub use crate::review_findings::{
     MIN_SHARE_OF_WORDS_IN_COMMON, MIN_UNITS_TO_RECUR, ReviewFinding, ReviewFindings,
     review_findings,

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{ANSWERED_FROM_THE_CACHE, Answered};
 use crate::mcp::for_tests::{lane_session, serving};
 use crate::mcp::{Checkout, SessionTool, ToolFn, check_tools};
-use crate::script_tools::ScriptTools;
+use crate::script_tools::{ScriptTools, Sources};
 
 const DECLARED: &str = "description = \"List the notes\"\ntime = \"20s\"\nreads = [\"notes/**/*.md\"]\n\n[input.word]\ntype = \"string\"\ndescription = \"A word\"\noptional = true\n";
 const LISTS: &str = "echo run >> runs; cat notes/*.md; echo \"$INPUT_WORD\"";
@@ -38,7 +38,10 @@ impl Here {
     fn tool(&self, declared: &str, script: &str) -> SessionTool {
         self.write("tools/list.toml", declared);
         os::write_program(self.at("tools/list.sh"), format!("#!/bin/sh\n{script}\n")).unwrap();
-        let folders = [PathBuf::from("tools")];
+        let folders = Sources {
+            folders: vec![PathBuf::from("tools")],
+            ..Sources::default()
+        };
         let mut found = ScriptTools::of(&folders, self.0.path(), &[], &RunsWithInput::default());
         assert_eq!(found.left_out, []);
         found.tools.remove(0)

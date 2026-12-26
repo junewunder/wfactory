@@ -7,6 +7,7 @@ mod hooks;
 mod json_in_place;
 mod mcp_entry;
 mod pinned;
+mod private_entries;
 mod taken_out;
 mod toml_in_place;
 mod whose;
@@ -18,6 +19,7 @@ use std::time::SystemTime;
 use anyhow::Context;
 use machines::Machine;
 use machines::stand_in::{Event, State};
+use os::is_same_folder;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -31,10 +33,11 @@ pub use apps::AppInstalled;
 pub(crate) use apps::a_persons_own_folders;
 pub use asks::Asks;
 pub(crate) use before::BeforeInstall;
-pub use codex_entry::where_it_is_or_would_be;
 pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
 pub(crate) use hooks::have_claude_ask;
-pub(crate) use pinned::write_pinned_launcher;
+pub(crate) use pinned::{PINNED_LAUNCHER, Pinned, write_pinned_launcher};
+pub use private_entries::OwnApp;
+pub(crate) use private_entries::{Edit, OwnSettings, PrivateLauncher, write_launcher};
 pub(crate) use taken_out::{TakenOut, What, take_out_of_a_checkout};
 pub(crate) use whose::withheld_from_a_session;
 pub use whose::without_a_sign_in;
@@ -200,7 +203,7 @@ impl Install {
             replace(&path, &shim, true)?;
         }
         let on_path = path_var
-            .is_some_and(|var| std::env::split_paths(var).any(|entry| same_dir(&entry, dir)));
+            .is_some_and(|var| std::env::split_paths(var).any(|entry| is_same_folder(&entry, dir)));
         Ok(ShimInstalled {
             path,
             changed: wrote,
@@ -652,8 +655,8 @@ pub fn a_worktrees_build(
             main.display()
         ));
     }
-    let shim_says = built_from.filter(|checkout| !same_dir(checkout, main));
-    let under_a_worktree = top.filter(|top| !same_dir(top, main) && exe.starts_with(top));
+    let shim_says = built_from.filter(|checkout| !is_same_folder(checkout, main));
+    let under_a_worktree = top.filter(|top| !is_same_folder(top, main) && exe.starts_with(top));
     shim_says.or(under_a_worktree).map(refusal)
 }
 
@@ -668,7 +671,7 @@ pub fn runs_the_main_checkouts_code(state_dir: &Path) -> bool {
             Err(NoMainCheckout::NotInCheckout) => None,
             Err(NoMainCheckout::Unrecorded { .. }) => return false,
             Ok(main) => {
-                if crate::logging::git_toplevel().is_some_and(|top| !same_dir(&top, &main)) {
+                if crate::logging::git_toplevel().is_some_and(|top| !is_same_folder(&top, &main)) {
                     return false;
                 }
                 Some(main)
@@ -677,7 +680,7 @@ pub fn runs_the_main_checkouts_code(state_dir: &Path) -> bool {
     };
     let is_said_to_be_of_another = main
         .zip(built_from_by_the_shim())
-        .is_some_and(|(main, checkout)| !same_dir(&checkout, &main));
+        .is_some_and(|(main, checkout)| !is_same_folder(&checkout, &main));
     !is_said_to_be_of_another
         && os::executable()
             .is_ok_and(|exe| is_built_where_the_main_checkout_builds(&exe, state_dir))
@@ -694,7 +697,7 @@ fn is_built_where_the_main_checkout_builds(exe: &Path, state_dir: &Path) -> bool
             .and_then(SurelyFound::around)
             .filter(SurelyFound::is_linked)
             .and_then(|tree| tree.state_dir())
-            .is_some_and(|of_the_tree| same_dir(&of_the_tree, state_dir))
+            .is_some_and(|of_the_tree| is_same_folder(&of_the_tree, state_dir))
     };
     !is_a_runs_copy && !whose::was_built_on_purpose(&exe) && !is_in_a_worktree_of_this_state()
 }
@@ -703,14 +706,6 @@ pub fn built_from_by_the_shim() -> Option<PathBuf> {
     std::env::var_os(BUILT_FROM_ENV)
         .filter(|checkout| !checkout.is_empty())
         .map(PathBuf::from)
-}
-
-fn same_dir(entry: &Path, dir: &Path) -> bool {
-    entry == dir
-        || matches!(
-            (entry.canonicalize(), dir.canonicalize()),
-            (Ok(entry), Ok(dir)) if entry == dir
-        )
 }
 
 #[derive(Clone, Copy)]
@@ -744,13 +739,13 @@ impl Planned {
             std::fs::create_dir_all(folder)
                 .with_context(|| format!("cannot make {}", folder.display()))?;
         }
-        let through_a_link = self.path.canonicalize();
-        replace(
-            through_a_link.as_deref().unwrap_or(&self.path),
-            &self.text,
-            self.executable,
-        )
+        rewrite(&self.path, &self.text, self.executable)
     }
+}
+
+pub(crate) fn rewrite(path: &Path, text: &str, executable: bool) -> anyhow::Result<()> {
+    let through_a_link = path.canonicalize();
+    replace(through_a_link.as_deref().unwrap_or(path), text, executable)
 }
 
 fn done_with([file, launcher]: &[Planned; 2]) -> Written {

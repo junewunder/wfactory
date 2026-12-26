@@ -2,11 +2,13 @@ use std::fmt::{Display, Formatter};
 use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 
-use crate::{JOB_SUPERVISOR, Os, ReadLimits, Supervised, System, Systemd};
+use crate::{JOB_SUPERVISOR, Os, ReadLimits, SETUP_EXIT_CODES, Supervised, System, Systemd};
 
 pub type JobRunner = Arc<dyn Os + Send + Sync>;
 
 pub const SERVICE_MANAGER: &str = "the service manager";
+
+pub const SANDBOX_EXEC_EXIT_CODES: [i32; 2] = [65, 71];
 
 pub const A_JOB_RUNNER: &str = "the job runner";
 
@@ -36,6 +38,13 @@ impl RunnerKind {
         match self {
             RunnerKind::Systemd => "systemd",
             RunnerKind::Supervisor => "supervisor",
+        }
+    }
+
+    pub fn may_say_the_fence_failed(self, exit: i32) -> bool {
+        match self {
+            RunnerKind::Systemd => SETUP_EXIT_CODES.contains(&exit),
+            RunnerKind::Supervisor => SANDBOX_EXEC_EXIT_CODES.contains(&exit),
         }
     }
 

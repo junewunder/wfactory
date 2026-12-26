@@ -4,7 +4,7 @@ use tracker::{Cause, Tracker};
 use wf::{Outcome, json};
 
 use super::support::{self, Harness, Reading, Readings, SessionPlan, exited};
-use super::{FAILED, Factory, GATE, PASSED, passes, stops};
+use super::{FAILED, Factory, GATE, passes, stops};
 use crate::approach::GATHERED;
 use lane::{Clock, Submitted};
 
@@ -20,7 +20,7 @@ const BY_POLLING: &str = "crates/bell/src/polling.rs";
 const BY_WAITING: &str = "crates/bell/src/waiting.rs";
 const BY_THREAD: &str = "crates/bell/src/thread.rs";
 
-const MUST_CHOOSE: &str = "If you would send it back again, choose.";
+pub(super) const MUST_CHOOSE: &str = "If you would send it back again, choose.";
 
 fn another(why: &str) -> SessionPlan {
     SessionPlan::says(Submitted::AnotherApproach, why)
@@ -106,21 +106,6 @@ impl Watched {
         gated.iter().map(|one| one.bells.clone()).collect()
     }
 
-    fn checks_fail_until(&self, bells: &'static [&'static str], ring: &'static str) {
-        let checks = self.factory.gh_state.join("checks");
-        std::fs::write(&checks, FAILED).unwrap();
-        let gated = self.gated.clone();
-        self.harness().check_does(GATE, move |spec| {
-            let now = Gated::of(&spec.dir);
-            let shown = |bell: &String| std::fs::read_to_string(spec.dir.join(bell)).unwrap();
-            if now.bells == bells && shown(&now.bells[0]) == ring {
-                std::fs::write(&checks, PASSED).unwrap();
-            }
-            gated.lock().unwrap().push(now);
-            vec![exited(0)]
-        });
-    }
-
     fn lands(&self) {
         let settled = self.factory.work();
         assert!(
@@ -161,73 +146,9 @@ fn in_order(text: &str, parts: &[&str]) {
 }
 
 #[test]
-fn a_first_review_that_asks_for_another_approach_starts_a_new_session_on_a_clean_tree_with_the_reasons()
- {
+fn the_reviewer_and_the_fix_session_of_the_second_try_are_given_what_the_first_did_and_leave_it() {
     let watched = Watched::new();
-    watched.plans(vec![
-        SessionPlan::writes(BY_POLLING, "// polls\n"),
-        another(POLLING),
-        SessionPlan::writes(BY_WAITING, "// waits\n"),
-        passes(),
-    ]);
-    watched.factory.work_until_it_opens();
-    assert_eq!(watched.gated_bells(), [[BY_POLLING], [BY_WAITING]]);
-    let given_up = &watched.gated_commits()[0];
-    let starts = support::starts_of(watched.harness(), "claude");
-    let session = &watched.prompts()[2];
-    assert!(session.contains(GATHERED), "{session}");
-    assert!(session.contains(given_up), "{session}");
-    assert!(
-        support::arg_after(&starts[2], "--resume").is_none(),
-        "the new try is not told in the old session: {:?}",
-        starts[2].command
-    );
-    let accounts = watched.accounts();
-    in_order(
-        &accounts[0].content,
-        &[
-            given_up,
-            "> wrote crates/bell/src/polling.rs",
-            BY_POLLING,
-            POLLING,
-        ],
-    );
-    let kept = support::git(
-        &watched.harness().root,
-        &["show", &format!("{given_up}:{BY_POLLING}")],
-    );
-    assert_eq!(kept, "// polls");
-}
-
-#[test]
-fn the_third_review_that_would_send_the_work_back_must_choose_and_its_last_fixes_get_a_session() {
-    let watched = Watched::new();
-    watched.plans(vec![
-        SessionPlan::writes(BY_POLLING, "// one\n"),
-        asks_for(RINGS_TWICE),
-        SessionPlan::writes(BY_POLLING, "// two\n"),
-        asks_for(RINGS_TWICE),
-        SessionPlan::writes(BY_POLLING, "// three\n"),
-        asks_for("Say in the report that it rings once."),
-        SessionPlan::writes(BY_POLLING, "// four\n"),
-        passes(),
-    ]);
-    watched.factory.work_until_it_opens();
-    let reviews: Vec<String> = watched
-        .prompts()
-        .into_iter()
-        .filter(|prompt| prompt.contains("another-approach") || prompt.contains("another_approach"))
-        .collect();
-    let must_choose: Vec<bool> = reviews
-        .iter()
-        .map(|prompt| prompt.contains(MUST_CHOOSE))
-        .collect();
-    assert_eq!(must_choose, [false, false, true, true], "{reviews:#?}");
-}
-
-#[test]
-fn the_reviewer_of_the_second_try_is_given_what_the_first_did_and_what_reviews_found_in_it() {
-    let watched = Watched::new();
+    std::fs::write(watched.factory.gh_state.join("checks"), FAILED).unwrap();
     watched.plans(vec![
         SessionPlan::writes(BY_POLLING, "// one\n"),
         asks_for(RINGS_TWICE),
@@ -235,6 +156,7 @@ fn the_reviewer_of_the_second_try_is_given_what_the_first_did_and_what_reviews_f
         another(POLLING),
         SessionPlan::writes(BY_WAITING, "// waits\n"),
         passes(),
+        stops(),
     ]);
     watched.factory.work_until_it_opens();
     let accounts = watched.accounts();
@@ -253,10 +175,13 @@ fn the_reviewer_of_the_second_try_is_given_what_the_first_did_and_what_reviews_f
         "{asked}"
     );
     assert!(!asked.contains(MUST_CHOOSE), "{asked}");
+    let why = watched.ends_stuck();
+    in_order(&why, &["# Every try at it", POLLING, BY_WAITING]);
 }
 
 #[test]
-fn a_third_new_approach_is_refused_and_the_unit_is_stuck_with_the_account_of_every_try() {
+fn a_third_new_approach_is_refused_with_the_account_of_every_try_and_a_requeue_keeps_the_work_and_gets_none()
+ {
     let watched = Watched::new();
     watched.plans(vec![
         SessionPlan::writes(BY_POLLING, "// polls\n"),
@@ -286,23 +211,13 @@ fn a_third_new_approach_is_refused_and_the_unit_is_stuck_with_the_account_of_eve
     );
     let last = watched.prompts().pop().unwrap();
     assert!(last.contains("had every new approach it gets"), "{last}");
-}
 
-#[test]
-fn a_requeue_after_the_last_approach_keeps_the_work_and_the_account_and_gets_no_new_approach() {
-    let watched = Watched::new();
-    watched.plans(vec![
-        SessionPlan::writes(BY_POLLING, "// polls\n"),
-        another(POLLING),
-        SessionPlan::writes(BY_WAITING, "// waits\n"),
-        another(LOCKED),
-        SessionPlan::writes(BY_THREAD, "// a thread\n"),
-        another(TOO_MANY),
-    ]);
-    watched.ends_stuck();
-    let id = tracker::UnitId(1);
     Tracker::new(&mut watched.harness().store())
-        .requeue(id, "the thread is fine", watched.harness().clock.now())
+        .requeue(
+            tracker::UnitId(1),
+            "the thread is fine",
+            watched.harness().clock.now(),
+        )
         .unwrap();
     watched.plans(vec![
         SessionPlan::writes(BY_THREAD, "// the same thread\n"),
@@ -359,7 +274,7 @@ fn a_restart_anywhere_in_a_new_try_carries_on_with_it() {
 }
 
 #[test]
-fn a_new_attempt_in_the_middle_of_a_new_try_keeps_its_work_and_hears_of_the_earlier_try() {
+fn a_new_try_starts_a_new_session_on_a_clean_tree_and_a_new_attempt_in_its_middle_keeps_its_work() {
     let watched = Watched::new();
     watched.plans(vec![
         SessionPlan::writes(BY_POLLING, "// polls\n"),
@@ -370,6 +285,33 @@ fn a_new_attempt_in_the_middle_of_a_new_try_keeps_its_work_and_hears_of_the_earl
     ]);
     let why = watched.ends_stuck();
     in_order(&why, &["# Every try at it", POLLING, RINGS_TWICE]);
+    assert_eq!(watched.gated_bells(), [[BY_POLLING], [BY_WAITING]]);
+    let given_up = &watched.gated_commits()[0];
+    let starts = support::starts_of(watched.harness(), "claude");
+    let session = &watched.prompts()[2];
+    assert!(session.contains(GATHERED), "{session}");
+    assert!(session.contains(given_up), "{session}");
+    assert!(
+        support::arg_after(&starts[2], "--resume").is_none(),
+        "the new try is not told in the old session: {:?}",
+        starts[2].command
+    );
+    let accounts = watched.accounts();
+    in_order(
+        &accounts[0].content,
+        &[
+            given_up,
+            "> wrote crates/bell/src/polling.rs",
+            BY_POLLING,
+            POLLING,
+        ],
+    );
+    let kept = support::git(
+        &watched.harness().root,
+        &["show", &format!("{given_up}:{BY_POLLING}")],
+    );
+    assert_eq!(kept, "// polls");
+
     Tracker::new(&mut watched.harness().store())
         .requeue(tracker::UnitId(1), "go on", watched.harness().clock.now())
         .unwrap();
@@ -389,52 +331,8 @@ fn a_new_attempt_in_the_middle_of_a_new_try_keeps_its_work_and_hears_of_the_earl
 }
 
 #[test]
-fn another_approach_asked_of_a_fix_on_the_pull_request_starts_over_there_too() {
-    let watched = Watched::new();
-    watched.checks_fail_until(&[BY_WAITING], "// waits\n");
-    watched.plans(vec![
-        SessionPlan::writes(BY_POLLING, "// polls\n"),
-        passes(),
-        SessionPlan::writes(BY_POLLING, "// polls more\n"),
-        another(POLLING),
-        SessionPlan::writes(BY_WAITING, "// waits\n"),
-        passes(),
-    ]);
-    watched.lands();
-    let landed = support::git(
-        &watched.harness().origin,
-        &["ls-tree", "-r", "--name-only", "main", "crates/bell"],
-    );
-    assert_eq!(landed, BY_WAITING);
-}
-
-#[test]
-fn the_last_fixes_a_review_names_on_the_pull_request_get_a_session_there_too() {
-    let watched = Watched::new();
-    watched.checks_fail_until(&[BY_POLLING], "// four\n");
-    let last_fixes = "Say in the report that it rings once.";
-    watched.plans(vec![
-        SessionPlan::writes(BY_POLLING, "// polls\n"),
-        passes(),
-        SessionPlan::writes(BY_POLLING, "// one\n"),
-        asks_for(RINGS_TWICE),
-        SessionPlan::writes(BY_POLLING, "// two\n"),
-        asks_for(RINGS_TWICE),
-        SessionPlan::writes(BY_POLLING, "// three\n"),
-        asks_for(last_fixes),
-        SessionPlan::writes(BY_POLLING, "// four\n"),
-        passes(),
-    ]);
-    watched.lands();
-    let prompts = watched.prompts();
-    let must_choose = prompts.iter().filter(|it| it.contains(MUST_CHOOSE)).count();
-    assert_eq!(must_choose, 2, "{prompts:#?}");
-    let fixed_last = &prompts[prompts.len() - 2];
-    assert!(fixed_last.contains(last_fixes), "{fixed_last}");
-}
-
-#[test]
-fn a_try_stuck_on_the_pull_request_ends_with_the_account_of_every_try_and_the_cause_wf_gave() {
+fn a_try_whose_last_fixes_get_a_session_on_the_pull_request_and_fail_ends_with_every_try_and_the_cause()
+ {
     let watched = Watched::new();
     std::fs::write(watched.factory.gh_state.join("checks"), FAILED).unwrap();
     let mut plans = vec![
@@ -445,9 +343,15 @@ fn a_try_stuck_on_the_pull_request_ends_with_the_account_of_every_try_and_the_ca
         SessionPlan::writes(BY_THREAD, "// a thread\n"),
         passes(),
     ];
-    for ring in ["// one\n", "// two\n", "// three\n", "// four\n"] {
+    let last_fixes = "Say in the report that it rings once.";
+    for (ring, findings) in [
+        ("// one\n", RINGS_TWICE),
+        ("// two\n", RINGS_TWICE),
+        ("// three\n", last_fixes),
+        ("// four\n", RINGS_TWICE),
+    ] {
         plans.push(SessionPlan::writes(BY_THREAD, ring));
-        plans.push(asks_for(RINGS_TWICE));
+        plans.push(asks_for(findings));
     }
     watched.plans(plans);
     let why = watched.ends_stuck();
@@ -465,25 +369,17 @@ fn a_try_stuck_on_the_pull_request_ends_with_the_account_of_every_try_and_the_ca
     );
     assert_eq!(why.matches("# Every try at it").count(), 1, "{why}");
     assert_eq!(watched.stuck_on(), Cause::FixRounds);
+    let prompts = watched.prompts();
+    let (must_choose, others): (Vec<&String>, Vec<&String>) =
+        prompts.iter().partition(|it| it.contains(MUST_CHOOSE));
+    assert_eq!(must_choose.len(), 2, "{prompts:#?}");
+    let given_the_last = others.iter().filter(|it| it.contains(last_fixes));
+    assert_eq!(given_the_last.count(), 1, "{prompts:#?}");
 }
 
 #[test]
-fn a_fix_session_that_gives_up_on_the_pull_request_of_a_later_try_leaves_the_account_too() {
-    let watched = Watched::new();
-    std::fs::write(watched.factory.gh_state.join("checks"), FAILED).unwrap();
-    watched.plans(vec![
-        SessionPlan::writes(BY_POLLING, "// polls\n"),
-        another(POLLING),
-        SessionPlan::writes(BY_WAITING, "// waits\n"),
-        passes(),
-        stops(),
-    ]);
-    let why = watched.ends_stuck();
-    in_order(&why, &["# Every try at it", POLLING, BY_WAITING]);
-}
-
-#[test]
-fn a_change_requested_on_the_pull_request_is_handed_to_the_new_try_and_its_reviewer() {
+fn another_approach_asked_of_a_fix_on_the_pull_request_starts_over_there_with_the_change_requested()
+{
     let watched = Watched::new();
     let requested = json!([{
         "author": {"login": "keeper"},
@@ -507,6 +403,11 @@ fn a_change_requested_on_the_pull_request_is_handed_to_the_new_try_and_its_revie
         passes(),
     ]);
     watched.lands();
+    let landed = support::git(
+        &watched.harness().origin,
+        &["ls-tree", "-r", "--name-only", "main", "crates/bell"],
+    );
+    assert_eq!(landed, BY_THREAD);
     let accounts = watched.accounts();
     assert!(!accounts.is_empty());
     for account in &accounts {

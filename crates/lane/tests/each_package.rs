@@ -747,3 +747,26 @@ fn a_failure_on_other_files_of_the_package_leaves_its_pass() {
         (pass, HoldsBy::PackageFiles)
     );
 }
+
+#[test]
+fn a_word_with_places_is_the_typed_one_only_where_each_place_is_filled() {
+    for (word, typed, is_it) in [
+        ("test", "test", true),
+        ("test", "tests", false),
+        ("{package}", "web", true),
+        ("{package}", "", false),
+        ("--prefix={directory}", "--prefix=apps/web", true),
+        ("--prefix={directory}", "--prefix=", false),
+        ("cd {directory} && x -p {package}", "cd a && x -p b", true),
+        ("cd {directory} && x -p {package}", "cd a && y -p b", false),
+        ("{directory}/{package}.txt", "é/é.txt", true),
+        ("{directory}/{package}.txt", "/a.txt", false),
+        ("a{package}a", "a", false),
+    ] {
+        assert_eq!(
+            lane::is_the_word_with_its_places_filled(word, typed),
+            is_it,
+            "{word} {typed}"
+        );
+    }
+}

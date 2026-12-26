@@ -292,11 +292,15 @@ pub struct Harness {
 
 impl Harness {
     pub fn new() -> Harness {
+        Harness::under(os::SERVICE_MANAGER)
+    }
+
+    pub fn under(runner: &'static str) -> Harness {
         let dir = tempfile::tempdir().unwrap();
         seeded::repositories_in(dir.path());
         let origin = dir.path().join(seeded::ORIGIN);
         let root = dir.path().join(seeded::FACTORY);
-        Harness::with_repositories(dir, origin, root)
+        Harness::made(runner, dir, origin, root)
     }
 
     pub fn at(now: Timestamp) -> Harness {
@@ -306,6 +310,15 @@ impl Harness {
     }
 
     pub fn with_repositories(dir: tempfile::TempDir, origin: PathBuf, root: PathBuf) -> Harness {
+        Harness::made(os::SERVICE_MANAGER, dir, origin, root)
+    }
+
+    fn made(
+        runner: &'static str,
+        dir: tempfile::TempDir,
+        origin: PathBuf,
+        root: PathBuf,
+    ) -> Harness {
         let state_dir = dir.path().join("state");
         std::fs::create_dir_all(&state_dir).unwrap();
         let db = state_dir.join("state.db");
@@ -316,7 +329,7 @@ impl Harness {
             root,
             state_dir,
             db,
-            os: Arc::new(Scripted::new()),
+            os: Arc::new(Scripted::called(runner)),
             clock: Arc::new(VirtualClock::new(start())),
             worker: ClaudeCode {
                 projects_dir,

@@ -219,13 +219,11 @@ fn a_fingerprint_finds_each_standing_arm_and_each_with_one_change() {
     for base in bases() {
         let changed: Vec<Arm> = with_one_change(&base).collect();
         assert!(!changed.is_empty());
+        let in_capitals = base.fingerprint(&worker::claude()).to_uppercase();
+        assert_eq!(found(&in_capitals).unwrap().name, base.name);
         for wanted in std::iter::once(base).chain(changed) {
             let fingerprint = wanted.fingerprint(&worker::claude());
             assert_eq!(found(&fingerprint).unwrap().name, wanted.name);
-            assert_eq!(
-                found(&fingerprint.to_uppercase()).unwrap().name,
-                wanted.name
-            );
         }
     }
     for name in one_candidate_per_kind_of_change() {

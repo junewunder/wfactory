@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::offered::counted;
 
@@ -15,7 +15,8 @@ pub enum Verdict {
     StillThere,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HadIt {
     pub sessions: usize,
     pub judged: usize,
@@ -39,7 +40,7 @@ impl HadIt {
         percent(self.sessions as f64 / self.judged.max(1) as f64)
     }
 
-    fn clean(judged: usize) -> HadIt {
+    pub(crate) fn clean(judged: usize) -> HadIt {
         HadIt {
             sessions: 0,
             judged,
@@ -73,7 +74,7 @@ fn is_unlikely(chance: f64) -> bool {
     chance <= UNLIKELY * (1.0 + ROUNDING)
 }
 
-fn chance_of_so_few(before: HadIt, after: HadIt) -> f64 {
+pub(crate) fn chance_of_so_few(before: HadIt, after: HadIt) -> f64 {
     let with_it = before.sessions + after.sessions;
     let without_it = before.without_it() + after.without_it();
     let judged_after = after.sessions + after.without_it();

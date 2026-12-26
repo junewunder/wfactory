@@ -1,14 +1,11 @@
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use serde_json::json;
 use wf::Hand;
-use wf::first_look::WorkTree;
 
 use crate::checkout::{InCheckout, in_checkout, tree_around};
 use crate::command::in_words;
@@ -41,7 +38,7 @@ pub fn list(
     let root = hand.root()?;
     let tree = tree_around(root)?;
     let InCheckout { guides, faults } = in_checkout(root)?;
-    let tracked = tracked_in(&tree)?;
+    let tracked = tree.tracked()?;
     let log = Log::of_sessions(hand)?;
     let got = log
         .as_ref()
@@ -55,7 +52,9 @@ pub fn list(
         }
         if let Some(got) = &got
             && !got.contains(&guide.name)
-            && added_at(&tree, guide.file())?.is_some_and(|added| added < since)
+            && tree
+                .added_at(guide.file())?
+                .is_some_and(|added| added < since)
         {
             why.push(Why::GivenToNoSession);
         }
@@ -124,41 +123,4 @@ impl Why {
 fn matches_nothing(guide: &Guide, tracked: &BTreeSet<PathBuf>) -> bool {
     let is_about = paths::what_it_is_about(guide);
     !guide.called_for_by(paths::KIND.key).is_empty() && !tracked.iter().any(|file| is_about(file))
-}
-
-fn tracked_in(tree: &WorkTree) -> anyhow::Result<BTreeSet<PathBuf>> {
-    let listed = tree.git(&["ls-files", "-z", "--cached"], None, None)?;
-    Ok(listed
-        .split(|byte| *byte == 0)
-        .filter(|file| !file.is_empty())
-        .map(|file| PathBuf::from(OsStr::from_bytes(file)))
-        .collect())
-}
-
-fn added_at(tree: &WorkTree, file: &Path) -> anyhow::Result<Option<Timestamp>> {
-    if tree
-        .git(&["rev-parse", "--verify", "--quiet", "HEAD"], None, None)
-        .is_err()
-    {
-        return Ok(None);
-    }
-    let asked = [
-        "log",
-        "-1",
-        "--diff-filter=A",
-        "--no-renames",
-        "--format=%ct",
-        "HEAD",
-    ];
-    let answer = tree.git(&asked, Some(file), None)?;
-    let answer = String::from_utf8_lossy(&answer);
-    let second = answer.trim();
-    if second.is_empty() {
-        return Ok(None);
-    }
-    let cannot = || format!("cannot read when {} was added: {second:?}", file.display());
-    let second = second.parse().with_context(cannot)?;
-    Timestamp::from_second(second)
-        .map(Some)
-        .with_context(cannot)
 }

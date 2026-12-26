@@ -211,7 +211,7 @@ fn check_or_job_that_runs(
     let declared = [("check", &offered.checks), ("job", &offered.jobs)]
         .into_iter()
         .flat_map(|(what, all)| all.iter().map(move |one| (what, &one.name)))
-        .find(|(_, name)| names.contains(name));
+        .find(|(_, name)| names.contains(*name));
     if let Some((what, name)) = declared {
         return Some(format!("the {what} {name}"));
     }
