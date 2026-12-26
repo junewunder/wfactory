@@ -53,6 +53,7 @@ const report::UNKNOWN_KIND: &str
 const report::shell::OPEN_WRITE_MODES: [&str; _]
 const report::shell::SCRIPT_WRITES: [&str; _]
 const report::shell::SEARCHES: [&str; _]
+const report::shell::UV_TAKES_A_VALUE: &[&str]
 const report::shell::WHERE_THE_CHECKOUT_BEGINS: &str
 const start::BRANCH: start::StartLine
 const start::DEFAULT_START_TEXT_BYTES: usize
@@ -1915,6 +1916,9 @@ field report::shell::Unread::text: String
 field report::shell::WrittenAround::after: report::shell::FilesWritten
 field report::shell::WrittenAround::before: report::shell::FilesWritten
 field report::shell::WrittenAround::by_what_it_printed: report::shell::FilesWritten
+field report::shell::WrittenInAFile::file: std::path::PathBuf
+field report::shell::WrittenInAFile::replaces_what_was_there: bool
+field report::shell::WrittenInAFile::text: Option<String>
 field report::shell::git::Act::Commits::files: Vec<std::path::PathBuf>
 field report::shell::git::Act::Commits::only_as_staged: Vec<std::path::PathBuf>
 field report::shell::git::Act::DeletesRefs::refs: Vec<String>
@@ -3423,6 +3427,7 @@ fn guard::RefSent::each_in(&str) -> anyhow::Result<Vec<guard::RefSent>>, in impl
 fn guard::faults(&[guard::Guard]) -> Vec<String>
 fn guard::forget_refusals(&std::path::Path, impl Fn(&guard::KeptRefusals) -> anyhow::Result<bool>) -> anyhow::Result<()>
 fn guard::kept_refusals(&std::path::Path) -> anyhow::Result<Vec<guard::KeptRefusals>>
+fn guard::subcommands_that_make_git_ask(&str) -> Option<&'static [&'static str]>
 fn guard::where_it_is_or_would_be(&std::path::Path) -> std::path::PathBuf
 fn harness_tools() -> impl Iterator<Item = &'static str>
 fn hook::App::edited_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl hook::App
@@ -3658,6 +3663,7 @@ fn report::shell::assigned_by(&str) -> Option<(&str, &str)>
 fn report::shell::command_only_reads(&str) -> bool
 fn report::shell::everything_ran(&[report::shell::Pipeline], report::shell::Variables) -> Vec<report::shell::Ran>
 fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::shell::RanIn>
+fn report::shell::everything_ran_in_the_past_through_scripts_the_call_wrote(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_in_the_past_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::files_written(&str, &std::path::Path) -> report::shell::FilesWritten
@@ -3667,7 +3673,10 @@ fn report::shell::git::GitWords::of(&[String]) -> report::shell::git::GitWords<'
 fn report::shell::git::GitWords::paths_named(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::searches_files(&self) -> bool, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::without_text_it_only_handles(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
+fn report::shell::git::configures_the_hooks_path(&report::shell::git::GitWords<'_>) -> bool
 fn report::shell::git::is_read_only(&[String]) -> bool
+fn report::shell::git::sets_the_hooks_path_for_one_command(&[String]) -> bool
+fn report::shell::git::skips_the_hooks(&str, &[String]) -> bool
 fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
 fn report::shell::git::what_git_would_do_asking(report::shell::git::AsksGit, &report::shell::Ran, &std::path::Path) -> anyhow::Result<Option<report::shell::git::GitCall>>
 fn report::shell::git::with_home(&[String], Option<&std::path::Path>) -> Vec<String>
@@ -3681,6 +3690,7 @@ fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
 fn report::shell::placed(&[report::shell::Pipeline], &std::path::Path, report::shell::Variables) -> Vec<report::shell::Placed>
 fn report::shell::program_named(&str) -> String
 fn report::shell::read_command(&str, &std::path::Path) -> report::shell::Reading
+fn report::shell::texts_written_in_the_past(&str, &std::path::Path) -> Vec<report::shell::WrittenInAFile>
 fn report::shell::told_by_exit(&str, Option<&std::path::Path>) -> Vec<report::shell::ToldByExit>
 fn report::shell::with_escapes_undone(&str) -> String
 fn report::shell::words_that_run(&[String]) -> Vec<String>
@@ -4171,6 +4181,7 @@ impl Clone for report::shell::ToldByExit
 impl Clone for report::shell::Unread
 impl Clone for report::shell::WhyUnread
 impl Clone for report::shell::WrittenAround
+impl Clone for report::shell::WrittenInAFile
 impl Clone for report::shell::git::Act
 impl Clone for report::shell::git::Checkout
 impl Clone for report::shell::git::Does
@@ -4811,6 +4822,7 @@ impl Eq for report::shell::ToldByExit
 impl Eq for report::shell::Unread
 impl Eq for report::shell::WhyUnread
 impl Eq for report::shell::WrittenAround
+impl Eq for report::shell::WrittenInAFile
 impl Eq for report::shell::git::Act
 impl Eq for report::shell::git::Checkout
 impl Eq for report::shell::git::Does
@@ -5358,6 +5370,7 @@ impl PartialEq for report::shell::ToldByExit
 impl PartialEq for report::shell::Unread
 impl PartialEq for report::shell::WhyUnread
 impl PartialEq for report::shell::WrittenAround
+impl PartialEq for report::shell::WrittenInAFile
 impl PartialEq for report::shell::git::Act
 impl PartialEq for report::shell::git::Checkout
 impl PartialEq for report::shell::git::Does
@@ -6258,6 +6271,7 @@ impl std::fmt::Debug for report::shell::ToldByExit
 impl std::fmt::Debug for report::shell::Unread
 impl std::fmt::Debug for report::shell::WhyUnread
 impl std::fmt::Debug for report::shell::WrittenAround
+impl std::fmt::Debug for report::shell::WrittenInAFile
 impl std::fmt::Debug for report::shell::git::Act
 impl std::fmt::Debug for report::shell::git::Checkout
 impl std::fmt::Debug for report::shell::git::Does
@@ -6888,6 +6902,7 @@ struct report::shell::SubmitCommand
 struct report::shell::ToldByExit, open
 struct report::shell::Unread
 struct report::shell::WrittenAround
+struct report::shell::WrittenInAFile
 struct report::shell::git::Checkout
 struct report::shell::git::GitCall
 struct report::shell::git::GitWords<'a>, open

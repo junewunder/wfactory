@@ -1,54 +1,12 @@
 use wf::guard::{Advice, AfterTheCall, Answer, Asked, Example, Examples, Guard, Pattern, WhatRan};
+use wf::report::shell::git::skips_the_hooks;
 
 use crate::git_words::subcommand;
-
-const FLAG: &str = "--no-verify";
-const ENDS_THE_FLAGS: &str = "--";
-
-struct Subcommand {
-    name: &'static str,
-    short_for_the_flag: Option<char>,
-    letters_taking_a_value: &'static str,
-    letters_with_an_optional_value: &'static str,
-    long_flags_taking_the_next_word: &'static [&'static str],
-}
-
-const RUN_HOOKS: [Subcommand; 2] = [
-    Subcommand {
-        name: "commit",
-        short_for_the_flag: Some('n'),
-        letters_taking_a_value: "mFCctU",
-        letters_with_an_optional_value: "uS",
-        long_flags_taking_the_next_word: &[
-            "--message",
-            "--file",
-            "--author",
-            "--date",
-            "--template",
-            "--reuse-message",
-            "--reedit-message",
-            "--fixup",
-            "--squash",
-            "--cleanup",
-            "--trailer",
-            "--pathspec-from-file",
-            "--unified",
-            "--inter-hunk-context",
-        ],
-    },
-    Subcommand {
-        name: "push",
-        short_for_the_flag: None,
-        letters_taking_a_value: "o",
-        letters_with_an_optional_value: "",
-        long_flags_taking_the_next_word: &["--push-option", "--repo", "--receive-pack", "--exec"],
-    },
-];
 
 pub fn guard() -> Guard {
     Guard {
         name: String::from("no-verify"),
-        stops: Pattern::Where(skips_the_hooks),
+        stops: Pattern::Where(runs_git_without_its_hooks),
         answer: Answer::Warn,
         advice: Advice {
             reason: String::from(
@@ -101,7 +59,7 @@ pub fn guard() -> Guard {
     }
 }
 
-fn skips_the_hooks(asked: &Asked<'_>) -> bool {
+fn runs_git_without_its_hooks(asked: &Asked<'_>) -> bool {
     asked
         .ran()
         .iter()
@@ -109,66 +67,5 @@ fn skips_the_hooks(asked: &Asked<'_>) -> bool {
 }
 
 fn has_the_flag(git_arguments: &[String]) -> bool {
-    let Some((name, args)) = subcommand(git_arguments) else {
-        return false;
-    };
-    let Some(known) = RUN_HOOKS.iter().find(|one| one.name == name) else {
-        return false;
-    };
-    let mut words = args.iter().map(String::as_str);
-    while let Some(word) = words.next() {
-        match known.reads(word) {
-            Word::SkipsTheHooks => return true,
-            Word::EndsTheFlags => return false,
-            Word::TakesTheNext => {
-                words.next();
-            }
-            Word::IsWhole => {}
-        }
-    }
-    false
-}
-
-enum Word {
-    SkipsTheHooks,
-    EndsTheFlags,
-    TakesTheNext,
-    IsWhole,
-}
-
-impl Subcommand {
-    fn reads(&self, word: &str) -> Word {
-        if word == FLAG {
-            return Word::SkipsTheHooks;
-        }
-        if word == ENDS_THE_FLAGS {
-            return Word::EndsTheFlags;
-        }
-        if self.long_flags_taking_the_next_word.contains(&word) {
-            return Word::TakesTheNext;
-        }
-        match word.strip_prefix('-') {
-            Some(letters) if !letters.starts_with('-') => self.reads_letters(letters),
-            _ => Word::IsWhole,
-        }
-    }
-
-    fn reads_letters(&self, letters: &str) -> Word {
-        for (at, letter) in letters.char_indices() {
-            if Some(letter) == self.short_for_the_flag {
-                return Word::SkipsTheHooks;
-            }
-            if self.letters_taking_a_value.contains(letter) {
-                return if at + letter.len_utf8() == letters.len() {
-                    Word::TakesTheNext
-                } else {
-                    Word::IsWhole
-                };
-            }
-            if self.letters_with_an_optional_value.contains(letter) {
-                return Word::IsWhole;
-            }
-        }
-        Word::IsWhole
-    }
+    subcommand(git_arguments).is_some_and(|(name, args)| skips_the_hooks(name, args))
 }

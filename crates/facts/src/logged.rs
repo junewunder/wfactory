@@ -456,6 +456,17 @@ impl Log {
         })
     }
 
+    pub(crate) fn lane_sessions_of_claude_code(&self) -> impl Iterator<Item = (&str, Timestamp)> {
+        self.lanes.iter().filter_map(|(session, runs)| {
+            let last = runs
+                .values()
+                .filter(|run| run.app.as_deref() == Some(CLAUDE_CODE))
+                .filter_map(|run| run.ended_at.max(run.started_at))
+                .max()?;
+            Some((session.as_str(), last))
+        })
+    }
+
     pub(crate) fn work_trees(&self) -> impl Iterator<Item = PathBuf> {
         let of_lanes = self.lane_sessions().flat_map(|(_, workspaces)| workspaces);
         let looked_at = self.first_looks.values().flatten();

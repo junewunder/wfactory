@@ -27,6 +27,7 @@ const DETECTORS: &str = "any detector in crates/mining/src/detectors.rs that cou
 const CHECKS_TRIED: &str = "StateLog::check_reruns in crates/mining/src/check_reruns.rs, StateLog::looked_in_on_while_running in crates/mining/src/looks.rs and answers_of_checks in crates/facts/src/logged.rs";
 const FACTS: &str =
     "Log::open in crates/facts/src/logged.rs, for facts list, facts show and facts harness";
+const GUARDS: &str = "Heard::since in crates/facts/src/guards/fired.rs, for facts guards";
 const KEPT: &str = "groups in crates/facts/src/kept/copied.rs and Whose::read in crates/facts/src/kept/whose.rs, for facts kept and facts forget";
 const UNITS_TAKEN: &str =
     "units_sessions_took in crates/facts/src/kept/units.rs, for cost sessions";
@@ -312,6 +313,20 @@ pub const READ_EVENTS: &[ReadEvent] = &[
         fields: &["session", "guard", "watching"],
         writer: Writer::PrivateCodeIn("crates/wf/src/guard.rs"),
         reader: FACTS,
+    },
+    ReadEvent {
+        name: "guard.fired",
+        fields: &[
+            "guard", "answer", "session", "subagent", "call", "instead", "script", "watching",
+        ],
+        writer: Writer::PrivateCodeIn("crates/wf/src/guard.rs"),
+        reader: GUARDS,
+    },
+    ReadEvent {
+        name: "guard.new_in_pack",
+        fields: &["guard"],
+        writer: Writer::PrivateCodeIn("crates/wf/src/guard/packs.rs"),
+        reader: GUARDS,
     },
     ReadEvent {
         name: "guard.fired",

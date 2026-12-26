@@ -197,7 +197,7 @@ impl Walk {
             What::ProviderError {
                 ends_the_turn: true,
             } => self.end = Some((at, Stands::Failed)),
-            What::ProviderError { .. } | What::Compaction => {}
+            What::ProviderError { .. } | What::HookAnswered { .. } | What::Compaction => {}
         }
     }
 

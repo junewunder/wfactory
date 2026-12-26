@@ -31,13 +31,15 @@ pub(crate) use public::normal;
 pub use public::{PublicCommand, PublicShell};
 pub use readers::{command_only_reads, only_reads};
 pub use reading::{
-    Place, RanIn, Reading, Unread, WHERE_THE_CHECKOUT_BEGINS, WhyUnread, everything_ran,
-    everything_ran_from, everything_ran_in_the_past_with_folders_as_named,
-    everything_ran_with_folders_as_named, in_the_checkout_around, read_command,
+    Place, RanIn, Reading, Unread, WHERE_THE_CHECKOUT_BEGINS, WhyUnread, WrittenInAFile,
+    everything_ran, everything_ran_from, everything_ran_in_the_past_through_scripts_the_call_wrote,
+    everything_ran_in_the_past_with_folders_as_named, everything_ran_with_folders_as_named,
+    in_the_checkout_around, read_command, texts_written_in_the_past,
 };
 pub(crate) use reading::{Sight, ran_here, read_through, was_there};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
+pub use through::UV_TAKES_A_VALUE;
 pub(crate) use through::{FILLED_IN_LATER, Flags, commands_find_runs, flags, typed};
 pub use well_known::is_well_known;
 pub(crate) use written::files_written_seen;

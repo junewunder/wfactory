@@ -996,3 +996,24 @@ fn shell_calls_without_a_command_leave_edits_and_checks_unknown_and_calls_known(
     );
     assert_eq!(refused.lacking("assistant.Bash.input.command"), 0);
 }
+
+#[test]
+fn the_time_of_a_hook_is_read_only_where_it_ran_before_a_call() {
+    let hook = |event: &str| {
+        json!({"attachment": {
+            "type": "hook_success", "hookEvent": event, "toolUseID": "call-1",
+            "command": "a hook", "durationMs": 40
+        }})
+    };
+    let events = Session::new()
+        .line("attachment", hook("SessionStart"))
+        .line("attachment", hook("PreToolUse"))
+        .events();
+    let what: Vec<What> = events.into_iter().map(|event| event.what).collect();
+    let answered = What::HookAnswered {
+        call: Some(String::from("call-1")),
+        command: String::from("a hook"),
+        took: wf::SignedDuration::from_millis(40),
+    };
+    assert_eq!(what, [answered]);
+}

@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use wf::hook::sent_by_a_program;
 use wf::report::BASH_TOOL;
+
+use crate::event::What;
 
 const PERSON: &str = "human";
 const HEADLESS: &str = "sdk-cli";
@@ -38,6 +40,7 @@ const ADDED_BESIDE_A_MESSAGE: &[&str] =
     &["<system-reminder>", "<user-prompt-submit-hook>", "<ide_"];
 const KEPT_BY_THE_APP: [&str; 3] = ["<local-command-", "<command-name>", "<bash-"];
 const COMPACTED: &str = "compact_boundary";
+const BEFORE_A_CALL: &str = "PreToolUse";
 const PROVIDER_FAILED: &str = "api_error";
 const STOPPED_FOR_A_CALL: &str = "tool_use";
 const GOES_ON: [&str; 2] = [STOPPED_FOR_A_CALL, "pause_turn"];
@@ -274,8 +277,19 @@ pub struct Attached {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Attachment {
     QueuedCommand(Queued),
+    HookSuccess(HookRan),
     #[serde(other)]
     Other,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HookRan {
+    hook_event: Option<String>,
+    #[serde(rename = "toolUseID")]
+    call: Option<String>,
+    command: Option<String>,
+    duration_ms: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -566,6 +580,18 @@ impl System {
 }
 
 impl Attached {
+    pub(crate) fn hook_before_a_call(&self) -> Option<What> {
+        let Attachment::HookSuccess(ran) = &self.attachment else {
+            return None;
+        };
+        (ran.hook_event.as_deref() == Some(BEFORE_A_CALL)).then_some(())?;
+        Some(What::HookAnswered {
+            call: ran.call.clone(),
+            command: ran.command.clone()?,
+            took: SignedDuration::try_from_secs_f64(ran.duration_ms? / 1000.0).ok()?,
+        })
+    }
+
     pub fn sender(&self) -> Option<Sender> {
         let Attachment::QueuedCommand(queued) = &self.attachment else {
             return None;
@@ -584,7 +610,7 @@ impl Attached {
             Attachment::QueuedCommand(queued) => {
                 self.typed().unwrap_or_else(|| queued.prompt.message())
             }
-            Attachment::Other => String::new(),
+            Attachment::HookSuccess(_) | Attachment::Other => String::new(),
         }
     }
 

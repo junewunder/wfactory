@@ -235,6 +235,46 @@ fn with_folders_as_named(command: &str, folder: &Path, is_there: IsThere) -> Vec
     ran_here(read_through(command, folder, sight).reading)
 }
 
+fn in_the_past_through_what_the_call_wrote() -> Sight<'static> {
+    Sight {
+        keeps_variables_in_folders: true,
+        files_run: FilesRun::WrittenByTheCall,
+        ..Sight::with(was_there)
+    }
+}
+
+pub fn everything_ran_in_the_past_through_scripts_the_call_wrote(
+    command: &str,
+    folder: &Path,
+) -> Vec<RanIn> {
+    let sight = in_the_past_through_what_the_call_wrote();
+    ran_here(read_through(command, folder, sight).reading)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WrittenInAFile {
+    pub file: PathBuf,
+    pub text: Option<String>,
+    pub replaces_what_was_there: bool,
+}
+
+pub fn texts_written_in_the_past(command: &str, folder: &Path) -> Vec<WrittenInAFile> {
+    let sight = in_the_past_through_what_the_call_wrote();
+    let walked = walk_with(command, Scope::default(), folder, sight);
+    let written = walked.texts_written.into_iter();
+    written
+        .filter_map(|(file, written)| {
+            let is_known = written.is_whole || (!written.starts_anew && !written.text.is_empty());
+            Some(WrittenInAFile {
+                file: file.on_disk()?.to_path_buf(),
+                text: is_known.then_some(written.text),
+                replaces_what_was_there: written.starts_anew,
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn ran_here(reading: Reading) -> Vec<RanIn> {
     let mut ran = reading.ran;
     ran.retain(|found| found.place == Place::ThisMachine);
@@ -736,7 +776,7 @@ impl<'s> Walk<'s> {
         {
             return None;
         }
-        let TextWritten { text, is_whole } = match self.text_to_follow(&file, walked) {
+        let TextWritten { text, is_whole, .. } = match self.text_to_follow(&file, walked) {
             Ok(written) => written?,
             Err(why) => {
                 self.could_not_read(&file, why);
@@ -785,27 +825,28 @@ impl<'s> Walk<'s> {
             FilesRun::OnDisk(scripts) => file.on_disk().map(|path| (scripts, path)),
             FilesRun::NotOpened | FilesRun::WrittenByTheCall => None,
         };
-        let TextWritten { text, is_whole } = match (walked.texts_written.get(file), on_disk) {
+        let written = match (walked.texts_written.get(file), on_disk) {
             (Some(written), _) => written.clone(),
             (None, Some((scripts, path))) => TextWritten::whole(&scripts.on_disk(path)?),
             (None, None) => return Ok(None),
         };
-        if !is_whole {
+        let TextWritten { text, is_whole, .. } = &written;
+        if !*is_whole {
             if text.trim().is_empty() {
                 return Err(NotRead::WrittenInAWayNotFollowed);
             }
             self.could_not_read(file, NotRead::WrittenInAWayNotFollowed);
         }
-        as_a_script(&text)?;
+        as_a_script(text)?;
         let was_reviewed =
-            is_whole && on_disk.is_some_and(|(scripts, path)| scripts.is_as_committed(path, &text));
+            *is_whole && on_disk.is_some_and(|(scripts, path)| scripts.is_as_committed(path, text));
         if was_reviewed {
             return Ok(None);
         }
         if self.files_around.len() >= DEEPEST_FILE_READ {
             return Err(NotRead::TooDeep);
         }
-        Ok(Some(TextWritten { text, is_whole }))
+        Ok(Some(written))
     }
 
     fn keeps_a_text_written(
