@@ -5,8 +5,8 @@ use anyhow::Context;
 
 use crate::git::{self, GIT_DIR};
 use crate::materialize::REPO_DIR;
-use crate::removal::remove;
 use crate::trial::{PROGRAMS_DIR, STATE_DIR};
+use os::remove_tree;
 
 const HANDED_IN_REF: &str = "refs/trial/handed-in";
 const EVIDENCE_IN_STATE: [&str; 2] = [lane::JOBS_DIR, lane::PROMPTS_DIR];
@@ -57,7 +57,7 @@ fn remove_where(dir: &Path, goes: impl Fn(&OsStr, bool) -> bool) -> anyhow::Resu
         }
         let path = entry.path();
         match is_dir {
-            true => remove(&path),
+            true => remove_tree(&path),
             false => std::fs::remove_file(&path),
         }
         .with_context(|| format!("cannot remove {}", path.display()))?;

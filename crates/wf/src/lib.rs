@@ -62,6 +62,7 @@ mod run_copy;
 mod run_image;
 mod said_once;
 mod schedule;
+mod scratch;
 mod session_end;
 mod session_input;
 mod session_server;

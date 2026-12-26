@@ -125,6 +125,7 @@ pub fn execute(
             let mut store = open_store(state_dir, now)?;
             crate::cache_view::execute(command, &mut store, out)
         }
+        Command::Scratch(command) => crate::scratch::execute(command, state_dir, now, out),
         Command::Changes { after } => out.show(&crate::changes::after(*after)),
         Command::Machine(command) => {
             let machine_file = factory

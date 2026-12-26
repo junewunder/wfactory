@@ -14,8 +14,8 @@ use crate::fingerprint::Fingerprint;
 use crate::git::{self, FileAt};
 use crate::manifest::{Manifest, Origin, SealedCheck};
 use crate::materialize::{ID, id};
-use crate::removal::remove;
 use crate::split::Use;
+use os::remove_tree;
 
 pub(crate) const NO_VERDICT: u8 = 75;
 pub(crate) const FAIL: u8 = 1;
@@ -255,7 +255,7 @@ pub(crate) fn carry_out(
             refuse_changed(&tree, &sealed)?;
             Ok(ended)
         });
-    remove(scratch.path())
+    remove_tree(scratch.path())
         .with_context(|| format!("cannot remove {}: remove it", scratch.path().display()))?;
     ended
 }

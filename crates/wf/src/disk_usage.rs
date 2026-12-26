@@ -125,6 +125,8 @@ pub struct Reading {
     pub cache_entries: Area,
     pub unfinished_cache_entries: Area,
     pub job_output: Area,
+    #[serde(default)]
+    pub scratch_folders: Area,
 }
 
 impl Reading {
@@ -177,6 +179,9 @@ impl Reading {
         .only_the_largest();
         let job_output =
             Area::measure(&mut walk, state_dir, &[lane::JOBS_DIR], unnamed).only_the_largest();
+        let scratch_folders =
+            Area::measure(&mut walk, state_dir, &crate::scratch::SCRATCH_DIRS, unnamed)
+                .only_the_largest();
         let mut total = DiskUse::default();
         for area in [
             &work_trees,
@@ -184,6 +189,7 @@ impl Reading {
             &cache_entries,
             &unfinished_cache_entries,
             &job_output,
+            &scratch_folders,
         ] {
             total.add(&area.used);
         }
@@ -206,6 +212,7 @@ impl Reading {
             cache_entries,
             unfinished_cache_entries,
             job_output,
+            scratch_folders,
         })
     }
 
@@ -389,6 +396,8 @@ impl DiskUsage {
         kept.unfinished_cache_entries
             .human(&mut text, "unfinished cache entries", LARGEST_SHOWN);
         kept.job_output.human(&mut text, "job output", 0);
+        kept.scratch_folders
+            .human(&mut text, "scratch folders", LARGEST_SHOWN);
         text
     }
 }

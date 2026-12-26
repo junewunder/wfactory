@@ -333,7 +333,9 @@ fn an_owners_session_is_told_what_to_use_then_the_factorys_ground_rules_then_wfs
             "",
             GROUND_RULES,
             "",
-            &format!("The factory's own commands: run `{FACTORY} --help`."),
+            &format!(
+                "The factory's own commands: run `{FACTORY} --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes."
+            ),
             &format!(
                 "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{FACTORY} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{FACTORY} job start --wait 8h` waits for room itself: never write a loop around start."
             ),
@@ -342,6 +344,24 @@ fn an_owners_session_is_told_what_to_use_then_the_factorys_ground_rules_then_wfs
             ),
         ]
     );
+}
+
+#[test]
+fn a_tool_server_that_starts_tidies_scratch_and_leaves_a_folder_in_use() {
+    let checkout = Checkout::new();
+    let made = checkout.factory(&["scratch", "new", "data"]);
+    assert!(made.status.success(), "{made:?}");
+    let in_use = String::from_utf8(made.stdout).unwrap();
+    let left = checkout.state_dir().join("scratch/leaving/a");
+    std::fs::create_dir_all(left.join("data")).unwrap();
+    let mcp = checkout.mcp();
+    let is_gone = (0..1500).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        !left.exists()
+    });
+    assert!(is_gone, "{left:?} stays");
+    mcp.end_session();
+    assert!(Path::new(in_use.trim_end()).is_dir());
 }
 
 #[test]

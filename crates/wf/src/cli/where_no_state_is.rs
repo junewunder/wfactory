@@ -1,4 +1,4 @@
-use super::{Command, FactoryCommand, MachineCommand, ReportCommand};
+use super::{Command, FactoryCommand, MachineCommand, ReportCommand, ScratchCommand};
 use crate::no_state::WhereNoStateIs;
 
 impl FactoryCommand {
@@ -26,6 +26,9 @@ impl Command {
             Command::Log(_) | Command::Report(ReportCommand::Tools(_))
         ) {
             return WhereNoStateIs::FailsUnlessThereIsALog;
+        }
+        if matches!(self, Command::Scratch(ScratchCommand::List)) {
+            return WhereNoStateIs::FailsUnlessThereIsScratch;
         }
         let answers_without_state = matches!(
             self,
