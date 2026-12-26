@@ -88,6 +88,19 @@ pub(crate) fn offered_and_used(
         .collect()
 }
 
+pub(crate) fn words_of_those_run(calls: &Calls, behind: &[&Call]) -> BTreeSet<String> {
+    behind
+        .iter()
+        .filter_map(|call| Some((calls.offers.get(&call.session)?, call)))
+        .flat_map(|(offered, call)| {
+            let ran = run_in_shell(calls, offered, call);
+            commands_of(offered)
+                .filter(move |command| ran.contains(&command.named))
+                .map(|command| command.words.join(" "))
+        })
+        .collect()
+}
+
 fn asked_for<'a>(offered: &'a Offered, call: &Call) -> Option<OfferedName<'a>> {
     let asked = requested(call)?;
     commands_of(offered)

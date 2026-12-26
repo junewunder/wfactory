@@ -14,6 +14,7 @@ mod empty_inputs;
 mod events;
 mod everyday;
 mod finding_text;
+mod fix;
 mod friction;
 mod given;
 mod jobs_directory;
@@ -61,6 +62,7 @@ pub use crate::detectors::{ASSIGNMENT_REREAD, DETECTORS, Detector, Finds};
 pub use crate::draft::{Draft, MAX_DRAFTED_EXAMPLES};
 pub use crate::empty_inputs::{EmptyInput, GatherUnit};
 pub use crate::events::{READ_EVENTS, READ_SPANS, ReadEvent, ReadSpan, Writer};
+pub use crate::fix::{Fix, MARK, Refused, Remedy, Written};
 pub use crate::friction::{
     Detour, Example, Friction, FrictionList, InSession, Kind, MAX_EXAMPLES, friction,
     friction_and_the_everyday,

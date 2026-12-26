@@ -9,6 +9,7 @@ mod comment_lint;
 mod conflict_lint;
 mod counted_lists;
 mod docs_lint;
+mod draft_mark_lint;
 mod ending_lint;
 mod endless_wait_lint;
 mod experiment_records;
@@ -76,6 +77,7 @@ const STEPS: &[Step] = &[
     Step::reads("machines list", machine_list::check),
     Step::reads("comment lint", comment_lint::check),
     Step::reads_commits_too(CONFLICT_LINT, conflict_lint::check),
+    Step::reads("draft mark lint", draft_mark_lint::check),
     Step::reads("branch name lint", branch_lint::check),
     Step::reads("state enum lint", state_lint::check),
     Step::reads("fake program lint", program_lint::check),

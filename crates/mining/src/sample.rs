@@ -15,6 +15,8 @@ const PATH: &str = "path";
 const UNREADABLE_PATH: &str = "<path>";
 const UNREADABLE_TOOL: &str = "<tool>";
 const GAP: &str = "  ...";
+const HIDES: &str = "<";
+const BETWEEN_COMMANDS: &str = "|";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sample {
@@ -174,6 +176,19 @@ fn public(call: &Call, shell: &mut PublicShell) -> PublicCommand {
         text: parts.join(" "),
         paths,
     }
+}
+
+pub(crate) fn words(shown: &str) -> impl Iterator<Item = &str> {
+    shown
+        .split(|letter: char| letter.is_whitespace() || letter == ';')
+        .filter(|word| !word.is_empty())
+}
+
+pub(crate) fn are_shown_in(shape: &str, public: &[String]) -> bool {
+    let public: BTreeSet<&str> = public.iter().flat_map(|text| words(text)).collect();
+    shape
+        .split_whitespace()
+        .all(|word| word.starts_with(HIDES) || word == BETWEEN_COMMANDS || public.contains(word))
 }
 
 pub(crate) fn public_tool(tool: &str) -> String {
