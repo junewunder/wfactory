@@ -345,6 +345,7 @@ fn a_lanes_session_with_no_transcript_has_the_facts_of_the_log_and_the_rest_is_u
             "ended": "after_an_answer",
             "read_from": "log",
             "broken_lines": null,
+            "formats": null,
         })
     );
 }
@@ -590,6 +591,57 @@ fn sessions_are_listed_with_no_lanes_and_no_words_of_a_transcript() {
     }
     let recent = answers(checkout.facts(&["list", "--since", "1h", "--json"]));
     assert_eq!(recent["sessions"], json!([]));
+}
+
+#[test]
+fn formats_name_the_version_whose_calls_moved_and_show_no_value() {
+    let checkout = Checkout::new();
+    checkout.write_transcript(&checkout.root(), OPENED);
+    let written = transcript(&checkout.root())
+        .replace(
+            r#""content":[{"type":"tool_use""#,
+            r#""actions":[{"type":"tool_use""#,
+        )
+        .replace(r#""uuid":"#, r#""version":"9.9.9","uuid":"#);
+    assert!(written.contains(r#""actions""#), "{written}");
+    let new_kind = json!({"type": "new-kind", "text": PROMPT});
+    let moved = checkout.config.path().join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::write(moved.join("moved.jsonl"), format!("{written}{new_kind}\n")).unwrap();
+    let folder = moved.display().to_string();
+    let ask = |view: &'static str, how: &[&str]| {
+        let args = [view, "--since", "36500d", "--transcripts", &folder];
+        checkout.facts(&[&args[..], how].concat())
+    };
+
+    let formats = answers(ask("formats", &["--json"]))["formats"].clone();
+    let of = |version: Value| {
+        let mut formats = formats.as_array().unwrap().iter();
+        formats.find(|of| of["version"] == version).unwrap().clone()
+    };
+    assert_eq!(of(Value::Null)["unknown"], json!({"tokens": 1}));
+    let new = of(json!("9.9.9"));
+    assert_eq!(new["sessions"], 1);
+    assert_eq!(new["unknown"]["calls"], 1);
+    assert_eq!(new["new_kinds_of_line"], json!({"new-kind": 1}));
+    assert_eq!(
+        new["lines_without_a_field"],
+        json!({"assistant.message.content": 1})
+    );
+
+    let words = printed(ask("formats", &[]));
+    let line = words.lines().find(|line| line.contains("9.9.9")).unwrap();
+    for told in ["claude-code", "calls (1)", "new-kind (1)"] {
+        assert!(line.contains(told), "{told:?} is not in: {line}");
+    }
+    for private in [PROMPT, OUTPUT, "xtask"] {
+        assert!(!words.contains(private), "{private:?} is in: {words}");
+    }
+    let listed = printed(ask("list", &[]));
+    assert!(
+        listed.contains("1 sessions have facts that are unknown") && listed.contains("9.9.9"),
+        "{listed}"
+    );
 }
 
 #[test]

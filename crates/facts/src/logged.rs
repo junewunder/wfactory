@@ -729,5 +729,6 @@ fn facts_in_log(
         }),
         read_from: Source::Log,
         broken_lines: None,
+        formats: None,
     }
 }

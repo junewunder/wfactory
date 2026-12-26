@@ -1,8 +1,15 @@
 use std::io::BufRead;
 
 use crate::event::{Event, events_of};
+use crate::formats::NotUnderstood;
+use crate::line::Line;
 
 pub const LINE_LIMIT_BYTES: usize = 64 << 20;
+
+pub(crate) enum Seen {
+    Line(Box<Line>),
+    NotUnderstood(NotUnderstood),
+}
 
 enum Read {
     Line,
@@ -10,17 +17,40 @@ enum Read {
     End,
 }
 
-pub fn read(mut lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result<u64> {
+pub fn read(lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result<u64> {
+    read_lines(lines, |seen| {
+        if let Seen::Line(line) = seen {
+            events_of(*line).into_iter().for_each(&mut take);
+        }
+    })
+}
+
+pub(crate) fn read_lines(
+    mut lines: impl BufRead,
+    mut see: impl FnMut(Seen),
+) -> std::io::Result<u64> {
     let mut broken_lines = 0;
     let mut line = Vec::new();
     loop {
         match next_line(&mut lines, &mut line, LINE_LIMIT_BYTES)? {
             Read::End => return Ok(broken_lines),
-            Read::TooLong => broken_lines += 1,
+            Read::TooLong => {
+                broken_lines += 1;
+                see(Seen::NotUnderstood(NotUnderstood::Unreadable));
+            }
             Read::Line if line.trim_ascii().is_empty() => {}
             Read::Line => match serde_json::from_slice(&line) {
-                Ok(line) => events_of(line).into_iter().for_each(&mut take),
-                Err(_) => broken_lines += 1,
+                Ok(Line::Other) => see(Seen::NotUnderstood(NotUnderstood::in_line(&line))),
+                Ok(known) => {
+                    if known.has_a_new_kind_of_block() {
+                        see(Seen::NotUnderstood(NotUnderstood::in_blocks_of(&line)));
+                    }
+                    see(Seen::Line(Box::new(known)));
+                }
+                Err(_) => {
+                    broken_lines += 1;
+                    see(Seen::NotUnderstood(NotUnderstood::in_line(&line)));
+                }
             },
         }
     }

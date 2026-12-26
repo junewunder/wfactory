@@ -705,6 +705,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/facts/src/views.rs", None),
     ("crates/facts/src/views/find.rs", None),
     ("crates/facts/src/views/forget.rs", None),
+    ("crates/facts/src/views/formats.rs", None),
     ("crates/facts/src/views/harness.rs", None),
     ("crates/facts/src/views/list.rs", None),
     ("crates/facts/src/views/picked_up.rs", None),

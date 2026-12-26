@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::check::Checks;
+use crate::formats::{Fact, Format, versions_in_words};
 use crate::harness::{self, Harness};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -48,6 +49,7 @@ pub struct Facts {
     pub ended: Option<Ended>,
     pub read_from: Source,
     pub broken_lines: Option<u64>,
+    pub formats: Option<Vec<Format>>,
 }
 
 const UNKNOWN: &str = "unknown";
@@ -118,6 +120,55 @@ fn names_in_words(counted: Option<&BTreeMap<String, u64>>) -> String {
 }
 
 impl Facts {
+    pub(crate) fn formats(&self) -> &[Format] {
+        self.formats.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) fn distrust(&mut self) {
+        let unknown: Vec<Fact> = self
+            .formats()
+            .iter()
+            .flat_map(|format| format.unknown.iter().copied())
+            .collect();
+        for fact in unknown {
+            match fact {
+                Fact::Models => self.models = None,
+                Fact::Times => (self.first_event, self.last_event) = (None, None),
+                Fact::Calls => self.calls = None,
+                Fact::FailedCalls => self.failed_calls = None,
+                Fact::Edits => self.edits = None,
+                Fact::Checks => self.checks = None,
+                Fact::Ended => self.ended = None,
+                Fact::Tokens => {}
+            }
+        }
+    }
+
+    fn app_in_words(&self) -> String {
+        match self.formats() {
+            [] => self.app.clone(),
+            formats => format!(
+                "{} {}",
+                self.app,
+                versions_in_words(formats.iter().map(|format| format.version.as_deref()))
+            ),
+        }
+    }
+
+    fn unfamiliar_in_words(&self) -> String {
+        let told: Vec<String> = self
+            .formats()
+            .iter()
+            .filter(|format| !format.is_understood())
+            .map(Format::in_words)
+            .collect();
+        match (&self.formats, told.as_slice()) {
+            (None, _) => String::from(UNKNOWN),
+            (Some(_), []) => String::from("nothing"),
+            (Some(_), told) => told.join("; "),
+        }
+    }
+
     pub fn row(&self) -> [String; 8] {
         [
             self.session.clone(),
@@ -166,7 +217,7 @@ impl Facts {
         [
             ("session", self.session.clone()),
             ("started by", or_unknown(self.started_by)),
-            ("app", self.app.clone()),
+            ("app", self.app_in_words()),
             ("models", models),
             ("first event", in_seconds(self.first_event)),
             ("last event", in_seconds(self.last_event)),
@@ -189,6 +240,7 @@ impl Facts {
             ),
             ("ended", or_unknown(self.ended)),
             ("read from", read_from),
+            ("unfamiliar", self.unfamiliar_in_words()),
         ]
         .map(|(name, fact)| format!("{name:<14}{fact}"))
         .join("\n")

@@ -18,7 +18,7 @@ use crate::harness::{Checkout, Harness, History, Parts};
 use crate::kept::Keeping;
 use crate::logged::Log;
 use crate::past::Of;
-use crate::read::read;
+use crate::read::read_lines;
 use crate::reading::Reading;
 
 const HEAD: &str = "HEAD";
@@ -359,14 +359,9 @@ impl Sessions {
         let cannot_read = || format!("cannot read the transcript {}", path.display());
         let file = File::open(path).with_context(cannot_read)?;
         let mut reading = Reading::new(&self.named);
-        let mut started_in = None;
-        let broken_lines = read(BufReader::new(file), |event| {
-            if started_in.is_none() {
-                started_in.clone_from(&event.folder);
-            }
-            reading.take(event);
-        })
-        .with_context(cannot_read)?;
+        let broken_lines =
+            read_lines(BufReader::new(file), |seen| reading.see(seen)).with_context(cannot_read)?;
+        let started_in = reading.started_in();
         let mut facts = reading.facts(session, broken_lines);
         self.log.add_to(&mut facts);
         self.met(&mut facts, started_in.as_deref())?;

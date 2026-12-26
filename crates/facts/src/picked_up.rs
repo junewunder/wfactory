@@ -14,7 +14,8 @@ use wf::report::nearest_rank;
 
 use self::known::Known;
 use self::reads::Way;
-use self::session::{Began, Started};
+use self::session::{Began, Picked, Started};
+use crate::formats::Format;
 use crate::sessions::Sessions;
 
 pub(crate) const CALLS_JUDGED_WITHOUT_AN_EDIT: usize = 30;
@@ -97,14 +98,30 @@ fn monday_of(at: Timestamp) -> anyhow::Result<Date> {
     Ok(day.checked_sub(SignedDuration::from_hours(24 * since_monday))?)
 }
 
-pub(crate) fn weeks_since(sessions: &Sessions, since: Timestamp) -> anyhow::Result<Vec<Week>> {
+pub(crate) struct PickedUp {
+    pub weeks: Vec<Week>,
+    pub sessions_not_understood: usize,
+    pub formats_not_understood: Vec<Format>,
+}
+
+pub(crate) fn weeks_since(sessions: &Sessions, since: Timestamp) -> anyhow::Result<PickedUp> {
     let first = monday_of(since)?;
     let from = TimeZone::UTC.to_timestamp(first.at(0, 0, 0, 0))?;
     let known = Known::on_this_machine();
     let mut by_week: BTreeMap<Date, Vec<Started>> = BTreeMap::new();
+    let mut sessions_not_understood = 0;
+    let mut formats_not_understood = Vec::new();
     for opened in sessions.opened(Some(from))? {
-        let Some(started) = session::read(&opened, &known)? else {
-            continue;
+        let started = match session::read(&opened, &known)? {
+            Picked::Started(started) => started,
+            Picked::NotAPersons => continue,
+            Picked::NotUnderstood { at, formats } => {
+                if at.is_none_or(|at| at >= from) {
+                    sessions_not_understood += 1;
+                    formats_not_understood.extend(formats);
+                }
+                continue;
+            }
         };
         if started.at >= from {
             by_week
@@ -113,9 +130,13 @@ pub(crate) fn weeks_since(sessions: &Sessions, since: Timestamp) -> anyhow::Resu
                 .push(started);
         }
     }
-    Ok(by_week
-        .into_iter()
-        .rev()
-        .map(|(from, started)| Week::of(from, &started))
-        .collect())
+    Ok(PickedUp {
+        weeks: by_week
+            .into_iter()
+            .rev()
+            .map(|(from, started)| Week::of(from, &started))
+            .collect(),
+        sessions_not_understood,
+        formats_not_understood,
+    })
 }

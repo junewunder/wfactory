@@ -8,10 +8,11 @@ use serde_json::Value;
 use wf::report::{BASH_TOOL, EDIT_TOOLS, shell};
 
 use crate::check::{InShell, NamedChecks, Tally};
-use crate::event::{Event, What};
+use crate::event::{Event, What, events_of};
 use crate::facts::{Ended, Facts, Source, StartedBy};
+use crate::formats::Formats;
 use crate::line::Sender;
-use crate::read::read;
+use crate::read::{Seen, read_lines};
 
 pub const CLAUDE_CODE: &str = "claude-code";
 
@@ -37,6 +38,8 @@ pub struct Reading<'a> {
     reply: Option<String>,
     awaited: HashMap<String, Awaited>,
     ended: Option<Ended>,
+    started_in: Option<PathBuf>,
+    formats: Formats,
 }
 
 pub(crate) fn edits(tool: &str, command: Option<&str>, directory: Option<&Path>) -> bool {
@@ -67,22 +70,52 @@ impl<'a> Reading<'a> {
             reply: None,
             awaited: HashMap::new(),
             ended: None,
+            started_in: None,
+            formats: Formats::default(),
         }
+    }
+
+    pub(crate) fn see(&mut self, seen: Seen) {
+        self.formats.see(&seen);
+        match seen {
+            Seen::Line(line) => events_of(*line).into_iter().for_each(|event| {
+                if self.started_in.is_none() {
+                    self.started_in.clone_from(&event.folder);
+                }
+                self.take(event);
+            }),
+            Seen::NotUnderstood(what) => {
+                if let Some(at) = what.at_in_the_session() {
+                    self.saw_at(at);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn started_in(&self) -> Option<PathBuf> {
+        self.started_in.clone()
+    }
+
+    fn saw_at(&mut self, at: Timestamp) {
+        self.first = Some(self.first.map_or(at, |first| first.min(at)));
+        self.last = Some(self.last.map_or(at, |last| last.max(at)));
     }
 
     pub fn take(&mut self, event: Event) {
         if event.by_subagent {
             return;
         }
-        if self.first.is_none() {
+        if self.started_by.is_none() {
             self.started_by = event.headless.map(|headless| match headless {
                 true => StartedBy::Program,
                 false => StartedBy::Person,
             });
         }
-        self.first = Some(self.first.map_or(event.at, |first| first.min(event.at)));
-        self.last = Some(self.last.map_or(event.at, |last| last.max(event.at)));
-        self.ended = self.ended_by(&event.what).or(self.ended);
+        self.saw_at(event.at);
+        if let Some(ended) = self.ended_by(&event.what) {
+            self.ended = Some(ended);
+            self.formats.end_is_read();
+        }
         match event.what {
             What::Tokens { reply, model, .. } => self.replied(reply, model),
             What::Call {
@@ -220,7 +253,7 @@ impl<'a> Reading<'a> {
 
     pub fn facts(mut self, session: &str, broken_lines: u64) -> Facts {
         self.leave_unanswered();
-        Facts {
+        let mut facts = Facts {
             session: session.to_owned(),
             started_by: self.started_by,
             app: String::from(CLAUDE_CODE),
@@ -237,7 +270,10 @@ impl<'a> Reading<'a> {
             ended: self.ended,
             read_from: Source::Transcript,
             broken_lines: Some(broken_lines),
-        }
+            formats: Some(self.formats.judged()),
+        };
+        facts.distrust();
+        facts
     }
 }
 
@@ -247,6 +283,6 @@ pub fn facts_of(
     named: &NamedChecks,
 ) -> std::io::Result<Facts> {
     let mut reading = Reading::new(named);
-    let broken_lines = read(transcript, |event| reading.take(event))?;
+    let broken_lines = read_lines(transcript, |seen| reading.see(seen))?;
     Ok(reading.facts(session, broken_lines))
 }

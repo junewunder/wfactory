@@ -12,9 +12,10 @@ use wf::report::shell::{FilesWritten, files_written};
 use super::CALLS_JUDGED_WITHOUT_AN_EDIT;
 use super::known::Known;
 use super::reads::{Call, ReadBy, Reader, Way};
-use crate::event::{Event, What};
+use crate::event::{Event, What, events_of};
+use crate::formats::{Fact, Format, Formats};
 use crate::line::Sender;
-use crate::read::read as read_events;
+use crate::read::{Seen, read_lines};
 use crate::reading::edits;
 use crate::sessions::OpenedTranscripts;
 
@@ -235,11 +236,12 @@ impl<'k> Picking<'k> {
         }
     }
 
+    fn is_a_programs(&self) -> bool {
+        matches!(self.first, Some((_, Some(true))))
+    }
+
     fn started(mut self) -> Option<Started> {
-        let (at, headless) = self.first?;
-        if headless == Some(true) {
-            return None;
-        }
+        let (at, _) = self.first?;
         self.close(self.last);
         let judged: Vec<&Pick> = self
             .picks
@@ -271,10 +273,45 @@ impl<'k> Picking<'k> {
     }
 }
 
-pub(super) fn read(opened: &OpenedTranscripts, known: &Known) -> anyhow::Result<Option<Started>> {
+pub(super) enum Picked {
+    Started(Started),
+    NotAPersons,
+    NotUnderstood {
+        at: Option<Timestamp>,
+        formats: Vec<Format>,
+    },
+}
+
+pub(super) fn read(opened: &OpenedTranscripts, known: &Known) -> anyhow::Result<Picked> {
     let cannot_read = || format!("cannot read the transcript {}", opened.own.display());
     let file = File::open(&opened.own).with_context(cannot_read)?;
     let mut picking = Picking::of(&opened.session, known);
-    read_events(BufReader::new(file), |event| picking.take(event)).with_context(cannot_read)?;
-    Ok(picking.started())
+    let mut formats = Formats::default();
+    read_lines(BufReader::new(file), |seen| {
+        formats.see(&seen);
+        if let Seen::Line(line) = seen {
+            for event in events_of(*line) {
+                picking.take(event);
+            }
+        }
+    })
+    .with_context(cannot_read)?;
+    if picking.is_a_programs() {
+        return Ok(Picked::NotAPersons);
+    }
+    let mut not_understood = formats.judged();
+    not_understood.retain(|format| {
+        [Fact::Calls, Fact::Times]
+            .iter()
+            .any(|needed| format.unknown.contains(needed))
+    });
+    if !not_understood.is_empty() {
+        return Ok(Picked::NotUnderstood {
+            at: picking.first.map(|(at, _)| at),
+            formats: not_understood,
+        });
+    }
+    Ok(picking
+        .started()
+        .map_or(Picked::NotAPersons, Picked::Started))
 }
