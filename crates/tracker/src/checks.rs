@@ -101,6 +101,14 @@ pub struct RunOnTree {
     pub failures: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunUnderKey {
+    pub key: String,
+    pub verdict: CheckVerdict,
+    pub job: Option<i64>,
+    pub at: Timestamp,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct RanAs {
     command: Option<String>,
@@ -334,6 +342,45 @@ impl Tracker<'_> {
                 job,
                 at: ended_at_of_row(effect, ended_at)?,
                 failures: failures_of_row(effect, failures)?,
+            })
+        })
+        .collect()
+    }
+
+    pub fn runs_under_keys(
+        &self,
+        check: &str,
+        command: &[String],
+    ) -> Result<Vec<RunUnderKey>, Error> {
+        let (ended_at, admits) = (Counted::RunsAlone.ended_at(), Counted::RunsAlone.admits());
+        let command = serde_json::Value::from(command.to_vec()).to_string();
+        let mut statement = self.store.sql()?.prepare_cached(&format!(
+            "SELECT check_run.effect, check_run.key, check_run.verdict,
+               json_extract(effect.result, '$.job'), {ended_at} AS run_ended_at
+             FROM check_run JOIN effect ON effect.id = check_run.effect
+             WHERE check_run.check_name = ?1
+               AND json_extract(effect.input, '$.command') = json(?2)
+               AND check_run.verdict IN ('pass', 'fail')
+               AND check_run.key IS NOT NULL
+               AND {admits}
+             ORDER BY run_ended_at DESC, check_run.effect DESC"
+        ))?;
+        let rows = statement.query_map(rusqlite::params![check, command], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (effect, key, verdict, job, ended_at) = row?;
+            Ok(RunUnderKey {
+                key,
+                verdict: verdict_of_row((effect, verdict))?,
+                job,
+                at: ended_at_of_row(effect, ended_at)?,
             })
         })
         .collect()

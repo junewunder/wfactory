@@ -25,6 +25,7 @@ use crate::session_jobs::{JobNow, follow_job};
 use crate::tests_ran::MustRunTests;
 use crate::tools::{Budget, CheckRunner, RunAsk, Unanswered};
 use crate::tree_asked::tree_mark;
+use crate::unsteady::unsteady_among;
 use crate::what_failed::what_failed;
 use target::{ONLY_THE_TARGET, ToRun};
 
@@ -582,7 +583,8 @@ impl OwnerScope {
             check: check.name.clone(),
             target: asked.to_run.target(),
             job: id,
-            what_failed: what_failed(&judged, &ran.output)?,
+            what_failed: what_failed(&judged, &ran.output)?.map(Box::new),
+            unsteady: unsteady_among(runner.store, check, &judged, &ran.output, None),
             reuse: (judged == Judged::Pass).then(|| kept.reuse()),
             judged,
             ran: SignedDuration::from_millis(ran.ms),

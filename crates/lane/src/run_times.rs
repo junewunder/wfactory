@@ -93,6 +93,7 @@ mod tests {
                     ran: RAN,
                     output: "/out".into(),
                     what_failed: None,
+                    unsteady: Vec::new(),
                     output_tail: String::from("done. It ran 1s."),
                     reuse: None,
                 }

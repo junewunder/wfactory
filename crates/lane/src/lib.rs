@@ -164,6 +164,7 @@ mod unit_refs;
 mod unit_time;
 mod unlanded;
 mod unread;
+mod unsteady;
 mod usage;
 mod verified;
 mod visibility;
@@ -482,6 +483,7 @@ pub use crate::unit_time::{
     Piece, Stretch, TimedStep, UnitTime, WaitedFor, covers, is_over, timed_steps,
 };
 pub use crate::unlanded::{LANDING_LIMIT, NoCheck, NotOver, Unlanded, not_over, unlanded};
+pub use crate::unsteady::{HowOften, UnsteadyTest};
 pub use crate::usage::{
     DEFAULT_PAUSE_BELOW, LIMIT_WAIT, LONGEST_OUTAGE_WAIT, LimitHit, Outage, PROVIDER_OUTAGE_ENDED,
     Pause, PauseLevel, Plan, PlanWithLevel, RateLimits, Reading, SIGN_IN_REFUSED_ENDED, SessionRan,

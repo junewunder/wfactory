@@ -55,6 +55,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "check.other_trees_unread",
     "check.packages_unread",
     "check.tried_by_owner_session",
+    "check.unsteady_tests_unread",
     "conflict.session_ended",
     "copy.made",
     "guard.kept_silent",

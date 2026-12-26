@@ -20,6 +20,7 @@ use crate::entries::{Holds, Paths, PlacedFile, take_entries};
 use crate::git::Git;
 use crate::journal::InFlight;
 use crate::session::Candidate;
+use crate::unsteady::NotOnRecordYet;
 use crate::wait::Launch;
 use crate::workspace::hold_trees;
 use crate::{Cx, Error, Stop, kept_dir};
@@ -1223,7 +1224,16 @@ impl Cx<'_> {
                 "check.tree_kept"
             );
         }
-        self.record_of(check, tree, &waited, never_launched, Some(keying.key))
+        let this_run = NotOnRecordYet {
+            job: &waited.job,
+            files: &keying.key,
+        };
+        let key = Some(keying.key.clone());
+        let record = self.record_of(check, tree, &waited, never_launched, key)?;
+        Ok(CheckRecord {
+            what_failed: self.unsteady_noted(check, &record, this_run)?,
+            ..record
+        })
     }
 
     pub(crate) fn passed_under(&self, check: &RunCheck, key: &str) -> Result<Option<i64>, Error> {
