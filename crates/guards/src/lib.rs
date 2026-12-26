@@ -15,6 +15,7 @@ pub mod no_way_back;
 pub mod packs;
 mod patterns;
 pub mod persons_settings;
+pub mod private_words;
 pub mod pushed_commits;
 pub mod removal;
 pub mod sent_out;
@@ -44,6 +45,7 @@ pub fn all() -> Vec<Guard> {
         removal::guard(),
         switched_checkout::guard(),
         sent_secret::guard(),
+        private_words::guard(),
         generated::guard(),
         no_way_back::guard(),
         persons_settings::guard(),

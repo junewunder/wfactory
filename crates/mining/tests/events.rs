@@ -150,6 +150,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "github.not_recorded",
     "github.unanswered",
     "github.unreadable",
+    "github.visibility_not_kept",
     "goals.experiments_unread",
     "goals.list_unread",
     "guard.broke",

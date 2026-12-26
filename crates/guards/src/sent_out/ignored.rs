@@ -77,7 +77,7 @@ impl IgnoredByThen {
     }
 }
 
-fn text_it_writes(found: &RanIn) -> Option<String> {
+pub fn text_it_writes(found: &RanIn) -> Option<String> {
     let args = &found.ran.args;
     match found.ran.program.as_str() {
         "echo" => {

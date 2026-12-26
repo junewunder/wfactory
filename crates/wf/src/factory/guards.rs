@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::ValueEnum;
 use jiff::{SignedDuration, Timestamp};
+use lane::ListedWords;
 use serde::Serialize;
 use tracker::Acting;
 
@@ -111,6 +112,9 @@ impl Render for SetHere<'_> {
 #[derive(Serialize)]
 struct GuardsShown {
     guards: Vec<GuardShown>,
+    listed_words: usize,
+    #[serde(skip)]
+    lists: ListedWords,
     #[serde(skip)]
     in_no_app: Vec<String>,
     #[serde(skip)]
@@ -202,6 +206,34 @@ impl GuardShown {
     }
 }
 
+impl GuardsShown {
+    fn lists_in_words(&self) -> Option<String> {
+        let ListedWords {
+            lists,
+            lists_not_read,
+            lines_not_read,
+            ..
+        } = self.lists;
+        if lists == 0 && lists_not_read == 0 {
+            return None;
+        }
+        let mut said = format!(
+            "Words you listed to keep out of public places: {}.",
+            self.listed_words
+        );
+        if lists_not_read > 0 {
+            said.push_str(&format!(
+                " Lists that cannot be read: {lists_not_read}. Give git config {} the whole path of a file.",
+                lane::LIST_SETTING
+            ));
+        }
+        if lines_not_read > 0 {
+            said.push_str(&format!(" Patterns that cannot be read: {lines_not_read}."));
+        }
+        Some(said)
+    }
+}
+
 impl Render for GuardsShown {
     fn human(&self) -> String {
         if self.has_no_guard {
@@ -216,6 +248,7 @@ impl Render for GuardsShown {
                 self.in_no_app.join(" or ")
             ));
         }
+        parts.extend(self.lists_in_words());
         parts.join("\n\n")
     }
 }
@@ -374,7 +407,11 @@ impl Factory {
                 .filter(|guard| guard.name == ALLOWS_ITSELF)
                 .map(|guard| shown(guard, guard.answer, None)),
         );
+        let here = std::env::current_dir().context("cannot read the current directory")?;
+        let lists = lane::listed_words(&here);
         Ok(GuardsShown {
+            listed_words: lists.words.len(),
+            lists,
             has_no_guard: guards.is_empty(),
             in_no_app: App::value_variants()
                 .iter()

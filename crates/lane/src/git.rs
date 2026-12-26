@@ -23,7 +23,7 @@ pub struct Tool<'p> {
 }
 
 impl<'p> Tool<'p> {
-    fn git() -> Tool<'static> {
+    pub(crate) fn git() -> Tool<'static> {
         Tool {
             program: Path::new(GIT_PROGRAM),
             shown,

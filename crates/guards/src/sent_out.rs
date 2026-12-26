@@ -14,12 +14,17 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use wf::guard::Asked;
 use wf::report::shell::RanIn;
 use wf::report::shell::git::with_home;
 
 use self::before::CHANGES_WHAT_IS_SENT;
 use self::tree::Tree;
 use crate::git_words::subcommand;
+use crate::in_time::in_time;
+
+pub use self::github::{Repository, repository_of};
+pub use self::ignored::text_it_writes;
 
 const LETTERS_OF_A_COMMIT_SHOWN: usize = 10;
 const LARGEST_FILE_READ: u64 = 20_000_000;
@@ -36,6 +41,9 @@ pub enum Place {
         path: PathBuf,
         commit: Option<String>,
     },
+    GivenFile(PathBuf),
+    BranchName,
+    TagName,
     MessageOfACommit(Option<String>),
     Flag(String),
     Input,
@@ -52,7 +60,11 @@ impl fmt::Display for Place {
                 .to_owned()
         };
         match self {
-            Place::File { path, commit: None } => write!(f, "{}", path.display()),
+            Place::File { path, commit: None } | Place::GivenFile(path) => {
+                write!(f, "{}", path.display())
+            }
+            Place::BranchName => f.write_str("the branch name"),
+            Place::TagName => f.write_str("the tag name"),
             Place::File {
                 path,
                 commit: Some(commit),
@@ -100,13 +112,39 @@ pub fn may_send_out(program: &str, args: &[String]) -> bool {
     }
 }
 
-pub fn each_text_sent_out(call: &Call, take: &mut dyn FnMut(Text)) -> anyhow::Result<Vec<String>> {
-    let mut sending = Sending {
-        call,
-        take,
-        not_read: Vec::new(),
-        has_told_the_call: false,
+pub fn within_the_time<T: Send + 'static>(
+    asked: &Asked<'_>,
+    look: impl FnOnce(&mut Call) -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    let command = asked.command().unwrap_or_default().to_owned();
+    let with_scripts = asked.command_and_scripts().unwrap_or_default();
+    let its_scripts = with_scripts.strip_prefix(&command).unwrap_or_default();
+    let mut call = Call {
+        moment: Moment::BeforeItRuns,
+        its_scripts: its_scripts.trim_start_matches('\n').to_owned(),
+        command,
+        ran: asked.ran_in_folders(),
+        written: asked
+            .written_files()
+            .into_iter()
+            .map(Path::to_path_buf)
+            .collect(),
+        stops_by: None,
     };
+    match asked.time_left() {
+        Some(left) => in_time(left, move |stops_by| {
+            call.stops_by = Some(stops_by);
+            look(&mut call)
+        }),
+        None => look(&mut call),
+    }
+}
+
+pub fn each_text_sent_out<'c>(
+    call: &'c Call,
+    take: &mut dyn FnMut(&'c RanIn, Text),
+) -> anyhow::Result<Vec<String>> {
+    let mut not_read = Vec::new();
     let mut trees: BTreeMap<PathBuf, Tree> = BTreeMap::new();
     for (nth, found) in call.ran.iter().enumerate() {
         let sends = |found: &RanIn| may_send_out(&found.ran.program, &found.ran.args);
@@ -122,11 +160,17 @@ pub fn each_text_sent_out(call: &Call, take: &mut dyn FnMut(Text)) -> anyhow::Re
         let is_read_now = if found.ran.program == "gh" {
             call.moment != Moment::AfterItCommitted
         } else {
-            subcommand_now.is_some_and(|name| sending.reads_now(name))
+            subcommand_now.is_some_and(|name| call.moment.reads(name))
         };
         if !is_read_now {
             continue;
         }
+        let mut sending = Sending {
+            call,
+            take: &mut |text| take(found, text),
+            not_read: &mut not_read,
+            has_told_the_call: false,
+        };
         let Some(folder) = &found.folder else {
             sending.leaves_out("the folder it runs in is known only to the shell");
             continue;
@@ -137,13 +181,13 @@ pub fn each_text_sent_out(call: &Call, take: &mut dyn FnMut(Text)) -> anyhow::Re
             sending.git(found, folder, &mut trees)?;
         }
     }
-    Ok(sending.not_read)
+    Ok(not_read)
 }
 
 struct Sending<'a> {
     call: &'a Call,
     take: &'a mut dyn FnMut(Text),
-    not_read: Vec<String>,
+    not_read: &'a mut Vec<String>,
     has_told_the_call: bool,
 }
 
@@ -186,11 +230,7 @@ impl Sending<'_> {
         }
     }
 
-    fn tells_a_file(&mut self, file: &Path, called: PathBuf) {
-        let place = Place::File {
-            path: called,
-            commit: None,
-        };
+    fn tells_a_file(&mut self, file: &Path, place: Place) {
         if !file.is_file() {
             return;
         }
@@ -222,7 +262,7 @@ impl Sending<'_> {
         if is_written_first {
             self.tells_the_call();
         }
-        self.tells_a_file(&file, PathBuf::from(named));
+        self.tells_a_file(&file, Place::GivenFile(PathBuf::from(named)));
     }
 
     fn is_written(&self, file: &Path) -> bool {

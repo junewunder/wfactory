@@ -9,6 +9,7 @@ pub struct Flags {
 pub struct Read {
     pub texts: Vec<(&'static str, String)>,
     pub files: Vec<String>,
+    pub others: Vec<(&'static str, String)>,
     pub alone: Vec<String>,
     pub operands: Vec<String>,
 }
@@ -27,6 +28,8 @@ impl Flags {
             read.texts.push((flag, value));
         } else if self.file.contains(&flag) {
             read.files.push(value);
+        } else {
+            read.others.push((flag, value));
         }
     }
 
@@ -77,6 +80,13 @@ impl Flags {
 }
 
 impl Read {
+    pub fn other(&self, flags: &[&str]) -> Option<&str> {
+        let mut given = self.others.iter().rev();
+        given
+            .find(|(flag, _)| flags.contains(flag))
+            .map(|(_, value)| value.as_str())
+    }
+
     pub fn has(&self, flags: &[&str]) -> bool {
         self.alone.iter().any(|flag| flags.contains(&flag.as_str()))
     }

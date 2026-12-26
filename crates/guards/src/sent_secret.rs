@@ -6,8 +6,9 @@ use wf::guard::{
     Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
 };
 
-use crate::in_time::in_time;
-use crate::sent_out::{Call, Moment, Place, Text, each_text_sent_out, may_send_out};
+use crate::sent_out::{
+    Call, Moment, Place, Text, each_text_sent_out, may_send_out, within_the_time,
+};
 
 const NAMED_AT_MOST: usize = 5;
 const FILES_OF_SECRETS: [&str; 7] = [
@@ -96,34 +97,6 @@ fn looks_after<V: TestValues>(
     Ok(looked.unwrap_or_else(|error| Some(may_have_sent_unread(&[format!("{error:#}")]))))
 }
 
-fn within_the_time<T: Send + 'static>(
-    asked: &Asked<'_>,
-    look: impl FnOnce(&mut Call) -> anyhow::Result<T> + Send + 'static,
-) -> anyhow::Result<T> {
-    let command = asked.command().unwrap_or_default().to_owned();
-    let with_scripts = asked.command_and_scripts().unwrap_or_default();
-    let its_scripts = with_scripts.strip_prefix(&command).unwrap_or_default();
-    let mut call = Call {
-        moment: Moment::BeforeItRuns,
-        its_scripts: its_scripts.trim_start_matches('\n').to_owned(),
-        command,
-        ran: asked.ran_in_folders(),
-        written: asked
-            .written_files()
-            .into_iter()
-            .map(Path::to_path_buf)
-            .collect(),
-        stops_by: None,
-    };
-    match asked.time_left() {
-        Some(left) => in_time(left, move |stops_by| {
-            call.stops_by = Some(stops_by);
-            look(&mut call)
-        }),
-        None => look(&mut call),
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 struct Told {
     what: String,
@@ -166,7 +139,7 @@ fn looked_after(call: &mut Call, known: &[&str]) -> anyhow::Result<Option<WhatRa
 
 fn told_of(call: &Call, known: &[&str]) -> (Vec<Told>, anyhow::Result<Vec<String>>) {
     let mut told: Vec<Told> = Vec::new();
-    let not_read = each_text_sent_out(call, &mut |text| {
+    let not_read = each_text_sent_out(call, &mut |_, text| {
         for found in secrets_told(&text, known) {
             if !told.contains(&found) {
                 told.push(found);
@@ -178,11 +151,13 @@ fn told_of(call: &Call, known: &[&str]) -> (Vec<Told>, anyhow::Result<Vec<String
 
 fn secrets_told(text: &Text, known: &[&str]) -> Vec<Told> {
     let by_its_name = match &text.place {
-        Place::File { path, .. } if is_a_file_of_secrets(path) => Some(Told {
-            what: String::from("a file that by its name holds secrets"),
-            place: text.place.clone(),
-            line: None,
-        }),
+        Place::File { path, .. } | Place::GivenFile(path) if is_a_file_of_secrets(path) => {
+            Some(Told {
+                what: String::from("a file that by its name holds secrets"),
+                place: text.place.clone(),
+                line: None,
+            })
+        }
         _ => None,
     };
     let by_their_shape = sure_secrets_in(&text.text)

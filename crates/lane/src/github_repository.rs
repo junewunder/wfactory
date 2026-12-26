@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::DEFAULT_GIT_LIMIT;
 use crate::git::Git;
+use crate::kept_out::git_unlogged;
 use crate::references::is_repository_name;
 
 const PREFIXES: [&str; 3] = [
@@ -21,6 +22,33 @@ pub fn github_repository(checkout: &Path) -> Result<String, String> {
             checkout.display()
         )
     })
+}
+
+pub fn github_repositories(checkout: &Path, remote: Option<&str>) -> Vec<Option<String>> {
+    let answer = |args: &[&str]| {
+        let ran = git_unlogged(checkout, args).ok()?;
+        (ran.code == Some(0)).then_some(ran.stdout)
+    };
+    let remotes = match remote {
+        Some(remote) => remote.to_owned(),
+        None => answer(&["remote"]).unwrap_or_default(),
+    };
+    let mut found = Vec::new();
+    for remote in remotes.lines() {
+        for args in [
+            &["remote", "get-url", "--all", remote][..],
+            &["remote", "get-url", "--push", "--all", remote],
+        ] {
+            let addresses = answer(args).unwrap_or_else(|| remote.to_owned());
+            for address in addresses.lines() {
+                let repository = named_by(address).map(str::to_owned);
+                if !found.contains(&repository) {
+                    found.push(repository);
+                }
+            }
+        }
+    }
+    found
 }
 
 fn named_by(origin: &str) -> Option<&str> {

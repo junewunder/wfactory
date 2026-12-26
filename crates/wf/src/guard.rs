@@ -606,7 +606,10 @@ fn words_kept(event: &Event, state_dir: &Path) -> Option<String> {
     Asked::of(event, None)
         .and_then(|asked| asked.in_words())
         .filter(|_| lane::forgotten_on_request(state_dir, &event.session).is_none())
-        .map(|words| Secrets::default().hide(&words))
+        .map(|words| {
+            let listed = lane::listed_words_but_for_addresses(&event.folder).hidden();
+            Secrets::default().and(&listed).hide(&words)
+        })
 }
 
 fn in_short(words: &str) -> String {
@@ -897,16 +900,19 @@ impl Judged<'_> {
     }
 
     pub(crate) fn settled(&self, event: &Event, state_dir: &Path, now: Timestamp) -> Settled {
-        let refused_by = self
+        let refused_by: BTreeSet<String> = self
             .fired
             .iter()
             .filter(|fired| fired.found.answer == Answer::Refuse)
             .map(|fired| fired.guard.name.clone())
             .collect();
+        let words = (!refused_by.is_empty())
+            .then(|| words_kept(event, state_dir))
+            .flatten();
         let call = RefusedCall {
             event,
             refused_by,
-            words: words_kept(event, state_dir),
+            words,
         };
         refusals::settle(call, state_dir, now)
     }
@@ -1001,7 +1007,11 @@ impl Judged<'_> {
         state_dir: &Path,
     ) {
         let keeps_words = lane::forgotten_on_request(state_dir, &event.session).is_none();
-        let call = words_kept(event, state_dir);
+        let is_told_of = !self.fired.is_empty() || !self.watching.is_empty();
+        let call = is_told_of.then(|| words_kept(event, state_dir)).flatten();
+        let listed_words = is_told_of
+            .then(|| lane::listed_words(&event.folder).words.len())
+            .filter(|count| *count > 0);
         for Fired { guard, .. } in &self.fired {
             if settled.silent.contains(&guard.name) {
                 tracing::info!(
@@ -1037,6 +1047,7 @@ impl Judged<'_> {
                 attempt = event.step.map(|step| step.attempt),
                 effect = event.step.map(|step| step.effect),
                 call,
+                listed_words,
                 script = script_line.as_ref().filter(|_| keeps_words).map(ToString::to_string),
                 instead = keeps_words.then_some(found.advice.instead.as_str()),
                 watching = watched.map(|_| true),

@@ -128,6 +128,7 @@ impl Sending<'_> {
         for why in &tree.now.unread {
             self.leaves_out(why);
         }
+        self.tells_the_branch(tree);
         let amends = read.has(&["--amend"]);
         self.tells_the_message(at, &read, amends, tree)?;
         let amended = if amends { self.amends(tree)? } else { None };
@@ -267,7 +268,11 @@ impl Sending<'_> {
                 self.leaves_out("the time was up before every new file was read");
                 break;
             }
-            self.tells_a_file(&whole, file.clone());
+            let place = Place::File {
+                path: file.clone(),
+                commit: None,
+            };
+            self.tells_a_file(&whole, place);
         }
         let is_named = |file: &Path| covers.maybe(file);
         let takes = Takes {

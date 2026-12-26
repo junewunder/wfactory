@@ -15,9 +15,12 @@ use crate::clock::{monotonic, wall_micros};
 use crate::writer::{self, Message};
 use crate::{Error, schema};
 
+const QUOTE_A_CALL: [&str; 3] = ["args", "error", "why"];
+
 pub struct Layer {
     sender: Sender<Message>,
     next_seq: AtomicU64,
+    hides_in_calls: Option<fn(&str) -> String>,
 }
 
 #[must_use = "dropping the guard flushes the log and stops its writer"]
@@ -58,6 +61,7 @@ pub fn open(
         Layer {
             sender: sender.clone(),
             next_seq: AtomicU64::new(1),
+            hides_in_calls: None,
         },
         Guard {
             sender,
@@ -119,6 +123,13 @@ impl Visit for Fields<'_> {
 }
 
 impl Layer {
+    pub fn hiding_in_calls(self, hide: fn(&str) -> String) -> Layer {
+        Layer {
+            hides_in_calls: Some(hide),
+            ..self
+        }
+    }
+
     fn send(&self, message: Message) {
         let _ = self.sender.send(message);
     }
@@ -220,6 +231,13 @@ where
         let metadata = event.metadata();
         let mut fields = Map::new();
         event.record(&mut Fields(&mut fields));
+        if let Some(hide) = self.hides_in_calls {
+            for field in QUOTE_A_CALL {
+                if let Some(Value::String(text)) = fields.get_mut(field) {
+                    *text = hide(text);
+                }
+            }
+        }
         let name = match fields.shift_remove("message") {
             Some(Value::String(message)) => message,
             Some(other) => other.to_string(),

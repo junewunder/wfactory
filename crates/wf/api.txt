@@ -2499,6 +2499,7 @@ fn Gathered::relative_path(&self) -> std::path::PathBuf, in impl Gathered
 fn Gh::asking_about(&self, &str, impl IntoIterator<Item = impl std::fmt::Display>) -> Gh, in impl Gh
 fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>, in impl Gh
 fn Gh::impatient(&self) -> Gh, in impl Gh
+fn Gh::is_private(&self, &std::path::Path, &str, std::time::Duration) -> Option<bool>, in impl Gh
 fn Gh::on(impl lane::clock::Clock + Send + Sync + 'static) -> Gh, in impl Gh
 fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>, in impl Gh
 fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
@@ -2939,6 +2940,7 @@ fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path
 fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<first_look::ChangedBefore>>
 fn first_look::was_changed_when_the_session_began<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<bool>>
 fn first_look::work_tree_holding(&std::path::Path) -> Option<(first_look::WorkTree, std::path::PathBuf)>
+fn github_repository::github_repositories(&std::path::Path, Option<&str>) -> Vec<Option<String>>
 fn github_repository::github_repository(&std::path::Path) -> Result<String, String>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::changed_files(&self) -> Vec<guard::ChangedFile<'_>>, in impl<'a> guard::Asked<'a>
@@ -3214,6 +3216,7 @@ fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsR
 fn secrets::Secrets::and(self, &secrets::Secrets) -> secrets::Secrets, in impl secrets::Secrets
 fn secrets::Secrets::hide(&self, &str) -> String, in impl secrets::Secrets
 fn secrets::Secrets::hide_in(&self, &mut serde_json::Value), in impl secrets::Secrets
+fn secrets::Secrets::hide_listed(&self, &str) -> String, in impl secrets::Secrets
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
 fn shell_join(&[String]) -> String
 fn since_micros(jiff::Timestamp, Option<jiff::SignedDuration>) -> anyhow::Result<Option<i64>>
