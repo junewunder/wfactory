@@ -123,6 +123,7 @@ pub use crate::run_copy::{Holds, RunCopy};
 pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
 pub use crate::unit_name::UnitName;
+pub use crate::verified::{CheckRecord, VerifiedHere};
 pub use anyhow;
 pub use cache::{
     COPIED_KEY_FILE, Cache, Entry, Error as CacheError, Got, Hit, Input, InputKind, Key,

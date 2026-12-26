@@ -176,6 +176,7 @@ fn imports(factory: &Factory, dir: &Path, store: &mut store::Store) {
         scopes: None,
         owner_checks: Vec::new(),
         checks_by_eye: Vec::new(),
+        deciding_files: None,
         issue_queues: Vec::new(),
         owner_jobs: Vec::new(),
         default_worker: None,

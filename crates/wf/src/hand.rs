@@ -20,6 +20,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) scopes: Option<lane::Scopes>,
     pub(crate) owner_checks: Vec<lane::OwnerCheck>,
     pub(crate) checks_by_eye: Vec<lane::CheckByEye>,
+    pub(crate) deciding_files: Option<lane::DecidingFiles>,
     pub(crate) issue_queues: Vec<lane::IssueQueue>,
     pub(crate) owner_jobs: Vec<lane::Run>,
     pub(crate) default_worker: Option<DefaultWorker>,
@@ -210,6 +211,32 @@ impl Hand<'_> {
 }
 
 impl Hand<'_, ()> {
+    pub fn verified(&self) -> anyhow::Result<crate::VerifiedHere> {
+        anyhow::ensure!(
+            std::env::var_os(lane::WF_UNIT).is_none(),
+            crate::verified::OF_A_UNIT
+        );
+        let checkout = self.root()?.to_path_buf();
+        let mut store = crate::commands::open_store(self.state_dir, self.now())?;
+        if let Some(holder) = crate::jobs_heard::holder_running_this_command(&store)? {
+            let held = tracker::Tracker::new(&mut store).held_by(&holder)?;
+            anyhow::ensure!(held.is_empty(), crate::verified::OF_A_UNIT);
+        }
+        let scope = lane::OwnerScope::new(checkout.clone(), Vec::new(), None)
+            .with_checks(self.owner_checks.clone())
+            .with_deciding_files(self.deciding_files.clone())
+            .with_checks_by_eye(self.checks_by_eye.clone());
+        let verified = scope.verified(
+            &mut store,
+            &*jobs::job_runner()?,
+            self.now(),
+            &self.default_branch()?,
+            &lane::OwnerChecks::new(),
+            lane::VERIFIED_PARTS,
+        )?;
+        crate::VerifiedHere::of(verified, self.state_dir, &checkout)
+    }
+
     pub(crate) fn with_store<T>(
         self,
         run: impl FnOnce(&mut Hand<'_>) -> anyhow::Result<T>,
@@ -240,6 +267,7 @@ impl Hand<'_, ()> {
             scopes: self.scopes,
             owner_checks: self.owner_checks,
             checks_by_eye: self.checks_by_eye,
+            deciding_files: self.deciding_files,
             issue_queues: self.issue_queues,
             owner_jobs: self.owner_jobs,
             default_worker: self.default_worker,

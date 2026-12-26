@@ -46,6 +46,7 @@ impl Here {
             gh: &lane::Gh::on(crate::SystemClock),
             state_dir: self.0.path(),
             starting: &lane::Starting::of(lane::Repo::new(self.0.path())),
+            record: crate::CheckRecord::none(),
         };
         let answer = tool.call.call_on(&checkout, arguments)?;
         let [AnswerPart::Own(said)] = answer.parts() else {

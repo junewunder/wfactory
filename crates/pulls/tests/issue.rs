@@ -6,8 +6,8 @@ use issue_reading::{ASSOCIATION_QUERY, PARENT_FIELDS, RAW_FIELDS};
 use pulls::{IssueShown, Known, issue};
 use serde_json::{Value, json};
 use wf::{
-    ANSWER_LIMIT_BYTES, AnswerPart, Checkout, Gh, InParts, Starting, Timestamp, ToolAnswer, ToolFn,
-    WordsFrom,
+    ANSWER_LIMIT_BYTES, AnswerPart, CheckRecord, Checkout, Gh, InParts, Starting, Timestamp,
+    ToolAnswer, ToolFn, WordsFrom,
 };
 
 const HANDS: &str = "hands";
@@ -84,6 +84,7 @@ impl World {
             gh: &self.gh,
             state_dir: &state_dir,
             starting: &Starting::of(lane::Repo::new(self.root())),
+            record: CheckRecord::none(),
         })
     }
 

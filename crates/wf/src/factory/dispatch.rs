@@ -589,6 +589,7 @@ impl Factory {
             scopes: self.scoped.clone(),
             owner_checks: self.owner_checks.clone(),
             checks_by_eye: self.checks_by_eye.clone(),
+            deciding_files: self.deciding_files.clone(),
             starts: self.starts_by(),
             default_branch: self.default_branch(),
             memory_reserve: *self.memory_reserve,

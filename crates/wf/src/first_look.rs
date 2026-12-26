@@ -224,6 +224,7 @@ mod tests {
             scopes: None,
             owner_checks: Vec::new(),
             checks_by_eye: Vec::new(),
+            deciding_files: None,
             issue_queues: Vec::new(),
             default_branch: DefaultBranch::default(),
             starts: Default::default(),

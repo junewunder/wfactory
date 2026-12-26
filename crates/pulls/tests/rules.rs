@@ -5,7 +5,7 @@ use std::process::Command;
 
 use pulls::{Known, MergeMethod, Rules, Share, TitleForm, rules};
 use serde_json::{Value, json};
-use wf::{Checkout, Gh, InParts, Starting, Timestamp, ToolAnswer, ToolFn};
+use wf::{CheckRecord, Checkout, Gh, InParts, Starting, Timestamp, ToolAnswer, ToolFn};
 
 const REPOSITORY: &str = "RepositoryAsks";
 const FOLDERS: &str = "FoldersOfTheBase";
@@ -166,6 +166,7 @@ impl World {
             root: self.root(),
             gh: &self.gh,
             state_dir: &state_dir,
+            record: CheckRecord::none(),
             starting: &Starting::of(lane::Repo::new(self.root())),
         };
         rules(&checkout, base).map_err(|error| format!("{error:#}"))
@@ -829,6 +830,7 @@ fn the_tool_gives_the_same_answer_and_refuses_an_argument_it_does_not_know() {
         root: world.root(),
         gh: &world.gh,
         state_dir: &state_dir,
+        record: CheckRecord::none(),
         starting: &Starting::of(lane::Repo::new(world.root())),
     };
     let said = call(&checkout, &json!({"verb": "rules"})).unwrap();

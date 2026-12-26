@@ -266,6 +266,31 @@ impl<'g> Files<'g> {
     }
 }
 
+pub fn text_of(
+    gh: &Gh,
+    dir: &Path,
+    template: &Template,
+    repository: &str,
+) -> anyhow::Result<String> {
+    let files = Files {
+        gh,
+        dir,
+        repository: template.repository.clone(),
+        url: String::new(),
+        commit: template.commit.clone(),
+        of_the_owner: template.repository != repository,
+    };
+    files
+        .object(&template.path)
+        .and_then(|object| {
+            object
+                .filter(|object| !object.is_truncated)
+                .and_then(|object| object.text)
+                .context("GitHub gives no whole text for it")
+        })
+        .with_context(|| format!("the template {} was not read", template.path))
+}
+
 pub fn escaped(path: &str) -> String {
     path.bytes()
         .map(|byte| match byte {

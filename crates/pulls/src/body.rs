@@ -1,0 +1,330 @@
+use std::fmt::Write as _;
+use std::ops::Range;
+
+use anyhow::bail;
+use sha2::{Digest, Sha256};
+
+use crate::headings::{Heading, headings, is_named, without_comments};
+
+pub const CHECKED_STARTS: &str = "<!-- wf:checked -->";
+pub const CHECKED_ENDS: &str = "<!-- /wf:checked -->";
+const STARTS_END: &str = " -->";
+const TEXT: Marks = Marks {
+    starts: "<!-- wf:text ",
+    ends: "<!-- /wf:text -->",
+};
+const CLOSING: Marks = Marks {
+    starts: "<!-- wf:closes ",
+    ends: "<!-- /wf:closes -->",
+};
+const MARKS: [&str; 2] = ["<!-- wf:", "<!-- /wf:"];
+const LETTERS_OF_A_DIGEST: usize = 12;
+
+struct Marks {
+    starts: &'static str,
+    ends: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub line: String,
+    pub heading: String,
+    pub own: String,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Merged {
+    pub body: String,
+    pub left_as_they_were: Vec<String>,
+}
+
+struct TextOfWf {
+    whole: Range<usize>,
+    inner: Range<usize>,
+    is_as_written: bool,
+}
+
+pub fn holds_a_mark(text: &str) -> bool {
+    MARKS.iter().any(|mark| text.contains(mark))
+}
+
+fn digest(text: &str) -> String {
+    let hash = Sha256::digest(text.trim().as_bytes());
+    let mut digest = hash.iter().fold(String::new(), |mut digest, byte| {
+        let _ = write!(digest, "{byte:02x}");
+        digest
+    });
+    digest.truncate(LETTERS_OF_A_DIGEST);
+    digest
+}
+
+impl Marks {
+    fn around(&self, text: &str) -> String {
+        let text = text.trim();
+        format!(
+            "{}{}{STARTS_END}\n\n{text}\n\n{}",
+            self.starts,
+            digest(text),
+            self.ends
+        )
+    }
+
+    fn found_in(&self, body: &str) -> Vec<TextOfWf> {
+        let mut found = Vec::new();
+        let mut read = 0;
+        while let Some(start) = body[read..].find(self.starts).map(|at| read + at) {
+            let named = start + self.starts.len();
+            read = named;
+            let Some(length) = body[named..].find(STARTS_END) else {
+                break;
+            };
+            let inner = named + length + STARTS_END.len();
+            let Some(ends) = body[inner..].find(self.ends).map(|at| inner + at) else {
+                break;
+            };
+            if body[inner..ends].contains(self.starts) {
+                continue;
+            }
+            read = ends + self.ends.len();
+            found.push(TextOfWf {
+                whole: start..read,
+                is_as_written: body[named..named + length] == digest(&body[inner..ends]),
+                inner: inner..ends,
+            });
+        }
+        found
+    }
+}
+
+fn checked_part(body: &str) -> anyhow::Result<Option<Range<usize>>> {
+    let count = |mark: &str| body.matches(mark).count();
+    match (count(CHECKED_STARTS), count(CHECKED_ENDS)) {
+        (0, 0) => return Ok(None),
+        (1, 1) => {}
+        _ => bail!(
+            "the description has {CHECKED_STARTS} or {CHECKED_ENDS} without the other, or more than once, so where wf's part ends cannot be told: take these markers and what stands between them out of it, then call open again"
+        ),
+    }
+    let ends = body.find(CHECKED_ENDS).map(|at| at + CHECKED_ENDS.len());
+    match (body.find(CHECKED_STARTS), ends) {
+        (Some(start), Some(end)) if start < end => Ok(Some(start..end)),
+        _ => bail!(
+            "the description has {CHECKED_ENDS} before {CHECKED_STARTS}: take both markers out of it, then call open again"
+        ),
+    }
+}
+
+pub fn outside_the_checked_part(body: &str) -> String {
+    match checked_part(body) {
+        Ok(Some(part)) => format!("{}\n\n{}", &body[..part.start], &body[part.end..]),
+        Ok(None) | Err(_) => body.to_owned(),
+    }
+}
+
+fn put(body: &mut String, at: usize, block: &str) {
+    let (before, after) = (body[..at].trim_end(), body[at..].trim_start());
+    let joined: Vec<&str> = [before, block, after]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
+    *body = joined.join("\n\n");
+}
+
+fn headings_of_the_page(
+    body: &str,
+    texts: &[TextOfWf],
+    checked: Option<&Range<usize>>,
+) -> Vec<Heading> {
+    let of_wf = |at: usize| {
+        texts.iter().any(|text| text.whole.contains(&at))
+            || checked.is_some_and(|part| part.contains(&at))
+    };
+    let mut found = headings(body);
+    found.retain(|heading| !of_wf(heading.at.start));
+    found
+}
+
+fn says_only(text: &str, own: &str) -> bool {
+    let text = without_comments(text);
+    let text = text.trim();
+    text.is_empty() || text == own.trim()
+}
+
+impl Merged {
+    fn set(&mut self, part: &Part, earlier: usize) -> anyhow::Result<()> {
+        let body = &mut self.body;
+        let texts = TEXT.found_in(body);
+        let checked = checked_part(body)?;
+        let page = headings_of_the_page(body, &texts, checked.as_ref());
+        let found = page
+            .iter()
+            .enumerate()
+            .filter(|(_, heading)| is_named(&heading.says, &part.heading))
+            .nth(earlier);
+        let Some((at, heading)) = found else {
+            let block = match &part.text {
+                Some(text) => format!("{}\n\n{}", part.line, TEXT.around(text)),
+                None => part.line.clone(),
+            };
+            let end = checked.map_or(body.len(), |part| part.start);
+            put(body, end, &block);
+            return Ok(());
+        };
+        let Some(text) = &part.text else {
+            return Ok(());
+        };
+        let starts = heading.at.end;
+        let next = page.get(at + 1).map(|next| next.at.start);
+        let of_wf = checked
+            .map(|part| part.start)
+            .filter(|start| *start >= starts);
+        let ends = next.into_iter().chain(of_wf).min().unwrap_or(body.len());
+        let written = texts
+            .iter()
+            .find(|text| (starts..ends).contains(&text.whole.start));
+        match written {
+            Some(written) if written.is_as_written => {
+                body.replace_range(written.whole.clone(), &TEXT.around(text));
+            }
+            Some(written) => {
+                if body[written.inner.clone()].trim() != text.trim() {
+                    self.left_as_they_were.push(part.heading.clone());
+                }
+            }
+            None if says_only(&body[starts..ends], &part.own) => {
+                body.replace_range(starts..ends, "\n\n");
+                put(body, starts, &TEXT.around(text));
+            }
+            None => {
+                if body[starts..ends].trim() != text.trim() {
+                    self.left_as_they_were.push(part.heading.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn close_with(
+        &mut self,
+        line: &str,
+        is_closed_in: impl Fn(&str) -> bool,
+    ) -> anyhow::Result<()> {
+        let mut at = None;
+        for written in CLOSING.found_in(&self.body).into_iter().rev() {
+            if written.is_as_written {
+                let start = written.whole.start;
+                self.body.replace_range(written.whole, "");
+                at = Some(self.body[..start].trim_end().len());
+                put(&mut self.body, start, "");
+            }
+        }
+        if is_closed_in(&self.body) {
+            return Ok(());
+        }
+        let end = checked_part(&self.body)?.map_or(self.body.len(), |part| part.start);
+        put(&mut self.body, at.unwrap_or(end), &CLOSING.around(line));
+        Ok(())
+    }
+}
+
+pub fn merged(existing: &str, parts: &[Part], checked: &str) -> anyhow::Result<Merged> {
+    let mut merged = Merged {
+        body: existing.replace("\r\n", "\n").trim().to_owned(),
+        left_as_they_were: Vec::new(),
+    };
+    checked_part(&merged.body)?;
+    for (at, part) in parts.iter().enumerate() {
+        let earlier = parts[..at]
+            .iter()
+            .filter(|earlier| is_named(&earlier.heading, &part.heading))
+            .count();
+        merged.set(part, earlier)?;
+    }
+    let checked = checked.replace("<!--", "<! --");
+    let block = format!("{CHECKED_STARTS}\n\n{}\n\n{CHECKED_ENDS}", checked.trim());
+    match checked_part(&merged.body)? {
+        Some(part) => merged.body.replace_range(part, &block),
+        None => {
+            let end = merged.body.len();
+            put(&mut merged.body, end, &block);
+        }
+    }
+    Ok(merged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CHECKED_ENDS, CHECKED_STARTS, Part, merged};
+
+    fn part(heading: &str, text: &str) -> Part {
+        Part {
+            line: format!("## {heading}"),
+            heading: heading.to_owned(),
+            own: String::from("- [ ] tests"),
+            text: Some(text.to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_text_wf_wrote_is_renewed_and_one_a_person_touched_is_left() {
+        let first = merged("", &[part("What", "Old"), part("Why", "Since")], "red")
+            .unwrap_or_else(|_| unreachable!());
+        let touched = first
+            .body
+            .replace("Since", "Since\n\nA person's word")
+            .replace("## Why", "Said between\n\n## Why")
+            .replace('\n', "\r\n");
+        let again = merged(
+            &touched,
+            &[part("What", "## New\n\nNew"), part("Why", "Now")],
+            "green",
+        )
+        .unwrap_or_else(|_| unreachable!());
+        assert_eq!(again.left_as_they_were, ["Why"]);
+        for kept in ["A person's word", "Said between", "## New\n\nNew", "green"] {
+            assert!(again.body.contains(kept), "{kept}: {}", again.body);
+        }
+        for gone in ["Old", "red", "Now", "\r"] {
+            assert!(!again.body.contains(gone), "{gone}: {}", again.body);
+        }
+        let third = merged(&again.body, &[part("What", "Last")], "green")
+            .unwrap_or_else(|_| unreachable!());
+        assert!(!third.body.contains("New"), "{}", third.body);
+        assert_eq!(third.body.matches("## What").count(), 1);
+    }
+
+    #[test]
+    fn an_unfilled_template_is_filled_and_a_filled_one_is_left() {
+        let body = "## What\n\n<!-- say it -->\n\n## Why\n- [ ] tests\n\n## How\n\nBy hand";
+        let parts = [part("What", "It"), part("Why", "So"), part("How", "No")];
+        let filled = merged(body, &parts, "green").unwrap_or_else(|_| unreachable!());
+        assert_eq!(filled.left_as_they_were, ["How"]);
+        let order: Vec<Option<usize>> = [
+            "## What",
+            "It",
+            "## Why",
+            "So",
+            "## How",
+            "By hand",
+            CHECKED_STARTS,
+            "green",
+            CHECKED_ENDS,
+        ]
+        .iter()
+        .map(|said| filled.body.find(said))
+        .collect();
+        assert!(
+            order.is_sorted() && order.iter().all(Option::is_some),
+            "{}",
+            filled.body
+        );
+        assert!(!filled.body.contains("say it") && !filled.body.contains("- [ ]"));
+    }
+
+    #[test]
+    fn a_description_with_half_of_the_markers_is_refused() {
+        let refused = merged(&format!("a\n{CHECKED_STARTS}\nb"), &[], "green");
+        assert!(refused.is_err_and(|why| why.to_string().contains("markers")));
+    }
+}

@@ -68,6 +68,35 @@ pub struct LanesPlan {
     pub settings: Settings,
 }
 
+impl Taking {
+    pub(crate) fn hold(
+        &self,
+        store: &mut Store,
+        state_dir: &Path,
+        now: Timestamp,
+    ) -> Result<Option<Claim>, String> {
+        let Some(holder) = &self.holder else {
+            return Ok(None);
+        };
+        lane::expire_claims_of_gone_holders(store, state_dir, self.max_attempts, now)
+            .map_err(|error| error.to_string())?;
+        let held = Tracker::new(store)
+            .held_by(holder)
+            .map_err(|error| error.to_string())?;
+        let Some(claim) = held.into_iter().next() else {
+            return Ok(None);
+        };
+        match Tracker::new(store).renew(claim.unit.id, claim.attempt, self.lease, now) {
+            Ok(unit) => Ok(Some(Claim {
+                attempt: claim.attempt,
+                unit,
+            })),
+            Err(tracker::Error::Stale { .. }) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
 impl LanesPlan {
     fn pause(
         &self,
@@ -316,29 +345,13 @@ impl Server<'_> {
     }
 
     pub(crate) fn hold(&mut self) -> Result<Option<Claim>, String> {
-        let Some(taking) = self.taking() else {
-            return Ok(None);
-        };
-        let Some(holder) = taking.holder.clone() else {
-            return Ok(None);
-        };
-        let (lease, max_attempts) = (taking.lease, taking.max_attempts);
         let now = self.clock.now();
-        lane::expire_claims_of_gone_holders(&mut self.store, &self.state_dir, max_attempts, now)
-            .map_err(|error| error.to_string())?;
-        let held = Tracker::new(&mut self.store)
-            .held_by(&holder)
-            .map_err(|error| error.to_string())?;
-        let Some(claim) = held.into_iter().next() else {
-            return Ok(None);
-        };
-        match Tracker::new(&mut self.store).renew(claim.unit.id, claim.attempt, lease, now) {
-            Ok(unit) => Ok(Some(Claim {
-                attempt: claim.attempt,
-                unit,
-            })),
-            Err(tracker::Error::Stale { .. }) => Ok(None),
-            Err(error) => Err(error.to_string()),
+        match &self.session {
+            Served::Owner(owner) => match &owner.taking {
+                Some(taking) => taking.hold(&mut self.store, &self.state_dir, now),
+                None => Ok(None),
+            },
+            Served::Lane(_) => Ok(None),
         }
     }
 

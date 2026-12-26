@@ -22,6 +22,9 @@ const REQUIRED_CHECKS: &str = "query=query RequiredChecks($owner:String!,$name:S
     repository(owner:$owner,name:$name){pullRequest(number:$number){baseRef{refUpdateRule{requiredStatusCheckContexts} \
     rules(first:100,after:$rules){totalCount pageInfo{hasNextPage endCursor} nodes{parameters{__typename ...on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}}}}";
 
+const DESCRIBED: &str = "query=query PullRequestDescribed($owner:String!,$name:String!,$number:Int!){\
+    repository(owner:$owner,name:$name){pullRequest(number:$number){number url title body isDraft baseRefName}}}";
+
 #[derive(Deserialize)]
 struct Answered<T> {
     data: T,
@@ -473,6 +476,23 @@ pub fn asked_of<T: DeserializeOwned>(
         )
     })?;
     Ok(answered.data)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Described {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub body: String,
+    pub is_draft: bool,
+    pub base_ref_name: String,
+}
+
+pub fn described(gh: &Gh, root: &Path, number: u64) -> anyhow::Result<Described> {
+    let of = format!("number={number}");
+    let answer: About<Described> = asked(gh, root, DESCRIBED, &["-F", &of], &[])?;
+    Ok(answer.repository.pull_request)
 }
 
 pub fn read(gh: &Gh, root: &Path, number: u64) -> anyhow::Result<Read> {

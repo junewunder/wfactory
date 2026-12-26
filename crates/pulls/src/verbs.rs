@@ -1,4 +1,5 @@
 pub mod issue;
+pub mod open;
 pub mod rules;
 pub mod show;
 pub mod start;
@@ -13,6 +14,7 @@ pub const VERBS: &[Entry] = &[
     Entry::of::<rules::OfRepository>(),
     Entry::of::<issue::BehindIssue>(),
     Entry::of::<start::Start>(),
+    Entry::of::<open::Open>(),
     Entry::of::<wait::UntilItNeedsYou>(),
 ];
 
@@ -20,5 +22,13 @@ pub fn issue_property() -> Value {
     json!({
         "type": ["integer", "string"],
         "description": "The issue's number. The verb issue also takes a link to it",
+    })
+}
+
+pub fn title_property() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "description": format!("{}. For start: {}", open::TITLE, start::TITLE),
     })
 }

@@ -8,7 +8,7 @@ use jiff::SignedDuration;
 use lane::{Clock, IssueQueue, PrepareTree, Repo, VirtualClock, YOUNG_CLAIM};
 use serde_json::{Value, json};
 use test_github::{FakeGh, Place};
-use wf::{AnswerPart, Checkout, Gh, InParts, Starting, ToolFn, WordsFrom};
+use wf::{AnswerPart, CheckRecord, Checkout, Gh, InParts, Starting, ToolFn, WordsFrom};
 
 const READY: &str = "ready";
 const TITLE: &str = "Mend the lamp";
@@ -141,6 +141,7 @@ impl World {
                 gh,
                 state_dir: &clone.state_dir,
                 starting: &clone.starting,
+                record: CheckRecord::none(),
             },
             &asked,
         )?;

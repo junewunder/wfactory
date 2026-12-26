@@ -1,3 +1,6 @@
+use std::fmt;
+use std::path::Path;
+
 use lane::{Places, VERIFIED_PARTS, VERIFIED_TOOL, Verified};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,6 +23,56 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     },
     call: |server, arguments| server.verified(arguments),
 };
+
+pub(crate) const OF_A_UNIT: &str = "this session works a unit, whose pull request wf opens and describes itself: submit done when the work is done";
+const NO_RECORD: &str = "no record of checks is at hand here";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedHere {
+    pub headline: String,
+    pub tree: String,
+    pub for_a_pull_request: String,
+}
+
+impl VerifiedHere {
+    pub(crate) fn of(
+        verified: Verified,
+        state_dir: &Path,
+        checkout: &Path,
+    ) -> anyhow::Result<VerifiedHere> {
+        let places = Places::of(state_dir, Some(checkout))?;
+        Ok(VerifiedHere {
+            for_a_pull_request: verified.for_a_pull_request(&places),
+            headline: verified.headline,
+            tree: verified.tree,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct CheckRecord<'a>(&'a dyn Fn() -> Result<VerifiedHere, String>);
+
+impl fmt::Debug for CheckRecord<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CheckRecord")
+    }
+}
+
+impl<'a> CheckRecord<'a> {
+    pub fn answered_by(asks: &'a dyn Fn() -> Result<VerifiedHere, String>) -> CheckRecord<'a> {
+        CheckRecord(asks)
+    }
+
+    pub fn verified(self) -> Result<VerifiedHere, String> {
+        (self.0)()
+    }
+}
+
+impl CheckRecord<'static> {
+    pub fn none() -> CheckRecord<'static> {
+        CheckRecord(&|| Err(NO_RECORD.to_owned()))
+    }
+}
 
 impl Render for Verified {
     fn human(&self) -> String {

@@ -659,6 +659,7 @@ impl Factory {
         let (owner_checks, owner_jobs) = (self.owner_checks.clone(), self.owner_jobs.clone());
         let default_worker = self.default_worker();
         let checks_by_eye = self.checks_by_eye.clone();
+        let deciding_files = self.deciding_files.clone();
         let stack_gates = self.stack_gates();
         let default_branch = self.default_branch();
         let starts = self.starts_by();
@@ -673,6 +674,7 @@ impl Factory {
             scopes: scopes.clone(),
             owner_checks: owner_checks.clone(),
             checks_by_eye: checks_by_eye.clone(),
+            deciding_files: deciding_files.clone(),
             default_branch: default_branch.clone(),
             starts,
             memory_reserve,

@@ -14,9 +14,11 @@ issue-reading.workspace = true
 lane.workspace = true
 machines.workspace = true
 pulldown-cmark.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+sha2.workspace = true
 wf.workspace = true
 
 [dev-dependencies]

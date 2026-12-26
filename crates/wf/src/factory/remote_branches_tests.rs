@@ -162,6 +162,7 @@ fn lanes_delete_landed_branches_only_in_a_factory_that_asks_for_it() {
         scopes: None,
         owner_checks: Vec::new(),
         checks_by_eye: Vec::new(),
+        deciding_files: None,
         issue_queues: Vec::new(),
         starts: Default::default(),
         default_branch: asks.default_branch(),
