@@ -16,6 +16,7 @@ guides.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
+os.workspace = true
 rustix = { workspace = true, features = ["pty"] }
 same-features.workspace = true
 serde_json.workspace = true

@@ -4,9 +4,11 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Barrier, Mutex};
+use std::time::Duration;
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use wait_timeout::ChildExt;
 
 use super::super::pinned::Pinned;
 use super::{Client, Written, a_path_with_only, request};
@@ -92,12 +94,15 @@ fn checksum(bytes: &[u8]) -> String {
 }
 
 fn packed(program: &str) -> Vec<u8> {
+    packed_as(program, &format!("wf-1.2.3-{}", this_system()))
+}
+
+fn packed_as(program: &str, folder: &str) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
-    let folder = format!("wf-1.2.3-{}", this_system());
-    std::fs::create_dir(dir.path().join(&folder)).unwrap();
-    os::write_program(dir.path().join(&folder).join("wf"), program).unwrap();
+    std::fs::create_dir(dir.path().join(folder)).unwrap();
+    os::write_program(dir.path().join(folder).join("wf"), program).unwrap();
     let made = Command::new("tar")
-        .args(["-czf", "-", &folder])
+        .args(["-czf", "-", folder])
         .current_dir(dir.path())
         .output()
         .unwrap();
@@ -155,6 +160,8 @@ impl Cloned {
             .args(args)
             .current_dir(self.dir.path())
             .env("XDG_CACHE_HOME", self.cache())
+            .env_remove("WF_RELEASES")
+            .env("no_proxy", "127.0.0.1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -226,6 +233,155 @@ fn get_fetches_and_starts_nothing() {
         );
     }
     assert_eq!(cloned.page.asked().len(), 1);
+}
+
+#[test]
+fn get_checks_a_copy_even_with_a_warm_cache_and_names_the_archive_to_bring() {
+    let archive = packed(SAYS_WHAT_IT_GOT);
+    let allowed = checksum(&archive);
+    let cloned = Cloned::of(&allowed, Vec::new(), Sends::Whole);
+    let expected = format!("wf-1.2.3-{}.tar.gz", this_system());
+    let copy = "a copy.tar.gz";
+    let install = |bytes: &[u8]| {
+        std::fs::write(cloned.dir.path().join(copy), bytes).unwrap();
+        cloned
+            .command("sh", &["get", copy])
+            .env("WF_RELEASES", "unused")
+            .output()
+            .unwrap()
+    };
+    let refuses = |other: &str| {
+        let bytes = packed_as(SAYS_WHAT_IT_GOT, other);
+        let ran = install(&bytes);
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        for part in [&expected, &allowed, &checksum(&bytes)] {
+            assert!(stderr(&ran).contains(part), "{part}: {ran:?}");
+        }
+    };
+    refuses(&format!("wf-1.2.4-{}", this_system()));
+    assert!(cloned.cached().is_empty());
+    let ran = install(&archive);
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(stdout(&ran).starts_with("wf 1.2.3 is at "), "{ran:?}");
+    refuses("wf-1.2.3-another-system");
+    assert_eq!(
+        stdout(&cloned.runs(&["status"])),
+        "the pinned wf got status\n"
+    );
+    assert!(cloned.page.asked().is_empty());
+}
+
+#[test]
+fn a_file_mirror_needs_only_the_archive_and_no_downloader() {
+    for versioned in [true, false] {
+        let archive = packed(SAYS_WHAT_IT_GOT);
+        let cloned = Cloned::of(&checksum(&archive), Vec::new(), Sends::Whole);
+        let mirror = cloned.dir.path().join("a mirror");
+        let folder = if versioned {
+            mirror.join("v1.2.3")
+        } else {
+            mirror.clone()
+        };
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(format!("wf-1.2.3-{}.tar.gz", this_system()));
+        let sum = if cfg!(target_os = "macos") {
+            "shasum"
+        } else {
+            "sha256sum"
+        };
+        let only = a_path_with_only(cloned.dir.path(), &[&NEEDS[..], &["cat", sum]].concat());
+        let address = if versioned {
+            format!("file://{}/", mirror.display()).replace(' ', "%20")
+        } else {
+            format!("file:{}", mirror.display())
+        };
+        let mut command = cloned.command("sh", &["status"]);
+        command.env("WF_RELEASES", address).env("PATH", only);
+        std::fs::write(&file, b"changed").unwrap();
+        let refused = command.output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(
+            stderr(&refused).contains(&checksum(b"changed")),
+            "{refused:?}"
+        );
+        assert!(cloned.cached().is_empty());
+        std::fs::write(&file, archive).unwrap();
+        let ran = command.output().unwrap();
+        assert_eq!(stdout(&ran), "the pinned wf got status\n", "{ran:?}");
+        assert!(cloned.page.asked().is_empty());
+    }
+}
+
+#[test]
+fn only_https_and_file_mirrors_are_accepted_and_curl_gets_the_proxy_settings() {
+    let cloned = Cloned::new();
+    let bin = cloned.dir.path().join("bin");
+    os::write_program(
+        bin.join("curl"),
+        r#"#!/bin/sh
+for last do :; done
+printf '%s\n' "$last" "$HTTPS_PROXY" "$no_proxy" >> calls
+exit 1
+"#,
+    )
+    .unwrap();
+    let get = |mirror: &str| {
+        cloned
+            .command("sh", &["get"])
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("HTTPS_PROXY", "http://proxy.example")
+            .env("WF_RELEASES", mirror)
+            .output()
+            .unwrap()
+    };
+    for mirror in ["http://mirror.example", "file://mirror.example/download"] {
+        let refused = get(mirror);
+        assert!(!refused.status.success());
+        assert!(stderr(&refused).contains("WF_RELEASES"), "{refused:?}");
+    }
+    let ran = get("https://mirror.example/download/");
+    assert!(!ran.status.success());
+    assert_eq!(
+        std::fs::read_to_string(cloned.dir.path().join("calls")).unwrap(),
+        format!(
+            "https://mirror.example/download{}\nhttp://proxy.example\n127.0.0.1\n",
+            cloned.archive_path
+        )
+    );
+    assert!(cloned.page.asked().is_empty());
+}
+
+#[test]
+fn a_mirror_that_never_answers_gives_way_to_all_three_remedies_within_twenty_seconds() {
+    let cloned = Cloned::new();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut child = cloned
+        .command("sh", &["get"])
+        .env(
+            "WF_RELEASES",
+            format!("https://{}", silent.local_addr().unwrap()),
+        )
+        .spawn()
+        .unwrap();
+    let ended = child.wait_timeout(Duration::from_secs(20)).unwrap();
+    silent.set_nonblocking(true).unwrap();
+    assert!(
+        silent.accept().is_ok(),
+        "the fetch must reach the silent mirror"
+    );
+    drop(silent);
+    let ran = child.wait_with_output().unwrap();
+    assert!(ended.is_some(), "bound the wait for the mirror to answer");
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    let expected = format!("sh wf.sh get wf-1.2.3-{}.tar.gz", this_system());
+    for part in ["GitHub", "HTTPS_PROXY", "WF_RELEASES", &expected] {
+        assert!(stderr(&ran).contains(part), "{part}: {ran:?}");
+    }
+    assert!(cloned.cached().is_empty());
+    assert!(cloned.page.asked().is_empty());
 }
 
 #[test]
@@ -422,14 +578,14 @@ fn wget_and_shasum_do_where_there_is_no_curl_and_no_sha256sum() {
         os::write_program(
             only.join(name),
             format!(
-                "#!/bin/sh\n[ \"$1 $2\" = '{takes}' ] || exit 9\nshift 2\nexec '{}' {with}\n",
+                "#!/bin/sh\nfor arg in {takes}; do [ \"$1\" = \"$arg\" ] || exit 9; shift; done\nexec '{}' {with}\n",
                 real.display()
             ),
         )
         .unwrap();
     };
     says("install curl or wget");
-    stands_in("wget", "-q -O", "curl", "-fsS -o \"$@\"");
+    stands_in("wget", "-q -T 5 -t 1 -O", "curl", "-fsS -o \"$@\"");
     says("install sha256sum or shasum");
     assert_eq!(cloned.page.asked(), Vec::<String>::new());
     let real = if cfg!(target_os = "macos") {
