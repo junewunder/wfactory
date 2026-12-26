@@ -4,8 +4,9 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::check_reports::{Report, ReportsAt};
 use crate::latest_checks::latest_of;
-use crate::pull_request::{CheckState, Standing, job_of_link};
+use crate::pull_request::{CheckState, Standing, job_of_link, may_be_read_later};
 use crate::references::is_repository_name;
 use crate::threads_shown::threads;
 use crate::words::{GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, WordsFrom, github_read};
@@ -247,7 +248,7 @@ fn read_as<T: DeserializeOwned>(gh: &Gh, asked: &str, answer: &str) -> Result<T,
     serde_json::from_str(answer).map_err(|error| not_as_asked(gh, asked, answer, &error))
 }
 
-fn not_as_asked(gh: &Gh, asked: &str, answer: &str, error: &serde_json::Error) -> Error {
+pub(crate) fn not_as_asked(gh: &Gh, asked: &str, answer: &str, error: &serde_json::Error) -> Error {
     Error::GhAnswer {
         asked: asked.to_owned(),
         answer: gh.answer_in_an_error(answer),
@@ -499,15 +500,32 @@ fn diff_of_one(
 
 fn failed_checks(gh: &Gh, dir: &Path, number: u64) -> Result<ToolAnswer, Error> {
     let seen = PullRequestSeen::on(gh, dir, number, FOR_CHECKS)?;
-    if !seen.may_be_shown(gh, dir)? {
-        return Ok(seen.left_out("the names of its checks"));
-    }
+    let may_be_shown = seen.may_be_shown(gh, dir)?;
     let latest = latest_of(&seen.status_check_rollup);
-    let failed: Vec<String> = latest
+    let failed: Vec<&CheckState> = latest
         .iter()
+        .copied()
         .filter(|check| check.standing() == Standing::Failed)
-        .map(|check| failed_line(check))
         .collect();
+    let reported = reported_by(gh, dir, &seen, &failed)?;
+    let source = format!("what failed checks of pull request {number} reported");
+    if !may_be_shown {
+        let answer = seen.left_out("the names of its checks");
+        let (quoted, others): (Vec<_>, Vec<_>) = reported
+            .into_iter()
+            .partition(|(_, report)| matches!(report, Report::Quoted(_)));
+        let answer = match others.len() {
+            0 => answer,
+            others => answer.own(format!(
+                "\n{} outside GitHub Actions reported nothing the factory reads.",
+                count_of(others, "failed check")
+            )),
+        };
+        return Ok(match quoted.is_empty() {
+            true => answer,
+            false => answer.outside(source, reports_in_words(quoted)),
+        });
+    }
     let without_a_result = latest
         .iter()
         .filter(|check| {
@@ -527,13 +545,52 @@ fn failed_checks(gh: &Gh, dir: &Path, number: u64) -> Result<ToolAnswer, Error> 
     if failed.is_empty() {
         return Ok(ToolAnswer::from(said));
     }
-    Ok(ToolAnswer::from(format!(
+    let lines: Vec<String> = failed.iter().map(|check| failed_line(check)).collect();
+    let answer = ToolAnswer::from(format!(
         "{said} For the failed log of a job, ask with kind job and its number."
     ))
     .outside(
         format!("the failed checks of pull request {number}"),
-        failed.join("\n"),
-    ))
+        lines.join("\n"),
+    );
+    Ok(match reported.is_empty() {
+        true => answer,
+        false => answer.outside(source, reports_in_words(reported)),
+    })
+}
+
+fn reported_by(
+    gh: &Gh,
+    dir: &Path,
+    seen: &PullRequestSeen,
+    failed: &[&CheckState],
+) -> Result<Vec<(String, Report)>, Error> {
+    let gh = gh.asking_about("pr", [seen.number]);
+    let mut reports = ReportsAt::commit(&gh, dir, &seen.head_ref_oid);
+    let mut reported = Vec::new();
+    for check in failed {
+        let link = check.link();
+        if link.as_deref().and_then(job_of_link).is_some() {
+            continue;
+        }
+        let name = check.named();
+        let report = match reports.of(&name, link.as_deref()) {
+            Err(error) if !may_be_read_later(&error) => {
+                Report::NotQuoted(format!("what it reported could not be read: {error}"))
+            }
+            read => read?,
+        };
+        reported.push((on_one_line(&name), report));
+    }
+    Ok(reported)
+}
+
+fn reports_in_words(reported: Vec<(String, Report)>) -> String {
+    let blocks: Vec<String> = reported
+        .into_iter()
+        .map(|(name, report)| format!("### {name}\n\n{}", report.into_words()))
+        .collect();
+    blocks.join("\n\n")
 }
 
 fn failed_line(check: &CheckState) -> String {

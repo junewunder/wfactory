@@ -24,6 +24,7 @@ mod check_again;
 mod check_answer;
 mod check_by_eye;
 mod check_fix;
+mod check_reports;
 mod check_wait;
 mod checks_ran;
 mod claim_confirm;

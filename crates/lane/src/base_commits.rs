@@ -96,7 +96,7 @@ fn read(entry: &str) -> BaseCommit {
     }
 }
 
-fn start_of(text: &str, chars: usize) -> String {
+pub(crate) fn start_of(text: &str, chars: usize) -> String {
     if text.chars().count() <= chars {
         return text.to_owned();
     }

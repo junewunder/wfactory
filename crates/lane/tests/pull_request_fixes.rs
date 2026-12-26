@@ -1050,3 +1050,64 @@ fn a_repair_of_a_pull_request_is_never_asked_for_a_call_even_when_its_ask_names_
     let first = &starts_of(&harness, "claude")[0].env["WF_EFFECT"];
     assert_eq!(asked, [first.parse::<i64>().unwrap()]);
 }
+
+const LINTED: &str = r#"[{"__typename":"CheckRun","databaseId":31,"name":"lint","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://lint.test/7","checkSuite":{"app":{"slug":"linter"}}},{"__typename":"StatusContext","context":"build","state":"FAILURE","targetUrl":"https://ci.test/9","description":"the greeting does not build","creator":{"login":"ci","__typename":"User"}}]"#;
+
+fn leaves_two_notes(gh: &FakeGh, run: u64) {
+    std::fs::write(
+        gh.state.join(format!("check-run-{run}")),
+        r#"{"output":{"title":"2 problems","summary":"Mend the greeting.","text":null,"annotations_count":2}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        gh.state.join(format!("notes-{run}")),
+        r#"[{"path":"a.rs","start_line":3,"annotation_level":"failure","title":"shy","message":"say hello"},{"path":"b.rs","start_line":8,"annotation_level":"failure","title":null,"message":"say world"}]"#,
+    )
+    .unwrap();
+}
+
+const TWO_NOTES: &str = "2 problems\n\nMend the greeting.\n\nIt left 2 notes: 2 failures.\n- failure at a.rs:3: shy: say hello\n- failure at b.rs:8: say world";
+
+#[test]
+fn a_fix_session_is_given_what_a_check_outside_github_actions_and_a_status_reported() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    leaves_two_notes(&gh, 31);
+    let prompt = fix_session_after(&harness, &gh, &lane, || gh.checks_on_head(1, LINTED));
+    let told = format!(
+        "### The check lint failed (https://lint.test/7)\n\n{TWO_NOTES}\n\n### The check build failed (https://ci.test/9)\n\nthe greeting does not build"
+    );
+    assert!(prompt.contains(&told), "{prompt}");
+    assert_eq!(gh.called("api graphql --paginate"), 1, "{:?}", gh.calls());
+}
+
+#[test]
+fn a_job_without_a_log_gives_the_notes_it_left() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let read = || {
+        let answer = lane::github_read(&gh.shared(), &harness.root, lane::GithubRead::Job, 99);
+        format!("{answer:?}")
+    };
+    let nothing = read();
+    assert!(
+        nothing.contains("it left no title, summary, text or note on GitHub"),
+        "{nothing}"
+    );
+    std::fs::write(gh.state.join("refuse-log"), "log not found").unwrap();
+    let refused = read();
+    assert!(refused.contains("log not found"), "{refused}");
+    leaves_two_notes(&gh, 99);
+    let noted = read();
+    assert!(
+        noted.contains("- failure at a.rs:3: shy: say hello"),
+        "{noted}"
+    );
+    let lane = Lane::new(&harness, &gh);
+    let prompt = fix_session_after(&harness, &gh, &lane, || gh.checks_on_head(1, FAILED_TEST));
+    let told = format!(
+        "### The check test failed (https://github.test/o/r/actions/runs/7/job/99)\n\nGitHub has no failed log of this job. The job left this:\n\n{TWO_NOTES}"
+    );
+    assert!(prompt.contains(&told), "{prompt}");
+}

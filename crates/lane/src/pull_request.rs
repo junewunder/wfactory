@@ -14,6 +14,7 @@ use crate::base_commits::{BaseCommits, listed_under_each_file, of_the_merge_unde
 use crate::being_checked::is_in_hand;
 use crate::brings_back::lost_in;
 use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
+use crate::check_reports::ReportsAt;
 use crate::clock::{Clock, SharedClock};
 use crate::ending::EndedBy;
 use crate::fence::closes_line;
@@ -34,7 +35,7 @@ use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
 use crate::session::{Ask, Candidate, Said, SessionRef};
 use crate::stack_lander::{STACK_LANDER_STATUS, failed_onto};
 use crate::wait_on::Wait;
-use crate::words::WordsFrom;
+use crate::words::{JobSaid, WordsFrom};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Landed, Outcome, Repo, Stop, unit_branch};
 
@@ -2732,6 +2733,8 @@ impl Cx<'_> {
             PrSaid::ChecksFailed { checks, .. } | PrSaid::Conflicts { failed: checks } => {
                 let mut logs = Vec::new();
                 let mut others = Vec::new();
+                let asking = gh.asking_about("pr", [opened.number]);
+                let mut reports = ReportsAt::commit(&asking, dir, head);
                 for check in checks {
                     let link = check.link.as_deref();
                     let heading = format!(
@@ -2740,9 +2743,12 @@ impl Cx<'_> {
                         link.map(|link| format!(" ({link})")).unwrap_or_default()
                     );
                     let read = if let Some(job) = link.and_then(job_of_link) {
-                        gh.job_log(dir, job).map(|log| {
-                            logs.push(FailedJob::read(job, &check.name, &heading, &log));
-                            None
+                        gh.job_log(dir, job).map(|said| match said {
+                            JobSaid::Log(log) => {
+                                logs.push(FailedJob::read(job, &check.name, &heading, &log));
+                                None
+                            }
+                            JobSaid::WithoutALog(said) => Some(said),
                         })
                     } else if let Some(comment) = link.and_then(comment_of_link) {
                         linked_comment(gh, dir, opened.number, comment).map(|said| {
@@ -2751,12 +2757,14 @@ impl Cx<'_> {
                             (!left_out).then_some(said)
                         })
                     } else {
-                        Ok(Some(String::from("no log GitHub Actions can show")))
+                        reports
+                            .of(&check.name, link)
+                            .map(|report| Some(report.into_words()))
                     };
                     let said = match read {
                         Ok(said) => said,
                         Err(error) if may_be_read_later(&error) => return Err(error.into()),
-                        Err(error) => Some(format!("its log could not be read: {error}")),
+                        Err(error) => Some(format!("what it reported could not be read: {error}")),
                     };
                     others.extend(said.map(|said| format!("{heading}\n\n{said}")));
                 }

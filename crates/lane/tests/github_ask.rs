@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use lane::WordsFrom::{Everyone, SignedInAccount};
+use lane::WordsFrom::{Everyone, SignedInAccount, SignedInAccountAnd};
 use lane::{AnswerPart, Gh, GithubAsk, VirtualClock, WordsFrom};
 use serde_json::{Value, json};
 
@@ -38,7 +38,7 @@ impl Github {
         os::write_program(
             &program,
             format!(
-                "#!/bin/sh\ncd '{}'\nprintf '%s\\n' \"$*\" >> calls\ncase \"$*\" in\n*'nodes(ids'*) cat writers;;\n*ListedOnGithub*) cat list;;\n'pr view'*) cat pr;;\n*/files*) cat files;;\n'api repos/{{owner}}/{{repo}} --jq .full_name') cat repository;;\n*) echo \"no such call: $*\" >&2; exit 1;;\nesac\n",
+                "#!/bin/sh\ncd '{}'\nprintf '%s\\n' \"$*\" >> calls\ncase \"$*\" in\n*'nodes(ids'*) cat writers;;\n*ListedOnGithub*) cat list;;\n*ReportedChecks*) cat reported;;\n*/annotations*) cat notes;;\n*check-runs/*) cat run;;\n'pr view'*) cat pr;;\n*/files*) cat files;;\n'api repos/{{owner}}/{{repo}} --jq .full_name') cat repository;;\n*) echo \"no such call: $*\" >&2; exit 1;;\nesac\n",
                 dir.path().display()
             ),
         )
@@ -99,6 +99,11 @@ impl Github {
         self.pull_request(json!({"changedFiles": files.len()}));
         let lines: Vec<String> = files.iter().map(Value::to_string).collect();
         self.gives("files", lines.join("\n"));
+    }
+
+    fn reported(&self, checks: &[Value]) {
+        self.pull_request(json!({"headRefOid": "abc", "statusCheckRollup": checks}));
+        self.gives("reported", page_of_checks(checks));
     }
 
     fn asked(&self, ask: Value) -> Result<(String, Vec<(String, String)>), String> {
@@ -329,6 +334,7 @@ fn the_failed_checks_are_those_of_the_latest_runs_each_with_its_job_number() {
         run("slow", late, "", 5),
         {"context": "outside", "state": "ERROR", "targetUrl": "https://ci.test/9"},
     ]}));
+    github.gives("reported", page_of_checks(&[]));
     let (own, outside) = github
         .asked(json!({"kind": "checks", "number": 5}))
         .unwrap();
@@ -370,4 +376,169 @@ fn what_a_pull_request_of_another_account_or_repository_changes_is_named_as_left
         }
         assert!(!github.calls().contains("/files"), "{}", github.calls());
     }
+}
+
+fn page_of_checks(checks: &[Value]) -> Value {
+    json!({"data": {"viewer": account("keeper"), "repository": {"object": {
+        "statusCheckRollup": {"contexts": {"nodes": checks}},
+    }}}})
+}
+
+const LINT_PAGE: &str = "https://lint.test/7";
+
+fn by_app(slug: &str, conclusion: &str) -> Value {
+    json!({
+        "databaseId": 158_796_567_747_u64, "name": "lint", "status": "COMPLETED",
+        "conclusion": conclusion, "startedAt": "2026-02-10T01:00:00Z", "detailsUrl": LINT_PAGE,
+        "checkSuite": {"app": {"slug": slug}},
+    })
+}
+
+fn status_by(login: &str, description: Value) -> Value {
+    json!({
+        "context": "outside", "state": "ERROR", "targetUrl": "https://ci.test/9",
+        "description": description, "creator": account(login),
+    })
+}
+
+fn output(title: &str, summary: &str, text: &str, notes: usize) -> Value {
+    json!({"output": {"title": title, "summary": summary, "text": text, "annotations_count": notes}})
+}
+
+fn note(level: &str, line: usize, message: &str) -> Value {
+    json!({"path": "src/greet.rs", "start_line": line, "end_line": line, "annotation_level": level, "title": null, "message": message})
+}
+
+fn reports(github: &Github) -> String {
+    let ask = json!({"kind": "checks", "number": 5});
+    let (_, outside) = github.asked(ask).unwrap();
+    assert_eq!(
+        outside[1].0,
+        "what failed checks of pull request 5 reported"
+    );
+    outside[1].1.clone()
+}
+
+#[test]
+fn two_hundred_notes_on_two_pages_are_counted_and_the_failures_are_shown_first() {
+    let github = Github::new(Everyone);
+    github.reported(&[by_app("linter", "FAILURE")]);
+    github.gives(
+        "run",
+        output("Lint", "Mend these.", "the whole report", 200),
+    );
+    let notes: Vec<Value> = (1..=200)
+        .map(|line| match line {
+            100 | 200 => note("failure", line, "no\r\ngreeting"),
+            _ => note("warning", line, "long line"),
+        })
+        .collect();
+    let (first, second) = notes.split_at(100);
+    github.gives("notes", format!("{}{}", json!(first), json!(second)));
+    let said = reports(&github);
+    let begins = "### lint\n\nLint\n\nMend these.\n\nIt left 200 notes: 2 failures, 198 warnings.\n- failure at src/greet.rs:100: no\n  greeting\n- failure at src/greet.rs:200: no\n  greeting\n- warning at src/greet.rs:1: long line\n";
+    assert!(said.starts_with(begins), "{said}");
+    let ends = "\n- warning at src/greet.rs:18: long line\n180 more notes left out here.\n\nIt also left a text of 16 characters, not shown here.";
+    assert!(said.ends_with(ends), "{said}");
+    let calls = github.calls();
+    assert!(
+        calls.contains(
+            "api repos/{owner}/{repo}/check-runs/158796567747/annotations?per_page=100 --paginate\n"
+        ) && calls.contains("api graphql --paginate -f query=query ReportedChecks("),
+        "{calls}"
+    );
+}
+
+#[test]
+fn a_check_that_left_only_a_text_or_nothing_says_so_with_its_link() {
+    let github = Github::new(Everyone);
+    github.reported(&[by_app("linter", "FAILURE"), status_by("ci", Value::Null)]);
+    github.gives("run", output("", " ", "", 0));
+    assert_eq!(
+        reports(&github),
+        "### lint\n\nit left no title, summary, text or note on GitHub; its page is https://lint.test/7\n\n### outside\n\nit left no description on GitHub; its page is https://ci.test/9"
+    );
+    github.gives("run", output("Lint", "", "the whole report", 0));
+    let said = reports(&github);
+    assert!(
+        said.starts_with("### lint\n\nLint\n\nthe whole report\n\n### "),
+        "{said}"
+    );
+    github.gives("reported", page_of_checks(&[by_app("linter", "SUCCESS")]));
+    let said = reports(&github);
+    assert!(
+        said.contains("GitHub no longer lists this failure on abc"),
+        "{said}"
+    );
+    github.gives("run", "no JSON");
+    github.reported(&[by_app("linter", "FAILURE")]);
+    let said = reports(&github);
+    assert!(
+        said.contains("what it reported could not be read"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_report_is_quoted_by_who_wrote_it_and_not_by_who_pushed_the_commit() {
+    let reads = SignedInAccountAnd(&["helper[bot]", "ci"]);
+    for (pushed_by, app, login, quoted) in [
+        ("keeper", "helper", "ci", true),
+        ("stranger", "helper", "ci", true),
+        ("keeper", "other", "stranger", false),
+        ("stranger", "other", "stranger", false),
+        ("keeper", "ci", "helper", false),
+    ] {
+        let github = Github::new(reads);
+        github.written(&[("PR_5", pushed_by)]);
+        github.reported(&[
+            by_app(app, "FAILURE"),
+            status_by(login, json!("the build broke")),
+        ]);
+        github.gives("run", output("Lint", "Mend these.", "", 2));
+        github.gives(
+            "notes",
+            json!([note("failure", 3, "no greeting"), note("notice", 4, "fine")]),
+        );
+        let ask = json!({"kind": "checks", "number": 5});
+        let (own, outside) = github.asked(ask).unwrap();
+        let said: String = outside.iter().map(|(_, text)| text.as_str()).collect();
+        for words in ["Mend these.", "no greeting", "the build broke"] {
+            assert_eq!(said.contains(words), quoted, "{said}");
+            assert!(!own.contains(words), "{own}");
+        }
+        assert_eq!(github.calls().contains("/annotations"), quoted);
+        let names_left_out = own.contains("leftOut: the names of its checks");
+        assert_eq!(names_left_out, pushed_by == "stranger", "{own}");
+        match (quoted, pushed_by) {
+            (true, _) => {}
+            (false, "keeper") => assert!(
+                said.contains(&format!(
+                    "leftOut: a title, a summary, 2 notes, since {app}[bot] wrote that"
+                )) && said.contains(&format!("leftOut: a description, since {login} wrote that")),
+                "{said}"
+            ),
+            (false, _) => assert!(
+                outside.is_empty()
+                    && own.ends_with(
+                        "2 failed checks outside GitHub Actions reported nothing the factory reads."
+                    ),
+                "{own}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn what_checks_reported_is_not_asked_for_when_none_outside_github_actions_failed() {
+    let github = Github::new(Everyone);
+    let early = "2026-02-10T01:00:00Z";
+    github.reported(&[
+        by_app("linter", "SUCCESS"),
+        run("test", early, "FAILURE", 2),
+    ]);
+    github
+        .asked(json!({"kind": "checks", "number": 5}))
+        .unwrap();
+    assert_eq!(github.calls().lines().count(), 1, "{}", github.calls());
 }
