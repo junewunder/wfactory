@@ -179,6 +179,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "guard.refusal_not_kept",
     "guard.refusal_not_taken_back",
     "guard.refusals_unread",
+    "guard.request_unread",
     "guard.asked_call_not_kept",
     "guard.watched_call_not_kept",
     "guard.ways_not_noted",

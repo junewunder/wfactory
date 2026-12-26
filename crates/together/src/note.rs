@@ -60,6 +60,8 @@ pub struct Changed {
     pub content: Content,
     pub whose: Whose,
     #[serde(default)]
+    pub named_by_its_call: bool,
+    #[serde(default)]
     pub likely: Likely,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<Version>,
@@ -126,6 +128,10 @@ impl Session {
 }
 
 impl Changed {
+    pub fn may_be_another_sessions(&self) -> bool {
+        matches!(self.whose, Whose::OneOf(_)) && !self.named_by_its_call
+    }
+
     pub fn file(&self) -> PathBuf {
         self.work_tree.join(&self.path)
     }
@@ -139,7 +145,9 @@ impl Changed {
     }
 
     fn is_known_as_well_as(&self, other: &Changed) -> bool {
-        self.whose == other.whose && self.likely == other.likely
+        self.whose == other.whose
+            && self.named_by_its_call == other.named_by_its_call
+            && self.likely == other.likely
     }
 
     fn followed_by(&self, next: Changed) -> Changed {
@@ -210,6 +218,10 @@ impl Notes {
         Notes {
             folder: Folder::of(state_dir),
         }
+    }
+
+    pub fn has_some(&self) -> bool {
+        self.folder.path(NOTES).exists()
     }
 
     pub fn of(&self, session: &Session) -> anyhow::Result<Option<Note>> {

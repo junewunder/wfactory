@@ -67,6 +67,14 @@ impl NotedCall {
     }
 }
 
+pub fn was_named(calls: &[&NotedCall], session: &Session, path: &Path, when: When) -> bool {
+    calls.iter().any(|call| {
+        call.session == *session
+            && call.only_files.is_some()
+            && call.surely_did(path, when) == Some(true)
+    })
+}
+
 pub fn whose(calls: &[&NotedCall], path: &Path, when: When) -> Vec<Credit> {
     let mut could: BTreeMap<&Session, Did> = BTreeMap::new();
     for call in calls {

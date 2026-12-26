@@ -100,6 +100,10 @@ fn hash_of(path: &Path, there: &Metadata) -> Option<String> {
     Some(format!("{:x}", digest.finalize()))
 }
 
+pub fn content_of_bytes(bytes: &[u8]) -> Content {
+    Content::Sha256(format!("{:x}", Sha256::digest(bytes)))
+}
+
 pub fn content_of(path: &Path) -> anyhow::Result<Content> {
     Ok(match look_at(path)? {
         None => Content::Deleted,

@@ -1,6 +1,9 @@
+mod beside;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use together::{Beside, Claim, Compared};
 use wf::Hand;
 use wf::anyhow;
 use wf::first_look::{
@@ -13,8 +16,11 @@ use wf::guard::{
 };
 use wf::report::shell::git::{Act, Does, Stash, what_git_would_do};
 
+use self::beside::{TheirFile, named_with_their_sessions, others_file, shared_file};
 use crate::git::{Git, fields, path_of};
-use crate::git_words::{NAMED_AT_MOST, OFFERED_AT_MOST, line_naming, named, subcommand};
+use crate::git_words::{
+    NAMED_AT_MOST, OFFERED_AT_MOST, line_naming, named, names_the_file, subcommand,
+};
 
 const STAGES: [&str; 2] = ["add", "stage"];
 const COMMITS: &str = "commit";
@@ -37,13 +43,15 @@ const FILES_OF_THE_LAST_COMMIT: [&str; 8] = [
 const HOW_TO_COMMIT_THEM: &str =
     "with your message before the `--` and without `-a`, which leaves out what else is staged";
 
+const HOW_TO_TAKE_THE_COMMIT_BACK: &str = "If this call made that commit and nothing is pushed, git reset --soft HEAD~1 takes it back and keeps every change.";
+
 pub fn untouched() -> Guard {
     guard(
         "earlier-edits-untouched",
         Answer::Refuse,
         Advice {
             reason: String::from(
-                "This takes in files that were changed before this session began and that it never touched.",
+                "This takes in files that this session never touched: they were changed before it began, or another open session is still changing them.",
             ),
             instead: String::from("Name the session's own files in git add --."),
         },
@@ -57,7 +65,7 @@ pub fn mixed() -> Guard {
         Answer::Warn,
         Advice {
             reason: String::from(
-                "This takes in a file that holds changes from before this session began beside the session's own.",
+                "This takes in a file that holds changes from before this session began, or of another open session, beside the session's own, or one that may be another open session's.",
             ),
             instead: String::from("Read its diff before you go on."),
         },
@@ -156,6 +164,7 @@ struct Taken {
     gone_from_the_index: BTreeSet<PathBuf>,
     gone_from_the_work_tree: BTreeSet<PathBuf>,
     put_away: Vec<PutAway>,
+    commits_what_it_stages: bool,
 }
 
 impl Taken {
@@ -197,6 +206,7 @@ impl Taken {
                         || (!only_as_staged.contains(file)
                             && !self.gone_from_the_work_tree.contains(file))
                 }));
+                self.commits_what_it_stages |= !self.staged.is_empty();
                 self.staged.append(&mut self.marked);
             }
             Act::Unstages { files } => self.gone_from_the_index.extend(files),
@@ -388,57 +398,74 @@ fn names_in(tree: &Path, git_arguments: &[&str]) -> anyhow::Result<Vec<PathBuf>>
     Ok(fields(&names).map(path_of).collect())
 }
 
-fn may_have_staged(
-    asked: &Asked<'_>,
-    hand: &Hand<'_, ()>,
-    wanted: ChangedBefore,
-) -> anyhow::Result<Vec<(PathBuf, Vec<PathBuf>)>> {
-    let event = asked.event();
+type FilesInTrees = Vec<(PathBuf, Vec<PathBuf>)>;
+
+fn staged_where_it_adds(asked: &Asked<'_>) -> anyhow::Result<FilesInTrees> {
     let mut staged = Vec::new();
     for (tree, covered) in covered_by_adds(asked)? {
         let mut files = names_in(&tree, &STAGED_FILES)?;
         files.retain(|file| covered.contains(file));
-        let whole: Vec<PathBuf> = files.iter().map(|file| tree.join(file)).collect();
-        let told = changed_before_each(hand, event.app, &event.session, &whole)?;
-        let files: Vec<PathBuf> = files
-            .into_iter()
-            .zip(told)
-            .filter(|(_, told)| *told == wanted)
-            .map(|(file, _)| file)
-            .collect();
-        if !files.is_empty() {
-            staged.push((tree, files));
-        }
+        staged.push((tree, files));
     }
     Ok(staged)
 }
 
-fn in_the_last_commit(
-    asked: &Asked<'_>,
-    hand: &Hand<'_, ()>,
-) -> anyhow::Result<Vec<(PathBuf, Vec<PathBuf>)>> {
-    let event = asked.event();
-    let mut committed = Vec::new();
+fn in_the_last_commit(asked: &Asked<'_>) -> anyhow::Result<FilesInTrees> {
     let trees: BTreeSet<PathBuf> = git_calls_that_take(asked, |name| name == COMMITS)?
         .into_iter()
         .map(|(tree, _)| tree)
         .collect();
-    for tree in trees {
-        let files = names_in(&tree, &FILES_OF_THE_LAST_COMMIT)?;
-        let whole: Vec<PathBuf> = files.iter().map(|file| tree.join(file)).collect();
-        let was_changed =
-            was_changed_when_the_session_began(hand, event.app, &event.session, &whole)?;
+    trees
+        .into_iter()
+        .map(|tree| {
+            let files = names_in(&tree, &FILES_OF_THE_LAST_COMMIT)?;
+            Ok((tree, files))
+        })
+        .collect()
+}
+
+fn only_those(
+    found: &FilesInTrees,
+    wanted: impl Fn(&Path, &[PathBuf]) -> anyhow::Result<Vec<bool>>,
+) -> anyhow::Result<FilesInTrees> {
+    let mut kept = Vec::new();
+    for (tree, files) in found {
         let files: Vec<PathBuf> = files
-            .into_iter()
-            .zip(was_changed)
-            .filter(|(_, was_changed)| *was_changed)
-            .map(|(file, _)| file)
+            .iter()
+            .zip(wanted(tree, files)?)
+            .filter(|(_, is_wanted)| *is_wanted)
+            .map(|(file, _)| file.clone())
             .collect();
         if !files.is_empty() {
-            committed.push((tree, files));
+            kept.push((tree.clone(), files));
         }
     }
-    Ok(committed)
+    Ok(kept)
+}
+
+fn is_named(asked: &Asked<'_>, tree: &Path, file: &Path) -> bool {
+    let tree = tree.canonicalize().unwrap_or_else(|_| tree.to_path_buf());
+    asked.ran_in_folders().iter().any(|found| {
+        let git_arguments = &found.ran.args;
+        let folder = found.folder.as_deref();
+        found.ran.program == "git"
+            && takes_whole_files(git_arguments)
+            && folder.is_some_and(|folder| names_the_file(git_arguments, folder, &tree.join(file)))
+    })
+}
+
+fn whole(tree: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
+    files.iter().map(|file| tree.join(file)).collect()
+}
+
+fn claims_of(
+    beside: &Beside,
+    tree: &Path,
+    files: &[PathBuf],
+    compared: Compared,
+) -> anyhow::Result<Vec<Claim>> {
+    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    beside.claims(tree, &files, compared)
 }
 
 fn all_named(found: &[(PathBuf, Vec<PathBuf>)]) -> String {
@@ -474,11 +501,45 @@ fn says_what_untouched_it_took(
     hand: &Hand<'_, ()>,
 ) -> anyhow::Result<Option<WhatRan>> {
     let event = asked.event();
-    if !anything_was_changed_before(hand, event.app, &event.session)? {
+    let was_changed_before = anything_was_changed_before(hand, event.app, &event.session)?;
+    let beside = Beside::of(event, hand)?;
+    if !was_changed_before && beside.is_alone() {
         return Ok(None);
     }
-    let staged = may_have_staged(asked, hand, ChangedBefore::AndUntouchedSince)?;
-    let committed = in_the_last_commit(asked, hand)?;
+    let is_anothers = |compared: Compared| {
+        let beside = &beside;
+        move |tree: &Path, files: &[PathBuf]| -> anyhow::Result<Vec<bool>> {
+            let claims = claims_of(beside, tree, files, compared)?;
+            Ok(claims
+                .iter()
+                .map(|claim| matches!(claim, Claim::Others(_)))
+                .collect())
+        }
+    };
+    let without = |anothers: Vec<bool>, earlier: Vec<bool>| {
+        let both = earlier.into_iter().zip(anothers);
+        both.map(|(is_earlier, is_anothers)| is_earlier && !is_anothers)
+            .collect()
+    };
+    let staged = staged_where_it_adds(asked)?;
+    let committed = in_the_last_commit(asked)?;
+    let anothers_staged = only_those(&staged, is_anothers(Compared::WithTheLastCommit))?;
+    let anothers_committed = only_those(&committed, is_anothers(Compared::WithTheCommitBeforeIt))?;
+    let staged = only_those(&staged, |tree, files| {
+        let told = changed_before_each(hand, event.app, &event.session, &whole(tree, files))?;
+        let untouched = told
+            .iter()
+            .map(|told| *told == ChangedBefore::AndUntouchedSince);
+        let anothers = is_anothers(Compared::WithTheLastCommit)(tree, files)?;
+        Ok(without(anothers, untouched.collect()))
+    })?;
+    let committed = only_those(&committed, |tree, files| {
+        let files_there = whole(tree, files);
+        let earlier =
+            was_changed_when_the_session_began(hand, event.app, &event.session, &files_there)?;
+        let anothers = is_anothers(Compared::WithTheCommitBeforeIt)(tree, files)?;
+        Ok(without(anothers, earlier))
+    })?;
     let mut happened = Vec::new();
     let mut undo = Vec::new();
     if !staged.is_empty() {
@@ -486,24 +547,46 @@ fn says_what_untouched_it_took(
             "This may have staged what was changed before this session began and what the session never touched: {}.",
             all_named(&staged)
         ));
-        undo.push(how_to_unstage(&staged, asked));
+    }
+    if !anothers_staged.is_empty() {
+        happened.push(format!(
+            "This may have staged what another open session is still changing and this one is not known to have changed: {}.",
+            all_named(&anothers_staged)
+        ));
+    }
+    if !staged.is_empty() || !anothers_staged.is_empty() {
+        undo.push(how_to_unstage(&in_one(staged, anothers_staged), asked));
     }
     if !committed.is_empty() {
         happened.push(format!(
             "The last commit holds files that were already changed when this session began, so this call may have committed someone else's changes: {}.",
             all_named(&committed)
         ));
-        undo.push(String::from(
-            "If this call made that commit and nothing is pushed, git reset --soft HEAD~1 takes it back and keeps every change.",
+    }
+    if !anothers_committed.is_empty() {
+        happened.push(format!(
+            "The last commit holds what another open session changed and this one is not known to have, so this call may have committed that session's work: {}.",
+            all_named(&anothers_committed)
         ));
+    }
+    if !committed.is_empty() || !anothers_committed.is_empty() {
+        undo.push(HOW_TO_TAKE_THE_COMMIT_BACK.to_owned());
     }
     Ok((!happened.is_empty()).then(|| WhatRan {
         happened: happened.join(" "),
         undo: undo.join(" "),
         next_time: String::from(
-            "Name the session's own files after git add -- and git commit --. If the earlier changes should go in too, ask the person you work for to commit them.",
+            "Name the session's own files after git add -- and git commit --. If the other changes should go in too, ask the person you work for to commit them.",
         ),
     }))
+}
+
+fn in_one(some: FilesInTrees, more: FilesInTrees) -> FilesInTrees {
+    let mut trees: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for (tree, files) in some.into_iter().chain(more) {
+        trees.entry(tree).or_default().extend(files);
+    }
+    trees.into_iter().collect()
 }
 
 fn says_what_mixed_it_staged(
@@ -511,16 +594,109 @@ fn says_what_mixed_it_staged(
     hand: &Hand<'_, ()>,
 ) -> anyhow::Result<Option<WhatRan>> {
     let event = asked.event();
-    if !anything_was_changed_before(hand, event.app, &event.session)? {
+    let was_changed_before = anything_was_changed_before(hand, event.app, &event.session)?;
+    let beside = Beside::of(event, hand)?;
+    if !was_changed_before && beside.is_alone() {
         return Ok(None);
     }
-    let staged = may_have_staged(asked, hand, ChangedBefore::AndSince)?;
-    Ok((!staged.is_empty()).then(|| WhatRan {
-        happened: format!(
+    let all = staged_where_it_adds(asked)?;
+    let claims = |tree: &Path, files: &[PathBuf]| {
+        claims_of(&beside, tree, files, Compared::WithTheLastCommit)
+    };
+    let shared = only_those(&all, |tree, files| {
+        let claims = claims(tree, files)?;
+        Ok(claims
+            .iter()
+            .map(|claim| matches!(claim, Claim::Shared(_)))
+            .collect())
+    })?;
+    let staged = only_those(&all, |tree, files| {
+        let told = changed_before_each(hand, event.app, &event.session, &whole(tree, files))?;
+        let claims = claims(tree, files)?;
+        Ok(told
+            .iter()
+            .zip(claims)
+            .map(|(told, claim)| {
+                *told == ChangedBefore::AndSince
+                    && !matches!(claim, Claim::Shared(_) | Claim::Others(_))
+            })
+            .collect())
+    })?;
+    let doubtful = only_those(&all, |tree, files| {
+        let told = changed_before_each(hand, event.app, &event.session, &whole(tree, files))?;
+        let claims = claims(tree, files)?;
+        Ok(files
+            .iter()
+            .zip(told.iter().zip(claims))
+            .map(|(file, (told, claim))| {
+                claim == Claim::OwnOrAnothers
+                    && matches!(told, ChangedBefore::No | ChangedBefore::NotKnown)
+                    && !is_named(asked, tree, file)
+            })
+            .collect())
+    })?;
+    let last_commit = in_the_last_commit(asked)?;
+    let committed = |is_wanted: fn(&Claim) -> bool| {
+        only_those(&last_commit, |tree, files| {
+            let claims = claims_of(&beside, tree, files, Compared::WithTheCommitBeforeIt)?;
+            let there = whole(tree, files);
+            let earlier =
+                was_changed_when_the_session_began(hand, event.app, &event.session, &there)?;
+            Ok(files
+                .iter()
+                .zip(claims.iter().zip(earlier))
+                .map(|(file, (claim, is_earlier))| {
+                    is_wanted(claim)
+                        && !is_earlier
+                        && (*claim != Claim::OwnOrAnothers || !is_named(asked, tree, file))
+                })
+                .collect())
+        })
+    };
+    let shared_committed = committed(|claim| matches!(claim, Claim::Shared(_)))?;
+    let doubtful_committed = committed(|claim| *claim == Claim::OwnOrAnothers)?;
+    let mut happened = Vec::new();
+    let mut undo = Vec::new();
+    if !staged.is_empty() {
+        happened.push(format!(
             "This may have staged files that hold changes from before this session began beside the session's own: {}.",
             all_named(&staged)
-        ),
-        undo: how_to_unstage(&staged, asked),
+        ));
+    }
+    if !shared.is_empty() {
+        happened.push(format!(
+            "This may have staged files that hold changes of another open session beside the session's own: {}.",
+            all_named(&shared)
+        ));
+    }
+    if !doubtful.is_empty() {
+        happened.push(format!(
+            "This may have staged files that changed while calls of this session and of another open one ran, so that they may be the other session's: {}.",
+            all_named(&doubtful)
+        ));
+    }
+    if !happened.is_empty() {
+        let all_staged = in_one(in_one(staged, shared), doubtful);
+        undo.push(how_to_unstage(&all_staged, asked));
+    }
+    if !shared_committed.is_empty() {
+        happened.push(format!(
+            "The last commit holds files with changes of another open session beside the session's own: {}.",
+            all_named(&shared_committed)
+        ));
+    }
+    if !doubtful_committed.is_empty() {
+        happened.push(format!(
+            "The last commit holds files that changed while calls of this session and of another open one ran, so that they may be the other session's: {}.",
+            all_named(&doubtful_committed)
+        ));
+    }
+    if !shared_committed.is_empty() || !doubtful_committed.is_empty() {
+        undo.push(HOW_TO_TAKE_THE_COMMIT_BACK.to_owned());
+    }
+    Ok((!happened.is_empty()).then(|| WhatRan {
+        happened: happened.join(" "),
+        undo: undo.join(" "),
         next_time: String::from(
             "Read a file's diff before you stage it, and stage only your own lines with git add -p.",
         ),
@@ -535,6 +711,11 @@ struct Sorted<'a> {
     untouched: Vec<&'a Path>,
     mixed: Vec<&'a Path>,
     not_known: Vec<&'a Path>,
+    others: Vec<TheirFile<'a>>,
+    shared: Vec<TheirFile<'a>>,
+    perhaps_anothers: Vec<&'a Path>,
+    swept_perhaps_anothers: Vec<&'a Path>,
+    not_noted: Vec<&'a Path>,
 }
 
 fn found_in_each_tree(
@@ -544,7 +725,9 @@ fn found_in_each_tree(
     advises: fn(&Sorted<'_>) -> Option<Advice>,
 ) -> anyhow::Result<Option<Found>> {
     let event = asked.event();
-    if !anything_was_changed_before(hand, event.app, &event.session)? {
+    let was_changed_before = anything_was_changed_before(hand, event.app, &event.session)?;
+    let beside = Beside::of(event, hand)?;
+    if !was_changed_before && beside.is_alone() {
         return Ok(None);
     }
     let mut all: Option<Advice> = None;
@@ -552,23 +735,43 @@ fn found_in_each_tree(
         let files = taken.files();
         let whole: Vec<PathBuf> = files.iter().map(|file| tree.join(file)).collect();
         let told = changed_before_each(hand, event.app, &event.session, &whole)?;
-        let those = |wanted: ChangedBefore| {
-            files
-                .iter()
-                .zip(&told)
-                .filter(|(_, told)| **told == wanted)
-                .map(|(file, _)| *file)
-                .collect()
-        };
-        let sorted = Sorted {
+        let claims = beside.claims(tree, &files, Compared::WithTheLastCommit)?;
+        let mut sorted = Sorted {
             tree,
             is_where_the_session_is: event.folder.canonicalize().ok() == tree.canonicalize().ok(),
             taken,
-            own: those(ChangedBefore::No),
-            untouched: those(ChangedBefore::AndUntouchedSince),
-            mixed: those(ChangedBefore::AndSince),
-            not_known: those(ChangedBefore::NotKnown),
+            own: Vec::new(),
+            untouched: Vec::new(),
+            mixed: Vec::new(),
+            not_known: Vec::new(),
+            others: Vec::new(),
+            shared: Vec::new(),
+            perhaps_anothers: Vec::new(),
+            swept_perhaps_anothers: Vec::new(),
+            not_noted: Vec::new(),
         };
+        let notes_decide = claims.iter().any(Claim::is_by_another);
+        for ((file, told), claim) in files.into_iter().zip(told).zip(&claims) {
+            sorted.others.extend(others_file(file, claim));
+            sorted.shared.extend(shared_file(file, claim));
+            let goes_to = match (claim, told) {
+                (Claim::Others(_) | Claim::Shared(_), _) => continue,
+                (_, ChangedBefore::AndUntouchedSince) => &mut sorted.untouched,
+                (_, ChangedBefore::AndSince) => &mut sorted.mixed,
+                (Claim::OwnOrAnothers, _) => &mut sorted.perhaps_anothers,
+                (Claim::Own, _) => &mut sorted.own,
+                (Claim::NoSessions, ChangedBefore::NotKnown) => &mut sorted.not_known,
+                (Claim::NoSessions, ChangedBefore::No) if notes_decide => &mut sorted.not_noted,
+                (Claim::NoSessions, ChangedBefore::No) => &mut sorted.own,
+            };
+            goes_to.push(file);
+        }
+        sorted.swept_perhaps_anothers = sorted
+            .perhaps_anothers
+            .iter()
+            .copied()
+            .filter(|file| !is_named(asked, tree, file))
+            .collect();
         if let Some(advice) = advises(&sorted) {
             all = Some(match all {
                 None => advice,
@@ -584,11 +787,8 @@ fn found_in_each_tree(
 
 fn refuses_the_untouched(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Found>> {
     found_in_each_tree(asked, hand, Answer::Refuse, |sorted| {
-        (!sorted.untouched.is_empty()).then(|| Advice {
-            reason: format!(
-                "It would take in what was changed before this session began and what the session never touched: {}.",
-                named(&sorted.untouched)
-            ),
+        sorted.is_refused().then(|| Advice {
+            reason: sorted.why_it_is_refused(),
             instead: sorted.how_to_take_only_its_own(),
         })
     })
@@ -596,12 +796,37 @@ fn refuses_the_untouched(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Resu
 
 fn warns_of_the_mixed(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Found>> {
     found_in_each_tree(asked, hand, Answer::Warn, |sorted| {
-        (!sorted.mixed.is_empty()).then(|| Advice {
-            reason: format!(
+        let warns_of_the_shared = !sorted.shared.is_empty() && !sorted.is_refused();
+        let warns_of_the_doubtful =
+            !sorted.swept_perhaps_anothers.is_empty() && !sorted.is_refused();
+        let mut to_read = sorted.mixed.clone();
+        let mut reasons = Vec::new();
+        let mut instead = Vec::new();
+        if !sorted.mixed.is_empty() {
+            reasons.push(format!(
                 "Changed before this session began, and again by it, so that taking the whole file takes both: {}.",
                 named(&sorted.mixed)
-            ),
-            instead: sorted.how_to_look_at_the_mixed(),
+            ));
+        }
+        if warns_of_the_doubtful {
+            reasons.push(format!(
+                "Changed while calls of this session and of another open one ran, so that it may be the other session's: {}.",
+                named(&sorted.swept_perhaps_anothers)
+            ));
+            to_read.extend(&sorted.swept_perhaps_anothers);
+        }
+        if !to_read.is_empty() {
+            instead.push(sorted.how_to_look_at(&to_read));
+        }
+        if warns_of_the_shared {
+            reasons.push(sorted.what_is_shared());
+            instead.push(String::from(
+                "If the other session's part should not go in yet, leave the file out until that session has committed it. Otherwise tell the person you work for that both went in.",
+            ));
+        }
+        (!reasons.is_empty()).then(|| Advice {
+            reason: reasons.join(" "),
+            instead: instead.join(" "),
         })
     })
 }
@@ -612,9 +837,8 @@ impl Sorted<'_> {
         line_naming(elsewhere, does, files)
     }
 
-    fn how_to_look_at_the_mixed(&self) -> String {
-        let (untracked, tracked): (Vec<&Path>, Vec<&Path>) = self
-            .mixed
+    fn how_to_look_at(&self, files: &[&Path]) -> String {
+        let (untracked, tracked): (Vec<&Path>, Vec<&Path>) = files
             .iter()
             .copied()
             .partition(|file| self.taken.untracked.contains(*file));
@@ -641,10 +865,45 @@ impl Sorted<'_> {
         says.join(" ")
     }
 
-    fn commit_would_take_the_untouched(&self) -> bool {
-        self.untouched
-            .iter()
-            .any(|file| self.taken.committed.contains(*file))
+    fn is_refused(&self) -> bool {
+        !self.untouched.is_empty() || !self.others.is_empty()
+    }
+
+    fn why_it_is_refused(&self) -> String {
+        let mut says = Vec::new();
+        if !self.untouched.is_empty() {
+            says.push(format!(
+                "It would take in what was changed before this session began and what the session never touched: {}.",
+                named(&self.untouched)
+            ));
+        }
+        if !self.others.is_empty() {
+            says.push(format!(
+                "It would take in what another open session is still changing and this one is not known to have changed: {}.",
+                named_with_their_sessions(&self.others)
+            ));
+        }
+        if !self.shared.is_empty() {
+            says.push(self.what_is_shared());
+        }
+        says.join(" ")
+    }
+
+    fn what_is_shared(&self) -> String {
+        format!(
+            "Shared, since this session and another open one both changed it: {}. A shared file cannot be divided here, so taking it takes both.",
+            named_with_their_sessions(&self.shared)
+        )
+    }
+
+    fn needs_a_commit_that_names_files(&self) -> bool {
+        let others = self.others.iter().map(|file| &file.path);
+        self.taken.commits_what_it_stages
+            || self
+                .untouched
+                .iter()
+                .chain(others)
+                .any(|file| self.taken.committed.contains(*file))
     }
 
     fn how_to_take_only_its_own(&self) -> String {
@@ -659,7 +918,7 @@ impl Sorted<'_> {
                 self.own.len(),
                 named(&self.own)
             ));
-            if self.commit_would_take_the_untouched() {
+            if self.needs_a_commit_that_names_files() {
                 says.push(format!(
                     "Then commit by naming the same files after `git commit --`, {HOW_TO_COMMIT_THEM}."
                 ));
@@ -679,9 +938,35 @@ impl Sorted<'_> {
                 named(&self.not_known)
             ));
         }
-        says.push(String::from(
-            "If the earlier changes should go in too, ask the person you work for to commit them.",
-        ));
+        if !self.shared.is_empty() {
+            let shared: Vec<&Path> = self.shared.iter().map(|file| file.path).collect();
+            says.push(format!(
+                "Left out, since they are shared: {}. Take them once the other session has committed its part, or ask the person you work for.",
+                named(&shared)
+            ));
+        }
+        if !self.perhaps_anothers.is_empty() {
+            says.push(format!(
+                "Left out, since they changed while calls of this session and of another ran: {}. Add those you know are yours.",
+                named(&self.perhaps_anothers)
+            ));
+        }
+        if !self.not_noted.is_empty() {
+            says.push(format!(
+                "Left out, since no open session is known to have changed them: {}. Add those you know are yours.",
+                named(&self.not_noted)
+            ));
+        }
+        if !self.untouched.is_empty() {
+            says.push(String::from(
+                "If the earlier changes should go in too, ask the person you work for to commit them.",
+            ));
+        }
+        if !self.others.is_empty() {
+            says.push(String::from(
+                "Leave the other session's files as they are, for it to commit.",
+            ));
+        }
         says.join(" ")
     }
 
@@ -695,7 +980,7 @@ impl Sorted<'_> {
             })
             .collect();
         let adds = self.git(&["add"], &can_be_added);
-        if !self.commit_would_take_the_untouched() {
+        if !self.needs_a_commit_that_names_files() {
             return format!("Take only your own: `{adds}`.");
         }
         let commits = self.git(&["commit"], &self.own);

@@ -54,6 +54,15 @@ pub struct OpenedSession {
     pub parent: Option<String>,
 }
 
+impl OpenedSession {
+    pub fn is_still_open_beside(&self, own_process: Option<Process>) -> bool {
+        self.state == State::Open
+            && self
+                .process
+                .is_none_or(|process| own_process != Some(process) && process.still_runs())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Reached<'a> {
     pub app: &'a str,

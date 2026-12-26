@@ -612,6 +612,7 @@ dependencies = [
  "store",
  "tempfile",
  "test-services",
+ "together",
  "tracing",
  "uuid",
  "wf",

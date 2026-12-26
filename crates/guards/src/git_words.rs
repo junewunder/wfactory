@@ -2,12 +2,16 @@ use std::path::Path;
 
 use wf::shell_join;
 
+use crate::patterns::without_dots;
+
 pub const NAMED_AT_MOST: usize = 10;
 pub const OFFERED_AT_MOST: usize = 40;
 const READ_AS_A_PATTERN: [char; 4] = ['*', '?', '[', '\\'];
 const ENDS_THE_FLAGS: &str = "--";
+const GOES_TO: &str = "-C";
+const COMMITS: &str = "commit";
 const FLAGS_TAKING_THE_NEXT_WORD: [&str; 7] = [
-    "-C",
+    GOES_TO,
     "-c",
     "--git-dir",
     "--work-tree",
@@ -28,6 +32,27 @@ pub fn subcommand(git_arguments: &[String]) -> Option<(&str, &[String])> {
             return Some((word, after));
         };
     }
+}
+
+pub fn names_the_file(git_arguments: &[String], folder: &Path, file: &Path) -> bool {
+    let Some((name, arguments)) = subcommand(git_arguments) else {
+        return false;
+    };
+    let before = &git_arguments[..git_arguments.len() - arguments.len()];
+    let folder = before
+        .windows(2)
+        .filter(|pair| pair[0] == GOES_TO)
+        .fold(folder.to_path_buf(), |folder, pair| folder.join(&pair[1]));
+    let folder = folder.canonicalize().unwrap_or(folder);
+    let flags_end = arguments.iter().position(|word| word == ENDS_THE_FLAGS);
+    arguments.iter().enumerate().any(|(at, word)| {
+        let is_after_the_flags = flags_end.is_some_and(|end| at > end);
+        let may_be_a_flags_value =
+            name == COMMITS && at > 0 && arguments[at - 1].starts_with('-') && !is_after_the_flags;
+        !may_be_a_flags_value
+            && (is_after_the_flags || !word.starts_with('-'))
+            && without_dots(&folder.join(word)) == file
+    })
 }
 
 pub fn line_naming(elsewhere: Option<&Path>, does: &[&str], files: &[&Path]) -> String {

@@ -5,8 +5,7 @@ use jiff::Timestamp;
 use jobs::JobId;
 use lane::{OwnerJobTag, SessionIds};
 use machines::job::State as JobState;
-use machines::opened_session::State;
-use os::{Observed, Process};
+use os::Observed;
 use store::Store;
 use tracker::{Content, FirstLook, LastLook, LastLooks, Left, LeftBy, LeftChanged, OpenedSession};
 
@@ -273,7 +272,7 @@ impl Kept {
             first: tracker::first_look(sql, &session.app, &session.session, &tree.top)?,
             changed: tracker::left_changed(sql, look.id)?,
             jobs,
-            is_still_open: is_still_open(&session, asked_by.app.session_process()),
+            is_still_open: session.is_still_open_beside(asked_by.app.session_process()),
             session,
             look,
         }))
@@ -328,13 +327,6 @@ impl Kept {
         }
         Ok(left)
     }
-}
-
-fn is_still_open(session: &OpenedSession, own_process: Option<Process>) -> bool {
-    session.state == State::Open
-        && session
-            .process
-            .is_none_or(|process| own_process != Some(process) && process.still_runs())
 }
 
 fn still_runs(job: &jobs::Job) -> bool {
