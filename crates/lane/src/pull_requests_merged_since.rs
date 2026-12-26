@@ -6,7 +6,7 @@ use serde::Deserialize;
 use crate::pull_request::Oid;
 use crate::{Error, Gh};
 
-const QUERY: &str = "query=query PullRequestsMergedSince($owner:String!,$name:String!,$base:String!,$after:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:MERGED,baseRefName:$base,first:50,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number updatedAt mergedAt headRefName headRepository{nameWithOwner} mergeCommit{oid} commits(first:100){nodes{commit{oid authoredDate messageHeadline}}}}}}}";
+const QUERY: &str = "query=query PullRequestsMergedSince($owner:String!,$name:String!,$base:String!,$after:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:MERGED,baseRefName:$base,first:50,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number updatedAt mergedAt headRefName headRepository{nameWithOwner} mergeCommit{oid} commits(first:100){nodes{commit{oid authoredDate message}}}}}}}";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergedPullRequest {
@@ -18,13 +18,10 @@ pub struct MergedPullRequest {
     pub commits: Vec<CommitOfPullRequest>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitOfPullRequest {
     pub oid: String,
-    #[serde(rename = "authoredDate")]
     pub authored_at: Timestamp,
-    #[serde(rename = "messageHeadline")]
     pub subject: String,
 }
 
@@ -90,7 +87,35 @@ struct Commits {
 
 #[derive(Deserialize)]
 struct Holds {
-    commit: CommitOfPullRequest,
+    commit: Committed,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Committed {
+    oid: String,
+    authored_date: Timestamp,
+    message: String,
+}
+
+fn subject_as_git_reads_it(message: &str) -> String {
+    let lines: Vec<&str> = message
+        .lines()
+        .map(str::trim_ascii_end)
+        .skip_while(|line| line.is_empty())
+        .take_while(|line| !line.is_empty())
+        .collect();
+    lines.join(" ")
+}
+
+impl From<Committed> for CommitOfPullRequest {
+    fn from(commit: Committed) -> CommitOfPullRequest {
+        CommitOfPullRequest {
+            oid: commit.oid,
+            authored_at: commit.authored_date,
+            subject: subject_as_git_reads_it(&commit.message),
+        }
+    }
 }
 
 impl From<Found> for MergedPullRequest {
@@ -102,7 +127,7 @@ impl From<Found> for MergedPullRequest {
             head_repository: found.head_repository.map(|named| named.name_with_owner),
             merge_commit: found.merge_commit.map(|commit| commit.oid),
             commits: (found.commits.nodes.into_iter())
-                .map(|holds| holds.commit)
+                .map(|holds| holds.commit.into())
                 .collect(),
         }
     }
@@ -145,6 +170,24 @@ pub fn pull_requests_merged_since(
                 repository,
                 pull_requests,
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subject_as_git_reads_it;
+
+    #[test]
+    fn a_subject_is_the_whole_first_paragraph_on_one_line() {
+        let long = "Say hello ".repeat(9);
+        let long = long.trim_end();
+        for (message, subject) in [
+            ("Greet", "Greet"),
+            ("\nGreet \r\nall\n\nWhy", "Greet all"),
+            (long, long),
+        ] {
+            assert_eq!(subject_as_git_reads_it(message), subject);
         }
     }
 }

@@ -1,24 +1,23 @@
+mod acts;
 mod history;
+mod ignored;
 mod link;
 mod worked;
 
 use std::collections::{BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use jiff::Timestamp;
-use lane::{
-    CommitOfPullRequest, DEFAULT_GIT_LIMIT, Git, MergedPullRequest, MergedSince,
-    pull_requests_merged_since,
-};
+use lane::{CommitOfPullRequest, MergedPullRequest, MergedSince, pull_requests_merged_since};
 use serde::Serialize;
 use wf::Hand;
 use wf::first_look::WorkTree;
 
 use self::history::{Commit, History, Step};
+use self::ignored::ignored_by_git;
 use self::link::{Change, Own, link};
 pub use self::link::{Link, LinkedBy};
-use self::worked::{Checkouts, Edit, Worked};
+use self::worked::{Checkouts, Worked};
 use crate::rework::patches::PULL_REQUEST_MERGED;
 use crate::sessions::{Sessions, Written};
 use crate::tip::tip_of_the_default_branch;
@@ -234,38 +233,20 @@ fn branches_there(tree: &WorkTree, remote: &str) -> anyhow::Result<HashSet<Strin
         .collect())
 }
 
-fn ignored_by_git(tree: &WorkTree, sessions: &[&Worked]) -> anyhow::Result<BTreeSet<PathBuf>> {
-    let files: BTreeSet<&str> = sessions
-        .iter()
-        .flat_map(|worked| &worked.edits)
-        .map(|edit| edit.file.as_str())
-        .collect();
-    let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
-    if files.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    Ok(Git::limited_to(DEFAULT_GIT_LIMIT).ignored(tree.folder(), &files)?)
-}
-
 fn led_to_nothing(
     worked: &Worked,
     since: Timestamp,
     default_branch: &str,
     there: &HashSet<String>,
-    ignored: &BTreeSet<PathBuf>,
 ) -> Option<LedToNothing> {
-    let could_land: Vec<&Edit> = worked
-        .edits
-        .iter()
-        .filter(|edit| !ignored.contains(Path::new(&edit.file)))
+    let last_edit = worked.edits.iter().map(|edit| edit.at).max()?;
+    let files: BTreeSet<&str> = (worked.edits.iter())
+        .map(|edit| edit.file.as_str())
         .collect();
-    let last_edit = could_land.iter().map(|edit| edit.at).max()?;
-    let files: BTreeSet<&str> = could_land.iter().map(|edit| edit.file.as_str()).collect();
     let branch = worked
-        .on_branches()
-        .filter(|(branch, _)| *branch != default_branch && there.contains(*branch))
-        .max_by_key(|(_, at)| *at)
-        .map(|(branch, _)| branch.to_owned());
+        .last_branch()
+        .filter(|branch| *branch != default_branch && there.contains(*branch))
+        .map(str::to_owned);
     (last_edit >= since).then(|| LedToNothing {
         session: worked.session.clone(),
         branch,
@@ -315,7 +296,11 @@ pub fn changes(
     let began = landed.iter().map(Change::began).min();
     let written = sessions.written_since(began.map_or(since, |began| began.min(since)))?;
     let checkouts = Checkouts::new(sessions.work_trees());
-    let worked = read_each(&written, &checkouts, &ours)?;
+    let mut worked = read_each(&written, &checkouts, &ours)?;
+    let ignored = ignored_by_git(&tree, &worked)?;
+    for worked in &mut worked {
+        worked.edits.retain(|edit| !ignored.contains(&edit.file));
+    }
     let links = link(&landed, &worked);
 
     let linked: HashSet<&str> = links
@@ -324,14 +309,10 @@ pub fn changes(
         .map(|link| link.session.as_str())
         .collect();
     let there = branches_there(&tree, &default.remote)?;
-    let not_linked: Vec<&Worked> = worked
+    let mut nothing: Vec<LedToNothing> = worked
         .iter()
         .filter(|worked| !linked.contains(worked.session.as_str()))
-        .collect();
-    let ignored = ignored_by_git(&tree, &not_linked)?;
-    let mut nothing: Vec<LedToNothing> = not_linked
-        .into_iter()
-        .filter_map(|worked| led_to_nothing(worked, since, &default.branch, &there, &ignored))
+        .filter_map(|worked| led_to_nothing(worked, since, &default.branch, &there))
         .collect();
     nothing.sort_by_key(|one| std::cmp::Reverse(one.last_edit));
     Ok(Changes {

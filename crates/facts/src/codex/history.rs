@@ -233,7 +233,17 @@ impl History {
         }
     }
 
-    fn event(&self, at: Timestamp, what: What) -> Event {
+    fn branch_at_its_start_not_yet_told(&mut self) -> Option<String> {
+        let folder = self.folder.as_ref();
+        let meta = self
+            .meta
+            .as_mut()
+            .filter(|meta| folder == Some(&meta.cwd))?;
+        meta.git.take()?.branch
+    }
+
+    fn event(&mut self, at: Timestamp, what: What) -> Event {
+        let branch = self.branch_at_its_start_not_yet_told();
         let meta = self.meta.as_ref();
         let by_subagent = meta.is_some_and(Meta::is_of_a_subagent);
         Event {
@@ -244,9 +254,7 @@ impl History {
                 .map(|subagent| subagent.id.clone()),
             headless: meta.and_then(Meta::headless),
             folder: self.folder.clone(),
-            branch: meta
-                .and_then(|meta| meta.git.as_ref())
-                .and_then(|git| git.branch.clone()),
+            branch,
             what,
         }
     }

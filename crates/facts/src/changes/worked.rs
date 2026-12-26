@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::BufReader;
@@ -9,8 +10,12 @@ use serde::Deserialize;
 use wf::guard::CheckoutsThen;
 use wf::hook::{App, Call};
 use wf::report::BASH_TOOL;
-use wf::report::shell::{everything_ran_from, files_written};
+use wf::report::shell::{FilesWritten, files_written_around};
 
+use super::acts::{
+    Act, Does, Left, acts_in, branch_named, folder_of, left_by, opens_a_pull_request,
+    switches_branch, what_ran,
+};
 use crate::codex;
 use crate::event::{Event, What};
 use crate::read::read_seeing_each_line;
@@ -18,12 +23,9 @@ use crate::search::{may_commit, told_with_their_branches};
 use crate::sessions::Written;
 
 const PULL_REQUEST_LINE: &str = "pr-link";
-const DETACHED: [&str; 2] = ["HEAD", "detached HEAD"];
 const OF_GIT: &str = ".git";
 const OPENS_A_PULL_REQUEST: [&str; 2] = ["pull_request_create", "create_pull_request"];
 const WAS_THERE_ALREADY: &str = "\"created\":false";
-const GH: &str = "gh";
-const OPENS_WITH_GH: [&[&str]; 2] = [&["pr", "create"], &["pr", "new"]];
 const EDITED_BY_CODEX: &str = "changes";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,9 +67,24 @@ struct PullRequestLine {
     pr_repository: Option<String>,
 }
 
+struct Writing {
+    named: PathBuf,
+    file: String,
+    top: PathBuf,
+    branch: Option<String>,
+    follows_a_switch: bool,
+}
+
+struct InGit {
+    does: Does,
+    top: Option<PathBuf>,
+}
+
 struct Pending {
-    files: Vec<(String, Option<String>)>,
+    writes: Vec<Writing>,
+    in_the_shell: Option<(String, PathBuf)>,
     may_commit: bool,
+    acts: Vec<InGit>,
     opens: Option<Opens>,
 }
 
@@ -112,10 +129,6 @@ impl Checkouts {
     }
 }
 
-fn branch_named(name: &str) -> Option<String> {
-    (!name.is_empty() && !DETACHED.contains(&name)).then(|| name.to_owned())
-}
-
 fn pull_requests_in(text: &str, repositories: &[String]) -> Vec<u64> {
     text.split(|letter: char| letter.is_whitespace() || letter == '"')
         .filter_map(|word| {
@@ -133,19 +146,19 @@ fn pull_requests_in(text: &str, repositories: &[String]) -> Vec<u64> {
         .collect()
 }
 
-fn opens_with_gh(command: &str, folder: &Path) -> bool {
-    let may_open = OPENS_WITH_GH
-        .iter()
-        .any(|words| words.iter().all(|word| command.contains(word)));
-    command.contains(GH)
-        && may_open
-        && everything_ran_from(command, folder).iter().any(|found| {
-            found.ran.program == GH
-                && OPENS_WITH_GH.iter().any(|words| {
-                    let mut pairs = found.ran.args.windows(words.len());
-                    pairs.any(|args| args == *words)
-                })
-        })
+fn all_of(written: FilesWritten) -> Vec<PathBuf> {
+    [written.named, written.only_removed].concat()
+}
+
+fn written_before_its_last_command(command: &str, folder: &Path) -> Vec<PathBuf> {
+    let seen = Cell::new(0_usize);
+    let count = || {
+        seen.set(seen.get() + 1);
+        seen.get()
+    };
+    files_written_around(command, folder, |_| count() == 0);
+    let last = seen.replace(0);
+    all_of(files_written_around(command, folder, |_| count() == last).before)
 }
 
 fn files_named(call: &Call) -> Vec<PathBuf> {
@@ -166,6 +179,8 @@ struct Reader<'a> {
     checkouts: &'a Checkouts,
     repositories: &'a [String],
     started_in: Option<PathBuf>,
+    said_to_be_on: Option<(PathBuf, String)>,
+    on: HashMap<PathBuf, Option<String>>,
     pending: HashMap<String, Pending>,
     found: Worked,
 }
@@ -202,6 +217,9 @@ impl Reader<'_> {
             let folder = event.folder.as_deref();
             self.started_in = folder.map(Path::to_path_buf);
         }
+        if let Some(said) = event.folder.clone().zip(event.branch) {
+            self.said_to_be_on = Some(said);
+        }
         match event.what {
             What::Call {
                 id: Some(id),
@@ -215,17 +233,18 @@ impl Reader<'_> {
                     tool,
                     input,
                 };
-                if let Some(pending) = self.called(&call, &folder, event.branch.as_deref()) {
+                if let Some(pending) = self.called(&call, &folder) {
                     self.pending.insert(id, pending);
                 }
             }
             What::Result {
                 call: Some(call),
                 failed,
+                refused,
                 said,
                 ..
             } => {
-                if let Some(pending) = self.pending.remove(&call) {
+                if let Some(pending) = self.pending.remove(&call).filter(|_| !refused) {
                     self.answered(pending, event.at, failed, &said);
                 }
             }
@@ -233,61 +252,167 @@ impl Reader<'_> {
         }
     }
 
-    fn called(&self, call: &Call, folder: &Path, branch: Option<&str>) -> Option<Pending> {
+    fn top_of(&self, folder: &Path) -> Option<PathBuf> {
+        let folder = without_dots(folder);
+        let top = self.checkouts.top_of(&folder, self.started_in.as_deref())?;
+        Some(top.to_path_buf())
+    }
+
+    fn acts_of(&self, acts: Vec<Act>) -> Vec<InGit> {
+        acts.into_iter()
+            .map(|act| InGit {
+                does: act.does,
+                top: act.folder.and_then(|folder| self.top_of(&folder)),
+            })
+            .collect()
+    }
+
+    fn called(&mut self, call: &Call, folder: &Path) -> Option<Pending> {
+        if let Some((folder, branch)) = self.said_to_be_on.take()
+            && let Some(top) = self.top_of(&folder)
+        {
+            self.on.insert(top, branch_named(&branch));
+        }
         let command = call.input["command"]
             .as_str()
             .filter(|_| call.tool == BASH_TOOL);
-        let files = match command {
+        let ran = command.map_or_else(Vec::new, |command| what_ran(command, folder));
+        let may_commit = command.is_some_and(may_commit);
+        let mut acts = self.acts_of(acts_in(&ran));
+        if may_commit && !acts.iter().any(|act| act.does == Does::Commits) {
+            let ended_in = ran.last().and_then(folder_of);
+            acts.push(InGit {
+                does: Does::Commits,
+                top: ended_in.and_then(|folder| self.top_of(&folder)),
+            });
+        }
+        let (files, after_a_switch) = match command {
             Some(command) => {
-                let written = files_written(command, folder);
-                [written.named, written.only_removed].concat()
+                let written = files_written_around(command, folder, switches_branch);
+                let before = [all_of(written.before), all_of(written.by_what_it_printed)];
+                (before.concat(), all_of(written.after))
             }
-            None => files_named(call),
+            None => (files_named(call), Vec::new()),
         };
         let opens = match command {
-            Some(command) => opens_with_gh(command, folder).then_some(Opens::InTheShell),
+            Some(_) => (ran.iter())
+                .any(|found| opens_a_pull_request(&found.ran))
+                .then_some(Opens::InTheShell),
             None => OPENS_A_PULL_REQUEST
                 .iter()
                 .any(|name| call.tool.ends_with(name))
                 .then_some(Opens::ByATool),
         };
-        let started_in = self.started_in.as_deref();
-        let here = self.checkouts.top_of(folder, started_in);
-        let files: Vec<(String, Option<String>)> = files
-            .iter()
-            .filter_map(|file| {
-                let file = without_dots(&folder.join(file));
-                let top = self.checkouts.top_of(file.parent()?, started_in)?;
-                let inside = file.strip_prefix(top).ok()?;
-                let on = branch.filter(|_| here == Some(top)).and_then(branch_named);
-                (!inside.starts_with(OF_GIT)).then(|| (inside.to_string_lossy().into_owned(), on))
+        let here = self.top_of(folder);
+        let written = |named: PathBuf, comes_after_a_switch: bool| {
+            let file = without_dots(&folder.join(&named));
+            let top = self.top_of(file.parent()?)?;
+            let inside = file.strip_prefix(&top).ok()?;
+            if inside.starts_with(OF_GIT) {
+                return None;
+            }
+            let is_here = here.as_ref() == Some(&top);
+            let switches_there =
+                |act: &InGit| act.does == Does::SwitchesBranch && act.top.as_ref() == Some(&top);
+            Some(Writing {
+                file: inside.to_string_lossy().into_owned(),
+                branch: (self.on.get(&top).cloned().flatten()).filter(|_| is_here),
+                follows_a_switch: comes_after_a_switch && acts.iter().any(switches_there),
+                named,
+                top,
             })
-            .collect();
-        let pending = Pending {
-            may_commit: command.is_some_and(may_commit),
-            files,
-            opens,
         };
-        let is_awaited = pending.may_commit || !pending.files.is_empty() || pending.opens.is_some();
-        is_awaited.then_some(pending)
+        let before = files.into_iter().map(|file| (file, false));
+        let after = after_a_switch.into_iter().map(|file| (file, true));
+        let writes: Vec<Writing> = before
+            .chain(after)
+            .filter_map(|(file, comes_after)| written(file, comes_after))
+            .collect();
+        let is_awaited = !acts.is_empty() || !writes.is_empty() || opens.is_some();
+        is_awaited.then(|| Pending {
+            in_the_shell: command
+                .filter(|_| !writes.is_empty())
+                .map(|command| (command.to_owned(), folder.to_path_buf())),
+            writes,
+            may_commit: may_commit || acts.iter().any(|act| act.does == Does::Commits),
+            acts,
+            opens,
+        })
     }
 
-    fn answered(&mut self, pending: Pending, at: Timestamp, failed: bool, said: &str) {
-        if pending.may_commit {
-            let made = told_with_their_branches(said).map(|(branch, commit)| Made {
+    fn told_of_commits(&mut self, acts: &[InGit], at: Timestamp, said: &str) {
+        let told: Vec<_> = told_with_their_branches(said).collect();
+        let is_here: Vec<bool> = acts
+            .iter()
+            .filter(|act| act.does == Does::Commits)
+            .map(|act| act.top.is_some())
+            .collect();
+        let all_are_here = is_here.iter().all(|is_here| *is_here);
+        let each_is_told = is_here.len() == told.len();
+        let made = told.into_iter().enumerate().map(|(nth, (branch, commit))| {
+            let is_here = if each_is_told {
+                is_here[nth]
+            } else {
+                all_are_here
+            };
+            Made {
                 at,
                 id: commit.id,
-                branch: branch_named(branch),
+                branch: branch_named(branch).filter(|_| is_here),
+            }
+        });
+        self.found.made.extend(made);
+    }
+
+    fn is_left_on(&mut self, acts: &[InGit], said: &str) {
+        let tops: BTreeSet<Option<&PathBuf>> = acts.iter().map(|act| act.top.as_ref()).collect();
+        let is_told_of_one = tops.len() == 1;
+        for top in tops.into_iter().flatten() {
+            let there: Vec<Does> = acts
+                .iter()
+                .filter(|act| act.top.as_ref() == Some(top))
+                .map(|act| act.does)
+                .collect();
+            let left = match is_told_of_one {
+                true => left_by(&there, said),
+                false if there.contains(&Does::SwitchesBranch) => Left::OnAnUnknownBranch,
+                false => Left::WhereItWas,
+            };
+            match left {
+                Left::On(branch) => self.on.insert(top.clone(), Some(branch)),
+                Left::OnAnUnknownBranch => self.on.insert(top.clone(), None),
+                Left::WhereItWas => None,
+            };
+        }
+    }
+
+    fn answered(&mut self, mut pending: Pending, at: Timestamp, failed: bool, said: &str) {
+        if pending.may_commit {
+            self.told_of_commits(&pending.acts, at, said);
+        }
+        self.is_left_on(&pending.acts, said);
+        if failed {
+            let stands = pending
+                .in_the_shell
+                .map_or_else(Vec::new, |(command, folder)| {
+                    written_before_its_last_command(&command, &folder)
+                });
+            pending.writes.retain(|write| stands.contains(&write.named));
+        }
+        for write in pending.writes {
+            let branch = match write.follows_a_switch {
+                true => self.on.get(&write.top).cloned().flatten(),
+                false => write.branch,
+            };
+            self.found.edits.push(Edit {
+                at,
+                file: write.file,
+                branch,
             });
-            self.found.made.extend(made);
         }
         if failed {
             return;
         }
-        let edits = pending.files.into_iter();
-        self.found
-            .edits
-            .extend(edits.map(|(file, branch)| Edit { at, file, branch }));
         let opened = pull_requests_in(said, self.repositories);
         match pending.opens {
             Some(Opens::InTheShell) => self.found.opened.extend(opened),
@@ -309,6 +434,8 @@ impl Worked {
             checkouts,
             repositories,
             started_in: None,
+            said_to_be_on: None,
+            on: HashMap::new(),
             pending: HashMap::new(),
             found: Worked {
                 session: written.session.clone(),
@@ -316,6 +443,8 @@ impl Worked {
             },
         };
         for path in &written.files {
+            reader.said_to_be_on = None;
+            reader.on.clear();
             let unread = || format!("cannot read the transcript {}", path.display());
             let lines = BufReader::new(File::open(path).with_context(unread)?);
             if written.is_of_codex {
@@ -348,6 +477,13 @@ impl Worked {
         edited
             .chain(made)
             .filter_map(|(branch, at)| Some((branch.as_deref()?, at)))
+    }
+
+    pub fn last_branch(&self) -> Option<&str> {
+        let edited = self.edits.iter().map(|edit| (edit.at, &edit.branch));
+        let made = self.made.iter().map(|made| (made.at, &made.branch));
+        let (_, branch) = edited.chain(made).max_by_key(|(at, _)| *at)?;
+        branch.as_deref()
     }
 }
 
