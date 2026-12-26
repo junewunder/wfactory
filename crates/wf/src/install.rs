@@ -6,7 +6,7 @@ mod git_hooks;
 mod hooks;
 mod json_in_place;
 mod mcp_entry;
-mod pinned;
+pub(crate) mod pinned;
 mod taken_out;
 mod toml_in_place;
 mod whose;

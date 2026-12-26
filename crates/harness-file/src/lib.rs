@@ -12,7 +12,7 @@ mod table;
 use toml::de::DeTable;
 
 pub use crate::check::Check;
-pub use crate::format::NEWEST_FORMAT;
+pub use crate::format::{NEWEST_FORMAT, READS_FORMATS, format_of};
 pub use crate::job::Job;
 pub use crate::mistake::{FILE, Mistake, Mistakes};
 pub use crate::runs::{Command, Runs};

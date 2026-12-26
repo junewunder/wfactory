@@ -331,7 +331,11 @@ fn carry_table(tx: &Transaction<'_>, table: &str) -> Result<(), Error> {
         .collect::<Result<Vec<_>, _>>()?
         .join(", ");
     let unless_ours = if table == "meta" {
-        format!("WHERE key != '{}'", schema::SCHEMA_REV_KEY)
+        format!(
+            "WHERE key NOT IN ('{}', '{}')",
+            schema::SCHEMA_REV_KEY,
+            crate::mover::MOVER_KEY
+        )
     } else {
         String::new()
     };

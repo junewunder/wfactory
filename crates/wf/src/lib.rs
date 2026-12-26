@@ -59,6 +59,7 @@ mod owner_take;
 mod page_names;
 mod panics;
 mod person_command;
+mod pinned_version;
 mod removal;
 mod repo_checks_view;
 pub mod report;
@@ -191,6 +192,12 @@ const REVISION_IN_TESTS: &str = "0123456789abcdef0123456789abcdef01234567";
 
 pub fn plain_main(revision: Revision) -> ExitCode {
     revision.names_this_program();
+    pinned_version::names_this_program();
+    match pinned_version::hand_over() {
+        Ok(None) => {}
+        Ok(Some(code)) => return code,
+        Err(refused) => return exit_code(Err(refused)),
+    }
     if let Some(factory) = Factory::of_this_checkouts_file() {
         return factory.main(revision);
     }

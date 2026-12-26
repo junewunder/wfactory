@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 
 use anyhow::{Context, bail};
 use serde::Serialize;
@@ -19,6 +20,8 @@ const SYSTEMS: [&str; 4] = [
     "x86_64-apple-darwin",
     "x86_64-unknown-linux-musl",
 ];
+const CACHE_FOLDER: &str = "wf";
+const PROGRAM: &str = "wf";
 const CHECKSUM_DIGITS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,11 +31,106 @@ pub(super) struct Pinned {
     checksums: BTreeMap<&'static str, String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PinnedHere {
+    pub(crate) version: String,
+    pub(crate) packed_as: Option<String>,
+}
+
+fn this_system() -> Option<&'static str> {
+    let of_linux = std::env::consts::OS == "linux";
+    let of_a_mac = std::env::consts::OS == "macos";
+    SYSTEMS.into_iter().find(|system| {
+        system.starts_with(std::env::consts::ARCH)
+            && (of_linux && system.contains("-linux-") || of_a_mac && system.contains("-apple-"))
+    })
+}
+
+fn is_a_checksum(text: &str) -> bool {
+    text.len() == CHECKSUM_DIGITS && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub(crate) fn is_a_version(text: &str) -> bool {
+    plain(text) && !text.contains('/')
+}
+
+impl PinnedHere {
+    pub(crate) fn of_the_launcher_in(top: &Path) -> anyhow::Result<Option<PinnedHere>> {
+        let path = top.join(PINNED_LAUNCHER);
+        let text = match std::fs::read(&path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
+        };
+        if text.lines().nth(1) != Some(PINNED_LAUNCHER_MARK) {
+            return Ok(None);
+        }
+        PinnedHere::read(&text).map(Some).with_context(|| {
+            format!(
+                "{} does not name one version of wf, so which one this repository needs cannot be told: put back the file wf write-launcher wrote, or run that again",
+                path.display()
+            )
+        })
+    }
+
+    pub(super) fn read(launcher: &str) -> Option<PinnedHere> {
+        let mut versions = launcher
+            .lines()
+            .filter_map(|line| line.strip_prefix("version="));
+        let version = versions.next().filter(|version| is_a_version(version))?;
+        if versions.next().is_some() {
+            return None;
+        }
+        let packed_as = this_system().and_then(|system| {
+            let checksum = launcher.lines().find_map(|line| {
+                line.trim()
+                    .strip_prefix(system)?
+                    .strip_prefix(") echo ")?
+                    .strip_suffix(" ;;")
+            })?;
+            is_a_checksum(checksum).then(|| format!("wf-{version}-{system}-{checksum}"))
+        });
+        Some(PinnedHere {
+            version: version.to_owned(),
+            packed_as,
+        })
+    }
+}
+
+fn cache() -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    absolute("XDG_CACHE_HOME")
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")))
+        .map(|cache| cache.join(CACHE_FOLDER))
+}
+
+pub(crate) fn cached_program(packed_as: &str) -> Option<PathBuf> {
+    let is_one_folder_of_wfs = packed_as.starts_with("wf-") && is_a_version(packed_as);
+    if !is_one_folder_of_wfs {
+        return None;
+    }
+    let program = cache()?.join(packed_as).join(PROGRAM);
+    program.is_file().then_some(program)
+}
+
+pub(crate) fn this_program_is_packed_as() -> Option<String> {
+    let exe = os::executable().ok()?.canonicalize().ok()?;
+    let packed_as = exe.parent()?.file_name()?.to_str()?;
+    let cached = cached_program(packed_as)?.canonicalize().ok()?;
+    (cached == exe).then(|| packed_as.to_owned())
+}
+
 fn version_and_system(archive: &str) -> Option<(&str, &'static str)> {
     let packed = archive.strip_prefix("wf-")?.strip_suffix(".tar.gz")?;
     SYSTEMS.into_iter().find_map(|system| {
         let version = packed.strip_suffix(system)?.strip_suffix('-')?;
-        (plain(version) && !version.contains('/')).then_some((version, system))
+        is_a_version(version).then_some((version, system))
     })
 }
 
@@ -47,9 +145,7 @@ impl Pinned {
             let Some((version, system)) = version_and_system(archive) else {
                 continue;
             };
-            if checksum.len() != CHECKSUM_DIGITS
-                || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
+            if !is_a_checksum(checksum) {
                 bail!(
                     "{checksum:?} is no SHA-256 checksum of {archive}: take the SHA256SUMS of a release as it is"
                 );
@@ -170,6 +266,36 @@ pub(crate) struct LauncherWritten {
     pub(super) done: Written,
     version: String,
     systems: Vec<&'static str>,
+}
+
+pub(crate) fn fetches_with(top: &Path) -> String {
+    let launcher = top.join(PINNED_LAUNCHER).to_string_lossy().into_owned();
+    lane::shell_join(&[String::from("sh"), launcher, String::from("get")])
+}
+
+pub(crate) fn answer_in_the_servers_place(text: &str) -> anyhow::Result<ExitCode> {
+    let answer = [
+        ("@NAME@", "wf"),
+        ("@VERSION@", PROTOCOL_VERSIONS[0]),
+        ("@METHOD_NOT_FOUND@", &METHOD_NOT_FOUND.to_string()),
+    ]
+    .into_iter()
+    .fold(
+        String::from(include_str!("stand_in.sh")),
+        |script, (blank, filled)| script.replace(blank, filled),
+    );
+    let script = format!(
+        "{answer}\ntext=$1\ntool=\nversions=\nwhile IFS= read -r line || [ -n \"$line\" ]; do\n  answer \"$line\"\ndone\n"
+    );
+    let ran = Command::new("sh")
+        .args(["-c", &script, "wf", text])
+        .status()
+        .context("cannot start sh")?;
+    Ok(if ran.success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 impl Render for LauncherWritten {

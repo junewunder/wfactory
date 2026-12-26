@@ -1003,7 +1003,8 @@ impl Factory {
                     } else {
                         install.other_code_than(&checkout, revision, &exe)
                     }
-                }),
+                })
+                .or_else(crate::pinned_version::told_to_a_session),
         };
         let mut ids = lane::SessionIds::of(|name| std::env::var(name).ok());
         ids.codex_thread = codex_thread.filter(|_| !ids.are_in_the_environment());

@@ -112,7 +112,7 @@ pub fn revision_in(version_line: &str) -> Option<&str> {
     name = "wf",
     version = version(),
     about = "wfactory 2: a queue of units that agents claim, work and hand back",
-    after_help = "In a checkout with a wf.toml at its top, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks and jobs the file names. A linked worktree's own file counts there. None of its commands runs or is offered until a person has accepted the file with wf trust, which wf trust --help explains. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate, which can keep the file through Factory::reads_wf_toml."
+    after_help = "In a checkout with a wf.toml at its top, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks and jobs the file names. A linked worktree's own file counts there. None of its commands runs or is offered until a person has accepted the file with wf trust, which wf trust --help explains. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate, which can keep the file through Factory::reads_wf_toml.\n\nIn a checkout with a wf.sh that wf write-launcher wrote, wf hands over to the version its state needs: the one wf.sh pins, or the newest that has moved the state, if that is newer and reads the format of the wf.toml. It fetches nothing: a version that is not on this machine is named with the command that fetches it. write-launcher itself is always run by the wf you started."
 )]
 pub struct Cli {
     #[command(flatten)]
