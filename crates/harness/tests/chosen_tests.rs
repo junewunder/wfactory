@@ -167,7 +167,7 @@ fn a_readme_command_without_its_entry_is_sent_back_by_a_test_nobody_chose_with_t
     echo ' --> {ENTRIES}:3:18'
     echo
     echo 'failed test: {ENTRIES}: every_command'
-    yes 'and more' | head -n 6000
+    seq -f '%g and more' 6000
     exit 1 ;;"#
         ),
         &format!(

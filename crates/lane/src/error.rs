@@ -427,6 +427,10 @@ pub enum Error {
     #[error("job {job} was not started by this session: the jobs it started are {started}")]
     NotStartedBySession { job: i64, started: String },
     #[error(
+        "job {job} is not this session's to stop: {why}. Call `job` with neither id nor name for the jobs this session started"
+    )]
+    NotThisSessionsToStop { job: i64, why: String },
+    #[error(
         "waits names the job to wait on: submit it with that job's id, one of the jobs this session started"
     )]
     WaitsWithoutAJob,

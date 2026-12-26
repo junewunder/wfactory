@@ -1323,6 +1323,7 @@ dependencies = [
  "clap",
  "facts",
  "jiff",
+ "jobs",
  "lane",
  "machines",
  "os",
@@ -1839,6 +1840,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-targets"
+version = "0.1.0"
+dependencies = [
+ "same-features",
+ "serde",
+ "serde_json",
+ "store",
+ "strsim",
+ "tempfile",
+ "wf",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2325,6 +2339,7 @@ dependencies = [
  "test-github",
  "test-log",
  "test-services",
+ "test-targets",
  "together",
  "toml",
  "tracing",

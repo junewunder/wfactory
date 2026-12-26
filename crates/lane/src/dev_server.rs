@@ -16,9 +16,10 @@ use crate::clock::{Clock, Stopwatch};
 use crate::dev_ports::{
     AskedPort, DevServerPort, HeldPort, PortsWanted, addresses_in_words, kept_for,
 };
+use crate::server_readiness::{READY_WITHIN, Readiness, ReadyLooks, ReadyWhen};
 use crate::session::WF_STATE_DIR;
 use crate::tree_asked::{real, tree_mark};
-use crate::{Error, JOBS_DIR};
+use crate::{Error, JOBS_DIR, MAX_CHECK_WAIT};
 
 pub const DEV_COMMAND: &str = "dev";
 const LOOKS_FOR_THE_END_EVERY: SignedDuration = SignedDuration::from_millis(100);
@@ -29,6 +30,8 @@ pub struct DevServer {
     name: String,
     command: Vec<String>,
     memory_max: u64,
+    ready_when: Option<ReadyWhen>,
+    ready_within: Option<SignedDuration>,
     ports: Vec<AskedPort>,
 }
 
@@ -42,8 +45,31 @@ impl DevServer {
             name: name.to_owned(),
             command: command.into_iter().map(Into::into).collect(),
             memory_max,
+            ready_when: None,
+            ready_within: None,
             ports: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn ready_when(self, when: ReadyWhen) -> DevServer {
+        DevServer {
+            ready_when: Some(when),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn ready_within(self, limit: SignedDuration) -> DevServer {
+        DevServer {
+            ready_within: Some(limit),
+            ..self
+        }
+    }
+
+    pub fn readiness(&self) -> Option<(&ReadyWhen, SignedDuration)> {
+        let limit = self.ready_within.unwrap_or(READY_WITHIN);
+        self.ready_when.as_ref().map(|when| (when, limit))
     }
 
     pub fn port(mut self, env: &str, from: RangeInclusive<u16>) -> DevServer {
@@ -102,6 +128,29 @@ impl DevServer {
                 "the dev server {name:?} has a memory cap of 0, so it could never run: give the most bytes it may use, such as 2 << 30"
             ));
         }
+        if let Some(why) = self.ready_when.as_ref().and_then(ReadyWhen::refused) {
+            return Some(format!("the dev server {name:?} {why}"));
+        }
+        self.wait_refused().or_else(|| self.ports_refused())
+    }
+
+    fn wait_refused(&self) -> Option<String> {
+        let name = &self.name;
+        let limit = self.ready_within?;
+        if self.ready_when.is_none() {
+            return Some(format!(
+                "the dev server {name:?} has a time to be ready within and no way to tell that it is ready: say how with ready_when, or leave ready_within out"
+            ));
+        }
+        (limit <= SignedDuration::ZERO || limit > MAX_CHECK_WAIT).then(|| {
+            format!(
+                "the dev server {name:?} is to be ready within {limit:#}: give a time above zero and up to {MAX_CHECK_WAIT:#}, the longest a session's call waits"
+            )
+        })
+    }
+
+    fn ports_refused(&self) -> Option<String> {
+        let name = &self.name;
         self.ports.iter().enumerate().find_map(|(n, asked)| {
             asked
                 .refused(&self.ports[..n])
@@ -110,8 +159,15 @@ impl DevServer {
     }
 }
 
+const TAG: &str = "dev:";
+
 fn tag_of_every_run(server: &str, checkout: &Path) -> String {
-    format!("dev:{server}.{}.r", tree_mark(checkout))
+    format!("{TAG}{server}.{}.r", tree_mark(checkout))
+}
+
+pub(crate) fn server_of_tag(tag: &str) -> Option<&str> {
+    let (server, _) = tag.strip_prefix(TAG)?.split_once('.')?;
+    Some(server)
 }
 
 pub struct DevServers<'a> {
@@ -139,16 +195,25 @@ impl DevServers<'_> {
     pub fn start(&mut self, name: &str, held: HeldPort) -> Result<StartedDevServer, Error> {
         let server = self.called(name)?.clone();
         let _entered = self.span("start", name).entered();
+        let (job, already_running) = self.running(&server, held)?;
+        let waited = Stopwatch::start(self.clock);
+        let (job, readiness) = self.once_ready(&server, job, &waited)?;
+        Ok(StartedDevServer {
+            already_running,
+            waited_ms: i64::try_from(waited.elapsed(self.clock).as_millis()).unwrap_or(i64::MAX),
+            now: self.now(&server, Some((job, readiness)))?,
+        })
+    }
+
+    fn running(&mut self, server: &DevServer, held: HeldPort) -> Result<(Job, bool), Error> {
+        let name = server.name();
         let every_run = tag_of_every_run(name, self.checkout);
         loop {
             let next = match self.latest(&every_run)? {
                 None => 1,
                 Some(Latest { job, .. }) if is_up(&job) => {
                     self.jobs().refuse_one_under_another_runner(&job)?;
-                    return Ok(StartedDevServer {
-                        already_running: true,
-                        now: self.now(&server, Some(job))?,
-                    });
+                    return Ok((job, true));
                 }
                 Some(Latest { run, job }) => {
                     let job = self.once_ended(job)?;
@@ -161,19 +226,15 @@ impl DevServers<'_> {
                     run + 1
                 }
             };
-            let Some(ports) = self.ports_for(&server, held, (&every_run, next))? else {
+            let Some(ports) = self.ports_for(server, held, (&every_run, next))? else {
                 continue;
             };
-            let request = self.request(&server, &ports, format!("{every_run}{next}"))?;
+            let request = self.request(server, &ports, format!("{every_run}{next}"))?;
             let now = self.clock.now();
             let actor = self.actor;
             match self.jobs().launch_until_stopped(&request, actor, now) {
                 Ok(job) => {
-                    let job = self.jobs().observe(job.id, now)?;
-                    return Ok(StartedDevServer {
-                        already_running: false,
-                        now: self.now(&server, Some(job))?,
-                    });
+                    return Ok((self.jobs().observe(job.id, now)?, false));
                 }
                 Err(jobs::Error::TagTaken { .. }) => {}
                 Err(error) => return Err(error.into()),
@@ -181,11 +242,53 @@ impl DevServers<'_> {
         }
     }
 
+    fn once_ready(
+        &mut self,
+        server: &DevServer,
+        mut job: Job,
+        waited: &Stopwatch,
+    ) -> Result<(Job, Readiness), Error> {
+        let Some((when, limit)) = server.readiness() else {
+            return Ok((job, Readiness::Unknown));
+        };
+        let mut looks = ReadyLooks::of(when, &job);
+        loop {
+            let now = self.clock.now();
+            let readiness = looks.readiness(self.store, self.os, &job, self.actor, now)?;
+            let left = limit.saturating_sub(waited.elapsed(self.clock));
+            if matches!(readiness, Readiness::Ready { .. })
+                || job.state.is_final()
+                || left <= SignedDuration::ZERO
+                || self.clock.is_called_off()
+            {
+                return Ok((job, readiness));
+            }
+            self.clock.sleep(looks.again_after().min(left));
+            self.jobs().refuse_one_under_another_runner(&job)?;
+            let now = self.clock.now();
+            job = self.jobs().observe(job.id, now)?;
+        }
+    }
+
+    fn judged(&mut self, server: &DevServer, job: Job) -> Result<(Job, Readiness), Error> {
+        let readiness = match server.readiness() {
+            None => Readiness::Unknown,
+            Some((when, _)) => {
+                let now = self.clock.now();
+                ReadyLooks::of(when, &job).readiness(self.store, self.os, &job, self.actor, now)?
+            }
+        };
+        Ok((job, readiness))
+    }
+
     pub fn show(&mut self, name: &str) -> Result<DevServerNow, Error> {
         let server = self.called(name)?.clone();
         let _entered = self.span("show", name).entered();
         let latest = self.latest(&tag_of_every_run(name, self.checkout))?;
-        self.now(&server, latest.map(|latest| latest.job))
+        let judged = latest
+            .map(|latest| self.judged(&server, latest.job))
+            .transpose()?;
+        self.now(&server, judged)
     }
 
     pub fn show_all(&mut self) -> Result<Vec<DevServerNow>, Error> {
@@ -214,9 +317,10 @@ impl DevServers<'_> {
             .stop_within_reach(job.id, actor, &note, now)?
             .job;
         let ended = self.once_ended(after)?;
+        let judged = self.judged(&server, ended)?;
         Ok(StoppedDevServer {
             was_running: true,
-            now: self.now(&server, Some(ended))?,
+            now: self.now(&server, Some(judged))?,
         })
     }
 
@@ -363,12 +467,16 @@ impl DevServers<'_> {
         })
     }
 
-    fn now(&mut self, server: &DevServer, latest: Option<Job>) -> Result<DevServerNow, Error> {
+    fn now(
+        &mut self,
+        server: &DevServer,
+        latest: Option<(Job, Readiness)>,
+    ) -> Result<DevServerNow, Error> {
         let checkout = real(self.checkout);
         let ports = kept_for(self.store, &checkout, server)?;
         let jobs = self.jobs();
         let last_run = latest
-            .map(|job| {
+            .map(|(job, readiness)| {
                 if !job.state.is_final() {
                     jobs.stop_following(job.id);
                 }
@@ -380,6 +488,7 @@ impl DevServers<'_> {
                     not_followed: jobs
                         .under_another_runner(&job)
                         .map(|under| under.to_string()),
+                    readiness,
                     log_tail: output_tail(&job.spec.output)?,
                     log: job.spec.output,
                 })
@@ -408,6 +517,7 @@ pub struct DevServerRun {
     pub ended: Option<Ended>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_followed: Option<String>,
+    pub readiness: Readiness,
     pub log: PathBuf,
     pub log_tail: String,
 }
@@ -423,6 +533,7 @@ pub struct DevServerNow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StartedDevServer {
     pub already_running: bool,
+    pub waited_ms: i64,
     #[serde(flatten)]
     pub now: DevServerNow,
 }
@@ -482,8 +593,9 @@ impl DevServerNow {
             .not_followed
             .as_ref()
             .map_or_else(String::new, |why| format!(" It may have ended: {why}."));
+        let readiness = run.readiness.in_words(run.state.is_final());
         format!(
-            "{place} {stands}.{not_followed}{} {}",
+            "{place} {stands}.{not_followed}{}{readiness} {}",
             addresses_in_words(&self.ports),
             run.log_in_words()
         )
@@ -491,15 +603,35 @@ impl DevServerNow {
 }
 
 impl StartedDevServer {
+    fn readiness(&self) -> Option<&Readiness> {
+        self.now.last_run.as_ref().map(|run| &run.readiness)
+    }
+
+    pub fn may_be_used(&self) -> bool {
+        let is_known_unready = matches!(
+            self.readiness(),
+            Some(Readiness::NotReady { .. } | Readiness::NoLongerReady { .. })
+        );
+        self.now.is_up() && !is_known_unready
+    }
+
     pub fn in_words(&self) -> String {
-        let now = self.now.in_words();
-        if self.already_running {
-            format!("not started again: {now}")
-        } else if self.now.is_up() {
-            format!("started: {now}")
+        let began = if self.already_running {
+            "not started again"
         } else {
-            format!("started, and it ended at once: {now}")
-        }
+            "started"
+        };
+        let came_of_it = match self.readiness() {
+            _ if self.now.has_ended() => String::from(", and it ended"),
+            _ if !self.now.is_up() => String::from(", and it is being stopped"),
+            Some(Readiness::Ready { .. }) => String::from(" and ready"),
+            Some(Readiness::NotReady { .. } | Readiness::NoLongerReady { .. }) => format!(
+                ", still running and not ready after a wait of {:#}",
+                SignedDuration::from_millis(self.waited_ms)
+            ),
+            Some(Readiness::Unknown) | None => String::new(),
+        };
+        format!("{began}{came_of_it}: {}", self.now.in_words())
     }
 }
 

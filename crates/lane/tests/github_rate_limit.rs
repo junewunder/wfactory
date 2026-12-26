@@ -938,7 +938,7 @@ fn a_wait_recognizes_a_refused_gh_job_even_when_its_start_step_replays() {
     harness.check_does(&run.command.join(" "), |spec| {
         std::fs::write(
             &spec.output,
-            format!("{REFUSAL}\n{}", "more output\n".repeat(500)),
+            format!("{REFUSAL}\n{}", support::and_more(0..500)),
         )
         .unwrap();
         vec![support::exited(1)]

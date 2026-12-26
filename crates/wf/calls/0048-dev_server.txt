@@ -1,3 +1,3 @@
-What it gives: One dev server of each name per checkout, which any session starts, reads and stops by name with the command dev or the tool dev_server.
+What it gives: One dev server of each name per checkout, which any session starts, reads and stops by name. With ready_when, start answers once it is ready.
 Worth it for: a site or service that sessions run while they work on it, more so with several work trees.
-Shortest call: .dev_server(DevServer::new("web", ["npm", "run", "dev"], 2 << 30))
+Shortest call: .dev_server(DevServer::new("web", ["npm", "run", "dev"], 2 << 30).ready_when(ReadyWhen::log_has("ready in")))

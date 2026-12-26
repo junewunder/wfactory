@@ -657,18 +657,15 @@ fn what_tells_that_a_check_can_run_is_shown_with_what_to_do_when_it_cannot() {
 fn the_fix_of_a_check_is_shown_with_it_and_gives_an_owners_session_start_job() {
     let mut press = lane::Run::from(&check("press"));
     press.command.push(String::from("--flat"));
-    let starts_jobs = |factory: &Factory| {
+    let gives = |factory: &Factory, name: &str| {
         let tools = json_of(factory)["tools"]["list"].take();
-        let start_job = tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|tool| tool["tool"] == "start_job")
-            .cloned();
-        start_job.is_some_and(|tool| tool["owners_sessions"] == true)
+        let mut tools = tools.as_array().unwrap().iter();
+        tools.any(|tool| tool["tool"] == name && tool["owners_sessions"] == true)
     };
+    let starts_jobs = |factory: &Factory| gives(factory, "start_job");
+    assert!(!gives(&Factory::new("f"), "job"));
     let none = Factory::new("f").owner_check(check("folded"));
-    assert!(!starts_jobs(&none));
+    assert!(!starts_jobs(&none) && gives(&none, "job"));
     let fix = lane::CheckFix::from(press)
         .on_changed_files(["*.map"])
         .unwrap();

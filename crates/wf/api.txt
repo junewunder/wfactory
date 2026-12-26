@@ -93,6 +93,7 @@ enum Plan, open
 enum Probing, open
 enum QuestionRef, open
 enum QueueCap, open
+enum ReadyWhen, open
 enum Rebase, open
 enum Refusal, open
 enum Remedy, open
@@ -560,6 +561,8 @@ field Ran::job: i64
 field Ran::ms: i64
 field Ran::name: String
 field Ran::output: std::path::PathBuf
+field ReadyWhen::Accepts::0: String
+field ReadyWhen::LogHas::0: String
 field Rebase::Conflict::onto: String
 field Rebase::Onto::head: String
 field Rebase::Onto::onto: String
@@ -1282,6 +1285,8 @@ field lane::error::Error::NotMayStart::names: String
 field lane::error::Error::NotReadyToRebase::path: std::path::PathBuf
 field lane::error::Error::NotStartedBySession::job: i64
 field lane::error::Error::NotStartedBySession::started: String
+field lane::error::Error::NotThisSessionsToStop::job: i64
+field lane::error::Error::NotThisSessionsToStop::why: String
 field lane::error::Error::NotThisStepsOutcome::offered: String
 field lane::error::Error::NotThisStepsOutcome::outcome: &'static str
 field lane::error::Error::NotThisStepsOutcome::step: &'static str
@@ -2593,6 +2598,9 @@ fn DevServer::name(&self) -> &str, in impl DevServer
 fn DevServer::new(&str, impl IntoIterator<Item = impl Into<String>>, u64) -> DevServer, in impl DevServer
 fn DevServer::port(self, &str, std::ops::RangeInclusive<u16>) -> DevServer, in impl DevServer
 fn DevServer::ports(&self) -> impl Iterator<Item = (&str, std::ops::RangeInclusive<u16>)>, in impl DevServer
+fn DevServer::readiness(&self) -> Option<(&ReadyWhen, jiff::SignedDuration)>, in impl DevServer
+fn DevServer::ready_when(self, ReadyWhen) -> DevServer, in impl DevServer
+fn DevServer::ready_within(self, jiff::SignedDuration) -> DevServer, in impl DevServer
 fn DevServer::refused(&self) -> Option<String>, in impl DevServer
 fn EachPackage::of_cargo() -> EachPackage, in impl EachPackage
 fn EachPackage::of_javascript() -> EachPackage, in impl EachPackage
@@ -2903,6 +2911,9 @@ fn Readiness::limit(&self) -> jiff::SignedDuration, in impl Readiness
 fn Readiness::remedy(&self) -> &Remedy, in impl Readiness
 fn Readiness::told_by(impl IntoIterator<Item = impl Into<String>>, Remedy) -> Readiness, in impl Readiness
 fn Readiness::within(self, jiff::SignedDuration) -> Readiness, in impl Readiness
+fn ReadyWhen::accepts(&str) -> ReadyWhen, in impl ReadyWhen
+fn ReadyWhen::in_words(&self) -> String, in impl ReadyWhen
+fn ReadyWhen::log_has(&str) -> ReadyWhen, in impl ReadyWhen
 fn RedAtBase::describe(&self) -> String, in impl RedAtBase
 fn Refusal::describe(&self) -> String, in impl Refusal
 fn Refusal::is_verdict_on_the_work(&self) -> bool, in impl Refusal
@@ -3680,6 +3691,7 @@ impl Clone for QueueHeld
 impl Clone for QuietHours
 impl Clone for Ran
 impl Clone for Readiness
+impl Clone for ReadyWhen
 impl Clone for Rebase
 impl Clone for RedAtBase
 impl Clone for Refusal
@@ -4316,6 +4328,7 @@ impl Eq for QueueHeld
 impl Eq for QuietHours
 impl Eq for Ran
 impl Eq for Readiness
+impl Eq for ReadyWhen
 impl Eq for Rebase
 impl Eq for RedAtBase
 impl Eq for Refusal
@@ -4826,6 +4839,7 @@ impl PartialEq for QueueHeld
 impl PartialEq for QuietHours
 impl PartialEq for Ran
 impl PartialEq for Readiness
+impl PartialEq for ReadyWhen
 impl PartialEq for Rebase
 impl PartialEq for RedAtBase
 impl PartialEq for Refusal
@@ -5653,6 +5667,7 @@ impl std::fmt::Debug for QueueHeld
 impl std::fmt::Debug for QuietHours
 impl std::fmt::Debug for Ran
 impl std::fmt::Debug for Readiness
+impl std::fmt::Debug for ReadyWhen
 impl std::fmt::Debug for Rebase
 impl std::fmt::Debug for RedAtBase
 impl std::fmt::Debug for Refusal
@@ -6800,6 +6815,8 @@ variant QuestionRef::Id(), open
 variant QuestionRef::Name(), open
 variant QueueCap::Factorys(), open
 variant QueueCap::Runs(), open
+variant ReadyWhen::Accepts(), open
+variant ReadyWhen::LogHas(), open
 variant Rebase::Conflict {}, open
 variant Rebase::Onto {}, open
 variant Refusal::BranchBroken {}, open
@@ -7127,6 +7144,7 @@ variant lane::error::Error::NotMayRun {}
 variant lane::error::Error::NotMayStart {}
 variant lane::error::Error::NotReadyToRebase {}
 variant lane::error::Error::NotStartedBySession {}
+variant lane::error::Error::NotThisSessionsToStop {}
 variant lane::error::Error::NotThisStepsOutcome {}
 variant lane::error::Error::NothingSaidOfWhatItShows
 variant lane::error::Error::NothingSaidOfWhatWasSeen

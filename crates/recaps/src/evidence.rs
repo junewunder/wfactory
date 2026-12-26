@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wf::hook::{App, Call};
 
-use crate::answers::{TaskNow, job_said_in, job_started_in, task_now_in, tasks_ended_in};
+use crate::answers::{
+    TaskNow, how_a_job_stands_in, job_said_in, job_started_in, task_now_in, tasks_ended_in,
+};
 
 const ASKS_THE_PERSON: &str = "AskUserQuestion";
 const START_AN_AGENT: [&str; 2] = ["Agent", "Task"];
@@ -587,6 +589,7 @@ impl Reading<'_> {
     }
 
     fn job_said(&mut self, at: Timestamp, said: &str) {
+        let said = how_a_job_stands_in(said);
         let Some(told) = job_said_in(said) else {
             return;
         };

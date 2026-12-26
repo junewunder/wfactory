@@ -111,7 +111,7 @@ impl Factory {
                 };
                 let started = servers.start(name, held)?;
                 out.show(&started)?;
-                success_if(started.now.is_up())
+                success_if(started.may_be_used())
             }
             DevCommand::Show { name } => {
                 let shown = match name {
@@ -132,7 +132,8 @@ impl Factory {
 
 #[cfg(test)]
 mod tests {
-    use lane::DevServer;
+    use jiff::SignedDuration;
+    use lane::{DevServer, ReadyWhen};
 
     use super::Factory;
     use crate::cli::FactoryCli;
@@ -184,6 +185,30 @@ mod tests {
             (serving("--web"), "needs a name"),
             (DevServer::new("web", nothing, 1), "has no command"),
             (DevServer::new("web", ["serve"], 0), "memory cap of 0"),
+            (
+                serving("web").ready_when(ReadyWhen::log_has("")),
+                "an empty text",
+            ),
+            (
+                serving("web").ready_when(ReadyWhen::accepts("http://localhost:80")),
+                "give a loopback address",
+            ),
+            (
+                serving("web").ready_within(SignedDuration::from_secs(5)),
+                "no way to tell",
+            ),
+            (
+                serving("web")
+                    .ready_when(ReadyWhen::log_has("ready"))
+                    .ready_within(SignedDuration::ZERO),
+                "above zero",
+            ),
+            (
+                serving("web")
+                    .ready_when(ReadyWhen::log_has("ready"))
+                    .ready_within(SignedDuration::from_hours(1)),
+                "up to 20m",
+            ),
             (serving("web").port("", 4000..=4001), "no digit first"),
             (serving("web").port("A=B", 4000..=4001), "no digit first"),
             (serving("web").port("4PORT", 4000..=4001), "no digit first"),

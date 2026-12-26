@@ -116,7 +116,10 @@ impl<'a> Change<'a> {
                 }
                 let missing = match tool {
                     lane::READ_INPUTS_TOOL if arm.first_inputs.are_none() => Some("first inputs"),
-                    lane::START_JOB_TOOL | lane::JOB_TOOL if arm.jobs.is_empty() => Some("jobs"),
+                    lane::START_JOB_TOOL if arm.jobs.is_empty() => Some("jobs"),
+                    lane::JOB_TOOL if arm.jobs.is_empty() && arm.checks.is_empty() => {
+                        Some("jobs and no checks")
+                    }
                     lane::NEW_TESTS_TOOL if arm.proves.is_empty() => {
                         Some("command that runs new tests")
                     }

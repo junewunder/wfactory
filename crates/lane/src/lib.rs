@@ -112,6 +112,7 @@ mod on_no_branch;
 mod open_failure;
 mod outage;
 mod overload_watch;
+mod own_jobs;
 mod owner;
 mod owner_calls;
 mod owner_check;
@@ -141,6 +142,7 @@ mod run_times;
 mod scope;
 mod script;
 mod sent_back;
+mod server_readiness;
 mod session;
 mod session_build;
 mod session_entries;
@@ -149,6 +151,7 @@ mod session_time;
 mod sessions_ran;
 mod settle;
 mod settle_command;
+mod shown_output;
 mod sign_in;
 mod since_pass;
 mod slow_manager;
@@ -386,6 +389,10 @@ pub use crate::old_outputs::cut_old_outputs;
 pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::open_failure::RUN_AGAIN_STEP;
 pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
+pub use crate::own_jobs::{
+    HAD_ENDED_BEFORE_ITS_STOP, JOB_RUN_TAG, JobStanding, JobStop, LEFT_TO_OTHERS, ListedJob,
+    StartedAs, TOLD_TO_STOP, own_jobs_in_words,
+};
 pub use crate::owner::{OwnerJobTag, OwnerScope, StoppedOrLeft};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
@@ -449,6 +456,7 @@ pub use crate::run_times::RunTimes;
 pub use crate::scope::{SHARED_SCOPE, Scope, ScopeOf, Scopes, outside_its_scope};
 pub use crate::script::Script;
 pub use crate::sent_back::{SentBack, SentBackFor};
+pub use crate::server_readiness::{Readiness as ServerReadiness, ReadyWhen};
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, SESSION_STEP, Said,
     SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript,
