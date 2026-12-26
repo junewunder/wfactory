@@ -20,8 +20,9 @@ use globset::GlobBuilder;
 use jiff::Timestamp;
 use secrets::Secrets;
 
+use self::at_git::ActIn;
 use self::packs::{InForce, Way};
-use self::refusals::{RefusedCall, Settled};
+use self::refusals::{AskedBy, RefusedCall, Settled};
 use self::script_line::ScriptLine;
 use self::standing::Tried;
 use crate::hand::Hand;
@@ -931,6 +932,34 @@ impl Judged<'_> {
     }
 
     pub(crate) fn settled(&self, event: &Event, state_dir: &Path, now: Timestamp) -> Settled {
+        let will_do_in_git = || {
+            Asked::of(event, None)
+                .map(|asked| ActIn::each_of(&asked.opening(&self.scripts).ran_in_folders()))
+                .unwrap_or_default()
+        };
+        let asked_by = AskedBy::TheApp {
+            will_do_in_git: &will_do_in_git,
+        };
+        self.settled_as_asked(asked_by, event, state_dir, now)
+    }
+
+    pub(crate) fn settled_in_git(
+        &self,
+        in_git: &InGit,
+        event: &Event,
+        state_dir: &Path,
+        now: Timestamp,
+    ) -> Settled {
+        self.settled_as_asked(AskedBy::Git(in_git.act_here()), event, state_dir, now)
+    }
+
+    fn settled_as_asked(
+        &self,
+        asked_by: AskedBy<'_>,
+        event: &Event,
+        state_dir: &Path,
+        now: Timestamp,
+    ) -> Settled {
         let refused_by = self
             .fired
             .iter()
@@ -938,6 +967,7 @@ impl Judged<'_> {
             .map(|fired| fired.guard.name.clone())
             .collect();
         let call = RefusedCall {
+            asked_by,
             event,
             refused_by,
             words: words_kept(event, state_dir),

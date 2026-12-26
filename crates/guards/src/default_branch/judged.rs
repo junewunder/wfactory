@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use globset::GlobMatcher;
-use wf::guard::{Advice, GitAct, InGit};
+use wf::guard::{Advice, GitAct, InGit, RefSent};
 use wf::report::shell::git::{
     Act, Does, Force, GitCall, Push, PushedRef, RefChange, what_git_would_do,
 };
@@ -71,6 +71,33 @@ enum MadeInThisCall {
     Nothing,
     OnlyWhatMayGoDirectly,
     Commits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Adds {
+    Rewrites,
+    SinceWhatIsTracked,
+    Since { there: String, source: String },
+}
+
+impl Adds {
+    fn by(sent: &RefSent, clone: &CloneHere<'_>) -> anyhow::Result<Adds> {
+        let (Some(there), Some(source)) = (&sent.remote, &sent.local) else {
+            return Ok(Adds::SinceWhatIsTracked);
+        };
+        let drops_commits = clone.commit(there)?.is_none()
+            || !clone
+                .commits(there, std::slice::from_ref(source))?
+                .is_empty();
+        Ok(if drops_commits {
+            Adds::Rewrites
+        } else {
+            Adds::Since {
+                there: there.clone(),
+                source: source.clone(),
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -167,14 +194,15 @@ pub fn judged_in_git(in_git: &InGit, rules: &Rules) -> anyhow::Result<Option<Adv
                 .then(|| here.would_land_on(&held_as, branch, "commit")))
         }
         GitAct::Push { remote, refs } => {
-            let remotes = here.clone_here().remotes_at(remote)?;
+            let clone = here.clone_here();
+            let remotes = clone.remotes_at(remote)?;
             for sent in refs {
                 let from = sent.local.as_ref().map(|_| sent.local_name.as_str());
                 let advice = here.writes(
                     (remotes.as_slice(), remote.as_str()),
                     &sent.remote_name,
                     from,
-                    false,
+                    &Adds::by(sent, &clone)?,
                 )?;
                 if advice.is_some() {
                     return Ok(advice);
@@ -488,12 +516,15 @@ impl Followed<'_> {
             let Some(pushed) = self.after_the_switches(pushed, args) else {
                 continue;
             };
-            let (from, is_forced) = match &pushed.change {
-                RefChange::Updates { from, force } => (Some(from.as_str()), *force != Force::No),
-                _ => (None, false),
+            let (from, adds) = match &pushed.change {
+                RefChange::Updates { from, force } if *force != Force::No => {
+                    (Some(from.as_str()), Adds::Rewrites)
+                }
+                RefChange::Updates { from, .. } => (Some(from.as_str()), Adds::SinceWhatIsTracked),
+                _ => (None, Adds::SinceWhatIsTracked),
             };
             let to = (remotes.as_slice(), push.remote.as_str());
-            let advice = self.writes(to, &pushed.on_the_remote, from, is_forced)?;
+            let advice = self.writes(to, &pushed.on_the_remote, from, &adds)?;
             if advice.is_some() {
                 return Ok(advice);
             }
@@ -506,7 +537,7 @@ impl Followed<'_> {
         (remotes, named): (&[String], &str),
         on_the_remote: &str,
         from: Option<&str>,
-        is_forced: bool,
+        adds: &Adds,
     ) -> anyhow::Result<Option<Advice>> {
         let remote = remotes.first().map_or(named, String::as_str);
         let held_as = on_the_remote
@@ -523,7 +554,7 @@ impl Followed<'_> {
                 ),
             }));
         };
-        if !is_forced && self.pushes_only_what_may_go_directly(remote, on_the_remote, from)? {
+        if self.pushes_only_what_may_go_directly(remote, on_the_remote, from, adds)? {
             return Ok(None);
         }
         Ok(Some(Advice {
@@ -539,16 +570,24 @@ impl Followed<'_> {
         remote: &str,
         on_the_remote: &str,
         from: &str,
+        adds: &Adds,
     ) -> anyhow::Result<bool> {
         if self.rules.committed_directly.is_empty() || self.made == MadeInThisCall::Commits {
             return Ok(false);
         }
         let clone = self.clone_here();
-        let tracked = clone.tracked(remote, on_the_remote)?;
-        let (Some(tracked), Some(source)) = (tracked, clone.commit(from)?) else {
-            return Ok(false);
+        let (there, source) = match adds {
+            Adds::Rewrites => return Ok(false),
+            Adds::Since { there, source } => (there.clone(), source.clone()),
+            Adds::SinceWhatIsTracked => {
+                let tracked = clone.tracked(remote, on_the_remote)?;
+                let (Some(tracked), Some(source)) = (tracked, clone.commit(from)?) else {
+                    return Ok(false);
+                };
+                (tracked.tip, source)
+            }
         };
-        let files = clone.files_changed_between(&tracked.tip, &source)?;
+        let files = clone.files_changed_between(&there, &source)?;
         Ok(if files.is_empty() {
             self.made == MadeInThisCall::OnlyWhatMayGoDirectly
         } else {

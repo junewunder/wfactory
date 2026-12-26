@@ -9,9 +9,9 @@ use lane::SessionIds;
 
 use super::Factory;
 use crate::cli::{GIT_HOOK, GitHook, GitHookArgs, Global};
-use crate::guard::at_git::{GitAct, IN_WORDS_BEGINS, InGit, RefSent};
+use crate::guard::at_git::{GitAct, InGit, RefSent};
 use crate::guard::packs::InForce;
-use crate::guard::refusals::{self, Settled};
+use crate::guard::refusals::Settled;
 use crate::guard::ways::Ways;
 use crate::guard::{Judged, Judging};
 use crate::hook::{Answer, App, Event, Moment, Step};
@@ -110,15 +110,11 @@ impl Factory {
             None => std::env::current_dir().context("cannot read the current directory")?,
         };
         let state_dir = crate::logging::state_dir(global.state_dir.as_deref())?;
-        let allowed = who
-            .session()
-            .map(|session| refusals::let_through_lately(&state_dir, session, crate::now()))
-            .unwrap_or_default();
         let ways = Ways::read(&state_dir).unwrap_or_default();
         let guards: Vec<InForce> = self
             .guards
             .to_judge(&ways)
-            .filter(|held| held.guard.at_git.is_some() && !allowed.contains(&held.guard.name))
+            .filter(|held| held.guard.at_git.is_some())
             .collect();
         if guards.is_empty() {
             return Ok(Answer::Nothing);
@@ -164,7 +160,7 @@ impl Factory {
                 GIT_HOOK,
                 |state_dir, clock, _| {
                     let settled = if who.session().is_some() {
-                        judged.settled(&event, state_dir, clock())
+                        judged.settled_in_git(in_git, &event, state_dir, clock())
                     } else {
                         Settled::default()
                     };
@@ -231,12 +227,12 @@ fn in_words(act: &GitAct) -> String {
                 .filter(|written| written.status.success())
                 .map(|written| String::from_utf8_lossy(&written.stdout).trim().to_owned())
                 .unwrap_or_else(|| String::from("not known"));
-            format!("{IN_WORDS_BEGINS}commit hook, for a commit of the tree {tree}")
+            format!("git's pre-commit hook, for a commit of the tree {tree}")
         }
         GitAct::Push { remote, refs } => {
             let refs: Vec<String> = refs.iter().map(RefSent::in_words).collect();
             format!(
-                "{IN_WORDS_BEGINS}push hook, for a push to {} of {}",
+                "git's pre-push hook, for a push to {} of {}",
                 crate::install::without_a_sign_in(remote),
                 refs.join(", ")
             )

@@ -140,6 +140,30 @@ impl World {
         String::from_utf8(output.stdout).unwrap()
     }
 
+    fn app_hears(&self, command: &str) -> String {
+        let input = json!({
+            "session_id": SESSION.1,
+            "cwd": self.repo(),
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        });
+        let file = self.at("input.json");
+        std::fs::write(&file, input.to_string()).unwrap();
+        let output = self
+            .command(FACTORY, &self.repo(), &[HOLDS_MAIN])
+            .args(["hook", "claude-code"])
+            .stdin(std::fs::File::open(&file).unwrap())
+            .output()
+            .unwrap();
+        passed(&output);
+        let said: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+        said["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
     fn write(&self, path: &str, text: &str) {
         let path = self.repo().join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -234,6 +258,13 @@ fn a_push_that_drops_a_commit_is_refused_by_the_refs_git_hands_over() {
         );
         assert!(said.contains("git fetch origin topic"), "{push:?}: {said}");
     }
+    passed(&world.git(&["branch", "kept", "HEAD"]));
+    for source in [":/Greet all", "kept@{1 day ago}"] {
+        let refspec = format!("{source}:refs/heads/topic");
+        let push = ["push", "-q", "--force", "origin", &refspec];
+        let said = refused(&world.git_as(&push, &[AS_AN_AGENT]));
+        assert!(said.contains("\"Greet the reader\" by Ada"), "{said}");
+    }
     let forced = ["push", "-q", "--force", "origin", "topic"];
     let said = passed(&world.git_as(
         &forced,
@@ -265,6 +296,39 @@ fn a_push_over_a_commit_this_clone_never_fetched_is_refused() {
     let forced = ["push", "-q", "--force", "origin", "topic"];
     let said = refused(&world.git_as(&forced, &[AS_AN_AGENT]));
     assert!(said.contains("never fetched"), "{said}");
+}
+
+#[test]
+fn a_rewrite_of_a_held_branch_is_refused_whatever_files_it_changes() {
+    let world = World::installed();
+    let set = [
+        HOLDS_MAIN,
+        AS_AN_AGENT,
+        ("HOOK_PACKS", "guards=sent-secret"),
+    ];
+    let plain = ["push", "-q", "origin", "main"];
+    let forced = ["push", "-q", "--force", "origin", "main"];
+    world.write("src/a", "one\n");
+    world.commits("Add the source");
+    passed(&world.git(&["push", "-q", "--no-verify", "origin", "main"]));
+    world.write("docs/a.md", "one\n");
+    world.commits("Add a page");
+    assert_eq!(passed(&world.git_as(&plain, &set)), "");
+    passed(&world.git(&["reset", "-q", "--hard", "HEAD~2"]));
+    world.write("docs/b.md", "two\n");
+    world.commits("Add another page");
+    let said = refused(&world.git_as(&forced, &set));
+    assert!(said.contains("would write to main"), "{said}");
+    let tracked = "refs/remotes/origin/main";
+    passed(&world.git(&["update-ref", tracked, "HEAD~"]));
+    let said = refused(&world.git_as(&forced, &set));
+    assert!(said.contains("would write to main"), "{said}");
+    passed(&world.git(&["fetch", "-q", "origin"]));
+    passed(&world.git(&["reset", "-q", "--hard", tracked]));
+    world.write("docs/b.md", "two\n");
+    world.commits("Add another page");
+    passed(&world.git(&["update-ref", tracked, "HEAD~3"]));
+    assert_eq!(passed(&world.git_as(&plain, &set)), "");
 }
 
 #[test]
@@ -310,38 +374,42 @@ fn a_code_a_person_allows_lets_that_commit_through_once() {
 }
 
 #[test]
-fn a_call_a_person_let_through_the_apps_hook_is_not_refused_again_by_gits() {
+fn a_call_a_person_let_through_the_apps_hook_passes_gits_once_and_only_as_that_call() {
     let world = World::installed();
-    world.stages("b", "one\n");
     let commit = ["commit", "-q", "-m", "x"];
-    let input = json!({
-        "session_id": SESSION.1,
-        "cwd": world.repo(),
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "tool_input": {"command": "git commit -q -m x"},
-    });
-    std::fs::write(world.at("input.json"), input.to_string()).unwrap();
-    let hears = || {
-        let output = world
-            .command(FACTORY, &world.repo(), &[HOLDS_MAIN])
-            .args(["hook", "claude-code"])
-            .stdin(std::fs::File::open(world.at("input.json")).unwrap())
-            .output()
-            .unwrap();
-        passed(&output);
-        let said: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
-        said["hookSpecificOutput"]["permissionDecisionReason"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
+    let set = [HOLDS_MAIN, SESSION];
+    let is_let_through = |command: &str| {
+        let said = world.app_hears(command);
+        let code = said.trim().rsplit(' ').next().unwrap();
+        world.factory(&["guards", "allow", code]);
+        assert_eq!(world.app_hears(command), "", "{command}");
     };
-    let said = hears();
-    let code = said.trim().rsplit(' ').next().unwrap();
-    refused(&world.git_as(&commit, &[HOLDS_MAIN, SESSION]));
-    world.factory(&["guards", "allow", code]);
-    assert_eq!(hears(), "");
-    assert_eq!(passed(&world.git_as(&commit, &[HOLDS_MAIN, SESSION])), "");
+    world.stages("b", "one\n");
+    is_let_through(&format!("gh issue create --title x --body {TOKEN}"));
+    is_let_through("git push origin HEAD:main");
+    refused(&world.git_as(&commit, &set));
+    world.stages("settings", TOKEN);
+    refused(&world.git_as(&commit, &[SESSION]));
+    passed(&world.git(&["rm", "-q", "-f", "settings"]));
+
+    is_let_through("git commit -q -m x");
+    assert_eq!(passed(&world.git_as(&commit, &set)), "");
+    let log = world.factory(&["log", "--json"]);
+    assert!(log.contains("\"waits_for_git\""), "{log}");
+    let silenced = log.matches("\"guard.kept_silent\"").count();
+    assert_eq!(silenced, 4, "{log}");
+    world.stages("b", "two\n");
+    refused(&world.git_as(&commit, &set));
+
+    let push = ["push", "-q", "origin", "HEAD:main"];
+    assert_eq!(passed(&world.git_as(&push, &set)), "");
+    passed(&world.git(&["commit", "-q", "--no-verify", "-m", "x"]));
+    refused(&world.git_as(&push, &set));
+
+    is_let_through("git commit -q --allow-empty -m x && git push -q origin HEAD:main");
+    let empty = ["commit", "-q", "--allow-empty", "-m", "x"];
+    assert_eq!(passed(&world.git_as(&empty, &set)), "");
+    assert_eq!(passed(&world.git_as(&push, &set)), "");
 }
 
 #[test]

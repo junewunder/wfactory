@@ -1,12 +1,19 @@
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
+use serde::{Deserialize, Serialize};
 
 use super::{Answer, Found};
+use crate::report::shell::RanIn;
+use crate::report::shell::git::{GitWords, what_git_would_do};
 
-pub(crate) const IN_WORDS_BEGINS: &str = "git's pre-";
 const NO_COMMIT: char = '0';
+const FIELDS_IN_A_LINE: usize = 4;
+const LENGTHS_OF_AN_ID: [usize; 2] = [40, 64];
+const MAY_COMMIT: [&str; 4] = ["commit", "merge", "cherry-pick", "revert"];
+const PUSHES: &str = "push";
 
 pub type LooksAtGit = fn(&InGit) -> anyhow::Result<Option<Found>>;
 
@@ -37,6 +44,56 @@ pub struct RefSent {
     pub remote: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum KindOfAct {
+    Commit,
+    Push,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct ActIn {
+    kind: KindOfAct,
+    checkout: PathBuf,
+}
+
+impl ActIn {
+    pub(crate) fn new(kind: KindOfAct, checkout: &Path) -> ActIn {
+        ActIn {
+            kind,
+            checkout: checkout
+                .canonicalize()
+                .unwrap_or_else(|_| checkout.to_path_buf()),
+        }
+    }
+
+    pub(super) fn each_of(calls: &[RanIn]) -> BTreeSet<ActIn> {
+        calls.iter().filter_map(ActIn::of).collect()
+    }
+
+    fn of(found: &RanIn) -> Option<ActIn> {
+        let kind = match GitWords::of(&found.ran.args).name {
+            PUSHES => KindOfAct::Push,
+            name if MAY_COMMIT.contains(&name) => KindOfAct::Commit,
+            _ => return None,
+        };
+        let call = what_git_would_do(&found.ran, found.folder.as_deref()?);
+        let checkout = call.ok()??.checkout?;
+        let top = checkout.work_tree.unwrap_or(checkout.git_dir);
+        Some(ActIn::new(kind, &top))
+    }
+}
+
+impl InGit {
+    pub(crate) fn act_here(&self) -> ActIn {
+        let kind = match self.act {
+            GitAct::Commit { .. } => KindOfAct::Commit,
+            GitAct::Push { .. } => KindOfAct::Push,
+        };
+        ActIn::new(kind, &self.folder)
+    }
+}
+
 impl AtGit {
     pub(super) fn tells(self, found: Found, is_a_person: bool) -> Found {
         let answer = match found.answer {
@@ -50,23 +107,23 @@ impl AtGit {
 
 impl RefSent {
     pub fn each_in(input: &str) -> anyhow::Result<Vec<RefSent>> {
-        let there = |id: &str| (!id.chars().all(|digit| digit == NO_COMMIT)).then(|| id.to_owned());
         input
             .lines()
             .filter(|line| !line.trim().is_empty())
             .map(|line| {
-                let mut words = line.split(' ');
+                let mut from_the_right = line.rsplitn(FIELDS_IN_A_LINE, ' ');
                 let mut next = || {
-                    words
+                    from_the_right
                         .next()
-                        .filter(|word| !word.is_empty())
+                        .filter(|field| !field.is_empty())
                         .context("git's pre-push hook was given a line that names no two refs")
                 };
+                let (remote, remote_name, local) = (commit(next()?)?, next()?, commit(next()?)?);
                 Ok(RefSent {
                     local_name: next()?.to_owned(),
-                    local: there(next()?),
-                    remote_name: next()?.to_owned(),
-                    remote: there(next()?),
+                    local,
+                    remote_name: remote_name.to_owned(),
+                    remote,
                 })
             })
             .collect()
@@ -81,6 +138,14 @@ impl RefSent {
             id(&self.local)
         )
     }
+}
+
+fn commit(id: &str) -> anyhow::Result<Option<String>> {
+    ensure!(
+        LENGTHS_OF_AN_ID.contains(&id.len()) && id.chars().all(|digit| digit.is_ascii_hexdigit()),
+        "git's pre-push hook was given a line with {id:?} where the id of a commit belongs"
+    );
+    Ok((!id.chars().all(|digit| digit == NO_COMMIT)).then(|| id.to_owned()))
 }
 
 #[cfg(test)]
@@ -105,6 +170,29 @@ mod tests {
             (None, Some(&one))
         );
         assert!(RefSent::each_in("refs/heads/a\n").is_err());
+    }
+
+    #[test]
+    fn a_source_with_spaces_is_one_name_and_a_line_without_ids_is_reported() {
+        let (one, two) = ("a1".repeat(20), "b2".repeat(32));
+        for name in ["topic@{1 day ago}", ":/Greet the reader", "a  b "] {
+            let line = format!("{name} {one} refs/heads/topic {two}\n");
+            let sent = RefSent {
+                local_name: name.to_owned(),
+                local: Some(one.clone()),
+                remote_name: String::from("refs/heads/topic"),
+                remote: Some(two.clone()),
+            };
+            assert_eq!(RefSent::each_in(&line).unwrap(), [sent]);
+        }
+        for line in [
+            format!("a day refs/heads/topic {one}"),
+            format!("a {one} refs/heads/topic {}", &one[1..]),
+            format!("a {one} refs/heads/topic {one} more"),
+            format!("{one} refs/heads/topic {one}"),
+        ] {
+            assert!(RefSent::each_in(&line).is_err(), "{line}");
+        }
     }
 
     #[test]
