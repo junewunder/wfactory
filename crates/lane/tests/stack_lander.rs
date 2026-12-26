@@ -4221,7 +4221,12 @@ impl Stacks {
                 if asked.check != StackGate::Quick {
                     checks.push(asked.check);
                 }
-                let gated = self.gate(asked);
+                let mut gated = self.gate(asked);
+                if asked.check == StackGate::NamedTests
+                    && let Gated::Failed { output, .. } = &mut gated
+                {
+                    *output = String::from("only what the named tests print");
+                }
                 std::fs::write(asked.tree.join("left-by-a-check.txt"), "left").unwrap();
                 Ok::<_, lane::Error>(gated)
             })
@@ -4233,7 +4238,7 @@ impl Stacks {
 const FULL_ON_IT_AND_THE_BRANCH: [StackGate; 2] = [StackGate::Full, StackGate::Full];
 
 #[test]
-fn one_that_failed_alone_on_a_named_test_goes_back_once_that_test_fails_again() {
+fn one_that_failed_alone_goes_back_with_what_the_full_check_said_once_its_named_test_fails_again() {
     let stacks = Stacks::that_name_the_failed_test();
     stacks.finishes(BAD);
     let mut lander = stacks.lander_that_sorts_by_tests();

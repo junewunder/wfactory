@@ -142,7 +142,7 @@ impl StackLander {
                 if let Some(known) = self.failed.get_mut(&key) {
                     known.times = FAILURES_BELIEVED_ALONE;
                 }
-                return Ok(Some(again));
+                return Ok(Some(failed.clone()));
             }
             Gated::Stopped { .. } => return Ok(Some(again)),
             Gated::Passed { .. } | Gated::PassedBefore { .. } => {
