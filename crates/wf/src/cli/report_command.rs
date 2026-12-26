@@ -18,6 +18,11 @@ pub enum ReportCommand {
     )]
     ServedTools(ServedToolsAsked),
     #[command(
+        about = "List the commands that took more than 20 seconds in at least three past Claude Code sessions, with the lines of Rust that make each a job of the factory",
+        after_help = "Changes no file: which of them becomes a job is yours to choose. It reads the transcripts that report tools --checkout reads, with the same folders left out, and leaves no state directory behind. A session counts once with all its subagents.\n\nWhat a session typed is first cut down to what a job would run: without the filter it was piped into, such as tail or grep, without output sent to a log, without timeout, and without the cd to the checkout's top, echo and look at a file around it. Several commands in one call stay together, since the transcript has one time for them all. The commands are then grouped by their shape, as in report tools: the program, its first plain word and its flags. The lines hold the command of the group that most sessions typed, and the others are named under it.\n\nThe time of a call goes from its line in the transcript to its answer's, so a wait for a permission is in it. The usual time is the median, and it and the longest are of good runs alone: those that did not fail, were not cut off at the shell's or timeout's limit and did not go to the background. A pipe hides whether a command failed, so a failed run behind one counts as good. A call that took longer than the shell lets a command run waited for something else and is not counted. The time limit in the lines is three times the longest good run, rounded up to a minute. A command with no good run gets no lines, but the job run command that measures it.\n\nThe memory in the lines is the highest peak wf recorded for the same command as a job here. When it recorded none, the lines say so and give the job run command that would measure it.\n\nLeft out are the commands that are already a job, a check or a dev server of this factory, those that run this factory or start a job, and those that only sleep or wait. A check that only a program of the factory names in its own code is not known here. Also left out is a slow call that cannot be read as one command a job could run, such as a loop, one with a variable of the session's shell, one that sleeps first or one in another folder: those are counted at the end.\n\nAn argument that looks like a secret or lies in a home folder is written as LEFT_OUT, and the lines say so.\n\nWith --json it prints one object: checkout, commands, not_read_as_one_command and peaks_not_read, which says why no peak could be read, or is null. Each command has shape, command, sessions, runs, good_runs, usual_ms, longest_ms, memory_peak, arguments_left_out, others_of_this_shape, declare (the lines of Rust, or null) and measure_with (or null when a peak is known)."
+    )]
+    HeavyCommands(HeavyCommandsAsked),
+    #[command(
         about = "List what others than the owner decided for the owner in a run, oldest first: when, who, the action, on what, and why",
         after_help = "Reads the owner.acted events in log.db, which every owner's command logs, and the runs in state.db. A run's list goes on until the next run starts, so what was decided after it ended is in it. What was decided before the first run is in no list. Titles are as they stood when the decision was made. --json gives each event whole, with what stood at the time: a unit's state and latest note, or a run's lanes and stop time before and after. For an owner's commands in every run, see log --name owner.acted."
     )]
@@ -96,6 +101,30 @@ pub struct ServedToolsAsked {
 }
 
 #[derive(Debug, clap::Args)]
+pub struct HeavyCommandsAsked {
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Read Claude Code's transcripts of the git checkout at this directory and of each of its worktrees; the current directory's, unless this or --transcripts is given"
+    )]
+    pub checkout: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Read Claude Code's .jsonl transcripts in this folder and every folder below it. Give it again for each further folder; a file in two of them is read once"
+    )]
+    pub transcripts: Vec<PathBuf>,
+    #[arg(long, value_parser = parse_report_window, help = "Only calls made this recently, such as 2h or 7d (each day is 24 hours)")]
+    pub since: Option<SignedDuration>,
+    #[arg(
+        long,
+        default_value_t = 10,
+        help = "Show at most this many commands, those of most sessions first"
+    )]
+    pub top: usize,
+}
+
+#[derive(Debug, clap::Args)]
 pub struct ToolsAsked {
     #[arg(
         long,
@@ -135,6 +164,7 @@ impl ReportCommand {
         match self {
             ReportCommand::Tools(_) => "report tools",
             ReportCommand::ServedTools(_) => "report served-tools",
+            ReportCommand::HeavyCommands(_) => "report heavy-commands",
             ReportCommand::Decisions(_) => "report decisions",
             ReportCommand::Instructions(_) => "report instructions",
         }

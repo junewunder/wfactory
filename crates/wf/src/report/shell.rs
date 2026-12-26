@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 
+mod as_a_job;
 mod escapes;
 mod exit;
 mod files_run;
@@ -19,6 +20,7 @@ mod through;
 mod well_known;
 mod written;
 
+pub(crate) use as_a_job::{AsAJob, Typed, read_as_a_job};
 pub use escapes::with_escapes_undone;
 pub(crate) use exit::{ToldByAPipe, told_by_pipes};
 pub use exit::{ToldByExit, may_have_given_the_failure, told_by_exit};

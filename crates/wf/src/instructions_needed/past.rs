@@ -12,7 +12,6 @@ use crate::report::shell::{self, RanIn};
 use crate::report::{BASH_TOOL, EDIT_TOOLS, GREP_TOOL, KeptFile, READ_TOOL};
 
 const SKILL_TOOL: &str = "Skill";
-const SUBAGENTS_FOLDER: &str = "subagents";
 const MOST_READERS: usize = 4;
 const ONLY_NAMES_FILES: [&str; 20] = [
     "[", "[[", "basename", "cd", "dirname", "du", "echo", "exa", "eza", "fd", "fdfind", "file",
@@ -57,7 +56,7 @@ pub struct Places {
 pub fn sessions(files: &[KeptFile], places: &Places) -> Vec<Session> {
     let mut by_session: BTreeMap<PathBuf, Vec<&KeptFile>> = BTreeMap::new();
     for file in files {
-        by_session.entry(session_of(file)).or_default().push(file);
+        by_session.entry(file.session()).or_default().push(file);
     }
     let of_each: Vec<Vec<&KeptFile>> = by_session.into_values().collect();
     let next = AtomicUsize::new(0);
@@ -82,23 +81,6 @@ pub fn sessions(files: &[KeptFile], places: &Places) -> Vec<Session> {
         }
         sessions
     })
-}
-
-fn session_of(file: &KeptFile) -> PathBuf {
-    let of_its_folder = file
-        .path
-        .ancestors()
-        .find(|above| {
-            above
-                .file_name()
-                .is_some_and(|name| name == SUBAGENTS_FOLDER)
-        })
-        .and_then(Path::parent);
-    match (of_its_folder, &file.started_by) {
-        (Some(session), _) => session.to_path_buf(),
-        (None, Some(session)) if file.kept.by_subagent => file.path.with_file_name(session),
-        _ => file.path.with_extension(""),
-    }
 }
 
 fn only_names_files(program: &str, args: &[String]) -> bool {

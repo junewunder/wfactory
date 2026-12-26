@@ -30,7 +30,7 @@ impl Command {
         let answers_without_state = matches!(
             self,
             Command::RepoChecks(_)
-                | Command::Report(ReportCommand::Instructions(_))
+                | Command::Report(ReportCommand::Instructions(_) | ReportCommand::HeavyCommands(_))
                 | Command::StateDir
                 | Command::Machine(MachineCommand::Show)
         );

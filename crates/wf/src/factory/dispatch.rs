@@ -11,9 +11,10 @@ use super::news::attend;
 use super::run_changes::{go_on, grant, hold, resize};
 use super::status::shows_every_factory;
 use crate::branch_fetch::FETCH_BRANCH;
-use crate::cli::{FactoryCli, FactoryCommand, Global};
+use crate::cli::{Command, FactoryCli, FactoryCommand, Global, ReportCommand};
 use crate::hand::Hand;
 use crate::output::{self, Output};
+use crate::report::heavy_commands::Offered;
 use crate::schedule::OwnCommand;
 
 impl Factory {
@@ -100,6 +101,9 @@ impl Factory {
         }
         let no_state = cli.command.where_no_state_is();
         let ran = match &cli.command {
+            FactoryCommand::Wf(Command::Report(ReportCommand::HeavyCommands(asked))) => {
+                crate::show_heavy_commands(&cli.global, asked, &self.offers_as_a_job_or_check())
+            }
             FactoryCommand::Wf(command) if self.is_plain_wf() => {
                 crate::run_as_plain_wf(&cli.global, command, &acting)
             }
@@ -423,6 +427,41 @@ impl Factory {
             }),
         };
         crate::exit_code(ran)
+    }
+
+    fn offers_as_a_job_or_check(&self) -> Offered {
+        let mut offered = Offered::by(&self.name);
+        for run in &self.owner_jobs {
+            let takes_a_target = self.job_targets.iter().any(|target| target.job == run.name);
+            offered.add(&run.name, &run.command, takes_a_target);
+        }
+        for check in &self.owner_checks {
+            offered.add(
+                &check.run.name,
+                &check.run.command,
+                check.target().is_some(),
+            );
+            if let Some(fix) = check.fix() {
+                offered.add(&fix.run.name, &fix.run.command, fix.takes_files());
+            }
+        }
+        for server in &self.dev_servers {
+            offered.add(server.name(), server.command(), false);
+        }
+        let of_scopes = self.scopes.iter().flat_map(lane::Scope::checks);
+        let of_the_stack_lander = self
+            .stack_lander
+            .iter()
+            .map(|(gate, _)| gate)
+            .chain(&self.stack_lander_quick_check)
+            .chain(&self.stack_lander_same_check);
+        for check in of_scopes.chain(of_the_stack_lander) {
+            offered.add(&check.name, &check.command, false);
+        }
+        if let Some(tests) = &self.stack_lander_named_tests {
+            offered.add(&tests.run.name, &tests.run.command, true);
+        }
+        offered
     }
 
     fn about(&self) -> String {
