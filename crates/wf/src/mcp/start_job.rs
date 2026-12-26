@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
 use lane::{
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::harness_tool::{Beside, HarnessTool, Place};
-use super::{FailedRun, JobTarget, Served, Server, StartedHere, TargetOf, target_args};
+use super::{FailedRun, Served, Server, StartedHere, TakesATarget, TargetOf, target_args};
 use crate::job_variables::{JobVariables, Variables, of_the_jobs};
 use crate::room_waits::{Asked, RoomWaits, RunnerParts, StartsIn, ToStart};
 use crate::takeover::WaitedBefore;
@@ -133,15 +133,16 @@ impl Server<'_> {
                 args.name
             ));
         }
-        let dir = match (&held, &self.session) {
-            (Some(scope), _) => &scope.workspace,
-            (None, Served::Lane(scope)) => &scope.workspace,
-            (None, Served::Owner(owner)) => &owner.scope.checkout,
+        let (dir, may_start) = match (&held, &self.session) {
+            (Some(scope), _) => (&scope.workspace, &scope.ask.may_start),
+            (None, Served::Lane(scope)) => (&scope.workspace, &scope.ask.may_start),
+            (None, Served::Owner(owner)) => (&owner.scope.checkout, &owner.scope.may_start),
         };
         let asked = TargetOf {
             tool: START_JOB_TOOL,
             what: "job",
             name: &args.name,
+            command: command_of(may_start, &args.name),
             target: args.target.as_deref(),
         };
         let more = match target_args(self.job_targets, &asked, dir) {
@@ -356,14 +357,15 @@ impl Server<'_> {
                 ));
             }
         };
-        let dir = match &starts_in {
-            StartsIn::TheTakenUnit(scope) => &scope.workspace,
-            StartsIn::TheCheckout(scope) => &scope.checkout,
+        let (dir, may_start) = match &starts_in {
+            StartsIn::TheTakenUnit(scope) => (&scope.workspace, &scope.ask.may_start),
+            StartsIn::TheCheckout(scope) => (&scope.checkout, &scope.may_start),
         };
         let asked = TargetOf {
             tool: START_JOB_TOOL,
             what: "job",
             name: &before.job,
+            command: command_of(may_start, &before.job),
             target: before.target.as_deref(),
         };
         let more = target_args(self.job_targets, &asked, dir)
@@ -783,17 +785,26 @@ fn with_words_on_variables(mut tool: Value, declared: &[JobVariables], jobs: &[&
     tool
 }
 
-fn start_job_tool(description: String, runs: &[&lane::Run], targets: &[JobTarget]) -> Value {
+fn command_of<'r>(may_start: &'r [lane::Run], job: &str) -> &'r [String] {
+    let run = may_start.iter().find(|run| run.name == job);
+    run.map(|run| run.command.as_slice()).unwrap_or_default()
+}
+
+fn start_job_tool(
+    description: String,
+    runs: &[&lane::Run],
+    (targets, checkout): (&[TakesATarget], &Path),
+) -> Value {
     let names: Vec<&str> = runs.iter().map(|run| run.name.as_str()).collect();
-    let offered: Vec<JobTarget> = targets
+    let targets: Vec<String> = runs
         .iter()
-        .filter(|target| names.contains(&target.job.as_str()))
-        .cloned()
+        .filter_map(|run| TakesATarget::of(targets, &run.name, &run.command))
+        .map(|takes| takes.needs_one(checkout))
         .collect();
     named_job_tool(
         description,
         json!({ "type": "string", "enum": names, "description": "Which job to start" }),
-        &offered,
+        &targets,
         runs.iter().any(|run| !run.slots.is_empty()),
     )
 }
@@ -801,7 +812,7 @@ fn start_job_tool(description: String, runs: &[&lane::Run], targets: &[JobTarget
 fn named_job_tool(
     description: String,
     name: Value,
-    targets: &[JobTarget],
+    targets: &[String],
     may_take_a_slot: bool,
 ) -> Value {
     let mut tool = json!({
@@ -815,13 +826,9 @@ fn named_job_tool(
         }
     });
     if !targets.is_empty() {
-        let described: Vec<String> = targets
-            .iter()
-            .map(|target| format!("{} needs one: {}.", target.job, target.description))
-            .collect();
         tool["inputSchema"]["properties"]["target"] = json!({
             "type": "string",
-            "description": format!("What the job runs on. {} Any other job takes none.", described.join(" "))
+            "description": format!("What the job runs on. {} Any other job takes none.", targets.join(" "))
         });
     }
     if may_take_a_slot {
@@ -866,25 +873,29 @@ fn job_tool(description: &str, starts_jobs: bool) -> Value {
     })
 }
 
-fn taking_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
+fn taking_start_job_tool(scope: &OwnerScope, targets: &[TakesATarget]) -> Value {
     let own_jobs = match scope.may_start.as_slice() {
         [] => String::new(),
         runs => format!(" This session's own jobs: {}.", listed_runs(runs)),
     };
     let own_jobs = format!("{own_jobs}{}", fixes_words(scope));
+    let targets: Vec<String> = targets
+        .iter()
+        .map(|takes| takes.needs_one(&scope.checkout))
+        .collect();
     let tool = named_job_tool(
         format!(
             "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started. If there is no room, it answers after a few seconds with what the job waits for, and wf starts the job by itself once there is room: call job with its name to see how it stands. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, unless submit says waits on it, and this session's own when the session ends.{}{own_jobs}",
             checkouts_words(scope)
         ),
         json!({ "type": "string", "description": "Which job to start" }),
-        targets,
+        &targets,
         true,
     );
     with_a_directory_for_fixes(tool, scope)
 }
 
-fn owners_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
+fn owners_start_job_tool(scope: &OwnerScope, targets: &[TakesATarget]) -> Value {
     let jobs = match scope.may_start.as_slice() {
         [] => String::new(),
         runs => format!(" Jobs: {}.", listed_runs(runs)),
@@ -898,7 +909,7 @@ fn owners_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
             fixes_words(scope)
         ),
         &runs,
-        targets,
+        (targets, &scope.checkout),
     );
     with_a_directory_for_fixes(tool, scope)
 }
@@ -949,14 +960,14 @@ fn with_a_directory_for_fixes(mut tool: Value, scope: &OwnerScope) -> Value {
     tool
 }
 
-fn lanes_start_job_tool(scope: &SessionScope, targets: &[JobTarget]) -> Value {
+fn lanes_start_job_tool(scope: &SessionScope, targets: &[TakesATarget]) -> Value {
     start_job_tool(
         format!(
             "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
             listed_runs(&scope.ask.may_start)
         ),
         &scope.ask.may_start.iter().collect::<Vec<_>>(),
-        targets,
+        (targets, &scope.workspace),
     )
 }
 

@@ -432,6 +432,16 @@ pub enum Error {
     CheckTakesNoTarget { name: String },
     #[error("the check {name} was not started on that target: {why}")]
     CheckTargetRefused { name: String, why: String },
+    #[error("the check {name} needs a target: call run_check with one, {takes}")]
+    CheckNeedsATarget { name: String, takes: String },
+    #[error("the check {name} gave no verdict and did not run: {why}")]
+    CheckTargetsUnread { name: String, why: String },
+    #[error(
+        "the check {name} runs only on a target, and failed_before compares only runs of a whole check, so nothing was looked up or run: read in the output of the run that failed what failed there"
+    )]
+    NotComparedOnATarget { name: String },
+    #[error("{pattern:?} is no glob of targets: {why}")]
+    BadTargetPattern { pattern: String, why: String },
     #[error(
         "the check {name} was not started on {target:?}: the factory turned that target into no arguments, which would run the whole check: call run_check with no target for that"
     )]

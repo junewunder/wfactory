@@ -10,6 +10,7 @@ mod renamed;
 mod runs;
 mod setup;
 mod table;
+mod targets;
 mod tool;
 
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ pub use crate::job::Job;
 pub use crate::mistake::{FILE, Mistake, Mistakes};
 pub use crate::renamed::{Renamed, RenamedKey, with_newest_keys};
 pub use crate::runs::{Command, Runs};
+pub use crate::targets::Targets;
 pub use crate::tool::{Tool, ToolMistake};
 
 use crate::format::Format;

@@ -678,6 +678,7 @@ dependencies = [
 name = "harness-file"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "jiff",
  "same-features",
  "strsim",
@@ -928,6 +929,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "store",
+ "strsim",
  "strum",
  "synthetic",
  "tempfile",

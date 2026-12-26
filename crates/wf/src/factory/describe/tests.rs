@@ -225,6 +225,10 @@ const NOT_SHOWN: &[(&str, &str)] = &[
         "main reads it from the timer of a planned command, never from the factory's code",
     ),
     (
+        "runs_ended_with_the_session",
+        "it holds what a session has running, and nothing the factory's code declares",
+    ),
+    (
         "commands",
         "--help lists each of the factory's commands with its about",
     ),

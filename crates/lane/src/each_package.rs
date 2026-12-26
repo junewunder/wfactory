@@ -11,6 +11,7 @@ use crate::already_passed::OnFiles;
 use crate::check::{Globs, RunCheck};
 use crate::files_here::{git_tree_of, with_submodules_of};
 use crate::git::Git;
+use crate::listed_targets::TARGET_PLACE;
 use crate::needed_checks::OwnerCheck;
 use crate::ready_first::Readiness;
 use crate::{DEFAULT_GIT_LIMIT, Error};
@@ -168,7 +169,9 @@ pub fn has_a_place(command: &[String]) -> bool {
 }
 
 pub fn is_the_word_with_its_places_filled(word: &str, typed: &str) -> bool {
-    let one_place = word.replace(PACKAGE_PLACE, DIRECTORY_PLACE);
+    let one_place = word
+        .replace(PACKAGE_PLACE, DIRECTORY_PLACE)
+        .replace(TARGET_PLACE, DIRECTORY_PLACE);
     let mut between: Vec<&str> = one_place.split(DIRECTORY_PLACE).collect();
     let after = between.pop().unwrap_or_default();
     let Some((before, between)) = between.split_first() else {

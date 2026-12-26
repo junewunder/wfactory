@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use harness_file::{Command, FILE, HarnessFile, Runs, Tool};
+use harness_file::{Command, FILE, HarnessFile, Runs, Targets, Tool};
 use jiff::SignedDuration;
 use serde::Serialize;
 
@@ -69,12 +69,15 @@ fn entries(file: &HarnessFile) -> Entries<'_> {
     checks.chain(jobs).chain(tools).chain(folder).collect()
 }
 
-fn command_line(command: &Command) -> String {
-    let command = match command {
+fn command_shown(command: &Command) -> String {
+    match command {
         Command::Shell(line) => over_lines(line),
         Command::Words(words) => over_lines(&lane::shell_join(words)),
-    };
-    format!("  runs:    {command}\n")
+    }
+}
+
+fn command_line(command: &Command) -> String {
+    format!("  runs:    {}\n", command_shown(command))
 }
 
 fn what_runs(entry: &Entry<'_>) -> String {
@@ -95,6 +98,15 @@ fn what_runs(entry: &Entry<'_>) -> String {
 
 fn what_a_run_runs(runs: &Runs) -> String {
     let mut shown = command_line(&runs.command);
+    match &runs.targets {
+        Some(Targets::Matching(pattern)) => {
+            shown.push_str(&format!("  on one:  {}\n", plain(pattern)));
+        }
+        Some(Targets::PrintedBy(command)) => {
+            shown.push_str(&format!("  lists:   {}\n", command_shown(command)))
+        }
+        None => {}
+    }
     for (name, value) in &runs.env {
         shown.push_str(&format!("  with:    {name}={}\n", over_lines(value)));
     }
@@ -262,5 +274,16 @@ mod tests {
         );
         let same = what_changed(&now, &now);
         assert!(same.starts_with("Every command is as it was"), "{same}");
+    }
+
+    #[test]
+    fn the_command_that_lists_targets_is_shown_as_one_that_runs() {
+        let shown = every_command(&file(
+            "[check.a]\ncommand = [\"make\", \"{target}\"]\ntime = \"1m\"\ntargets = { command = \"ls | sort\" }\n[job.b]\ncommand = [\"make\", \"{target}\"]\ntime = \"1m\"\ntargets = \"apps/*\"\n",
+        ));
+        assert_eq!(
+            shown,
+            "check a\n  runs:    make '{target}'\n  lists:   ls | sort\n  limits:  1m\n\njob b\n  runs:    make '{target}'\n  on one:  apps/*\n  limits:  1m\n"
+        );
     }
 }

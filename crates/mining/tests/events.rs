@@ -99,6 +99,8 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "session.forgotten",
     "session.fresh_instead",
     "session.lost_its_tools",
+    "targets.examples_left_out",
+    "targets.not_listed",
     "together.call",
     "together.move_out",
     "together.shared_change",
@@ -464,7 +466,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "work.login_unknown",
     "work.no_upstream",
 ];
-const SPANS_WITH_NO_WORDS_OF_A_SESSION: &[&str] = &["cmd", "soak.kill"];
+const SPANS_WITH_NO_WORDS_OF_A_SESSION: &[&str] = &["cmd", "list_targets", "soak.kill"];
 
 const RUN_IS_THE_NUMBER_OF_A_RUN: &[&str] = &[
     "goals.run_summarized",

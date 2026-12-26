@@ -3,8 +3,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use harness_file::{HarnessFile, Runs};
-use lane::shell_join;
+use harness_file::{Command, HarnessFile, Runs, Targets};
+use lane::{ListedTargets, TargetsOf, shell_join};
 
 pub(super) use harness_file::FILE;
 
@@ -12,6 +12,7 @@ use super::{Built, Factory};
 use crate::cli::{FactoryCli, FactoryCommand, Global, McpArgs, SetupAsked, TRUST, WriteCrateAsked};
 use crate::declared_names::ReadFromFiles;
 use crate::file_trust::{FileTrust, Stands, WhyHeldBack};
+use crate::mcp::TakesATarget;
 use crate::output::Output;
 use crate::own_harness::{
     PrivateEntries, ServedBy, in_the_file, is_the_same_name, named_in_both, tools_in_both,
@@ -38,6 +39,7 @@ pub(super) struct OfTheFile {
     checks: Range<usize>,
     lines_of_checks: Vec<usize>,
     jobs: Range<usize>,
+    job_targets: Range<usize>,
     tools: ToolsOfAFile,
 }
 
@@ -123,6 +125,7 @@ impl Factory {
         let tools = ToolsOfAFile::of(file, &read);
         let (factory, of_the_file) = self.with_the_checks_and_jobs_of(read, file, tools);
         let (checks, jobs) = (of_the_file.checks.clone(), of_the_file.jobs.clone());
+        let job_targets = of_the_file.job_targets.clone();
         let mut factory = Factory {
             private_file: Some(Loaded::Whole(of_the_file)),
             ..factory
@@ -130,6 +133,7 @@ impl Factory {
         if fitted && let Err(why) = factory.fits_with_its_files() {
             factory.owner_checks.drain(checks);
             factory.owner_jobs.drain(jobs);
+            factory.job_targets.drain(job_targets);
             return factory.refusing_the_private_file(format!(
                 "the checks of {} do not fit those of this repository: {why}",
                 file.display()
@@ -295,10 +299,14 @@ impl Factory {
         tools: ToolsOfAFile,
     ) -> (Factory, OfTheFile) {
         let (first_check, first_job) = (self.owner_checks.len(), self.owner_jobs.len());
+        let first_target = self.job_targets.len();
+        let runs_ended = self.runs_ended_with_the_session.clone();
         let lines_of_checks = read.checks.iter().map(|check| check.line).collect();
         let with_checks = read.checks.into_iter().fold(self, |mut factory, check| {
             let command = command_with_its_env(&check.runs);
-            let check = lane::RunCheck {
+            let of = TargetsOf::Check(check.name.clone());
+            let targets = listed_targets(of, &check.runs, &runs_ended);
+            let check = lane::OwnerCheck::from(lane::RunCheck {
                 name: check.name,
                 command,
                 time_limit: check.runs.time_limit,
@@ -308,26 +316,35 @@ impl Factory {
                 keyed: None,
                 red_at_base: None,
                 must_run_tests: lane::MustRunTests::OnATarget,
-            };
-            factory.owner_checks.push(check.into());
+            });
+            factory.owner_checks.push(match targets {
+                Some(targets) => check.on_a_listed_target(targets),
+                None => check,
+            });
             factory
         });
         let with_both = read.jobs.into_iter().fold(with_checks, |factory, job| {
             let command = command_with_its_env(&job.runs);
-            factory.owner_job(lane::Run {
+            let of = TargetsOf::Job(job.name.clone());
+            let targets = listed_targets(of, &job.runs, &runs_ended);
+            let takes = targets.map(|targets| TakesATarget::listed(&job.name, targets));
+            let mut factory = factory.owner_job(lane::Run {
                 name: job.name,
                 command,
                 time_limit: job.runs.time_limit,
                 memory_max: job.runs.memory_max,
                 memory_needed: None,
                 slots: job.runs.slots,
-            })
+            });
+            factory.job_targets.extend(takes);
+            factory
         });
         let of_the_file = OfTheFile {
             file: file.to_owned(),
             checks: first_check..with_both.owner_checks.len(),
             lines_of_checks,
             jobs: first_job..with_both.owner_jobs.len(),
+            job_targets: first_target..with_both.job_targets.len(),
             tools,
         };
         (with_both, of_the_file)
@@ -421,8 +438,10 @@ impl Factory {
             return self;
         };
         let (checks, jobs) = (of_the_file.checks.clone(), of_the_file.jobs.clone());
+        let job_targets = of_the_file.job_targets.clone();
         self.owner_checks.drain(checks);
         self.owner_jobs.drain(jobs);
+        self.job_targets.drain(job_targets);
         self.refusing_the_file(format!(
             "the checks of {FILE} do not fit those of the factory: {why}"
         ))
@@ -550,8 +569,25 @@ fn serves_a_session_wf_started(args: &McpArgs) -> bool {
     !args.install && (args.unit.is_some() || args.review.is_some())
 }
 
+fn listed_targets(
+    of: TargetsOf,
+    runs: &Runs,
+    ended_with_the_session: &os::RunsWithInput,
+) -> Option<ListedTargets> {
+    Some(match runs.targets.as_ref()? {
+        Targets::Matching(pattern) => ListedTargets::matching(of, pattern),
+        Targets::PrintedBy(command) => {
+            ListedTargets::printed_by(of, with_the_env_of(runs, command), ended_with_the_session)
+        }
+    })
+}
+
 fn command_with_its_env(runs: &Runs) -> Vec<String> {
-    let command = runs.command.words();
+    with_the_env_of(runs, &runs.command)
+}
+
+fn with_the_env_of(runs: &Runs, command: &Command) -> Vec<String> {
+    let command = command.words();
     if runs.env.is_empty() {
         return command;
     }

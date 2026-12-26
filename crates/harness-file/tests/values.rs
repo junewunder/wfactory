@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use harness_file::{Check, Command, HarnessFile, Job, Mistakes, Runs};
+use harness_file::{Check, Command, HarnessFile, Job, Mistakes, Runs, Targets};
 use jiff::SignedDuration;
 
 #[test]
@@ -34,6 +34,7 @@ declined = [\"make docs\", \"npm run lint in web\"]
         memory_max: None,
         slots: Vec::new(),
         env: BTreeMap::new(),
+        targets: None,
     };
     let words = |words: &[&str]| Command::Words(words.iter().map(ToString::to_string).collect());
     let expected = (
@@ -87,5 +88,38 @@ fn a_file_with_only_its_format_holds_nothing() -> Result<(), Mistakes> {
     assert!(read.checks.is_empty() && read.jobs.is_empty());
     assert!(read.tools.is_empty() && read.tool_mistakes.is_empty());
     assert_eq!(read.tool_folder, None);
+    Ok(())
+}
+
+#[test]
+fn the_targets_of_a_command_are_a_glob_or_what_another_command_prints() -> Result<(), Mistakes> {
+    let targets_of = |targets: &str, word: &str| {
+        let text = format!(
+            "format = 1\n[check.unit]\ncommand = [\"make\", \"{word}\"]\ntime = \"1m\"\n{targets}\n"
+        );
+        HarnessFile::parse(&text).map(|read| read.checks[0].runs.targets.clone())
+    };
+    let words = |words: &[&str]| words.iter().map(ToString::to_string).collect();
+    let printed = |command| Some(Targets::PrintedBy(command));
+    for word in [
+        "{target}",
+        "--filter={target}",
+        "./{target}/...",
+        "{target}/**/*.test",
+    ] {
+        assert_eq!(
+            targets_of("targets = \"packages/*\"", word)?,
+            Some(Targets::Matching("packages/*".to_owned()))
+        );
+    }
+    assert_eq!(
+        targets_of("targets = { command = [\"ls\", \"apps\"] }", "{target}")?,
+        printed(Command::Words(words(&["ls", "apps"])))
+    );
+    assert_eq!(
+        targets_of("[check.unit.targets]\ncommand = \"ls | sort\"", "{target}")?,
+        printed(Command::Shell("ls | sort".to_owned()))
+    );
+    assert_eq!(targets_of("", "test")?, None);
     Ok(())
 }

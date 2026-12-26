@@ -5,6 +5,7 @@ use jobs::Ended;
 use serde::{Deserialize, Serialize};
 
 use crate::check::{RunCheck, output_tail};
+use crate::listed_targets::{more_in, with_more};
 use crate::session::shell_join;
 use crate::tools::past_its_limit;
 use crate::wait::{Launch, Waited, run_ms};
@@ -30,13 +31,13 @@ impl Run {
         let mut run = self.clone();
         if !more.is_empty() {
             run.name = format!("{} {}", self.name, shell_join(more));
-            run.command.extend_from_slice(more);
+            run.command = with_more(&self.command, more);
         }
         run
     }
 
     pub(crate) fn as_started(&self, command: &[String]) -> Run {
-        self.with_args(command.strip_prefix(&*self.command).unwrap_or_default())
+        self.with_args(&more_in(&self.command, command).unwrap_or_default())
     }
 }
 
@@ -269,6 +270,14 @@ mod tests {
         assert_eq!(test.as_started(&one.command), one);
         assert_eq!(test.as_started(&test.command), test);
         assert_eq!(test.as_started(&["make"].map(String::from)), test);
+        let in_a_place = Run {
+            command: ["make", "{target}", "-v"].map(String::from).into(),
+            ..test
+        };
+        let one = in_a_place.with_args(&[String::from("a b")]);
+        assert_eq!(one.name, "test 'a b'");
+        assert_eq!(one.command, ["make", "a b", "-v"]);
+        assert_eq!(in_a_place.as_started(&one.command), one);
     }
 
     #[test]

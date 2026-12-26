@@ -59,7 +59,7 @@ use lane::{
     ClaudeCode, DEFAULT_LEASE_TTL, Lander, Prepare, Program, Programs, Repo, Settings, Worker,
 };
 
-use crate::mcp::{ExplainsFailures, JobTarget, SessionTool};
+use crate::mcp::{ExplainsFailures, JobTarget, SessionTool, TakesATarget};
 use crate::schedule::{
     CommandFn, EveryFn, ExitCodeFn, Handler, OwnCommand, OwnRun, Runs, Scheduled,
 };
@@ -123,7 +123,8 @@ pub struct Factory {
     test_files: Option<proof::TestFiles>,
     refuses_commits_left_unchecked: bool,
     fresh_reviewer: Option<crate::FreshReviewer>,
-    job_targets: Vec<JobTarget>,
+    job_targets: Vec<TakesATarget>,
+    runs_ended_with_the_session: os::RunsWithInput,
     job_variables: Vec<crate::JobVariables>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
@@ -225,6 +226,7 @@ impl Factory {
             refuses_commits_left_unchecked: false,
             fresh_reviewer: None,
             job_targets: Vec::new(),
+            runs_ended_with_the_session: os::RunsWithInput::default(),
             job_variables: Vec::new(),
             env: Vec::new(),
             prepare: None,
@@ -1038,10 +1040,10 @@ A declaration that cannot be used is named as the server starts, and the other t
             && self
                 .owner_checks
                 .iter()
-                .all(lane::OwnerCheck::runs_for_each_package)
+                .all(|check| check.runs_for_each_package() || !check.runs_whole())
         {
             return Err(String::from(
-                "the factory sets proves_new_tests and names no check to run the tests with, one for each package not counted: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
+                "the factory sets proves_new_tests and names no check to run the tests with, one for each package or with targets of a wf.toml not counted: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
             ));
         }
         for (n, check) in self.owner_checks.iter().map(|check| &check.run).enumerate() {
@@ -1110,8 +1112,11 @@ A declaration that cannot be used is named as the server starts, and the other t
         Ok(())
     }
 
-    pub fn job_target(mut self, target: JobTarget) -> Factory {
-        self.job_targets.push(target);
+    pub fn job_target<Args>(mut self, target: JobTarget<Args>) -> Factory
+    where
+        Args: Fn(&std::path::Path, &str) -> Result<Vec<String>, String> + Send + Sync + 'static,
+    {
+        self.job_targets.push(target.into());
         self
     }
 

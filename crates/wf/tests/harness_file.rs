@@ -190,7 +190,7 @@ impl Checkout {
             .spawn()
             .unwrap();
         let mut mcp = Mcp {
-            stdin: child.stdin.take().unwrap(),
+            stdin: child.stdin.take(),
             stdout: BufReader::new(child.stdout.take().unwrap()),
             child,
             instructions: String::new(),
@@ -213,14 +213,18 @@ fn commit(folder: &Path, file: &str) {
 struct Mcp {
     instructions: String,
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
 }
 
 impl Mcp {
-    fn request(&mut self, method: &str, params: &Value) -> Value {
+    fn asks(&mut self, method: &str, params: &Value) {
         let asked = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        writeln!(self.stdin, "{asked}").unwrap();
+        writeln!(self.stdin.as_mut().unwrap(), "{asked}").unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: &Value) -> Value {
+        self.asks(method, params);
         let mut line = String::new();
         self.stdout.read_line(&mut line).unwrap();
         let mut reply: Value =
@@ -316,6 +320,20 @@ fn a_repository_with_only_the_file_serves_its_checks_and_jobs_and_no_units() {
     );
 }
 
+fn child_named_in(file: &Path) -> String {
+    let written = || std::fs::read_to_string(file).unwrap_or_default();
+    test_services::until("the child to be named", || written().ends_with('\n'));
+    written().trim().to_owned()
+}
+
+fn still_runs(child: &str) -> bool {
+    let looked = Command::new("ps")
+        .args(["-o", "stat=", "-p", child])
+        .output();
+    let looked = String::from_utf8(looked.unwrap().stdout).unwrap();
+    !looked.trim().is_empty() && !looked.starts_with('Z')
+}
+
 #[test]
 fn a_session_that_lost_the_id_of_its_job_finds_it_and_stops_it_with_its_children() {
     let checkout = Checkout::accepted(
@@ -331,17 +349,8 @@ fn a_session_that_lost_the_id_of_its_job_finds_it_and_stops_it_with_its_children
         .0
         .parse()
         .unwrap();
-    let child = checkout.root.join("child");
-    let written = || std::fs::read_to_string(&child).unwrap_or_default();
-    test_services::until("the job to name its child", || written().ends_with('\n'));
-    let child = written().trim().to_owned();
-    let runs = || {
-        let looked = Command::new("ps")
-            .args(["-o", "stat=", "-p", &child])
-            .output();
-        let looked = String::from_utf8(looked.unwrap().stdout).unwrap();
-        !looked.trim().is_empty() && !looked.starts_with('Z')
-    };
+    let child = child_named_in(&checkout.root.join("child"));
+    let runs = || still_runs(&child);
     assert!(runs());
     let stopped = mcp.call("job", &json!({"id": id, "stop": true}));
     assert!(
@@ -947,4 +956,264 @@ fn remove_takes_out_what_was_accepted() {
     assert!(removed.status.success(), "{removed:?}");
     assert_eq!(checkout.kept(), 0);
     assert!(checkout.root.join("wf.toml").exists());
+}
+
+const ON_TARGETS: &str = r#"format = 1
+
+[check.unit]
+command = ["sh", "-c", "echo \"judged $1\" >> ../ran; test ! -e \"$1/broken\"", "sh", "{target}"]
+time = "1m"
+targets = "packages/*"
+
+[check.printed]
+command = ["sh", "-c", "echo \"judged $1\" >> ../ran", "sh", "{target}"]
+time = "1m"
+targets = { command = "cat ../targets" }
+
+[check.whole]
+command = "true"
+time = "1m"
+
+[job.sweep]
+command = ["sh", "-c", "echo \"$#: $1\" >> ../ran", "sh", "{target}"]
+time = "1m"
+targets = "packages/*"
+
+[job.printed]
+command = ["sh", "-c", "echo \"$#: $1\" >> ../ran", "sh", "{target}"]
+time = "1m"
+targets = { command = "cat ../targets" }
+"#;
+
+impl Checkout {
+    fn with_packages(names: &[&str]) -> Checkout {
+        let checkout = Checkout::accepted(ON_TARGETS);
+        for name in names.iter().chain(&["../outside"]) {
+            let folder = checkout.root.join("packages").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("code"), "").unwrap();
+        }
+        checkout
+    }
+
+    fn ran(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("ran")).unwrap_or_default()
+    }
+}
+
+impl Mcp {
+    fn refusal(&mut self, tool: &str, arguments: &Value) -> String {
+        let result = self.request("tools/call", &json!({"name": tool, "arguments": arguments}));
+        assert_eq!(result["isError"], true, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+}
+
+fn about_the_target(tools: &[Value], tool: &str) -> String {
+    let found = tools
+        .iter()
+        .find(|offered| offered["name"] == tool)
+        .unwrap();
+    let target = &found["inputSchema"]["properties"]["target"];
+    target["description"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_job_runs_on_the_target_the_session_named_and_on_no_other() {
+    let odd = "$(touch x); 'b' \"c\"";
+    let checkout = Checkout::with_packages(&["api", "web", odd]);
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    for (target, closest) in [
+        ("../outside", "\"packages/"),
+        ("-rf", "reads as an option"),
+        ("packages/wbe", "the closest are \"packages/web\""),
+        ("packages/*", "\"packages/"),
+    ] {
+        for (tool, named) in [("start_job", "name"), ("run_check", "check")] {
+            let name = if tool == "start_job" { "sweep" } else { "unit" };
+            let why = mcp.refusal(tool, &json!({named: name, "target": target}));
+            assert!(why.contains(closest), "{why}");
+        }
+    }
+    let why = mcp.refusal("start_job", &json!({"name": "sweep"}));
+    assert!(why.contains("the job sweep needs a target"), "{why}");
+    assert_eq!(checkout.ran(), "", "a refused target starts nothing");
+
+    let odd = format!("packages/{odd}");
+    let started = mcp.call("start_job", &json!({"name": "sweep", "target": odd}));
+    assert!(started.contains("the job sweep 'packages/"), "{started}");
+    let judged = mcp.call("run_check", &json!({"check": "unit", "target": odd}));
+    assert!(judged.contains("alone passed"), "{judged}");
+    let expected = [format!("1: {odd}"), format!("judged {odd}")];
+    test_services::until("both to run", || {
+        checkout.ran().lines().count() == expected.len()
+    });
+    let mut ran: Vec<String> = checkout.ran().lines().map(String::from).collect();
+    ran.sort();
+    assert_eq!(ran, expected);
+    assert!(!checkout.root.join("x").exists());
+}
+
+#[test]
+fn a_check_on_targets_judges_the_one_named_and_never_runs_whole() {
+    let checkout = Checkout::with_packages(&["api", "web"]);
+    std::fs::write(checkout.root.join("packages/web/broken"), "").unwrap();
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let on_web = json!({"check": "unit", "target": "packages/web"});
+    let failed = mcp.call("run_check", &on_web);
+    assert!(
+        failed.contains("on `packages/web` alone failed"),
+        "{failed}"
+    );
+    let why = mcp.refusal("run_check", &json!({"check": "unit"}));
+    assert!(
+        why.contains("the check unit needs a target") && why.contains("\"packages/api\""),
+        "{why}"
+    );
+    assert_eq!(checkout.ran(), "judged packages/web\n");
+    let by_a_person = checkout.wf(&["run-check", "unit"]);
+    assert!(said(&by_a_person).contains("the check unit needs a target"));
+}
+
+#[test]
+fn targets_that_cannot_be_listed_give_no_verdict_and_the_error() {
+    let checkout = Checkout::with_packages(&[]);
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let on = json!({"check": "printed", "target": "a b"});
+    let unread = mcp.call("run_check", &on);
+    assert!(
+        unread.contains("gave no verdict and did not run"),
+        "{unread}"
+    );
+    let job = json!({"name": "printed", "target": "a b"});
+    let refused = mcp.refusal("start_job", &job);
+    for said in [&unread, &refused] {
+        assert!(
+            said.contains("no verdict")
+                && said.contains("cat ../targets")
+                && said.contains("No such file"),
+            "{said}"
+        );
+    }
+    assert_eq!(checkout.ran(), "");
+}
+
+#[test]
+fn of_many_targets_a_tool_tells_the_rule_and_three_examples() {
+    let names: Vec<String> = (0..300).map(|n| format!("p{n:03}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let checkout = Checkout::with_packages(&names);
+    let targets: Vec<String> = (0..300).map(|n| format!("line{n:03}\n")).collect();
+    std::fs::write(checkout.dir.path().join("targets"), targets.concat()).unwrap();
+    let tools = checkout.mcp_in(&checkout.root).tools();
+    for tool in ["start_job", "run_check"] {
+        let said = about_the_target(&tools, tool);
+        assert!(
+            said.contains("`packages/*`") && said.contains("cat ../targets"),
+            "{said}"
+        );
+        assert_eq!(said.matches("\"packages/p").count(), 3, "{said}");
+        assert_eq!(said.matches("\"line").count(), 3, "{said}");
+    }
+}
+
+const HANGS_WHILE_IT_LISTS: &str = r#"format = 1
+
+[check.unit]
+command = ["echo", "{target}"]
+time = "1m"
+targets = { command = "sleep 600 & echo $! > ../child; wait" }
+
+[job.sweep]
+command = ["echo", "{target}"]
+time = "1m"
+targets = { command = "sleep 600 & echo $! > ../child; wait" }
+"#;
+
+#[test]
+fn a_command_still_listing_targets_when_its_session_closes_ends_with_its_child() {
+    let on = |tool: &str, named: &str, name: &str| {
+        let arguments = json!({named: name, "target": "a"});
+        ("tools/call", json!({"name": tool, "arguments": arguments}))
+    };
+    let asked = [
+        ("tools/list", json!({})),
+        on("run_check", "check", "unit"),
+        on("start_job", "name", "sweep"),
+    ];
+    std::thread::scope(|each| {
+        for (method, params) in &asked {
+            each.spawn(move || {
+                let checkout = Checkout::accepted(HANGS_WHILE_IT_LISTS);
+                let mut mcp = checkout.mcp_in(&checkout.root);
+                mcp.asks(method, params);
+                let child = child_named_in(&checkout.dir.path().join("child"));
+                assert!(still_runs(&child), "{method} {params}");
+                drop(mcp.stdin.take());
+                let server = std::cell::RefCell::new(&mut mcp.child);
+                test_services::until("the server to end", || {
+                    server.borrow_mut().try_wait().unwrap().is_some()
+                });
+                test_services::until("the child to end", || !still_runs(&child));
+            });
+        }
+    });
+}
+
+#[test]
+fn the_log_says_which_command_listed_targets_and_why_a_tool_shows_no_examples() {
+    let checkout = Checkout::with_packages(&["api"]);
+    checkout.mcp_in(&checkout.root).tools();
+    let logged = |name: &str| {
+        let shown = checkout.wf(&["--json", "log", "--name", name]);
+        assert!(shown.status.success(), "{shown:?}");
+        String::from_utf8(shown.stdout).unwrap()
+    };
+    let left_out = logged("targets.examples_left_out");
+    assert!(
+        left_out.contains("No such file") && left_out.contains("printed"),
+        "{left_out}"
+    );
+    assert!(logged("targets.not_listed").contains("No such file"));
+    let log = rusqlite::Connection::open(checkout.root.join(".wf/log.db")).unwrap();
+    let mut lists = log
+        .prepare("SELECT span.fields FROM span JOIN event ON event.span = span.id WHERE span.name = 'list_targets' AND event.name = ?1")
+        .unwrap();
+    let mut spans_of = |event: &str| -> Vec<String> {
+        let found = lists.query_map([event], |row| row.get(0)).unwrap();
+        found.collect::<Result<_, _>>().unwrap()
+    };
+    let failed = spans_of("targets.not_listed");
+    for named in ["\"check\":\"printed\"", "\"job_name\":\"printed\""] {
+        assert!(
+            failed
+                .iter()
+                .any(|span| span.contains(named) && span.contains("cat ../targets")),
+            "{failed:?}"
+        );
+    }
+    let listed = spans_of("targets.listed");
+    assert!(listed.iter().all(|span| span.contains("packages/*")));
+    assert_eq!(listed.len(), 2, "{listed:?}");
+}
+
+#[test]
+fn failed_before_is_offered_for_checks_that_run_whole_alone() {
+    let checkout = Checkout::with_packages(&["api"]);
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let offered = choices(&mcp.tools(), "failed_before", "check");
+    assert_eq!(offered, json!(["whole"]));
+    let why = mcp.refusal("failed_before", &json!({"check": "unit"}));
+    assert!(why.contains("runs only on a target"), "{why}");
+    drop(mcp);
+
+    let checkout = Checkout::accepted(HANGS_WHILE_IT_LISTS);
+    let tools = checkout.json(&["describe", "tools"]);
+    let to_owners = |name: &str| {
+        let shown = tools["tools"]["list"].as_array().unwrap().iter();
+        let mut of_the_name = shown.filter(|tool| tool["tool"] == name);
+        of_the_name.next().unwrap()["owners_sessions"].clone()
+    };
+    assert_eq!(to_owners("needed_checks"), true);
+    assert_eq!(to_owners("failed_before"), false);
 }

@@ -309,7 +309,7 @@ impl Answered {
             ),
             OwnerCheckRun::Running { .. }
             | OwnerCheckRun::NotReady { .. }
-            | OwnerCheckRun::NotCopied { .. } => (NO_VERDICT_EXIT, run.in_words()),
+            | OwnerCheckRun::DidNotRun { .. } => (NO_VERDICT_EXIT, run.in_words()),
         };
         Answered {
             check: check.to_owned(),

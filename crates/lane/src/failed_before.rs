@@ -397,7 +397,13 @@ impl OwnerScope {
         (checks, copies, unanswered): (&OwnerChecks, &mut FilesCopies, &mut Unanswered),
         reader: Option<&ReviewReader<'_>>,
     ) -> Result<BeforeRun, Error> {
-        let check = &self.check_asked_for(&ask.check)?.1.run;
+        let (_, check) = self.check_asked_for(&ask.check)?;
+        if !check.runs_whole() {
+            return Err(Error::NotComparedOnATarget {
+                name: check.run.name,
+            });
+        }
+        let check = &check.run;
         let span = tracing::info_span!(
             "check_before_the_change",
             owner_session = self.server,

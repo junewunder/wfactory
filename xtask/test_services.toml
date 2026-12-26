@@ -4,6 +4,7 @@
 "crates/os/tests/every_runner.rs" = 23
 "crates/os/tests/systemd.rs" = 29
 "crates/test-services/tests/stand_in.rs" = 15
+"crates/wf/tests/harness_file.rs" = 8
 "crates/wf/tests/jobs.rs" = 38
 "examples/py-to-rs-factory/tests/planted.rs" = 88
 "examples/py-to-rs-factory/tests/port.rs" = 172
