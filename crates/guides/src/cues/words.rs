@@ -4,7 +4,7 @@ use std::time::Duration;
 use wf::hook::{Event, Moment, sent_by_a_program};
 
 use super::paths::tree_of_ours_around;
-use super::{By, Called, Kind};
+use super::{By, Called, Distance, Kind, Told};
 use crate::checkout::in_checkout;
 use crate::guide::Guide;
 
@@ -132,6 +132,8 @@ fn called_for_by(prompt: &str, guides: Vec<Guide>) -> Vec<Called> {
             Some(Called {
                 guide,
                 by: By::Words(words),
+                distance: Distance::default(),
+                told: Told::ClosestFirst,
             })
         })
         .collect()

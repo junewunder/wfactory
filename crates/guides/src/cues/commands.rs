@@ -7,7 +7,7 @@ use wf::report::shell::git::GitWords;
 use super::ran::{
     self, Below, FILLED_IN_BY_THE_SHELL, Ran, any_file_in, in_a_tree_of_ours, placed,
 };
-use super::{By, Called, Kind};
+use super::{By, Called, Distance, Kind, Told};
 use crate::checkout;
 use crate::guide::Guide;
 
@@ -68,6 +68,8 @@ fn called_for_by(ran: &Ran) -> Vec<Called> {
             called.push(Called {
                 guide,
                 by: By::Command(command),
+                distance: Distance::default(),
+                told: Told::ClosestFirst,
             });
         }
     }

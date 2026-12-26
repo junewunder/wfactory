@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use wf::hook::{Ended, Event, Moment};
 
 use super::ran::{self, Below, Ran, any_file_in, in_a_tree_of_ours, placed};
-use super::{By, Called, Kind, paths};
+use super::{By, Called, Kind, Told, paths};
 use crate::checkout;
 
 pub const KIND: Kind = Kind {
@@ -82,10 +82,14 @@ fn called_for_by(read: Read) -> Vec<Called> {
     };
     checkout::above(tree.folder(), [matched.as_path()])
         .into_iter()
-        .filter(|guide| paths::matching(guide.folder(), guide.called_for_by(KIND.key))(&matched))
-        .map(|guide| Called {
-            guide,
-            by: By::Read(place.clone()),
+        .filter_map(|guide| {
+            let distance_to = paths::distance_to(guide.folder(), guide.called_for_by(KIND.key));
+            Some(Called {
+                distance: distance_to(&matched)?,
+                guide,
+                by: By::Read(place.clone()),
+                told: Told::ClosestFirst,
+            })
         })
         .collect()
 }

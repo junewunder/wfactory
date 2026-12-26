@@ -186,7 +186,7 @@ impl<'a> Document<'a> {
     }
 }
 
-fn words(text: &str) -> usize {
+pub fn words(text: &str) -> usize {
     text.split_whitespace().count()
 }
 

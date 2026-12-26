@@ -8,6 +8,7 @@ mod cues;
 mod document;
 mod given;
 mod guide;
+mod limits;
 mod names;
 mod nested;
 mod passages;
@@ -23,6 +24,7 @@ pub use crate::checkout::{InCheckout, in_checkout};
 pub use crate::cues::failed::for_a_failure;
 pub use crate::given::{EveryGuide, ForUnits, Given, WithInstructions};
 pub use crate::guide::{BODY_MAX_WORDS, Guide};
+pub use crate::limits::Limits;
 
 pub const NAME: &str = facts::GUIDES;
 const ASKED_FOR: &str = "guides-asked-for";

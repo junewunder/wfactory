@@ -126,6 +126,12 @@ impl Worked {
     }
 }
 
+fn words_of_machine_first() -> usize {
+    let text = include_str!("../../../guides/machine-first.md");
+    let (_, body) = text.rsplit_once("+++").unwrap();
+    body.split_whitespace().count()
+}
+
 fn context(printed: &str) -> String {
     let answer: Value = serde_json::from_str(printed).unwrap_or_else(|_| panic!("{printed:?}"));
     let output = &answer["hookSpecificOutput"];
@@ -151,6 +157,7 @@ fn the_first_edit_under_a_guides_paths_prints_its_body_and_the_next_prints_nothi
                 "session": "one",
                 "guide": "machine-first",
                 "path": MACHINE,
+                "body_words": words_of_machine_first(),
             })]
         );
     }
@@ -219,7 +226,7 @@ fn a_session_with_no_unit_gets_the_text_a_lanes_session_gets_and_once() {
     assert_eq!(worked.hears(None, "opened", "Edit", &edited), "");
     assert_eq!(
         worked.deliveries()[1],
-        json!({"session": "opened", "guide": "machine-first", "path": MACHINE})
+        json!({"session": "opened", "guide": "machine-first", "path": MACHINE, "body_words": words_of_machine_first()})
     );
 }
 
@@ -273,7 +280,7 @@ fn a_lane_under_the_current_arm_gets_each_guide_of_its_checkout_once_but_the_one
         context(&worked.edits("7", "one", "partings/a.txt")),
         "Part as friends."
     );
-    let given = |guide: &str, path: &str| {
+    let given = |guide: &str, path: &str, body_words: usize| {
         json!({
             "unit": worked.unit,
             "attempt": 2,
@@ -281,13 +288,14 @@ fn a_lane_under_the_current_arm_gets_each_guide_of_its_checkout_once_but_the_one
             "session": "one",
             "guide": guide,
             "path": path,
+            "body_words": body_words,
         })
     };
     assert_eq!(
         worked.deliveries(),
         [
-            given("greet", "greetings/a.txt"),
-            given("part", "partings/a.txt")
+            given("greet", "greetings/a.txt", 2),
+            given("part", "partings/a.txt", 3)
         ]
     );
 }

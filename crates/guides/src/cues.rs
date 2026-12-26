@@ -6,6 +6,7 @@ mod ran;
 pub mod reads;
 pub mod words;
 
+use std::cmp::Reverse;
 use std::path::PathBuf;
 
 use together::Changed;
@@ -23,6 +24,20 @@ pub struct Kind {
 pub struct Called {
     pub guide: Guide,
     pub by: By,
+    pub distance: Distance,
+    pub told: Told,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Distance {
+    pub parts_left_open: usize,
+    pub said_of_those: Reverse<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Told {
+    ClosestFirst,
+    AfterThoseInTheOrderCalled,
 }
 
 pub enum By {
