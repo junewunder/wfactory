@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -6,13 +6,17 @@ use anyhow::{Context, bail};
 use machines::Machine;
 use machines::move_out::State;
 use sha2::{Digest, Sha256};
-use wf::first_look::{ChangedBefore, WorkTree};
+use wf::Hand;
+use wf::first_look::{
+    ChangedBefore, WorkTree, changed_before_each, was_changed_when_the_session_began,
+};
+use wf::hook::App;
 
-use super::git::{Entry, Git, listed, parts};
+use super::git::{Entries, Entry, Git, listed, parts};
 use super::there::{There, as_git_writes};
 use super::{Move, MovedFile, Stays};
 use crate::kept::Folder;
-use crate::look::Looker;
+use crate::look::{AtStart, Looker, STARTS};
 use crate::note::{Changed, Content, Note, Notes, Session, Whose};
 use crate::path_text::AnyPath;
 
@@ -28,8 +32,6 @@ pub struct Planned {
     pub moves: Vec<MovedFile>,
     pub stays: Vec<Stays>,
 }
-
-pub type ChangedEarlier<'a> = dyn Fn(&[PathBuf]) -> anyhow::Result<Vec<ChangedBefore>> + 'a;
 
 struct Asked<'a> {
     git: Git<'a>,
@@ -226,17 +228,63 @@ fn why_shared(
     Ok(None)
 }
 
+fn new_in_a_folder(files: &BTreeSet<&Path>, path: &Path) -> bool {
+    let Some(root) = path.iter().next().map(Path::new) else {
+        return false;
+    };
+    let holds = |place: &Path| {
+        files
+            .range(place..)
+            .next()
+            .is_some_and(|file| file.starts_with(place))
+    };
+    holds(root) && !holds(path) && !path.ancestors().any(|place| files.contains(place))
+}
+
+fn changed_earlier(
+    hand: &Hand<'_, ()>,
+    app: App,
+    session: &Session,
+    tree: &WorkTree,
+    its: &[(&Changed, There)],
+    committed: &Entries,
+    start: Option<&AtStart>,
+) -> anyhow::Result<Vec<ChangedBefore>> {
+    let files: Vec<PathBuf> = its.iter().map(|(changed, _)| changed.file()).collect();
+    let mut earlier = changed_before_each(hand, app, &session.id, &files)?;
+    if !earlier.contains(&ChangedBefore::NotKnown) {
+        return Ok(earlier);
+    }
+    let Some(paths) = start.and_then(|start| start.files_in(tree)) else {
+        return Ok(earlier);
+    };
+    let listed = was_changed_when_the_session_began(hand, app, &session.id, &files)?;
+    for (((changed, there), before), listed) in its.iter().zip(&mut earlier).zip(listed) {
+        if *before == ChangedBefore::NotKnown
+            && listed
+            && matches!(there, There::File { .. })
+            && !committed.contains_key(&changed.path)
+            && new_in_a_folder(&paths, &changed.path)
+        {
+            *before = ChangedBefore::No;
+        }
+    }
+    Ok(earlier)
+}
+
 pub fn plan(
     folder: &Folder,
-    state_dir: &Path,
+    hand: &Hand<'_, ()>,
     session: &Session,
     tree: WorkTree,
-    changed_earlier: &ChangedEarlier<'_>,
+    app: App,
 ) -> anyhow::Result<Planned> {
-    let notes = {
+    let (notes, start) = {
         let locked = folder.lock()?;
         Looker::now(&locked, tree.clone())?;
-        Notes::in_state(state_dir).all()?
+        let notes = Notes::in_state(hand.state_dir()).all()?;
+        let start = locked.read::<AtStart>(&session.file_in(STARTS))?;
+        (notes, start)
     };
     let top = tree.folder().to_path_buf();
     let status = crate::git::status(&tree)?;
@@ -292,8 +340,7 @@ pub fn plan(
         .collect();
     let staged = asked.git.entries_in_the_index(&wanted)?;
     let committed = asked.git.entries_at(&base, &wanted)?;
-    let files: Vec<PathBuf> = its.iter().map(|(changed, _)| changed.file()).collect();
-    let earlier = changed_earlier(&files)?;
+    let earlier = changed_earlier(hand, app, session, &tree, &its, &committed, start.as_ref())?;
     let mut moves = Vec::new();
     let mut stays = Vec::new();
     for ((changed, there), earlier) in its.into_iter().zip(earlier) {

@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use wf::first_look::WorkTree;
-use wf::hook::{Call, Ended, Event};
+use wf::hook::{Call, Ended, Event, Moment, StartedBy};
 
 use crate::calls::{Calls, NotedCall, trees_to_watch};
 use crate::command::place_of;
@@ -20,6 +21,54 @@ use crate::path_text::AnyPath;
 use crate::stashes::{StashesBefore, made_since_the_last_look};
 use crate::whose::{Could, When, how_likely, was_named, whose_commit};
 
+pub const STARTS: &str = "starts";
+
+#[derive(Serialize, Deserialize)]
+pub struct AtStart {
+    pub session: Session,
+    work_tree: String,
+    files: Vec<AnyPath>,
+}
+
+impl AtStart {
+    fn keep(
+        locked: &Locked<'_>,
+        session: &Session,
+        tree: &WorkTree,
+        status: &git::Status,
+    ) -> anyhow::Result<()> {
+        let roots: BTreeSet<_> = status
+            .uncommitted
+            .iter()
+            .filter(|file| file.is_new && file.path.components().count() > 1)
+            .filter_map(|file| file.path.iter().next())
+            .collect();
+        if roots.is_empty() {
+            return Ok(());
+        }
+        let paths = status.uncommitted.iter().map(|file| &file.path);
+        let files = paths
+            .chain(&status.ignored)
+            .filter(|path| path.iter().next().is_some_and(|root| roots.contains(root)))
+            .cloned()
+            .map(AnyPath)
+            .collect();
+        locked.write(
+            &session.file_in(STARTS),
+            &Self {
+                session: session.clone(),
+                work_tree: tree.top.clone(),
+                files,
+            },
+        )
+    }
+
+    pub fn files_in(&self, tree: &WorkTree) -> Option<BTreeSet<&Path>> {
+        (self.work_tree == tree.top)
+            .then(|| self.files.iter().map(|path| path.0.as_path()).collect())
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SeenAfterACall {
     pub changed: Vec<Changed>,
@@ -30,6 +79,7 @@ pub struct Looker<'a> {
     locked: &'a Locked<'a>,
     tree: WorkTree,
     known: Option<Baseline>,
+    starting: Option<Session>,
 }
 
 #[derive(Default)]
@@ -45,19 +95,33 @@ struct Moved<'a> {
 
 impl Looker<'_> {
     pub fn at_a_start(folder: &Folder, event: &Event) -> anyhow::Result<()> {
-        match WorkTree::around(&event.folder) {
-            Some(tree) => Looker::now(&folder.lock()?, tree),
-            None => Ok(()),
-        }
+        let Some(tree) = WorkTree::around(&event.folder) else {
+            return Ok(());
+        };
+        let locked = folder.lock()?;
+        let session = Session::of(event);
+        let starting = event.moment == Moment::SessionStarts(StartedBy::New)
+            && !locked.keeps_nothing_of(&session.id)
+            && !folder.path(&session.file_in(STARTS)).try_exists()?;
+        Looker::look_in(&locked, tree, starting.then_some(session))
     }
 
     pub fn now(locked: &Locked<'_>, tree: WorkTree) -> anyhow::Result<()> {
+        Looker::look_in(locked, tree, None)
+    }
+
+    fn look_in(
+        locked: &Locked<'_>,
+        tree: WorkTree,
+        starting: Option<Session>,
+    ) -> anyhow::Result<()> {
         let mut calls = Calls::read(locked)?;
         let known = git::baseline_of(locked, &tree)?;
         Looker {
             locked,
             tree,
             known,
+            starting,
         }
         .look(&mut calls)
     }
@@ -72,15 +136,7 @@ impl Looker<'_> {
         if !Calls::under_way(folder)?.iter().any(is_anothers) {
             return Ok(());
         }
-        let locked = folder.lock()?;
-        let mut calls = Calls::read(&locked)?;
-        let known = git::baseline_of(&locked, tree)?;
-        Looker {
-            locked: &locked,
-            tree: tree.clone(),
-            known,
-        }
-        .look(&mut calls)
+        Looker::now(&folder.lock()?, tree.clone())
     }
 
     pub fn after_a_call(
@@ -133,6 +189,7 @@ impl Looker<'_> {
             locked,
             tree,
             known,
+            starting: None,
         }
         .look(&mut calls)?;
         let began_at = as_time(began.as_ref().map_or(ended, |began| began.at))?;
@@ -172,6 +229,7 @@ impl Looker<'_> {
             locked,
             tree,
             known,
+            starting: None,
         }
         .look_at_files(calls, None)
     }
@@ -179,7 +237,13 @@ impl Looker<'_> {
     fn look_at_files(self, calls: &mut Calls, new: Option<NewCommits>) -> anyhow::Result<()> {
         let at = self.locked.time_files_get_now()?;
         let heads = Heads::of(&self.tree)?;
-        let status = git::status(&self.tree)?;
+        let status = if let Some(session) = &self.starting {
+            let status = git::status_at_start(&self.tree)?;
+            AtStart::keep(self.locked, session, &self.tree, &status)?;
+            status
+        } else {
+            git::status(&self.tree)?
+        };
         let here: Vec<&NotedCall> = calls
             .0
             .iter()
