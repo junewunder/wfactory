@@ -518,6 +518,44 @@ fn a_fresh_clone_with_no_state_lists_the_guards_and_each_has_a_recorded_call_her
 }
 
 #[test]
+fn settings_that_hold_the_session_are_held_in_any_case_only_where_case_does_not_matter() {
+    let world = World::new(Who::SomeoneOpened);
+    let moved = world.at("store");
+    world.git(&["init", "-q", "--separate-git-dir", moved.to_str().unwrap()]);
+    world.write(".claude/settings.json", "{}\n");
+    let fires_at = |call: &Value| {
+        let fired = || {
+            let fired = world.guards_that_fired();
+            let of_this_guard = fired.iter().filter(|(guard, _)| guard == "switch-off");
+            of_this_guard.count()
+        };
+        let before = fired();
+        world.says_before(call);
+        assert_eq!(world.logged("guard.broke"), [Value::Null; 0], "{call}");
+        fired() > before
+    };
+    let in_another_case = [
+        edits(&world, ".claude/Settings.json"),
+        edits(&world, ".claude/Settings.local.json"),
+        edits(&world, ".Codex/Hooks/new.sh"),
+        runs("rm -rf .Claude"),
+        runs("echo '{}' > .CLAUDE/SETTINGS.JSON"),
+    ];
+    let git_entry = world.repo().join(".git");
+    let other_case = world.repo().join(".GIT");
+    if !other_case.exists() {
+        for call in &in_another_case {
+            assert!(!fires_at(call), "{call}");
+        }
+        std::fs::hard_link(git_entry, other_case).unwrap();
+    }
+    for call in &in_another_case {
+        assert!(fires_at(call), "{call}");
+    }
+    assert!(!fires_at(&edits(&world, ".claude/Settings.json.md")));
+}
+
+#[test]
 fn the_hook_as_registered_answers_a_plain_call_in_time() {
     for who in [Who::ALane, Who::SomeoneOpened] {
         let world = World::new(who);

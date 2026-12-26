@@ -71,6 +71,13 @@ impl LetterCase {
         Some(parts.as_path())
     }
 
+    pub fn as_compared(self, path: &Path) -> PathBuf {
+        match (self, path.to_str()) {
+            (LetterCase::DoesNotMatter, Some(text)) => PathBuf::from(text.to_lowercase()),
+            _ => path.to_path_buf(),
+        }
+    }
+
     fn resolved(self, path: &Path, last_link: LastLink) -> PathBuf {
         let Ok(path) = std::path::absolute(path) else {
             return path.to_path_buf();
@@ -238,6 +245,17 @@ mod tests {
             where_it_is_or_would_be(&link),
             world.at.join("checkout/docs/made-later.md")
         );
+    }
+
+    #[test]
+    fn names_are_compared_in_lowercase_only_if_case_does_not_matter() {
+        let named = Path::new("/Home/.Claude");
+        for (case, compared) in [
+            (LetterCase::Matters, "/Home/.Claude"),
+            (LetterCase::DoesNotMatter, "/home/.claude"),
+        ] {
+            assert_eq!(case.as_compared(named), Path::new(compared));
+        }
     }
 
     #[test]

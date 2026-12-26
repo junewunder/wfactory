@@ -1,3 +1,4 @@
+use os::LetterCase;
 use wf::guard::Asked;
 use wf::report::shell::git::{GitWords, is_read_only};
 use wf::report::shell::{Scope, pipelines};
@@ -110,5 +111,6 @@ fn writes_it_into_a_config_file(asked: &Asked<'_>) -> bool {
     says_it
         && files_written(asked)
             .iter()
+            .map(|file| LetterCase::around(file).as_compared(file))
             .any(|file| CONFIG_FILES.iter().any(|config| file.ends_with(config)))
 }
