@@ -5,7 +5,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use support::{answers, git, session_began, succeeds, told, wfactory};
+use support::{answers, git, make_an_empty_state, session_began, succeeds, told, wfactory};
 use wf::{Value, json};
 
 const OPENED: &str = "opened";
@@ -207,6 +207,7 @@ impl Checkout {
     }
 
     fn opens(&self, folder: &Path, session: &str) {
+        make_an_empty_state(&self.state());
         let mut hook = wfactory(self.dir.path());
         hook.args(["hook", "claude-code"])
             .current_dir(folder)
