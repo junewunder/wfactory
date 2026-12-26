@@ -128,7 +128,7 @@ impl Checkout {
         Ok(checkout)
     }
 
-    fn git(&self, args: &[&str]) -> anyhow::Result<String> {
+    pub fn git(&self, args: &[&str]) -> anyhow::Result<String> {
         let tree = self.tree.as_ref().context(
             "this factory runs in no git checkout, so nothing says what its harness was",
         )?;
@@ -178,11 +178,6 @@ impl Checkout {
             self.parts.of(path).is_some()
                 || pieces.values().any(|piece| piece.made_of.contains(path))
         })
-    }
-
-    pub fn has(&self, reference: &str) -> anyhow::Result<bool> {
-        let found = self.git(&["for-each-ref", "--format=%(refname)", reference])?;
-        Ok(found.lines().any(|name| name == reference))
     }
 
     pub(super) fn line(&self, tip: &str, since: Timestamp) -> anyhow::Result<Line> {

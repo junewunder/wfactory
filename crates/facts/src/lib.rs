@@ -12,8 +12,10 @@ pub mod past;
 mod picked_up;
 mod read;
 mod reading;
+mod rework;
 mod search;
 mod sessions;
+mod tip;
 mod view;
 mod views;
 

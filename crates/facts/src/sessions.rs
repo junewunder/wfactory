@@ -20,8 +20,8 @@ use crate::logged::Log;
 use crate::past::Of;
 use crate::read::read;
 use crate::reading::Reading;
+use crate::tip::tip_of_the_default_branch;
 
-const HEAD: &str = "HEAD";
 const SUBAGENTS_DIR: &str = "subagents";
 pub(crate) const SUBAGENTS_FILE_PREFIX: &str = "agent-";
 
@@ -140,14 +140,8 @@ impl Sessions {
             .iter()
             .filter_map(|facts| facts.harness.as_ref())
             .collect();
-        let repo = hand.default_branch()?;
-        let landed = format!("refs/remotes/{}/{}", repo.remote, repo.branch);
-        let tip = if checkout.has(&landed)? {
-            (landed.as_str(), format!("{}/{}", repo.remote, repo.branch))
-        } else {
-            (HEAD, String::from("this checkout's own commits"))
-        };
-        History::of(checkout, tip, since, &met)
+        let tip = tip_of_the_default_branch(hand, |args| checkout.git(args))?;
+        History::of(checkout, (&tip.reference, tip.shown_as), since, &met)
     }
 
     fn met(&self, facts: &mut Facts, folder: Option<&Path>) -> anyhow::Result<()> {
