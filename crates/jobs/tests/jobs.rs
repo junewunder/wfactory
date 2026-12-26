@@ -215,6 +215,37 @@ fn temporary_folders_belong_to_one_job_until_even_another_observer_sees_it_end()
 }
 
 #[test]
+fn ending_unseen_jobs_in_a_copy_leaves_the_running_jobs_temporary_folder_alone() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = Jobs::new(&mut store, &fixture.os).with_own_tmpdir(true);
+    let job = jobs.launch(&fixture.request(), "owner", at(0)).unwrap();
+    fixture.os.set(&job.name, running_using(None));
+    assert_eq!(jobs.observe(job.id, at(1)).unwrap().state, State::Running);
+    let dir = PathBuf::from(&fixture.os.starts()[0].env["TMPDIR"]);
+    let held = dir.join("held");
+    std::fs::write(&held, "in use").unwrap();
+
+    let backup = fixture.dir.path().join("backup.db");
+    store::copy_to(&fixture.path(), &backup).unwrap();
+    let mut copy = Store::open(&backup, Uuid::from_u128(STORE_ID)).unwrap();
+    let lost = Jobs::new(&mut copy, &fixture.os)
+        .end_unseen("restored", at(2))
+        .unwrap();
+    assert_eq!(lost.len(), 1);
+    assert_eq!((lost[0].id, lost[0].state), (job.id, State::Lost));
+    assert!(fixture.os.forgets().is_empty());
+    assert!(
+        held.exists(),
+        "leave the original job's TMPDIR in place when restoring a copy"
+    );
+
+    fixture.os.set(&job.name, ended(How::Exited { code: 0 }, 3));
+    assert_eq!(jobs.observe(job.id, at(4)).unwrap().state, State::Exited);
+    assert!(!dir.exists(), "remove TMPDIR when the original job ends");
+}
+
+#[test]
 fn a_fast_job_seen_ended_while_launching_goes_straight_to_exited() {
     let fixture = Fixture::new();
     let mut store = fixture.store();

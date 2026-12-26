@@ -413,7 +413,7 @@ fn is_in_a_checkout_as(file: &Path, place: &Path, worked_in: [&Path; 2]) -> bool
             .ancestors()
             .nth(file.components().count())
             .is_some_and(|top| {
-                worked_in.iter().any(|folder| folder.starts_with(top)) || top.join(".git").exists()
+                worked_in.iter().any(|folder| folder.starts_with(top)) || os::has_checkout(top)
             })
 }
 

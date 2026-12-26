@@ -639,6 +639,7 @@ fn a_named_guide_is_opened_only_by_a_later_read_of_the_agent_that_was_told() {
     checkout.writes_transcript("before", &[read(1), shell("echo guides/greet.md")]);
     checkout.writes_transcript("after", &[read(1), read(30)]);
     checkout.writes_transcript("in-the-shell", &[shell("cd guides && cat greet.md | head")]);
+    std::fs::create_dir_all(checkout.root().join("web/.git")).unwrap();
     let others = shell("cat web/guides/greet.md guides/greet.md.bak");
     checkout.writes_transcript("another-file", &[others]);
     checkout.writes_transcript("parent-reads", &[read(30)]);

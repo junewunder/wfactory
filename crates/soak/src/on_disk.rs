@@ -79,7 +79,7 @@ fn lock_to_leave(struck: &Struck<'_>) -> anyhow::Result<Option<PathBuf>> {
 }
 
 fn is_a_work_tree(dir: &Path) -> std::io::Result<bool> {
-    dir.join(".git").try_exists()
+    os::try_has_checkout(dir)
 }
 
 fn git_path(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
@@ -408,6 +408,13 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "fault 1, lock-left: never injected, as the run found a lock already there while unit 1 has its session step open\n"
         );
+    }
+
+    #[test]
+    fn an_empty_git_folder_is_no_work_tree_to_strike() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        assert!(!is_a_work_tree(dir.path()).unwrap());
     }
 
     #[test]

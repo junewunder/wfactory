@@ -393,6 +393,7 @@ dependencies = [
  "lane",
  "logdb",
  "machines",
+ "os",
  "rusqlite",
  "same-features",
  "secrets",

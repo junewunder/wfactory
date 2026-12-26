@@ -785,6 +785,11 @@ fn add_submodules(top: &Path, under: &Path, named: &mut Vec<String>) -> anyhow::
 }
 
 fn work_only_in(submodule: &Path) -> anyhow::Result<Option<String>> {
+    anyhow::ensure!(
+        os::has_checkout(submodule),
+        "the submodule at {} has lost its .git",
+        submodule.display()
+    );
     let is_changed = !super::uncommitted(submodule, "--untracked-files=all")?.is_empty();
     let on_no_remote = [
         "rev-list",

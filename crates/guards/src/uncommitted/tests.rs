@@ -567,6 +567,7 @@ fn a_file_the_same_command_stages_before_a_reset_is_in_the_copy() {
 fn an_ignored_file_and_a_repository_inside_are_named_and_not_copied() {
     let fixture = Fixture::with_untracked();
     fixture.write("out/x/y", b"ignored");
+    std::fs::create_dir(fixture.at("out/.git")).unwrap();
     fixture.write("run.log", b"ignored");
     fixture.write("inner/file", b"in a repository of its own");
     fixture.git(&["init", "-q", "inner"]);

@@ -217,7 +217,7 @@ impl InGit {
             if tree.moved_to.is_some() || !place.is_dir() {
                 continue;
             }
-            if place.join(".git").exists() {
+            if os::has_checkout(place) {
                 lost.note_what_is_not_committed(&path, branch, shown)?;
             } else {
                 shown.in_the_way.push(format!(

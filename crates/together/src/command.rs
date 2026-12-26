@@ -295,7 +295,7 @@ mod tests {
     fn a_commit_is_asked_for_in_the_work_tree_git_would_act_in_or_somewhere_not_known() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().canonicalize().unwrap();
-        for tree in ["repo/.git", "repo/in", "other/.git"] {
+        for tree in ["repo/.git/refs", "repo/in/.git", "other/.git/refs"] {
             std::fs::create_dir_all(at.join(tree)).unwrap();
         }
         let tree = |name: &str| CommitsIn::Tree(at.join(name).to_str().unwrap().to_owned());

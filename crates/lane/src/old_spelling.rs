@@ -16,7 +16,7 @@ pub(crate) fn refuse_work_under_the_old_spelling(setup: &mut Setup<'_>) -> Resul
     let mut commands = Vec::new();
     for dir in [WORK_DIR, LANDING_DIR, BASE_DIR] {
         for (old, new) in old_trees_in(&setup.state_dir.join(dir))? {
-            let verb = if old.join(".git").exists() {
+            let verb = if os::has_checkout(&old) {
                 "git worktree move"
             } else {
                 "mv"

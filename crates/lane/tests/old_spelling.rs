@@ -70,6 +70,7 @@ fn work_once(harness: &Harness) -> Result<Vec<lane::Settled>, Error> {
 fn a_lane_refuses_work_left_under_the_old_spelling_and_takes_it_up_once_renamed() {
     let harness = Harness::new();
     let left = store_and_checkout_from_before_the_rename(&harness);
+    std::fs::create_dir_all(harness.state_dir.join("work/task-2-a1/.git")).unwrap();
     let refused = work_once(&harness).unwrap_err();
     let Error::WorkUnderTheOldSpelling { commands, .. } = &refused else {
         panic!("{refused:?}");
@@ -77,6 +78,12 @@ fn a_lane_refuses_work_left_under_the_old_spelling_and_takes_it_up_once_renamed(
     let said = refused.to_string();
     assert!(said.contains("git branch -m wf/task-1 wf/unit-1"), "{said}");
     assert!(said.contains("git worktree move "), "{said}");
+    assert!(
+        commands
+            .lines()
+            .any(|line| line.starts_with("mv ") && line.contains("task-2-a1")),
+        "{commands}"
+    );
     let unit = Tracker::new(&mut harness.store())
         .show(UnitId(1))
         .unwrap()

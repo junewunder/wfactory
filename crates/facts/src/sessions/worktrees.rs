@@ -2,8 +2,6 @@ use std::path::{Path, PathBuf};
 
 use wf::report::checkout::CheckoutFolders;
 
-const GIT: &str = ".git";
-
 pub(super) struct Worktrees {
     of_the_checkout: Vec<PathBuf>,
     state_dir: PathBuf,
@@ -33,7 +31,7 @@ impl Worktrees {
                     && folder
                         .ancestors()
                         .take_while(|above| above != worktree)
-                        .all(|above| !above.join(GIT).exists())
+                        .all(|above| !os::has_checkout(above))
             })
     }
 }
@@ -48,7 +46,13 @@ mod tests {
     fn a_folder_belongs_to_the_checkout_unless_it_is_in_the_state_directory_or_another_clone() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        for folder in ["w/.git", "w/src", "w/.wf/work/unit-1", "w/clone/.git", "w2"] {
+        for folder in [
+            "w/.git/refs",
+            "w/src/.git",
+            "w/.wf/work/unit-1",
+            "w/clone/.git/refs",
+            "w2",
+        ] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
         let checkout = CheckoutFolders {
@@ -59,6 +63,7 @@ mod tests {
         for (folder, held) in [
             ("w", true),
             ("w/src", true),
+            ("w/src/below", true),
             ("w/removed", true),
             ("w/.wf/work/unit-1", false),
             ("w/clone", false),

@@ -1268,6 +1268,7 @@ impl<'a> Jobs<'a> {
         if let Some(outcome) = &outcome {
             log_ended(&after, outcome);
             self.forget(&after);
+            remove_tmpdir(&after);
         }
         Ok(after)
     }
@@ -1335,9 +1336,6 @@ impl<'a> Jobs<'a> {
         )?;
         let after = load_job(change.sql(), job.id)?;
         change.commit()?;
-        if to.is_final() {
-            remove_tmpdir(&after);
-        }
         Ok((after, outcome))
     }
 }
