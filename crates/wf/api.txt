@@ -3188,6 +3188,7 @@ fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &std::collections
 fn Tracker::keep_issues_named_in(&mut self, tracker::opened_sessions::OpenedSessionId, &[u32], jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::keep_told_of(&mut self, tracker::opened_sessions::OpenedSessionId, &[(tracker::opened_sessions::OpenedSessionId, u32)], jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::kept_for_the_session_that_asked(&self, UnitId) -> Result<Option<String>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::kept_for_their_sessions(&self) -> Result<std::collections::BTreeMap<UnitId, String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::kept_priorities(&self) -> Result<Vec<tracker::priorities::KeptPriority>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::label(&mut self, UnitId, &[tracker::types::LabelChange]) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::land(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>

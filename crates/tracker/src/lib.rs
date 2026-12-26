@@ -1550,6 +1550,12 @@ fn queue_full(
     let mut on_the_owner = Vec::new();
     for unit in &waiting.units {
         if let Some(waits) = waits::wait_of(conn, *unit, now)? {
+            if let Some(session) = wishes::kept_for(conn, *unit)?.filter(|_| waits.over) {
+                on_the_owner.push(format!(
+                    "unit {unit}: its wait is over, and it goes on once the session {session}, which asked for it, takes it again"
+                ));
+                continue;
+            }
             on_the_owner.extend(
                 waits
                     .things

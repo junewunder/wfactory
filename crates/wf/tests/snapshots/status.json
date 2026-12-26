@@ -281,7 +281,8 @@
       "waiting": 2,
       "held_elsewhere": 0,
       "stale": 0,
-      "under_their_level": 0
+      "under_their_level": 0,
+      "kept_for_sessions": 0
     },
     "takeable": [],
     "next": [],

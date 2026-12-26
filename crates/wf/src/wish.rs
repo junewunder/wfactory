@@ -8,7 +8,7 @@ use machines::wish::State;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tracker::{FiledAs, HeldByLevel, Tracker};
+use tracker::{FiledAs, HeldByLevel, Tracker, UnitId};
 
 use crate::mcp::Server;
 
@@ -35,6 +35,20 @@ pub struct AlreadyOpen {
 pub struct Wishes {
     pub already_open: fn(&WishedIn<'_>, &Wished<'_>) -> Result<AlreadyOpen, String>,
     pub file: fn(&WishedIn<'_>, &Wished<'_>) -> Result<FiledAs, String>,
+}
+
+pub(crate) fn kept_after_its_wait(unit: UnitId, session: &str) -> String {
+    format!(
+        "no lane resumes it, since it is kept for the session {session}, which asked for it: it goes on once that session, or another of the owner's, calls {} with unit {unit}",
+        lane::TAKE_TOOL
+    )
+}
+
+pub(crate) fn kept_in_the_queue(unit: UnitId, session: &str) -> String {
+    format!(
+        "kept for the session {session}, which asked for it: it goes on once that session calls {} with unit {unit}, and lanes take it only once it is approved for them in the tracker it was filed in",
+        lane::TAKE_TOOL
+    )
 }
 
 #[derive(Debug, Deserialize)]

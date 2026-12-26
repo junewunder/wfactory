@@ -17,6 +17,7 @@ use crate::probes::{MovedBy, ONLY_THE_OWNER_MEETS, moved_by};
 use crate::questions::load_question;
 use crate::run_move::held_for_a_move;
 use crate::wait_input::{WaitRow, open_waits, read_wait_input};
+use crate::wishes::kept_for;
 use crate::{
     Claim, Error, Hold, Keeps, On, Probed, QUEUE_ORDER, QuestionOption, QuestionRef, Resolution,
     TAKEN, Tracker, UnitId, Wait, apply, label_params, lease_until, load, open_run_in,
@@ -747,6 +748,7 @@ pub(crate) fn moving_leaving_out(
     .filter(|id| !left_out.contains(id))
     {
         match wait_of(conn, id, now)? {
+            Some(waiting) if waiting.over && kept_for(conn, id)?.is_some() => {}
             Some(waiting) => waits.push(waiting),
             None => {
                 moving.insert(id);

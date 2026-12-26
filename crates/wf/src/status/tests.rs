@@ -15,6 +15,7 @@ use uuid::Uuid;
 use super::{Landers, NEWS_POLL, read_news, read_news_up_to, status, wait_for_news};
 
 mod failing_keepers;
+mod kept_wishes;
 mod no_lander;
 mod page;
 mod sessions;
@@ -1918,6 +1919,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
             held_elsewhere: 1,
             stale: 2,
             under_their_level: 0,
+            kept_for_sessions: 0,
         }
     );
     assert_eq!(queue.takeable[0].unit, takeable);

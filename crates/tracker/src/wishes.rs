@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use machines::Machine;
 use machines::wish::{Event, State};
@@ -102,6 +104,26 @@ pub(crate) fn kept_for(conn: &Connection, id: UnitId) -> Result<Option<String>, 
         .map(|wish| wish.session))
 }
 
+pub(crate) fn kept_for_their_sessions(
+    conn: &Connection,
+) -> Result<BTreeMap<UnitId, String>, Error> {
+    let mut kept = BTreeMap::new();
+    for wish in wishes(conn)? {
+        let Some(filed) = wish
+            .filed
+            .filter(|_| wish.state == State::KeptForItsSession)
+        else {
+            continue;
+        };
+        let units: Vec<UnitId> = conn
+            .prepare_cached("SELECT id FROM unit WHERE key = ?1")?
+            .query_map([&filed.key], |row| row.get(0).map(UnitId))?
+            .collect::<Result<_, _>>()?;
+        kept.extend(units.into_iter().map(|unit| (unit, wish.session.clone())));
+    }
+    Ok(kept)
+}
+
 impl Tracker<'_> {
     pub fn wish_of(&self, session: &str, asked: &str) -> Result<Option<Wish>, Error> {
         Ok(wishes(self.store.sql()?)?
@@ -117,6 +139,10 @@ impl Tracker<'_> {
 
     pub fn kept_for_the_session_that_asked(&self, id: UnitId) -> Result<Option<String>, Error> {
         kept_for(self.store.sql()?, id)
+    }
+
+    pub fn kept_for_their_sessions(&self) -> Result<BTreeMap<UnitId, String>, Error> {
+        kept_for_their_sessions(self.store.sql()?)
     }
 
     pub fn begin_to_file_a_wish(

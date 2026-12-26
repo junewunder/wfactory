@@ -1266,3 +1266,53 @@ fn a_line_is_refused_with_what_to_call_where_the_factory_tells_of_none_and_as_a_
     let no_file = refused("nowhere");
     assert!(no_file.contains("there is no file"), "{no_file}");
 }
+
+#[test]
+fn a_kept_unit_whose_wait_is_over_is_ahead_of_no_other() {
+    let world = World::with_a_queue();
+    world.up(Up::default());
+    let press = NewUnit {
+        title: "press",
+        kind: "unit",
+        priority: 1,
+        ..NewUnit::default()
+    };
+    let kept = Tracker::new(&mut world.store())
+        .ensure("wish-1", &press, start())
+        .unwrap()
+        .id();
+    let input = r#"{"on":[{"time":"2020-01-01T00:00:00Z"}],"wake_on_stalled":false}"#;
+    let claim = Tracker::new(&mut world.store())
+        .claim("lane-9", TTL, start())
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.unit.id, kept);
+    world.sql(&format!(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         VALUES ({kept}, 1, 0, 'wait', '{input}', {})",
+        start().as_millisecond()
+    ));
+    Tracker::new(&mut world.store())
+        .suspend(kept, 1, "waits", start())
+        .unwrap();
+    let after = world.waits_no_longer("fold").to_string();
+    let ahead = || {
+        let why = world.why(&after);
+        let units = why.ahead.unwrap().into_iter().filter_map(|line| line.unit);
+        units.collect::<Vec<_>>()
+    };
+    assert_eq!(ahead(), [kept]);
+    let filed = tracker::FiledAs {
+        key: String::from("wish-1"),
+        shown: String::from("wish 1"),
+    };
+    let mut store = world.store();
+    let mut tracker = Tracker::new(&mut store);
+    tracker
+        .begin_to_file_a_wish("asked-here", "digest", start())
+        .unwrap();
+    tracker
+        .wish_is_filed("asked-here", "digest", &filed, start())
+        .unwrap();
+    assert_eq!(ahead(), []);
+}

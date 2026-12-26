@@ -63,6 +63,102 @@ fn is_offered_to_no_lane(tracker: &mut Tracker<'_>, unit: UnitId, minute: i64) {
     assert_eq!(kept_for.as_deref(), Some(SESSION));
 }
 
+fn waits_for_its_merge(store: &mut Store) -> UnitId {
+    let claim = held_by_its_session(&mut Tracker::new(store));
+    let unit = claim.unit.id;
+    let input = serde_json::to_string(&tracker::WaitInput {
+        on: vec![On::Probe {
+            name: String::from("merged"),
+            arg: String::from("7"),
+        }],
+        wake_on_stalled: false,
+        give_up_after: None,
+    })
+    .unwrap();
+    let change = store.change().unwrap();
+    let began = at(1).as_millisecond();
+    for (seq, kind, input) in [
+        (0, tracker::PULL_REQUEST_STEP, "{}"),
+        (1, tracker::WAIT_STEP, input.as_str()),
+    ] {
+        change
+            .sql()
+            .execute(
+                "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                (unit.0, claim.attempt, seq, kind, input, began),
+            )
+            .unwrap();
+    }
+    change
+        .sql()
+        .execute(
+            "UPDATE effect SET result = '{}', ended_at = started_at WHERE unit = ?1 AND kind = ?2",
+            (unit.0, tracker::PULL_REQUEST_STEP),
+        )
+        .unwrap();
+    change.commit().unwrap();
+    Tracker::new(store)
+        .suspend(unit, claim.attempt, "waits", at(2))
+        .unwrap();
+    unit
+}
+
+fn is_merged(store: &mut Store) {
+    let probe = Probe::new("merged", TTL, |_| Ok(Some(String::from("merged"))));
+    Probes::new(store).run_due(&[probe], &|| at(3)).unwrap();
+}
+
+fn waits_only_on_the_owner(store: &Store) -> bool {
+    let news = tracker::news(store.sql().unwrap(), tracker::Cursor::START, at(4), "none").unwrap();
+    let mut items = news.items.iter();
+    items.any(|item| item.kind == tracker::NewsKind::AllWaitOnTheOwner)
+}
+
+#[test]
+fn a_wishs_unit_moves_by_itself_while_its_wait_goes_on_and_not_once_it_is_over() {
+    let (_dir, mut store) = opened();
+    let unit = waits_for_its_merge(&mut store);
+    let mut tracker = Tracker::new(&mut store);
+    let question = tracker::NewQuestion {
+        title: "Which map?",
+        name: Some("map"),
+        ..tracker::NewQuestion::default()
+    };
+    tracker.add_question(&question, at(2)).unwrap();
+    let asked = On::Question(tracker::QuestionRef::Name(String::from("map")));
+    let blocked = tracker::NewUnit {
+        title: "blocked",
+        kind: "unit",
+        needs: &[asked],
+        ..tracker::NewUnit::default()
+    };
+    tracker.add_unit(&blocked, at(2)).unwrap();
+    assert_eq!(tracker.moving(at(2)).unwrap(), BTreeSet::from([unit]));
+    let full = |store: &mut Store| {
+        let tracker = Tracker::new(store).with_queue_cap(1);
+        tracker.landing_queue_full(at(4)).unwrap().unwrap()
+    };
+    let while_it_waits = full(&mut store);
+    assert!(
+        matches!(while_it_waits, Wait::QueueFull { .. }),
+        "{while_it_waits:?}"
+    );
+    assert!(!waits_only_on_the_owner(&store));
+
+    is_merged(&mut store);
+    let wait = Tracker::new(&mut store).claim(LANE, TTL, at(4)).unwrap();
+    assert!(
+        matches!(&wait, Err(Wait::Blocked { in_flight: 0, open_questions }) if open_questions.len() == 1),
+        "{wait:?}"
+    );
+    assert!(waits_only_on_the_owner(&store));
+    let Wait::QueueFullOnTheOwner { on_the_owner, .. } = full(&mut store) else {
+        panic!("nothing but the session empties the queue");
+    };
+    assert_eq!(on_the_owner.len(), 1, "{on_the_owner:?}");
+    assert!(on_the_owner[0].contains(SESSION), "{on_the_owner:?}");
+}
+
 #[test]
 fn a_wishs_unit_its_session_gave_back_or_lost_is_taken_by_that_session_and_no_lane() {
     for expires in [false, true] {
@@ -88,36 +184,12 @@ fn a_wishs_unit_its_session_gave_back_or_lost_is_taken_by_that_session_and_no_la
 #[test]
 fn a_wishs_unit_whose_wait_is_over_is_resumed_by_a_take_of_it_and_by_no_lane() {
     let (_dir, mut store) = opened();
-    let claim = held_by_its_session(&mut Tracker::new(&mut store));
-    let unit = claim.unit.id;
-    let input = serde_json::to_string(&tracker::WaitInput {
-        on: vec![On::Probe {
-            name: String::from("merged"),
-            arg: String::from("7"),
-        }],
-        wake_on_stalled: false,
-        give_up_after: None,
-    })
-    .unwrap();
-    let change = store.change().unwrap();
-    change
-        .sql()
-        .execute(
-            "INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (?1, ?2, 0, ?3, ?4, ?5)",
-            (unit.0, claim.attempt, tracker::WAIT_STEP, input, at(1).as_millisecond()),
-        )
-        .unwrap();
-    change.commit().unwrap();
-    Tracker::new(&mut store)
-        .suspend(unit, claim.attempt, "waits", at(2))
-        .unwrap();
-    let probe = Probe::new("merged", TTL, |_| Ok(Some(String::from("merged"))));
-    Probes::new(&mut store)
-        .run_due(&[probe], &|| at(3))
-        .unwrap();
+    let unit = waits_for_its_merge(&mut store);
+    is_merged(&mut store);
     let mut tracker = Tracker::new(&mut store);
     let waits = tracker.waits(at(4)).unwrap();
     assert!(waits.iter().any(|wait| wait.unit == unit && wait.over));
+    assert_eq!(tracker.on_its_way(at(4)).unwrap(), 0);
     let resumed = tracker.resume(LANE, TTL, at(4)).unwrap();
     assert_eq!(resumed, Resume::NoneReady);
     assert!(!tracker.any_waiting().unwrap());

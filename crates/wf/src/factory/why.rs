@@ -1106,6 +1106,7 @@ fn resumed_before(
     now: Timestamp,
 ) -> anyhow::Result<Vec<InLine>> {
     let tracker = Tracker::new(store);
+    let kept_for = tracker.kept_for_their_sessions()?;
     let mut before = Vec::new();
     for waiting in tracker.waits(now)? {
         if waiting.unit == unit.id {
@@ -1116,7 +1117,7 @@ fn resumed_before(
             run.wanted_lanes()
                 .any(|lane| run.labels_of(lane).takes(&other.labels))
         });
-        if waiting.over && taken {
+        if waiting.over && taken && !kept_for.contains_key(&waiting.unit) {
             before.push(InLine {
                 issue: None,
                 unit: Some(other.id),
