@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use lane::{
-    ALL_NEEDED, AllNeededAsk, DEFAULT_CHECK_WAIT, FinishedCheck, MAX_CHECK_WAIT, NeededWait,
-    OwnerCheck, OwnerCheckRun, OwnerScope, RUN_CHECK_TOOL, RunAsk, SessionScope, TreeAsked,
+    ALL_NEEDED, AllNeededAsk, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, NeededWait, OwnerCheck,
+    OwnerCheckRun, OwnerScope, RUN_CHECK_TOOL, RunAsk, SessionScope, TreeAsked,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -144,7 +144,7 @@ impl Server<'_> {
                         self.session_heard_the_end_of(finished.job);
                         failed = FailedRun::of_check(finished);
                         said.push_str(&self.failed_before_words(&scope, &repo, &tree, [finished]));
-                        said.push_str(&fix_there_words(&tree, [finished]));
+                        said.push_str(&fix_there_words(&tree, finished.fix.is_some()));
                     }
                     _ => {}
                 }
@@ -187,17 +187,13 @@ impl Server<'_> {
         let failed = ran.ended.iter().filter_map(FailedRun::of_check);
         let mut said = ran.in_words();
         said.push_str(&self.failed_before_words(&scope, &repo, &tree, &ran.ended));
-        said.push_str(&fix_there_words(&tree, &ran.ended));
+        said.push_str(&fix_there_words(&tree, ran.names_a_fix()));
         Answer::ok(tree.before(&said)).with_failed(scope.checkout, failed)
     }
 }
 
-fn fix_there_words<'r>(
-    tree: &TreeAsked,
-    ended: impl IntoIterator<Item = &'r FinishedCheck>,
-) -> String {
-    let another_tree = tree.in_place_of.is_some();
-    match another_tree && ended.into_iter().any(|run| run.fix.is_some()) {
+fn fix_there_words(tree: &TreeAsked, names_a_fix: bool) -> String {
+    match names_a_fix && tree.in_place_of.is_some() {
         true => format!(
             "\n\nFor the fix, give start_job the directory {} too.",
             tree.tree.display()

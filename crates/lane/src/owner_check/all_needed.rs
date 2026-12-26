@@ -14,7 +14,7 @@ use crate::check_answer::NOT_COUNTED_STARTED_ON;
 use crate::check_by_eye::NeededByEye;
 use crate::each_package::PackagesUnread;
 use crate::finished_check::FinishedCheck;
-use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles};
+use crate::needed_checks::{FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles};
 use crate::owner::OwnerScope;
 use crate::tools::{Budget, CheckRunner, RunAsk, SESSION_ACTOR, Unanswered};
 use crate::{Error, Repo};
@@ -119,17 +119,28 @@ impl AllNeededRun {
         }
     }
 
+    pub fn names_a_fix(&self) -> bool {
+        self.ended.iter().any(|run| run.fix.is_some())
+            || self
+                .without_a_run_that_ended()
+                .any(|needed| !needed.fix_after_a_failure().is_empty())
+    }
+
+    fn without_a_run_that_ended(&self) -> impl Iterator<Item = &NeededCheck> {
+        self.needed
+            .checks
+            .iter()
+            .filter(|needed| self.ended.iter().all(|run| run.check != needed.check))
+    }
+
     fn lines(&self) -> Vec<String> {
         let mut lines: Vec<String> = self
             .ended
             .iter()
             .map(FinishedCheck::verdict_in_words)
             .collect();
-        for needed in &self.needed.checks {
+        for needed in self.without_a_run_that_ended() {
             let check = &needed.check;
-            if self.ended.iter().any(|run| run.check == *check) {
-                continue;
-            }
             match &needed.on_these_files {
                 OnTheseFiles::Passed(run) => lines.push(format!(
                     "the check {check} was not run: {}. Its full output is in {}.",
