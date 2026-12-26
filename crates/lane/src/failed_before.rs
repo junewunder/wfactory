@@ -12,6 +12,7 @@ use crate::already_passed::{OnFiles, VerdictsOnFiles};
 use crate::asked_review::ReviewReader;
 use crate::check::{Judged, RunCheck};
 use crate::command::Run;
+use crate::early_failure::AnswersAt;
 use crate::files_copy::{CopiedFor, CopyAsk, CopyOf, CopyStart, FilesCopies};
 use crate::files_here::{a_commit_can_hold, git_tree_of};
 use crate::finished_check::FinishedCheck;
@@ -489,7 +490,13 @@ impl OwnerScope {
                 }
             }
         };
-        let (ran, judged) = match follow_job(runner, &Run::from(check), job, budget, unanswered)? {
+        let (ran, judged) = match follow_job(
+            runner,
+            &Run::from(check),
+            job,
+            (budget, AnswersAt::TheEnd),
+            unanswered,
+        )? {
             JobNow::Ended { ran, judged, .. } => (ran, judged),
             JobNow::Running {
                 job,

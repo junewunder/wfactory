@@ -11,7 +11,7 @@ const ANOTHER_EXCEPTION_FOLLOWS: [&str; 2] = [
     "The above exception was the direct cause of the following exception:",
 ];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Pytest {
     section: Section,
     blocks: Vec<Block>,
@@ -21,7 +21,7 @@ pub struct Pytest {
     totals: Option<Totals>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 enum Section {
     #[default]
     Other,
@@ -35,6 +35,7 @@ enum Kind {
     Error,
 }
 
+#[derive(Clone)]
 struct Totals {
     counted: Counted,
     failed: usize,
@@ -50,6 +51,7 @@ impl Totals {
     }
 }
 
+#[derive(Clone)]
 struct Block {
     kind: Kind,
     heading: String,
@@ -61,6 +63,7 @@ struct Block {
     is_past_the_traceback: bool,
 }
 
+#[derive(Clone)]
 struct Listed {
     on: usize,
     kind: Kind,
@@ -413,6 +416,10 @@ impl Run for Pytest {
             }
         }
         false
+    }
+
+    fn is_reading_a_failure(&self) -> bool {
+        matches!(self.section, Section::Blocks(_) | Section::Summary)
     }
 
     fn found(mut self) -> Option<Found> {

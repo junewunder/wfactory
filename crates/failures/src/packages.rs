@@ -1,12 +1,12 @@
 const CACHE_ANSWERS: [&str; 3] = ["cache hit", "cache miss", "cache bypass"];
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Prefix {
     text: String,
     package: String,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Packages(Vec<Prefix>);
 
 impl Packages {

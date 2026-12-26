@@ -3,13 +3,14 @@ use crate::{Failure, Format, Found, Place, Shown};
 
 const WITHOUT_A_CODE: [&str; 3] = ["invalid-syntax: ", "SyntaxError: ", "unformatted: "];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Ruff {
     headline: Option<(usize, String)>,
     reading: Option<Reading>,
     failures: Vec<Shown>,
 }
 
+#[derive(Clone)]
 struct Reading {
     first_line: usize,
     last_line: usize,
@@ -110,6 +111,10 @@ impl Format for Ruff {
         } else {
             self.headline = finding(line).map(|name| (number, name));
         }
+    }
+
+    fn is_reading_a_failure(&self) -> bool {
+        self.reading.is_some()
     }
 
     fn found_if_recognised(mut self: Box<Self>) -> Option<Found> {

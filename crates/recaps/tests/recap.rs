@@ -467,6 +467,7 @@ fn answered_by_a_stop() -> [String; 3] {
         ran: SignedDuration::from_secs(1),
         time_limit: SignedDuration::from_mins(30),
         output: "/out".into(),
+        failed_so_far: None,
         output_tail: String::new(),
         goes: Box::new(lane::HowItGoes {
             earlier: jobs::EarlierGoodRuns::of(&[]),

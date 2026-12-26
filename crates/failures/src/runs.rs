@@ -2,16 +2,19 @@ use std::ops::RangeInclusive;
 
 use crate::{Format, Found};
 
-pub trait Run: Default {
+pub trait Run: Clone + Default + Send + Sync + 'static {
     const PRINTS_ALL_BETWEEN_ITS_ENDS: bool;
 
     fn begun_by(line: &str) -> Option<Self>;
 
     fn ends_with(&mut self, number: usize, line: &str) -> bool;
 
+    fn is_reading_a_failure(&self) -> bool;
+
     fn found(self) -> Option<Found>;
 }
 
+#[derive(Clone)]
 struct Open<R> {
     first_line: usize,
     beginning_was_seen: bool,
@@ -19,6 +22,7 @@ struct Open<R> {
     ended_inside: Vec<Ended<R>>,
 }
 
+#[derive(Clone)]
 struct Ended<R> {
     on: RangeInclusive<usize>,
     prints_all: bool,
@@ -26,6 +30,7 @@ struct Ended<R> {
     quoted: Vec<RangeInclusive<usize>>,
 }
 
+#[derive(Clone)]
 pub struct Runs<R> {
     open: Vec<Open<R>>,
     ended: Vec<Ended<R>>,
@@ -91,6 +96,10 @@ impl<R: Run> Format for Runs<R> {
         {
             self.end_the_last(number);
         }
+    }
+
+    fn is_reading_a_failure(&self) -> bool {
+        self.open.iter().any(|open| open.run.is_reading_a_failure())
     }
 
     fn found_if_recognised(self: Box<Self>) -> Option<Found> {

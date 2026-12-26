@@ -5,7 +5,7 @@ use crate::{Counted, Failure, Format, Found, Place, Shown};
 const LIST_OF_FAILURES_AGAIN: &str = "Summary of all failing tests";
 const INDENT_OF_A_MESSAGE: &str = "    ";
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Jest {
     file: Option<TestFile>,
     block: Option<Block>,
@@ -22,6 +22,7 @@ struct TestFile {
     project: Option<String>,
 }
 
+#[derive(Clone)]
 struct Block {
     file: TestFile,
     test: String,
@@ -157,6 +158,10 @@ impl Format for Jest {
         } else if let Some(block) = &mut self.block {
             block.goes_on(number, line);
         }
+    }
+
+    fn is_reading_a_failure(&self) -> bool {
+        self.block.is_some()
     }
 
     fn found_if_recognised(mut self: Box<Self>) -> Option<Found> {
