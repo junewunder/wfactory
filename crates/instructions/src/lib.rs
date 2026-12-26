@@ -6,6 +6,7 @@ mod front;
 mod markdown;
 mod paths;
 mod reading;
+mod sentences;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -14,6 +15,7 @@ use serde::Serialize;
 
 pub use crate::beside::{BesideCode, Session, beside_code, not_loaded};
 pub use crate::carried::{Carried, CarriedPart, Opens, carried_by_every_session};
+pub use crate::sentences::{InSentences, Sentence, Worded, in_sentences};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
 #[serde(rename_all = "snake_case")]

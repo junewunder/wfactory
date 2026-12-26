@@ -70,7 +70,9 @@ pub(crate) fn show_instructions(
     now: Timestamp,
     out: Output,
 ) -> anyhow::Result<()> {
-    if asked.needed {
+    if asked.conflicts {
+        out.show(&crate::instructions_conflicts::conflicts(&asked.checkout)?)
+    } else if asked.needed {
         out.show(&crate::instructions_needed::needed(state_dir, asked, now)?)
     } else {
         out.show(&instructions::list(&asked.checkout)?)

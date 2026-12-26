@@ -528,3 +528,183 @@ fn a_part_that_names_a_lint_or_a_check_of_the_repository_is_marked_as_held() {
     let text = past.needed(&[]);
     assert!(text.contains("just lint (justfile)"), "{text}");
 }
+
+fn conflicts(files: &[(&str, &str)]) -> (String, Value) {
+    let past = Past::of(files);
+    let report = |args: &[&str]| listed(&past.repo, &past.world, args);
+    let text = String::from_utf8(report(&["--conflicts"])).unwrap();
+    let json = serde_json::from_slice(&report(&["--conflicts", "--json"])).unwrap();
+    assert!(!past.repo.join(".wf").exists());
+    for (name, text) in files {
+        assert_eq!(
+            std::fs::read_to_string(past.repo.join(name)).unwrap(),
+            *text
+        );
+    }
+    let text = text.replace(past.repo.to_str().unwrap(), "REPO");
+    (text, json)
+}
+
+fn pairs(found: &Value) -> Vec<[&str; 3]> {
+    let found = found.as_array().unwrap().iter();
+    let path = |side: &Value| side["path"].as_str().map(str::len);
+    found
+        .map(|it| {
+            assert!(path(&it["forbidden"]).is_some() && path(&it["named"]).is_some());
+            [
+                it["name"].as_str().unwrap(),
+                it["forbidden"]["path"].as_str().unwrap(),
+                it["named"]["path"].as_str().unwrap(),
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn a_name_one_file_forbids_and_another_uses_is_reported_once_with_both_sentences() {
+    let (text, json) = conflicts(&[
+        (
+            "AGENTS.md",
+            "# Rules\n\nBe kind. Never set `API_URL`\noutside CI. Ask first.\n",
+        ),
+        (
+            ".cursor/rules/web.mdc",
+            "---\nalwaysApply: true\n---\nExport `API_URL=http://localhost` first.\n",
+        ),
+    ]);
+    assert_eq!(
+        text,
+        "\
+Names that one file in REPO forbids and another names without forbidding them. Whether the two disagree is for a reader to judge:
+
+`API_URL`
+  forbidden in AGENTS.md (read by Claude Code, Codex, Cursor)
+    line 3: Never set `API_URL` outside CI.
+  named in .cursor/rules/web.mdc (read by Cursor)
+    line 4: Export `API_URL=http://localhost` first.
+"
+    );
+    assert_eq!(
+        json["conflicts"],
+        json!([{
+            "name": "API_URL",
+            "forbidden": {
+                "path": "AGENTS.md",
+                "is_a_guide": false,
+                "apps": ["claude_code", "codex", "cursor"],
+                "sentences": [{"line": 3, "sentence": "Never set `API_URL` outside CI."}],
+            },
+            "named": {
+                "path": ".cursor/rules/web.mdc",
+                "is_a_guide": false,
+                "apps": ["cursor"],
+                "sentences": [{"line": 4, "sentence": "Export `API_URL=http://localhost` first."}],
+            },
+        }])
+    );
+    assert_eq!(json["seen_by_no_single_session"], json!([]));
+}
+
+#[test]
+fn two_files_that_both_forbid_a_name_do_not_disagree() {
+    let (text, json) = conflicts(&[
+        ("AGENTS.md", "Never set `API_URL`."),
+        (
+            ".cursor/rules/web.mdc",
+            "`API_URL` must not be set. It was once `API_URL=a`.",
+        ),
+    ]);
+    assert_eq!(json["conflicts"], json!([]));
+    assert_eq!(json["seen_by_no_single_session"], json!([]));
+    assert!(text.starts_with("No instruction file or guide"), "{text}");
+}
+
+#[test]
+fn a_ban_on_a_folder_forbids_the_folder_and_not_the_command_that_writes_it() {
+    let (_, json) = conflicts(&[
+        (
+            "AGENTS.md",
+            "Never edit `gen/`; run `make gen`. Never run `gen/ship`.",
+        ),
+        (
+            ".cursor/rules/a.mdc",
+            "---\nalwaysApply: true\n---\nTypes come from `make gen`.",
+        ),
+        (
+            ".cursor/rules/b.mdc",
+            "---\nalwaysApply: true\n---\nAdd a route to `gen/routes.ts`. Ship with `bash gen/ship now`.",
+        ),
+        ("gen/routes.ts", ""),
+        ("gen/ship", ""),
+    ]);
+    assert_eq!(
+        pairs(&json["conflicts"]),
+        [
+            ["gen/", "AGENTS.md", ".cursor/rules/b.mdc"],
+            ["gen/ship", "AGENTS.md", ".cursor/rules/b.mdc"],
+        ]
+    );
+}
+
+#[test]
+fn a_command_is_named_by_a_longer_one_that_begins_with_it() {
+    let (_, json) = conflicts(&[
+        (
+            "AGENTS.md",
+            "- Do not run `wrangler deploy`.\n- Use `pnpm`, not `npm`.\n- Never `git push --force`.",
+        ),
+        (
+            "guides/ship.md",
+            "+++\ncue = \"Shipping.\"\npaths = [\"a\"]\n+++\nShip with `wrangler deploy --env live`, `npm test` and `git push`.",
+        ),
+        (
+            "guides/elsewhere.md",
+            "+++\ncue = \"More.\"\npaths = [\"a\"]\nfrom = \"docs/a.md\"\n+++\n",
+        ),
+        ("docs/guides/page.md", "Run `npm install`."),
+    ]);
+    assert_eq!(
+        pairs(&json["conflicts"]),
+        [
+            ["wrangler deploy", "AGENTS.md", "guides/ship.md"],
+            ["npm", "AGENTS.md", "guides/ship.md"],
+        ]
+    );
+    assert_eq!(json["conflicts"][0]["named"]["is_a_guide"], true);
+    assert_eq!(json["not_counted"][0]["path"], "guides/elsewhere.md");
+}
+
+#[test]
+fn a_pair_that_no_single_session_sees_is_listed_apart() {
+    let (text, json) = conflicts(&[
+        (".claude/rules/a.md", "Never set `API_URL`."),
+        (
+            ".cursor/rules/a.mdc",
+            "---\nalwaysApply: true\n---\nExport `API_URL`.",
+        ),
+        ("CLAUDE.md", ""),
+        ("api/AGENTS.override.md", "Never set `WEB_PORT`."),
+        ("web/AGENTS.override.md", "Export `WEB_PORT`."),
+        ("web/deep/AGENTS.override.md", "Never set `WEB_PORT`."),
+    ]);
+    assert_eq!(
+        pairs(&json["seen_by_no_single_session"]),
+        [
+            ["API_URL", ".claude/rules/a.md", ".cursor/rules/a.mdc"],
+            [
+                "WEB_PORT",
+                "api/AGENTS.override.md",
+                "web/AGENTS.override.md"
+            ],
+        ]
+    );
+    assert_eq!(
+        pairs(&json["conflicts"]),
+        [[
+            "WEB_PORT",
+            "web/deep/AGENTS.override.md",
+            "web/AGENTS.override.md"
+        ]]
+    );
+    assert!(text.contains("no single session sees both of:"), "{text}");
+}
