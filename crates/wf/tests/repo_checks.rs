@@ -12,6 +12,7 @@ fn listed(repo: &Path, world: &Path, args: &[&str]) -> Vec<u8> {
         .args(args)
         .current_dir(repo)
         .env_remove("WF_STATE_DIR")
+        .env("HOME", world)
         .env("CLAUDE_CONFIG_DIR", world.join("config"))
         .output()
         .unwrap();
@@ -465,13 +466,79 @@ fn undocumented_paths_name_only_repository_files_from_the_top() {
 }
 
 #[test]
+fn an_undocumented_script_reaches_five_sessions_even_when_some_folders_are_unknown() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    std::fs::create_dir(repo.join("scripts")).unwrap();
+    std::fs::write(repo.join("scripts/check.sh"), "").unwrap();
+    let folder = projects(world.path(), &repo);
+    let known = "./scripts/check.sh";
+    let unknown = r#"cd "$DIR" && ./scripts/check.sh"#;
+    session(&folder, "one", &[(1, unknown)]);
+    session(&folder, "two", &[(2, known)]);
+    session(&folder, "three", &[(3, known), (6, unknown)]);
+    session(&folder, "four", &[(4, known)]);
+    session(&folder, "five", &[(5, unknown)]);
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    assert_eq!(
+        json["undocumented"],
+        json!([{"command":"scripts/check.sh","sessions":5,"last_run":"2026-01-06T10:00:00Z"}])
+    );
+}
+
+#[test]
+fn identical_relative_commands_that_name_different_files_count_separately() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    for file in ["check.sh", "web/check.sh"] {
+        std::fs::write(repo.join(file), "").unwrap();
+    }
+    let folder = projects(world.path(), &repo);
+    five_sessions(world.path(), &repo, "./check.sh");
+    for day in 6..=10 {
+        session(
+            &folder,
+            &format!("web-{day}"),
+            &[(day, "cd ~/repo/web && ./check.sh")],
+        );
+    }
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    assert_eq!(
+        json["undocumented"],
+        json!([
+            {"command":"check.sh","sessions":5,"last_run":"2026-01-05T10:00:00Z"},
+            {"command":"web/check.sh","sessions":5,"last_run":"2026-01-10T10:00:00Z"}
+        ])
+    );
+}
+
+#[test]
+fn a_symlink_into_the_checkout_places_both_listed_and_undocumented_commands() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    std::fs::copy(repo.join("web/package.json"), repo.join("package.json")).unwrap();
+    std::fs::write(repo.join("web/check.sh"), "").unwrap();
+    let link = world.path().join("link");
+    std::os::unix::fs::symlink(&repo, &link).unwrap();
+    let command = format!("cd '{}/web' && pnpm lint && ./check.sh", link.display());
+    five_sessions(world.path(), &repo, &command);
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    assert_eq!(json["checks"][0]["command"], "pnpm run lint");
+    assert_eq!(json["checks"][0]["directory"], "web");
+    assert_eq!(json["checks"][0]["sessions"], 5);
+    assert_eq!(json["undocumented"][0]["command"], "web/check.sh");
+    assert_eq!(json["undocumented"][0]["sessions"], 5);
+}
+
+#[test]
 fn a_known_folder_outside_every_worktree_counts_for_neither_list() {
     let world = tempfile::tempdir().unwrap();
     let repo = with_scripts(world.path());
+    std::os::unix::fs::symlink(world.path(), repo.join("away")).unwrap();
     five_sessions(
         world.path(),
         &repo,
-        "cd /elsewhere/other && pnpm lint && cargo fmt",
+        "(cd away && pnpm lint && cargo fmt); cd /elsewhere/other && pnpm lint && cargo fmt",
     );
     let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
     assert!(json.get("undocumented").is_none(), "{json}");

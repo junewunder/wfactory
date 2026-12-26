@@ -55,6 +55,43 @@ struct Places {
     unplaced: BTreeSet<usize>,
 }
 
+#[derive(Default)]
+struct Other {
+    placed: BTreeMap<String, Seen>,
+    unplaced: Seen,
+}
+
+impl Other {
+    fn commands(mut self, ran: &Ran) -> BTreeMap<String, Seen> {
+        if !self.unplaced.sessions.is_empty() {
+            let found = if self.placed.len() == 1
+                && let Some(seen) = self.placed.values_mut().next()
+            {
+                seen
+            } else {
+                let command = public(ran, PublicShell::starting_anywhere(None));
+                self.placed.entry(command).or_default()
+            };
+            for (session, at) in self.unplaced.sessions {
+                found.record(session, at);
+            }
+        }
+        self.placed
+    }
+}
+
+fn public(ran: &Ran, mut shell: PublicShell) -> String {
+    let words: Vec<_> = std::iter::once(&ran.program)
+        .chain(&ran.args)
+        .map(String::as_str)
+        .collect();
+    shell.command(&shell::typed(&words))
+}
+
+fn resolved(path: PathBuf) -> PathBuf {
+    path.canonicalize().unwrap_or(path)
+}
+
 struct Repository {
     worktrees: Vec<PathBuf>,
     files: Arc<BTreeSet<String>>,
@@ -67,31 +104,21 @@ impl Repository {
             .find(|top| folder.starts_with(top))
             .map(PathBuf::as_path)
     }
-
-    fn public(&self, ran: &Ran, place: Option<(&Path, &Path)>) -> String {
-        let mut shell = match place {
-            Some((top, folder)) => {
-                PublicShell::showing_only_files(top, folder, Arc::clone(&self.files))
-            }
-            None => PublicShell::starting_anywhere(None),
-        };
-        let words: Vec<_> = std::iter::once(&ran.program)
-            .chain(&ran.args)
-            .map(String::as_str)
-            .collect();
-        shell.command(&shell::typed(&words))
-    }
 }
 
 #[derive(Default)]
 pub(super) struct History {
     pub sessions: usize,
     listed: BTreeMap<Ran, Places>,
-    others: BTreeMap<(Ran, String), Seen>,
+    others: BTreeMap<Ran, Other>,
 }
 
 fn commands(text: &str, start: &Path) -> impl Iterator<Item = (Ran, Option<PathBuf>)> + use<> {
-    shell::placed(&shell::pipelines(text), start, Variables::new())
+    let mut variables = Variables::new();
+    if let Ok(home) = std::env::var("HOME") {
+        variables.insert(String::from("HOME"), home);
+    }
+    shell::placed(&shell::pipelines(text), start, variables)
         .into_iter()
         .filter_map(|placed| {
             let mut words = placed.words.into_iter();
@@ -131,6 +158,7 @@ impl History {
             .chain(&checkout.worktrees_without_transcripts)
             .chain(&checkout.worktrees_in_the_state_dir)
             .map(PathBuf::from)
+            .map(resolved)
             .collect();
         worktrees.sort_by_key(|tree| Reverse(tree.components().count()));
         let repository = Repository {
@@ -198,6 +226,7 @@ impl History {
         }
         let start = call.cwd.as_deref().unwrap_or(top);
         for (ran, folder) in commands(&call.call.input, start) {
+            let folder = folder.map(resolved);
             let place = match folder.as_deref() {
                 Some(folder) => {
                     let Some(top) = repository.worktree(folder) else {
@@ -211,11 +240,17 @@ impl History {
                 let directory = place.and_then(|(top, folder)| folder.strip_prefix(top).ok());
                 places.record(directory, session, call.at);
             } else {
-                let public = repository.public(&ran, place);
-                self.others
-                    .entry((ran, public))
-                    .or_default()
-                    .record(session, call.at);
+                let command = place.map(|(top, folder)| {
+                    let shell =
+                        PublicShell::showing_only_files(top, folder, Arc::clone(&repository.files));
+                    public(&ran, shell)
+                });
+                let other = self.others.entry(ran).or_default();
+                let seen = match command {
+                    Some(command) => other.placed.entry(command).or_default(),
+                    None => &mut other.unplaced,
+                };
+                seen.record(session, call.at);
             }
         }
     }
@@ -260,13 +295,14 @@ impl History {
         Some(usage)
     }
 
-    pub fn undocumented(&self) -> Vec<Undocumented> {
+    pub fn undocumented(self) -> Vec<Undocumented> {
         let mut frequent: Vec<_> = self
             .others
-            .iter()
+            .into_iter()
+            .flat_map(|(ran, other)| other.commands(&ran))
             .filter(|(_, seen)| seen.sessions.len() >= FREQUENT)
-            .map(|((_, command), seen)| Undocumented {
-                command: command.clone(),
+            .map(|(command, seen)| Undocumented {
+                command,
                 usage: seen.usage(),
             })
             .collect();
