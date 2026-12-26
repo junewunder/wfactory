@@ -250,24 +250,36 @@ fn changes_no_file(ran: &Ran) -> bool {
     CHANGES_NO_FILE.contains(&ran.program.as_str()) || only_reads(&ran.program, &args)
 }
 
-fn file_named(target: &str, folder: Option<&Path>) -> Option<PathBuf> {
-    if target.contains(FILLED_IN_BY_THE_SHELL) {
+fn file_named(target: &Path, folder: Option<&Path>) -> Option<PathBuf> {
+    let name = folder
+        .and_then(|at| target.strip_prefix(at).ok())
+        .unwrap_or(target);
+    if name.to_string_lossy().contains(FILLED_IN_BY_THE_SHELL) {
         return None;
     }
-    match target.strip_prefix(HOME) {
-        Some(below) => Some(std::env::home_dir()?.join(below)),
-        None if Path::new(target).is_absolute() => Some(PathBuf::from(target)),
-        None => Some(folder?.join(target)),
+    if let Ok(below) = name.strip_prefix(HOME) {
+        return Some(std::env::home_dir()?.join(below));
     }
+    target.is_absolute().then(|| target.to_owned())
 }
 
 impl Followed {
     fn redirects(&mut self, found: &RanIn) -> anyhow::Result<()> {
-        for target in &found.redirected_into {
+        let folder = found.folder.as_deref();
+        let opened = found
+            .opened_for_writing
+            .iter()
+            .map(|output| output.file.as_path());
+        let without_folder = found
+            .redirected_into
+            .iter()
+            .filter(|_| folder.is_none())
+            .map(Path::new);
+        for target in opened.chain(without_folder) {
             if target.starts_with(DEVICES) {
                 continue;
             }
-            match file_named(target, found.folder.as_deref()) {
+            match file_named(target, folder) {
                 None => self.may_have_written(),
                 Some(file) => {
                     if let Some((tree, file)) = work_tree_holding(&file) {

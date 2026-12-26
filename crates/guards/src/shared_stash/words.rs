@@ -1,9 +1,11 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use wf::report::shell::Ran;
 
 use crate::git::Git;
 use crate::git_words::subcommand;
+use crate::patterns::without_dots;
 
 const ENDS_THE_FLAGS: &str = "--";
 const CHANGES_THE_FOLDER: &str = "-C";
@@ -49,13 +51,20 @@ pub struct Words<'a> {
     source: Option<&'a str>,
     operands: Vec<&'a str>,
     before_the_dashes: Option<usize>,
-    is_at_the_top: bool,
+    folder: PathBuf,
+    top: PathBuf,
+}
+
+pub struct Names {
+    pub all: bool,
+    pub files: BTreeSet<PathBuf>,
 }
 
 pub struct NamedPaths<'a> {
     pub tree: Option<&'a str>,
     pub tree_differs_from_head: bool,
-    pub paths: Vec<&'a str>,
+    pub has_paths: bool,
+    pub names: Names,
 }
 
 impl<'a> Words<'a> {
@@ -85,7 +94,8 @@ impl<'a> Words<'a> {
             source: None,
             operands: Vec::new(),
             before_the_dashes: None,
-            is_at_the_top: is_the_same(&at, top),
+            folder: at.canonicalize().unwrap_or(at),
+            top: top.canonicalize().unwrap_or_else(|_| top.to_owned()),
         };
         words.read(args);
         if only_names_its_entry {
@@ -142,7 +152,7 @@ impl<'a> Words<'a> {
         self.has_letter(letter) || self.has_long(long)
     }
 
-    pub fn has_letter(&self, letter: char) -> bool {
+    fn has_letter(&self, letter: char) -> bool {
         self.letters.contains(&letter)
     }
 
@@ -154,18 +164,31 @@ impl<'a> Words<'a> {
         self.has('u', "include-untracked") || self.has('a', "all")
     }
 
-    pub fn operands(&self) -> &[&'a str] {
-        &self.operands
+    pub fn names(&self) -> Names {
+        self.names_from(&self.operands)
     }
 
-    pub fn name_all(&self, paths: &[&str]) -> bool {
-        paths.is_empty()
-            || paths
-                .iter()
-                .any(|path| ALL_PATHS.contains(path) || (self.is_at_the_top && HERE.contains(path)))
+    fn names_from(&self, paths: &[&str]) -> Names {
+        let whole_tree = paths.is_empty()
+            || paths.iter().any(|path| {
+                ALL_PATHS.contains(path) || (self.folder == self.top && HERE.contains(path))
+            });
+        let all = match self.name {
+            "commit" => paths.is_empty(),
+            "clean" => self.has_letter('d') && whole_tree,
+            _ => whole_tree,
+        };
+        let files = paths
+            .iter()
+            .filter(|path| !path.starts_with(SEARCHES_OR_IS_A_PATH))
+            .map(|path| without_dots(&self.folder.join(path)))
+            .filter_map(|file| file.strip_prefix(&self.top).ok().map(Path::to_owned))
+            .collect();
+        Names { all, files }
     }
 
-    pub fn paths_after_a_tree(&self, top: &Path) -> NamedPaths<'a> {
+    pub fn paths_after_a_tree(&self) -> NamedPaths<'a> {
+        let top = &self.top;
         let (tree, paths) = if self.name == "restore" {
             (self.source, self.operands.as_slice())
         } else {
@@ -184,7 +207,8 @@ impl<'a> Words<'a> {
         NamedPaths {
             tree,
             tree_differs_from_head,
-            paths: paths.to_vec(),
+            has_paths: !paths.is_empty(),
+            names: self.names_from(paths),
         }
     }
 }
@@ -199,9 +223,4 @@ fn tree_of(named: &str, top: &Path) -> Option<Vec<u8>> {
     Git::new(top, &["rev-parse", "--verify", "--quiet", &tree])
         .bytes_or_none_at_exit_1()
         .unwrap_or_default()
-}
-
-fn is_the_same(one: &Path, other: &Path) -> bool {
-    let real = |path: &Path| -> Option<PathBuf> { path.canonicalize().ok() };
-    real(one).is_some_and(|one| Some(one) == real(other))
 }
