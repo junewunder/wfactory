@@ -13,18 +13,20 @@ use crate::note::Content;
 const NANOS_IN_A_SECOND: i64 = 1_000_000_000;
 const READ_AT_ONCE: usize = 1 << 16;
 const NOT_SETTLED: i64 = 0;
+const OPENS_AT_MOST_FILES: usize = 2_000;
+const OPENS_AT_MOST_BYTES: u64 = 64 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
     pub changed_at: i64,
     inode: u64,
-    size: u64,
+    pub size: u64,
     pub mode: u32,
 }
 
 pub struct Budget {
-    pub files: usize,
-    pub bytes: u64,
+    files: usize,
+    bytes: u64,
     pub opened: usize,
 }
 
@@ -67,6 +69,14 @@ impl Seen {
 }
 
 impl Budget {
+    pub fn of_one_look() -> Budget {
+        Budget {
+            files: OPENS_AT_MOST_FILES,
+            bytes: OPENS_AT_MOST_BYTES,
+            opened: 0,
+        }
+    }
+
     pub fn hash(&mut self, path: &Path, there: &Metadata) -> Option<String> {
         if there.is_symlink() {
             return hash_of(path, there);

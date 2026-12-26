@@ -17,8 +17,13 @@ use crate::on_disk::{Budget, Seen, changed_at, look_at};
 use crate::path_text::AnyPath;
 use crate::whose::{When, whose};
 
-const OPENS_AT_MOST_FILES: usize = 2_000;
-const OPENS_AT_MOST_BYTES: u64 = 64 << 20;
+const BEFORE_ANY_CALL: i64 = 0;
+
+#[derive(Debug, Clone, Default)]
+pub struct SeenAfterACall {
+    pub changed: Vec<Changed>,
+    pub call_began: Option<i64>,
+}
 
 pub struct Looker<'a> {
     locked: &'a Locked<'a>,
@@ -57,7 +62,7 @@ impl Looker<'_> {
         locked: &Locked<'_>,
         event: &Event,
         (call, how): (&Call, &Ended),
-    ) -> anyhow::Result<Vec<Changed>> {
+    ) -> anyhow::Result<SeenAfterACall> {
         let mut calls = Calls::read(locked)?;
         let ended = locked.time_files_get_now()?;
         let noted = calls.answer(event, (call, how), ended)?;
@@ -66,7 +71,10 @@ impl Looker<'_> {
             None => place_of(event, call).map(|place| place.tree),
         };
         let Some(tree) = tree else {
-            return Ok(Vec::new());
+            return Ok(SeenAfterACall {
+                changed: Vec::new(),
+                call_began: Some(BEFORE_ANY_CALL),
+            });
         };
         let known = git::baseline_of(locked, &tree)?;
         if noted.is_none() {
@@ -93,11 +101,14 @@ impl Looker<'_> {
             known,
         }
         .look(&mut calls)?;
-        let began = as_time(began)?;
+        let began_at = as_time(began)?;
         let mut note = note::read_or_empty(locked, &Session::of(event))?;
         note.changed
-            .retain(|changed| changed.work_tree == top && changed.at >= began);
-        Ok(note.changed)
+            .retain(|changed| changed.work_tree == top && changed.at >= began_at);
+        Ok(SeenAfterACall {
+            changed: note.changed,
+            call_began: Some(began),
+        })
     }
 
     fn look(self, calls: &mut Calls) -> anyhow::Result<()> {
@@ -129,11 +140,7 @@ impl Looker<'_> {
                 .or(first_call)
                 .unwrap_or(at),
         };
-        let mut budget = Budget {
-            files: OPENS_AT_MOST_FILES,
-            bytes: OPENS_AT_MOST_BYTES,
-            opened: 0,
-        };
+        let mut budget = Budget::of_one_look();
         let mut files = Vec::new();
         let mut found: BTreeMap<Session, Found> = BTreeMap::new();
         for (path, candidate) in candidates {

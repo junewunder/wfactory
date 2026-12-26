@@ -78,7 +78,7 @@ pub fn keep_baseline(
     locked.write(&baseline_file(tree), baseline)
 }
 
-fn log_of_head(tree: &WorkTree) -> anyhow::Result<Option<Vec<u8>>> {
+pub fn log_of_head(tree: &WorkTree) -> anyhow::Result<Option<Vec<u8>>> {
     let path = tree.git_folder()?.join(LOG_OF_HEAD);
     match std::fs::read(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -100,7 +100,7 @@ impl Heads {
     }
 }
 
-fn path_from(bytes: &[u8]) -> PathBuf {
+pub fn path_from(bytes: &[u8]) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(bytes.strip_suffix(b"/").unwrap_or(bytes)))
 }
 

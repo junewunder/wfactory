@@ -128,6 +128,11 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_CHANGED_ELSEWHERE").is_some() {
+        together::tells_of_changes_elsewhere(factory)
+    } else {
+        factory
+    };
     let factory = recaps::register(factory);
     let factory = if std::env::var_os("HOOK_RECAPS").is_some() {
         recaps::register_pointed_at(recaps::register_hook(factory))

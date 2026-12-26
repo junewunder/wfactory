@@ -9,6 +9,8 @@ use wf::hook::{App, Event};
 
 use crate::calls::Calls;
 use crate::kept::{Folder, Locked, as_file_name};
+use crate::known::KnownFiles;
+use crate::on_disk::{changed_at, look_at};
 use crate::path_text;
 
 const NOTES: &str = "notes";
@@ -93,8 +95,12 @@ impl Session {
     }
 
     pub(crate) fn file(&self) -> String {
+        format!("{NOTES}/{}", self.file_name())
+    }
+
+    pub(crate) fn file_name(&self) -> String {
         format!(
-            "{NOTES}/{}.{}.json",
+            "{}.{}.json",
             as_file_name(&self.app),
             as_file_name(&self.id)
         )
@@ -151,6 +157,12 @@ impl Note {
 }
 
 impl Notes {
+    pub(crate) fn in_folder(folder: &Folder) -> Notes {
+        Notes {
+            folder: folder.clone(),
+        }
+    }
+
     pub fn in_state(state_dir: &Path) -> Notes {
         Notes {
             folder: Folder::of(state_dir),
@@ -162,6 +174,10 @@ impl Notes {
     }
 
     pub fn all(&self) -> anyhow::Result<Vec<Note>> {
+        self.written_since(i64::MIN)
+    }
+
+    pub(crate) fn written_since(&self, since: i64) -> anyhow::Result<Vec<Note>> {
         let dir = self.folder.path(NOTES);
         if !dir.exists() {
             return Ok(Vec::new());
@@ -169,10 +185,15 @@ impl Notes {
         let unread = || format!("cannot list {}", dir.display());
         let mut notes = Vec::new();
         for entry in dir.read_dir().with_context(unread)? {
-            let name = entry.with_context(unread)?.file_name();
+            let entry = entry.with_context(unread)?;
+            let name = entry.file_name();
             let Some(name) = name.to_str().filter(|name| name.ends_with(".json")) else {
                 continue;
             };
+            let is_older = look_at(&entry.path())?.is_none_or(|note| changed_at(&note) < since);
+            if is_older {
+                continue;
+            }
             notes.extend(self.folder.read(&format!("{NOTES}/{name}"))?);
         }
         notes.sort_by(|one: &Note, other: &Note| one.session.cmp(&other.session));
@@ -185,7 +206,8 @@ impl Notes {
         }
         let locked = self.folder.lock()?;
         Calls::forget_those_of(&locked, session)?;
-        locked.remove(&session.file())
+        let knew_files = locked.remove(&KnownFiles::file_of(session))?;
+        Ok(locked.remove(&session.file())? || knew_files)
     }
 }
 

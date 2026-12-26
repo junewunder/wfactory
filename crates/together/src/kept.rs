@@ -13,6 +13,7 @@ pub const DIR: &str = "together";
 const LOCK: &str = "lock";
 const OWNER_ONLY: u32 = 0o700;
 
+#[derive(Clone)]
 pub struct Folder {
     state_dir: PathBuf,
     dir: PathBuf,

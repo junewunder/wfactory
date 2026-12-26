@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use machines::Machine;
 use machines::agent_call::{Event as Change, State};
 use os::Process;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use wf::hook::{App, Call, Ended, Event};
 
 use crate::command::{Edits, place_of};
@@ -12,6 +12,7 @@ use crate::index;
 use crate::kept::{Folder, Locked};
 use crate::note::Session;
 use crate::path_text::AnyPath;
+use crate::state_text;
 
 const CALLS: &str = "calls.json";
 
@@ -25,7 +26,7 @@ pub struct NotedCall {
     pub only_files: Option<Vec<AnyPath>>,
     #[serde(default)]
     pub removes: Vec<AnyPath>,
-    #[serde(serialize_with = "as_word", deserialize_with = "from_word")]
+    #[serde(with = "state_text")]
     pub state: State,
     pub began: i64,
     pub ended: Option<i64>,
@@ -54,16 +55,6 @@ impl Which {
                 }
             }
     }
-}
-
-fn as_word<S: Serializer>(state: &State, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_str(state)
-}
-
-fn from_word<'de, D: Deserializer<'de>>(deserializer: D) -> Result<State, D::Error> {
-    String::deserialize(deserializer)?
-        .parse()
-        .map_err(serde::de::Error::custom)
 }
 
 impl NotedCall {
