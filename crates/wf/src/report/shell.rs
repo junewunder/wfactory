@@ -842,6 +842,7 @@ struct Part {
     piped: bool,
     follows: Joint,
     then: Joint,
+    background_at_depth: Option<usize>,
     subshells: Vec<usize>,
     input_of_piped_subshell: Option<Box<Simple>>,
 }
@@ -881,6 +882,7 @@ impl Parts {
                 piped,
                 follows: std::mem::replace(&mut self.follows, then),
                 then,
+                background_at_depth: None,
                 subshells: self.subshells_open.clone(),
                 input_of_piped_subshell: None,
             });
@@ -893,6 +895,11 @@ impl Parts {
             if let Some(last) = self.parts.last_mut() {
                 last.then = last.then.max(then);
             }
+        }
+        if then == Joint::Background
+            && let Some(last) = self.parts.last_mut()
+        {
+            last.background_at_depth = Some(self.subshells_open.len());
         }
         text.clear();
         commands.push(Simple::default());
@@ -1945,6 +1952,8 @@ mod tests {
             ("here", vec![Some("")]),
             ("cd a && here; cd b; here", vec![Some("a"), Some("a/b")]),
             ("(cd a && here); here", vec![Some("a"), Some("")]),
+            ("cd a && here & here", vec![Some("a"), Some("")]),
+            ("cd a; cd b && here & here", vec![Some("a/b"), Some("a")]),
             ("(cd a); (here)", vec![Some("")]),
             (
                 "cd a; (cd b; (here); here); here",
