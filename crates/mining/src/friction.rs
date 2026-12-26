@@ -237,12 +237,16 @@ pub(crate) fn name_of(kind: Kind, shape: &str) -> String {
 }
 
 pub(crate) fn hashed_name_of(kind: Kind, shape: &str) -> String {
-    let hash: String = Sha256::digest(shape.as_bytes())
+    let hash: String = hash_of(shape)
         .iter()
-        .take(HASH_BYTES)
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("{}:{hash}", kind.as_str())
+}
+
+pub(crate) fn hash_of(shape: &str) -> [u8; HASH_BYTES] {
+    let whole = Sha256::digest(shape.as_bytes());
+    std::array::from_fn(|at| whole[at])
 }
 
 pub(crate) fn title_of(kind: Kind, shape: String) -> String {

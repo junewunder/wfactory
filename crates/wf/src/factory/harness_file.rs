@@ -8,6 +8,7 @@ pub(super) use harness_file::FILE;
 
 use super::{Built, Factory};
 use crate::cli::{FactoryCli, FactoryCommand, McpArgs};
+use crate::declared_names::ReadFromFiles;
 
 const PLAIN_WF: &str = "wf";
 
@@ -115,6 +116,24 @@ impl Factory {
                 jobs: first_job..with_both.owner_jobs.len(),
             })),
             ..with_both
+        }
+    }
+
+    pub(super) fn read_from_files(&self) -> ReadFromFiles {
+        let (checks, jobs) = match &self.harness_file {
+            Some(Loaded::Whole(of_the_file)) => (
+                self.owner_checks.get(of_the_file.checks.clone()),
+                self.owner_jobs.get(of_the_file.jobs.clone()),
+            ),
+            Some(Loaded::Refused(_)) | None => (None, None),
+        };
+        let checks = checks.unwrap_or_default().iter();
+        let jobs = jobs.unwrap_or_default().iter();
+        ReadFromFiles {
+            script_folders: self.script_folders.clone(),
+            reads_a_harness_file: self.harness_file.is_some(),
+            checks: checks.map(|check| check.run.name.clone()).collect(),
+            jobs: jobs.map(|job| job.name.clone()).collect(),
         }
     }
 

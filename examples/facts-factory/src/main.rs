@@ -8,6 +8,7 @@ const WEEK_PAGE: &str = "week-page";
 struct KeptForAMonth;
 
 impl facts::Keeping for KeptForAMonth {
+    const FIGURES: &'static [facts::Figures] = &[mining::FIGURES];
     const FORGET_AFTER: Option<SignedDuration> = Some(SignedDuration::from_hours(30 * 24));
     const WEEK: &'static [facts::Section] = &[facts::Section {
         name: "added by the factory",
@@ -28,18 +29,24 @@ fn write_the_week_page(hand: &mut Hand<'_>) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    facts::register_with::<KeptForAMonth>(Factory::new("facts-factory"), &[recaps::CHECKS])
-        .owner_check(gate())
-        .guard(no_stash())
-        .guard(made_file())
-        .guard(no_fold())
-        .tool(facts::find_tool())
-        .every(
-            WEEK_PAGE,
-            SignedDuration::from_hours(7 * 24),
-            write_the_week_page,
-        )
-        .main(wf::revision!())
+    let factory =
+        facts::register_with::<KeptForAMonth>(Factory::new("facts-factory"), &[recaps::CHECKS])
+            .owner_check(gate())
+            .guard(no_stash())
+            .guard(made_file())
+            .guard(no_fold())
+            .tool(facts::find_tool())
+            .every(
+                WEEK_PAGE,
+                SignedDuration::from_hours(7 * 24),
+                write_the_week_page,
+            );
+    let factory = if std::env::var_os("FACTS_READS_THE_CHECKOUT").is_some() {
+        factory.script_tools("./tools/session").reads_wf_toml()
+    } else {
+        factory
+    };
+    factory.main(wf::revision!())
 }
 
 fn gate() -> RunCheck {

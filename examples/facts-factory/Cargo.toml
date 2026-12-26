@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 facts.workspace = true
+mining.workspace = true
 recaps.workspace = true
 wf.workspace = true
 
@@ -23,3 +24,4 @@ serde_json.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 tempfile.workspace = true
 test-services.workspace = true
+uuid.workspace = true

@@ -1,5 +1,6 @@
 mod changes;
 mod compactions;
+mod export;
 mod find;
 mod forget;
 mod formats;
@@ -27,7 +28,7 @@ use crate::view::View;
 
 pub use self::forget::forget_the_old;
 
-pub const fn views<K: Keeping>() -> [View; 15] {
+pub const fn views<K: Keeping>() -> [View; 16] {
     [
         list::view::<K>(),
         show::view::<K>(),
@@ -44,6 +45,7 @@ pub const fn views<K: Keeping>() -> [View; 15] {
         changes::view(),
         kept::view::<K>(),
         forget::view::<K>(),
+        export::view::<K>(),
     ]
 }
 

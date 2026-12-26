@@ -126,12 +126,9 @@ impl Factory {
             factory: self.name.clone(),
             install: self.install().ok(),
             ground_rules: self.ground_rules.clone(),
-            tools: self
-                .tools
-                .iter()
-                .map(|tool| tool.name.clone())
-                .chain(self.script_tool_names())
-                .collect(),
+            tools: self.tools.iter().map(|tool| tool.name.clone()).collect(),
+            script_tools: self.script_tool_names(),
+            from_files: self.read_from_files(),
             to_owners_sessions: wf_tools(&self.of_an_owners_session())
                 .into_iter()
                 .filter(|tool| tool.owners_sessions)
