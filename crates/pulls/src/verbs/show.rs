@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use wf::Checkout;
 
 use crate::branch::{NUMBER, pull_request_meant};
+use crate::host::host_of;
 use crate::judged::{Shown, judge};
-use crate::last_shown::LastShown;
 use crate::reading::{Read, read, required_checks};
 use crate::verb::{Chosen, Said, Verb};
 
@@ -29,18 +29,7 @@ impl Verb for Show {
     }
 
     fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
-        let mut shown = shown(checkout, self.number)?;
-        let last_shown = LastShown::to_this_session(checkout, shown.number);
-        if let Err(error) = last_shown.keep(&shown) {
-            shown.not_known.push(format!(
-                "whether a later merge sees commits pushed from now on, since this look could not be kept: {error:#}"
-            ));
-        }
-        Ok(Said {
-            answer: shown.human().into(),
-            json: serde_json::to_value(&shown)?,
-            exit: 0,
-        })
+        host_of(checkout)?.shows(self.number)
     }
 }
 

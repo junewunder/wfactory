@@ -3,7 +3,7 @@ mod files;
 mod landed;
 mod local;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use wf::Checkout;
@@ -198,31 +198,51 @@ pub fn look_over(
     base: Option<&str>,
     own_checks: &[ChangeCheck],
 ) -> anyhow::Result<Change> {
-    let mut found = Found::default();
     let (local, not_fetched) = Local::against(checkout.root, base)?;
+    looked_over(Some(checkout), &local, not_fetched, own_checks)
+}
+
+pub fn look_over_here(
+    root: &Path,
+    base: &str,
+    tip: String,
+    own_checks: &[ChangeCheck],
+) -> anyhow::Result<Change> {
+    let local = Local::against_a_branch_here(root, base, tip)?;
+    looked_over(None, &local, None, own_checks)
+}
+
+fn looked_over(
+    on_github: Option<&Checkout<'_>>,
+    local: &Local,
+    not_fetched: Option<String>,
+    own_checks: &[ChangeCheck],
+) -> anyhow::Result<Change> {
+    let mut found = Found::default();
     if let Some(why) = not_fetched {
         found.leaves_out(why);
     }
     let changes = local.changes()?;
     let branch = local.branch(&changes)?;
     if !branch.commits.is_empty() {
-        if local.default_branch.is_none() {
-            let remote = &local.remote;
+        if let (None, Some(remote)) = (&local.default_branch, &local.remote) {
             found.leaves_out(format!(
                 "commits of the local default branch, because this clone does not know the default branch of {remote}: run git remote set-head {remote} --auto"
             ));
         }
         found.takes(
             "commits of local branches",
-            commits::on_a_local_branch(&local, &branch.commits),
+            commits::on_a_local_branch(local, &branch.commits),
         );
-        commits::on_an_open_pull_request(checkout, &local, &branch.commits, &mut found);
-        landed::already_on_the_base(&local, &branch.commits, &mut found);
+        if let Some(checkout) = on_github {
+            commits::on_an_open_pull_request(checkout, local, &branch.commits, &mut found);
+        }
+        landed::already_on_the_base(local, &branch.commits, &mut found);
         found.takes(
             "the content of files",
-            files::by_content(&local, &branch.commits, &changes),
+            files::by_content(local, &branch.commits, &changes),
         );
-        found.takes("ignored files", files::ignored(&local, &changes));
+        found.takes("ignored files", files::ignored(local, &changes));
         for own in own_checks {
             let named = (own.look)(&branch).map_err(anyhow::Error::msg);
             let check = Check::Own(own.name.to_owned());

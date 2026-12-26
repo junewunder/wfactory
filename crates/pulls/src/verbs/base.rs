@@ -7,6 +7,7 @@ use wf::Checkout;
 
 use crate::branch::base_of_the_pull_request;
 use crate::brought_in::{BaseTold, undone_in_words};
+use crate::host::host_of;
 use crate::rules::asks_for_rebased_branches;
 use crate::text::one_line;
 use crate::verb::{Chosen, Said, Verb};
@@ -42,31 +43,22 @@ impl Verb for Base {
                 bail!("undo takes no branch: it undoes the one merge made here");
             }
             let undone = base_undone(checkout)?;
-            return Ok(Said {
-                answer: undone_in_words(&undone).into(),
-                json: serde_json::to_value(&undone)?,
-                exit: 0,
-            });
+            return Said::of(undone_in_words(&undone), &undone);
         }
-        let told = bring_in_base(checkout, self.branch.as_deref())?;
-        Ok(Said {
-            answer: told.human().into(),
-            json: serde_json::to_value(&told)?,
-            exit: 0,
-        })
+        host_of(checkout)?.brings_in_the_base(self.branch.as_deref())
     }
 }
 
-fn merge<'a>(checkout: &Checkout<'a>) -> BaseMerge<'a> {
+pub fn merge_in<'a>(checkout: &Checkout<'a>) -> BaseMerge<'a> {
     BaseMerge::in_checkout(checkout.root, &checkout.default_branch.resolvers)
 }
 
 pub fn base_undone(checkout: &Checkout<'_>) -> anyhow::Result<BaseUndone> {
-    Ok(merge(checkout).undoes()?)
+    Ok(merge_in(checkout).undoes()?)
 }
 
 pub fn bring_in_base(checkout: &Checkout<'_>, asked: Option<&str>) -> anyhow::Result<BaseTold> {
-    let merge = merge(checkout);
+    let merge = merge_in(checkout);
     let (gh, root) = (checkout.gh, checkout.root);
     if merge.is_under_way()? {
         return Ok(BaseTold::of(gh, root, merge.finishes(asked)?, Vec::new()));

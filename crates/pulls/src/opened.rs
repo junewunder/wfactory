@@ -86,14 +86,22 @@ impl Opened {
     }
 }
 
-struct Form {
+pub struct Form {
     opening: String,
     parts: Vec<Part>,
     source: String,
-    notes: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 impl Form {
+    pub fn described(&mut self, existing: &str, checked: &str) -> anyhow::Result<Merged> {
+        let starts_from = match existing.trim() {
+            "" => self.opens_a_new_description(),
+            _ => existing.to_owned(),
+        };
+        merged(&starts_from, &self.parts, checked)
+    }
+
     fn opens_a_new_description(&mut self) -> String {
         if self.opening.is_empty() {
             return String::new();
@@ -187,8 +195,12 @@ fn chosen<'t>(
     }
 }
 
-fn form(checkout: &Checkout<'_>, rules: &Rules, draft: &Draft) -> anyhow::Result<Form> {
-    let templates = match &rules.templates {
+pub fn form(
+    templates: &Known<Vec<Template>>,
+    text_of: impl FnOnce(&Template) -> anyhow::Result<String>,
+    draft: &Draft,
+) -> anyhow::Result<Form> {
+    let templates = match templates {
         Known::Read(templates) => templates,
         Known::NotRead(why) => {
             bail!(
@@ -199,7 +211,7 @@ fn form(checkout: &Checkout<'_>, rules: &Rules, draft: &Draft) -> anyhow::Result
     let Some(template) = chosen(templates, draft.template.as_deref())? else {
         return filled(plain_form(), draft, &[], "");
     };
-    let text = text_of(checkout.gh, checkout.root, template, &rules.repository)?;
+    let text = text_of(template)?;
     let text = text.replace("\r\n", "\n");
     let path = one_line(&template.path);
     let wanted = wanted_by(&text);
@@ -295,7 +307,7 @@ fn refuse_what_wf_alone_may_write(place: &str, text: &str) -> anyhow::Result<()>
     Ok(())
 }
 
-fn refuse_what_may_not_be_sent(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<()> {
+pub fn refuse_what_may_not_be_sent(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<()> {
     let title = draft.title.trim();
     anyhow::ensure!(
         !title.is_empty(),
@@ -322,7 +334,7 @@ fn refuse_what_may_not_be_sent(checkout: &Checkout<'_>, draft: &Draft) -> anyhow
     Ok(())
 }
 
-fn verified_on(checkout: &Checkout<'_>, here: &CommitHere) -> anyhow::Result<VerifiedHere> {
+pub fn verified_on(checkout: &Checkout<'_>, here: &CommitHere) -> anyhow::Result<VerifiedHere> {
     let verified = checkout.record.verified().map_err(anyhow::Error::msg)?;
     if verified.tree == here.tree {
         return Ok(verified);
@@ -339,7 +351,7 @@ fn verified_on(checkout: &Checkout<'_>, here: &CommitHere) -> anyhow::Result<Ver
     )
 }
 
-fn checked_block(verified: &VerifiedHere, commit: &str) -> String {
+pub fn checked_block(verified: &VerifiedHere, commit: &str) -> String {
     format!(
         "{CHECKED_HEADING}\n\nAt commit {commit}:\n\n{}",
         verified.for_a_pull_request
@@ -393,13 +405,17 @@ fn notes(
             rules.base
         ));
     }
-    notes.extend(merged.left_as_they_were.iter().map(|heading| {
+    notes.extend(left_as_they_were(merged));
+    notes
+}
+
+pub fn left_as_they_were(merged: &Merged) -> impl Iterator<Item = String> {
+    merged.left_as_they_were.iter().map(|heading| {
         format!(
             "the text under \"{}\" was left as it is, since someone else wrote or changed it, and yours is not in the description",
             one_line(heading)
         )
-    }));
-    notes
+    })
 }
 
 pub fn open(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<Opened> {
@@ -423,16 +439,13 @@ pub fn open(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<Opened> {
             head.repository
         );
     }
-    let mut form = form(checkout, &rules, draft)?;
+    let text_of = |template: &Template| text_of(gh, root, template, &rules.repository);
+    let mut form = form(&rules.templates, text_of, draft)?;
     let here = commit_here(root)?;
     let verified = verified_on(checkout, &here)?;
     let existing = already.as_ref().map_or("", |open| open.body.as_str());
     let block = checked_block(&verified, &here.commit);
-    let starts_from = match existing.trim() {
-        "" => form.opens_a_new_description(),
-        _ => existing.to_owned(),
-    };
-    let mut merged = merged(&starts_from, &form.parts, &block)?;
+    let mut merged = form.described(existing, &block)?;
     if let Some(issue) = draft.closes {
         let named = format!("#{issue}");
         merged.close_with(&format!("Closes {named}"), |body| {

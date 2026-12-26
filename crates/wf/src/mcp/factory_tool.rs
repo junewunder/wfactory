@@ -2,11 +2,13 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 
-use lane::{Submitter, TOOLS_SERVER, ToolAnswer, VERIFIED_PARTS};
+use jiff::SignedDuration;
+use lane::{DEFAULT_CHECK_WAIT, Submitter, TOOLS_SERVER, ToolAnswer, Unanswered, VERIFIED_PARTS};
 use serde_json::{Value, json};
 use tracker::{Unit, UnitId};
 
 use super::{Served, Server, harness_tools};
+use crate::checked_tree::{self, TreeToCheck};
 use crate::hand::DefaultBranch;
 use crate::kept_answers::{ANSWERED_FROM_THE_CACHE, Answered, KeptAnswers};
 use crate::tool_answer::Answer;
@@ -268,16 +270,16 @@ impl Server<'_> {
             OfferedOn::Units | OfferedOn::Work | OfferedOn::Everything => None,
         };
         let asking = self.session_that_calls(codex_thread);
+        let parts = self.runner_parts(self.passed_env.clone());
         let store = RefCell::new(&mut self.store);
         let (session, os, clock) = (&self.session, self.os, self.clock);
         let state_dir = &self.state_dir;
-        let asks_the_record = || {
+        let holds_no_unit = |store: &mut store::Store| {
             let Served::Owner(owner) = session else {
                 return Err(OF_A_UNIT.to_owned());
             };
-            let mut store = store.borrow_mut();
             if let Some(taking) = &owner.taking {
-                match taking.hold(&mut store, state_dir, clock.now()) {
+                match taking.hold(store, state_dir, clock.now()) {
                     Ok(None) => {}
                     Ok(Some(_)) => return Err(OF_A_UNIT.to_owned()),
                     Err(why) => {
@@ -287,6 +289,33 @@ impl Server<'_> {
                     }
                 }
             }
+            Ok(&**owner)
+        };
+        let began = clock.now();
+        let checks_a_tree = |asked: &TreeToCheck<'_>| {
+            let mut store = store.borrow_mut();
+            let owner = holds_no_unit(&mut store)?;
+            let left = DEFAULT_CHECK_WAIT - clock.now().duration_since(began);
+            let repo = lane::Repo {
+                root: asked.tree.to_path_buf(),
+                branch: asked.base.to_owned(),
+                ..owner.repo.clone()
+            };
+            checked_tree::scope_of(asked.tree, &owner.scope)
+                .and_then(|scope| {
+                    checked_tree::run_the_checks(
+                        &scope,
+                        &mut parts.runner(&mut store, os, clock),
+                        &repo,
+                        left.max(SignedDuration::ZERO),
+                        (&mut owner.checks.clone(), &mut Unanswered::new()),
+                    )
+                })
+                .map_err(|error| format!("{error:#}"))
+        };
+        let asks_the_record = || {
+            let mut store = store.borrow_mut();
+            let owner = holds_no_unit(&mut store)?;
             owner
                 .scope
                 .verified(
@@ -311,7 +340,7 @@ impl Server<'_> {
             state_dir,
             session: asking.as_deref(),
             starting: &self.starting,
-            record: CheckRecord::answered_by(&asks_the_record),
+            record: CheckRecord::answered_by(&asks_the_record).added_to_by(&checks_a_tree),
             default_branch: &self.default_branch,
         })
     }

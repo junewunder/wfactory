@@ -6,8 +6,9 @@ use serde_json::{Value, json};
 use wf::{Checkout, SignedDuration, shell_join};
 
 use crate::branch::NUMBER;
+use crate::host::host_of;
 use crate::verb::{Chosen, Said, Verb};
-use crate::waiting::{Ended, Wait, Waited, waited};
+use crate::waiting::{Wait, Waited, waited};
 
 pub const TIME_OVER_EXIT: u8 = 7;
 const AFTER: &str = "--after";
@@ -57,6 +58,12 @@ impl Verb for UntilItNeedsYou {
     }
 
     fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
+        host_of(checkout)?.waits(self)
+    }
+}
+
+impl UntilItNeedsYou {
+    pub fn waited(&self, checkout: &Checkout<'_>) -> anyhow::Result<Waited> {
         let mut waited = waited(
             checkout,
             Wait {
@@ -69,14 +76,7 @@ impl Verb for UntilItNeedsYou {
             .map(|word| word.to_string_lossy().into_owned())
             .collect();
         waited.next = next(&typed, self.number.is_some(), &waited);
-        Ok(Said {
-            answer: waited.human().into(),
-            json: serde_json::to_value(&waited)?,
-            exit: match waited.ended {
-                Ended::Woken => 0,
-                Ended::TimeOver => TIME_OVER_EXIT,
-            },
-        })
+        Ok(waited)
     }
 }
 

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::Context;
-use lane::Gh;
+use lane::{DEFAULT_GIT_LIMIT, Gh, Git};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,7 @@ const TEMPLATE_ENDINGS: [&str; 4] = ["", "md", "markdown", "txt"];
 const GUIDE: &str = "contributing";
 const GUIDE_ENDINGS: [&str; 7] = ["", "md", "markdown", "rst", "txt", "adoc", "org"];
 const NO_SUCH_REPOSITORY: &str = "Could not resolve to a Repository";
+const NO_WHOLE_TEXT: &str = "GitHub gives no whole text for it";
 const UNDERLINES: &str = "=-~^\"*+#`:.";
 
 const FOLDERS: &str = "query=query FoldersOfTheBase($owner:String!,$name:String!,$root:String!,$github:String!,$docs:String!){\
@@ -137,8 +138,14 @@ struct Defaults {
     folders: Folders,
 }
 
+#[derive(Clone, Copy)]
+enum Source<'g> {
+    Github(&'g Gh),
+    ThisClone,
+}
+
 pub struct Files<'g> {
-    gh: &'g Gh,
+    from: Source<'g>,
     dir: &'g Path,
     repository: String,
     url: String,
@@ -155,7 +162,7 @@ impl<'g> Files<'g> {
         commit: &str,
     ) -> Self {
         Files {
-            gh,
+            from: Source::Github(gh),
             dir,
             repository: repository.to_owned(),
             url: url.to_owned(),
@@ -164,19 +171,65 @@ impl<'g> Files<'g> {
         }
     }
 
+    pub fn of_this_clone(dir: &'g Path, commit: &str) -> Self {
+        Files {
+            from: Source::ThisClone,
+            dir,
+            repository: String::new(),
+            url: String::new(),
+            commit: commit.to_owned(),
+            of_the_owner: false,
+        }
+    }
+
     pub fn url_of(&self, path: &str) -> String {
-        format!("{}/blob/{}/{}", self.url, self.commit, escaped(path))
+        match self.from {
+            Source::Github(_) => format!("{}/blob/{}/{}", self.url, self.commit, escaped(path)),
+            Source::ThisClone => format!("{}:{path}", self.commit),
+        }
+    }
+
+    fn object_here(&self, path: &str) -> anyhow::Result<Option<Object>> {
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+        let named = format!("{}:{path}", self.commit);
+        let kind = git.ran(self.dir, &["cat-file", "-t", &named])?;
+        if kind.code != Some(0) {
+            return Ok(None);
+        }
+        if kind.stdout.trim() != "tree" {
+            let text = git.bytes(self.dir, &["cat-file", "blob", &named], None)?;
+            return Ok(Some(Object {
+                text: Some(String::from_utf8_lossy(&text).into_owned()),
+                ..Object::default()
+            }));
+        }
+        let listed = git.bytes(self.dir, &["ls-tree", "-z", &named], None)?;
+        let listed = String::from_utf8_lossy(&listed);
+        let entries = listed.split('\0').filter_map(|line| {
+            let (about, name) = line.split_once('\t')?;
+            Some(Entry {
+                name: name.to_owned(),
+                kind: about.split(' ').nth(1)?.to_owned(),
+            })
+        });
+        Ok(Some(Object {
+            entries: Some(entries.collect()),
+            ..Object::default()
+        }))
     }
 
     fn object(&self, path: &str) -> anyhow::Result<Option<Object>> {
+        let Source::Github(gh) = self.from else {
+            return self.object_here(path);
+        };
         let at = format!("at={}:{path}", self.commit);
         let variables = ["-f", at.as_str()];
         if self.of_the_owner {
             let answer: OfRepository<Owned<Holding>> =
-                asked(self.gh, self.dir, OWNERS_OBJECT, &variables, &[])?;
+                asked(gh, self.dir, OWNERS_OBJECT, &variables, &[])?;
             return Ok(answer.repository.owner.repository.and_then(|of| of.object));
         }
-        let answer: OfRepository<Holding> = asked(self.gh, self.dir, OBJECT, &variables, &[])?;
+        let answer: OfRepository<Holding> = asked(gh, self.dir, OBJECT, &variables, &[])?;
         Ok(answer.repository.object)
     }
 
@@ -185,16 +238,26 @@ impl<'g> Files<'g> {
     }
 
     fn folders(&self) -> anyhow::Result<Folders> {
+        let Source::Github(gh) = self.from else {
+            return Ok(Folders {
+                github: self.object_here(".github")?,
+                root: self.object_here("")?,
+                docs: self.object_here("docs")?,
+            });
+        };
         let at = |name: &str, path: &str| format!("{name}={}:{path}", self.commit);
         let (root, github, docs) = (at("root", ""), at("github", ".github"), at("docs", "docs"));
         let variables = ["-f", &root, "-f", &github, "-f", &docs];
-        let answer: OfRepository<Folders> = asked(self.gh, self.dir, FOLDERS, &variables, &[])?;
+        let answer: OfRepository<Folders> = asked(gh, self.dir, FOLDERS, &variables, &[])?;
         Ok(answer.repository)
     }
 
     fn defaults_of_the_owner(&self) -> anyhow::Result<Option<(Files<'g>, Folders)>> {
+        let Source::Github(gh) = self.from else {
+            return Ok(None);
+        };
         let answer: anyhow::Result<OfRepository<Owned<Defaults>>> =
-            asked(self.gh, self.dir, OWNERS_FOLDERS, &[], &[]);
+            asked(gh, self.dir, OWNERS_FOLDERS, &[], &[]);
         let defaults = match answer {
             Ok(answer) => answer.repository.owner.repository,
             Err(error) if format!("{error:#}").contains(NO_SUCH_REPOSITORY) => None,
@@ -206,7 +269,7 @@ impl<'g> Files<'g> {
             .filter(|defaults| !defaults.is_private)
             .and_then(|defaults| {
                 let files = Files {
-                    gh: self.gh,
+                    from: self.from,
                     dir: self.dir,
                     repository: defaults.name_with_owner,
                     url: defaults.url,
@@ -245,6 +308,17 @@ impl<'g> Files<'g> {
             .collect())
     }
 
+    pub fn text_of(&self, template: &Template) -> anyhow::Result<String> {
+        self.object(&template.path)
+            .and_then(|object| {
+                object
+                    .filter(|object| !object.is_truncated)
+                    .and_then(|object| object.text)
+                    .context(NO_WHOLE_TEXT)
+            })
+            .with_context(|| format!("the template {} was not read", template.path))
+    }
+
     fn contributing(&self, folders: &Folders) -> Option<Contributing> {
         let (folder, entry) = folders
             .entries()
@@ -253,7 +327,7 @@ impl<'g> Files<'g> {
         let headings = self.object(&path).and_then(|object| {
             let object = object.unwrap_or_default();
             let text = object.text.filter(|_| !object.is_truncated);
-            let text = text.context("GitHub gives no whole text for it")?;
+            let text = text.context(NO_WHOLE_TEXT)?;
             Ok(about_pull_requests(&path, &text))
         });
         Some(Contributing {
@@ -272,23 +346,15 @@ pub fn text_of(
     template: &Template,
     repository: &str,
 ) -> anyhow::Result<String> {
-    let files = Files {
-        gh,
+    Files {
+        from: Source::Github(gh),
         dir,
         repository: template.repository.clone(),
         url: String::new(),
         commit: template.commit.clone(),
         of_the_owner: template.repository != repository,
-    };
-    files
-        .object(&template.path)
-        .and_then(|object| {
-            object
-                .filter(|object| !object.is_truncated)
-                .and_then(|object| object.text)
-                .context("GitHub gives no whole text for it")
-        })
-        .with_context(|| format!("the template {} was not read", template.path))
+    }
+    .text_of(template)
 }
 
 pub fn escaped(path: &str) -> String {

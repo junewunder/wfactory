@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use wf::Checkout;
 
+use crate::host::host_of;
 use crate::issue::link::Asked;
 use crate::issue::read;
 use crate::issue::shown::IssueShown;
@@ -34,12 +35,7 @@ impl Verb for BehindIssue {
     }
 
     fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
-        let shown = issue(checkout, &self.issue, self.before)?;
-        Ok(Said {
-            answer: shown.answer(),
-            json: serde_json::to_value(&shown)?,
-            exit: 0,
-        })
+        host_of(checkout)?.issue(&self.issue, self.before)
     }
 }
 

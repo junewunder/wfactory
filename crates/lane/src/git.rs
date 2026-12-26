@@ -284,6 +284,10 @@ impl Git<'_> {
         Ok(false)
     }
 
+    pub fn failed(&self, dir: &Path, args: &[&str], ran: &Ran) -> ToolError {
+        failed(dir, args, ran)
+    }
+
     pub fn head(&self, dir: &Path) -> Result<String, ToolError> {
         self.run(dir, &["rev-parse", "HEAD"])
     }

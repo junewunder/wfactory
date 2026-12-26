@@ -65,6 +65,7 @@ pub struct WorkStart<'a> {
 pub enum HeldBy {
     Draft { number: u64, url: String },
     BranchAlone,
+    BranchOfThisClone,
     Nothing,
 }
 
@@ -118,6 +119,12 @@ pub enum StartRefused {
         left: Box<StartRefused>,
         branch: String,
     },
+    #[error(
+        "this repository has no remote, so no issue has a number here: give a title that says what the work is"
+    )]
+    NoIssuesHere,
+    #[error("this clone has no branch {0} with a commit to start from")]
+    NoBaseHere(String),
     #[error("{0}")]
     Queue(String),
     #[error(transparent)]
@@ -225,14 +232,18 @@ pub(crate) fn began_in_a_session(git: &Git<'_>, repo: &Repo, branch: &str) -> Re
 }
 
 impl WorkStart<'_> {
-    pub fn begin(&self) -> Result<WorkStarted, StartRefused> {
+    fn repo(&self) -> Result<Repo, StartRefused> {
         if is_within(self.root, self.state_dir) {
             return Err(StartRefused::InAUnitsTree(self.root.to_path_buf()));
         }
-        let repo = Repo {
+        Ok(Repo {
             root: self.root.to_path_buf(),
             ..self.starting.repo.clone()
-        };
+        })
+    }
+
+    pub fn begin(&self) -> Result<WorkStarted, StartRefused> {
+        let repo = self.repo()?;
         let subject = match &self.on {
             StartOn::Issue(number) => self.of_an_issue(&repo, *number)?,
             StartOn::Title(title) => Subject::titled(title)?,
@@ -255,30 +266,26 @@ impl WorkStart<'_> {
             subject,
             login,
         };
-        let began = start.begin();
-        let issue = start.subject.issue.as_ref().map(|_| &start.subject.key);
-        let branch = &start.subject.branch;
-        match &began {
-            Ok(started) => tracing::info!(
-                name: "work.started",
-                issue,
-                branch,
-                base = started.base,
-                work_in = %started.work_in.display(),
-                started_before = started.started_before,
-                held_by = ?started.held_by,
-                replaced = started.replaced,
-                "work.started"
-            ),
-            Err(why) => tracing::info!(
-                name: "work.not_started",
-                issue,
-                branch,
-                why = %why,
-                "work.not_started"
-            ),
-        }
-        began
+        start.logged(start.begin())
+    }
+
+    pub fn begin_without_a_remote(&self) -> Result<WorkStarted, StartRefused> {
+        let repo = self.repo()?;
+        let StartOn::Title(title) = &self.on else {
+            return Err(StartRefused::NoIssuesHere);
+        };
+        let start = Start {
+            asked: self,
+            site: Site {
+                git: GIT,
+                gh: self.gh,
+                repo: &repo,
+                now: self.gh.clock.now(),
+            },
+            subject: Subject::titled(title)?,
+            login: None,
+        };
+        start.logged(start.begin_from_this_clone())
     }
 
     fn of_an_issue(&self, repo: &Repo, number: u64) -> Result<Subject, StartRefused> {
@@ -313,6 +320,35 @@ impl WorkStart<'_> {
 }
 
 impl Start<'_> {
+    fn logged(
+        &self,
+        began: Result<WorkStarted, StartRefused>,
+    ) -> Result<WorkStarted, StartRefused> {
+        let issue = self.subject.issue.as_ref().map(|_| &self.subject.key);
+        let branch = &self.subject.branch;
+        match &began {
+            Ok(started) => tracing::info!(
+                name: "work.started",
+                issue,
+                branch,
+                base = started.base,
+                work_in = %started.work_in.display(),
+                started_before = started.started_before,
+                held_by = ?started.held_by,
+                replaced = started.replaced,
+                "work.started"
+            ),
+            Err(why) => tracing::info!(
+                name: "work.not_started",
+                issue,
+                branch,
+                why = %why,
+                "work.not_started"
+            ),
+        }
+        began
+    }
+
     fn root(&self) -> &Path {
         self.asked.root
     }
@@ -724,6 +760,32 @@ impl Start<'_> {
         Ok(WorkStarted {
             work_in,
             ..self.started(tip.to_owned(), true, held_by)
+        })
+    }
+
+    fn begin_from_this_clone(&self) -> Result<WorkStarted, StartRefused> {
+        let from = &self.site.repo.branch;
+        let base = commit_of(self.root(), &format!("refs/heads/{from}"))?
+            .ok_or_else(|| StartRefused::NoBaseHere(from.clone()))?;
+        let local = commit_of(self.root(), &self.local())?;
+        let own_work = match &local {
+            Some(local) => !is_ancestor(&GIT, self.root(), local, &base)?,
+            None => false,
+        };
+        let checked_out = self.checked_out_in()?;
+        let started_before = own_work || checked_out.is_some();
+        let (work_in, at) = match (checked_out, local) {
+            (Some(tree), Some(local)) => (tree, local),
+            (_, local) => {
+                let at = local.filter(|_| own_work).unwrap_or(base);
+                self.has_a_place()?;
+                (self.placed_at(&at, &mut None)?, at)
+            }
+        };
+        Ok(WorkStarted {
+            work_in,
+            base: from.clone(),
+            ..self.started(at, started_before, HeldBy::BranchOfThisClone)
         })
     }
 

@@ -40,6 +40,8 @@ pub enum BaseMergeError {
     NotCommitted(Vec<String>),
     #[error("{remote} has no branch {branch}")]
     NoBase { remote: String, branch: String },
+    #[error("this clone has no branch {0}")]
+    NoBaseHere(String),
     #[error(
         "a merge that was begun another way is under way here: finish it with git commit or drop it with git merge --abort first"
     )]
@@ -208,11 +210,35 @@ impl<'a> BaseMerge<'a> {
                 remote: remote.to_owned(),
                 branch: base_branch.to_owned(),
             })?;
+        self.brings_in_the_commit(branch, format!("{remote}/{base_branch}"), base_commit)
+    }
+
+    pub fn brings_in_a_branch_of_this_clone(
+        &self,
+        base_branch: &str,
+    ) -> Result<BaseBroughtIn, BaseMergeError> {
+        let branch = self.branch_to_bring_it_into()?;
+        let tip = format!("refs/heads/{base_branch}^{{commit}}");
+        let asked = ["rev-parse", "--verify", "--quiet", &tip];
+        let found = self.git.ran(self.root, &asked)?;
+        if found.code != Some(0) {
+            return Err(BaseMergeError::NoBaseHere(base_branch.to_owned()));
+        }
+        let base_commit = found.stdout.trim().to_owned();
+        self.brings_in_the_commit(branch, base_branch.to_owned(), base_commit)
+    }
+
+    fn brings_in_the_commit(
+        &self,
+        branch: String,
+        base: String,
+        base_commit: String,
+    ) -> Result<BaseBroughtIn, BaseMergeError> {
         let before = self.git.head(self.root)?;
         let mut record = Record {
             state: State::INITIAL,
             branch,
-            base: format!("{remote}/{base_branch}"),
+            base,
             base_commit,
             before,
             merged: None,
@@ -309,6 +335,7 @@ impl<'a> BaseMerge<'a> {
             .ok_or(BaseMergeError::NothingUnderWay)?;
         let base = record.base.clone();
         if let Some(asked) = asked
+            && base != asked
             && !base
                 .strip_suffix(asked)
                 .is_some_and(|remote| remote.ends_with('/'))

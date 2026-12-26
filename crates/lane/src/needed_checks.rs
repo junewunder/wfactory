@@ -127,6 +127,14 @@ impl OwnerCheck {
             .is_some_and(|packages| packages.pass_holds_by_its_files)
     }
 
+    pub fn passing_on_exact_files_alone(self) -> OwnerCheck {
+        OwnerCheck {
+            packages: self.packages.map(ForPackages::passing_on_exact_files_alone),
+            pass_holds_for: None,
+            ..self
+        }
+    }
+
     pub fn name_to_ask_for(&self) -> String {
         match self.packages {
             Some(_) => name_with_a_place(&self.run),

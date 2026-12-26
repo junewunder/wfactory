@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use wf::Checkout;
 
+use crate::host::host_of;
 use crate::rules::{Rules, read};
 use crate::verb::{BASE, Chosen, Said, Verb};
 
@@ -23,12 +24,7 @@ impl Verb for OfRepository {
     }
 
     fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
-        let rules = rules(checkout, self.base.as_deref())?;
-        Ok(Said {
-            answer: rules.human().into(),
-            json: serde_json::to_value(&rules)?,
-            exit: 0,
-        })
+        host_of(checkout)?.rules(self.base.as_deref())
     }
 }
 

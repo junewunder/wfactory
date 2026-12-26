@@ -86,6 +86,7 @@ impl Surroundings {
             default_branch: self.default_branch.clone(),
             starts: self.starts,
             memory_reserve: self.memory_reserve,
+            runs_checks_with: None,
             offers: self.offers.clone(),
             guards: self.guards.clone(),
             answer_by: self.answer_by,

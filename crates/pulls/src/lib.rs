@@ -6,6 +6,7 @@ mod brought_in;
 mod change;
 mod discussion;
 mod headings;
+mod host;
 mod issue;
 mod judged;
 mod last_shown;
@@ -26,6 +27,7 @@ pub use crate::change::{
     NoneOfItsOwn, OwnChecks,
 };
 pub use crate::discussion::How;
+pub use crate::host::{BranchShown, Described, MergedHere, RulesHere, merge_here};
 pub use crate::issue::link::Asked;
 pub use crate::issue::shown::{IssueShown, Linked, Links, Words};
 pub use crate::judged::{LeftOut, Line, Shown, Turn, Way};

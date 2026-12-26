@@ -114,6 +114,7 @@ enum Tier, open
 enum Took, open
 enum ToolError, open
 enum ToolFn, open
+enum TreeVerdict, open
 enum Trust, open
 enum UnitEvent, open
 enum UnitState, open
@@ -846,6 +847,13 @@ field Transition::note: String
 field Transition::to: UnitState
 field Transition::unit: UnitId
 field Transition::was: Option<EarlierText>
+field TreeChecked::notes: Vec<String>
+field TreeChecked::verdict: TreeVerdict
+field TreeToCheck::base: &'a str
+field TreeToCheck::tree: &'a std::path::Path
+field TreeVerdict::NotPassed::why: String
+field TreeVerdict::Passed::checks: Vec<String>
+field TreeVerdict::StillRunning::what: String
 field Tried::actor: String
 field Tried::at: jiff::Timestamp
 field Tried::event: UnitEvent
@@ -2598,7 +2606,9 @@ fn CheckByEye::new(&str, WhatToLookAt, impl IntoIterator<Item = impl Into<String
 fn CheckFix::on_changed_files(self, impl IntoIterator<Item = impl Into<String>>) -> Result<CheckFix, lane::error::Error>, in impl CheckFix
 fn CheckFix::runs_in_words(&self) -> String, in impl CheckFix
 fn CheckFix::takes_files(&self) -> bool, in impl CheckFix
+fn CheckRecord::added_to_by(self, &'a dyn Fn(&TreeToCheck<'_>) -> Result<TreeChecked, String>) -> CheckRecord<'a>, in impl<'a> CheckRecord<'a>
 fn CheckRecord::answered_by(&'a dyn Fn() -> Result<VerifiedHere, String>) -> CheckRecord<'a>, in impl<'a> CheckRecord<'a>
+fn CheckRecord::check(self, &TreeToCheck<'_>) -> Result<TreeChecked, String>, in impl<'a> CheckRecord<'a>
 fn CheckRecord::none() -> CheckRecord<'static>, in impl CheckRecord<'static>
 fn CheckRecord::verified(self) -> Result<VerifiedHere, String>, in impl<'a> CheckRecord<'a>
 fn CheckVerdict::name(self) -> &'static str, in impl CheckVerdict
@@ -2833,6 +2843,7 @@ fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error:
 fn Gh::trusted_among<'t>(&self, &std::path::Path, &str, impl IntoIterator<Item = (u64, &'t str)>) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>, in impl Gh
 fn Hand::checkout<'c>(&'c self, Option<&'c str>, CheckRecord<'c>, &'c Starting) -> anyhow::Result<Checkout<'c>>, in impl<S> Hand<'_, S>
+fn Hand::checks_a_tree(&self, &TreeToCheck<'_>) -> anyhow::Result<TreeChecked>, in impl Hand<'_, ()>
 fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_>
 fn Hand::default_branch(&self) -> anyhow::Result<lane::Repo>, in impl<S> Hand<'_, S>
 fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
@@ -2988,6 +2999,7 @@ fn OwnerCheck::on_a_copy(self) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::only_when_ready(self, Readiness) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::pass_holds_by_its_packages_files(&self) -> bool, in impl OwnerCheck
+fn OwnerCheck::passing_on_exact_files_alone(self) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::readiness(&self) -> Option<&Readiness>, in impl OwnerCheck
 fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::runs_in(&self, &std::path::Path, &str) -> Result<Vec<OwnerCheck>, lane::error::Error>, in impl OwnerCheck
@@ -3868,6 +3880,9 @@ impl Clone for ToolFn
 impl Clone for ToolScope
 impl Clone for Transcript
 impl Clone for Transition
+impl Clone for TreeChecked
+impl Clone for TreeToCheck
+impl Clone for TreeVerdict
 impl Clone for Tried
 impl Clone for Trust
 impl Clone for Trusted
@@ -4240,6 +4255,7 @@ impl Copy for SessionOnACopy
 impl Copy for Submitter
 impl Copy for Tier
 impl Copy for ToolScope
+impl Copy for TreeToCheck
 impl Copy for Trust
 impl Copy for UnitEvent
 impl Copy for UnitId
@@ -4519,6 +4535,8 @@ impl Eq for ToolAnswer
 impl Eq for ToolCall
 impl Eq for Transcript
 impl Eq for Transition
+impl Eq for TreeChecked
+impl Eq for TreeVerdict
 impl Eq for Tried
 impl Eq for Trust
 impl Eq for Trusted
@@ -5042,6 +5060,8 @@ impl PartialEq for ToolAnswer
 impl PartialEq for ToolCall
 impl PartialEq for Transcript
 impl PartialEq for Transition
+impl PartialEq for TreeChecked
+impl PartialEq for TreeVerdict
 impl PartialEq for Tried
 impl PartialEq for Trust
 impl PartialEq for Trusted
@@ -5900,6 +5920,9 @@ impl std::fmt::Debug for ToolFn
 impl std::fmt::Debug for ToolScope
 impl std::fmt::Debug for Transcript
 impl std::fmt::Debug for Transition
+impl std::fmt::Debug for TreeChecked
+impl std::fmt::Debug for TreeToCheck
+impl std::fmt::Debug for TreeVerdict
 impl std::fmt::Debug for Tried
 impl std::fmt::Debug for Trust
 impl std::fmt::Debug for Trusted
@@ -6570,6 +6593,8 @@ struct ToolScope<'a>, open
 struct Tracker<'store>
 struct Transcript, open
 struct Transition, open
+struct TreeChecked, open
+struct TreeToCheck<'a>, open
 struct Tried, open
 struct Trusted
 struct Try, open
@@ -7147,6 +7172,9 @@ variant ToolFn::Kept(), open
 variant ToolFn::OnUnit(), open
 variant ToolFn::OnWork(), open
 variant ToolFn::WithData(), open
+variant TreeVerdict::NotPassed {}, open
+variant TreeVerdict::Passed {}, open
+variant TreeVerdict::StillRunning {}, open
 variant Trust::Fenced, open
 variant Trust::HashedByWf, open
 variant Trust::PartlyStated, open

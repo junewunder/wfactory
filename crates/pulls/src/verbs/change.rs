@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use wf::Checkout;
 
 use crate::change::{Change, ChangeCheck, look_over};
+use crate::host::host_of;
 use crate::verb::{BASE, Chosen, Said, Verb};
 
 #[derive(Debug, Args, Deserialize)]
@@ -23,12 +24,7 @@ impl Verb for OfBranch {
     }
 
     fn answer(&self, checkout: &Checkout<'_>, chosen: &Chosen) -> anyhow::Result<Said> {
-        let change = change(checkout, self.base.as_deref(), chosen.own_checks)?;
-        Ok(Said {
-            answer: change.human().into(),
-            json: serde_json::to_value(&change)?,
-            exit: 0,
-        })
+        host_of(checkout)?.change(self.base.as_deref(), chosen.own_checks)
     }
 }
 

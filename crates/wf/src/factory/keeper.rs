@@ -64,6 +64,7 @@ impl Factory {
                 starts: self.starts_by(),
                 default_branch: self.default_branch(),
                 memory_reserve: *self.memory_reserve,
+                runs_checks_with: Some(self.runner_parts(state_dir)),
                 offers: self.tools_offered(),
                 answer_by: None,
                 guards: self.guards.in_force().to_vec(),

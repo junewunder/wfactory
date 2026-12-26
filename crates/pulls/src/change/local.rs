@@ -23,7 +23,7 @@ const SUBMODULE: &str = "160000";
 pub struct Local {
     pub root: PathBuf,
     pub git: Git<'static>,
-    pub remote: String,
+    pub remote: Option<String>,
     pub base_branch: String,
     pub default_branch: Option<String>,
     pub base: String,
@@ -176,22 +176,47 @@ impl Local {
             }
             (None, Ok(_)) => bail!("{remote} has no branch {base_branch}"),
         };
+        let local = Local::from_the_tip(
+            root,
+            Some(remote),
+            (base_branch, base),
+            base_commit,
+            default_branch,
+        )?;
+        Ok((local, not_fetched))
+    }
+
+    pub fn against_a_branch_here(root: &Path, base: &str, tip: String) -> anyhow::Result<Local> {
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+        let root = PathBuf::from(git.run(root, &["rev-parse", "--show-toplevel"])?);
+        let base = base.to_owned();
+        Local::from_the_tip(root, None, (base.clone(), base.clone()), tip, Some(base))
+    }
+
+    fn from_the_tip(
+        root: PathBuf,
+        remote: Option<String>,
+        (base_branch, base): (String, String),
+        base_commit: String,
+        default_branch: Option<String>,
+    ) -> anyhow::Result<Local> {
         let head = answer_of_git(
             &root,
             &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
         )?
         .context("nothing is committed here yet")?;
-        let fork_point = answer_of_git(&root, &["merge-base", &base_commit, &head])?
-            .with_context(|| {
-                format!(
-                    "this clone holds no commit that HEAD and {base} share: if it is shallow, get the rest with git fetch --unshallow {remote}"
-                )
+        let fork_point =
+            answer_of_git(&root, &["merge-base", &base_commit, &head])?.with_context(|| {
+                let rest = remote.as_ref().map_or_else(String::new, |remote| {
+                    format!(": if it is shallow, get the rest with git fetch --unshallow {remote}")
+                });
+                format!("this clone holds no commit that HEAD and {base} share{rest}")
             })?;
         let on_branch = answer_of_git(&root, &["symbolic-ref", "--quiet", "HEAD"])?
             .and_then(|name| name.strip_prefix(HEADS).map(str::to_owned));
-        let local = Local {
+        Ok(Local {
             root,
-            git,
+            git: Git::limited_to(DEFAULT_GIT_LIMIT),
             remote,
             base_branch,
             default_branch,
@@ -200,8 +225,7 @@ impl Local {
             head,
             fork_point,
             on_branch,
-        };
-        Ok((local, not_fetched))
+        })
     }
 
     pub fn run(&self, args: &[&str]) -> anyhow::Result<String> {

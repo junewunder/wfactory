@@ -185,6 +185,7 @@ fn imports(factory: &Factory, dir: &Path, store: &mut store::Store) {
         starts: Default::default(),
         default_branch: crate::hand::DefaultBranch::default(),
         memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+        runs_checks_with: None,
         offers: crate::mcp::ToolsOffered::default(),
         answer_by: None,
         guards: Vec::new(),

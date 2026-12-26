@@ -3,10 +3,11 @@ use jiff::Timestamp;
 use lane::{Gh, Remark, RemarkPlace, Remarks};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use wf::{Checkout, ToolAnswer};
+use wf::Checkout;
 
 use crate::branch::{NUMBER, pull_request_meant};
 use crate::discussion::{Discussion, Talk, Who};
+use crate::host::host_of;
 use crate::reading::{Account, Nodes, Requested, asked};
 use crate::text::one_line;
 use crate::verb::{Chosen, Said, Verb};
@@ -92,7 +93,7 @@ impl PullRequest {
 pub struct List {
     #[arg(value_name = "NUMBER", help = NUMBER, value_parser = clap::value_parser!(u64).range(1..))]
     #[serde(default)]
-    number: Option<u64>,
+    pub number: Option<u64>,
 }
 
 impl Verb for List {
@@ -104,20 +105,7 @@ impl Verb for List {
     }
 
     fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
-        let open = remarks(checkout, self.number)?;
-        let own = ToolAnswer::from(open.human());
-        let answer = match open.open.is_empty() {
-            true => own,
-            false => own.outside(
-                format!("the open remarks on pull request {}", open.number),
-                open.texts(),
-            ),
-        };
-        Ok(Said {
-            answer,
-            json: serde_json::to_value(&open)?,
-            exit: 0,
-        })
+        host_of(checkout)?.remarks(self)
     }
 }
 
@@ -263,7 +251,7 @@ impl OpenRemarks {
         lines.join("\n")
     }
 
-    fn texts(&self) -> String {
+    pub fn texts(&self) -> String {
         let texts: Vec<String> = self.open.iter().map(OpenRemark::text).collect();
         let whole: usize = texts.iter().map(String::len).sum();
         let share = match whole > ROOM_FOR_TEXTS {

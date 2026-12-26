@@ -644,6 +644,10 @@ fn a_branch_that_edits_the_template_and_the_guide_does_not_change_the_answer() {
     let before = world.rules();
     let root = world.root();
     git(root, &["init", "-q", "-b", "edits-the-template"]);
+    git(
+        root,
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+    );
     std::fs::create_dir_all(root.join(".github/PULL_REQUEST_TEMPLATE")).unwrap();
     std::fs::write(root.join(".github/PULL_REQUEST_TEMPLATE/mine.md"), "mine").unwrap();
     std::fs::write(root.join("CONTRIBUTING.md"), "# No PRs please\n").unwrap();
