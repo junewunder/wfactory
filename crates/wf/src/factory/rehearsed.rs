@@ -27,10 +27,9 @@ pub struct Rehearsed {
 
 impl Factory {
     pub fn rehearsed(self) -> Result<Rehearsed, String> {
-        self.refused_file()?;
-        Ok(Rehearsed {
-            factory: self.checked()?,
-        })
+        let factory = self.checked()?;
+        factory.refused_file()?;
+        Ok(Rehearsed { factory })
     }
 }
 

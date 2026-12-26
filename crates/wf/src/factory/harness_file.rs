@@ -1,4 +1,5 @@
 use std::io::ErrorKind;
+use std::ops::Range;
 use std::path::Path;
 
 use harness_file::{HarnessFile, Runs};
@@ -6,13 +7,18 @@ use harness_file::{HarnessFile, Runs};
 pub(super) use harness_file::FILE;
 
 use super::{Built, Factory};
-use crate::cli::{FactoryCli, FactoryCommand};
+use crate::cli::{FactoryCli, FactoryCommand, McpArgs};
 
 const PLAIN_WF: &str = "wf";
 
 pub(super) enum Loaded {
-    Whole,
+    Whole(OfTheFile),
     Refused(String),
+}
+
+pub(super) struct OfTheFile {
+    checks: Range<usize>,
+    jobs: Range<usize>,
 }
 
 impl Factory {
@@ -77,6 +83,7 @@ impl Factory {
                 taken.name
             ));
         }
+        let (first_check, first_job) = (self.owner_checks.len(), self.owner_jobs.len());
         let with_checks = read.checks.into_iter().fold(self, |factory, check| {
             let command = command_with_its_env(&check.runs);
             factory.owner_check(lane::RunCheck {
@@ -103,7 +110,10 @@ impl Factory {
             })
         });
         Factory {
-            harness_file: Some(Loaded::Whole),
+            harness_file: Some(Loaded::Whole(OfTheFile {
+                checks: first_check..with_both.owner_checks.len(),
+                jobs: first_job..with_both.owner_jobs.len(),
+            })),
             ..with_both
         }
     }
@@ -111,20 +121,39 @@ impl Factory {
     pub(super) fn refused_file(&self) -> Result<(), String> {
         match &self.harness_file {
             Some(Loaded::Refused(why)) => Err(why.clone()),
-            Some(Loaded::Whole) | None => Ok(()),
+            Some(Loaded::Whole(_)) | None => Ok(()),
         }
+    }
+
+    pub(super) fn without_a_file_that_does_not_fit(mut self) -> Factory {
+        let Some(Loaded::Whole(of_the_file)) = &self.harness_file else {
+            return self;
+        };
+        let fits = self
+            .refused_owner_checks()
+            .and_then(|()| self.refused_checks_by_eye());
+        let Err(why) = fits else {
+            return self;
+        };
+        let (checks, jobs) = (of_the_file.checks.clone(), of_the_file.jobs.clone());
+        self.owner_checks.drain(checks);
+        self.owner_jobs.drain(jobs);
+        self.refusing_the_file(format!(
+            "the checks of {FILE} do not fit those of the factory: {why}"
+        ))
+    }
+
+    pub(super) fn tells_a_session_of_the_file(&self) -> Option<String> {
+        let why = self.refused_file().err()?;
+        Some(format!(
+            "The checks and jobs of this repository's {FILE} are left out of its harness, {}, because the file cannot be used. The rest of the harness, its guards included, works without the file. Mend it to have them back.\n{why}",
+            self.name
+        ))
     }
 
     pub(super) fn refuse_what_needs_the_file(&self, cli: &FactoryCli) -> anyhow::Result<()> {
         let lists_every_factory = cli.machine.as_deref() == Some("");
-        let goes_on_without_it = matches!(
-            cli.command,
-            FactoryCommand::Wf(_)
-                | FactoryCommand::CopyCalls { .. }
-                | FactoryCommand::SubmitReview(_)
-                | FactoryCommand::Down(_)
-        );
-        if goes_on_without_it || lists_every_factory {
+        if goes_on_without_the_file(&cli.command) || lists_every_factory {
             return Ok(());
         }
         self.refused_file().map_err(anyhow::Error::msg)
@@ -138,6 +167,29 @@ impl Factory {
             _ => Ok(()),
         }
     }
+}
+
+fn goes_on_without_the_file(command: &FactoryCommand) -> bool {
+    match command {
+        FactoryCommand::Mcp(args) => serves_a_session_wf_started(args),
+        FactoryCommand::Wf(_)
+        | FactoryCommand::Hook(_)
+        | FactoryCommand::GitHook(_)
+        | FactoryCommand::Guards(_)
+        | FactoryCommand::Down(_)
+        | FactoryCommand::CopyCalls { .. }
+        | FactoryCommand::SubmitReview(_)
+        | FactoryCommand::FetchBranch
+        | FactoryCommand::NewTestsInACopy { .. }
+        | FactoryCommand::BuildItself
+        | FactoryCommand::StandIn(_)
+        | FactoryCommand::AnswersForItsRun(_) => true,
+        _ => false,
+    }
+}
+
+fn serves_a_session_wf_started(args: &McpArgs) -> bool {
+    !args.install && (args.unit.is_some() || args.review.is_some())
 }
 
 fn command_with_its_env(runs: &Runs) -> Vec<String> {
@@ -204,6 +256,14 @@ mod tests {
         assert_eq!(refused(more), "");
         let twice = refused(loaded().owner_check(lint_of_its_own()));
         assert!(twice.contains("two of the owner's checks"), "{twice}");
+        let clashes = loaded().owner_check(lint_of_its_own()).checked().unwrap();
+        assert_eq!(check_names(&clashes), ["lint"]);
+        assert!(clashes.refused_file().is_err());
+        let twice_in_rust = Factory::new("x")
+            .owner_check(lint_of_its_own())
+            .owner_check(lint_of_its_own())
+            .with_the_file_of(top.path());
+        assert!(twice_in_rust.checked().is_err());
         let no_crate = loaded().install().unwrap_err().to_string();
         assert!(no_crate.contains("add .built_from("), "{no_crate}");
     }

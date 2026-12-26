@@ -814,6 +814,7 @@ impl Factory {
 
     fn refused_owner_checks(&self) -> Result<(), String> {
         if self.proves_new_tests
+            && self.refused_file().is_ok()
             && self
                 .owner_checks
                 .iter()
