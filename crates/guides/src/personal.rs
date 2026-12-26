@@ -64,8 +64,9 @@ fn holds_a_folder(folder: &Path) -> bool {
         .is_ok_and(|entries| entries.flatten().any(|entry| entry.path().is_dir()))
 }
 
-pub fn is_of_a_lane(step: Option<Step>) -> bool {
-    step.is_some() || std::env::var_os(lane::WF_UNIT).is_some()
+pub fn the_harness_started_it(step: Option<Step>) -> bool {
+    let is_set = |name| std::env::var_os(name).is_some();
+    step.is_some() || is_set(lane::WF_UNIT) || is_set(lane::WF_STARTED_OUTSIDE_A_UNIT)
 }
 
 pub struct ForSession {
@@ -76,7 +77,7 @@ pub struct ForSession {
 impl ForSession {
     pub fn at(step: Option<Step>) -> ForSession {
         ForSession {
-            a_person_opened_it: !is_of_a_lane(step),
+            a_person_opened_it: !the_harness_started_it(step),
             by_tree: RefCell::default(),
         }
     }

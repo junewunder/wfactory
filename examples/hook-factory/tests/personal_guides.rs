@@ -12,6 +12,7 @@ const FOR_TOY: &str = "example.com/ada/toy/";
 const INTRODUCED: &str =
     "A preference of the person who opened this session, from a guide of their own:\n\n";
 const A_LANE: [(&str, &str); 3] = [("WF_UNIT", "1"), ("WF_ATTEMPT", "1"), ("WF_EFFECT", "1")];
+const SETTLES_A_CONFLICT: [(&str, &str); 1] = [("WF_STARTED_OUTSIDE_A_UNIT", "1")];
 const OPENED: [(&str, &str); 0] = [];
 
 struct World(tempfile::TempDir);
@@ -79,6 +80,7 @@ impl World {
         for name in ["CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "T3CODE_THREAD_ID"]
             .into_iter()
             .chain(A_LANE.map(|(name, _)| name))
+            .chain(SETTLES_A_CONFLICT.map(|(name, _)| name))
         {
             command.env_remove(name);
         }
@@ -187,6 +189,46 @@ fn a_session_a_person_opened_gets_their_guides_after_the_repos_and_a_lanes_gets_
     );
     let used = world.guides_as_json(&["used"]);
     assert_eq!(used["guides"][0]["delivered"], 2, "{used}");
+}
+
+#[test]
+fn a_session_the_harness_started_outside_a_unit_gets_the_repos_guides_and_not_a_persons() {
+    let world = World::new();
+    world.keeps("brief", &paths("Be brief."));
+    let calls = "finished = { changed = [\"src/**\"], untouched = [\"mobile/**\"] }";
+    world.keeps("phone", &guide(calls, "Try it on a phone."));
+    let stop = json!({"hook_event_name": "Stop", "stop_hook_active": false});
+    let told_and_held = |vars: &[(&str, &str)], session: &str| {
+        let shell = |event: &str| {
+            let call = json!({
+                "hook_event_name": event, "tool_name": "Bash", "tool_use_id": "t",
+                "tool_input": {"command": "python3 fix.py"}, "tool_response": {},
+            });
+            world.hears("repo", vars, session, &call)
+        };
+        assert_eq!(shell("PreToolUse"), "");
+        world.put("repo/src/x.rs", session);
+        [
+            shell("PostToolUse"),
+            world.hears("repo", vars, session, &stop),
+        ]
+    };
+    assert_eq!(
+        told_and_held(&SETTLES_A_CONFLICT, "settles"),
+        ["Share.", ""]
+    );
+    assert_eq!(
+        told_and_held(&OPENED, "opened"),
+        [
+            format!("Share.\n\n{}", own("Be brief.")),
+            own("Try it on a phone."),
+        ]
+    );
+    let mut lists = world.command("repo", &["guides", "list"]);
+    let listed = lists.envs(SETTLES_A_CONFLICT).output().unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert!(!listed.contains("Your own"), "{listed}");
 }
 
 #[test]
