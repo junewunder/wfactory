@@ -1,0 +1,3 @@
+What it gives: Each script in a folder with a small TOML file beside it is a tool that sessions call, with checked inputs and a time limit.
+Worth it for: lookups that sessions write again and again. A new one needs no rebuild.
+Shortest call: .script_tools("tools/session")

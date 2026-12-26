@@ -45,6 +45,7 @@ mod dev_server;
 mod divergence;
 mod draft_close;
 mod each_package;
+mod early_failure;
 mod ending;
 mod entries;
 mod env_files;
@@ -133,6 +134,7 @@ mod ready_first;
 mod recorded;
 mod red_at_base;
 mod references;
+mod remarks;
 mod remote_branches;
 mod repair_again;
 mod repair_note;
@@ -158,6 +160,7 @@ mod settle;
 mod settle_command;
 mod shown_output;
 mod sign_in;
+mod since_its_pass;
 mod since_pass;
 mod slow_manager;
 mod stack_check;
@@ -174,6 +177,7 @@ mod taken_by;
 mod taken_in;
 mod tests_ran;
 mod text_as_of;
+mod threads_shown;
 mod told;
 mod tools;
 mod tree_asked;
@@ -317,8 +321,8 @@ pub use crate::fence::{
     YOUNG_CLAIM, age_in_words, closes_line, held_elsewhere,
 };
 pub use crate::files_copy::{
-    CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, FilesToCopy, OWNER_COPIES_DIR, TRIALS_DIR,
-    TrialTree, UNIT_COPIES_DIR,
+    CHECK_COPIES_DIR, CopiedFor, CopyAsk, CopyRun, FilesCopies, FilesCopy, FilesToCopy,
+    OWNER_COPIES_DIR, TRIALS_DIR, TrialTree, UNIT_COPIES_DIR,
 };
 pub use crate::findings::{Finding, FindingKind, STILL_OPEN, as_one_list};
 pub use crate::finished_check::{FinishedCheck, GATE_TAKES_THIS_PASS, Reuse};
@@ -446,6 +450,7 @@ pub use crate::ready_first::{
 };
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
+pub use crate::remarks::{Remark, RemarkAuthor, RemarkPlace, RemarkThread, Remarks, remarks};
 pub use crate::remote_branches::{
     BranchKept, DeletedBranches, Leftover, Leftovers, RemoteBranches,
 };
@@ -498,6 +503,7 @@ pub use crate::settle_command::{
     settle_command,
 };
 pub use crate::sign_in::{GITHUB_HOST, HeldSignIn, SIGN_IN_ENV, WorkerSignIn};
+pub use crate::since_its_pass::{PassedOn, SinceItsPass};
 pub use crate::since_pass::{SincePass, StackGateRun, judged_stack_gates};
 pub use crate::slow_manager::{CLEARS_FAILED_UNITS, says_slow_manager, slow_manager};
 pub use crate::stack_check::{

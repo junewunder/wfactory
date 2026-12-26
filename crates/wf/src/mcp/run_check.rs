@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use lane::{
     ALL_NEEDED, AllNeededAsk, Became, DEFAULT_CHECK_WAIT, MAX_CHECK_WAIT, NeededWait, OwnerCheck,
-    OwnerCheckRun, OwnerScope, RUN_CHECK_TOOL, Restart, RunAsk, SessionScope, TreeAsked,
+    OwnerCheckRun, OwnerScope, RUN_CHECK_TOOL, Repo, Restart, RunAsk, SessionScope, TreeAsked,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -79,11 +79,20 @@ impl Server<'_> {
         match ran {
             Ok(run) => {
                 let mut failed = None;
+                let mut said = run.in_words();
                 if let lane::CheckRun::Ended(finished) = &run {
                     self.session_heard_the_end_of(finished.job);
                     failed = FailedRun::of_check(finished);
+                    let repo = Repo {
+                        root: scope.workspace.clone(),
+                        remote: self.proving.remote.clone(),
+                        branch: self.proving.branch.clone(),
+                    };
+                    if let Some(since) = scope.since_its_pass(&mut self.store, &repo, finished) {
+                        said = format!("{}\n\n{}", said.trim_end(), since.in_words());
+                    }
                 }
-                Answer::ok(run.in_words()).with_failed(scope.workspace, failed)
+                Answer::ok(said).with_failed(scope.workspace, failed)
             }
             Err(error) => Answer::refused(error.to_string()),
         }
@@ -132,7 +141,7 @@ impl Server<'_> {
                 let mut failed = None;
                 let mut said = answer.in_words();
                 if let Some(earlier) = &answer.on_earlier_files
-                    && earlier.became != Became::GoesOn
+                    && matches!(earlier.became, Became::Stopped | Became::LeftToOthers)
                 {
                     self.session_heard_the_end_of(earlier.job);
                 }
@@ -149,7 +158,12 @@ impl Server<'_> {
                     OwnerCheckRun::Ended(finished) => {
                         self.session_heard_the_end_of(finished.job);
                         failed = FailedRun::of_check(finished);
-                        said.push_str(&self.failed_before_words(&scope, &repo, &tree, [finished]));
+                        said.push_str(&self.earlier_verdicts_words(
+                            &scope,
+                            &repo,
+                            &tree,
+                            [finished],
+                        ));
                         said.push_str(&fix_there_words(&tree, finished.fix.is_some()));
                     }
                     _ => {}
@@ -192,7 +206,7 @@ impl Server<'_> {
         }
         let failed = ran.ended.iter().filter_map(FailedRun::of_check);
         let mut said = ran.in_words();
-        said.push_str(&self.failed_before_words(&scope, &repo, &tree, &ran.ended));
+        said.push_str(&self.earlier_verdicts_words(&scope, &repo, &tree, &ran.ended));
         said.push_str(&fix_there_words(&tree, ran.names_a_fix()));
         Answer::ok(tree.before(&said)).with_failed(scope.checkout, failed)
     }
@@ -264,7 +278,7 @@ fn run_ask(arguments: Value, names: &[&str]) -> Result<Asked, String> {
 
 fn unit_checks_words(checks: &str) -> String {
     format!(
-        "Run a named check for the unit. {checks} If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for any unit or in a session with none: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. wf reads the files as the run starts and as you see it pass, so change none meanwhile. Never poll with sleep in Bash."
+        "Run a named check for the unit. {checks} The first failure its output shows is answered at once, while the run goes on with no verdict yet. If still running, call run_check again with the same check to keep waiting. Another call after a verdict starts a new run, unless the check already passed on the files as they stand, for any unit or in a session with none: then nothing starts and the answer names that run. Use the returned job's output path for earlier diagnostics. The answer says whether the gate can reuse the pass. wf reads the files as the run starts and as you see it pass, so change none meanwhile. Never poll with sleep in Bash."
     )
 }
 
@@ -281,10 +295,29 @@ fn owner_checks_words(scope: &OwnerScope) -> String {
         Some(words) => format!(" {words}"),
         None => String::new(),
     };
+    let on_a_copy = match copies_words(scope) {
+        Some(words) => format!(" {words}"),
+        None => String::new(),
+    };
     format!(
-        "Checks: {}.{each_package} Each runs as a job of its own under its time limit, is stopped when this session ends unless another waits for it, and answers passed, failed or no verdict. While another session runs the check on the same files, this one waits for that run in place of a second. If still running, call run_check again with the same check to keep waiting. If the files changed since that run started, the call stops it, or leaves it to the other sessions that wait for it, and runs the check on the files as they stand; with restart false it keeps waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. In place of a name, {ALL_NEEDED} runs every check the change calls for, as needed_checks lists them: one at a time, the quickest first by its earlier passes, leaving out those with a verdict on these files, and stopping at the first that does not pass. Call it again to go on, also after an edit: it reads the files anew, and stops a run that started on others. Never poll with sleep in Bash.",
+        "Checks: {}.{each_package}{on_a_copy} Each runs as a job of its own under its time limit, is stopped when this session ends unless another waits for it, and answers passed, failed or no verdict. While another session runs the check on the same files, this one waits for that run in place of a second. The first failure its output shows is answered at once, while the run goes on with no verdict yet. If still running, call run_check again with the same check to keep waiting. If the files changed since that run started, the call stops it, or leaves it to the other sessions that wait for it, and runs the check on the files as they stand; with restart false it keeps waiting. Another call after a verdict starts a new run, unless the latest pass or fail of the check on the files as they stand, uncommitted ones included and ignored ones left out, by any session or unit, is a pass: then nothing starts and the answer names that run. In place of a name, {ALL_NEEDED} runs every check the change calls for, as needed_checks lists them: one at a time, the quickest first by its earlier passes, leaving out those with a verdict on these files, and stopping at the first that does not pass. Call it again to go on, also after an edit: it reads the files anew, and stops a run that started on others. Never poll with sleep in Bash.",
         listed_runs(&runs)
     )
+}
+
+fn copies_words(scope: &OwnerScope) -> Option<String> {
+    let names: Vec<String> = scope
+        .may_run
+        .iter()
+        .filter(|check| check.runs_on_a_copy())
+        .map(OwnerCheck::name_to_ask_for)
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "{} runs on a copy of the files as they are when you ask, so go on editing while it runs: no edit stops it or changes its verdict, which is about the files you asked for, and the answer names those that changed since. Only restart true stops it to check the files as they stand.",
+            names.join(" or ")
+        )
+    })
 }
 
 fn packages_words(scope: &OwnerScope) -> Option<String> {
@@ -443,7 +476,7 @@ fn with_what_owners_add(mut tool: Value, scope: &OwnerScope) -> Value {
     }
     tool["inputSchema"]["properties"]["restart"] = json!({
         "type": "boolean",
-        "description": "true: stop an in-flight check, or leave it to the other sessions that wait for it, and start over, or run a check again that already passed on these files. false: keep waiting for a run in flight though files changed since it started; its pass then does not count for them. Left out with no unit, a run in flight is waited for if the files are as it started on, and otherwise the check runs on them as they stand. Left out for a unit, it is false"
+        "description": "true: stop an in-flight check, or leave it to the other sessions that wait for it, and start over, or run a check again that already passed on these files. false: keep waiting for a run in flight though files changed since it started; its pass then does not count for them. Left out with no unit, a run in flight is waited for if the files are as it started on or it runs on a copy of them, and otherwise the check runs on them as they stand. Left out for a unit, it is false"
     });
     tool["inputSchema"]["properties"]["go_on"] = json!({
         "type": "boolean",
@@ -459,6 +492,8 @@ fn with_what_owners_add(mut tool: Value, scope: &OwnerScope) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use lane::{CheckTarget, EachPackage, OwnerCheck, Restart, RunCheck, Submitter};
     use serde_json::{Value, json};
 
@@ -591,6 +626,117 @@ mod tests {
             let says = tool["description"].as_str().unwrap();
             assert_eq!(
                 says.contains("also answers after an edit in other packages"),
+                is_said,
+                "{says}"
+            );
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ran = std::process::Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "git {args:?}: {ran:?}");
+    }
+
+    fn fails_where_broken() -> test_services::Scripted {
+        let os = test_services::Scripted::new();
+        os.on_start(|spec| {
+            vec![os::Observed::Ended(os::End {
+                how: os::How::Exited {
+                    code: i32::from(spec.dir.join("broken").exists()),
+                },
+                ended_at: None,
+                memory_peak: None,
+                cpu_ns: None,
+                timed_out: false,
+                asleep: None,
+            })]
+        });
+        os
+    }
+
+    fn hold_its_unit(server: &Server<'_>) {
+        server
+            .store
+            .sql()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO unit (title, state, attempt, holder, lease_until, created_at) VALUES ('a unit', 'claimed', 1, 'lane-1', 9000000000000, 0);
+                 INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (1, 1, 0, 'session', '{}', 0);",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_failed_check_names_the_files_changed_since_its_pass_to_a_unit_and_to_an_owner() {
+        let os = fails_where_broken();
+        for of_a_lane in [true, false] {
+            let made = tempfile::tempdir().unwrap();
+            let [tree, state] = ["tree", "state"].map(|name| made.path().join(name));
+            for dir in [&tree, &state] {
+                std::fs::create_dir(dir).unwrap();
+            }
+            git(&tree, &["init", "-q", "-b", "main"]);
+            git(&tree, &["commit", "-q", "--allow-empty", "-m", "first"]);
+            git(&tree, &["checkout", "-q", "-b", "work"]);
+            let mut session = match of_a_lane {
+                true => lane_session(Submitter::Session, Vec::new()),
+                false => owner_session(false),
+            };
+            match &mut session {
+                Served::Lane(scope) => scope.workspace.clone_from(&tree),
+                Served::Owner(owner) => {
+                    owner.scope.checkout.clone_from(&tree);
+                    owner.repo.root.clone_from(&tree);
+                }
+            }
+            let mut server = serving(session, &state, &os);
+            server.proving.branch = String::from("main");
+            if of_a_lane {
+                hold_its_unit(&server);
+            }
+            let mut runs = || {
+                let answer = server
+                    .answer_of("run_check", json!({"check": "gate"}))
+                    .within_limit();
+                assert!(!answer.refused, "{}", answer.text);
+                answer.text
+            };
+            std::fs::write(tree.join("a.rs"), "one").unwrap();
+            let passed = runs();
+            assert!(passed.contains("the check gate passed."), "{passed}");
+            std::fs::write(tree.join("a.rs"), "two").unwrap();
+            git(&tree, &["add", "-A"]);
+            git(&tree, &["commit", "-q", "-m", "second"]);
+            std::fs::write(tree.join("broken"), "").unwrap();
+            let failed = runs();
+            assert!(
+                failed.contains("the check gate failed: exit 1.")
+                    && failed.contains("\n\nBefore this failure, gate passed at ")
+                    && failed.contains("Changed between that pass and this failure: a.rs, broken."),
+                "{failed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_is_told_to_go_on_editing_only_for_a_check_that_runs_on_a_copy() {
+        let os = every_job_runs();
+        for (check, is_said) in [
+            (OwnerCheck::from(gate()), false),
+            (OwnerCheck::from(gate()).on_a_copy(), true),
+        ] {
+            let state = tempfile::tempdir().unwrap();
+            let server = serving(with_checks(false, vec![check]), state.path(), &os);
+            let tool = (super::TOOL.offer)(&server).unwrap();
+            let says = tool["description"].as_str().unwrap();
+            assert_eq!(
+                says.contains("go on editing while it runs"),
                 is_said,
                 "{says}"
             );

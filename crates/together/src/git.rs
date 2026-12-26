@@ -1,6 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Seek, Write};
+use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,9 @@ use crate::note::Content;
 use crate::on_disk::Seen;
 use crate::path_text::AnyPath;
 
+pub const AUTHOR_AND_SUBJECT: &str = "%an%x1f%ae%x1f%at%x1f%s";
+const BEGINS_A_COMMIT: u8 = 1;
+const BETWEEN_PARTS: char = '\u{1f}';
 const LOG_OF_HEAD: &str = "logs/HEAD";
 const HEAD_LINE: &[u8] = b"# branch.oid ";
 const NO_COMMIT_YET: &[u8] = b"(initial)";
@@ -23,12 +27,11 @@ const FIELDS_BEFORE_AN_UNMERGED_PATH: usize = 10;
 const MOVES_TO_ANOTHER: [&str; 5] = ["checkout", "clone", "reset", "switch", "branch"];
 const REPLAYS: &str = "rebase";
 const FAST_FORWARD: &str = "Fast-forward";
-const COMMITTED_FILES: [&str; 8] = [
+const COMMITTED_FILES: &[&str] = &[
     "diff-tree",
     "-r",
     "-c",
     "--root",
-    "--no-commit-id",
     "--name-status",
     "--no-renames",
     "-z",
@@ -57,6 +60,13 @@ pub struct KnownFile {
 pub struct Listed {
     pub path: PathBuf,
     pub is_new: bool,
+}
+
+#[derive(Default)]
+pub struct CommittedHere {
+    pub commits: Vec<Commit>,
+    pub files: Vec<Listed>,
+    pub written: HashMap<String, String>,
 }
 
 pub struct Status {
@@ -166,7 +176,8 @@ pub fn committed_here(
     tree: &WorkTree,
     since: &Since<'_>,
     head: Option<&str>,
-) -> anyhow::Result<Vec<Listed>> {
+) -> anyhow::Result<CommittedHere> {
+    let mut commits = Vec::new();
     let answer = match log_of_head(tree)? {
         Some(log) => {
             let added = log
@@ -174,13 +185,14 @@ pub fn committed_here(
                 .unwrap_or_default();
             let made = commits_made_in(added);
             if made.is_empty() {
-                return Ok(Vec::new());
+                return Ok(CommittedHere::default());
             }
+            commits = commits_that_stand_in(added);
             files_of(tree, &made)?
         }
         None => match (since.head, head) {
-            (then, now) if then == now => return Ok(Vec::new()),
-            (_, None) => return Ok(Vec::new()),
+            (then, now) if then == now => return Ok(CommittedHere::default()),
+            (_, None) => return Ok(CommittedHere::default()),
             (Some(then), Some(now)) => {
                 let mut asked = COMMITTED_FILES.to_vec();
                 asked.extend([then, now]);
@@ -189,17 +201,45 @@ pub fn committed_here(
             (None, Some(now)) => files_of(tree, &[now.to_owned()])?,
         },
     };
+    Ok(CommittedHere {
+        commits,
+        ..listed_in(&answer)
+    })
+}
+
+fn listed_in(answer: &[u8]) -> CommittedHere {
     let mut parts = answer
         .split(|byte| *byte == 0)
         .filter(|part| !part.is_empty());
-    let mut listed = Vec::new();
-    while let Some((letters, path)) = parts.next().zip(parts.next()) {
-        listed.push(Listed {
-            path: path_from(path),
-            is_new: letters.contains(&b'A'),
-        });
+    let mut committed = CommittedHere::default();
+    while let Some(part) = parts.next() {
+        if let Some(head) = part.strip_prefix(&[BEGINS_A_COMMIT]) {
+            let head = String::from_utf8_lossy(head);
+            if let Some((id, rest)) = head.split_once(BETWEEN_PARTS) {
+                let written = kept_when_rewritten(rest);
+                committed.written.insert(id.to_owned(), written);
+            }
+        } else if let Some(path) = parts.next() {
+            committed.files.push(Listed {
+                path: path_from(path),
+                is_new: part.contains(&b'A'),
+            });
+        }
     }
-    Ok(listed)
+    committed
+}
+
+pub fn files_committed_in(tree: &WorkTree, commits: &[Commit]) -> anyhow::Result<Vec<PathBuf>> {
+    if commits.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
+    let answer = files_of(tree, &ids)?;
+    Ok(listed_in(&answer)
+        .files
+        .into_iter()
+        .map(|listed| listed.path)
+        .collect())
 }
 
 const COMMITS_WITH_FILES: [&str; 8] = [
@@ -332,9 +372,14 @@ fn files_of(tree: &WorkTree, commits: &[String]) -> anyhow::Result<Vec<u8>> {
         .write_all(format!("{}\n", commits.join("\n")).as_bytes())
         .and_then(|()| input.rewind())
         .context("cannot write the commits for git")?;
+    let format = format!("--format=%x01%H%x1f{AUTHOR_AND_SUBJECT}");
     let mut asked = COMMITTED_FILES.to_vec();
-    asked.push("--stdin");
+    asked.extend(["--always", &format, "--stdin"]);
     tree.git(&asked, None, Some(input))
+}
+
+pub fn kept_when_rewritten(author_and_subject: &str) -> String {
+    format!("{:x}", Sha256::digest(author_and_subject))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,6 +434,44 @@ pub fn uncommitted(tree: &WorkTree) -> anyhow::Result<Vec<PathBuf>> {
         .uncommitted
         .into_iter()
         .map(|listed| tree.folder().join(listed.path))
+        .collect())
+}
+
+pub struct Moved {
+    pub to: String,
+    pub at: Timestamp,
+}
+
+fn moves_in(log: &[u8]) -> impl Iterator<Item = (usize, Moved, String)> {
+    let mut from_byte = 0;
+    log.split_inclusive(|byte| *byte == b'\n')
+        .filter_map(move |line| {
+            let begins = from_byte;
+            from_byte += line.len();
+            let line = String::from_utf8_lossy(line);
+            let (moved, why) = line.trim_end().split_once('\t')?;
+            let second = moved.rsplit(' ').nth(1)?.parse().ok()?;
+            let moved = Moved {
+                to: moved.split(' ').nth(1)?.to_owned(),
+                at: Timestamp::from_second(second).ok()?,
+            };
+            Some((begins, moved, why.to_owned()))
+        })
+}
+
+pub fn moves_of_head(tree: &WorkTree) -> anyhow::Result<Vec<Moved>> {
+    let log = log_of_head(tree)?.unwrap_or_default();
+    Ok(moves_in(&log).map(|(_, moved, _)| moved).collect())
+}
+
+pub fn commits_logged_in(
+    tree: &WorkTree,
+    bytes: &Range<usize>,
+) -> anyhow::Result<Vec<(usize, Moved)>> {
+    let log = log_of_head(tree)?.unwrap_or_default();
+    Ok(moves_in(&log)
+        .filter(|(begins, _, why)| bytes.contains(begins) && makes_a_commit(why))
+        .map(|(begins, moved, _)| (begins, moved))
         .collect())
 }
 

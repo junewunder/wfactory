@@ -14,7 +14,7 @@ const NOT_FROM_THE_PANIC: [&str; 3] = [
     "error: test failed, to rerun pass ",
 ];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct CargoTest {
     recognised: bool,
     binaries: usize,
@@ -33,7 +33,7 @@ pub struct CargoTest {
     ran_every_test: Vec<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Binary {
     id: String,
     title: Option<String>,
@@ -48,7 +48,7 @@ struct Binary {
     reads_a_panic: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 enum Section {
     #[default]
     Progress,
@@ -63,11 +63,13 @@ enum Section {
     },
 }
 
+#[derive(Clone)]
 struct Listed {
     on: usize,
     name: String,
 }
 
+#[derive(Clone)]
 struct Failed {
     binary: String,
     found_in: FoundIn,
@@ -76,12 +78,13 @@ struct Failed {
     said: Option<Said>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Said {
     at: Option<Place>,
     message: Excerpt,
 }
 
+#[derive(Clone)]
 struct Panic {
     thread: String,
     during: Option<String>,
@@ -143,6 +146,7 @@ impl FirstPanic {
     }
 }
 
+#[derive(Clone)]
 struct CapturedOutput {
     name: String,
     first_line: usize,
@@ -242,12 +246,14 @@ impl CapturedOutput {
     }
 }
 
+#[derive(Clone)]
 struct FailedOutputs {
     first: CapturedOutput,
     later_or_quoted: Vec<CapturedOutput>,
     list: Option<PossibleClosingList>,
 }
 
+#[derive(Clone)]
 struct PossibleClosingList {
     begins_on: usize,
     names: Vec<Listed>,
@@ -731,6 +737,13 @@ impl Format for CargoTest {
             self.end_section();
         }
         self.progress(number, line);
+    }
+
+    fn is_reading_a_failure(&self) -> bool {
+        matches!(
+            self.section,
+            Section::Output(_) | Section::FailedNames { .. }
+        )
     }
 
     fn found_if_recognised(mut self: Box<Self>) -> Option<Found> {

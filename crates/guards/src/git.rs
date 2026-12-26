@@ -244,3 +244,36 @@ pub fn write_settings(checkout: &Path, settings: &[(&str, &str)]) {
     let mut config = std::fs::File::options().append(true).open(config).unwrap();
     config.write_all(text.as_bytes()).unwrap();
 }
+
+#[cfg(test)]
+pub struct MadeFolder {
+    path: PathBuf,
+    _removed_with_this: Option<tempfile::TempDir>,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+impl MadeFolder {
+    pub fn copy_of(
+        made_once: &test_services::MadeOnce,
+        make: impl FnOnce(MadeFolder),
+    ) -> MadeFolder {
+        let copy = tempfile::tempdir().unwrap();
+        made_once
+            .put_in(copy.path(), |folder| {
+                make(MadeFolder {
+                    path: folder.to_path_buf(),
+                    _removed_with_this: None,
+                });
+            })
+            .unwrap();
+        MadeFolder {
+            path: copy.path().to_path_buf(),
+            _removed_with_this: Some(copy),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}

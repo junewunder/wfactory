@@ -933,7 +933,7 @@ fn lanes_job_tool(scope: &SessionScope) -> Value {
 
 fn job_tool_words(waits: &str) -> String {
     format!(
-        "See how a job this session started is going, list the jobs it started, or stop one of them. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, or that it is still running. Without an id it lists the jobs this session started, runs of checks included, each with its id: those that run or wait first, then the last few that ended. With stop it ends the job of that id, which must be one of them. Never poll a job with sleep in Bash{waits}."
+        "See how a job this session started is going, list the jobs it started, or stop one of them. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, or that it is still running. The first failure the output of a running job shows is answered at once, and the job goes on. Without an id it lists the jobs this session started, runs of checks included, each with its id: those that run or wait first, then the last few that ended. With stop it ends the job of that id, which must be one of them. Never poll a job with sleep in Bash{waits}."
     )
 }
 
@@ -942,7 +942,7 @@ fn owners_job_tool(starts_jobs: bool) -> Value {
         return job_tool(&job_tool_words(""), false);
     }
     let mut tool = job_tool(
-        "See how a job this session started is going, list the jobs it started, or stop one of them. Give its id, or its name if it had no room yet when start_job answered or if it belongs to the checkout, whichever session started it. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, that it is still running, or since when it waits for room and what it lacks. Without an id or name it lists the jobs this session started, runs of checks included, each with its id: those that run or wait first, then the last few that ended. With stop it ends the job of that id, which must be one of them. Never poll a job with sleep in Bash.",
+        "See how a job this session started is going, list the jobs it started, or stop one of them. Give its id, or its name if it had no room yet when start_job answered or if it belongs to the checkout, whichever session started it. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, that it is still running, or since when it waits for room and what it lacks. The first failure the output of a running job shows is answered at once, and the job goes on. Without an id or name it lists the jobs this session started, runs of checks included, each with its id: those that run or wait first, then the last few that ended. With stop it ends the job of that id, which must be one of them. Never poll a job with sleep in Bash.",
         true,
     );
     tool["inputSchema"]["properties"]["name"] = json!({

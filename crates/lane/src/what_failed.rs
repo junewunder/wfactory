@@ -265,6 +265,23 @@ pub(crate) fn shown_then_tail(shown: Option<&str>, output_tail: &str) -> String 
     said
 }
 
+pub(crate) fn words_of_the_failure(read: Option<&ReadForASession>, output_tail: &str) -> String {
+    let failures = read.map_or(&[][..], |read| &read.what_failed.failures);
+    if failures.is_empty() {
+        return output_tail.to_owned();
+    }
+    failures
+        .iter()
+        .flat_map(|failure| {
+            let at = failure.at.iter().map(|place| place.file.as_str());
+            std::iter::once(failure.name.as_str())
+                .chain(at)
+                .chain(failure.message.iter().map(String::as_str))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(crate) fn failures_so_far(output: &Path) -> Result<Option<String>, Error> {
     let failed = read_from(output)?.map(|read| WhatFailed {
         started_and_not_finished: Vec::new(),
@@ -277,7 +294,7 @@ pub(crate) fn failures_in_short(read: Option<&ReadForASession>) -> Option<String
     read.and_then(|read| in_short(&read.what_failed, &[]))
 }
 
-fn in_short(read: &WhatFailed, unsteady: &[UnsteadyTest]) -> Option<String> {
+pub(crate) fn in_short(read: &WhatFailed, unsteady: &[UnsteadyTest]) -> Option<String> {
     let note = unsteady::note(unsteady).unwrap_or_default();
     let mut said = String::new();
     if !read.failures.is_empty() {

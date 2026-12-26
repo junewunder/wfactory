@@ -14,6 +14,7 @@ pub mod lost_tests;
 pub mod machine_install;
 pub mod no_verify;
 pub mod no_way_back;
+pub mod others_work;
 pub mod packs;
 mod patterns;
 pub mod persons_settings;
@@ -41,6 +42,7 @@ pub fn all() -> Vec<Guard> {
         killing::guard(),
         heavy::guard::<heavy::NoneListed>(),
         shared_stash::guard(),
+        others_work::guard(),
         forced_push::guard(),
         pushed_commits::guard(),
         waiting::guard(),
@@ -73,14 +75,15 @@ mod tests {
     fn every_guard_here_says_the_same_of_a_command_and_of_a_script_that_holds_it() {
         let mut differs = Vec::new();
         for guard in super::all() {
-            let says = |command: &str| guard.matches_example(&Example::runs(command)).ok();
-            let (stopped, let_through) = (&guard.examples.stopped, &guard.examples.let_through);
-            for example in stopped.iter().chain(let_through) {
+            let stopped = guard.examples.stopped.iter().map(|call| (call, true));
+            let let_through = guard.examples.let_through.iter().map(|call| (call, false));
+            for (example, is_stopped) in stopped.chain(let_through) {
                 let Example::Runs(command) = example else {
                     continue;
                 };
                 let in_a_script = format!("cat > a.sh <<'END'\n{command}\nEND\nbash a.sh");
-                if says(&in_a_script) != says(command) {
+                let says = guard.matches_example(&Example::runs(&in_a_script));
+                if says.ok() != Some(is_stopped) {
                     differs.push(format!("{}: {command}", guard.name));
                 }
             }

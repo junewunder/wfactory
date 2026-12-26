@@ -4,6 +4,7 @@ use jobs::{JobId, load_job};
 
 use super::{OwnerCheckRun, RanOn};
 use crate::Error;
+use crate::files_copy::FilesCopy;
 use crate::needed_checks::{called_for_in_words, files_that_differ};
 use crate::owner::OwnerScope;
 use crate::tools::CheckRunner;
@@ -40,6 +41,7 @@ pub enum Became {
     Stopped,
     LeftToOthers,
     GoesOn,
+    GoesOnOnItsCopy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,8 +55,26 @@ pub struct RunOnEarlierFiles {
 
 impl RunOnEarlierFiles {
     pub fn in_words(&self) -> String {
+        match &self.failures {
+            Some(failures) => format!(
+                "{} It already shows a failure, which may still hold for the files as they stand. Its output is in {}.\n{failures}",
+                self.became_in_words(),
+                self.output.display()
+            ),
+            None => self.became_in_words(),
+        }
+    }
+
+    fn after_its_failure_was_told(&self) -> String {
+        format!(
+            "{} The failure it shows may still hold for the files as they stand.",
+            self.became_in_words()
+        )
+    }
+
+    fn became_in_words(&self) -> String {
         let (job, changed) = (self.job, self.changed.in_words());
-        let became = match self.became {
+        match self.became {
             Became::Stopped => format!(
                 "Job {job}, the run of this check that was still going, was stopped and the check asked for on the files as they stand, since these changed after it started: {changed}."
             ),
@@ -64,13 +84,9 @@ impl RunOnEarlierFiles {
             Became::GoesOn => format!(
                 "Job {job} runs on earlier files, and its verdict will not cover these, which changed after it started: {changed}. Call run_check with restart false to keep waiting for it all the same; without restart, the call runs the check on the files as they stand instead."
             ),
-        };
-        match &self.failures {
-            Some(failures) => format!(
-                "{became} It already shows a failure, which may still hold for the files as they stand. Its output is in {}.\n{failures}",
-                self.output.display()
+            Became::GoesOnOnItsCopy => format!(
+                "Job {job} runs on a copy of the files as they were when the check was asked for, and its verdict will be about those. These changed since: {changed}. Call run_check again to hear it, or with restart true to stop it and run the check on the files as they stand."
             ),
-            None => became,
         }
     }
 }
@@ -85,7 +101,15 @@ impl OwnerCheckAnswer {
     pub fn in_words(&self) -> String {
         let run = self.run.in_words();
         match &self.on_earlier_files {
-            Some(earlier) => format!("{}\n\n{}", run.trim_end(), earlier.in_words()),
+            Some(earlier) => {
+                let its_failure_was_told =
+                    self.run.failed_so_far().is_some() && self.run.job() == Some(earlier.job);
+                let earlier = match its_failure_was_told {
+                    true => earlier.after_its_failure_was_told(),
+                    false => earlier.in_words(),
+                };
+                format!("{}\n\n{earlier}", run.trim_end())
+            }
             None => run,
         }
     }
@@ -128,11 +152,16 @@ impl OwnerScope {
         let Some(changed) = self.changed_between(started_on.as_deref(), now.as_deref()) else {
             return Ok(None);
         };
-        let output = load_job(runner.store.sql()?, job)?.spec.output;
+        let found = load_job(runner.store.sql()?, job)?;
+        let became = match FilesCopy::of_the_check_run_as(&found) {
+            Some(_) => Became::GoesOnOnItsCopy,
+            None => Became::GoesOn,
+        };
+        let output = found.spec.output;
         Ok(Some(RunOnEarlierFiles {
             job,
             changed,
-            became: Became::GoesOn,
+            became,
             failures: failures_so_far(&output)?,
             output,
         }))

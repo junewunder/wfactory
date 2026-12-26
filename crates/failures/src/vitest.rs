@@ -8,7 +8,7 @@ use crate::{Counted, Failure, Found, Place, Shown};
 const RULE: char = '⎯';
 const RESULT_MARKS: [&str; 5] = [" ✓ ", " ❯ ", " × ", " ↓ ", " □ "];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Vitest {
     at: At,
     failures: Vec<Shown>,
@@ -17,7 +17,7 @@ pub struct Vitest {
     counted: Option<Counted>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 enum At {
     #[default]
     Progress,
@@ -29,12 +29,14 @@ enum At {
     Failure(Block),
 }
 
+#[derive(Clone)]
 struct Title {
     name: String,
     file: Option<String>,
     package: Option<String>,
 }
 
+#[derive(Clone)]
 struct Block {
     titles: Vec<Title>,
     first_line: usize,
@@ -228,6 +230,10 @@ impl Run for Vitest {
             At::Failure(block) => block.goes_on(number, line),
         }
         false
+    }
+
+    fn is_reading_a_failure(&self) -> bool {
+        matches!(self.at, At::Failure(_))
     }
 
     fn found(mut self) -> Option<Found> {

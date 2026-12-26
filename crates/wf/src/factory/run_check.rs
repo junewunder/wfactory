@@ -110,14 +110,17 @@ impl Factory {
             return Ok(ended_by_signal(signal));
         }
         let mut answered = Answered::of(&args.check, &run);
-        if let OwnerCheckRun::Ended(finished) = &run
-            && let Some(before) = scope.failed_before(runner.store, &self.repo(checkout), finished)
-        {
-            answered.in_words = format!(
-                "{}\n\n{}",
-                answered.in_words.trim_end(),
-                before.in_words(None)
-            );
+        if let OwnerCheckRun::Ended(finished) = &run {
+            let repo = self.repo(checkout);
+            let since = scope.since_its_pass(runner.store, &repo, finished);
+            let before = scope.failed_before(runner.store, &repo, finished);
+            let words = [
+                since.map(|since| since.in_words()),
+                before.map(|before| before.in_words(None)),
+            ];
+            for more in words.into_iter().flatten() {
+                answered.in_words = format!("{}\n\n{more}", answered.in_words.trim_end());
+            }
         }
         out.show(&answered)?;
         Ok(ExitCode::from(answered.exit_code))
@@ -275,9 +278,9 @@ impl Answered {
                     "the check {check} gave no verdict and did not run: no room within {PATIENCE:#}: {no_room}"
                 ),
             ),
-            OwnerCheckRun::Running { .. } | OwnerCheckRun::NotReady { .. } => {
-                (NO_VERDICT_EXIT, run.in_words())
-            }
+            OwnerCheckRun::Running { .. }
+            | OwnerCheckRun::NotReady { .. }
+            | OwnerCheckRun::NotCopied { .. } => (NO_VERDICT_EXIT, run.in_words()),
         };
         Answered {
             check: check.to_owned(),

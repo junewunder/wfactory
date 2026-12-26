@@ -47,6 +47,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("lander", |f| f.lander(lane::serial)),
     ("session_tools", |f| f.session_tools(false)),
     ("tools", |f| f.tool(tool("fold_map", "Fold a map."))),
+    ("script_folders", |f| f.script_tools("no-such-folder")),
     ("explains_failures", |f| {
         f.explains_failures(|_, _| Ok(None))
     }),
@@ -585,6 +586,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "for_each_package": false,
             "only_when_ready": null,
             "pass_holds_by_its_packages_files": false,
+            "on_a_copy": false,
             "target": null,
             "new_tests_target": null,
             "fix": null,
@@ -740,6 +742,18 @@ fn a_check_whose_pass_holds_by_its_packages_files_says_so() {
     let human = human_of(&factory);
     assert!(
         human.contains("a session's pass holds by the package's files\n"),
+        "{human}"
+    );
+}
+
+#[test]
+fn a_check_that_runs_on_a_copy_says_so() {
+    let factory =
+        Factory::new("f").owner_check(lane::OwnerCheck::from(check("folded")).on_a_copy());
+    assert_eq!(json_of(&factory)["checks"][0]["on_a_copy"], true);
+    let human = human_of(&factory);
+    assert!(
+        human.contains("run-folded; on a copy of the files\n"),
         "{human}"
     );
 }

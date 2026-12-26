@@ -9,6 +9,7 @@ use crate::Error;
 use crate::check_wait::Leaves;
 use crate::command::{HowItRan, Run};
 use crate::dev_server::dev_server_of_tag;
+use crate::early_failure::AnswersAt;
 use crate::owner::{OwnerJobTag, OwnerScope};
 use crate::owner_check::OwnerChecks;
 use crate::session_build::SessionBuildTag;
@@ -290,7 +291,7 @@ impl Stopping<'_> {
         let now = runner.clock.now();
         let found = runner.jobs().observe(id, now)?;
         if found.state.is_final() {
-            let ended = follow_job(runner, run, id, budget, unanswered)?;
+            let ended = follow_job(runner, run, id, (budget, AnswersAt::TheEnd), unanswered)?;
             return Ok(JobStop::HadEnded(ended));
         }
         runner.jobs().refuse_one_under_another_runner(&found)?;
@@ -301,7 +302,7 @@ impl Stopping<'_> {
             });
         }
         let after = runner.jobs().stop(id, SESSION_ACTOR, self.note, now)?;
-        let stands = follow_job(runner, run, id, budget, unanswered)?;
+        let stands = follow_job(runner, run, id, (budget, AnswersAt::TheEnd), unanswered)?;
         unanswered.forget(id);
         Ok(match !after.asked && after.job.state.is_final() {
             true => JobStop::HadEnded(stands),

@@ -1,3 +1,4 @@
+mod for_a_check;
 mod trial;
 
 use std::collections::BTreeMap;
@@ -12,6 +13,7 @@ use tracker::UnitId;
 
 use crate::asked_review::{ReviewReader, settle_reviews_left};
 use crate::command::{Ran, Run};
+use crate::early_failure::AnswersAt;
 use crate::files_here::{files_here, git_tree_of};
 use crate::git::{AUTHOR, Git};
 use crate::owner::{OwnerScope, fresh_server_id};
@@ -25,6 +27,7 @@ use crate::work::{NameGuard, SessionCopyTag, hold, name_free, name_lock};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
+pub use for_a_check::CHECK_COPIES_DIR;
 pub use trial::{TRIALS_DIR, TrialTree};
 
 pub const OWNER_COPIES_DIR: &str = "owner-copies";
@@ -522,7 +525,7 @@ impl CopiedFor {
         (run, budget): (&Run, Budget),
         unanswered: &mut Unanswered,
     ) -> Result<CopyRun, Error> {
-        let now = follow_job(runner, run, job, budget, unanswered)?;
+        let now = follow_job(runner, run, job, (budget, AnswersAt::TheEnd), unanswered)?;
         let files = copies
             .0
             .get(&job)

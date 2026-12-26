@@ -1,6 +1,6 @@
 use crate::{Failure, Format, Found, Place, Shown};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Eslint {
     file: Option<String>,
     failures: Vec<Shown>,
@@ -82,6 +82,10 @@ impl Format for Eslint {
         } else if !line.starts_with(char::is_whitespace) {
             self.file = Some(line.trim_end().to_owned());
         }
+    }
+
+    fn is_reading_a_failure(&self) -> bool {
+        false
     }
 
     fn found_if_recognised(self: Box<Self>) -> Option<Found> {

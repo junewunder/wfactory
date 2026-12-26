@@ -11,6 +11,7 @@ use serde_json::json;
 use store::Store;
 
 use crate::command::Run;
+use crate::early_failure::AnswersAt;
 use crate::files_copy::{CopiedFor, CopyOf, FilesCopies, FilesCopy, FilesToCopy, HeldCopy};
 use crate::git::Git;
 use crate::owner::OwnerScope;
@@ -994,7 +995,7 @@ impl OwnerScope {
         loop {
             let look = budget.left(runner.clock).min(settings.submit_grace);
             let look = Budget::start(runner.clock, look);
-            let now = follow_job(runner, &run, id, look, unanswered)?;
+            let now = follow_job(runner, &run, id, (look, AnswersAt::TheEnd), unanswered)?;
             let JobNow::Running {
                 ran,
                 time_limit,

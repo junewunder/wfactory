@@ -28,6 +28,7 @@ pub const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
 pub const WRAPPED_TOOL_ENV: &str = "TOOL_FACTORY_WRAPPED_TOOL";
 pub const CHECKS_RUN_AGAIN_ENV: &str = "TOOL_FACTORY_CHECKS_RUN_AGAIN";
 pub const BUILDS_ITSELF_ENV: &str = "TOOL_FACTORY_BUILDS_ITSELF";
+pub const SCRIPT_TOOLS_ENV: &str = "TOOL_FACTORY_SCRIPT_TOOLS";
 pub const WAITS_FOR_GO: &str = "waits_for_go";
 pub const MORE_GROUND_RULES_ENV: &str = "TOOL_FACTORY_MORE_GROUND_RULES";
 pub const TELLS_HOLDINGS_ENV: &str = "TOOL_FACTORY_TELLS_HOLDINGS";
@@ -133,6 +134,10 @@ fn main() -> ExitCode {
     };
     let factory = match std::env::var_os(TELLS_HOLDINGS_ENV) {
         Some(_) => factory.tells_a_session_what_it_still_holds(),
+        None => factory,
+    };
+    let factory = match std::env::var_os(SCRIPT_TOOLS_ENV) {
+        Some(folder) => factory.script_tools(folder),
         None => factory,
     };
     let factory = needs_installing::register(factory);

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::SignedDuration;
 use os::RunError;
@@ -170,13 +170,13 @@ impl OwnerScope {
     pub(crate) fn not_ready(
         &self,
         runner: &CheckRunner<'_>,
-        check: &str,
+        (check, dir): (&str, &Path),
         readiness: &Readiness,
     ) -> Option<NotReady> {
         let began = os::call_began();
         let ran = os::run_in_a_group(
             &self.env_of_a_job(runner),
-            &self.checkout,
+            dir,
             &readiness.command,
             readiness.limit.unsigned_abs(),
         );

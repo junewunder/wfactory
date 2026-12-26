@@ -1,20 +1,30 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use test_services::MadeOnce;
 use wf::report::shell::everything_ran_from;
 
 use super::*;
-use crate::git::write_settings;
+use crate::git::{MadeFolder, write_settings};
 
 struct Clone {
-    folder: tempfile::TempDir,
+    folder: MadeFolder,
 }
 
 impl Clone {
+    fn copy_of(made_once: &MadeOnce, make: impl FnOnce(&Clone)) -> Clone {
+        Clone {
+            folder: MadeFolder::copy_of(made_once, |folder| make(&Clone { folder })),
+        }
+    }
+
     fn on_a_pushed_branch() -> Clone {
-        let clone = Clone {
-            folder: tempfile::tempdir().unwrap(),
-        };
+        static MADE: MadeOnce = MadeOnce::new();
+        Clone::copy_of(&MADE, Clone::pushes_a_branch)
+    }
+
+    fn pushes_a_branch(&self) {
+        let clone = self;
         clone.git_in(".", &["init", "-q", "--bare", "-b", "main", "remote"]);
         clone.git_in(".", &["init", "-q", "-b", "main", "mine"]);
         write_settings(
@@ -37,17 +47,18 @@ impl Clone {
         clone.commit("Moved on");
         clone.git(&["push", "-q"]);
         clone.git(&["checkout", "-q", "topic"]);
-        clone
     }
 
     fn on_a_new_branch() -> Clone {
-        let clone = Clone::on_a_pushed_branch();
-        let from = "origin/main~1";
-        clone.git(&["checkout", "-q", "--no-track", "-b", "new", from]);
-        clone.commit("One");
-        clone.commit("Two");
-        clone.commit("Three");
-        clone
+        static MADE: MadeOnce = MadeOnce::new();
+        Clone::copy_of(&MADE, |clone| {
+            clone.pushes_a_branch();
+            let from = "origin/main~1";
+            clone.git(&["checkout", "-q", "--no-track", "-b", "new", from]);
+            clone.commit("One");
+            clone.commit("Two");
+            clone.commit("Three");
+        })
     }
 
     fn at(&self, name: &str) -> PathBuf {

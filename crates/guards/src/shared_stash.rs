@@ -151,6 +151,10 @@ enum Unnamed {
     Clears,
 }
 
+pub(crate) fn puts_away(ran: &Ran) -> bool {
+    unnamed(ran) == Some(Unnamed::Puts)
+}
+
 fn unnamed(ran: &Ran) -> Option<Unnamed> {
     if ran.program != "git" {
         return None;

@@ -32,14 +32,21 @@ impl Fixture {
         self.git(&[&["worktree", "add", "-q"], at, &[&path, "HEAD"]].concat());
     }
 
-    fn with_a_remote(branch: &str) -> Fixture {
-        let fixture = Fixture::new();
+    fn with_a_remote() -> Fixture {
+        static MADE: MadeOnce = MadeOnce::new();
+        Fixture::copy_of(&MADE, |fixture| {
+            fixture.commits_first();
+            fixture.pushes_x_to_a_remote();
+        })
+    }
+
+    fn pushes_x_to_a_remote(&self) {
+        let fixture = self;
         let far = fixture.top("far").display().to_string();
         fixture.git(&["init", "-q", "--bare", &far]);
         fixture.git(&["remote", "add", "origin", &far]);
-        fixture.commits_on(branch, "main", &["one"]);
-        fixture.git(&["push", "-q", "origin", "main", branch]);
-        fixture
+        fixture.commits_on("x", "main", &["one"]);
+        fixture.git(&["push", "-q", "origin", "main", "x"]);
     }
 
     fn only_copy(&self) -> kept::Copy {
@@ -189,21 +196,21 @@ fn a_loop_of_a_script_the_call_runs_names_the_branches_it_deletes() {
 
 #[test]
 fn a_branch_whose_commits_another_ref_holds_is_deleted_with_nothing_said() {
-    let fixture = Fixture::with_a_remote("pushed");
+    let fixture = Fixture::with_a_remote();
     fixture.commits_on("tagged", "main", &["two"]);
     fixture.git(&["tag", "-a", "-m", "v1", "v1", "tagged"]);
     fixture.commits_on("unmerged", "main", &["three"]);
     fixture.git(&["branch", "same"]);
     for command in [
-        "git branch -D pushed",
-        "git push origin --delete pushed",
+        "git branch -D x",
+        "git push origin --delete x",
         "git branch -D tagged same",
         "git branch -d unmerged",
         "git branch --merged | xargs git branch -d",
         "git branch --sort -committerdate",
         "git branch -D never-made",
         "git tag -d v1",
-        "git push --dry-run origin :pushed",
+        "git push --dry-run origin :x",
     ] {
         assert_eq!(fixture.asks(command), None, "{command}");
     }
@@ -217,13 +224,13 @@ fn a_branch_deleted_here_and_on_its_remote_is_kept_once() {
         "git push origin :x; git branch -D x",
         "git branch -D x; git branch -dr origin/x",
     ] {
-        let fixture = Fixture::with_a_remote("x");
+        let fixture = Fixture::with_a_remote();
         let tip = fixture.tip("x");
         let told = fixture.told(command);
         assert!(told.contains("kept 1 commit of x "), "{command}: {told}");
         assert_eq!(fixture.branches_again(), [branch("x", &tip)], "{command}");
     }
-    let fixture = Fixture::with_a_remote("x");
+    let fixture = Fixture::with_a_remote();
     fixture.git(&["branch", "-q", "-D", "x"]);
     fixture.told("git push origin --delete x");
     assert_eq!(fixture.only_copy().before.branches[0].name, "x");
@@ -231,7 +238,7 @@ fn a_branch_deleted_here_and_on_its_remote_is_kept_once() {
 
 #[test]
 fn a_remote_branch_never_fetched_is_told_not_to_be_known() {
-    let fixture = Fixture::with_a_remote("x");
+    let fixture = Fixture::with_a_remote();
     let told = fixture.told("git push origin --delete unseen");
     assert!(told.contains("no commit of unseen was fetched"), "{told}");
     assert_eq!(fixture.copies("a"), []);
@@ -274,7 +281,7 @@ fn a_dirty_detached_work_tree_comes_back_with_its_commits_and_files() {
 #[test]
 fn a_work_tree_is_found_however_the_call_names_it() {
     let removes = |command: &str| {
-        let fixture = Fixture::new();
+        let fixture = Fixture::beside_another();
         fixture.tree("w", &["-b", "topic"]);
         fixture.write_in("w", "loose", b"loose");
         let command = command.replace("ROOT", &fixture.top("").display().to_string());
@@ -338,7 +345,7 @@ fn a_work_tree_the_text_does_not_name_has_its_commits_kept_and_its_files_told_of
 
 #[test]
 fn a_remote_branch_the_text_does_not_name_is_told_of() {
-    let fixture = Fixture::with_a_remote("x");
+    let fixture = Fixture::with_a_remote();
     let told = fixture.told("cat gone | xargs -I{} git push origin --delete {}");
     assert!(told.contains("does not say which remote"), "{told}");
 }
@@ -489,7 +496,7 @@ fn a_commit_on_a_branch_the_call_does_not_delete_is_passed_over_in_silence() {
         "git commit -am wip && git worktree remove ../w",
         "git commit -am wip && git branch -D old && for i in 1 2; do echo $i; done",
     ] {
-        let fixture = Fixture::with_a_remote("pushed");
+        let fixture = Fixture::with_a_remote();
         fixture.git(&["branch", "old"]);
         fixture.tree("w", &["--detach"]);
         fixture.write("unstaged", RAW);
@@ -555,7 +562,7 @@ fn a_deleted_commit_of_files_the_call_writes_itself_is_told_to_be_in_no_copy() {
 }
 
 fn with_a_submodule_in_a_work_tree() -> Fixture {
-    let fixture = Fixture::new();
+    let fixture = Fixture::beside_another();
     let from = fixture.top("b").display().to_string();
     let may_clone = ["-c", "protocol.file.allow=always", "submodule", "-q"];
     fixture.git(&[&may_clone[..], &["add", &from, "sub"]].concat());

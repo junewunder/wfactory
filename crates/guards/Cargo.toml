@@ -26,6 +26,7 @@ serde_json.workspace = true
 store.workspace = true
 tempfile.workspace = true
 together.workspace = true
+tracker.workspace = true
 tracing.workspace = true
 wf.workspace = true
 

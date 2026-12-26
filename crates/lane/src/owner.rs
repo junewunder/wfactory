@@ -15,6 +15,7 @@ use crate::check_wait::{Leaves, Placed, hold_starts};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::deciding_files::DecidingFiles;
+use crate::early_failure::AnswersAt;
 use crate::files_copy::FilesCopy;
 use crate::left_to_ci::LeftToCi;
 use crate::needed_checks::OwnerCheck;
@@ -90,7 +91,7 @@ impl OwnerJobTag {
         SignedDuration::from_millis(self.limit_ms)
     }
 
-    fn is_of_tree(&self, mark: &str, job: &Job) -> bool {
+    pub(crate) fn is_of_tree(&self, mark: &str, job: &Job) -> bool {
         match &self.tree {
             Some(tree) => tree == mark,
             None => tree_mark(&job.spec.dir) == mark,
@@ -562,7 +563,7 @@ impl OwnerScope {
         let tag = OwnerJobTag {
             server: self.server.clone(),
             holder: self.holder.clone(),
-            tree: is_of_a_tree.then(|| tree_mark(dir)),
+            tree: is_of_a_tree.then(|| tree_mark(&self.checkout)),
             fixes: None,
             of_checkout_as,
             offered,
@@ -773,7 +774,10 @@ impl OwnerScope {
             runner,
             &run,
             id,
-            Budget::start(runner.clock, wait),
+            (
+                Budget::start(runner.clock, wait),
+                AnswersAt::TheFirstFailure,
+            ),
             unanswered,
         )?;
         tracing::info!(

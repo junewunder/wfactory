@@ -16,6 +16,8 @@ use crate::check_answer::NOT_COUNTED_STARTED_ON;
 use crate::check_by_eye::NeededByEye;
 use crate::check_wait::Leaves;
 use crate::each_package::PackagesUnread;
+use crate::early_failure::output_so_far;
+use crate::files_copy::FilesCopy;
 use crate::finished_check::FinishedCheck;
 use crate::needed_checks::{FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles};
 use crate::owner::OwnerScope;
@@ -237,6 +239,18 @@ impl AllNeededRun {
                 run.output_in_words()
             ));
         }
+        if let Some(NeededWait::For(
+            run @ OwnerCheckRun::Running {
+                check, output_tail, ..
+            },
+        )) = &self.waits
+            && let Some(failed) = run.failed_so_far()
+        {
+            told.push(format!(
+                "\nFrom the output of {check}: {}",
+                output_so_far(Some(failed), output_tail)
+            ));
+        }
         told.join("\n")
     }
 }
@@ -339,8 +353,9 @@ impl OwnerScope {
             match ran.run {
                 OwnerCheckRun::Ended(finished) => ended.push(finished),
                 OwnerCheckRun::AlreadyPassed { .. } => {}
-                waits_for_the_remedy @ OwnerCheckRun::NotReady { .. } => {
-                    not_ready.push(waits_for_the_remedy);
+                did_not_run
+                @ (OwnerCheckRun::NotReady { .. } | OwnerCheckRun::NotCopied { .. }) => {
+                    not_ready.push(did_not_run);
                 }
                 waits @ (OwnerCheckRun::Running { .. } | OwnerCheckRun::WaitingForRoom { .. }) => {
                     left.retain(|check| *check != next);
@@ -420,7 +435,8 @@ impl OwnerScope {
             };
             let live = OwnerScope::live(&job);
             let given_up = job.state == State::Stopping && !to_hear;
-            if run.started_on == FilesOfRun::AsTheyStand && !given_up {
+            let on_a_copy = FilesCopy::of_the_check_run_as(&job).is_some();
+            if (on_a_copy || run.started_on == FilesOfRun::AsTheyStand) && !given_up {
                 if !job.state.is_final() {
                     going = Some(run.check);
                 }

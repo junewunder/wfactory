@@ -53,6 +53,7 @@ mod supervisor;
 mod surroundings;
 mod systemd;
 mod timer;
+mod with_input;
 mod working_folders;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -154,6 +155,7 @@ pub use crate::systemd::{
     Systemd, start_args,
 };
 pub use crate::timer::{TimedCommand, timed_service_text, timer_unit, timer_unit_text};
+pub use crate::with_input::{EndWithInput, EndedWithInput, KeptOutput, RunsWithInput, WithInput};
 pub use crate::working_folders::working_folders;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

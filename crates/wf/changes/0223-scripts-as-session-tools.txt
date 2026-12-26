@@ -1,0 +1,2 @@
+What changed: Factory::script_tools(folder) serves each script in that folder of the checkout that has a TOML declaration beside it as a tool. ToolFn has a new form, made with ToolFn::with_data, whose function can hold data. So ToolFn is no longer Copy, and needs_a_unit and is_for_lanes take it by reference.
+What to do: Nothing for a factory that passes a function. Where you copied a ToolFn, clone it, and give a match on one an arm for WithData.

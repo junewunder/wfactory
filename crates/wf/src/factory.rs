@@ -101,6 +101,7 @@ pub struct Factory {
     lander: Chosen<Lander>,
     session_tools: Chosen<bool>,
     tools: Vec<SessionTool>,
+    script_folders: Vec<std::path::PathBuf>,
     explains_failures: Vec<ExplainsFailures>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
@@ -194,6 +195,7 @@ impl Factory {
             lander: Chosen::by_wf(lane::serial),
             session_tools: Chosen::by_wf(true),
             tools: Vec::new(),
+            script_folders: Vec::new(),
             explains_failures: Vec::new(),
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
@@ -757,6 +759,29 @@ impl Factory {
 
     pub fn tool(mut self, tool: SessionTool) -> Factory {
         self.tools.push(tool);
+        self
+    }
+
+    #[doc = "Serves each script in a folder of the checkout that has a TOML file of the same name beside it, as a tool of that name. `find_word.toml` declares `find_word.sh`:
+
+```toml
+description = \"Find the files that hold a word\"
+time = \"10s\"
+size = \"8K\"
+
+[input.word]
+type = \"string\"
+description = \"The word to look for\"
+
+[input.depth]
+type = \"integer\"
+description = \"How many folders deep to look\"
+optional = true
+```
+
+A type is string, integer, number or boolean, and `size`, the most the answer may hold, may be left out. The script runs at the top of the checkout. It gets the inputs as one JSON object on stdin and each as a variable, here `$INPUT_WORD` and `$INPUT_DEPTH`; one left out is unset. Its stdout is the answer, and a non-zero exit refuses the call with the end of its stderr. A declaration that cannot be used is named as the server starts, and the other tools are served."]
+    pub fn script_tools(mut self, folder: impl Into<std::path::PathBuf>) -> Factory {
+        self.script_folders.push(folder.into());
         self
     }
 

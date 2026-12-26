@@ -1,12 +1,13 @@
 use std::process::{Command, Stdio};
 
 use jobs::JobId;
+use test_services::MadeOnce;
 use wf::report::shell::read_command;
 
 use super::*;
 
 const LOOKS_AGAIN: &str = "sleep 5";
-const LOOKS_AGAIN_TEN_TIMES: &str = "looks=$((looks + 1)); [ $looks -lt 10 ] || exit 9; sleep 0.05";
+const LOOKS_AGAIN_TWICE: &str = "looks=$((looks + 1)); [ $looks -lt 3 ] || exit 9; sleep 0.05";
 const NEVER_ENDED: i32 = 9;
 
 fn advice_on(command: &str) -> Option<Advice> {
@@ -181,7 +182,7 @@ fn the_shell_agrees_on_which_loops_end() {
             (Some(told), Some(reason)) => assert!(reason.contains(told), "{typed}: {reason}"),
             (_, reason) => panic!("{typed}: {reason:?}"),
         }
-        let bounded = command.replace("BODY", LOOKS_AGAIN_TEN_TIMES);
+        let bounded = command.replace("BODY", LOOKS_AGAIN_TWICE);
         assert_eq!(ends_by_itself(&bounded), refused_as != never, "{bounded}");
     }
 }
@@ -194,11 +195,19 @@ struct State {
 impl State {
     fn new() -> State {
         let dir = tempfile::tempdir().unwrap();
-        for folder in ["mine/.wf/jobs", "other/jobs"] {
-            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
-        }
-        let database = dir.path().join("mine/.wf").join(wf::DATABASE_FILE);
-        let store = store::Store::open(&database, uuid::Uuid::now_v7()).unwrap();
+        static MADE: MadeOnce = MadeOnce::new();
+        let opens_in = |folder: &Path| {
+            let database = folder.join("mine/.wf").join(wf::DATABASE_FILE);
+            store::Store::open(&database, uuid::Uuid::now_v7()).unwrap()
+        };
+        MADE.put_in(dir.path(), |folder| {
+            for made in ["mine/.wf/jobs", "other/jobs"] {
+                std::fs::create_dir_all(folder.join(made)).unwrap();
+            }
+            opens_in(folder);
+        })
+        .unwrap();
+        let store = opens_in(dir.path());
         State {
             service_prefix: jobs::name_prefix(&store.id().to_string()),
             dir,

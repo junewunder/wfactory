@@ -157,6 +157,11 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = match std::env::var("HOOK_LEAVES").as_deref() {
+        Ok("stashed") => recaps::tells_a_session_what_it_leaves::<StashesAlone>(factory),
+        Ok(_) => recaps::tells_a_session_what_it_leaves::<recaps::EveryKind>(factory),
+        Err(_) => factory,
+    };
     let factory = match std::env::var("HOOK_GUIDES").as_deref() {
         Ok("one-for-units") => guides::register_for::<OneForUnits>(factory),
         Ok("stops-edits") => guides::register_for::<WithInstructions<StopsEdits>>(factory),
@@ -290,6 +295,12 @@ fn main() -> ExitCode {
     } else {
         factory.main(wf::revision!())
     }
+}
+
+struct StashesAlone;
+
+impl recaps::ToldOf for StashesAlone {
+    const KINDS: &'static [recaps::Kind] = &[recaps::Kind::Stashed];
 }
 
 struct Deploys;

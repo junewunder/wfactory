@@ -25,7 +25,9 @@ use crate::command::Run;
 use crate::each_package::{
     OnePackage, PackageFiles, package_asked_for, package_files_in, packages_in,
 };
-use crate::files_here::{a_commit_can_hold, files_as_they_stand, git_tree_of};
+use crate::early_failure::{AnswersAt, output_so_far};
+use crate::files_copy::FilesCopy;
+use crate::files_here::{a_commit_can_hold, files_as_they_stand, files_here, git_tree_of};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::how_it_goes::HowItGoes;
 use crate::needed_checks::{FilesOfRun, OnTheseFiles, OwnerCheck};
@@ -377,9 +379,11 @@ pub enum OwnerCheckRun {
         ran: SignedDuration,
         time_limit: SignedDuration,
         output: PathBuf,
+        failed_so_far: Option<String>,
         output_tail: String,
         goes: Box<HowItGoes>,
         shared: Option<Box<SharedRun>>,
+        on_a_copy: bool,
     },
     WaitingForRoom {
         check: String,
@@ -390,6 +394,11 @@ pub enum OwnerCheckRun {
         check: String,
         target: Option<String>,
         not_ready: NotReady,
+    },
+    NotCopied {
+        check: String,
+        target: Option<String>,
+        why: String,
     },
 }
 
@@ -452,16 +461,27 @@ impl OwnerCheckRun {
                 ran,
                 time_limit,
                 output,
+                failed_so_far,
                 output_tail,
                 goes,
                 shared,
+                on_a_copy,
             } => format!(
-                "the check {} is still running: {}. Call run_check with {} to keep waiting for this run, or, once files have changed, to run the check on them in its place; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} Its output so far ends:\n{output_tail}",
+                "the check {} is still running: {}. Call run_check with {} to keep waiting for this run{}; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} {}",
                 check_and_target(check, target.as_deref()),
                 how_long_it_goes_on(*since, *ran, *time_limit, shared.as_deref()),
                 the_same(target.as_deref()),
+                match on_a_copy {
+                    true => {
+                        ", which runs on a copy of the files, so that no edit here changes its verdict"
+                    }
+                    false => {
+                        ", or, once files have changed, to run the check on them in its place"
+                    }
+                },
                 output.display(),
-                goes.in_words()
+                goes.in_words(),
+                output_so_far(failed_so_far.as_deref(), output_tail)
             ),
             OwnerCheckRun::WaitingForRoom {
                 check,
@@ -481,6 +501,10 @@ impl OwnerCheckRun {
                 check_and_target(check, target.as_deref()),
                 not_ready.in_words()
             ),
+            OwnerCheckRun::NotCopied { check, target, why } => format!(
+                "the check {} gave no verdict and did not run: {why}.",
+                check_and_target(check, target.as_deref())
+            ),
         }
     }
 
@@ -490,7 +514,14 @@ impl OwnerCheckRun {
             OwnerCheckRun::Ended(finished) => finished.judged.name(),
             OwnerCheckRun::Running { .. } => "running",
             OwnerCheckRun::WaitingForRoom { .. } => "waiting_for_room",
-            OwnerCheckRun::NotReady { .. } => "no_verdict",
+            OwnerCheckRun::NotReady { .. } | OwnerCheckRun::NotCopied { .. } => "no_verdict",
+        }
+    }
+
+    pub fn failed_so_far(&self) -> Option<&str> {
+        match self {
+            OwnerCheckRun::Running { failed_so_far, .. } => failed_so_far.as_deref(),
+            _ => None,
         }
     }
 
@@ -499,7 +530,9 @@ impl OwnerCheckRun {
             OwnerCheckRun::AlreadyPassed { earlier, .. } => Some(earlier.job),
             OwnerCheckRun::Ended(finished) => Some(finished.job),
             OwnerCheckRun::Running { job, .. } => Some(*job),
-            OwnerCheckRun::WaitingForRoom { .. } | OwnerCheckRun::NotReady { .. } => None,
+            OwnerCheckRun::WaitingForRoom { .. }
+            | OwnerCheckRun::NotReady { .. }
+            | OwnerCheckRun::NotCopied { .. } => None,
         }
     }
 }
@@ -520,6 +553,7 @@ struct Asked<'a> {
     pass_holds_for: Option<&'a OnePackage>,
     fix: Option<&'a CheckFix>,
     readiness: Option<&'a Readiness>,
+    copied_as: Option<&'a str>,
     offered: usize,
     budget: Budget,
     started: &'a dyn Fn(RunToHear<'_>),
@@ -567,6 +601,15 @@ impl OwnerScope {
             name: name.to_owned(),
             names: self.check_names().join(", "),
         })
+    }
+
+    pub(crate) fn run_asked_for(
+        &self,
+        name: &str,
+        target: Option<&str>,
+    ) -> Result<RunCheck, Error> {
+        let (_, check) = self.check_asked_for(name)?;
+        Ok(ToRun::of(&check, target, &self.checkout)?.check)
     }
 
     pub fn run_check(
@@ -639,6 +682,11 @@ impl OwnerScope {
             pass_holds_for: check.pass_holds_for(),
             fix: check.fix(),
             readiness: check.readiness(),
+            copied_as: self
+                .may_run
+                .get(index)
+                .filter(|_| check.runs_on_a_copy())
+                .map(|declared| declared.run.name.as_str()),
             offered: self.offer_of_check(index),
             budget: Budget::start(runner.clock, ask.wait),
             started,
@@ -711,7 +759,9 @@ impl OwnerScope {
             }
         } else if let Some(job) = so_far.to_hear() {
             let outdated = match restart {
-                Restart::WhenFilesChanged if so_far.earlier.live == Some(job) => {
+                Restart::WhenFilesChanged
+                    if so_far.earlier.live == Some(job) && !runs_on_a_copy(runner.store, job)? =>
+                {
                     self.on_earlier_files(runner, job)?
                 }
                 _ => None,
@@ -766,7 +816,14 @@ impl OwnerScope {
     ) -> Result<OwnerCheckRun, Error> {
         let check = &asked.to_run.check;
         let run = Run::from(check);
-        let started_on = self.tree_of(&self.checkout);
+        let to_copy = match asked.copied_as {
+            Some(name) => Some((name, files_here(&self.checkout, &self.server)?)),
+            None => None,
+        };
+        let started_on = match &to_copy {
+            Some((_, here)) => Some(here.files.clone()),
+            None => self.tree_of(&self.checkout),
+        };
         let package_files = match (&started_on, asked.pass_holds_for) {
             (Some(files), Some(of)) => package_files_in(files, &self.checkout, check, of)?,
             _ => None,
@@ -794,8 +851,36 @@ impl OwnerScope {
                 });
             }
         }
+        let to_join = started_on.as_deref().filter(|_| !restart);
+        let given_up = to_join.map(|files| checks.given_up_on(check, files));
+        let mut copy = None;
+        if let Some((name, here)) = &to_copy {
+            if let Some((files, given_up)) = to_join.zip(given_up.as_ref()) {
+                let held = hold_starts(runner.state_dir)?;
+                let joined = self.join_a_run(runner, check, files, (given_up, false))?;
+                drop(held);
+                if let Some(job) = joined {
+                    self.begins_to_hear(asked, &job, checks);
+                    return self.follow_check(runner, asked, job.id, checks, unanswered);
+                }
+            }
+            match self.copy_for_a_check(runner, name, here)? {
+                Ok(held) => copy = Some(held),
+                Err(why) => {
+                    return Ok(OwnerCheckRun::NotCopied {
+                        check: check.name.clone(),
+                        target: asked.to_run.target(),
+                        why,
+                    });
+                }
+            }
+        }
+        let is_a_copy = copy.is_some();
+        let dir = copy
+            .as_ref()
+            .map_or_else(|| self.checkout.clone(), |held| held.copy.tree());
         if let Some(readiness) = asked.readiness
-            && let Some(not_ready) = self.not_ready(runner, &check.name, readiness)
+            && let Some(not_ready) = self.not_ready(runner, (&check.name, &dir), readiness)
         {
             return Ok(OwnerCheckRun::NotReady {
                 check: check.name.clone(),
@@ -803,13 +888,11 @@ impl OwnerScope {
                 not_ready,
             });
         }
-        let to_join = started_on.as_deref().filter(|_| !restart);
-        let given_up = to_join.map(|files| checks.given_up_on(check, files));
         let mut joined = None;
         let mut tries = 0;
         let begun = self.begin_once(
             runner,
-            &self.checkout,
+            &dir,
             (asked.offered, nth),
             (&check.name, &run),
             (asked.budget, |runner: &mut CheckRunner<'_>| {
@@ -818,7 +901,8 @@ impl OwnerScope {
                 let Some((files, given_up)) = to_join.zip(given_up.as_ref()) else {
                     return Ok(held);
                 };
-                let Some(job) = self.join_a_run(runner, check, files, (given_up, tries > 1))?
+                let Some(job) =
+                    self.join_a_run(runner, check, files, (given_up, tries > 1 && !is_a_copy))?
                 else {
                     return Ok(held);
                 };
@@ -833,11 +917,12 @@ impl OwnerScope {
         match begun? {
             Ok((job, starts_held)) => {
                 let started_on = started_on.filter(|files| {
-                    tries == 1 || self.tree_of(&self.checkout).as_ref() == Some(files)
+                    is_a_copy || tries == 1 || self.tree_of(&self.checkout).as_ref() == Some(files)
                 });
                 let package_files = package_files.filter(|_| started_on.is_some());
                 let files = (started_on.as_deref(), package_files.as_deref());
                 self.keep_start(runner, check, job.id, files)?;
+                drop(copy);
                 let now = runner.clock.now();
                 self.wait_for_run(runner.store, job.id, now)?;
                 drop(starts_held);
@@ -876,6 +961,7 @@ impl OwnerScope {
         self.wait_for_run(runner.store, id, now)?;
         let followed = load_job(runner.store.sql()?, id)?;
         let shared = self.shared_run(&followed).map(Box::new);
+        let on_a_copy = FilesCopy::of_the_check_run_as(&followed).is_some();
         let run = Run {
             time_limit: followed
                 .tag
@@ -884,43 +970,51 @@ impl OwnerScope {
                 .map_or(check.time_limit, |tag| tag.time_limit()),
             ..Run::from(check)
         };
-        let (ran, judged, what_failed, output_tail) =
-            match follow_job(runner, &run, id, asked.budget, unanswered)? {
-                JobNow::Ended {
-                    ran,
-                    judged,
-                    what_failed,
-                    output_tail,
-                    ..
-                } => (ran, judged, what_failed, output_tail),
-                JobNow::Running {
-                    name,
+        let (ran, judged, what_failed, output_tail) = match follow_job(
+            runner,
+            &run,
+            id,
+            (asked.budget, AnswersAt::TheFirstFailure),
+            unanswered,
+        )? {
+            JobNow::Ended {
+                ran,
+                judged,
+                what_failed,
+                output_tail,
+                ..
+            } => (ran, judged, what_failed, output_tail),
+            JobNow::Running {
+                name,
+                job,
+                since,
+                ran,
+                time_limit,
+                output,
+                failed_so_far,
+                output_tail,
+                goes,
+                ..
+            } => {
+                checks
+                    .unreported
+                    .insert((id, self.offered_here(asked.offered, check)));
+                return Ok(OwnerCheckRun::Running {
+                    check: name,
+                    target: asked.to_run.target(),
                     job,
                     since,
                     ran,
                     time_limit,
                     output,
+                    failed_so_far,
                     output_tail,
                     goes,
-                    ..
-                } => {
-                    checks
-                        .unreported
-                        .insert((id, self.offered_here(asked.offered, check)));
-                    return Ok(OwnerCheckRun::Running {
-                        check: name,
-                        target: asked.to_run.target(),
-                        job,
-                        since,
-                        ran,
-                        time_limit,
-                        output,
-                        output_tail,
-                        goes,
-                        shared,
-                    });
-                }
-            };
+                    shared,
+                    on_a_copy,
+                });
+            }
+        };
         let job = load_job(runner.store.sql()?, id)?;
         let (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
         let kept = self.keep_end(runner, check, &job, &judged)?;
@@ -940,7 +1034,10 @@ impl OwnerScope {
             job: id,
             what_failed,
             unsteady: unsteady_among(runner.store, check, &judged, &ran.output, None),
-            reuse: (judged == Judged::Pass).then(|| kept.reuse_on(files_now.as_deref())),
+            reuse: (judged == Judged::Pass).then(|| match on_a_copy {
+                true => kept.reuse_after_a_copy(files_now.as_deref()),
+                false => kept.reuse_on(files_now.as_deref()),
+            }),
             changed_since: self.changed_between(kept.started_on.as_deref(), files_now.as_deref()),
             fix: asked
                 .fix
@@ -987,11 +1084,20 @@ impl OwnerScope {
         judged: &Judged,
     ) -> Result<RanOn, Error> {
         let sql = runner.store.sql()?;
-        let ended_on = self.tree_of(&job.spec.dir);
+        let copy = FilesCopy::of_the_check_run_as(job);
+        let ended_on = match &copy {
+            Some(copy) => {
+                self.read_or_warn(&job.spec.dir, copy.files_a_check_left(job.id, &self.server))
+            }
+            None => self.tree_of(&job.spec.dir),
+        };
         let kept = sql.execute(
             "UPDATE owner_check_run SET verdict = ?1, ended_on = ?2 WHERE job = ?3 AND verdict IS NULL",
             params![judged.name(), ended_on, job.id.0],
         )?;
+        if let Some(copy) = &copy {
+            copy.forget_what_a_check_left(job.id)?;
+        }
         let ran_on = RanOn::kept(runner.store, job.id)?;
         if kept > 0 {
             tracing::info!(
@@ -1009,8 +1115,13 @@ impl OwnerScope {
     }
 
     pub(crate) fn tree_of(&self, checkout: &Path) -> Option<String> {
-        match files_as_they_stand(checkout, &self.server) {
-            Ok(tree) => Some(tree),
+        let read = files_as_they_stand(checkout, &self.server).map(Some);
+        self.read_or_warn(checkout, read)
+    }
+
+    fn read_or_warn(&self, checkout: &Path, read: Result<Option<String>, Error>) -> Option<String> {
+        match read {
+            Ok(tree) => tree,
             Err(error) => {
                 tracing::warn!(
                     name: "check.checkout_tree_unread",
@@ -1023,6 +1134,11 @@ impl OwnerScope {
             }
         }
     }
+}
+
+fn runs_on_a_copy(store: &Store, job: JobId) -> Result<bool, Error> {
+    let job = load_job(store.sql()?, job)?;
+    Ok(FilesCopy::of_the_check_run_as(&job).is_some())
 }
 
 pub(crate) fn files_of(store: &Store, job: JobId, tree: &str) -> Result<FilesOfRun, Error> {
@@ -1068,6 +1184,16 @@ impl RanOn {
             (Some(started_on), Some(now)) if started_on == now => self.reuse(),
             (Some(_), Some(_)) => Reuse::FilesChanged,
             _ => Reuse::FilesUnknown,
+        }
+    }
+
+    fn reuse_after_a_copy(&self, files_now: Option<&str>) -> Reuse {
+        match self.reuse() {
+            Reuse::FilesChanged => Reuse::ChangedByItsRun,
+            Reuse::WhileFilesStay if self.started_on.as_deref() != files_now => {
+                Reuse::ForTheFilesAskedAbout
+            }
+            other => other,
         }
     }
 
