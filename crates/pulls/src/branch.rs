@@ -5,7 +5,7 @@ use anyhow::{Context, bail};
 use serde::Deserialize;
 use wf::{Checkout, SignedDuration, Timestamp};
 
-use crate::reading::{List, MOST_PAGES, OfRepository, Page, asked};
+use crate::reading::{About, Commit, List, MOST_PAGES, Nodes, OfRepository, Page, asked};
 
 const MOVES_READ: &str = "--max-count=20";
 const BY_A_PUSH: &str = " update by push";
@@ -20,6 +20,15 @@ const OF_BRANCH: &str = "query=query PullRequestsOfBranch($owner:String!,$name:S
 
 const OF_NUMBER: &str = "query=query BaseOfPullRequest($owner:String!,$name:String!,$number:Int!){\
     repository(owner:$owner,name:$name){pullRequest(number:$number){number baseRefName headRepository{nameWithOwner}}}}";
+
+const EVER_OF_BRANCH: &str = "query=query PullRequestsEverOfBranch($owner:String!,$name:String!,$headOwner:String!,$headName:String!,$branch:String!){\
+    head:repository(owner:$headOwner,name:$headName){nameWithOwner} \
+    repository(owner:$owner,name:$name){pullRequests(headRefName:$branch,first:20,orderBy:{field:CREATED_AT,direction:DESC}){nodes{\
+    number url state baseRefName headRefOid headRepository{nameWithOwner} mergeCommit{oid} commits(first:100){nodes{commit{oid}}}}}}}";
+
+const EVER_OF_NUMBER: &str = "query=query PullRequestCheckedOut($owner:String!,$name:String!,$number:Int!){\
+    repository(owner:$owner,name:$name){pullRequest(number:$number){\
+    number url state baseRefName headRefOid headRepository{nameWithOwner} mergeCommit{oid} commits(first:100){nodes{commit{oid}}}}}}";
 
 #[derive(PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +66,96 @@ struct OpenOnes {
 struct Answer {
     head: Named,
     repository: Listed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stands {
+    Open,
+    Merged,
+    Closed,
+}
+
+#[derive(Deserialize)]
+struct OfCommit {
+    commit: Commit,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfBranch {
+    pub number: u64,
+    pub url: String,
+    state: String,
+    pub base_ref_name: String,
+    pub head_ref_oid: String,
+    head_repository: Option<Named>,
+    merge_commit: Option<Commit>,
+    commits: Nodes<OfCommit>,
+}
+
+impl OfBranch {
+    pub fn stands(&self) -> Stands {
+        match self.state.as_str() {
+            "OPEN" => Stands::Open,
+            "MERGED" => Stands::Merged,
+            _ => Stands::Closed,
+        }
+    }
+
+    pub fn merged_as(&self) -> Option<&str> {
+        self.merge_commit.as_ref().map(|commit| commit.oid.as_str())
+    }
+
+    pub fn commits(&self) -> impl Iterator<Item = &str> {
+        let listed = self.commits.nodes.iter().flatten();
+        listed.map(|listed| listed.commit.oid.as_str())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedEver {
+    pull_requests: Nodes<OfBranch>,
+}
+
+#[derive(Deserialize)]
+struct EverAnswer {
+    head: Named,
+    repository: ListedEver,
+}
+
+pub fn contains(root: &Path, tip: &str, commit: &str) -> anyhow::Result<bool> {
+    let ran = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["merge-base", "--is-ancestor", commit, tip])
+        .output()
+        .context("cannot run git")?;
+    Ok(ran.status.success())
+}
+
+pub fn pull_requests_ever_of(
+    checkout: &Checkout<'_>,
+    branch: &str,
+) -> anyhow::Result<Vec<OfBranch>> {
+    let (gh, root) = (checkout.gh, checkout.root);
+    if let Some(number) = checked_out_by_number(root, branch)? {
+        let number = format!("number={number}");
+        let answer: About<OfBranch> = asked(gh, root, EVER_OF_NUMBER, &["-F", &number], &[])?;
+        return Ok(vec![answer.repository.pull_request]);
+    }
+    let url = pushed_to(root, branch)?;
+    let Some((owner, name)) = url.as_deref().and_then(repository_at) else {
+        return Ok(Vec::new());
+    };
+    let (owner, name) = (format!("headOwner={owner}"), format!("headName={name}"));
+    let of_branch = format!("branch={branch}");
+    let variables = ["-f", &owner, "-f", &name, "-f", &of_branch];
+    let EverAnswer { head, repository } = asked(gh, root, EVER_OF_BRANCH, &variables, &[])?;
+    let found = repository.pull_requests.nodes.into_iter().flatten();
+    Ok(found
+        .filter(|one| one.head_repository.as_ref() == Some(&head))
+        .collect())
 }
 
 pub fn git(root: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
@@ -236,7 +335,7 @@ fn numbers_of(found: &[Found]) -> String {
     numbers.join(", ")
 }
 
-fn branch_here(root: &Path) -> anyhow::Result<Option<String>> {
+pub fn branch_here(root: &Path) -> anyhow::Result<Option<String>> {
     git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
 }
 

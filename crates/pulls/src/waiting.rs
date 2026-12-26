@@ -11,7 +11,7 @@ use wf::{Checkout, SignedDuration, Timestamp};
 use crate::branch::pull_request_meant;
 use crate::waiting::looked::{LOOK_AGAIN, Looked, Looks, Tried};
 
-pub use crate::waiting::things::{Thing, What};
+pub use crate::waiting::things::{Thing, What, things};
 
 const SOMEONE_ELSE_LOOKS: SignedDuration = SignedDuration::from_secs(1);
 const TRY_AGAIN_SOON: SignedDuration = SignedDuration::from_secs(5);

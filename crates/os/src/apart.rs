@@ -19,6 +19,7 @@ pub struct Apart {
     pub command: Vec<String>,
     pub dir: PathBuf,
     pub env: BTreeMap<String, String>,
+    pub passed_by_name: Vec<String>,
     pub time_limit: Duration,
 }
 
@@ -35,6 +36,10 @@ impl Apart {
         args.push(dir);
         for (key, value) in &self.env {
             args.extend(["-E".into(), format!("{key}={value}").into()]);
+        }
+        let held = self.passed_by_name.iter();
+        for name in held.filter(|name| std::env::var_os(name).is_some()) {
+            args.extend(["-E".into(), name.into()]);
         }
         let properties = KEEPS_NO_OUTPUT.into_iter().chain([
             OOM_SCORE_ADJUST,
@@ -60,5 +65,34 @@ impl Apart {
                 why: refusal("systemd-run", &ran),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use super::Apart;
+    use crate::JobName;
+
+    #[test]
+    fn a_variable_passed_by_name_shows_no_value_in_the_list_of_processes() {
+        let apart = Apart {
+            name: JobName::new("look").unwrap(),
+            command: vec![String::from("true")],
+            dir: PathBuf::from("/"),
+            env: BTreeMap::from([(String::from("SHOWN"), String::from("1"))]),
+            passed_by_name: ["PATH", "SET_BY_NOBODY"].map(String::from).to_vec(),
+            time_limit: Duration::from_secs(1),
+        };
+        let args = apart.args();
+        let passed: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-E")
+            .filter_map(|pair| pair[1].to_str())
+            .collect();
+        assert_eq!(passed, ["SHOWN=1", "PATH"]);
     }
 }

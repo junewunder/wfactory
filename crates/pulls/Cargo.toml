@@ -14,6 +14,7 @@ issue-reading.workspace = true
 jiff.workspace = true
 lane.workspace = true
 machines.workspace = true
+os.workspace = true
 pulldown-cmark.workspace = true
 regex.workspace = true
 serde.workspace = true
@@ -24,7 +25,6 @@ tempfile.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
-os.workspace = true
 same-features.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 test-github.workspace = true

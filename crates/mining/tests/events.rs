@@ -328,6 +328,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "pull_request.not_handed_over",
     "pull_request.not_written_again",
     "pull_request.repair_notes_unread",
+    "pull_request_news.look_failed",
     "readiness.refused",
     "recap.chats_unread",
     "recap.commit_unread",

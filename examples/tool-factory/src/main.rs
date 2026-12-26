@@ -28,6 +28,7 @@ pub const HOLDS_TAKES_ENV: &str = "TOOL_FACTORY_HOLDS_TAKES";
 pub const WORKER_ENV: &str = "TOOL_FACTORY_WORKER";
 pub const PROVES_NEW_TESTS_ENV: &str = "TOOL_FACTORY_PROVES_NEW_TESTS";
 pub const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
+const PULL_REQUEST_NEWS_ENV: &str = "TOOL_FACTORY_PULL_REQUEST_NEWS";
 pub const MERGES_ENV: &str = "TOOL_FACTORY_MERGES";
 pub const WRAPPED_TOOL_ENV: &str = "TOOL_FACTORY_WRAPPED_TOOL";
 pub const CHECKS_RUN_AGAIN_ENV: &str = "TOOL_FACTORY_CHECKS_RUN_AGAIN";
@@ -162,6 +163,10 @@ fn main() -> ExitCode {
         ),
         (Some(_), None) => pulls::register(factory),
         (None, _) => factory,
+    };
+    let factory = match std::env::var_os(PULL_REQUEST_NEWS_ENV) {
+        Some(_) => pulls::tells_of_its_pull_request(factory),
+        None => factory,
     };
     let factory = judged_plans::register(factory);
     if std::env::var_os("TOOL_NO_DESCRIPTION").is_some() {
