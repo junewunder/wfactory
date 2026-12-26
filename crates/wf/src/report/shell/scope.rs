@@ -122,6 +122,7 @@ pub struct Scope {
     outside: Vec<Outside>,
     scripts_around: usize,
     tells_its_folder: bool,
+    substituted_before: Vec<String>,
     stands_in: Option<PathBuf>,
     is_run_by_sudo: bool,
     pub(super) doubtful: BTreeSet<String>,
@@ -253,11 +254,26 @@ impl Scope {
     }
 
     pub fn follow(&mut self, simple: &Simple) {
+        let mut is_set = false;
         for set in self.read(simple).sets {
             if set.lasts {
                 hold(&mut self.held, &set);
+                is_set = true;
             }
         }
+        if is_set {
+            self.substituted_before = self.substitutes(simple);
+        }
+    }
+
+    pub(super) fn substitutes(&self, simple: &Simple) -> Vec<String> {
+        let mut all = self.substituted_before.clone();
+        for script in simple.substitutions_it_runs() {
+            if !all.contains(script) {
+                all.push(script.clone());
+            }
+        }
+        all
     }
 
     pub(super) fn that_tells_its_folder() -> Scope {
@@ -297,6 +313,7 @@ impl Scope {
         let mut inside = Scope {
             held: read.held,
             scripts_around: self.scripts_around + 1,
+            substituted_before: self.substitutes(simple),
             is_run_by_sudo: read.is_run_by_sudo,
             ..self.inside()
         };
@@ -326,10 +343,7 @@ impl Scope {
     }
 
     fn input_of(&self, simple: &Simple) -> Input {
-        if let Some(text) = &simple.heredoc {
-            return Input::Text(text.clone());
-        }
-        if let Some(word) = &simple.here_string {
+        if let Some(word) = simple.heredoc.as_ref().or(simple.here_string.as_ref()) {
             let given = word.given(&self.held, Unquoted::Whole);
             return Input::Text(given.into_iter().map(|word| word.text).collect());
         }

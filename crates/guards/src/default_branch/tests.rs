@@ -6,6 +6,7 @@ use wf::report::shell::{everything_ran_from, files_written};
 
 use super::judged::{Rules, judged};
 use super::*;
+use crate::git::write_settings;
 
 struct Releases;
 
@@ -32,14 +33,15 @@ impl Clone {
         };
         clone.git_in(".", &["init", "-q", "--bare", "-b", branch, "remote"]);
         clone.git_in(".", &["init", "-q", "-b", branch, "mine"]);
-        for (key, value) in [
-            ("user.name", "Ada"),
-            ("user.email", "a@example.com"),
-            ("commit.gpgSign", "false"),
-            ("core.editor", "true"),
-        ] {
-            clone.git(&["config", key, value]);
-        }
+        write_settings(
+            &clone.folder.path().join("mine"),
+            &[
+                ("user.name", "Ada"),
+                ("user.email", "a@example.com"),
+                ("commit.gpgSign", "false"),
+                ("core.editor", "true"),
+            ],
+        );
         clone.writes("a.rs", "1\n");
         clone.git(&["add", "."]);
         clone.git(&["commit", "-q", "-m", "Start"]);

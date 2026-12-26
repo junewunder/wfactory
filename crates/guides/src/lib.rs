@@ -11,9 +11,13 @@ mod guide;
 mod limits;
 mod names;
 mod nested;
+mod notes;
 mod passages;
+mod personal;
+mod private;
 mod quotes;
 mod ranking;
+mod tried;
 mod used;
 
 use wf::Factory;

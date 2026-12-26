@@ -46,6 +46,28 @@ fn record(path: &Path, invocation: &str, work: impl FnOnce()) {
 }
 
 #[test]
+fn what_is_to_be_hidden_is_not_written_where_an_event_quotes_a_call() {
+    let log = Log::new();
+    let (layer, guard) = logdb::open(&log.path, String::from("one"), |_| {}).unwrap();
+    let layer = layer.hiding(logdb::Hides {
+        in_a_call: |text| text.replace("marzipan", "[hidden]"),
+        in_a_reason: |text| text.replace("marzipan", "[hidden in a reason]"),
+    });
+    test_log::captured_by(layer, || {
+        tracing::debug!(args = "push HEAD:marzipan", dir = "/marzipan", "git.run");
+        tracing::warn!(error = "no marzipan", why = %"marzipan failed", dir = "/marzipan", "x");
+    });
+    drop(guard);
+    assert_eq!(
+        log.strings("SELECT fields FROM event ORDER BY name"),
+        [
+            r#"{"args":"push HEAD:[hidden]","dir":"/[hidden]"}"#,
+            r#"{"error":"no [hidden in a reason]","why":"[hidden in a reason] failed","dir":"/marzipan"}"#,
+        ]
+    );
+}
+
+#[test]
 fn every_row_carries_the_invocation() {
     let log = Log::new();
     log.record("first", || {

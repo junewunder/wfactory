@@ -5,17 +5,21 @@ use wf::report::shell::everything_ran_from;
 use wf::report::shell::git::GitWords;
 
 use super::ran::{
-    self, Below, FILLED_IN_BY_THE_SHELL, Ran, any_file_in, in_a_tree_of_ours, placed,
+    self, Below, FILLED_IN_BY_THE_SHELL, InATree, Ran, any_file_in, in_a_tree_of_ours, placed, real,
 };
-use super::{By, Called, Distance, Kind, Told};
-use crate::checkout;
+use super::{By, Called, Distance, Heard, Judged, Kind, that_may_apply, those_called_for};
 use crate::guide::Guide;
+use crate::personal::ForSession;
 
 pub const KIND: Kind = Kind {
     key: "commands",
     fault,
     may_call: |event| !called_for(event).is_empty(),
     called_for: |event| Ok(called_for(event)),
+    reaches_a_lane: true,
+    is_called_for_by_edits: false,
+    is_called_for_by_commands_of_a_lane: true,
+    judge,
 };
 
 const GIT: &str = "git";
@@ -39,79 +43,121 @@ fn fault(written: &str) -> Option<String> {
     })
 }
 
+fn judge(guide: &Guide, heard: &Heard) -> Judged {
+    let commands = guide.called_for_by(KIND.key);
+    let Heard::Command { text, started, .. } = heard else {
+        return Judged::HasNoSuchCue;
+    };
+    if commands.is_empty() {
+        return Judged::HasNoSuchCue;
+    }
+    let called_with = started.iter().find_map(|started| {
+        let mut places = started.places.iter();
+        places.find_map(|place| started.calls_with(guide, place))
+    });
+    match called_with {
+        Some(by) => by_a_command(by),
+        None => Judged::DoesNot(format!(
+            "{text:?} runs none of its commands in {}: {}",
+            match guide.folder() {
+                top if top == Path::new("") => String::from("this checkout"),
+                folder => folder.display().to_string(),
+            },
+            commands.join(", ")
+        )),
+    }
+}
+
+fn by_a_command(by: By) -> Judged {
+    Judged::Calls {
+        by,
+        distance: Distance::default(),
+    }
+}
+
 fn called_for(event: &Event) -> Vec<Called> {
-    ran::by_this_call(event)
+    let own = ForSession::at(event.step);
+    started_by(event)
         .iter()
-        .flat_map(called_for_by)
+        .flat_map(|started| called_for_by(started, &own))
         .collect()
 }
 
-fn called_for_by(ran: &Ran) -> Vec<Called> {
-    let started = Started::by(ran);
-    let folder = in_a_tree_of_ours(started.folder.clone());
-    let files = started
-        .files
+pub fn started_by(event: &Event) -> Vec<Started> {
+    ran::by_this_call(event)
         .iter()
-        .filter_map(|(file, _)| in_a_tree_of_ours(file.clone()));
-    let mut called: Vec<Called> = Vec::new();
-    let places = folder
-        .into_iter()
-        .map(|Below { tree, place }| (tree, any_file_in(&place)))
-        .chain(files.map(|Below { tree, place }| (tree, place)));
-    for (tree, place) in places {
-        for guide in checkout::above(tree.folder(), [place.as_path()]) {
-            let stands_in = tree.folder().join(guide.folder());
-            let calls = |written: &&String| started.is_what_is_meant_by(written, &stands_in);
-            let Some(command) = guide.called_for_by(KIND.key).iter().find(calls).cloned() else {
-                continue;
-            };
-            called.push(Called {
-                guide,
-                by: By::Command(command),
-                distance: Distance::default(),
-                told: Told::ClosestFirst,
-            });
-        }
+        .map(|ran| Started::by(ran, &in_a_tree_of_ours))
+        .collect()
+}
+
+fn called_for_by(started: &Started, own: &ForSession) -> Vec<Called> {
+    let mut called = Vec::new();
+    for place in &started.places {
+        let guides = that_may_apply(own, &place.top, [place.place.as_path()]);
+        called.extend(those_called_for(guides, |guide| {
+            started
+                .calls_with(guide, place)
+                .map_or(Judged::HasNoSuchCue, by_a_command)
+        }));
     }
     called
 }
 
-struct Started<'r> {
-    program: &'r str,
-    args: &'r [String],
+pub struct Started {
+    program: String,
+    args: Vec<String>,
     folder: PathBuf,
-    files: Vec<(PathBuf, &'r [String])>,
+    files: Vec<(PathBuf, Vec<String>)>,
+    places: Vec<Below>,
 }
 
-impl<'r> Started<'r> {
-    fn by(Ran { it, folder }: &'r Ran) -> Started<'r> {
+impl Started {
+    pub fn by(Ran { it, folder }: &Ran, in_a_tree: InATree<'_>) -> Started {
         let ran = &it.ran;
-        let mut started = Started {
-            program: &ran.program,
-            args: &ran.args,
-            folder: folder.clone(),
-            files: Vec::new(),
-        };
+        let mut args = ran.args.as_slice();
+        let mut started_in = folder.clone();
         if ran.program == GIT {
             let before = GitWords::of(&ran.args).before;
-            started.args = &ran.args[before.len()..];
+            args = &ran.args[before.len()..];
             let mut words = before.iter();
             while let Some(word) = words.next() {
                 if word == "-C"
-                    && let Some(there) = words.next().and_then(|to| placed(to, &started.folder))
+                    && let Some(there) = words.next().and_then(|to| placed(to, &started_in))
                 {
-                    started.folder = there;
+                    started_in = there;
                 }
             }
         }
         let typed = it.program_as_typed.as_str();
         let itself = typed.contains('/').then_some((typed, ran.args.as_slice()));
-        started.files = itself
+        let files: Vec<(PathBuf, Vec<String>)> = itself
             .into_iter()
             .chain(ran.file_given_to_a_shell_and_its_args())
-            .filter_map(|(file, args)| Some((real(placed(file, folder)?), args)))
+            .filter_map(|(file, args)| Some((real(placed(file, folder)?), args.to_vec())))
             .collect();
-        started
+        let of_the_folder = in_a_tree(started_in.clone()).map(|below| Below {
+            place: any_file_in(&below.place),
+            ..below
+        });
+        let of_the_files = files.iter().filter_map(|(file, _)| in_a_tree(file.clone()));
+        Started {
+            program: ran.program.clone(),
+            args: args.to_vec(),
+            folder: real(started_in),
+            places: of_the_folder.into_iter().chain(of_the_files).collect(),
+            files,
+        }
+    }
+
+    fn calls_with(&self, guide: &Guide, place: &Below) -> Option<By> {
+        if !place.place.starts_with(guide.folder()) {
+            return None;
+        }
+        let stands_in = place.top.join(guide.folder());
+        let mut commands = guide.called_for_by(KIND.key).iter();
+        commands
+            .find(|written| self.is_what_is_meant_by(written, &stands_in))
+            .map(|written| By::Command(written.clone()))
     }
 
     fn is_what_is_meant_by(&self, written: &str, guides_stand_in: &Path) -> bool {
@@ -127,13 +173,9 @@ impl<'r> Started<'r> {
                 .any(|(file, args)| Some(file) == meant.as_ref() && begin_with(args, first));
         }
         *program == self.program
-            && begin_with(self.args, first)
-            && real(self.folder.clone()).starts_with(guides_stand_in)
+            && begin_with(&self.args, first)
+            && self.folder.starts_with(guides_stand_in)
     }
-}
-
-fn real(path: PathBuf) -> PathBuf {
-    path.canonicalize().unwrap_or(path)
 }
 
 fn begin_with(args: &[String], first: &[&str]) -> bool {

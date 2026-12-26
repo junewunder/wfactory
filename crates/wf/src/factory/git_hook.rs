@@ -147,7 +147,8 @@ impl Factory {
         global: &Global,
         state_dir: &Path,
     ) -> Answer {
-        let event = event_of(in_git, who);
+        let event = Arc::new(event_of(in_git, who));
+        crate::guard::hides_what_is_listed_where_it_acts(&event);
         let told_in_the_log = Global {
             quiet: true,
             ..global.clone()

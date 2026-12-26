@@ -6,6 +6,7 @@ mod copilot;
 mod cursor;
 mod gemini;
 pub(crate) mod hearing;
+pub(crate) mod hidden_by_a_pipe;
 mod in_claude_codes_words;
 pub(crate) mod issue_news;
 pub(crate) mod kept;
@@ -271,6 +272,18 @@ impl App {
         match code {
             None | Some(0) => CallEnd::Succeeded,
             Some(_) => CallEnd::Failed,
+        }
+    }
+
+    pub(crate) fn printed(self, ended: &Ended) -> Option<String> {
+        let Ended::Answered(answer) = ended else {
+            return None;
+        };
+        match self {
+            App::ClaudeCode | App::Cursor => claude_code::printed(answer),
+            App::Codex => codex::printed(answer),
+            App::Copilot => copilot::printed(answer),
+            App::Gemini => gemini::printed(answer),
         }
     }
 

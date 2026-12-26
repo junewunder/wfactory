@@ -32,6 +32,9 @@ pub struct RanIn {
     pub filled_in_later: Vec<String>,
     pub(crate) fed_by: Vec<RanIn>,
     pub given_on_its_input: Option<String>,
+    pub is_fed_by_a_pipe: bool,
+    pub substitutes: Vec<String>,
+    pub within_substitutions: Vec<String>,
     pub runs_output_of: Vec<Ran>,
     pub variables: Variables,
     pub shell_script_is_read_whole: bool,
@@ -92,6 +95,7 @@ pub(super) struct Found {
     pub(super) ran_in: RanIn,
     pub(super) itself_in_step: Option<usize>,
     pub(super) exit: ExitOfTheWrapper,
+    pub(super) exit_given_instead_by: Option<String>,
     pub(super) input: Input,
     pub(super) folder_is_in_doubt: bool,
     pub(super) is_sure: bool,
@@ -250,7 +254,7 @@ pub(super) fn walk_telling_its_folder(command: &str, folder: &Path, sight: Sight
     walk_with(command, scope, Path::new(WHERE_THE_CALL_STARTS), sight)
 }
 
-fn walk_with(command: &str, scope: Scope, folder: &Path, sight: Sight<'_>) -> Walked {
+pub(super) fn walk_with(command: &str, scope: Scope, folder: &Path, sight: Sight<'_>) -> Walked {
     let mut walked = Walked::default();
     let folder = Some(folder.to_path_buf());
     Walk::of_a_shell_given(command, sight).text(command, scope, folder, &mut walked);
@@ -410,6 +414,7 @@ impl<'s> Walk<'s> {
         let mut open_loops = OpenLoops::default();
         let mut open: &[usize] = &[];
         let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
+        let mut steps_began: Vec<usize> = Vec::new();
         for (nth, step) in steps.iter().copied().enumerate() {
             let still_open = open
                 .iter()
@@ -428,6 +433,8 @@ impl<'s> Walk<'s> {
                 let opened = opening(scope.clone(), folder.clone(), walked);
                 self.opens(simple, &opened, stand, &sure, walked);
             }
+            steps_began.push(walked.found.len());
+            let mut last_began = walked.found.len();
             let mut fed_by: Vec<RanIn> = Vec::new();
             for (at, simple) in step.commands.iter().enumerate() {
                 scope.enter(simple);
@@ -455,6 +462,7 @@ impl<'s> Walk<'s> {
                     walked.found.len(),
                 ));
                 let (found_before, opened_before) = (walked.found.len(), walked.opened.len());
+                last_began = found_before;
                 let next = self.simple(simple, nth, &scope, folder.as_deref(), walked);
                 let itself = walked.found[found_before..]
                     .iter_mut()
@@ -479,6 +487,14 @@ impl<'s> Walk<'s> {
                     folder = next;
                 }
                 scope.follow(simple);
+            }
+            let last = step.commands.last().and_then(|last| scope.ran(last));
+            if let Some(last) = last
+                && let Some(first) = first_step_piped_into_the_last(&steps, nth, &sure)
+            {
+                for found in &mut walked.found[steps_began[first]..last_began] {
+                    found.exit_given_instead_by = Some(last.program.clone());
+                }
             }
         }
         folders_outside.into_iter().next().unwrap_or(folder)
@@ -558,12 +574,16 @@ impl<'s> Walk<'s> {
                         .collect(),
                     fed_by: Vec::new(),
                     given_on_its_input: read.input.text().map(str::to_owned),
+                    is_fed_by_a_pipe: read.input == Input::FromAPipe,
+                    substitutes: scope.substitutes(simple),
+                    within_substitutions: Vec::new(),
                     runs_output_of: Vec::new(),
                     variables,
                     shell_script_is_read_whole: false,
                 },
                 itself_in_step: Some(nth),
                 exit: read.exit,
+                exit_given_instead_by: None,
                 input: read.input.clone(),
                 folder_is_in_doubt: scope.folder_is_in_doubt,
                 is_sure: true,
@@ -571,7 +591,11 @@ impl<'s> Walk<'s> {
         }
         for substitution in simple.substitutions_it_runs() {
             if !self.substituted_before.contains(substitution) {
+                let before = walked.found.len();
                 self.text(substitution, scope.inside(), folder_before(), walked);
+                for found in &mut walked.found[before..] {
+                    found.ran_in.within_substitutions.push(substitution.clone());
+                }
             }
         }
         let Some(ran) = read.ran else {
@@ -902,6 +926,27 @@ impl<'s> Walk<'s> {
     }
 }
 
+fn first_step_piped_into_the_last(steps: &[Step<'_>], nth: usize, sure: &Sure) -> Option<usize> {
+    let step = steps[nth];
+    let subshell_before = step
+        .commands
+        .first()
+        .filter(|first| first.is_fed_by_a_pipe)
+        .map(|_| {
+            let deeper = |earlier: &&Step<'_>| earlier.subshells.len() > step.subshells.len();
+            nth - steps[..nth].iter().rev().take_while(deeper).count()
+        });
+    let blocks_closed = (0..step.commands.len().saturating_sub(1))
+        .filter_map(|at| sure.of_the_command((nth, at)).closes_what_opened_at)
+        .map(|(opened_in, _)| opened_in);
+    let itself = (step.commands.len() > 1).then_some(nth);
+    subshell_before
+        .into_iter()
+        .chain(blocks_closed)
+        .chain(itself)
+        .min()
+}
+
 fn names_a_variable(folder: &Path) -> bool {
     folder.to_string_lossy().contains('$') && !folder.is_dir()
 }
@@ -1177,10 +1222,47 @@ mod tests {
     }
 
     #[test]
+    fn a_command_is_told_with_the_substitutions_its_words_hold_and_those_it_runs_within() {
+        for (command, substitutes, within) in [
+            ("tool \"$(a b)\" `c`", vec!["a b", "c"], vec![]),
+            ("tool '$(a b)' \"\\$(c)\"", vec![], vec![]),
+            ("x=$(a b); tool \"$x\"", vec!["a b"], vec![]),
+            ("x=\"$(a b)\" sh -c 'tool \"$x\"'", vec!["a b"], vec![]),
+            ("echo \"$(a $(tool))\"", vec![], vec!["tool", "a $(tool)"]),
+            ("tool <<EOF\nof $(a b)\nEOF", vec!["a b"], vec![]),
+            ("tool <<'EOF'\nof $(a b)\nEOF", vec![], vec![]),
+            ("cat <<EOF\nof $(tool)\nEOF", vec![], vec!["tool"]),
+            ("bash <<EOF\nls $(tool)\nEOF", vec![], vec!["tool"]),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/"));
+            let tool = ran.iter().find(|found| found.ran.program == "tool");
+            let tool = tool.unwrap();
+            assert_eq!(tool.substitutes, substitutes, "{command}");
+            assert_eq!(tool.within_substitutions, within, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_is_told_to_be_fed_by_a_pipe_unless_it_is_given_another_input() {
+        for (command, is_fed) in [
+            ("a | tool", true),
+            ("a | tool < b", false),
+            ("a | tool <<< b", false),
+            ("tool | a", false),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/"));
+            let tool = ran.iter().find(|found| found.ran.program == "tool");
+            assert_eq!(tool.unwrap().is_fed_by_a_pipe, is_fed, "{command}");
+        }
+    }
+
+    #[test]
     fn a_command_is_told_with_the_text_it_is_given_on_its_input() {
         for (command, text) in [
             ("tool -F - <<'EOF'\na\nb\nEOF", Some("a\nb\n")),
             ("x=a; tool <<< \"$x\"", Some("a")),
+            ("x=a; tool <<EOF\n$x \\$x $y\nEOF", Some("a \\$x $y")),
+            ("x=a; tool <<'EOF'\n$x\nEOF", Some("$x")),
             ("echo a | tool", None),
             ("tool < a", None),
         ] {

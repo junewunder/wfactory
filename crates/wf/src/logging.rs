@@ -436,7 +436,13 @@ pub fn init(
     let (database_layer, database) = match logdb::open(&path, invocation.to_owned(), move |error| {
         dropped(&shown, &error);
     }) {
-        Ok((layer, guard)) => (Some(layer), Some(guard)),
+        Ok((layer, guard)) => (
+            Some(layer.hiding(logdb::Hides {
+                in_a_call: lane::a_call_without_listed_words,
+                in_a_reason: lane::a_reason_without_listed_words,
+            })),
+            Some(guard),
+        ),
         Err(error) => {
             dropped(&path.display().to_string(), &error);
             (None, None)

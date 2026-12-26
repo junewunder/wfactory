@@ -36,7 +36,8 @@ struct Correction {
 #[derive(Serialize)]
 struct Front<'a> {
     cue: String,
-    reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
     #[serde(flatten)]
     called_for_by: BTreeMap<&'static str, &'a [String]>,
 }
@@ -161,36 +162,54 @@ fn made_of(correction: &str) -> String {
 }
 
 fn text_of(given: &Correction, reason: String) -> Result<String, String> {
-    let called_for_by = [
-        (paths::KIND.key, given.paths.as_slice()),
-        (words::KIND.key, given.words.as_slice()),
-        (commands::KIND.key, given.commands.as_slice()),
-    ];
-    let front = Front {
-        cue: cue(given),
-        reason,
-        called_for_by: called_for_by
-            .into_iter()
-            .filter(|(_, written)| !written.is_empty())
-            .collect(),
+    let to = AppliesTo {
+        paths: &given.paths,
+        commands: &given.commands,
+        words: &given.words,
     };
-    let front = toml::to_string(&front).map_err(|error| error.to_string())?;
+    let front = front_matter(&to, Some(reason))?;
     Ok(format!(
         "{FENCE}\n{front}{FENCE}\n\n{}\n",
         given.correction.trim()
     ))
 }
 
-fn cue(given: &Correction) -> String {
+pub struct AppliesTo<'a> {
+    pub paths: &'a [String],
+    pub commands: &'a [String],
+    pub words: &'a [String],
+}
+
+pub fn front_matter(to: &AppliesTo<'_>, reason: Option<String>) -> Result<String, String> {
+    let called_for_by = [
+        (paths::KIND.key, to.paths),
+        (words::KIND.key, to.words),
+        (commands::KIND.key, to.commands),
+    ];
+    let front = Front {
+        cue: cue(to),
+        reason,
+        called_for_by: called_for_by
+            .into_iter()
+            .filter(|(_, written)| !written.is_empty())
+            .collect(),
+    };
+    toml::to_string(&front).map_err(|error| error.to_string())
+}
+
+fn cue(to: &AppliesTo<'_>) -> String {
     let applies: Vec<String> = [
-        ("change", &given.paths),
-        ("run", &given.commands),
-        ("be about", &given.words),
+        ("change", to.paths),
+        ("run", to.commands),
+        ("be about", to.words),
     ]
     .into_iter()
     .filter(|(_, written)| !written.is_empty())
     .map(|(may, written)| format!("{may} {}", written.join(", ")))
     .collect();
+    if applies.is_empty() {
+        return String::new();
+    }
     on_one_line(&format!("This work may {}.", applies.join(" or ")))
 }
 
@@ -224,7 +243,7 @@ fn change_one_of(doubled: &[&Guide]) -> String {
     )
 }
 
-fn write_new(top: &Path, file: &Path, text: &str) -> anyhow::Result<()> {
+pub fn write_new(top: &Path, file: &Path, text: &str) -> anyhow::Result<()> {
     let folder = top.join(checkout::FOLDER);
     anyhow::ensure!(
         !folder.is_symlink(),
@@ -253,9 +272,9 @@ fn write_new(top: &Path, file: &Path, text: &str) -> anyhow::Result<()> {
 }
 
 fn is_seen_by_git(top: &Path, file: &Path) -> anyhow::Result<()> {
-    let here = in_checkout(top)?;
+    let tree = checkout::tree_around(top)?;
     anyhow::ensure!(
-        here.guides.iter().any(|guide| guide.file() == file),
+        checkout::files_in(&tree)?.iter().any(|seen| seen == file),
         "git ignores {}, so no other checkout would have it: take it out of .gitignore",
         file.display()
     );

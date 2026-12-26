@@ -25,6 +25,7 @@ pub struct CargoTest {
     started_and_not_finished: Vec<String>,
     ran: u64,
     skipped: u64,
+    failed_without_a_name: u64,
     passed: Vec<Named>,
     ignored: Vec<Named>,
     binaries_run: Vec<String>,
@@ -39,6 +40,7 @@ struct Binary {
     finished: u64,
     ignored: u64,
     failed: Vec<String>,
+    named_as_failed: HashSet<String>,
     begun_on_an_open_line: Option<String>,
     running_long: Vec<String>,
     panics: Vec<Panic>,
@@ -332,6 +334,7 @@ struct Totals {
     ran: u64,
     ignored: Option<u64>,
     filtered_out: Option<u64>,
+    tests_failed: u64,
     failed: bool,
 }
 
@@ -351,6 +354,7 @@ fn totals(line: &str) -> Option<Totals> {
             .sum(),
         ignored: count_of("ignored"),
         filtered_out: count_of("filtered out"),
+        tests_failed: count_of("failed").unwrap_or(0),
         failed: verdict == "FAILED",
     })
 }
@@ -461,6 +465,8 @@ impl CargoTest {
             Some(totals) => {
                 self.ran += totals.ran;
                 self.skipped += totals.ignored.unwrap_or(binary.ignored);
+                let named = u64::try_from(binary.named_as_failed.len()).unwrap_or(u64::MAX);
+                self.failed_without_a_name += totals.tests_failed.saturating_sub(named);
                 let names_all_it_left_out =
                     totals.filtered_out == Some(0) && totals.ignored == Some(binary.ignored);
                 self.ran_every_test
@@ -477,6 +483,7 @@ impl CargoTest {
     }
 
     fn failed(&mut self, name: &str, on: std::ops::RangeInclusive<usize>, said: Option<Said>) {
+        self.binary.named_as_failed.insert(name.to_owned());
         let known = self
             .failed
             .iter_mut()
@@ -722,6 +729,7 @@ impl Format for CargoTest {
                 ran: self.ran,
                 skipped: self.skipped,
             }],
+            failed_without_a_name: self.failed_without_a_name,
             passed: self.passed,
             ignored: self.ignored,
             binaries_run: self.binaries_run,

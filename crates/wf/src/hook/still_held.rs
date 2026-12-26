@@ -169,15 +169,25 @@ fn running_line(
     waits: &Waits<'_>,
 ) -> String {
     match followed_with {
-        FollowedWith::Job | FollowedWith::RunOwnersCheck if waits.with_the_job_tool => format!(
-            "This session's job {name} (job {job}) has been running since {since}: call job with id {job} to see how it is going."
-        ),
+        FollowedWith::Job
+        | FollowedWith::RunOwnersCheck
+        | FollowedWith::RunOwnersCheckOnATarget
+            if waits.with_the_job_tool =>
+        {
+            format!(
+                "This session's job {name} (job {job}) has been running since {since}: call job with id {job} to see how it is going."
+            )
+        }
         FollowedWith::Job => format!(
             "This session's job {name} (job {job}) has been running since {since}. To be woken when it ends, run this command in the background: `{}`.",
             (waits.command)(*job)
         ),
         FollowedWith::RunOwnersCheck => format!(
             "This session's check {name} (job {job}) has been running since {since}: call run_check with check {name} and directory {} to hear how it ends.",
+            dir.display()
+        ),
+        FollowedWith::RunOwnersCheckOnATarget => format!(
+            "This session's check on a target alone, {name} (job {job}), has been running since {since}: call run_check with that check, the target it was started with and directory {} to hear how it ends.",
             dir.display()
         ),
         FollowedWith::RunUnitsCheck => format!(

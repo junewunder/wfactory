@@ -614,7 +614,7 @@ impl SessionScope {
                 }
                 let placed = match self.builds_for(runner, check, budget)? {
                     Ready::Placed(placed) => placed,
-                    Ready::Answer(answer) => return Ok(self.answered(answer, unanswered)),
+                    Ready::Answer(answer) => return Ok(self.answered(*answer, unanswered)),
                 };
                 let run_in = match &check.keyed {
                     Some(keyed) => {
@@ -1066,6 +1066,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
     };
     Ok(CheckRun::Ended(FinishedCheck {
         check: check.name.clone(),
+        target: None,
         job: job.id,
         what_failed: what_failed(&judged, &job.spec.output)?,
         judged,

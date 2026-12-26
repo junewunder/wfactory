@@ -272,6 +272,8 @@ field Cause::MissingCheckProgram::program: String
 field Cause::Named::0: String
 field Check::MayChange::0: MayChange
 field Check::Run::0: RunCheck
+field CheckTarget::args: fn(&std::path::Path, &str) -> Result<Vec<String>, String>
+field CheckTarget::description: String
 field Checkout::gh: &'a Gh
 field Checkout::root: &'a std::path::Path
 field Checkout::state_dir: &'a std::path::Path
@@ -1130,6 +1132,11 @@ field lane::error::Error::BuildUnread::0: os::build::BuildUnread
 field lane::error::Error::BuildUsesItself::cycle: String
 field lane::error::Error::Cache::0: CacheError
 field lane::error::Error::CannotFence::why: String
+field lane::error::Error::CheckTakesNoTarget::name: String
+field lane::error::Error::CheckTargetIsTheWhole::name: String
+field lane::error::Error::CheckTargetIsTheWhole::target: String
+field lane::error::Error::CheckTargetRefused::name: String
+field lane::error::Error::CheckTargetRefused::why: String
 field lane::error::Error::ClaimHoldIllegal::0: machines::Illegal
 field lane::error::Error::Corrupt::column: &'static str
 field lane::error::Error::Corrupt::effect: i64
@@ -1648,6 +1655,7 @@ field report::shell::Ran::read_from: Vec<String>
 field report::shell::RanIn::filled_in_later: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::given_on_its_input: Option<String>
+field report::shell::RanIn::is_fed_by_a_pipe: bool
 field report::shell::RanIn::is_run_by_sudo: bool
 field report::shell::RanIn::place: report::shell::Place
 field report::shell::RanIn::program_as_typed: String
@@ -1655,7 +1663,9 @@ field report::shell::RanIn::ran: report::shell::Ran
 field report::shell::RanIn::redirected_into: Vec<String>
 field report::shell::RanIn::runs_output_of: Vec<report::shell::Ran>
 field report::shell::RanIn::shell_script_is_read_whole: bool
+field report::shell::RanIn::substitutes: Vec<String>
 field report::shell::RanIn::variables: report::shell::Variables
+field report::shell::RanIn::within_substitutions: Vec<String>
 field report::shell::Reading::loops: Vec<report::shell::Loop>
 field report::shell::Reading::ran: Vec<report::shell::RanIn>
 field report::shell::Reading::unread: Vec<report::shell::Unread>
@@ -2511,6 +2521,7 @@ fn Factory::stack_lander_waits_for_company(self, jiff::SignedDuration) -> Factor
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
+fn Factory::tells_a_session_of_a_failure_a_pipe_hid(self) -> Factory, in impl Factory
 fn Factory::tells_a_session_what_it_left_unchecked(self) -> Factory, in impl Factory
 fn Factory::tells_a_session_what_it_still_holds(self) -> Factory, in impl Factory
 fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
@@ -2532,6 +2543,7 @@ fn Gathered::relative_path(&self) -> std::path::PathBuf, in impl Gathered
 fn Gh::asking_about(&self, &str, impl IntoIterator<Item = impl std::fmt::Display>) -> Gh, in impl Gh
 fn Gh::host_of(&self, &std::path::Path, &str) -> Result<String, ToolError>, in impl Gh
 fn Gh::impatient(&self) -> Gh, in impl Gh
+fn Gh::is_private(&self, &std::path::Path, &str, std::time::Duration) -> Option<bool>, in impl Gh
 fn Gh::on(impl lane::clock::Clock + Send + Sync + 'static) -> Gh, in impl Gh
 fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>, in impl Gh
 fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
@@ -2670,6 +2682,8 @@ fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
 fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
 fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
+fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
 fn Plan::file(self, &std::path::Path) -> std::path::PathBuf, in impl Plan
@@ -2972,6 +2986,7 @@ fn first_look::changed_before<S>(&Hand<'_, S>, hook::App, &str, &std::path::Path
 fn first_look::changed_before_each<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<first_look::ChangedBefore>>
 fn first_look::was_changed_when_the_session_began<S, P: AsRef<std::path::Path>>(&Hand<'_, S>, hook::App, &str, &[P]) -> anyhow::Result<Vec<bool>>
 fn first_look::work_tree_holding(&std::path::Path) -> Option<(first_look::WorkTree, std::path::PathBuf)>
+fn github_repository::github_repositories(&std::path::Path, Option<&str>) -> Vec<Option<String>>
 fn github_repository::github_repository(&std::path::Path) -> Result<String, String>
 fn guard::Asked::call(&self) -> &hook::Call, in impl<'a> guard::Asked<'a>
 fn guard::Asked::changed_files(&self) -> Vec<guard::ChangedFile<'_>>, in impl<'a> guard::Asked<'a>
@@ -3228,6 +3243,7 @@ fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::she
 fn report::shell::everything_ran_in_the_past_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::files_written(&str, &std::path::Path) -> report::shell::FilesWritten
+fn report::shell::git::GitWords::folder_acted_in(&self, &std::path::Path) -> std::path::PathBuf, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::of(&[String]) -> report::shell::git::GitWords<'_>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::paths_named(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::searches_files(&self) -> bool, in impl report::shell::git::GitWords<'_>
@@ -3237,6 +3253,7 @@ fn report::shell::git::what_git_would_do(&report::shell::Ran, &std::path::Path) 
 fn report::shell::git::with_home(&[String], Option<&std::path::Path>) -> Vec<String>
 fn report::shell::in_the_checkout_around(&std::path::Path, &str) -> Option<std::path::PathBuf>
 fn report::shell::is_complete(&str) -> bool
+fn report::shell::is_well_known(&str) -> bool
 fn report::shell::normalize_code(&str, &str) -> String
 fn report::shell::only_reads(&str, &[&str]) -> bool
 fn report::shell::pipelines(&str) -> Vec<report::shell::Pipeline>
@@ -3244,12 +3261,14 @@ fn report::shell::placed(&[report::shell::Pipeline], &std::path::Path, report::s
 fn report::shell::program_named(&str) -> String
 fn report::shell::read_command(&str, &std::path::Path) -> report::shell::Reading
 fn report::shell::told_by_exit(&str, Option<&std::path::Path>) -> Vec<report::shell::ToldByExit>
+fn report::shell::with_escapes_undone(&str) -> String
 fn report::shell::words_that_run(&[String]) -> Vec<String>
 fn report::shell::writes_file(&str, Option<&std::path::Path>) -> bool
 fn report::tools_report(&report::Sources, Option<&str>, usize) -> report::ToolsReport
 fn secrets::Secrets::and(self, &secrets::Secrets) -> secrets::Secrets, in impl secrets::Secrets
 fn secrets::Secrets::hide(&self, &str) -> String, in impl secrets::Secrets
 fn secrets::Secrets::hide_in(&self, &mut serde_json::Value), in impl secrets::Secrets
+fn secrets::Secrets::hide_listed(&self, &str) -> String, in impl secrets::Secrets
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
 fn shell_join(&[String]) -> String
 fn since_micros(jiff::Timestamp, Option<jiff::SignedDuration>) -> anyhow::Result<Option<i64>>
@@ -3344,6 +3363,7 @@ impl Clone for Candidate
 impl Clone for CandidateId
 impl Clone for Cause
 impl Clone for Check
+impl Clone for CheckTarget
 impl Clone for CheckVerdict
 impl Clone for Checked
 impl Clone for Checkout
@@ -3950,6 +3970,7 @@ impl Eq for Candidate
 impl Eq for CandidateId
 impl Eq for Cause
 impl Eq for Check
+impl Eq for CheckTarget
 impl Eq for CheckVerdict
 impl Eq for Checked
 impl Eq for ChecksAt
@@ -4430,6 +4451,7 @@ impl PartialEq for Candidate
 impl PartialEq for CandidateId
 impl PartialEq for Cause
 impl PartialEq for Check
+impl PartialEq for CheckTarget
 impl PartialEq for CheckVerdict
 impl PartialEq for Checked
 impl PartialEq for ChecksAt
@@ -5211,6 +5233,7 @@ impl std::fmt::Debug for Candidate
 impl std::fmt::Debug for CandidateId
 impl std::fmt::Debug for Cause
 impl std::fmt::Debug for Check
+impl std::fmt::Debug for CheckTarget
 impl std::fmt::Debug for CheckVerdict
 impl std::fmt::Debug for Checked
 impl std::fmt::Debug for Checkout
@@ -5849,6 +5872,7 @@ struct BuiltEntry, open
 struct Cache
 struct Candidate
 struct CandidateId, open
+struct CheckTarget, open
 struct Checked
 struct Checkout<'a>, open
 struct ChecksAt, open
@@ -6643,6 +6667,9 @@ variant lane::error::Error::BuildUnread()
 variant lane::error::Error::BuildUsesItself {}
 variant lane::error::Error::Cache()
 variant lane::error::Error::CannotFence {}
+variant lane::error::Error::CheckTakesNoTarget {}
+variant lane::error::Error::CheckTargetIsTheWhole {}
+variant lane::error::Error::CheckTargetRefused {}
 variant lane::error::Error::ClaimHoldIllegal()
 variant lane::error::Error::ClaimsAlreadyHeld
 variant lane::error::Error::Corrupt {}

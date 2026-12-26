@@ -6,10 +6,12 @@ use std::path::Path;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use wf::FailedHere;
+use wf::first_look::WorkTree;
 
 use super::{By, Called, Distance, Told};
 use crate::checkout::in_checkout;
 use crate::guide::Guide;
+use crate::personal::ForSession;
 
 pub const KEY: &str = "failed";
 const FORM: &str = "failed = { check = \"tests\", output = \"some text it printed\" }";
@@ -71,7 +73,14 @@ pub fn for_a_failure(
     name: &str,
     output: impl BufRead,
 ) -> anyhow::Result<Vec<Guide>> {
-    let mut guides = in_checkout(checkout)?.guides;
+    those_about(in_checkout(checkout)?.guides, name, output)
+}
+
+fn those_about(
+    mut guides: Vec<Guide>,
+    name: &str,
+    output: impl BufRead,
+) -> anyhow::Result<Vec<Guide>> {
     guides.retain(|guide| guide.failed.as_ref().is_some_and(|it| it.is_about(name)));
     let texts = guides.iter().filter_map(text_wanted).collect();
     let held =
@@ -105,12 +114,16 @@ fn held_by(output: impl BufRead, texts: BTreeSet<&str>) -> std::io::Result<BTree
 }
 
 pub fn called_for(failed: &FailedHere) -> anyhow::Result<Vec<Called>> {
+    let mut every = in_checkout(&failed.checkout)?.guides;
+    if let Some(tree) = WorkTree::around(&failed.checkout) {
+        every.extend(ForSession::at(failed.step).beside(&tree));
+    }
     let mut called = Vec::new();
     for run in &failed.runs {
         let guides = match File::open(&run.output) {
-            Ok(output) => for_a_failure(&failed.checkout, &run.name, BufReader::new(output)),
+            Ok(output) => those_about(every.clone(), &run.name, BufReader::new(output)),
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                for_a_failure(&failed.checkout, &run.name, std::io::empty())
+                those_about(every.clone(), &run.name, std::io::empty())
             }
             Err(error) => {
                 Err(error).with_context(|| format!("cannot open {}", run.output.display()))

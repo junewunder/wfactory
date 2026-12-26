@@ -14,6 +14,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+pub use crate::commands::kind_of_check_run_by;
 pub use crate::lints::Lints;
 pub use crate::names::says_it_checks;
 

@@ -153,6 +153,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "github.not_recorded",
     "github.unanswered",
     "github.unreadable",
+    "github.visibility_not_kept",
     "goals.experiments_unread",
     "goals.list_unread",
     "guard.broke",
@@ -221,6 +222,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "kept.dropped",
     "kept.not_compared",
     "kept.not_dropped",
+    "kept_out.setting_not_read",
     "kept_still.changes_not_read",
     "kept_still.conflicts_not_read",
     "kept_still.illegal",
@@ -620,6 +622,7 @@ const READS_THROUGH_FACTS: &[&str] = &[
 
 const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/facts/src/lib.rs", None),
+    ("crates/facts/src/past.rs", None),
     ("crates/facts/src/sessions.rs", None),
     ("crates/facts/src/views.rs", None),
     ("crates/facts/src/views/forget.rs", None),
@@ -633,7 +636,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
         "crates/follow-ups/src/transcript.rs",
         Some(&follow_ups::FOLLOW_UPS),
     ),
-    ("crates/guards/src/tried/past_calls.rs", None),
+    ("crates/guides/src/notes.rs", None),
     ("crates/guides/src/used/came.rs", None),
     ("crates/lane/src/claude.rs", None),
     ("crates/lane/src/claude_calls.rs", None),

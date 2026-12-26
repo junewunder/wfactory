@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use wf::first_look::WorkTree;
 
-use crate::guide::{Guide, Read};
+use crate::guide::{Guide, Keeper, Read};
 
 pub const FOLDER: &str = "guides";
 const EXTENSION: &str = "md";
@@ -26,7 +26,7 @@ pub fn in_checkout(root: &Path) -> anyhow::Result<InCheckout> {
     };
     let files = files_in(&tree)?;
     for file in files.iter().filter(|file| is_a_guides_file(file)) {
-        let Read { guides, faults } = read(tree.folder(), file, |document| {
+        let Read { guides, faults } = read(tree.folder(), file, Keeper::Repo, |document| {
             files
                 .iter()
                 .any(|seen| seen == document)
@@ -121,7 +121,7 @@ fn whole_ones_in(top: &Path, folder: &Path) -> Vec<Guide> {
     files.sort_unstable();
     files
         .iter()
-        .flat_map(|file| read(top, file, |_| Ok(())).guides)
+        .flat_map(|file| read(top, file, Keeper::Repo, |_| Ok(())).guides)
         .collect()
 }
 
@@ -140,9 +140,14 @@ pub fn has_a_file_of(files: &[PathBuf], name: &str) -> bool {
     })
 }
 
-fn read(top: &Path, file: &Path, may_name: impl Fn(&Path) -> Result<(), String>) -> Read {
+pub fn read(
+    top: &Path,
+    file: &Path,
+    keeper: Keeper,
+    may_name: impl Fn(&Path) -> Result<(), String>,
+) -> Read {
     match std::fs::read_to_string(top.join(file)) {
-        Ok(text) => Guide::every_in(file, &text, |document| {
+        Ok(text) => Guide::every_in(file, &text, keeper, |document| {
             may_name(document)?;
             std::fs::read_to_string(top.join(document))
                 .map_err(|error| format!("{} cannot be read: {error}", document.display()))

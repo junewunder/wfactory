@@ -159,7 +159,7 @@ impl AllNeededRun {
                 whole_seconds(*ran),
                 output.display()
             )),
-            Some(NeededWait::For(OwnerCheckRun::WaitingForRoom { check, no_room })) => {
+            Some(NeededWait::For(OwnerCheckRun::WaitingForRoom { check, no_room, .. })) => {
                 lines.push(format!("the check {check} has not started: {no_room}."));
             }
             _ => {}
@@ -323,7 +323,10 @@ impl OwnerScope {
         self.is_of_this_tree(&tag, job).then_some(())?;
         let (offered, _) = self.offer_of(&tag, job)?;
         let index = offered.checked_sub(self.offer_of_check(0))?;
-        self.may_run.get(index).map(|check| &check.run)
+        self.may_run
+            .get(index)
+            .map(|check| &check.run)
+            .filter(|check| check.command == job.spec.command)
     }
 
     fn clear_the_way(

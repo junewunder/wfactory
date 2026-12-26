@@ -12,6 +12,7 @@ pub(crate) mod ways;
 
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,7 +20,6 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use globset::GlobBuilder;
 use jiff::Timestamp;
-use secrets::Secrets;
 
 use self::at_git::ActIn;
 use self::packs::{InForce, Way};
@@ -30,6 +30,7 @@ use crate::hand::Hand;
 use crate::hook::hearing::{Ask, Asking, Failure, Surroundings};
 use crate::hook::{self, App, Call, Event, Moment};
 use crate::panics::caught;
+use crate::report::shell::git::{GitWords, with_home};
 use crate::report::shell::{
     FilesRun, Loop, Ran, RanIn, ScriptRun, Scripts, Sight, UpTo, files_written_seen, ran_here,
     read_through, was_there,
@@ -676,7 +677,46 @@ fn words_kept(event: &Event, state_dir: &Path) -> Option<String> {
     Asked::of(event, None)
         .and_then(|asked| asked.in_words())
         .filter(|_| lane::forgotten_on_request(state_dir, &event.session).is_none())
-        .map(|words| Secrets::default().hide(&words))
+        .map(|words| lane::to_hide_in_the_log().hide_in_a_call(&words))
+}
+
+fn hooked_call(event: &Event) -> lane::HookedCall {
+    let own = Some(event.folder.clone()).filter(|folder| folder.is_dir());
+    let mut call = lane::HookedCall {
+        folders: BTreeSet::from_iter(own),
+        texts: Vec::new(),
+    };
+    let scripts = Scripts::default();
+    let Some(asked) = Asked::of(event, None).map(|asked| asked.opening(&scripts)) else {
+        return call;
+    };
+    let named = [asked.written_files(), asked.written_files_as_named()].concat();
+    call.texts
+        .extend(named.iter().map(|file| file.display().to_string()));
+    call.texts.extend(asked.command_and_scripts());
+    for found in asked.ran_in_folders() {
+        call.texts.extend(found.ran.args.iter().cloned());
+        let Some(folder) = &found.folder else {
+            continue;
+        };
+        let there = match found.ran.program.as_str() {
+            "git" => {
+                let words = with_home(&found.ran.args, std::env::home_dir().as_deref());
+                GitWords::of(&words).folder_acted_in(folder)
+            }
+            "gh" => folder.clone(),
+            _ => continue,
+        };
+        if there.is_dir() {
+            call.folders.insert(there);
+        }
+    }
+    call
+}
+
+pub(crate) fn hides_what_is_listed_where_it_acts(event: &Arc<Event>) {
+    let event = Arc::clone(event);
+    lane::hides_in_the_log_what_is_listed_for(move || hooked_call(&event));
 }
 
 fn in_short(words: &str) -> String {
@@ -1044,17 +1084,20 @@ impl Judged<'_> {
         state_dir: &Path,
         now: Timestamp,
     ) -> Settled {
-        let refused_by = self
+        let refused_by: BTreeSet<String> = self
             .fired
             .iter()
             .filter(|fired| fired.found.answer == Answer::Refuse)
             .map(|fired| fired.guard.name.clone())
             .collect();
+        let words = (!refused_by.is_empty())
+            .then(|| words_kept(event, state_dir))
+            .flatten();
         let call = RefusedCall {
             asked_by,
             event,
             refused_by,
-            words: words_kept(event, state_dir),
+            words,
         };
         refusals::settle(call, state_dir, now)
     }
@@ -1149,7 +1192,17 @@ impl Judged<'_> {
         state_dir: &Path,
     ) {
         let keeps_words = lane::forgotten_on_request(state_dir, &event.session).is_none();
-        let call = words_kept(event, state_dir);
+        let is_told_of = !self.fired.is_empty() || !self.watching.is_empty();
+        let call = is_told_of.then(|| words_kept(event, state_dir)).flatten();
+        let listed_words = is_told_of
+            .then(|| lane::to_hide_in_the_log().words_listed())
+            .filter(|count| *count > 0);
+        let hidden = (keeps_words && !self.has_nothing_to_log()).then(lane::to_hide_in_the_log);
+        let shown = |script: &dyn fmt::Display| {
+            hidden
+                .as_ref()
+                .map(|hidden| hidden.hide_in_a_call(&script.to_string()))
+        };
         for Fired { guard, .. } in &self.fired {
             if settled.silent.contains(&guard.name) {
                 tracing::info!(
@@ -1185,7 +1238,8 @@ impl Judged<'_> {
                 attempt = event.step.map(|step| step.attempt),
                 effect = event.step.map(|step| step.effect),
                 call,
-                script = script_line.as_ref().filter(|_| keeps_words).map(ToString::to_string),
+                listed_words,
+                script = script_line.as_ref().and_then(|line| shown(line)),
                 instead = keeps_words.then_some(found.advice.instead.as_str()),
                 watching = watched.map(|_| true),
                 watched = watched.map(|call| call.id.as_str()),
@@ -1201,7 +1255,7 @@ impl Judged<'_> {
             tracing::info!(
                 name: "guard.script_not_read",
                 session = event.session,
-                script = keeps_words.then(|| script.display().to_string()),
+                script = shown(&script.display()),
                 why,
                 "guard.script_not_read"
             );
@@ -1211,7 +1265,9 @@ impl Judged<'_> {
                 name: "guard.broke",
                 guard = broken.guard.name,
                 watching = broken.is_watching.then_some(true),
-                why = self.why(broken),
+                why = hidden
+                    .as_ref()
+                    .map_or_else(|| self.why(broken), |hidden| hidden.hide_in_a_reason(&self.why(broken))),
                 took_ms = u64::try_from(broken.took.as_millis()).unwrap_or(u64::MAX),
                 "guard.broke"
             );

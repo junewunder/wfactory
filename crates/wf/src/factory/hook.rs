@@ -25,6 +25,7 @@ use crate::guard::{
 use crate::hook::branch_news::{self, BRANCH_NEWS, Work};
 use crate::hook::checked_line;
 use crate::hook::hearing::{self, Ask, Failure, Hearing, Hooked, Said, Surroundings};
+use crate::hook::hidden_by_a_pipe;
 use crate::hook::issue_news::{self, ISSUE_NEWS};
 use crate::hook::left_unchecked;
 use crate::hook::missing_tools;
@@ -96,6 +97,14 @@ impl Factory {
             left_unchecked::NAME,
             left_unchecked::concerns,
             left_unchecked::HANDLER,
+        )
+    }
+
+    pub fn tells_a_session_of_a_failure_a_pipe_hid(self) -> Factory {
+        self.on_hook_where(
+            hidden_by_a_pipe::NAME,
+            hidden_by_a_pipe::concerns,
+            hidden_by_a_pipe::HANDLER,
         )
     }
 
@@ -554,6 +563,7 @@ impl Factory {
         global: &Global,
         limit: Duration,
     ) -> Judging<'g> {
+        crate::guard::hides_what_is_listed_where_it_acts(event);
         let given = global.state_dir.clone();
         let surroundings = self.surroundings();
         let surroundings = move || {

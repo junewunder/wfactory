@@ -7,6 +7,7 @@ mod holds;
 mod quotes;
 mod shape;
 mod sure;
+mod words;
 
 use std::fmt;
 use std::ops::Range;
@@ -17,17 +18,24 @@ pub use crate::assignment::names_a_secret;
 use crate::holds::is_a_command_field;
 use crate::shape::Holds;
 pub use crate::sure::{Kind, Sure, sure_secrets_in};
+pub use crate::words::{ReadList, Words};
 
 pub const HIDDEN: &str = "(hidden)";
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Secrets {
     values: Vec<String>,
+    words: Words,
 }
 
 impl fmt::Debug for Secrets {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Secrets({} values)", self.values.len())
+        write!(
+            f,
+            "Secrets({} values, {} words)",
+            self.values.len(),
+            self.words.len()
+        )
     }
 }
 
@@ -44,14 +52,29 @@ impl Secrets {
             .collect();
         values.sort_unstable();
         values.dedup();
-        Secrets { values }
+        Secrets {
+            values,
+            words: Words::default(),
+        }
+    }
+
+    pub fn of_words(words: Words) -> Secrets {
+        Secrets {
+            values: Vec::new(),
+            words,
+        }
     }
 
     pub fn and(mut self, others: &Secrets) -> Secrets {
         self.values.extend_from_slice(&others.values);
         self.values.sort_unstable();
         self.values.dedup();
+        self.words = self.words.and(others.words.clone());
         self
+    }
+
+    pub fn hide_listed(&self, text: &str) -> String {
+        without(text, self.words.found_in(text))
     }
 
     pub fn hide(&self, text: &str) -> String {
@@ -68,6 +91,7 @@ impl Secrets {
             .chain(authorization::secrets_in(text))
             .chain(assignment::secrets_in(text))
             .chain(of_env_files)
+            .chain(self.words.found_in(text))
             .collect();
         without(text, found)
     }

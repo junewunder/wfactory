@@ -3,11 +3,10 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use facts::past::{Known, known};
 use wf::guard::{CheckoutsThen, Example, Guard};
 use wf::hook::Event;
 use wf::report::shell::PublicShell;
-
-use super::past_calls::{Known, known};
 
 pub fn write(
     file: &Path,

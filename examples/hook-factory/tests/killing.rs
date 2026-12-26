@@ -57,7 +57,6 @@ impl World {
             .args(args)
             .current_dir(self.at("mine"))
             .env("HOME", self.dir.path())
-            .env_remove("XDG_CONFIG_HOME")
             .env("WF_STATE_DIR", self.dir.path().join("state"))
             .env("HOOK_READY_GUARDS", "1")
             .env("HOOK_LIMIT_MS", "60000")

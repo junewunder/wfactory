@@ -85,6 +85,7 @@ mod tests {
             .map(|judged| {
                 FinishedCheck {
                     check: String::from("gate"),
+                    target: None,
                     job: JobId(7),
                     judged,
                     ran: RAN,

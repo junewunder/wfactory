@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use instructions::{BesideCode, Session, not_loaded};
-use together::Changed;
 use wf::first_look::WorkTree;
 use wf::hook::{App, Event};
 
@@ -34,12 +33,13 @@ pub fn called_for(event: &Event) -> anyhow::Result<Vec<Called>> {
     Ok(called)
 }
 
-pub fn called_for_by_changes(event: &Event, changed: &[Changed]) -> anyhow::Result<Vec<Called>> {
-    match changed
-        .first()
-        .and_then(|changed| tree_of_ours_around(&changed.work_tree))
-    {
-        Some(tree) => called_for_in(event, &tree, changed.iter().map(|it| it.path.as_path())),
+pub fn called_for_by_changes(
+    event: &Event,
+    top: &Path,
+    changed: &[&Path],
+) -> anyhow::Result<Vec<Called>> {
+    match tree_of_ours_around(top) {
+        Some(tree) => called_for_in(event, &tree, changed.iter().copied()),
         None => Ok(Vec::new()),
     }
 }

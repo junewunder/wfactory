@@ -492,6 +492,21 @@ fn a_check_first_answered_as_still_running_ended_when_it_ran_out() {
 }
 
 #[test]
+fn a_pass_of_one_target_is_not_told_as_the_check_passing() {
+    let session = Transcript::new().wf(
+        "run_check",
+        json!({"check": "gate", "target": "-p a --lib"}),
+        "the check gate on `-p a --lib` alone passed. It ran 1s. Full output for job 3 is in /out.",
+    );
+    let told = session.later();
+    has(
+        &told,
+        "- gate on `-p a --lib` alone: passed, and no change was seen since",
+    );
+    assert!(!told.contains("- gate: "), "{told}");
+}
+
+#[test]
 fn a_verdict_of_another_job_is_not_joined_to_the_run_answered_as_still_running() {
     let ask =
         |session: Transcript, said: &str| session.wf("run_check", json!({"check": "gate"}), said);

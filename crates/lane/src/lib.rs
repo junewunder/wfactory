@@ -68,6 +68,7 @@ mod its_pull_request;
 mod journal;
 mod keeper;
 mod kept_input;
+mod kept_out;
 mod kept_texts;
 mod keyed;
 mod land;
@@ -160,6 +161,7 @@ mod unlanded;
 mod unread;
 mod usage;
 mod verified;
+mod visibility;
 mod wait;
 mod wait_on;
 mod wanted_calls;
@@ -218,7 +220,7 @@ pub use crate::check_again::{
     CHECK_PAUSE_STEP, DEFAULT_CHECKS_RUN_AGAIN, FIRST_CHECK_PAUSE, LONGEST_CHECK_PAUSE,
     check_pause_after, no_verdict_in,
 };
-pub use crate::check_answer::CheckAnswer;
+pub use crate::check_answer::{CheckAnswer, check_asked_for};
 pub use crate::checks_ran::{CheckRan, RanAs, checks_ran};
 pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,
@@ -277,7 +279,7 @@ pub use crate::github::{
     REFUSALS_FORGOTTEN_AFTER, Refused, github_file, read_github, refused_for_rate_limit,
     share_github_file,
 };
-pub use crate::github_repository::github_repository;
+pub use crate::github_repository::{github_repositories, github_repository};
 pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_hold::{HeldByHand, go_on, hold_by_hand};
 pub use crate::hand_off::HandedOff;
@@ -301,6 +303,11 @@ pub use crate::keeper::{
     MemberTag, STACK_GATE_TAG, STOPPED_AT_STOP_TIME, is_stack_named_tests_job,
     lanes_left_from_before_the_move, member_started_at, stack_gate_job_tag, stack_gate_tag,
     stack_named_tests_job_tag, unit_scopes_to_land,
+};
+pub use crate::kept_out::{
+    HookedCall, LIST_SETTING, ListedWords, ToHide, a_call_without_listed_words,
+    a_reason_without_listed_words, hides_in_the_log_what_is_listed_for, listed_words,
+    listed_words_but_for_addresses, listed_words_of_each, to_hide_in_the_log,
 };
 pub use crate::kept_texts::{KEPT_TEXTS_FILE, KeptText, KeptTexts};
 pub use crate::keyed::{
@@ -335,8 +342,8 @@ pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
 pub use crate::owner::{OwnerJobTag, OwnerScope};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
-    ALL_NEEDED, AllNeededAsk, AllNeededRun, EarlierRun, NeededWait, OwnerCheckRun, OwnerChecks,
-    RunNotCounted,
+    ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, NeededWait, OwnerCheckRun,
+    OwnerChecks, RunNotCounted,
 };
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
@@ -390,9 +397,9 @@ pub use crate::sent_back::{SentBack, SentBackFor};
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, SESSION_STEP, Said,
     SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript,
-    WF_ATTEMPT, WF_EFFECT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
-    fresh_session_id, log_session_ended, prompt_with_footer, prompt_with_tools_footer,
-    sent_prompt_path, shell_join, unit_of_sent_prompt,
+    WF_ATTEMPT, WF_EFFECT, WF_PROMPT_FILE, WF_STARTED_OUTSIDE_A_UNIT, WF_STATE_DIR, WF_SUBMIT,
+    WF_UNIT, Worker, WorkerChoice, fresh_session_id, log_session_ended, prompt_with_footer,
+    prompt_with_tools_footer, sent_prompt_path, shell_join, unit_of_sent_prompt,
 };
 pub use crate::session_build::WrittenBy;
 pub use crate::session_entries::{CANNOT_READ_ITS_SESSIONS, SaidOrDid, SessionEntry};

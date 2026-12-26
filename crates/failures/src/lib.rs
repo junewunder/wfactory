@@ -11,6 +11,7 @@ mod ruff;
 mod runs;
 mod rustc;
 mod tsc;
+mod verdict;
 mod vitest;
 
 use std::io::BufRead;
@@ -20,6 +21,7 @@ pub use crate::clean::lines_in;
 pub use crate::excerpt::{MESSAGE_LINE_CHARS, MESSAGE_LINES};
 use crate::packages::Packages;
 pub use crate::results::{Before, FoundIn, Named, Results, Told};
+pub use crate::verdict::{Verdict, verdict};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Place {
@@ -124,6 +126,7 @@ impl Counted {
 #[derive(Default)]
 struct Found {
     failures: Vec<Shown>,
+    failed_without_a_name: u64,
     printed_by_passing_tests: Vec<RangeInclusive<usize>>,
     started_and_not_finished: Vec<String>,
     counted: Vec<Counted>,
@@ -153,11 +156,17 @@ fn formats() -> Vec<Box<dyn Format>> {
 }
 
 pub fn read(output: impl BufRead) -> std::io::Result<Option<WhatFailed>> {
-    Ok(read_whole(output)?.map(|(what_failed, _)| what_failed))
+    Ok(read_whole(output)?.map(|read| read.what_failed))
 }
 
 pub fn results(output: impl BufRead) -> std::io::Result<Option<Results>> {
-    Ok(read_whole(output)?.map(|(_, results)| results))
+    Ok(read_whole(output)?.map(|read| read.results))
+}
+
+struct Whole {
+    what_failed: WhatFailed,
+    results: Results,
+    failed_without_a_name: u64,
 }
 
 fn found_in(formats: Vec<Box<dyn Format>>) -> Vec<Found> {
@@ -167,7 +176,7 @@ fn found_in(formats: Vec<Box<dyn Format>>) -> Vec<Found> {
         .collect()
 }
 
-fn read_whole(output: impl BufRead) -> std::io::Result<Option<(WhatFailed, Results)>> {
+fn read_whole(output: impl BufRead) -> std::io::Result<Option<Whole>> {
     let mut unprefixed = formats();
     let mut packages = Packages::default();
     let mut of_packages: Vec<Vec<Box<dyn Format>>> = Vec::new();
@@ -194,7 +203,7 @@ fn read_whole(output: impl BufRead) -> std::io::Result<Option<(WhatFailed, Resul
     for (package, formats) in packages.names().zip(of_packages) {
         all.add(Some(&package), found_in(formats), &printed_by_all);
     }
-    Ok(all.into_what_failed())
+    Ok(all.into_whole())
 }
 
 pub fn first_error(output: impl BufRead) -> std::io::Result<Option<String>> {
@@ -215,6 +224,7 @@ struct Together {
     shown: Vec<Shown>,
     all: WhatFailed,
     results: Results,
+    failed_without_a_name: u64,
 }
 
 impl Together {
@@ -257,6 +267,7 @@ impl Together {
             self.all
                 .started_and_not_finished
                 .extend(format.started_and_not_finished);
+            self.failed_without_a_name += format.failed_without_a_name;
             self.results.passed.extend(format.passed);
             self.results.ignored.extend(format.ignored);
             self.results.binaries_run.extend(format.binaries_run);
@@ -265,7 +276,7 @@ impl Together {
         printed
     }
 
-    fn into_what_failed(mut self) -> Option<(WhatFailed, Results)> {
+    fn into_whole(mut self) -> Option<Whole> {
         self.shown
             .sort_by_key(|shown| shown.on.first().map(|on| *on.start()));
         for Shown {
@@ -278,6 +289,10 @@ impl Together {
             });
             self.all.failures.push(failure);
         }
-        self.recognised.then_some((self.all, self.results))
+        self.recognised.then_some(Whole {
+            what_failed: self.all,
+            results: self.results,
+            failed_without_a_name: self.failed_without_a_name,
+        })
     }
 }

@@ -12,6 +12,7 @@ cache.workspace = true
 anyhow.workspace = true
 change-notes.workspace = true
 checked-out.workspace = true
+failures.workspace = true
 globset.workspace = true
 instructions.workspace = true
 machines.workspace = true

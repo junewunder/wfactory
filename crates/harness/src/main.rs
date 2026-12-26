@@ -66,7 +66,8 @@ use std::process::ExitCode;
 use wf::hook::Limits;
 use wf::start::{BRANCH, DISTANCE, StartLine, UNCOMMITTED, WORK};
 use wf::{
-    Factory, Gh, IssueHold, IssueQueue, ListedIssues, Run, RunCheck, SignedDuration, WordsFrom,
+    Factory, Gh, IssueHold, IssueQueue, ListedIssues, OwnerCheck, Run, RunCheck, SignedDuration,
+    WordsFrom,
 };
 
 use crate::chosen_tests::ChosenTests;
@@ -161,7 +162,7 @@ fn usual_factory() -> Result<Factory, String> {
         .requires("claude")
         .max_sessions(MAX_SESSIONS)
         .ground_rules(rules::text())
-        .owner_check(check())
+        .owner_check(OwnerCheck::from(check()).on_a_target(test_target::check_target()))
         .issue_lane("issues", QUEUE)
         .every("issue-needs", SignedDuration::from_mins(1), |hand| {
             hand.issue_needs(QUEUE)
