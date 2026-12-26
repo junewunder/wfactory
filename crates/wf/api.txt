@@ -296,6 +296,7 @@ field CheckOnACopy::time_limit: jiff::SignedDuration
 field CheckTarget::args: fn(&std::path::Path, &str) -> Result<Vec<String>, String>
 field CheckTarget::description: String
 field Checkout::gh: &'a Gh
+field Checkout::record: CheckRecord<'a>
 field Checkout::root: &'a std::path::Path
 field Checkout::state_dir: &'a std::path::Path
 field ChecksAt::asked: String
@@ -865,6 +866,9 @@ field Verdict::Fail::0: Findings
 field Verdict::NoVerdict::check: String
 field Verdict::NoVerdict::why: String
 field Verdict::Pass::0: Checked
+field VerifiedHere::for_a_pull_request: String
+field VerifiedHere::headline: String
+field VerifiedHere::tree: String
 field Wait::give_up_after: Option<jiff::SignedDuration>
 field Wait::on: Vec<On>
 field Wait::wake_on_stalled: bool
@@ -2574,6 +2578,9 @@ fn CheckByEye::new(&str, WhatToLookAt, impl IntoIterator<Item = impl Into<String
 fn CheckFix::on_changed_files(self, impl IntoIterator<Item = impl Into<String>>) -> Result<CheckFix, lane::error::Error>, in impl CheckFix
 fn CheckFix::runs_in_words(&self) -> String, in impl CheckFix
 fn CheckFix::takes_files(&self) -> bool, in impl CheckFix
+fn CheckRecord::answered_by(&'a dyn Fn() -> Result<VerifiedHere, String>) -> CheckRecord<'a>, in impl<'a> CheckRecord<'a>
+fn CheckRecord::none() -> CheckRecord<'static>, in impl CheckRecord<'static>
+fn CheckRecord::verified(self) -> Result<VerifiedHere, String>, in impl<'a> CheckRecord<'a>
 fn CheckVerdict::name(self) -> &'static str, in impl CheckVerdict
 fn Checked::checks(&self) -> &[String], in impl Checked
 fn Checked::commit(&self) -> &str, in impl Checked
@@ -2824,6 +2831,7 @@ fn Hand::state_dir(&self) -> &std::path::Path, in impl<S> Hand<'_, S>
 fn Hand::time_left_to_answer(&self) -> Option<std::time::Duration>, in impl<S> Hand<'_, S>
 fn Hand::tracker(&mut self) -> Tracker<'_>, in impl Hand<'_>
 fn Hand::unit_named(&self, &UnitName) -> anyhow::Result<UnitId>, in impl<S> Hand<'_, S>
+fn Hand::verified(&self) -> anyhow::Result<VerifiedHere>, in impl Hand<'_, ()>
 fn HandedOff::candidate(&self) -> CandidateId, in impl HandedOff
 fn HandedOff::commit(&self) -> &str, in impl HandedOff
 fn HandedValue::read<T: serde::de::DeserializeOwned>(&self) -> Result<T, ValueMisfit>, in impl HandedValue
@@ -3681,6 +3689,7 @@ impl Clone for Check
 impl Clone for CheckByEye
 impl Clone for CheckFix
 impl Clone for CheckOnACopy
+impl Clone for CheckRecord
 impl Clone for CheckTarget
 impl Clone for CheckVerdict
 impl Clone for Checked
@@ -3834,6 +3843,7 @@ impl Clone for UnitState
 impl Clone for ValueMisfit
 impl Clone for ValueRefused
 impl Clone for Verdict
+impl Clone for VerifiedHere
 impl Clone for Wait
 impl Clone for WhatToLookAt
 impl Clone for WhenRedAtBase
@@ -4163,6 +4173,7 @@ impl Copy for CachedInput
 impl Copy for CallRefused
 impl Copy for CandidateId
 impl Copy for CheckOnACopy
+impl Copy for CheckRecord
 impl Copy for CheckVerdict
 impl Copy for Checkout
 impl Copy for CommitTree
@@ -4481,6 +4492,7 @@ impl Eq for UnitState
 impl Eq for ValueMisfit
 impl Eq for ValueRefused
 impl Eq for Verdict
+impl Eq for VerifiedHere
 impl Eq for Wait
 impl Eq for WhatToLookAt
 impl Eq for WhenRedAtBase
@@ -5002,6 +5014,7 @@ impl PartialEq for UnitState
 impl PartialEq for ValueMisfit
 impl PartialEq for ValueRefused
 impl PartialEq for Verdict
+impl PartialEq for VerifiedHere
 impl PartialEq for Wait
 impl PartialEq for WhatToLookAt
 impl PartialEq for WhenRedAtBase
@@ -5699,6 +5712,7 @@ impl std::fmt::Debug for Check
 impl std::fmt::Debug for CheckByEye
 impl std::fmt::Debug for CheckFix
 impl std::fmt::Debug for CheckOnACopy
+impl std::fmt::Debug for CheckRecord
 impl std::fmt::Debug for CheckTarget
 impl std::fmt::Debug for CheckVerdict
 impl std::fmt::Debug for Checked
@@ -5855,6 +5869,7 @@ impl std::fmt::Debug for UnitState
 impl std::fmt::Debug for ValueMisfit
 impl std::fmt::Debug for ValueRefused
 impl std::fmt::Debug for Verdict
+impl std::fmt::Debug for VerifiedHere
 impl std::fmt::Debug for Wait
 impl std::fmt::Debug for WhatToLookAt
 impl std::fmt::Debug for WhenRedAtBase
@@ -6394,6 +6409,7 @@ struct CandidateId, open
 struct CheckByEye
 struct CheckFix
 struct CheckOnACopy<'a>, open
+struct CheckRecord<'a>
 struct CheckTarget, open
 struct Checked
 struct Checkout<'a>, open
@@ -6515,6 +6531,7 @@ struct Unit, open
 struct UnitId, open
 struct UnitName
 struct ValueMisfit, open
+struct VerifiedHere, open
 struct Wait, open
 struct WhatToLookAt, open
 struct WithData

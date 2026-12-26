@@ -1,0 +1,2 @@
+What changed: A factory's own tool or command can read wf's record of what was and was not checked about the checkout: Checkout::record in a tool, which gives a CheckRecord, and Hand::verified in a command. Both refuse in a session that works a unit. pulls::register uses it for a new verb, pr open, which pushes the branch and opens or updates its pull request in the repository's own form.
+What to do: Nothing for most factories. If you build wf::Checkout field by field, as in a test of a tool, add record: CheckRecord::none(), or CheckRecord::answered_by with a closure.

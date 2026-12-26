@@ -146,6 +146,19 @@ fn form_of(title: &str) -> TitleForm {
     }
 }
 
+fn without_its_form(title: &str) -> &str {
+    let title = title.trim();
+    let cut = match form_of(title) {
+        TitleForm::Type | TitleForm::Area => title.split_once(": "),
+        TitleForm::Bracket => title.split_once(']'),
+        TitleForm::Ticket | TitleForm::Emoji => title.split_once(' '),
+        TitleForm::Plain => None,
+    };
+    cut.map(|(_, rest)| rest.trim())
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(title)
+}
+
 impl Titles {
     pub fn counted<'t>(titles: impl Iterator<Item = &'t str>) -> Titles {
         let titles: Vec<&str> = titles.map(str::trim).collect();
@@ -182,6 +195,39 @@ impl Titles {
 
     pub fn asks_nothing(&self) -> bool {
         too_few(self.counted) || self.one_form == Some(TitleForm::Plain)
+    }
+
+    pub fn misfit(&self, title: &str) -> Option<String> {
+        let form = self.one_form.filter(|form| *form != form_of(title))?;
+        let count = self.forms.first().map_or(0, |with| with.count);
+        Some(format!(
+            "the title does not have the form of this repository's titles, {}, which {count} of the latest {} have: for example `{}`",
+            form.human(),
+            self.counted,
+            self.example(form, without_its_form(title))
+        ))
+    }
+
+    fn example(&self, form: TitleForm, title: &str) -> String {
+        let title = one_line(title);
+        match form {
+            TitleForm::Type => {
+                let usual = ["fix", "feat"]
+                    .into_iter()
+                    .find(|usual| self.types.iter().any(|used| used == usual));
+                let used = usual.or(self.types.first().map(String::as_str));
+                let used = one_line(used.unwrap_or("fix"));
+                match self.with_scope == self.counted {
+                    true => format!("{used}(area): {title}"),
+                    false => format!("{used}: {title}"),
+                }
+            }
+            TitleForm::Area => format!("area: {title}"),
+            TitleForm::Bracket => format!("[area] {title}"),
+            TitleForm::Ticket => format!("ABC-123: {title}"),
+            TitleForm::Emoji => format!(":bug: {title}"),
+            TitleForm::Plain => title,
+        }
     }
 
     pub fn human(&self) -> String {

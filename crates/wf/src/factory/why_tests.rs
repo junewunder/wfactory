@@ -292,6 +292,7 @@ impl World {
             scopes: None,
             owner_checks: Vec::new(),
             checks_by_eye: Vec::new(),
+            deciding_files: None,
             issue_queues: Vec::new(),
             default_branch: self.factory.default_branch(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,

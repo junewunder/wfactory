@@ -18,7 +18,7 @@ use crate::text::one_line;
 
 const FEWEST_TO_TELL: usize = 5;
 const HABIT_PERCENT: usize = 80;
-const SHORT_COMMIT: usize = 9;
+pub const SHORT_COMMIT: usize = 9;
 
 const REPOSITORY: &str = "query=query RepositoryAsks($owner:String!,$name:String!,$ref:String!){\
     repository(owner:$owner,name:$name){nameWithOwner url mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed webCommitSignoffRequired \
@@ -142,6 +142,7 @@ pub struct Rules {
     pub repository: String,
     pub url: String,
     pub base: String,
+    pub default_branch: Option<String>,
     pub commit: String,
     pub templates: Known<Vec<Template>>,
     pub contributing: Known<Option<Contributing>>,
@@ -424,6 +425,10 @@ pub fn read(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Rules> {
     let answer: OfRepository<Repository> = asked(gh, root, REPOSITORY, &["-f", &named], &[])?;
     let mut repository = answer.repository;
     let name = &repository.name_with_owner;
+    let default_branch = repository
+        .default_branch_ref
+        .as_ref()
+        .map(|branch| branch.name.clone());
     let base = match base {
         Some(base) => repository
             .named
@@ -474,6 +479,7 @@ pub fn read(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Rules> {
         repository: repository.name_with_owner,
         url: repository.url,
         base: base.name,
+        default_branch,
         commit,
         templates: asks.templates,
         contributing: asks.contributing,

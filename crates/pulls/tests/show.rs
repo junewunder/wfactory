@@ -5,7 +5,7 @@ use std::process::Command;
 
 use pulls::{LeftOut, Line, MOST_PAGES, Shown, Turn, Way, shown};
 use serde_json::{Value, json};
-use wf::{Checkout, Gh, Timestamp, ToolFn, WordsFrom};
+use wf::{CheckRecord, Checkout, Gh, Timestamp, ToolFn, WordsFrom};
 
 const PULL_REQUEST: &str = "PullRequestShown";
 const REQUIRED: &str = "RequiredChecks";
@@ -130,6 +130,7 @@ impl World {
             root: self.root(),
             gh: &self.gh,
             state_dir: &state_dir,
+            record: CheckRecord::none(),
         };
         shown(&checkout, number).map_err(|error| format!("{error:#}"))
     }
@@ -148,6 +149,7 @@ impl World {
                 root: self.root(),
                 gh: &self.gh,
                 state_dir: &state_dir,
+                record: CheckRecord::none(),
             },
             &arguments,
         )

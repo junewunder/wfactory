@@ -1,13 +1,15 @@
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 
-use lane::{Submitter, TOOLS_SERVER, ToolAnswer};
+use lane::{Submitter, TOOLS_SERVER, ToolAnswer, VERIFIED_PARTS};
 use serde_json::{Value, json};
 use tracker::{Unit, UnitId};
 
 use super::{Served, Server, harness_tools};
 use crate::kept_answers::{ANSWERED_FROM_THE_CACHE, Answered, KeptAnswers};
 use crate::tool_answer::Answer;
+use crate::verified::{CheckRecord, OF_A_UNIT, VerifiedHere};
 
 pub const MAX_TOOL_NAME: usize = 64 - "mcp____".len() - TOOLS_SERVER.len();
 
@@ -134,6 +136,7 @@ pub struct Checkout<'a> {
     pub root: &'a Path,
     pub gh: &'a lane::Gh,
     pub state_dir: &'a Path,
+    pub record: CheckRecord<'a>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -256,14 +259,34 @@ impl Server<'_> {
             OfferedOn::OpenedSessions => self.held_scope(),
             OfferedOn::Units | OfferedOn::Work | OfferedOn::Everything => None,
         };
+        let store = RefCell::new(&mut self.store);
+        let (session, os, clock) = (&self.session, self.os, self.clock);
+        let state_dir = &self.state_dir;
+        let asks_the_record = || match session {
+            Served::Owner(owner) if held.is_none() => owner
+                .scope
+                .verified(
+                    &mut store.borrow_mut(),
+                    os,
+                    clock.now(),
+                    &owner.repo,
+                    &owner.checks,
+                    VERIFIED_PARTS,
+                )
+                .map_err(anyhow::Error::from)
+                .and_then(|verified| VerifiedHere::of(verified, state_dir, &owner.scope.checkout))
+                .map_err(|error| format!("{error:#}")),
+            Served::Owner(_) | Served::Lane(_) => Err(OF_A_UNIT.to_owned()),
+        };
         call(&Checkout {
-            root: match (&held, &self.session) {
+            root: match (&held, session) {
                 (Some(scope), _) => &scope.workspace,
                 (None, Served::Lane(scope)) => &scope.workspace,
                 (None, Served::Owner(owner)) => &owner.scope.checkout,
             },
             gh: &self.gh,
-            state_dir: &self.state_dir,
+            state_dir,
+            record: CheckRecord::answered_by(&asks_the_record),
         })
     }
 }
