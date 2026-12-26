@@ -1,5 +1,8 @@
+use globset::Glob;
+
 use super::Known;
-use crate::arguments::{Arguments, Positional};
+use crate::arguments::{Arguments, Options, Positional};
+use crate::files::Files;
 use crate::followed::Followed;
 use crate::paths;
 use crate::sources::{Contents, Declared, Place, pyproject, toml_table};
@@ -32,11 +35,7 @@ const PYTEST_SWITCHES: &[&str] = &[
 pub fn read(place: &Place<'_>, text: &str, known: &Known<'_>) -> Result<Contents, String> {
     toml_table(text)?;
     let tests = paths::inside(place.directory, TESTS);
-    let below = format!("{tests}/");
-    let has_tests = place
-        .files
-        .names()
-        .any(|file| file.starts_with(&below) && file.ends_with(".py"));
+    let has_tests = python_files_of(&tests, place.files).next().is_some();
     let are_run = || {
         known
             .already_run
@@ -53,6 +52,13 @@ pub fn read(place: &Place<'_>, text: &str, known: &Known<'_>) -> Result<Contents
         )],
         ..Contents::default()
     })
+}
+
+fn python_files_of<'f>(tests: &str, files: &'f Files) -> impl Iterator<Item = &'f str> {
+    let below = format!("{tests}/");
+    files
+        .names()
+        .filter(move |file| file.starts_with(&below) && file.ends_with(".py"))
 }
 
 fn runs_all_of(ran: &Followed, tests: &str, place: &Place<'_>) -> bool {
@@ -76,9 +82,33 @@ fn may_be_a_value(given: &Positional<'_>) -> bool {
         .is_some_and(|option| option.starts_with("--") && !PYTEST_SWITCHES.contains(&option))
 }
 
+fn ignores_some_of(options: &Options<'_>, directory: &str, tests: &str, place: &Place<'_>) -> bool {
+    let below = format!("{tests}/");
+    let leaves_out = |path: &str, is_ignored: &dyn Fn(&str) -> bool| {
+        path.starts_with(&below)
+            || python_files_of(tests, place.files).any(|file| paths::upward(file).any(is_ignored))
+    };
+    let by_path = options
+        .every_value("--ignore")
+        .filter_map(|path| paths::joined(directory, path))
+        .any(|path| leaves_out(&path, &|at| at == path));
+    let by_glob = options
+        .every_value("--ignore-glob")
+        .filter_map(|glob| paths::joined(directory, glob))
+        .any(|path| {
+            let glob = Glob::new(&path).map(|glob| glob.compile_matcher());
+            leaves_out(&path, &|at| {
+                glob.as_ref().map_or(true, |glob| glob.is_match(at))
+            })
+        });
+    by_path || by_glob
+}
+
 fn pytest_runs_all_of(rest: &[String], directory: &str, tests: &str, place: &Place<'_>) -> bool {
     let given = Arguments::of("pytest", rest);
-    if given.options.has(PYTEST_PICKS_SOME) {
+    if given.options.has(PYTEST_PICKS_SOME)
+        || ignores_some_of(&given.options, directory, tests, place)
+    {
         return false;
     }
     let below = format!("{tests}/");

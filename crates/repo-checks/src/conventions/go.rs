@@ -57,7 +57,8 @@ fn runs_on_the_whole_module(ran: &Followed, subcommand: &str, module: &str) -> b
     };
     match paths::file_name(program) {
         "gotestsum" if subcommand == "test" => {
-            let (own, passed_on) = arguments::leading(rest, Takes::by("gotestsum"));
+            let given = arguments::without_redirections(rest);
+            let (own, passed_on) = arguments::leading(&given, Takes::by("gotestsum"));
             let to_go = Arguments::of("go", passed_on).words();
             let its_own = match own.value(&["--packages"]) {
                 Some(listed) if listed.starts_with('$') => vec![listed],

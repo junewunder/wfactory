@@ -94,7 +94,7 @@ fn a_go_module_gives_its_commands_in_its_folder_below_what_a_file_states() {
 fn a_go_command_that_a_listed_check_runs_on_the_whole_module_is_not_listed_twice() {
     const BOTH: &[&str] = &["go vet ./...", "go test ./..."];
     const VET: &[&str] = &["go vet ./..."];
-    let table: [(&str, &str, &[&str]); 25] = [
+    let table: [(&str, &str, &[&str]); 31] = [
         ("Makefile", "test:\n\tgo test ./...\n", VET),
         (
             "Makefile",
@@ -143,6 +143,24 @@ fn a_go_command_that_a_listed_check_runs_on_the_whole_module_is_not_listed_twice
             BOTH,
         ),
         ("Makefile", "test:\n\tgotestsum -- -race\n", BOTH),
+        ("Makefile", "test:\n\tgotestsum 2>&1 | tee test.log\n", VET),
+        ("Makefile", "test:\n\tgotestsum > test.log\n", VET),
+        (
+            "Makefile",
+            "test:\n\tgotestsum --format testname > test.log\n",
+            VET,
+        ),
+        (
+            "Makefile",
+            "test:\n\tgotestsum 2> err.log -- -race ./...\n",
+            VET,
+        ),
+        ("Makefile", "test:\n\tgotestsum -- -race > test.log\n", BOTH),
+        (
+            "Makefile",
+            "test:\n\tgotestsum -- ./internal/foo 2>&1 | tee test.log\n",
+            BOTH,
+        ),
         ("Makefile", "test:\n\t./run.sh all\n", VET),
         (
             "package.json",
@@ -387,7 +405,7 @@ fn pytest_is_started_as_the_lock_file_says() {
 fn pytest_is_not_added_where_a_check_runs_the_tests_or_there_are_none() {
     let project = "[project]\n";
     let tests = ("py/tests/test_a.py", "");
-    let table: [(&str, &str, bool); 30] = [
+    let table: [(&str, &str, bool); 42] = [
         ("Makefile", "test:\n\tcd py && uv run pytest -q\n", false),
         ("Makefile", "test:\n\tpytest\n", false),
         (
@@ -450,6 +468,58 @@ fn pytest_is_not_added_where_a_check_runs_the_tests_or_there_are_none() {
             "py/Makefile",
             "test:\n\tpython -m unittest -v tests.test_a.Case\n",
             true,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpytest --ignore tests/integration\n",
+            true,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpytest --ignore=tests/integration\n",
+            true,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpytest --ignore-glob 'tests/slow*'\n",
+            true,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpytest --ignore-glob='tests/slow*'\n",
+            true,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpytest --ignore-glob '*/test_a*'\n",
+            true,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpytest --ignore build --ignore tests/integration\n",
+            true,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpytest --ignore=build --ignore=tests/test_a.py tests\n",
+            true,
+        ),
+        ("py/Makefile", "test:\n\tpytest --ignore tests\n", true),
+        ("py/Makefile", "test:\n\tpytest --ignore build\n", false),
+        (
+            "py/Makefile",
+            "test:\n\tpytest --ignore=build tests\n",
+            false,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpytest --ignore-glob 'build/*'\n",
+            false,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpytest --ignore-glob '*/build/*'\n",
+            false,
         ),
         ("web/Makefile", "test:\n\tpytest\n", true),
         ("py/Makefile", "test:\n\tpip install . && pytest\n", true),

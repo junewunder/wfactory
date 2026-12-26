@@ -419,6 +419,13 @@ impl<'a> Options<'a> {
             .and_then(|(_, value)| *value)
     }
 
+    pub fn every_value(&self, wanted: &str) -> impl Iterator<Item = &'a str> {
+        self.0
+            .iter()
+            .filter(move |(flag, _)| flag == wanted)
+            .filter_map(|(_, value)| *value)
+    }
+
     fn past_one(&mut self, words: &'a [String], takes: Takes) -> Option<&'a [String]> {
         let (first, after) = words.split_first()?;
         if !first.starts_with('-') || first == "-" || first == "--" {
@@ -506,6 +513,26 @@ fn redirects_to(word: &str) -> Option<&str> {
         .then(|| operator.trim_start_matches(['>', '<', '&', '|']))
 }
 
+fn past_a_redirection(words: &[String]) -> Option<&[String]> {
+    let (first, after) = words.split_first()?;
+    match redirects_to(first)? {
+        "" => Some(after.get(1..).unwrap_or(&[])),
+        _ => Some(after),
+    }
+}
+
+pub fn without_redirections(words: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut rest = words;
+    while let [word, after @ ..] = rest {
+        rest = past_a_redirection(rest).unwrap_or_else(|| {
+            kept.push(word.clone());
+            after
+        });
+    }
+    kept
+}
+
 impl<'a> Arguments<'a> {
     pub fn of(program: &str, words: &'a [String]) -> Arguments<'a> {
         let takes = Takes::by(program);
@@ -524,12 +551,11 @@ impl<'a> Arguments<'a> {
                 rest = past;
                 continue;
             }
-            rest = after;
-            match redirects_to(word) {
-                Some("") => rest = after.get(1..).unwrap_or(&[]),
-                Some(_) => {}
-                None if word.starts_with(['+', '-']) => {}
-                None => {
+            if let Some(past) = past_a_redirection(rest) {
+                rest = past;
+            } else {
+                rest = after;
+                if !word.starts_with(['+', '-']) {
                     read.positionals.push(Positional {
                         word,
                         after_the_option,
