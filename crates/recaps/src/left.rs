@@ -1,7 +1,7 @@
 mod in_a_file;
 mod landed;
-mod noted;
-mod reading;
+pub mod noted;
+pub mod reading;
 mod sessions;
 mod shown;
 

@@ -15,7 +15,7 @@ use crate::shared::{Heard, SHARED};
 pub const CHANGED_FILES: Place = Place {
     name: "changed-files",
     path: DIR,
-    holds: "the paths of the files each session changed and read, when, a SHA-256 of what it changed and, where it is told of changes made elsewhere, of what it read, which stashes and commits its calls made, and after which of its calls the work tree was looked at, and of which files it was told that another session changed them too; a change no call was running for is in no note, and one a detached process made later counts for the session whose call ran then; and which files of a session were moved to a work tree of their own, until it is told where",
+    holds: "the paths of the files each session changed and read, when, a SHA-256 of what it changed and, where it is told of changes made elsewhere, of what it read, which stashes and commits its calls made, with the files of each commit, which commit it replaced and which sessions had changed files it holds, and after which of its calls the work tree was looked at, and of which files it was told that another session changed them too; a change no call was running for is in no note, and one a detached process made later counts for the session whose call ran then; and which files of a session were moved to a work tree of their own, until it is told where",
     typed_by_a_person: false,
     count,
     remove,

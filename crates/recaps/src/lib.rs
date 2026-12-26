@@ -9,6 +9,7 @@ mod left;
 mod listed;
 mod make;
 mod mentions;
+mod of_commit;
 mod pointed;
 mod recap;
 mod work;

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
@@ -8,16 +8,17 @@ use jiff::Timestamp;
 use wf::first_look::WorkTree;
 use wf::hook::{Call, Ended, Event};
 
-use crate::calls::{Calls, NotedCall};
+use crate::calls::{Calls, NotedCall, trees_to_watch};
 use crate::command::place_of;
-use crate::git::{self, Baseline, CommittedHere, Heads, KnownFile, Listed, Since};
+use crate::commits_made::{NewCommits, note_new_commits};
+use crate::git::{self, Baseline, CommitsRead, Heads, KnownFile, Listed, MadeHere, Since};
 use crate::kept::{Folder, Locked};
-use crate::note::{self, Changed, Committed, Content, Found, LookedAfter, Made, Session};
+use crate::note::{self, Changed, Committed, Content, Found, LookedAfter, Session};
 use crate::on_disk::{Budget, Seen, changed_at, look_at};
 use crate::own_call::Began;
 use crate::path_text::AnyPath;
 use crate::stashes::{StashesBefore, made_since_the_last_look};
-use crate::whose::{Could, When, how_likely, makers, was_named, whose_commit};
+use crate::whose::{Could, When, how_likely, was_named, whose_commit};
 
 #[derive(Debug, Clone, Default)]
 pub struct SeenAfterACall {
@@ -98,6 +99,7 @@ impl Looker<'_> {
             return Ok(SeenAfterACall::default());
         };
         let known = git::baseline_of(locked, &tree)?;
+        let watched = trees_to_watch(event, &tree);
         if noted.is_none() {
             let only = place_of(event, call).and_then(|place| place.only);
             let (after, heads) = match &known {
@@ -107,7 +109,7 @@ impl Looker<'_> {
             calls.add_one_whose_beginning_was_missed(
                 event,
                 (call, how),
-                (tree.top.clone(), only),
+                (&tree, only),
                 (
                     after,
                     heads,
@@ -124,6 +126,9 @@ impl Looker<'_> {
             work_tree: top.clone(),
             log_bytes: noted.heads_before.log_bytes.unwrap_or_default(),
         });
+        for other in watched.iter().skip(1) {
+            note_new_commits(locked, other, &calls.0)?;
+        }
         Looker {
             locked,
             tree,
@@ -143,6 +148,7 @@ impl Looker<'_> {
     fn look(self, calls: &mut Calls) -> anyhow::Result<()> {
         let at = self.locked.time_files_get_now()?;
         calls.give_up_the_dead(at)?;
+        let new = NewCommits::since_the_last_look(self.locked, &self.tree, &calls.0)?;
         let heads = Heads::of(&self.tree)?;
         let status = git::status(&self.tree)?;
         let here: Vec<&NotedCall> = calls
@@ -150,7 +156,10 @@ impl Looker<'_> {
             .iter()
             .filter(|call| git::is_in(&self.tree, &call.work_tree))
             .collect();
-        let committed = self.committed_during(&here, status.head.as_deref())?;
+        let made_here = self.made_during(&here, status.head.as_deref())?;
+        let asked: BTreeSet<&str> = made_here.ids().chain(new.ids()).collect();
+        let read = CommitsRead::of(&self.tree, &asked)?;
+        let committed = made_here.with_files(&self.tree, &read)?;
         let uncommitted_files = status.uncommitted.len();
         let candidates = self.candidates(&here, status.uncommitted, committed.files);
         let known: HashMap<&OsStr, &KnownFile> = self
@@ -248,9 +257,6 @@ impl Looker<'_> {
             sessions = found.values().filter(|found| !found.changed.is_empty()).count(),
             "together.looked"
         );
-        for (session, commit) in self.commits_by(&here, &heads, &committed.written)? {
-            found.entry(session).or_default().commits.push(commit);
-        }
         for (session, stash) in made_since_the_last_look(self.locked, &self.tree, &calls.0)? {
             found.entry(session).or_default().stashes.push(stash);
         }
@@ -263,6 +269,7 @@ impl Looker<'_> {
         for (session, found) in found {
             note::add_what_a_look_found(self.locked, &session, found)?;
         }
+        new.note(self.locked, &self.tree, &read, &calls.0)?;
         let baseline = Baseline {
             at,
             head: status.head,
@@ -292,20 +299,16 @@ impl Looker<'_> {
         }))
     }
 
-    fn committed_during(
-        &self,
-        here: &[&NotedCall],
-        head: Option<&str>,
-    ) -> anyhow::Result<CommittedHere> {
+    fn made_during(&self, here: &[&NotedCall], head: Option<&str>) -> anyhow::Result<MadeHere> {
         let Some(from) = self.log_bytes_before(here) else {
-            return Ok(CommittedHere::default());
+            return Ok(MadeHere::default());
         };
         let known = self.known.as_ref();
         let since = Since {
             log_bytes: Some(from),
             head: known.map_or(head, |known| known.head.as_deref()),
         };
-        git::committed_here(&self.tree, &since, head)
+        MadeHere::since(&self.tree, &since, head)
     }
 
     fn log_bytes_before(&self, here: &[&NotedCall]) -> Option<usize> {
@@ -315,39 +318,6 @@ impl Looker<'_> {
             .min()?;
         let last_looked = self.known.as_ref().and_then(|known| known.heads.log_bytes);
         Some(last_looked.map_or(first, |last| last.max(first)))
-    }
-
-    fn commits_by(
-        &self,
-        here: &[&NotedCall],
-        heads: &Heads,
-        written: &HashMap<String, String>,
-    ) -> anyhow::Result<Vec<(Session, Made)>> {
-        let Some(from) = self.log_bytes_before(here) else {
-            return Ok(Vec::new());
-        };
-        let logged = from..heads.log_bytes.unwrap_or_default();
-        let commits = git::commits_logged_in(&self.tree, &logged)?;
-        let mut found = Vec::new();
-        for (byte, moved) in commits {
-            let could: Vec<&NotedCall> = here
-                .iter()
-                .filter(|call| call.only_files.is_none())
-                .filter(|call| call.heads_before.log_bytes.unwrap_or_default() <= byte)
-                .filter(|call| call.ran_in_the_second_of(moved.at))
-                .copied()
-                .collect();
-            for (session, whose) in makers(&could, |call| call.asks_for_a_commit) {
-                let made = Made {
-                    id: moved.to.clone(),
-                    at: moved.at,
-                    whose,
-                    written: written.get(&moved.to).cloned(),
-                };
-                found.push((session, made));
-            }
-        }
-        Ok(found)
     }
 
     fn candidates(

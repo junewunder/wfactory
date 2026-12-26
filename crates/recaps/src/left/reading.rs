@@ -419,16 +419,27 @@ pub fn commits_on_no_remote(
     {
         input.push_str(&format!("^{known}\n"));
     }
+    commits_in_the_log(here, &["--date-order"], &input)
+}
+
+pub fn commit_named(here: &WorkTree, id: &str) -> anyhow::Result<Commit> {
+    let asked = ["--max-count=1", "--diff-merges=first-parent"];
+    commits_in_the_log(here, &asked, &format!("{id}\n"))?
+        .pop()
+        .with_context(|| format!("git tells nothing about the commit {id}"))
+}
+
+fn commits_in_the_log(here: &WorkTree, how: &[&str], input: &str) -> anyhow::Result<Vec<Commit>> {
     let format = format!("--format=%x01%H%x1f%ct%x1f%S%x1f%P%x1f{AUTHOR_AND_SUBJECT}");
     let mut asked = vec![
         "log",
-        "--date-order",
         "--source",
         "--root",
         &format,
         "--no-ext-diff",
         "--no-textconv",
     ];
+    asked.extend(how);
     asked.extend(FILES_AND_LINES);
     asked.push("--stdin");
     let answer = here.git(&asked, None, Some(given(input.as_bytes())?))?;

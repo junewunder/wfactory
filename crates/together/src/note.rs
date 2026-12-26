@@ -10,7 +10,7 @@ use crate::calls::Calls;
 use crate::kept::{Folder, Locked, as_file_name};
 use crate::known::KnownFiles;
 use crate::move_out::Move;
-use crate::path_text;
+use crate::path_text::{self, AnyPath};
 use crate::shared::Heard;
 
 const NOTES: &str = "notes";
@@ -94,8 +94,32 @@ pub struct Made {
     pub id: String,
     pub at: Timestamp,
     pub whose: Whose,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkOf {
+    pub session: Session,
+    pub surely: bool,
+    pub files: Vec<AnyPath>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadeCommit {
+    pub id: String,
+    pub at: Timestamp,
+    pub whose: Whose,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written: Option<String>,
+    #[serde(default)]
+    pub files: Vec<AnyPath>,
+    #[serde(default)]
+    pub files_left_out: usize,
+    #[serde(default)]
+    pub replaced: Vec<String>,
+    #[serde(default)]
+    pub only_replays: bool,
+    #[serde(default)]
+    pub holds: Vec<WorkOf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +140,7 @@ pub struct Note {
     #[serde(default)]
     pub stashes: Vec<Made>,
     #[serde(default)]
-    pub commits: Vec<Made>,
+    pub commits: Vec<MadeCommit>,
     #[serde(default)]
     pub committed: Vec<Committed>,
 }
@@ -127,7 +151,6 @@ pub struct Found {
     pub committed: Vec<Committed>,
     pub looked_after: Vec<LookedAfter>,
     pub stashes: Vec<Made>,
-    pub commits: Vec<Made>,
 }
 
 pub struct Notes {
@@ -183,6 +206,11 @@ impl Changed {
         self.earlier.iter().cloned().chain([last])
     }
 
+    pub(crate) fn may_be_by(&self, session: &Session) -> bool {
+        !self.may_be_another_sessions()
+            || self.most_likely.as_ref().is_none_or(|most| most == session)
+    }
+
     fn is_known_as_well_as(&self, other: &Changed) -> bool {
         self.whose == other.whose
             && self.named_by_its_call == other.named_by_its_call
@@ -224,6 +252,19 @@ impl Note {
                 .any(|made| made.id == known.id && made.work_tree == known.work_tree)
         });
         self.committed.extend(added);
+    }
+
+    fn add_made(&mut self, made: MadeCommit) {
+        match self.commits.iter_mut().find(|known| known.id == made.id) {
+            None => self.commits.push(made),
+            Some(known) => {
+                for replaced in made.replaced {
+                    if !known.replaced.contains(&replaced) {
+                        known.replaced.push(replaced);
+                    }
+                }
+            }
+        }
     }
 
     pub fn last_change_of(&self, file: &Path) -> Option<&Changed> {
@@ -335,8 +376,26 @@ pub fn add_what_a_look_found(
     note.add_changes(found.changed);
     note.add_looks(found.looked_after);
     add_those_not_known(&mut note.stashes, found.stashes);
-    add_those_not_known(&mut note.commits, found.commits);
     note.add_commits(found.committed);
+    locked.write(&session.file(), &note)
+}
+
+pub fn all(locked: &Locked<'_>) -> anyhow::Result<Vec<Note>> {
+    locked.read_all(NOTES)
+}
+
+pub fn add_commits_made(
+    locked: &Locked<'_>,
+    session: &Session,
+    made: Vec<MadeCommit>,
+) -> anyhow::Result<()> {
+    if locked.keeps_nothing_of(&session.id) {
+        return Ok(());
+    }
+    let mut note = read_or_empty(locked, session)?;
+    for made in made {
+        note.add_made(made);
+    }
     locked.write(&session.file(), &note)
 }
 

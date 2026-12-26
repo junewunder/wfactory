@@ -129,7 +129,7 @@ impl Display for WhyNotSure {
 }
 
 #[derive(Debug)]
-enum Recorded {
+pub(crate) enum Recorded {
     AsItsOwn,
     HandedOffOn(String),
     LeftByASession,
@@ -256,7 +256,9 @@ fn known<'a>(
     Ok(known)
 }
 
-fn recorded(conn: &Connection) -> Result<Vec<(UnitId, String, Recorded)>, NotUndone> {
+pub(crate) fn recorded(
+    conn: &Connection,
+) -> Result<Vec<(UnitId, String, Recorded)>, tracker::Error> {
     Ok(conn
         .prepare(
             "SELECT unit, commit_sha AS made, base FROM candidate WHERE base != commit_sha
@@ -286,7 +288,9 @@ fn recorded(conn: &Connection) -> Result<Vec<(UnitId, String, Recorded)>, NotUnd
         .collect::<Result<_, _>>()?)
 }
 
-fn left_by_sessions(conn: &Connection) -> Result<Vec<(UnitId, String, Recorded)>, NotUndone> {
+pub(crate) fn left_by_sessions(
+    conn: &Connection,
+) -> Result<Vec<(UnitId, String, Recorded)>, tracker::Error> {
     let mut landed: HashMap<String, Vec<(i64, UnitId)>> = HashMap::new();
     for step in tracker::landings(conn)? {
         if !step.added_nothing() {

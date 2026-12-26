@@ -185,6 +185,7 @@ mod tries;
 mod unapproved;
 mod undo;
 mod unfinished_checks;
+mod unit_of_commit;
 mod unit_refs;
 mod unit_time;
 mod unlanded;
@@ -552,6 +553,7 @@ pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
 pub use crate::unfinished_checks::{CheckInTree, UnfinishedChecks};
+pub use crate::unit_of_commit::{UnitsOfCommit, units_of_commit};
 pub use crate::unit_time::{
     Piece, Stretch, TimedStep, UnitTime, WaitedFor, covers, is_over, timed_steps,
 };
