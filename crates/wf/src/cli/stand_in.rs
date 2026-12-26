@@ -45,7 +45,11 @@ impl FactoryCommand {
             | FactoryCommand::RemoteBranches { .. }
             | FactoryCommand::Backup { .. }
             | FactoryCommand::Wf(
-                Command::Tracker(_) | Command::Job(_) | Command::Cache(_) | Command::Submit { .. },
+                Command::Tracker(_)
+                | Command::Job(_)
+                | Command::Cache(_)
+                | Command::Scratch(_)
+                | Command::Submit { .. },
             ) => true,
             _ => self.only_reads_what_is_recorded(),
         }
@@ -147,6 +151,7 @@ impl Command {
             Command::Cache(CacheCommand::List | CacheCommand::Why { .. }) => true,
             Command::Tracker(command) => command.only_reads(),
             Command::Job(command) => command.only_reads(),
+            Command::Scratch(command) => command.only_reads(),
             Command::Machine(command) => matches!(command, MachineCommand::Show),
             Command::Submit { .. }
             | Command::Changes { .. }

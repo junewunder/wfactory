@@ -10,9 +10,9 @@ use crate::fingerprint::{Fingerprint, same_as_journaled};
 use crate::given::{Field, Given};
 use crate::journal::{Assignment, Journaled};
 use crate::manifest::{Manifest, Origin, Past, Written};
-use crate::removal::remove;
 use crate::split::Use;
 use crate::{GIVEN_FILE, git, journal, pack, validate};
+use os::remove_tree;
 
 pub const CASES_DIR: &str = "cases";
 pub const ASSIGNMENT_DIR: &str = "assignment";
@@ -261,7 +261,7 @@ fn write_whole(
     if inputs.records() && manifest.fingerprint.as_ref() != Some(&fingerprint) {
         written.record(&fingerprint)?;
     }
-    remove(scratch.path())
+    remove_tree(scratch.path())
         .with_context(|| format!("cannot remove {}: remove it", scratch.path().display()))?;
     Ok(Materialized {
         at: at.to_path_buf(),

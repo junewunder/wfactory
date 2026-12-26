@@ -3,7 +3,7 @@ use std::path::Path;
 
 const OWNER_MAY_CHANGE: u32 = 0o700;
 
-pub(crate) fn remove(tree: &Path) -> std::io::Result<()> {
+pub fn remove_tree(tree: &Path) -> std::io::Result<()> {
     if std::fs::remove_dir_all(tree).is_ok() {
         return Ok(());
     }

@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::commands::DATABASE_FILE;
 use crate::logging::LOG_FILE;
 use crate::output::Render;
+use crate::scratch::SCRATCH_DIR;
 
 pub const NO_STATE_EXIT: u8 = 4;
 
@@ -17,6 +18,7 @@ pub enum WhereNoStateIs {
     MakesOne,
     Fails,
     FailsUnlessThereIsALog,
+    FailsUnlessThereIsScratch,
 }
 
 impl WhereNoStateIs {
@@ -25,6 +27,7 @@ impl WhereNoStateIs {
             WhereNoStateIs::MakesOne => &[],
             WhereNoStateIs::Fails => &[DATABASE_FILE],
             WhereNoStateIs::FailsUnlessThereIsALog => &[DATABASE_FILE, LOG_FILE],
+            WhereNoStateIs::FailsUnlessThereIsScratch => &[DATABASE_FILE, SCRATCH_DIR],
         }
     }
 }

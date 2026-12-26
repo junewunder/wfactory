@@ -338,6 +338,8 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "schedule.between_polls_failed",
     "schedule.end_dropped: the run had already ended or was taken again",
     "schedule.failed",
+    "scratch.not_removed",
+    "scratch.pass_not_begun",
     "secrets.env_files_not_read",
     "settle_command.illegal",
     "settle_command.moved",

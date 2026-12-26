@@ -166,6 +166,11 @@ impl Factory {
         ) {
             tracing::warn!(name: "mcp.outputs_not_cut", error = %error, "mcp.outputs_not_cut");
         }
+        crate::scratch::begin_to_remove_unused(
+            state_dir.to_path_buf(),
+            clock.now(),
+            tracing::Span::current(),
+        );
         let held = args
             .handed_over
             .as_deref()

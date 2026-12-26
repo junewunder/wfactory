@@ -247,7 +247,9 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
         standing,
         ground_rules: rules.ground_rules.to_vec(),
         advice: vec![
-            format!("The factory's own commands: run `{command} --help`."),
+            format!(
+                "The factory's own commands: run `{command} --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes."
+            ),
             format!(
                 "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{command} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{command} job start --wait 8h` waits for room itself: never write a loop around start."
             ),
@@ -360,7 +362,7 @@ mod tests {
                 "Lanes may be working right now, each in a work tree of its own: leave those, the state directory /repo/.wf and the git refs under refs/wf/ alone.",
                 "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.",
                 "",
-                "The factory's own commands: run `plain --help`.",
+                "The factory's own commands: run `plain --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes.",
                 "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `plain job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `plain job start --wait 8h` waits for room itself: never write a loop around start.",
                 "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `plain cache --help` says how.",
             ]

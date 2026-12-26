@@ -24,6 +24,7 @@ use crate::hook::hearing::{Ask, Asking};
 use crate::hook::{App, Event, Moment, Step, is_of_a_session_wf_started};
 use crate::logging::STATE_DIR_NAME;
 use crate::no_state::ChosenBy;
+use crate::scratch::is_in_a_scratch_folder;
 use crate::unit_stands::AskingSession;
 use crate::update::UPDATES_DIR;
 
@@ -421,6 +422,9 @@ impl<'a> ThisFactory<'a> {
             Component::Normal(name) => name.to_str(),
             _ => None,
         });
+        if is_in_a_scratch_folder(inside) {
+            return Ok(None);
+        }
         let (kind, tree) = (names.next(), names.next());
         if kind.is_some_and(|kind| HOLD_TREES_WF_HANDS_OVER.contains(&kind)) {
             return Ok(None);
@@ -439,7 +443,7 @@ impl<'a> ThisFactory<'a> {
                         state_dir.display()
                     ),
                     instead: format!(
-                        "Reading there passes. Change what wf keeps with the factory's own commands, which `{program} --help` lists, and put files of your own in a folder that mktemp -d makes."
+                        "Reading there passes. Change what wf keeps with the factory's own commands, which `{program} --help` lists, and put files of your own in the folder that `{program} scratch new NAME` makes."
                     ),
                 },
             }));
