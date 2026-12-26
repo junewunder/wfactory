@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::git::Git;
+use crate::git::{Git, finder_file, stage_changes};
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
 const SUBMODULES: char = '+';
@@ -140,10 +140,18 @@ impl Repository<'_> {
     }
 
     fn trees(&self, submodules: &mut Option<Submodules>) -> Result<Trees, Error> {
-        let real = PathBuf::from(self.line(
-            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        let answer = self.line(
+            &[
+                "rev-parse",
+                "--show-object-format",
+                "--path-format=absolute",
+                "--git-path",
+                "index",
+            ],
             None,
-        )?);
+        )?;
+        let (format, real) = answer.split_once('\n').unwrap_or(("", &answer));
+        let real = PathBuf::from(real);
         let scratch = real.with_file_name(format!(
             "wf-tree-{}-{}.index",
             self.run,
@@ -152,7 +160,7 @@ impl Repository<'_> {
         if real.exists() {
             copy_with_its_time(&real, &scratch).map_err(io("copy", &real))?;
         }
-        let trees = self.trees_on(&scratch, submodules);
+        let trees = self.trees_on(&scratch, format, submodules);
         match std::fs::remove_file(&scratch) {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(io("remove", &scratch)(error)),
             _ => trees,
@@ -162,10 +170,19 @@ impl Repository<'_> {
     fn trees_on(
         &self,
         scratch: &Path,
+        format: &str,
         submodules: &mut Option<Submodules>,
     ) -> Result<Trees, Error> {
         let index = scratch.to_string_lossy().into_owned();
-        self.answer(self.dir, &["add", "-A"], Some(&index), None)?;
+        let may_track_finder_files = match format {
+            "sha1" => may_list(scratch, 20, tracked_finder_file)?,
+            "sha256" => may_list(scratch, 32, tracked_finder_file)?,
+            _ => true,
+        };
+        stage_changes(
+            |args| self.answer(self.dir, args, Some(&index), None).map(drop),
+            may_track_finder_files,
+        )?;
         let tree = self.line(&["write-tree"], Some(&index))?;
         if !may_list_a_submodule(scratch, tree.len() / 2)? {
             return Ok(Trees::both(tree));
@@ -251,7 +268,15 @@ fn is_checked_out(submodule: &Path) -> Result<bool, Error> {
     if os::try_has_checkout(submodule).map_err(io("read", submodule))? {
         return Ok(true);
     }
-    match std::fs::read_dir(submodule).map(|mut held| held.next().is_none()) {
+    let empty = |mut held: std::fs::ReadDir| {
+        held.all(|entry| {
+            entry.is_ok_and(|entry| {
+                finder_file(entry.file_name().as_bytes())
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+            })
+        })
+    };
+    match std::fs::read_dir(submodule).map(empty) {
         Ok(true) => Ok(false),
         Ok(false) => Err(io("read", submodule)(std::io::Error::other(
             "it holds files but is not checked out as the submodule it is, so git cannot say which of them count",
@@ -278,26 +303,41 @@ fn submodules_in(listed: &[u8]) -> Vec<Submodule> {
 }
 
 pub(crate) fn may_list_a_submodule(index: &Path, object_id_bytes: usize) -> Result<bool, Error> {
+    may_list(index, object_id_bytes, is_submodule)
+}
+
+fn is_submodule(mode: u32, _: Option<&[u8]>) -> bool {
+    const KIND_OF_FILE: u32 = 0o170_000;
+    const SUBMODULE: u32 = 0o160_000;
+    mode & KIND_OF_FILE == SUBMODULE
+}
+
+fn tracked_finder_file(_: u32, path: Option<&[u8]>) -> bool {
+    path.is_none_or(finder_file)
+}
+
+type MatchesEntry = fn(u32, Option<&[u8]>) -> bool;
+
+fn may_list(index: &Path, object_id_bytes: usize, matches: MatchesEntry) -> Result<bool, Error> {
     let written = match std::fs::read(index) {
         Ok(written) => written,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(io("read", index)(error)),
     };
     let beside = |name: &str| std::fs::read(index.with_file_name(name)).ok();
-    Ok(lists_a_submodule(&written, object_id_bytes, &beside) != Some(false))
+    Ok(lists(&written, object_id_bytes, &beside, matches) != Some(false))
 }
 
-fn lists_a_submodule(
+fn lists(
     index: &[u8],
     object_id_bytes: usize,
     beside: &dyn Fn(&str) -> Option<Vec<u8>>,
+    matches: MatchesEntry,
 ) -> Option<bool> {
     const HEADER: usize = 12;
     const MODE_AT: usize = 24;
     const OBJECT_ID_AT: usize = 40;
     const EXTENDED: u16 = 0x4000;
-    const KIND_OF_FILE: u32 = 0o170_000;
-    const SUBMODULE: u32 = 0o160_000;
     const ENTRIES_ARE_IN_ANOTHER_FILE: &[u8] = b"link";
 
     let number = |at: usize| {
@@ -313,9 +353,7 @@ fn lists_a_submodule(
     }
     let mut at = HEADER;
     for _ in 0..number(8)? {
-        if number(at + MODE_AT)? & KIND_OF_FILE == SUBMODULE {
-            return Some(true);
-        }
+        let mode = number(at + MODE_AT)?;
         let flags_at = at + OBJECT_ID_AT + object_id_bytes;
         let flags = u16::from_be_bytes(index.get(flags_at..flags_at + 2)?.try_into().ok()?);
         let mut path_at = flags_at + if flags & EXTENDED == 0 { 2 } else { 4 };
@@ -326,6 +364,10 @@ fn lists_a_submodule(
                 .position(|byte| byte & 0x80 == 0)?;
         }
         let path_end = path_at + index.get(path_at..)?.iter().position(|byte| *byte == 0)?;
+        let path = (version != 4).then_some(&index[path_at..path_end]);
+        if matches(mode, path) {
+            return Some(true);
+        }
         at = if version == 4 {
             path_end + 1
         } else {
@@ -339,7 +381,7 @@ fn lists_a_submodule(
             if shared.iter().any(|byte| *byte != 0) {
                 let id: String = shared.iter().map(|byte| format!("{byte:02x}")).collect();
                 let shared = beside(&format!("{SHARED_INDEX}{id}"))?;
-                if lists_a_submodule(&shared, object_id_bytes, &|_| None)? {
+                if lists(&shared, object_id_bytes, &|_| None, matches)? {
                     return Some(true);
                 }
             }

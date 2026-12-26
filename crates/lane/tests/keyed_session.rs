@@ -214,6 +214,7 @@ fn a_sessions_keyed_check_runs_in_a_tree_of_its_work_tree_as_it_stands_and_write
     let session = open_session(&harness, vec![keyed("text", READS_TXT, &["*.txt"])]);
     std::fs::write(session.workspace.join("greeting.txt"), "not committed").unwrap();
     std::fs::write(session.workspace.join("new.txt"), "untracked").unwrap();
+    std::fs::write(session.workspace.join("._new.txt"), "sidecar").unwrap();
     std::fs::write(session.workspace.join(".gitignore"), "ignored.txt\n").unwrap();
     std::fs::write(session.workspace.join("ignored.txt"), "ignored").unwrap();
     let steps = || -> i64 {
