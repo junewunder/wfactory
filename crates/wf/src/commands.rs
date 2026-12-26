@@ -14,7 +14,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use tracker::{Acting, On, Tracker, UnitId};
 
-use crate::cli::{Command, JobCommand, ReportCommand};
+use crate::cli::{Command, JobCommand, LogAsked, ReportCommand};
 use crate::output::{Output, Render};
 use crate::unit_name::{Needed, Repositories, UnitName, UnitOrIssue};
 use find::find;
@@ -113,6 +113,9 @@ pub fn execute(
         }
         Command::SuperviseJob { folder, detached } => Ok(os::supervise_job(folder, *detached)?),
         Command::RepoChecks(asked) => out.show(&repo_checks::list(&asked.folder)?),
+        Command::TryChecks(asked) => {
+            return crate::try_checks::execute(asked, state_dir, clock, memory_reserve, out);
+        }
         Command::WriteLauncher(asked) => out.show(&crate::install::write_pinned_launcher(asked)?),
         Command::Cache(command) => {
             let mut store = open_store(state_dir, now)?;
@@ -139,7 +142,7 @@ pub fn execute(
                 .map(|(name, mermaid)| Diagram { name, mermaid })
                 .collect(),
         )),
-        Command::Log {
+        Command::Log(LogAsked {
             name,
             unit,
             job,
@@ -148,7 +151,7 @@ pub fn execute(
             limit,
             sql,
             tables,
-        } => {
+        }) => {
             if let Some(name) = tables {
                 return show_tables(name.as_deref(), state_dir, out).map(|()| ExitCode::SUCCESS);
             }

@@ -70,6 +70,7 @@ mod status;
 mod steps;
 mod takeover;
 mod tool_answer;
+mod try_checks;
 mod unit_name;
 mod unit_stands;
 mod up;

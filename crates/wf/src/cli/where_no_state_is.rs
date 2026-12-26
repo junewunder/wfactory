@@ -23,7 +23,7 @@ impl Command {
     pub fn where_no_state_is(&self) -> WhereNoStateIs {
         if matches!(
             self,
-            Command::Log { .. } | Command::Report(ReportCommand::Tools(_))
+            Command::Log(_) | Command::Report(ReportCommand::Tools(_))
         ) {
             return WhereNoStateIs::FailsUnlessThereIsALog;
         }
