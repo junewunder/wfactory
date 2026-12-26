@@ -8,7 +8,7 @@ use machines::{Machine, step};
 use serde::Serialize;
 use wf::{Checkout, SignedDuration, Timestamp};
 
-use crate::branch::pull_request_of_the_branch;
+use crate::branch::pull_request_meant;
 use crate::waiting::looked::{LOOK_AGAIN, Looked, Looks, Tried};
 
 pub use crate::waiting::things::{Thing, What};
@@ -193,13 +193,8 @@ impl Waiting<'_> {
     }
 
     fn latest(&mut self) -> anyhow::Result<Tried> {
-        let number = match self.wait.number {
-            Some(number) => number,
-            None => *self
-                .wait
-                .number
-                .insert(pull_request_of_the_branch(&self.checkout)?),
-        };
+        let number = pull_request_meant(&self.checkout, self.wait.number)?;
+        self.wait.number = Some(number);
         Looks {
             gh: self.checkout.gh,
             root: self.checkout.root,

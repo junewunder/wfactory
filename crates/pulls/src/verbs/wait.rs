@@ -5,13 +5,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use wf::{Checkout, SignedDuration, shell_join};
 
+use crate::branch::NUMBER;
 use crate::verb::{Said, Verb};
 use crate::waiting::{Ended, Wait, Waited, waited};
 
 pub const TIME_OVER_EXIT: u8 = 7;
 const AFTER: &str = "--after";
-const NUMBER: &str =
-    "The pull request's number. Without it, the open one of the branch checked out here";
 
 #[derive(Debug, Args, Deserialize)]
 #[serde(deny_unknown_fields)]

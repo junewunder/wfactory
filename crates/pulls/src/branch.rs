@@ -10,6 +10,9 @@ use crate::reading::{List, MOST_PAGES, Page, asked};
 const MOVES_READ: &str = "--max-count=20";
 const BY_A_PUSH: &str = " update by push";
 const GITHUB_SHOWS_A_PUSH_WITHIN: SignedDuration = SignedDuration::from_mins(5);
+
+pub const NUMBER: &str =
+    "The pull request's number. Without it, the open one of the branch checked out here";
 const DEFAULT_REMOTE: &str = "origin";
 const OF_BRANCH: &str = "query=query PullRequestsOfBranch($owner:String!,$name:String!,$headOwner:String!,$headName:String!,$branch:String!,$found:String){\
     head:repository(owner:$headOwner,name:$headName){nameWithOwner} \
@@ -213,7 +216,11 @@ fn branch_here(root: &Path) -> anyhow::Result<Option<String>> {
     git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
 }
 
-pub fn pull_request_of_the_branch(checkout: &Checkout<'_>) -> anyhow::Result<u64> {
+pub fn pull_request_meant(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<u64> {
+    number.map_or_else(|| pull_request_of_the_branch(checkout), Ok)
+}
+
+fn pull_request_of_the_branch(checkout: &Checkout<'_>) -> anyhow::Result<u64> {
     let root = checkout.root;
     let branch = branch_here(root)?
         .context("HEAD is on no branch here, so give the pull request's number")?;

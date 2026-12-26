@@ -6,13 +6,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use wf::Checkout;
 
-use crate::branch::pull_request_of_the_branch;
+use crate::branch::{NUMBER, pull_request_meant};
 use crate::judged::{Shown, judge};
 use crate::reading::{Read, read, required_checks};
 use crate::verb::{Said, Verb};
-
-const NUMBER: &str =
-    "The pull request's number. Without it, the open one of the branch checked out here";
 
 #[derive(Debug, Args, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,10 +38,7 @@ impl Verb for Show {
 }
 
 pub fn shown(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<Shown> {
-    let number = match number {
-        Some(number) => number,
-        None => pull_request_of_the_branch(checkout)?,
-    };
+    let number = pull_request_meant(checkout, number)?;
     let (_, shown) = read_and_judged(checkout.gh, checkout.root, number)?;
     Ok(shown)
 }

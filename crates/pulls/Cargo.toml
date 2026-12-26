@@ -11,6 +11,7 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 issue-reading.workspace = true
+jiff.workspace = true
 lane.workspace = true
 machines.workspace = true
 pulldown-cmark.workspace = true
@@ -22,7 +23,6 @@ sha2.workspace = true
 wf.workspace = true
 
 [dev-dependencies]
-jiff.workspace = true
 os.workspace = true
 same-features.workspace = true
 store = { workspace = true, features = ["older-stores"] }

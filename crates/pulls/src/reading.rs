@@ -495,6 +495,14 @@ pub fn described(gh: &Gh, root: &Path, number: u64) -> anyhow::Result<Described>
     Ok(answer.repository.pull_request)
 }
 
+pub fn changed(gh: &Gh, root: &Path, mutation: &str, fields: &[&str]) -> anyhow::Result<()> {
+    let mut args = vec!["api", "graphql", "-f", mutation];
+    args.extend(fields.iter().flat_map(|field| ["-f", field]));
+    gh.run(root, &args)
+        .map_err(|error| naming_the_query(error, mutation))?;
+    Ok(())
+}
+
 pub fn read(gh: &Gh, root: &Path, number: u64) -> anyhow::Result<Read> {
     let of = format!("number={number}");
     let mut read: Option<Read> = None;
