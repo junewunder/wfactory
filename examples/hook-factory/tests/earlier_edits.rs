@@ -115,7 +115,10 @@ impl World {
     }
 
     fn failures(&self) -> Vec<String> {
-        let log = self.command(&["log", "--json"]).output().unwrap();
+        let log = self
+            .command(&["log", "--json", "--limit", "10000"])
+            .output()
+            .unwrap();
         String::from_utf8(log.stdout)
             .unwrap()
             .lines()

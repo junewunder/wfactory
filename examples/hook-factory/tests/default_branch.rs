@@ -80,7 +80,10 @@ impl World {
         drop(stdin);
         let output = hook.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
-        let log = self.command(guards, &["log", "--json"]).output().unwrap();
+        let log = self
+            .command(guards, &["log", "--json", "--limit", "10000"])
+            .output()
+            .unwrap();
         let log = String::from_utf8(log.stdout).unwrap();
         assert!(!log.contains("guard.broke"), "{log}");
         if output.stdout.is_empty() {

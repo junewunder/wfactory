@@ -99,7 +99,10 @@ impl World {
         drop(stdin);
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
-        let log = self.command(&["log", "--json"]).output().unwrap();
+        let log = self
+            .command(&["log", "--json", "--limit", "10000"])
+            .output()
+            .unwrap();
         let log = String::from_utf8(log.stdout).unwrap();
         assert!(!log.contains("guard.broke"), "{log}");
         if output.stdout.is_empty() {

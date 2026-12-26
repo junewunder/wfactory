@@ -131,7 +131,10 @@ fn an_install_for_the_machine_asks_and_names_the_projects_form() {
     assert!(why.contains("[tools] in mise.toml"), "{why}");
     let refused = world.hears("brew install jq", "bypassPermissions", None);
     assert_eq!(refused.unwrap().0, "deny");
-    let log = world.command(&["log", "--json"]).output().unwrap();
+    let log = world
+        .command(&["log", "--json", "--limit", "10000"])
+        .output()
+        .unwrap();
     let log = String::from_utf8(log.stdout).unwrap();
     assert!(!log.contains("guard.broke"), "{log}");
 }

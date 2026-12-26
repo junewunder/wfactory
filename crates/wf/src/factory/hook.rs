@@ -332,6 +332,11 @@ impl Factory {
         guards.retain(|held| !guard_standings.leaves_out(&held.guard.name, crate::now()));
         let opened = Opened::by_a_hook(&event);
         let somebody_may_be_there = opened.is_some();
+        let told_in_the_log = Global {
+            quiet: true,
+            ..global.clone()
+        };
+        crate::logging::hold_until_the_log_opens(told_in_the_log.verbosity(), "hook")?;
         let judging = self
             .judge(&guards, (&event, ran_already), global, limit)
             .where_a_person_can_be_asked(somebody_may_be_there && event.can_ask_a_person());
@@ -386,15 +391,11 @@ impl Factory {
             let surroundings = self.surroundings()(state_dir.clone());
             let followed = (&*event, false, Given::InTime);
             let to_log = guard::follow_commands(&guards, &judged, followed, &surroundings.hand());
-            return log_only(to_log, &event, mark, global, &state_dir);
+            return log_only(to_log, &event, mark, &told_in_the_log, &state_dir);
         }
         if let Err(error) = crate::logging::create_state_dir(&state_dir) {
             output::error(&error);
         }
-        let told_in_the_log = Global {
-            quiet: true,
-            ..global.clone()
-        };
         crate::run_in(&state_dir, &told_in_the_log, "hook", |state_dir, clock, _| {
             let span = span_of(&event, mark);
             let _entered = span.enter();
@@ -760,17 +761,13 @@ fn log_only(
     to_log: Vec<ToLog>,
     event: &Event,
     mark: Option<Mark>,
-    global: &Global,
+    told_in_the_log: &Global,
     state_dir: &Path,
 ) -> anyhow::Result<()> {
     if to_log.is_empty() {
         return Ok(());
     }
-    let told_in_the_log = Global {
-        quiet: true,
-        ..global.clone()
-    };
-    crate::run_in(state_dir, &told_in_the_log, "hook", |_, _, _| {
+    crate::run_in(state_dir, told_in_the_log, "hook", |_, _, _| {
         let _entered = span_of(event, mark).entered();
         to_log.into_iter().for_each(|log| log());
         Ok(ExitCode::SUCCESS)

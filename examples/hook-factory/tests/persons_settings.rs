@@ -141,7 +141,10 @@ fn a_change_to_the_persons_own_settings_waits_for_their_word() {
     ] {
         assert_eq!(world.refusal(&passes), None, "{passes}");
     }
-    let log = world.command(&["log", "--json"]).output().unwrap();
+    let log = world
+        .command(&["log", "--json", "--limit", "10000"])
+        .output()
+        .unwrap();
     let log = String::from_utf8(log.stdout).unwrap();
     assert!(!log.contains("guard.broke"), "{log}");
 }

@@ -426,32 +426,51 @@ impl Drop for LogGuard {
     }
 }
 
+static HELD: Mutex<Option<logdb::Held>> = Mutex::new(None);
+
+pub fn hold_until_the_log_opens(verbosity: Verbosity, command: &str) -> anyhow::Result<()> {
+    let held = install_subscriber(None, (verbosity, command))?;
+    *HELD.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
+    Ok(())
+}
+
 pub fn init(
     state_dir: &Path,
     (verbosity, command): (Verbosity, &str),
     invocation: &str,
 ) -> anyhow::Result<LogGuard> {
+    let held_before = HELD.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let held = match held_before {
+        Some(held) => held,
+        None => install_subscriber(Some(state_dir), (verbosity, command))?,
+    };
     let path = log_path(state_dir);
     let shown = path.display().to_string();
-    let (database_layer, database) = match logdb::open(&path, invocation.to_owned(), move |error| {
+    let opened = held.open(&path, invocation.to_owned(), move |error| {
         dropped(&shown, &error);
-    }) {
-        Ok((layer, guard)) => (
-            Some(layer.hiding(logdb::Hides {
-                in_a_call: lane::a_call_without_listed_words,
-                in_a_reason: lane::a_reason_without_listed_words,
-            })),
-            Some(guard),
-        ),
-        Err(error) => {
-            dropped(&path.display().to_string(), &error);
-            (None, None)
-        }
-    };
+    });
+    let database = opened
+        .inspect_err(|error| dropped(&path.display().to_string(), error))
+        .ok();
+    *DATABASE.lock().unwrap_or_else(PoisonError::into_inner) = database;
+    store::before_a_moved_store_ends(flush_the_log);
+    Ok(LogGuard {
+        _flushes_on_drop: (),
+    })
+}
 
+fn install_subscriber(
+    state_dir: Option<&Path>,
+    (verbosity, command): (Verbosity, &str),
+) -> anyhow::Result<logdb::Held> {
+    let (database_layer, held) = logdb::hold();
+    let database_layer = database_layer.hiding(logdb::Hides {
+        in_a_call: lane::a_call_without_listed_words,
+        in_a_reason: lane::a_reason_without_listed_words,
+    });
     let stderr_is_a_terminal = std::io::stderr().is_terminal();
     let shows_steps = verbosity.shows_steps(command, stderr_is_a_terminal);
-    let steps_layer = shows_steps.then(|| {
+    let steps_layer = state_dir.filter(|_| shows_steps).map(|state_dir| {
         Steps::new(
             state_dir,
             std::io::stdout().is_terminal(),
@@ -470,12 +489,7 @@ pub fn init(
         .with(stderr_layer)
         .try_init()
         .context("cannot install the log subscriber")?;
-
-    *DATABASE.lock().unwrap_or_else(PoisonError::into_inner) = database;
-    store::before_a_moved_store_ends(flush_the_log);
-    Ok(LogGuard {
-        _flushes_on_drop: (),
-    })
+    Ok(held)
 }
 
 #[cfg(test)]

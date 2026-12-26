@@ -1,6 +1,7 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -12,23 +13,15 @@ use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 
 use crate::clock::{monotonic, wall_micros};
+use crate::hides::Hides;
 use crate::writer::{self, Message};
 use crate::{Error, schema};
-
-const ARGS: &str = "args";
-const WHERE_ARGS_RAN: &str = "dir";
-const GIVE_A_REASON: [&str; 2] = ["error", "why"];
-
-#[derive(Debug, Clone, Copy)]
-pub struct Hides {
-    pub in_a_call: fn(&str) -> String,
-    pub in_a_reason: fn(&str) -> String,
-}
 
 pub struct Layer {
     sender: Sender<Message>,
     next_seq: AtomicU64,
     hides: Option<Hides>,
+    is_open: Arc<AtomicBool>,
 }
 
 #[must_use = "dropping the guard flushes the log and stops its writer"]
@@ -54,28 +47,63 @@ impl Drop for Guard {
     }
 }
 
+#[must_use = "dropping what is held loses every row logged so far"]
+pub struct Held {
+    sender: Sender<Message>,
+    receiver: Receiver<Message>,
+    is_open: Arc<AtomicBool>,
+}
+
+pub fn hold() -> (Layer, Held) {
+    let (sender, receiver) = mpsc::channel();
+    let is_open = Arc::new(AtomicBool::new(false));
+    let layer = Layer {
+        sender: sender.clone(),
+        next_seq: AtomicU64::new(1),
+        hides: None,
+        is_open: Arc::clone(&is_open),
+    };
+    let held = Held {
+        sender,
+        receiver,
+        is_open,
+    };
+    (layer, held)
+}
+
+impl Held {
+    pub fn open(
+        self,
+        path: &Path,
+        invocation: String,
+        on_failure: impl Fn(Error) + Send + 'static,
+    ) -> Result<Guard, Error> {
+        let Held {
+            sender,
+            receiver,
+            is_open,
+        } = self;
+        let conn = schema::open(path)?;
+        is_open.store(true, Ordering::Release);
+        let writer = std::thread::Builder::new()
+            .name(String::from("logdb"))
+            .spawn(move || writer::run(conn, &invocation, &receiver, on_failure))
+            .map_err(Error::Spawn)?;
+        Ok(Guard {
+            sender,
+            writer: Some(writer),
+        })
+    }
+}
+
 pub fn open(
     path: &Path,
     invocation: String,
     on_failure: impl Fn(Error) + Send + 'static,
 ) -> Result<(Layer, Guard), Error> {
-    let conn = schema::open(path)?;
-    let (sender, receiver) = mpsc::channel();
-    let writer = std::thread::Builder::new()
-        .name(String::from("logdb"))
-        .spawn(move || writer::run(conn, &invocation, &receiver, on_failure))
-        .map_err(Error::Spawn)?;
-    Ok((
-        Layer {
-            sender: sender.clone(),
-            next_seq: AtomicU64::new(1),
-            hides: None,
-        },
-        Guard {
-            sender,
-            writer: Some(writer),
-        },
-    ))
+    let (layer, held) = hold();
+    let guard = held.open(path, invocation, on_failure)?;
+    Ok((layer, guard))
 }
 
 struct Seq(u64);
@@ -239,18 +267,14 @@ where
         let metadata = event.metadata();
         let mut fields = Map::new();
         event.record(&mut Fields(&mut fields));
-        if let Some(hides) = self.hides {
-            let ran_in = fields.contains_key(ARGS).then_some(WHERE_ARGS_RAN);
-            let of_a_call = std::iter::once(ARGS).chain(ran_in);
-            let each = of_a_call
-                .map(|field| (field, hides.in_a_call))
-                .chain(GIVE_A_REASON.map(|field| (field, hides.in_a_reason)));
-            for (field, hide) in each {
-                if let Some(Value::String(text)) = fields.get_mut(field) {
-                    *text = hide(text);
-                }
+        let to_hide_once_open = if self.is_open.load(Ordering::Acquire) {
+            if let Some(hides) = self.hides {
+                hides.hide_in(&mut fields);
             }
-        }
+            None
+        } else {
+            self.hides
+        };
         let name = match fields.shift_remove("message") {
             Some(Value::String(message)) => message,
             Some(other) => other.to_string(),
@@ -266,6 +290,7 @@ where
             name,
             span,
             fields,
+            to_hide_once_open,
         });
     }
 }

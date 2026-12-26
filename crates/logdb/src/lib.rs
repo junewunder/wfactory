@@ -3,6 +3,7 @@
 mod clock;
 mod error;
 mod functions;
+mod hides;
 mod layer;
 mod read;
 mod remove;
@@ -14,7 +15,8 @@ mod writer;
 use std::time::Duration;
 
 pub use crate::error::Error;
-pub use crate::layer::{Guard, Hides, Layer, open};
+pub use crate::hides::Hides;
+pub use crate::layer::{Guard, Held, Layer, hold, open};
 pub use crate::read::{EventRow, Filter, Reader, Table};
 pub use crate::remove::{Row, STILL_TO_BE_WRITTEN_ANEW, cut, remove};
 pub use crate::schema::VERSION as SCHEMA_VERSION;

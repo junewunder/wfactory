@@ -139,7 +139,7 @@ fn a_listed_word_is_named_to_the_session_and_only_counted_in_the_log_and_the_lis
             "{reason}"
         );
     }
-    let log = world.prints(&["log", "--json"]);
+    let log = world.prints(&["log", "--json", "--limit", "10000"]);
     assert_eq!(log.matches("\"guard.fired\"").count(), 3, "{log}");
     assert!(log.contains("\"listed_words\":2"), "{log}");
     assert!(!log.contains("guard.broke"), "{log}");
@@ -184,7 +184,7 @@ fn a_listed_word_in_the_path_of_a_script_or_listed_in_another_repository_is_hidd
         let said = world.hears(command);
         assert_eq!(said["permissionDecision"], "deny", "{command}: {said}");
     }
-    let log = world.prints(&["log", "--json"]);
+    let log = world.prints(&["log", "--json", "--limit", "10000"]);
     assert!(log.contains("\"script\":\"(hidden)/send.sh:1\""), "{log}");
     assert!(
         log.contains("/(hidden)/binary.sh\",\"why\":\"binary\""),
@@ -212,7 +212,7 @@ impl World {
     }
 
     fn git_runs(&self) -> Vec<Value> {
-        let log = self.prints(&["log", "--json"]);
+        let log = self.prints(&["log", "--json", "--limit", "10000"]);
         let log: Vec<Value> = serde_json::from_str(&log).unwrap();
         log.into_iter()
             .filter(|event| event["name"] == "git.run")
@@ -236,7 +236,7 @@ fn a_listed_word_is_hidden_in_what_guards_ask_git_about_a_call_that_sends_nothin
                 .any(|run| run["args"].as_str().unwrap().contains("(hidden)")),
             "{command}: {runs:#?}"
         );
-        let log = world.prints(&["log", "--json"]);
+        let log = world.prints(&["log", "--json", "--limit", "10000"]);
         assert!(!log.contains(word), "{command}: {log}");
         shows_neither_the_list_nor_its_words(&log);
     }
@@ -253,7 +253,7 @@ fn what_guards_ask_git_is_left_out_of_the_log_where_a_list_cannot_be_read() {
         let args = run["args"].as_str().unwrap();
         assert!(args.starts_with("(left out: "), "{run}");
     }
-    let log = world.prints(&["log", "--json"]);
+    let log = world.prints(&["log", "--json", "--limit", "10000"]);
     assert!(!log.contains("praline"), "{log}");
 }
 
@@ -272,12 +272,26 @@ impl World {
     }
 
     fn events(&self, name: &str) -> Vec<Value> {
-        let log: Vec<Value> = serde_json::from_str(&self.prints(&["log", "--json"])).unwrap();
+        let log: Vec<Value> =
+            serde_json::from_str(&self.prints(&["log", "--json", "--limit", "10000"])).unwrap();
         log.into_iter()
             .filter(|event| event["name"] == name)
             .map(|event| event["fields"].clone())
             .collect()
     }
+}
+
+#[test]
+fn what_guards_ask_git_is_logged_where_all_have_answered_before_the_log_opens() {
+    let world = World::with_a_branch_named_by_each_list();
+    let asks = "git commit --allow-empty -m marzipan";
+    world.hears(asks);
+    let first = world.git_runs().len();
+    let said = world.hears(asks);
+    assert_eq!(said["permissionDecision"], "deny", "{said}");
+    assert_eq!(world.events("guard.fired").len(), 2);
+    assert!(first > 0);
+    assert_eq!(world.git_runs().len(), 2 * first);
 }
 
 #[test]
@@ -321,7 +335,7 @@ fn a_call_is_left_out_of_the_log_and_the_reason_told_where_git_cannot_say_whethe
             let call = fired["call"].as_str().unwrap();
             assert!(call.starts_with("(left out: "), "{fired}");
         }
-        shows_neither_the_list_nor_its_words(&world.prints(&["log", "--json"]));
+        shows_neither_the_list_nor_its_words(&world.prints(&["log", "--json", "--limit", "10000"]));
         let kept = std::fs::read_dir(world.dir.path().join("state/guard-refusals")).unwrap();
         let kept: Vec<_> = kept.map(|file| file.unwrap().path()).collect();
         assert!(!kept.is_empty());
@@ -348,7 +362,7 @@ fn a_list_whose_path_git_cannot_expand_is_only_counted_and_leaves_calls_out_of_t
     assert!(warned.contains("1 of the lists named by"), "{warned}");
     let shown = world.prints(&["guards", "list"]);
     assert!(shown.contains("Lists that cannot be read: 1."), "{shown}");
-    let log = world.prints(&["log", "--json"]);
+    let log = world.prints(&["log", "--json", "--limit", "10000"]);
     for text in [&warned, &shown, &log] {
         for kept in ["nosuchuser", "names-of-clients"] {
             assert!(!text.contains(kept), "{kept} is in {text}");
