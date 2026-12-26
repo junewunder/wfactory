@@ -397,6 +397,29 @@ fn a_folder_the_shell_may_not_be_in_leaves_a_relative_path_unsure() {
 }
 
 #[test]
+fn a_background_chain_changes_folder_only_for_its_own_commands() {
+    names("cd server && npm start & rm a", &["a"]);
+    names("cd base; cd sub && rm a & rm b", &["base/sub/a", "base/b"]);
+    names("x || cd sub && make &\nrm a", &["a"]);
+    names("cd sub && (make) & rm a", &["a"]);
+    names(
+        "(cd base; cd sub && rm a & rm b); rm c",
+        &["base/sub/a", "base/b", "c"],
+    );
+    names("cd sub && { rm a; rm b; } & rm c", &["sub/a", "sub/b", "c"]);
+    names("{ cd sub && rm a & rm b; } > c", &["c", "sub/a", "b"]);
+    names("for i in 1 2; do cd sub && make & done; rm a", &["a"]);
+    names("out=a; out=b && cd sub & rm $out", &["a"]);
+    names_some_of("x && cd sub; cd /in && make & rm a", &["sub/a"]);
+}
+
+#[test]
+fn nested_groups_that_open_together_keep_their_folder_and_variables_for_each_redirect() {
+    names("{ { cd sub; } > a; } > b", &["a", "b"]);
+    names("out=b; { { out=c; } > a; } > $out", &["a", "b"]);
+}
+
+#[test]
 fn a_redirect_on_a_group_is_opened_before_the_group_runs() {
     for command in [
         "{ cd sub && make; } > a",

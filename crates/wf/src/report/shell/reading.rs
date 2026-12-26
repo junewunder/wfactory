@@ -188,6 +188,7 @@ pub(super) struct Step<'a> {
     pub(super) subshells: &'a [usize],
     pub(super) input_of_piped_subshell: Option<&'a Simple>,
     pub(super) can_move_the_shell: bool,
+    pub(super) background_at_depth: Option<usize>,
     pub(super) follows: Joint,
 }
 
@@ -198,7 +199,8 @@ impl<'a> Step<'a> {
             redirects_alone: &part.redirects_alone,
             subshells: &part.subshells,
             input_of_piped_subshell: part.input_of_piped_subshell.as_deref(),
-            can_move_the_shell: !part.piped && part.then != Joint::Background,
+            can_move_the_shell: !part.piped,
+            background_at_depth: part.background_at_depth,
             follows: part.follows,
         }
     }
@@ -268,6 +270,7 @@ fn ran_in_pipelines(pipelines: &[Pipeline], variables: Variables, is_there: IsTh
         subshells: &[],
         input_of_piped_subshell: None,
         can_move_the_shell: false,
+        background_at_depth: None,
         follows: Joint::Sequence,
     });
     ran_in_steps(steps, Scope::from(variables), None, is_there)
@@ -601,6 +604,7 @@ impl<'s> Walk<'s> {
         };
         let mut open: &[usize] = &[];
         let mut folders_outside: Vec<Option<Folder>> = Vec::new();
+        let mut outside_background = BTreeMap::new();
         let mut steps_began: Vec<usize> = Vec::new();
         for (nth, step) in steps.iter().copied().enumerate() {
             let still_open = open
@@ -613,6 +617,9 @@ impl<'s> Walk<'s> {
             }
             folders_outside.resize(step.subshells.len(), folder.clone());
             open = step.subshells;
+            for &last in sure.background_chains_starting_at(nth) {
+                outside_background.insert(last, (scope.clone(), folder.clone()));
+            }
             for simple in step.redirects_alone {
                 scope.enter(simple);
                 let stand = sure.of_redirects_alone(nth);
@@ -628,15 +635,14 @@ impl<'s> Walk<'s> {
                 let spot = (nth, at);
                 let stand = sure.of_the_command(spot);
                 scope.stands_in(folder.as_deref(), stand.folder_is_in_doubt);
-                if sure.opens_a_group_that_redirects(spot) {
+                for &redirect in sure.redirects_of_groups_opened_at(spot) {
                     let mut around_it = scope.clone();
                     around_it.stands_in(folder.as_deref(), stand.folder_is_in_doubt_around_it);
-                    openings.insert(spot, opening(around_it, folder.as_deref(), walked));
+                    openings.insert(redirect, opening(around_it, folder.as_deref(), walked));
                 }
                 if !simple.redirects.is_empty() {
-                    let opened = stand
-                        .closes_what_opened_at
-                        .and_then(|opened| openings.remove(&opened))
+                    let opened = openings
+                        .remove(&spot)
                         .unwrap_or_else(|| opening(scope.clone(), folder.as_deref(), walked));
                     self.opens(simple, &opened, stand, &sure, walked);
                 }
@@ -702,6 +708,13 @@ impl<'s> Walk<'s> {
                 for found in &mut walked.found[steps_began[first]..last_began] {
                     found.exit_given_instead_by = Some(last.program.clone());
                 }
+            }
+            if let Some(depth) = step.background_at_depth
+                && let Some(outside) = outside_background.remove(&nth)
+            {
+                (scope, folder) = outside;
+                folders_outside.truncate(depth);
+                open = &open[..folders_outside.len()];
             }
         }
         folders_outside.into_iter().next().unwrap_or(folder)
