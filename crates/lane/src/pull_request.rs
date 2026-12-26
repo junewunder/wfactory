@@ -55,6 +55,7 @@ pub struct Gh {
     pub backoff: Backoff,
     pub words_from: WordsFrom,
     pub about: Option<String>,
+    pub factory: Option<String>,
     pub clock: SharedClock,
 }
 
@@ -66,6 +67,7 @@ impl Gh {
             backoff: Backoff::default(),
             words_from: WordsFrom::default(),
             about: None,
+            factory: None,
             clock: SharedClock::new(clock),
         }
     }
@@ -2852,11 +2854,8 @@ impl Cx<'_> {
         let gh = &self.settings.gh;
         let number = open.number.to_string();
         let closes = closes_line(&fence.repo, fence.issue);
-        let body = if pull_request.body.trim_end().ends_with(&closes) {
-            pull_request.body.clone()
-        } else {
-            format!("{}\n\n{closes}", pull_request.body)
-        };
+        let claimed = crate::claim_part::body_of(gh, dir, open.number)?;
+        let body = crate::claim_part::finished(&pull_request.body, &closes, &claimed);
         gh.run(
             dir,
             &[

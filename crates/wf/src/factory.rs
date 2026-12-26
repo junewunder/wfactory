@@ -201,7 +201,10 @@ impl Factory {
             pause_below: Chosen::by_wf(lane::DEFAULT_PAUSE_BELOW),
             holds_takes_while_paused: Chosen::by_wf(false),
             kinds: Vec::new(),
-            gh: Chosen::by_wf(lane::Gh::on(SystemClock)),
+            gh: Chosen::by_wf(lane::Gh {
+                factory: Some(name.to_owned()),
+                ..lane::Gh::on(SystemClock)
+            }),
             pull_requests_every: None,
             news_tiers: BTreeMap::new(),
             sends_messages_with: None,
@@ -639,7 +642,10 @@ impl Factory {
     }
 
     pub fn gh(mut self, gh: lane::Gh) -> Factory {
-        self.gh = Chosen::by_factory(gh);
+        self.gh = Chosen::by_factory(lane::Gh {
+            factory: gh.factory.or_else(|| Some(self.name.clone())),
+            ..gh
+        });
         self
     }
 

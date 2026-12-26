@@ -395,6 +395,7 @@ pub fn run(setup: &mut Setup<'_>, program: Program, claim: &Claim) -> Settled {
             }
         }
     }
+    crate::claim_part::tell_how_it_ended(setup, &settled);
     let error = match (&settled.ended, &settled.wrote) {
         (Err(stop), _) => Some(stop.to_string()),
         (_, Err(error)) => Some(error.to_string()),

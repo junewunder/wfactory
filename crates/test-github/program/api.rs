@@ -248,15 +248,20 @@ fn reports_a_status(github: &GitHub, head: &str, words: &Words) -> Answer {
 }
 
 fn pull_request(github: &GitHub, number: &str) -> Answer {
-    let state = PullRequest::new(github, number).text("state")?;
-    says(match state.as_str() {
-        "OPEN" => r#"{"state":"open","merged":false}"#,
-        "CLOSED" => r#"{"state":"closed","merged":false}"#,
-        "MERGED" => r#"{"state":"closed","merged":true}"#,
+    let pull_request = PullRequest::new(github, number);
+    let state = pull_request.text("state")?;
+    let (state, merged) = match state.as_str() {
+        "OPEN" => ("open", false),
+        "CLOSED" => ("closed", false),
+        "MERGED" => ("closed", true),
         _ => {
             return Err(Refused::because(format!(
                 "pull request {number} is in no state the fake gh knows: {state:?}"
             )));
         }
-    })
+    };
+    let body = quoted(&pull_request.text("body")?);
+    says(format!(
+        r#"{{"state":"{state}","merged":{merged},"body":{body}}}"#
+    ))
 }

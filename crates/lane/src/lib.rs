@@ -23,6 +23,7 @@ mod check_answer;
 mod check_by_eye;
 mod checks_ran;
 mod claim_hold;
+mod claim_part;
 mod claude;
 mod claude_calls;
 mod clean;
@@ -244,6 +245,7 @@ pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,
     THE_MOVE_TAKES, claim_holds, claims_last_held_at,
 };
+pub use crate::claim_part::ClaimStands;
 pub use crate::claude::{
     BASH_COMMAND_CHARS, CLAUDE_SIGN_IN_ENV, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript,
     LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS,

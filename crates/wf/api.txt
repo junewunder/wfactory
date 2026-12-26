@@ -348,6 +348,7 @@ field FreshReviewer::worker: WorkerChoice
 field Gh::about: Option<String>
 field Gh::backoff: lane::github::Backoff
 field Gh::clock: lane::clock::SharedClock
+field Gh::factory: Option<String>
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
 field Gh::words_from: WordsFrom
