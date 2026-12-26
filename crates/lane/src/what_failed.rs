@@ -81,7 +81,7 @@ pub fn names_of_failures(
     let read = failures::read(std::io::BufReader::new(&file))
         .map_err(io)?
         .unwrap_or_default();
-    let mut names: Vec<String> = read.failures.into_iter().map(|one| one.name).collect();
+    let names: Vec<String> = read.failures.iter().map(|one| one.name.clone()).collect();
     let not_read: Vec<String> = listed
         .iter()
         .filter(|listed| {
@@ -92,6 +92,11 @@ pub fn names_of_failures(
             })
         })
         .cloned()
+        .collect();
+    let mut names: Vec<String> = read
+        .failures
+        .iter()
+        .map(Failure::name_with_its_package)
         .collect();
     names.extend(not_read);
     if names.is_empty() {
@@ -185,7 +190,11 @@ fn headline(read: &WhatFailed) -> String {
         several => format!("{several} failures"),
     };
     let ran = read.tests_ran.map_or_else(String::new, |ran| {
-        format!(" (the test results in it count {ran} run)")
+        let skipped = match read.tests_skipped {
+            0 => String::new(),
+            skipped => format!(" and {skipped} skipped"),
+        };
+        format!(" (the test results in it count {ran} run{skipped})")
     });
     format!("The output shows {failures}{ran}:\n")
 }
@@ -218,7 +227,14 @@ fn in_words(failure: &Failure, shown: Shown) -> String {
     let at = failure.at.as_ref().map_or_else(String::new, |at| {
         format!(" at {}:{}", start_of(&at.file, shown.line_bytes), at.line)
     });
-    let mut said = format!("- {}{at}\n", start_of(&failure.name, shown.line_bytes));
+    let package = failure
+        .package
+        .as_ref()
+        .map_or_else(String::new, |package| {
+            format!(" in {}", start_of(package, shown.line_bytes))
+        });
+    let name = start_of(&failure.name, shown.line_bytes);
+    let mut said = format!("- {name}{package}{at}\n");
     for line in failure.message.iter().take(shown.message_lines) {
         said.push_str(&format!("    {}\n", start_of(line, shown.line_bytes)));
     }
@@ -263,6 +279,7 @@ mod tests {
     fn failure(name: &str, message: Vec<String>) -> Failure {
         Failure {
             name: name.to_owned(),
+            package: None,
             at: Some(Place {
                 file: String::from("src/a.rs"),
                 line: 3,
@@ -338,10 +355,11 @@ mod tests {
             )],
             started_and_not_finished: vec![String::from("slow"), String::from("stuck")],
             tests_ran: Some(4),
+            tests_skipped: 2,
         };
         assert_eq!(
             failures_then_tail(Some(&read), "the end\n"),
-            "The output shows 1 failure (the test results in it count 4 run):\n- t at src/a.rs:3\n    why\n      left: 1\nStarted and not finished: slow, stuck.\nThe output ends:\nthe end\n"
+            "The output shows 1 failure (the test results in it count 4 run and 2 skipped):\n- t at src/a.rs:3\n    why\n      left: 1\nStarted and not finished: slow, stuck.\nThe output ends:\nthe end\n"
         );
         let only_stopped = WhatFailed {
             failures: Vec::new(),
@@ -350,6 +368,27 @@ mod tests {
         assert_eq!(
             failures_then_tail(Some(&only_stopped), "the end\n"),
             "Started and not finished: slow, stuck.\nThe output ends:\nthe end\n"
+        );
+    }
+
+    #[test]
+    fn a_failure_of_a_package_is_said_and_named_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output");
+        let of = |package: &str| {
+            format!(
+                "{package}:tsc: cache miss, executing 0f\n{package}:tsc: src/a.ts(3,1): error TS1005: no\n"
+            )
+        };
+        std::fs::write(&output, of("@w/a") + &of("@w/b")).unwrap();
+        assert_eq!(
+            names_of_failures(&output, &[], "exit 1").unwrap(),
+            ["@w/a: error TS1005: no", "@w/b: error TS1005: no"]
+        );
+        let said = super::output_of_a_failure(&output).unwrap();
+        assert!(
+            said.contains("- error TS1005: no in @w/b at src/a.ts:3\n"),
+            "{said}"
         );
     }
 
@@ -373,6 +412,7 @@ mod tests {
                 started_and_not_finished: failures.iter().map(|one| one.name.clone()).collect(),
                 failures,
                 tests_ran: Some(u64::MAX),
+                tests_skipped: u64::MAX,
             };
             let said = failures_then_tail(Some(&read), &tail);
             assert!(said.len() <= ANSWER_BYTES, "{count}: {}", said.len());

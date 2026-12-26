@@ -101,7 +101,7 @@ struct Wanted<'b> {
 
 pub(crate) enum Ready {
     Placed(Vec<(String, String)>),
-    Answer(CheckRun),
+    Answer(Box<CheckRun>),
 }
 
 enum Got {
@@ -155,7 +155,7 @@ impl SessionScope {
         };
         for build in keyed.used() {
             if let Got::Answer(answer) = self.got(runner, &building, build)? {
-                return Ok(Ready::Answer(*answer));
+                return Ok(Ready::Answer(answer));
             }
         }
         Ok(Ready::Placed(
