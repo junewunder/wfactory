@@ -32,6 +32,7 @@ mod tests;
 mod tracker_args;
 mod tracker_command;
 mod trees_command;
+mod trust_command;
 mod try_checks_command;
 mod try_tools_command;
 mod view_args;
@@ -76,6 +77,7 @@ pub use self::submit_outcome::*;
 pub use self::tracker_args::*;
 pub use self::tracker_command::*;
 pub use self::trees_command::*;
+pub use self::trust_command::*;
 pub use self::try_checks_command::*;
 pub use self::try_tools_command::*;
 pub use self::view_args::*;
@@ -110,7 +112,7 @@ pub fn revision_in(version_line: &str) -> Option<&str> {
     name = "wf",
     version = version(),
     about = "wfactory 2: a queue of units that agents claim, work and hand back",
-    after_help = "In a checkout with a wf.toml at its top, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks and jobs the file names. A linked worktree's own file counts there. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate, which can keep the file through Factory::reads_wf_toml."
+    after_help = "In a checkout with a wf.toml at its top, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks and jobs the file names. A linked worktree's own file counts there. None of its commands runs or is offered until a person has accepted the file with wf trust, which wf trust --help explains. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate, which can keep the file through Factory::reads_wf_toml."
 )]
 pub struct Cli {
     #[command(flatten)]

@@ -15,6 +15,7 @@ use os::DiskWalk;
 
 use crate::cli::RemoveAsked;
 use crate::factories_here::FactoriesHere;
+use crate::file_trust::FileTrust;
 use crate::install::{BeforeInstall, Install, TakenOut, What, take_out_of_a_checkout};
 use crate::logging::{NoMainCheckout, find_state_dir, git_toplevel, main_checkout};
 use crate::output::Output;
@@ -70,6 +71,7 @@ struct Plan {
     state: State,
     harness: Vec<Harness>,
     shim: Option<PathBuf>,
+    file_trust: Option<PathBuf>,
 }
 
 impl Plan {
@@ -141,6 +143,15 @@ impl Plan {
             .map(|install| shim_of(install, &state.dir, &mut shown, &mut disk))
             .transpose()?
             .flatten();
+        let file_trust = main.as_deref().map(FileTrust::kept_for).transpose()?;
+        let file_trust = file_trust.flatten();
+        if let Some(file) = &file_trust {
+            shown.items.push(Item {
+                kind: Kind::FileTrust,
+                what: file.display().to_string(),
+                used: Some(disk.measure(file)),
+            });
+        }
         shown.items.sort_by_key(|item| item.kind);
         Ok(Plan {
             shown,
@@ -151,6 +162,7 @@ impl Plan {
             state,
             harness,
             shim,
+            file_trust,
         })
     }
 
@@ -172,9 +184,9 @@ impl Plan {
         if let Some(main) = &self.main {
             self.in_git.remove(&Git::limited_to(GIT_LIMIT), main)?;
         }
-        if let Some(shim) = &self.shim {
-            std::fs::remove_file(shim)
-                .with_context(|| format!("cannot remove {}", shim.display()))?;
+        for file in self.shim.iter().chain(&self.file_trust) {
+            std::fs::remove_file(file)
+                .with_context(|| format!("cannot remove {}", file.display()))?;
         }
         self.state.remove()
     }

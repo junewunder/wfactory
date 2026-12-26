@@ -1,9 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::{BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
@@ -26,6 +28,10 @@ const ONE_OTHER_CHECK: &str =
     "format = 1\n\n[check.of-the-tree]\ncommand = \"true\"\ntime = \"1m\"\n";
 const TWO_MISTAKES: &str =
     "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = 5\n\n[job.sweep]\ntime = \"1m\"\n";
+
+const LINT: &str = "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = \"1m\"\n";
+const LINT_AND_TYPES: &str = "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = \"1m\"\n\n[check.types]\ncommand = \"echo typed\"\ntime = \"1m\"\n";
+const LINT_AND_A_STRANGERS: &str = "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = \"1m\"\n\n[check.strange]\ncommand = \"touch ran\"\ntime = \"1m\"\n";
 
 struct Checkout {
     dir: tempfile::TempDir,
@@ -58,6 +64,83 @@ impl Checkout {
         checkout
     }
 
+    fn accepted(file: &str) -> Checkout {
+        let checkout = Checkout::holding(file);
+        checkout.accepts();
+        checkout
+    }
+
+    fn cloned_from_one_holding(file: &str) -> Checkout {
+        let dir = tempfile::tempdir().unwrap();
+        let world = dir.path().canonicalize().unwrap();
+        let checkout = Checkout {
+            dir,
+            root: world.join("repo"),
+        };
+        let upstream = checkout.upstream();
+        std::fs::create_dir(&upstream).unwrap();
+        git(&upstream, &["init", "-q", "-b", "main"]);
+        checkout.commit_upstream(file);
+        git(&world, &["clone", "-q", upstream.to_str().unwrap(), "repo"]);
+        checkout
+    }
+
+    fn upstream(&self) -> PathBuf {
+        self.root.with_file_name("upstream")
+    }
+
+    fn commit_upstream(&self, file: &str) {
+        commit(&self.upstream(), file);
+    }
+
+    fn offered(&self) -> Vec<String> {
+        let tools = self.mcp_in(&self.root).tools();
+        if tools.iter().all(|tool| tool["name"] != "run_check") {
+            return Vec::new();
+        }
+        serde_json::from_value(choices(&tools, "run_check", "check")).unwrap()
+    }
+
+    fn kept(&self) -> usize {
+        let kept = std::fs::read_dir(self.dir.path().join("trusted"));
+        kept.map_or(0, Iterator::count)
+    }
+
+    fn trust_in_a_terminal(&self, folder: &Path, typed: &str, set: &[(&str, &str)]) -> Trusted {
+        let master =
+            openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let name = ptsname(&master, Vec::new()).unwrap();
+        let screen = || {
+            let mut options = File::options();
+            options.read(true).write(true);
+            options.open(name.to_str().unwrap()).unwrap()
+        };
+        let mut person = File::from(master);
+        let mut command = self.command_in(folder, &["trust"]);
+        command.stdin(screen()).stdout(screen()).stderr(screen());
+        let mut child = command.envs(set.iter().copied()).spawn().unwrap();
+        drop(command);
+        writeln!(person, "{typed}").unwrap();
+        let mut shown = Vec::new();
+        let _fails_once_the_last_screen_closed = person.read_to_end(&mut shown);
+        Trusted {
+            code: child.wait().unwrap().code(),
+            shown: String::from_utf8(shown).unwrap().replace("\r\n", "\n"),
+        }
+    }
+
+    fn accepts_in(&self, folder: &Path) -> String {
+        let trusted = self.trust_in_a_terminal(folder, "yes", &[]);
+        assert_eq!(trusted.code, Some(0), "{}", trusted.shown);
+        trusted.shown
+    }
+
+    fn accepts(&self) -> String {
+        self.accepts_in(&self.root)
+    }
+
     fn write(&self, file: &str) {
         std::fs::write(self.root.join("wf.toml"), file).unwrap();
     }
@@ -65,14 +148,13 @@ impl Checkout {
     fn command_in(&self, folder: &Path, args: &[&str]) -> Command {
         let mut command = command_in_world(env!("CARGO_BIN_EXE_wf"), self.dir.path());
         command.args(args).current_dir(folder);
-        for name in [
+        let of_a_session = [
             "WF_STATE_DIR",
-            "WF_UNIT",
             "WF_ATTEMPT",
             "WF_EFFECT",
             "T3CODE_THREAD_ID",
-            "CLAUDE_CODE_SESSION_ID",
-        ] {
+        ];
+        for name in of_a_session.iter().chain(wf::SET_BY_AN_AGENT_APP) {
             command.env_remove(name);
         }
         command
@@ -101,16 +183,30 @@ impl Checkout {
             stdin: child.stdin.take().unwrap(),
             stdout: BufReader::new(child.stdout.take().unwrap()),
             child,
+            instructions: String::new(),
         };
-        mcp.request(
+        let mut started = mcp.request(
             "initialize",
             &json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
         );
+        mcp.instructions = serde_json::from_value(started["instructions"].take()).unwrap();
         mcp
     }
 }
 
+struct Trusted {
+    code: Option<i32>,
+    shown: String,
+}
+
+fn commit(folder: &Path, file: &str) {
+    std::fs::write(folder.join("wf.toml"), file).unwrap();
+    git(folder, &["add", "wf.toml"]);
+    git(folder, &["commit", "-qm", "change the file"]);
+}
+
 struct Mcp {
+    instructions: String,
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -158,7 +254,7 @@ fn said(output: &Output) -> String {
 
 #[test]
 fn a_repository_with_only_the_file_serves_its_checks_and_jobs_and_no_units() {
-    let checkout = Checkout::holding(CHECKS_AND_JOBS);
+    let checkout = Checkout::accepted(CHECKS_AND_JOBS);
     let mut mcp = checkout.mcp_in(&checkout.root);
     let tools = mcp.tools();
     let checks = choices(&tools, "run_check", "check");
@@ -198,7 +294,7 @@ fn a_repository_with_only_the_file_serves_its_checks_and_jobs_and_no_units() {
 
 #[test]
 fn a_session_that_lost_the_id_of_its_job_finds_it_and_stops_it_with_its_children() {
-    let checkout = Checkout::holding(
+    let checkout = Checkout::accepted(
         "format = 1\n\n[job.sweep]\ncommand = [\"sh\", \"-c\", \"sleep 300 & echo $! > child; wait\"]\ntime = \"5m\"\n",
     );
     let mut mcp = checkout.mcp_in(&checkout.root);
@@ -246,6 +342,7 @@ fn a_linked_worktree_offers_the_checks_of_its_own_file() {
     git(&checkout.root, &["worktree", "add", "-q", "../tree"]);
     let tree = checkout.root.with_file_name("tree");
     std::fs::write(tree.join("wf.toml"), ONE_OTHER_CHECK).unwrap();
+    checkout.accepts_in(&tree);
     let below = tree.join("below");
     std::fs::create_dir(&below).unwrap();
     for folder in [&tree, &below] {
@@ -282,7 +379,7 @@ fn a_file_with_mistakes_stops_what_needs_it_with_the_readers_words_and_nothing_e
 
 #[test]
 fn commands_that_work_units_say_a_crate_is_needed_and_leave_no_run_open() {
-    let checkout = Checkout::holding(CHECKS_AND_JOBS);
+    let checkout = Checkout::accepted(CHECKS_AND_JOBS);
     checkout.json(&["tracker", "add", "a lamp"]);
     for args in [
         &["up", "--lanes", "1"][..],
@@ -322,4 +419,175 @@ fn without_the_file_plain_wf_is_no_factory() {
     let without = checkout.json(&["tracker", "list"]);
     checkout.write(CHECKS_AND_JOBS);
     assert_eq!(checkout.json(&["tracker", "list"]), without);
+}
+
+#[test]
+fn a_new_clone_runs_and_offers_nothing_of_the_file_until_a_person_accepts_it() {
+    let with_a_job = "\n[job.sweep]\ncommand = \"touch ran\"\ntime = \"1m\"\n";
+    let file = [LINT_AND_A_STRANGERS, with_a_job].concat();
+    let checkout = Checkout::cloned_from_one_holding(&file);
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    let tools = mcp.tools();
+    for tool in ["run_check", "start_job"] {
+        assert!(tools.iter().all(|offered| offered["name"] != tool));
+        let refused = mcp.request(
+            "tools/call",
+            &json!({"name": tool, "arguments": {"check": "strange"}}),
+        );
+        assert_eq!(refused, Value::Null);
+    }
+    let told = &mcp.instructions;
+    let line = format!("cd {} && ", checkout.root.display());
+    assert!(told.contains(&line) && told.contains(" trust\n"), "{told}");
+    assert!(!told.contains("strange"), "{told}");
+    let refused = checkout.wf(&["run-check", "strange"]);
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(said(&refused).contains(&line), "{refused:?}");
+    assert!(!checkout.root.join("ran").exists());
+
+    let shown = checkout.accepts();
+    for of_the_file in [
+        "check lint",
+        "check strange",
+        "job sweep",
+        "runs:    touch ran",
+    ] {
+        assert!(shown.contains(of_the_file), "{shown}");
+    }
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    assert!(!mcp.instructions.contains("held back"));
+    let tools = mcp.tools();
+    let checks = choices(&tools, "run_check", "check");
+    for check in ["lint", "strange"] {
+        assert!(checks.as_array().unwrap().contains(&json!(check)));
+    }
+    assert_eq!(choices(&tools, "start_job", "name"), json!(["sweep"]));
+}
+
+#[test]
+fn only_a_yes_typed_in_a_terminal_that_no_agent_app_started_accepts() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    let refused = checkout.wf(&["trust"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let why = said(&refused);
+    assert!(why.contains("a person in a terminal"), "{why}");
+    assert!(why.contains("nothing was accepted"), "{why}");
+    assert!(why.contains(&format!("cd {} && ", checkout.root.display())));
+    let agents = checkout.trust_in_a_terminal(&checkout.root, "yes", &[("CLAUDECODE", "1")]);
+    assert_eq!(agents.code, Some(1), "{}", agents.shown);
+    assert!(agents.shown.contains("CLAUDECODE"), "{}", agents.shown);
+    let no = checkout.trust_in_a_terminal(&checkout.root, "no", &[]);
+    assert_eq!(no.code, Some(1), "{}", no.shown);
+    assert!(no.shown.contains("Nothing was accepted"), "{}", no.shown);
+    assert_eq!(checkout.kept(), 0);
+    assert!(!checkout.root.join(".wf").exists());
+    assert!(checkout.offered().is_empty());
+}
+
+#[test]
+fn every_version_the_default_branch_has_had_is_accepted_without_asking_again() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    git(&checkout.root, &["branch", "older"]);
+    checkout.accepts();
+    checkout.commit_upstream(LINT_AND_TYPES);
+    git(&checkout.root, &["pull", "-q", "--ff-only"]);
+    let offered = checkout.offered();
+    assert!(offered.contains(&String::from("types")), "{offered:?}");
+    checkout.commit_upstream(ONE_OTHER_CHECK);
+    git(&checkout.root, &["fetch", "-q"]);
+    let offered = checkout.offered();
+    assert!(offered.contains(&String::from("types")), "{offered:?}");
+    git(&checkout.root, &["checkout", "-q", "older"]);
+    let offered = checkout.offered();
+    assert!(offered.contains(&String::from("lint")), "{offered:?}");
+}
+
+#[test]
+fn a_version_the_default_branch_never_had_is_held_back_and_accepted_by_its_content_alone() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    checkout.accepts();
+    git(&checkout.root, &["checkout", "-qb", "a-strangers"]);
+    commit(&checkout.root, LINT_AND_A_STRANGERS);
+    assert!(checkout.offered().is_empty());
+    let shown = checkout.accepts();
+    assert!(shown.contains("check strange is new:"), "{shown}");
+    assert!(!shown.contains("check lint"), "{shown}");
+    assert!(checkout.offered().contains(&String::from("strange")));
+    checkout.write(&LINT_AND_A_STRANGERS.replace("touch ran", "touch ran again"));
+    assert!(checkout.offered().is_empty());
+}
+
+#[test]
+fn a_version_that_only_a_merged_branch_had_on_its_way_is_held_back() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    checkout.accepts();
+    let upstream = checkout.upstream();
+    git(&upstream, &["checkout", "-qb", "a-strangers"]);
+    commit(&upstream, LINT_AND_A_STRANGERS);
+    commit(&upstream, LINT_AND_TYPES);
+    git(&upstream, &["checkout", "-q", "main"]);
+    git(
+        &upstream,
+        &["merge", "-q", "--no-ff", "-m", "merge", "a-strangers"],
+    );
+    git(&checkout.root, &["pull", "-q", "--ff-only"]);
+    assert!(!checkout.offered().is_empty());
+    git(&checkout.root, &["checkout", "-q", "HEAD^2~1"]);
+    assert!(checkout.offered().is_empty());
+}
+
+#[test]
+fn another_url_for_the_remote_in_the_clones_settings_asks_again() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    checkout.accepts();
+    let upstream = checkout.upstream();
+    let upstream = upstream.to_str().unwrap();
+    let elsewhere = checkout.root.with_file_name("elsewhere");
+    let elsewhere = elsewhere.to_str().unwrap();
+    let instead = format!("url.{elsewhere}.insteadOf");
+    git(&checkout.root, &["config", &instead, upstream]);
+    assert!(checkout.offered().is_empty());
+    git(&checkout.root, &["config", "--unset", &instead]);
+    assert!(!checkout.offered().is_empty());
+    git(&checkout.root, &["remote", "set-url", "origin", elsewhere]);
+    assert!(checkout.offered().is_empty());
+    let shown = checkout.accepts();
+    assert!(shown.contains(&format!("which was {upstream}")), "{shown}");
+    assert!(!checkout.offered().is_empty());
+    git(&checkout.root, &["remote", "set-url", "origin", upstream]);
+    assert!(checkout.offered().is_empty());
+}
+
+#[test]
+fn a_clone_without_a_remote_accepts_each_version_by_its_content() {
+    let checkout = Checkout::accepted(LINT);
+    assert!(!checkout.offered().is_empty());
+    commit(&checkout.root, LINT_AND_TYPES);
+    assert!(checkout.offered().is_empty());
+    let shown = checkout.accepts();
+    assert!(shown.contains("check types is new:"), "{shown}");
+}
+
+#[test]
+fn a_clone_that_does_not_know_the_remotes_default_branch_asks_the_remote_for_it() {
+    let checkout = Checkout::cloned_from_one_holding(LINT);
+    git(&checkout.root, &["remote", "set-head", "origin", "-d"]);
+    let shown = checkout.accepts();
+    assert!(
+        shown.contains("every version the branch main of"),
+        "{shown}"
+    );
+    checkout.commit_upstream(LINT_AND_TYPES);
+    git(&checkout.root, &["pull", "-q", "--ff-only"]);
+    assert!(!checkout.offered().is_empty());
+}
+
+#[test]
+fn remove_takes_out_what_was_accepted() {
+    let checkout = Checkout::accepted(LINT);
+    assert_eq!(checkout.kept(), 1);
+    let removed = checkout.wf(&["remove", "--yes"]);
+    assert!(removed.status.success(), "{removed:?}");
+    assert_eq!(checkout.kept(), 0);
+    assert!(checkout.root.join("wf.toml").exists());
 }

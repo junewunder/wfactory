@@ -53,9 +53,21 @@ impl Process {
         ancestors
     }
 
+    pub fn began_with_variable(&self, name: &str) -> bool {
+        let began_with = std::fs::read(format!("/proc/{}/environ", self.pid)).unwrap_or_default();
+        self.still_runs() && sets(&began_with, name)
+    }
+
     pub fn still_runs(&self) -> bool {
         Process::running(self.pid) == Some(*self)
     }
+}
+
+fn sets(environment: &[u8], name: &str) -> bool {
+    environment
+        .split(|byte| *byte == 0)
+        .filter_map(|set| set.strip_prefix(name.as_bytes())?.strip_prefix(b"="))
+        .any(|value| !value.trim_ascii().is_empty())
 }
 
 fn parent_of(pid: u32) -> Option<u32> {
@@ -95,6 +107,22 @@ mod tests {
         child.wait().unwrap();
         assert_eq!(ancestors.first(), Some(&own));
         assert_eq!(ancestors[1..], own.ancestors());
+    }
+
+    #[test]
+    fn a_process_keeps_the_variables_it_began_with_whatever_it_gives_to_those_it_starts() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .env("MADE_UP_AGENT", "1")
+            .env("MADE_UP_EMPTY", "")
+            .spawn()
+            .unwrap();
+        let process = Process::running(child.id()).unwrap();
+        let began_with = ["MADE_UP_AGENT", "MADE_UP_EMPTY", "MADE_UP"]
+            .map(|name| process.began_with_variable(name));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(began_with, [true, false, false]);
     }
 
     #[test]

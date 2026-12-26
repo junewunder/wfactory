@@ -82,6 +82,8 @@ Everything it promises nothing about is the factory's own Rust.
   Uncommitted work is in no backup.
 - A restored factory goes on from its backup.
   wf stops no factory on another machine, and two that go on from one backup work the same units.
+- Plain `wf` runs and offers no command of a clone's `wf.toml` before a person has accepted it with `wf trust`.
+  A factory in a Rust crate asks for no such yes.
 - Text on GitHub reaches a session only from the accounts `Gh::words_from` names, by default everyone.
   That does not cover a `gh` that a session runs in its shell.
 - A command a session hands to a person runs at most once, after a yes in that person's terminal, and wf keeps nothing it read or printed.

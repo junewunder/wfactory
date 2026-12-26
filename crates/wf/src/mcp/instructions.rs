@@ -93,6 +93,7 @@ pub enum Takes {
 pub struct OwnerText {
     opening: String,
     holds: Option<String>,
+    held_back_file: Option<String>,
     used_first: Vec<String>,
     other_code: Option<String>,
     left_out_scripts: Option<String>,
@@ -132,6 +133,10 @@ impl OwnerText {
             "Another session, {parent}, started this one: taking a unit belongs to that session, and jobs started here end with this one."
         ));
         self.can_hold_a_unit = false;
+    }
+
+    pub fn without_the_file(&mut self, held_back: String) {
+        self.held_back_file = Some(held_back);
     }
 
     pub fn without_script_tools(&mut self, left_out: &[LeftOut]) {
@@ -214,6 +219,7 @@ impl OwnerText {
     fn with_tools_and_advice(&self, tools: &str, kept: usize) -> String {
         let of_wf: Vec<&str> = std::iter::once(&self.opening)
             .chain(&self.holds)
+            .chain(&self.held_back_file)
             .chain(&self.used_first)
             .chain(&self.other_code)
             .chain(&self.left_out_scripts)
@@ -322,6 +328,7 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
             rules.factory
         ),
         holds: None,
+        held_back_file: None,
         used_first,
         other_code: rules.other_code.clone(),
         left_out_scripts: None,

@@ -3582,6 +3582,7 @@ fn os::memory::Memory::known(&self) -> Option<u64>, in impl os::memory::Memory
 fn os::name::JobName::as_str(&self) -> &str, in impl os::name::JobName
 fn os::name::JobName::systemd_unit(&self) -> String, in impl os::name::JobName
 fn os::process::Process::ancestors(&self) -> Vec<os::process::Process>, in impl os::process::Process
+fn os::process::Process::began_with_variable(&self, &str) -> bool, in impl os::process::Process
 fn os::process::Process::still_runs(&self) -> bool, in impl os::process::Process
 fn os::promised::Admission::clear(&self, &os::name::JobName) -> Result<(), os::Unreachable>, in impl os::promised::Admission
 fn os::promised::Admission::end_place(&self, &os::name::JobName) -> Result<(), os::Unreachable>, in impl os::promised::Admission
