@@ -18,16 +18,18 @@ pub struct Found {
     pub said_of: Vec<Vec<Said>>,
     pub entries: Vec<Entry>,
     pub not_read: Vec<NotRead>,
+    pub unlisted_commands: Vec<String>,
 }
 
 pub fn read(files: &Files, scripts: &Index<'_>, jobs: &mut [Job]) -> Found {
     let texts = texts::read(files);
     let programs = Programs::seen_in(scripts, jobs, &texts.guides);
+    let mut unlisted_commands = Vec::new();
     let mentions: Vec<Named> = texts
         .guides
         .iter()
         .flat_map(|guide| mentions::of(guide, files, &programs))
-        .filter_map(|mention| Named::of(mention, scripts))
+        .filter_map(|mention| Named::of(mention, scripts, &mut unlisted_commands))
         .collect();
     for step in jobs.iter_mut().flat_map(|job| &mut job.steps) {
         if let What::Command {
@@ -48,6 +50,7 @@ pub fn read(files: &Files, scripts: &Index<'_>, jobs: &mut [Job]) -> Found {
         said_of: vec![Vec::new(); scripts.entries().len()],
         entries: Vec::new(),
         not_read: texts.not_read,
+        unlisted_commands,
     };
     let (called, others): (Vec<_>, Vec<_>) = mentions
         .into_iter()
@@ -113,7 +116,7 @@ struct Named {
 }
 
 impl Named {
-    fn of(mention: Mention, scripts: &Index<'_>) -> Option<Named> {
+    fn of(mention: Mention, scripts: &Index<'_>, unlisted: &mut Vec<String>) -> Option<Named> {
         let Mention {
             said,
             directory,
@@ -131,6 +134,7 @@ impl Named {
                 .is_empty()
         };
         if ran.is_empty() || (runs_nothing && !acts()) {
+            unlisted.push(said.command);
             return None;
         }
         Some(Named {

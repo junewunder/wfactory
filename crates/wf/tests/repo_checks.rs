@@ -420,3 +420,196 @@ fn a_change_of_directory_distinguishes_identical_scripts() {
         .collect();
     assert_eq!(json!(lint), json!([["web", 1], [".", 0]]));
 }
+
+fn five_sessions(world: &Path, repo: &Path, command: &str) {
+    let folder = projects(world, repo);
+    for day in 1..=5 {
+        session(&folder, &format!("session-{day}"), &[(day, command)]);
+    }
+}
+
+#[test]
+fn undocumented_paths_name_only_repository_files_from_the_top() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    std::fs::create_dir(repo.join("web/scripts")).unwrap();
+    for file in ["check.sh", "gen.py"] {
+        std::fs::write(repo.join("web/scripts").join(file), "").unwrap();
+    }
+    std::fs::write(repo.join(".gitignore"), "private-*\n").unwrap();
+    std::fs::write(repo.join("web/private-ignored"), "").unwrap();
+    five_sessions(
+        world.path(),
+        &repo,
+        "cd web && ./scripts/check.sh && python3 scripts/gen.py; F=private-token; cat $F; cat private-ignored scripts/gen.py",
+    );
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    let text = String::from_utf8(listed(&repo, world.path(), &[])).unwrap();
+    for command in [
+        "web/scripts/check.sh",
+        "python3 web/scripts/gen.py",
+        "cat <outside>",
+        "cat <outside> web/scripts/gen.py",
+    ] {
+        assert!(
+            json["undocumented"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["command"] == command && row["sessions"] == 5),
+            "{json}"
+        );
+        assert!(text.contains(command), "{text}");
+    }
+    assert!(!text.contains("private-") && !json.to_string().contains("private-"));
+}
+
+#[test]
+fn a_known_folder_outside_every_worktree_counts_for_neither_list() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    five_sessions(
+        world.path(),
+        &repo,
+        "cd /elsewhere/other && pnpm lint && cargo fmt",
+    );
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    assert!(json.get("undocumented").is_none(), "{json}");
+    let text = String::from_utf8(listed(&repo, world.path(), &[])).unwrap();
+    let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(plain.contains("pnpm run lint 0 never"), "{text}");
+}
+
+#[test]
+fn a_guide_line_counts_only_sessions_that_ran_every_part() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    std::fs::write(
+        repo.join("AGENTS.md"),
+        "```sh\ncargo fmt && cargo test\n```\n",
+    )
+    .unwrap();
+    let folder = projects(world.path(), &repo);
+    session(&folder, "fmt", &[(8, "cargo fmt")]);
+    session(&folder, "test", &[(9, "cargo test")]);
+    let entry = || {
+        let json: Value =
+            serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+        json["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["command"] == "cargo fmt && cargo test")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(entry()["sessions"], 0);
+    session(&folder, "both", &[(2, "cargo fmt"), (3, "cargo test")]);
+    let check = entry();
+    assert_eq!(check["sessions"], 1);
+    assert_eq!(check["last_run"], "2026-01-03T10:00:00Z");
+}
+
+#[test]
+fn a_session_can_enter_a_sibling_or_nested_worktree_without_transcripts_of_its_own() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    std::fs::copy(repo.join("web/package.json"), repo.join("package.json")).unwrap();
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    };
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    for (name, tree) in [("one", "../sibling"), ("two", "nested")] {
+        git(&["worktree", "add", "-q", "--detach", tree]);
+        let web = repo.join(tree).join("web").canonicalize().unwrap();
+        session(
+            &projects(world.path(), &repo),
+            name,
+            &[(1, &format!("cd '{}' && pnpm lint", web.display()))],
+        );
+    }
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    assert_eq!(json["checks"][0]["command"], "pnpm run lint");
+    assert_eq!(json["checks"][0]["directory"], "web");
+    assert_eq!(json["checks"][0]["sessions"], 2);
+}
+
+#[test]
+fn an_unplaced_run_is_possible_in_each_matching_directory() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    std::fs::write(
+        repo.join("package.json"),
+        r#"{"packageManager":"pnpm@9","scripts":{"lint":"eslint ."}}"#,
+    )
+    .unwrap();
+    session(
+        &projects(world.path(), &repo),
+        "unknown",
+        &[(1, "cd \"$DIR\" && pnpm lint && pnpm build")],
+    );
+    std::fs::create_dir(repo.join("other")).unwrap();
+    session(
+        &projects(world.path(), &repo),
+        "unmatched",
+        &[(2, "cd other && pnpm lint && pnpm lint")],
+    );
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    let checks = json["checks"].as_array().unwrap();
+    assert_eq!(checks[0]["command"], "pnpm run build");
+    assert_eq!(checks[0]["sessions"], 1);
+    let lint: Vec<_> = checks
+        .iter()
+        .filter(|check| check["command"] == "pnpm run lint")
+        .collect();
+    assert_eq!(lint.len(), 2);
+    for check in lint {
+        assert_eq!(check["sessions"], 0);
+        assert_eq!(check["unplaced_sessions"], 2);
+    }
+    let text = String::from_utf8(listed(&repo, world.path(), &[])).unwrap();
+    for line in text
+        .lines()
+        .filter(|line| line.starts_with("pnpm run lint"))
+    {
+        assert!(
+            line.contains("possible") && !line.contains("never"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_make_target_and_a_guide_command_can_be_documented_without_being_listed() {
+    let world = tempfile::tempdir().unwrap();
+    let repo = with_scripts(world.path());
+    std::fs::write(repo.join("Makefile"), "dist/app.js:\n\tnode build.js\n").unwrap();
+    std::fs::write(
+        repo.join("AGENTS.md"),
+        "Run `git fetch origin`.\n\n```sh\nmkdir -p build\n```\n",
+    )
+    .unwrap();
+    five_sessions(
+        world.path(),
+        &repo,
+        "make dist/app.js && node build.js && git fetch origin && mkdir -p build",
+    );
+    let json: Value = serde_json::from_slice(&listed(&repo, world.path(), &["--json"])).unwrap();
+    assert!(json.get("undocumented").is_none(), "{json}");
+    assert_eq!(json["checks"].as_array().unwrap().len(), 3);
+    assert_eq!(json["not_checks"].as_array().unwrap().len(), 1);
+}

@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use std::path::Path;
 
 use repo_checks::{
-    Advice, Called, Check, Evidence, Job, LeftOut, Listing, NoCommand, NotACheck, NotRead, Said,
+    Advice, Called, Check, Evidence, Inventory, Job, LeftOut, NoCommand, NotACheck, NotRead, Said,
     SaidBy, Script, Step, Trigger, What,
 };
 use serde::Serialize;
@@ -53,14 +53,15 @@ fn ranked<T>(items: Vec<T>, script: impl Fn(&T) -> &Script, history: &History) -
 
 impl View {
     pub fn of(
-        listing: Listing,
+        inventory: Inventory,
         state_dir: Option<&Path>,
         no_sessions: bool,
     ) -> anyhow::Result<Self> {
+        let listing = inventory.listing;
         let history = if no_sessions {
             History::default()
         } else {
-            History::read(&listing, state_dir).map_err(|_| anyhow::anyhow!(
+            History::read(&listing, inventory.files, &inventory.unlisted_commands, state_dir).map_err(|_| anyhow::anyhow!(
                 "cannot read session transcripts for this repository. Use --no-sessions to list the checks alone"
             ))?
         };
@@ -141,10 +142,14 @@ impl Usage {
     fn cells(&self) -> [String; 2] {
         let last = match self.last_run {
             Some(at) => at.to_string(),
-            None if self.sessions == 0 => String::from("never"),
+            None if self.sessions == 0 && self.unplaced_sessions.is_none() => String::from("never"),
             None => String::from("unknown"),
         };
-        [self.sessions.to_string(), last]
+        let sessions = match self.unplaced_sessions {
+            None => self.sessions.to_string(),
+            Some(more) => format!("{} (+{more} possible)", self.sessions),
+        };
+        [sessions, last]
     }
 }
 
