@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use lane::{CheckAnswer, CheckInTree, UnfinishedChecks};
 use serde_json::Value;
-use wf::report::shell::{
-    FilesWritten, RanIn, everything_ran_in_the_past_with_folders_as_named, files_written_around,
-};
+use wf::report::shell::{FilesWritten, Place, Ran, everything_ran_with_the_files_it_wrote};
 use wf::report::{BASH_TOOL, EDIT_TOOLS, READ_TOOL};
 
 use super::{Compacted, FileReadAgain, OUTSIDE, Size, ToolAnswers};
@@ -17,8 +15,6 @@ use crate::event::{Event, What};
 const UNKNOWN_TOOL: &str = "unknown";
 const NAMES_THE_FILE: [&str; 2] = ["file_path", "notebook_path"];
 const CHANGES_OF_CODEX: &str = "changes";
-const FILLED_IN_LATER: [char; 6] = ['$', '*', '?', '{', '[', '`'];
-const HOME: char = '~';
 const GIT: &str = "git";
 const GIT_CHANGES_FILES: [&str; 12] = [
     "am",
@@ -47,16 +43,19 @@ struct AskedCheck {
     starts_over: bool,
 }
 
+enum Did {
+    Showed(PathBuf),
+    Wrote(Written),
+    Ran(CheckInTree),
+    Asked(AskedCheck),
+}
+
 #[derive(Default)]
 struct Call {
     tool: String,
     by_subagent: bool,
     is_in_shell: bool,
-    writes: Written,
-    reads: BTreeSet<PathBuf>,
-    runs: Vec<CheckInTree>,
-    writes_after_its_checks: Written,
-    check: Option<AskedCheck>,
+    did_in_order: Vec<Did>,
 }
 
 struct Seen<T> {
@@ -119,21 +118,9 @@ impl<T: Ord> Seen<T> {
     }
 }
 
-fn shown_by(ran: &RanIn) -> impl Iterator<Item = PathBuf> {
-    ran.ran.reads().into_iter().filter_map(|word| {
-        if word.contains(FILLED_IN_LATER) {
-            None
-        } else if word.starts_with(['/', HOME]) {
-            Some(PathBuf::from(word))
-        } else {
-            Some(ran.folder.as_ref()?.join(word))
-        }
-    })
-}
-
-fn changes_files_with_git(ran: &RanIn) -> bool {
-    let mut args = ran.ran.args.iter();
-    ran.ran.program == GIT && args.any(|arg| GIT_CHANGES_FILES.contains(&arg.as_str()))
+fn changes_files_with_git(ran: &Ran) -> bool {
+    let mut args = ran.args.iter();
+    ran.program == GIT && args.any(|arg| GIT_CHANGES_FILES.contains(&arg.as_str()))
 }
 
 impl Call {
@@ -144,49 +131,58 @@ impl Call {
             call.run_in_shell(command, folder, named);
         } else if tool == READ_TOOL {
             let file = text("file_path").map(|file| without_dots(&folder.join(file)));
-            call.reads.extend(file);
+            call.did_in_order.extend(file.map(Did::Showed));
         } else if EDIT_TOOLS.contains(&tool.as_str()) {
             let changed = input[CHANGES_OF_CODEX].as_object();
             let changed = changed.into_iter().flat_map(|files| files.keys());
             let files = NAMES_THE_FILE.into_iter().filter_map(text);
-            call.writes.files = files
+            let files = files
                 .chain(changed.map(String::as_str))
                 .map(|file| without_dots(&folder.join(file)))
                 .collect();
+            call.did_in_order.push(Did::Wrote(Written {
+                files,
+                something_not_named: false,
+            }));
         } else if tool == lane::served_name(lane::RUN_CHECK_TOOL) {
-            call.check = Some(AskedCheck {
+            call.did_in_order.push(Did::Asked(AskedCheck {
                 name: lane::check_asked_for(input),
                 directory: text("directory").map(PathBuf::from),
                 starts_over: input["restart"] == true,
-            });
+            }));
         }
         call.tool = tool;
         call
     }
 
     fn run_in_shell(&mut self, command: &str, folder: &Path, named: &NamedChecks) {
-        let ran = everything_ran_in_the_past_with_folders_as_named(command, folder);
-        let mut written = files_written_around(command, folder, |ran| named.name(ran));
-        written.before.something_not_named |= written.by_what_it_printed.something_not_named
-            || ran.iter().any(changes_files_with_git);
         self.is_in_shell = true;
-        self.writes = written.before.into();
-        self.writes
-            .files
-            .extend(Written::from(written.by_what_it_printed).files);
-        self.writes_after_its_checks = written.after.into();
-        self.reads = ran
-            .iter()
-            .flat_map(shown_by)
-            .map(|file| without_dots(&file))
-            .collect();
-        let runs = named.run_by(command, Some(folder)).into_iter();
-        self.runs = runs
-            .map(|run| CheckInTree {
-                check: lane::shell_join(&run.command),
-                tree: run.folder,
-            })
-            .collect();
+        let mut checks_in_this_pipeline = Vec::new();
+        for step in everything_ran_with_the_files_it_wrote(command, folder) {
+            if !step.ran.as_ref().is_some_and(|ran| ran.is_fed_by_a_pipe) {
+                self.did_in_order.append(&mut checks_in_this_pipeline);
+            }
+            let here = step.ran.filter(|ran| ran.place == Place::ThisMachine);
+            let mut written = Written::from(step.wrote);
+            written.something_not_named |= here
+                .as_ref()
+                .is_some_and(|here| changes_files_with_git(&here.ran));
+            self.did_in_order
+                .extend(step.shows.into_iter().map(Did::Showed));
+            if !written.is_nothing() {
+                self.did_in_order.push(Did::Wrote(written));
+            }
+            if let Some(check) = here.filter(|here| named.name(&here.ran)) {
+                let words: Vec<String> = std::iter::once(check.ran.program)
+                    .chain(check.ran.args)
+                    .collect();
+                checks_in_this_pipeline.push(Did::Ran(CheckInTree {
+                    check: lane::shell_join(&words),
+                    tree: check.folder,
+                }));
+            }
+        }
+        self.did_in_order.append(&mut checks_in_this_pipeline);
     }
 
     fn did_nothing(&self, failed: bool, refused: bool) -> bool {
@@ -221,10 +217,11 @@ impl WrittenBySubagents {
             } => {
                 let call = self.calls.remove(&call);
                 if let Some(call) = call.filter(|call| !call.did_nothing(failed, refused)) {
-                    let written = [call.writes, call.writes_after_its_checks];
-                    let written = written.into_iter().filter(|written| !written.is_nothing());
-                    self.written
-                        .extend(written.map(|written| (event.at, written)));
+                    let did = call.did_in_order.into_iter();
+                    self.written.extend(did.filter_map(|did| match did {
+                        Did::Wrote(written) => Some((event.at, written)),
+                        Did::Showed(_) | Did::Ran(_) | Did::Asked(_) => None,
+                    }));
                 }
             }
             _ => {}
@@ -289,11 +286,7 @@ impl<'a> Session<'a> {
                     self.fills_the_conversation(call.as_ref(), &said);
                 }
                 if let Some(call) = call.filter(|call| !call.did_nothing(failed, refused)) {
-                    self.wrote(&call.writes);
-                    if !by_subagent {
-                        self.did(&call, &said);
-                    }
-                    self.wrote(&call.writes_after_its_checks);
+                    self.did(call, by_subagent, &said);
                 }
             }
             What::Compaction {
@@ -343,27 +336,36 @@ impl<'a> Session<'a> {
         !self.found.compactions.is_empty()
     }
 
-    fn did(&mut self, call: &Call, said: &str) {
-        for file in &call.reads {
-            let is_read_again = self.files.see(file.clone());
-            if !self.is_compacted() {
-                continue;
-            }
-            self.found.reads_since += 1;
-            if is_read_again {
-                self.found.reads_again += 1;
-                let name = self.checkouts.inside(file).map_or_else(
-                    || OUTSIDE.to_owned(),
-                    |inside| inside.to_string_lossy().into_owned(),
-                );
-                *self.read_again.entry(name).or_default() += 1;
+    fn did(&mut self, call: Call, by_subagent: bool, said: &str) {
+        let mut shown = BTreeSet::new();
+        for did in call.did_in_order {
+            match did {
+                Did::Wrote(written) => self.wrote(&written),
+                _ if by_subagent => {}
+                Did::Showed(file) => {
+                    let is_read_again = self.files.see(file.clone());
+                    if shown.insert(file.clone()) {
+                        self.read(&file, is_read_again);
+                    }
+                }
+                Did::Ran(check) => self.ran(check),
+                Did::Asked(asked) => self.was_told_of(&asked, said),
             }
         }
-        for run in &call.runs {
-            self.ran(run.clone());
+    }
+
+    fn read(&mut self, file: &Path, is_read_again: bool) {
+        if !self.is_compacted() {
+            return;
         }
-        if let Some(asked) = &call.check {
-            self.was_told_of(asked, said);
+        self.found.reads_since += 1;
+        if is_read_again {
+            self.found.reads_again += 1;
+            let name = self.checkouts.inside(file).map_or_else(
+                || OUTSIDE.to_owned(),
+                |inside| inside.to_string_lossy().into_owned(),
+            );
+            *self.read_again.entry(name).or_default() += 1;
         }
     }
 

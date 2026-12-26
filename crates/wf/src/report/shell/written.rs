@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 
 use super::git::{GIT, GitWords};
 use super::options::{Options, Words, the_shell_changes};
-use super::reading::Sight;
-use super::reading::{Found, Opened, Place, Walked, walk_telling_its_folder};
-use super::scope::{self, Input};
+use super::reading::{
+    Found, Opened, Place, RanIn, Sight, Walked, is_named_in_full, walk_telling_its_folder,
+    walk_with,
+};
+use super::scope::{self, Input, Scope};
 use super::through::{FILLED_IN_LATER, only_passes_its_input_on};
 use super::{Ran, interpreter_of_its_input, normal};
 use crate::hook::codex;
@@ -309,23 +311,35 @@ impl WrittenAround {
             Now::After => self.after.add(files),
         }
     }
+}
 
-    fn moves_on(
-        &mut self,
-        now: &mut Now,
-        then: Now,
-        (here, in_a_container): (&mut Writes<'_>, &mut Writes<'_>),
-    ) {
-        if then == *now {
-            return;
-        }
-        self.add(*now, written_so_far(here, in_a_container));
-        if then == Now::InItsPipeline {
-            let after = std::mem::take(&mut self.after);
-            self.before.add(after);
-        }
-        *now = then;
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RanAndWrote {
+    pub ran: Option<RanIn>,
+    pub shows: Vec<PathBuf>,
+    pub wrote: FilesWritten,
+}
+
+pub fn everything_ran_with_the_files_it_wrote(command: &str, folder: &Path) -> Vec<RanAndWrote> {
+    let walked = walk_with(
+        command,
+        Scope::that_tells_its_folder(),
+        folder,
+        Sight {
+            is_there: is_named_in_full,
+            ..Sight::of_the_call_alone()
+        },
+    );
+    let mut all = Vec::new();
+    each_with_what_it_wrote(walked, folder, |found, wrote| {
+        all.push(RanAndWrote {
+            ran: found.map(|found| found.ran_in.clone()),
+            shows: found.map_or_else(Vec::new, |found| Writes::from(folder).shown_by(found)),
+            wrote,
+        });
+    });
+    all
 }
 
 fn written_in_order(
@@ -334,9 +348,31 @@ fn written_in_order(
     sight: Sight<'_>,
     is_the_one: impl Fn(&Ran) -> bool,
 ) -> WrittenAround {
+    let mut around = WrittenAround::default();
+    let mut now = Now::Before;
+    let walked = walk_telling_its_folder(command, folder, sight);
+    each_with_what_it_wrote(walked, folder, |found, wrote| {
+        now = now.then(
+            found.is_some_and(|found| is_the_one(&found.ran_in.ran)),
+            found.is_some_and(|found| matches!(found.input, Input::FromAPipe)),
+        );
+        if now == Now::InItsPipeline {
+            let after = std::mem::take(&mut around.after);
+            around.before.add(after);
+        }
+        around.add(now, wrote);
+    });
+    around
+}
+
+fn each_with_what_it_wrote(
+    walked: Walked,
+    folder: &Path,
+    mut take: impl FnMut(Option<&Found>, FilesWritten),
+) {
     let Walked {
         found, mut opened, ..
-    } = walk_telling_its_folder(command, folder, sight);
+    } = walked;
     opened.sort_by_key(|opened| opened.before_the_command);
     let mut opened = opened.iter().peekable();
     let mut here = Writes::from(folder);
@@ -348,22 +384,14 @@ fn written_in_order(
             Place::OtherMachine(_) => {}
         }
     };
-    let mut around = WrittenAround::default();
-    let mut now = Now::Before;
     let mut passed_on = None;
     for (nth, found) in found.iter().enumerate() {
         while let Some(opened) =
             opened.next_if(|opened| opened.by_no_command && opened.before_the_command <= nth)
         {
-            let then = now.then(false, false);
-            around.moves_on(&mut now, then, (&mut here, &mut in_a_container));
             open(opened, &mut here, &mut in_a_container);
+            take(None, written_so_far(&mut here, &mut in_a_container));
         }
-        let then = now.then(
-            is_the_one(&found.ran_in.ran),
-            matches!(found.input, Input::FromAPipe),
-        );
-        around.moves_on(&mut now, then, (&mut here, &mut in_a_container));
         while let Some(opened) = opened.next_if(|opened| opened.before_the_command <= nth) {
             open(opened, &mut here, &mut in_a_container);
         }
@@ -380,16 +408,12 @@ fn written_in_order(
             Place::Container(_) => in_a_container.ran(found, input),
             Place::OtherMachine(_) => {}
         }
-    }
-    if opened.peek().is_some() {
-        let then = now.then(false, false);
-        around.moves_on(&mut now, then, (&mut here, &mut in_a_container));
+        take(Some(found), written_so_far(&mut here, &mut in_a_container));
     }
     for opened in opened {
         open(opened, &mut here, &mut in_a_container);
+        take(None, written_so_far(&mut here, &mut in_a_container));
     }
-    around.add(now, written_so_far(&mut here, &mut in_a_container));
-    around
 }
 
 fn written_so_far(here: &mut Writes<'_>, in_a_container: &mut Writes<'_>) -> FilesWritten {
@@ -428,6 +452,17 @@ impl At {
             folder: folder.filter(is_known).map(Path::to_path_buf),
             folder_is_in_doubt: is_in_doubt,
             is_sure: true,
+        }
+    }
+
+    fn of(found: &Found) -> At {
+        At {
+            is_sure: found.is_sure,
+            ..At::new(
+                found.ran_in.folder.as_deref(),
+                &found.ran_in.filled_in_later,
+                found.folder_is_in_doubt,
+            )
         }
     }
 
@@ -516,15 +551,7 @@ impl<'a> Writes<'a> {
             read_from,
             ..
         } = &found.ran_in.ran;
-        let at = At {
-            is_sure: found.is_sure,
-            ..At::new(
-                found.ran_in.folder.as_deref(),
-                &found.ran_in.filled_in_later,
-                found.folder_is_in_doubt,
-            )
-        };
-        let at = &at;
+        let at = &At::of(found);
         if args.iter().all(|arg| ONLY_TELLS.contains(&arg.as_str())) && !args.is_empty() {
             return;
         }
@@ -583,6 +610,22 @@ impl<'a> Writes<'a> {
                 }
             }
         }
+    }
+
+    fn shown_by(&self, found: &Found) -> Vec<PathBuf> {
+        if found.ran_in.place != Place::ThisMachine {
+            return Vec::new();
+        }
+        let at = At::of(found);
+        let words = found.ran_in.ran.reads().into_iter();
+        words
+            .filter(|word| !word.contains('['))
+            .map(|word| with_what_is_filled_in(&word, &found.ran_in.filled_in_later))
+            .filter_map(|word| match self.name(&word, &at) {
+                Named::File { path, .. } => Some(path),
+                Named::NoFile | Named::Unknown => None,
+            })
+            .collect()
     }
 
     fn cannot_name(&mut self) {

@@ -60,7 +60,8 @@ pub(crate) struct Total {
     pub(crate) compactions: u64,
     pub(crate) tokens_before: u64,
     pub(crate) tokens_after: u64,
-    pub(crate) compactions_of_unknown_size: u64,
+    pub(crate) compactions_of_unknown_size_before: u64,
+    pub(crate) compactions_of_unknown_size_after: u64,
     pub(crate) reads_since: u64,
     pub(crate) reads_again: u64,
     pub(crate) checks_since: u64,
@@ -90,8 +91,8 @@ pub(crate) struct ReadSession {
 }
 
 impl Size {
-    pub(crate) fn known(&self) -> Option<(u64, u64)> {
-        self.tokens_before.zip(self.tokens_after)
+    pub(crate) fn is_known_on_one_side_only(&self) -> bool {
+        self.tokens_before.is_some() != self.tokens_after.is_some()
     }
 }
 
@@ -181,13 +182,10 @@ impl Compactions {
             all.checks_again += session.checks_again;
             for size in &session.compactions {
                 all.compactions += 1;
-                match size.known() {
-                    Some((before, after)) => {
-                        all.tokens_before += before;
-                        all.tokens_after += after;
-                    }
-                    None => all.compactions_of_unknown_size += 1,
-                }
+                all.tokens_before += size.tokens_before.unwrap_or_default();
+                all.tokens_after += size.tokens_after.unwrap_or_default();
+                all.compactions_of_unknown_size_before += u64::from(size.tokens_before.is_none());
+                all.compactions_of_unknown_size_after += u64::from(size.tokens_after.is_none());
             }
             for read in &session.files {
                 let (sessions, reads) = files.entry(&read.file).or_default();

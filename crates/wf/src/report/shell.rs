@@ -41,7 +41,10 @@ pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
 pub(crate) use through::{FILLED_IN_LATER, Flags, commands_find_runs, flags, typed};
 pub use well_known::is_well_known;
 pub(crate) use written::files_written_seen;
-pub use written::{FilesWritten, WrittenAround, files_written, files_written_around};
+pub use written::{
+    FilesWritten, RanAndWrote, WrittenAround, everything_ran_with_the_files_it_wrote,
+    files_written, files_written_around,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {

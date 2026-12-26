@@ -26,7 +26,7 @@ fn command() -> Command {
         ))
         .arg(limit_arg("How many sessions, files and tools to print. --json always has them all"))
         .arg(transcripts_arg())
-        .after_help("When a conversation gets too long, the agent app replaces it with a summary: it is compacted. This counts every session, whoever started it. One that was not compacted counts only in the number of sessions.\n\nEach read after a compaction counts as read again if the session had read the same file before its latest compaction, and neither it nor a subagent of it wrote the file in between. Another part of the same file counts too. A read is a call of the Read tool, or a command that shows a file it names, such as cat, head or sed -n. A file one command shows twice is one read, and a search is none. What a subagent read is not counted.\n\nA check is one the factory names, asked for with its tool or run as its command in the shell. It counts as run again if the same one ran in the same folder before the latest compaction, and since then neither the session nor a subagent wrote a file of the checkout or ran a git command that changes files, such as merge.\n\nA change is not seen when a person or another program made it, or when a command does not name the file it writes, such as a formatter. What is read or checked after such a change counts as again.\n\nThe tokens are those the app wrote down before and after each compaction, added up. Codex writes none. The bytes are the text of what tools answered from the start or the previous compaction up to a compaction, without images. A compaction copied into a fork of a session counts only for the session it happened in.\n\nFiles are named relative to their checkout or worktree, and those elsewhere are counted together without a name. Reads the transcripts anew each time and keeps nothing.")
+        .after_help("When a conversation gets too long, the agent app replaces it with a summary: it is compacted. This counts every session, whoever started it. One that was not compacted counts only in the number of sessions.\n\nEach read after a compaction counts as read again if the session had read the same file before its latest compaction, and neither it nor a subagent of it wrote the file in between. Another part of the same file counts too. A read is a call of the Read tool, or a command that shows a file it names, such as cat, head or sed -n. A file one command shows twice is one read, and a search is none. What a subagent read is not counted.\n\nA check is one the factory names, asked for with its tool or run as its command in the shell. It counts as run again if the same one ran in the same folder before the latest compaction, and since then neither the session nor a subagent wrote a file of the checkout or ran a git command that changes files, such as merge.\n\nA change is not seen when a person or another program made it, or when a command does not name the file it writes, such as a formatter. What is read or checked after such a change counts as again.\n\nThe tokens are those the app wrote down before and after each compaction, added up. Where it wrote only one of the two, the other is unknown. Codex writes none. The bytes are the text of what tools answered from the start or the previous compaction up to a compaction, without images. A compaction copied into a fork of a session counts only for the session it happened in.\n\nFiles are named relative to their checkout or worktree, and those elsewhere are counted together without a name. Reads the transcripts anew each time and keeps nothing.")
 }
 
 fn grouped(number: u64) -> String {
@@ -49,12 +49,11 @@ fn times(count: u64) -> String {
 }
 
 fn tokens_of(session: &Compacted) -> [String; 2] {
-    let known: Option<Vec<(u64, u64)>> = session.compactions.iter().map(Size::known).collect();
-    known.map_or([UNKNOWN, UNKNOWN].map(String::from), |known| {
-        [
-            grouped(known.iter().map(|(before, _)| before).sum()),
-            grouped(known.iter().map(|(_, after)| after).sum()),
-        ]
+    let sides: [fn(&Size) -> Option<u64>; 2] =
+        [|size| size.tokens_before, |size| size.tokens_after];
+    sides.map(|side| {
+        let known: Option<u64> = session.compactions.iter().map(side).sum();
+        known.map_or_else(|| UNKNOWN.to_owned(), grouped)
     })
 }
 
@@ -120,22 +119,58 @@ fn answers(all: &Total, limit: usize) -> String {
     )
 }
 
-fn total(all: &Total) -> String {
+fn tokens_on_one_side(tokens: u64, unknown: u64, all: u64) -> String {
+    match all - unknown {
+        0 => UNKNOWN.to_owned(),
+        known => format!(
+            "{}, known for {} of {} compactions",
+            grouped(tokens),
+            grouped(known),
+            grouped(all)
+        ),
+    }
+}
+
+fn tokens(found: &Compactions) -> String {
+    let all = &found.all;
+    let mut sizes = found.sessions.iter().flat_map(|one| &one.compactions);
+    if sizes.any(Size::is_known_on_one_side_only) {
+        let before = tokens_on_one_side(
+            all.tokens_before,
+            all.compactions_of_unknown_size_before,
+            all.compactions,
+        );
+        let after = tokens_on_one_side(
+            all.tokens_after,
+            all.compactions_of_unknown_size_after,
+            all.compactions,
+        );
+        return format!(
+            "\nTokens before: {before}\nTokens after: {after}\nThese two do not cover the same compactions"
+        );
+    }
+    let unknown = all.compactions_of_unknown_size_before;
     let mut words = String::new();
-    if all.compactions > all.compactions_of_unknown_size {
+    if all.compactions > unknown {
         words.push_str(&format!(
             "\nTokens in the conversations: {} before, {} after",
             grouped(all.tokens_before),
             grouped(all.tokens_after)
         ));
     }
-    if all.compactions_of_unknown_size > 0 {
+    if unknown > 0 {
         words.push_str(&format!(
             "\nThe tokens of {} of {} compactions are unknown",
-            grouped(all.compactions_of_unknown_size),
+            grouped(unknown),
             grouped(all.compactions)
         ));
     }
+    words
+}
+
+fn total(found: &Compactions) -> String {
+    let all = &found.all;
+    let mut words = tokens(found);
     words.push_str(&format!(
         "\nReads since: {}, of which {} of a file read before\nChecks since: {}, of which {} again on unchanged files",
         grouped(all.reads_since),
@@ -160,7 +195,7 @@ fn in_words(found: &Compactions, since: &str, limit: usize) -> anyhow::Result<St
             "{seen} with an event since {since}, {} of them compacted, {} in all{}",
             grouped(compacted),
             times(all.compactions),
-            total(all)
+            total(found)
         ),
     };
     if all.broken_lines > 0 {

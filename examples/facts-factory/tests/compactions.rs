@@ -80,6 +80,13 @@ impl Told {
         }))
     }
 
+    fn compacted_with_only_the_tokens_before(self, before: u64) -> Told {
+        self.line(json!({
+            "type": "system", "subtype": "compact_boundary",
+            "compactMetadata": {"trigger": "auto", "preTokens": before}
+        }))
+    }
+
     fn compacts(self) -> Told {
         self.compacted(1000, 100)
     }
@@ -231,6 +238,75 @@ fn a_file_read_before_and_after_a_compaction_is_read_again_unless_it_was_edited_
     assert_eq!(
         files(&of_one),
         [("not-edited-after-all.rs", 1, 1), ("same.rs", 1, 1)]
+    );
+}
+
+#[test]
+fn a_command_that_shows_and_changes_a_file_does_so_in_the_order_it_names() {
+    for (command, expected) in [
+        ("cat a.rs && echo more >> a.rs", (1, 0)),
+        ("cat a.rs; sed -i s/x/y/ a.rs", (1, 0)),
+        ("cat a.rs | sed s/x/y/ | tee a.rs", (1, 0)),
+        ("cd src && cat ../a.rs && rm ../a.rs", (1, 0)),
+        ("cat a.rs; sed -i s/x/y/ a.rs; cat a.rs", (1, 1)),
+        ("sed -i s/x/y/ a.rs && cat a.rs", (1, 1)),
+        ("echo more >> a.rs; cat a.rs", (1, 1)),
+        ("cat a.rs > b.rs", (1, 1)),
+        (
+            "cd \"$(git rev-parse --show-toplevel)\" && cat a.rs",
+            (1, 1),
+        ),
+        ("make gate; cat a.rs; echo more >> a.rs", (1, 0)),
+        ("cat a.rs; echo more >> a.rs; make gate", (1, 0)),
+    ] {
+        let told = Told::new().runs(command).compacts().reads("a.rs");
+        let of_one = World::new().of_one(told);
+        assert_eq!(reads(&of_one), expected, "{command}: {of_one:#}");
+    }
+    let told = Told::new()
+        .reads("a.rs")
+        .compacts()
+        .runs("cat a.rs; echo more >> a.rs; cat a.rs");
+    let of_one = World::new().of_one(told);
+    assert_eq!(reads(&of_one), (1, 1), "{of_one:#}");
+}
+
+#[test]
+fn the_tokens_before_are_shown_when_only_those_after_are_unknown() {
+    let world = World::new();
+    let told = Told::new().compacted_with_only_the_tokens_before(9000);
+    let of_one = world.of_one(told);
+    assert_eq!(of_one["compactions"][0]["tokens_before"], 9000);
+    assert_eq!(of_one["compactions"][0]["tokens_after"], Value::Null);
+    let words = world.prints(&EVER);
+    assert!(
+        words.contains("Tokens before: 9,000, known for 1 of 1 compactions\nTokens after: unknown"),
+        "{words}"
+    );
+    let row = |words: &str| {
+        let row = words.lines().find(|line| line.starts_with("one "));
+        let cells = row.unwrap().split_whitespace().map(str::to_owned);
+        cells.collect::<Vec<String>>()
+    };
+    assert_eq!(row(&words)[2..4], ["9,000", "unknown"], "{words}");
+
+    world.session("two", Told::new().compacted(2000, 200));
+    let all = &world.shows()["all"];
+    assert_eq!(
+        (
+            &all["tokens_before"],
+            &all["tokens_after"],
+            &all["compactions_of_unknown_size_before"],
+            &all["compactions_of_unknown_size_after"],
+        ),
+        (&json!(11_000), &json!(200), &json!(0), &json!(1))
+    );
+    let words = world.prints(&EVER);
+    assert!(
+        words.contains("Tokens before: 11,000, known for 2 of 2 compactions")
+            && words.contains("Tokens after: 200, known for 1 of 2 compactions")
+            && words.contains("These two do not cover the same compactions"),
+        "{words}"
     );
 }
 
@@ -394,6 +470,34 @@ fn a_check_run_again_counts_only_on_unchanged_files() {
             (1, 0),
         ),
         (
+            "before a merge in the same command",
+            again(Told::new().runs("make gate && git merge main").compacts()),
+            (1, 0),
+        ),
+        (
+            "after a merge in the same command",
+            again(Told::new().runs("git merge main && make gate").compacts()),
+            (1, 1),
+        ),
+        (
+            "with its output kept in the checkout",
+            again(
+                Told::new()
+                    .runs("make gate 2>&1 | tee gate-$(date).log")
+                    .compacts(),
+            ),
+            (1, 1),
+        ),
+        (
+            "before an edit in the same command",
+            again(
+                Told::new()
+                    .runs("make gate > gate.log; touch a.rs")
+                    .compacts(),
+            ),
+            (1, 0),
+        ),
+        (
             "after a file written elsewhere",
             again(
                 Told::new()
@@ -507,7 +611,9 @@ fn a_codex_history_is_read_alike_and_its_tokens_are_unknown() {
     let shown = world.shows();
     assert_eq!(reads(&shown["sessions"][0]), (2, 1), "{shown:#}");
     assert_eq!(files(&shown["all"]), [("same.rs", 1, 1)]);
-    assert_eq!(shown["all"]["compactions_of_unknown_size"], 1);
+    let all = &shown["all"];
+    assert_eq!(all["compactions_of_unknown_size_before"], 1);
+    assert_eq!(all["compactions_of_unknown_size_after"], 1);
     let words = world.prints(&EVER);
     assert!(
         words.contains("The tokens of 1 of 1 compactions are unknown"),
