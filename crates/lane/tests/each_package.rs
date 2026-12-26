@@ -98,6 +98,40 @@ fn a_change_in_one_package_calls_for_the_check_on_it_and_on_those_that_depend_on
 }
 
 #[test]
+fn the_repositorys_own_cargo_settings_are_read_so_that_a_named_registry_is_known() {
+    let company = "[registries.company]\nindex = \"sparse+https://registry.invalid/\"\n";
+    let included = "include = [\"../settings/company.toml\"]\n";
+    let (settings, older) = (".cargo/config.toml", ".cargo/config");
+    for (files, link) in [
+        (vec![(settings, company)], None),
+        (vec![(older, company)], None),
+        (vec![(settings, company)], Some(("config.toml", older))),
+        (
+            vec![("settings/company.toml", company), (settings, included)],
+            None,
+        ),
+    ] {
+        let harness = b_on_a_and_c();
+        let root = &harness.root;
+        for (file, text) in &files {
+            writes(root, file, text);
+        }
+        if let Some((target, at)) = link {
+            std::os::unix::fs::symlink(target, root.join(at)).unwrap();
+        }
+        let from_company = "[dependencies]\nserde = { version = \"1\", registry = \"company\" }\n";
+        writes_package(root, "c", from_company);
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-q", "-m", "a registry"]);
+        git(root, &["push", "-q", "origin", "HEAD:main"]);
+        writes(root, IN_A, "pub fn new() {}\n");
+        let of_a = needed(&harness, vec![tests()]);
+        assert_eq!(of_a.packages_unread, [], "{files:?} {link:?}");
+        assert_eq!(names(&of_a), ["tests:a", "tests:b"], "{files:?} {link:?}");
+    }
+}
+
+#[test]
 fn the_lockfile_calls_for_every_package_unless_the_factory_names_other_files() {
     let harness = b_on_a_and_c();
     writes(&harness.root, "Cargo.lock", "version = 4\n# moved\n");

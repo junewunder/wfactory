@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use packages::{BothEnds, Files, Workspace};
+use packages::{BothEnds, Files, Reads, Workspace};
 
 const LOCKED: &str = "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n";
 
@@ -88,6 +88,20 @@ fn a_change_reaches_its_package_and_all_that_depend_on_it_and_the_lockfile_reach
         reached_with(&ends, &["docs/x.md"], |path| path == "Cargo.lock"),
         [""; 0]
     );
+}
+
+#[test]
+fn a_dependency_from_a_registry_named_in_the_repositorys_settings_reads() {
+    let from_company = "[dependencies]\nserde = { version = \"1\", registry = \"company\" }\n";
+    let company = "[registries.company]\nindex = \"sparse+https://registry.invalid/\"\n";
+    for settings in [".cargo/config.toml", ".cargo/config"] {
+        assert_eq!(Workspace::Cargo.reads(settings), Reads::ItsText);
+        let mut here = Repository::of_crates(&[("a", ""), ("b", ON_A), ("c", from_company)]);
+        here.files.push((settings, company).into_strings());
+        let ends = ends(Workspace::Cargo, &here, &here);
+        assert_eq!(ends.unread(), None);
+        assert_eq!(reached(&ends, &["crates/a/src/lib.rs"]), ["a", "b"]);
+    }
 }
 
 #[test]

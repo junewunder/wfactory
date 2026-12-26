@@ -733,6 +733,11 @@ impl Factory {
             let is_another = self.checks_by_eye[..n]
                 .iter()
                 .any(|other| other.name() == name);
+            if let Some(each) = self.check_whose_packages_take(name) {
+                return Err(format!(
+                    "the check by eye {name:?} is named as the owner's check {each:?} is on one package, {each}:PACKAGE: rename one"
+                ));
+            }
             if name == lane::ALL_NEEDED || is_a_commands || is_another {
                 return Err(format!(
                     "the check by eye {name:?} has a name that is taken, by another check or as the word for all of them: rename it where it is given to check_by_eye"
@@ -740,6 +745,13 @@ impl Factory {
             }
         }
         Ok(())
+    }
+
+    fn check_whose_packages_take(&self, name: &str) -> Option<&str> {
+        self.owner_checks
+            .iter()
+            .find(|check| check.runs_for_each_package() && check.is_asked_for_by(name))
+            .map(|check| check.run.name.as_str())
     }
 
     fn refused_owner_checks(&self) -> Result<(), String> {
@@ -776,6 +788,11 @@ impl Factory {
             {
                 return Err(format!(
                     "two of the owner's checks are named {name:?}: rename one"
+                ));
+            }
+            if let Some(each) = self.check_whose_packages_take(name) {
+                return Err(format!(
+                    "the owner's check {name:?} is named as the owner's check {each:?} is on one package, {each}:PACKAGE: rename one"
                 ));
             }
         }
@@ -1332,5 +1349,68 @@ mod tests {
             let why = refused(checks).err().unwrap_or_default();
             assert!(why.contains("\"gate\"") && why.contains(fix), "{why}");
         }
+    }
+
+    #[test]
+    fn a_check_named_as_one_on_a_package_is_refused_wherever_it_is_declared() {
+        let named = |name: &str| lane::RunCheck {
+            name: name.to_owned(),
+            command: vec![String::from("test-of"), String::from("{package}")],
+            time_limit: jiff::SignedDuration::from_mins(1),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            keyed: None,
+            red_at_base: None,
+        };
+        let each = |name: &str| {
+            lane::OwnerCheck::from(named(name))
+                .for_each_package(lane::EachPackage::of_cargo())
+                .unwrap()
+        };
+        let plain = |name: &str| lane::OwnerCheck::from(named(name));
+        let refused = |checks: [lane::OwnerCheck; 2]| {
+            checks
+                .into_iter()
+                .fold(Factory::new("f"), Factory::owner_check)
+                .refused_owner_checks()
+        };
+        for taken in [
+            [each("test"), plain("test:core")],
+            [plain("test:core"), each("test")],
+            [each("test"), each("test:core")],
+        ] {
+            let why = refused(taken).err().unwrap_or_default();
+            assert!(
+                why.contains("\"test:core\"")
+                    && why.contains("test:PACKAGE")
+                    && why.contains("rename one"),
+                "{why}"
+            );
+        }
+        for free in [
+            [each("test"), plain("tests")],
+            [plain("test"), plain("test:core")],
+        ] {
+            assert_eq!(refused(free), Ok(()));
+        }
+
+        let by_eye = |name: &str| {
+            let look = lane::WhatToLookAt {
+                do_this: String::from("Open the page."),
+                should_see: String::from("The title is centred."),
+            };
+            let look = lane::CheckByEye::new(name, look, ["pages/**"]).unwrap();
+            Factory::new("f")
+                .owner_check(each("test"))
+                .check_by_eye(look)
+                .refused_checks_by_eye()
+        };
+        let why = by_eye("test:core").err().unwrap_or_default();
+        assert!(
+            why.contains("test:PACKAGE") && why.contains("rename one"),
+            "{why}"
+        );
+        assert_eq!(by_eye("look"), Ok(()));
     }
 }

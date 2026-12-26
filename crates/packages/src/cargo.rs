@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::{Files, Package, ROOT, Reads, directory_of, directory_shown, name_of};
+use crate::{Files, Package, ROOT, Reads, directory_of, directory_shown};
 
 pub(crate) const MANIFEST: &str = "Cargo.toml";
-const TOOLCHAINS: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"];
+const TOML: &str = ".toml";
+const SETTINGS_NOT_NAMED_TOML: [&str; 2] = ["rust-toolchain", ".cargo/config"];
 const SOURCE: &str = ".rs";
 const NAME: &str = "name";
 const LIMIT: Duration = Duration::from_secs(60);
@@ -47,7 +48,7 @@ struct Target {
 }
 
 pub(crate) fn reads(path: &str) -> Reads {
-    if name_of(path) == MANIFEST || TOOLCHAINS.contains(&path) {
+    if path.ends_with(TOML) || SETTINGS_NOT_NAMED_TOML.contains(&path) {
         Reads::ItsText
     } else if path.ends_with(SOURCE) {
         Reads::ThatItIsThere

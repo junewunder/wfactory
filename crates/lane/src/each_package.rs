@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 use packages::{BothEnds, Files, Package, Reads, Workspace};
 use regex::Regex;
@@ -14,6 +16,7 @@ pub const PACKAGE_PLACE: &str = "{package}";
 pub const DIRECTORY_PLACE: &str = "{directory}";
 const BEFORE_ITS_PACKAGE: char = ':';
 const BLOB: &str = "blob";
+const LINK_MODE: &str = "120000";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EachPackage {
@@ -280,37 +283,49 @@ impl WrittenOut {
         let mut with_text = Vec::new();
         let mut paths = Vec::new();
         let mut files = Vec::new();
-        for (id, path) in listed.split(|byte| *byte == 0).filter_map(blob_in) {
+        for blob in listed.split(|byte| *byte == 0).filter_map(blob_in) {
+            let path = blob.path.clone();
             match workspace.reads(&path) {
                 Reads::Nothing => continue,
-                Reads::ThatItIsThere => files.push((path.clone(), Vec::new())),
-                Reads::ItsText => with_text.push((id, path.clone())),
+                Reads::ThatItIsThere => files.push((path.clone(), Holds::Text(Vec::new()))),
+                Reads::ItsText => with_text.push(blob),
             }
             paths.push(path);
         }
         let mut asked = String::new();
-        for (id, _) in &with_text {
-            asked.push_str(id);
+        for blob in &with_text {
+            asked.push_str(&blob.id);
             asked.push('\n');
         }
         let texts = git.bytes(checkout, &["cat-file", "--batch"], Some(asked.as_bytes()))?;
         let mut rest = texts.as_slice();
-        for (_, path) in with_text {
+        for Blob {
+            path, is_a_link, ..
+        } in with_text
+        {
             let (text, after) = next_blob(rest).ok_or_else(|| Error::Io {
                 what: "read from git",
                 path: path.clone().into(),
                 source: std::io::Error::other("git cat-file answered with no such file"),
             })?;
-            files.push((path, text.to_vec()));
+            let holds = match is_a_link {
+                true => Holds::LinkTo(OsStr::from_bytes(text).into()),
+                false => Holds::Text(text.to_vec()),
+            };
+            files.push((path, holds));
             rest = after;
         }
         let dir = tempfile::tempdir().map_err(io("make a folder in", &std::env::temp_dir()))?;
-        for (path, text) in files {
+        for (path, holds) in files {
             let path = dir.path().join(path);
             if let Some(folder) = path.parent() {
                 std::fs::create_dir_all(folder).map_err(io("create", folder))?;
             }
-            std::fs::write(&path, text).map_err(io("write", &path))?;
+            match holds {
+                Holds::Text(text) => std::fs::write(&path, text),
+                Holds::LinkTo(target) => std::os::unix::fs::symlink(target, &path),
+            }
+            .map_err(io("write", &path))?;
         }
         Ok(WrittenOut { dir, paths })
     }
@@ -324,12 +339,28 @@ fn io(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error {
     }
 }
 
-fn blob_in(line: &[u8]) -> Option<(String, String)> {
+struct Blob {
+    id: String,
+    path: String,
+    is_a_link: bool,
+}
+
+enum Holds {
+    Text(Vec<u8>),
+    LinkTo(PathBuf),
+}
+
+fn blob_in(line: &[u8]) -> Option<Blob> {
     let line = String::from_utf8_lossy(line);
     let (entry, path) = line.split_once('\t')?;
-    let mut fields = entry.split(' ').skip(1);
+    let mut fields = entry.split(' ');
+    let is_a_link = fields.next()? == LINK_MODE;
     (fields.next()? == BLOB).then_some(())?;
-    Some((fields.next()?.to_owned(), path.to_owned()))
+    Some(Blob {
+        id: fields.next()?.to_owned(),
+        path: path.to_owned(),
+        is_a_link,
+    })
 }
 
 fn next_blob(answer: &[u8]) -> Option<(&[u8], &[u8])> {
