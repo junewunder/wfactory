@@ -16,7 +16,8 @@ pub const INTERRUPTED: [&str; 2] = [
 ];
 pub const REFUSED: &str = "The user doesn't want to proceed with this tool use.";
 const REFUSED_SAYING: &str = "To tell you how to proceed, the user said:\n";
-const ADDED_BESIDE_A_MESSAGE: [&str; 2] = ["<system-reminder>", "<ide_"];
+const ADDED_BESIDE_A_MESSAGE: &[&str] =
+    &["<system-reminder>", "<user-prompt-submit-hook>", "<ide_"];
 const KEPT_BY_THE_APP: [&str; 3] = ["<local-command-", "<command-name>", "<bash-"];
 const COMPACTED: &str = "compact_boundary";
 const PROVIDER_FAILED: &str = "api_error";
@@ -196,7 +197,7 @@ impl Content {
     fn message(&self) -> String {
         self.texts()
             .into_iter()
-            .filter(|text| !starts_with_any(text, &ADDED_BESIDE_A_MESSAGE))
+            .filter_map(after_what_was_added)
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -488,6 +489,19 @@ fn from_a_person(origin: Option<&Origin>) -> bool {
 fn starts_with_any(text: &str, prefixes: &[&str]) -> bool {
     let text = text.trim_start();
     prefixes.iter().any(|prefix| text.starts_with(prefix))
+}
+
+fn after_what_was_added(text: &str) -> Option<&str> {
+    let mut rest = text;
+    while starts_with_any(rest, ADDED_BESIDE_A_MESSAGE) {
+        let (name, _) = rest.trim_start().strip_prefix('<')?.split_once('>')?;
+        let (_, after) = rest.split_once(&format!("</{name}>"))?;
+        if after.trim().is_empty() {
+            return None;
+        }
+        rest = after.trim_start();
+    }
+    Some(rest)
 }
 
 fn skill_as_typed(message: &str) -> Option<String> {

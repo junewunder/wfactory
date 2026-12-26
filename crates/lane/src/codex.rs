@@ -55,6 +55,10 @@ impl Codex {
         self
     }
 
+    pub fn history_of(&self, thread: &str) -> Option<PathBuf> {
+        history(self.sessions.as_deref()?, thread, DAYS_BELOW_THE_SESSIONS)
+    }
+
     fn model_for<'a>(&'a self, choice: &'a WorkerChoice) -> &'a str {
         choice.model.as_deref().unwrap_or(&self.model)
     }
@@ -198,6 +202,7 @@ fn server(command: &[String]) -> String {
 }
 
 const PROGRAM: &str = "codex";
+const DAYS_BELOW_THE_SESSIONS: u8 = 3;
 
 impl Worker for Codex {
     fn accepts_legacy_step(&self, _command: Option<&[String]>, _finished: bool) -> bool {
@@ -349,7 +354,7 @@ impl Worker for Codex {
         let meta = self
             .sessions
             .as_ref()
-            .and_then(|root| history(root, id, 3))
+            .and_then(|root| history(root, id, DAYS_BELOW_THE_SESSIONS))
             .and_then(|file| std::fs::File::open(file).ok())
             .and_then(|file| BufReader::new(file).lines().next()?.ok())
             .and_then(|line| serde_json::from_str::<Value>(&line).ok());
@@ -449,7 +454,7 @@ impl Worker for Codex {
             .native_id
             .as_deref()
             .zip(self.sessions.as_deref())
-            .and_then(|(id, root)| history(root, id, 3))
+            .and_then(|(id, root)| history(root, id, DAYS_BELOW_THE_SESSIONS))
         {
             transcript.rate_limits = last_turns_rate_limits(&history);
         }

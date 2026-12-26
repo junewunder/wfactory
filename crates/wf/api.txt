@@ -2540,6 +2540,7 @@ fn ClaudeCode::pin_model(self) -> ClaudeCode, in impl ClaudeCode
 fn ClaudeCode::settings(self, &str) -> ClaudeCode, in impl ClaudeCode
 fn ClaudeCode::transcript(&self, &str, &std::path::Path) -> Option<std::path::PathBuf>, in impl ClaudeCode
 fn Codex::effort(self, Effort) -> Self, in impl Codex
+fn Codex::history_of(&self, &str) -> Option<std::path::PathBuf>, in impl Codex
 fn Codex::new(&str) -> Self, in impl Codex
 fn Codex::pin_model(self) -> Self, in impl Codex
 fn Codex::runs_the_factorys_hooks(self) -> Self, in impl Codex
@@ -2624,6 +2625,7 @@ fn Factory::checkout_job(self, Run) -> Factory, in impl Factory
 fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
+fn Factory::command_with_subcommands(self, clap::Command, u8, Handler, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
 fn Factory::deciding_files(self, DecidingFiles) -> Factory, in impl Factory
 fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::dev_server(self, DevServer) -> Factory, in impl Factory
