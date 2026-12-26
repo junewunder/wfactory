@@ -23,7 +23,7 @@ const OUTPUT_SHOWN_CHARS: usize = 8000;
 const DIAGRAMS: &str = "machines";
 const WRITES_THE_DIAGRAMS: [&str; 2] = ["xtask", "machines"];
 
-pub const GUIDE_CONFLICT: &str = "docs/harness.md holds only what code cannot say, within a word limit. Drop a paragraph that a side added there when --help, a name, an error message or a test says the same, which loses nothing. Move it to one of those when it could say it, and keep it only when none can.";
+pub const GUIDE_CONFLICT: &str = "docs/harness.md holds only what code cannot say, within a word limit. Drop a paragraph that a side added there when --help, a name, an error message or a test says the same, which loses nothing. Move it to one of those when it could say it, and keep it only when none can. A line on what to use in place of work sessions do by hand goes in crates/wf/by-hand.txt.";
 
 pub fn register(factory: Factory) -> Factory {
     let factory = factory.command_with_exit_code(

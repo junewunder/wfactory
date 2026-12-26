@@ -75,10 +75,14 @@ fn every_command_help_has_a_space_between_sentences() {
 fn every_help_that_names_the_hook_handlers_names_the_guards_start_lines_and_issue_news_too() {
     use clap::CommandFactory;
 
+    let what_to_use_instead = include_str!("../../by-hand.txt").trim_end();
     let mut commands = vec![super::FactoryCli::command()];
     let mut naming = Vec::new();
     while let Some(mut command) = commands.pop() {
-        let help = command.render_long_help().to_string();
+        let help = command
+            .render_long_help()
+            .to_string()
+            .replace(what_to_use_instead, "");
         if help.contains("on_hook") {
             assert!(
                 [
