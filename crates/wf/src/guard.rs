@@ -10,6 +10,7 @@ pub(crate) mod ways;
 
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ use crate::hand::Hand;
 use crate::hook::hearing::{Ask, Asking, Failure};
 use crate::hook::{self, App, Call, Event, Moment};
 use crate::panics::caught;
+use crate::report::shell::git::{GitWords, with_home};
 use crate::report::shell::{
     FilesRun, Loop, Ran, RanIn, ScriptRun, Scripts, Sight, UpTo, files_written_seen, ran_here,
     read_through, was_there,
@@ -606,10 +608,45 @@ fn words_kept(event: &Event, state_dir: &Path) -> Option<String> {
     Asked::of(event, None)
         .and_then(|asked| asked.in_words())
         .filter(|_| lane::forgotten_on_request(state_dir, &event.session).is_none())
-        .map(|words| {
-            let listed = lane::listed_words_but_for_addresses(&event.folder).hidden();
-            Secrets::default().and(&listed).hide(&words)
-        })
+        .map(|words| words_to_hide(event).hide(&words))
+}
+
+fn words_to_hide(event: &Event) -> Secrets {
+    folders_acted_in(event)
+        .iter()
+        .map(|folder| lane::listed_words_but_for_addresses(folder).hidden())
+        .fold(Secrets::default(), |all, listed| all.and(&listed))
+}
+
+fn folders_acted_in(event: &Event) -> BTreeSet<PathBuf> {
+    let mut folders = BTreeSet::from([event.folder.clone()]);
+    let Some(asked) = Asked::of(event, None) else {
+        return folders;
+    };
+    let scripts = Scripts::default();
+    for found in asked.opening(&scripts).ran_in_folders() {
+        let Some(folder) = &found.folder else {
+            continue;
+        };
+        let there = match found.ran.program.as_str() {
+            "git" => {
+                let words = with_home(&found.ran.args, std::env::home_dir().as_deref());
+                GitWords::of(&words).folder_from(folder)
+            }
+            "gh" => folder.clone(),
+            _ => continue,
+        };
+        if there.is_dir() {
+            folders.insert(there);
+        }
+    }
+    folders
+}
+
+pub(crate) fn hides_what_is_listed_where_it_acts(event: &Event) {
+    for folder in folders_acted_in(event) {
+        lane::hides_words_listed_in(&folder);
+    }
 }
 
 fn in_short(words: &str) -> String {
@@ -1010,8 +1047,18 @@ impl Judged<'_> {
         let is_told_of = !self.fired.is_empty() || !self.watching.is_empty();
         let call = is_told_of.then(|| words_kept(event, state_dir)).flatten();
         let listed_words = is_told_of
-            .then(|| lane::listed_words(&event.folder).words.len())
+            .then(|| {
+                let folders = folders_acted_in(event);
+                let folders = folders.iter().map(PathBuf::as_path);
+                lane::listed_words_of_each(folders).words.len()
+            })
             .filter(|count| *count > 0);
+        let hidden = (keeps_words && !self.has_nothing_to_log()).then(|| words_to_hide(event));
+        let shown = |script: &dyn fmt::Display| {
+            hidden
+                .as_ref()
+                .map(|hidden| hidden.hide(&script.to_string()))
+        };
         for Fired { guard, .. } in &self.fired {
             if settled.silent.contains(&guard.name) {
                 tracing::info!(
@@ -1048,7 +1095,7 @@ impl Judged<'_> {
                 effect = event.step.map(|step| step.effect),
                 call,
                 listed_words,
-                script = script_line.as_ref().filter(|_| keeps_words).map(ToString::to_string),
+                script = script_line.as_ref().and_then(|line| shown(line)),
                 instead = keeps_words.then_some(found.advice.instead.as_str()),
                 watching = watched.map(|_| true),
                 watched = watched.map(|call| call.id.as_str()),
@@ -1064,7 +1111,7 @@ impl Judged<'_> {
             tracing::info!(
                 name: "guard.script_not_read",
                 session = event.session,
-                script = keeps_words.then(|| script.display().to_string()),
+                script = shown(&script.display()),
                 why,
                 "guard.script_not_read"
             );

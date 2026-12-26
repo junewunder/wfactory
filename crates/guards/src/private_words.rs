@@ -3,6 +3,7 @@ mod known;
 mod public_already;
 mod typed;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -18,9 +19,9 @@ use wf::guard::{
 use wf::report::shell::RanIn;
 
 use self::goes_to::GoesTo;
-use self::known::{Known, Machine, What};
+use self::known::{Known, Lists, Machine, What};
 use self::public_already::but_for_what_is_public;
-use self::typed::{texts_written, without_commands};
+use self::typed::{Written, without_commands, written_by_substitutions, written_by_the_call};
 use crate::sent_out::{
     Call, Moment, Place, Text, each_text_sent_out, may_send_out, within_the_time,
 };
@@ -78,7 +79,7 @@ fn looks(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Found>
     let gh = hand.gh().clone();
     let folder = asked.event().folder.clone();
     let looked = within_the_time(asked, move |call| {
-        looked(call, &Known::in_folder(&folder, &Machine::this_one()), &gh)
+        looked(call, &Lists::from(folder, Machine::this_one()), &gh)
     });
     Ok(looked.unwrap_or_else(|error| Some(not_looked_through(&format!("{error:#}")))))
 }
@@ -87,7 +88,7 @@ fn looks_after(asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<
     let gh = hand.gh().clone();
     let folder = asked.event().folder.clone();
     let looked = within_the_time(asked, move |call| {
-        looked_after(call, &Known::in_folder(&folder, &Machine::this_one()), &gh)
+        looked_after(call, &Lists::from(folder, Machine::this_one()), &gh)
     });
     Ok(looked.unwrap_or_else(|error| Some(went_unlooked(&format!("{error:#}")))))
 }
@@ -156,11 +157,23 @@ struct Read<'c> {
     not_read: Vec<String>,
 }
 
-fn read<'c>(call: &'c Call, known: &Known) -> anyhow::Result<Read<'c>> {
+fn read<'c>(call: &'c Call, lists: &Lists) -> anyhow::Result<Read<'c>> {
     let mut going: Vec<Going<'c>> = Vec::new();
+    let mut known_to: Vec<(&'c RanIn, Known)> = Vec::new();
+    let mut only_when_it_runs = Vec::new();
     let mut failed = None;
     let not_read = each_text_sent_out(call, &mut |by, text| {
-        if told_in(&text, known, call).is_empty() {
+        let known = match known_to.iter().find(|(sends, _)| std::ptr::eq(*sends, by)) {
+            Some((_, known)) => known.clone(),
+            None => {
+                let known = lists.of_a_call(by);
+                known_to.push((by, known.clone()));
+                known
+            }
+        };
+        let (pieces, not_read) = pieces_of(&text, by, call);
+        only_when_it_runs.extend(not_read);
+        if told_in(&pieces, &known).is_empty() {
             return;
         }
         let at = match going.iter().position(|going| std::ptr::eq(going.by, by)) {
@@ -184,72 +197,123 @@ fn read<'c>(call: &'c Call, known: &Known) -> anyhow::Result<Read<'c>> {
             }
         };
         let to_there = &mut going[at];
-        for told in told_in(&text, &to_there.known, call) {
+        for told in told_in(&pieces, &to_there.known) {
             if !to_there.told.contains(&told) {
                 to_there.told.push(told);
             }
         }
     });
     let mut not_read = not_read.unwrap_or_else(|error| vec![format!("{error:#}")]);
+    not_read.extend(only_when_it_runs);
     not_read.extend(failed.map(|error| format!("{error:#}")));
     Ok(Read { going, not_read })
 }
 
-fn told_in(text: &Text, known: &Known, call: &Call) -> Vec<Told> {
-    let mut told = Vec::new();
-    match &text.place {
-        Place::TheCall | Place::ItsScripts => {
-            for written in texts_written(call) {
-                for (what, at) in known.found_in(&written) {
-                    let line = line_around(&written, &at);
-                    let nth = text
-                        .text
-                        .lines()
-                        .position(|typed| typed.contains(line.trim()));
-                    if let Some(nth) = nth {
-                        told.push(told_at(text, what, &written, &at, nth));
-                    }
-                }
-            }
-        }
-        Place::Flag(_) | Place::MessageOfACommit(None) | Place::Input => {
-            let typed = without_commands(&text.text);
-            for (what, at) in known.found_in(&typed) {
-                told.push(told_at(text, what, &typed, &at, lines_before(&typed, &at)));
-            }
-        }
-        _ => {
-            for (what, at) in known.found_in(&text.text) {
-                let nth = lines_before(&text.text, &at);
-                told.push(told_at(text, what, &text.text, &at, nth));
-            }
-        }
-    }
-    if let Place::File { path, .. } = &text.place {
-        let named = path.to_string_lossy();
-        for (what, at) in known.found_in(&named) {
-            let ends = named[at.end..]
-                .find('/')
-                .map_or(named.len(), |to| at.end + to);
-            told.push(Told {
-                path_up_to_it: Some(PathBuf::from(&named[..ends])),
-                line: None,
-                ..told_at(text, what, &named, &at, 0)
-            });
-        }
-    }
-    told
+struct Piece<'t> {
+    text: Cow<'t, str>,
+    place: &'t Place,
+    lines: Lines<'t>,
 }
 
-fn told_at(text: &Text, what: What, held_in: &str, at: &Range<usize>, nth: usize) -> Told {
-    Told {
-        what,
-        word: held_in[at.clone()].to_owned(),
-        place: text.place.clone(),
-        line: (!matches!(text.place, Place::BranchName | Place::TagName))
-            .then_some(text.first_line + nth),
-        whole_line: line_around(held_in, at).to_owned(),
-        path_up_to_it: None,
+enum Lines<'t> {
+    From(usize),
+    WhereTyped(Vec<(&'t Place, &'t str, usize)>),
+    IsThePath,
+    NotCounted,
+}
+
+fn pieces_of<'t>(text: &'t Text, by: &RanIn, call: &'t Call) -> (Vec<Piece<'t>>, Vec<String>) {
+    let place = &text.place;
+    let from = Lines::From(text.first_line);
+    let written_there = |written: Written, typed: &[(&'t Place, &'t str, usize)]| {
+        let pieces = written.texts.into_iter().map(|written| Piece {
+            text: Cow::Owned(written),
+            place: typed.first().map_or(place, |(place, ..)| place),
+            lines: Lines::WhereTyped(typed.to_vec()),
+        });
+        (pieces.collect::<Vec<_>>(), written.not_read)
+    };
+    let whole = |lines| Piece {
+        text: Cow::Borrowed(text.text.as_str()),
+        place,
+        lines,
+    };
+    match place {
+        Place::TheCall | Place::ItsScripts => (Vec::new(), Vec::new()),
+        Place::WrittenByTheCall(sent) => written_there(
+            written_by_the_call(by, sent.as_deref(), call),
+            &[
+                (&Place::TheCall, &call.command, 1),
+                (&Place::ItsScripts, &call.its_scripts, 1),
+            ],
+        ),
+        Place::Flag(_) | Place::MessageOfACommit(None) | Place::Input => {
+            let written = written_by_substitutions(by, &text.text, call);
+            let (mut pieces, not_read) =
+                written_there(written, &[(place, &text.text, text.first_line)]);
+            pieces.push(Piece {
+                text: Cow::Owned(without_commands(&text.text, &by.substitutes)),
+                place,
+                lines: from,
+            });
+            (pieces, not_read)
+        }
+        Place::BranchName | Place::TagName => (vec![whole(Lines::NotCounted)], Vec::new()),
+        Place::File { path, .. } => {
+            let path = Piece {
+                text: path.to_string_lossy(),
+                place,
+                lines: Lines::IsThePath,
+            };
+            (vec![whole(from), path], Vec::new())
+        }
+        _ => (vec![whole(from)], Vec::new()),
+    }
+}
+
+fn told_in(pieces: &[Piece<'_>], known: &Known) -> Vec<Told> {
+    pieces
+        .iter()
+        .flat_map(|piece| {
+            let found = known.found_in(&piece.text);
+            found.into_iter().map(|(what, at)| piece.told(what, &at))
+        })
+        .collect()
+}
+
+impl Piece<'_> {
+    fn told(&self, what: What, at: &Range<usize>) -> Told {
+        let text = &*self.text;
+        let whole_line = line_around(text, at);
+        let mut told = Told {
+            what,
+            word: text[at.clone()].to_owned(),
+            place: self.place.clone(),
+            line: None,
+            whole_line: whole_line.to_owned(),
+            path_up_to_it: None,
+        };
+        match &self.lines {
+            Lines::From(first) => told.line = Some(first + lines_before(text, at)),
+            Lines::WhereTyped(typed) => {
+                let typed = typed.iter().find_map(|(place, typed, first)| {
+                    let holds_it = |typed: &str| typed.contains(whole_line.trim());
+                    Some((place, first + typed.lines().position(holds_it)?))
+                });
+                if let Some((place, line)) = typed {
+                    told.place = Place::clone(place);
+                    told.line = Some(line);
+                }
+            }
+            Lines::IsThePath => {
+                let ends = text[at.end..]
+                    .find('/')
+                    .map_or(text.len(), |to| at.end + to);
+                told.path_up_to_it = Some(PathBuf::from(&text[..ends]));
+            }
+            Lines::NotCounted => {}
+        }
+        told
     }
 }
 
@@ -279,25 +343,26 @@ fn is_left_alone(to: &GoesTo, call: &Call, known: &Known, gh: &Gh) -> bool {
     })
 }
 
-fn sends_to_a_public_place(call: &Call, known: &Known, gh: &Gh) -> bool {
-    call.ran
-        .iter()
-        .filter(|found| may_send_out(&found.ran.program, &found.ran.args))
-        .any(|found| {
-            let folder = found.folder.clone().unwrap_or_default();
-            !GoesTo::of(found, &folder).is_ok_and(|to| is_left_alone(&to, call, known, gh))
-        })
+fn sends_to_a_public_place(call: &Call, lists: &Lists, gh: &Gh) -> bool {
+    call.sends().any(|found| {
+        let folder = found.folder.clone().unwrap_or_default();
+        let known = lists.of_a_call(found);
+        !GoesTo::of(found, &folder).is_ok_and(|to| is_left_alone(&to, call, &known, gh))
+    })
 }
 
-fn told_of(call: &Call, known: &Known, gh: &Gh) -> anyhow::Result<(Vec<Told>, Vec<String>)> {
-    let Read { going, not_read } = read(call, known)?;
+fn told_of(call: &Call, lists: &Lists, gh: &Gh) -> anyhow::Result<(Vec<Told>, Vec<String>)> {
+    let Read { going, not_read } = read(call, lists)?;
     let mut told: Vec<Told> = Vec::new();
     for Going {
-        to, told: of_it, ..
+        to,
+        told: of_it,
+        known,
+        ..
     } in going
     {
         let of_it = but_for_what_is_public(of_it, &to, call.moment);
-        if of_it.is_empty() || is_left_alone(&to, call, known, gh) {
+        if of_it.is_empty() || is_left_alone(&to, call, &known, gh) {
             continue;
         }
         for one in of_it {
@@ -309,29 +374,36 @@ fn told_of(call: &Call, known: &Known, gh: &Gh) -> anyhow::Result<(Vec<Told>, Ve
     Ok((told, not_read))
 }
 
-fn looked(call: &Call, known: &Known, gh: &Gh) -> anyhow::Result<Option<Found>> {
-    let (told, mut not_read) = told_of(call, known, gh)?;
+fn each_once(why: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    why.into_iter()
+        .filter(|why| seen.insert(why.clone()))
+        .collect()
+}
+
+fn looked(call: &Call, lists: &Lists, gh: &Gh) -> anyhow::Result<Option<Found>> {
+    let (told, mut not_read) = told_of(call, lists, gh)?;
     if !told.is_empty() {
         return Ok(Some(refused(&told)));
     }
-    not_read.extend(known.not_read());
-    let is_told = !not_read.is_empty() && sends_to_a_public_place(call, known, gh);
-    Ok(is_told.then(|| not_looked_through(&not_read.join("; "))))
+    not_read.extend(lists.not_read(call));
+    let is_told = !not_read.is_empty() && sends_to_a_public_place(call, lists, gh);
+    Ok(is_told.then(|| not_looked_through(&each_once(not_read).join("; "))))
 }
 
-fn looked_after(call: &mut Call, known: &Known, gh: &Gh) -> anyhow::Result<Option<WhatRan>> {
+fn looked_after(call: &mut Call, lists: &Lists, gh: &Gh) -> anyhow::Result<Option<WhatRan>> {
     call.moment = Moment::AfterItSent;
-    let (sent, mut not_read) = told_of(call, known, gh)?;
+    let (sent, mut not_read) = told_of(call, lists, gh)?;
     call.moment = Moment::AfterItCommitted;
-    let (mut committed, committed_unread) = told_of(call, known, gh)?;
+    let (mut committed, committed_unread) = told_of(call, lists, gh)?;
     committed.retain(|told| !sent.contains(told));
     if !sent.is_empty() || !committed.is_empty() {
         return Ok(Some(may_have_sent(&sent, &committed)));
     }
     not_read.extend(committed_unread);
-    not_read.extend(known.not_read());
-    let is_told = !not_read.is_empty() && sends_to_a_public_place(call, known, gh);
-    Ok(is_told.then(|| went_unlooked(&not_read.join("; "))))
+    not_read.extend(lists.not_read(call));
+    let is_told = !not_read.is_empty() && sends_to_a_public_place(call, lists, gh);
+    Ok(is_told.then(|| went_unlooked(&each_once(not_read).join("; "))))
 }
 
 fn all_named(told: &[Told]) -> String {

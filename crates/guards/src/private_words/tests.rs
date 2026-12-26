@@ -1,34 +1,41 @@
+use std::cell::OnceCell;
 use std::process::Command;
 
 use wf::guard::where_it_is_or_would_be;
 use wf::report::shell::{everything_ran_from, files_written};
 
 use super::*;
+use crate::git::write_settings;
 
 const HOME: &str = "/home/adalove";
 const HOST: &str = "quill-desk";
 
 struct World {
     dir: tempfile::TempDir,
+    lists_at_first: OnceCell<Lists>,
 }
 
 impl World {
     fn new() -> World {
         let dir = tempfile::tempdir().unwrap();
-        let world = World { dir };
+        let world = World {
+            dir,
+            lists_at_first: OnceCell::new(),
+        };
         world.git_in(".", &["init", "-q", "--bare", "-b", "main", "remote"]);
         world.git_in(".", &["init", "-q", "-b", "main", "a"]);
         let list = world.dir.path().join("list");
         std::fs::write(&list, "ann\n/plum-[0-9]+/\n").unwrap();
-        for (key, value) in [
-            ("user.name", "Ann"),
-            ("user.email", "ann@example.com"),
-            ("commit.gpgSign", "false"),
-            ("core.excludesFile", "/dev/null"),
-            (lane::LIST_SETTING, list.to_str().unwrap()),
-        ] {
-            world.git(&["config", key, value]);
-        }
+        write_settings(
+            &world.dir.path().join("a"),
+            &[
+                ("user.name", "Ann"),
+                ("user.email", "ann@example.com"),
+                ("commit.gpgSign", "false"),
+                ("core.excludesFile", "/dev/null"),
+                (lane::LIST_SETTING, list.to_str().unwrap()),
+            ],
+        );
         world.write("tracked", "one\n  see /home/adalove/notes\ntwo\n");
         world.commits("first");
         world.git(&["remote", "add", "origin", "../remote"]);
@@ -91,13 +98,13 @@ impl World {
         }
     }
 
-    fn known(&self) -> Known {
+    fn lists(&self) -> Lists {
         let machine = Machine {
             host: format!("{HOST}.example.net"),
             home: Some(PathBuf::from(HOME)),
             account: Some(String::from("adalove")),
         };
-        Known::in_folder(&self.folder(), &machine)
+        Lists::from(self.folder(), machine)
     }
 
     fn gh(&self, visibility: Option<&str>) -> Gh {
@@ -119,7 +126,8 @@ impl World {
     }
 
     fn finds(&self, command: &str) -> Option<Found> {
-        looked(&self.call(command), &self.known(), &self.gh(None)).unwrap()
+        let lists = self.lists_at_first.get_or_init(|| self.lists());
+        looked(&self.call(command), lists, &self.gh(None)).unwrap()
     }
 
     #[track_caller]
@@ -131,6 +139,16 @@ impl World {
         let reason = &found.advice.reason;
         assert!(reason.contains(says), "{command}: {reason}");
         assert!(!found.advice.instead.contains("ann"), "{found:?}");
+    }
+
+    #[track_caller]
+    fn is_not_looked_through(&self, command: &str) {
+        let found = self
+            .finds(command)
+            .unwrap_or_else(|| panic!("passes: {command}"));
+        assert_eq!(found.answer, Answer::Warn, "{command}: {found:?}");
+        let reason = &found.advice.reason;
+        assert!(reason.contains("known only when it runs"), "{reason}");
     }
 
     #[track_caller]
@@ -261,7 +279,7 @@ fn in_a_private_repository_the_guard_is_off_unless_the_person_says_otherwise() {
     let call = world.call("git commit --allow-empty -m 'Ask ann'");
     let found = |visibility| {
         let _ = std::fs::remove_dir_all(world.dir.path().join("kept"));
-        looked(&call, &world.known(), &world.gh(visibility)).unwrap()
+        looked(&call, &world.lists(), &world.gh(visibility)).unwrap()
     };
     assert_eq!(found(Some("private")), None);
     for visibility in [Some("public"), Some("internal"), None] {
@@ -269,7 +287,7 @@ fn in_a_private_repository_the_guard_is_off_unless_the_person_says_otherwise() {
     }
     let gh = world.gh(Some("private"));
     let elsewhere = world.call("gh gist create --desc 'Ask ann' tracked");
-    assert!(looked(&elsewhere, &world.known(), &gh).unwrap().is_some());
+    assert!(looked(&elsewhere, &world.lists(), &gh).unwrap().is_some());
     world.git(&["config", known::HOLDS_IN_PRIVATE_TOO_SETTING, "true"]);
     assert!(found(Some("private")).is_some());
 }
@@ -279,7 +297,7 @@ fn github_is_asked_only_once_and_only_when_something_was_found() {
     let world = World::new().on_github();
     let gh = world.gh(Some("private"));
     let asked = || std::fs::read_to_string(world.dir.path().join("asked")).unwrap_or_default();
-    let finds = |command: &str| looked(&world.call(command), &world.known(), &gh).unwrap();
+    let finds = |command: &str| looked(&world.call(command), &world.lists(), &gh).unwrap();
     assert_eq!(finds("git commit --allow-empty -m clean"), None);
     assert_eq!(asked(), "");
     for _ in 0..2 {
@@ -305,7 +323,7 @@ fn what_went_out_is_told_after_the_call_even_on_the_default_branch() {
     world.write("new", "on quill-desk\n");
     world.commits("adds");
     let after = |command: &str| {
-        looked_after(&mut world.call(command), &world.known(), &world.gh(None)).unwrap()
+        looked_after(&mut world.call(command), &world.lists(), &world.gh(None)).unwrap()
     };
     let told = after("git commit -m adds").unwrap().happened;
     assert!(told.contains("newest commits"), "{told}");
@@ -323,6 +341,192 @@ fn a_name_that_tells_nobody_apart_is_not_looked_for() {
         home: Some(PathBuf::from("/root")),
         account: Some(String::from("root")),
     };
-    let known = Known::in_folder(folder.path(), &machine);
+    let lists = Lists::from(folder.path().to_owned(), machine);
+    let known = lists.of_a_call(&everything_ran_from("git push", folder.path())[0]);
     assert_eq!(known.found_in("root at localhost has /root/x"), []);
+}
+
+#[test]
+fn a_word_the_call_writes_is_told_also_when_its_line_is_not_typed_as_it_is_written() {
+    let world = World::new();
+    let then = "> new && git add new && git commit -m x";
+    for (writes, says) in [
+        (
+            "echo \"let a = \\\"/home/adalove/x\\\";\"",
+            "\"/home/adalove\" in this call itself.",
+        ),
+        (
+            "printf 'on %s\\n' quill-desk",
+            "\"quill-desk\" in this call itself.",
+        ),
+        (
+            "printf 'on %b\\n' quill-desk",
+            "\"quill-desk\" in this call itself, line 1",
+        ),
+        (
+            "echo \"$(sed 's/one/on quill-desk/' tracked)\"",
+            "\"quill-desk\" in this call itself, line 1",
+        ),
+    ] {
+        world.refuses(&format!("{writes} {then}"), says);
+    }
+    world.refuses(
+        "echo \"he said \\\"ask quill-desk\\\"\" | gh issue comment 5 --body-file -",
+        "\"quill-desk\" in this call itself.",
+    );
+}
+
+#[test]
+fn what_another_command_writes_into_a_file_that_is_sent_is_read_or_said_to_be_unread() {
+    let world = World::new();
+    world.write("body.md", "clean\n");
+    let says = "\"quill-desk\" in this call itself, line 1";
+    for command in [
+        "sed -i 's/one/on quill-desk/' tracked && git commit -am x && git push",
+        "perl -i -pe 's/one/on quill-desk/' tracked && git commit -am x",
+        "sed 's/one/on quill-desk/' tracked > body.md && gh issue create -t a -F body.md",
+        "cat tracked | sed 's/one/on quill-desk/' | tee new && git add new && git commit -m x",
+        "sed 's/one/on quill-desk/' tracked | gh issue comment 5 -F -",
+    ] {
+        world.refuses(command, says);
+    }
+    for command in [
+        "cp /home/adalove/body.md new && git add new && git commit -m x",
+        "sed 's/one/two/' tracked > new && git add new && git commit -m x",
+        "python3 make.py > body.md && gh issue create -t a -F body.md",
+        "python3 make.py | gh issue comment 5 -F -",
+    ] {
+        world.is_not_looked_through(command);
+    }
+    for command in [
+        "sed -i 's/one/two/' tracked && git commit -am x",
+        "sed -i 's/quill-desk/HOST/; /ann/d' tracked && git commit -am x",
+        "ls /home/adalove; touch new && git add new && git commit -m x",
+        "python3 /home/adalove/make.py > /dev/null; git commit --allow-empty -m x",
+    ] {
+        world.passes(command);
+    }
+}
+
+#[test]
+fn a_new_path_the_call_writes_is_read() {
+    let world = World::new();
+    world.refuses(
+        "touch ann.md && git add ann.md && git commit -m x",
+        "in the path ann.md",
+    );
+    world.refuses(
+        "ln -s /home/adalove/notes notes && git add notes && git commit -m x",
+        "\"/home/adalove\" in this call itself",
+    );
+}
+
+#[test]
+fn a_substitution_in_a_text_is_read_by_what_it_writes_and_a_literal_one_as_it_stands() {
+    let world = World::new();
+    world.write("body.md", "clean\n");
+    let host = "\"quill-desk\" in the text of";
+    let home = "\"/home/adalove\" in the text of --body, line 1";
+    for (body, says) in [
+        ("\"$(printf 'one\\non quill-desk')\"", host),
+        ("\"$(echo on quill-desk)\"", host),
+        ("\"`echo on quill-desk`\"", host),
+        ("\"$(sed 's/clean/on quill-desk/' body.md)\"", host),
+        (
+            "\"$(\ncat <<'EOF'\non quill-desk\nEOF\n)\"",
+            "\"quill-desk\" in the text of --body, line 3",
+        ),
+        ("'Run $(ls /home/adalove/x) first'", home),
+        ("'Run `ls /home/adalove/x` first'", home),
+        ("\"Run \\$(ls /home/adalove/x) first\"", home),
+        ("'costs $(5 on quill-desk'", host),
+    ] {
+        let command = format!("gh pr create --title a --body {body}");
+        world.refuses(&command, says);
+    }
+    world.refuses(
+        "b=\"$(echo on quill-desk)\"; gh issue comment 5 --body \"$b\"",
+        host,
+    );
+    world.refuses(
+        "git commit --allow-empty -m \"$(echo on quill-desk)\"",
+        "\"quill-desk\" in the commit message, line 1",
+    );
+    for passes in [
+        "gh issue comment 5 --body \"$(cat /home/adalove/body.md)\"",
+        "gh issue comment 5 --body \"`cat /home/adalove/body.md`\"",
+        "b=\"$(cat /home/adalove/body.md)\"; gh issue comment 5 --body \"$b\"",
+        "gh issue comment 5 --body \"$(cat body.md) of $(date +%F)\"",
+    ] {
+        world.passes(passes);
+    }
+    world.is_not_looked_through("gh issue comment 5 --body \"$(git log -1 --format=%B)\"");
+}
+
+#[test]
+fn the_list_and_the_setting_of_the_repository_a_call_sends_from_hold_for_it() {
+    let world = World::new().on_github();
+    world.git_in(".", &["init", "-q", "-b", "main", "b"]);
+    let address = "https://github.com/joe/b.git";
+    world.git_in("b", &["remote", "add", "origin", address]);
+    let list = world.dir.path().join("list-of-b");
+    std::fs::write(&list, "marzipan\n").unwrap();
+    let listed = ["config", lane::LIST_SETTING, list.to_str().unwrap()];
+    world.git_in("b", &listed);
+    let gh = world.gh(Some("private"));
+    let finds = |command: &str| looked(&world.call(command), &world.lists(), &gh).unwrap();
+    for (into_b, back_in_a) in [
+        (
+            "cd ../b && git commit --allow-empty -m 'Ask marzipan'",
+            "git commit --allow-empty -m 'Ask ann'",
+        ),
+        (
+            "git -C ../b commit --allow-empty -m 'Ask ann'",
+            "git -C ../a commit --allow-empty -m 'Ask ann'",
+        ),
+    ] {
+        let holds = |folder: &str, holds: &str| {
+            let set = ["config", known::HOLDS_IN_PRIVATE_TOO_SETTING, holds];
+            world.git_in(folder, &set);
+        };
+        holds("a", "false");
+        holds("b", "true");
+        let found = finds(into_b).unwrap_or_else(|| panic!("passes: {into_b}"));
+        assert_eq!(found.answer, Answer::Refuse, "{into_b}: {found:?}");
+        assert_eq!(finds(back_in_a), None, "{back_in_a}");
+        holds("a", "true");
+        holds("b", "false");
+        assert_eq!(finds(into_b), None, "{into_b}");
+        assert!(finds(back_in_a).is_some(), "{back_in_a}");
+    }
+    assert_eq!(
+        finds("git commit --allow-empty -m 'Ask marzipan'"),
+        None,
+        "the list of another repository does not hold here"
+    );
+}
+
+#[test]
+fn an_empty_file_and_a_link_are_read_by_their_path_and_where_they_point() {
+    let world = World::new();
+    let link = world.folder().join("notes");
+    std::os::unix::fs::symlink("/home/adalove/notes", &link).unwrap();
+    world.refuses(
+        "git add -A && git commit -m x",
+        "\"/home/adalove\" in notes, line 1",
+    );
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("tracked", world.folder().join("ann")).unwrap();
+    world.refuses("git add -A && git commit -m x", "in the path ann");
+    std::fs::remove_file(world.folder().join("ann")).unwrap();
+    world.write("ann/__init__.py", "");
+    let says = "\"ann\" in the path ann/__init__.py";
+    world.refuses("git add -A && git commit -m x", says);
+    world.git(&["add", "-A"]);
+    world.refuses("git commit -m x", says);
+    world.git(&["commit", "-q", "-m", "x"]);
+    world.refuses("git push", says);
+    world.git(&["push", "-q"]);
+    world.write("ann/__init__.py", "one\n");
+    world.passes("git commit -am x");
 }

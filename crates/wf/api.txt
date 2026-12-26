@@ -1623,10 +1623,13 @@ field report::shell::Ran::read_from: Vec<String>
 field report::shell::RanIn::filled_in_later: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::given_on_its_input: Option<String>
+field report::shell::RanIn::is_fed_by_a_pipe: bool
 field report::shell::RanIn::place: report::shell::Place
 field report::shell::RanIn::ran: report::shell::Ran
 field report::shell::RanIn::redirected_into: Vec<String>
+field report::shell::RanIn::substitutes: Vec<String>
 field report::shell::RanIn::variables: report::shell::Variables
+field report::shell::RanIn::within_substitutions: Vec<String>
 field report::shell::Reading::loops: Vec<report::shell::Loop>
 field report::shell::Reading::ran: Vec<report::shell::RanIn>
 field report::shell::Reading::unread: Vec<report::shell::Unread>
@@ -3194,6 +3197,7 @@ fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::she
 fn report::shell::everything_ran_in_the_past_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::files_written(&str, &std::path::Path) -> report::shell::FilesWritten
+fn report::shell::git::GitWords::folder_from(&self, &std::path::Path) -> std::path::PathBuf, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::of(&[String]) -> report::shell::git::GitWords<'_>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::paths_named(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::searches_files(&self) -> bool, in impl report::shell::git::GitWords<'_>

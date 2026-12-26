@@ -537,6 +537,7 @@ impl Factory {
         global: &Global,
         limit: Duration,
     ) -> Judging<'g> {
+        crate::guard::hides_what_is_listed_where_it_acts(event);
         let given = global.state_dir.clone();
         let surroundings = self.surroundings();
         let surroundings = move || {

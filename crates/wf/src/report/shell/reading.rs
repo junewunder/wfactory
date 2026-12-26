@@ -28,6 +28,9 @@ pub struct RanIn {
     pub redirected_into: Vec<String>,
     pub filled_in_later: Vec<String>,
     pub given_on_its_input: Option<String>,
+    pub is_fed_by_a_pipe: bool,
+    pub substitutes: Vec<String>,
+    pub within_substitutions: Vec<String>,
     pub variables: Variables,
 }
 
@@ -535,6 +538,9 @@ impl<'s> Walk<'s> {
                         .chain(read.filled_in_later)
                         .collect(),
                     given_on_its_input: read.input.text().map(str::to_owned),
+                    is_fed_by_a_pipe: read.input == Input::FromAPipe,
+                    substitutes: scope.substitutes(simple),
+                    within_substitutions: Vec::new(),
                     variables,
                 },
                 itself_in_step: Some(nth),
@@ -546,7 +552,11 @@ impl<'s> Walk<'s> {
         }
         for substitution in simple.substitutions_it_runs() {
             if !self.substituted_before.contains(substitution) {
+                let before = walked.found.len();
                 self.text(substitution, scope.inside(), folder_before(), walked);
+                for found in &mut walked.found[before..] {
+                    found.ran_in.within_substitutions.push(substitution.clone());
+                }
             }
         }
         let Some(ran) = read.ran else {
@@ -1079,6 +1089,37 @@ mod tests {
         ] {
             let ran = everything_ran_from(command, Path::new("/"));
             assert_eq!(ran[0].redirected_into, files, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_is_told_with_the_substitutions_its_words_hold_and_those_it_runs_within() {
+        for (command, substitutes, within) in [
+            ("tool \"$(a b)\" `c`", vec!["a b", "c"], vec![]),
+            ("tool '$(a b)' \"\\$(c)\"", vec![], vec![]),
+            ("x=$(a b); tool \"$x\"", vec!["a b"], vec![]),
+            ("x=\"$(a b)\" sh -c 'tool \"$x\"'", vec!["a b"], vec![]),
+            ("echo \"$(a $(tool))\"", vec![], vec!["tool", "a $(tool)"]),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/"));
+            let tool = ran.iter().find(|found| found.ran.program == "tool");
+            let tool = tool.unwrap();
+            assert_eq!(tool.substitutes, substitutes, "{command}");
+            assert_eq!(tool.within_substitutions, within, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_is_told_to_be_fed_by_a_pipe_unless_it_is_given_another_input() {
+        for (command, is_fed) in [
+            ("a | tool", true),
+            ("a | tool < b", false),
+            ("a | tool <<< b", false),
+            ("tool | a", false),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/"));
+            let tool = ran.iter().find(|found| found.ran.program == "tool");
+            assert_eq!(tool.unwrap().is_fed_by_a_pipe, is_fed, "{command}");
         }
     }
 

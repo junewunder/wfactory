@@ -104,6 +104,7 @@ pub struct Scope {
     outside: Vec<Outside>,
     scripts_around: usize,
     tells_its_folder: bool,
+    substituted_before: Vec<String>,
     pub(super) doubtful: BTreeSet<String>,
     pub(super) folder_is_in_doubt: bool,
     pub(super) filled_in_later: Vec<String>,
@@ -232,11 +233,26 @@ impl Scope {
     }
 
     pub fn follow(&mut self, simple: &Simple) {
+        let mut is_set = false;
         for set in self.read(simple).sets {
             if set.lasts {
                 hold(&mut self.held, &set);
+                is_set = true;
             }
         }
+        if is_set {
+            self.substituted_before = self.substitutes(simple);
+        }
+    }
+
+    pub(super) fn substitutes(&self, simple: &Simple) -> Vec<String> {
+        let mut all = self.substituted_before.clone();
+        for script in simple.substitutions_it_runs() {
+            if !all.contains(script) {
+                all.push(script.clone());
+            }
+        }
+        all
     }
 
     pub(super) fn that_tells_its_folder() -> Scope {
@@ -275,6 +291,7 @@ impl Scope {
         let mut inside = Scope {
             held: read.held,
             scripts_around: self.scripts_around + 1,
+            substituted_before: self.substitutes(simple),
             ..self.inside()
         };
         inside.filled_in_later.extend(read.filled_in_later);

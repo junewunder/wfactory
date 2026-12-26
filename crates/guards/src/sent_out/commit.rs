@@ -261,7 +261,7 @@ impl Sending<'_> {
         }
         for file in &tree.untracked {
             let whole = tree.top.join(file);
-            if (names_files && !includes && !covers.maybe(&whole)) || whole.is_symlink() {
+            if names_files && !includes && !covers.maybe(&whole) {
                 continue;
             }
             if self.time_is_up() {
@@ -272,7 +272,11 @@ impl Sending<'_> {
                 path: file.clone(),
                 commit: None,
             };
-            self.tells_a_file(&whole, place);
+            if whole.is_symlink() {
+                self.tells_where_it_points(&whole, &place);
+            } else {
+                self.tells_a_file(&whole, place);
+            }
         }
         let is_named = |file: &Path| covers.maybe(file);
         let takes = Takes {
@@ -288,12 +292,19 @@ impl Sending<'_> {
         Ok(())
     }
 
+    fn tells_where_it_points(&mut self, link: &Path, place: &Place) {
+        match std::fs::read_link(link) {
+            Ok(target) => self.tells(place, &target.to_string_lossy()),
+            Err(_) => self.leaves_out(&format!("where {place} points cannot be read")),
+        }
+    }
+
     fn tells_what_is_written_and_taken_in(
         &mut self,
         tree: &Tree,
         takes: &Takes<'_>,
     ) -> anyhow::Result<()> {
-        for file in &self.call.written {
+        for file in &self.call.written_and_linked() {
             let Ok(inside) = file.strip_prefix(&tree.top) else {
                 continue;
             };
@@ -316,8 +327,8 @@ impl Sending<'_> {
                         || (!added.only_tracked && (added.forced || !is_ignored(tree, file)?)));
             }
             if is_taken {
-                self.tells_the_call();
-                return Ok(());
+                (self.take)(Text::only_the_path(inside.to_path_buf(), None));
+                self.tells_the_call(Some(file));
             }
         }
         Ok(())
@@ -385,6 +396,7 @@ impl Sending<'_> {
                         place: text.place.clone(),
                         first_line,
                         text: std::mem::take(&mut some),
+                        is_only_its_path: false,
                     });
                 }
             }
@@ -393,6 +405,7 @@ impl Sending<'_> {
                     place: text.place,
                     first_line,
                     text: some,
+                    is_only_its_path: false,
                 });
             }
         };

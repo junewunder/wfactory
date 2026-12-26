@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use crate::report::shell::ENDS_THE_FLAGS;
 
 const FLAGS_WITH_A_VALUE: [&str; 6] = [
@@ -37,6 +39,31 @@ pub struct GitWords<'a> {
 }
 
 impl GitWords<'_> {
+    pub fn folder_from(&self, folder: &Path) -> PathBuf {
+        let mut there = folder.to_path_buf();
+        let mut named = None;
+        let mut words = self.before.iter();
+        while let Some(word) = words.next() {
+            let (flag, joined) = match word.split_once('=') {
+                Some((flag, value)) => (flag, Some(value)),
+                None => (word.as_str(), None),
+            };
+            if !FLAGS_WITH_A_VALUE.contains(&flag) {
+                continue;
+            }
+            let Some(value) = joined.or_else(|| words.next().map(String::as_str)) else {
+                continue;
+            };
+            match flag {
+                "-C" => there.push(value),
+                "--work-tree" => named = Some(value),
+                "--git-dir" if named.is_none() => named = Some(value),
+                _ => {}
+            }
+        }
+        named.map_or(there.clone(), |named| there.join(named))
+    }
+
     pub fn of(words: &[String]) -> GitWords<'_> {
         let mut at = 0;
         while let Some(word) = words.get(at).filter(|word| word.starts_with('-')) {
@@ -184,4 +211,25 @@ impl TextFlag {
 fn short_flags(arg: &str) -> Option<&str> {
     arg.strip_prefix('-')
         .filter(|flags| !flags.is_empty() && !flags.starts_with('-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::GitWords;
+
+    #[test]
+    fn the_folder_git_acts_from_is_the_one_its_flags_name() {
+        for (line, there) in [
+            ("commit -C HEAD", "/a"),
+            ("-c x=y -C b -C c commit", "/a/b/c"),
+            ("--git-dir=b/.git --work-tree b push", "/a/b"),
+            ("-C /b --git-dir .git push", "/b/.git"),
+        ] {
+            let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            let found = GitWords::of(&words).folder_from(Path::new("/a"));
+            assert_eq!(found, Path::new(there), "{line}");
+        }
+    }
 }

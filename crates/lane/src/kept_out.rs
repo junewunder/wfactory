@@ -1,5 +1,6 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{PoisonError, RwLock};
 
 use secrets::{ReadList, Secrets, Words};
 
@@ -44,12 +45,40 @@ impl ListedWords {
     }
 }
 
-static LISTED_HERE: OnceLock<Secrets> = OnceLock::new();
+#[derive(Default)]
+struct ListedSoFar {
+    folders: BTreeSet<PathBuf>,
+    hidden: Secrets,
+}
+
+static LISTED_SO_FAR: RwLock<Option<ListedSoFar>> = RwLock::new(None);
+
+fn of_those_so_far<T>(tell: impl FnOnce(&ListedSoFar) -> T) -> Option<T> {
+    let so_far = LISTED_SO_FAR.read();
+    so_far
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(tell)
+}
+
+pub fn hides_words_listed_in(folder: &Path) {
+    let is_known = of_those_so_far(|so_far| so_far.folders.contains(folder));
+    if is_known == Some(true) {
+        return;
+    }
+    let hidden = listed_words_but_for_addresses(folder).hidden();
+    let mut so_far = LISTED_SO_FAR
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    let so_far = so_far.get_or_insert_default();
+    if so_far.folders.insert(folder.to_path_buf()) {
+        so_far.hidden = std::mem::take(&mut so_far.hidden).and(&hidden);
+    }
+}
 
 pub fn without_listed_words(text: &str) -> String {
-    LISTED_HERE
-        .get_or_init(|| listed_words_but_for_addresses(Path::new(".")).hidden())
-        .hide_listed(text)
+    hides_words_listed_in(Path::new("."));
+    of_those_so_far(|so_far| so_far.hidden.hide_listed(text)).unwrap_or_else(|| text.to_owned())
 }
 
 pub(crate) fn git_unlogged(folder: &Path, args: &[&str]) -> Result<Ran, ToolError> {
@@ -57,10 +86,23 @@ pub(crate) fn git_unlogged(folder: &Path, args: &[&str]) -> Result<Ran, ToolErro
 }
 
 pub fn listed_words(folder: &Path) -> ListedWords {
+    listed_words_of_each([folder])
+}
+
+pub fn listed_words_of_each<'a>(folders: impl IntoIterator<Item = &'a Path>) -> ListedWords {
     let mut listed = ListedWords::default();
-    match lists_named(folder) {
-        Ok(lists) => lists.iter().for_each(|list| listed.adds(list)),
-        Err(_) => listed.lists_not_read += 1,
+    let mut lists = Vec::new();
+    for folder in folders {
+        match lists_named(folder) {
+            Ok(named) => lists.extend(named),
+            Err(_) => listed.lists_not_read += 1,
+        }
+    }
+    let mut read = BTreeSet::new();
+    for list in &lists {
+        if read.insert(list) {
+            listed.adds(list);
+        }
     }
     listed
 }

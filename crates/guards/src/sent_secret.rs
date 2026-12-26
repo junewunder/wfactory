@@ -151,7 +151,9 @@ fn told_of(call: &Call, known: &[&str]) -> (Vec<Told>, anyhow::Result<Vec<String
 
 fn secrets_told(text: &Text, known: &[&str]) -> Vec<Told> {
     let by_its_name = match &text.place {
-        Place::File { path, .. } | Place::GivenFile(path) if is_a_file_of_secrets(path) => {
+        Place::File { path, .. } | Place::GivenFile(path)
+            if !text.is_only_its_path && is_a_file_of_secrets(path) =>
+        {
             Some(Told {
                 what: String::from("a file that by its name holds secrets"),
                 place: text.place.clone(),

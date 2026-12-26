@@ -6,6 +6,7 @@ use std::process::Command;
 use wf::report::shell::{Variables, everything_ran};
 
 use super::*;
+use crate::git::write_settings;
 use crate::kept::{KEPT_FOR, drop_old, drop_one, list, restore};
 
 const RAW: &[u8] = b"line\r\nnot utf-8 \xff\0end";
@@ -26,15 +27,16 @@ impl Fixture {
         for name in ["a", "b"] {
             std::fs::create_dir(fixture.folder.path().join(name)).unwrap();
             fixture.git_in(name, &["init", "-q", "-b", "main"]);
-            for (key, value) in [
-                ("user.name", "test"),
-                ("user.email", "test@localhost"),
-                ("commit.gpgSign", "false"),
-                ("core.excludesFile", "/dev/null"),
-                ("core.autocrlf", "false"),
-            ] {
-                fixture.git_in(name, &["config", key, value]);
-            }
+            write_settings(
+                &fixture.folder.path().join(name),
+                &[
+                    ("user.name", "test"),
+                    ("user.email", "test@localhost"),
+                    ("commit.gpgSign", "false"),
+                    ("core.excludesFile", "/dev/null"),
+                    ("core.autocrlf", "false"),
+                ],
+            );
             for file in ["both", "staged", "unstaged", "run.sh"] {
                 fixture.write_in(name, file, b"committed");
             }

@@ -136,3 +136,41 @@ fn a_listed_word_is_named_to_the_session_and_only_counted_in_the_log_and_the_lis
     assert_eq!(shown["listed_words"], 2);
     shows_neither_the_list_nor_its_words(&shown.to_string());
 }
+
+#[test]
+fn a_listed_word_in_the_path_of_a_script_or_listed_in_another_repository_is_hidden_in_the_log() {
+    let world = World::new();
+    let scripts = world.folder().join(WORD);
+    std::fs::create_dir(&scripts).unwrap();
+    git(&world.folder(), &["switch", "-q", "-c", WORD]);
+    std::fs::write(
+        scripts.join("send.sh"),
+        "git push ../b HEAD:refs/heads/marzipan\n",
+    )
+    .unwrap();
+    let said = world.hears("bash marzipan/send.sh");
+    assert_eq!(said["permissionDecision"], "deny", "{said}");
+    std::fs::write(scripts.join("binary.sh"), [0, 1, 0]).unwrap();
+    world.hears("bash marzipan/binary.sh");
+    git(world.dir.path(), &["init", "-q", "-b", "praline", "b"]);
+    let list = world.dir.path().join("a-list-of-mine-for-b");
+    std::fs::write(&list, "praline\n").unwrap();
+    let listed = ["config", "wf.keptOutWords", list.to_str().unwrap()];
+    git(&world.dir.path().join("b"), &listed);
+    for command in [
+        "git -C ../b commit --allow-empty -m x",
+        "cd ../b && git push ../a praline",
+    ] {
+        let said = world.hears(command);
+        assert_eq!(said["permissionDecision"], "deny", "{command}: {said}");
+    }
+    let log = world.prints(&["log", "--json"]);
+    assert!(log.contains("\"script\":\"(hidden)/send.sh:1\""), "{log}");
+    assert!(
+        log.contains("/(hidden)/binary.sh\",\"why\":\"binary\""),
+        "{log}"
+    );
+    assert!(!log.contains("guard.broke"), "{log}");
+    assert!(!log.contains("praline"), "{log}");
+    shows_neither_the_list_nor_its_words(&log);
+}

@@ -23,6 +23,7 @@ use self::tree::Tree;
 use crate::git_words::subcommand;
 use crate::in_time::in_time;
 
+pub use self::flags::Flags;
 pub use self::github::{Repository, repository_of};
 pub use self::ignored::text_it_writes;
 
@@ -30,7 +31,8 @@ const LETTERS_OF_A_COMMIT_SHOWN: usize = 10;
 const LARGEST_FILE_READ: u64 = 20_000_000;
 const BYTES_THAT_TELL_A_BINARY: usize = 8000;
 const LINES_AT_ONCE: usize = 1000;
-const SHOWS_A_FILE: [&str; 7] = ["cat", "less", "bat", "nl", "head", "tail", "sed"];
+pub const LINKS: &str = "ln";
+pub const SHOWS_A_FILE: [&str; 7] = ["cat", "less", "bat", "nl", "head", "tail", "sed"];
 const SUBSTITUTES: [&str; 2] = ["$(", "`"];
 const READS_A_FILE: &str = "$(<";
 const STANDARD_INPUT: &str = "-";
@@ -49,6 +51,7 @@ pub enum Place {
     Input,
     TheCall,
     ItsScripts,
+    WrittenByTheCall(Option<PathBuf>),
 }
 
 impl fmt::Display for Place {
@@ -77,6 +80,7 @@ impl fmt::Display for Place {
             Place::Input => f.write_str("the text on standard input"),
             Place::TheCall => f.write_str("this call itself"),
             Place::ItsScripts => f.write_str("the scripts of this call"),
+            Place::WrittenByTheCall(_) => f.write_str("what this call writes"),
         }
     }
 }
@@ -86,6 +90,18 @@ pub struct Text {
     pub place: Place,
     pub first_line: usize,
     pub text: String,
+    pub is_only_its_path: bool,
+}
+
+impl Text {
+    pub fn only_the_path(path: PathBuf, commit: Option<String>) -> Text {
+        Text {
+            place: Place::File { path, commit },
+            first_line: 1,
+            text: String::new(),
+            is_only_its_path: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +118,36 @@ pub struct Call {
     pub ran: Vec<RanIn>,
     pub written: Vec<PathBuf>,
     pub stops_by: Option<Instant>,
+}
+
+impl Call {
+    pub fn writes(&self, file: &Path) -> bool {
+        self.written_and_linked()
+            .iter()
+            .any(|written| written == file)
+    }
+
+    pub fn written_and_linked(&self) -> Vec<PathBuf> {
+        let links = self.ran.iter().filter(|found| found.ran.program == LINKS);
+        let linked = links.filter_map(|found| {
+            let folder = found.folder.as_ref()?;
+            let mut operands = found.ran.args.iter().filter(|arg| !arg.starts_with('-'));
+            let target = Path::new(operands.next()?);
+            let name = target.file_name()?;
+            let link = operands.next_back().map_or(folder.join(name), |link| {
+                let link = folder.join(link);
+                if link.is_dir() { link.join(name) } else { link }
+            });
+            Some(wf::guard::where_it_is_or_would_be(&link))
+        });
+        self.written.iter().cloned().chain(linked).collect()
+    }
+
+    pub fn sends(&self) -> impl Iterator<Item = &RanIn> {
+        self.ran
+            .iter()
+            .filter(|found| may_send_out(&found.ran.program, &found.ran.args))
+    }
 }
 
 pub fn may_send_out(program: &str, args: &[String]) -> bool {
@@ -216,12 +262,19 @@ impl Sending<'_> {
                 place: place.clone(),
                 first_line,
                 text: some.concat(),
+                is_only_its_path: false,
             });
             first_line += some.len();
         }
     }
 
-    fn tells_the_call(&mut self) {
+    fn tells_the_call(&mut self, sent: Option<&Path>) {
+        (self.take)(Text {
+            place: Place::WrittenByTheCall(sent.map(Path::to_path_buf)),
+            first_line: 1,
+            text: String::new(),
+            is_only_its_path: false,
+        });
         if !std::mem::replace(&mut self.has_told_the_call, true) {
             let command = self.call.command.clone();
             self.tells(&Place::TheCall, &command);
@@ -241,12 +294,17 @@ impl Sending<'_> {
         if !is_whole {
             self.leaves_out(&format!("{place} is too large or cannot be read"));
         }
+        if let (true, Place::File { path, commit }) = (is_whole && bytes.is_empty(), &place) {
+            (self.take)(Text::only_the_path(path.clone(), commit.clone()));
+            return;
+        }
         let start = &bytes[..bytes.len().min(BYTES_THAT_TELL_A_BINARY)];
         if start.contains(&0) {
             (self.take)(Text {
                 place,
                 first_line: 1,
                 text: String::new(),
+                is_only_its_path: false,
             });
         } else {
             self.tells(&place, &String::from_utf8_lossy(&bytes));
@@ -256,18 +314,12 @@ impl Sending<'_> {
     fn tells_a_file_named(&mut self, named: &str, folder: &Path) {
         let there = with_home(&[named.to_owned()], std::env::home_dir().as_deref());
         let file = folder.join(there.concat());
-        let is_written_first = file
-            .canonicalize()
-            .map_or_else(|_| self.is_written(&file), |file| self.is_written(&file));
-        if is_written_first {
-            self.tells_the_call();
+        let there = file.canonicalize().unwrap_or_else(|_| file.clone());
+        let there = wf::guard::where_it_is_or_would_be(&there);
+        if self.call.writes(&there) {
+            self.tells_the_call(Some(&there));
         }
         self.tells_a_file(&file, Place::GivenFile(PathBuf::from(named)));
-    }
-
-    fn is_written(&self, file: &Path) -> bool {
-        let file = wf::guard::where_it_is_or_would_be(file);
-        self.call.written.contains(&file)
     }
 
     fn tells_a_file_or_the_input(&mut self, named: &str, found: &RanIn, folder: &Path) {
@@ -283,7 +335,7 @@ impl Sending<'_> {
             self.tells_a_file_named(file, folder);
         }
         if found.ran.read_from.is_empty() {
-            self.tells_the_call();
+            self.tells_the_call(None);
             self.tells_files_shown(|_| true);
         }
     }

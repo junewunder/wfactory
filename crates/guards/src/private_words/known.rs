@@ -1,11 +1,16 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use lane::ListedWords;
 use secrets::Words;
+use wf::report::shell::RanIn;
+use wf::report::shell::git::{GitWords, with_home};
 
 use crate::git::Git;
+use crate::sent_out::Call;
 
 pub const HOLDS_IN_PRIVATE_TOO_SETTING: &str = "wf.keptOutOfPrivateToo";
 const NAMES_NO_MACHINE: &str = "localhost";
@@ -80,14 +85,57 @@ pub struct Known {
     pub holds_in_private_too: bool,
 }
 
+#[derive(Debug)]
+pub struct Lists {
+    machine: Machine,
+    began_in: PathBuf,
+    known: RefCell<BTreeMap<PathBuf, Known>>,
+}
+
+impl Lists {
+    pub fn from(began_in: PathBuf, machine: Machine) -> Lists {
+        Lists {
+            machine,
+            began_in,
+            known: RefCell::default(),
+        }
+    }
+
+    pub fn of_a_call(&self, found: &RanIn) -> Known {
+        let there = folder_it_acts_in(found).filter(|folder| folder.is_dir());
+        let folder = there.unwrap_or_else(|| self.began_in.clone());
+        let mut known = self.known.borrow_mut();
+        known
+            .entry(folder)
+            .or_insert_with_key(|folder| Known::of(&self.began_in, folder, &self.machine))
+            .clone()
+    }
+
+    pub fn not_read(&self, call: &Call) -> Vec<String> {
+        call.sends()
+            .flat_map(|found| self.of_a_call(found).not_read())
+            .collect()
+    }
+}
+
+fn folder_it_acts_in(found: &RanIn) -> Option<PathBuf> {
+    let folder = found.folder.as_ref()?;
+    if found.ran.program != "git" {
+        return Some(folder.clone());
+    }
+    let words = with_home(&found.ran.args, std::env::home_dir().as_deref());
+    Some(GitWords::of(&words).folder_from(folder))
+}
+
 impl Known {
-    pub fn in_folder(folder: &Path, machine: &Machine) -> Known {
+    fn of(began_in: &Path, folder: &Path, machine: &Machine) -> Known {
+        let folders = std::iter::once(folder).chain((began_in != folder).then_some(began_in));
         let ListedWords {
             words: listed,
             lists_not_read,
             lines_not_read,
             ..
-        } = lane::listed_words(folder);
+        } = lane::listed_words_of_each(folders);
         let mut words = machine.words();
         words.push((What::Listed, listed));
         let args = [
@@ -113,8 +161,9 @@ impl Known {
             let Some((owner, name)) = repository.split_once('/') else {
                 continue;
             };
+            let its_address = Words::default().sparing_the_repository(owner, name);
             for (_, words) in &mut known.words {
-                *words = std::mem::take(words).sparing_the_repository(owner, name);
+                *words = std::mem::take(words).and(its_address.clone());
             }
         }
         known
