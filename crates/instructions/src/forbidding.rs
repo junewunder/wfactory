@@ -344,7 +344,9 @@ impl Sentence<'_> {
             ("instead", "of") | ("rather", "than") if !self.is_in_a_ban(at) => {
                 ban(Says::NotThis, at + 2)
             }
-            ("not", "allowed" | "permitted") => ban(Says::IsForbidden, at + 2),
+            ("not" | "isn't" | "aren't" | "wasn't" | "weren't", "allowed" | "permitted") => {
+                ban(Says::IsForbidden, at + 2)
+            }
             ("forbidden" | "prohibited" | "banned" | "disallowed" | "off-limits", _)
                 if before != "not" =>
             {
@@ -368,18 +370,21 @@ impl Sentence<'_> {
             .map_or(0, |mark| mark + 1)
     }
 
-    fn asks_at(&self, at: usize) -> bool {
-        let is_a_deed = match self.word(at) {
+    fn asks_to_run_or_use(&self, at: usize) -> bool {
+        match self.word(at) {
             "run" | "rerun" | "execute" => true,
             "use" => !["of", "case", "cases"].contains(&self.word(at + 1)),
             _ => false,
-        };
+        }
+    }
+
+    fn asks_at(&self, at: usize) -> bool {
         let begins = self.clause_begins(at);
         let is_asked_of_all = (begins..at).all(|it| !IS_NOT_ASKED_OF_ALL.contains(&self.word(it)));
         let is_asked = at == begins
             || BEGINS_A_REQUEST.contains(&self.word_before(at))
             || (self.word_before(at) == "and" && !(0..at).any(|it| self.ban_at(it).is_some()));
-        is_a_deed && is_asked_of_all && is_asked
+        self.asks_to_run_or_use(at) && is_asked_of_all && is_asked
     }
 
     fn is_conditional(&self, request: usize) -> bool {
@@ -793,6 +798,26 @@ impl Sentence<'_> {
         })
     }
 
+    fn opens_with_an_action(&self, begins: usize) -> bool {
+        let mut verb = begins + usize::from(matches!(self.word(begins), "we" | "you"));
+        if BEGINS_A_REQUEST.contains(&self.word(verb)) {
+            verb += 1;
+        }
+        self.asks_to_run_or_use(verb)
+            || acts_on(self.word(verb)).is_some()
+            || self.word(verb) == "prefer"
+    }
+
+    fn recommends(&self, at: usize) -> bool {
+        let begins = self.clause_begins(at);
+        self.opens_with_an_action(begins)
+            || matches!(
+                (self.word(at + 1), self.word(at + 2)),
+                ("is" | "are", "required" | "preferred" | "recommended")
+            )
+            || (begins..at).any(|it| self.asks_at(it))
+    }
+
     fn before(&self, until: usize) -> Vec<usize> {
         let mut governed = Vec::new();
         let mut nearest = until;
@@ -802,6 +827,14 @@ impl Sentence<'_> {
                 continue;
             };
             let between = at + 1..nearest;
+            if !governed.is_empty()
+                && between
+                    .clone()
+                    .any(|it| matches!(self.word(it), "because" | "since" | "so"))
+                && self.recommends(at)
+            {
+                break;
+            }
             let has_a_mark = between.clone().any(|it| self.is_a_mark(it));
             joined |= between.clone().any(|it| JOINS.contains(&self.word(it)));
             let is_a_list = !governed.is_empty() && joined && self.is_glue(between);
@@ -826,14 +859,10 @@ impl Sentence<'_> {
             .iter()
             .any(|words| words.contains(&after))
             || after.is_empty();
-        let done_to = match self.word(deed) {
-            "edit" | "modify" | "touch" | "change" | "commit" | "delete" | "remove" | "move"
-            | "rename" | "write" => Some(NameKind::Path),
-            "run" | "execute" | "call" | "invoke" => Some(NameKind::Command),
-            "set" | "export" | "define" | "override" => Some(NameKind::Variable),
-            "use" => None,
-            _ => return Vec::new(),
-        };
+        let done_to = acts_on(self.word(deed));
+        if done_to.is_none() && self.word(deed) != "use" {
+            return Vec::new();
+        }
         let fits = |at: &usize| {
             self.span(*at)
                 .and_then(|span| self.kinds[span])
@@ -852,6 +881,16 @@ impl Sentence<'_> {
             at = next;
         }
         governed.iter().filter_map(|at| self.span(*at)).collect()
+    }
+}
+
+fn acts_on(verb: &str) -> Option<NameKind> {
+    match verb {
+        "edit" | "modify" | "touch" | "change" | "commit" | "delete" | "remove" | "move"
+        | "rename" | "write" => Some(NameKind::Path),
+        "run" | "execute" | "call" | "invoke" => Some(NameKind::Command),
+        "set" | "export" | "define" | "override" => Some(NameKind::Variable),
+        _ => None,
     }
 }
 
@@ -930,12 +969,82 @@ mod tests {
             ("Never set `A_B` outside CI.", &["A_B"]),
             ("In CI you must not set `A_B`.", &["A_B"]),
             ("After `make gen`, `gen/` must never be edited.", &["gen/"]),
+            ("Use `pnpm` because `npm` is not allowed.", &["npm"]),
+            (
+                "Agents must use `pnpm` because `npm` is not allowed.",
+                &["npm"],
+            ),
+            (
+                "You should always run `make gen` because `gen/` must never be edited.",
+                &["gen/"],
+            ),
+            (
+                "Install the tools and use `pnpm` because `npm` is not allowed.",
+                &["npm"],
+            ),
+            ("Prefer `pnpm` because `npm` is not allowed.", &["npm"]),
+            (
+                "`pnpm` is required because `npm` is deprecated and must not be used.",
+                &["npm"],
+            ),
+            (
+                "`pnpm` is required since `npm` is broken and must not be used.",
+                &["npm"],
+            ),
+            ("`pnpm` is required because `npm` is not allowed.", &["npm"]),
+            ("`pnpm` is preferred so `npm` isn't allowed.", &["npm"]),
+            (
+                "`pnpm` and `yarn` are recommended since `npm` is banned.",
+                &["npm"],
+            ),
+            (
+                "Run `make gen` because `gen/` must never be edited.",
+                &["gen/"],
+            ),
+            ("We use `pnpm` since `npm` is banned.", &["npm"]),
+            (
+                "You run `make gen` so `gen/` must not be edited.",
+                &["gen/"],
+            ),
+            (
+                "In dev, set `A_B` since `C_D` and `E_F` are forbidden.",
+                &["C_D", "E_F"],
+            ),
+            (
+                "`gen/` is overwritten when `make gen` runs so it must never be edited.",
+                &["gen/", "make gen"],
+            ),
+            (
+                "Editing `gen/` because `make gen` failed is not allowed.",
+                &["gen/", "make gen"],
+            ),
+            (
+                "Files in `gen/` where `make gen` writes its output must not be edited.",
+                &["gen/", "make gen"],
+            ),
+            (
+                "Files you edit in `gen/` while `make gen` runs must not be committed.",
+                &["gen/", "make gen"],
+            ),
+            ("Use `pnpm` when `npm` is forbidden.", &["pnpm", "npm"]),
+            (
+                "Try using `pnpm` if `npm` is not allowed.",
+                &["pnpm", "npm"],
+            ),
+            (
+                "Use of `npm` because `pnpm` failed is banned.",
+                &["npm", "pnpm"],
+            ),
             (
                 "`A_B`, `C_D` and `E_F` should not be set.",
                 &["A_B", "C_D", "E_F"],
             ),
             ("`A_B` must not appear in dev.", &["A_B"]),
             ("`npm` is not allowed here, use `pnpm`.", &["npm"]),
+            ("`npm` isn't allowed here.", &["npm"]),
+            ("`A_B` and `C_D` aren't permitted in dev.", &["A_B", "C_D"]),
+            ("`npm` wasn\u{2019}t permitted.", &["npm"]),
+            ("`A_B` and `C_D` weren't allowed.", &["A_B", "C_D"]),
             ("Forbidden: `npm`.", &["npm"]),
             ("Avoid `npm`.", &["npm"]),
             ("`gen/`: written by `make gen`, do not edit", &["gen/"]),
@@ -1063,6 +1172,7 @@ mod tests {
             "Never edit snapshots `make gen` writes.",
             "Never run the scripts `make gen` calls.",
             "The files `make gen` writes must not be edited.",
+            "Run `make lint`, and the files `make gen` writes must not be edited.",
             "Do not guess, run `make test`.",
             "If you do not set `A_B`, the server fails.",
             "`make dev` never sets `A_B`.",
@@ -1115,6 +1225,19 @@ mod tests {
             ("Format it and run `make test`.", &["make test"]),
             ("Use `pnpm` instead of `npm`.", &["pnpm"]),
             ("Use `pnpm`, not `npm`.", &["pnpm"]),
+            ("Use `pnpm` because `npm` isn't allowed.", &["pnpm"]),
+            (
+                "Agents must use `pnpm` because `npm` is not allowed.",
+                &["pnpm"],
+            ),
+            (
+                "You should always run `make gen` because `gen/` must never be edited.",
+                &["make gen"],
+            ),
+            (
+                "Install the tools and use `pnpm` because `npm` is not allowed.",
+                &["pnpm"],
+            ),
             ("Do not guess, run `make test`.", &["make test"]),
             ("Never edit `gen/`; run `make gen`.", &["make gen"]),
             ("Do not run `make test`.", &[]),
