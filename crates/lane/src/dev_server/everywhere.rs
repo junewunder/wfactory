@@ -236,7 +236,6 @@ impl DevServers<'_> {
     }
 
     pub fn stop_in(&mut self, name: &str, checkout: &Path) -> Result<StoppedDevServer, Error> {
-        let _entered = self.span("stop", name).entered();
         let asked = real(&std::path::absolute(checkout).unwrap_or_else(|_| checkout.into()));
         let running = self.running_everywhere()?;
         let found = running
@@ -250,6 +249,7 @@ impl DevServers<'_> {
             });
         };
         let job = running[at].job.clone();
+        let _entered = self.span("stop", name, &asked).entered();
         self.stop_the_run(name, &asked, job)
     }
 
@@ -261,9 +261,10 @@ impl DevServers<'_> {
             others,
             |running| {
                 format!(
-                    "asked to stop every dev server but those of {}, so {} too",
+                    "asked to stop every dev server but those of {}, so {} of {} too",
                     here.display(),
-                    running.server
+                    running.server,
+                    running.checkout.display()
                 )
             },
             WaitsForTheEnd::Yes,
@@ -331,15 +332,17 @@ impl DevServers<'_> {
         let (now, actor) = (self.clock.now(), self.actor);
         let mut asked = Vec::new();
         for server in running {
-            let _entered = self.span("stop", &server.server).entered();
+            let span = self.span("stop", &server.server, &server.checkout);
+            let _entered = span.enter();
             let after = self
                 .jobs()
                 .stop_within_reach(server.job.id, actor, &note(&server), now);
-            asked.push((server, after));
+            asked.push((server, span.clone(), after));
         }
         asked
             .into_iter()
-            .map(|(server, after)| {
+            .map(|(server, span, after)| {
+                let _entered = span.enter();
                 let after = after.map_err(Error::from).and_then(|after| match waits {
                     WaitsForTheEnd::Yes => self.once_ended(after.job),
                     WaitsForTheEnd::No => Ok(after.job),

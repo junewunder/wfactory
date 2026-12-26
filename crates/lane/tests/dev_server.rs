@@ -12,7 +12,7 @@ use lane::{DevServer, DevServers, Error, HowItWent, StopAsked, VirtualClock, Wai
 use machines::job::State;
 use os::{End, How, Observed};
 use store::Store;
-use support::{Harness, git};
+use support::{Harness, captured, git};
 use test_services::Scripted;
 use uuid::Uuid;
 
@@ -255,6 +255,61 @@ fn stopping_the_others_leaves_this_checkouts_server_running() {
         trees.main.listed(),
         [(trees.path("b"), Some(String::from("b")), false)]
     );
+}
+
+fn transitions_logged_by(work: impl FnOnce()) -> Vec<(String, String, String)> {
+    let ((), capture) = captured(work);
+    let mut logged: Vec<_> = capture
+        .named("transition")
+        .into_iter()
+        .map(|mut fields| {
+            assert_eq!(fields["span.server"], "web");
+            assert_eq!(fields["span.action"], "stop");
+            (
+                fields.remove("span.checkout").unwrap(),
+                fields.remove("to").unwrap(),
+                fields.remove("note").unwrap_or_default(),
+            )
+        })
+        .collect();
+    logged.sort();
+    logged
+}
+
+#[test]
+fn each_stop_is_logged_under_the_checkout_of_the_server_that_is_stopped() {
+    let trees = Trees::of_three_with_a_server_each();
+    let main = trees.main.checkout.canonicalize().unwrap();
+    let both_steps_name = |logged: &[(String, String, String)], stopped: &Path| {
+        let stopped = stopped.display().to_string();
+        let of_it: Vec<_> = logged.iter().filter(|(of, ..)| *of == stopped).collect();
+        let to: Vec<&str> = of_it.iter().map(|(_, to, _)| to.as_str()).collect();
+        assert_eq!(to, ["stopped", "stopping"], "{logged:?}");
+        assert!(
+            of_it[1].2.contains(&format!("web of {stopped}")),
+            "{logged:?}"
+        );
+    };
+
+    let one = transitions_logged_by(|| {
+        trees
+            .main
+            .servers(|servers| servers.stop_in("web", &trees.path("a")))
+            .unwrap();
+    });
+    assert_eq!(one.len(), 2, "{one:?}");
+    both_steps_name(&one, &trees.path("a"));
+
+    trees.at("a").start("web");
+    let others = transitions_logged_by(|| {
+        trees
+            .at("b")
+            .servers(|servers| servers.stop_all_but_this_checkouts())
+            .unwrap();
+    });
+    assert_eq!(others.len(), 4, "{others:?}");
+    both_steps_name(&others, &trees.path("a"));
+    both_steps_name(&others, &main);
 }
 
 #[test]

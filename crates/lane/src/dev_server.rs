@@ -122,7 +122,7 @@ impl DevServers<'_> {
     pub fn start(&mut self, name: &str) -> Result<StartedDevServer, Error> {
         let server = self.called(name)?.clone();
         let checkout = real(self.checkout);
-        let _entered = self.span("start", name).entered();
+        let _entered = self.span("start", name, &checkout).entered();
         let every_run = tag_of_every_run(name, self.checkout);
         loop {
             let next = match self.latest(&every_run)? {
@@ -165,7 +165,7 @@ impl DevServers<'_> {
     pub fn show(&mut self, name: &str) -> Result<DevServerNow, Error> {
         self.called(name)?;
         let checkout = real(self.checkout);
-        let _entered = self.span("show", name).entered();
+        let _entered = self.span("show", name, &checkout).entered();
         let latest = self.latest(&tag_of_every_run(name, self.checkout))?;
         self.now(name, &checkout, latest.map(|latest| latest.job))
     }
@@ -178,7 +178,7 @@ impl DevServers<'_> {
     pub fn stop(&mut self, name: &str) -> Result<StoppedDevServer, Error> {
         self.called(name)?;
         let checkout = real(self.checkout);
-        let _entered = self.span("stop", name).entered();
+        let _entered = self.span("stop", name, &checkout).entered();
         let latest = self.latest(&tag_of_every_run(name, self.checkout))?;
         let Some(job) = latest
             .map(|latest| latest.job)
@@ -199,7 +199,10 @@ impl DevServers<'_> {
         job: Job,
     ) -> Result<StoppedDevServer, Error> {
         let now = self.clock.now();
-        let note = format!("asked to stop the dev server {name}");
+        let note = format!(
+            "asked to stop the dev server {name} of {}",
+            checkout.display()
+        );
         let actor = self.actor;
         let after = self
             .jobs()
@@ -227,12 +230,12 @@ impl DevServers<'_> {
             })
     }
 
-    fn span(&self, action: &str, server: &str) -> tracing::Span {
+    fn span(&self, action: &str, server: &str, checkout: &Path) -> tracing::Span {
         tracing::info_span!(
             "dev_server",
             server,
             action,
-            checkout = %self.checkout.display()
+            checkout = %checkout.display()
         )
     }
 
