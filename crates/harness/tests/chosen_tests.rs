@@ -273,6 +273,7 @@ const BESIDE: [&str; 5] = [
 ];
 
 const CALLS_FOR_GUIDES: &str = "guides-and-their-text-called-for";
+const TELLS_THE_REVIEW: &str = "guides-the-review-is-told-of";
 const RUNS_THEM_TOGETHER: &str = "tests_beside_wf_and_lane";
 const TAKES_SEVERAL: (&str, &str) = ("xtask/src/test_run/targets.rs", "pub struct Targets;\n");
 const QUICK: &str = "xtask quick";
@@ -475,7 +476,7 @@ fn the_steps_of_an_issue_from_claim_to_landing_are_the_ones_units_in_flight_have
 fn a_finished_unit_whose_journal_lacks_a_step_added_since_carries_on_and_lands() {
     let factory = Factory::whose_session_says_hello();
     factory.works();
-    let added_since = [CALLS_FOR_GUIDES, RUNS_THEM_TOGETHER];
+    let added_since = [CALLS_FOR_GUIDES, RUNS_THEM_TOGETHER, TELLS_THE_REVIEW];
     factory.was_worked_by_a_build_without(&added_since);
     let said = answers(factory.runs(&["--json", "up", "--dry-run"]));
     let in_flight = said["in_flight"].as_array().unwrap();
