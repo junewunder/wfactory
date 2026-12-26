@@ -1219,6 +1219,10 @@ impl<'a> Cx<'a> {
             return self.hand_session(taken, workspace, ask, in_flight);
         }
         let submit_command = self.settings.submit_command.clone();
+        let told = Ask {
+            prompt: format!("{}{}", ask.prompt, self.told_of_brought_commits()?),
+            ..ask.clone()
+        };
         let worker_ask = WorkerAsk {
             worker,
             picked_by: match (never_resumed, &ask.continues) {
@@ -1226,8 +1230,8 @@ impl<'a> Cx<'a> {
                 _ => PickedBy::of(&choice),
             },
             prompt: &|tools| match tools {
-                true => ask.prompt_as_sent(),
-                false => prompt_with_footer(&ask.asked(), &submit_command),
+                true => told.prompt_as_sent(),
+                false => prompt_with_footer(&told.asked(), &submit_command),
             },
             time_limit: ask.time_limit,
             memory_max: ask.memory_max,

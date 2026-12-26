@@ -3,13 +3,14 @@ use std::time::Duration;
 
 use machines::unit::State;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 use store::Store;
 use tracker::{Brought, Cause, Unit, UnitId};
 
 use crate::git::{AUTHOR, Git, ToolError};
 use crate::pull_request::is_ancestor;
-use crate::workspace::{WORKSPACE_STEP, holders, is_work_tree_root};
-use crate::{Error, Repo, WORK_DIR, unit_branch};
+use crate::workspace::{TIP_STEP, WORKSPACE_STEP, holders, is_work_tree_root};
+use crate::{Error, Fence, Repo, Stop, WORK_DIR, unit_branch};
 
 pub const BROUGHT_REFS: &str = "refs/wf/brought/";
 const SHOWN_AT_MOST: usize = 20;
@@ -45,7 +46,7 @@ pub enum NotBrought {
         commits: Vec<String>,
     },
     #[error(
-        "nothing is taken, and the unit is as it was: the commits up to {head} conflict with {with}. Merge or rebase onto that commit in this session's checkout, then take the unit again. Files in conflict:\n{}",
+        "nothing is taken, and the unit is as it was: the commits up to {head} conflict with {with}. In this session's checkout, merge every commit named here that its branch lacks, then take the unit again. Files in conflict:\n{}",
         listed(files)
     )]
     Conflicts {
@@ -260,9 +261,70 @@ pub fn refuse_what_the_unit_cannot_take(
         }
         .into());
     }
+    let (conn, root) = (store.sql().map_err(Error::from)?, &repo.root);
+    let next_attempt = unit.attempt.saturating_add(1);
+    let on_its_branch = commit_named(&git, root, &format!("refs/heads/{branch}"))?;
+    let restarts_from = tracker::previous_candidate(conn, unit.id, next_attempt)
+        .map_err(Error::from)?
+        .map(|candidate| {
+            let cleaned = owner_may_have_cleaned(conn, unit.id, &candidate)?;
+            Ok::<_, Error>((!(on_its_branch.is_some() && cleaned)).then_some(candidate.commit))
+        })
+        .transpose()?
+        .flatten();
+    let mut brings = not_yet_on_the_branch(conn, unit.id, next_attempt)?;
+    brings.retain(|bring| bring.is_due(restarts_from.is_some()));
+    brings.push(Bring {
+        attempt: next_attempt,
+        head: brought.head.clone(),
+        was_in_a_tree: false,
+    });
+    let brings = without_those_in_another(&git, root, brings)?;
+    let tips = match restarts_from {
+        Some(commit) => vec![commit],
+        None => tips_without_a_candidate(store, &git, (repo, state_dir), unit, on_its_branch)?,
+    };
+    if tips.is_empty() {
+        return refuse_brings_that_conflict(&git, root, None, &brings);
+    }
     let called = format!("the earlier work of unit {}", unit.id);
-    for tip in tips_of_earlier_work(store, &git, (repo, state_dir), unit, &branch)? {
-        refuse_a_conflict(&git, &repo.root, brought, &tip, &called)?;
+    for tip in tips {
+        refuse_brings_that_conflict(&git, root, Some((tip, &called)), &brings)?;
+    }
+    Ok(())
+}
+
+fn refuse_brings_that_conflict(
+    git: &Git,
+    root: &Path,
+    start: Option<(String, &str)>,
+    brings: &[Bring],
+) -> Result<(), NotBrought> {
+    let mut joined: Vec<String> = start
+        .iter()
+        .map(|(tip, called)| format!("{called} at {tip}"))
+        .collect();
+    let mut onto = start.map(|(tip, _)| tip);
+    for Bring { attempt, head, .. } in brings {
+        onto = Some(match onto {
+            None => head.clone(),
+            Some(onto) => match merge_of(git, root, &onto, head)? {
+                Merge::Clean { tree } => {
+                    let parents = [onto, head.clone()];
+                    commit_of(git, root, &tree, &parents, "Commits a take would bring")?
+                }
+                Merge::Conflict { files } => {
+                    return Err(NotBrought::Conflicts {
+                        head: head.clone(),
+                        with: joined.join(" and "),
+                        files,
+                    });
+                }
+            },
+        });
+        joined.push(format!(
+            "the commits up to {head}, which attempt {attempt} brought and which no work since holds"
+        ));
     }
     Ok(())
 }
@@ -281,26 +343,19 @@ pub(crate) fn owner_may_have_cleaned(
     )?)
 }
 
-fn tips_of_earlier_work(
+fn tips_without_a_candidate(
     store: &Store,
     git: &Git,
     (repo, state_dir): (&Repo, &Path),
     unit: &Unit,
-    branch: &str,
+    on_its_branch: Option<String>,
 ) -> Result<Vec<String>, Error> {
     let (conn, root) = (store.sql()?, &repo.root);
-    let local = format!("refs/heads/{branch}");
-    let on_its_branch = commit_named(git, root, &local)?;
-    let next_attempt = unit.attempt.saturating_add(1);
-    if let Some(candidate) = tracker::previous_candidate(conn, unit.id, next_attempt)?
-        && !(on_its_branch.is_some() && owner_may_have_cleaned(conn, unit.id, &candidate)?)
-    {
-        return Ok(vec![candidate.commit]);
-    }
     let mut tips = Vec::new();
-    match (&on_its_branch, &unit.starts_from) {
+    match (on_its_branch, &unit.starts_from) {
         (Some(tip), _) => {
-            tips.push(tip.clone());
+            tips.push(tip);
+            let local = format!("refs/heads/{}", unit_branch(store, unit.id)?);
             tips.extend(left_uncommitted(git, root, state_dir, &local)?);
         }
         (None, Some(from)) => tips.extend(commit_named(git, root, &format!("{from}^{{commit}}"))?),
@@ -350,31 +405,79 @@ pub(crate) fn commit_of(
     Ok(git.run(root, &args)?)
 }
 
-pub(crate) fn not_yet_in_a_work_tree(
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Bring {
+    attempt: u32,
+    pub(crate) head: String,
+    #[serde(skip)]
+    was_in_a_tree: bool,
+}
+
+impl Bring {
+    pub(crate) fn is_due(&self, restarts_from_a_candidate: bool) -> bool {
+        restarts_from_a_candidate || !self.was_in_a_tree
+    }
+}
+
+pub(crate) fn not_yet_on_the_branch(
     conn: &Connection,
     unit: UnitId,
     attempt: u32,
-) -> Result<Option<Brought>, Error> {
-    let brought_by: Option<u32> = conn
-        .query_row(
-            "SELECT attempt FROM brought WHERE unit = ?1 AND attempt <= ?2 ORDER BY attempt DESC LIMIT 1",
-            params![unit.0, attempt],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(brought_by) = brought_by else {
-        return Ok(None);
-    };
-    let is_in_one: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM effect
-         WHERE unit = ?1 AND attempt >= ?2 AND attempt < ?3 AND kind = ?4 AND result IS NOT NULL)",
-        params![unit.0, brought_by, attempt, WORKSPACE_STEP],
-        |row| row.get(0),
-    )?;
-    if is_in_one {
-        return Ok(None);
+) -> Result<Vec<Bring>, Error> {
+    let candidate_of = tracker::previous_candidate(conn, unit, attempt)?.map(|made| made.attempt);
+    let recorded: Vec<(u32, String, Option<u32>)> = conn
+        .prepare(
+            "SELECT attempt, head,
+                    (SELECT min(effect.attempt) FROM effect
+                     WHERE effect.unit = brought.unit AND effect.attempt >= brought.attempt
+                       AND effect.attempt < ?2 AND kind = ?3 AND result IS NOT NULL)
+             FROM brought WHERE unit = ?1 AND attempt <= ?2 ORDER BY attempt",
+        )?
+        .query_map(params![unit.0, attempt, WORKSPACE_STEP], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(recorded
+        .into_iter()
+        .filter(|(_, _, first_tree)| {
+            first_tree.is_none_or(|tree| candidate_of.is_some_and(|candidate| candidate < tree))
+        })
+        .map(|(attempt, head, first_tree)| Bring {
+            attempt,
+            head,
+            was_in_a_tree: first_tree.is_some(),
+        })
+        .collect())
+}
+
+pub(crate) fn without_those_in_another(
+    git: &Git,
+    root: &Path,
+    brings: Vec<Bring>,
+) -> Result<Vec<Bring>, Error> {
+    let mut kept: Vec<Bring> = Vec::new();
+    for bring in brings {
+        let mut others = Vec::new();
+        let mut is_in_another = false;
+        for other in kept {
+            is_in_another |=
+                bring.head != other.head && is_ancestor(git, root, &bring.head, &other.head)?;
+            if !is_ancestor(git, root, &other.head, &bring.head)? {
+                others.push(other);
+            }
+        }
+        if !is_in_another {
+            others.push(bring);
+        }
+        kept = others;
     }
-    Ok(tracker::brought_at(conn, unit, brought_by)?)
+    Ok(kept)
+}
+
+struct TreeMade {
+    on_the_branch: bool,
+    base: String,
+    head: String,
 }
 
 impl crate::Cx<'_> {
@@ -383,10 +486,9 @@ impl crate::Cx<'_> {
         git: &Git,
         branch: &str,
         base: &str,
-        head: &str,
+        bring: &Bring,
     ) -> Result<(), Error> {
-        let root = &self.repo.root;
-        self.present(git, head)?;
+        let (root, head) = (&self.repo.root, bring.head.as_str());
         let tip = git.run(root, &["rev-parse", &format!("refs/heads/{branch}")])?;
         if is_ancestor(git, root, head, &tip)? {
             return Ok(());
@@ -408,7 +510,7 @@ impl crate::Cx<'_> {
             let message = format!(
                 "{}\n\nCommits up to {head}, which the session that took attempt {} brought with it.",
                 self.kept_branch_title(branch, base, [&tip, head])?,
-                self.attempt
+                bring.attempt
             );
             commit_of(git, root, &tree, &[tip.clone(), head.to_owned()], &message)?
         };
@@ -425,19 +527,90 @@ impl crate::Cx<'_> {
         Ok(())
     }
 
-    pub(crate) fn told_of_brought_commits(&self) -> Result<String, Error> {
-        let Some(brought) = tracker::brought_at(self.store.sql()?, self.unit.id, self.attempt)?
-        else {
+    fn tree_made(&self) -> Result<Option<TreeMade>, Error> {
+        Ok(self
+            .store
+            .sql()?
+            .query_row(
+                "SELECT kind = ?3, json_extract(result, '$.base'), json_extract(result, '$.head')
+                 FROM effect
+                 WHERE unit = ?1 AND attempt = ?2 AND kind IN (?3, ?4) AND result IS NOT NULL
+                 ORDER BY seq DESC LIMIT 1",
+                params![self.unit.id.0, self.attempt, WORKSPACE_STEP, TIP_STEP],
+                |row| {
+                    Ok(TreeMade {
+                        on_the_branch: row.get(0)?,
+                        base: row.get(1)?,
+                        head: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn told_of_brought_commits(&self) -> Result<String, Stop> {
+        if self.fence != Fence::Claim {
+            return Ok(String::new());
+        }
+        let Some(tree) = self.tree_made()? else {
             return Ok(String::new());
         };
-        let commits: Vec<String> =
-            commits_not_on(&self.git(), &self.repo.root, &brought.head, &brought.base)?
+        let (git, root, conn) = (self.git(), &self.repo.root, self.store.sql()?);
+        let brings = if tree.on_the_branch {
+            every_bring(conn, self.unit.id, self.attempt)?
+        } else {
+            not_yet_on_the_branch(conn, self.unit.id, self.attempt)?
+        };
+        let mut to_tell = Vec::new();
+        for bring in brings {
+            let in_the_tree =
+                is_ancestor(&git, root, &bring.head, &tree.head).map_err(Error::from)?;
+            let landed = is_ancestor(&git, root, &bring.head, &tree.base).map_err(Error::from)?;
+            if in_the_tree == tree.on_the_branch && !landed {
+                to_tell.push(bring);
+            }
+        }
+        let mut told = String::new();
+        for Bring { attempt, head, .. } in without_those_in_another(&git, root, to_tell)? {
+            let commits: Vec<String> = commits_not_on(&git, root, &head, &tree.base)
+                .map_err(Error::from)?
                 .into_iter()
                 .map(|commit| commit.shown)
                 .collect();
-        Ok(format!(
-            "\n\nThis session brought the commits of its own branch, and they are on this unit's branch already. They are judged as part of the work:\n{}",
-            listed(&commits)
-        ))
+            let by = if attempt == self.attempt {
+                String::from("this attempt")
+            } else {
+                format!("attempt {attempt}")
+            };
+            let place = if tree.on_the_branch {
+                String::from(
+                    "They are on this unit's branch already, and are judged as part of the work",
+                )
+            } else {
+                format!(
+                    "They are not in this work tree, which is on no branch: if the work needs them, merge {head}"
+                )
+            };
+            told.push_str(&format!(
+                "\n\nThe session that took {by} of this unit brought these commits from its own branch. {place}:\n{}",
+                listed(&commits)
+            ));
+        }
+        Ok(told)
     }
+}
+
+fn every_bring(conn: &Connection, unit: UnitId, attempt: u32) -> Result<Vec<Bring>, Error> {
+    Ok(conn
+        .prepare(
+            "SELECT attempt, head FROM brought WHERE unit = ?1 AND attempt <= ?2 ORDER BY attempt",
+        )?
+        .query_map(params![unit.0, attempt], |row| {
+            Ok(Bring {
+                attempt: row.get(0)?,
+                head: row.get(1)?,
+                was_in_a_tree: false,
+            })
+        })?
+        .collect::<Result<_, _>>()?)
 }
