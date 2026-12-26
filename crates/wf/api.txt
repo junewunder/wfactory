@@ -7801,6 +7801,7 @@ variant report::shell::Place::OtherMachine(), open
 variant report::shell::Place::ThisMachine, open
 variant report::shell::WhyUnread::AnotherCommandMayReadItFirst, open
 variant report::shell::WhyUnread::ItsProgramIsKnownOnlyWhenItRuns, open
+variant report::shell::WhyUnread::ScriptComesFromAPipe, open
 variant report::shell::WhyUnread::ScriptsAreNestedTooDeep, open
 variant report::shell::WhyUnread::SomethingIsLeftOpen, open
 variant report::shell::git::Act::Commits {}, open

@@ -142,8 +142,9 @@ struct Outside {
     held: Held,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) enum Input {
+    #[default]
     OfTheShell,
     OfTheShellTakenByAWrapper,
     Text(String),

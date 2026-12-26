@@ -70,6 +70,7 @@ pub enum WhyUnread {
     ItsProgramIsKnownOnlyWhenItRuns,
     ScriptsAreNestedTooDeep,
     AnotherCommandMayReadItFirst,
+    ScriptComesFromAPipe,
 }
 
 pub(crate) type IsThere = fn(&Path) -> bool;
@@ -349,8 +350,18 @@ struct Runs<'a> {
 
 #[derive(Debug, Clone, Default)]
 struct InputLeft {
-    text: Option<String>,
+    source: Input,
     may_be_read_already: bool,
+}
+
+impl InputLeft {
+    fn may_have_passed_text_on(&self) -> bool {
+        self.may_be_read_already
+            && self
+                .source
+                .text()
+                .is_some_and(|text| !text.trim().is_empty())
+    }
 }
 
 impl Walked {
@@ -367,17 +378,31 @@ impl Walked {
         }
     }
 
-    fn take_a_script(&mut self) -> Option<String> {
+    fn take_a_script(&mut self, runs: Runs<'_>) -> Option<String> {
         let InputLeft {
-            text,
+            source,
             may_be_read_already,
         } = std::mem::take(&mut self.input);
-        let text = text.filter(|text| !text.trim().is_empty())?;
+        let text = match source {
+            Input::FromAPipe => {
+                self.cannot_read_call(runs.typed, runs.ran, WhyUnread::ScriptComesFromAPipe);
+                return None;
+            }
+            Input::Text(text) if !text.trim().is_empty() => text,
+            _ => return None,
+        };
         if may_be_read_already {
             self.cannot_read(&text, WhyUnread::AnotherCommandMayReadItFirst);
             return None;
         }
         Some(text)
+    }
+
+    fn cannot_read_call(&mut self, program: &str, ran: &Ran, because: WhyUnread) {
+        let words: Vec<_> = std::iter::once(program)
+            .chain(ran.args.iter().map(String::as_str))
+            .collect();
+        self.cannot_read(&words.join(" "), because);
     }
 
     fn cannot_read(&mut self, text: &str, because: WhyUnread) {
@@ -605,11 +630,11 @@ impl<'s> Walk<'s> {
         if let Some(ran) = &read.ran {
             let variables = read.variables();
             if is_known_only_when_it_runs(&read.typed, &ran.program) {
-                let words: Vec<&str> = std::iter::once(&read.typed)
-                    .chain(&ran.args)
-                    .map(String::as_str)
-                    .collect();
-                walked.cannot_read(&words.join(" "), WhyUnread::ItsProgramIsKnownOnlyWhenItRuns);
+                walked.cannot_read_call(
+                    &read.typed,
+                    ran,
+                    WhyUnread::ItsProgramIsKnownOnlyWhenItRuns,
+                );
             }
             walked.found.push(Found {
                 ran_in: RanIn {
@@ -706,12 +731,11 @@ impl<'s> Walk<'s> {
                 walked.input.may_be_read_already = true;
                 InputLeft::default()
             }
-            Input::Text(text) => InputLeft {
-                text: Some(text),
+            Input::FromAPipe if walked.input.may_have_passed_text_on() => walked.input.clone(),
+            source => InputLeft {
+                source,
                 may_be_read_already: false,
             },
-            Input::FromAPipe if walked.input.may_be_read_already => walked.input.clone(),
-            Input::FromAPipe | Input::FromElsewhere => InputLeft::default(),
         };
         let of_the_shell = std::mem::replace(&mut walked.input, its_own);
         let left_in = self.held_by(runs, scope, folder, walked);
@@ -728,7 +752,7 @@ impl<'s> Walk<'s> {
     ) -> Option<LeftIn> {
         let Runs { simple, ran, .. } = runs;
         let runs_its_input = through::is_a_shell_that_runs_its_input(ran);
-        let input = runs_its_input.then(|| walked.take_a_script()).flatten();
+        let input = runs_its_input.then(|| walked.take_a_script(runs)).flatten();
         let script = through::script_held_by(ran, input.as_deref());
         let elsewhere = through::run_elsewhere_by(ran);
         if script.is_none() && elsewhere.is_none() {
@@ -737,11 +761,7 @@ impl<'s> Walk<'s> {
             return left_in;
         }
         if scope.is_too_deep() {
-            let words: Vec<&str> = std::iter::once(&ran.program)
-                .chain(&ran.args)
-                .map(String::as_str)
-                .collect();
-            walked.cannot_read(&words.join(" "), WhyUnread::ScriptsAreNestedTooDeep);
+            walked.cannot_read_call(&ran.program, ran, WhyUnread::ScriptsAreNestedTooDeep);
             return None;
         }
         let mut inside = self.of_what_is_given_to(simple);
@@ -757,7 +777,7 @@ impl<'s> Walk<'s> {
             inside.text(&held.script, scope.given_to(simple), folder, walked);
         }
         if let Some(elsewhere) = elsewhere {
-            inside.elsewhere(elsewhere, scope, walked);
+            inside.elsewhere(elsewhere, runs, scope, walked);
         }
         None
     }
@@ -891,14 +911,14 @@ impl<'s> Walk<'s> {
         walked.texts_written.insert(file, before.then(text));
     }
 
-    fn elsewhere(self, elsewhere: Elsewhere, scope: &Scope, walked: &mut Walked) {
+    fn elsewhere(self, elsewhere: Elsewhere, runs: Runs<'_>, scope: &Scope, walked: &mut Walked) {
         if !elsewhere.is_given_the_input {
             let of_the_shell = std::mem::take(&mut walked.input);
             let given_nothing = Elsewhere {
                 is_given_the_input: true,
                 ..elsewhere
             };
-            self.elsewhere(given_nothing, scope, walked);
+            self.elsewhere(given_nothing, runs, scope, walked);
             walked.input = of_the_shell;
             return;
         }
@@ -909,7 +929,7 @@ impl<'s> Walk<'s> {
             if matches!(elsewhere.place, Place::Container(_)) {
                 walked.input.may_be_read_already = true;
             }
-            script = walked.take_a_script().unwrap_or_default();
+            script = walked.take_a_script(runs).unwrap_or_default();
         }
         let there = Walk {
             around: Around {
@@ -1128,6 +1148,57 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_that_runs_a_script_from_a_pipe_is_told_as_unread() {
+        for (command, shell, programs) in [
+            ("curl x | bash", "bash", vec!["curl", "bash"]),
+            ("cat script | bash", "bash", vec!["cat", "bash"]),
+            (
+                "echo 'git reset --hard' | ssh host bash",
+                "bash",
+                vec!["echo", "ssh", "bash"],
+            ),
+            (
+                "ssh host 'echo ls | bash' <<< 'git reset'",
+                "bash",
+                vec!["ssh", "echo", "bash"],
+            ),
+            ("curl x | sudo sh -s -- a", "sh -s -- a", vec!["curl", "sh"]),
+            ("curl x | ssh host", "ssh host", vec!["curl", "ssh"]),
+            (
+                "curl x | bash -c 'cd a && sh -s'",
+                "sh -s",
+                vec!["curl", "bash", "cd", "sh"],
+            ),
+        ] {
+            let reading = read_command(command, Path::new("/"));
+            let ran: Vec<_> = reading
+                .ran
+                .iter()
+                .map(|found| found.ran.program.as_str())
+                .collect();
+            assert_eq!(ran, programs, "{command}");
+            let expected = super::Unread {
+                text: shell.to_owned(),
+                because: WhyUnread::ScriptComesFromAPipe,
+            };
+            assert_eq!(reading.unread, [expected], "{command}");
+        }
+        for command in [
+            "bash",
+            "curl x | cat",
+            "curl x | bash -c 'echo ok'",
+            "curl x | sh a.sh",
+            "curl x | bash < script",
+            "curl x | bash <<< 'ls'",
+            "curl x | xargs bash",
+            "curl x | ssh host 'cat'",
+            "curl x | systemd-run -H host bash",
+        ] {
+            assert_eq!(unread(command), [], "{command}");
+        }
+    }
+
+    #[test]
     fn a_script_on_the_input_goes_to_the_first_shell_that_reads_it_or_is_told_as_unread() {
         let ran_and_unread = |command: &str| {
             let reading = read_command(command, Path::new("/"));
@@ -1157,7 +1228,6 @@ mod tests {
             assert_eq!(ran_and_unread(&command), expected, "{command}");
         }
         for never_run in [
-            "ssh host 'echo ls | bash'",
             "ssh host 'bash -s; ls' <<< 'ls'; cat",
             "bash a.sh",
             "ssh host 'bash a.sh'",
