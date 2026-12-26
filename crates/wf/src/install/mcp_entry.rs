@@ -15,6 +15,11 @@ const ENTRY: [&str; 2] = ["mcpServers", MCP_SERVER];
 
 const PINNED_START: [&str; 2] = [PINNED_LAUNCHER, "mcp"];
 
+pub(crate) fn session_entry(top: &Path) -> anyhow::Result<Option<Value>> {
+    let text = std::fs::read_to_string(top.join(MCP_JSON))?;
+    Ok(Form::Json.value_at(&text, &ENTRY)?)
+}
+
 fn start_line(name: &str, launcher: &str) -> String {
     format!(
         "top=$(git rev-parse --show-toplevel 2>/dev/null) || {{ echo \"{name}: its harness did not start: git finds no checkout around this folder\" >&2; exit 1; }}; exec sh \"$top/{launcher}\""

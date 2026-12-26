@@ -1,11 +1,14 @@
 mod failure;
 
-use self::failure::{Command, Lead, Role};
+use std::iter::Peekable;
+
+use self::failure::{Command, Lead, Role, Status};
 use crate::paths;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
     pub words: Vec<String>,
+    pub quoted_substitutions: Vec<String>,
     pub directory: Option<String>,
     pub fails_the_text: bool,
     pub asserts: bool,
@@ -24,6 +27,7 @@ enum Joint {
 #[derive(Debug, PartialEq, Eq)]
 enum Part {
     Word(String),
+    Substitution(String),
     Ends(Joint),
     Opens,
     Closes,
@@ -49,6 +53,20 @@ fn parts(text: &str) -> Vec<Part> {
                 while let Some(c) = chars.next() {
                     match c {
                         '"' => break,
+                        '$' if chars.next_if_eq(&'(').is_some() => {
+                            let inner = until_closed(&mut chars);
+                            word.push_str("$(");
+                            word.push_str(&inner);
+                            word.push(')');
+                            if !inner.starts_with('(') {
+                                parts.push(Part::Substitution(inner));
+                            }
+                        }
+                        '`' => {
+                            if let Some(inner) = backquoted(&mut chars, word) {
+                                parts.push(Part::Substitution(inner));
+                            }
+                        }
                         '\\' => match chars.next() {
                             Some(escaped @ ('"' | '\\' | '$' | '`')) => word.push(escaped),
                             Some('\n') | None => {}
@@ -103,7 +121,12 @@ impl Standing {
             && !self.substitutions.contains(&true)
     }
 
-    fn takes(&mut self, words: Vec<String>, before: Option<Joint>) -> Command {
+    fn takes(
+        &mut self,
+        words: Vec<String>,
+        quoted_substitutions: Vec<String>,
+        before: Option<Joint>,
+    ) -> Command {
         let was_plain_before = self.is_plain();
         let (mut lead, rest) = Lead::of(&words);
         let role = Role::of(rest);
@@ -123,7 +146,8 @@ impl Standing {
         if let [set, options @ ..] = rest
             && set == "set"
         {
-            self.sets(options, always_runs);
+            let starts_a_subshell = is_plain && lead.opens > 0;
+            self.sets(options, always_runs || starts_a_subshell);
         }
         let reads_a_text = words
             .iter()
@@ -138,13 +162,13 @@ impl Standing {
             is_plain,
             was_plain_before,
             is_in_a_condition: self.is_in_a_condition,
-            exits_on_error: self.exits_on_error,
             may_end_the_text_without_failing,
             depth,
             parentheses: self.substitutions.len(),
             joint: Joint::Next,
             ran: Some(Ran {
                 words,
+                quoted_substitutions,
                 directory: None,
                 fails_the_text: false,
                 asserts: false,
@@ -172,7 +196,10 @@ fn is_short(option: &str, sign: char) -> bool {
 
 pub fn commands(text: &str, directory: Option<&str>) -> Vec<Ran> {
     let mut commands: Vec<Command> = Vec::new();
+    let mut shell: Vec<Status> = Vec::new();
+    let mut shells = Vec::new();
     let mut words: Vec<String> = Vec::new();
+    let mut quoted_substitutions = Vec::new();
     let mut directory = directory.map(str::to_owned);
     let mut around = Vec::new();
     let mut standing = Standing::default();
@@ -181,6 +208,10 @@ pub fn commands(text: &str, directory: Option<&str>) -> Vec<Ran> {
     for part in parts(text) {
         if let Part::Word(word) = part {
             words.push(word);
+            continue;
+        }
+        if let Part::Substitution(text) = part {
+            quoted_substitutions.push(text);
             continue;
         }
         let words = std::mem::take(&mut words);
@@ -196,45 +227,73 @@ pub fn commands(text: &str, directory: Option<&str>) -> Vec<Ran> {
             _ => Joint::Next,
         };
         if words.is_empty() {
-            if let Some(last) = commands.last_mut().filter(|_| just_closed) {
+            if let Some(last) = shell.last_mut().filter(|_| just_closed) {
                 last.joint = joint;
+                commands[last.at].joint = joint;
             }
         } else {
             let moves_to = match words.as_slice() {
                 [cd, to, ..] if cd == "cd" => Some(to.clone()),
                 _ => None,
             };
-            let mut command = standing.takes(words, commands.last().map(|last| last.joint));
+            let mut command = standing.takes(
+                words,
+                std::mem::take(&mut quoted_substitutions),
+                commands.last().map(|last| last.joint),
+            );
             command.joint = joint;
-            if let Some(to) = moves_to {
-                directory = directory.and_then(|from| paths::joined(&from, &to));
-                command.ran = None;
-            } else if let Some(ran) = &mut command.ran {
+            if let Some(ran) = &mut command.ran {
                 ran.directory.clone_from(&directory);
             }
+            if let Some(to) = moves_to {
+                directory = directory.and_then(|from| paths::joined(&from, &to));
+                command.ran = command
+                    .ran
+                    .filter(|ran| !ran.quoted_substitutions.is_empty());
+            }
+            shell.push(Status {
+                at: commands.len(),
+                exits_on_error: standing.exits_on_error,
+                joint,
+            });
             commands.push(command);
         }
         just_closed = part == Part::Closes;
         match part {
             Part::Opens => {
-                around.push(directory.clone());
+                around.push((
+                    directory.clone(),
+                    standing.exits_on_error,
+                    std::mem::take(&mut shell),
+                ));
                 standing.parentheses_opened += 1;
                 let is_a_body = std::mem::take(&mut standing.awaits_the_body_of_a_function);
                 standing.substitutions.push(is_a_substitution || is_a_body);
             }
             Part::Closes => {
                 standing.parentheses_opened = standing.parentheses_opened.saturating_sub(1);
-                if let Some(outer) = around.pop() {
+                if let Some((outer, exits_on_error, mut parent)) = around.pop() {
                     directory = outer;
+                    standing.exits_on_error = exits_on_error;
+                    if let Some(last) = shell.last() {
+                        parent.push(Status {
+                            at: last.at,
+                            exits_on_error,
+                            joint: Joint::Next,
+                        });
+                        shells.push(shell);
+                    }
+                    shell = parent;
                 }
                 standing.follows_a_substitution = standing.substitutions.pop() == Some(true);
                 standing.awaits_the_body_of_a_function = defines_a_function;
             }
             Part::Ends(_) => standing.follows_a_substitution = false,
-            Part::Word(_) => {}
+            Part::Word(_) | Part::Substitution(_) => {}
         }
     }
-    failure::told(commands)
+    shells.push(shell);
+    failure::told(commands, shells)
 }
 
 pub fn exiting_on_error(text: &str, does_so: bool) -> String {
@@ -260,7 +319,9 @@ pub fn substituted(text: &str) -> Vec<String> {
             '#' if !is_in_double && before.is_whitespace() => {
                 chars.by_ref().find(|(_, c)| *c == '\n');
             }
-            '$' if after.starts_with('(') => found.push(until_closed(&after[1..]).to_owned()),
+            '$' if after.starts_with('(') => {
+                found.push(until_closed(&mut after[1..].chars().peekable()));
+            }
             '`' => match backtick.take() {
                 Some(from) => found.push(text[from..at].to_owned()),
                 None => backtick = Some(at + 1),
@@ -272,15 +333,152 @@ pub fn substituted(text: &str) -> Vec<String> {
     found
 }
 
-fn until_closed(text: &str) -> &str {
-    let mut depth = 0usize;
-    for (at, c) in text.char_indices() {
+fn backquoted(chars: &mut impl Iterator<Item = char>, word: &mut String) -> Option<String> {
+    word.push('`');
+    let mut inner = String::new();
+    while let Some(c) = chars.next() {
+        word.push(c);
         match c {
-            '(' => depth += 1,
-            ')' if depth == 0 => return &text[..at],
-            ')' => depth -= 1,
+            '`' => return Some(inner),
+            '\\' => {
+                let escaped = chars.next()?;
+                word.push(escaped);
+                if !matches!(escaped, '$' | '`' | '\\') {
+                    inner.push('\\');
+                }
+                inner.push(escaped);
+            }
+            _ => inner.push(c),
+        }
+    }
+    None
+}
+
+fn here_document(
+    chars: &mut Peekable<impl Iterator<Item = char>>,
+    text: &mut String,
+) -> Option<(String, bool)> {
+    text.push_str("<<");
+    if chars.next_if_eq(&'<').is_some() {
+        text.push('<');
+        return None;
+    }
+    let strip_tabs = chars.next_if_eq(&'-').is_some();
+    if strip_tabs {
+        text.push('-');
+    }
+    while let Some(space) = chars.next_if(|c| matches!(c, ' ' | '\t')) {
+        text.push(space);
+    }
+    let mut delimiter = String::new();
+    let mut quote = None;
+    let start = text.len();
+    while let Some(c) = chars.next_if(|c| quote.is_some() || !separates_words(*c)) {
+        text.push(c);
+        match c {
+            _ if quote == Some(c) => quote = None,
+            '\'' | '"' if quote.is_none() => quote = Some(c),
+            '\\' if quote != Some('\'') => {
+                let escaped = chars.next()?;
+                text.push(escaped);
+                delimiter.push(escaped);
+            }
+            _ => delimiter.push(c),
+        }
+    }
+    (text.len() > start).then_some((delimiter, strip_tabs))
+}
+
+fn separates_words(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '(' | ')' | ';' | '&' | '|' | '<' | '>')
+}
+
+fn through_delimiter(
+    chars: &mut Peekable<impl Iterator<Item = char> + Clone>,
+    text: &mut String,
+    delimiter: &str,
+    strip_tabs: bool,
+) {
+    let mut start = text.len();
+    let mut first_close = None;
+    while let Some(&c) = chars.peek() {
+        if matches!(c, '\n' | ')') && &text[start..] == delimiter {
+            if chars.next_if_eq(&'\n').is_some() {
+                text.push('\n');
+            }
+            return;
+        }
+        if c == ')' {
+            first_close.get_or_insert_with(|| (chars.clone(), text.len()));
+        }
+        if c == '\n' || (strip_tabs && c == '\t' && start == text.len()) {
+            start = text.len() + 1;
+        }
+        chars.next();
+        text.push(c);
+    }
+    if let Some((close, end)) = first_close {
+        *chars = close;
+        text.truncate(end);
+    }
+}
+
+fn until_closed(chars: &mut Peekable<impl Iterator<Item = char> + Clone>) -> String {
+    let mut text = String::new();
+    let mut outer = Vec::new();
+    let mut quote = None;
+    let mut starts_word = true;
+    let mut documents = Vec::new();
+    while let Some(c) = chars.next() {
+        match c {
+            _ if quote == Some(c) => quote = None,
+            _ if quote == Some('\'') => {}
+            '\\' => {
+                text.push(c);
+                if let Some(escaped) = chars.next() {
+                    text.push(escaped);
+                    starts_word &= escaped == '\n';
+                }
+                continue;
+            }
+            '`' => {
+                backquoted(chars, &mut text);
+                starts_word = false;
+                continue;
+            }
+            '(' if quote.is_none() || text.ends_with('$') => {
+                outer.push((quote.take(), std::mem::take(&mut documents)));
+            }
+            _ if quote.is_some() => {}
+            '"' | '\'' => quote = Some(c),
+            '#' if starts_word => {
+                text.push(c);
+                while let Some(c) = chars.next_if(|c| *c != '\n') {
+                    text.push(c);
+                }
+                continue;
+            }
+            '<' if chars.next_if_eq(&'<').is_some() => {
+                documents.extend(here_document(chars, &mut text));
+                starts_word = false;
+                continue;
+            }
+            '\n' => {
+                text.push(c);
+                for (delimiter, strip_tabs) in documents.drain(..) {
+                    through_delimiter(chars, &mut text, &delimiter, strip_tabs);
+                }
+                starts_word = true;
+                continue;
+            }
+            ')' => match outer.pop() {
+                Some(parent) => (quote, documents) = parent,
+                None => break,
+            },
             _ => {}
         }
+        starts_word = quote.is_none() && separates_words(c);
+        text.push(c);
     }
     text
 }
@@ -388,6 +586,34 @@ mod tests {
         ];
         for (text, expected) in table {
             assert_eq!(substituted(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_shell_syntax_can_close_a_substitution() {
+        for inner in [
+            "\n# don't cache )\nnpm run gen\n",
+            "echo done;# don't cache\nnpm run gen",
+            "cat <<EOF\nDon't edit\nEOF\n",
+            "cat <<EOF\nhello\nEOF",
+            "cat <<- 'END'\n\tDon't edit )\n\tEND",
+            "cat <<EOF\nEOFextra)\n\tEOF)\nEOF",
+            "echo \"$(cat <<EOF\nhello\nEOF)\" done",
+            "cat <<EOF\nhello\n",
+            "cat <<- 'END' # read input\n\t)\n\tEND\n",
+            "cat <<ONE <<\"TWO\"\n)\nONE\n'\nTWO\n",
+            "cat <<EOF $(echo name\n)\nDon't edit\nEOF\n",
+            "echo $((1 << 2))\necho done",
+            "echo a#b",
+            "echo \"#\"",
+            "cat <<< text",
+        ] {
+            let text = format!("out=\"$({inner})\"\nnpm run lint");
+            assert_eq!(substituted(&text)[0], inner, "preserve the body in {text}");
+            let ran = commands(&text, Some(""));
+            assert_eq!(ran.len(), 2, "keep lint separate in {text}");
+            assert_eq!(ran[0].quoted_substitutions, [inner], "{text}");
+            assert_eq!(ran[1].words, ["npm", "run", "lint"], "{text}");
         }
     }
 

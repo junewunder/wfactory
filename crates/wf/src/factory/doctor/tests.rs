@@ -85,6 +85,7 @@ impl World {
         Here {
             factory,
             top: Some(self.top()),
+            folder: self.top(),
             state_dir: Ok(StateDirFound {
                 dir: self.state_dir(),
                 chosen_by: ChosenBy::MainCheckout,
@@ -96,7 +97,7 @@ impl World {
     }
 
     fn diagnosis(&self, check: &[&str]) -> Diagnosis {
-        Diagnosis::by(&FINDINGS, &self.here(&self.factory(check)))
+        Diagnosis::by(FINDINGS, &self.here(&self.factory(check)))
     }
 
     fn state(&self, factory: &Factory) -> Stands {
@@ -158,6 +159,18 @@ fn run(line: &str) {
 fn a_working_harness_is_one_line_and_looking_changes_no_file_with_or_without_a_store() {
     let world = World::new();
     world.write_the_server();
+    os::write_program(
+        world.top().join("target/release/x"),
+        r#"#!/bin/sh
+[ "$1" = mcp ] || exit 0
+read -r init
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}'
+read -r ready
+read -r list
+echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"run_check"}]}}'
+"#,
+    )
+    .unwrap();
     for has_a_store in [false, true] {
         if has_a_store {
             std::fs::create_dir(world.state_dir()).unwrap();
@@ -165,11 +178,10 @@ fn a_working_harness_is_one_line_and_looking_changes_no_file_with_or_without_a_s
         }
         let before = world.every_file();
         let found = world.diagnosis(&["lint"]);
-        assert_eq!(
-            found.human(),
-            "x: this harness works here: checkout, server, state directory, programs, jobs, agent apps\n",
-            "{found:?}"
-        );
+        let said = found.human();
+        assert_eq!(said.lines().count(), 1, "{said}");
+        assert!(said.starts_with("x: this harness works here: checkout, server, state directory, programs, jobs, agent apps, session ("), "{found:?}");
+        assert!(said.contains("run_check"), "{said}");
         assert!(found.works);
         assert!(world.every_file() == before, "a file changed");
         assert_eq!(world.state_dir().exists(), has_a_store);
