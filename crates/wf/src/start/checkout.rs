@@ -175,7 +175,7 @@ fn last_fetched(start: &Start, tracking: &str, tip: &str) -> anyhow::Result<Opti
     let branch = DefaultBranch {
         remote: start.remote.clone(),
         name: start.branch.clone(),
-        fork: None,
+        ..DefaultBranch::default()
     };
     let in_the_background = Fetches::in_repository(&shared, &branch)
         .last()

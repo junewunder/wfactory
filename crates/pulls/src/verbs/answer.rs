@@ -12,7 +12,7 @@ use wf::Checkout;
 use crate::branch::{NUMBER, pull_request_meant};
 use crate::discussion::{Discussion, How, Mark, Talk, Who};
 use crate::reading::changed;
-use crate::verb::{Said, Verb};
+use crate::verb::{Chosen, Said, Verb};
 use crate::verbs::remarks::{
     OpenRemark, PullRequest, everything_said, left_out_in_words, remarks_counted,
 };
@@ -73,7 +73,7 @@ impl Verb for Settle {
         })
     }
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
         let answered = settled(checkout, self)?;
         Ok(Said {
             answer: answered.human().into(),

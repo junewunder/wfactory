@@ -178,7 +178,9 @@ impl World {
                 root: self.root(),
                 gh: &self.gh,
                 state_dir: &self.root().join("state"),
+                default_branch: &wf::DefaultBranch::default(),
                 starting: &Starting::of(lane::Repo::new(self.root())),
+                session: None,
                 record: CheckRecord::none(),
             },
             wait,
@@ -487,17 +489,21 @@ fn the_tool_names_the_command_and_does_not_hold_a_session_with_a_wait() {
     let world = World::new();
     let tool = pulls::tool();
     assert!(tool.description.contains("pr wait"), "{}", tool.description);
-    let wf::ToolFn::InParts(wf::InParts::Anywhere(call)) = tool.call else {
+    let wf::ToolFn::WithData(tool) = tool.call else {
         panic!("the tool needs no unit");
     };
     let checkout = Checkout {
         root: world.root(),
         gh: &world.gh,
         state_dir: &world.root().join("state"),
+        default_branch: &wf::DefaultBranch::default(),
         starting: &Starting::of(lane::Repo::new(world.root())),
+        session: None,
         record: CheckRecord::none(),
     };
-    let refused = call(&checkout, &json!({"verb": "wait", "number": 7})).unwrap_err();
+    let refused = tool
+        .call(&checkout, &json!({"verb": "wait", "number": 7}))
+        .unwrap_err();
     assert!(refused.contains("one of: show, rules"), "{refused}");
     assert_eq!(world.looks(), 0);
 }

@@ -30,7 +30,7 @@ enum How {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct WrittenFile {
+pub(crate) struct WrittenFile {
     path: String,
     program: String,
     args: Vec<String>,
@@ -141,7 +141,7 @@ impl Resolver {
         self.written().is_some_and(|file| file.path == path)
     }
 
-    fn written(&self) -> Option<&WrittenFile> {
+    pub(crate) fn written(&self) -> Option<&WrittenFile> {
         match &self.how {
             How::WritesAgain(file) => Some(file),
             How::Settles { .. } | How::Numbers(_) => None,
@@ -304,7 +304,10 @@ fn amend_with_what_is_staged(git: &Git<'_>, path: &Path) -> Result<(), ToolError
     Ok(())
 }
 
-fn head_and_parents(git: &Git<'_>, path: &Path) -> Result<(String, Vec<String>), ToolError> {
+pub(crate) fn head_and_parents(
+    git: &Git<'_>,
+    path: &Path,
+) -> Result<(String, Vec<String>), ToolError> {
     let listed = git.run(path, &["rev-list", "--parents", "-n", "1", "HEAD"])?;
     let mut commits = listed.split(' ').map(str::to_owned);
     Ok((commits.next().unwrap_or_default(), commits.collect()))
@@ -323,6 +326,7 @@ pub(crate) struct Merge<'a> {
     pub(crate) path: &'a Path,
     pub(crate) head: &'a str,
     pub(crate) base: &'a str,
+    pub(crate) waits_to_be_committed: bool,
 }
 
 pub(crate) struct ResolverRan<'a> {
@@ -371,7 +375,7 @@ const UNMERGED: &str = "it left the file unmerged: stage it with git add, or git
 const CHANGED_ON_BOTH_SIDES: &str = "a file the base branch already has was changed, renamed or deleted on one side and changed on the other";
 const MARKERS: &str = "it staged the file with conflict markers";
 const MARKER_SIZE: usize = 7;
-const SUBMODULE_MODE: &str = "160000";
+pub(crate) const SUBMODULE_MODE: &str = "160000";
 
 impl Cx<'_> {
     pub(crate) fn resolve_conflicts(
@@ -406,6 +410,7 @@ impl Cx<'_> {
                 path: &workspace.path,
                 head: &synced.head,
                 base: &base,
+                waits_to_be_committed: false,
             };
             let message = format!("Merge {}/{}", cx.repo.remote, cx.repo.branch);
             Ok(cx.settle_conflicts(&merge, number, resolvers, &message)?)
@@ -639,10 +644,13 @@ impl Merge<'_> {
         Ok((parents == [self.head, self.base]).then_some(merged))
     }
 
-    fn start_with(&self, settled: &[Settled]) -> Result<Vec<String>, ToolError> {
+    pub(crate) fn start_with(&self, settled: &[Settled]) -> Result<Vec<String>, ToolError> {
         self.git.restore(self.path, self.head)?;
-        let mut args: Vec<&str> = AUTHOR.to_vec();
-        args.extend(["merge", "-q", "--no-edit", self.base]);
+        let args = if self.waits_to_be_committed {
+            vec!["merge", "-q", "--no-commit", "--no-ff", self.base]
+        } else {
+            [&AUTHOR[..], &["merge", "-q", "--no-edit", self.base]].concat()
+        };
         let ran = self.git.ran(self.path, &args)?;
         if !merging(&self.git, self.path)? {
             return Err(crate::git::failed(self.path, &args, &ran));
@@ -680,7 +688,7 @@ impl Merge<'_> {
         })))
     }
 
-    fn marker_size(&self, file: &str) -> Result<usize, ToolError> {
+    pub(crate) fn marker_size(&self, file: &str) -> Result<usize, ToolError> {
         let said = self.git.run(
             self.path,
             &["check-attr", "-z", "conflict-marker-size", "--", file],
@@ -695,7 +703,11 @@ impl Merge<'_> {
 }
 
 fn holds_markers(content: &[u8], size: usize) -> bool {
-    content.split(|byte| *byte == b'\n').any(|line| {
+    !lines_with_markers(content, size).is_empty()
+}
+
+pub(crate) fn lines_with_markers(content: &[u8], size: usize) -> Vec<(usize, &[u8])> {
+    let is_a_marker = |line: &[u8]| {
         line.first().is_some_and(|first| {
             b"<|=>".contains(first)
                 && line
@@ -703,7 +715,11 @@ fn holds_markers(content: &[u8], size: usize) -> bool {
                     .is_some_and(|marker| marker.iter().all(|byte| byte == first))
                 && line.get(size).is_none_or(u8::is_ascii_whitespace)
         })
-    })
+    };
+    (1..)
+        .zip(content.split(|byte| *byte == b'\n'))
+        .filter(|(_, line)| is_a_marker(line))
+        .collect()
 }
 
 #[cfg(test)]

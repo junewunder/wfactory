@@ -371,6 +371,7 @@ pub struct StackLander {
     quick_check_first: bool,
     sorts_by_named_tests: bool,
     branch_passed_tests: Option<TestsPassed>,
+    files_of_the_part_that_passed: Option<String>,
     checked_whole_again: BTreeSet<String>,
     branch_answered_this_round: Option<StackGate>,
     branch_failed_this_round: Option<(String, StackGate)>,
@@ -421,6 +422,7 @@ impl StackLander {
             quick_check_first: false,
             sorts_by_named_tests: false,
             branch_passed_tests: None,
+            files_of_the_part_that_passed: None,
             checked_whole_again: BTreeSet::new(),
             branch_answered_this_round: None,
             branch_failed_this_round: None,
@@ -625,21 +627,33 @@ impl StackLander {
             round.no_verdict = Some(why);
             return Ok(round);
         }
-        let (not_judged, others) = self
+        let (not_judged, mut others): (Vec<Finished>, Vec<Finished>) = self
             .next_to_try()?
             .into_iter()
-            .partition(|one| self.left_out_and_not_judged.contains_key(&one.key()));
-        let Some(pass_alone) = self.judged_by_what_left_them_out(not_judged, &mut round, gate)?
+            .partition(|one| self.is_left_out_and_not_judged(one));
+        let (left_out_by_tests, not_judged): (Vec<Finished>, Vec<Finished>) = not_judged
+            .into_iter()
+            .partition(|one| !self.tests_that_left_out(one).is_empty());
+        let Some(mut wait) = self.judged_by_what_left_them_out(not_judged, &mut round, gate)?
         else {
             return Ok(round);
         };
-        let mut others: Vec<Finished> = others;
+        wait.extend(left_out_by_tests);
         if let Some(conflicts) = &self.conflicts {
             conflicts.first_the_settled(&mut others);
         }
-        let mut may_wait = pass_alone.is_empty();
-        let mut to_try = ToTry::new(others, pass_alone);
+        let mut may_wait = wait.is_empty();
+        let mut to_try = ToTry::new(others, wait);
         while let Some(asked) = to_try.next() {
+            let (not_judged, mut asked): (Vec<Finished>, Vec<Finished>) = asked
+                .into_iter()
+                .partition(|one| self.is_left_out_and_not_judged(one));
+            let Some(pass_alone) =
+                self.judged_by_what_left_them_out(not_judged, &mut round, gate)?
+            else {
+                return Ok(round);
+            };
+            asked.extend(pass_alone);
             let mut judged_alone: Vec<Finished> = Vec::new();
             let settled_again = self.settled_again_now();
             let stacked = self.stacked(&asked, &mut round, &mut judged_alone)?;
@@ -697,16 +711,20 @@ impl StackLander {
                         else {
                             return Ok(round);
                         };
-                        let left_out = std::mem::take(&mut sorted.left_out);
+                        let full_check_first = failed.is_some() && !sorted.pass_together.is_empty();
                         let tests = failed.map(|failed| failed.names).unwrap_or_default();
+                        let left_out = sorted.left_out.iter();
                         self.left_out_and_not_judged
-                            .extend(left_out.iter().map(|one| (one.key(), tests.clone())));
-                        let Some(pass_alone) =
-                            self.judged_by_what_left_them_out(left_out, &mut round, gate)?
-                        else {
-                            return Ok(round);
-                        };
-                        sorted.left_out = pass_alone;
+                            .extend(left_out.map(|one| (one.key(), tests.clone())));
+                        if !full_check_first {
+                            let left_out = std::mem::take(&mut sorted.left_out);
+                            let Some(pass_alone) =
+                                self.judged_by_what_left_them_out(left_out, &mut round, gate)?
+                            else {
+                                return Ok(round);
+                            };
+                            sorted.left_out = pass_alone;
+                        }
                         to_try.try_sorted(sorted);
                         continue;
                     }
@@ -972,6 +990,7 @@ impl StackLander {
                 let Answer { by, gated } = self.sorting_gated(&stack, names, gate)?;
                 match gated {
                     Gated::Passed { .. } | Gated::PassedBefore { .. } => {
+                        self.files_of_the_part_that_passed = tests.map(|_| stack.files);
                         pass_together = stack.on;
                         continue;
                     }
@@ -1675,6 +1694,7 @@ impl StackLander {
             path: tree,
             head: one.head(),
             base: stacked,
+            waits_to_be_committed: false,
         };
         let Settlement {
             conflicted: left,
@@ -1693,7 +1713,8 @@ impl StackLander {
         stack: &Stack,
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Answer, E> {
-        if self.quick_check_first {
+        let passed_the_sort = self.files_of_the_part_that_passed.take();
+        if self.quick_check_first && passed_the_sort.as_ref() != Some(&stack.files) {
             let by = StackGate::Quick;
             let gated = self.gated(stack, by, gate)?;
             if gated.passed_by(by) != Some(by) {

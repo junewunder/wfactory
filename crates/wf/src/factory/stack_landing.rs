@@ -258,6 +258,10 @@ mod tests {
         let lander = factory.lander_of_stacks(dir.path().to_path_buf(), dir.path(), "gate");
         assert_eq!(lander.resolvers(), std::slice::from_ref(&list));
         assert_eq!(
+            factory.default_branch().resolvers,
+            std::slice::from_ref(&list)
+        );
+        assert_eq!(
             factory.settings("lane", Vec::new()).resolvers,
             [list],
             "a lane numbers what a session merged by itself"

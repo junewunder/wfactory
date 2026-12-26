@@ -8,8 +8,9 @@ use wf::Checkout;
 
 use crate::branch::{NUMBER, pull_request_meant};
 use crate::judged::{Shown, judge};
+use crate::last_shown::LastShown;
 use crate::reading::{Read, read, required_checks};
-use crate::verb::{Said, Verb};
+use crate::verb::{Chosen, Said, Verb};
 
 #[derive(Debug, Args, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,8 +28,14 @@ impl Verb for Show {
         json!({"number": {"type": "integer", "minimum": 1, "description": NUMBER}})
     }
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
-        let shown = shown(checkout, self.number)?;
+    fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
+        let mut shown = shown(checkout, self.number)?;
+        let last_shown = LastShown::to_this_session(checkout, shown.number);
+        if let Err(error) = last_shown.keep(&shown) {
+            shown.not_known.push(format!(
+                "whether a later merge sees commits pushed from now on, since this look could not be kept: {error:#}"
+            ));
+        }
         Ok(Said {
             answer: shown.human().into(),
             json: serde_json::to_value(&shown)?,

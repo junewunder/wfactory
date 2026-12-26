@@ -1,4 +1,4 @@
-use lane::{GITHUB_READ_TOOL, PAST_ANSWERS_TOOL};
+use lane::{GITHUB_READ_TOOL, PAST_ANSWERS_TOOL, SessionIds};
 use os::Process;
 use serde_json::Value;
 
@@ -54,6 +54,22 @@ impl Server<'_> {
             Served::Owner(owner) => owner.opened.as_ref().map(Opened::names),
             Served::Lane(_) => None,
         }
+    }
+
+    pub(super) fn session_that_calls(&self, codex_thread: Option<&str>) -> Option<String> {
+        let ids = SessionIds::of_a_command(|name| std::env::var(name).ok());
+        let served = match &self.session {
+            Served::Owner(owner) => owner.ids.codex_thread.clone(),
+            Served::Lane(_) => None,
+        };
+        SessionIds {
+            codex_thread: codex_thread
+                .map(str::to_owned)
+                .or(served)
+                .or(ids.codex_thread),
+            ..ids
+        }
+        .name_both_its_commands_and_its_tools_give()
     }
 
     pub(super) fn named_first_by(&self, call: &Value) -> Option<String> {

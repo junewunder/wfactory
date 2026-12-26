@@ -22,6 +22,7 @@ use crate::git::{AUTHOR, Ran, Tool, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
 use crate::labels_from::LabelsFrom;
 use crate::latest_checks::{holding_a_landing, latest_of};
+use crate::merge_ended::{MergeAsk, MergeEnded};
 use crate::repair_note::{is_a_repair_note, shown_to_the_repair};
 use crate::resolver::{CleanMerge, Resolver, mend_a_clean_merge, number_after_the_base};
 use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
@@ -204,7 +205,7 @@ pub enum MergeMethod {
 }
 
 impl MergeMethod {
-    fn flag(self) -> &'static str {
+    pub fn flag(self) -> &'static str {
         match self {
             MergeMethod::Squash => "--squash",
             MergeMethod::Merge => "--merge",
@@ -808,7 +809,7 @@ fn moved_base_it_failed_on(
     }
 }
 
-fn behind(git: &crate::git::Git, dir: &Path, reported: &str, pushed: &str) -> bool {
+pub(crate) fn behind(git: &crate::git::Git, dir: &Path, reported: &str, pushed: &str) -> bool {
     is_ancestor(git, dir, reported, pushed).unwrap_or_else(|error| {
         tracing::warn!(
             name: "pull_request.head_ancestry_unknown",
@@ -992,18 +993,6 @@ struct MergeInput<'a> {
     method: MergeMethod,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "merge", rename_all = "snake_case")]
-enum MergeEnded {
-    Merged { commit: String },
-    Moved { head: String },
-    Queued,
-    Conflicts,
-    Undecided { why: String },
-    AwaitsAReview,
-    Refused { why: String },
-}
-
 #[derive(Serialize)]
 struct LandedInput<'a> {
     number: u64,
@@ -1177,8 +1166,6 @@ enum Pushed {
     Conflicts { ours: String },
 }
 
-const MERGE_COMMIT_CANNOT_BE_MADE: &str = "the merge commit cannot be cleanly created";
-const BASE_BRANCH_WAS_MODIFIED: &str = "Base branch was modified";
 pub const FIX_HEADING: &str = "## What the pull request needs";
 pub const CONFLICT_FINDINGS: &str = "The pull request's branch conflicts with the branch it lands on. The harness started merging that branch in, and these files hold conflict markers: resolve each one, keeping what both sides meant.";
 pub const STACK_FINDINGS: &str = "The stack lander merged this pull request onto the branch it lands on, and the gate failed on the two together. The harness merged that branch in, so the work tree now holds both: fix what fails there.";
@@ -2422,7 +2409,6 @@ impl Cx<'_> {
         let root = self.repo.root.clone();
         self.step(PULL_REQUEST_MERGE_STEP, &input, |cx, _| {
             let gh = &cx.settings.gh;
-            let number = opened.number.to_string();
             if let Err(stop) = cx.unless_the_owner_stops_it() {
                 let viewed = gh.view(&root, opened.number)?;
                 return match viewed.merge_commit.map(|merged| merged.oid) {
@@ -2446,67 +2432,19 @@ impl Cx<'_> {
                 _ => head,
             };
             cx.refuse_to_bring_back(&root, newest)?;
-            let ran = if merges == Merges::StackLander {
-                None
-            } else {
-                Some(
-                    gh.ran(
-                        &root,
-                        &[
-                            "pr",
-                            "merge",
-                            &number,
-                            method.flag(),
-                            "--match-head-commit",
-                            head,
-                        ],
-                    )
-                    .map_err(Error::from)?,
-                )
+            let ask = MergeAsk {
+                gh,
+                git: &git,
+                clock: cx.clock,
+                root: &root,
+                number: opened.number,
+                head,
+                method,
             };
-            let viewed = gh.view(&root, opened.number)?;
-            let merged = viewed.state.eq_ignore_ascii_case("MERGED");
-            let awaits_a_review = viewed.awaits_a_review();
-            if let Some(commit) = viewed
-                .merge_commit
-                .map(|merged| merged.oid)
-                .filter(|oid| merged && !oid.is_empty())
-            {
-                return Ok(MergeEnded::Merged { commit });
-            }
-            let Some(ran) = ran.filter(|ran| !merged && ran.code != Some(0)) else {
-                return Ok(MergeEnded::Queued);
-            };
-            if !viewed.head_ref_oid.is_empty() && viewed.head_ref_oid != head {
-                if behind(&cx.git(), &root, &viewed.head_ref_oid, head) {
-                    cx.clock.sleep(STALE_HEAD_PAUSE);
-                    return Ok(MergeEnded::Undecided {
-                        why: still_reports_earlier_head(opened.number, &viewed.head_ref_oid, head),
-                    });
-                }
-                return Ok(MergeEnded::Moved {
-                    head: viewed.head_ref_oid,
-                });
-            }
-            if viewed.mergeable.eq_ignore_ascii_case("CONFLICTING")
-                || ran.stderr.contains(MERGE_COMMIT_CANNOT_BE_MADE)
-            {
-                return Ok(MergeEnded::Conflicts);
-            }
-            if awaits_a_review {
-                return Ok(MergeEnded::AwaitsAReview);
-            }
-            let why = ran.stderr.trim().to_owned();
-            if crate::outage::unanswered_in(&why).is_some() {
-                cx.clock.sleep(UNANSWERED_MERGE_PAUSE);
-                return Ok(MergeEnded::Undecided { why });
-            }
-            if !viewed.mergeable.eq_ignore_ascii_case("MERGEABLE")
-                || why.contains(BASE_BRANCH_WAS_MODIFIED)
-            {
-                return Ok(MergeEnded::Undecided { why });
-            }
-            Ok(MergeEnded::Refused { why })
+            Ok(match merges {
+                Merges::StackLander => ask.ended_without_asking()?,
+                Merges::Owner | Merges::Factory => ask.ended()?,
+            })
         })
     }
 

@@ -37,11 +37,11 @@ pub struct OfRepository<T> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OfPullRequest<T> {
-    pull_request: T,
+pub struct OfPullRequest<T> {
+    pub pull_request: T,
 }
 
-type About<T> = OfRepository<OfPullRequest<T>>;
+pub type About<T> = OfRepository<OfPullRequest<T>>;
 
 #[derive(Deserialize)]
 struct Viewer {
@@ -380,6 +380,10 @@ pub struct Read {
 }
 
 impl Read {
+    pub fn tells_whether_it_conflicts(&self) -> bool {
+        matches!(self.facts.mergeable.as_str(), "MERGEABLE" | "CONFLICTING")
+    }
+
     pub fn is_open(&self) -> bool {
         self.facts.state == "OPEN"
     }

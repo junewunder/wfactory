@@ -163,7 +163,7 @@ mod tests {
             os.set_disk(Ok(ROOMY));
             let mut server = serving(owner_session(false), state.path(), &os);
             let past_its_limit = server.clock.now() + SignedDuration::from_hours(1);
-            let mut ask = |tool: &str, arguments| server.answer_of(tool, arguments);
+            let mut ask = |tool: &str, arguments| server.answer_of(tool, arguments, None);
             ask("start_job", json!({"name": "build"}));
             os.set(
                 &os.starts()[0].name,
