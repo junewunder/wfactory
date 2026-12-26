@@ -284,13 +284,20 @@ impl Factory {
     fn tools_shown(&self, unprinted: &Unprinted) -> Tools {
         let owners = self.of_an_owners_session();
         let served_to_lanes = *self.session_tools;
-        let own = self.tools.iter().map(|tool| ToolShown {
-            tool: unprinted.prose(&tool.name),
-            says: unprinted.first_sentence(&tool.description),
-            chosen_by: ChosenBy::Factory,
-            lanes_sessions: served_to_lanes && tool.call.is_for_lanes(),
-            owners_sessions: owners.takes_units || !tool.call.needs_a_unit(),
-        });
+        let scripts = crate::logging::toplevel_by_files_or_git()
+            .map(|top| self.script_tools_in(&top, &os::RunsWithInput::default()))
+            .unwrap_or_default();
+        let own = self
+            .tools
+            .iter()
+            .chain(&scripts.tools)
+            .map(|tool| ToolShown {
+                tool: unprinted.prose(&tool.name),
+                says: unprinted.first_sentence(&tool.description),
+                chosen_by: ChosenBy::Factory,
+                lanes_sessions: served_to_lanes && tool.call.is_for_lanes(),
+                owners_sessions: owners.takes_units || !tool.call.needs_a_unit(),
+            });
         let of_wf = wf_tools(&owners).into_iter().map(|tool| ToolShown {
             tool: Printable::of_wf(tool.name),
             says: Printable::of_wf(tool.says),
@@ -302,6 +309,11 @@ impl Factory {
             served_to_lanes,
             served_to_lanes_chosen_by: self.session_tools.by(),
             list: own.chain(of_wf).collect(),
+            left_out_scripts: scripts
+                .left_out
+                .iter()
+                .map(|left| unprinted.prose(&left.to_string()))
+                .collect(),
         }
     }
 

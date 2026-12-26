@@ -1,6 +1,8 @@
 use std::path::Path;
 
 use super::{Served, Server};
+use crate::report::cut;
+use crate::script_tools::LeftOut;
 
 const GITHUB_READ_RULE: &str = "Read GitHub with `github_read`: issues and pull requests, lists of both, a pull request's changes and failed checks, and job logs. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
 const MESSAGE_RULE: &str = "The person who runs this factory may write to you while you work: their text then comes in front of the answer of one of these tools, headed \"Message from\". It is theirs, so follow it.";
@@ -11,6 +13,8 @@ const TAKES_UNITS_ONLY_IN_CODEX: &str = "This session cannot take one of the fac
 pub const MOST_CHARACTERS: usize = 4096;
 const MOST_TITLE_CHARACTERS: usize = 60;
 const MOST_NAMES_CHARACTERS: usize = 160;
+const LEFT_OUT_SCRIPTS_SAID_AT_MOST: usize = 3;
+const MOST_WHY_CHARACTERS: usize = 200;
 const LONGEST_UNIT_ID: &str = "9999999";
 const LONGEST_ATTEMPT: u32 = 999;
 
@@ -61,6 +65,7 @@ pub struct OwnerText {
     holds: Option<String>,
     used_first: Vec<String>,
     other_code: Option<String>,
+    left_out_scripts: Option<String>,
     takes: Option<String>,
     standing: Vec<String>,
     ground_rules: Vec<String>,
@@ -91,6 +96,27 @@ impl OwnerText {
         self.takes = Some(format!(
             "Another session, {parent}, started this one: taking a unit belongs to that session, and jobs started here end with this one."
         ));
+    }
+
+    pub fn without_script_tools(&mut self, left_out: &[LeftOut]) {
+        let said: Vec<String> = left_out
+            .iter()
+            .take(LEFT_OUT_SCRIPTS_SAID_AT_MOST)
+            .map(|LeftOut { file, why }| {
+                let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+                format!("{}: {}", file.display(), cut(&why, MOST_WHY_CHARACTERS))
+            })
+            .collect();
+        let more = match left_out.len() - said.len() {
+            0 => String::new(),
+            more => format!("\nand {more} more, in the log as mcp.script_tool_left_out"),
+        };
+        self.left_out_scripts = (!said.is_empty()).then(|| {
+            format!(
+                "These script tools are left out until they are mended and a new session starts:\n{}{more}",
+                said.join("\n")
+            )
+        });
     }
 
     pub fn over(&self) -> usize {
@@ -133,6 +159,7 @@ impl OwnerText {
             .chain(&self.holds)
             .chain(&self.used_first)
             .chain(&self.other_code)
+            .chain(&self.left_out_scripts)
             .chain(&self.takes)
             .chain(&self.standing)
             .map(String::as_str)
@@ -239,6 +266,7 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
         holds: None,
         used_first,
         other_code: rules.other_code.clone(),
+        left_out_scripts: None,
         takes: match rules.takes {
             Takes::NoPrograms => None,
             Takes::NoSessionId => Some(String::from(TAKES_UNITS_ONLY_IN_CODEX)),

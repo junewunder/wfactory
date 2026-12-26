@@ -284,6 +284,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "mcp.program_not_started",
     "mcp.room_wait_not_taken_over",
     "mcp.running_jobs_not_listed",
+    "mcp.script_tool_left_out",
     "mcp.server_not_noted",
     "mcp.session_lock_not_held",
     "mcp.started_job_not_remembered",
