@@ -2,11 +2,10 @@ use std::iter::Peekable;
 use std::vec::IntoIter;
 
 use crate::json::{Json, null, text};
-use crate::words::Words;
+use crate::words::{FIELD_FLAGS, Words};
 use crate::{Answer, Refused};
 
 const MARKS: &str = "{}()[]:!$=";
-const VARIABLE_FLAGS: [&str; 4] = ["-f", "-F", "--raw-field", "--field"];
 
 pub struct Query {
     pub changes: bool,
@@ -102,7 +101,7 @@ fn variable_given(words: &Words, name: &str, is_a_list: bool) -> Option<Json> {
     words
         .iter()
         .zip(words.iter().skip(1))
-        .filter(|(flag, _)| VARIABLE_FLAGS.contains(flag))
+        .filter(|(flag, _)| FIELD_FLAGS.contains(flag))
         .find_map(|(flag, given)| {
             let (given, value) = given.split_once('=')?;
             let is_typed = ["-F", "--field"].contains(&flag);

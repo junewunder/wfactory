@@ -9,6 +9,7 @@ pub const CALLS: &str = "calls";
 pub const KNOWN: &str = "known";
 pub const ASKED: &str = "known/asked";
 pub const CHANGED: &str = "known/changed";
+pub const WENT_WRONG: &str = "known/went-wrong";
 const IS_THE_FAKES_OWN: [&str; 2] = [CALLS, KNOWN];
 
 static A_CHANGE_WAS_MADE: AtomicBool = AtomicBool::new(false);

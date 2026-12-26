@@ -52,6 +52,17 @@ pub enum GoesWrong {
     LosesTheAnswer,
 }
 
+impl GoesWrong {
+    fn at_call(self, nth: usize) -> String {
+        let how = match self {
+            GoesWrong::KillsTheCaller => "kills the caller after call",
+            GoesWrong::Refuses => "refuses call",
+            GoesWrong::LosesTheAnswer => "loses the answer to call",
+        };
+        format!("{how} {nth}")
+    }
+}
+
 pub fn fork_opens_from(gh_state: &Path, branch: &str, body: &str, checks: &str) -> u64 {
     let opened = gh_state.join("pr");
     let number = std::fs::read_dir(&opened).unwrap().count() as u64 + 1;
@@ -258,12 +269,12 @@ impl FakeGh {
     }
 
     pub fn goes_wrong(&self, how: GoesWrong, at_call: usize) {
-        let how = match how {
-            GoesWrong::KillsTheCaller => "kills the caller after call",
-            GoesWrong::Refuses => "refuses call",
-            GoesWrong::LosesTheAnswer => "loses the answer to call",
-        };
-        std::fs::write(self.state.join("fault"), format!("{how} {at_call}")).unwrap();
+        std::fs::write(self.state.join("fault"), how.at_call(at_call)).unwrap();
+    }
+
+    pub fn went_wrong(&self, how: GoesWrong, at_call: usize) -> bool {
+        let went_wrong = std::fs::read_to_string(self.state.join("known/went-wrong"));
+        went_wrong.is_ok_and(|told| told == how.at_call(at_call))
     }
 
     pub fn times_asked(&self) -> usize {

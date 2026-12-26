@@ -1,4 +1,4 @@
-use crate::words::Words;
+use crate::words::{ASK_ALONE, ASK_WITH_A_VALUE, Words};
 use crate::{Answer, Refused};
 
 struct Known {
@@ -116,7 +116,22 @@ impl Known {
     }
 }
 
+fn is_right_for_the_api(rest: &Words) -> Answer {
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        if ASK_WITH_A_VALUE.contains(&word) {
+            words.next();
+        } else if !ASK_ALONE.contains(&word) {
+            return Err(Refused::does_not_know(&format!("api with {word}")));
+        }
+    }
+    Ok(())
+}
+
 pub fn is_right(group: &str, verb: &str, rest: &Words) -> Answer {
+    if group == "api" {
+        return is_right_for_the_api(rest);
+    }
     let Some(known) = KNOWN.iter().find(|known| known.call == (group, verb)) else {
         return Ok(());
     };

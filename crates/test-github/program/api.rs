@@ -15,6 +15,8 @@ const THE_BASE_COMMIT_TOO: &str =
 const NAMED_REPOSITORY: &str = "repos/o/r/collaborators/";
 const OWN_PERMISSION: &str = "viewerPermission";
 const PERMISSIONS_THAT_PUSH: [&str; 3] = ["ADMIN", "MAINTAIN", "WRITE"];
+const REVIEWERS: &str = "reviewers[]";
+const ONE_IS_ENOUGH: &str = "per_page=1";
 const FIRST_COMMENT: usize = 7000;
 const CHECKS_OF_A_COMMIT: &str = "object(oid:$commit)";
 const IN_THE_MERGE_QUEUE: &str = "query InMergeQueue(";
@@ -69,8 +71,8 @@ pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
             asks_reviewers(github, number, words)
         }
         ["pulls", number] => pull_request(github, number),
-        ["branches", ..] => says(r#"{"protected":false,"protection":{"enabled":false}}"#),
-        ["compare", ..] => compares(github, path, words),
+        ["branches", ..] if words.only_reads() => branch(github, &parts[1..].join("/")),
+        ["compare", ..] if words.only_reads() => compares(github, path, words),
         ["actions", "jobs", ..] => says("7"),
         ["actions", "runs", ..] if github.has("run") => github.shows("run"),
         ["actions", "runs", ..] => {
@@ -83,12 +85,33 @@ pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
     }
 }
 
+fn branch(github: &GitHub, name: &str) -> Answer {
+    let is_a_branch = !name.is_empty() && !name.contains("..");
+    if !is_a_branch || github.commit_at(&format!("refs/heads/{name}"))?.is_none() {
+        return Err(not_found());
+    }
+    says(r#"{"protected":false,"protection":{"enabled":false}}"#)
+}
+
 fn asks_reviewers(github: &GitHub, number: &str, words: &Words) -> Answer {
+    let unknown = |how: String| {
+        let asked = format!("api pulls/{number}/requested_reviewers {how}");
+        Err(Refused::does_not_know(&asked))
+    };
+    if let Some(other) = words.names_of_fields().find(|name| *name != REVIEWERS) {
+        return unknown(format!("with {other}"));
+    }
+    if words.names_of_fields().next().is_none() {
+        return unknown(format!("without {REVIEWERS}"));
+    }
     let pull_request = PullRequest::new(github, number);
+    if number.is_empty() || !pull_request.is_there() {
+        return Err(not_found());
+    }
     let Json::List(mut asked) = Json::read(&pull_request.list("review_requests")?)? else {
         return Err(not_found());
     };
-    for login in words.fields("reviewers[]") {
+    for login in words.fields(REVIEWERS) {
         let reviewer = object([("__typename", text("User")), ("login", text(login))]);
         if !asked.contains(&reviewer) {
             asked.push(reviewer);
@@ -99,7 +122,13 @@ fn asks_reviewers(github: &GitHub, number: &str, words: &Words) -> Answer {
 
 fn compares(github: &GitHub, path: &str, words: &Words) -> Answer {
     let compared = path.strip_prefix("compare/").unwrap_or(path);
-    let compared = compared.split('?').next().unwrap_or_default();
+    let compared = match compared.split_once('?') {
+        None => compared,
+        Some((compared, ONE_IS_ENOUGH)) => compared,
+        Some((_, other)) => {
+            return Err(Refused::does_not_know(&format!("compare with ?{other}")));
+        }
+    };
     let (from, to) = compared.split_once("...").ok_or_else(not_found)?;
     let [from, to] = [from, to].map(|named| format!("{named}^{{commit}}"));
     let found = github.git_finds(&["rev-parse", &from, &to])?;

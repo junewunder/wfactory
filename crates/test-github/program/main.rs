@@ -107,7 +107,7 @@ fn the_repository_answers(github: &GitHub, words: Words) -> Answer {
     let answer = the_call_is_answered(github, words, lock);
     faults::notes_a_change(github)?;
     match fault {
-        Some(fault) => fault.follows(answer),
+        Some(fault) => fault.follows(github, answer),
         None => answer,
     }
 }

@@ -2,9 +2,19 @@ use std::ffi::OsString;
 
 use crate::{Answer, Refused};
 
-const ASK_WITH_A_VALUE: [&str; 8] = [
-    "-X", "--method", "-f", "-F", "-H", "--cache", "--field", "--jq",
+pub const FIELD_FLAGS: [&str; 4] = ["-f", "-F", "--raw-field", "--field"];
+pub const ASK_WITH_A_VALUE: &[&str] = &[
+    "-X",
+    "--method",
+    "-f",
+    "-F",
+    "-H",
+    "--cache",
+    "--field",
+    "--jq",
+    "--raw-field",
 ];
+pub const ASK_ALONE: &[&str] = &["--paginate", "--silent"];
 
 pub struct Words(Vec<String>);
 
@@ -51,6 +61,19 @@ impl Words {
             words[1..=at].rotate_right(1);
         }
         Words(words)
+    }
+
+    pub fn names_of_fields(&self) -> impl Iterator<Item = &str> {
+        FIELD_FLAGS
+            .iter()
+            .flat_map(|flag| self.every(flag))
+            .map(|field| field.split_once('=').map_or(field, |(name, _)| name))
+    }
+
+    pub fn only_reads(&self) -> bool {
+        let methods = ["-X", "--method"].iter();
+        let mut methods = methods.flat_map(|flag| self.every(flag));
+        methods.all(|method| method == "GET") && self.names_of_fields().next().is_none()
     }
 
     pub fn asks_to(&self, method: &str) -> bool {

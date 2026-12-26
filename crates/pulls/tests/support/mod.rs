@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::num::NonZero;
+use std::os::unix::process::ExitStatusExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -25,6 +26,7 @@ const LAMP: &str = "lamp.txt";
 const ISSUE: u64 = 101;
 const PULL_REQUEST: u64 = 1;
 const TRIES: usize = 4;
+const SIGKILL: i32 = 9;
 const CONFLICT_IS_LEFT: &str = "- lamp.txt: conflict markers at lines";
 const MOST_WORKERS: usize = 4;
 const SECONDS_IN_A_MINUTE: i64 = 60;
@@ -346,9 +348,9 @@ impl Server {
         }
     }
 
-    fn ends(mut self) {
+    fn ends(mut self) -> ExitStatus {
         drop(self.asks);
-        self.process.wait().unwrap();
+        self.process.wait().unwrap()
     }
 }
 
@@ -377,6 +379,7 @@ pub struct Walk {
     heard: Vec<String>,
     gone_on_from: GoneOnFrom,
     has_failed: bool,
+    was_killed: bool,
 }
 
 pub type Step = (&'static str, usize, fn(&mut Walk));
@@ -415,6 +418,7 @@ impl Walk {
             heard: Vec::new(),
             gone_on_from,
             has_failed: false,
+            was_killed: false,
         }
     }
 
@@ -456,7 +460,7 @@ impl Walk {
 
     fn ends(&mut self) {
         if let Some(server) = self.server.take() {
-            server.ends();
+            self.was_killed |= server.ends().signal() == Some(SIGKILL);
         }
     }
 
@@ -831,8 +835,13 @@ impl Plain {
         let mut walk = Walk::of(world, before.notes.clone(), gone_on_from.clone());
         let went = catch_unwind(AssertUnwindSafe(|| self.goes_on(&mut walk, step)));
         walk.ends();
+        let went_wrong = walk.world.fake.went_wrong(how, call);
         std::fs::remove_dir_all(dir).unwrap();
         let why = match went {
+            _ if !went_wrong => String::from("the fault never happened"),
+            _ if walk.was_killed != (how == GoesWrong::KillsTheCaller) => {
+                format!("the server was killed: {}", walk.was_killed)
+            }
             Ok(Ok(())) => return Ok(()),
             Ok(Err(ended)) => ended,
             Err(stopped) if stopped.is::<AnotherWalkGoesOnFromHere>() => return Ok(()),

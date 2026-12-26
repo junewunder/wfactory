@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
@@ -174,6 +175,83 @@ fn a_word_misspelled_anywhere_in_a_call_is_refused_and_named() {
 }
 
 #[test]
+fn a_rest_call_misspelled_anywhere_is_refused_and_changes_nothing() {
+    const ASKS: &str = "repos/{owner}/{repo}/pulls/1/requested_reviewers";
+    const MAIN: &str = "repos/{owner}/{repo}/branches/main";
+    const COMPARED: &str = "repos/{owner}/{repo}/compare/main...greet?per_pag=1";
+    let (_dir, gh) = with_a_pull_request();
+    let asks = |call: &[&str]| answer_of(&gh.program, &[&["api"], call].concat());
+    for (call, named) in [
+        (&["--slient", MAIN][..], "api with --slient"),
+        (&[MAIN, "--slient"], "api with --slient"),
+        (&["--methd", "GET", MAIN], "api with --methd"),
+        (&[MAIN, "main"], "api with main"),
+        (
+            &["-X", "DELETE", MAIN],
+            "api repos/{owner}/{repo}/branches/main",
+        ),
+        (&[COMPARED, "--jq", ".status"], "compare with ?per_pag=1"),
+    ] {
+        refuses_as_unknown(&asks(call), named);
+    }
+    let asks_reviewers = |path: &str, fields: &[&str]| {
+        let fields = fields.iter().flat_map(|field| ["-f", *field]);
+        let call: Vec<&str> = ["--method", "POST", path]
+            .into_iter()
+            .chain(fields)
+            .collect();
+        asks(&call)
+    };
+    for (fields, named) in [
+        (&["reviewer[]=ada"][..], "with reviewer[]"),
+        (&["reviewers[]=ada", "team=a"], "with team"),
+        (&[], "without reviewers[]"),
+    ] {
+        let named = format!("api pulls/1/requested_reviewers {named}");
+        refuses_as_unknown(&asks_reviewers(ASKS, fields), &named);
+    }
+    let of_no_pull_request = "repos/{owner}/{repo}/pulls/2/requested_reviewers";
+    for answer in [
+        asks(&["repos/{owner}/{repo}/branches/mian"]),
+        asks(&["repos/{owner}/{repo}/branches/main/anything"]),
+        asks(&["repos/{owner}/{repo}/branches/"]),
+        asks_reviewers(of_no_pull_request, &["reviewers[]=ada"]),
+    ] {
+        assert_eq!(answer.status.code(), Some(1), "{answer:?}");
+        assert_eq!(text(&answer.stderr), "gh: Not Found (HTTP 404)\n");
+        assert!(answer.stdout.is_empty(), "{answer:?}");
+    }
+    assert!(gh.list_of(1, "review_requests").is_empty());
+
+    let answer = asks(&["--silent", MAIN]);
+    assert!(answer.status.success(), "{answer:?}");
+    let answer = asks_reviewers(ASKS, &["reviewers[]=ada"]);
+    assert!(answer.status.success(), "{answer:?}");
+    assert_eq!(gh.list_of(1, "review_requests")[0]["login"], "ada");
+}
+
+#[test]
+fn a_caller_is_killed_at_its_call_with_the_change_made_and_the_kill_is_noted() {
+    let (_dir, gh) = with_a_pull_request();
+    let retitles = || {
+        let script = "\"$0\" pr edit 1 --title Wave; echo survived";
+        let mut shell = Command::new("sh");
+        shell.args(["-c", script]).arg(&gh.program);
+        shell.output().unwrap()
+    };
+    let nth = gh.times_asked() + 2;
+    gh.goes_wrong(GoesWrong::KillsTheCaller, nth);
+    assert!(text(&retitles().stdout).ends_with("survived\n"));
+    assert!(!gh.went_wrong(GoesWrong::KillsTheCaller, nth));
+    let killed = retitles();
+    assert_eq!(killed.status.signal(), Some(9), "{killed:?}");
+    assert!(!text(&killed.stdout).contains("survived"), "{killed:?}");
+    assert_eq!(gh.pr_file(1, "title"), "Wave");
+    assert!(gh.went_wrong(GoesWrong::KillsTheCaller, nth));
+    assert!(!gh.went_wrong(GoesWrong::Refuses, nth));
+}
+
+#[test]
 fn a_fault_comes_at_its_call_once_and_a_lost_answer_leaves_the_change_made() {
     let (_dir, gh) = with_a_pull_request();
     let retitles = |title: &str| {
@@ -182,11 +260,15 @@ fn a_fault_comes_at_its_call_once_and_a_lost_answer_leaves_the_change_made() {
     };
     let next = gh.times_asked() + 1;
     gh.goes_wrong(GoesWrong::Refuses, next);
+    assert!(!gh.went_wrong(GoesWrong::Refuses, next));
     assert_eq!(retitles("Wave"), (false, String::from("Greet")));
+    assert!(gh.went_wrong(GoesWrong::Refuses, next));
     assert_eq!(retitles("Wave"), (true, String::from("Wave")));
     gh.goes_wrong(GoesWrong::LosesTheAnswer, next + 3);
     assert_eq!(retitles("Bow"), (true, String::from("Bow")));
+    assert!(!gh.went_wrong(GoesWrong::LosesTheAnswer, next + 3));
     assert_eq!(retitles("Nod"), (false, String::from("Nod")));
+    assert!(gh.went_wrong(GoesWrong::LosesTheAnswer, next + 3));
     assert_eq!(retitles("Nod"), (true, String::from("Nod")));
     gh.run(&["pr", "view", "1", "--json", "title"]);
     let changed = [next + 1, next + 2, next + 3, next + 4];

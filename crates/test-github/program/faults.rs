@@ -2,7 +2,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::github::GitHub;
-use crate::state::{ASKED, CHANGED, KNOWN, a_change_was_made};
+use crate::state::{ASKED, CHANGED, KNOWN, WENT_WRONG, a_change_was_made};
 use crate::{Answer, Refused};
 
 const FAULT: &str = "fault";
@@ -31,6 +31,7 @@ pub fn of_this_call(github: &GitHub) -> Answer<Option<Fault>> {
     let nth = this_call(github)?;
     let is_now = |fault: &str| told.strip_prefix(fault) == Some(&nth);
     let fault = if is_now(REFUSES) {
+        github.write(WENT_WRONG, &told)?;
         return Err(Refused::because(NO_ANSWER));
     } else if is_now(KILLS) {
         Fault::KillsTheCaller
@@ -55,10 +56,15 @@ pub fn notes_a_change(github: &GitHub) -> Answer {
 }
 
 impl Fault {
-    pub fn follows(self, answer: Answer) -> Answer {
+    pub fn follows(self, github: &GitHub, answer: Answer) -> Answer {
+        github.write(WENT_WRONG, &github.needed(FAULT)?)?;
         if let Fault::KillsTheCaller = self {
             let caller = std::os::unix::process::parent_id().to_string();
-            Command::new("kill").args(["-KILL", &caller]).status()?;
+            let killed = Command::new("kill").args(["-KILL", &caller]).status();
+            if !killed.is_ok_and(|killed| killed.success()) {
+                github.remove(WENT_WRONG)?;
+                return Err(Refused::because("the fake gh could not kill its caller"));
+            }
         }
         answer.and(Err(Refused::because(NO_ANSWER)))
     }

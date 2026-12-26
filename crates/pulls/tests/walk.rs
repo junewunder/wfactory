@@ -29,6 +29,12 @@ fn the_plain_walk_lands_the_change_and_asks_github_as_often_as_written_here() {
         "Say how bright.",
         "<!-- wf answer: fixed PRRC_ada_1_0 <commit 0> -->\nFixed in <commit 1>.",
     ]}]);
+    let asked_again = json!([{"__typename": "User", "login": "ada"}]);
+    let refs_here = json!([
+        "refs/heads/main",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main"
+    ]);
     let landed = json!([
         "squashed pull request 1",
         "the lamp is dark and green",
@@ -40,9 +46,15 @@ fn the_plain_walk_lands_the_change_and_asks_github_as_often_as_written_here() {
         ("landed", &ended["landed"], landed),
         ("issue", &ended["issue"], json!("CLOSED")),
         ("branches", &ended["branches"], json!(["refs/heads/main"])),
+        ("refs here", &ended["refs here"], refs_here),
         ("work trees", &ended["work trees"], json!(["r"])),
         ("up to date", &ended["is up to date here"], json!(true)),
         ("state", &pull_request["state"], json!("MERGED")),
+        (
+            "asked to look again",
+            &pull_request["asked to look again"],
+            asked_again,
+        ),
         ("comments", &pull_request["comments"], answers),
         (
             "threads",
