@@ -12,7 +12,7 @@ use wf::report::{BASH_TOOL, EDIT_TOOLS};
 
 use crate::checkout::{InCheckout, in_checkout};
 use crate::cues::paths::in_our_trees;
-use crate::cues::{self, By, Called, Heard, Judged, Typed, commands, reads};
+use crate::cues::{self, By, Called, Files, Heard, Judged, Typed, commands, reads};
 use crate::given::{self, Chosen, ForUnits};
 use crate::guide::Guide;
 use crate::personal::ForSession;
@@ -132,14 +132,20 @@ fn edits<U: ForUnits>(file: &Path, folder: &Path, root: &Path) -> anyhow::Result
         Some((tree, path)) => Would {
             stops,
             called,
-            heard: Heard::Edit(path),
+            heard: Heard::Edit {
+                path,
+                files: Files::just_edited(tree.folder()),
+            },
             top: tree.folder().to_path_buf(),
             not_here: None,
         },
         None => Would {
             stops,
             called,
-            heard: Heard::Edit(file.to_path_buf()),
+            heard: Heard::Edit {
+                path: file.to_path_buf(),
+                files: Files::just_edited(root),
+            },
             top: root.to_path_buf(),
             not_here: Some(format!(
                 "{} is in no checkout of this repository",
@@ -202,6 +208,7 @@ fn runs<U: ForUnits>(command: String, folder: &Path, root: &Path) -> anyhow::Res
             ignored,
             started: commands::started_by(&after),
             read: reads::read_in_the_shell(&after),
+            files: Files::just_edited(&top),
         },
         top,
         not_here: None,
@@ -265,6 +272,7 @@ fn shown(by: &By) -> Option<String> {
     match by {
         By::Path(path) | By::Finish(path) | By::Read(path) => Some(path.display().to_string()),
         By::Words(words) | By::Command(words) | By::Failure(words) => Some(words.clone()),
+        By::Uses { package, .. } => Some(package.clone()),
         By::Question => None,
     }
 }
