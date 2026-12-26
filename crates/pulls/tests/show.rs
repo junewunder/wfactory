@@ -184,9 +184,9 @@ fn user(login: &str) -> Value {
 
 fn mergeable() -> Value {
     json!({
-        "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp",
+        "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp", "body": "",
         "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-        "reviewDecision": null, "headRefOid": HEAD, "headRefName": BRANCH, "baseRefName": "main", "author": user("ada"),
+        "reviewDecision": null, "headRefOid": HEAD, "headRefName": BRANCH, "baseRefName": "main", "baseRef": null, "author": user("ada"),
         "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]), "reviewThreads": page(&[]),
         "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]},
     })

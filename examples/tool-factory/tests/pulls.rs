@@ -41,7 +41,7 @@ impl World {
         std::fs::create_dir(&programs).unwrap();
         let empty = json!({"totalCount": 0, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []});
         let mut answer = json!({"data": {"viewer": {"login": "ada"}, "repository": {"pullRequest": {
-            "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp",
+            "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp", "body": "",
             "state": "OPEN", "isDraft": true, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
             "reviewDecision": null, "headRefOid": "c1", "headRefName": "fix-lamp", "baseRefName": "main",
             "isCrossRepository": false, "reviews": empty, "comments": empty,

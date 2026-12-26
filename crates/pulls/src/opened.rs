@@ -5,8 +5,12 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use wf::{Checkout, VerifiedHere};
 
-use crate::body::{Merged, Part, holds_a_mark, merged, outside_the_checked_part};
+use crate::body::{
+    CHECKED_ENDS, CHECKED_STARTS, Merged, Part, holds_a_mark, merged, outside_the_checked_part,
+    with_the_checks_renewed,
+};
 use crate::branch::{CommitHere, PushedHead, commit_here, not_committed};
+use crate::change::moved_on::written_for;
 use crate::headings::{
     before_the_first_heading, headings, is_named, prose, swallows_what_follows, without_comments,
     without_the_comments_of,
@@ -38,7 +42,7 @@ pub struct Section {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Draft {
-    pub title: String,
+    pub title: Option<String>,
     pub sections: Vec<Section>,
     pub base: Option<String>,
     pub template: Option<String>,
@@ -46,11 +50,18 @@ pub struct Draft {
     pub ready: bool,
 }
 
+impl Draft {
+    fn has_no_texts(&self) -> bool {
+        self.title.is_none() && self.sections.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Opened {
     pub number: u64,
     pub url: String,
     pub created: bool,
+    pub only_checks_renewed: bool,
     pub commit: String,
     pub pushed_to: String,
     pub branch: String,
@@ -73,6 +84,11 @@ impl Opened {
             ),
             format!("wf's part of the description says: {}", self.verified),
         ];
+        if self.only_checks_renewed {
+            said.push(String::from(
+                "Only that part was renewed, and the rest of the description and the title are as they were.",
+            ));
+        }
         if !self.closes.is_empty() {
             said.push(format!("Its text closes {}.", self.closes.join(", ")));
         }
@@ -296,7 +312,15 @@ fn refuse_what_wf_alone_may_write(place: &str, text: &str) -> anyhow::Result<()>
 }
 
 fn refuse_what_may_not_be_sent(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<()> {
-    let title = draft.title.trim();
+    if draft.has_no_texts() {
+        anyhow::ensure!(
+            draft.template.is_none() && draft.closes.is_none(),
+            "a call without a title and sections renews only the part on what was checked, so template and closes do nothing in it: give the title and sections too, or leave them out"
+        );
+        return Ok(());
+    }
+    let given = draft.title.as_deref().unwrap_or_default();
+    let title = given.trim();
     anyhow::ensure!(
         !title.is_empty(),
         "the title is empty: say in it what changed"
@@ -306,7 +330,7 @@ fn refuse_what_may_not_be_sent(checkout: &Checkout<'_>, draft: &Draft) -> anyhow
         "the title has more than one line"
     );
     let paths = MachinePaths::of(checkout);
-    let title = ("the title".to_owned(), draft.title.as_str());
+    let title = ("the title".to_owned(), given);
     let sections = draft.sections.iter().map(|section| {
         let place = format!("the text for \"{}\"", one_line(&section.heading));
         (place, section.text.as_str())
@@ -369,43 +393,116 @@ fn is_the_base(head: &PushedHead, rules: &Rules) -> bool {
         && (head.branch == rules.base || rules.default_branch.as_ref() == Some(&head.branch))
 }
 
-fn notes(
-    form: Form,
-    merged: &Merged,
-    rules: &Rules,
+struct ToWrite {
+    title: Option<String>,
+    body: String,
+    here: CommitHere,
+    verified: VerifiedHere,
+    notes: Vec<String>,
+}
+
+fn with_new_texts(
+    checkout: &Checkout<'_>,
+    draft: &Draft,
     title: &str,
-    closes: &[String],
-) -> Vec<String> {
+    rules: &Rules,
+    existing: &str,
+) -> anyhow::Result<ToWrite> {
+    let mut form = form(checkout, rules, draft)?;
+    let here = commit_here(checkout.root)?;
+    let verified = verified_on(checkout, &here)?;
+    let starts_from = match existing.trim() {
+        "" => form.opens_a_new_description(),
+        _ => existing.to_owned(),
+    };
     let mut notes = form.notes;
+    let written_now = || {
+        written_for(checkout.root, &rules.commit, &here.commit)
+            .map_err(|error| {
+                notes.push(format!(
+                    "show will not tell when the change moves on from this description, since where the branch left {} could not be told ({})",
+                    rules.base,
+                    one_line(&format!("{error:#}"))
+                ));
+            })
+            .ok()
+    };
+    let mut merged = merged(
+        &starts_from,
+        &form.parts,
+        &checked_block(&verified, &here.commit),
+        written_now,
+    )?;
+    if let Some(issue) = draft.closes {
+        let named = format!("#{issue}");
+        merged.close_with(&format!("Closes {named}"), |body| {
+            closed_by(body, &rules.repository).contains(&named)
+        })?;
+    }
     match &rules.titles {
         Known::Read(titles) => notes.extend(titles.misfit(title)),
         Known::NotRead(why) => notes.push(format!(
             "the form of this repository's titles could not be read ({why})"
         )),
     }
-    if let Some(default) = &rules.default_branch
-        && *default != rules.base
-        && !closes.is_empty()
-    {
-        notes.push(format!(
-            "GitHub will not close {} when this merges, since {} is not the default branch, {default}: close it by hand then",
-            closes.join(", "),
-            rules.base
-        ));
-    }
-    notes.extend(merged.left_as_they_were.iter().map(|heading| {
+    let Merged {
+        body,
+        left_as_they_were,
+    } = merged;
+    notes.extend(left_as_they_were.iter().map(|heading| {
         format!(
-            "the text under \"{}\" was left as it is, since someone else wrote or changed it, and yours is not in the description",
+            "the text under \"{}\" was left as it is, since someone else wrote or changed it, and yours is not in the description. So the description does not count as written for this commit: if the text there is right, call open again and give that same text for this section",
             one_line(heading)
         )
     }));
-    notes
+    Ok(ToWrite {
+        title: Some(title.to_owned()),
+        body,
+        here,
+        verified,
+        notes,
+    })
+}
+
+fn with_the_checks_alone(
+    checkout: &Checkout<'_>,
+    open: Option<&Described>,
+) -> anyhow::Result<ToWrite> {
+    let open = open.context(
+        "no pull request is open from this branch, so there is no description to renew: to open one, give a title and sections",
+    )?;
+    let here = commit_here(checkout.root)?;
+    let verified = verified_on(checkout, &here)?;
+    let block = checked_block(&verified, &here.commit);
+    let body = with_the_checks_renewed(&open.body, &block)?.with_context(|| {
+        format!(
+            "nothing was written or pushed: the description of pull request {} has no {CHECKED_STARTS} and {CHECKED_ENDS}, the markers around the part on what was checked, so someone took them out or wf never wrote it. To have wf write that part again, give a title and sections",
+            open.number
+        )
+    })?;
+    Ok(ToWrite {
+        title: None,
+        body,
+        here,
+        verified,
+        notes: Vec::new(),
+    })
+}
+
+fn not_closed_by_github(rules: &Rules, closes: &[String]) -> Option<String> {
+    let default = rules.default_branch.as_ref()?;
+    (*default != rules.base && !closes.is_empty()).then(|| {
+        format!(
+            "GitHub will not close {} when this merges, since {} is not the default branch, {default}: close it by hand then",
+            closes.join(", "),
+            rules.base
+        )
+    })
 }
 
 pub fn open(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<Opened> {
     refuse_what_may_not_be_sent(checkout, draft)?;
     let (gh, root) = (checkout.gh, checkout.root);
-    let title = draft.title.trim();
     let head = PushedHead::of_the_branch(checkout)?;
     let already: Option<Described> = head
         .open
@@ -423,44 +520,36 @@ pub fn open(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<Opened> {
             head.repository
         );
     }
-    let mut form = form(checkout, &rules, draft)?;
-    let here = commit_here(root)?;
-    let verified = verified_on(checkout, &here)?;
-    let existing = already.as_ref().map_or("", |open| open.body.as_str());
-    let block = checked_block(&verified, &here.commit);
-    let starts_from = match existing.trim() {
-        "" => form.opens_a_new_description(),
-        _ => existing.to_owned(),
+    let ToWrite {
+        title,
+        body,
+        here,
+        verified,
+        mut notes,
+    } = match draft.title.as_deref().map(str::trim) {
+        None => with_the_checks_alone(checkout, already.as_ref())?,
+        Some(title) => {
+            let existing = already.as_ref().map_or("", |open| open.body.as_str());
+            with_new_texts(checkout, draft, title, &rules, existing)?
+        }
     };
-    let mut merged = merged(&starts_from, &form.parts, &block)?;
-    if let Some(issue) = draft.closes {
-        let named = format!("#{issue}");
-        merged.close_with(&format!("Closes {named}"), |body| {
-            closed_by(body, &rules.repository).contains(&named)
-        })?;
-    }
-    let closes = closed_by(&merged.body, &rules.repository);
-    let mut notes = notes(form, &merged, &rules, title, &closes);
+    let closes = closed_by(&body, &rules.repository);
+    notes.extend(not_closed_by_github(&rules, &closes));
     head.push(root, &here.commit)?;
     let (number, url, was_draft) = match &already {
         Some(open) => {
             let number = open.number.to_string();
-            let mut args = vec![
-                "pr",
-                "edit",
-                &number,
-                "--title",
-                title,
-                "--body",
-                &merged.body,
-            ];
+            let mut args = vec!["pr", "edit", &number, "--body", &body];
+            if let Some(title) = &title {
+                args.extend(["--title", title]);
+            }
             if rules.base != open.base_ref_name {
                 args.extend(["--base", &rules.base]);
             }
             gh.asking_about(crate::NAME, [open.number])
                 .run(root, &args)
-                .context("the branch was pushed, but the pull request's title and description were not updated")?;
-            if open.title != title {
+                .context("the branch was pushed, but the pull request itself was not updated")?;
+            if title.as_ref().is_some_and(|title| *title != open.title) {
                 notes.push(String::from("it had another title before"));
             }
             (open.number, open.url.clone(), open.is_draft)
@@ -475,9 +564,9 @@ pub fn open(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<Opened> {
                 "--base",
                 &rules.base,
                 "--title",
-                title,
+                title.as_deref().unwrap_or_default(),
                 "--body",
-                &merged.body,
+                &body,
             ];
             let said = gh
                 .run(root, &args)
@@ -501,6 +590,7 @@ pub fn open(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<Opened> {
         number,
         url,
         created: already.is_none(),
+        only_checks_renewed: title.is_none(),
         commit: here.commit,
         pushed_to: head.repository,
         branch: head.branch,

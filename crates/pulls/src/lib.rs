@@ -22,6 +22,7 @@ mod waiting;
 
 pub use crate::body::{CHECKED_ENDS, CHECKED_STARTS};
 pub use crate::brought_in::{BaseTold, MergedBy};
+pub use crate::change::moved_on::{Files, MovedOn, OfDescription};
 pub use crate::change::{
     AddedCommit, Branch, Change, ChangeCheck, ChangedFile, Check, Finding, HowChanged, Named,
     NoneOfItsOwn, OwnChecks,
