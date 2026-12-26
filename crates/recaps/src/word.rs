@@ -17,7 +17,9 @@ use wf::{Factory, Hand};
 pub use self::kept::{KEPT_FOR, WORDS};
 use self::kept::{Word, Words};
 use self::sender::Sender;
-use self::telling::{is_a_telling_call, notes_who_tells};
+use self::telling::{
+    drops_the_note_of_its_call, ends_a_noted_call, is_a_telling_call, notes_who_tells,
+};
 use crate::command::{ID, id};
 use crate::listed::{ago, request_of, store_to_read};
 use crate::make::Text;
@@ -45,7 +47,10 @@ pub fn brings_what_was_left(factory: Factory) -> Factory {
     factory.on_hook_where(
         WORD_LEFT,
         is_concerned_by,
-        Handler::WithoutStore(bring_or_note),
+        Handler::WithoutStoreAndHearsRefusals {
+            answers: bring_or_note,
+            call_was_refused: drops_the_note,
+        },
     )
 }
 
@@ -58,6 +63,7 @@ fn is_concerned_by(event: &Event, state_dir: &StateDir) -> bool {
         || state_dir.find().is_ok_and(|dir| {
             let words = Words::in_state(&dir);
             (matches!(event.moment, Moment::SessionStarts(_)) && words.has_any())
+                || ends_a_noted_call(&words, event)
                 || (can_read_now(event) && words.has_some_for(&Session::of(event)))
         })
 }
@@ -68,9 +74,7 @@ fn can_read_now(event: &Event) -> bool {
 
 fn bring_or_note(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     let words = Words::in_state(hand.state_dir());
-    if is_a_telling_call(event) {
-        notes_who_tells(&words, event, hand.now())?;
-    }
+    notes_who_tells(&words, event, hand.now())?;
     let has_time = || {
         hand.time_left_to_answer()
             .is_none_or(|left| left > AN_ANSWER_IS_GIVEN_WITHIN)
@@ -88,6 +92,10 @@ fn bring_or_note(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
         true => Answer::Nothing,
         false => Answer::ForAgent(brought.join("\n\n")),
     })
+}
+
+fn drops_the_note(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<()> {
+    drops_the_note_of_its_call(&Words::in_state(hand.state_dir()), event)
 }
 
 fn found(store: &Store, id: &str) -> anyhow::Result<Option<OpenedSession>> {
@@ -159,7 +167,7 @@ pub fn tell(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCod
     }
     let words = Words::in_state(state_dir);
     let word = Word {
-        from: Sender::of_this_command(&store, &words, state_dir, now)?,
+        from: Sender::of_this_command(&store, &words, (id, state_dir), now)?,
         to: Session {
             app: to.app.clone(),
             id: to.session.clone(),

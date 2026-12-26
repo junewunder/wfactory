@@ -18,13 +18,6 @@ use crate::listed::request_of;
 use crate::make::Text;
 
 const PROGRAMS_OF_AGENTS: [&str; 5] = ["claude", "codex", "copilot", "cursor-agent", "gemini"];
-const SET_BY_AGENTS: [&str; 5] = [
-    "CLAUDECODE",
-    "CURSOR_AGENT",
-    "GEMINI_CLI",
-    CLAUDE_SESSION_VAR,
-    CODEX_THREAD_VAR,
-];
 const TERMINAL: &str = "/dev/tty";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +66,12 @@ fn both(these: &BTreeSet<Session>, those: &BTreeSet<Session>) -> Option<Who> {
 }
 
 impl Signs {
-    fn of_this_command(store: &Store, words: &Words, now: Timestamp) -> anyhow::Result<Signs> {
+    fn of_this_command(
+        store: &Store,
+        words: &Words,
+        receiver: &str,
+        now: Timestamp,
+    ) -> anyhow::Result<Signs> {
         let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
         let above = Process::parent().map_or_else(Vec::new, |parent| {
             let mut above = vec![parent];
@@ -93,8 +91,9 @@ impl Signs {
             .into_iter()
             .filter_map(|(app, name)| Some(Session::new(app, &var(name)?)))
             .collect(),
-            telling_now: who_tells_now(words, now)?,
-            is_an_agents: is_below_an_agent || SET_BY_AGENTS.iter().any(|name| var(name).is_some()),
+            telling_now: who_tells_now(words, receiver, now)?,
+            is_an_agents: is_below_an_agent
+                || wf::set_by_an_agent_app(|name| std::env::var_os(name)).is_some(),
             has_a_terminal: File::open(TERMINAL).is_ok(),
         })
     }
@@ -106,10 +105,9 @@ impl Signs {
             .or_else(|| the_only(in_its_process))
             .or_else(|| self.unit.map(Who::Unit))
             .or_else(|| the_only(&self.named_by_the_shell))
-            .or_else(|| the_only(&self.telling_now))
-            .unwrap_or(match self.has_a_terminal && !self.is_an_agents {
+            .unwrap_or_else(|| match self.has_a_terminal && !self.is_an_agents {
                 true => Who::Terminal,
-                false => Who::NotKnown,
+                false => the_only(&self.telling_now).unwrap_or(Who::NotKnown),
             })
     }
 }
@@ -139,24 +137,26 @@ impl Sender {
     pub fn of_this_command(
         store: &Store,
         words: &Words,
-        state_dir: &Path,
+        (receiver, state_dir): (&str, &Path),
         now: Timestamp,
     ) -> anyhow::Result<Sender> {
-        Ok(match Signs::of_this_command(store, words, now)?.who() {
-            Who::Session(session) => {
-                let opened = tracker::opened_session(store.sql()?, &session.app, &session.id)?;
-                let checkout = opened.map(|opened| opened.checkout);
-                let text = Text::near(checkout.as_deref());
-                Sender::Session {
-                    request: request_of(&session, state_dir, &text),
-                    app: session.app,
-                    session: session.id,
+        Ok(
+            match Signs::of_this_command(store, words, receiver, now)?.who() {
+                Who::Session(session) => {
+                    let opened = tracker::opened_session(store.sql()?, &session.app, &session.id)?;
+                    let checkout = opened.map(|opened| opened.checkout);
+                    let text = Text::near(checkout.as_deref());
+                    Sender::Session {
+                        request: request_of(&session, state_dir, &text),
+                        app: session.app,
+                        session: session.id,
+                    }
                 }
-            }
-            Who::Unit(unit) => Sender::Unit { unit },
-            Who::NotKnown => Sender::NotKnown,
-            Who::Terminal => Sender::Terminal,
-        })
+                Who::Unit(unit) => Sender::Unit { unit },
+                Who::NotKnown => Sender::NotKnown,
+                Who::Terminal => Sender::Terminal,
+            },
+        )
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -248,6 +248,23 @@ mod tests {
         assert_eq!(of(&["b"], &["a"]), Who::Session(one("b")));
         assert_eq!(of(&[], &["a", "c"]), Who::Session(one("a")));
         assert_eq!(of(&["c"], &["a", "b"]), Who::NotKnown);
+    }
+
+    #[test]
+    fn a_call_that_seems_to_run_signs_no_command_of_a_terminal_without_a_sign_of_an_agent() {
+        let of = |is_an_agents: bool, has_a_terminal: bool| {
+            Signs {
+                telling_now: some(&["a"]),
+                is_an_agents,
+                has_a_terminal,
+                ..Signs::default()
+            }
+            .who()
+        };
+        assert_eq!(of(false, true), Who::Terminal);
+        for (is_an_agents, has_a_terminal) in [(true, true), (true, false), (false, false)] {
+            assert_eq!(of(is_an_agents, has_a_terminal), Who::Session(one("a")));
+        }
     }
 
     #[test]

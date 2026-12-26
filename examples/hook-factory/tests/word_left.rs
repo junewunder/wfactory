@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const TEXT: &str = "the zinnia parser is yours";
+const TELLS_TWO: &str = "hook-factory sessions tell two 'some text'";
 const FOLDS: &str = "fold the crane";
 const STAPLES: &str = "staple the paper";
 const A_WEEK_IN_MICROSECONDS: i64 = 7 * 24 * 3600 * 1_000_000;
@@ -65,18 +66,10 @@ impl World {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for unset in [
-            "HOOK_HANDLERS",
-            "CLAUDE_PID",
-            "CLAUDECODE",
-            "CURSOR_AGENT",
-            "GEMINI_CLI",
-            "WF_UNIT",
-            "WF_ATTEMPT",
-            "WF_EFFECT",
-        ]
-        .into_iter()
-        .chain(lane::VARS_THAT_NAME_A_CONVERSATION)
+        for unset in ["HOOK_HANDLERS", "CLAUDE_PID", "WF_ATTEMPT", "WF_EFFECT"]
+            .iter()
+            .chain(wf::SET_BY_AN_AGENT_APP)
+            .chain(&lane::VARS_THAT_NAME_A_CONVERSATION)
         {
             command.env_remove(unset);
         }
@@ -89,7 +82,25 @@ impl World {
         self.set_up(command)
     }
 
-    fn below_nobody(&self, setsid: &[&str], stdin: Stdio, args: &[&str]) -> Output {
+    fn typed_in_a_terminal(&self, set: &[(&str, &str)], args: &[&str]) -> Output {
+        let terminal = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&terminal).unwrap();
+        unlockpt(&terminal).unwrap();
+        let name = ptsname(&terminal, Vec::new()).unwrap();
+        let typed_in = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(name.to_str().unwrap())
+            .unwrap();
+        self.below_nobody((&["-c"], set), typed_in.into(), args)
+    }
+
+    fn below_nobody(
+        &self,
+        (setsid, set): (&[&str], &[(&str, &str)]),
+        stdin: Stdio,
+        args: &[&str],
+    ) -> Output {
         let mut command = command_in_world("setsid", self.dir.path());
         command
             .args(setsid)
@@ -97,16 +108,37 @@ impl World {
             .arg(env!("CARGO_BIN_EXE_hook-factory"))
             .args(args);
         let mut command = self.set_up(command);
+        command.envs(set.iter().copied());
         command.stdin(stdin).output().unwrap()
     }
 
-    fn hook(&self, (app, process): (&str, u32), session: &str, fields: &Value) -> Child {
+    fn hook(&self, of: (&str, u32), session: &str, fields: &Value) -> Child {
+        self.hook_with(&[], of, session, fields)
+    }
+
+    fn drawn(&self, set: &[(&str, &str)], event: &str, command: &str) -> String {
+        let input = json!({
+            "hook_event_name": event, "conversation_id": "drawn", "cursor_version": "2",
+            "prompt": "go on", "tool_name": "Shell", "tool_use_id": "t",
+            "tool_input": {"command": command},
+        });
+        said(self.hook_with(set, ("cursor", 1), "drawn", &input))
+    }
+
+    fn hook_with(
+        &self,
+        set: &[(&str, &str)],
+        (app, process): (&str, u32),
+        session: &str,
+        fields: &Value,
+    ) -> Child {
         let mut input = json!({"session_id": session, "cwd": self.at("repo")});
         let fields = fields.as_object().unwrap().clone();
         input.as_object_mut().unwrap().extend(fields);
         let mut child = self
             .command(&["hook", app])
             .env("CLAUDE_PID", process.to_string())
+            .envs(set.iter().copied())
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
@@ -291,20 +323,13 @@ fn a_command_run_inside_a_session_is_signed_with_it_and_never_as_a_person() {
     succeeded(of_a_lane.output().unwrap());
     has(&reads(), &["a lane's session on unit 7"]);
 
-    let drawn = |event: &str| {
-        let input = json!({
-            "hook_event_name": event, "conversation_id": "drawn", "cursor_version": "2",
-            "tool_name": "Shell", "tool_use_id": "t",
-            "tool_input": {"command": "hook-factory sessions tell two 'some text'"},
-        });
-        said(world.hook(("cursor", 1), "drawn", &input));
-    };
+    let drawn = |event: &str| world.drawn(&[], event, TELLS_TWO);
     drawn("preToolUse");
-    succeeded(world.below_nobody(&[], Stdio::null(), &arguments));
+    succeeded(world.below_nobody((&[], &[]), Stdio::null(), &arguments));
     has(&reads(), &["cursor session drawn"]);
     drawn("postToolUse");
 
-    succeeded(world.below_nobody(&[], Stdio::null(), &arguments));
+    succeeded(world.below_nobody((&[], &[]), Stdio::null(), &arguments));
     has(&reads(), &["wf cannot tell which one left it"]);
 
     world.starts_in(std::process::id(), "one");
@@ -318,20 +343,60 @@ fn a_command_run_inside_a_session_is_signed_with_it_and_never_as_a_person() {
 fn a_command_typed_in_a_terminal_is_said_to_come_from_one() {
     let world = World::new();
     world.starts("two");
-    let terminal = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
-    grantpt(&terminal).unwrap();
-    unlockpt(&terminal).unwrap();
-    let name = ptsname(&terminal, Vec::new()).unwrap();
-    let typed_in = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .open(name.to_str().unwrap())
-        .unwrap();
     let arguments = ["sessions", "tell", "two", TEXT];
-    succeeded(world.below_nobody(&["-c"], typed_in.into(), &arguments));
+    succeeded(world.typed_in_a_terminal(&[], &arguments));
     let read = world.hears("two", &call("PreToolUse", "ls"));
     has(&read, &["Word from a terminal", TEXT]);
     assert!(!read.contains("another session"), "{read}");
+}
+
+#[test]
+fn a_command_with_any_sign_of_an_agent_app_is_not_said_to_come_from_a_terminal() {
+    let world = World::new();
+    world.starts("two");
+    for name in wf::SET_BY_AN_AGENT_APP {
+        let arguments = ["sessions", "tell", "two", TEXT];
+        succeeded(world.typed_in_a_terminal(&[(name, "1")], &arguments));
+        let read = world.hears("two", &call("PreToolUse", "ls"));
+        has(&read, &["not from the person", TEXT]);
+        assert!(!read.contains("Word from a terminal"), "{name}: {read}");
+    }
+}
+
+#[test]
+fn a_call_that_never_ran_signs_nothing_a_person_or_another_agent_leaves() {
+    let world = World::new();
+    world.starts("two");
+    let arguments = ["sessions", "tell", "two", TEXT];
+    let reads = || world.hears("two", &call("PreToolUse", "ls"));
+    let by_an_unnamed_agent = || {
+        succeeded(world.typed_in_a_terminal(&[("COPILOT_CLI", "1")], &arguments));
+        reads()
+    };
+
+    world.drawn(&[], "preToolUse", TELLS_TWO);
+    succeeded(world.typed_in_a_terminal(&[], &arguments));
+    has(&reads(), &["Word from a terminal", TEXT]);
+    has(&by_an_unnamed_agent(), &["cursor session drawn"]);
+    world.drawn(&[], "beforeSubmitPrompt", "");
+    has(
+        &by_an_unnamed_agent(),
+        &["wf cannot tell which one left it"],
+    );
+
+    let guarded = [("HOOK_GUARDS", "1")];
+    let refused = world.drawn(&guarded, "preToolUse", &format!("burn draft; {TELLS_TWO}"));
+    has(&refused, &["Burnt paper"]);
+    has(
+        &by_an_unnamed_agent(),
+        &["wf cannot tell which one left it"],
+    );
+
+    world.drawn(&[], "preToolUse", "rg 'foo sessions tell bar'");
+    has(
+        &by_an_unnamed_agent(),
+        &["wf cannot tell which one left it"],
+    );
 }
 
 #[test]
@@ -431,4 +496,39 @@ fn a_session_that_holds_a_unit_reads_it_and_a_lanes_is_refused_with_what_reaches
         .unwrap();
     let refused = world.is_refused("of-a-lane");
     has(&refused, &["a lane's, on unit 5", "tracker tell 5 TEXT"]);
+}
+
+#[test]
+fn a_lanes_session_is_known_by_the_id_its_app_gave_it_while_it_runs_and_once_it_ended() {
+    let world = World::new();
+    world.starts("two");
+    rusqlite::Connection::open(world.at("state/log.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO event (at, level, target, name, invocation, fields) VALUES (1, 'INFO', 'lane', 'worker.selected', 'i', ?1)",
+            [json!({"unit": 5, "attempt": 1, "job": 1, "session": "made-up-by-wf"}).to_string()],
+        )
+        .unwrap();
+    let in_its_lane = [
+        ("WF_UNIT", "5"),
+        ("WF_ATTEMPT", "1"),
+        ("WF_EFFECT", "1"),
+        ("HOOK_HANDLERS", "greets"),
+    ];
+    let of = ("codex", 1);
+    let ls = call("PreToolUse", "ls");
+    said(world.hook_with(&in_its_lane, of, "codexs-own-id", &ls));
+    let refused = world.is_refused("codexs-own-id");
+    has(&refused, &["a lane's, on unit 5", "tracker tell 5 TEXT"]);
+
+    world
+        .state()
+        .execute_batch(
+            r#"INSERT INTO unit (id, title, state, attempt, created_at) VALUES (6, 'Fold', 'done', 1, 0);
+            INSERT INTO effect (unit, attempt, seq, kind, input, started_at) VALUES (6, 1, 1, 'session', '{}', 0);
+            UPDATE effect SET ended_at = 1, result = '{"said":"silent","session":"also-made-up","owner":{"native":"codexs-id-with-no-hook"}}' WHERE unit = 6;"#,
+        )
+        .unwrap();
+    let refused = world.is_refused("codexs-id-with-no-hook");
+    has(&refused, &["a lane's, on unit 6", "tracker tell 6 TEXT"]);
 }

@@ -70,10 +70,26 @@ impl Word {
         Ok(())
     }
 
-    fn ends(&self, path: &Path, on: Change) -> anyhow::Result<()> {
-        std::fs::remove_file(path).with_context(|| format!("cannot remove {}", path.display()))?;
-        self.moves(State::Waiting, on)
+    fn is_taken_or_logged(&self, path: &Path, on: Change) -> bool {
+        let removed =
+            std::fs::remove_file(path).with_context(|| format!("cannot remove {}", path.display()));
+        let is_taken = removed.is_ok();
+        if let Err(error) = removed.and_then(|()| self.moves(State::Waiting, on)) {
+            log_passed_over(&error);
+        }
+        is_taken
     }
+}
+
+fn log_passed_over(error: &anyhow::Error) {
+    tracing::warn!(name: "session_word.file_passed_over", error = format!("{error:#}"), "session_word.file_passed_over");
+}
+
+fn or_logged<T>(read: anyhow::Result<Option<T>>) -> Option<T> {
+    read.unwrap_or_else(|error| {
+        log_passed_over(&error);
+        None
+    })
 }
 
 fn word_in(path: &Path) -> anyhow::Result<Option<Word>> {
@@ -155,11 +171,11 @@ impl Words {
         let mut brought = Vec::new();
         let mut letters = 0;
         for path in self.files_for(session)? {
-            let Some(word) = word_in(&path)? else {
+            let Some(word) = or_logged(word_in(&path)) else {
                 continue;
             };
             if word.is_too_old(now) {
-                word.ends(&path, Change::Expire)?;
+                word.is_taken_or_logged(&path, Change::Expire);
                 continue;
             }
             let text = word.for_the_session();
@@ -168,8 +184,9 @@ impl Words {
             if is_too_much || !has_time() {
                 break;
             }
-            word.ends(&path, Change::Bring)?;
-            brought.push(text);
+            if word.is_taken_or_logged(&path, Change::Bring) {
+                brought.push(text);
+            }
         }
         Ok(brought)
     }
@@ -186,8 +203,8 @@ impl Words {
         }
         let _locked_folder = lock(&self.folder)?;
         for path in self.files(WORD)? {
-            if let Some(word) = word_in(&path)?.filter(|word| word.is_too_old(now)) {
-                word.ends(&path, Change::Expire)?;
+            if let Some(word) = or_logged(word_in(&path)).filter(|word| word.is_too_old(now)) {
+                word.is_taken_or_logged(&path, Change::Expire);
             }
         }
         Ok(())
@@ -196,7 +213,7 @@ impl Words {
     pub fn telling(&self) -> anyhow::Result<Vec<(PathBuf, Telling)>> {
         let mut telling = Vec::new();
         for path in self.files(TELLING)? {
-            telling.extend(read(&path)?.map(|told| (path, told)));
+            telling.extend(or_logged(read(&path)).map(|told| (path, told)));
         }
         Ok(telling)
     }
@@ -227,8 +244,10 @@ fn count(state_dir: &Path) -> anyhow::Result<Vec<Held>> {
             held.extend(Held::of_file(&path, sessions, None)?);
         }
     }
-    for (path, telling) in words.telling()? {
-        held.extend(Held::of_file(&path, vec![telling.session.id], None)?);
+    for path in words.files(TELLING)? {
+        if let Some(telling) = read::<Telling>(&path)? {
+            held.extend(Held::of_file(&path, vec![telling.session.id], None)?);
+        }
     }
     Ok(held)
 }
@@ -251,11 +270,13 @@ fn remove(state_dir: &Path, goes: &Goes<'_>) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use jiff::Timestamp;
     use together::Session;
     use wf::hook::App;
 
-    use super::{MOST_LETTERS_AT_ONCE, Sender, WORDS, Word, Words};
+    use super::{KEPT_FOR, MOST_LETTERS_AT_ONCE, Sender, WORD, WORDS, Word, Words, word_in};
 
     fn word(sender: &str, receiver: &str, at: i64, text: &str) -> Word {
         Word {
@@ -290,18 +311,54 @@ mod tests {
         assert!(!words.has_any());
     }
 
+    fn with_a_damaged_file_between_two_good_ones(state: &Path) -> (Words, PathBuf) {
+        let words = Words::in_state(state);
+        for (at, text) in [(1, "first"), (2, "damaged"), (3, "last")] {
+            words.leave(&word("one", "two", at, text)).unwrap();
+        }
+        let damaged = words.files(WORD).unwrap().remove(1);
+        std::fs::write(&damaged, r#""the zinnia parser""#).unwrap();
+        (words, damaged)
+    }
+
     #[test]
     fn a_damaged_file_is_named_and_what_it_holds_is_not_told() {
         let state = tempfile::tempdir().unwrap();
-        let words = Words::in_state(state.path());
-        words.leave(&word("one", "two", 1, "text")).unwrap();
-        let two = Session::new(App::ClaudeCode, "two");
-        let file = words.files_for(&two).unwrap().remove(0);
-        std::fs::write(&file, r#""the zinnia parser""#).unwrap();
-        let error = words.bring(&two, Timestamp::UNIX_EPOCH, || true);
-        let told = format!("{:?}", error.unwrap_err());
-        assert!(told.contains(&file.display().to_string()), "{told}");
+        let (_, damaged) = with_a_damaged_file_between_two_good_ones(state.path());
+        let told = format!("{:?}", word_in(&damaged).unwrap_err());
+        assert!(told.contains(&damaged.display().to_string()), "{told}");
         assert!(!told.contains("zinnia"), "{told}");
+    }
+
+    #[test]
+    fn a_damaged_file_keeps_no_word_before_or_after_it_from_being_read() {
+        let state = tempfile::tempdir().unwrap();
+        let (words, damaged) = with_a_damaged_file_between_two_good_ones(state.path());
+        let two = Session::new(App::ClaudeCode, "two");
+        let now = Timestamp::from_second(4).unwrap();
+        let brought = words.bring(&two, now, || true).unwrap();
+        assert_eq!(brought.len(), 2, "{brought:?}");
+        assert!(brought[0].ends_with("> first") && brought[1].ends_with("> last"));
+        assert_eq!(words.files(WORD).unwrap(), [damaged]);
+    }
+
+    #[test]
+    fn a_damaged_note_of_a_call_is_passed_over() {
+        let state = tempfile::tempdir().unwrap();
+        let words = Words::in_state(state.path());
+        let one = Session::new(App::Codex, "one");
+        std::fs::create_dir_all(&words.folder).unwrap();
+        std::fs::write(words.telling_path(&one, "call"), "damaged").unwrap();
+        assert!(words.telling().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_damaged_file_keeps_no_word_before_or_after_it_from_being_dropped() {
+        let state = tempfile::tempdir().unwrap();
+        let (words, damaged) = with_a_damaged_file_between_two_good_ones(state.path());
+        let after_a_week = Timestamp::from_second(4).unwrap() + KEPT_FOR;
+        words.drop_the_unread(after_a_week).unwrap();
+        assert_eq!(words.files(WORD).unwrap(), [damaged]);
     }
 
     #[test]

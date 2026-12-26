@@ -24,6 +24,15 @@ FROM event WHERE name IN ('job.launched', 'conflict.session_ended', 'conflict.mo
 const OPENED_SESSIONS: &str =
     "SELECT session, thread FROM state.opened_session WHERE thread IS NOT NULL";
 
+const RAN_A_HOOK: &str = "
+SELECT json_extract(fields, '$.unit') FROM span
+WHERE name = 'hook' AND json_extract(fields, '$.unit') IS NOT NULL
+  AND json_extract(fields, '$.session') = ";
+
+const ENDED_WITH_A_RESULT: &str = "
+SELECT unit FROM state.effect
+WHERE kind IN ('session', 'review') AND json_valid(result) AND json_extract(result, '";
+
 pub(super) type Attempt = (i64, i64);
 
 pub(super) struct JobOfASession {
@@ -48,6 +57,28 @@ pub(super) fn text(value: &Value) -> Option<String> {
 
 fn all(sessions: Option<&BTreeSet<String>>) -> Vec<String> {
     sessions.into_iter().flatten().cloned().collect()
+}
+
+pub(super) fn unit_of_the_apps_own_id(
+    opened: &Opened,
+    session: &str,
+) -> anyhow::Result<Option<i64>> {
+    let session = format!("'{}'", session.replace('\'', "''"));
+    let last = "ORDER BY id DESC LIMIT 1";
+    let mut asked = vec![format!("{RAN_A_HOOK}{session} {last}")];
+    if opened.store_has("effect")? {
+        let own_id = lane::APPS_OWN_ID_IN_A_RESULT;
+        asked.push(format!(
+            "{ENDED_WITH_A_RESULT}{own_id}') = {session} {last}"
+        ));
+    }
+    for sql in asked {
+        let found = opened.reader.query(&sql)?.rows;
+        if let Some(unit) = found.first().and_then(|row| row.first()?.as_i64()) {
+            return Ok(Some(unit));
+        }
+    }
+    Ok(None)
 }
 
 impl Whose {

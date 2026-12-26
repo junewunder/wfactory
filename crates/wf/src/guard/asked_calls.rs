@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::watched_calls::KnownAgain;
 use crate::hook::kept::KeptForSession;
-use crate::hook::{CallEnd, Event, Moment, StartedBy};
+use crate::hook::{CallEnd, Event, Moment};
 
 const DIR: &str = "guard-asked-calls";
 
@@ -31,18 +31,6 @@ impl AskedCall {
         let ended: Option<&str> = ended.map(Into::into);
         tracing::info!(name: "guard.asked_call", machine = State::NAME, asked = self.asked, session, from = %from, event = %change, to = %to, ended, "guard.asked_call");
         Ok(())
-    }
-
-    fn cannot_run_after(&self, event: &Event) -> bool {
-        match event.moment {
-            Moment::SessionStarts(StartedBy::New | StartedBy::Resumed) | Moment::SessionEnds => {
-                true
-            }
-            Moment::Stops { .. } | Moment::PromptSent { .. } => self.subagent == event.subagent,
-            Moment::SessionStarts(StartedBy::Compacted)
-            | Moment::BeforeTool(_)
-            | Moment::AfterTool { .. } => false,
-        }
     }
 }
 
@@ -101,7 +89,9 @@ fn settles_under_the_lock(event: &Event, state_dir: &Path, now: Timestamp) -> an
             ran.moves(&event.session, Change::CallEnds, Some(end))?;
         }
     }
-    for asked in waiting.extract_if(.., |asked| asked.cannot_run_after(event)) {
+    for asked in waiting.extract_if(.., |asked| {
+        event.ends_every_call_of(asked.subagent.as_deref())
+    }) {
         asked.moves(&event.session, Change::TurnEnds, None)?;
     }
     if waiting.len() == before {

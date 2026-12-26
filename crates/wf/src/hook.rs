@@ -170,6 +170,10 @@ impl StateDir {
 pub enum Handler {
     WithStore(fn(&Event, &mut Hand<'_>) -> anyhow::Result<Answer>),
     WithoutStore(fn(&Event, &Hand<'_, ()>) -> anyhow::Result<Answer>),
+    WithoutStoreAndHearsRefusals {
+        answers: fn(&Event, &Hand<'_, ()>) -> anyhow::Result<Answer>,
+        call_was_refused: fn(&Event, &Hand<'_, ()>) -> anyhow::Result<()>,
+    },
 }
 
 impl Handler {
@@ -178,7 +182,21 @@ impl Handler {
             Handler::WithStore(run) => {
                 hand.with_a_store_whose_move_is_an_error(|hand| run(event, hand))
             }
-            Handler::WithoutStore(run) => run(event, &hand),
+            Handler::WithoutStore(run)
+            | Handler::WithoutStoreAndHearsRefusals { answers: run, .. } => run(event, &hand),
+        }
+    }
+
+    pub(crate) fn hears_that_the_call_was_refused(
+        self,
+        event: &Event,
+        hand: &Hand<'_, ()>,
+    ) -> anyhow::Result<()> {
+        match self {
+            Handler::WithStore(_) | Handler::WithoutStore(_) => Ok(()),
+            Handler::WithoutStoreAndHearsRefusals {
+                call_was_refused, ..
+            } => call_was_refused(event, hand),
         }
     }
 }
@@ -477,6 +495,20 @@ impl Event {
             | Answer::ForPerson(_)
             | Answer::ForBoth { .. } => false,
         })
+    }
+
+    pub fn ends_every_call_of(&self, subagent: Option<&str>) -> bool {
+        match self.moment {
+            Moment::SessionStarts(StartedBy::New | StartedBy::Resumed) | Moment::SessionEnds => {
+                true
+            }
+            Moment::Stops { .. } | Moment::PromptSent { .. } => {
+                self.subagent.as_deref() == subagent
+            }
+            Moment::SessionStarts(StartedBy::Compacted)
+            | Moment::BeforeTool(_)
+            | Moment::AfterTool { .. } => false,
+        }
     }
 
     pub fn agent_can_be_told_now(&self) -> bool {

@@ -65,6 +65,7 @@ use crate::start::{DEFAULT_START_TEXT_BYTES, StartLine};
 pub use chosen::{Chosen, ChosenBy};
 pub use clock::SystemClock;
 pub(crate) use git_hook::REFUSES_EXIT as GIT_HOOK_REFUSES_EXIT;
+pub use git_hook::{SET_BY_AN_AGENT_APP, set_by_an_agent_app};
 pub use rehearsed::{Rehearsed, Stage};
 pub(crate) use run_answers::ANSWERS_ITSELF_ENV;
 pub(crate) use run_check::NO_VERDICT_EXIT;
