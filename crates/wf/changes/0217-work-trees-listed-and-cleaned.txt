@@ -1,0 +1,2 @@
+What changed: Every factory has a command `trees`, which lists every work tree git knows with its size, what it holds and when a session was last open in it. `trees clean` shows which hold nothing and which idle ones have builds, and with --yes removes the first and deletes the builds of the second. Factory::builds_make_again names the ignored files that may be deleted, such as target. Without it none are.
+What to do: Rename a command of the factory's own named `trees`: the factory refuses to start with it. To have builds cleared, make the call.

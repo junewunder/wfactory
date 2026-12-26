@@ -2,7 +2,7 @@ use std::process::ExitCode;
 
 use super::{
     AtCommand, CacheCommand, Command, FactoryCommand, HostsCommand, JobCommand, MachineCommand,
-    QuestionCommand, ScheduleCommand, SettingsCommand, TrackerCommand,
+    QuestionCommand, ScheduleCommand, SettingsCommand, TrackerCommand, TreesCommand,
 };
 use crate::factory::NO_VERDICT_EXIT;
 
@@ -43,6 +43,9 @@ impl FactoryCommand {
             | FactoryCommand::Attend { .. }
             | FactoryCommand::Clean(_)
             | FactoryCommand::RemoteBranches { .. }
+            | FactoryCommand::Trees {
+                command: None | Some(TreesCommand::Clean { .. }),
+            }
             | FactoryCommand::Backup { .. }
             | FactoryCommand::Wf(
                 Command::Tracker(_)
@@ -118,6 +121,7 @@ impl FactoryCommand {
             | FactoryCommand::StopMerging(_)
             | FactoryCommand::Clean(_)
             | FactoryCommand::RemoteBranches { .. }
+            | FactoryCommand::Trees { .. }
             | FactoryCommand::Backup { .. }
             | FactoryCommand::Restore(_)
             | FactoryCommand::Attend { .. }
@@ -130,7 +134,6 @@ impl FactoryCommand {
             | FactoryCommand::Saw(_)
             | FactoryCommand::SettleFinding(_)
             | FactoryCommand::AttachPicture(_)
-            | FactoryCommand::Trees(_)
             | FactoryCommand::NewTestsInACopy { .. }
             | FactoryCommand::SubmitReview(_)
             | FactoryCommand::BuildItself

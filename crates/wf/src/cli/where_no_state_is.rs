@@ -1,4 +1,4 @@
-use super::{Command, FactoryCommand, MachineCommand, ReportCommand, ScratchCommand};
+use super::{Command, FactoryCommand, MachineCommand, ReportCommand, ScratchCommand, TreesCommand};
 use crate::no_state::WhereNoStateIs;
 
 impl FactoryCommand {
@@ -9,7 +9,10 @@ impl FactoryCommand {
             | FactoryCommand::Hosts(_) => true,
             FactoryCommand::MergeHere(_)
             | FactoryCommand::StopMerging(_)
-            | FactoryCommand::Restart(_) => {
+            | FactoryCommand::Restart(_)
+            | FactoryCommand::Trees {
+                command: None | Some(TreesCommand::Clean { .. }),
+            } => {
                 return WhereNoStateIs::Fails;
             }
             FactoryCommand::Wf(command) => return command.where_no_state_is(),

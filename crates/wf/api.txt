@@ -1178,6 +1178,8 @@ field lane::error::Error::BadFixPattern::pattern: String
 field lane::error::Error::BadFixPattern::why: String
 field lane::error::Error::BadKeepsPattern::pattern: String
 field lane::error::Error::BadKeepsPattern::why: String
+field lane::error::Error::BadMadeAgainPattern::pattern: String
+field lane::error::Error::BadMadeAgainPattern::why: String
 field lane::error::Error::BadPattern::pattern: String
 field lane::error::Error::BadPattern::why: String
 field lane::error::Error::BadReadPattern::pattern: String
@@ -1287,6 +1289,8 @@ field lane::error::Error::NotAPictureToAttach::file: std::path::PathBuf
 field lane::error::Error::NotAPictureToAttach::why: String
 field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
 field lane::error::Error::NotATreeToCheck::trees: String
+field lane::error::Error::NotAWorkTreeOfThisRepository::path: std::path::PathBuf
+field lane::error::Error::NotAWorkTreeOfThisRepository::why: String
 field lane::error::Error::NotLandable::checked: String
 field lane::error::Error::NotLandable::clean: bool
 field lane::error::Error::NotLandable::head: String
@@ -1352,6 +1356,7 @@ field lane::error::Error::Unanswered::why: String
 field lane::error::Error::UnknownScope::named: String
 field lane::error::Error::UnknownScope::names: String
 field lane::error::Error::UnknownScope::unit: UnitId
+field lane::error::Error::WhoWorksWhereUnread::why: String
 field lane::error::Error::WorkOutOfReach::path: std::path::PathBuf
 field lane::error::Error::WorkUnderTheOldSpelling::checkout: std::path::PathBuf
 field lane::error::Error::WorkUnderTheOldSpelling::commands: String
@@ -2644,6 +2649,7 @@ fn EndValue::of<T: serde::Serialize + ?Sized>(&T) -> Result<EndValue, ValueRefus
 fn Ensured::id(&self) -> UnitId, in impl Ensured
 fn Factory::backs_up_every(self, jiff::SignedDuration, impl Into<std::path::PathBuf>, u32) -> Factory, in impl Factory
 fn Factory::builds_kept_unused(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::builds_make_again(self, MadeAgain) -> Factory, in impl Factory
 fn Factory::built_from(self, &str, &str) -> Factory, in impl Factory
 fn Factory::check_by_eye(self, CheckByEye) -> Factory, in impl Factory
 fn Factory::checkout_job(self, Run) -> Factory, in impl Factory
@@ -2891,6 +2897,8 @@ fn LeftToCi::because(&self) -> &str, in impl LeftToCi
 fn LeftToCi::new(&str, &str) -> Result<LeftToCi, lane::error::Error>, in impl LeftToCi
 fn LeftToCi::step(&self) -> &str, in impl LeftToCi
 fn ListedIssues::failed_at(&self, &str, &RunCheck) -> Result<Option<FailedAt>, lane::error::Error>, in impl ListedIssues<'_>
+fn MadeAgain::new(impl IntoIterator<Item = impl Into<String>>) -> Result<MadeAgain, lane::error::Error>, in impl MadeAgain
+fn MadeAgain::patterns(&self) -> &[String], in impl MadeAgain
 fn MayChange::allows(&self, &str) -> bool, in impl MayChange
 fn MayChange::new(impl IntoIterator<Item = impl Into<String>>) -> Result<MayChange, lane::error::Error>, in impl MayChange
 fn MayChange::outside<'p>(&self, &'p [String]) -> Vec<&'p str>, in impl MayChange
@@ -3700,6 +3708,7 @@ impl Clone for LatestCheck
 impl Clone for LatestOwnerCheck
 impl Clone for LatestStackGate
 impl Clone for LeftToCi
+impl Clone for MadeAgain
 impl Clone for MayChange
 impl Clone for Measured
 impl Clone for MergeMethod
@@ -4351,6 +4360,7 @@ impl Eq for LatestCheck
 impl Eq for LatestOwnerCheck
 impl Eq for LatestStackGate
 impl Eq for LeftToCi
+impl Eq for MadeAgain
 impl Eq for MayChange
 impl Eq for Measured
 impl Eq for MergeMethod
@@ -4868,6 +4878,7 @@ impl PartialEq for LatestCheck
 impl PartialEq for LatestOwnerCheck
 impl PartialEq for LatestStackGate
 impl PartialEq for LeftToCi
+impl PartialEq for MadeAgain
 impl PartialEq for MayChange
 impl PartialEq for Measured
 impl PartialEq for MergeMethod
@@ -5708,6 +5719,7 @@ impl std::fmt::Debug for LatestCheck
 impl std::fmt::Debug for LatestOwnerCheck
 impl std::fmt::Debug for LatestStackGate
 impl std::fmt::Debug for LeftToCi
+impl std::fmt::Debug for MadeAgain
 impl std::fmt::Debug for MayChange
 impl std::fmt::Debug for Measured
 impl std::fmt::Debug for MergeMethod
@@ -6393,6 +6405,7 @@ struct LatestOwnerCheck, open
 struct LatestStackGate, open
 struct LeftToCi
 struct ListedIssues<'a>, open
+struct MadeAgain
 struct MayChange
 struct Measured, open
 struct Message, open
@@ -7169,6 +7182,7 @@ variant lane::error::Error::BadDecidingPattern {}
 variant lane::error::Error::BadFailuresPattern {}
 variant lane::error::Error::BadFixPattern {}
 variant lane::error::Error::BadKeepsPattern {}
+variant lane::error::Error::BadMadeAgainPattern {}
 variant lane::error::Error::BadPattern {}
 variant lane::error::Error::BadReadPattern {}
 variant lane::error::Error::BadReadiness {}
@@ -7243,6 +7257,7 @@ variant lane::error::Error::NotADevServer {}
 variant lane::error::Error::NotALogin {}
 variant lane::error::Error::NotAPictureToAttach {}
 variant lane::error::Error::NotATreeToCheck {}
+variant lane::error::Error::NotAWorkTreeOfThisRepository {}
 variant lane::error::Error::NotHeldByHand
 variant lane::error::Error::NotLandable {}
 variant lane::error::Error::NotMayRun {}
@@ -7284,6 +7299,7 @@ variant lane::error::Error::TwoBuildsOfOneName {}
 variant lane::error::Error::Unanswered {}
 variant lane::error::Error::UnknownScope {}
 variant lane::error::Error::WaitsWithoutAJob
+variant lane::error::Error::WhoWorksWhereUnread {}
 variant lane::error::Error::WorkOutOfReach {}
 variant lane::error::Error::WorkUnderTheOldSpelling {}
 variant lane::error::Error::Worker()

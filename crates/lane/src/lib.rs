@@ -176,6 +176,7 @@ mod told;
 mod tools;
 mod tree_asked;
 mod tree_at_start;
+mod trees;
 mod tries;
 mod unapproved;
 mod undo;
@@ -533,6 +534,9 @@ pub use crate::tools::{
     past_its_limit, served_name, session_scope,
 };
 pub use crate::tree_asked::TreeAsked;
+pub use crate::trees::{
+    BUILDS_GO_AFTER, Cleaned, IgnoredPath, MadeAgain, SessionInTree, Tree, TreeFate, Trees,
+};
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};

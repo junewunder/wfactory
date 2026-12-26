@@ -291,6 +291,11 @@ impl Factory {
                     self.remote_branches(*yes, state_dir, out)
                 })
             }
+            FactoryCommand::Trees { command } => {
+                crate::run_where(no_state, &cli.global, "trees", |state_dir, clock, out| {
+                    self.trees(command.as_ref(), state_dir, clock(), out)
+                })
+            }
             FactoryCommand::Backup { dir } => {
                 crate::run(&cli.global, "backup", |state_dir, clock, out| {
                     self.back_up(&*jobs::job_runner()?, dir, state_dir, clock(), out)
@@ -377,11 +382,6 @@ impl Factory {
                 lane::ATTACH_PICTURE_COMMAND,
                 |state_dir, clock, out| self.attach_picture(args, state_dir, clock, out),
             ),
-            FactoryCommand::Trees(command) => {
-                crate::run(&cli.global, "trees", |state_dir, _, out| {
-                    self.trees(command, state_dir, out)
-                })
-            }
             FactoryCommand::RunCheck(args) => {
                 let ran = crate::run(&cli.global, "run-check", |state_dir, _, out| {
                     self.run_check(args, state_dir, out)

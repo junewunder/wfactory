@@ -153,6 +153,16 @@ pub enum Error {
         "the pattern {pattern:?} of the files that decide what the checks do does not parse: {why}"
     )]
     BadDecidingPattern { pattern: String, why: String },
+    #[error(
+        "the pattern {pattern:?} of the ignored files a build makes again does not parse: {why}"
+    )]
+    BadMadeAgainPattern { pattern: String, why: String },
+    #[error(
+        "cannot tell which work trees a process works in, so none is judged and nothing was removed: {why}"
+    )]
+    WhoWorksWhereUnread { why: String },
+    #[error("{} is no work tree of this repository any more: {why}", path.display())]
+    NotAWorkTreeOfThisRepository { path: PathBuf, why: String },
     #[error("cannot read which tests and rules the change since commit {since} loosened: {why}")]
     LoosenedNotRead { since: String, why: String },
     #[error(
