@@ -852,7 +852,7 @@ impl Landing {
             rows.push(fact(
                 "sorts by tests",
                 format!(
-                    "a stack whose gate names failed tests is sorted by running only those: {check}"
+                    "a stack whose gate names failed tests is sorted by running only those, and the part that passes goes to the gate at once: {check}"
                 ),
             ));
         }
