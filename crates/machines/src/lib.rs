@@ -153,6 +153,7 @@ machines! {
     pub mod look;
     pub mod planned_command;
     pub mod pull_request_wait;
+    pub mod pull_request_news;
     pub mod told_message;
     pub mod session_word;
     pub mod wanted_call;
