@@ -223,6 +223,7 @@ fn a_meminfo_that_never_answers_is_unknown_within_the_limit() {
 
 fn never_started_in(dir: &Path) -> JobSpec {
     JobSpec {
+        slot_use: Default::default(),
         cpu_weight: None,
         sandbox: None,
         name: name(),

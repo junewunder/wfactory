@@ -1,4 +1,5 @@
 mod crashing_tool;
+mod fixed_check;
 mod fresh_reviewer;
 mod needs_installing;
 mod opened_tool;
@@ -105,6 +106,7 @@ fn main() -> ExitCode {
     let factory = opened_tool::register(factory);
     let factory = crashing_tool::register(factory);
     let factory = fresh_reviewer::register(factory);
+    let factory = fixed_check::register(factory);
     let factory = match std::env::var(MORE_GROUND_RULES_ENV) {
         Ok(rules) => factory.ground_rules(&rules),
         Err(_) => factory,

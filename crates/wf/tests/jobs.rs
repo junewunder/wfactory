@@ -1308,6 +1308,7 @@ fn the_wf_program_supervises_a_job_on_a_machine_without_systemd() {
         .by_the_program(env!("CARGO_BIN_EXE_wf"))
         .admitting_apart_in(dir.path());
     let spec = os::JobSpec {
+        slot_use: Default::default(),
         name: os::JobName::new("wf-1").unwrap(),
         command: ["sh", "-c", "echo ran; exit 3"].map(String::from).to_vec(),
         dir: dir.path().to_owned(),
@@ -1407,4 +1408,178 @@ fn a_command_run_without_systemd_is_next_admitted_by_the_peak_its_supervisor_rea
     request.command.push(String::from("never-ran"));
     let let_in = jobs.launch(&request, "test", now()).unwrap();
     os.forget(&let_in.name, None).unwrap();
+}
+
+struct Holder {
+    process: Child,
+    machine: StandInMachine,
+    world: tempfile::TempDir,
+}
+
+impl Holder {
+    fn of_a_slot_of_one() -> Holder {
+        Holder {
+            process: Command::new("sleep").arg("60").spawn().unwrap(),
+            machine: StandInMachine::with_one_place(),
+            world: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn command(&self, factory: &Factory, args: &[&str]) -> Command {
+        self.machine.command(self.world.path(), factory, args)
+    }
+
+    fn says(&self, factory: &Factory, args: &[&str]) -> Output {
+        self.command(factory, args).output().unwrap()
+    }
+
+    fn hold(&self, factory: &Factory, slot: &str, more: &[&str]) -> Command {
+        self.hold_for(self.process.id(), factory, slot, more)
+    }
+
+    fn hold_for(&self, holder: u32, factory: &Factory, slot: &str, more: &[&str]) -> Command {
+        let mut hold = self.command(factory, &["--json", "job", "hold", slot]);
+        hold.args(["--why", "taps through the login page", "--process"])
+            .arg(holder.to_string())
+            .args(more);
+        hold
+    }
+
+    fn holds(&self, factory: &Factory, more: &[&str]) -> String {
+        let held = self
+            .hold(factory, &self.machine.slot, more)
+            .output()
+            .unwrap();
+        assert!(held.status.success(), "{held:?}");
+        json(&held)["id"].to_string()
+    }
+
+    fn is_waited_for_by(&self, factory: &Factory) {
+        until("a command to wait for the slot", || {
+            let room = json(&self.says(factory, &["--json", "job", "room"]));
+            (room["waiting"].as_array()?.len() == 1).then_some(())
+        });
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+#[test]
+fn a_held_slot_keeps_out_another_factorys_job_until_the_release_and_never_the_holders_own() {
+    let holder = Holder::of_a_slot_of_one();
+    let slot = holder.machine.slot.as_str();
+    let [first, mut second] = [Factory::new(), Factory::new()];
+    let hold = holder.holds(&first, &[]);
+    let waiting = holder
+        .command(&second, &START)
+        .args(["--wait", "1m", "--poll", "200ms", "--slot", slot])
+        .args(["--", "sleep", "60"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    holder.is_waited_for_by(&second);
+
+    let start = ["job", "start", "--slot", slot];
+    let alone = holder.says(&first, &[&start[..], &["--", "true"]].concat());
+    assert_eq!(alone.status.code(), Some(1), "{alone:?}");
+    let inside = holder.says(
+        &first,
+        &[&start[..], &["--inside", &hold, "--", "true"]].concat(),
+    );
+    assert!(inside.status.success(), "{inside:?}");
+
+    let room = String::from_utf8(holder.says(&second, &["job", "room"]).stdout).unwrap();
+    let who = format!(
+        "for process {} (sleep): taps through the login page",
+        holder.process.id()
+    );
+    assert!(
+        room.contains(&who) && room.contains("held since "),
+        "{room}"
+    );
+    let refused = holder.hold(&second, slot, &[]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(said.contains(&who), "{said}");
+
+    let released = holder.says(&first, &["job", "release", &hold]);
+    assert!(released.status.success(), "{released:?}");
+    let waited = waiting.wait_with_output().unwrap();
+    assert!(waited.status.success(), "{waited:?}");
+    second.started.push(json(&waited)["id"].to_string());
+    let late = holder.says(&first, &["job", "start", "--inside", &hold, "--", "true"]);
+    let said = String::from_utf8(late.stderr).unwrap();
+    assert!(said.contains(&format!("the hold {hold} is over")), "{said}");
+}
+
+#[test]
+fn a_hold_ends_with_its_holder_and_at_its_limit_and_the_next_one_waits_for_that() {
+    let mut holder = Holder::of_a_slot_of_one();
+    let [first, second] = [Factory::new(), Factory::new()];
+    let hold = holder.holds(&first, &[]);
+    let own = std::process::id();
+    let next = holder
+        .hold_for(
+            own,
+            &second,
+            &holder.machine.slot,
+            &["--wait", "1m", "--poll", "200ms", "--for", "1s"],
+        )
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    holder.is_waited_for_by(&second);
+    holder.process.kill().unwrap();
+    holder.process.wait().unwrap();
+    let (code, ended) = first.wait(&hold);
+    assert_eq!(code, Some(0), "{ended}");
+    assert_eq!(ended["job"]["state"], "exited", "{ended}");
+
+    let held = next.wait_with_output().unwrap();
+    assert!(held.status.success(), "{held:?}");
+    let (_, ended) = second.wait(&json(&held)["id"].to_string());
+    assert_eq!(ended["job"]["ending"]["how"], "stopped", "{ended}");
+}
+
+#[test]
+fn a_slot_without_a_limit_cannot_be_held_and_the_refusal_names_the_line_to_add() {
+    let holder = Holder::of_a_slot_of_one();
+    let factory = Factory::new();
+    let refused = holder.hold(&factory, "phone", &[]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    let file = holder.machine.config.path().join("wf/machine.toml");
+    let line = format!("`phone = 1` under [slots] in {}", file.display());
+    assert!(said.contains(&line), "{said}");
+    let listed = json(&factory.run(&["--json", "job", "list"]));
+    assert_eq!(listed, serde_json::json!([]));
+}
+
+#[test]
+fn a_release_without_an_id_ends_the_one_hold_of_the_agent_app_that_runs_the_shell() {
+    let holder = Holder::of_a_slot_of_one();
+    let factory = Factory::new();
+    let app = holder.process.id().to_string();
+    let by_the_app = |args: &[&str]| {
+        let mut command = holder.command(&factory, args);
+        command.env("CLAUDE_PID", &app).output().unwrap()
+    };
+    let nothing = by_the_app(&["job", "release"]);
+    let said = String::from_utf8(nothing.stderr).unwrap();
+    assert!(said.contains("this session holds no slot"), "{said}");
+    let slot = holder.machine.slot.as_str();
+    let held = by_the_app(&["--json", "job", "hold", slot, "--why", "a test"]);
+    assert!(held.status.success(), "{held:?}");
+    let held = json(&held);
+    assert_eq!(held["held_for"]["pid"].to_string(), app, "{held}");
+    let released = by_the_app(&["job", "release"]);
+    assert!(released.status.success(), "{released:?}");
+    let shown = json(&factory.run(&["--json", "job", "show", &held["id"].to_string()]));
+    assert_eq!(shown["job"]["state"], "stopped", "{shown}");
 }

@@ -5,7 +5,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::words::{GithubRead, LEFT_OUT};
+use crate::ToolAnswer;
+use crate::words::{GithubRead, LEFT_OUT, with_texts_apart};
 
 pub const KEPT_TEXTS_FILE: &str = "kept-github-texts.json";
 pub(crate) const NOT_KEPT_FOR_A_TRIAL: &str =
@@ -44,7 +45,7 @@ impl KeptTexts {
         std::fs::write(state_dir.join(KEPT_TEXTS_FILE), serde_json::to_vec(self)?)
     }
 
-    pub fn answer(&self, kind: GithubRead, number: u64) -> Result<String, String> {
+    pub fn answer(&self, kind: GithubRead, number: u64) -> Result<ToolAnswer, String> {
         let kept = self
             .texts
             .iter()
@@ -66,14 +67,18 @@ impl KeptTexts {
                 numbers.join(", ")
             ));
         };
-        Ok(json!({
+        let of = match pull_request {
+            true => format!("pull request {number}"),
+            false => format!("issue {number}"),
+        };
+        let shown = json!({
             LEFT_OUT: {"comments": NO_COMMENTS},
             "asOf": self.as_of,
             "number": number,
             "isPullRequest": pull_request,
             "title": title,
             "body": body,
-        })
-        .to_string())
+        });
+        Ok(with_texts_apart(shown, &of))
     }
 }

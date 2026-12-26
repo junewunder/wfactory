@@ -4,7 +4,7 @@ mod makefile;
 mod package_json;
 mod pyproject;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::files::Files;
 use crate::{NotRead, paths};
@@ -18,6 +18,24 @@ pub enum Runner {
     Python,
 }
 
+impl Runner {
+    pub fn call_of(self, name: &str) -> Vec<String> {
+        let words: &[&str] = match self {
+            Runner::Package => &["npm", "run"],
+            Runner::Make => &["make"],
+            Runner::Just => &["just"],
+            Runner::Cargo => &["cargo"],
+            Runner::Python => &[],
+        };
+        words
+            .iter()
+            .copied()
+            .chain([name])
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Declared {
     pub name: String,
@@ -27,8 +45,23 @@ pub struct Declared {
     pub needs: Vec<String>,
     pub takes_arguments: bool,
     pub calls: Vec<String>,
+    pub may_skip_runs: BTreeSet<usize>,
+    pub may_skip_calls: BTreeSet<String>,
+    pub is_made_by_a_pattern: bool,
     pub only_called: bool,
     pub is_the_default: bool,
+}
+
+impl Declared {
+    fn adds(&mut self, runs: Vec<String>, calls: Vec<String>, may_skip: bool) {
+        if may_skip {
+            let from = self.runs.len();
+            self.may_skip_runs.extend(from..from + runs.len());
+            self.may_skip_calls.extend(calls.iter().cloned());
+        }
+        self.runs.extend(runs);
+        self.calls.extend(calls);
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -182,6 +215,14 @@ fn toml_table(text: &str) -> Result<toml::Table, String> {
             .map_or(1, |before| before.matches('\n').count() + 1);
         format!("line {line}: {}", error.message())
     })
+}
+
+fn without_its_marks(line: &str, marks: &[char]) -> String {
+    let command = line.trim_start_matches(marks);
+    let given = &line[..line.len() - command.len()];
+    let may_fail = given.contains('-') && !command.is_empty();
+    let or_not = if may_fail { " || true" } else { "" };
+    format!("{command}{or_not}")
 }
 
 const LONGEST_EXPANDED: usize = 1 << 16;

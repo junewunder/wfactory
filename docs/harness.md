@@ -121,8 +121,8 @@ Leave it out where no command can judge the work, or where there are too few ses
    - an assignment spread across a tracker and its discussion → `cx.gather`, given to sessions through `Ask::read_first`;
    - a lookup of something the agent cannot get locally → `Factory::tool`;
    - several `gh` calls to learn why a pull request is not merged → `pulls::register` of `crates/pulls`;
-   - a command that judges work → a `RunCheck` in the program's gate and in `Ask::may_run`, and `Factory::owner_check` for an owner's session;
-   - a heavy command → a `Run` in `Ask::may_start`, and `Factory::owner_job` for an owner's session;
+   - a command that judges work → a `RunCheck` in the program's gate and in `Ask::may_run`, and `Factory::owner_check` for an owner's session (a formatter: `OwnerCheck::fixed_by`);
+   - a heavy command → a `Run` in `Ask::may_start`, and `Factory::owner_job` for an owner's session (one that must outlive the session: `Factory::checkout_job`);
    - a slow command whose result depends only on its inputs → `wf::Cache`, as in `examples/cache-factory`;
    - a mistake sessions repeat → a check whose message names the fix;
    - one kind of command or edit to stop before it runs → `Factory::guard_pack` with a pack of `guards::packs`, or `Factory::guard` for one of the repo's own;
@@ -160,7 +160,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    Run `up` with one lane, and read `status` and `news --wait` until the first units land unattended.
    Add lanes once the queue outruns one and finished work does not already wait to land.
 7. **Mine again.**
-   Run `report tools --since 7d`, and with `crates/mining` `friction list`, `friction sent-back` and `spent unit`.
+   Run `report tools --since 7d`, `report served-tools --since 7d`, and with `crates/mining` `friction list`, `friction sent-back` and `spent unit`.
    Look for a repeated detour around a check or job, offer what several sessions run by hand as a job, and turn each correction into a check.
    Then see whether the detour is gone.
 

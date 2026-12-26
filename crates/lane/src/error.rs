@@ -50,6 +50,8 @@ pub enum Error {
     BuildUnread(#[from] os::BuildUnread),
     #[error("job {job} runs the same check on the same files, and this session waits for that one")]
     JoinedARun { job: i64 },
+    #[error("the job {name} already runs in this checkout as job {job}, and is not started twice")]
+    RunsInTheCheckout { name: String, job: i64 },
     #[error("the state database: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("cannot write a step's record as JSON: {0}")]
@@ -108,8 +110,16 @@ pub enum Error {
         pattern: String,
         why: String,
     },
+    #[error("the pattern {pattern:?} of the files the fix {fix} takes does not parse: {why}")]
+    BadFixPattern {
+        fix: String,
+        pattern: String,
+        why: String,
+    },
     #[error("the check by eye {check:?} lacks {needs}: give it to CheckByEye::new")]
     CheckByEyeLacks { check: String, needs: &'static str },
+    #[error("the step {step:?} left to CI lacks {needs}: give it to LeftToCi::new")]
+    LeftToCiLacks { step: String, needs: &'static str },
     #[error(
         "{name:?} is not a check of this factory that a person does by eye: it has {}. Name one with Factory::check_by_eye",
         if names.is_empty() { "none" } else { names }
@@ -347,6 +357,8 @@ pub enum Error {
     LandingWorksInItsCandidate { asked: &'static str },
     #[error("this session's unit has moved on: nothing was recorded")]
     MovedOn,
+    #[error("the unit was submitted, and a job starts for it only before that")]
+    SubmittedMeanwhile,
     #[error("a review does not ask the owner: its verdict is pass or fix")]
     ReviewDoesNotAsk,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]
@@ -378,6 +390,40 @@ pub enum Error {
     NotATreeToCheck { given: PathBuf, trees: String },
     #[error("{name:?} is not a job this session may start: start_job's name is one of: {names}")]
     NotMayStart { name: String, names: String },
+    #[error(
+        "the fix {fix} was not started: it is given files, and this change touches none that it takes and the check {check} covers. If the check failed on a file outside the change, look at its output"
+    )]
+    NoFileToFix { fix: String, check: String },
+    #[error("{name:?} is not a dev server this factory names: name one of {names}")]
+    NotADevServer { name: String, names: String },
+    #[error(
+        "the dev server {name} was not started: its last run, job {job}, was told to stop and has not ended yet. Ask again in a moment"
+    )]
+    DevServerStillStops { name: String, job: i64 },
+    #[error(
+        "the dev server {server} was not started: {holder} listens on port {port}, which this checkout keeps for it ({env}). End that process and start again. Only if the port may change, start with --replace-held-port, or replace_held_port in the tool dev_server: an open browser tab still points at {port}"
+    )]
+    PortHeld {
+        server: String,
+        env: String,
+        port: u16,
+        holder: os::PortHolder,
+    },
+    #[error(
+        "the dev server {server} was not started: no port from {first} to {last} is free for {env}. {}. Remove a checkout nobody needs, or give the server a wider range in the factory",
+        held.join("; ")
+    )]
+    NoFreePort {
+        server: String,
+        env: String,
+        first: u16,
+        last: u16,
+        held: Vec<String>,
+    },
+    #[error(
+        "the dev server {server} was not started: which ports other programs hold could not be read: {why}"
+    )]
+    PortsUnread { server: String, why: String },
     #[error("job {job} was not started by this session: the jobs it started are {started}")]
     NotStartedBySession { job: i64, started: String },
     #[error(

@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use jobs::JobId;
@@ -11,14 +11,16 @@ use store::Store;
 use crate::already_passed::OnFiles;
 use crate::check::{Globs, RunCheck};
 use crate::check_by_eye::NeededByEye;
+use crate::check_fix::CheckFix;
 use crate::each_package::{
-    CalledFor, Calls, EachPackage, ForPackages, PackagesUnread, calls_of, name_with_a_place,
-    on_package, package_asked_for, readiness_on, started_as,
+    CalledFor, Calls, EachPackage, ForPackages, OnePackage, PackagesUnread, calls_of,
+    name_with_a_place, on_package, package_asked_for, readiness_on, started_as,
 };
 use crate::files_here::{files_as_they_stand, git_tree_of};
 use crate::git::Git;
+use crate::left_to_ci::OfCi;
 use crate::owner::OwnerScope;
-use crate::owner_check::{CheckTarget, EarlierRun, OwnerChecks, files_of, on_record};
+use crate::owner_check::{AskedFiles, CheckTarget, EarlierRun, OwnerChecks, files_of};
 use crate::ready_first::Readiness;
 use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
 
@@ -30,6 +32,8 @@ pub struct OwnerCheck {
     covers: Option<Globs>,
     target: Option<CheckTarget>,
     packages: Option<ForPackages>,
+    pass_holds_for: Option<OnePackage>,
+    fix: Option<CheckFix>,
     readiness: Option<Readiness>,
 }
 
@@ -40,6 +44,8 @@ impl From<RunCheck> for OwnerCheck {
             covers: None,
             target: None,
             packages: None,
+            pass_holds_for: None,
+            fix: None,
             readiness: None,
         }
     }
@@ -69,6 +75,17 @@ impl OwnerCheck {
         }
     }
 
+    pub fn fixed_by(self, fix: impl Into<CheckFix>) -> OwnerCheck {
+        OwnerCheck {
+            fix: Some(fix.into()),
+            ..self
+        }
+    }
+
+    pub fn fix(&self) -> Option<&CheckFix> {
+        self.fix.as_ref()
+    }
+
     pub fn only_when_ready(self, readiness: Readiness) -> Result<OwnerCheck, Error> {
         Ok(OwnerCheck {
             readiness: Some(readiness.that_can_be_asked(&self.run.name)?),
@@ -91,6 +108,12 @@ impl OwnerCheck {
         self.packages.is_some()
     }
 
+    pub fn pass_holds_by_its_packages_files(&self) -> bool {
+        self.packages
+            .as_ref()
+            .is_some_and(|packages| packages.pass_holds_by_its_files)
+    }
+
     pub fn name_to_ask_for(&self) -> String {
         match self.packages {
             Some(_) => name_with_a_place(&self.run),
@@ -109,10 +132,18 @@ impl OwnerCheck {
         self.packages.as_ref()
     }
 
+    pub(crate) fn pass_holds_for(&self) -> Option<&OnePackage> {
+        self.pass_holds_for.as_ref()
+    }
+
     pub(crate) fn on_one_package(&self, package: &Package) -> OwnerCheck {
         OwnerCheck {
             run: on_package(&self.run, package),
             packages: None,
+            pass_holds_for: self
+                .packages
+                .as_ref()
+                .and_then(|packages| packages.pass_holds_for(package)),
             readiness: self
                 .readiness
                 .as_ref()
@@ -136,7 +167,7 @@ impl OwnerCheck {
         self.covers.as_ref().map(Globs::patterns)
     }
 
-    fn is_called_for_by(&self, path: &str) -> bool {
+    pub(crate) fn is_called_for_by(&self, path: &str) -> bool {
         self.covers
             .as_ref()
             .is_none_or(|covers| covers.matches(path))
@@ -173,7 +204,8 @@ impl OnTheseFiles {
     fn in_words(&self) -> String {
         let named = |run: &EarlierRun| {
             format!(
-                "on these files, as job {} at {}. Its full output is in {}.",
+                "on {}, as job {} at {}. Its full output is in {}.",
+                run.holds_by.which_files(),
                 run.job,
                 run.at,
                 run.output.display()
@@ -228,11 +260,19 @@ impl NeededCheck {
             _ => "",
         };
         format!(
-            "- {}, called for by {every}{}: {}",
+            "- {}, called for by {every}{}: {}{}",
             self.check,
             called_for_in_words(&self.called_for_by),
-            self.on_these_files.in_words()
+            self.on_these_files.in_words(),
+            self.fix_after_a_failure()
         )
+    }
+
+    pub(crate) fn fix_after_a_failure(&self) -> String {
+        match (&self.on_these_files, self.asks_for.fix()) {
+            (OnTheseFiles::Failed(_), Some(fix)) => format!(" {}", fix.offered_in_words()),
+            _ => String::new(),
+        }
     }
 }
 
@@ -262,7 +302,7 @@ pub(crate) fn called_for_in_words(by: &[String]) -> String {
 pub(crate) struct ChangeHere {
     pub(crate) since: String,
     pub(crate) files: String,
-    changed: Vec<String>,
+    pub(crate) changed: Vec<String>,
 }
 
 impl ChangeHere {
@@ -284,6 +324,8 @@ pub struct NeededChecks {
     pub covered_by_no_check: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub packages_unread: Vec<PackagesUnread>,
+    #[serde(skip_serializing_if = "OfCi::says_nothing")]
+    pub ci: OfCi,
 }
 
 impl NeededChecks {
@@ -313,12 +355,14 @@ impl NeededChecks {
                 self.covered_by_no_check.join(", ")
             ));
         }
+        lines.extend(self.ci.in_words());
         lines.join("\n")
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedFiles {
+    checkout: PathBuf,
     tree: String,
     call_for: Vec<CalledFor>,
     packages_unread: Vec<PackagesUnread>,
@@ -337,8 +381,12 @@ impl StagedFiles {
         self.call_for
             .iter()
             .map(|called| {
+                let files = AskedFiles {
+                    all: OnFiles::Commit(&self.tree),
+                    of_package: called.files_of_its_package(&self.checkout, OnFiles::Commit),
+                };
                 let on_these_files =
-                    on_record(store, &called.check.run, OnFiles::Commit(&self.tree))?;
+                    OwnerChecks::new().verdict_on(store, &called.check.run, files)?;
                 Ok(called.clone().needed(on_these_files))
             })
             .collect()
@@ -362,6 +410,7 @@ impl OwnerScope {
         let Calls { checks, unread } =
             calls_of(&self.may_run, &self.checkout, (&from, &tree), &changed)?;
         Ok(StagedFiles {
+            checkout: self.checkout.clone(),
             tree,
             call_for: checks,
             packages_unread: unread,
@@ -376,7 +425,10 @@ impl OwnerScope {
         repo: &Repo,
         known: &OwnerChecks,
     ) -> Result<NeededChecks, Error> {
-        Ok(self.needed_on_files(store, os, now, repo, known)?.0)
+        let change = self.change_here(repo)?;
+        let ci = self.of_ci(repo, &change);
+        let (needed, _) = self.needed_for(store, os, now, (repo, change), known)?;
+        Ok(NeededChecks { ci, ..needed })
     }
 
     pub fn needed_checks_and_tree(
@@ -415,8 +467,19 @@ impl OwnerScope {
         known: &OwnerChecks,
     ) -> Result<(NeededChecks, String), Error> {
         let change = self.change_here(repo)?;
+        self.needed_for(store, os, now, (repo, change), known)
+    }
+
+    fn needed_for(
+        &self,
+        store: &mut Store,
+        os: &dyn Os,
+        now: Timestamp,
+        (repo, change): (&Repo, ChangeHere),
+        known: &OwnerChecks,
+    ) -> Result<(NeededChecks, String), Error> {
         let by_eye = self.needed_by_eye(store, repo, &change)?;
-        let ends = (change.since.as_str(), git_tree_of(&change.files));
+        let ends = (change.since.as_str(), change.files.as_str());
         let calls = calls_of(&self.may_run, &self.checkout, ends, &change.changed)?;
         let covered: BTreeSet<&str> = calls
             .checks
@@ -440,7 +503,11 @@ impl OwnerScope {
                     job,
                     started_on: files_of(store, job, &change.files)?,
                 },
-                None => known.verdict_on(store, &called.check.run, &change.files)?,
+                None => {
+                    let of_package = called.files_of_its_package(&self.checkout, OnFiles::Here);
+                    let files = AskedFiles::here(&change.files, of_package);
+                    known.verdict_on(store, &called.check.run, files)?
+                }
             };
             checks.push(called.needed(on_these_files));
         }
@@ -451,6 +518,7 @@ impl OwnerScope {
             by_eye,
             covered_by_no_check,
             packages_unread: calls.unread,
+            ci: OfCi::default(),
         };
         Ok((needed, change.files))
     }

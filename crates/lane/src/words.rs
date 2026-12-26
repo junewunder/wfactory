@@ -4,7 +4,7 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Error, Gh};
+use crate::{Error, Gh, ToolAnswer};
 
 pub const NOT_THE_FACTORYS_WORDS: &str = "another account wrote its text or edited it last, and a label does not make that safe to read: copy it into an issue of your own and label that one";
 pub const LEFT_OUT: &str = "leftOut";
@@ -269,7 +269,12 @@ const SAFE_IN_ANYONES: [&str; 3] = ["number", "state", "url"];
 const DISCUSSION: [&str; 2] = ["comments", "reviews"];
 const ASSIGNEES: &str = "assignees";
 
-pub fn github_read(gh: &Gh, dir: &Path, kind: GithubRead, number: u64) -> Result<String, Error> {
+pub fn github_read(
+    gh: &Gh,
+    dir: &Path,
+    kind: GithubRead,
+    number: u64,
+) -> Result<ToolAnswer, Error> {
     let number = number.to_string();
     let (noun, fields) = match kind {
         GithubRead::Issue => (
@@ -280,13 +285,20 @@ pub fn github_read(gh: &Gh, dir: &Path, kind: GithubRead, number: u64) -> Result
             "pr",
             "id,number,title,body,state,url,headRefOid,reviews,comments,statusCheckRollup",
         ),
-        GithubRead::Job => return gh.job_log(dir, &number),
+        GithubRead::Job => {
+            let log = gh.job_log(dir, &number)?;
+            return Ok(ToolAnswer::new().outside(format!("the failed log of job {number}"), log));
+        }
+    };
+    let of = match kind {
+        GithubRead::Pr => format!("pull request {number}"),
+        _ => format!("issue {number}"),
     };
     let answer = gh.run(dir, &[noun, "view", &number, "--json", fields])?;
-    if gh.words_from == WordsFrom::Everyone {
-        return Ok(answer);
-    }
     let shown: Value = serde_json::from_str(&answer)?;
+    if gh.words_from == WordsFrom::Everyone {
+        return Ok(with_texts_apart(shown, &of));
+    }
     let id = |item: &Value| item["id"].as_str().unwrap_or_default().to_owned();
     let said = |list: &str| shown[list].as_array().cloned().unwrap_or_default();
     let ids: Vec<String> = DISCUSSION
@@ -333,7 +345,43 @@ pub fn github_read(gh: &Gh, dir: &Path, kind: GithubRead, number: u64) -> Result
         answer.insert(LEFT_OUT.to_owned(), Value::Object(left_out));
     }
     answer.extend(kept);
-    Ok(Value::Object(answer).to_string())
+    Ok(with_texts_apart(Value::Object(answer), &of))
+}
+
+pub(crate) fn with_texts_apart(mut shown: Value, of: &str) -> ToolAnswer {
+    let mut texts: Vec<(String, String)> = Vec::new();
+    for field in ["title", "body"] {
+        take_apart(
+            &mut shown,
+            field,
+            format!("the {field} of {of}"),
+            &mut texts,
+        );
+    }
+    for (list, one) in DISCUSSION.into_iter().zip(["comment", "review"]) {
+        let said = shown.get_mut(list).and_then(Value::as_array_mut);
+        for (n, item) in said.into_iter().flatten().enumerate() {
+            let by = match item["author"]["login"].as_str() {
+                Some(login) => format!(", by {login}"),
+                None => String::new(),
+            };
+            let source = format!("{one} {} on {of}{by}", n + 1);
+            take_apart(item, "body", source, &mut texts);
+        }
+    }
+    texts.into_iter().fold(
+        ToolAnswer::from(shown.to_string()),
+        |answer, (source, text)| answer.outside(source, text),
+    )
+}
+
+fn take_apart(item: &mut Value, field: &str, source: String, texts: &mut Vec<(String, String)>) {
+    if let Some(Value::String(text)) = item.get_mut(field)
+        && !text.is_empty()
+    {
+        let text = std::mem::replace(text, format!("given below as {source}"));
+        texts.push((source, text));
+    }
 }
 
 #[cfg(test)]

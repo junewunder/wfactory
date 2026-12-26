@@ -10,7 +10,8 @@ use crate::trial::ISSUE;
 const ASSIGNMENT_FILES: [&str; 2] = [ASSIGNMENT, ISSUE];
 
 pub fn register(factory: Factory) -> Factory {
-    mining::register_with_assignment_in(factory, &ASSIGNMENT_FILES)
+    let factory = mining::register_with_assignment_in(factory, &ASSIGNMENT_FILES);
+    improve::register_with_assignment_in(factory, &ASSIGNMENT_FILES)
 }
 
 pub fn open(state_dir: &Path) -> Result<StateLog> {

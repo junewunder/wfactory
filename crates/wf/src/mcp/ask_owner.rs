@@ -13,6 +13,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     says: "Ask the owner a question this work cannot go on without.",
     lanes_sessions: true,
     owners_sessions: |_| false,
+    waits: false,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => (scope.submitter == Submitter::Session)

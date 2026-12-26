@@ -24,6 +24,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     says: "Take one of the factory's units for this session, by its id or its key: the factory claims it for this session, runs its program here, and answers with what the program asks of you.",
     lanes_sessions: false,
     owners_sessions: |owners| owners.takes_units,
+    waits: true,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| server.taking().map(|_| take_tool()),
     call: |server, arguments| server.take(arguments),

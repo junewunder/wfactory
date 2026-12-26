@@ -58,6 +58,7 @@ pub mod report;
 mod restore;
 mod review_findings;
 mod room;
+mod room_waits;
 mod run_copy;
 mod run_image;
 mod said_once;
@@ -101,8 +102,8 @@ pub use crate::hand::Hand;
 pub use crate::install::Install;
 pub use crate::logging::{log_path, wait_until_logged};
 pub use crate::mcp::{
-    Checkout, ExplainsFailures, FailedHere, FailedRun, JobTarget, SessionTool, ToolFn, ToolScope,
-    harness_tools,
+    Checkout, ExplainsFailures, FailedHere, FailedRun, InParts, JobTarget, SessionTool, ToolFn,
+    ToolScope, harness_tools,
 };
 pub use crate::on_a_copy::{CheckOnACopy, EndedOnACopy, OnACopy, SessionOnACopy};
 pub use crate::own_build::KeepsCurrent;
@@ -121,22 +122,22 @@ pub use clap;
 pub use jiff::{SignedDuration, Timestamp};
 pub use jobs::JobId;
 pub use lane::{
-    AnotherApproach, Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS, COULD_NOT_RUN,
-    CachedInput, CallRefused, Candidate, Check, CheckByEye, CheckTarget, Checked, ClaudeCode,
-    Codex, Cx, DecidingFiles, EachPackage, Effort, FailedAt, FailureNames, Findings, FixGate,
-    FixRound, GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue,
-    IssueHold, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander,
-    LanderOf, LaneKind, LatestCall, ListedIssues, MOVED_BASE_ROUNDS, MayChange, Measured,
-    MergeMethod, MergedFiles, Merges, MustRunTests, NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS,
-    OpenPullRequest, Outcome, OwnerCheck, Pause, PermissionMode, Placed, Plan, Prepare,
-    PrepareTree, PreviousAttempt, PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran,
-    Readiness, Rebase, RedAtBase, Refusal, RefusedTry, Remedy, ResolveFn, Resolver, ReviewAsk,
-    Reviewed, Run, RunCheck, SHARED_SCOPE, Said, SaidOrDid, Scope, ScopeOf, Scopes, Script,
-    SessionEntry, SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop,
-    Submitter, Take, TakeFailed, Took, ToolCall, ToolError, Transcript, Trusted, Try, Verdict,
-    Wait, WhatToLookAt, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
-    as_one_list, fence_around, github_repository, issue_in_output, issue_key, parse_issue,
-    sent_prompt_path, shell_join,
+    AnotherApproach, AnswerPart, Ask, BaseMoved, Build, Built, BuiltEntry, CONFLICT_ROUNDS,
+    COULD_NOT_RUN, CachedInput, CallRefused, Candidate, Check, CheckByEye, CheckFix, CheckTarget,
+    Checked, ClaudeCode, Codex, Cx, DecidingFiles, DevServer, EachPackage, Effort, FailedAt,
+    FailureNames, Findings, FixGate, FixRound, GITHUB_KEY_PREFIX, GateOrWhyNone, Gathered, Gh,
+    HandedOff, HoldsFn, HowItRan, Issue, IssueHold, IssueQueue, IssueRef, Issues, Judged, KEPT_DIR,
+    Keeps, Keyed, Landed, Lander, LanderOf, LaneKind, LatestCall, LeftToCi, ListedIssues,
+    MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod, MergedFiles, Merges, MustRunTests,
+    NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome, OwnerCheck, Pause,
+    PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program,
+    PullRequest, QUEUE_KIND, Ran, Readiness, Rebase, RedAtBase, Refusal, RefusedTry, Remedy,
+    ResolveFn, Resolver, ReviewAsk, Reviewed, Run, RunCheck, SHARED_SCOPE, Said, SaidOrDid, Scope,
+    ScopeOf, Scopes, Script, SessionEntry, SessionEnv, SessionRef, SessionStart, SincePass,
+    Standing, Stands, Started, Stop, Submitter, Take, TakeFailed, Took, ToolAnswer, ToolCall,
+    ToolError, Transcript, Trusted, Try, Verdict, Wait, WhatToLookAt, WhenRedAtBase, Woke,
+    WordsFrom, Worker, WorkerChoice, Workspace, as_one_list, fence_around, github_repository,
+    issue_in_output, issue_key, parse_issue, sent_prompt_path, shell_join,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
@@ -264,6 +265,10 @@ fn run_command(
     }
     if let Command::SuperviseJob { folder, detached } = command {
         os::supervise_job(folder, *detached)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::HoldForProcess { process, since_ms } = command {
+        job::hold_while_it_runs(*process, Timestamp::from_millisecond(*since_ms)?);
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::Report(ReportCommand::Instructions(asked)) = command {

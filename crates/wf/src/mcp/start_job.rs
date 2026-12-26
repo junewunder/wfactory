@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use jiff::SignedDuration;
 use lane::{
@@ -9,14 +10,19 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::harness_tool::{HarnessTool, Place};
-use super::{FailedRun, JobTarget, Served, Server, TargetOf, target_args};
+use super::{FailedRun, JobTarget, Served, Server, StartedHere, TargetOf, target_args};
+use crate::room_waits::{Asked, RoomWaits, RunnerParts, StartsIn, ToStart};
+use crate::takeover::WaitedBefore;
 use crate::tool_answer::Answer;
+
+const ANSWERS_THAT_IT_WAITS_AFTER: SignedDuration = SignedDuration::from_secs(3);
 
 pub(super) const START_JOB: HarnessTool = HarnessTool {
     name: START_JOB_TOOL,
     says: "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for.",
     lanes_sessions: true,
     owners_sessions: |owners| owners.takes_units || owners.has_jobs,
+    waits: true,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => {
@@ -25,7 +31,7 @@ pub(super) const START_JOB: HarnessTool = HarnessTool {
         Served::Owner(owner) if owner.taking.is_some() => {
             Some(taking_start_job_tool(&owner.scope, server.job_targets))
         }
-        Served::Owner(owner) => (!owner.scope.may_start.is_empty())
+        Served::Owner(owner) => (!owner.scope.names_to_start().is_empty())
             .then(|| owners_start_job_tool(&owner.scope, server.job_targets)),
     },
     call: |server, arguments| server.start_job(arguments),
@@ -36,12 +42,13 @@ pub(super) const JOB: HarnessTool = HarnessTool {
     says: "See how a job this session started is going.",
     lanes_sessions: true,
     owners_sessions: |owners| owners.takes_units || owners.has_jobs,
+    waits: true,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => offers_jobs(scope).then(lanes_job_tool),
-        Served::Owner(owner) => {
-            (owner.taking.is_some() || !owner.scope.may_start.is_empty()).then(owners_job_tool)
-        }
+        Served::Owner(owner) => (owner.taking.is_some()
+            || !owner.scope.names_to_start().is_empty())
+        .then(owners_job_tool),
     },
     call: |server, arguments| server.job(arguments),
 };
@@ -52,12 +59,19 @@ struct StartJobArgs {
     name: String,
     #[serde(default)]
     target: Option<String>,
+    #[serde(default)]
+    inside: Option<i64>,
+    #[serde(default)]
+    directory: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JobArgs {
-    id: i64,
+    #[serde(default)]
+    id: Option<i64>,
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     wait_seconds: Option<u64>,
 }
@@ -67,7 +81,7 @@ impl Server<'_> {
         let held = self.held_scope();
         let mut names = match &self.session {
             Served::Lane(scope) => scope.job_names().join(", "),
-            Served::Owner(owner) => owner.scope.job_names().join(", "),
+            Served::Owner(owner) => owner.scope.names_to_start().join(", "),
         };
         if let Some(held) = &held {
             names = [held.job_names().join(", "), names]
@@ -83,6 +97,18 @@ impl Server<'_> {
         };
         let holding = held.clone();
         let held = held.filter(|held| held.job_names().contains(&args.name.as_str()));
+        if held.is_none()
+            && let Served::Owner(owner) = &self.session
+            && owner.scope.has_the_fix(&args.name)
+        {
+            return self.start_fix(&args, holding.as_ref());
+        }
+        if args.directory.is_some() {
+            return Answer::refused(format!(
+                "start_job's directory is for the fix of a check, and {} is none: leave directory out",
+                args.name
+            ));
+        }
         let dir = match (&held, &self.session) {
             (Some(scope), _) => &scope.workspace,
             (None, Served::Lane(scope)) => &scope.workspace,
@@ -98,37 +124,264 @@ impl Server<'_> {
             Ok(more) => more,
             Err(why) => return Answer::refused(why),
         };
-        let (name, wait) = (&args.name, DEFAULT_CHECK_WAIT);
-        if let Some(held) = held {
-            return match held.start_job_with(&mut self.runner(), name, &more, wait) {
-                Ok(started) => Answer::ok(
-                    started.in_taken_unit_words(&self.background_wait(&started, holding.as_ref())),
-                ),
-                Err(error) => Answer::refused(error.to_string()),
+        if let Served::Owner(owner) = &self.session
+            && let Some(waits) = self.room_waits.clone()
+        {
+            let starts_in = match held {
+                Some(held) => StartsIn::TheTakenUnit(Box::new(held)),
+                None => StartsIn::TheCheckout(Box::new(owner.scope.clone())),
             };
+            let Some(run) = starts_in.run(&args.name, &more) else {
+                return Answer::refused(shape);
+            };
+            let asks = ToStart {
+                starts_in,
+                job: args.name,
+                target: args.target,
+                inside: args.inside.map(jobs::JobId),
+                more,
+                run,
+                since: self.clock.now(),
+                looked: self.unanswered.clone(),
+            };
+            return self.start_once_there_is_room(&waits, asks, holding.as_ref());
         }
-        let answer = match &self.session {
+        self.lending_what_it_follows(|server, followed| {
+            let started = (args.name.as_str(), more.as_slice());
+            server.begin_job(
+                started,
+                args.inside.map(jobs::JobId),
+                held,
+                holding.as_ref(),
+                &mut followed.unanswered,
+            )
+        })
+        .map_or_else(|error| Answer::refused(error.to_string()), Answer::ok)
+    }
+
+    fn begin_job(
+        &mut self,
+        (name, more): (&str, &[String]),
+        inside_hold: Option<jobs::JobId>,
+        held: Option<SessionScope>,
+        holding: Option<&SessionScope>,
+        unanswered: &mut Unanswered,
+    ) -> Result<String, lane::Error> {
+        let wait = DEFAULT_CHECK_WAIT;
+        if let Some(held) = held {
+            let started = held.start_job_with(
+                &mut self.runner_inside(inside_hold),
+                name,
+                more,
+                wait,
+                unanswered,
+            )?;
+            return Ok(started.in_taken_unit_words(&self.background_wait(&started, holding)));
+        }
+        match &self.session {
             Served::Lane(scope) => {
                 let scope = scope.clone();
-                scope
-                    .start_job_with(&mut self.runner(), name, &more, wait)
-                    .map(|started| started.in_words())
+                let started = scope.start_job_with(
+                    &mut self.runner_inside(inside_hold),
+                    name,
+                    more,
+                    wait,
+                    unanswered,
+                )?;
+                Ok(started.in_words())
             }
             Served::Owner(owner) => {
                 let scope = owner.scope.clone();
-                let started = scope.start_job_with(&mut self.runner(), name, &more, wait);
-                if let Ok(lane::JobStart::Started { name, job, .. }) = &started {
+                let started = scope.start_job_with(
+                    &mut self.runner_inside(inside_hold),
+                    name,
+                    more,
+                    wait,
+                    unanswered,
+                )?;
+                if let lane::JobStart::Started { name, job, .. } = &started {
                     self.remember_started(name, *job);
                 }
-                started.map(|started| {
-                    started.in_owner_words(&self.background_wait(&started, holding.as_ref()))
-                })
+                Ok(started.in_owner_words(&self.background_wait(&started, holding)))
+            }
+        }
+    }
+
+    fn runner_inside(&mut self, inside_hold: Option<jobs::JobId>) -> lane::CheckRunner<'_> {
+        lane::CheckRunner {
+            inside_hold,
+            ..self.runner()
+        }
+    }
+
+    fn start_once_there_is_room(
+        &mut self,
+        waits: &RoomWaits,
+        asks: ToStart,
+        holding: Option<&SessionScope>,
+    ) -> Answer {
+        let named = asks.named();
+        let is_answered = |asked: &Asked| asked.answer.is_some();
+        let waits_already = waits.of(&named).filter(|asked| !is_answered(asked));
+        let asked = match waits_already {
+            Some(asked) if asked.inside == asks.inside => Some(asked),
+            _ => {
+                if !waits.goes_on_inside(&named, asks.inside)
+                    && let Err(why) = waits.begin(asks, self.runner_parts())
+                {
+                    return Answer::refused(why);
+                }
+                waits.wait_until(&named, ANSWERS_THAT_IT_WAITS_AFTER, is_answered);
+                waits.wait_until(&named, DEFAULT_CHECK_WAIT, Asked::has_been_heard_of)
             }
         };
-        match answer {
-            Ok(text) => Answer::ok(text),
-            Err(error) => Answer::refused(error.to_string()),
+        self.remember_what_started_after_a_wait();
+        let Some(asked) = asked else {
+            return Answer::refused(format!("the job {} was not asked for", named.run));
+        };
+        self.unanswered.keep_later_looks_of(&asked.looked);
+        match asked.stands() {
+            Ok(started) => {
+                let background_wait = self.background_wait(&started, holding);
+                Answer::ok(match named.of_step {
+                    Some(_) => started.in_taken_unit_words(&background_wait),
+                    None => started.in_owner_words(&background_wait),
+                })
+            }
+            Err(why) => Answer::refused(why),
         }
+    }
+
+    fn runner_parts(&self) -> RunnerParts {
+        RunnerParts {
+            state_dir: self.state_dir.clone(),
+            passed_env: self.passed_env.clone(),
+            memory_reserve: self.memory_reserve,
+            machine_file: self.machine_file.clone(),
+            stop_timeout: self.stop_timeout,
+            poll: self.poll,
+            room_poll: self.room_poll,
+            prepare: self.prepare,
+            max_attempts: self.max_attempts,
+        }
+    }
+
+    pub(super) fn remember_what_started_after_a_wait(&mut self) {
+        let started = self
+            .room_waits
+            .as_ref()
+            .map(RoomWaits::started_unremembered)
+            .unwrap_or_default();
+        if let Served::Owner(owner) = &mut self.session {
+            for (run, job, unit) in started {
+                if !owner.started.iter().any(|started| started.job == job) {
+                    owner.started.push(StartedHere { run, job, unit });
+                }
+            }
+        }
+    }
+
+    pub(super) fn has_a_job_that_waits_for_room(&self) -> bool {
+        self.room_waits
+            .as_ref()
+            .is_some_and(|waits| !waits.waiting().is_empty())
+    }
+
+    pub(crate) fn goes_on_waiting_for_room(&mut self, before: &WaitedBefore) {
+        if let Err(why) = self.waits_anew(before) {
+            tracing::warn!(
+                name: "mcp.room_wait_not_taken_over",
+                why,
+                "mcp.room_wait_not_taken_over"
+            );
+        }
+    }
+
+    fn waits_anew(&mut self, before: &WaitedBefore) -> Result<(), String> {
+        let held = self.held_scope();
+        let (Served::Owner(owner), Some(waits)) = (&self.session, &self.room_waits) else {
+            return Err(String::from("a lane's session keeps no wait"));
+        };
+        let starts_in = match (before.of_step, held) {
+            (None, _) => StartsIn::TheCheckout(Box::new(owner.scope.clone())),
+            (Some(step), Some(held)) if held.effect == step => {
+                StartsIn::TheTakenUnit(Box::new(held))
+            }
+            (Some(_), _) => {
+                return Err(String::from(
+                    "the session no longer holds the unit it was for",
+                ));
+            }
+        };
+        let dir = match &starts_in {
+            StartsIn::TheTakenUnit(scope) => &scope.workspace,
+            StartsIn::TheCheckout(scope) => &scope.checkout,
+        };
+        let asked = TargetOf {
+            tool: START_JOB_TOOL,
+            what: "job",
+            name: &before.job,
+            target: before.target.as_deref(),
+        };
+        let more = target_args(self.job_targets, &asked, dir)
+            .map_err(|_| "this build does not take the target it was asked for on")?;
+        let run = starts_in
+            .run(&before.job, &more)
+            .ok_or("this build offers no job of that name")?;
+        let asks = ToStart {
+            starts_in,
+            job: before.job.clone(),
+            target: before.target.clone(),
+            inside: before.inside.map(jobs::JobId),
+            more,
+            run,
+            since: before.since,
+            looked: self.unanswered.clone(),
+        };
+        waits.begin(asks, self.runner_parts())
+    }
+
+    fn start_fix(&mut self, args: &StartJobArgs, holding: Option<&SessionScope>) -> Answer {
+        let name = &args.name;
+        if let Some(holding) = holding {
+            return Answer::refused(format!(
+                "the fix {name} works on this session's own checkout, and the session is working unit {} in a work tree of its own: start it once that unit is submitted",
+                holding.unit.id
+            ));
+        }
+        if args.target.is_some() {
+            return Answer::refused(format!(
+                "the fix {name} takes no target: which files it is given is read from the change, so leave target out"
+            ));
+        }
+        let Served::Owner(owner) = &self.session else {
+            return Answer::refused(format!("the fix {name} is for a session with no unit"));
+        };
+        let (mut scope, repo) = (owner.scope.clone(), owner.repo.clone());
+        if let Some(directory) = &args.directory {
+            scope = match scope.in_the_tree(&self.state_dir, Some(directory)) {
+                Ok((scope, _)) => scope,
+                Err(error) => return Answer::refused(error.to_string()),
+            };
+        }
+        let started = self.lending_what_it_follows(|server, followed| {
+            let runner = &mut server.runner_inside(args.inside.map(jobs::JobId));
+            let unanswered = &mut followed.unanswered;
+            scope.start_fix(runner, &repo, name, DEFAULT_CHECK_WAIT, unanswered)
+        });
+        let started = match started {
+            Ok(started) => started,
+            Err(error) => return Answer::refused(error.to_string()),
+        };
+        let mut said = started.in_owner_words(&self.background_wait(&started, None));
+        if let Some(job) = started.job() {
+            self.remember_started(name, job);
+            said.push_str(&format!(
+                " It works in {}. Once it has ended, `job` with id {job} lists the files that changed.",
+                scope.checkout.display()
+            ));
+        }
+        Answer::ok(said)
     }
 
     pub(crate) fn command_for_the_background(&self) -> [String; 4] {
@@ -173,8 +426,12 @@ impl Server<'_> {
     }
 
     fn job(&mut self, arguments: Value) -> Answer {
+        let takes = match &self.room_waits {
+            Some(_) => "either id, the id start_job answered, or name, the job's name,",
+            None => "id, the id start_job answered,",
+        };
         let shape = format!(
-            "job takes id, the id start_job answered, and wait_seconds, from 0 to {}",
+            "job takes {takes} and wait_seconds, from 0 to {}",
             MAX_CHECK_WAIT.as_secs()
         );
         let args: JobArgs = match serde_json::from_value(arguments) {
@@ -185,12 +442,118 @@ impl Server<'_> {
             Ok(wait) => wait,
             Err(text) => return Answer::refused(text),
         };
-        let id = jobs::JobId(args.id);
         let held = self.held_scope();
+        let waits = self.room_waits.clone();
+        let (id, wait) = match (args.id, args.name, waits) {
+            (Some(id), None, _) => (jobs::JobId(id), wait),
+            (None, Some(name), Some(waits)) => {
+                match self.started_by_name(&waits, &name, held.as_ref(), wait) {
+                    Ok(started) => started,
+                    Err(answer) => return answer,
+                }
+            }
+            _ => return Answer::refused(shape),
+        };
         self.lending_what_it_follows(|server, followed| {
             server.job_stands(held, id, wait, &mut followed.unanswered)
         })
         .unwrap_or_else(|error| Answer::refused(error.to_string()))
+    }
+
+    fn started_by_name(
+        &mut self,
+        waits: &RoomWaits,
+        name: &str,
+        held: Option<&SessionScope>,
+        wait: SignedDuration,
+    ) -> Result<(jobs::JobId, SignedDuration), Answer> {
+        let mut called = Vec::new();
+        if let Some(held) = held {
+            called = waits.called(name, Some(held.effect));
+            if called.is_empty()
+                && let Some(job) = self.started_in_the_held_step_as(held, name)?
+            {
+                return Ok((job, wait));
+            }
+        }
+        if called.is_empty() {
+            called = waits.called(name, None);
+            if called.iter().all(|asked| asked.has_started().is_some())
+                && let Some(job) = self.of_the_checkout_as(name)?
+            {
+                return Ok((job, wait));
+            }
+        }
+        let asked = match called.as_slice() {
+            [] => {
+                return self
+                    .started_before_as(name)
+                    .map(|job| (job, wait))
+                    .ok_or_else(|| {
+                        Answer::refused(format!(
+                            "this session asked for no job named {name:?}, and none of that name that belongs to this checkout has run here. Call job with the id start_job answered, or start the job with start_job"
+                        ))
+                    });
+            }
+            [asked] => asked,
+            several => {
+                let runs = several.iter().map(|asked| asked.named.run.as_str());
+                return Err(asked_for_on_several_targets(name, runs));
+            }
+        };
+        let began = self.clock.awake();
+        let asked = waits
+            .wait_until(&asked.named, wait, |asked| asked.answer.is_some())
+            .unwrap_or_else(|| asked.clone());
+        self.remember_what_started_after_a_wait();
+        if let Some(job) = asked.has_started() {
+            let waited = self.clock.awake().saturating_sub(began);
+            let left = wait.saturating_sub(waited).max(SignedDuration::ZERO);
+            return Ok((job, left));
+        }
+        Err(Answer::ok(match asked.stands() {
+            Ok(stands) => stands.in_words(),
+            Err(why) => lane::JobStart::NotStarted {
+                name: asked.named.run.clone(),
+                why,
+            }
+            .in_words(),
+        }))
+    }
+
+    fn of_the_checkout_as(&self, name: &str) -> Result<Option<jobs::JobId>, Answer> {
+        let Served::Owner(owner) = &self.session else {
+            return Ok(None);
+        };
+        let ran = owner
+            .scope
+            .latest_of_the_checkout_as(&self.store, name)
+            .map_err(|error| Answer::refused(error.to_string()))?;
+        the_one_run_as(name, ran)
+    }
+
+    fn started_in_the_held_step_as(
+        &self,
+        held: &SessionScope,
+        name: &str,
+    ) -> Result<Option<jobs::JobId>, Answer> {
+        let started = held
+            .latest_started_as(&self.store, name)
+            .map_err(|error| Answer::refused(error.to_string()))?;
+        the_one_run_as(name, started)
+    }
+
+    fn started_before_as(&self, name: &str) -> Option<jobs::JobId> {
+        let Served::Owner(owner) = &self.session else {
+            return None;
+        };
+        let on_a_target = format!("{name} ");
+        owner
+            .started
+            .iter()
+            .rev()
+            .find(|started| started.run == name || started.run.starts_with(&on_a_target))
+            .map(|started| started.job)
     }
 
     fn job_stands(
@@ -225,10 +588,41 @@ impl Server<'_> {
                 let now = scope.job(&mut self.runner(), id, wait, unanswered)?;
                 self.session_heard(id, &now);
                 let failed = FailedRun::of_job(&now);
-                Ok(Answer::ok(now.in_owner_words()).with_failed(scope.checkout, failed))
+                let at = self.clock.now();
+                let changed = scope.changed_by_fix(&mut self.store, self.os, id, at)?;
+                let said = match changed {
+                    Some(changed) => {
+                        format!(
+                            "{}\n\n{}",
+                            now.in_owner_words().trim_end(),
+                            changed.in_words()
+                        )
+                    }
+                    None => now.in_owner_words(),
+                };
+                Ok(Answer::ok(said).with_failed(scope.checkout, failed))
             }
         }
     }
+}
+
+fn the_one_run_as(
+    name: &str,
+    runs: BTreeMap<String, jobs::JobId>,
+) -> Result<Option<jobs::JobId>, Answer> {
+    if runs.len() > 1 {
+        let runs = runs.keys().map(String::as_str);
+        return Err(asked_for_on_several_targets(name, runs));
+    }
+    Ok(runs.into_values().next())
+}
+
+fn asked_for_on_several_targets<'r>(name: &str, runs: impl Iterator<Item = &'r str>) -> Answer {
+    let names: Vec<String> = runs.map(|run| format!("{run:?}")).collect();
+    Answer::refused(format!(
+        "{name} was asked for on several targets. Call job with one of these names: {}",
+        names.join(", ")
+    ))
 }
 
 pub(super) fn offers_jobs(scope: &SessionScope) -> bool {
@@ -249,7 +643,8 @@ pub(super) fn listed_runs(runs: &[lane::Run]) -> String {
         .join("; ")
 }
 
-fn start_job_tool(description: String, names: Vec<&str>, targets: &[JobTarget]) -> Value {
+fn start_job_tool(description: String, runs: &[&lane::Run], targets: &[JobTarget]) -> Value {
+    let names: Vec<&str> = runs.iter().map(|run| run.name.as_str()).collect();
     let offered: Vec<JobTarget> = targets
         .iter()
         .filter(|target| names.contains(&target.job.as_str()))
@@ -259,10 +654,16 @@ fn start_job_tool(description: String, names: Vec<&str>, targets: &[JobTarget]) 
         description,
         json!({ "type": "string", "enum": names, "description": "Which job to start" }),
         &offered,
+        runs.iter().any(|run| !run.slots.is_empty()),
     )
 }
 
-fn named_job_tool(description: String, name: Value, targets: &[JobTarget]) -> Value {
+fn named_job_tool(
+    description: String,
+    name: Value,
+    targets: &[JobTarget],
+    may_take_a_slot: bool,
+) -> Value {
     let mut tool = json!({
         "name": START_JOB_TOOL,
         "description": description,
@@ -281,6 +682,12 @@ fn named_job_tool(description: String, name: Value, targets: &[JobTarget]) -> Va
         tool["inputSchema"]["properties"]["target"] = json!({
             "type": "string",
             "description": format!("What the job runs on. {} Any other job takes none.", described.join(" "))
+        });
+    }
+    if may_take_a_slot {
+        tool["inputSchema"]["properties"]["inside"] = json!({
+            "type": "integer",
+            "description": "The id of a hold this session has on a slot, as job hold printed: the job takes that slot without waiting for it"
         });
     }
     tool
@@ -316,24 +723,82 @@ fn taking_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
         [] => String::new(),
         runs => format!(" This session's own jobs: {}.", listed_runs(runs)),
     };
-    named_job_tool(
+    let own_jobs = format!("{own_jobs}{}", fixes_words(scope));
+    let tool = named_job_tool(
         format!(
-            "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, unless submit says waits on it, and this session's own when the session ends.{own_jobs}"
+            "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started. If there is no room, it answers after a few seconds with what the job waits for, and wf starts the job by itself once there is room: call job with its name to see how it stands. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, unless submit says waits on it, and this session's own when the session ends.{}{own_jobs}",
+            checkouts_words(scope)
         ),
         json!({ "type": "string", "description": "Which job to start" }),
         targets,
-    )
+        true,
+    );
+    with_a_directory_for_fixes(tool, scope)
 }
 
 fn owners_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
-    start_job_tool(
+    let jobs = match scope.may_start.as_slice() {
+        [] => String::new(),
+        runs => format!(" Jobs: {}.", listed_runs(runs)),
+    };
+    let fixes = scope.fixes().map(|fix| &fix.run);
+    let runs: Vec<&lane::Run> = scope.may_start.iter().chain(fixes).collect();
+    let tool = start_job_tool(
         format!(
-            "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends. Jobs: {}.",
-            listed_runs(&scope.may_start)
+            "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started. If there is no room, it answers after a few seconds with what the job waits for, and wf starts the job by itself once there is room: call job with its name to see how it stands. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends.{}{jobs}{}",
+            checkouts_words(scope),
+            fixes_words(scope)
         ),
-        scope.job_names(),
+        &runs,
         targets,
-    )
+    );
+    with_a_directory_for_fixes(tool, scope)
+}
+
+fn checkouts_words(scope: &OwnerScope) -> String {
+    let names: Vec<&str> = scope
+        .job_names()
+        .into_iter()
+        .filter(|name| scope.jobs_of_the_checkout.contains(*name))
+        .collect();
+    match names.as_slice() {
+        [] => String::new(),
+        names => format!(
+            " These belong to the checkout and are not stopped with a session, only at their time limit: {}. Any session in this checkout finds one with `job` by its name, also once it has ended.",
+            names.join(", ")
+        ),
+    }
+}
+
+fn fixes_words(scope: &OwnerScope) -> String {
+    let fixes: Vec<String> = scope
+        .fixes()
+        .map(|fix| {
+            format!(
+                "{}: {}, limit {:#}",
+                fix.run.name,
+                fix.runs_in_words(),
+                fix.run.time_limit
+            )
+        })
+        .collect();
+    match fixes.as_slice() {
+        [] => String::new(),
+        fixes => format!(
+            " Fixes, each of a check that names it when it fails, for a session with no unit: {}. `job` lists the files that changed. A fix that finds no room is not started later: make the same start_job call again.",
+            fixes.join("; ")
+        ),
+    }
+}
+
+fn with_a_directory_for_fixes(mut tool: Value, scope: &OwnerScope) -> Value {
+    if scope.fixes().next().is_some() {
+        tool["inputSchema"]["properties"]["directory"] = json!({
+            "type": "string",
+            "description": "For a fix only: the directory given to run_check when the check failed, if one was. Without it the fix works on this session's checkout"
+        });
+    }
+    tool
 }
 
 fn lanes_start_job_tool(scope: &SessionScope, targets: &[JobTarget]) -> Value {
@@ -342,22 +807,33 @@ fn lanes_start_job_tool(scope: &SessionScope, targets: &[JobTarget]) -> Value {
             "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
             listed_runs(&scope.ask.may_start)
         ),
-        scope.job_names(),
+        &scope.ask.may_start.iter().collect::<Vec<_>>(),
         targets,
     )
 }
 
 fn lanes_job_tool() -> Value {
     job_tool(
-        "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
+        "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
     )
 }
 
 fn owners_job_tool() -> Value {
-    job_tool(
-        "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
-    )
+    let mut tool = job_tool(
+        "See how a job this session started is going. Give its id, or its name if it had no room yet when start_job answered or if it belongs to the checkout, whichever session started it. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, that it is still running, or since when it waits for room and what it lacks. Never poll a job with sleep in Bash.",
+    );
+    tool["inputSchema"]["properties"]["name"] = json!({
+        "type": "string",
+        "description": "The job's name instead of its id, as start_job answered it, with its target if it has one"
+    });
+    if let Some(schema) = tool["inputSchema"].as_object_mut() {
+        schema.remove("required");
+    }
+    tool
 }
+
+#[cfg(test)]
+mod room_tests;
 
 #[cfg(test)]
 mod tests {
@@ -385,6 +861,34 @@ mod tests {
             panic!("{command}");
         };
         (ids, timeout)
+    }
+
+    #[test]
+    fn start_job_offers_a_hold_only_beside_a_job_that_names_a_slot_and_refuses_an_unknown_one() {
+        for slots in [vec![], vec![String::from("phone")]] {
+            let state = tempfile::tempdir().unwrap();
+            let os = every_job_runs();
+            let mut session = owner_session(false);
+            if let Served::Owner(owner) = &mut session {
+                owner.scope.may_start = vec![Run {
+                    name: String::from("install"),
+                    slots: slots.clone(),
+                    ..job()
+                }];
+                let tool = super::owners_start_job_tool(&owner.scope, &[]);
+                let offered = tool["inputSchema"]["properties"].get("inside").is_some();
+                assert_eq!(offered, !slots.is_empty());
+            }
+            let mut server = serving(session, state.path(), &os);
+            let asked = json!({"name": "install", "inside": 9});
+            let answer = server.start_job(asked).within_limit();
+            assert!(answer.refused, "{}", answer.text);
+            assert!(
+                answer.text.contains("job 9: no such job"),
+                "{}",
+                answer.text
+            );
+        }
     }
 
     #[test]
@@ -438,7 +942,7 @@ mod tests {
         let answer = server.start_job(json!({"name": "build"})).within_limit();
         assert_eq!(
             answer.text,
-            "started the job build as job 1. It runs on its own, under its time limit. Call `job` with id 1 to see how it is going, or, when there is nothing else to do until it ends, submit waits with job 1: the session ends and the next one continues it with how the job ended."
+            "started the job build as job 1. It runs on its own, under its time limit. Its command has no earlier good run. Call `job` with id 1 to see how it is going, or, when there is nothing else to do until it ends, submit waits with job 1: the session ends and the next one continues it with how the job ended."
         );
     }
 }

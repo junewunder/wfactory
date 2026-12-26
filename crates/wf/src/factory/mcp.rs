@@ -20,10 +20,11 @@ use crate::new_tests::Proving;
 use crate::opened::Opened;
 use crate::output::Render;
 use crate::own_build::{FailedBuild, Keeps, Moves};
+use crate::room_waits::RoomWaits;
 use crate::session_end::{CallsLeft, EndsAs, EndsOnce, SessionEnd};
 use crate::session_input::{Closed, Lines, SessionInput, UntilClosed};
 use crate::session_server;
-use crate::takeover::{HandedOver, NextServer, StartedBefore};
+use crate::takeover::{HandedOver, NextServer, StartedBefore, WaitedBefore};
 
 pub const SESSION_LOCK_TRIES: u32 = 15;
 pub const SESSION_LOCK_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
@@ -71,6 +72,7 @@ fn session_lock_of(
 struct HandedCall<'a> {
     line: &'a str,
     refusal: &'a serde_json::Value,
+    waited: Vec<WaitedBefore>,
 }
 
 impl Factory {
@@ -171,6 +173,13 @@ impl Factory {
             .transpose()?;
         let input = SessionInput::after(read_before(held.as_deref(), handed));
         let until_closed = UntilClosed(input.clone());
+        let room_waits = matches!(session, Served::Owner(_)).then(|| {
+            let state_dir = state_dir.to_path_buf();
+            RoomWaits::in_threads_that_open(move || {
+                let store = open_store(&state_dir, SystemClock.now())?.reporting_moves();
+                Ok((store, jobs::job_runner_picked_at_each_use()?))
+            })
+        });
         let mut server = Server {
             gh: self.gh.impatient(),
             factory: &self.name,
@@ -182,6 +191,7 @@ impl Factory {
             harness_tools: crate::mcp::HARNESS_TOOLS,
             tools: &self.tools,
             job_targets: &self.job_targets,
+            dev_servers: &self.dev_servers,
             passed_env: self.passed_env(),
             memory_reserve: settings.memory_reserve,
             machine_file: settings.machine_file.clone(),
@@ -214,6 +224,7 @@ impl Factory {
                 each: self.explains_failures.clone(),
                 surroundings: Some(self.surroundings()(state_dir.to_path_buf())),
             },
+            room_waits: room_waits.clone(),
         };
         let Served::Owner(owner) = &server.session else {
             return self.serve_lane(&mut server, read_before(held.as_deref(), handed), handed);
@@ -240,6 +251,7 @@ impl Factory {
             opened: owner.opened.clone(),
             handover: owner.taking.as_ref().map(|taking| taking.handover.clone()),
             serves_from,
+            room_waits,
         });
         let opened_session = server.opened_session_was(match handed {
             None => ServerWas::Started,
@@ -269,6 +281,9 @@ impl Factory {
         }
         for before in handed.iter().flat_map(|handed| &handed.started) {
             server.remember_started(&before.run, jobs::JobId(before.job));
+        }
+        for before in handed.iter().flat_map(|handed| &handed.waited) {
+            server.goes_on_waiting_for_room(before);
         }
         let took_over_from = handed.as_ref().and_then(|handed| handed.servers.last());
         if let Some(from) = took_over_from {
@@ -302,6 +317,7 @@ impl Factory {
             let handed = HandedCall {
                 line: &call.line,
                 refusal: &call.refusal,
+                waited: Vec::new(),
             };
             let build = std::slice::from_ref(&call.placed.path);
             if let Some(next) = self.next_server(&server, build, &handed, &input, moves_at) {
@@ -339,6 +355,11 @@ impl Factory {
             let handed = HandedCall {
                 line: &call.line,
                 refusal: &call.refusal,
+                waited: server
+                    .room_waits
+                    .as_ref()
+                    .map(RoomWaits::leave_to_the_next_server)
+                    .unwrap_or_default(),
             };
             let next = self
                 .next_server(&server, &builds, &handed, &input, ended_at)
@@ -402,6 +423,7 @@ impl Factory {
         let settings = self.settings(crate::session_end::COPY_CALLS, Vec::new());
         let passed_env = self.passed_env();
         let mut runner = lane::CheckRunner {
+            inside_hold: None,
             store: &mut store,
             os: &*os,
             clock: &clock,
@@ -570,6 +592,7 @@ impl Factory {
         let handed = HandedOver {
             servers: Vec::new(),
             started: Vec::new(),
+            waited: Vec::new(),
             served_until: server.clock.now(),
             refusal_if_not_served: call.refusal.clone(),
             instructions_unheard: server.instructions_unheard,
@@ -708,6 +731,7 @@ impl Factory {
                     job: started.job.0,
                 })
                 .collect(),
+            waited: call.waited.clone(),
             served_until,
             refusal_if_not_served: call.refusal.clone(),
             instructions_unheard: server.instructions_unheard,
@@ -916,9 +940,11 @@ impl Factory {
             self.owner_jobs.clone(),
             holder.clone().filter(|_| holds_the_lock),
         )
+        .with_jobs_of_the_checkout(self.checkout_jobs.clone())
         .with_checks(self.owner_checks.clone())
         .with_deciding_files(self.deciding_files.clone())
         .with_checks_by_eye(self.checks_by_eye.clone())
+        .with_steps_left_to_ci(self.left_to_ci.clone())
         .taking_over_from(took_over_from);
         let repo = self.repo(scope.checkout.clone());
         let has_programs = self.programs.kinds().next().is_some();

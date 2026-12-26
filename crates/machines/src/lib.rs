@@ -104,6 +104,7 @@ machines! {
     pub mod plan_try;
     pub mod attendance;
     pub mod experiment;
+    pub mod improvement;
     pub mod owner_view;
     pub mod fault;
     pub mod move_back;

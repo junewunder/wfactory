@@ -12,6 +12,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     says: "Hand an open pull request to the stack lander, instead of merging it.",
     lanes_sessions: false,
     owners_sessions: |owners| owners.hands_over,
+    waits: false,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(_) => None,

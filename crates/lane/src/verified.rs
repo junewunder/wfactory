@@ -18,7 +18,7 @@ use store::Store;
 use crate::files_here::{files_as_they_stand, git_tree_of};
 use crate::needed_checks::{FilesOfRun, NeededChecks};
 use crate::owner::OwnerScope;
-use crate::owner_check::OwnerChecks;
+use crate::owner_check::{HoldsBy, OwnerChecks};
 use crate::{Error, Repo};
 
 pub const VERIFIED_PARTS: &[VerifiedPart] = &[
@@ -61,6 +61,7 @@ pub struct CheckedLine {
     pub at: Timestamp,
     pub took: Option<SignedDuration>,
     pub run: Option<KeptRun>,
+    pub holds_by: Option<HoldsBy>,
     pub seen: Option<String>,
 }
 

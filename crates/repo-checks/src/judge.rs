@@ -46,6 +46,28 @@ impl<'a> Index<'a> {
             .collect()
     }
 
+    pub fn entry(&self, at: usize) -> &'a Entry {
+        &self.entries[at]
+    }
+
+    pub fn each_beside<'b>(&self, entry: &'b Entry) -> impl Iterator<Item = (&'b str, Vec<usize>)> {
+        entry.declared.calls.iter().map(|name| {
+            let found = self.called(&Call {
+                runner: entry.runner,
+                name: Some(name.clone()),
+                at: Where::Here(entry.directory.clone()),
+                is_a_dry_run: false,
+            });
+            (name.as_str(), found)
+        })
+    }
+
+    fn beside(&self, entry: &Entry) -> Vec<usize> {
+        self.each_beside(entry)
+            .flat_map(|(_, found)| found)
+            .collect()
+    }
+
     fn defaults(&self, runner: Runner) -> Vec<usize> {
         (0..self.entries.len())
             .filter(|at| {
@@ -79,7 +101,7 @@ impl<'a> Index<'a> {
             .collect()
     }
 
-    fn called(&self, call: &Call) -> Vec<usize> {
+    pub fn called(&self, call: &Call) -> Vec<usize> {
         let named = match &call.name {
             Some(name) => self.all_named(call.runner, name),
             None => self.defaults(call.runner),
@@ -155,15 +177,10 @@ pub fn sorted(index: &Index<'_>) -> (Vec<Check>, Vec<NotACheck>) {
         .enumerate()
         .map(|(own, entry)| {
             let reading = commands::read(&entry.declared.runs, Some(&entry.directory), index);
-            let beside = entry.declared.calls.iter().map(|name| Call {
-                runner: entry.runner,
-                name: Some(name.clone()),
-                at: Where::Here(entry.directory.clone()),
-                is_a_dry_run: false,
-            });
             let mut seen = BTreeSet::from([own]);
-            let mut calls: Vec<usize> = beside
-                .flat_map(|call| index.called(&call))
+            let mut calls: Vec<usize> = index
+                .beside(entry)
+                .into_iter()
                 .filter(|at| seen.insert(*at))
                 .collect();
             let called_before_or_after = calls.len();

@@ -17,6 +17,7 @@ use crate::usage::{read_kept, write_kept};
 use crate::{DEFAULT_GIT_LIMIT, Error, StackChecks, ToGate, held_by_a_session};
 
 pub const COMPANY_WAIT_FILE: &str = "company-wait.json";
+pub const A_SETTLING_IS_WAITED_FOR: SignedDuration = SignedDuration::from_mins(5);
 const COMMITS_LOOKED_BACK: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,9 +27,18 @@ pub struct WaitsForCompany {
     pub until: Timestamp,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitsForSettling {
+    pub pull_request: u64,
+    pub since: Timestamp,
+    pub until: Timestamp,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CompanyWait {
     alone: Option<WaitsForCompany>,
+    #[serde(default)]
+    settling: Option<WaitsForSettling>,
 }
 
 fn file(state_dir: &Path) -> PathBuf {
@@ -41,21 +51,42 @@ pub fn waits_for_company(state_dir: &Path, now: Timestamp) -> Option<WaitsForCom
         .filter(|alone| now < alone.until)
 }
 
+pub fn waits_for_settling(state_dir: &Path, now: Timestamp) -> Option<WaitsForSettling> {
+    CompanyWait::kept(state_dir)
+        .settling
+        .filter(|settling| now < settling.until)
+}
+
 impl CompanyWait {
     pub(crate) fn kept(state_dir: &Path) -> CompanyWait {
         read_kept(&file(state_dir))
     }
 
     fn state(&self) -> State {
-        match self.alone {
-            Some(_) => State::Waits,
-            None => State::INITIAL,
+        match (&self.settling, &self.alone) {
+            (Some(_), _) => State::WaitsForSettling,
+            (None, Some(_)) => State::Waits,
+            (None, None) => State::INITIAL,
         }
     }
 
     pub(crate) fn waits(&mut self, alone: &WaitsForCompany, state_dir: &Path) {
         if self.alone.as_ref() != Some(alone) {
-            self.moved(Event::WaitAlone, Some(alone.clone()), state_dir);
+            let waits = CompanyWait {
+                alone: Some(alone.clone()),
+                settling: None,
+            };
+            self.moved(Event::WaitAlone, waits, state_dir);
+        }
+    }
+
+    pub(crate) fn waits_for_settling(&mut self, settling: &WaitsForSettling, state_dir: &Path) {
+        if self.settling.as_ref() != Some(settling) {
+            let waits = CompanyWait {
+                alone: None,
+                settling: Some(settling.clone()),
+            };
+            self.moved(Event::WaitForSettling, waits, state_dir);
         }
     }
 
@@ -68,12 +99,19 @@ impl CompanyWait {
     }
 
     fn ended_by(&mut self, event: Event, state_dir: &Path) {
-        if self.state() == State::Waits {
-            self.moved(event, None, state_dir);
+        if self.state() != State::INITIAL {
+            self.moved(event, CompanyWait::default(), state_dir);
         }
     }
 
-    fn moved(&mut self, event: Event, alone: Option<WaitsForCompany>, state_dir: &Path) {
+    fn waits_with(&self) -> Option<(u64, Timestamp, Timestamp)> {
+        let settling = self.settling.as_ref();
+        let settling = settling.map(|of| (of.pull_request, of.since, of.until));
+        let alone = self.alone.as_ref();
+        settling.or(alone.map(|of| (of.pull_request, of.since, of.until)))
+    }
+
+    fn moved(&mut self, event: Event, waits: CompanyWait, state_dir: &Path) {
         let from = self.state();
         let to: Result<State, Illegal> = step(from, event);
         let to = match to {
@@ -83,19 +121,19 @@ impl CompanyWait {
                 return;
             }
         };
-        let of = alone.as_ref().or(self.alone.as_ref());
+        let of = waits.waits_with().or(self.waits_with());
         tracing::info!(
             name: "company_wait.moved",
             machine = State::NAME,
             from = %from,
             event = %event,
             to = %to,
-            pull_request = of.map(|of| of.pull_request),
-            since = of.map(|of| of.since.to_string()),
-            until = of.map(|of| of.until.to_string()),
+            pull_request = of.map(|(pull_request, ..)| pull_request),
+            since = of.map(|(_, since, _)| since.to_string()),
+            until = of.map(|(.., until)| until.to_string()),
             "company_wait.moved"
         );
-        self.alone = alone;
+        *self = waits;
         if let Err(error) = write_kept(&file(state_dir), self) {
             tracing::warn!(name: "company_wait.not_kept", why = %error, "company_wait.not_kept");
         }
@@ -109,8 +147,8 @@ pub struct LoneChange<'a> {
     pub unfinished_branches: &'a BTreeSet<String>,
 }
 
-pub fn landing_limit(a_lone_change_waits: Option<SignedDuration>) -> SignedDuration {
-    crate::LANDING_LIMIT.saturating_add(a_lone_change_waits.unwrap_or_default())
+pub fn landing_limit(a_finished_change_waits: Option<SignedDuration>) -> SignedDuration {
+    crate::LANDING_LIMIT.saturating_add(a_finished_change_waits.unwrap_or_default())
 }
 
 pub fn company_may_come(

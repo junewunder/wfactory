@@ -1,0 +1,3 @@
+What it gives: A job that keeps running when the session that started it ends, and that any later session in the same checkout finds by its name, running or ended.
+Worth it for: runs of an hour or more, which a closed window or a restarted app would otherwise stop.
+Shortest call: .checkout_job(run)

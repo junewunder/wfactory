@@ -214,6 +214,7 @@ mod tests {
             .map(|id| HasEnded {
                 job: JobId(id),
                 how: format!("job {id} ended."),
+                is_shown_by_job_tool: true,
             })
             .collect();
         let jobs = JobsOfSession {

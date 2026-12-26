@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 
-use jobs::{Basis, DEFAULT_MEMORY_SETTLE, Error, Job, Jobs, NoRoom, Policy, Request};
-use os::{JobName, Os, Supervised, Systemd};
+use jobs::{Basis, DEFAULT_MEMORY_SETTLE, Error, Job, Jobs, NoRoom, Policy, Request, TakesSlots};
+use os::{HeldFor, JobName, Os, Supervised, Systemd};
 use test_services::command_in_world;
 
 use support::{GIB, Machine, Runner, now};
@@ -262,4 +262,63 @@ fn a_supervised_jobs_record_that_cannot_be_read_refuses_admission_with_its_path(
     let says = format!("cannot read {}", record.display());
     assert!(refused.contains(&says), "{refused}");
     assert_eq!(machine.os.names("wf-").unwrap().len(), 1);
+}
+
+#[test]
+fn a_hold_is_counted_once_with_the_jobs_inside_it_which_keep_the_slot_when_it_ends() {
+    let mut machine = Machine::<Supervised>::with_available(GIB);
+    let mut first = machine.store("first");
+    let mut second = machine.store("second");
+    let limits = machine.dir.path().join("machine.toml");
+    std::fs::write(&limits, "[slots]\nphone = 1\n").unwrap();
+    let policy = Policy {
+        machine_file: Some(limits),
+        ..Policy::default()
+    };
+    let phone = Request {
+        memory_needed: None,
+        slots: vec![String::from("phone")],
+        ..machine.sleeper(0)
+    };
+    let held_for = HeldFor {
+        pid: 7,
+        program: String::from("agent"),
+        why: String::from("taps \"Log in\" & waits"),
+    };
+    let hold = Jobs::new(&mut first, &machine.os)
+        .with_policy(policy.clone())
+        .taking_slots(TakesSlots::Holding(held_for.clone()))
+        .launch(&phone, "test", now())
+        .unwrap();
+    machine.started.push(hold.name.clone());
+    let unnamed = Request {
+        slots: Vec::new(),
+        ..phone.clone()
+    };
+    let inside = Jobs::new(&mut first, &machine.os)
+        .with_policy(policy.clone())
+        .taking_slots(TakesSlots::InsideHold(hold.id))
+        .launch(&unnamed, "test", now())
+        .unwrap();
+    machine.started.push(inside.name.clone());
+    let asks = |store: &mut store::Store| {
+        no_room(
+            Jobs::new(store, &machine.os)
+                .with_policy(policy.clone())
+                .launch(&phone, "test", now()),
+        )
+    };
+    let refused = asks(&mut second);
+    let slot = refused.room.slot("phone");
+    assert_eq!(slot.held_by, std::slice::from_ref(&hold.name));
+    assert_eq!(slot.holds[0].held_for, held_for);
+    assert_eq!(slot.holds[0].inside, std::slice::from_ref(&inside.name));
+    assert!(refused.to_string().contains(&held_for.to_string()));
+
+    Jobs::new(&mut first, &machine.os)
+        .stop(hold.id, "test", "released", now())
+        .unwrap();
+    machine.until_ended(&mut first, &hold);
+    let slot = asks(&mut second).room.slot("phone");
+    assert_eq!((slot.held_by, slot.holds), (vec![inside.name], Vec::new()));
 }

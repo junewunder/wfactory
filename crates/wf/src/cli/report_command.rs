@@ -13,6 +13,11 @@ pub enum ReportCommand {
     )]
     Tools(ToolsAsked),
     #[command(
+        about = "Per tool the factory serves its sessions, such as start_job or one of its own: calls, sessions, refusals by reason, the time a call took and answers cut, most refusals first",
+        after_help = "Reads the tool.called events in log.db, which the factory's server logs for each call it answers, in a lane's session, a review and a session someone opened alike. It is for the author of a tool: a reason that comes back says what agents get wrong about it. A call to a tool the session was not offered is not among them.\n\nA reason is the first line of the refusal, with a path as <path> and a number or an id as <n>, so that refusals that differ only in those count as one. A reason too long for the log ends in …. It is unknown for a call logged by a wf that did not keep it yet, and after facts forget removed it. The time is unknown for such an older call too, and the median and the longest are of the calls whose time is known, which TIMED counts.\n\nThe tools are listed a second time by their median time, slowest first. A tool that waits by design, such as job or run_check, comes after all others there and is marked, since its time says how long the thing it waited for took."
+    )]
+    ServedTools(ServedToolsAsked),
+    #[command(
         about = "List what others than the owner decided for the owner in a run, oldest first: when, who, the action, on what, and why",
         after_help = "Reads the owner.acted events in log.db, which every owner's command logs, and the runs in state.db. A run's list goes on until the next run starts, so what was decided after it ended is in it. What was decided before the first run is in no list. Titles are as they stood when the decision was made. --json gives each event whole, with what stood at the time: a unit's state and latest note, or a run's lanes and stop time before and after. For an owner's commands in every run, see log --name owner.acted."
     )]
@@ -79,6 +84,18 @@ pub struct DecisionsAsked {
 }
 
 #[derive(Debug, clap::Args)]
+pub struct ServedToolsAsked {
+    #[arg(long, value_parser = parse_report_window, help = "Only calls answered this recently, such as 2h or 7d (each day is 24 hours)")]
+    pub since: Option<SignedDuration>,
+    #[arg(
+        long,
+        default_value_t = 10,
+        help = "Show at most this many reasons for each tool, those with most calls first"
+    )]
+    pub top: usize,
+}
+
+#[derive(Debug, clap::Args)]
 pub struct ToolsAsked {
     #[arg(
         long,
@@ -117,6 +134,7 @@ impl ReportCommand {
     pub fn name(&self) -> &'static str {
         match self {
             ReportCommand::Tools(_) => "report tools",
+            ReportCommand::ServedTools(_) => "report served-tools",
             ReportCommand::Decisions(_) => "report decisions",
             ReportCommand::Instructions(_) => "report instructions",
         }

@@ -13,14 +13,20 @@ use store::Store;
 use tracker::UnitId;
 
 use crate::Error;
-use crate::already_passed::{EarlierPass, OnFiles, VerdictsOnFiles};
+use crate::already_passed::{
+    EarlierPass, OnFiles, Verdict, VerdictsOnFiles, failed_elsewhere_on_package_files,
+};
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap};
 use crate::check_answer::check_and_target;
+use crate::check_fix::CheckFix;
 use crate::check_wait::{Leaves, SharedRun, hold_starts};
 use crate::command::Run;
-use crate::each_package::{package_asked_for, packages_in};
+use crate::each_package::{
+    OnePackage, PackageFiles, package_asked_for, package_files_in, packages_in,
+};
 use crate::files_here::{a_commit_can_hold, files_as_they_stand, git_tree_of};
 use crate::finished_check::{FinishedCheck, Reuse};
+use crate::how_it_goes::HowItGoes;
 use crate::needed_checks::{FilesOfRun, OnTheseFiles, OwnerCheck};
 use crate::owner::{EarlierRuns, OwnerJobTag, OwnerScope};
 use crate::ready_first::{NotReady, Readiness};
@@ -29,11 +35,52 @@ use crate::tests_ran::MustRunTests;
 use crate::tools::{Budget, CheckRunner, RESTARTED, RunAsk, Unanswered};
 use crate::tree_asked::tree_mark;
 use crate::unsteady::unsteady_among;
-use crate::what_failed::what_failed;
 use target::{ONLY_THE_TARGET, ToRun};
 
 pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunNotCounted};
 pub use target::CheckTarget;
+
+pub(crate) const BY_THEIR_PACKAGES_FILES: &str = "by the files of their packages, the packages those depend on and the files outside every package";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldsBy {
+    ExactFiles,
+    PackageFiles,
+}
+
+impl HoldsBy {
+    pub(crate) fn which_files(self) -> &'static str {
+        match self {
+            HoldsBy::ExactFiles => "these files",
+            HoldsBy::PackageFiles => {
+                "these files of its package, the packages it depends on and outside every package, while others differ"
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AskedFiles<'a> {
+    pub(crate) all: OnFiles<'a>,
+    pub(crate) of_package: Option<PackageFiles<'a>>,
+}
+
+impl<'a> AskedFiles<'a> {
+    pub(crate) fn here(all: &'a str, of_package: Option<PackageFiles<'a>>) -> AskedFiles<'a> {
+        AskedFiles {
+            all: OnFiles::Here(all),
+            of_package,
+        }
+    }
+
+    fn each(self) -> impl Iterator<Item = (HoldsBy, OnFiles<'a>)> {
+        let of_package = self
+            .of_package
+            .map(|package| (HoldsBy::PackageFiles, package.files));
+        std::iter::once((HoldsBy::ExactFiles, self.all)).chain(of_package)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EarlierRun {
@@ -41,11 +88,20 @@ pub struct EarlierRun {
     pub job: JobId,
     pub at: Timestamp,
     pub output: PathBuf,
+    pub holds_by: HoldsBy,
 }
 
 impl EarlierRun {
     pub fn in_words(&self) -> String {
-        self.as_a_pass().in_words()
+        match self.holds_by {
+            HoldsBy::ExactFiles => self.as_a_pass().in_words(),
+            HoldsBy::PackageFiles => format!(
+                "it already passed on {}, at {}, as job {}. That it still holds goes by the package's files alone, so no gate takes this pass",
+                self.holds_by.which_files(),
+                self.at,
+                self.job
+            ),
+        }
     }
 
     fn as_a_pass(&self) -> EarlierPass {
@@ -85,12 +141,59 @@ pub struct OwnerChecks {
     set_aside: BTreeMap<CheckedFiles, BTreeSet<JobId>>,
 }
 
-pub(crate) fn on_record(
+fn latest_on_package_files(
     store: &mut Store,
     check: &RunCheck,
-    files: OnFiles<'_>,
+    package: PackageFiles<'_>,
+) -> Result<Option<Verdict>, Error> {
+    let latest =
+        VerdictsOnFiles::of_package_files_and_for_no_gate(store, check, package.files)?.latest();
+    Ok(match latest {
+        Some(pass)
+            if pass.passed
+                && failed_elsewhere_on_package_files(store, check, package, pass.run.at)? =>
+        {
+            None
+        }
+        latest => latest,
+    })
+}
+
+fn failed_since(
+    store: &mut Store,
+    check: &RunCheck,
+    files: AskedFiles<'_>,
+    since: Timestamp,
+) -> Result<bool, Error> {
+    let is_a_later_failure = |latest: &Verdict| !latest.passed && latest.run.at >= since;
+    let on_all = VerdictsOnFiles::of(store, check, files.all)?.latest();
+    if on_all.as_ref().is_some_and(is_a_later_failure) {
+        return Ok(true);
+    }
+    let Some(package) = files.of_package else {
+        return Ok(false);
+    };
+    let latest =
+        VerdictsOnFiles::of_package_files_and_for_no_gate(store, check, package.files)?.latest();
+    if latest.as_ref().is_some_and(is_a_later_failure) {
+        return Ok(true);
+    }
+    let since = latest.map_or(since, |latest| since.max(latest.run.at));
+    failed_elsewhere_on_package_files(store, check, package, since)
+}
+
+fn on_record(
+    store: &mut Store,
+    check: &RunCheck,
+    files: AskedFiles<'_>,
+    holds_by: HoldsBy,
 ) -> Result<OnTheseFiles, Error> {
-    let Some(latest) = VerdictsOnFiles::of(store, check, files)?.latest() else {
+    let latest = match (holds_by, files.of_package) {
+        (HoldsBy::ExactFiles, _) => VerdictsOnFiles::of(store, check, files.all)?.latest(),
+        (HoldsBy::PackageFiles, Some(package)) => latest_on_package_files(store, check, package)?,
+        (HoldsBy::PackageFiles, None) => None,
+    };
+    let Some(latest) = latest else {
         return Ok(OnTheseFiles::NeverRan);
     };
     let Some(job) = latest.run.job else {
@@ -101,6 +204,7 @@ pub(crate) fn on_record(
         job,
         at: latest.run.at,
         output: load_job(store.sql()?, job)?.spec.output,
+        holds_by,
     };
     Ok(if latest.passed {
         OnTheseFiles::Passed(run)
@@ -122,35 +226,54 @@ impl OwnerChecks {
         &self,
         store: &mut Store,
         check: &RunCheck,
-        tree: &str,
+        files: AskedFiles<'_>,
     ) -> Result<OnTheseFiles, Error> {
-        Ok(match on_record(store, check, OnFiles::Here(tree))? {
-            OnTheseFiles::Passed(run) if self.is_set_aside(check, tree, run.job) => {
+        let on_all = match on_record(store, check, files, HoldsBy::ExactFiles)? {
+            OnTheseFiles::Passed(run) if self.is_set_aside(check, files, &run) => {
                 OnTheseFiles::PassSetAside(run)
             }
             recorded => recorded,
-        })
+        };
+        if matches!(
+            on_all,
+            OnTheseFiles::NeverRan | OnTheseFiles::PassSetAside(_)
+        ) && let OnTheseFiles::Passed(run) =
+            on_record(store, check, files, HoldsBy::PackageFiles)?
+        {
+            if !self.is_set_aside(check, files, &run) {
+                return Ok(OnTheseFiles::Passed(run));
+            }
+            if on_all == OnTheseFiles::NeverRan {
+                return Ok(OnTheseFiles::PassSetAside(run));
+            }
+        }
+        Ok(on_all)
     }
 
-    fn is_set_aside(&self, check: &RunCheck, tree: &str, job: JobId) -> bool {
-        self.set_aside
-            .get(&CheckedFiles::of(check, tree))
-            .is_some_and(|jobs| jobs.contains(&job))
+    fn is_set_aside(&self, check: &RunCheck, files: AskedFiles<'_>, run: &EarlierRun) -> bool {
+        files
+            .each()
+            .filter(|(holds_by, _)| *holds_by == run.holds_by)
+            .filter_map(|(_, files)| {
+                self.set_aside
+                    .get(&CheckedFiles::of(check, files.as_kept()))
+            })
+            .any(|jobs| jobs.contains(&run.job))
     }
 
     fn passes_for(
         &self,
         store: &mut Store,
         to_run: &ToRun,
-        tree: &str,
+        files: AskedFiles<'_>,
     ) -> Result<Vec<PassFor>, Error> {
-        let own = self.verdict_on(store, &to_run.check, tree)?;
+        let own = self.verdict_on(store, &to_run.check, files)?;
         let mut passes = Vec::new();
         if to_run.check.must_run_tests != MustRunTests::Always
             && let Some(part) = &to_run.part
-            && let OnTheseFiles::Passed(run) = self.verdict_on(store, &part.whole, tree)?
-            && !self.is_set_aside(&to_run.check, tree, run.job)
-            && !matches!(&own, OnTheseFiles::Failed(failed) if failed.at >= run.at)
+            && let OnTheseFiles::Passed(run) = self.verdict_on(store, &part.whole, files)?
+            && !self.is_set_aside(&to_run.check, files, &run)
+            && !failed_since(store, &to_run.check, files, run.at)?
         {
             passes.push(PassFor {
                 run,
@@ -170,14 +293,18 @@ impl OwnerChecks {
         &mut self,
         store: &mut Store,
         to_run: &ToRun,
-        tree: &str,
+        files: AskedFiles<'_>,
     ) -> Result<(), Error> {
-        let passes = self.passes_for(store, to_run, tree)?;
-        if !passes.is_empty() {
-            self.set_aside
-                .entry(CheckedFiles::of(&to_run.check, tree))
-                .or_default()
-                .extend(passes.iter().map(|pass| pass.run.job));
+        let whole = to_run.part.as_ref().map(|part| &part.whole);
+        for check in std::iter::once(&to_run.check).chain(whole) {
+            for (holds_by, asked) in files.each() {
+                if let OnTheseFiles::Passed(run) = on_record(store, check, files, holds_by)? {
+                    self.set_aside
+                        .entry(CheckedFiles::of(&to_run.check, asked.as_kept()))
+                        .or_default()
+                        .insert(run.job);
+                }
+            }
         }
         Ok(())
     }
@@ -244,6 +371,7 @@ pub enum OwnerCheckRun {
         time_limit: SignedDuration,
         output: PathBuf,
         output_tail: String,
+        goes: Box<HowItGoes>,
         shared: Option<Box<SharedRun>>,
     },
     WaitingForRoom {
@@ -318,13 +446,15 @@ impl OwnerCheckRun {
                 time_limit,
                 output,
                 output_tail,
+                goes,
                 shared,
             } => format!(
-                "the check {} is still running: {}. Call run_check with {} to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. Its output so far ends:\n{output_tail}",
+                "the check {} is still running: {}. Call run_check with {} to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} Its output so far ends:\n{output_tail}",
                 check_and_target(check, target.as_deref()),
                 how_long_it_goes_on(*since, *ran, *time_limit, shared.as_deref()),
                 the_same(target.as_deref()),
-                output.display()
+                output.display(),
+                goes.in_words()
             ),
             OwnerCheckRun::WaitingForRoom {
                 check,
@@ -380,6 +510,8 @@ impl RunsSoFar {
 
 struct Asked<'a> {
     to_run: ToRun,
+    pass_holds_for: Option<&'a OnePackage>,
+    fix: Option<&'a CheckFix>,
     readiness: Option<&'a Readiness>,
     offered: usize,
     budget: Budget,
@@ -497,6 +629,8 @@ impl OwnerScope {
         let _entered = span.enter();
         let asked = Asked {
             to_run: ToRun::of(check, target, &self.checkout)?,
+            pass_holds_for: check.pass_holds_for(),
+            fix: check.fix(),
             readiness: check.readiness(),
             offered: self.offer_of_check(index),
             budget: Budget::start(runner.clock, ask.wait),
@@ -563,7 +697,11 @@ impl OwnerScope {
                 .into_iter()
                 .flatten()
             {
-                if let Some(files) = RanOn::kept(runner.store, job)?.started_on {
+                let ran_on = RanOn::kept(runner.store, job)?;
+                for files in [ran_on.started_on, ran_on.package_files]
+                    .into_iter()
+                    .flatten()
+                {
                     checks.gives_up_on(check, &files, job);
                 }
                 checks.hears_no_more_of(job, &tree_mark(&self.checkout));
@@ -573,11 +711,22 @@ impl OwnerScope {
             return self.follow_check(runner, asked, job, checks, unanswered);
         }
         let started_on = self.tree_of(&self.checkout);
-        if let Some(tree) = &started_on {
+        let package_files = match (&started_on, asked.pass_holds_for) {
+            (Some(files), Some(of)) => package_files_in(files, &self.checkout, check, of)?,
+            _ => None,
+        };
+        if let Some(files) = &started_on {
+            let of_package = asked.pass_holds_for.zip(package_files.as_deref());
+            let of_package = of_package.map(|(of, files)| PackageFiles {
+                files: OnFiles::Here(files),
+                of,
+                checkout: &self.checkout,
+            });
+            let files = AskedFiles::here(files, of_package);
             if restart {
-                checks.set_passes_aside(runner.store, &asked.to_run, tree)?;
+                checks.set_passes_aside(runner.store, &asked.to_run, files)?;
             } else if let Some(pass) = checks
-                .passes_for(runner.store, &asked.to_run, tree)?
+                .passes_for(runner.store, &asked.to_run, files)?
                 .into_iter()
                 .next()
             {
@@ -631,7 +780,9 @@ impl OwnerScope {
                 let started_on = started_on.filter(|files| {
                     tries == 1 || self.tree_of(&self.checkout).as_ref() == Some(files)
                 });
-                self.keep_start(runner, check, job.id, started_on.as_deref())?;
+                let package_files = package_files.filter(|_| started_on.is_some());
+                let files = (started_on.as_deref(), package_files.as_deref());
+                self.keep_start(runner, check, job.id, files)?;
                 let now = runner.clock.now();
                 self.wait_for_run(runner.store, job.id, now)?;
                 drop(starts_held);
@@ -678,13 +829,15 @@ impl OwnerScope {
                 .map_or(check.time_limit, |tag| tag.time_limit()),
             ..Run::from(check)
         };
-        let (ran, judged, output_tail) =
+        let (ran, judged, what_failed, output_tail) =
             match follow_job(runner, &run, id, asked.budget, unanswered)? {
                 JobNow::Ended {
                     ran,
                     judged,
+                    what_failed,
                     output_tail,
-                } => (ran, judged, output_tail),
+                    ..
+                } => (ran, judged, what_failed, output_tail),
                 JobNow::Running {
                     name,
                     job,
@@ -693,6 +846,8 @@ impl OwnerScope {
                     time_limit,
                     output,
                     output_tail,
+                    goes,
+                    ..
                 } => {
                     checks
                         .unreported
@@ -706,6 +861,7 @@ impl OwnerScope {
                         time_limit,
                         output,
                         output_tail,
+                        goes,
                         shared,
                     });
                 }
@@ -726,10 +882,15 @@ impl OwnerScope {
             check: check.name.clone(),
             target: asked.to_run.target(),
             job: id,
-            what_failed: what_failed(&judged, &ran.output)?.map(Box::new),
+            what_failed,
             unsteady: unsteady_among(runner.store, check, &judged, &ran.output, None),
             reuse: (judged == Judged::Pass)
                 .then(|| kept.reuse_on(self.tree_of(&self.checkout).as_deref())),
+            fix: asked
+                .fix
+                .filter(|_| matches!(judged, Judged::Fail { .. }))
+                .cloned()
+                .map(Box::new),
             judged,
             ran: SignedDuration::from_millis(ran.ms),
             output: ran.output,
@@ -744,10 +905,10 @@ impl OwnerScope {
         runner: &CheckRunner<'_>,
         check: &RunCheck,
         job: JobId,
-        started_on: Option<&str>,
+        (started_on, package_files): (Option<&str>, Option<&str>),
     ) -> Result<(), Error> {
         runner.store.sql()?.execute(
-            "INSERT INTO owner_check_run (job, session, check_name, command, time_limit_ms, memory_max, started_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO owner_check_run (job, session, check_name, command, time_limit_ms, memory_max, started_on, package_files) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 job.0,
                 self.holder.as_deref().unwrap_or(&self.server),
@@ -755,7 +916,8 @@ impl OwnerScope {
                 serde_json::to_string(&check.command)?,
                 limit_ms(check.time_limit),
                 memory_cap(check.memory_max),
-                started_on
+                started_on,
+                package_files
             ],
         )?;
         Ok(())
@@ -818,6 +980,7 @@ pub(crate) fn files_of(store: &Store, job: JobId, tree: &str) -> Result<FilesOfR
 #[derive(Debug, Default)]
 pub(crate) struct RanOn {
     pub(crate) started_on: Option<String>,
+    package_files: Option<String>,
     ended_on: Option<String>,
     pub(crate) passed: bool,
     pub(crate) gave_no_verdict: bool,
@@ -828,7 +991,7 @@ impl RanOn {
         Ok(store
             .sql()?
             .query_row(
-                "SELECT started_on, ended_on, verdict IS 'pass', verdict IS 'no_verdict' FROM owner_check_run WHERE job = ?1",
+                "SELECT started_on, ended_on, verdict IS 'pass', verdict IS 'no_verdict', package_files FROM owner_check_run WHERE job = ?1",
                 params![job.0],
                 |row| {
                     Ok(RanOn {
@@ -836,6 +999,7 @@ impl RanOn {
                         ended_on: row.get(1)?,
                         passed: row.get(2)?,
                         gave_no_verdict: row.get(3)?,
+                        package_files: row.get(4)?,
                     })
                 },
             )

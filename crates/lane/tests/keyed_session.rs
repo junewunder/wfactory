@@ -151,6 +151,7 @@ fn run_under(
     let scope = scope(harness, &store, session);
     let env = path_only();
     let mut runner = CheckRunner {
+        inside_hold: None,
         store: &mut store,
         os,
         clock: &*harness.clock,
@@ -482,6 +483,7 @@ fn a_sessions_keyed_check_that_sees_a_missing_path_is_refused_by_name() {
     let scope = scope(&harness, &store, &session);
     let env = path_only();
     let mut runner = CheckRunner {
+        inside_hold: None,
         store: &mut store,
         os: &*harness.os,
         clock: &*harness.clock,
@@ -591,6 +593,7 @@ fn a_sessions_keyed_check_that_sees_the_state_folder_is_refused_by_name() {
     let scope = scope(&harness, &store, &session);
     let env = path_only();
     let mut runner = CheckRunner {
+        inside_hold: None,
         store: &mut store,
         os: &*harness.os,
         clock: &*harness.clock,
@@ -778,6 +781,13 @@ fn a_sessions_build_still_running_when_the_call_ends_is_answered_as_building_and
         answer
             .in_words()
             .contains("the build out it uses is still running")
+    );
+    assert!(
+        answer
+            .in_words()
+            .contains(" Its command has no earlier good run. How much processor time it used "),
+        "{}",
+        answer.in_words()
     );
     let building = &starts_of(&harness, MAKE)[0];
     assert!(

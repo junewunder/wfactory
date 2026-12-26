@@ -90,6 +90,7 @@ fn asks_for_the_check(harness: &Harness, wait: SignedDuration, restart: bool) ->
     let mut store = harness.store();
     let scope = session_scope(&store, &harness.state_dir, UNIT, 1, effect(harness)).unwrap();
     let mut runner = CheckRunner {
+        inside_hold: None,
         store: &mut store,
         os: &*harness.os,
         clock: &*harness.clock,

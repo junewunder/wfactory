@@ -1,8 +1,11 @@
 use super::in_words::some_of;
-use super::{NotCheckedLine, NotCheckedSince, Verified};
+use super::{CheckedLine, NotCheckedLine, NotCheckedSince, Verified};
+use crate::owner_check::HoldsBy;
 
 const NAMED_ONE_BY_ONE: usize = 4;
 pub(super) const NEVER_RUN: &str = "never run";
+const ONLY_BY_PACKAGE: &str =
+    "Checked only on the files of their packages, while other files differ";
 const NO_CHECK_CALLED_FOR: &str = "No check was called for: no file differs from where this branch left the default branch. This does not say that any check passed.";
 
 impl NotCheckedSince {
@@ -61,13 +64,22 @@ impl Verified {
         words.join(" ")
     }
 
+    fn checked_by(&self) -> (Vec<String>, Vec<String>) {
+        let by_package = |line: &&CheckedLine| line.holds_by == Some(HoldsBy::PackageFiles);
+        let (by_package, exactly): (Vec<_>, Vec<_>) = self.checked.iter().partition(by_package);
+        let names = |lines: Vec<&CheckedLine>| lines.iter().map(|line| line.what.clone()).collect();
+        (names(exactly), names(by_package))
+    }
+
     fn named(&self, failed: &[String], not_checked: &[&NotCheckedLine]) -> Vec<String> {
-        let mut said = vec![if self.checked.is_empty() {
-            String::from("Checked on these files: nothing.")
-        } else {
-            let passed = names(self.checked.iter().map(|line| &line.what));
-            format!("Checked on these files: {}.", passed.join(", "))
+        let (exactly, by_package) = self.checked_by();
+        let mut said = vec![match exactly.is_empty() {
+            true => String::from("Checked on these files: nothing."),
+            false => format!("Checked on these files: {}.", exactly.join(", ")),
         }];
+        if !by_package.is_empty() {
+            said.push(format!("{ONLY_BY_PACKAGE}: {}.", by_package.join(", ")));
+        }
         if !failed.is_empty() {
             said.push(format!("Failed: {}.", failed.join(", ")));
         }
@@ -87,10 +99,14 @@ impl Verified {
         failed: &[String],
         not_checked: &[&NotCheckedLine],
     ) -> Vec<String> {
+        let (exactly, by_package) = self.checked_by();
         let mut said = vec![format!(
             "Checked on these files: {} of {all}.",
-            self.checked.len()
+            exactly.len()
         )];
+        if !by_package.is_empty() {
+            said.push(format!("{ONLY_BY_PACKAGE}: {}.", by_package.len()));
+        }
         if !failed.is_empty() {
             said.push(format!(
                 "Failed: {} ({}).",

@@ -72,6 +72,7 @@ fn run_under(
     let env = BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]);
     let machine_file = harness.dir.path().join(LIMITS);
     let mut runner = CheckRunner {
+        inside_hold: None,
         store: &mut store,
         os,
         clock: &*harness.clock,
@@ -224,6 +225,12 @@ fn a_long_check_answers_still_running_and_the_next_call_waits_for_that_same_run(
         "{words}"
     );
     assert!(words.ends_with("compiling 3 of 90\n"), "{words}");
+    assert!(
+        words.contains(
+            " Its command has no earlier good run. How much processor time it used cannot be read: "
+        ),
+        "{words}"
+    );
     let second = run(
         &harness,
         &claim,

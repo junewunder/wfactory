@@ -59,6 +59,7 @@ const start::LEFT: start::StartLine
 const start::START_TEXT: &str
 const start::UNCOMMITTED: start::StartLine
 const start::WORK: start::StartLine
+enum AnswerPart, open
 enum BaseMoved, open
 enum Built, open
 enum CacheError, open
@@ -74,6 +75,7 @@ enum Got, open
 enum Handler, open
 enum Holds, open
 enum HowItRan, open
+enum InParts, open
 enum InputKind, open
 enum Judged, open
 enum LanderOf, open
@@ -162,6 +164,7 @@ enum os::StartError, unnamed
 enum os::admits::Admits, unnamed
 enum os::build::ThisBuild, unnamed
 enum os::cores::Cores, unnamed
+enum os::listening::PortHolder, unnamed
 enum os::memory::Memory, unnamed
 enum os::program::FoundProgram, unnamed
 enum os::promised::NotAdmitted, unnamed
@@ -169,6 +172,7 @@ enum os::service::InstallError, unnamed
 enum os::service::Installed, unnamed
 enum os::service::Lingering, unnamed
 enum os::services::ServiceState, unnamed
+enum os::slot_use::SlotUse, unnamed
 enum report::SessionKey, open
 enum report::Step, open
 enum report::shell::GoesOn
@@ -214,6 +218,9 @@ field AnotherApproach::must_choose_after_fixes: u32
 field Answer::question: QuestionId
 field Answer::reply: Reply
 field Answer::title: String
+field AnswerPart::Outside::source: String
+field AnswerPart::Outside::text: String
+field AnswerPart::Own::0: String
 field Ask::asks_once_for: Vec<String>
 field Ask::continues: Option<SessionRef>
 field Ask::may_prove: Vec<Run>
@@ -275,6 +282,7 @@ field Cause::MissingCheckProgram::program: String
 field Cause::Named::0: String
 field Check::MayChange::0: MayChange
 field Check::Run::0: RunCheck
+field CheckFix::run: Run
 field CheckOnACopy::command: &'a [String]
 field CheckOnACopy::copy: &'a std::path::Path
 field CheckOnACopy::env: &'a [(String, String)]
@@ -362,6 +370,10 @@ field Holds::CannotTell::why: String
 field HowItRan::Exited::code: i32
 field HowItRan::Lost::why: String
 field HowItRan::TimedOut::limit: jiff::SignedDuration
+field InParts::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<ToolAnswer, String>
+field InParts::InOpenedSessions::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<ToolAnswer, String>
+field InParts::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<ToolAnswer, String>
+field InParts::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<ToolAnswer, String>
 field Input::digest: String
 field Input::kind: InputKind
 field Input::name: String
@@ -762,6 +774,7 @@ field ToolError::TimedOut::limit: std::time::Duration
 field ToolError::TimedOut::program: String
 field ToolFn::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::InOpenedSessions::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
+field ToolFn::InParts::0: InParts
 field ToolFn::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolScope::answers: &'a [Answer]
@@ -961,8 +974,12 @@ field jobs::error::Error::BadSlot::0: String
 field jobs::error::Error::Corrupt::column: &'static str
 field jobs::error::Error::Corrupt::id: JobId
 field jobs::error::Error::Corrupt::value: String
+field jobs::error::Error::HoldOver::0: JobId
 field jobs::error::Error::Illegal::0: machines::Illegal
 field jobs::error::Error::Json::0: serde_json::Error
+field jobs::error::Error::NoHold::0: JobId
+field jobs::error::Error::NoLimitToHold::file: std::path::PathBuf
+field jobs::error::Error::NoLimitToHold::slot: String
 field jobs::error::Error::NoRoom::0: Box<jobs::types::NoRoom>
 field jobs::error::Error::NoSuchJob::0: JobId
 field jobs::error::Error::NotReserved::0: String
@@ -974,6 +991,10 @@ field jobs::error::Error::UnderAnotherRunner::id: JobId
 field jobs::error::Error::UnderAnotherRunner::under: jobs::runner::UnderAnotherRunner
 field jobs::error::Error::Unreachable::0: os::Unreachable
 field jobs::error::Error::Withdrawn::0: String
+field jobs::hold::SlotHold::held_for: os::slot_use::HeldFor
+field jobs::hold::SlotHold::inside: Vec<os::name::JobName>
+field jobs::hold::SlotHold::job: os::name::JobName
+field jobs::hold::SlotHold::since: Option<jiff::Timestamp>
 field jobs::limit_for_a_while::EndsByItself::limit: jobs::machine_change::Limit
 field jobs::limit_for_a_while::EndsByItself::then: Option<u64>
 field jobs::limit_for_a_while::EndsByItself::until: jiff::Timestamp
@@ -1053,6 +1074,7 @@ field jobs::types::Room::slots: Vec<jobs::types::Slot>
 field jobs::types::Room::unseen: Option<String>
 field jobs::types::Slot::capacity: Option<u32>
 field jobs::types::Slot::held_by: Vec<os::name::JobName>
+field jobs::types::Slot::holds: Vec<jobs::hold::SlotHold>
 field jobs::types::Slot::name: String
 field jobs::wait::Lacks::disk: bool
 field jobs::wait::Lacks::memory: Option<u64>
@@ -1141,6 +1163,9 @@ field lane::error::Error::BadDecidingPattern::pattern: String
 field lane::error::Error::BadDecidingPattern::why: String
 field lane::error::Error::BadFailuresPattern::pattern: String
 field lane::error::Error::BadFailuresPattern::why: String
+field lane::error::Error::BadFixPattern::fix: String
+field lane::error::Error::BadFixPattern::pattern: String
+field lane::error::Error::BadFixPattern::why: String
 field lane::error::Error::BadKeepsPattern::pattern: String
 field lane::error::Error::BadKeepsPattern::why: String
 field lane::error::Error::BadPattern::pattern: String
@@ -1176,6 +1201,8 @@ field lane::error::Error::Corrupt::value: String
 field lane::error::Error::CorruptCandidate::candidate: i64
 field lane::error::Error::CorruptCandidate::column: &'static str
 field lane::error::Error::CorruptCandidate::value: String
+field lane::error::Error::DevServerStillStops::job: i64
+field lane::error::Error::DevServerStillStops::name: String
 field lane::error::Error::FenceKeptMoving::branch: String
 field lane::error::Error::FenceKeptMoving::rounds: u32
 field lane::error::Error::FenceKeptMoving::why: String
@@ -1205,6 +1232,8 @@ field lane::error::Error::LanderTaken::branch: String
 field lane::error::Error::LandingIllegal::0: machines::Illegal
 field lane::error::Error::LandingWorksInItsCandidate::asked: &'static str
 field lane::error::Error::LandsThroughItsScope::called: &'static str
+field lane::error::Error::LeftToCiLacks::needs: &'static str
+field lane::error::Error::LeftToCiLacks::step: String
 field lane::error::Error::LogLeftOut::job: String
 field lane::error::Error::LoosenedNotRead::since: String
 field lane::error::Error::LoosenedNotRead::why: String
@@ -1217,8 +1246,15 @@ field lane::error::Error::NameTaken::holder: String
 field lane::error::Error::NoChangeToShowAfter::check: String
 field lane::error::Error::NoChangeToShowAfter::checkout: std::path::PathBuf
 field lane::error::Error::NoChangeToShowAfter::covers: String
+field lane::error::Error::NoFileToFix::check: String
+field lane::error::Error::NoFileToFix::fix: String
 field lane::error::Error::NoFindingToClaim::here: String
 field lane::error::Error::NoFindingToClaim::number: i64
+field lane::error::Error::NoFreePort::env: String
+field lane::error::Error::NoFreePort::first: u16
+field lane::error::Error::NoFreePort::held: Vec<String>
+field lane::error::Error::NoFreePort::last: u16
+field lane::error::Error::NoFreePort::server: String
 field lane::error::Error::NoPlaceForAPackage::check: String
 field lane::error::Error::NoScopeNamed::named: String
 field lane::error::Error::NoScopeNamed::names: String
@@ -1230,6 +1266,8 @@ field lane::error::Error::NoSuchPackage::name: String
 field lane::error::Error::NoSuchPackage::names: String
 field lane::error::Error::NoSuchPersonCommand::request: i64
 field lane::error::Error::NoSuchReview::review: i64
+field lane::error::Error::NotADevServer::name: String
+field lane::error::Error::NotADevServer::names: String
 field lane::error::Error::NotAPictureToAttach::file: std::path::PathBuf
 field lane::error::Error::NotAPictureToAttach::why: String
 field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
@@ -1256,12 +1294,20 @@ field lane::error::Error::PersonCannotSee::what: &'static str
 field lane::error::Error::PersonCommandLacks::what: &'static str
 field lane::error::Error::PersonCommandStands::request: i64
 field lane::error::Error::PersonCommandStands::stands: String
+field lane::error::Error::PortHeld::env: String
+field lane::error::Error::PortHeld::holder: os::listening::PortHolder
+field lane::error::Error::PortHeld::port: u16
+field lane::error::Error::PortHeld::server: String
+field lane::error::Error::PortsUnread::server: String
+field lane::error::Error::PortsUnread::why: String
 field lane::error::Error::PrepareFailed::tree: std::path::PathBuf
 field lane::error::Error::PrepareFailed::why: String
 field lane::error::Error::PullRequestBranchKeptMoving::branch: String
 field lane::error::Error::PullRequestBranchKeptMoving::rounds: u32
 field lane::error::Error::ReviewIsOver::review: i64
 field lane::error::Error::ReviewIsOver::state: &'static str
+field lane::error::Error::RunsInTheCheckout::job: i64
+field lane::error::Error::RunsInTheCheckout::name: String
 field lane::error::Error::ScopeLanderTaken::branch: String
 field lane::error::Error::ScopeLanderTaken::scope: String
 field lane::error::Error::ScopeNamedTwice::name: String
@@ -1481,6 +1527,7 @@ field os::JobSpec::memory_needed: Option<u64>
 field os::JobSpec::name: os::name::JobName
 field os::JobSpec::output: std::path::PathBuf
 field os::JobSpec::sandbox: Option<os::Sandbox>
+field os::JobSpec::slot_use: os::slot_use::SlotUse
 field os::JobSpec::slots: Vec<String>
 field os::JobSpec::stop_timeout: std::time::Duration
 field os::JobSpec::time_limit: Option<std::time::Duration>
@@ -1557,6 +1604,8 @@ field os::line::Ticket::resting: bool
 field os::line::Ticket::said: Option<os::line::SaidInLine>
 field os::line::Ticket::slots: Vec<String>
 field os::line::Ticket::wait: os::name::JobName
+field os::listening::PortHolder::Process::command: String
+field os::listening::PortHolder::Process::pid: u32
 field os::manager_calls::SlowManager::last_unanswered: jiff::Timestamp
 field os::manager_calls::SlowManager::since: jiff::Timestamp
 field os::manager_calls::SlowManager::unanswered: usize
@@ -1580,6 +1629,7 @@ field os::promised::Promised::launched_at: Option<jiff::Timestamp>
 field os::promised::Promised::memory_needed: Option<u64>
 field os::promised::Promised::name: os::name::JobName
 field os::promised::Promised::peak: Option<os::held::HeldPeak>
+field os::promised::Promised::slot_use: os::slot_use::SlotUse
 field os::promised::Promised::slots: Vec<String>
 field os::promised::Promised::started: bool
 field os::promised::Promised::with_files: os::held::WithFiles
@@ -1607,6 +1657,11 @@ field os::services::ServiceSeen::restarts: u32
 field os::services::ServiceSeen::started_at: Option<jiff::Timestamp>
 field os::services::ServiceSeen::state: os::services::ServiceState
 field os::services::ServiceSeen::waited_to_restart: std::time::Duration
+field os::slot_use::HeldFor::pid: u32
+field os::slot_use::HeldFor::program: String
+field os::slot_use::HeldFor::why: String
+field os::slot_use::SlotUse::Holds::0: os::slot_use::HeldFor
+field os::slot_use::SlotUse::Inside::0: os::name::JobName
 field os::surroundings::JobPath::added: Vec<std::path::PathBuf>
 field os::surroundings::JobPath::path: Option<String>
 field os::timer::TimedCommand::at: jiff::Timestamp
@@ -1685,6 +1740,20 @@ field report::checkout::CheckoutFolders::worktrees_in_the_state_dir: Vec<String>
 field report::checkout::CheckoutFolders::worktrees_without_transcripts: Vec<String>
 field report::checkout::WorktreeFolder::folder: String
 field report::checkout::WorktreeFolder::worktree: String
+field report::served_tools::Refusals::calls: usize
+field report::served_tools::Refusals::why: Option<String>
+field report::served_tools::ServedTool::answers_cut: usize
+field report::served_tools::ServedTool::calls: usize
+field report::served_tools::ServedTool::longest_ms: Option<i64>
+field report::served_tools::ServedTool::median_ms: Option<i64>
+field report::served_tools::ServedTool::reasons_not_shown: usize
+field report::served_tools::ServedTool::refusals: Vec<report::served_tools::Refusals>
+field report::served_tools::ServedTool::refused: usize
+field report::served_tools::ServedTool::sessions: usize
+field report::served_tools::ServedTool::timed: usize
+field report::served_tools::ServedTool::tool: String
+field report::served_tools::ServedTool::waits_by_design: bool
+field report::served_tools::ServedTools::tools: Vec<report::served_tools::ServedTool>
 field report::shell::Asks::commands: Vec<report::shell::Called>
 field report::shell::Asks::follows: report::shell::Joint
 field report::shell::Asks::is_negated: bool
@@ -2448,6 +2517,9 @@ fn CheckByEye::covered_patterns(&self) -> &[String], in impl CheckByEye
 fn CheckByEye::look(&self) -> &WhatToLookAt, in impl CheckByEye
 fn CheckByEye::name(&self) -> &str, in impl CheckByEye
 fn CheckByEye::new(&str, WhatToLookAt, impl IntoIterator<Item = impl Into<String>>) -> Result<CheckByEye, lane::error::Error>, in impl CheckByEye
+fn CheckFix::on_changed_files(self, impl IntoIterator<Item = impl Into<String>>) -> Result<CheckFix, lane::error::Error>, in impl CheckFix
+fn CheckFix::runs_in_words(&self) -> String, in impl CheckFix
+fn CheckFix::takes_files(&self) -> bool, in impl CheckFix
 fn CheckVerdict::name(self) -> &'static str, in impl CheckVerdict
 fn Checked::checks(&self) -> &[String], in impl Checked
 fn Checked::commit(&self) -> &str, in impl Checked
@@ -2521,8 +2593,16 @@ fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn DecidingFiles::new(impl IntoIterator<Item = impl Into<String>>) -> Result<DecidingFiles, lane::error::Error>, in impl DecidingFiles
 fn DecidingFiles::patterns(&self) -> &[String], in impl DecidingFiles
+fn DevServer::command(&self) -> &[String], in impl DevServer
+fn DevServer::memory_max(&self) -> u64, in impl DevServer
+fn DevServer::name(&self) -> &str, in impl DevServer
+fn DevServer::new(&str, impl IntoIterator<Item = impl Into<String>>, u64) -> DevServer, in impl DevServer
+fn DevServer::port(self, &str, std::ops::RangeInclusive<u16>) -> DevServer, in impl DevServer
+fn DevServer::ports(&self) -> impl Iterator<Item = (&str, std::ops::RangeInclusive<u16>)>, in impl DevServer
+fn DevServer::refused(&self) -> Option<String>, in impl DevServer
 fn EachPackage::of_cargo() -> EachPackage, in impl EachPackage
 fn EachPackage::of_javascript() -> EachPackage, in impl EachPackage
+fn EachPackage::pass_holds_by_its_files(self) -> EachPackage, in impl EachPackage
 fn EachPackage::reached_from_outside_by(self, impl IntoIterator<Item = impl Into<String>>) -> EachPackage, in impl EachPackage
 fn Effort::name(self) -> &'static str, in impl Effort
 fn EndValue::of<T: serde::Serialize + ?Sized>(&T) -> Result<EndValue, ValueRefused>, in impl EndValue
@@ -2531,11 +2611,13 @@ fn Factory::backs_up_every(self, jiff::SignedDuration, impl Into<std::path::Path
 fn Factory::builds_kept_unused(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::built_from(self, &str, &str) -> Factory, in impl Factory
 fn Factory::check_by_eye(self, CheckByEye) -> Factory, in impl Factory
+fn Factory::checkout_job(self, Run) -> Factory, in impl Factory
 fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
 fn Factory::deciding_files(self, DecidingFiles) -> Factory, in impl Factory
 fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::dev_server(self, DevServer) -> Factory, in impl Factory
 fn Factory::drops_guard(self, &str) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
@@ -2560,6 +2642,7 @@ fn Factory::keeps_the_choice_of_worker(self, &str) -> Factory, in impl Factory
 fn Factory::lander(self, Lander) -> Factory, in impl Factory
 fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> Factory, in impl Factory
 fn Factory::lease(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::left_to_ci(self, LeftToCi) -> Factory, in impl Factory
 fn Factory::looks_at_jobs_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::looks_for_work_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::main(self, Revision) -> std::process::ExitCode, in impl Factory
@@ -2620,6 +2703,7 @@ fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap:
 fn Factory::tells_a_session_of_a_failure_a_pipe_hid(self) -> Factory, in impl Factory
 fn Factory::tells_a_session_what_it_left_unchecked(self) -> Factory, in impl Factory
 fn Factory::tells_a_session_what_it_still_holds(self) -> Factory, in impl Factory
+fn Factory::tells_a_session_when_its_job_ended(self) -> Factory, in impl Factory
 fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_when_tools_are_missing(self) -> Factory, in impl Factory
@@ -2766,6 +2850,9 @@ fn LaneKind::queued(&str, &[&str]) -> LaneKind, in impl LaneKind
 fn LaneKind::take(&self, &mut Take<'_>) -> Result<Took, TakeFailed>, in impl LaneKind
 fn LaneKind::unit_kinds(&self) -> Option<&[String]>, in impl LaneKind
 fn LaneKind::work_is_listed(&self) -> bool, in impl LaneKind
+fn LeftToCi::because(&self) -> &str, in impl LeftToCi
+fn LeftToCi::new(&str, &str) -> Result<LeftToCi, lane::error::Error>, in impl LeftToCi
+fn LeftToCi::step(&self) -> &str, in impl LeftToCi
 fn ListedIssues::failed_at(&self, &str, &RunCheck) -> Result<Option<FailedAt>, lane::error::Error>, in impl ListedIssues<'_>
 fn MayChange::allows(&self, &str) -> bool, in impl MayChange
 fn MayChange::new(impl IntoIterator<Item = impl Into<String>>) -> Result<MayChange, lane::error::Error>, in impl MayChange
@@ -2786,11 +2873,14 @@ fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
 fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
 fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::fix(&self) -> Option<&CheckFix>, in impl OwnerCheck
+fn OwnerCheck::fixed_by(self, impl Into<CheckFix>) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::for_each_package(self, EachPackage) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::is_asked_for_by(&self, &str) -> bool, in impl OwnerCheck
 fn OwnerCheck::name_to_ask_for(&self) -> String, in impl OwnerCheck
 fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::only_when_ready(self, Readiness) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::pass_holds_by_its_packages_files(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::readiness(&self) -> Option<&Readiness>, in impl OwnerCheck
 fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
@@ -2842,6 +2932,7 @@ fn Resolver::writes_again(impl Into<String>, impl Into<String>, impl Into<String
 fn Reviewed::name(&self) -> &'static str, in impl Reviewed
 fn Revision::names_this_program(self), in impl Revision
 fn Revision::of_wf(&'static str) -> Revision, in impl Revision, const
+fn Run::with_args(&self, &[String]) -> Run, in impl Run
 fn RunCheck::judged_by_tests_ran(&self, Judged, &std::path::Path) -> Result<(Judged, lane::tests_ran::TestsRan), lane::error::Error>, in impl RunCheck
 fn RunCheck::posts_status(&str, &str, &str) -> RunCheck, in impl RunCheck
 fn RunCopy::holds(&self, &std::path::Path, &str) -> Holds, in impl RunCopy
@@ -2887,6 +2978,10 @@ fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a
 fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn TestFiles::new(impl IntoIterator<Item = impl Into<String>>) -> anyhow::Result<TestFiles>, in impl TestFiles
 fn TestFiles::patterns(&self) -> &[String], in impl TestFiles
+fn ToolAnswer::new() -> ToolAnswer, in impl ToolAnswer
+fn ToolAnswer::outside(self, impl Into<String>, impl Into<String>) -> ToolAnswer, in impl ToolAnswer
+fn ToolAnswer::own(self, impl Into<String>) -> ToolAnswer, in impl ToolAnswer
+fn ToolAnswer::parts(&self) -> &[AnswerPart], in impl ToolAnswer
 fn ToolCall::input_hiding(&self, &secrets::Secrets) -> String, in impl ToolCall
 fn ToolCall::input_shown(&self) -> String, in impl ToolCall
 fn ToolCall::made(String, &serde_json::Value) -> ToolCall, in impl ToolCall
@@ -3161,6 +3256,7 @@ fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
 fn issue_key(&str, u64) -> String
 fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSpace
 fn jobs::disk::DiskSpace::refuses(&self) -> bool, in impl jobs::disk::DiskSpace
+fn jobs::hold::SlotHold::in_words(&self) -> String, in impl jobs::hold::SlotHold
 fn jobs::machine::MachineLimits::cpu_weight_of_a_merge_check(&self) -> Option<u32>, in impl jobs::machine::MachineLimits
 fn jobs::machine_change::Limit::in_words(&self, u64) -> String, in impl jobs::machine_change::Limit
 fn jobs::machine_change::Limit::parse_value(&self, &str) -> Result<u64, String>, in impl jobs::machine_change::Limit
@@ -3282,6 +3378,7 @@ fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unre
 fn os::Os::stop(&self, &os::name::JobName) -> Result<(), os::Unreachable>
 fn os::Os::units_held(&self) -> Result<os::manager_calls::UnitsHeld, os::Unreachable>
 fn os::Os::waits_for_folder(&self, &os::name::JobName) -> Result<Option<os::folder_lock::HeldFolder>, String>
+fn os::Os::who_listens(&self, &std::collections::BTreeSet<u16>) -> Result<std::collections::BTreeMap<u16, os::listening::PortHolder>, String>
 fn os::admits::Admits::apart_in(&self) -> Option<&str>, in impl os::admits::Admits
 fn os::build::Build::hex(&self) -> &str, in impl os::build::Build
 fn os::build::ThisBuild::build(&self) -> Result<os::build::Build, os::build::BuildUnread>, in impl os::build::ThisBuild
@@ -3325,6 +3422,7 @@ fn report::nearest_rank(&[f64], f64) -> f64
 fn report::one_line(&str) -> String
 fn report::read_path(&str) -> Option<String>
 fn report::relative(&str, Option<&std::path::Path>) -> String
+fn report::served_tools::served_tools(&logdb::read::Reader, Option<i64>, usize) -> Result<report::served_tools::ServedTools, logdb::error::Error>
 fn report::session_of(&serde_json::Value) -> Option<report::SessionKey>
 fn report::shell::Placed::runs_within(&self, &std::path::Path) -> bool, in impl report::shell::Placed
 fn report::shell::PublicCommand::as_a_command(&self) -> String, in impl report::shell::PublicCommand
@@ -3478,6 +3576,7 @@ fn wf::install::McpJsonDrift::line(&self) -> String, in impl wf::install::McpJso
 fn wf::install::codex_entry::CodexDrift::line(&self) -> String, in impl wf::install::codex_entry::CodexDrift
 impl Clone for AnotherApproach
 impl Clone for Answer
+impl Clone for AnswerPart
 impl Clone for Ask
 impl Clone for BaseMoved
 impl Clone for Build
@@ -3490,6 +3589,7 @@ impl Clone for CandidateId
 impl Clone for Cause
 impl Clone for Check
 impl Clone for CheckByEye
+impl Clone for CheckFix
 impl Clone for CheckOnACopy
 impl Clone for CheckTarget
 impl Clone for CheckVerdict
@@ -3501,6 +3601,7 @@ impl Clone for ClaudeCode
 impl Clone for Codex
 impl Clone for CommitTree
 impl Clone for DecidingFiles
+impl Clone for DevServer
 impl Clone for EachPackage
 impl Clone for EarlierText
 impl Clone for Effort
@@ -3525,6 +3626,7 @@ impl Clone for HandedValue
 impl Clone for Holds
 impl Clone for Hours
 impl Clone for HowItRan
+impl Clone for InParts
 impl Clone for Input
 impl Clone for InputKind
 impl Clone for Install
@@ -3548,6 +3650,7 @@ impl Clone for LatestCall
 impl Clone for LatestCheck
 impl Clone for LatestOwnerCheck
 impl Clone for LatestStackGate
+impl Clone for LeftToCi
 impl Clone for MayChange
 impl Clone for Measured
 impl Clone for MergeMethod
@@ -3617,6 +3720,7 @@ impl Clone for TakeWait
 impl Clone for TestFiles
 impl Clone for Tier
 impl Clone for Took
+impl Clone for ToolAnswer
 impl Clone for ToolCall
 impl Clone for ToolFn
 impl Clone for ToolScope
@@ -3675,6 +3779,7 @@ impl Clone for hook::Moment
 impl Clone for hook::StartedBy
 impl Clone for hook::Step
 impl Clone for jobs::disk::DiskSpace
+impl Clone for jobs::hold::SlotHold
 impl Clone for jobs::limit_for_a_while::EndsByItself
 impl Clone for jobs::line::PlaceFor
 impl Clone for jobs::line::Standing
@@ -3775,6 +3880,7 @@ impl Clone for os::line::InLine
 impl Clone for os::line::MemoryHeld
 impl Clone for os::line::SaidInLine
 impl Clone for os::line::Ticket
+impl Clone for os::listening::PortHolder
 impl Clone for os::manager_calls::SlowManager
 impl Clone for os::manager_calls::UnitsHeld
 impl Clone for os::memory::Memory
@@ -3792,6 +3898,8 @@ impl Clone for os::service::Lingering
 impl Clone for os::service::Service
 impl Clone for os::services::ServiceSeen
 impl Clone for os::services::ServiceState
+impl Clone for os::slot_use::HeldFor
+impl Clone for os::slot_use::SlotUse
 impl Clone for os::surroundings::JobPath
 impl Clone for os::timer::TimedCommand
 impl Clone for report::BeforeFirstEdit
@@ -3810,6 +3918,9 @@ impl Clone for report::ToolsReport
 impl Clone for report::checkout::CheckoutFolders
 impl Clone for report::checkout::WorktreeFolder
 impl Clone for report::decisions::Decisions
+impl Clone for report::served_tools::Refusals
+impl Clone for report::served_tools::ServedTool
+impl Clone for report::served_tools::ServedTools
 impl Clone for report::shell::Asks
 impl Clone for report::shell::Called
 impl Clone for report::shell::FilesWritten
@@ -3955,6 +4066,7 @@ impl Copy for CommitTree
 impl Copy for Effort
 impl Copy for Got
 impl Copy for Hours
+impl Copy for InParts
 impl Copy for InputKind
 impl Copy for IssueQueue
 impl Copy for JobId
@@ -4062,6 +4174,7 @@ impl Default for NewUnit
 impl Default for PermissionMode
 impl Default for QueueHeld
 impl Default for Replies
+impl Default for ToolAnswer
 impl Default for ToolCall
 impl Default for Transcript
 impl Default for Try
@@ -4088,6 +4201,7 @@ impl Default for lane::taken_by::Handover
 impl Default for lane::usage::RateLimits
 impl Default for lane::work::Watched
 impl Default for logdb::read::Filter
+impl Default for os::slot_use::SlotUse
 impl Default for report::Sources
 impl Default for report::checkout::CheckoutFolders
 impl Default for report::shell::FilesWritten
@@ -4107,6 +4221,7 @@ impl Drop for os::line::Place
 impl Drop for os::reservation::Reservation
 impl Eq for AnotherApproach
 impl Eq for Answer
+impl Eq for AnswerPart
 impl Eq for Ask
 impl Eq for BaseMoved
 impl Eq for Build
@@ -4119,6 +4234,7 @@ impl Eq for CandidateId
 impl Eq for Cause
 impl Eq for Check
 impl Eq for CheckByEye
+impl Eq for CheckFix
 impl Eq for CheckTarget
 impl Eq for CheckVerdict
 impl Eq for Checked
@@ -4127,6 +4243,7 @@ impl Eq for Child
 impl Eq for ClaudeCode
 impl Eq for CommitTree
 impl Eq for DecidingFiles
+impl Eq for DevServer
 impl Eq for EachPackage
 impl Eq for EarlierText
 impl Eq for Effort
@@ -4170,6 +4287,7 @@ impl Eq for LatestCall
 impl Eq for LatestCheck
 impl Eq for LatestOwnerCheck
 impl Eq for LatestStackGate
+impl Eq for LeftToCi
 impl Eq for MayChange
 impl Eq for Measured
 impl Eq for MergeMethod
@@ -4234,6 +4352,7 @@ impl Eq for Submitter
 impl Eq for TakeWait
 impl Eq for Tier
 impl Eq for Took
+impl Eq for ToolAnswer
 impl Eq for ToolCall
 impl Eq for Transcript
 impl Eq for Transition
@@ -4278,6 +4397,7 @@ impl Eq for hook::Limits
 impl Eq for hook::StartedBy
 impl Eq for hook::Step
 impl Eq for jobs::disk::DiskSpace
+impl Eq for jobs::hold::SlotHold
 impl Eq for jobs::limit_for_a_while::EndsByItself
 impl Eq for jobs::line::PlaceFor
 impl Eq for jobs::line::Standing
@@ -4373,6 +4493,7 @@ impl Eq for os::line::InLine
 impl Eq for os::line::MemoryHeld
 impl Eq for os::line::SaidInLine
 impl Eq for os::line::Ticket
+impl Eq for os::listening::PortHolder
 impl Eq for os::manager_calls::SlowManager
 impl Eq for os::manager_calls::UnitsHeld
 impl Eq for os::memory::Memory
@@ -4390,6 +4511,8 @@ impl Eq for os::service::Lingering
 impl Eq for os::service::Service
 impl Eq for os::services::ServiceSeen
 impl Eq for os::services::ServiceState
+impl Eq for os::slot_use::HeldFor
+impl Eq for os::slot_use::SlotUse
 impl Eq for os::surroundings::JobPath
 impl Eq for os::timer::TimedCommand
 impl Eq for report::LoggedCall
@@ -4399,6 +4522,9 @@ impl Eq for report::Step
 impl Eq for report::TheirSubagents
 impl Eq for report::checkout::CheckoutFolders
 impl Eq for report::checkout::WorktreeFolder
+impl Eq for report::served_tools::Refusals
+impl Eq for report::served_tools::ServedTool
+impl Eq for report::served_tools::ServedTools
 impl Eq for report::shell::Asks
 impl Eq for report::shell::Called
 impl Eq for report::shell::FilesWritten
@@ -4527,9 +4653,11 @@ impl From<LatestCheck> for NoVerdictRun
 impl From<Option<String>> for Probing
 impl From<PayloadMisfit> for Stop
 impl From<Result<tracker::types::Claim, TakeWait>> for Took
+impl From<Run> for CheckFix
 impl From<RunCheck> for OwnerCheck
 impl From<String> for IssueHold
 impl From<String> for TakeFailed
+impl From<String> for ToolAnswer
 impl From<ToolError> for lane::error::Error
 impl From<Transition> for Tried
 impl From<ValueMisfit> for Stop
@@ -4602,6 +4730,7 @@ impl Ord for tracker::session_settings::SettingPlace
 impl Ord for tracker::types::QueuePlace
 impl PartialEq for AnotherApproach
 impl PartialEq for Answer
+impl PartialEq for AnswerPart
 impl PartialEq for Ask
 impl PartialEq for BaseMoved
 impl PartialEq for Build
@@ -4614,6 +4743,7 @@ impl PartialEq for CandidateId
 impl PartialEq for Cause
 impl PartialEq for Check
 impl PartialEq for CheckByEye
+impl PartialEq for CheckFix
 impl PartialEq for CheckTarget
 impl PartialEq for CheckVerdict
 impl PartialEq for Checked
@@ -4622,6 +4752,7 @@ impl PartialEq for Child
 impl PartialEq for ClaudeCode
 impl PartialEq for CommitTree
 impl PartialEq for DecidingFiles
+impl PartialEq for DevServer
 impl PartialEq for EachPackage
 impl PartialEq for EarlierText
 impl PartialEq for Effort
@@ -4665,6 +4796,7 @@ impl PartialEq for LatestCall
 impl PartialEq for LatestCheck
 impl PartialEq for LatestOwnerCheck
 impl PartialEq for LatestStackGate
+impl PartialEq for LeftToCi
 impl PartialEq for MayChange
 impl PartialEq for Measured
 impl PartialEq for MergeMethod
@@ -4730,6 +4862,7 @@ impl PartialEq for Submitter
 impl PartialEq for TakeWait
 impl PartialEq for Tier
 impl PartialEq for Took
+impl PartialEq for ToolAnswer
 impl PartialEq for ToolCall
 impl PartialEq for Transcript
 impl PartialEq for Transition
@@ -4778,6 +4911,7 @@ impl PartialEq for hook::Moment
 impl PartialEq for hook::StartedBy
 impl PartialEq for hook::Step
 impl PartialEq for jobs::disk::DiskSpace
+impl PartialEq for jobs::hold::SlotHold
 impl PartialEq for jobs::limit_for_a_while::EndsByItself
 impl PartialEq for jobs::line::PlaceFor
 impl PartialEq for jobs::line::Standing
@@ -4876,6 +5010,7 @@ impl PartialEq for os::line::InLine
 impl PartialEq for os::line::MemoryHeld
 impl PartialEq for os::line::SaidInLine
 impl PartialEq for os::line::Ticket
+impl PartialEq for os::listening::PortHolder
 impl PartialEq for os::manager_calls::SlowManager
 impl PartialEq for os::manager_calls::UnitsHeld
 impl PartialEq for os::memory::Memory
@@ -4893,6 +5028,8 @@ impl PartialEq for os::service::Lingering
 impl PartialEq for os::service::Service
 impl PartialEq for os::services::ServiceSeen
 impl PartialEq for os::services::ServiceState
+impl PartialEq for os::slot_use::HeldFor
+impl PartialEq for os::slot_use::SlotUse
 impl PartialEq for os::surroundings::JobPath
 impl PartialEq for os::timer::TimedCommand
 impl PartialEq for report::BeforeFirstEdit
@@ -4909,6 +5046,9 @@ impl PartialEq for report::ToolsReport
 impl PartialEq for report::checkout::CheckoutFolders
 impl PartialEq for report::checkout::WorktreeFolder
 impl PartialEq for report::decisions::Decisions
+impl PartialEq for report::served_tools::Refusals
+impl PartialEq for report::served_tools::ServedTool
+impl PartialEq for report::served_tools::ServedTools
 impl PartialEq for report::shell::Asks
 impl PartialEq for report::shell::Called
 impl PartialEq for report::shell::FilesWritten
@@ -5157,6 +5297,7 @@ impl serde::Deserialize for os::manager_calls::SlowManager
 impl serde::Deserialize for os::manager_calls::UnitsHeld
 impl serde::Deserialize for os::name::JobName
 impl serde::Deserialize for os::process::Process
+impl serde::Deserialize for os::slot_use::HeldFor
 impl serde::Deserialize for tracker::check_by_eye::AskedByEye
 impl serde::Deserialize for tracker::grants::Grantable
 impl serde::Deserialize for tracker::plan::PlanEntry
@@ -5252,6 +5393,7 @@ impl serde::Serialize for Woke
 impl serde::Serialize for WorkerChoice
 impl serde::Serialize for Workspace
 impl serde::Serialize for jobs::disk::DiskSpace
+impl serde::Serialize for jobs::hold::SlotHold
 impl serde::Serialize for jobs::limit_for_a_while::EndsByItself
 impl serde::Serialize for jobs::line::PlaceFor
 impl serde::Serialize for jobs::line::Standing
@@ -5295,6 +5437,8 @@ impl serde::Serialize for os::process::Process
 impl serde::Serialize for os::promised::Curve
 impl serde::Serialize for os::promised::Promised
 impl serde::Serialize for os::service::Lingering
+impl serde::Serialize for os::slot_use::HeldFor
+impl serde::Serialize for os::slot_use::SlotUse
 impl serde::Serialize for report::BeforeFirstEdit
 impl serde::Serialize for report::KindReport
 impl serde::Serialize for report::Recurring
@@ -5307,6 +5451,9 @@ impl serde::Serialize for report::ToolsReport
 impl serde::Serialize for report::checkout::CheckoutFolders
 impl serde::Serialize for report::checkout::WorktreeFolder
 impl serde::Serialize for report::decisions::Decisions
+impl serde::Serialize for report::served_tools::Refusals
+impl serde::Serialize for report::served_tools::ServedTool
+impl serde::Serialize for report::served_tools::ServedTools
 impl serde::Serialize for store::Transition
 impl serde::Serialize for tracker::branch_turns::TurnId
 impl serde::Serialize for tracker::check_by_eye::AskedByEye
@@ -5401,6 +5548,7 @@ impl std::error::Error for tracker::grants::NotGranted
 impl std::error::Error for tracker::plan::PlanFault
 impl std::fmt::Debug for AnotherApproach
 impl std::fmt::Debug for Answer
+impl std::fmt::Debug for AnswerPart
 impl std::fmt::Debug for Ask
 impl std::fmt::Debug for BaseMoved
 impl std::fmt::Debug for Build
@@ -5414,6 +5562,7 @@ impl std::fmt::Debug for CandidateId
 impl std::fmt::Debug for Cause
 impl std::fmt::Debug for Check
 impl std::fmt::Debug for CheckByEye
+impl std::fmt::Debug for CheckFix
 impl std::fmt::Debug for CheckOnACopy
 impl std::fmt::Debug for CheckTarget
 impl std::fmt::Debug for CheckVerdict
@@ -5425,6 +5574,7 @@ impl std::fmt::Debug for ClaudeCode
 impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
 impl std::fmt::Debug for DecidingFiles
+impl std::fmt::Debug for DevServer
 impl std::fmt::Debug for EachPackage
 impl std::fmt::Debug for EarlierText
 impl std::fmt::Debug for Effort
@@ -5449,6 +5599,7 @@ impl std::fmt::Debug for HandedValue
 impl std::fmt::Debug for Holds
 impl std::fmt::Debug for Hours
 impl std::fmt::Debug for HowItRan
+impl std::fmt::Debug for InParts
 impl std::fmt::Debug for Input
 impl std::fmt::Debug for InputKind
 impl std::fmt::Debug for Install
@@ -5472,6 +5623,7 @@ impl std::fmt::Debug for LatestCall
 impl std::fmt::Debug for LatestCheck
 impl std::fmt::Debug for LatestOwnerCheck
 impl std::fmt::Debug for LatestStackGate
+impl std::fmt::Debug for LeftToCi
 impl std::fmt::Debug for MayChange
 impl std::fmt::Debug for Measured
 impl std::fmt::Debug for MergeMethod
@@ -5543,6 +5695,7 @@ impl std::fmt::Debug for TakeWait
 impl std::fmt::Debug for TestFiles
 impl std::fmt::Debug for Tier
 impl std::fmt::Debug for Took
+impl std::fmt::Debug for ToolAnswer
 impl std::fmt::Debug for ToolCall
 impl std::fmt::Debug for ToolError
 impl std::fmt::Debug for ToolFn
@@ -5602,6 +5755,7 @@ impl std::fmt::Debug for hook::StartedBy
 impl std::fmt::Debug for hook::Step
 impl std::fmt::Debug for jobs::disk::DiskSpace
 impl std::fmt::Debug for jobs::error::Error
+impl std::fmt::Debug for jobs::hold::SlotHold
 impl std::fmt::Debug for jobs::limit_for_a_while::EndsByItself
 impl std::fmt::Debug for jobs::line::PlaceFor
 impl std::fmt::Debug for jobs::line::Standing
@@ -5709,6 +5863,7 @@ impl std::fmt::Debug for os::line::MemoryHeld
 impl std::fmt::Debug for os::line::Place
 impl std::fmt::Debug for os::line::SaidInLine
 impl std::fmt::Debug for os::line::Ticket
+impl std::fmt::Debug for os::listening::PortHolder
 impl std::fmt::Debug for os::manager_calls::SlowManager
 impl std::fmt::Debug for os::manager_calls::UnitsHeld
 impl std::fmt::Debug for os::memory::Memory
@@ -5728,6 +5883,8 @@ impl std::fmt::Debug for os::service::Lingering
 impl std::fmt::Debug for os::service::Service
 impl std::fmt::Debug for os::services::ServiceSeen
 impl std::fmt::Debug for os::services::ServiceState
+impl std::fmt::Debug for os::slot_use::HeldFor
+impl std::fmt::Debug for os::slot_use::SlotUse
 impl std::fmt::Debug for os::surroundings::JobPath
 impl std::fmt::Debug for os::timer::TimedCommand
 impl std::fmt::Debug for report::BeforeFirstEdit
@@ -5746,6 +5903,9 @@ impl std::fmt::Debug for report::ToolsReport
 impl std::fmt::Debug for report::checkout::CheckoutFolders
 impl std::fmt::Debug for report::checkout::WorktreeFolder
 impl std::fmt::Debug for report::decisions::Decisions
+impl std::fmt::Debug for report::served_tools::Refusals
+impl std::fmt::Debug for report::served_tools::ServedTool
+impl std::fmt::Debug for report::served_tools::ServedTools
 impl std::fmt::Debug for report::shell::Asks
 impl std::fmt::Debug for report::shell::Called
 impl std::fmt::Debug for report::shell::FilesWritten
@@ -5960,11 +6120,13 @@ impl std::fmt::Display for os::StartError
 impl std::fmt::Display for os::Unreachable
 impl std::fmt::Display for os::build::Build
 impl std::fmt::Display for os::build::BuildUnread
+impl std::fmt::Display for os::listening::PortHolder
 impl std::fmt::Display for os::name::BadName
 impl std::fmt::Display for os::name::JobName
 impl std::fmt::Display for os::promised::Curve
 impl std::fmt::Display for os::promised::NotAdmitted
 impl std::fmt::Display for os::service::InstallError
+impl std::fmt::Display for os::slot_use::HeldFor
 impl std::fmt::Display for store::Moved
 impl std::fmt::Display for store::error::Error
 impl std::fmt::Display for tracker::branch_turns::TurnId
@@ -6070,6 +6232,7 @@ struct Cache
 struct Candidate
 struct CandidateId, open
 struct CheckByEye
+struct CheckFix
 struct CheckOnACopy<'a>, open
 struct CheckTarget, open
 struct Checked
@@ -6081,6 +6244,7 @@ struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
 struct DecidingFiles
+struct DevServer
 struct EachPackage
 struct EarlierText, open
 struct EndValue
@@ -6124,6 +6288,7 @@ struct LatestCall, open
 struct LatestCheck, open
 struct LatestOwnerCheck, open
 struct LatestStackGate, open
+struct LeftToCi
 struct ListedIssues<'a>, open
 struct MayChange
 struct Measured, open
@@ -6173,6 +6338,7 @@ struct Started, open
 struct SystemClock, open
 struct Take<'a>
 struct TestFiles
+struct ToolAnswer
 struct ToolCall, open
 struct ToolScope<'a>, open
 struct Tracker<'store>
@@ -6215,6 +6381,7 @@ struct hook::KeptForSession, open
 struct hook::Limits, open
 struct hook::StateDir
 struct hook::Step, open
+struct jobs::hold::SlotHold, unnamed
 struct jobs::limit_for_a_while::EndsByItself, unnamed
 struct jobs::line::PlaceFor, unnamed
 struct jobs::line::Standing, unnamed
@@ -6307,6 +6474,7 @@ struct os::reservation::Reservation, unnamed
 struct os::reservation::Reserved, unnamed
 struct os::service::Service, unnamed
 struct os::services::ServiceSeen, unnamed
+struct os::slot_use::HeldFor, unnamed
 struct os::surroundings::JobPath, unnamed
 struct os::timer::TimedCommand, unnamed
 struct report::BeforeFirstEdit, open
@@ -6323,6 +6491,9 @@ struct report::ToolsReport, open
 struct report::checkout::CheckoutFolders, open
 struct report::checkout::WorktreeFolder, open
 struct report::decisions::Decisions
+struct report::served_tools::Refusals, open
+struct report::served_tools::ServedTool, open
+struct report::served_tools::ServedTools, open
 struct report::shell::Asks
 struct report::shell::Called
 struct report::shell::FilesWritten
@@ -6479,6 +6650,8 @@ use Value from serde_json::Value
 use anyhow from anyhow
 use clap from clap
 use json from serde_json::json
+variant AnswerPart::Outside {}, open
+variant AnswerPart::Own(), open
 variant BaseMoved::MergesAsChecked, open
 variant BaseMoved::Rechecks {}, open
 variant Built::Failed(), open
@@ -6549,6 +6722,10 @@ variant Holds::NotHeld, open
 variant HowItRan::Exited {}, open
 variant HowItRan::Lost {}, open
 variant HowItRan::TimedOut {}, open
+variant InParts::Anywhere(), open
+variant InParts::InOpenedSessions(), open
+variant InParts::OnUnit(), open
+variant InParts::OnWork(), open
 variant InputKind::Content, open
 variant InputKind::Entry, open
 variant InputKind::Path, open
@@ -6723,6 +6900,7 @@ variant ToolError::Spawn {}, open
 variant ToolError::TimedOut {}, open
 variant ToolFn::Anywhere(), open
 variant ToolFn::InOpenedSessions(), open
+variant ToolFn::InParts(), open
 variant ToolFn::OnUnit(), open
 variant ToolFn::OnWork(), open
 variant Trust::Fenced, open
@@ -6831,8 +7009,11 @@ variant jobs::error::Error::BadMachineFile()
 variant jobs::error::Error::BadName()
 variant jobs::error::Error::BadSlot()
 variant jobs::error::Error::Corrupt {}
+variant jobs::error::Error::HoldOver()
 variant jobs::error::Error::Illegal()
 variant jobs::error::Error::Json()
+variant jobs::error::Error::NoHold()
+variant jobs::error::Error::NoLimitToHold {}
 variant jobs::error::Error::NoRoom()
 variant jobs::error::Error::NoSuchJob()
 variant jobs::error::Error::NotReserved()
@@ -6874,6 +7055,7 @@ variant lane::error::Error::AskedToCallFirst {}
 variant lane::error::Error::BadCoveredPattern {}
 variant lane::error::Error::BadDecidingPattern {}
 variant lane::error::Error::BadFailuresPattern {}
+variant lane::error::Error::BadFixPattern {}
 variant lane::error::Error::BadKeepsPattern {}
 variant lane::error::Error::BadPattern {}
 variant lane::error::Error::BadReadPattern {}
@@ -6896,6 +7078,7 @@ variant lane::error::Error::ClaimHoldIllegal()
 variant lane::error::Error::ClaimsAlreadyHeld
 variant lane::error::Error::Corrupt {}
 variant lane::error::Error::CorruptCandidate {}
+variant lane::error::Error::DevServerStillStops {}
 variant lane::error::Error::FenceKeptMoving {}
 variant lane::error::Error::FenceLetGo {}
 variant lane::error::Error::FenceLost {}
@@ -6922,6 +7105,7 @@ variant lane::error::Error::LandingIllegal()
 variant lane::error::Error::LandingStartsNoJob
 variant lane::error::Error::LandingWorksInItsCandidate {}
 variant lane::error::Error::LandsThroughItsScope {}
+variant lane::error::Error::LeftToCiLacks {}
 variant lane::error::Error::LogLeftOut {}
 variant lane::error::Error::LoosenedNotRead {}
 variant lane::error::Error::MeasuresAwayFromItsBranch {}
@@ -6929,7 +7113,9 @@ variant lane::error::Error::MergeMissingFromBase {}
 variant lane::error::Error::MovedOn
 variant lane::error::Error::NameTaken {}
 variant lane::error::Error::NoChangeToShowAfter {}
+variant lane::error::Error::NoFileToFix {}
 variant lane::error::Error::NoFindingToClaim {}
+variant lane::error::Error::NoFreePort {}
 variant lane::error::Error::NoLandingToWorkIn
 variant lane::error::Error::NoPlaceForAPackage {}
 variant lane::error::Error::NoScopeNamed {}
@@ -6939,6 +7125,7 @@ variant lane::error::Error::NoSuchFinding {}
 variant lane::error::Error::NoSuchPackage {}
 variant lane::error::Error::NoSuchPersonCommand {}
 variant lane::error::Error::NoSuchReview {}
+variant lane::error::Error::NotADevServer {}
 variant lane::error::Error::NotAPictureToAttach {}
 variant lane::error::Error::NotATreeToCheck {}
 variant lane::error::Error::NotHeldByHand
@@ -6955,10 +7142,13 @@ variant lane::error::Error::PassLeavesAFindingOpen
 variant lane::error::Error::PersonCannotSee {}
 variant lane::error::Error::PersonCommandLacks {}
 variant lane::error::Error::PersonCommandStands {}
+variant lane::error::Error::PortHeld {}
+variant lane::error::Error::PortsUnread {}
 variant lane::error::Error::PrepareFailed {}
 variant lane::error::Error::PullRequestBranchKeptMoving {}
 variant lane::error::Error::ReviewDoesNotAsk
 variant lane::error::Error::ReviewIsOver {}
+variant lane::error::Error::RunsInTheCheckout {}
 variant lane::error::Error::ScopeLanderTaken {}
 variant lane::error::Error::ScopeNamedTwice {}
 variant lane::error::Error::SeatWithoutScope {}
@@ -6972,6 +7162,7 @@ variant lane::error::Error::StepFromAnotherBuild {}
 variant lane::error::Error::StillRunning {}
 variant lane::error::Error::Store()
 variant lane::error::Error::SubmittedAlready {}
+variant lane::error::Error::SubmittedMeanwhile
 variant lane::error::Error::SuspendedWithoutWaiting {}
 variant lane::error::Error::Tool()
 variant lane::error::Error::Tracker()
@@ -7086,6 +7277,8 @@ variant os::build::ThisBuild::Given()
 variant os::build::ThisBuild::Running
 variant os::cores::Cores::Known {}
 variant os::cores::Cores::Unknown {}
+variant os::listening::PortHolder::OutOfSight
+variant os::listening::PortHolder::Process {}
 variant os::memory::Memory::Known {}
 variant os::memory::Memory::Unknown {}
 variant os::program::FoundProgram::NotExecutable()
@@ -7106,6 +7299,9 @@ variant os::services::ServiceState::Down
 variant os::services::ServiceState::GivenUp
 variant os::services::ServiceState::Runs
 variant os::services::ServiceState::WaitsToRestart
+variant os::slot_use::SlotUse::Holds()
+variant os::slot_use::SlotUse::Inside()
+variant os::slot_use::SlotUse::WhileItRuns
 variant report::SessionKey::OfOwner {}, open
 variant report::SessionKey::OfSubagent {}, open
 variant report::SessionKey::OfTranscript {}, open

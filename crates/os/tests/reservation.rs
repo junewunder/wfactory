@@ -42,6 +42,7 @@ impl Machine {
 
 fn spec() -> JobSpec {
     JobSpec {
+        slot_use: Default::default(),
         name: JobName::new("wf-0a1b2c3d-1").unwrap(),
         command: vec![String::from("true")],
         dir: PathBuf::from("/"),
@@ -80,6 +81,7 @@ fn a_reservation_made_under_the_lock_is_read_back_whole_after_it_and_is_gone_onc
         machine.reserved(),
         Ok(vec![Reserved {
             promised: Promised {
+                slot_use: Default::default(),
                 name: spec().name,
                 started: false,
                 memory_needed: Some(123),

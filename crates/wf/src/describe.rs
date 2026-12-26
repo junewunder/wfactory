@@ -20,7 +20,9 @@ pub enum Group {
     Kinds,
     #[value(help = "The checks, each with its command and time limit")]
     Checks,
-    #[value(help = "The jobs a session may start, each with its command and time limit")]
+    #[value(
+        help = "The jobs a session may start, each with its command and time limit, and the dev servers"
+    )]
     Jobs,
     #[value(help = "The tools sessions get, from the factory and from wf")]
     Tools,
@@ -66,6 +68,8 @@ pub struct Description {
     pub checks: Option<Vec<CheckShown>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jobs: Option<Vec<JobShown>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dev_servers: Option<Vec<DevServerShown>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Tools>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -117,8 +121,18 @@ pub struct CheckShown {
     pub covers: Option<Vec<Printable>>,
     pub for_each_package: bool,
     pub only_when_ready: Option<ReadinessShown>,
+    pub pass_holds_by_its_packages_files: bool,
     pub target: Option<Printable>,
     pub new_tests_target: Option<Printable>,
+    pub fix: Option<FixShown>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FixShown {
+    pub job: Printable,
+    pub command: Printable,
+    pub time_limit: Time,
+    pub on_changed_files: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -149,6 +163,22 @@ pub struct JobShown {
     pub command: Option<Printable>,
     pub time_limit: Option<Time>,
     pub target: Option<Printable>,
+    pub belongs_to_the_checkout: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DevServerShown {
+    pub server: Printable,
+    pub command: Printable,
+    pub memory_max: u64,
+    pub ports: Vec<AskedPortShown>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AskedPortShown {
+    pub env: Printable,
+    pub first: u16,
+    pub last: u16,
 }
 
 #[derive(Debug, Serialize)]
@@ -265,6 +295,7 @@ pub struct Setup {
     pub env: Vec<Printable>,
     pub prepares_work_trees: bool,
     pub deciding_files: Option<Vec<Printable>>,
+    pub left_to_ci: Vec<LeftToCiShown>,
     pub test_files: Option<Vec<Printable>>,
     pub ground_rules: Vec<Printable>,
     pub hook_handlers: Vec<Printable>,
@@ -278,6 +309,12 @@ pub struct Setup {
     pub sends_messages: bool,
     pub holds_messages: bool,
     pub reads_replies: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LeftToCiShown {
+    pub step: Printable,
+    pub because: Printable,
 }
 
 #[derive(Debug, Serialize)]
@@ -304,6 +341,7 @@ pub struct OwnersSession {
     pub has_checks: bool,
     pub has_checks_by_eye: bool,
     pub has_jobs: bool,
+    pub has_dev_servers: bool,
     pub proves_new_tests: bool,
     pub offers_reviews: bool,
     pub hands_over: bool,
@@ -312,6 +350,7 @@ pub struct OwnersSession {
 pub fn wf_tools(owners: &OwnersSession) -> Vec<WfTool> {
     crate::mcp::HARNESS_TOOLS
         .iter()
+        .filter(|tool| tool.name != lane::DEV_SERVER_TOOL || owners.has_dev_servers)
         .map(|tool| WfTool {
             name: tool.name,
             says: tool.says,
@@ -436,13 +475,29 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 .target
                 .as_ref()
                 .map(|target| format!("; run_check can take a target: {target}"));
+            let fix = check.fix.as_ref().map(|fix| {
+                let on = match fix.on_changed_files {
+                    true => " on the changed files",
+                    false => "",
+                };
+                format!(
+                    "; start_job with {} fixes it: {}{on}, limit {}",
+                    fix.job, fix.command, fix.time_limit
+                )
+            });
             let covers = check
                 .covers
                 .as_ref()
                 .map(|paths| format!("; covers {}", listed(paths)));
-            let each = match check.for_each_package {
-                true => "; for each package a change reaches",
-                false => "",
+            let each = match (
+                check.for_each_package,
+                check.pass_holds_by_its_packages_files,
+            ) {
+                (true, true) => {
+                    "; for each package a change reaches, and a session's pass holds by the package's files"
+                }
+                (true, false) => "; for each package a change reaches",
+                (false, _) => "",
             };
             let limit = check
                 .time_limit
@@ -460,7 +515,7 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 limit.unwrap_or_default(),
                 check.run_by.to_string(),
                 format!(
-                    "{}{each}{}{}{}{}",
+                    "{}{each}{}{}{}{}{}",
                     judged_by,
                     check
                         .only_when_ready
@@ -469,12 +524,33 @@ fn checks_human(checks: &[CheckShown]) -> String {
                         .unwrap_or_default(),
                     covers.unwrap_or_default(),
                     may_take.unwrap_or_default(),
-                    target.unwrap_or_default()
+                    target.unwrap_or_default(),
+                    fix.unwrap_or_default()
                 ),
             ]
         })
         .collect();
     group("Checks", &rows)
+}
+
+fn dev_servers_human(servers: &[DevServerShown]) -> String {
+    let rows: Vec<_> = servers
+        .iter()
+        .map(|server| {
+            let ports: Vec<String> = server
+                .ports
+                .iter()
+                .map(|asked| format!("{} from {} to {}", asked.env, asked.first, asked.last))
+                .collect();
+            vec![
+                server.server.to_string(),
+                format!("at most {}", jobs::bytes_in_words(server.memory_max)),
+                ports.join(", "),
+                server.command.to_string(),
+            ]
+        })
+        .collect();
+    group("Dev servers", &rows)
 }
 
 fn jobs_human(jobs: &[JobShown]) -> String {
@@ -493,10 +569,14 @@ fn jobs_human(jobs: &[JobShown]) -> String {
                 .target
                 .as_ref()
                 .map(|target| format!("; target: {target}"));
+            let runs_on = match job.belongs_to_the_checkout {
+                true => "; belongs to the checkout, so it runs on after its session ends",
+                false => "",
+            };
             vec![
                 job.job.to_string(),
                 limit.unwrap_or_default(),
-                format!("{command}{}", target.unwrap_or_default()),
+                format!("{command}{}{runs_on}", target.unwrap_or_default()),
             ]
         })
         .collect();
@@ -818,6 +898,12 @@ impl Setup {
         if let Some(files) = &self.deciding_files {
             rows.push(fact("files that decide checks", listed(files)));
         }
+        rows.extend(self.left_to_ci.iter().map(|left| {
+            fact(
+                "steps left to CI",
+                format!("{}: {}", &*left.step, &*left.because),
+            )
+        }));
         if let Some(files) = &self.test_files {
             rows.push(fact("test files", listed(files)));
         }
@@ -865,7 +951,7 @@ impl Setup {
         if self.refuses_commits_left_unchecked {
             rows.push(fact(
                 "commits",
-                "refused by git's pre-commit hook, once guards install-git-hooks wrote it, while a check the staged files call for has not passed on exactly them",
+                "refused by git's pre-commit hook, once guards install-git-hooks wrote it, while a check the staged files call for has no pass that counts for them",
             ));
         }
         rows.extend(self.news_moved.iter().map(|moved| {
@@ -903,6 +989,7 @@ impl Render for Description {
             self.kinds.as_ref().map(Kinds::human),
             self.checks.as_deref().map(checks_human),
             self.jobs.as_deref().map(jobs_human),
+            self.dev_servers.as_deref().map(dev_servers_human),
             self.tools.as_ref().map(Tools::human),
             self.functions.as_ref().map(Functions::human),
             self.workers.as_deref().map(workers_human),

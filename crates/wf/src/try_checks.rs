@@ -371,6 +371,7 @@ impl Trials<'_> {
             ran,
             judged,
             output_tail,
+            ..
         } = lane::how_it_ended(jobs.store(), job)?
         else {
             anyhow::bail!("job {} ended and is told as running", job.id);

@@ -54,13 +54,7 @@ fn command(assignment_files: &[&str]) -> Command {
         .about("What recurs across sessions, with the sessions, units and example calls behind it")
         .subcommand_required(true)
         .arg_required_else_help(true)
-        .arg(
-            Arg::new(ASSIGNMENT_FILE)
-                .long(ASSIGNMENT_FILE)
-                .hide(true)
-                .action(ArgAction::Append)
-                .default_values(assignment_files.iter().map(|&name| name.to_owned())),
-        )
+        .arg(assignment_files_arg(assignment_files))
         .subcommands(SUBCOMMANDS.iter().map(|subcommand| (subcommand.declare)()))
 }
 
@@ -85,7 +79,15 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     (subcommand.run)(asked, &here, hand)
 }
 
-fn assignment_files(matches: &ArgMatches) -> AssignmentFiles {
+pub fn assignment_files_arg(files: &[&str]) -> Arg {
+    Arg::new(ASSIGNMENT_FILE)
+        .long(ASSIGNMENT_FILE)
+        .hide(true)
+        .action(ArgAction::Append)
+        .default_values(files.iter().map(|&name| name.to_owned()))
+}
+
+pub fn assignment_files(matches: &ArgMatches) -> AssignmentFiles {
     let names: Vec<String> = matches
         .get_many(ASSIGNMENT_FILE)
         .unwrap_or_default()

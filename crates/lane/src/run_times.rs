@@ -44,7 +44,8 @@ mod tests {
     use crate::check::Judged;
     use crate::command::{HowItRan, Ran};
     use crate::finished_check::FinishedCheck;
-    use crate::session_jobs::JobNow;
+    use crate::how_it_goes::of_a_first_run;
+    use crate::session_jobs::{JobNow, JobOf};
     use crate::tests_ran::TestsRan;
     use crate::tools::CheckRun;
 
@@ -55,13 +56,16 @@ mod tests {
     #[test]
     fn what_wf_says_of_a_run_that_ended_says_how_long_it_ran() {
         let mut said: Vec<String> = [
-            HowItRan::Exited { code: 0 },
-            HowItRan::Exited { code: 101 },
-            HowItRan::TimedOut { limit: RAN },
+            (HowItRan::Exited { code: 0 }, JobOf::Session),
+            (HowItRan::Exited { code: 0 }, JobOf::Checkout),
+            (HowItRan::Exited { code: 101 }, JobOf::Checkout),
+            (HowItRan::TimedOut { limit: RAN }, JobOf::Session),
         ]
         .into_iter()
-        .map(|how| {
+        .map(|(how, of)| {
             JobNow::Ended {
+                of,
+                ended_at: Some(AT),
                 ran: Ran {
                     name: String::from("test"),
                     how,
@@ -70,6 +74,7 @@ mod tests {
                     job: 7,
                 },
                 judged: Judged::Pass,
+                what_failed: None,
                 output_tail: String::from("done. It ran 1s. , after 2s"),
             }
             .in_words()
@@ -96,6 +101,7 @@ mod tests {
                     unsteady: Vec::new(),
                     output_tail: String::from("done. It ran 1s."),
                     reuse: None,
+                    fix: None,
                     shared: None,
                 }
                 .in_words()
@@ -115,11 +121,13 @@ mod tests {
         let job = JobNow::Running {
             name: String::from("test"),
             job: JobId(7),
+            of: JobOf::Checkout,
             since: AT,
             ran: RAN,
             time_limit: RAN,
             output: "/out".into(),
             output_tail: String::new(),
+            goes: of_a_first_run(),
         };
         let check = CheckRun::Running {
             check: String::from("gate"),
@@ -129,6 +137,7 @@ mod tests {
             time_limit: RAN,
             output: "/out".into(),
             output_tail: String::new(),
+            goes: of_a_first_run(),
         };
         for said in [job.in_words(), check.in_words()] {
             let told = RunTimes {

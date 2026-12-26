@@ -1,7 +1,9 @@
 mod arguments;
 mod ci;
 mod commands;
+mod covered;
 mod files;
+mod followed;
 mod judge;
 mod lints;
 mod names;
@@ -16,9 +18,13 @@ use std::path::Path;
 use serde::Serialize;
 
 pub use crate::ci::{
-    Job, NotFollowed, NotFollowedBecause, Reason, Runner, RunsHere, Step, System, Trigger, What,
+    Job, NotFollowed, NotFollowedBecause, Reason, Runner, Runs, RunsHere, Step, System, Trigger,
+    What,
 };
 pub use crate::commands::kind_of_check_run_by;
+pub use crate::covered::{
+    Asked, Doubt, NotRun, Offered, Unrun, Verdict, not_run_by, not_run_by_as_on,
+};
 pub use crate::lints::Lints;
 pub use crate::names::says_it_checks;
 

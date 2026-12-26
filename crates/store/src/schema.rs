@@ -1931,6 +1931,33 @@ CREATE TABLE claim_confirmation (
         then: None,
     },
     Migration {
+        name: "owner_check_package_files",
+        sql: "
+ALTER TABLE owner_check_run ADD COLUMN package_files TEXT
+  CHECK (package_files IS NULL OR (started_on IS NOT NULL AND length(package_files) >= 40));
+CREATE INDEX owner_check_run_on_package_files ON owner_check_run(package_files, check_name) WHERE package_files IS NOT NULL;
+CREATE TRIGGER owner_check_run_keeps_its_package_files BEFORE UPDATE OF package_files ON owner_check_run
+BEGIN
+  SELECT RAISE(ABORT, 'a check run keeps the files of its package it was started on: a new run is a new row');
+END;
+",
+        then: None,
+    },
+    Migration {
+        name: "dev_server_port",
+        sql: "
+CREATE TABLE dev_server_port (
+  port INTEGER PRIMARY KEY CHECK (port BETWEEN 1 AND 65535),
+  checkout TEXT NOT NULL CHECK (length(checkout) > 0),
+  server TEXT NOT NULL CHECK (length(server) > 0),
+  env TEXT NOT NULL CHECK (length(env) > 0),
+  given_at INTEGER NOT NULL,
+  UNIQUE (checkout, server, env)
+) STRICT;
+",
+        then: None,
+    },
+    Migration {
         name: "person_command",
         sql: "
 CREATE TABLE person_command (
@@ -4431,6 +4458,13 @@ mod tests {
                 "UPDATE owner_check_run SET started_on = printf('%040d', 2)"
             )
             .contains("keeps what it was started as")
+        );
+        assert!(
+            refused(
+                &conn,
+                "UPDATE owner_check_run SET package_files = printf('%040d', 2)"
+            )
+            .contains("keeps the files of its package")
         );
         assert!(
             refused(

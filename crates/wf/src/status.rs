@@ -729,6 +729,8 @@ pub struct Status {
     pub failed_stack: Option<tracker::FailedStack>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits_for_company: Option<lane::WaitsForCompany>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits_for_settling: Option<lane::WaitsForSettling>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<SessionLine>,
     pub may_sleep: Vec<MaySleep>,
@@ -1402,6 +1404,12 @@ impl Render for Status {
                 crate::stack_lander::waits_in_words(alone)
             ));
         }
+        if let Some(settling) = &self.waits_for_settling {
+            text.push_str(&format!(
+                "  {}\n",
+                crate::stack_lander::waits_for_settling_in_words(settling)
+            ));
+        }
         if let Some(failed) = &self.failed_stack {
             text.push_str(&format!("  {}: {}\n", clock_time(failed.at), failed.says));
         }
@@ -2043,6 +2051,7 @@ pub fn status(
         },
         failed_stack: tracker::last_failed_stack(store.sql()?)?,
         waits_for_company: lane::waits_for_company(store.state_dir(), now),
+        waits_for_settling: lane::waits_for_settling(store.state_dir(), now),
         lingering: run.as_ref().map(|_| os.lingering()),
         sign_in_lost_at_reboot: None,
         claims_held: holds.by_up,

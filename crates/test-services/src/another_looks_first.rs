@@ -136,6 +136,13 @@ impl Os for AnotherLooksFirst<'_> {
         self.os.disk(dir)
     }
 
+    fn who_listens(
+        &self,
+        ports: &std::collections::BTreeSet<u16>,
+    ) -> Result<std::collections::BTreeMap<u16, os::PortHolder>, String> {
+        self.os.who_listens(ports)
+    }
+
     fn cores(&self) -> Cores {
         self.os.cores()
     }

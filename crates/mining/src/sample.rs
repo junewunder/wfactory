@@ -143,6 +143,12 @@ pub(crate) fn public_call(calls: &Calls, session: &SessionCalls, shown: &Call) -
     public(shown, &mut shell)
 }
 
+pub(crate) fn public_call_by_itself(calls: &Calls, shown: &Call) -> PublicCommand {
+    let work_tree = calls.workspaces.get(&shown.session.key);
+    let mut shell = PublicShell::starting_anywhere(work_tree.map(|tree| tree.as_path()));
+    public(shown, &mut shell)
+}
+
 fn shell_of(calls: &Calls, session: &SessionCalls) -> PublicShell {
     let key = session.session.key;
     let work_tree = calls.workspaces.get(&key).map(|tree| tree.as_path());
@@ -206,7 +212,7 @@ fn is_a_tool_name(tool: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
 }
 
-fn paths_given(tool: &str, input: &str) -> Option<Vec<Option<String>>> {
+pub(crate) fn paths_given(tool: &str, input: &str) -> Option<Vec<Option<String>>> {
     if tool == GREP_TOOL || tool == GLOB_TOOL {
         return Some(grep_path(input).map(Some).into_iter().collect());
     }

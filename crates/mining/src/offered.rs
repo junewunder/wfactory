@@ -277,7 +277,7 @@ impl Total {
 impl OfferKind {
     pub(crate) const ALL: [OfferKind; 3] = [OfferKind::Check, OfferKind::Job, OfferKind::Tool];
 
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             OfferKind::Check => "check",
             OfferKind::Job => "job",

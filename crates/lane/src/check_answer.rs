@@ -134,7 +134,8 @@ mod tests {
     use crate::check::Judged;
     use crate::check_wait::SharedRun;
     use crate::finished_check::{FinishedCheck, Reuse};
-    use crate::owner_check::{EarlierRun, OwnerCheckRun};
+    use crate::how_it_goes::of_a_first_run;
+    use crate::owner_check::{EarlierRun, HoldsBy, OwnerCheckRun};
     use crate::ready_first::{NotReady, WhatToDo};
     use crate::session_build::WrittenBy;
     use crate::tests_ran::TestsRan;
@@ -188,6 +189,7 @@ mod tests {
             unsteady: Vec::new(),
             output_tail: String::from("the check gate passed."),
             reuse,
+            fix: None,
             shared: None,
         }
     }
@@ -254,6 +256,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: String::new(),
+                goes: of_a_first_run(),
             },
             CheckRun::WaitingForRoom {
                 check: check(),
@@ -273,6 +276,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: String::new(),
+                goes: of_a_first_run(),
             },
             CheckRun::WaitingForBuild {
                 check: check(),
@@ -287,10 +291,27 @@ mod tests {
         runs
     }
 
+    fn earlier(holds_by: HoldsBy) -> EarlierRun {
+        EarlierRun {
+            unit: None,
+            job: JOB,
+            at: AT,
+            output: "/out".into(),
+            holds_by,
+        }
+    }
+
     fn of_owners() -> Vec<OwnerCheckRun> {
+        let by_package = OwnerCheckRun::AlreadyPassed {
+            check: String::from("gate:a"),
+            target: None,
+            by_the_whole: false,
+            earlier: earlier(HoldsBy::PackageFiles),
+        };
         [None, Some("-p a --test b")]
             .into_iter()
             .flat_map(of_owners_on)
+            .chain([by_package])
             .collect()
     }
 
@@ -312,12 +333,7 @@ mod tests {
                 check: check(),
                 target: target(),
                 by_the_whole: false,
-                earlier: EarlierRun {
-                    unit: None,
-                    job: JOB,
-                    at: AT,
-                    output: "/out".into(),
-                },
+                earlier: earlier(HoldsBy::ExactFiles),
             },
             OwnerCheckRun::Running {
                 check: check(),
@@ -328,6 +344,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: String::new(),
+                goes: of_a_first_run(),
                 shared: None,
             },
             OwnerCheckRun::Running {
@@ -339,6 +356,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: String::new(),
+                goes: of_a_first_run(),
                 shared: Some(shared()),
             },
             OwnerCheckRun::WaitingForRoom {
@@ -402,6 +420,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: printed(),
+                goes: of_a_first_run(),
             }
             .in_words(),
             OwnerCheckRun::Running {
@@ -413,6 +432,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: printed(),
+                goes: of_a_first_run(),
                 shared: Some(shared()),
             }
             .in_words(),

@@ -1,5 +1,6 @@
 pub mod checkout;
 pub mod decisions;
+pub mod served_tools;
 pub mod shell;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

@@ -23,6 +23,7 @@ mod kept_digests;
 mod kept_file;
 mod launch;
 mod line;
+mod listening;
 mod locks;
 mod logged;
 mod mac;
@@ -43,6 +44,7 @@ mod service;
 mod services;
 mod shared_blocks;
 mod show;
+mod slot_use;
 mod supervised;
 mod supervised_record;
 mod supervisor;
@@ -50,7 +52,7 @@ mod surroundings;
 mod systemd;
 mod timer;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -91,6 +93,7 @@ pub use crate::held::{
 pub use crate::jobs_slice::JOBS_SLICE;
 pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, Placed, STALL_A_CALL_OUTLASTS};
 pub use crate::line::{InLine, MemoryHeld, Place, SaidInLine, Ticket};
+pub use crate::listening::PortHolder;
 pub use crate::locks::{FlockHolders, PROC_LOCKS, parse_flock_holders, read_flock_holders};
 pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
 pub use crate::mac::{MacPrograms, parse_sysctl, parse_vm_loadavg, parse_vm_stat};
@@ -137,6 +140,7 @@ pub use crate::show::{
     CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
     parse_held, parse_show, parse_stop_timeout,
 };
+pub use crate::slot_use::{HOLDS_ENV, HeldFor, INSIDE_HOLD_ENV, SlotUse};
 pub use crate::supervised::{JOB_SUPERVISOR, Supervised};
 pub use crate::supervisor::{DETACHED, SUPERVISE_JOB, supervise_job};
 pub use crate::surroundings::{FROM_THE_CALLER, JobPath, OPEN_FILES, PATH};
@@ -160,6 +164,7 @@ pub struct JobSpec {
     pub cpu_weight: Option<u32>,
     pub launched_at: jiff::Timestamp,
     pub slots: Vec<String>,
+    pub slot_use: SlotUse,
     pub stop_timeout: Duration,
     pub time_limit: Option<Duration>,
     pub until_stopped: bool,
@@ -304,6 +309,9 @@ pub trait Os {
     fn memory_total(&self) -> Memory;
     fn disk(&self, dir: &Path) -> Result<Disk, String> {
         Disk::read(dir)
+    }
+    fn who_listens(&self, ports: &BTreeSet<u16>) -> Result<BTreeMap<u16, PortHolder>, String> {
+        crate::listening::who_listens(ports)
     }
     fn cores(&self) -> Cores;
     fn cpu_used_by_all(&self) -> Result<Duration, String> {

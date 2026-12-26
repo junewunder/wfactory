@@ -66,11 +66,20 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("owner_jobs", |f| {
         f.owner_job(lane::Run::from(&check("fold")))
     }),
+    ("checkout_jobs", |f| {
+        f.checkout_job(lane::Run::from(&check("fold")))
+    }),
+    ("dev_servers", |f| {
+        f.dev_server(lane::DevServer::new("fold", ["fold"], 1 << 30).port("FOLD_PORT", 4000..=4099))
+    }),
     ("owner_checks", |f| f.owner_check(check("folded"))),
     ("deciding_files", |f| {
         f.deciding_files(lane::DecidingFiles::new(["fold/**"]).unwrap())
     }),
     ("checks_by_eye", |f| f.check_by_eye(by_eye("unfolded"))),
+    ("left_to_ci", |f| {
+        f.left_to_ci(lane::LeftToCi::new("fold it", "It needs a press.").unwrap())
+    }),
     ("proves_new_tests", Factory::proves_new_tests),
     ("test_files", |f| {
         f.test_files(proof::TestFiles::new(["fold/**"]).unwrap())
@@ -510,6 +519,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
         .lane("outside", |_| Ok(lane::Took::Nothing(tracker::Wait::Empty)))
         .owner_check(check("folded"))
         .owner_job(lane::Run::from(&check("press")))
+        .checkout_job(lane::Run::from(&check("load")))
         .job_target(target("press"))
         .job_target(target("only_in_a_program"))
         .tool(tool("fold_map", "Fold a map. Use it often."))
@@ -544,15 +554,18 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "covers": null,
             "for_each_package": false,
             "only_when_ready": null,
+            "pass_holds_by_its_packages_files": false,
             "target": null,
             "new_tests_target": null,
+            "fix": null,
         }])
     );
     assert_eq!(
         said["jobs"],
         json!([
-            {"job": "press", "command": "run-press", "time_limit": "7m", "target": "a map."},
-            {"job": "only_in_a_program", "command": null, "time_limit": null, "target": "a map."},
+            {"job": "press", "command": "run-press", "time_limit": "7m", "target": "a map.", "belongs_to_the_checkout": false},
+            {"job": "load", "command": "run-load", "time_limit": "7m", "target": null, "belongs_to_the_checkout": true},
+            {"job": "only_in_a_program", "command": null, "time_limit": null, "target": "a map.", "belongs_to_the_checkout": false},
         ])
     );
     assert_eq!(said["tools"]["list"][0]["says"], "Fold a map.");
@@ -641,6 +654,37 @@ fn what_tells_that_a_check_can_run_is_shown_with_what_to_do_when_it_cannot() {
 }
 
 #[test]
+fn the_fix_of_a_check_is_shown_with_it_and_gives_an_owners_session_start_job() {
+    let mut press = lane::Run::from(&check("press"));
+    press.command.push(String::from("--flat"));
+    let starts_jobs = |factory: &Factory| {
+        let tools = json_of(factory)["tools"]["list"].take();
+        let start_job = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["tool"] == "start_job")
+            .cloned();
+        start_job.is_some_and(|tool| tool["owners_sessions"] == true)
+    };
+    let none = Factory::new("f").owner_check(check("folded"));
+    assert!(!starts_jobs(&none));
+    let fix = lane::CheckFix::from(press)
+        .on_changed_files(["*.map"])
+        .unwrap();
+    let factory =
+        Factory::new("f").owner_check(lane::OwnerCheck::from(check("folded")).fixed_by(fix));
+    assert!(starts_jobs(&factory));
+    assert_eq!(
+        json_of(&factory)["checks"][0]["fix"],
+        json!({"job": "press", "command": "run-press --flat", "time_limit": "7m", "on_changed_files": true})
+    );
+    let human = human_of(&factory);
+    let line = "run-folded; start_job with press fixes it: run-press --flat on the changed files, limit 7m\n";
+    assert!(human.contains(line), "{human}");
+}
+
+#[test]
 fn a_check_for_each_package_is_shown_as_one() {
     let mut folded = check("folded");
     folded.command.push(String::from("{package}"));
@@ -652,6 +696,23 @@ fn a_check_for_each_package_is_shown_as_one() {
     let human = human_of(&factory);
     assert!(
         human.contains("run-folded '{package}'; for each package a change reaches\n"),
+        "{human}"
+    );
+}
+
+#[test]
+fn a_check_whose_pass_holds_by_its_packages_files_says_so() {
+    let mut folded = check("folded");
+    folded.command.push(String::from("{package}"));
+    let folded = lane::OwnerCheck::from(folded)
+        .for_each_package(lane::EachPackage::of_cargo().pass_holds_by_its_files())
+        .unwrap();
+    let factory = Factory::new("f").owner_check(folded);
+    let shown = &json_of(&factory)["checks"][0];
+    assert_eq!(shown["pass_holds_by_its_packages_files"], true);
+    let human = human_of(&factory);
+    assert!(
+        human.contains("a session's pass holds by the package's files\n"),
         "{human}"
     );
 }

@@ -105,6 +105,7 @@ impl Manager {
 
     fn spec(&self, what: &str, command: &[&str]) -> JobSpec {
         JobSpec {
+            slot_use: Default::default(),
             cpu_weight: None,
             sandbox: None,
             name: self.name(what),
