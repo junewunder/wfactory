@@ -5,7 +5,7 @@ use clap::ValueEnum;
 use jiff::{SignedDuration, Timestamp};
 use lane::{
     AskedReview, DEFAULT_CHECK_WAIT, Finding, HandedIn, MAX_CHECK_WAIT, REVIEW_TOOL, ReviewAsked,
-    ReviewNow, Reviewed, ReviewerOffer, Settings, Worker, WorkerChoice,
+    ReviewNow, ReviewReader, Reviewed, ReviewerOffer, Settings, Worker, WorkerChoice,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -70,6 +70,16 @@ pub struct Reviewing<'a> {
     pub submit_command: Vec<String>,
     pub tools_command: Option<Vec<String>>,
     pub settings: Settings,
+}
+
+impl Reviewing<'_> {
+    pub(crate) fn reader(&self) -> ReviewReader<'_> {
+        ReviewReader {
+            worker: self.worker,
+            choice: &self.reviewer.worker,
+            settings: &self.settings,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

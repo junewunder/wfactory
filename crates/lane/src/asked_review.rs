@@ -46,6 +46,54 @@ pub struct ReviewerOffer<'a> {
     pub tools_command: Option<&'a [String]>,
 }
 
+#[derive(Clone, Copy)]
+pub struct ReviewReader<'a> {
+    pub worker: &'a dyn Worker,
+    pub choice: &'a WorkerChoice,
+    pub settings: &'a Settings,
+}
+
+impl<'a> ReviewReader<'a> {
+    fn of(offer: &ReviewerOffer<'a>, settings: &'a Settings) -> ReviewReader<'a> {
+        ReviewReader {
+            worker: offer.worker,
+            choice: offer.choice,
+            settings,
+        }
+    }
+
+    fn read(&self, job: &Job) -> Transcript {
+        let mut transcript = self.worker.read(&job.spec.output);
+        transcript.worker = self.choice.name.clone();
+        transcript.provider = self.worker.provider().to_owned();
+        transcript
+    }
+
+    fn settle(
+        &self,
+        store: &mut Store,
+        review: &AskedReview,
+        copy: &FilesCopy,
+        job: &Job,
+        now: Timestamp,
+    ) -> Result<AskedReview, Error> {
+        let transcript = self.read(job);
+        let ended = settle(store, review, copy, (job, &transcript), now)?;
+        let handed_in = matches!(
+            ended.reviewed,
+            Some(Reviewed::Pass { .. } | Reviewed::Fix { .. })
+        );
+        keep_usage(
+            self.worker,
+            self.settings,
+            &transcript,
+            (job, handed_in),
+            now,
+        );
+        Ok(ended)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReviewAsked<'a> {
     pub change_is_for: Option<&'a str>,
@@ -314,6 +362,11 @@ fn settle(
         None => Some(why_nothing_was_handed_in(store, job, transcript)?),
     };
     let ended = end(store, review, why.as_deref(), now)?;
+    log_ended(&ended, job, transcript);
+    Ok(ended)
+}
+
+fn log_ended(ended: &AskedReview, job: &Job, transcript: &Transcript) {
     let worker = |said: &str| (!said.is_empty()).then(|| said.to_owned());
     tracing::info!(
         name: "asked_review.ended",
@@ -334,10 +387,12 @@ fn settle(
         tool_calls = transcript.tools.len(),
         "asked_review.ended"
     );
-    Ok(ended)
 }
 
-pub(crate) fn settle_reviews_left(runner: &mut CheckRunner<'_>) -> Result<(), Error> {
+pub(crate) fn settle_reviews_left(
+    runner: &mut CheckRunner<'_>,
+    reader: Option<&ReviewReader<'_>>,
+) -> Result<(), Error> {
     let open: Vec<StoredReview> = runner
         .store
         .sql()?
@@ -359,8 +414,13 @@ pub(crate) fn settle_reviews_left(runner: &mut CheckRunner<'_>) -> Result<(), Er
         };
         let job = runner.jobs().observe(job, now)?;
         if job.state.is_final() {
-            let unread = Transcript::default();
-            settle(runner.store, &review, &copy, (&job, &unread), now)?;
+            match reader {
+                Some(reader) => reader.settle(runner.store, &review, &copy, &job, now)?,
+                None => {
+                    let unread = Transcript::default();
+                    settle(runner.store, &review, &copy, (&job, &unread), now)?
+                }
+            };
         }
     }
     Ok(())
@@ -446,7 +506,8 @@ impl OwnerScope {
         let latest = self.latest_review(runner.store)?;
         let latest = match latest {
             Some(open) if open.reviewed.is_none() && asked.restart => {
-                self.start_over(runner, &open, copies, unanswered)?;
+                let reader = ReviewReader::of(offer, settings);
+                self.start_over(runner, &reader, &open, copies, unanswered)?;
                 None
             }
             Some(open) if open.reviewed.is_none() => {
@@ -653,6 +714,7 @@ impl OwnerScope {
     fn start_over(
         &self,
         runner: &mut CheckRunner<'_>,
+        reader: &ReviewReader<'_>,
         review: &AskedReview,
         copies: &mut FilesCopies,
         unanswered: &mut Unanswered,
@@ -663,7 +725,15 @@ impl OwnerScope {
             copies.0.remove(&job);
         }
         let now = runner.clock.now();
+        let handed_in = load(runner.store.sql()?, review.id)?.handed_in_at.is_some();
         let ended = set_aside(runner.store, review, STARTED_OVER, now)?;
+        if let Some(job) = review.job {
+            let job = jobs::load_job(runner.store.sql()?, job)?;
+            let transcript = reader.read(&job);
+            log_ended(&ended, &job, &transcript);
+            let ran = (&job, handed_in);
+            keep_usage(reader.worker, reader.settings, &transcript, ran, now);
+        }
         self.was_told(runner, &ended)?;
         FilesCopy::of_an_owners_session(runner.state_dir, &review.copy)?
             .remove_or_warn(&self.checkout);
@@ -728,16 +798,9 @@ impl OwnerScope {
         }
         unanswered.ran.remove(&id);
         let job = jobs::load_job(runner.store.sql()?, id)?;
-        let mut transcript = offer.worker.read(&job.spec.output);
-        transcript.worker = offer.choice.name.clone();
-        transcript.provider = offer.worker.provider().to_owned();
         let now = runner.clock.now();
-        let ended = settle(runner.store, &review, &copy, (&job, &transcript), now)?;
-        let handed_in = matches!(
-            ended.reviewed,
-            Some(Reviewed::Pass { .. } | Reviewed::Fix { .. })
-        );
-        keep_usage(offer.worker, settings, &transcript, (&job, handed_in), now);
+        let reader = ReviewReader::of(offer, settings);
+        let ended = reader.settle(runner.store, &review, &copy, &job, now)?;
         copy.remove_or_warn(&self.checkout);
         copies.0.remove(&id);
         self.tell(runner, ended)

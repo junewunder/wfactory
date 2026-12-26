@@ -428,6 +428,38 @@ fn a_reviewer_that_hits_its_plans_limit_gives_no_verdict_and_the_next_review_wai
 }
 
 #[test]
+fn a_limit_hit_while_no_server_ran_or_before_a_restart_is_named_and_holds_the_next_review() {
+    let checkout = Checkout::with_a_change("echo the usage limit is reached; exit 1");
+    let starts = |mcp: &mut Mcp, nth: usize| {
+        checkout.holds_the_reviewer();
+        mcp.asks(at_once());
+        checkout.waits_for_reviewers(nth);
+    };
+    let ends = |nth: usize| {
+        checkout.lets_the_reviewer_go_on();
+        checkout.factory(&["job", "wait", &nth.to_string()]);
+    };
+    let mut killed = checkout.mcp();
+    starts(&mut killed, 1);
+    killed.kill_server();
+    ends(1);
+
+    let mut next = checkout.mcp();
+    let said = next.asks(json!({}));
+    assert!(said.contains("the usage limit is reached"), "{said}");
+    let said = next.is_refused(asked());
+    assert!(said.contains("the reviewer's plan is paused"), "{said}");
+    assert_eq!(checkout.reviewers(), 1);
+
+    std::fs::remove_file(checkout.told("usage.json")).unwrap();
+    starts(&mut next, 2);
+    ends(2);
+    let said = next.is_refused(over_again());
+    assert!(said.contains("the reviewer's plan is paused"), "{said}");
+    assert_eq!(checkout.reviewers(), 2);
+}
+
+#[test]
 fn a_factory_that_does_not_offer_reviews_has_no_such_tool() {
     let checkout = Checkout::with_a_change(PASSES);
     let without = &mut checkout.command(&["mcp"]);

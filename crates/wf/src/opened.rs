@@ -13,7 +13,7 @@ use tracker::{
     SEEN_WRITTEN_EVERY, ServerWas,
 };
 
-use crate::hook::{App, Event, Moment};
+use crate::hook::{App, Event, Moment, is_of_a_session_wf_started};
 
 const MARKS_DIR: &str = "opened-sessions";
 const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(200);
@@ -81,7 +81,7 @@ impl Recording {
 
 impl Opened {
     pub fn by_a_hook(event: &Event) -> Option<Opened> {
-        if std::env::var_os(lane::WF_UNIT).is_some() || event.session.is_empty() {
+        if is_of_a_session_wf_started() || event.session.is_empty() {
             return None;
         }
         Some(Opened {

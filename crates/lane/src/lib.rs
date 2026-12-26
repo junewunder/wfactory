@@ -189,7 +189,7 @@ pub use crate::ask_owner::{
     ask_owner, past_answers, with_answers,
 };
 pub use crate::asked_review::{
-    AskedReview, HandedIn, ReviewAsked, ReviewNow, ReviewerOffer, hand_in_review,
+    AskedReview, HandedIn, ReviewAsked, ReviewNow, ReviewReader, ReviewerOffer, hand_in_review,
 };
 pub use crate::at_down::{AtDown, UnitAtDown, units_at_down};
 pub use crate::attempt_steps::{

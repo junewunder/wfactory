@@ -8,7 +8,7 @@ use machines::Machine;
 use serde::{Deserialize, Serialize};
 use tracker::UnitId;
 
-use crate::asked_review::settle_reviews_left;
+use crate::asked_review::{ReviewReader, settle_reviews_left};
 use crate::command::{Ran, Run};
 use crate::files_here::{files_here, git_tree_of};
 use crate::git::{AUTHOR, Git};
@@ -621,8 +621,12 @@ impl CopiedFor {
 }
 
 impl OwnerScope {
-    pub fn remove_copies_left(&self, runner: &mut CheckRunner<'_>) -> Result<(), Error> {
-        settle_reviews_left(runner)?;
+    pub fn remove_copies_left(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        reader: Option<&ReviewReader<'_>>,
+    ) -> Result<(), Error> {
+        settle_reviews_left(runner, reader)?;
         for copy in FilesCopy::all_in(runner.state_dir, OWNER_COPIES_DIR)? {
             if !copy.is_let_go()? {
                 continue;

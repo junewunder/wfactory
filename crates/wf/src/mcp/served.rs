@@ -5,6 +5,7 @@ use os::Os;
 use tracker::ServerWas;
 
 use super::{OwnerText, Server};
+use crate::asked_review::Reviewing;
 use crate::jobs_heard::JobsHeard;
 use crate::opened::Opened;
 use crate::owner_take::Taking;
@@ -77,9 +78,12 @@ impl Server<'_> {
         if let Served::Owner(owner) = &self.session {
             self.copies = FilesCopies::new();
             let scope = owner.scope.clone();
-            if let Err(error) = scope.remove_copies_left(&mut self.runner()) {
+            let reviewing = self.reviewing.take();
+            let reader = reviewing.as_ref().map(Reviewing::reader);
+            if let Err(error) = scope.remove_copies_left(&mut self.runner(), reader.as_ref()) {
                 tracing::warn!(name: "mcp.copies_not_removed", error = %error, "mcp.copies_not_removed");
             }
+            self.reviewing = reviewing;
         }
     }
 

@@ -427,7 +427,9 @@ impl Factory {
             );
         }
         left.copy(state_dir);
-        ended.remove_copies_left(&mut runner)?;
+        let reviewing = self.reviewing(&settings)?;
+        let reader = reviewing.as_ref().map(Reviewing::reader);
+        ended.remove_copies_left(&mut runner, reader.as_ref())?;
         Ok(ExitCode::SUCCESS)
     }
 

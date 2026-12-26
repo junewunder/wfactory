@@ -346,6 +346,14 @@ impl App {
     }
 }
 
+pub(crate) fn is_of_an_asked_reviewer() -> bool {
+    std::env::var_os(lane::WF_REVIEW).is_some()
+}
+
+pub(crate) fn is_of_a_session_wf_started() -> bool {
+    std::env::var_os(lane::WF_UNIT).is_some() || is_of_an_asked_reviewer()
+}
+
 impl Step {
     pub(crate) fn of_this_process() -> Option<Step> {
         fn number<N: std::str::FromStr>(name: &str) -> Option<N> {
@@ -398,6 +406,7 @@ impl Event {
 
     pub(crate) fn can_ask_a_person(&self) -> bool {
         self.step.is_none()
+            && !is_of_an_asked_reviewer()
             && self
                 .app
                 .shows_a_person_the_prompt_a_hook_asks_for_in(self.permission_mode.as_deref())
