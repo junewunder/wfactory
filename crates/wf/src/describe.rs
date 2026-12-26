@@ -170,6 +170,14 @@ pub struct DevServerShown {
     pub server: Printable,
     pub command: Printable,
     pub memory_max: u64,
+    pub ports: Vec<AskedPortShown>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AskedPortShown {
+    pub env: Printable,
+    pub first: u16,
+    pub last: u16,
 }
 
 #[derive(Debug, Serialize)]
@@ -528,9 +536,15 @@ fn dev_servers_human(servers: &[DevServerShown]) -> String {
     let rows: Vec<_> = servers
         .iter()
         .map(|server| {
+            let ports: Vec<String> = server
+                .ports
+                .iter()
+                .map(|asked| format!("{} from {} to {}", asked.env, asked.first, asked.last))
+                .collect();
             vec![
                 server.server.to_string(),
                 format!("at most {}", jobs::bytes_in_words(server.memory_max)),
+                ports.join(", "),
                 server.command.to_string(),
             ]
         })

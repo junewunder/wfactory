@@ -274,6 +274,11 @@ const STATE: &[Line] = &[
         columns: "id key pull_request holder tip last_sign_at:ms token state began_at:ms asked_at:ms ended_at:ms",
     },
     Line {
+        name: "dev_server_port",
+        row: "one port kept for a dev server of one checkout, with the environment variable it is passed in",
+        columns: "port checkout server env given_at:ms",
+    },
+    Line {
         name: "draft_close",
         row: "one unit whose draft pull request is still to be closed",
         columns: "unit claim pull_request url note retry_after:ms",

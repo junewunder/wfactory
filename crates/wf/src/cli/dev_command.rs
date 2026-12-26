@@ -10,9 +10,14 @@ pub enum DevCommand {
     Start {
         #[arg(value_name = "SERVER", help = "The dev server's name")]
         name: String,
+        #[arg(
+            long,
+            help = "Give the server a new port where another program holds the one this checkout keeps. An open browser tab still points at the old one"
+        )]
+        replace_held_port: bool,
     },
     #[command(
-        about = "Show whether a dev server runs in this checkout, since when, where its log is and how the log ends"
+        about = "Show whether a dev server runs in this checkout, since when, at which address, where its log is and how the log ends"
     )]
     Show {
         #[arg(

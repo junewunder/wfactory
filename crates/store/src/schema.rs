@@ -1943,6 +1943,20 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "dev_server_port",
+        sql: "
+CREATE TABLE dev_server_port (
+  port INTEGER PRIMARY KEY CHECK (port BETWEEN 1 AND 65535),
+  checkout TEXT NOT NULL CHECK (length(checkout) > 0),
+  server TEXT NOT NULL CHECK (length(server) > 0),
+  env TEXT NOT NULL CHECK (length(env) > 0),
+  given_at INTEGER NOT NULL,
+  UNIQUE (checkout, server, env)
+) STRICT;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

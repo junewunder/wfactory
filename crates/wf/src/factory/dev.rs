@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::FromArgMatches;
 use lane::{Clock, DEV_COMMAND, DevServer, DevServerNow, DevServers};
-use lane::{StartedDevServer, StoppedDevServer};
+use lane::{HeldPort, StartedDevServer, StoppedDevServer};
 use serde::Serialize;
 
 use super::{Factory, SystemClock};
@@ -100,8 +100,16 @@ impl Factory {
             actor: OWNER_ACTOR,
         };
         Ok(match command {
-            DevCommand::Start { name } => {
-                let started = servers.start(name)?;
+            DevCommand::Start {
+                name,
+                replace_held_port,
+            } => {
+                let held = if *replace_held_port {
+                    HeldPort::Replace
+                } else {
+                    HeldPort::Refuse
+                };
+                let started = servers.start(name, held)?;
                 out.show(&started)?;
                 success_if(started.now.is_up())
             }
@@ -176,6 +184,20 @@ mod tests {
             (serving("--web"), "needs a name"),
             (DevServer::new("web", nothing, 1), "has no command"),
             (DevServer::new("web", ["serve"], 0), "memory cap of 0"),
+            (serving("web").port("", 4000..=4001), "no digit first"),
+            (serving("web").port("A=B", 4000..=4001), "no digit first"),
+            (serving("web").port("4PORT", 4000..=4001), "no digit first"),
+            (serving("web").port("PORT", 0..=4001), "the port 0"),
+            (
+                serving("web").port("PORT", std::ops::RangeInclusive::new(4001, 4000)),
+                "no port to give",
+            ),
+            (
+                serving("web")
+                    .port("PORT", 4000..=4001)
+                    .port("PORT", 5000..=5001),
+                "two ports in PORT",
+            ),
         ] {
             let why = refusal(Factory::new("f").dev_server(server)).unwrap();
             assert!(why.contains(says), "{why}");
@@ -186,7 +208,7 @@ mod tests {
         assert!(refusal(two).unwrap().contains("two dev servers are named"));
         let apart = Factory::new("f")
             .dev_server(serving("web"))
-            .dev_server(serving("web_api-2"));
+            .dev_server(serving("web_api-2").port("PORT", 4000..=4000));
         assert_eq!(refusal(apart), None);
     }
 }

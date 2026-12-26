@@ -45,6 +45,7 @@ pub type OnStart = Arc<dyn Fn(&JobSpec) -> Vec<Observed> + Send + Sync>;
 pub type RefusesStart = Arc<dyn Fn(&JobSpec) -> Option<StartError> + Send + Sync>;
 pub type RefusesService = Arc<dyn Fn(&Call) -> Option<Unreachable> + Send + Sync>;
 pub type OnDisk = Arc<dyn Fn() -> Result<Disk, String> + Send + Sync>;
+pub type OnListening = Arc<dyn Fn() + Send + Sync>;
 pub type FindsProgram = Arc<dyn Fn(&Path, &str, Option<&str>) -> FoundProgram + Send + Sync>;
 pub type OnStop = Arc<dyn Fn(&JobName) -> Option<Observed> + Send + Sync>;
 
@@ -56,6 +57,7 @@ struct Hooks {
     refuses_start: Option<RefusesStart>,
     refuses_service: Option<RefusesService>,
     on_disk: Option<OnDisk>,
+    before_listening_is_read: Option<OnListening>,
     finds_program: Option<FindsProgram>,
 }
 
@@ -68,6 +70,10 @@ impl Debug for Hooks {
             .field("refuses_start", &self.refuses_start.is_some())
             .field("refuses_service", &self.refuses_service.is_some())
             .field("on_disk", &self.on_disk.is_some())
+            .field(
+                "before_listening_is_read",
+                &self.before_listening_is_read.is_some(),
+            )
             .field("finds_program", &self.finds_program.is_some())
             .finish()
     }
@@ -84,6 +90,7 @@ struct Script {
     available: Option<Memory>,
     admission_wait: Duration,
     disk: Option<Result<Disk, String>>,
+    listening: BTreeMap<u16, os::PortHolder>,
     cores: Option<Cores>,
     cpu_used_by_all: Option<Duration>,
     held: BTreeMap<JobName, Memory>,
@@ -121,6 +128,7 @@ impl Default for Script {
             available: None,
             admission_wait: ADMISSION_WAIT,
             disk: None,
+            listening: BTreeMap::new(),
             cores: None,
             cpu_used_by_all: None,
             held: BTreeMap::new(),
@@ -150,6 +158,7 @@ impl Default for Script {
                 refuses_start: None,
                 refuses_service: None,
                 on_disk: None,
+                before_listening_is_read: None,
                 finds_program: None,
             },
         }
@@ -299,6 +308,14 @@ impl Scripted {
 
     pub fn on_disk(&self, reads: impl Fn() -> Result<Disk, String> + Send + Sync + 'static) {
         self.script().hooks.on_disk = Some(Arc::new(reads));
+    }
+
+    pub fn set_listening(&self, held: impl IntoIterator<Item = (u16, os::PortHolder)>) {
+        self.script().listening = held.into_iter().collect();
+    }
+
+    pub fn before_listening_is_read(&self, acts: impl Fn() + Send + Sync + 'static) {
+        self.script().hooks.before_listening_is_read = Some(Arc::new(acts));
     }
 
     pub fn set_cpu_used_by_all(&self, used: Duration) {
@@ -594,6 +611,16 @@ impl Os for Scripted {
             .disk
             .clone()
             .unwrap_or_else(|| Err(format!("{NOT_SCRIPTED} how much disk is free")))
+    }
+
+    fn who_listens(&self, ports: &BTreeSet<u16>) -> Result<BTreeMap<u16, os::PortHolder>, String> {
+        let acts = self.script().hooks.before_listening_is_read.clone();
+        if let Some(acts) = acts {
+            acts();
+        }
+        let mut held = self.script().listening.clone();
+        held.retain(|port, _| ports.contains(port));
+        Ok(held)
     }
 
     fn cores(&self) -> Cores {

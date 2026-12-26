@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use lane::{DevServer, DevServers, Error, VirtualClock};
+use lane::{DevServer, DevServers, Error, HeldPort, StartedDevServer, VirtualClock};
 use machines::job::State;
-use os::{End, How, Observed};
+use os::{End, How, Observed, PortHolder};
 use store::Store;
 use support::Harness;
 use test_services::Scripted;
@@ -74,7 +74,9 @@ impl Place {
     }
 
     fn start(&self, name: &str) -> (i64, bool) {
-        let started = self.servers(|servers| servers.start(name)).unwrap();
+        let started = self
+            .servers(|servers| servers.start(name, HeldPort::Refuse))
+            .unwrap();
         assert!(started.now.is_up(), "{started:?}");
         (started.now.last_run.unwrap().job.0, started.already_running)
     }
@@ -189,7 +191,9 @@ fn a_start_waits_for_a_server_that_is_being_stopped_and_starts_none_beside_it() 
         stopped.in_words().starts_with("not ended yet"),
         "{stopped:?}"
     );
-    let refused = place.servers(|servers| servers.start("web")).unwrap_err();
+    let refused = place
+        .servers(|servers| servers.start("web", HeldPort::Refuse))
+        .unwrap_err();
     assert!(
         matches!(refused, Error::DevServerStillStops { job: 1, .. }),
         "{refused}"
@@ -205,7 +209,206 @@ fn what_does_not_run_is_nothing_to_stop_and_a_name_nobody_gave_lists_those_there
     let place = Place::of(&harness);
     let stopped = place.servers(|servers| servers.stop("web")).unwrap();
     assert!(!stopped.was_running && stopped.now.has_ended());
-    let refused = place.servers(|servers| servers.start("api")).unwrap_err();
+    let refused = place
+        .servers(|servers| servers.start("api", HeldPort::Refuse))
+        .unwrap_err();
     assert!(refused.to_string().contains("web, web2"), "{refused}");
     assert!(harness.os.starts().is_empty());
+}
+
+fn program(pid: u32) -> PortHolder {
+    PortHolder::Process {
+        pid,
+        command: String::from("other --serve"),
+    }
+}
+
+fn ports_of(started: &StartedDevServer) -> Vec<u16> {
+    started.now.ports.iter().map(|kept| kept.port).collect()
+}
+
+impl Place {
+    fn asking(harness: &Harness, asks: &[(&str, std::ops::RangeInclusive<u16>)]) -> Place {
+        let mut place = Place::of(harness);
+        harness.os.on_stop(|_| Some(Observed::Absent));
+        place.named[0] = asks
+            .iter()
+            .fold(place.named[0].clone(), |web, (env, from)| {
+                web.port(env, from.clone())
+            });
+        place
+    }
+
+    fn try_web(&self, held: HeldPort) -> Result<StartedDevServer, Error> {
+        self.servers(|servers| servers.start("web", held))
+    }
+
+    fn web_ports(&self) -> Vec<u16> {
+        ports_of(&self.try_web(HeldPort::Refuse).unwrap())
+    }
+
+    fn stop_web(&self) {
+        let stopped = self.servers(|servers| servers.stop("web")).unwrap();
+        assert!(stopped.was_running && stopped.now.has_ended());
+    }
+}
+
+#[test]
+fn a_checkout_keeps_its_port_over_a_stop_while_another_checkout_is_given_one() {
+    let harness = Harness::new();
+    let here = Place::asking(&harness, &[("PORT", 4000..=4009)]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let there = here.at(elsewhere.path());
+    assert_eq!(here.web_ports(), [4000]);
+    here.stop_web();
+    assert_eq!(there.web_ports(), [4001]);
+    let again = here.try_web(HeldPort::Refuse).unwrap();
+    assert_eq!(ports_of(&again), [4000]);
+    assert!(
+        again
+            .in_words()
+            .contains("Its address is localhost:4000 (PORT)."),
+        "{}",
+        again.in_words()
+    );
+    let shown = here.servers(|servers| servers.show("web")).unwrap();
+    assert_eq!(shown.ports, again.now.ports);
+    let passed: Vec<String> = harness
+        .os
+        .starts()
+        .iter()
+        .map(|start| start.env["PORT"].clone())
+        .collect();
+    assert_eq!(passed, ["4000", "4001", "4000"]);
+}
+
+#[test]
+fn checkouts_that_start_at_the_same_moment_get_different_ports() {
+    const CHECKOUTS: usize = 8;
+    let harness = Harness::new();
+    let place = Place::asking(&harness, &[("PORT", 4000..=4007)]);
+    let trees: Vec<_> = (0..CHECKOUTS)
+        .map(|_| tempfile::tempdir().unwrap())
+        .collect();
+    let together = std::sync::Barrier::new(CHECKOUTS);
+    let mut given: Vec<u16> = std::thread::scope(|scope| {
+        let starting: Vec<_> = trees
+            .iter()
+            .map(|tree| {
+                let (there, together) = (place.at(tree.path()), &together);
+                scope.spawn(move || {
+                    together.wait();
+                    there.web_ports()
+                })
+            })
+            .collect();
+        starting
+            .into_iter()
+            .flat_map(|starting| starting.join().unwrap())
+            .collect()
+    });
+    given.sort_unstable();
+    assert_eq!(given, (4000..=4007).collect::<Vec<u16>>());
+}
+
+#[test]
+fn a_kept_port_that_another_program_holds_is_refused_with_its_name_and_replaced_only_if_told() {
+    let harness = Harness::new();
+    let place = Place::asking(
+        &harness,
+        &[("PORT", 4000..=4009), ("HMR_PORT", 4000..=4009)],
+    );
+    assert_eq!(place.web_ports(), [4000, 4001]);
+    place.stop_web();
+    harness
+        .os
+        .set_listening([(4000, program(77)), (4002, PortHolder::OutOfSight)]);
+    let refused = place.try_web(HeldPort::Refuse).unwrap_err().to_string();
+    assert!(
+        refused.contains("process 77 (`other --serve`) listens on port 4000")
+            && refused.contains("--replace-held-port"),
+        "{refused}"
+    );
+    assert_eq!(harness.os.starts().len(), 1);
+    let shown = place.servers(|servers| servers.show("web")).unwrap();
+    assert_eq!(shown.ports[0].port, 4000);
+
+    let replaced = place.try_web(HeldPort::Replace).unwrap();
+    assert_eq!(ports_of(&replaced), [4003, 4001]);
+    place.stop_web();
+    harness.os.set_listening([]);
+    assert_eq!(
+        ports_of(&place.try_web(HeldPort::Replace).unwrap()),
+        [4003, 4001]
+    );
+}
+
+#[test]
+fn a_full_range_is_refused_with_who_holds_it_until_a_checkout_is_gone() {
+    let harness = Harness::new();
+    let here = Place::asking(&harness, &[("PORT", 4000..=4001)]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    harness.os.set_listening([(4001, program(77))]);
+    let there = here.at(elsewhere.path());
+    assert_eq!(there.web_ports(), [4000]);
+    let refused = here.try_web(HeldPort::Refuse).unwrap_err().to_string();
+    let holder = elsewhere.path().canonicalize().unwrap();
+    assert!(
+        refused.contains("no port from 4000 to 4001 is free for PORT")
+            && refused.contains(&format!(
+                "4000 is held by the checkout {}",
+                holder.display()
+            ))
+            && refused.contains("4001 is held by process 77"),
+        "{refused}"
+    );
+    assert_eq!(harness.os.starts().len(), 1);
+    elsewhere.close().unwrap();
+    assert_eq!(here.web_ports(), [4000]);
+}
+
+#[test]
+fn a_port_outside_a_changed_range_or_for_a_name_no_longer_asked_is_given_back() {
+    let harness = Harness::new();
+    let before = Place::asking(&harness, &[("PORT", 4000..=4000), ("OLD", 4001..=4001)]);
+    assert_eq!(before.web_ports(), [4000, 4001]);
+    before.stop_web();
+    let after = Place::asking(&harness, &[("PORT", 4001..=4001)]);
+    assert_eq!(after.web_ports(), [4001]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let there = Place::asking(&harness, &[("PORT", 4000..=4000)]).at(elsewhere.path());
+    assert_eq!(there.web_ports(), [4000]);
+}
+
+#[test]
+fn a_server_that_asks_for_no_port_starts_with_none_and_says_nothing_of_one() {
+    let harness = Harness::new();
+    let place = Place::asking(&harness, &[("PORT", 4000..=4000)]);
+    let started = place
+        .servers(|servers| servers.start("web2", HeldPort::Refuse))
+        .unwrap();
+    assert_eq!(started.now.ports, []);
+    assert!(!started.in_words().contains("address"));
+    assert!(!harness.os.starts()[0].env.contains_key("PORT"));
+}
+
+#[test]
+fn a_start_overtaken_by_another_never_takes_that_servers_own_port_for_a_foreign_one() {
+    for held in [HeldPort::Refuse, HeldPort::Replace] {
+        let harness = Harness::new();
+        let place = Place::asking(&harness, &[("PORT", 4000..=4009)]);
+        let other = place.at(&place.checkout);
+        let overtaken = AtomicBool::new(false);
+        let os = Arc::downgrade(&harness.os);
+        harness.os.before_listening_is_read(move || {
+            if !overtaken.swap(true, Ordering::SeqCst) {
+                assert_eq!(other.web_ports(), [4000]);
+                os.upgrade().unwrap().set_listening([(4000, program(9))]);
+            }
+        });
+        let answered = place.try_web(held).unwrap();
+        assert!(answered.already_running, "{answered:?}");
+        assert_eq!(ports_of(&answered), [4000]);
+        assert_eq!(harness.os.starts().len(), 1);
+    }
 }
