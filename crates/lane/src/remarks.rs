@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::{Error, Gh, WordsFrom};
+use crate::{Error, Gh, IssueRef, WordsFrom};
 
 const NEXT_PAGE: &str = "pageInfo{hasNextPage endCursor}";
 const AUTHOR: &str = "author{login __typename}";
@@ -225,10 +225,13 @@ impl<T> List<T> {
     }
 }
 
+const OF_THIS_CHECKOUT: [&str; 4] = ["-F", "owner={owner}", "-F", "name={repo}"];
+
 struct Reading<'a> {
     gh: Gh,
     dir: &'a Path,
     number: u64,
+    repository: Vec<String>,
 }
 
 impl Reading<'_> {
@@ -292,7 +295,8 @@ impl Reading<'_> {
             comments_of_a_thread("")
         );
         let number = format!("number={}", self.number);
-        let of = ["-F", "owner={owner}", "-F", "name={repo}", "-F", &number];
+        let mut of: Vec<&str> = self.repository.iter().map(String::as_str).collect();
+        of.extend(["-F", &number]);
         let (mut reviews, mut comments) = (List::unread(), List::unread());
         let mut threads = List::unread();
         let mut id_unless_from_another_repository = None;
@@ -337,10 +341,30 @@ fn comments_of_a_thread(after: &str) -> String {
 }
 
 pub fn remarks(gh: &Gh, dir: &Path, number: u64) -> Result<Remarks, Error> {
+    let repository = OF_THIS_CHECKOUT.map(String::from).to_vec();
+    remarks_in(gh, dir, number, repository)
+}
+
+pub fn remarks_of(gh: &Gh, dir: &Path, pull_request: &IssueRef) -> Result<Remarks, Error> {
+    let (owner, name) = pull_request
+        .repo
+        .split_once('/')
+        .unwrap_or(("", &pull_request.repo));
+    let repository = vec![
+        String::from("-f"),
+        format!("owner={owner}"),
+        String::from("-f"),
+        format!("name={name}"),
+    ];
+    remarks_in(gh, dir, pull_request.number, repository)
+}
+
+fn remarks_in(gh: &Gh, dir: &Path, number: u64, repository: Vec<String>) -> Result<Remarks, Error> {
     let reading = Reading {
         gh: gh.asking_about("pr", [number]),
         dir,
         number,
+        repository,
     };
     let EverythingSaid {
         remarks: mut said,

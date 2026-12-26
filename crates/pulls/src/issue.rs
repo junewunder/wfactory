@@ -1,5 +1,6 @@
 pub mod link;
 pub mod shown;
+pub mod tried;
 
 use anyhow::{Context, bail};
 use issue_reading::seen_even_without_its_links;
@@ -8,6 +9,7 @@ use wf::Checkout;
 
 use crate::issue::link::{Asked, Link};
 use crate::issue::shown::IssueShown;
+use crate::issue::tried::Tries;
 use crate::reading::{Account, List, OF_THIS_CHECKOUT, OfRepository, Page, asked_of};
 
 const ISSUE: &str = "query=query IssueOrPullRequest($owner:String!,$name:String!,$number:Int!){\
@@ -153,5 +155,9 @@ pub fn read(
         .map(|pull_request| pull_request.id.as_str())
         .collect();
     let trusted = gh.trusted(checkout.root, &ids)?;
-    Ok(IssueShown::of(at, seen, hands, &trusted, before))
+    let is_open = seen.answer.state.eq_ignore_ascii_case("open");
+    let tries = before
+        .is_none()
+        .then(|| Tries::read(checkout, &gh, &at, asked, is_open));
+    Ok(IssueShown::of(at, seen, hands, &trusted, before, tries))
 }

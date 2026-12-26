@@ -30,3 +30,4 @@ os.workspace = true
 same-features.workspace = true
 store = { workspace = true, features = ["older-stores"] }
 test-github.workspace = true
+uuid.workspace = true

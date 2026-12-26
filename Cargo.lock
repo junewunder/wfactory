@@ -1279,6 +1279,7 @@ dependencies = [
  "test-github",
  "tracing",
  "tracker",
+ "uuid",
  "wf",
 ]
 

@@ -125,6 +125,12 @@ fn own_words(answer: &ToolAnswer) -> String {
     }
 }
 
+fn without_the_tries(own: &str) -> String {
+    let (before, tries) = own.split_once("\nEarlier tries").unwrap();
+    let (_, after) = tries.split_once("\nComments: ").unwrap();
+    format!("{before}\nComments: {after}")
+}
+
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap()
 }
@@ -213,7 +219,7 @@ fn one_call_shows_the_parent_the_open_blocker_and_the_closed_pull_request_with_t
     );
     let answer = world.shown().answer();
     assert_eq!(
-        own_words(&answer),
+        without_the_tries(&own_words(&answer)),
         "Issue #42: blocked by open #41; assigned to ada. https://github.com/o/r/issues/42\n\
          Labels: 1 in all, 1 given below\n\
          Assigned: ada\n\
@@ -256,10 +262,14 @@ fn one_call_shows_the_parent_the_open_blocker_and_the_closed_pull_request_with_t
             ),
         ]
     );
+    let by_link = world
+        .called(&json!({"verb": "issue", "issue": link(42)}))
+        .unwrap();
     assert_eq!(
-        world.called(&json!({"verb": "issue", "issue": link(42)})),
-        Ok(answer)
+        without_the_tries(&own_words(&by_link)),
+        without_the_tries(&own_words(&answer))
     );
+    assert_eq!(by_link.parts()[1..], answer.parts()[1..]);
 }
 
 #[test]

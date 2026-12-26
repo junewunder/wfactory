@@ -4,6 +4,7 @@ use serde::Serialize;
 use wf::{ANSWER_LIMIT_BYTES, Timestamp, ToolAnswer, Trusted};
 
 use crate::issue::link::Link;
+use crate::issue::tried::{LEAST_OF_A_TEXT, Text, Tries};
 use crate::issue::{InHands, LinkedPullRequest};
 use crate::rules::Known;
 use crate::text::one_line;
@@ -13,7 +14,8 @@ const ROOM_FOR_A_FRAME: usize = 320;
 const ROOM_FOR_ITS_OWN_WORDS: usize = 1024;
 const KEPT_FOR_COMMENTS: usize = 6 * 1024;
 const MOST_OF_THE_PARENT: usize = 4 * 1024;
-const LEAST_OF_A_TEXT: usize = 256;
+const LEAST_FOR_THE_PARENT: usize = 4 * ROOM_FOR_A_FRAME + 1;
+const MOST_OF_THE_TRIES: usize = 8 * 1024;
 const ESCAPED: usize = 10;
 const OPEN: &str = "open";
 const TITLES_AND_LABELS: &str =
@@ -72,6 +74,8 @@ pub struct IssueShown {
     pub why_the_parents_text_is_missing: Option<String>,
     pub body: Option<Words>,
     pub parents_text: Option<Words>,
+    pub earlier_tries: Option<Tries>,
+    pub texts_of_earlier_tries: Vec<Words>,
     pub comments: Comments,
     pub left_out: WordsLeftOut,
 }
@@ -234,6 +238,7 @@ impl IssueShown {
                 Some(_) => String::from("Body: not given again beside older comments"),
             });
         }
+        lines.extend(self.earlier_tries.iter().flat_map(Tries::own_words));
         lines.push(self.comments.human(&self.url));
         lines.extend(self.left_out.human());
         lines.join("\n")
@@ -268,6 +273,11 @@ impl IssueShown {
                 titles.push((&linked.name, title));
             }
         }
+        for (name, title) in self.earlier_tries.iter().flat_map(Tries::titles) {
+            if !titles.iter().any(|(given, _)| *given == name) {
+                titles.push((name, title));
+            }
+        }
         let labels = self.shown_labels().iter();
         let lines: Vec<String> = titles
             .iter()
@@ -287,6 +297,7 @@ impl IssueShown {
             .iter()
             .chain(&self.body)
             .chain(&self.parents_text)
+            .chain(&self.texts_of_earlier_tries)
             .chain(&self.comments.shown);
         texts.fold(ToolAnswer::from(self.own_words()), |answer, words| {
             answer.outside(&words.source, &words.text)
@@ -378,7 +389,7 @@ impl Room {
         ROOM_FOR_A_FRAME + source.len() + takes(text) <= self.0
     }
 
-    fn take(&mut self, source: String, text: &str, most: usize, whole_at: &str) -> Words {
+    fn take(&mut self, source: String, text: &str, most: usize, how: &str) -> Words {
         let mut words = if ROOM_FOR_A_FRAME + source.len() + takes(text) <= most {
             Words {
                 source,
@@ -386,7 +397,6 @@ impl Room {
                 left_out_bytes: 0,
             }
         } else {
-            let how = format!("; the whole text: gh api {whole_at} --jq .body");
             let around = 2 * ROOM_FOR_A_FRAME + source.len() + how.len();
             let kept = beginning(text, most.saturating_sub(around).max(LEAST_OF_A_TEXT));
             let left_out_bytes = text.len() - kept.len();
@@ -406,6 +416,32 @@ impl Room {
             .0
             .saturating_sub(ROOM_FOR_A_FRAME + words.source.len() + takes(&words.text));
     }
+}
+
+fn share_of_each(texts: &[Text], room: usize) -> Vec<usize> {
+    let needs: Vec<(usize, usize)> = texts
+        .iter()
+        .map(|text| {
+            let whole = ROOM_FOR_A_FRAME + text.source.len() + takes(&text.text);
+            let cut = 2 * ROOM_FOR_A_FRAME + text.source.len() + text.how.len() + text.least;
+            (cut.min(whole), whole)
+        })
+        .collect();
+    let shares = |level: usize| {
+        needs
+            .iter()
+            .map(move |(least, whole)| level.clamp(*least, *whole))
+    };
+    let mut low = 0;
+    let mut high = needs.iter().map(|(_, whole)| *whole).max().unwrap_or(0);
+    while low < high {
+        let level = (low + high).div_ceil(2);
+        match shares(level).sum::<usize>() <= room {
+            true => low = level,
+            false => high = level - 1,
+        }
+    }
+    shares(low).collect()
 }
 
 fn unix_lines(text: &str) -> String {
@@ -496,6 +532,10 @@ fn api_of_comment(at: &Link, url: &str) -> String {
     )
 }
 
+fn read_whole(api: &str) -> String {
+    format!("; the whole text: gh api {api} --jq .body")
+}
+
 fn api_of_issue(at: &Link) -> String {
     format!("repos/{}/issues/{}", at.repository(), at.number)
 }
@@ -507,6 +547,7 @@ impl IssueShown {
         hands: InHands,
         trusted_pull_requests: &Trusted,
         before: Option<usize>,
+        earlier_tries: Option<Tries>,
     ) -> IssueShown {
         let Seen {
             answer,
@@ -583,6 +624,8 @@ impl IssueShown {
             why_the_parents_text_is_missing,
             body: None,
             parents_text: None,
+            earlier_tries,
+            texts_of_earlier_tries: Vec::new(),
             comments: Comments {
                 asked_before: before,
                 in_all,
@@ -606,11 +649,33 @@ impl IssueShown {
                 true => 0,
                 false => KEPT_FOR_COMMENTS,
             };
+            let framed = |text: &str| 2 * ROOM_FOR_A_FRAME + takes(text);
+            let of_comments = older.iter().map(|(_, said)| framed(&said.comment.body));
+            let of_the_parent = parents_words.as_ref().map_or(0, |(body, _)| {
+                framed(body).clamp(LEAST_FOR_THE_PARENT, MOST_OF_THE_PARENT)
+            });
+            let for_the_others =
+                framed(&answer.body) + of_the_parent + of_comments.sum::<usize>().max(for_comments);
+            let for_the_tries = room.0.saturating_sub(for_the_others).max(MOST_OF_THE_TRIES);
+            let mut texts: Vec<_> = shown.earlier_tries.iter().flat_map(Tries::texts).collect();
+            for text in &mut texts {
+                text.text = unix_lines(&text.text);
+            }
+            let shares = share_of_each(&texts, for_the_tries);
+            for (text, share) in texts.into_iter().zip(shares) {
+                let words = room.take(text.source, &text.text, share, &text.how);
+                shown.texts_of_earlier_tries.push(words);
+            }
             if is_read && !answer.body.trim().is_empty() {
                 let source = format!("the body of issue {}, by {}", at.number, who(body_voice));
                 let most = room.0.saturating_sub(for_comments);
                 let whole_at = api_of_issue(&at);
-                shown.body = Some(room.take(source, &unix_lines(&answer.body), most, &whole_at));
+                shown.body = Some(room.take(
+                    source,
+                    &unix_lines(&answer.body),
+                    most,
+                    &read_whole(&whole_at),
+                ));
             }
             if let Some((body, url)) = parents_words {
                 let source = String::from(
@@ -620,9 +685,9 @@ impl IssueShown {
                     .parse()
                     .map_or_else(|_| url.clone(), |parent: Link| api_of_issue(&parent));
                 let most = room.0.saturating_sub(for_comments).min(MOST_OF_THE_PARENT);
-                if most > 4 * ROOM_FOR_A_FRAME {
+                if most >= LEAST_FOR_THE_PARENT {
                     shown.parents_text =
-                        Some(room.take(source, &unix_lines(&body), most, &whole_at));
+                        Some(room.take(source, &unix_lines(&body), most, &read_whole(&whole_at)));
                 } else {
                     shown.why_the_parents_text_is_missing =
                         Some(format!("no room for it here: gh api {whole_at} --jq .body"));
@@ -641,7 +706,7 @@ impl IssueShown {
             shown
                 .comments
                 .shown
-                .push(room.take(source, &text, most, &whole_at));
+                .push(room.take(source, &text, most, &read_whole(&whole_at)));
             oldest_shown = Some(*n);
         }
         shown.comments.shown.reverse();
