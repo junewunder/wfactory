@@ -150,18 +150,18 @@ impl World {
     }
 }
 
-fn put_git_in_front(world: &World, when_it_cleans: &str) -> String {
+fn put_git_in_front(world: &World, asked: &str, answers: &str) -> String {
     let path = std::env::var("PATH").unwrap();
     let real = std::env::split_paths(&path)
         .map(|folder| folder.join("git"))
         .find(|git| git.is_file())
         .unwrap();
     let folder = world.at("../in-front");
-    std::fs::create_dir(&folder).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
     let git = folder.join("git");
     let script = format!(
-        "#!/bin/sh\nfor word; do if [ \"$word\" = clean ]; then\n{when_it_cleans}\nfi; done\nexec {real} \"$@\"\n",
-        when_it_cleans = when_it_cleans.replace("REAL", &real.to_string_lossy()),
+        "#!/bin/sh\nfor word; do if [ \"$word\" = {asked} ]; then\n{answers}\nfi; done\nexec {real} \"$@\"\n",
+        answers = answers.replace("REAL", &real.to_string_lossy()),
         real = real.display(),
     );
     os::write_program(&git, script).unwrap();
@@ -378,6 +378,8 @@ fn a_git_clean_that_takes_the_state_directory_with_it_is_refused() {
         "git clean -fdx 'targ*'",
         "git clean -fdx -e .wf",
         "cd src && git clean -fdx",
+        "cd .git && git clean -fdx ..",
+        "git -C .. clean -fdx repo",
     ] {
         world.passes(who, command);
     }
@@ -393,62 +395,144 @@ fn with_state_ignored() -> World {
     world
 }
 
+fn lists_and_then_misses(listed: &str, gone: &str) -> String {
+    format!(
+        "{listed}; printf 'warning: could not lstat %s\\n: No such file or directory\\n' {gone} >&2; exit 1"
+    )
+}
+
 #[test]
-fn a_file_that_goes_while_git_lists_what_it_would_clean_hides_no_other() {
+fn state_that_git_names_is_refused_though_a_file_went_while_it_listed() {
     let world = with_state_ignored();
-    let path = put_git_in_front(
-        &world,
-        "REAL \"$@\"; echo 'warning: could not lstat .wf/a.tmp: No such file or directory' >&2; exit 1",
-    );
+    let answers = lists_and_then_misses("REAL \"$@\"", ".wf/a.tmp");
+    let path = put_git_in_front(&world, "clean", &answers);
     let settings = [GUARDS, ("PATH", path.as_str())];
-    let hears = |command: &str| world.hears(Who::SomeoneOpened, &settings, &runs(command));
-    let refused = hears("git clean -fdx").expect("git clean -fdx passed");
+    let refused = world.hears(Who::SomeoneOpened, &settings, &runs("git clean -fdx"));
+    let refused = refused.expect("git clean -fdx passed");
     assert!(refused.contains("and with them files"), "{refused}");
+}
+
+#[test]
+fn a_file_that_goes_from_a_folder_beside_the_state_refuses_nothing() {
+    let world = with_state_ignored();
+    let answers = lists_and_then_misses("echo 'Would remove other'", "target/a.tmp");
+    let path = put_git_in_front(&world, "clean", &answers);
+    let settings = [GUARDS, ("PATH", path.as_str())];
     for harmless in ["git clean -fdx -e .wf", "git clean -fdx 'targ*'"] {
-        assert_eq!(hears(harmless), None, "{harmless}");
+        let refused = world.hears(Who::SomeoneOpened, &settings, &runs(harmless));
+        assert_eq!(refused, None, "{harmless}");
     }
 }
 
-fn is_refused_unlooked((when_it_cleans, limit, why): (&str, &str, &str), commands: &[&str]) {
-    let world = with_state_ignored();
-    let path = put_git_in_front(&world, when_it_cleans);
-    let hears = |limit: &str, command: &str| {
-        let settings = [GUARDS, ("PATH", path.as_str()), ("HOOK_LIMIT_MS", limit)];
-        world.hears_and_logs(Who::SomeoneOpened, &settings, &runs(command))
-    };
-    for harmless in ["git clean -fdx target", "git clean -ndx", "git clean -fd"] {
-        let (refused, broke) = hears("60000", harmless);
-        assert_eq!((refused, broke.len()), (None, 0), "{harmless}");
-    }
-    let (refused, broke) = hears(limit, "git clean -fdx -e .wf");
-    assert_eq!((refused, broke.len()), (None, 1), "{broke:?}");
-    for (nth, command) in commands.iter().enumerate() {
-        let (refused, broke) = hears(limit, command);
-        let refused = refused.unwrap_or_else(|| panic!("{command} passed: {broke:?}"));
-        assert!(refused.contains("could not finish looking"), "{refused}");
-        assert_eq!(broke.len(), nth + 2, "{broke:?}");
-        let fields = &broke.last().unwrap()["fields"];
-        assert_eq!(fields["guard"], "reaches-into-wf");
-        assert!(fields["why"].as_str().unwrap().contains(why), "{fields}");
+struct Unlooked<'a> {
+    asked: &'a str,
+    answers: &'a str,
+    limit: &'a str,
+    why: &'a str,
+    spares: &'a str,
+    refuses: &'a [&'a str],
+}
+
+impl Unlooked<'_> {
+    fn is_refused_and_logged(&self) {
+        let world = with_state_ignored();
+        let path = put_git_in_front(&world, self.asked, self.answers);
+        let hears = |limit: &str, command: &str| {
+            let settings = [GUARDS, ("PATH", path.as_str()), ("HOOK_LIMIT_MS", limit)];
+            world.hears_and_logs(Who::SomeoneOpened, &settings, &runs(command))
+        };
+        for harmless in ["git clean -fdx target", "git clean -ndx", "git clean -fd"] {
+            let (refused, broke) = hears("60000", harmless);
+            assert_eq!((refused, broke.len()), (None, 0), "{harmless}");
+        }
+        let (refused, broke) = hears(self.limit, self.spares);
+        assert_eq!((refused, broke.len()), (None, 1), "{broke:?}");
+        for (nth, command) in self.refuses.iter().enumerate() {
+            let (refused, broke) = hears(self.limit, command);
+            let refused = refused.unwrap_or_else(|| panic!("{command} passed: {broke:?}"));
+            assert!(refused.contains("could not finish looking"), "{refused}");
+            assert_eq!(broke.len(), nth + 2, "{broke:?}");
+            let fields = &broke.last().unwrap()["fields"];
+            assert_eq!(fields["guard"], "reaches-into-wf");
+            let why = fields["why"].as_str().unwrap();
+            assert!(why.contains(self.why), "{fields}");
+        }
     }
 }
+
+const OUT_OF_MEMORY: Unlooked<'_> = Unlooked {
+    asked: "clean",
+    answers: "echo 'fatal: out of memory' >&2; exit 128",
+    limit: "60000",
+    why: "out of memory",
+    spares: "git clean -fdx -e .wf",
+    refuses: &[
+        "git clean -fdx",
+        "git clean -fdx -e target",
+        "git clean -fdX -e .wf",
+    ],
+};
 
 #[test]
 fn a_git_clean_that_git_answers_about_too_late_is_refused_and_logged() {
-    let late = ("exec sleep 60", "2000", "no answer within");
-    is_refused_unlooked(late, &["git clean -fdx"]);
+    Unlooked {
+        answers: "exec sleep 60",
+        limit: "2000",
+        why: "no answer within",
+        refuses: &["git clean -fdx"],
+        ..OUT_OF_MEMORY
+    }
+    .is_refused_and_logged();
 }
 
 #[test]
 fn a_git_clean_that_git_fails_on_is_refused_and_logged_unless_its_words_spare_the_state() {
-    let commands = [
-        "git clean -fdx",
-        "git clean -fdx -e target",
-        "git clean -fdX -e .wf",
-    ];
-    let fails = "echo 'fatal: out of memory' >&2; exit 128";
-    is_refused_unlooked((fails, "60000", "out of memory"), &commands);
-    is_refused_unlooked(("kill -9 $$", "60000", "was ended by"), &commands[..1]);
+    OUT_OF_MEMORY.is_refused_and_logged();
+    Unlooked {
+        answers: "kill -9 $$",
+        why: "was ended by",
+        refuses: &["git clean -fdx"],
+        ..OUT_OF_MEMORY
+    }
+    .is_refused_and_logged();
+}
+
+#[test]
+fn a_listing_cut_short_in_the_state_directory_before_it_names_it_is_refused_and_logged() {
+    Unlooked {
+        answers: &lists_and_then_misses("echo 'Would remove target/'", ".wf/a.tmp"),
+        why: "could not lstat .wf/a.tmp",
+        ..OUT_OF_MEMORY
+    }
+    .is_refused_and_logged();
+}
+
+#[test]
+fn a_git_clean_in_a_work_tree_git_fails_to_find_is_refused_and_logged() {
+    Unlooked {
+        asked: "rev-parse",
+        ..OUT_OF_MEMORY
+    }
+    .is_refused_and_logged();
+    for asked in ["--show-toplevel", "--show-prefix"] {
+        Unlooked {
+            asked,
+            refuses: &["git clean -fdx"],
+            ..OUT_OF_MEMORY
+        }
+        .is_refused_and_logged();
+    }
+}
+
+#[test]
+fn a_git_clean_whose_need_of_force_git_cannot_tell_is_refused_and_logged() {
+    Unlooked {
+        asked: "config",
+        spares: "git clean -dx -e .wf",
+        refuses: &["git -c clean.requireForce=false clean -dx", "git clean -dx"],
+        ..OUT_OF_MEMORY
+    }
+    .is_refused_and_logged();
 }
 
 #[test]

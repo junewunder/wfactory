@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use super::look::{
-    BRANCHES, Changed, FilesNotInTheTree, Look, REMOTE_BRANCHES, Restores, Submodules, TAGS,
-    Untracked,
+    BRANCHES, Changed, FilesNotInTheTree, Listing, Look, REMOTE_BRANCHES, Restores, Submodules,
+    TAGS, Untracked,
 };
 use super::only_reads::writes_a_file_or_runs_a_program;
 use super::{Act, Acts, Cleaning, Stash, push};
@@ -585,12 +585,12 @@ pub(super) fn would_clean_whole(
     look: &Look,
     args: &[String],
     paths: &[String],
-) -> anyhow::Result<Vec<PathBuf>> {
+) -> anyhow::Result<Listing> {
     match CLEAN.read_as_written(args) {
         Some(words) if cleans(look, &words)? => {
             look.would_clean_whole(&what_to_clean(&words), paths)
         }
-        _ => Ok(Vec::new()),
+        _ => Ok(Listing::default()),
     }
 }
 

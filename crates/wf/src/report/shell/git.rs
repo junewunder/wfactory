@@ -10,7 +10,7 @@ pub use push::{Force, Push, PushedRef, RefChange};
 pub use words::GitWords;
 
 use super::{Ran, in_the_checkout_around};
-use look::{Look, Refused};
+use look::{Listing, Look, Refused};
 
 pub(super) const GIT: &str = "git";
 const CLEAN: &str = "clean";
@@ -164,22 +164,30 @@ pub(crate) fn cleaning(args: &[String]) -> Option<Cleaning> {
     (name == CLEAN).then(|| acts::cleaning(args))?
 }
 
-pub(crate) fn would_clean(
+pub(crate) fn would_clean_from(
+    place: &Path,
     args: &[String],
     folder: &Path,
     paths: &[String],
-) -> anyhow::Result<Vec<PathBuf>> {
+) -> anyhow::Result<bool> {
     let Some((for_git, [_, args @ ..])) = before_the_subcommand(args) else {
-        return Ok(Vec::new());
+        return Ok(false);
     };
-    let Some(look) = Look::at(folder, for_git)? else {
-        return Ok(Vec::new());
+    let Some(look) = Look::in_a_work_tree(folder, for_git)? else {
+        return Ok(false);
     };
-    let Some(top) = look.checkout.work_tree.clone() else {
-        return Ok(Vec::new());
+    let Some(top) = &look.checkout.work_tree else {
+        return Ok(false);
     };
-    let cleaned = acts::would_clean_whole(&look, args, paths)?;
-    Ok(cleaned.iter().map(|path| top.join(path)).collect())
+    let Listing { whole, cut_short } = acts::would_clean_whole(&look, args, paths)?;
+    let is_named = whole
+        .iter()
+        .map(|path| top.join(path))
+        .any(|path| path.starts_with(place) || place.starts_with(path));
+    match cut_short {
+        Some(refused) if !is_named && refused.may_have_left_out(top, place) => Err(refused.into()),
+        _ => Ok(is_named),
+    }
 }
 
 fn asks_for_help(name: &str, args: &[String]) -> bool {

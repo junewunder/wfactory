@@ -142,9 +142,7 @@ impl Cleaned {
             let is_taken = if is_still_to_run {
                 let asked = matched_by
                     .map_or_else(|| there.to_string_lossy().into_owned(), ToOwned::to_owned);
-                git::would_clean(&self.args, &self.folder, &[asked])?
-                    .iter()
-                    .any(|path| path.starts_with(state_dir) || state_dir.starts_with(path))
+                git::would_clean_from(state_dir, &self.args, &self.folder, &[asked])?
             } else {
                 self.is_forced && self.spares.is_empty() && matched_by.is_none()
             };
