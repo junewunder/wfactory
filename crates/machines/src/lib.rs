@@ -141,6 +141,7 @@ machines! {
     pub mod agent_call;
     pub mod check_by_eye;
     pub mod asked_review;
+    pub mod review_finding;
     pub mod look;
     pub mod planned_command;
     pub mod told_message;
