@@ -50,6 +50,7 @@ impl PullRequest<'_> {
     }
 
     pub fn is_merged_by(&self, merge: &str) -> Answer {
+        self.write("merged_head", &format!("{}\n", self.head()?))?;
         self.write("merge_commit", &format!("{merge}\n"))?;
         self.write("state", "MERGED\n")?;
         self.write("merged_at", &format!("{}\n", self.github.now()?))?;
@@ -92,6 +93,13 @@ impl PullRequest<'_> {
             return Ok(of_a_fork);
         }
         Ok(self.commit()?.unwrap_or_default())
+    }
+
+    pub fn head_once_merged(&self) -> Answer<String> {
+        match self.github.text(&self.file("merged_head"))? {
+            Some(head) => Ok(head),
+            None => self.head(),
+        }
     }
 
     pub fn created(&self) -> Answer<String> {

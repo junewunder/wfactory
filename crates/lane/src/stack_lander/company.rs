@@ -8,12 +8,13 @@ use crate::Error;
 use crate::company::{A_SETTLING_IS_WAITED_FOR, LoneChange, WaitsForCompany, WaitsForSettling};
 use crate::hand_over::HANDED_OVER_STATUS;
 use crate::pull_request::Standing;
+use crate::work_start::began_in_a_session;
 
 #[derive(Default)]
 pub(super) struct Readiness {
     ready_since: BTreeMap<(u64, String), Timestamp>,
     unfinished_at: BTreeMap<(u64, String), Timestamp>,
-    pub(super) unfinished_branches: BTreeSet<String>,
+    unfinished_heads: BTreeMap<String, String>,
 }
 
 impl Readiness {
@@ -38,12 +39,12 @@ impl Readiness {
             })
             .collect();
         self.unfinished_at = not_finished.iter().map(|one| (one.key(), now)).collect();
-        self.unfinished_branches = not_finished
+        self.unfinished_heads = not_finished
             .iter()
             .filter(|one| {
                 !one.is_cross_repository && one.head_ref_name.starts_with(tracker::BRANCH_PREFIX)
             })
-            .map(|one| one.head_ref_name.clone())
+            .map(|one| (one.head_ref_name.clone(), one.head().to_owned()))
             .collect();
     }
 
@@ -156,6 +157,7 @@ impl StackLander {
         if now >= until {
             return Ok(None);
         }
+        let unfinished_branches = self.unfinished_and_not_a_sessions()?;
         let none_to_land = BTreeMap::new();
         let alone = LoneChange {
             gate: ToGate {
@@ -173,13 +175,23 @@ impl StackLander {
             },
             branch: &one.head_ref_name,
             base: &stack.base,
-            unfinished_branches: &self.readiness.unfinished_branches,
+            unfinished_branches: &unfinished_branches,
         };
         Ok(company_may_come(&alone)?.then(|| WaitsForCompany {
             pull_request: one.number(),
             since,
             until,
         }))
+    }
+
+    fn unfinished_and_not_a_sessions(&self) -> Result<BTreeSet<String>, Error> {
+        let mut branches = BTreeSet::new();
+        for (branch, head) in &self.readiness.unfinished_heads {
+            if !began_in_a_session(&self.git, &self.repo, head)? {
+                branches.insert(branch.clone());
+            }
+        }
+        Ok(branches)
     }
 
     fn oldest_ready_since(

@@ -100,7 +100,7 @@ fn told(started: &WorkStarted) -> String {
     ];
     if let Some(replaced) = replaced {
         lines.push(format!(
-            "It took the place of a claim that had lapsed: the branch was at {replaced} on the remote."
+            "It took the place of an earlier claim that holds the work no longer: the branch was at {replaced} on the remote."
         ));
     }
     if let Some(kind) = would_be_taken_as {

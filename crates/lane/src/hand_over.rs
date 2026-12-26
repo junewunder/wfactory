@@ -58,7 +58,7 @@ pub fn hand_over(
     now: Timestamp,
 ) -> Result<Result<HandedOver, String>, Error> {
     let asked = view(gh, repo, number)?;
-    if let Some(why) = refusal(gh, repo, &asked, now)? {
+    if let Some(why) = refusal(gh, repo, &asked)? {
         tracing::info!(name: "pull_request.not_handed_over", pull_request = number, why, "pull_request.not_handed_over");
         return Ok(Err(format!("#{number} was not handed over: {why}")));
     }
@@ -114,11 +114,12 @@ pub(crate) fn view(gh: &Gh, repo: &Repo, number: u64) -> Result<Asked, Error> {
     Ok(asked)
 }
 
-fn is_a_units(gh: &Gh, repo: &Repo, branch: &str, now: Timestamp) -> Result<bool, Error> {
+pub(crate) fn is_a_units(gh: &Gh, repo: &Repo, branch: &str) -> Result<bool, Error> {
     if !branch.starts_with(tracker::BRANCH_PREFIX) {
         return Ok(false);
     }
     let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+    let now = gh.clock.now();
     let site = Site { git, gh, repo, now };
     Ok(match site.remote_tip_fetched(branch)? {
         Some(tip) => !began_in_a_session(&git, repo, &tip)?,
@@ -126,7 +127,7 @@ fn is_a_units(gh: &Gh, repo: &Repo, branch: &str, now: Timestamp) -> Result<bool
     })
 }
 
-fn refusal(gh: &Gh, repo: &Repo, asked: &Asked, now: Timestamp) -> Result<Option<String>, Error> {
+fn refusal(gh: &Gh, repo: &Repo, asked: &Asked) -> Result<Option<String>, Error> {
     let viewed = &asked.viewed;
     let branch = &viewed.head_ref_name;
     let onto = &repo.branch;
@@ -155,7 +156,7 @@ fn refusal(gh: &Gh, repo: &Repo, asked: &Asked, now: Timestamp) -> Result<Option
             "it is a draft. Mark it ready for review first",
         )));
     }
-    if is_a_units(gh, repo, branch, now)? {
+    if is_a_units(gh, repo, branch)? {
         return Ok(Some(format!(
             "its branch {branch} is a unit's, and that unit hands it over once its own checks passed. To land other work, open a pull request from a branch that does not start with {}",
             tracker::BRANCH_PREFIX

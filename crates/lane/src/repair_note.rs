@@ -4,7 +4,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use tracker::{Acting, RepairNoted, log_repair_noted};
 
-use crate::hand_over::view;
+use crate::hand_over::{is_a_units, view};
 use crate::pull_request::{PrSaid, Viewed, comment_of_link, may_be_read_later, said_of_open};
 use crate::stack_lander::{comment_on, fail_on_head, failed_on_the_branch};
 use crate::{Cx, Error, Gh, Merges, Repo, Stop};
@@ -108,22 +108,22 @@ pub fn check_repair_note(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn refusal(viewed: &Viewed, text: &str) -> Option<String> {
+fn refusal(gh: &Gh, repo: &Repo, viewed: &Viewed, text: &str) -> Result<Option<String>, Error> {
     let branch = &viewed.head_ref_name;
     if let Err(empty) = check_repair_note(text) {
-        return Some(empty);
+        return Ok(Some(empty));
     }
     if !viewed.state.eq_ignore_ascii_case("OPEN") {
-        return Some(format!(
+        return Ok(Some(format!(
             "it is {}, so no lane repairs it",
             viewed.state.to_ascii_lowercase()
-        ));
+        )));
     }
-    (!branch.starts_with(tracker::BRANCH_PREFIX)).then(|| {
+    Ok((!is_a_units(gh, repo, branch)?).then(|| {
         format!(
             "its branch {branch} is no unit's, so no lane repairs it. Comment on it for whoever opened it"
         )
-    })
+    }))
 }
 
 pub fn note_for_repair(
@@ -135,7 +135,7 @@ pub fn note_for_repair(
     acting: &Acting,
 ) -> Result<Result<NotedForRepair, String>, Error> {
     let viewed = view(gh, repo, number)?.viewed;
-    if let Some(why) = refusal(&viewed, text) {
+    if let Some(why) = refusal(gh, repo, &viewed, text)? {
         return Ok(Err(format!("#{number} got no note: {why}")));
     }
     let head = &viewed.head_ref_oid;

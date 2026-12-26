@@ -6,14 +6,14 @@ use tracker::branch_from_key;
 
 use crate::claim_part::{ClaimStands, part, shown_login};
 use crate::fence::{
-    CLAIM_BY_TRAILER, CLAIM_TRAILER, ClaimSeen, DRAFT_TRAILER, FENCE_ROUNDS, NO_DRAFT, Ours, Site,
-    age_in_words, closes_line, held_elsewhere, newest_claim, trailer_of,
+    CLAIM_BY_TRAILER, CLAIM_TRAILER, ClaimSeen, Closing, DRAFT_TRAILER, FENCE_ROUNDS, NO_DRAFT,
+    Ours, Site, age_in_words, closes_line, held_elsewhere, newest_claim, trailer_of,
 };
 use crate::fork::repository_on;
 use crate::git::Git;
 use crate::persons_trees::{NewTree, PersonsTrees, TreeRefused};
 use crate::pull_request::{is_ancestor, merging, open_for};
-use crate::workspace::holders;
+use crate::workspace::{hold_trees, holders};
 use crate::{DEFAULT_GIT_LIMIT, Error, Gh, IssueQueue, IssueRef, Issues, Prepare, Repo, ToolError};
 
 const GIT: Git<'static> = Git::limited_to(DEFAULT_GIT_LIMIT);
@@ -100,7 +100,7 @@ pub enum StartRefused {
     },
     #[error("the remote already has a branch {0}, which is not of this title: give another title")]
     BranchTaken(String),
-    #[error("the branch {branch} is checked out in {}, and nothing says this session started it: look there first", tree.display())]
+    #[error("the branch {branch} is checked out in {}, where it may hold work: look there first. To start here, switch that work tree to another branch or remove it", tree.display())]
     CheckedOutElsewhere { branch: String, tree: PathBuf },
     #[error(
         "the local branch {0} has commits that no remote has, so it was left as it is and nothing was pushed: push, rename or delete it first"
@@ -432,10 +432,7 @@ impl Start<'_> {
         if let (Some(tip), Some(claim)) = (&tip, &claim)
             && self.is_ours(claim)?
         {
-            return Ok(Found::Ours {
-                tip: tip.clone(),
-                claim: claim.clone(),
-            });
+            return self.look_at_ours(tip, claim, &closing);
         }
         if tip.is_some() && claim.is_none() && issue.is_none() {
             return Err(StartRefused::BranchTaken(branch.clone()));
@@ -451,6 +448,34 @@ impl Start<'_> {
             }),
             None => Ok(Found::Free { lapsed: tip }),
         }
+    }
+
+    fn look_at_ours(
+        &self,
+        tip: &str,
+        claim: &ClaimSeen,
+        closing: &[Closing],
+    ) -> Result<Found, StartRefused> {
+        let (site, branch) = (&self.site, &self.subject.branch);
+        let ours = Found::Ours {
+            tip: tip.to_owned(),
+            claim: claim.clone(),
+        };
+        if open_for(site.gh, site.repo, self.root(), branch)?.is_some() {
+            return Ok(ours);
+        }
+        if let Some(theirs) = closing.iter().find(|closing| !closing.is_from(branch)) {
+            return Err(StartRefused::Held {
+                why: held_elsewhere(&self.subject.key, theirs, site.now),
+                claimed: None,
+            });
+        }
+        if site.was_merged_with(branch, &claim.commit)? {
+            return Ok(Found::Free {
+                lapsed: Some(tip.to_owned()),
+            });
+        }
+        Ok(ours)
     }
 
     fn is_ours(&self, claim: &ClaimSeen) -> Result<bool, Error> {
@@ -603,6 +628,8 @@ impl Start<'_> {
             *placed = Some(Placed::Here {
                 head_was: head_of(root)?,
             });
+            let _trees = hold_trees(self.asked.state_dir)?;
+            GIT.run(root, &["worktree", "prune"])?;
             GIT.run(root, &["switch", "-q", "--no-track", "-C", branch, commit])?;
             return Ok(root.to_path_buf());
         }

@@ -150,6 +150,14 @@ impl World {
         self.called(clone, json!({"issue": issue}))
     }
 
+    fn opens_by_hand(&self, issue: u64) {
+        git(&self.writer(), &["push", "-q", "origin", "main:by-hand"]);
+        let body = format!("Closes o/r#{issue}");
+        self.fake.run(&[
+            "pr", "create", "--head", "by-hand", "--base", "main", "--title", "x", "--body", &body,
+        ]);
+    }
+
     fn on_the_remote(&self) -> Vec<String> {
         let shown = git(
             &self.fake.origin,
@@ -377,11 +385,7 @@ fn an_issue_with_an_open_pull_request_is_refused_with_whose_it_is_and_how_old() 
     let world = World::new();
     let clone = world.clone_of("one", Some(FIRST));
     let issue = world.issue();
-    git(&world.writer(), &["push", "-q", "origin", "main:by-hand"]);
-    let body = format!("Closes o/r#{issue}");
-    world.fake.run(&[
-        "pr", "create", "--head", "by-hand", "--base", "main", "--title", "x", "--body", &body,
-    ]);
+    world.opens_by_hand(issue);
     world.passes(180);
     let refused = world.starts(&clone, issue).unwrap_err();
     for part in ["pull request #1", "3 hours ago", "keeper"] {
@@ -431,6 +435,84 @@ fn the_same_session_gets_the_same_branch_and_draft_however_far_it_has_come() {
         let refused = world.starts(&other, issue).unwrap_err();
         assert!(refused.contains("keeper"), "{refused}");
     }
+}
+
+#[test]
+fn a_session_asking_again_is_refused_once_another_branch_has_the_issue_and_its_own_shows_nothing() {
+    for opens_drafts in [true, false] {
+        let world = World::new();
+        let mut clone = world.clone_of("one", Some(FIRST));
+        clone.starting.opens_drafts = opens_drafts;
+        let issue = world.issue();
+        world.starts(&clone, issue).unwrap();
+        world.opens_by_hand(issue);
+        let by_hand = world.fake.on_branch("by-hand")[0];
+        if opens_drafts {
+            let said = world.starts(&clone, issue).unwrap();
+            assert!(said.contains("The draft #1"), "{said}");
+            world.fake.run(&["pr", "close", "1"]);
+        }
+        let before = world.fake.pull_requests();
+        let refused = world.starts(&clone, issue).unwrap_err();
+        assert!(
+            refused.contains(&format!("pull request #{by_hand}")),
+            "{refused}"
+        );
+        assert_eq!(world.fake.pull_requests(), before);
+        world.fake.run(&["pr", "close", &by_hand.to_string()]);
+        let said = world.starts(&clone, issue).unwrap();
+        assert!(said.contains("before"), "{said}");
+    }
+}
+
+#[test]
+fn work_that_was_merged_is_started_anew_from_the_base_though_the_remote_kept_its_branch() {
+    for (session, how) in [
+        (Some(FIRST), "--merge"),
+        (Some(FIRST), "--squash"),
+        (None, "--merge"),
+        (None, "--squash"),
+    ] {
+        let world = World::new();
+        let clone = world.clone_of("one", session);
+        let titled = json!({"title": TITLE});
+        world.called(&clone, titled.clone()).unwrap();
+        clone.commits("work.txt");
+        git(&clone.root, &["push", "-q", "origin", "HEAD"]);
+        let merged = clone.head();
+        world.fake.run(&["pr", "ready", "1"]);
+        world.fake.owner_merges(1, how);
+        world.passes(60);
+
+        let said = world.called(&clone, titled.clone()).unwrap();
+        assert!(!said.contains("before"), "{how}: {said}");
+        assert!(said.contains(&merged), "{how}: {said}");
+        let base = git(&world.fake.origin, &["rev-parse", "main"]);
+        assert_eq!(git(&clone.root, &["rev-parse", "HEAD^"]), base, "{how}");
+        assert_eq!(world.fake.on_branch(&clone.branch()), [1, 2]);
+        assert_eq!(world.fake.head_of(2), clone.head());
+
+        let head = clone.head();
+        let again = world.called(&clone, titled).unwrap();
+        assert!(again.contains("before"), "{how}: {again}");
+        assert_eq!(clone.head(), head);
+        assert_eq!(world.fake.pull_requests(), [1, 2]);
+    }
+}
+
+#[test]
+fn a_session_goes_on_in_the_checkout_when_the_folder_of_its_work_tree_is_gone() {
+    let world = World::new();
+    let clone = world.clone_of("one", Some(FIRST));
+    let issue = world.issue();
+    let in_a_tree = json!({"issue": issue, "tree": true});
+    world.called(&clone, in_a_tree).unwrap();
+    let tree = clone.tree_of(&branch_of(issue));
+    let head = git(&tree, &["rev-parse", "HEAD"]);
+    std::fs::remove_dir_all(&tree).unwrap();
+    let said = world.starts(&clone, issue).unwrap();
+    assert!(said.contains("The draft #1"), "{said}");
+    assert_eq!((clone.branch(), clone.head()), (branch_of(issue), head));
 }
 
 #[test]

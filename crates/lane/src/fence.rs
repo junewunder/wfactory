@@ -606,7 +606,9 @@ struct ClosedListed {
     number: i64,
     #[serde(flatten)]
     head: Head,
-    created_at: String,
+    created_at: Timestamp,
+    state: String,
+    head_ref_oid: String,
 }
 
 #[derive(Deserialize)]
@@ -894,15 +896,10 @@ impl Site<'_> {
         Ok((!self.had_its_pull_request(store, branch, seen)?).then_some(held))
     }
 
-    fn had_its_pull_request(
-        &self,
-        store: Option<&Store>,
-        branch: &str,
-        seen: &ClaimSeen,
-    ) -> Result<bool, Error> {
+    fn closed_from(&self, branch: &str) -> Result<Vec<ClosedListed>, Error> {
         let asked = format!("pr list --head {branch} --state closed");
         let heads = self.repo.unit_heads()?;
-        let fields = heads.fields("number,createdAt,isCrossRepository");
+        let fields = heads.fields("number,createdAt,isCrossRepository,state,headRefOid");
         let shown = self.gh.run(
             &self.repo.root,
             &[
@@ -918,14 +915,33 @@ impl Site<'_> {
                 &fields,
             ],
         )?;
-        let closed: Vec<ClosedListed> =
+        let mut closed: Vec<ClosedListed> =
             serde_json::from_str(&shown).map_err(|error| gh_answer(&asked, &shown, error))?;
-        for listed in closed.into_iter().filter(|listed| heads.hold(&listed.head)) {
-            let opened = listed
-                .created_at
-                .parse::<Timestamp>()
-                .map_err(|error| gh_answer(&asked, &shown, error))?;
-            if opened > seen.at {
+        closed.retain(|listed| heads.hold(&listed.head));
+        Ok(closed)
+    }
+
+    pub(crate) fn was_merged_with(&self, branch: &str, claim: &str) -> Result<bool, Error> {
+        for listed in self.closed_from(branch)? {
+            let head = &listed.head_ref_oid;
+            if listed.state.eq_ignore_ascii_case("MERGED")
+                && self.has_commit(head)?
+                && is_ancestor(&self.git, self.dir(), claim, head)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn had_its_pull_request(
+        &self,
+        store: Option<&Store>,
+        branch: &str,
+        seen: &ClaimSeen,
+    ) -> Result<bool, Error> {
+        for listed in self.closed_from(branch)? {
+            if listed.created_at > seen.at {
                 return Ok(true);
             }
             if let Some(store) = store
