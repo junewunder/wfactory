@@ -36,7 +36,7 @@ fn why(unanswered: Unanswered) -> &'static str {
     }
 }
 
-fn told_part(part: &Part) -> Vec<String> {
+pub fn told_part(part: &Part) -> Vec<String> {
     let mut lines = vec![format!("  - {}", on_one_line(&part.question))];
     let mut say = |what: &str, text: &str| {
         lines.push(format!("    - {what}: {}", on_one_line(text)));

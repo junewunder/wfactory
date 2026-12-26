@@ -128,6 +128,19 @@ pub fn kept_of(state_dir: &Path, app: &str, session: &str) -> anyhow::Result<Opt
     read(&path_of(&state_dir.join(FOLDER), app, session))
 }
 
+pub fn every_kept(state_dir: &Path) -> anyhow::Result<Vec<Recap>> {
+    let paths = files_in(&state_dir.join(FOLDER))?;
+    let of_recaps = paths.iter().filter(|path| is_a(KEPT, path));
+    Ok(of_recaps
+        .filter_map(|path| {
+            read(path).unwrap_or_else(|error| {
+                tracing::warn!(name: "recap.passed_over", error = format!("{error:#}"), "recap.passed_over");
+                None
+            })
+        })
+        .collect())
+}
+
 fn lock(folder: &Path) -> anyhow::Result<File> {
     File::open(folder)
         .and_then(|opened| opened.lock().map(|()| opened))

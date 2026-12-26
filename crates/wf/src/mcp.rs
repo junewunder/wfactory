@@ -53,6 +53,7 @@ pub use self::job_target::JobTarget;
 pub(crate) use self::job_target::{TargetOf, target_args};
 use self::moved::newer_build_failed_answer;
 pub use self::moved::{CallAfterTheMove, CallForTheNewerBuild, Ended, unanswered};
+pub use self::past_answers::SearchesSessions;
 pub use self::reviewer::ReviewerServer;
 pub(crate) use self::run_check::names_to_offer;
 pub(crate) use self::served::Followed;
@@ -122,6 +123,7 @@ pub struct Server<'a> {
     pub panics: ToolPanics,
     pub guards: GuardsHere,
     pub explainers: Explainers,
+    pub searches_sessions: Option<SearchesSessions>,
     pub room_waits: Option<crate::room_waits::RoomWaits>,
 }
 

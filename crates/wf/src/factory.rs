@@ -101,6 +101,7 @@ pub struct Factory {
     tools: Vec<SessionTool>,
     script_folders: Vec<std::path::PathBuf>,
     explains_failures: Vec<ExplainsFailures>,
+    searches_sessions: Option<crate::mcp::SearchesSessions>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
     checkout_jobs: BTreeSet<String>,
@@ -194,6 +195,7 @@ impl Factory {
             tools: Vec::new(),
             script_folders: Vec::new(),
             explains_failures: Vec::new(),
+            searches_sessions: None,
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
             checkout_jobs: BTreeSet::new(),
@@ -788,6 +790,14 @@ A type is string, integer, number or boolean, and `size`, the most the answer ma
 
     pub fn explains_failures(mut self, explains: ExplainsFailures) -> Factory {
         self.explains_failures.push(explains);
+        self
+    }
+
+    pub fn past_answers_search_sessions(
+        mut self,
+        searches: crate::mcp::SearchesSessions,
+    ) -> Factory {
+        self.searches_sessions = Some(searches);
         self
     }
 

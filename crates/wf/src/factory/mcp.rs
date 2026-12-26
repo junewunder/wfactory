@@ -254,6 +254,7 @@ impl Factory {
                 each: self.explains_failures.clone(),
                 surroundings: Some(self.surroundings()(state_dir.to_path_buf())),
             },
+            searches_sessions: self.searches_sessions,
             room_waits: room_waits.clone(),
         };
         let Served::Owner(owner) = &server.session else {
