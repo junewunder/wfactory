@@ -530,3 +530,77 @@ fn an_empty_file_and_a_link_are_read_by_their_path_and_where_they_point() {
     world.write("ann/__init__.py", "one\n");
     world.passes("git commit -am x");
 }
+
+#[test]
+fn a_word_a_script_puts_in_behind_an_escape_is_found() {
+    let world = World::new();
+    let host = "\"quill-desk\" in this call itself";
+    let home = "\"/home/adalove\" in this call itself";
+    for (script, says) in [
+        (r"s/one/one\nquill-desk/", host),
+        (r"s/$/\tquill-desk/", host),
+        (r"s/\(one\)/\1quill-desk/", host),
+        (r"s/~/\/home\/adalove/", home),
+    ] {
+        for program in ["sed -i", "perl -pi -e"] {
+            world.refuses(
+                &format!("{program} '{script}' tracked && git commit -am x && git push"),
+                says,
+            );
+        }
+    }
+    let then = "> new && git add new && git commit -m x";
+    for writes in [
+        "perl -pe 's/(one)/$1quill-desk/' tracked",
+        "awk '{print \"one\\tquill-desk\"}' tracked",
+        "sed -e 'a\\' -e 'on quill-desk' tracked",
+        "printf 'one\\n\\tquill-desk\\n'",
+        "printf 'on %b' 'one\\tquill-desk'",
+        "echo -e 'one\\tquill-desk'",
+    ] {
+        world.refuses(&format!("{writes} {then}"), host);
+    }
+    for script in [r"s/one/\x2fhome\x2fadalove/", "1r other"] {
+        world.is_not_looked_through(&format!(
+            "sed -i '{script}' tracked && git commit -am x && git push"
+        ));
+    }
+}
+
+#[test]
+fn a_command_in_a_heredoc_the_shell_fills_in_is_read_by_what_it_writes() {
+    let world = World::new();
+    let sent_with = |ends: &str, line: &str| {
+        [
+            format!("gh pr create --title a --body \"$(cat <<{ends}\n{line}\nEOF\n)\""),
+            format!("gh issue comment 5 -F - <<{ends}\n{line}\nEOF"),
+            format!("cat > new <<{ends}\n{line}\nEOF\ngh issue comment 5 -F new"),
+        ]
+    };
+    for passes in [
+        "see $(cat /home/adalove/body.md)",
+        "see `cat /home/adalove/body.md`",
+        "on $(date +%F)",
+    ] {
+        let [body, input, _] = sent_with("EOF", passes);
+        world.passes(&body);
+        world.passes(&input);
+    }
+    for command in sent_with("EOF", "see $(echo on quill-desk)") {
+        world.refuses(&command, "\"quill-desk\" in ");
+    }
+    for command in sent_with("EOF", "see $(git log -1 --format=%B)") {
+        world.is_not_looked_through(&command);
+    }
+    for (ends, literal) in [
+        ("'EOF'", "see $(ls /home/adalove/x)"),
+        ("'EOF'", "see `ls /home/adalove/x`"),
+        ("EOF", "see \\$(ls /home/adalove/x)"),
+    ] {
+        for command in sent_with(ends, literal) {
+            world.refuses(&command, "\"/home/adalove\" in ");
+        }
+    }
+    let [_, input, _] = sent_with("EOF", "see $at");
+    world.refuses(&format!("at=/home/adalove; {input}"), "\"/home/adalove\"");
+}

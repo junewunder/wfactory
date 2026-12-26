@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 
 use wf::guard::where_it_is_or_would_be;
-use wf::report::shell::RanIn;
 use wf::report::shell::git::with_home;
+use wf::report::shell::{RanIn, with_escapes_undone};
 
+use super::put_in::Language;
 use crate::git_words::subcommand;
-use crate::sent_out::{Call, Flags, LINKS, Moment, SHOWS_A_FILE, text_it_writes};
+use crate::sent_out::{Call, LINKS, Moment, SHOWS_A_FILE, text_it_writes};
 
 const WRITES_NO_TEXT_OF_ITS_OWN: [&str; 33] = [
     ":", "[", "[[", "basename", "cd", "chmod", "date", "dirname", "exit", "export", "false", "for",
@@ -21,24 +22,6 @@ const GIVES_A_SHELL_ITS_SCRIPT: char = 'c';
 const TEE: &str = "tee";
 const PRINTF: &str = "printf";
 const FILLED_IN: &str = "%s";
-const SED: [&str; 2] = ["sed", "gsed"];
-const AWK: [&str; 3] = ["awk", "gawk", "mawk"];
-const PERL: &str = "perl";
-const OF_SED: Flags = Flags {
-    text: &["-e", "--expression"],
-    file: &["-f", "--file"],
-    other_with_a_value: &["-l", "--line-length"],
-};
-const OF_AWK: Flags = Flags {
-    text: &["-e", "--source"],
-    file: &["-f", "--file"],
-    other_with_a_value: &["-F", "-v", "--field-separator", "--assign"],
-};
-const OF_PERL: Flags = Flags {
-    text: &["-e", "-E"],
-    file: &[],
-    other_with_a_value: &["-M", "-m", "-I", "-F"],
-};
 const LEAVES_ITS_WORK_IN_ANOTHER_FILE: &str = "apply";
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -209,18 +192,20 @@ impl Written {
                 && program == PRINTF
                 && format.replace(FILLED_IN, "").contains('%')
             {
-                texts.extend(values.iter().cloned());
+                texts.extend(values.iter().map(|value| with_escapes_undone(value)));
             }
-        } else if let Some((flags, reads)) = script_read_by(program) {
-            let read = flags.read(&found.ran.args);
+        } else if let Some(language) = Language::of(program) {
+            let read = language.flags().read(&found.ran.args);
             let mut operands = read.operands;
             let mut scripts: Vec<String> = read.texts.into_iter().map(|(_, text)| text).collect();
             is_read = read.files.is_empty();
             if scripts.is_empty() && is_read && !operands.is_empty() {
                 scripts.push(operands.remove(0));
-                is_read = program != PERL;
+                is_read = language != Language::Perl;
             }
-            texts.extend(scripts.iter().map(|script| reads(script)));
+            let put_in = language.put_in_by(&scripts.join("\n"));
+            is_read &= put_in.is_understood;
+            texts.push(put_in.text);
             texts.extend(found.given_on_its_input.clone());
             files = Some(operands);
         } else if is_one_of(found, &SHOWS_A_FILE) || is_one_of(found, &PASSES_ON_WHAT_IT_READS) {
@@ -259,98 +244,6 @@ fn is_given_its_script(found: &RanIn) -> bool {
         })
 }
 
-type PutsIn = fn(&str) -> String;
-
-fn script_read_by(program: &str) -> Option<(Flags, PutsIn)> {
-    if SED.contains(&program) {
-        Some((OF_SED, put_in_by_sed))
-    } else if AWK.contains(&program) {
-        Some((OF_AWK, put_in_by_awk))
-    } else if program == PERL {
-        Some((OF_PERL, put_in_by_perl))
-    } else {
-        None
-    }
-}
-
-fn up_to(delimiter: char, letters: &mut impl Iterator<Item = char>) -> String {
-    let mut text = String::new();
-    while let Some(letter) = letters.next() {
-        if letter == delimiter {
-            break;
-        }
-        text.push(letter);
-        if letter == '\\' {
-            text.extend(letters.next());
-        }
-    }
-    text
-}
-
-fn put_in_by_sed(script: &str) -> String {
-    let mut put_in = String::new();
-    let mut letters = script.chars().peekable();
-    while let Some(letter) = letters.next() {
-        match letter {
-            '/' => {
-                up_to('/', &mut letters);
-            }
-            '\\' => {
-                if let Some(delimiter) = letters.next() {
-                    up_to(delimiter, &mut letters);
-                }
-            }
-            's' | 'y' => {
-                if let Some(delimiter) = letters.next() {
-                    up_to(delimiter, &mut letters);
-                    put_in.push_str(&up_to(delimiter, &mut letters));
-                    put_in.push('\n');
-                }
-                while letters
-                    .next_if(|letter| letter.is_ascii_alphanumeric())
-                    .is_some()
-                {}
-            }
-            'a' | 'i' | 'c' => {
-                put_in.push_str(&up_to('\n', &mut letters));
-                put_in.push('\n');
-            }
-            _ => {}
-        }
-    }
-    put_in
-}
-
-fn put_in_by_awk(script: &str) -> String {
-    let mut put_in = String::new();
-    let mut letters = script.chars();
-    while letters.any(|letter| letter == '"') {
-        put_in.push_str(&up_to('"', &mut letters));
-        put_in.push('\n');
-    }
-    put_in
-}
-
-fn put_in_by_perl(script: &str) -> String {
-    const OPENS_A_PATTERN: [char; 6] = ['/', '|', '#', '!', ',', '@'];
-    let mut put_in = String::new();
-    let mut letters = script.chars().peekable();
-    while let Some(letter) = letters.next() {
-        let goes_on = put_in.ends_with(|before: char| {
-            before.is_alphanumeric() || ['_', '$', '@', '%', '-', '>'].contains(&before)
-        });
-        put_in.push(letter);
-        if letter == 's'
-            && !goes_on
-            && let Some(delimiter) = letters.next_if(|next| OPENS_A_PATTERN.contains(next))
-        {
-            up_to(delimiter, &mut letters);
-            put_in.push('\n');
-        }
-    }
-    put_in
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,19 +261,5 @@ mod tests {
             let runs: Vec<String> = runs.iter().map(|script| (*script).to_owned()).collect();
             assert_eq!(without_commands(typed, &runs), left, "{typed}");
         }
-    }
-
-    #[test]
-    fn of_a_script_that_changes_text_only_what_it_puts_in_is_text() {
-        for (script, put_in) in [
-            ("s/one/two/g", "two\n"),
-            ("1,3s|a/b|c\\|d|;s/x/y/", "c\\|d\ny\n"),
-            ("/one/d; $a two", " two\n"),
-            ("/one/s//two/p;y/a/b/", "two\nb\n"),
-        ] {
-            assert_eq!(put_in_by_sed(script), put_in, "{script}");
-        }
-        assert_eq!(put_in_by_awk("/one/ {print \"two\", $1}"), "two\n");
-        assert_eq!(put_in_by_perl("s/one/two/; $s/2"), "s\ntwo/; $s/2");
     }
 }

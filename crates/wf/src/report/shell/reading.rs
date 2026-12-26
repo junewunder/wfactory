@@ -1100,6 +1100,10 @@ mod tests {
             ("x=$(a b); tool \"$x\"", vec!["a b"], vec![]),
             ("x=\"$(a b)\" sh -c 'tool \"$x\"'", vec!["a b"], vec![]),
             ("echo \"$(a $(tool))\"", vec![], vec!["tool", "a $(tool)"]),
+            ("tool <<EOF\nof $(a b)\nEOF", vec!["a b"], vec![]),
+            ("tool <<'EOF'\nof $(a b)\nEOF", vec![], vec![]),
+            ("cat <<EOF\nof $(tool)\nEOF", vec![], vec!["tool"]),
+            ("bash <<EOF\nls $(tool)\nEOF", vec![], vec!["tool"]),
         ] {
             let ran = everything_ran_from(command, Path::new("/"));
             let tool = ran.iter().find(|found| found.ran.program == "tool");
@@ -1128,6 +1132,8 @@ mod tests {
         for (command, text) in [
             ("tool -F - <<'EOF'\na\nb\nEOF", Some("a\nb\n")),
             ("x=a; tool <<< \"$x\"", Some("a")),
+            ("x=a; tool <<EOF\n$x \\$x $y\nEOF", Some("a \\$x $y")),
+            ("x=a; tool <<'EOF'\n$x\nEOF", Some("$x")),
             ("echo a | tool", None),
             ("tool < a", None),
         ] {
