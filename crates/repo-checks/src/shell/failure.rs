@@ -141,7 +141,6 @@ pub struct Command {
     pub is_plain: bool,
     pub was_plain_before: bool,
     pub is_in_a_condition: bool,
-    pub exits_on_error: bool,
     pub may_end_the_text_without_failing: bool,
     pub depth: usize,
     pub parentheses: usize,
@@ -252,12 +251,49 @@ fn surely_fails_the_text(commands: &[Command], failure: usize, decided: &Decided
             .any(|after| after.role == Role::Closes && is_lost(after.joint))
 }
 
-pub fn told(commands: Vec<Command>) -> Vec<Ran> {
-    let (mut fails, mut asserts, mut when_it_passes) = (
-        vec![false; commands.len()],
-        vec![false; commands.len()],
-        vec![None; commands.len()],
-    );
+pub struct Status {
+    pub at: usize,
+    pub exits_on_error: bool,
+    pub joint: Joint,
+}
+
+fn failures(commands: &[Command], shells: &[Vec<Status>]) -> Vec<bool> {
+    let mut fails = vec![false; commands.len()];
+    let mut ignores_errexit = vec![false; commands.len()];
+    if let Some(last) = shells.last().and_then(|shell| shell.last()) {
+        fails[last.at] = true;
+    }
+    for shell in shells.iter().rev() {
+        let Some(last) = shell.last().filter(|last| fails[last.at]) else {
+            continue;
+        };
+        let tested = ignores_errexit[last.at];
+        let ends = |status: &Status| matches!(status.joint, Joint::Next | Joint::Loses);
+        for list in shell.split_inclusive(ends) {
+            let end = &list[list.len() - 1];
+            let can_pass_after_failure = list
+                .iter()
+                .any(|status| matches!(status.joint, Joint::Or | Joint::Loses));
+            let has_and = list.iter().any(|status| status.joint == Joint::And);
+            for status in list {
+                ignores_errexit[status.at] = tested || status.joint == Joint::And;
+                let exits = !tested && status.exits_on_error && status.at == end.at && !has_and;
+                fails[status.at] = !can_pass_after_failure
+                    && status.joint != Joint::Pipe
+                    && (end.at == last.at || exits);
+            }
+        }
+    }
+    for (command, fails) in commands.iter().zip(&mut fails) {
+        *fails &= command.is_plain;
+    }
+    fails
+}
+
+pub fn told(commands: Vec<Command>, shells: Vec<Vec<Status>>) -> Vec<Ran> {
+    let mut fails = failures(&commands, &shells);
+    let mut asserts = vec![false; commands.len()];
+    let mut when_it_passes = vec![None; commands.len()];
     let last = commands
         .iter()
         .rposition(|command| command.role != Role::Closes)
@@ -274,12 +310,6 @@ pub fn told(commands: Vec<Command>) -> Vec<Ran> {
         };
         for (at, command) in list.iter().enumerate() {
             let is_the_last = at + 1 == list.len();
-            let ends_the_text = end == commands.len()
-                || (command.exits_on_error && is_the_last && !has(&list[..at], &[Joint::And]));
-            fails[from + at] = command.is_plain
-                && ends_the_text
-                && command.joint != Joint::Pipe
-                && !has(list, &[Joint::Or, Joint::Loses]);
             asserts[from + at] = command.role == Role::Tests
                 && !command.is_in_a_condition
                 && !has(&list[at..], &[Joint::Or, Joint::Pipe, Joint::Loses])

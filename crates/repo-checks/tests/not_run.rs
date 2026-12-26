@@ -230,6 +230,84 @@ fn a_check_that_may_not_cover_a_step_is_said_to_leave_it_open() {
 }
 
 #[test]
+fn a_subshell_can_be_skipped_even_when_its_last_command_starts_a_new_line() {
+    for check in [
+        r#"[ -n "$SKIP_LINT" ] || (echo linting; npm run lint)"#,
+        "set -e\n[ -n \"$CI\" ] && (echo linting\nnpm run lint)\necho done",
+        "skip || (echo linting; (echo again; npm run lint))",
+        "skip || ready && (echo linting; npm run lint)",
+        "set -e\nready && (npm run lint; echo done) && echo passed",
+        "ready && (echo linting; npm run lint) && (echo done; true) || true",
+    ] {
+        let found = beside(&[], "npm run lint", check);
+        assert!(
+            matches!(doubts_of(&found), [Doubt::MayLoseItsFailure { .. }]),
+            "keep lint open when the check can skip the subshell in {check}"
+        );
+    }
+    for check in [
+        "ready && (echo linting; npm run lint)",
+        "ready && (echo linting; npm run lint) && echo done",
+        "ready && (echo linting; npm run lint) && (echo done; true)",
+        "set -e\nready && (npm run lint; echo done)",
+        "ready && (set -e; npm run lint; echo done)",
+        "skip || (echo skipped; true)\nnpm run lint",
+        "ready || (exit 1)\nnpm run lint",
+    ] {
+        assert_eq!(beside(&[], "npm run lint", check), [], "{check}");
+    }
+}
+
+#[test]
+fn a_subshell_leaves_the_outer_shells_exit_on_error_setting_alone() {
+    let check = "(set -e; cd web; npm run build)\nnpm run lint\necho done";
+    let found = beside(&[], "npm run lint", check);
+    assert!(
+        matches!(doubts_of(&found), [Doubt::MayLoseItsFailure { .. }]),
+        "restore the outer shell's default after set -e in parentheses"
+    );
+    for check in [
+        "set -e\n(set +e; true)\nnpm run lint\necho done",
+        "set -e\n(set +e; (set -e; true))\nnpm run lint\necho done",
+    ] {
+        assert_eq!(beside(&[], "npm run lint", check), [], "{check}");
+    }
+}
+
+#[test]
+fn a_quoted_substitution_runs_even_in_an_assignment_or_an_echo() {
+    for line in [
+        r#"out="$(npm run gen:check)""#,
+        r#"echo "generated $(npm run gen:check)""#,
+        r#"out="$(echo ")"; npm run gen:check)""#,
+        r#"echo "$(echo "$(npm run gen:check)")""#,
+        r#"printf "%s" "$(echo first)$(npm run gen:check)""#,
+    ] {
+        let found = beside(&[], line, "npm run lint");
+        assert_eq!(found.len(), 1, "report the generator in {line}");
+        let step = format!("|\n          {line}\n          npm run lint");
+        let found = beside(&[], &step, "npm run lint");
+        assert!(
+            matches!(found.as_slice(), [Unrun { verdict: Verdict::RunByNone { only }, .. }]
+                if only == &["node gen.js", "git diff --exit-code"]),
+            "list the generator commands left by lint in {line}, got {found:?}"
+        );
+        assert_eq!(beside(&[], line, "npm run gen:check"), [], "{line}");
+    }
+    for line in [
+        r#"echo '$(npm run gen:check)'"#,
+        r#"echo "\$(npm run gen:check)""#,
+    ] {
+        assert_eq!(beside(&[], line, "npm run lint"), [], "{line}");
+    }
+    let found = beside(&[], "npm run lint", r#"echo "$(npm run lint)""#);
+    assert!(
+        matches!(doubts_of(&found), [Doubt::MayLoseItsFailure { .. }]),
+        "echo can succeed when the substituted command fails"
+    );
+}
+
+#[test]
 fn a_step_run_in_part_names_the_part_that_is_left() {
     let step = "      - run: |\n          npm run lint\n          npm test\n        working-directory: ./\n";
     let named = of_steps(step, &[("lint", "npm run lint")]);
