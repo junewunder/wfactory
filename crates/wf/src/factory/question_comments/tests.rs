@@ -602,6 +602,12 @@ fn the_first_approved_reply_releases_work_once_and_records_its_writer_and_link()
         world.sync(&mut store).is_err(),
         "lose the edit after recording the decision"
     );
+    assert!(
+        fs::read(store.state_dir().join("question-comments.lock"))
+            .unwrap()
+            .is_empty(),
+        "keep question and reply text out of the lock file even when an edit fails"
+    );
     drop(store);
     let mut store = world.store("state");
     world.sync(&mut store).unwrap();
