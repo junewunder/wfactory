@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -63,19 +65,15 @@ impl World {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path());
+        let mut command = support::hook_factory(&self.at(""));
         command
             .args(args)
             .current_dir(self.at("repo"))
             .env("HOME", self.at(""))
             .env("CLAUDE_CONFIG_DIR", self.at("config"))
-            .env("WF_STATE_DIR", self.at("state"))
             .env("CLAUDE_CODE_SESSION_ID", "0a1b-asking")
             .env("HOOK_RECAPS", "1")
             .env_remove("HOOK_HANDLERS")
-            .env_remove("WF_UNIT")
-            .env_remove("WF_ATTEMPT")
-            .env_remove("WF_EFFECT")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -188,6 +186,51 @@ fn a_changed_mind_shows_both_answers_newest_first_also_when_only_the_older_one_h
         assert_eq!(told.matches("chose: Green").count(), 1, "{told}");
         place(&told, "0a1b-later (claude-code), and the same once before");
     }
+}
+
+#[test]
+fn a_changed_mind_is_shown_whole_as_the_last_question_there_is_room_for() {
+    let world = World::new();
+    let about = |thing: &str, chosen: &str| {
+        let question = format!("Which colour for the {thing}?");
+        let mut put = colour();
+        put[0]["question"] = json!(question);
+        (asks(&put), Some(answers(&json!({question: chosen}))))
+    };
+    let newer: Vec<_> = (1..10)
+        .map(|nth| about(&format!("room {nth}"), "Blue"))
+        .collect();
+    world.session("0a1b-rooms", 10, &newer);
+    world.session(LATER, 9, &[about("roof", "Green")]);
+    world.session(EARLIER, 2, &[about("roof", "Blue")]);
+    world.session("0a1b-first", 1, &[about("shed", "Green")]);
+    let told = world.finds("colour");
+    let roof = &told[place(&told, "- answered 2026-01-09")..];
+    assert!(
+        place(roof, "chose: Green") < place(roof, "- answered 2026-01-02"),
+        "{told}"
+    );
+    place(roof, "chose: Blue");
+    assert_eq!(told.matches("for the room").count(), 9, "{told}");
+    assert!(!told.contains("for the shed"), "{told}");
+    assert!(
+        told.ends_with("\n1 more match: narrow the words to see them"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_list_of_forgotten_sessions_that_cannot_be_read_is_told_and_no_answer_is_shown() {
+    let world = World::new();
+    let given = answers(&json!({"Which colour?": "Blue"}));
+    world.session(EARLIER, 1, &[(asks(&colour()), Some(given))]);
+    let folder = world.at("state").join(lane::FORGOTTEN_DIR);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("sessions.json"), "{").unwrap();
+    let told = world.finds("colour");
+    place(&told, "could not be searched: ");
+    place(&told, "cannot read the list of forgotten sessions");
+    assert!(!told.contains("Blue"), "{told}");
 }
 
 #[test]

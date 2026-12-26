@@ -1,3 +1,3 @@
-What it gives: The tool past_answers also finds what a person answered or refused in other sessions they opened. A lane's session never gets these. recaps::register_hook makes this call.
+What it gives: past_answers also finds what a person answered in other sessions they opened. Lanes never get these. recaps::register_hook makes this call. Give one text per question, with all its answers: only 10 are shown.
 Worth it for: factories that keep the answers of sessions in a place of their own.
 Shortest call: .past_answers_search_sessions(|state_dir, sought| search(state_dir, sought))

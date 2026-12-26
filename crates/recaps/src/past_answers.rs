@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use jiff::Timestamp;
+use lane::Forgotten;
 use tracker::{Sought, plain_question};
 
 use crate::exchanges::{Part, Question, RefusedCall, Reply};
@@ -117,7 +118,7 @@ fn told(said: &Said, again: usize) -> String {
 }
 
 impl Group {
-    fn told(self) -> Vec<String> {
+    fn told(self) -> String {
         let mut different: Vec<(Said, usize)> = Vec::new();
         for said in self.newest_first {
             match different
@@ -131,14 +132,17 @@ impl Group {
         different
             .iter()
             .map(|(said, again)| told(said, *again))
-            .collect()
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
 pub fn past_answers(state_dir: &Path, sought: &Sought) -> anyhow::Result<Vec<String>> {
-    let mut every: Vec<Said> = every_kept(state_dir)?
+    let kept = every_kept(state_dir)?;
+    let forgotten = Forgotten::read(state_dir)?;
+    let mut every: Vec<Said> = kept
         .iter()
-        .filter(|recap| lane::forgotten_on_request(state_dir, &recap.session).is_none())
+        .filter(|recap| !forgotten.has(&recap.session))
         .flat_map(said_in)
         .collect();
     every.sort_by_key(|said| Reverse(said.at));
@@ -159,5 +163,5 @@ pub fn past_answers(state_dir: &Path, sought: &Sought) -> anyhow::Result<Vec<Str
     }
     groups.retain(|group| group.matched > 0);
     groups.sort_by_key(|group| Reverse(group.matched));
-    Ok(groups.into_iter().flat_map(Group::told).collect())
+    Ok(groups.into_iter().map(Group::told).collect())
 }
