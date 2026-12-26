@@ -129,6 +129,7 @@ pub fn execute(
             anyhow::bail!("setup is answered before the state is opened")
         }
         Command::WriteLauncher(asked) => out.show(&crate::install::write_pinned_launcher(asked)?),
+        Command::WriteCrate(asked) => out.show(&crate::install::write_crate_for_the_file(asked)?),
         Command::Cache(command) => {
             let mut store = open_store(state_dir, now)?;
             crate::cache_view::execute(command, &mut store, out)

@@ -40,6 +40,7 @@ mod update_args;
 mod view_args;
 mod where_no_state_is;
 mod worker_args;
+mod write_crate_command;
 mod write_launcher_command;
 
 use clap::{Parser, Subcommand};
@@ -86,6 +87,7 @@ pub use self::try_tools_command::*;
 pub use self::update_args::*;
 pub use self::view_args::*;
 pub use self::worker_args::*;
+pub use self::write_crate_command::*;
 pub use self::write_launcher_command::*;
 
 fn version() -> String {
@@ -121,7 +123,7 @@ pub fn revision_in(version_line: &str) -> Option<&str> {
     name = "wf",
     version = version(),
     about = "wfactory 2: a queue of units that agents claim, work and hand back",
-    after_help = "In a checkout with a wf.toml at its top, or a private one from setup --private, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks, jobs and tools the file names. tools = \"FOLDER\", above every table, serves the scripts of that folder that have a declaration beside them, as Factory::script_tools does. A table such as [tool.find] declares the tool find in place, with the keys of such a declaration and command, a list of words or one text for sh -c. It runs at the top of the checkout, and the inputs reach it as such a script gets them, as JSON on stdin and as variables such as \"$INPUT_WORD\", never in the command. A mistake in one tool leaves out that tool alone. A linked worktree's own file counts there. None of the commands in the repository's file runs or is offered until a person has accepted it with wf trust, which wf trust --help explains; a private file needs no yes. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate, which can keep the file through Factory::reads_wf_toml."
+    after_help = "In a checkout with a wf.toml at its top, or a private one from setup --private, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks, jobs and tools the file names. tools = \"FOLDER\", above every table, serves the scripts of that folder that have a declaration beside them, as Factory::script_tools does. A table such as [tool.find] declares the tool find in place, with the keys of such a declaration and command, a list of words or one text for sh -c. It runs at the top of the checkout, and the inputs reach it as such a script gets them, as JSON on stdin and as variables such as \"$INPUT_WORD\", never in the command. A mistake in one tool leaves out that tool alone. A linked worktree's own file counts there. None of the commands in the repository's file runs or is offered until a person has accepted it with wf trust, which wf trust --help explains; a private file needs no yes. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate: write-crate writes one that keeps the file."
 )]
 pub struct Cli {
     #[command(flatten)]
@@ -701,6 +703,11 @@ pub enum Command {
     )]
     WriteLauncher(WriteLauncherAsked),
     #[command(
+        about = "Write a Rust factory beside this repository's wf.toml, in harness/, which reads the file and has room for programs and tools of its own",
+        after_help = "wf.toml stays where it is and stays the source of its checks, jobs and tools: the crate reads it each time it starts, so an edit of the file needs no build. What the file cannot hold goes into harness/src/main.rs: a program that works units, a tool, lanes. A check named in both places is refused at start.\n\nThe crate is a workspace of its own, so a Cargo workspace around it is neither changed nor used, and it takes wf from the commit this wf was built from. The wf server of .mcp.json starts the crate from then on, through harness/mcp.sh. The state directory is not touched, so earlier runs of checks and jobs stay on record.\n\nNothing is built or fetched, and the answer names the two commands to run next. Nothing is written if harness/ is there, if .mcp.json has changes that are not committed, or if its wf server starts something else than wf."
+    )]
+    WriteCrate(WriteCrateAsked),
+    #[command(
         about = "Say what wf has put into this repository and on this machine for it, by kind and size, and take it out again with --yes",
         after_help = "Without --yes it only looks. With --yes these go: wf's entries and hooks in the settings of agent apps, its launchers, the git hooks it wrote, its services, the work trees, branches of units and refs it made, its command in ~/.local/bin, what setup --private put into your own settings, and last the state directory with everything in it, the log, the build cache and a private wf.toml included.\n\nA settings file nobody changed since mcp --install gets back the bytes it had before, and one that install made is deleted. In a file that changed since, only wf's own lines are taken out, and it is deleted only if nothing else is left in it. A server named wf that wf did not write stays. It edits the main checkout and the one it is run in, and commits nothing.\n\nThe factory's crate, its guides and wf.toml are your own work, so they stay unless --with-harness is given, which refuses while any of it is not committed.\n\nWork that is nowhere else stops it, and then nothing at all is removed: an open run, a unit somebody holds, a running job, a branch with commits on no other branch, changes in a work tree that are not committed, a work tree that git does not list, and a copy the kept guard made of work a git command discarded. The answer names each. Commits that landed are no such work, even squashed. --yes does not override that. For a branch, a work tree or a copy --discard NAME does, one name at a time; the rest has to end first.\n\nThis machine's limits, the wf that sh wf.sh fetched and every other repository stay as they are."
     )]
@@ -802,6 +809,7 @@ impl Command {
             Command::TryChecks(_) => "try-checks",
             Command::WriteLauncher(_) => "write-launcher",
             Command::Setup(_) => "setup",
+            Command::WriteCrate(_) => "write-crate",
             Command::Remove(_) => "remove",
             Command::Cache(CacheCommand::List) => "cache list",
             Command::Cache(CacheCommand::Why { .. }) => "cache why",

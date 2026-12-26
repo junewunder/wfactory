@@ -47,6 +47,7 @@ mod meant;
 mod merging;
 mod move_back;
 mod needed_checks;
+mod new_crate;
 mod new_tests;
 mod no_state;
 mod on_a_copy;
@@ -125,6 +126,7 @@ pub use crate::mcp::{
     Checkout, ExplainsFailures, FailedHere, FailedRun, InParts, JobTarget, SearchesSessions,
     SessionTool, ToolFn, ToolScope, WithData, harness_tools,
 };
+pub use crate::new_crate::{ExampleCrate, NewCrate, WfFrom};
 pub use crate::on_a_copy::{CheckOnACopy, EndedOnACopy, OnACopy, SessionOnACopy};
 pub use crate::own_build::KeepsCurrent;
 pub use crate::own_harness::private_guides;
@@ -285,6 +287,10 @@ fn run_command(
     }
     if let Command::WriteLauncher(asked) = command {
         Output::of(global.json).show(&install::write_pinned_launcher(asked)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::WriteCrate(asked) = command {
+        Output::of(global.json).show(&install::write_crate_for_the_file(asked)?)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::AnswerUpdate(asked) = command {

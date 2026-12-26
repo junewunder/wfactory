@@ -40,6 +40,7 @@ declined = [\"make docs\", \"npm run lint in web\"]
         vec![
             Check {
                 name: "test:unit".to_owned(),
+                line: 3,
                 runs: Runs {
                     memory_max: Some(512 << 20),
                     slots: vec!["heavy".to_owned(), "gpu-0".to_owned()],
@@ -52,6 +53,7 @@ declined = [\"make docs\", \"npm run lint in web\"]
             },
             Check {
                 name: "build".to_owned(),
+                line: 16,
                 runs: plain(words(&["make"]), SignedDuration::from_mins(10)),
             },
         ],

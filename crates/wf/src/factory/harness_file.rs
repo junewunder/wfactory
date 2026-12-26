@@ -9,9 +9,10 @@ use lane::shell_join;
 pub(super) use harness_file::FILE;
 
 use super::{Built, Factory};
-use crate::cli::{FactoryCli, FactoryCommand, Global, McpArgs, SetupAsked, TRUST};
+use crate::cli::{FactoryCli, FactoryCommand, Global, McpArgs, SetupAsked, TRUST, WriteCrateAsked};
 use crate::declared_names::ReadFromFiles;
 use crate::file_trust::{FileTrust, Stands, WhyHeldBack};
+use crate::output::Output;
 use crate::own_harness::{
     PrivateEntries, ServedBy, in_the_file, is_the_same_name, named_in_both, tools_in_both,
 };
@@ -35,6 +36,7 @@ pub(super) struct HeldBack {
 pub(super) struct OfTheFile {
     file: PathBuf,
     checks: Range<usize>,
+    lines_of_checks: Vec<usize>,
     jobs: Range<usize>,
     tools: ToolsOfAFile,
 }
@@ -119,19 +121,21 @@ impl Factory {
         };
         let fitted = self.fits_with_its_files().is_ok();
         let tools = ToolsOfAFile::of(file, &read);
-        let (mut factory, of_the_file) = self.with_the_checks_and_jobs_of(read, file, tools);
+        let (factory, of_the_file) = self.with_the_checks_and_jobs_of(read, file, tools);
+        let (checks, jobs) = (of_the_file.checks.clone(), of_the_file.jobs.clone());
+        let mut factory = Factory {
+            private_file: Some(Loaded::Whole(of_the_file)),
+            ..factory
+        };
         if fitted && let Err(why) = factory.fits_with_its_files() {
-            factory.owner_checks.drain(of_the_file.checks);
-            factory.owner_jobs.drain(of_the_file.jobs);
+            factory.owner_checks.drain(checks);
+            factory.owner_jobs.drain(jobs);
             return factory.refusing_the_private_file(format!(
                 "the checks of {} do not fit those of this repository: {why}",
                 file.display()
             ));
         }
-        Factory {
-            private_file: Some(Loaded::Whole(of_the_file)),
-            ..factory
-        }
+        factory
     }
 
     fn refusing_the_private_file(self, why: String) -> Factory {
@@ -291,9 +295,10 @@ impl Factory {
         tools: ToolsOfAFile,
     ) -> (Factory, OfTheFile) {
         let (first_check, first_job) = (self.owner_checks.len(), self.owner_jobs.len());
-        let with_checks = read.checks.into_iter().fold(self, |factory, check| {
+        let lines_of_checks = read.checks.iter().map(|check| check.line).collect();
+        let with_checks = read.checks.into_iter().fold(self, |mut factory, check| {
             let command = command_with_its_env(&check.runs);
-            factory.owner_check(lane::RunCheck {
+            let check = lane::RunCheck {
                 name: check.name,
                 command,
                 time_limit: check.runs.time_limit,
@@ -303,7 +308,9 @@ impl Factory {
                 keyed: None,
                 red_at_base: None,
                 must_run_tests: lane::MustRunTests::OnATarget,
-            })
+            };
+            factory.owner_checks.push(check.into());
+            factory
         });
         let with_both = read.jobs.into_iter().fold(with_checks, |factory, job| {
             let command = command_with_its_env(&job.runs);
@@ -319,6 +326,7 @@ impl Factory {
         let of_the_file = OfTheFile {
             file: file.to_owned(),
             checks: first_check..with_both.owner_checks.len(),
+            lines_of_checks,
             jobs: first_job..with_both.owner_jobs.len(),
             tools,
         };
@@ -332,10 +340,7 @@ impl Factory {
 
     fn whole_files(&self) -> impl Iterator<Item = &OfTheFile> {
         let files = [&self.harness_file, &self.private_file];
-        files.into_iter().filter_map(|file| match file {
-            Some(Loaded::Whole(of_the_file)) => Some(of_the_file),
-            Some(Loaded::Refused(_) | Loaded::HeldBack(_)) | None => None,
-        })
+        files.into_iter().filter_map(|file| whole(file.as_ref()))
     }
 
     pub(super) fn read_from_files(&self) -> ReadFromFiles {
@@ -354,6 +359,40 @@ impl Factory {
             checks: checks.map(|check| check.run.name.clone()).collect(),
             jobs: jobs.map(|job| job.name.clone()).collect(),
         }
+    }
+
+    pub(super) fn places_that_name_the_check(&self, name: &str) -> Vec<String> {
+        let shared = whole(self.harness_file.as_ref()).map(|file| (String::from(FILE), file));
+        let private = whole(self.private_file.as_ref());
+        let private = private.map(|file| (file.file.display().to_string(), file));
+        let files = shared.into_iter().chain(private);
+        let in_the_files = files.flat_map(|(shown, of_the_file)| {
+            let checks = self.owner_checks.get(of_the_file.checks.clone());
+            checks
+                .unwrap_or_default()
+                .iter()
+                .zip(&of_the_file.lines_of_checks)
+                .filter(|(check, _)| check.run.name == name)
+                .map(move |(_, line)| format!("{shown}:{line}"))
+        });
+        let in_rust = self.checks_named_in_rust.iter();
+        let in_rust = in_rust
+            .filter(|(named, _)| named == name)
+            .map(|(_, at)| format!("{}:{}", at.file(), at.line()));
+        in_the_files.chain(in_rust).collect()
+    }
+
+    pub(super) fn write_crate(&self, asked: &WriteCrateAsked, out: Output) -> anyhow::Result<()> {
+        if !self.is_plain_wf() {
+            anyhow::bail!(
+                "{} is a factory in a Rust crate already: call .reads_wf_toml() in it to have the checks, jobs and tools of a {FILE}",
+                self.name
+            );
+        }
+        if let Some(Loaded::Refused(why)) = &self.harness_file {
+            anyhow::bail!("{why}");
+        }
+        out.show(&crate::install::write_crate_for_the_file(asked)?)
     }
 
     pub(super) fn tools_of_the_files(&self) -> impl Iterator<Item = &ToolsOfAFile> {
@@ -424,10 +463,17 @@ impl Factory {
     pub(super) fn refuse_what_needs_a_crate(&self, command: &FactoryCommand) -> anyhow::Result<()> {
         match command.works_units_as() {
             Some(name) if self.is_plain_wf() => anyhow::bail!(
-                "{name} needs a program that works units, and a {FILE} holds only checks, jobs and tools: a Rust crate is needed for it, with a factory that can keep this file through Factory::reads_wf_toml"
+                "{name} needs a program that works units, and a {FILE} holds only checks, jobs and tools: a Rust crate is needed for it, and `wf write-crate NAME` writes one that keeps this file"
             ),
             _ => Ok(()),
         }
+    }
+}
+
+fn whole(file: Option<&Loaded>) -> Option<&OfTheFile> {
+    match file {
+        Some(Loaded::Whole(of_the_file)) => Some(of_the_file),
+        Some(Loaded::Refused(_) | Loaded::HeldBack(_)) | None => None,
     }
 }
 
@@ -552,6 +598,14 @@ mod tests {
         }
     }
 
+    fn by_eye(name: &str) -> lane::CheckByEye {
+        let look = lane::WhatToLookAt {
+            do_this: String::from("Open the page."),
+            should_see: String::from("The title is centred."),
+        };
+        lane::CheckByEye::new(name, look, ["pages/**"]).unwrap()
+    }
+
     fn refused(factory: Factory) -> String {
         factory.rehearsed().err().unwrap_or_default()
     }
@@ -567,7 +621,10 @@ mod tests {
         assert_eq!(check_names(&more), ["lint", "tests"]);
         assert_eq!(refused(more), "");
         let twice = refused(loaded().owner_check(lint_of_its_own()));
-        assert!(twice.contains("two of the owner's checks"), "{twice}");
+        let named_at = "two of the owner's checks are named \"lint\", at wf.toml:3 and ";
+        assert!(twice.contains(named_at), "{twice}");
+        let in_rust = twice.split_once(named_at).unwrap().1;
+        assert!(in_rust.contains("harness_file.rs:"), "{twice}");
         let clashes = loaded().owner_check(lint_of_its_own()).checked().unwrap();
         assert_eq!(check_names(&clashes), ["lint"]);
         assert!(clashes.refused_file().is_err());
@@ -578,6 +635,30 @@ mod tests {
         assert!(twice_in_rust.checked().is_err());
         let no_crate = loaded().install().unwrap_err().to_string();
         assert!(no_crate.contains("add .built_from("), "{no_crate}");
+    }
+
+    #[test]
+    fn a_check_by_eye_with_the_name_of_a_check_of_the_file_is_refused_with_both_places() {
+        let top = holding(ONE_CHECK);
+        let loaded = || Factory::new("x").with_the_file_of(top.path());
+        assert_eq!(refused(loaded().check_by_eye(by_eye("look"))), "");
+        let line = line!() + 1;
+        let clashes = || loaded().check_by_eye(by_eye("lint"));
+        let both = format!("at wf.toml:3 and {}:{line}: rename one", file!());
+        let twice = refused(clashes());
+        assert!(twice.contains(&both), "{twice}");
+        let without_the_file = clashes().checked().unwrap();
+        assert!(check_names(&without_the_file).is_empty());
+        let why = without_the_file.refused_file().unwrap_err();
+        assert!(why.contains(&both), "{why}");
+        let private = top.path().join(FILE);
+        let beside_a_private_file = Factory::new("x")
+            .check_by_eye(by_eye("lint"))
+            .with_the_private_file(&private);
+        assert!(check_names(&beside_a_private_file).is_empty());
+        let why = beside_a_private_file.refused_file().unwrap_err();
+        let both = format!("at {}:3 and {}:", private.display(), file!());
+        assert!(why.contains(&both), "{why}");
     }
 
     #[test]

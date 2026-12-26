@@ -166,6 +166,7 @@ impl Command {
             | Command::Setup(_)
             | Command::TryChecks(_)
             | Command::WriteLauncher(_)
+            | Command::WriteCrate(_)
             | Command::Remove(_)
             | Command::AnswerUpdate(_)
             | Command::SuperviseJob { .. }

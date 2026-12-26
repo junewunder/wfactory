@@ -119,7 +119,10 @@ fn holds_all_of(whole: &HarnessFile, parts: [&HarnessFile; 2]) -> bool {
         && whole.tool_mistakes.len() == mistaken
         && whole.tool_folder.as_ref() == folder
         && whole.declined.iter().eq(declined)
-        && checks.iter().all(|check| whole.checks.contains(check))
+        && checks.iter().all(|check| {
+            let mut now = whole.checks.iter();
+            now.any(|now| now.name == check.name && now.runs == check.runs)
+        })
         && jobs.iter().all(|job| whole.jobs.contains(job))
         && tools
             .iter()

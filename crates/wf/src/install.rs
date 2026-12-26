@@ -2,6 +2,7 @@ mod apps;
 pub(crate) mod asks;
 mod before;
 mod codex_entry;
+mod crate_for_the_file;
 mod git_hooks;
 mod hooks;
 mod json_in_place;
@@ -34,6 +35,7 @@ pub(crate) use apps::a_persons_own_folders;
 pub use asks::Asks;
 pub(crate) use before::BeforeInstall;
 pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
+pub(crate) use crate_for_the_file::write_crate_for_the_file;
 pub(crate) use hooks::have_claude_ask;
 pub(crate) use json_in_place::newline_of;
 pub(crate) use pinned::{PINNED_LAUNCHER, Pinned, PinnedServer, write_pinned_launcher};
@@ -439,7 +441,7 @@ impl Install {
         self.checks_repo(top)?;
         Ok(Plans {
             server: [
-                self.plan_mcp_json(top)?,
+                self.plan_mcp_json(top, &self.says_to_install())?,
                 self.plan_launcher(top, Which::Mcp)?,
             ],
             hooks: [

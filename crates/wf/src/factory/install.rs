@@ -14,7 +14,7 @@ impl Factory {
         let (manifest, bin) = match &self.built {
             Built::From { manifest, bin } => (manifest, bin),
             Built::NotHere => anyhow::bail!(
-                "this harness is the repository's {}, run by a wf that was not built here, so there is no crate to install, start or update it from: that needs a factory in a Rust crate, which can keep the file with Factory::reads_wf_toml",
+                "this harness is the repository's {}, run by a wf that was not built here, so there is no crate to install, start or update it from: that needs a factory in a Rust crate, and `wf write-crate NAME` writes one that keeps the file",
                 harness_file::FILE
             ),
             Built::NotSaid => anyhow::bail!(
