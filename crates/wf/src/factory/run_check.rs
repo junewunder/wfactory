@@ -13,7 +13,7 @@ use lane::{
 use serde::Serialize;
 
 use super::{Factory, SystemClock};
-use crate::checked_tree::{TreeChecked, TreeVerdict, run_the_checks};
+use crate::checked_tree::{TreeChecked, TreeToCheck, TreeVerdict, run_the_checks};
 use crate::cli::RunCheckArgs;
 use crate::commands::open_store;
 use crate::job::{ended_by_signal, ending_signals};
@@ -150,6 +150,7 @@ impl Factory {
 }
 
 pub(crate) fn checked_to_the_end(
+    asked: &TreeToCheck<'_>,
     scope: &OwnerScope,
     store: &mut store::Store,
     parts: &RunnerParts,
@@ -164,7 +165,7 @@ pub(crate) fn checked_to_the_end(
     let (mut checks, mut unanswered) = (OwnerChecks::new(), Unanswered::new());
     loop {
         let heard = (&mut checks, &mut unanswered);
-        let checked = run_the_checks(scope, &mut runner, repo, PATIENCE, heard)?;
+        let checked = run_the_checks(asked, scope, &mut runner, repo, PATIENCE, heard)?;
         if let Some(signal) = clock.heard() {
             scope.stop_or_leave_started(&mut runner)?;
             anyhow::bail!("signal {signal} ended the wait for the checks");

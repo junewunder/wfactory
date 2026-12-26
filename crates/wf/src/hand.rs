@@ -269,7 +269,7 @@ impl Hand<'_, ()> {
             .runs_checks_with
             .as_ref()
             .context(NOTHING_TO_RUN_WITH)?;
-        crate::factory::checked_to_the_end(&scope, &mut store, parts, &repo)
+        crate::factory::checked_to_the_end(asked, &scope, &mut store, parts, &repo)
     }
 
     pub fn verified(&self) -> anyhow::Result<crate::VerifiedHere> {

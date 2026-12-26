@@ -48,6 +48,15 @@ fn passed() -> TreeChecked {
     }
 }
 
+fn still_runs() -> TreeChecked {
+    TreeChecked {
+        verdict: TreeVerdict::StillRunning {
+            what: String::from("the check lit still runs, as job 4"),
+        },
+        notes: Vec::new(),
+    }
+}
+
 fn passes(_: &TreeToCheck<'_>) -> TreeChecked {
     passed()
 }
@@ -58,6 +67,7 @@ struct World {
     dir: tempfile::TempDir,
     gh: Gh,
     merging: Merging,
+    a_check_runs: Cell<bool>,
 }
 
 impl World {
@@ -80,6 +90,7 @@ impl World {
             dir,
             gh,
             merging: BY_SESSIONS,
+            a_check_runs: Cell::new(false),
         };
         std::fs::create_dir(world.main()).unwrap();
         let main = world.main();
@@ -137,7 +148,15 @@ impl World {
                 for_a_pull_request: String::from("- `lit`: passed"),
             })
         };
-        let checks = |asked: &TreeToCheck<'_>| Ok(checks(asked));
+        let checks = |asked: &TreeToCheck<'_>| {
+            if !self.a_check_runs.get() {
+                (asked.puts_the_commit_there)().map_err(|error| format!("{error:#}"))?;
+            }
+            let checked = checks(asked);
+            let runs = matches!(checked.verdict, TreeVerdict::StillRunning { .. });
+            self.a_check_runs.set(runs);
+            Ok(checked)
+        };
         let answer = asks(&Checkout {
             root: &here,
             gh: &self.gh,
@@ -341,12 +360,7 @@ fn while_a_check_runs_nothing_is_merged_and_the_next_call_checks_the_same_commit
         commits
             .borrow_mut()
             .push(git(asked.tree, &["rev-parse", "HEAD"]));
-        TreeChecked {
-            verdict: TreeVerdict::StillRunning {
-                what: String::from("the check lit still runs, as job 4"),
-            },
-            notes: Vec::new(),
-        }
+        still_runs()
     };
     let said = world.merge(&runs).unwrap();
     assert!(said.contains("not merged into main yet"), "{said}");
@@ -356,6 +370,67 @@ fn while_a_check_runs_nothing_is_merged_and_the_next_call_checks_the_same_commit
     world.merge(&passes).unwrap();
     let commits = commits.into_inner();
     assert_eq!(commits, [world.base(), world.base()]);
+}
+
+#[test]
+fn files_a_check_changed_between_two_calls_stay_changed_so_its_pass_merges_nothing() {
+    let world = World::with_a_change();
+    let base = world.base();
+    let formats = |asked: &TreeToCheck<'_>| {
+        std::fs::write(asked.tree.join(LAMP), "lit by the check\n").unwrap();
+        std::fs::write(asked.tree.join("running.txt"), "kept while it runs\n").unwrap();
+        still_runs()
+    };
+    world.merge(&formats).unwrap();
+    let ends = |asked: &TreeToCheck<'_>| {
+        let read = |file| std::fs::read_to_string(asked.tree.join(file)).unwrap();
+        assert_eq!(read(LAMP), "lit by the check\n");
+        assert_eq!(read("running.txt"), "kept while it runs\n");
+        std::fs::remove_file(asked.tree.join("running.txt")).unwrap();
+        passed()
+    };
+    let refused = world.merge(&ends).unwrap_err();
+    assert!(refused.contains("a check changed files"), "{refused}");
+    assert!(refused.ends_with(LAMP), "{refused}");
+    assert_eq!(world.base(), base);
+    world.merge(&passes).unwrap();
+    assert_eq!(git(&world.main(), &["show", "main:lamp.txt"]), "lit");
+}
+
+#[test]
+fn show_and_merge_agree_that_files_not_committed_are_left_out_and_keep_nothing_from_merging() {
+    let world = World::with_a_change();
+    std::fs::write(world.here().join(LIST), "not committed\n").unwrap();
+    std::fs::write(world.here().join("new.txt"), "not committed\n").unwrap();
+    let shown = world.says("show");
+    assert!(
+        shown.contains("nothing found keeps it from merging into main"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("leaves them out: list.txt, new.txt"),
+        "{shown}"
+    );
+    let said = world.merge(&passes).unwrap();
+    assert!(said.contains("is merged"), "{said}");
+    assert!(said.contains("not in it: list.txt, new.txt"), "{said}");
+    assert_eq!(git(&world.main(), &["show", "main:list.txt"]), "one");
+}
+
+#[test]
+fn a_file_deleted_in_the_bases_checkout_during_the_checks_stays_deleted() {
+    let world = World::with_a_change();
+    let base = world.base();
+    let lamp = world.main().join(LAMP);
+    let deletes = |_: &TreeToCheck<'_>| {
+        std::fs::remove_file(&lamp).unwrap();
+        passed()
+    };
+    let refused = world.merge(&deletes).unwrap_err();
+    assert!(refused.contains("main is as it was"), "{refused}");
+    assert!(refused.contains(&format!("kept: {LAMP}")), "{refused}");
+    assert!(!lamp.exists());
+    assert_eq!(world.base(), base);
 }
 
 #[test]

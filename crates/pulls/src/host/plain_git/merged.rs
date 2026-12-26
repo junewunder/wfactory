@@ -137,13 +137,14 @@ impl PlainGit<'_> {
             );
             self.nothing_is_in_the_way(&at)?;
             let commit = self.merge_commit(&at, &about, &description.text()?, &scratch)?;
-            scratch.takes(&commit)?;
             let checked = self
                 .checkout
                 .record
                 .check(&TreeToCheck {
                     tree: &scratch.tree,
                     base: &at.base,
+                    commit: &commit,
+                    puts_the_commit_there: &|| scratch.takes(&commit),
                 })
                 .map_err(anyhow::Error::msg)?;
             let checks = match checked.verdict {
@@ -331,13 +332,18 @@ impl PlainGit<'_> {
         let trees = self.trees()?;
         let ran = match trees.holding(base)? {
             Some(holder) => {
+                let refuses_what_is_in_the_way = || {
+                    let files = in_the_way(holder, base_tip, commit)?;
+                    ensure!(
+                        files.is_empty() || tip_of(self.root(), base)? != *base_tip,
+                        in_the_way_in_words(at, holder, &files)
+                    );
+                    anyhow::Ok(())
+                };
+                refuses_what_is_in_the_way()?;
                 let ran = GIT.ran(holder, &[&WITHOUT_LOSING_CHANGES[..], &[commit]].concat())?;
-                let files = in_the_way(holder, base_tip, commit)?;
-                if ran.code != Some(0)
-                    && !files.is_empty()
-                    && tip_of(self.root(), base)? == *base_tip
-                {
-                    bail!(in_the_way_in_words(at, holder, &files));
+                if ran.code != Some(0) {
+                    refuses_what_is_in_the_way()?;
                 }
                 ran
             }

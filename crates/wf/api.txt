@@ -850,6 +850,8 @@ field Transition::was: Option<EarlierText>
 field TreeChecked::notes: Vec<String>
 field TreeChecked::verdict: TreeVerdict
 field TreeToCheck::base: &'a str
+field TreeToCheck::commit: &'a str
+field TreeToCheck::puts_the_commit_there: &'a dyn Fn() -> anyhow::Result<()>
 field TreeToCheck::tree: &'a std::path::Path
 field TreeVerdict::NotPassed::why: String
 field TreeVerdict::Passed::checks: Vec<String>

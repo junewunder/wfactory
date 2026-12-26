@@ -1,4 +1,5 @@
 mod all_needed;
+mod began_here;
 mod earlier_files;
 pub(crate) mod target;
 
@@ -43,6 +44,7 @@ use earlier_files::FILES_CHANGED;
 use target::{ONLY_THE_TARGET, ToRun};
 
 pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunNotCounted};
+pub use began_here::{BeganHere, RunsHere};
 pub use earlier_files::{Became, ChangedFiles, OwnerCheckAnswer, RunOnEarlierFiles};
 pub use target::CheckTarget;
 
@@ -1029,7 +1031,7 @@ impl OwnerScope {
         };
         let job = load_job(runner.store.sql()?, id)?;
         let (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
-        let kept = self.keep_end(runner, check, &job, &judged)?;
+        let kept = self.keep_end(runner, &check.name, &job, &judged)?;
         let now = runner.clock.now();
         self.told_the_end(runner.store, id, now)?;
         unanswered.times_no_more(id);
@@ -1091,7 +1093,7 @@ impl OwnerScope {
     pub(crate) fn keep_end(
         &self,
         runner: &CheckRunner<'_>,
-        check: &RunCheck,
+        check: &str,
         job: &Job,
         judged: &Judged,
     ) -> Result<RanOn, Error> {
@@ -1115,7 +1117,7 @@ impl OwnerScope {
             tracing::info!(
                 name: "check.kept_for_every_session",
                 owner_session = self.server,
-                check = check.name,
+                check,
                 job = job.id.0,
                 verdict = judged.name(),
                 started_on = ran_on.started_on,

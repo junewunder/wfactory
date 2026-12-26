@@ -18,6 +18,7 @@ pub struct BranchShown {
     pub description: Option<PathBuf>,
     pub is_merged: bool,
     pub in_the_way: Vec<String>,
+    pub not_committed: Vec<String>,
     pub conflicts: Vec<String>,
     pub checks: Option<String>,
     pub not_known: Vec<String>,
@@ -40,6 +41,12 @@ impl BranchShown {
             ),
         }];
         lines.extend(self.in_the_way.iter().map(|what| format!("- {what}")));
+        if !self.not_committed.is_empty() {
+            lines.push(format!(
+                "Note: these files here are not committed, so a merge leaves them out: {}. Commit those that belong to the change, then call open again.",
+                self.not_committed.join(", ")
+            ));
+        }
         lines.extend(
             self.not_known
                 .iter()
@@ -68,17 +75,11 @@ impl PlainGit<'_> {
         let about = description.read()?;
         let is_merged = holds(root, &base_tip, &head)?;
         let mut stands = Vec::new();
+        let mut left_out = Vec::new();
         let mut not_known = Vec::new();
         let mut conflicts = Vec::new();
         if !is_merged {
-            let not_committed = not_committed(root)?;
-            if !not_committed.is_empty() {
-                let files: Vec<String> = not_committed.iter().map(|path| one_line(path)).collect();
-                stands.push(format!(
-                    "files not committed, which a merge would leave out: {}",
-                    files.join(", ")
-                ));
-            }
+            left_out.extend(not_committed(root)?.iter().map(|path| one_line(path)));
             match &about {
                 None => stands.push(String::from("it has no description yet: call open")),
                 Some(about) if about.commit != head => stands.push(format!(
@@ -137,6 +138,7 @@ impl PlainGit<'_> {
             base,
             is_merged,
             in_the_way: stands,
+            not_committed: left_out,
             conflicts,
             checks,
             not_known,

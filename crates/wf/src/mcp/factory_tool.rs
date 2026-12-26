@@ -304,6 +304,7 @@ impl Server<'_> {
             checked_tree::scope_of(asked.tree, &owner.scope)
                 .and_then(|scope| {
                     checked_tree::run_the_checks(
+                        asked,
                         &scope,
                         &mut parts.runner(&mut store, os, clock),
                         &repo,
