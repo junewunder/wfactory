@@ -494,6 +494,24 @@ fn status_json_keeps_its_documented_shape() {
 }
 
 #[test]
+fn status_shows_the_state_directory_warning_once_and_keeps_it_in_json() {
+    let db = Db::new();
+    let mut shown = status_with_listed(&mut db.store(), &[]);
+    let line = "warning about where the state is kept";
+    shown.state_dir_warning = Some(line);
+    let text = crate::output::Render::human(&shown);
+    assert_eq!(
+        text.lines().filter(|&part| part == line).count(),
+        1,
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::to_value(&shown).unwrap()["state_dir_warning"],
+        line
+    );
+}
+
+#[test]
 fn status_repeats_while_a_run_is_open_that_it_ends_at_the_last_logout_unless_lingering_is_on() {
     let db = Db::new();
     let mut store = db.store();

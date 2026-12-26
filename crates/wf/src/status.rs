@@ -688,6 +688,8 @@ impl GithubLine {
 
 #[derive(Debug, Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_dir_warning: Option<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_read: Vec<NotRead>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1240,6 +1242,10 @@ impl Render for Status {
             .as_ref()
             .map(|drift| format!("{}\n", drift.line()))
             .unwrap_or_default();
+        if let Some(line) = self.state_dir_warning {
+            text.push_str(line);
+            text.push('\n');
+        }
         if let Some(private) = &self.private {
             text.push_str(&private.line());
         }
@@ -2113,6 +2119,7 @@ pub fn status(
     })?;
     waits.folders = part("folders", || folder_waits(store, os, now))?;
     let mut shown = Status {
+        state_dir_warning: crate::state_location::warning(store.state_dir()),
         not_read: Vec::new(),
         not_written: Vec::new(),
         faults: Vec::new(),
