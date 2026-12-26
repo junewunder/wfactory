@@ -9,7 +9,7 @@ use std::io::{Error, Result};
 use std::path::Path;
 
 pub use asked_for::fields_lacking;
-pub use fake_gh::{FakeGh, Place, fork_opens_from, state_in};
+pub use fake_gh::{FakeGh, GoesWrong, Place, fork_opens_from, state_in};
 pub use pull_request_answer::{
     PULL_REQUEST_ANSWER_FILE, account, answer_with, answer_with_one_of_each, approval,
     base_requiring, changed, commits_with, open_pull_request, open_thread, page, passed_check,

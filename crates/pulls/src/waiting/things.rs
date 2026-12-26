@@ -141,7 +141,7 @@ fn of_the_lines(shown: &Shown) -> impl Iterator<Item = Thing> {
         })
 }
 
-fn once_no_one_else_has_a_turn(shown: &Shown, read: &Read, heard: &[Remark]) -> Vec<Thing> {
+fn once_no_one_else_has_a_turn(shown: &Shown, read: &Read, heard: &[&Remark]) -> Vec<Thing> {
     if shown.in_the_way.is_empty() {
         let says = match shown.not_in_the_way.iter().any(is_the_authors) {
             true => {
@@ -184,7 +184,7 @@ fn once_no_one_else_has_a_turn(shown: &Shown, read: &Read, heard: &[Remark]) -> 
 pub fn things(
     read: &Read,
     shown: &Shown,
-    heard: &[Remark],
+    heard: &[&Remark],
     checks_had_time_to_start: bool,
 ) -> Vec<Thing> {
     let by_others = heard.iter().filter(|remark| {
@@ -197,7 +197,7 @@ pub fn things(
     });
     let mut found = of_the_state(shown, read);
     found.extend(of_the_lines(shown));
-    found.extend(by_others.map(Thing::of_remark));
+    found.extend(by_others.map(|remark| Thing::of_remark(remark)));
     let no_one_else = others_turns(shown).is_empty() && shown.not_known.is_empty();
     if read.is_open() && no_one_else && checks_had_time_to_start {
         found.extend(once_no_one_else_has_a_turn(shown, read, heard));

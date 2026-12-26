@@ -161,12 +161,9 @@ impl Subject {
         if !title.chars().any(char::is_alphanumeric) {
             return Err(StartRefused::NoTitle);
         }
-        let named = branch_from_key(&title);
-        let name = named.trim_start_matches(tracker::BRANCH_PREFIX);
-        let name = &name[..name.len().min(LONGEST_NAME_FROM_A_TITLE)];
         Ok(Subject {
             key: format!("{TITLE_KEY_PREFIX}{title}"),
-            branch: branch_from_key(name),
+            branch: branch_of_title(&title),
             issue: None,
             title,
             would_be_taken_as: None,
@@ -212,6 +209,41 @@ struct Start<'a> {
     site: Site<'a>,
     subject: Subject,
     login: Option<String>,
+}
+
+fn branch_of_title(title: &str) -> String {
+    let named = branch_from_key(title);
+    let name = named.trim_start_matches(tracker::BRANCH_PREFIX);
+    branch_from_key(&name[..name.len().min(LONGEST_NAME_FROM_A_TITLE)])
+}
+
+fn is_the_claim_of(claimed: &str, branch: &str) -> bool {
+    let named = match claimed.strip_prefix(TITLE_KEY_PREFIX) {
+        Some(title) => branch_of_title(title),
+        None => branch_from_key(claimed),
+    };
+    named == branch
+}
+
+pub fn a_session_started(dir: &Path, branch: &str, tip: &str) -> Result<bool, Error> {
+    let any_claim = format!("--grep={CLAIM_TRAILER}: ");
+    let shown = format!(
+        "--format=%(trailers:key={CLAIM_TRAILER},valueonly,separator=%x00)%x1f%(trailers:key={STARTED_BY_TRAILER},valueonly,separator=%x00)"
+    );
+    let args = [
+        "log",
+        "--topo-order",
+        "--fixed-strings",
+        &any_claim,
+        &shown,
+        tip,
+    ];
+    let claims = GIT.run(dir, &args)?;
+    let newest = claims
+        .lines()
+        .filter_map(|claim| claim.split_once('\u{1f}'))
+        .find(|(claimed, _)| is_the_claim_of(claimed, branch));
+    Ok(newest.is_some_and(|(_, started_by)| !started_by.is_empty()))
 }
 
 pub(crate) fn began_in_a_session(git: &Git<'_>, repo: &Repo, branch: &str) -> Result<bool, Error> {

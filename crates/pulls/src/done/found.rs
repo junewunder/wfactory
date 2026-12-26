@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lane::Gh;
 use serde::Deserialize;
-use tracker::BRANCH_PREFIX;
 
 use crate::done::asked::Named;
 use crate::done::here::{Here, LocalBranch, OnRemote, Side};
@@ -54,14 +53,16 @@ pub fn merged_with_a_branch_here(gh: &Gh, here: &Here<'_>) -> anyhow::Result<BTr
     let branches = here.branches()?;
     let mut by_head: BTreeMap<&str, Vec<(&LocalBranch, &OnRemote)>> = BTreeMap::new();
     for branch in &branches {
+        if here.is_of_a_unit(&branch.name, &branch.tip)? {
+            continue;
+        }
         match branch.number {
-            _ if branch.name.starts_with(BRANCH_PREFIX) => {}
             Some(number) => {
                 numbers.insert(number);
             }
             None => {
                 for on in &branch.on_remotes {
-                    if !on.name.starts_with(BRANCH_PREFIX) {
+                    if !here.is_of_a_unit(&on.name, &branch.tip)? {
                         by_head.entry(&on.name).or_default().push((branch, on));
                     }
                 }

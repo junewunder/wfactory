@@ -79,15 +79,21 @@ pub fn create(github: &GitHub, words: &Words) -> Answer {
     says(url)
 }
 
-pub fn close_named_in(github: &GitHub, body: &str) -> Answer {
+pub fn named_in<'t>(github: &GitHub, body: &'t str) -> Answer<Vec<(&'t str, Json)>> {
     let named = body.lines().filter_map(|line| {
         let (_, number) = line.strip_prefix(CLOSES)?.rsplit_once('#')?;
         Some(number)
     });
+    let mut issues = Vec::new();
     for number in named {
-        if let Some(mut issue) = numbered(github, number)? {
-            is_closed(github, number, &mut issue)?;
-        }
+        issues.extend(numbered(github, number)?.map(|issue| (number, issue)));
+    }
+    Ok(issues)
+}
+
+pub fn close_named_in(github: &GitHub, body: &str) -> Answer {
+    for (number, mut issue) in named_in(github, body)? {
+        is_closed(github, number, &mut issue)?;
     }
     Ok(())
 }

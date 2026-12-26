@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::bail;
-use lane::{BranchTree, BranchTrees, DEFAULT_GIT_LIMIT, Git, TreeKept, TreesOnBranch};
+use lane::{
+    BranchTree, BranchTrees, DEFAULT_GIT_LIMIT, Git, TreeKept, TreesOnBranch, a_session_started,
+};
 use store::Store;
 use tracker::BRANCH_PREFIX;
 use wf::Checkout;
@@ -261,6 +263,31 @@ impl<'h> Here<'h> {
         Ok(tip)
     }
 
+    fn has_the_head_of(&self, merged: &Merged) -> anyhow::Result<bool> {
+        let head = &merged.head_ref_oid;
+        if self.commit_of(head)?.is_some() {
+            return Ok(true);
+        }
+        if let Some(remote) = self.remote_of(&merged.repository, Side::Fetch)? {
+            let of = format!("refs/pull/{}/head", merged.number);
+            GIT.ran(
+                self.root(),
+                &["fetch", "-q", "--no-write-fetch-head", &remote.name, &of],
+            )?;
+        }
+        Ok(self.commit_of(head)?.is_some())
+    }
+
+    pub fn is_of_a_unit(&self, branch: &str, tip: &str) -> anyhow::Result<bool> {
+        Ok(branch.starts_with(BRANCH_PREFIX) && !a_session_started(self.root(), branch, tip)?)
+    }
+
+    pub fn head_is_of_a_unit(&self, merged: &Merged) -> anyhow::Result<bool> {
+        let head = &merged.head_ref_name;
+        Ok(head.starts_with(BRANCH_PREFIX)
+            && (!self.has_the_head_of(merged)? || self.is_of_a_unit(head, &merged.head_ref_oid)?))
+    }
+
     pub fn commits_beyond(
         &self,
         tip: &str,
@@ -270,17 +297,8 @@ impl<'h> Here<'h> {
         if tip == head {
             return Ok(Some(Vec::new()));
         }
-        if self.commit_of(head)?.is_none() {
-            if let Some(remote) = self.remote_of(&merged.repository, Side::Fetch)? {
-                let of = format!("refs/pull/{}/head", merged.number);
-                GIT.ran(
-                    self.root(),
-                    &["fetch", "-q", "--no-write-fetch-head", &remote.name, &of],
-                )?;
-            }
-            if self.commit_of(head)?.is_none() {
-                return Ok(None);
-            }
+        if !self.has_the_head_of(merged)? {
+            return Ok(None);
         }
         let beyond = self.git(&["rev-list", tip, "--not", head])?;
         let named = beyond.lines().map(|commit| short(commit).to_owned());

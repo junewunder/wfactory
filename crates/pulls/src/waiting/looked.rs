@@ -2,12 +2,14 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use lane::{Gh, remarks};
+use lane::{Gh, Remark, Remarks, remarks};
 use serde::{Deserialize, Serialize};
 use wf::{SignedDuration, Timestamp};
 
 use crate::branch::a_push_from_here_replaced;
+use crate::discussion::{Discussion, Who};
 use crate::judged::LeftOut;
+use crate::reading::Read;
 use crate::verbs::show::read_and_judged;
 use crate::waiting::things::{Thing, What, others_turns, things};
 
@@ -62,6 +64,23 @@ fn numbered(found: Vec<Thing>, before: Option<&Looked>, look: i64) -> Vec<Thing>
         .collect()
 }
 
+fn unsettled<'s>(read: &Read, said: &'s Remarks) -> Vec<&'s Remark> {
+    let authors = said
+        .heard
+        .iter()
+        .filter_map(|remark| remark.author.as_ref());
+    let us: Vec<Who> = authors
+        .filter(|author| author.login == read.signed_in)
+        .map(Who::from)
+        .chain(read.facts.author.as_ref().map(Who::from))
+        .collect();
+    let discussion = Discussion::of(said, &us);
+    let heard = said.heard.iter();
+    heard
+        .filter(|remark| !discussion.has_settled(remark))
+        .collect()
+}
+
 pub struct Looks<'a> {
     pub gh: &'a Gh,
     pub root: &'a Path,
@@ -108,7 +127,12 @@ impl Looks<'_> {
         let look = before
             .map_or(0, |before| before.look.saturating_add(1))
             .max(now.as_second());
-        let found = things(&read, &shown, &said.heard, checks_had_time_to_start);
+        let found = things(
+            &read,
+            &shown,
+            &unsettled(&read, &said),
+            checks_had_time_to_start,
+        );
         let mut things = numbered(found, before, look);
         if read.is_open() && !shown.not_known.is_empty() {
             let unsure: Vec<Thing> = of_this_head

@@ -445,6 +445,25 @@ fn a_draft_is_marked_ready_only_after_it_was_asked() {
 }
 
 #[test]
+fn the_claim_a_draft_shows_is_taken_out_once_it_is_no_draft_any_more() {
+    let world = World::new();
+    let claimed = "Closes o/r#5\n\n<!-- wf claim: begin -->\nwhile this draft is open\n<!-- wf claim: end -->\n\nA person's word";
+    world.is_open(claimed, true);
+    world.opens(&plain());
+    assert!(world.sent("body").contains("while this draft is open"));
+    world.opens(&Draft {
+        ready: true,
+        ..plain()
+    });
+    let body = world.sent("body");
+    assert!(!body.contains("wf claim") && !body.contains("while this draft is open"));
+    assert!(
+        body.starts_with("Closes o/r#5\n\nA person's word"),
+        "{body}"
+    );
+}
+
+#[test]
 fn a_title_in_another_form_gets_a_warning_with_an_example() {
     let world = World::new();
     world.titled("fix(web): keep the lamp lit");

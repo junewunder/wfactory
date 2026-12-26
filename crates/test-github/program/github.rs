@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -74,16 +75,37 @@ impl GitHub {
         Ok(said.trim_end_matches('\n').to_owned())
     }
 
+    pub fn git_finds(&self, arguments: &[&str]) -> Answer<Option<String>> {
+        let output = self.git().args(arguments).output()?;
+        let said = String::from_utf8_lossy(&output.stdout);
+        Ok(output.status.success().then(|| said.trim().to_owned()))
+    }
+
+    pub fn object_and_its_kind(&self, named: &str) -> Answer<Option<(String, String)>> {
+        let mut looks = self
+            .git()
+            .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        if let Some(mut asked) = looks.stdin.take() {
+            writeln!(asked, "{named}")?;
+        }
+        let said = looks.wait_with_output()?;
+        let said = String::from_utf8_lossy(&said.stdout);
+        let (object, kind) = said.trim_end().rsplit_once(' ').unwrap_or_default();
+        let is_there = !kind.is_empty() && kind != "missing" && kind != "ambiguous";
+        Ok(is_there.then(|| (object.to_owned(), kind.to_owned())))
+    }
+
     pub fn commit_at(&self, reference: &str) -> Answer<Option<String>> {
         if let Ok(loose) = std::fs::read_to_string(self.origin.join(reference)) {
             return Ok(Some(first_line_of(&loose)));
         }
-        let output = self
-            .git()
-            .args(["rev-parse", "--verify", "--quiet", reference])
-            .output()?;
-        let said = String::from_utf8_lossy(&output.stdout);
-        Ok(output.status.success().then(|| said.trim().to_owned()))
+        if !self.origin.join("packed-refs").exists() {
+            return Ok(None);
+        }
+        self.git_finds(&["rev-parse", "--verify", "--quiet", reference])
     }
 
     pub fn refuses_to_guess_the_repository(&self) -> Answer {
