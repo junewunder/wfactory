@@ -596,6 +596,7 @@ pub fn runner<'a>(
     passed_env: &'a BTreeMap<String, String>,
 ) -> lane::CheckRunner<'a> {
     lane::CheckRunner {
+        inside_hold: None,
         store,
         os: &*harness.os,
         clock: &*harness.clock,
@@ -635,6 +636,7 @@ pub fn started_jobs(
     let scope = lane::session_scope(store, state_dir, unit, attempt, effect).unwrap();
     let env = BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]);
     let mut runner = lane::CheckRunner {
+        inside_hold: None,
         store,
         os,
         clock,
@@ -676,6 +678,7 @@ pub fn ran_checks(
     let scope = lane::session_scope(store, state_dir, unit, attempt, effect).unwrap();
     let env = BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]);
     let mut runner = lane::CheckRunner {
+        inside_hold: None,
         store,
         os,
         clock,

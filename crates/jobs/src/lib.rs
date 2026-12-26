@@ -6,6 +6,7 @@ mod earlier;
 mod error;
 mod folder_wait;
 mod follow;
+mod hold;
 mod limit_for_a_while;
 mod line;
 mod machine;
@@ -27,7 +28,7 @@ use machines::job::{Event, State};
 use machines::{Machine, step};
 use os::{
     Admission, Curve, EarlierPeak, End, ForgetError, InLine, JobName, JobSpec, Memory, NotAdmitted,
-    Observed, Os, StartError, Unreachable,
+    Observed, Os, SlotUse, StartError, Unreachable,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -39,6 +40,8 @@ pub use crate::earlier::{CountedAt, EarlierGoodRuns, RunBefore, latest_runs_nami
 pub use crate::error::Error;
 pub use crate::folder_wait::{FolderWait, command_in_brief};
 pub use crate::follow::{FOLLOWED_EVENT, FOLLOWING_LAPSES, Reads, SEEN_EVENT, memory_minute};
+use crate::hold::Takers;
+pub use crate::hold::{SlotHold, TakesSlots};
 pub use crate::limit_for_a_while::{
     EndsByItself, ForAWhile, LIMIT_FOR_A_WHILE_EVENT, LimitStands, LimitsNow, until_then_in_words,
 };
@@ -88,6 +91,7 @@ pub struct Jobs<'a> {
     os: &'a dyn Os,
     policy: Policy,
     prefix: String,
+    takes_slots: TakesSlots,
     room_read: Cell<Option<Duration>>,
 }
 
@@ -179,6 +183,7 @@ impl<'a> Jobs<'a> {
             os: os.picked_now().unwrap_or(os),
             policy: Policy::default(),
             prefix,
+            takes_slots: TakesSlots::default(),
             room_read: Cell::new(None),
         }
     }
@@ -267,10 +272,14 @@ impl<'a> Jobs<'a> {
         names.dedup();
         let slots = names
             .into_iter()
-            .map(|name| Slot {
-                capacity: capacities.get(&name).copied(),
-                held_by: holders(&counted, &name),
-                name,
+            .map(|name| {
+                let Takers { held_by, holds } = Takers::of(&counted, &name);
+                Slot {
+                    capacity: capacities.get(&name).copied(),
+                    held_by,
+                    holds,
+                    name,
+                }
             })
             .collect();
         let mut room = Room {
@@ -362,7 +371,12 @@ impl<'a> Jobs<'a> {
     ) -> Result<Job, Error> {
         self.room_read.set(None);
         let asked = os::call_began();
-        let admitted = self.admit(request, runs, wait.as_deref_mut(), now);
+        let (request, slot_use) = match self.uses_slots(request, now) {
+            Ok((request, slot_use)) => (request, slot_use),
+            Err(error) => return Err(turned_away(request, wait, error, now)),
+        };
+        let request = &*request;
+        let admitted = self.admit((request, &slot_use), runs, wait.as_deref_mut(), now);
         let launched_at = later_by_whole_seconds(now, asked.elapsed());
         if let Some(wait) = wait.as_deref_mut() {
             wait.read(self.room_read.take());
@@ -377,7 +391,7 @@ impl<'a> Jobs<'a> {
             wait.leave(&why, now);
             return Err(Error::Withdrawn(why));
         }
-        let recorded = self.record(request, runs, admitted, actor, launched_at);
+        let recorded = self.record((request, &slot_use), runs, admitted, actor, launched_at);
         let Recorded {
             job,
             spec,
@@ -457,7 +471,7 @@ impl<'a> Jobs<'a> {
 
     fn admit(
         &self,
-        request: &Request,
+        (request, slot_use): (&Request, &SlotUse),
         runs: Runs,
         wait: Option<&mut WaitForRoom<'_>>,
         now: Timestamp,
@@ -478,18 +492,22 @@ impl<'a> Jobs<'a> {
             None => EarlierRuns::default(),
         };
         let mut size = Size::of(request.memory_needed, earlier.peak);
-        let no_room = |size: &Size, room: Room, standing: Standing, lock_busy: Option<String>| {
+        let no_room = |size: &Size,
+                       slots: &[String],
+                       room: Room,
+                       standing: Standing,
+                       lock_busy: Option<String>| {
             Box::new(NoRoom {
                 needed: request.memory_needed,
                 expected: size.expected().cloned(),
-                slots: request.slots.clone(),
+                slots: slots.to_vec(),
                 room,
                 standing,
                 lock_busy,
             })
         };
         let refused = |size: &Size, room: Room, standing: Standing, lock_busy: Option<String>| {
-            Error::NoRoom(no_room(size, room, standing, lock_busy))
+            Error::NoRoom(no_room(size, &request.slots, room, standing, lock_busy))
         };
         let without_promises = |disk, unseen: Option<String>| Room {
             disk,
@@ -506,8 +524,9 @@ impl<'a> Jobs<'a> {
             unseen,
             end_by_themselves: Vec::new(),
         };
+        let takes_slots = !request.slots.is_empty();
         let declares_none = request.memory_needed.is_none();
-        if declares_none && request.slots.is_empty() {
+        if declares_none && !takes_slots {
             let disk = DiskSpace::read(self.store, self.os);
             if disk.refuses() {
                 return Err(refused(
@@ -546,8 +565,20 @@ impl<'a> Jobs<'a> {
         let room = self.room_under(Some(&admission), now)?;
         if declares_none && room.holds_memory_for_a_check() {
             earlier = earlier_runs(self.store.sql()?, &request.command)?;
-            size = Size::of(None, earlier.peak);
+            size = match slot_use {
+                SlotUse::Holds(_) => Size::OfAHold,
+                SlotUse::WhileItRuns | SlotUse::Inside(_) => Size::of(None, earlier.peak),
+            };
         }
+        if let TakesSlots::InsideHold(id) = self.takes_slots
+            && room.lacks_hold(slot_use)
+        {
+            return Err(Error::HoldOver(id));
+        }
+        let request = &Request {
+            slots: room.slots_to_ask_for(request, slot_use),
+            ..request.clone()
+        };
         let before = wait
             .as_deref()
             .map(WaitForRoom::asked_before)
@@ -555,7 +586,7 @@ impl<'a> Jobs<'a> {
         let asking = Asking::of(request, &self.prefix, before, &room.line, now);
         let standing = room.standing(&asking, &size, &request.slots);
         if room.refuses(size.declared(), &request.slots) || standing.lets_others_go_first() {
-            let no_room = no_room(&size, room, standing, None);
+            let no_room = no_room(&size, &request.slots, room, standing, None);
             if let Some(wait) = wait {
                 wait.stands_in_line(
                     &admission,
@@ -565,7 +596,7 @@ impl<'a> Jobs<'a> {
             return Err(Error::NoRoom(no_room));
         }
         took_up_its_rested_place(&admission, &room.line, &asking);
-        let is_counted = size.expected().is_some() || !request.slots.is_empty();
+        let is_counted = size.expected().is_some() || takes_slots;
         Ok(Admitted {
             admission: is_counted.then_some(admission),
             earlier,
@@ -581,7 +612,7 @@ impl<'a> Jobs<'a> {
 
     fn record(
         &mut self,
-        request: &Request,
+        (request, slot_use): (&Request, &SlotUse),
         runs: Runs,
         admitted: Admitted,
         actor: &str,
@@ -609,6 +640,14 @@ impl<'a> Jobs<'a> {
             memory_max: request.memory_max,
             memory_needed: request.memory_needed,
             slots: request.slots.clone(),
+            held_for: match slot_use {
+                SlotUse::Holds(held_for) => Some(held_for.clone()),
+                SlotUse::WhileItRuns | SlotUse::Inside(_) => None,
+            },
+            inside_hold: match slot_use {
+                SlotUse::Inside(hold) => Some(hold.clone()),
+                SlotUse::WhileItRuns | SlotUse::Holds(_) => None,
+            },
             cpu_weight: admitted.cpu_weight,
             stop_timeout: SignedDuration::try_from(request.stop_timeout)
                 .unwrap_or(SignedDuration::MAX),
@@ -637,6 +676,7 @@ impl<'a> Jobs<'a> {
             memory_earlier_curve: admitted.earlier.curve.clone(),
             launched_at: now,
             slots: request.slots.clone(),
+            slot_use: slot_use.clone(),
             cpu_weight: admitted.cpu_weight,
             stop_timeout: request.stop_timeout,
             time_limit: request
@@ -667,6 +707,8 @@ impl<'a> Jobs<'a> {
             memory_margin = expected.map(|expected| expected.margin),
             memory_basis = expected.map(|expected| expected.why()),
             slots = request.slots.join(","),
+            held_for = stored.held_for.as_ref().map(tracing::field::display),
+            inside_hold = stored.inside_hold.as_ref().map(tracing::field::display),
             cpu_weight = admitted.cpu_weight,
             fenced = request.sandbox.is_some(),
             "job.launched"
@@ -1369,14 +1411,6 @@ fn log_ended(job: &Job, outcome: &Outcome) {
         full_disk = outcome.ending.full_disk.as_ref().map(tracing::field::display),
         "job.ended"
     );
-}
-
-fn holders(counted: &Counted, slot: &str) -> Vec<JobName> {
-    counted
-        .all()
-        .filter(|service| service.slots.iter().any(|held| held == slot))
-        .map(|service| service.name.clone())
-        .collect()
 }
 
 #[derive(Default)]

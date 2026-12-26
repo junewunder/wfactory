@@ -2479,6 +2479,7 @@ fn what_a_refusal_lacks_names_the_memory_the_full_slots_and_an_unreadable_machin
 #[test]
 fn a_unit_with_no_launch_time_holds_its_whole_need() {
     let service = Promised {
+        slot_use: Default::default(),
         name: JobName::new("wf-0bad0001-1").unwrap(),
         started: true,
         memory_needed: Some(7 * GIB),
@@ -2611,6 +2612,7 @@ const IN_USE: u64 = 737 * MIB;
 
 fn settled(id: u32) -> Promise {
     let service = Promised {
+        slot_use: Default::default(),
         name: JobName::new(format!("wf-0bad0001-{id}")).unwrap(),
         started: true,
         memory_needed: Some(4 * GIB),
@@ -2733,6 +2735,7 @@ fn five_commands_start_beside_thirteen_settled_first_runs_that_are_each_below_th
 fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps_its_own() {
     let using = |id: u32, peak: u64, launched: i64, curve: Option<&str>| {
         let service = Promised {
+            slot_use: Default::default(),
             name: JobName::new(format!("wf-0bad0001-{id}")).unwrap(),
             started: true,
             memory_needed: Some(GIB),
@@ -5592,6 +5595,7 @@ fn heavy_is_taken_by_a_supervised_job(dir: &std::path::Path) -> (Supervised, Job
     let name = JobName::new("wf-other-1").unwrap();
     machine
         .start(&JobSpec {
+            slot_use: Default::default(),
             name: name.clone(),
             command: vec![String::from("sleep"), String::from("60")],
             dir: dir.to_owned(),
@@ -5795,4 +5799,33 @@ fn a_job_that_ends_red_below_the_disk_floor_keeps_the_disk_it_ended_on() {
             "exit {code} with {free} free"
         );
     }
+}
+
+#[test]
+fn a_hold_begins_beside_memory_held_for_a_merge_check_as_it_needs_next_to_none() {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[("phone", 1)]);
+    let limits = fixture.dir.path().join("machine.toml");
+    std::fs::write(&limits, "[slots]\nphone = 1\n").unwrap();
+    fixture.os.set_available(gib(24));
+    factory.launches(&fixture.needing(20), 0).unwrap();
+    let merge = merge_check_needing(&fixture, 8);
+    let mut wait = WaitForRoom::new();
+    no_room(factory.asks(&merge, &mut wait, 1));
+    let phone = fixture.taking(&["phone"]);
+    no_room(factory.launches(&phone, 2));
+    let policy = jobs::Policy {
+        machine_file: Some(limits),
+        ..jobs::Policy::default()
+    };
+    let held_for = os::HeldFor {
+        pid: 7,
+        program: String::from("agent"),
+        why: String::from("a test"),
+    };
+    Jobs::new(&mut factory.store, &fixture.os)
+        .with_policy(policy)
+        .taking_slots(jobs::TakesSlots::Holding(held_for))
+        .launch(&phone, "test", at(3))
+        .unwrap();
 }

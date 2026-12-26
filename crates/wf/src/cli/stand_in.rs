@@ -153,7 +153,8 @@ impl Command {
             | Command::Machines
             | Command::TryChecks(_)
             | Command::WriteLauncher(_)
-            | Command::SuperviseJob { .. } => false,
+            | Command::SuperviseJob { .. }
+            | Command::HoldForProcess { .. } => false,
         }
     }
 }
@@ -166,6 +167,8 @@ impl JobCommand {
             | JobCommand::Earlier { .. }
             | JobCommand::Room => true,
             JobCommand::Start { .. }
+            | JobCommand::Hold(_)
+            | JobCommand::Release { .. }
             | JobCommand::Run { .. }
             | JobCommand::Stop { .. }
             | JobCommand::Observe { .. }

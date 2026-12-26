@@ -43,6 +43,7 @@ mod service;
 mod services;
 mod shared_blocks;
 mod show;
+mod slot_use;
 mod supervised;
 mod supervised_record;
 mod supervisor;
@@ -137,6 +138,7 @@ pub use crate::show::{
     CPU_PROPERTY, IN_USE_PROPERTIES, SHOWN_PROPERTIES, STOP_TIMEOUT_PROPERTY, parse_cpu_used,
     parse_held, parse_show, parse_stop_timeout,
 };
+pub use crate::slot_use::{HOLDS_ENV, HeldFor, INSIDE_HOLD_ENV, SlotUse};
 pub use crate::supervised::{JOB_SUPERVISOR, Supervised};
 pub use crate::supervisor::{DETACHED, SUPERVISE_JOB, supervise_job};
 pub use crate::surroundings::{FROM_THE_CALLER, JobPath, OPEN_FILES, PATH};
@@ -160,6 +162,7 @@ pub struct JobSpec {
     pub cpu_weight: Option<u32>,
     pub launched_at: jiff::Timestamp,
     pub slots: Vec<String>,
+    pub slot_use: SlotUse,
     pub stop_timeout: Duration,
     pub time_limit: Option<Duration>,
     pub until_stopped: bool,

@@ -770,6 +770,7 @@ impl Os for Scripted {
                     });
                 let held_unread = script.held_unread.get(&spec.name).cloned();
                 Promised {
+                    slot_use: spec.slot_use.clone(),
                     name: spec.name.clone(),
                     started,
                     memory_needed: spec.memory_needed,
@@ -830,6 +831,7 @@ mod tests {
 
     fn spec(name: &str) -> JobSpec {
         JobSpec {
+            slot_use: Default::default(),
             cpu_weight: None,
             name: JobName::new(name).unwrap(),
             command: vec![String::from("true")],

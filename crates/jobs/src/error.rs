@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use machines::Illegal;
 
 use crate::{Ended, JobId, NoRoom, SLOT_NAME_RULE, UnderAnotherRunner};
@@ -16,6 +18,16 @@ pub enum Error {
     NotReserved(String),
     #[error("{0:?} {SLOT_NAME_RULE}")]
     BadSlot(String),
+    #[error(
+        "the slot {slot} has no limit on this machine, so every job would still take it and a hold would keep none out: add the line `{slot} = 1` under [slots] in {}, or run machine set slots.{slot} 1", file.display()
+    )]
+    NoLimitToHold { slot: String, file: PathBuf },
+    #[error("job {0} is not a hold: name the id that job hold printed")]
+    NoHold(JobId),
+    #[error(
+        "the hold {0} is over, so nothing starts inside it: take the slot again with job hold, or start the job without the hold"
+    )]
+    HoldOver(JobId),
     #[error(transparent)]
     BadMachineFile(#[from] crate::BadMachineFile),
     #[error("job {id} cannot be stopped: it already ended, {ended}")]

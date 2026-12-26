@@ -72,6 +72,7 @@ fn run_under(
     let env = BTreeMap::from([(String::from("PATH"), String::from("/usr/bin"))]);
     let machine_file = harness.dir.path().join(LIMITS);
     let mut runner = CheckRunner {
+        inside_hold: None,
         store: &mut store,
         os,
         clock: &*harness.clock,

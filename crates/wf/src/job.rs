@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, JobId, Jobs, Policy, Request, UnderAnotherRunner, WaitForRoom};
+use jobs::{Job, JobId, Jobs, Policy, Request, TakesSlots, UnderAnotherRunner, WaitForRoom};
 use machines::Machine;
 use os::{JobName, Ps};
 use serde::Serialize;
@@ -23,12 +23,14 @@ use crate::room::{
 };
 
 mod earlier;
+mod hold;
 mod listed;
 mod running_for;
 mod then_take;
 
 use earlier::Earlier;
 pub use earlier::{COMMANDS_SHOWN, RUNS_SHOWN};
+pub use hold::{DEFAULT_HOLD, HOLD_FOR_PROCESS, hold_while_it_runs};
 pub use listed::LATEST_ENDED;
 use listed::{EndedShown, JobsListed};
 pub use running_for::StepJob;
@@ -117,13 +119,13 @@ fn executed(
     let _asked_by = span_naming_the_session().entered();
     let now = clock();
     let os = jobs::job_runner()?;
-    if let JobCommand::Start { .. } = command
-        && let Some(refused) = crate::up::no_manager_for_jobs(
-            &*os,
-            command.name(),
-            "job start started nothing",
-            "run the job",
-        )
+    let started_nothing = match command {
+        JobCommand::Start { .. } => Some(("job start started nothing", "run the job")),
+        JobCommand::Hold(_) => Some(("job hold held nothing", "hold the slot")),
+        _ => None,
+    };
+    if let Some((nothing, meant)) = started_nothing
+        && let Some(refused) = crate::up::no_manager_for_jobs(&*os, command.name(), nothing, meant)
     {
         anyhow::bail!(refused);
     }
@@ -144,6 +146,7 @@ fn executed(
             memory_max,
             memory_needed,
             slots,
+            inside,
             stop_timeout,
             wait,
             poll,
@@ -169,20 +172,17 @@ fn executed(
                 time_limit: None,
                 tag: None,
             };
-            let job = match wait {
-                None => jobs.launch(&request, OWNER_ACTOR, now)?,
-                Some(patience) => {
-                    let asking = Asking {
-                        patience: *patience,
-                        poll: *poll,
-                        ended_by: &ending_signals()?,
-                        before_each_try: &|| {},
-                    };
-                    match start_when_room(&mut jobs, &request, &asking, now, clock)? {
-                        Ok(job) => job,
-                        Err(signal) => return Ok(ended_by_signal(signal)),
-                    }
-                }
+            let mut jobs = jobs.taking_slots(match inside {
+                Some(hold) => TakesSlots::InsideHold(JobId(*hold)),
+                None => TakesSlots::WhileItRuns,
+            });
+            let when_no_room = WhenNoRoom {
+                wait: *wait,
+                poll: *poll,
+            };
+            let job = match started(&mut jobs, &request, when_no_room, clock)? {
+                Ok(job) => job,
+                Err(signal) => return Ok(ended_by_signal(signal)),
             };
             out.show(&Launched {
                 id: job.id,
@@ -192,6 +192,8 @@ fn executed(
             })?;
             Ok(ExitCode::SUCCESS)
         }
+        JobCommand::Hold(asked) => hold::hold(asked, jobs, state_dir, clock, out),
+        JobCommand::Release { id } => hold::release(*id, &mut jobs, clock, job_run::POLL, out),
         JobCommand::Run { command } => {
             let asked = Asked {
                 command,
@@ -317,6 +319,31 @@ fn executed(
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct WhenNoRoom {
+    wait: Option<SignedDuration>,
+    poll: SignedDuration,
+}
+
+fn started(
+    jobs: &mut Jobs<'_>,
+    request: &Request,
+    when_no_room: WhenNoRoom,
+    clock: &dyn Fn() -> Timestamp,
+) -> anyhow::Result<Result<Job, i32>> {
+    let now = clock();
+    let Some(patience) = when_no_room.wait else {
+        return Ok(Ok(jobs.launch(request, OWNER_ACTOR, now)?));
+    };
+    let asking = Asking {
+        patience,
+        poll: when_no_room.poll,
+        ended_by: &ending_signals()?,
+        before_each_try: &|| {},
+    };
+    start_when_room(jobs, request, &asking, now, clock)
 }
 
 fn span_naming_the_session() -> tracing::Span {
@@ -674,6 +701,15 @@ impl Render for Shown {
             format!("launched: {}", job.launched_at),
             format!("job runner: {}", job.started_under()),
         ];
+        if let Some(held_for) = &job.spec.held_for {
+            lines.push(format!(
+                "holds {} for {held_for}",
+                job.spec.slots.join(", ")
+            ));
+        }
+        if let Some(hold) = &job.spec.inside_hold {
+            lines.push(format!("inside the hold {hold}"));
+        }
         if !job.spec.added_to_path.is_empty() {
             let added = job.spec.added_to_path.iter();
             let added: Vec<String> = added.map(|dir| dir.display().to_string()).collect();

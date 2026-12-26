@@ -402,6 +402,7 @@ impl Factory {
         let settings = self.settings(crate::session_end::COPY_CALLS, Vec::new());
         let passed_env = self.passed_env();
         let mut runner = lane::CheckRunner {
+            inside_hold: None,
             store: &mut store,
             os: &*os,
             clock: &clock,

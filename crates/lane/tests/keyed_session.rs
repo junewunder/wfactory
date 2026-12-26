@@ -151,6 +151,7 @@ fn run_under(
     let scope = scope(harness, &store, session);
     let env = path_only();
     let mut runner = CheckRunner {
+        inside_hold: None,
         store: &mut store,
         os,
         clock: &*harness.clock,
@@ -482,6 +483,7 @@ fn a_sessions_keyed_check_that_sees_a_missing_path_is_refused_by_name() {
     let scope = scope(&harness, &store, &session);
     let env = path_only();
     let mut runner = CheckRunner {
+        inside_hold: None,
         store: &mut store,
         os: &*harness.os,
         clock: &*harness.clock,
@@ -591,6 +593,7 @@ fn a_sessions_keyed_check_that_sees_the_state_folder_is_refused_by_name() {
     let scope = scope(&harness, &store, &session);
     let env = path_only();
     let mut runner = CheckRunner {
+        inside_hold: None,
         store: &mut store,
         os: &*harness.os,
         clock: &*harness.clock,

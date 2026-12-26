@@ -112,6 +112,10 @@ pub fn execute(
             )?)
         }
         Command::SuperviseJob { folder, detached } => Ok(os::supervise_job(folder, *detached)?),
+        Command::HoldForProcess { process, since_ms } => {
+            crate::job::hold_while_it_runs(*process, Timestamp::from_millisecond(*since_ms)?);
+            Ok(())
+        }
         Command::RepoChecks(asked) => out.show(&repo_checks::list(&asked.folder)?),
         Command::TryChecks(asked) => {
             return crate::try_checks::execute(asked, state_dir, clock, memory_reserve, out);

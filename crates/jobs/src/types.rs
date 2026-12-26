@@ -6,9 +6,10 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use machines::Machine;
 use machines::job::State;
-use os::{EarlierPeak, JobName, Memory, Os, Promised, Sandbox, Ticket, WithFiles};
+use os::{EarlierPeak, HeldFor, JobName, Memory, Os, Promised, Sandbox, Ticket, WithFiles};
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::hold::SlotHold;
 use crate::line::Standing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -55,6 +56,10 @@ pub struct StoredSpec {
     pub memory_needed: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_for: Option<HeldFor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside_hold: Option<JobName>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_weight: Option<u32>,
     pub stop_timeout: SignedDuration,
@@ -641,12 +646,23 @@ pub struct Slot {
     pub name: String,
     pub capacity: Option<u32>,
     pub held_by: Vec<JobName>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<SlotHold>,
 }
 
 impl Slot {
     pub fn has_room(&self) -> bool {
         self.capacity
             .is_none_or(|capacity| self.held_by.len() < capacity as usize)
+    }
+
+    fn takers_in_words(&self) -> String {
+        let in_words = |job: &JobName| match self.holds.iter().find(|hold| hold.job == *job) {
+            Some(hold) => format!("{job} ({})", hold.in_words()),
+            None => job.to_string(),
+        };
+        let takers: Vec<String> = self.held_by.iter().map(in_words).collect();
+        takers.join(", ")
     }
 }
 
@@ -680,6 +696,10 @@ impl Room {
             if !name.as_str().starts_with(own_prefix) {
                 *name = JobName::of_another_factory();
             }
+        }
+        for slot in &mut self.slots {
+            slot.holds
+                .retain(|hold| hold.job.as_str().starts_with(own_prefix));
         }
         for ticket in &mut self.line {
             let asker = ticket.asker.take();
@@ -763,6 +783,7 @@ impl Room {
                 name: name.to_owned(),
                 capacity: None,
                 held_by: Vec::new(),
+                holds: Vec::new(),
             })
     }
 
@@ -882,8 +903,7 @@ impl Display for NoRoom {
             ));
         }
         for slot in room.full_slots(&self.slots) {
-            let holders: Vec<&str> = slot.held_by.iter().map(JobName::as_str).collect();
-            if holders.is_empty() {
+            if slot.held_by.is_empty() {
                 reasons.push(format!(
                     "the slot {} has a capacity of 0 on this machine, so it admits nothing",
                     slot.name
@@ -895,7 +915,7 @@ impl Display for NoRoom {
                 slot.name,
                 slot.held_by.len(),
                 slot.capacity.unwrap_or_default(),
-                holders.join(", "),
+                slot.takers_in_words(),
                 self.ahead_for(&slot.name)
             ));
         }

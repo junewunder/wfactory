@@ -187,6 +187,7 @@ fn a_factorys_own_program_supervises_a_job_on_a_machine_without_systemd() {
         .by_the_program(env!("CARGO_BIN_EXE_own-runner"))
         .admitting_apart_in(dir.path());
     let spec = os::JobSpec {
+        slot_use: Default::default(),
         name: os::JobName::new("wf-1").unwrap(),
         command: ["sh", "-c", "echo ran; exit 3"].map(String::from).to_vec(),
         dir: dir.path().to_owned(),

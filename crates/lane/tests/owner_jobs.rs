@@ -38,6 +38,7 @@ fn with_runner<T>(harness: &Harness, work: impl FnOnce(&mut CheckRunner<'_>) -> 
     let mut store = harness.store();
     let env = BTreeMap::new();
     let mut runner = CheckRunner {
+        inside_hold: None,
         store: &mut store,
         os: &*harness.os,
         clock: &*harness.clock,
@@ -539,4 +540,76 @@ fn a_job_that_ended_with_code_0_is_answered_in_a_few_lines_that_say_if_its_outpu
     let (words, _) = job_told_of(format!("{}{more}", PANICS_OF_A_PASSING_TEST), 0);
     assert!(!words.contains("shows"), "{words}");
     assert!(words.ends_with(&last), "{words}");
+}
+
+#[test]
+fn a_sessions_job_started_inside_its_hold_takes_the_held_slot_and_one_started_without_it_waits() {
+    let harness = Harness::new();
+    let file = harness.state_dir.join("machine.toml");
+    std::fs::write(&file, "[slots]\nphone = 1\n").unwrap();
+    let phone = || vec![String::from("phone")];
+    let scope = OwnerScope::new(
+        harness.root.clone(),
+        vec![Run {
+            slots: phone(),
+            ..serve()
+        }],
+        None,
+    );
+    let runs = || {
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }]
+    };
+    harness.check_ends("serve", runs());
+    harness.check_ends("hold", runs());
+    let hold = with_runner(&harness, |runner| {
+        let request = jobs::Request {
+            merge_check: false,
+            sandbox: None,
+            command: vec![String::from("hold")],
+            dir: harness.root.clone(),
+            env: BTreeMap::new(),
+            output_dir: harness.state_dir.clone(),
+            memory_max: None,
+            memory_needed: None,
+            slots: phone(),
+            stop_timeout: std::time::Duration::from_secs(1),
+            time_limit: None,
+            tag: None,
+        };
+        let held_for = os::HeldFor {
+            pid: 7,
+            program: String::from("agent"),
+            why: String::from("a test"),
+        };
+        jobs::Jobs::new(runner.store, runner.os)
+            .with_policy(jobs::Policy {
+                machine_file: Some(file.clone()),
+                ..jobs::Policy::default()
+            })
+            .taking_slots(jobs::TakesSlots::Holding(held_for))
+            .launch(&request, "test", runner.clock.now())
+            .unwrap()
+            .id
+    });
+    let starts = |inside_hold| {
+        with_runner(&harness, |runner| {
+            runner.inside_hold = inside_hold;
+            let mut own = CheckRunner {
+                machine_file: Some(&file),
+                store: &mut *runner.store,
+                ..*runner
+            };
+            let wait = SignedDuration::ZERO;
+            scope
+                .start_job(&mut own, "serve", wait, &mut lane::Unanswered::new())
+                .unwrap()
+        })
+    };
+    let alone = starts(None);
+    assert!(!matches!(alone, JobStart::Started { .. }), "{alone:?}");
+    let inside = starts(Some(hold));
+    assert!(matches!(inside, JobStart::Started { .. }), "{inside:?}");
 }

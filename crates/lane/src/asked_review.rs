@@ -896,6 +896,7 @@ impl OwnerScope {
             .max();
         let nth = last.unwrap_or(0) + 1;
         let mut runner = CheckRunner {
+            inside_hold: None,
             store: &mut *runner.store,
             passed_env: &vars,
             ..*runner
