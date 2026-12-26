@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -108,8 +109,8 @@ impl Ready<'_> {
     fn answered(&self, checkout: &Path) -> Result<(), String> {
         let input = Value::Object(self.example.input.clone());
         let answered = match &self.fixture {
-            None => self.tool.answer(checkout, &[], &input),
-            Some(Ok(fixture)) => fixture.tool.answer(&fixture.top, &fixture.unset, &input),
+            None => self.tool.answer(checkout, &BTreeMap::new(), &input),
+            Some(Ok(fixture)) => fixture.tool.answer(&fixture.top, &fixture.env, &input),
             Some(Err(why)) => return Err(why.clone()),
         };
         self.example.judge(answered)

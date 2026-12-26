@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -223,6 +224,14 @@ impl Repo {
         std::fs::write(file, text).unwrap();
     }
 
+    fn by_a_link(&self) -> (tempfile::TempDir, PathBuf) {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let link = elsewhere.path().join("code");
+        std::os::unix::fs::symlink(self.0.path().parent().unwrap(), &link).unwrap();
+        let top = link.join(self.0.path().file_name().unwrap());
+        (elsewhere, top)
+    }
+
     fn try_tools(&self, args: &[&str]) -> (Option<i32>, String) {
         let args = [&["try-tools"], args].concat();
         let ran = self.command(&args).output().unwrap();
@@ -359,12 +368,22 @@ fn an_example_in_a_fixture_folder_sees_no_file_that_only_the_checkout_has() {
         "cat \"$(git rev-parse --show-toplevel)/notes.txt\"",
         "git show :notes.txt",
     ];
-    let never_found = ["cat ../../../notes.txt", "cat \"$TOP/notes.txt\""];
+    let never_found = [
+        "cat ../../../notes.txt",
+        "cat \"$TOP/notes.txt\"",
+        "cat \"$TOP_BY_A_LINK/notes.txt\"",
+        "cat \"${NOTES_OPTION#--notes=}\"",
+    ];
+    let (_elsewhere, by_a_link) = repo.by_a_link();
+    let mut option = OsString::from("--notes=");
+    option.push(by_a_link.join("notes.txt"));
     let tried = |script: &str| {
         repo.tool("find_word", &declared, script);
         let ran = repo
             .command(&["try-tools"])
             .env("TOP", repo.0.path())
+            .env("TOP_BY_A_LINK", &by_a_link)
+            .env("NOTES_OPTION", &option)
             .env("GIT_DIR", repo.0.path().join(".git"))
             .env("GIT_WORK_TREE", repo.0.path())
             .output()
@@ -396,6 +415,46 @@ fn an_example_in_a_fixture_folder_sees_no_file_that_only_the_checkout_has() {
     let (code, said) = repo.try_tools(&[]);
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("holds the whole checkout"), "{said}");
+}
+
+#[test]
+fn an_example_in_a_fixture_folder_finds_no_program_that_only_the_checkout_has_on_path() {
+    let repo = Repo::new();
+    let rest = "input = { word = \"lamp\" }\ncontains = \"a lamp\"\nfolder = \"lamps\"";
+    repo.write("lamps/other.txt", "nothing\n");
+    repo.tool(
+        "find_word",
+        &format!("{FIND}{}", example(rest)),
+        "find-notes",
+    );
+    let helper = "#!/bin/sh\necho a lamp\n";
+    let in_the_checkout = repo.0.path().join("bin");
+    std::fs::create_dir(&in_the_checkout).unwrap();
+    os::write_program(in_the_checkout.join("find-notes"), helper).unwrap();
+    let (_elsewhere, by_a_link) = repo.by_a_link();
+    let outside = tempfile::tempdir().unwrap();
+    let tried = || {
+        let mut command = repo.command(&["try-tools"]);
+        let machine = std::env::var_os("PATH").unwrap();
+        let folders = [
+            in_the_checkout.clone(),
+            by_a_link.join("bin"),
+            outside.path().to_path_buf(),
+        ];
+        let path = folders.into_iter().chain(std::env::split_paths(&machine));
+        command.env("PATH", std::env::join_paths(path).unwrap());
+        let ran = command.output().unwrap();
+        (ran.status.code(), String::from_utf8(ran.stdout).unwrap())
+    };
+    let (code, said) = tried();
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("find_word failed with exit code 127"),
+        "{said}"
+    );
+    os::write_program(outside.path().join("find-notes"), helper).unwrap();
+    let (code, said) = tried();
+    assert_eq!(code, Some(0), "{said}");
 }
 
 #[test]

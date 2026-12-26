@@ -119,7 +119,7 @@ impl SessionTool {
             input_schema: script.declared.schema(),
             call: ToolFn::with_data(move |checkout: &Checkout<'_>, arguments| {
                 script
-                    .answer(checkout.root, &[], arguments)
+                    .answer(checkout.root, &BTreeMap::new(), arguments)
                     .map(ToolAnswer::from)
                     .map_err(Refused::into_words)
             }),
@@ -214,7 +214,7 @@ impl ScriptTool {
     pub(crate) fn answer(
         &self,
         top: &Path,
-        unset: &[String],
+        env: &BTreeMap<String, Option<String>>,
         arguments: &Value,
     ) -> Result<String, Refused> {
         let ScriptTool {
@@ -226,8 +226,7 @@ impl ScriptTool {
         let given = declared
             .given(arguments)
             .map_err(|wrong| Refused::ByTheDeclaration(format!("{name} was not run: {wrong}")))?;
-        let mut env: BTreeMap<String, Option<String>> =
-            unset.iter().map(|name| (name.clone(), None)).collect();
+        let mut env = env.clone();
         env.extend(given.env);
         let ran = runs
             .run(&WithInput {
