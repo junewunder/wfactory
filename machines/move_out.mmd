@@ -1,0 +1,10 @@
+stateDiagram-v2
+    [*] --> planned
+    planned --> committed: commit
+    planned --> given_up: give_up
+    committed --> checked: check
+    committed --> given_up: give_up
+    checked --> restored: restore
+    restored --> told: tell
+    told --> [*]
+    given_up --> [*]
