@@ -12,6 +12,12 @@ const PNPM: &str = "pnpm-lock.yaml";
 const UV: &str = "uv.lock";
 const NPM_FOLDER: &str = "node_modules/";
 const PNPM_TABLES: [&str; 3] = ["dependencies", "devDependencies", "optionalDependencies"];
+const NPM_TABLES: [&str; 4] = [
+    "dependencies",
+    "devDependencies",
+    "optionalDependencies",
+    "peerDependencies",
+];
 
 pub fn files_of(language: Language) -> &'static [&'static str] {
     match language {
@@ -26,17 +32,13 @@ pub struct Importer<'i> {
     pub package: Option<&'i str>,
 }
 
-#[derive(Default)]
 pub struct Lock {
-    language: Option<Language>,
+    language: Language,
     packages: Vec<(String, String)>,
     used: Used,
 }
 
-#[derive(Default)]
 enum Used {
-    #[default]
-    NotTold,
     ByPackage(BTreeMap<String, Vec<(String, Option<String>)>>),
     ByFolder(BTreeMap<String, Vec<(String, String)>>),
 }
@@ -72,40 +74,32 @@ impl Lock {
 
     pub fn versions_for(&self, importer: &Importer<'_>, name: &str) -> Vec<String> {
         let wanted = self.same_name(name);
-        let used: Vec<String> = match &self.used {
-            Used::NotTold => Vec::new(),
-            Used::ByPackage(used) => importer
-                .package
-                .and_then(|package| used.get(package))
-                .into_iter()
-                .flatten()
-                .filter(|(its, _)| *its == wanted)
-                .flat_map(|(_, version)| match version {
-                    Some(version) => vec![version.clone()],
-                    None => self.every_version_of(name),
-                })
-                .collect(),
+        let used: Option<Vec<String>> = match &self.used {
+            Used::ByPackage(used) => importer.package.and_then(|package| {
+                let versions = used
+                    .get(package)?
+                    .iter()
+                    .filter(|(its, _)| *its == wanted)
+                    .flat_map(|(_, version)| match version {
+                        Some(version) => vec![version.clone()],
+                        None => self.every_version_of(name),
+                    });
+                Some(versions.collect())
+            }),
             Used::ByFolder(used) => importer
                 .folder
                 .ancestors()
-                .filter_map(|folder| used.get(folder.to_str()?))
-                .find_map(|used| {
-                    let (_, version) = used.iter().find(|(its, _)| *its == wanted)?;
-                    Some(version.clone())
-                })
-                .into_iter()
-                .collect(),
+                .find_map(|folder| used.get(folder.to_str()?))
+                .map(|used| {
+                    let its = used.iter().filter(|(its, _)| *its == wanted);
+                    its.map(|(_, version)| version.clone()).collect()
+                }),
         };
-        if used.is_empty() {
-            self.every_version_of(name)
-        } else {
-            used
-        }
+        used.unwrap_or_else(|| self.every_version_of(name))
     }
 
     fn same_name(&self, name: &str) -> String {
-        self.language
-            .map_or_else(|| name.to_owned(), |language| language.same_name(name))
+        self.language.same_name(name)
     }
 }
 
@@ -145,7 +139,7 @@ fn of_named_packages(language: Language, lock: &Value) -> Option<Lock> {
         used.entry(name).or_default().extend(uses);
     }
     Some(Lock {
-        language: Some(language),
+        language,
         packages,
         used: Used::ByPackage(used),
     })
@@ -153,7 +147,7 @@ fn of_named_packages(language: Language, lock: &Value) -> Option<Lock> {
 
 fn of_npm(lock: &Value) -> Lock {
     let mut packages = Vec::new();
-    let mut used: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut installed: BTreeMap<(String, String), String> = BTreeMap::new();
     let held = |table: &str| lock[table].as_object().into_iter().flatten();
     for (place, package) in held("packages") {
         let Some((folder, name)) = place.rsplit_once(NPM_FOLDER) else {
@@ -166,11 +160,27 @@ fn of_npm(lock: &Value) -> Lock {
         let Some(version) = package["version"].as_str() else {
             continue;
         };
-        let holds = (name.to_owned(), version.to_owned());
-        packages.push(holds.clone());
+        packages.push((name.to_owned(), version.to_owned()));
         let folder = folder.trim_end_matches('/').to_owned();
-        used.entry(folder).or_default().push(holds);
+        installed.insert((folder, name.to_owned()), version.to_owned());
     }
+    let nearest = |importer: &str, name: &str| {
+        Path::new(importer).ancestors().find_map(|folder| {
+            let place = (folder.to_str()?.to_owned(), name.to_owned());
+            installed.get(&place).cloned()
+        })
+    };
+    let used = held("packages")
+        .filter(|(place, _)| !place.contains(NPM_FOLDER))
+        .map(|(folder, importer)| {
+            let asked_for = NPM_TABLES
+                .iter()
+                .filter_map(|table| importer[*table].as_object())
+                .flat_map(|table| table.keys())
+                .filter_map(|name| Some((name.clone(), nearest(folder, name)?)));
+            (folder.clone(), asked_for.collect())
+        })
+        .collect();
     if packages.is_empty() {
         let of_version_1 = held("dependencies").filter_map(|(name, package)| {
             Some((name.clone(), package["version"].as_str()?.to_owned()))
@@ -178,7 +188,7 @@ fn of_npm(lock: &Value) -> Lock {
         packages.extend(of_version_1);
     }
     Lock {
-        language: Some(Language::JavaScript),
+        language: Language::JavaScript,
         packages,
         used: Used::ByFolder(used),
     }
@@ -201,6 +211,10 @@ fn of_pnpm(text: &str) -> Lock {
             packages.extend(package_of_pnpm(package));
             continue;
         }
+        if let ["importers", folder] = keys[..] {
+            used.entry(folder_of_pnpm(folder)).or_default();
+            continue;
+        }
         let (folder, below) = match &keys[..] {
             ["importers", folder, below @ ..] => (*folder, below),
             below => (".", below),
@@ -210,18 +224,22 @@ fn of_pnpm(text: &str) -> Lock {
             _ => continue,
         };
         if !value.is_empty() {
-            let folder = if folder == "." { "" } else { folder };
             let version = value.to_owned();
-            used.entry(folder.to_owned())
+            used.entry(folder_of_pnpm(folder))
                 .or_default()
                 .push(((*name).to_owned(), version));
         }
     }
     Lock {
-        language: Some(Language::JavaScript),
+        language: Language::JavaScript,
         packages,
         used: Used::ByFolder(used),
     }
+}
+
+fn folder_of_pnpm(importer: &str) -> String {
+    let folder = if importer == "." { "" } else { importer };
+    folder.to_owned()
 }
 
 fn key_and_value(said: &str) -> Option<(&str, &str)> {
@@ -262,13 +280,14 @@ mod tests {
         let cargo = "[[package]]\nname = \"a\"\nversion = \"0.1.0\"\ndependencies = [\"byte-streams 1.4.0\"]\n[[package]]\nname = \"b\"\nversion = \"0.1.0\"\ndependencies = [\"byte-streams 2.0.0 (registry+x)\", \"one\"]\n[[package]]\nname = \"byte-streams\"\nversion = \"1.4.0\"\nsource = \"x\"\n[[package]]\nname = \"byte-streams\"\nversion = \"2.0.0\"\nsource = \"x\"\n[[package]]\nname = \"one\"\nversion = \"3.0.0\"\nsource = \"x\"";
         let uv = "[[package]]\nname = \"a\"\nversion = \"0.1.0\"\nsource = { editable = \"a\" }\ndependencies = [{ name = \"byte-streams\", version = \"1.4.0\", source = { registry = \"x\" } }]\n[[package]]\nname = \"b\"\nsource = { virtual = \"b\" }\n[package.dev-dependencies]\ndev = [{ name = \"byte-streams\", version = \"2.0.0\" }, { name = \"one\" }]\n[[package]]\nname = \"byte-streams\"\nversion = \"1.4.0\"\nsource = { registry = \"x\" }\n[[package]]\nname = \"byte-streams\"\nversion = \"2.0.0\"\nsource = { registry = \"x\" }\n[[package]]\nname = \"one\"\nversion = \"3.0.0\"\nsource = { registry = \"x\" }";
         let npm = r#"{"lockfileVersion": 3, "packages": {
-            "": {"name": "top"}, "b": {"version": "0.1.0"}, "local": {"version": "5.0.0"},
+            "": {"name": "top", "dependencies": {"byte-streams": "1", "local": "5"}},
+            "b": {"version": "0.1.0", "dependencies": {"byte-streams": "2"}, "devDependencies": {"one": "3"}}, "local": {"version": "5.0.0"},
             "node_modules/byte-streams": {"version": "1.4.0"},
             "b/node_modules/byte-streams": {"version": "2.0.0"},
             "node_modules/one": {"version": "3.0.0"},
             "node_modules/local": {"resolved": "local", "link": true}}}"#;
-        let pnpm_9 = "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  a:\n    dependencies:\n      byte-streams:\n        specifier: ^1.0.0\n        version: 1.4.0(peer@1.0.0)\n\n  b:\n    devDependencies:\n      byte-streams:\n        specifier: ^2.0.0\n        version: 2.0.0\n\npackages:\n\n  byte-streams@1.4.0:\n    resolution: {integrity: x}\n\n  byte-streams@2.0.0:\n    resolution: {integrity: x}\n\n  one@3.0.0:\n    resolution: {integrity: x}\n";
-        let pnpm_5 = "lockfileVersion: 5.4\nimporters:\n  a:\n    specifiers:\n      byte-streams: ^1.0.0\n    dependencies:\n      byte-streams: 1.4.0_peer@1.0.0\n  b:\n    dependencies:\n      byte-streams: 2.0.0\npackages:\n  /byte-streams/1.4.0_peer@1.0.0:\n    dev: false\n  /byte-streams/2.0.0:\n    dev: false\n  /one/3.0.0:\n    dev: false\n";
+        let pnpm_9 = "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  a:\n    dependencies:\n      byte-streams:\n        specifier: ^1.0.0\n        version: 1.4.0(peer@1.0.0)\n\n  b:\n    devDependencies:\n      byte-streams:\n        specifier: ^2.0.0\n        version: 2.0.0\n      one:\n        specifier: ^3.0.0\n        version: 3.0.0\n\npackages:\n\n  byte-streams@1.4.0:\n    resolution: {integrity: x}\n\n  byte-streams@2.0.0:\n    resolution: {integrity: x}\n\n  one@3.0.0:\n    resolution: {integrity: x}\n";
+        let pnpm_5 = "lockfileVersion: 5.4\nimporters:\n  a:\n    specifiers:\n      byte-streams: ^1.0.0\n    dependencies:\n      byte-streams: 1.4.0_peer@1.0.0\n  b:\n    dependencies:\n      byte-streams: 2.0.0\n      one: 3.0.0\npackages:\n  /byte-streams/1.4.0_peer@1.0.0:\n    dev: false\n  /byte-streams/2.0.0:\n    dev: false\n  /one/3.0.0:\n    dev: false\n";
         for (file, text) in [
             (CARGO, cargo),
             (UV, uv),
@@ -281,6 +300,7 @@ mod tests {
             assert_eq!(of("b", "byte-streams"), "2.0.0", "{text}");
             assert_eq!(of("b", "one"), "3.0.0", "{text}");
             assert_eq!(of("a", "none"), "", "{text}");
+            assert_eq!(of("a", "one"), "", "only b has it: {text}");
         }
         assert_eq!(
             versions(NPM, npm, "b/src/deep", "", "byte-streams"),

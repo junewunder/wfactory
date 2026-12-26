@@ -8,6 +8,7 @@ use wf::first_look::WorkTree;
 use super::imports::Language;
 use super::locks::{self, Importer, Lock};
 use super::manifests;
+use super::versions::Package;
 
 #[derive(Clone)]
 pub struct Files {
@@ -44,12 +45,12 @@ impl Files {
         }
     }
 
-    pub fn use_there(&self, file: &Path, name: &str) -> bool {
+    pub fn use_there(&self, file: &Path, package: &Package<'_>) -> bool {
         let had = |name: &str| {
             self.were_edited_since_head && self.names_in(file, When::AtHead).contains(name)
         };
         if let Some(language) = manifests::language_of(file) {
-            let name = language.same_name(name);
+            let name = language.same_name(package.name);
             return self.were_edited_since_head
                 && self.names_in(file, When::Now).contains(&name)
                 && !had(&name);
@@ -57,7 +58,7 @@ impl Files {
         let Some(language) = Language::of(file) else {
             return false;
         };
-        let name = language.same_name(name);
+        let name = language.same_name(package.imported_as);
         self.names_in(file, When::Now).contains(&name)
             || (self.top.join(file).is_file() && had(&name))
     }

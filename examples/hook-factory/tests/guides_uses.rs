@@ -273,6 +273,95 @@ fn of_two_versions_the_one_the_edited_package_uses_counts() {
 }
 
 #[test]
+fn a_package_imported_by_another_name_is_judged_by_the_version_locked_under_its_own() {
+    let locked_at = |version: &str| {
+        format!(
+            "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = {{ virtual = \".\" }}\ndependencies = [{{ name = \"pyyaml\" }}]\n[[package]]\nname = \"pyyaml\"\nversion = \"{version}\"\nsource = {{ registry = \"x\" }}\n"
+        )
+    };
+    let without_it = "[project]\nname = \"app\"\n";
+    let world = World::of(&[
+        ("guides/yaml.md", &guide_on("yaml from pyyaml@6")),
+        ("a.py", "import yaml\n"),
+        ("pyproject.toml", without_it),
+        ("uv.lock", &locked_at("5.4.1")),
+    ]);
+    world.put(
+        "pyproject.toml",
+        &format!("{without_it}dependencies = [\"PyYAML\"]\n"),
+    );
+    for file in ["a.py", "pyproject.toml"] {
+        assert_eq!(world.edited("s", file), "", "{file}");
+    }
+    let checked = world.asks(&["check"]);
+    let said = String::from_utf8(checked.stderr).unwrap();
+    assert!(!checked.status.success());
+    assert!(said.contains("uv.lock has 5.4.1"), "{said}");
+    world.put("uv.lock", &locked_at("6.0.2"));
+    for file in ["a.py", "pyproject.toml"] {
+        assert_eq!(world.edited(file, file), BODY, "{file}");
+    }
+    assert_eq!(world.answers(&["check"])["unsure"], json!([]));
+}
+
+#[test]
+fn a_package_just_added_to_a_manifest_has_no_version_from_what_another_package_locked() {
+    let cargo = "[[package]]\nname = \"old\"\nversion = \"0.1.0\"\ndependencies = [\"serde\"]\n[[package]]\nname = \"new\"\nversion = \"0.1.0\"\n";
+    let npm = json!({"lockfileVersion": 3, "packages": {
+        "": {"workspaces": ["old", "new"]}, "new": {},
+        "old": {"dependencies": {"serde": "1"}}, "node_modules/serde": {"version": "1.0.9"},
+    }});
+    let pnpm = "importers:\n  .: {}\n  new: {}\n  old:\n    dependencies:\n      serde:\n        specifier: '1'\n        version: 1.0.9\npackages:\n  serde@1.0.9:\n    resolution: {}\n";
+    let cargo_toml = "[package]\nname = \"new\"\n";
+    for (lock, locked, manifest, before, after, code, imports) in [
+        (
+            "Cargo.lock",
+            format!("{cargo}{}", serde_locked_at("1.0.9")),
+            "new/Cargo.toml",
+            cargo_toml,
+            format!("{cargo_toml}[dependencies]\nserde = \"2\"\n"),
+            "new/src/a.rs",
+            "use serde::Serialize;\n",
+        ),
+        (
+            "package-lock.json",
+            npm.to_string(),
+            "new/package.json",
+            "{}",
+            String::from("{\"dependencies\": {\"serde\": \"2\"}}"),
+            "new/src/a.ts",
+            "import \"serde\";\n",
+        ),
+        (
+            "pnpm-lock.yaml",
+            pnpm.to_owned(),
+            "new/package.json",
+            "{}",
+            String::from("{\"dependencies\": {\"serde\": \"2\"}}"),
+            "new/src/a.ts",
+            "import \"serde\";\n",
+        ),
+    ] {
+        for about in ["serde@1", "serde@2"] {
+            let world = World::of(&[
+                ("guides/serde.md", &guide_on(about)),
+                (lock, &locked),
+                (manifest, before),
+            ]);
+            world.put(manifest, &after);
+            world.put(code, imports);
+            for file in [manifest, code] {
+                let told = world.edited(file, file);
+                assert!(
+                    told.starts_with(BODY) && told.contains(&format!("written for {about}")),
+                    "{lock} {file}: {told}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn with_no_lock_file_a_guide_with_a_version_says_which_it_was_written_for() {
     let world = World::of(&[
         ("guides/serde.md", &guide_on("serde@1")),

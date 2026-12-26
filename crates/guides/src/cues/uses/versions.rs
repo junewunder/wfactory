@@ -1,9 +1,11 @@
 use std::cmp::Ordering;
 
-const FORM: &str = "write a package, such as streams or @scope/streams, and after an @ the version it is about where that matters, such as streams@3, streams@3.1 or streams@>=3 <5";
+const FORM: &str = "write a package, such as streams or @scope/streams, and after an @ the version it is about where that matters, such as streams@3, streams@3.1 or streams@>=3 <5. Where the code imports a package under another name than manifests and lock files have, write both, such as yaml from pyyaml@6";
+const BETWEEN_THE_NAMES: &str = " from ";
 
 pub struct Package<'w> {
     pub written: &'w str,
+    pub imported_as: &'w str,
     pub name: &'w str,
     bounds: Vec<Bound>,
 }
@@ -25,15 +27,20 @@ pub enum Fit {
 impl<'w> Package<'w> {
     pub fn read(written: &'w str) -> Result<Package<'w>, String> {
         let wrong = || format!("{written:?} names no package this can look for: {FORM}");
-        let version_begins = written
+        let (imported_as, installed) = match written.split_once(BETWEEN_THE_NAMES) {
+            Some((imported_as, installed)) => (Some(imported_as), installed),
+            None => (None, written),
+        };
+        let version_begins = installed
             .char_indices()
             .skip(1)
             .find_map(|(at, letter)| (letter == '@').then_some(at));
         let (name, range) = match version_begins {
-            Some(at) => (&written[..at], Some(&written[at + 1..])),
-            None => (written, None),
+            Some(at) => (&installed[..at], Some(&installed[at + 1..])),
+            None => (installed, None),
         };
-        if !is_a_package(name) {
+        let imported_as = imported_as.unwrap_or(name);
+        if !is_a_package(name) || !is_a_package(imported_as) {
             return Err(wrong());
         }
         let bounds = match range {
@@ -51,6 +58,7 @@ impl<'w> Package<'w> {
         };
         Ok(Package {
             written,
+            imported_as,
             name,
             bounds,
         })
@@ -188,13 +196,49 @@ mod tests {
     }
 
     #[test]
+    fn a_package_has_the_name_it_is_imported_by_and_the_one_it_is_installed_by() {
+        for (written, imported_as, name) in [
+            ("yaml from pyyaml@6", "yaml", "pyyaml"),
+            ("@s/a@1", "@s/a", "@s/a"),
+        ] {
+            let package = Package::read(written).unwrap();
+            assert_eq!((package.imported_as, package.name), (imported_as, name));
+        }
+        assert_eq!(fits("yaml from pyyaml@6", &["5.4.1"]), Fit::No);
+    }
+
+    #[test]
     fn what_names_no_package_or_no_version_is_a_fault() {
-        for written in ["a", "a-b_c.d", "@s/a", "@s/a@1.2", "a@>=1 <2"] {
+        for written in [
+            "a",
+            "a-b_c.d",
+            "@s/a",
+            "@s/a@1.2",
+            "a@>=1 <2",
+            "a from b-c@>=1 <2",
+        ] {
             assert!(Package::read(written).is_ok(), "{written}");
         }
         for written in [
-            "", " ", "a b", "a/b", "@s", "@s/a/b", "./a", "a@", "a@ ", "a@^1", "a@latest", "a@1.x",
-            "a@>= 1", "é",
+            "",
+            " ",
+            "a b",
+            "a/b",
+            "@s",
+            "@s/a/b",
+            "./a",
+            "a@",
+            "a@ ",
+            "a@^1",
+            "a@latest",
+            "a@1.x",
+            "a@>= 1",
+            "é",
+            "a from",
+            "a from ",
+            "a@1 from b",
+            "a from b from c",
+            "a/b from c",
         ] {
             assert!(Package::read(written).is_err(), "{written}");
         }

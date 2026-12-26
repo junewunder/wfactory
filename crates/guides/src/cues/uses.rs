@@ -50,7 +50,7 @@ fn judge(guide: &Guide, heard: &Heard) -> Judged {
     let mut in_another_version = Vec::new();
     for path in changed.iter().filter(|it| it.starts_with(guide.folder())) {
         for package in packages_of(guide) {
-            if !files.use_there(path, package.name) {
+            if !files.use_there(path, &package) {
                 continue;
             }
             let there = if package.has_a_version() {
@@ -95,9 +95,10 @@ fn called_for(event: &Event) -> Vec<Called> {
     paths::called_for_by_edits_of(event, paths::edited_in_our_trees(event), judge)
 }
 
-pub fn note_on(package: &str) -> String {
+pub fn note_on(written: &str) -> String {
+    let name = Package::read(written).map_or(written, |package| package.name);
     format!(
-        "This was written for {package}, and no lock file here tells which version this code uses: check that before you follow it."
+        "This was written for {written}, and no lock file here tells which version of {name} this code uses: check that before you follow it."
     )
 }
 
