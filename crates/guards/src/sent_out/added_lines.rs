@@ -23,6 +23,8 @@ pub const MARKS_A_COMMIT: &str = "--format=%x00%H%n%B%n%x00";
 const MARK: u8 = 0;
 const MOST_BYTES_AT_ONCE: usize = 64 * 1024;
 const COMBINES: [&[u8]; 2] = [b"diff --cc ", b"diff --combined "];
+const OPENS_A_FILE: &[u8] = b"diff --git ";
+const IS_NEW: &[u8] = b"new file mode ";
 const IS_NOT_SHOWN: &[u8] = b"Binary files ";
 
 enum At {
@@ -44,8 +46,10 @@ pub struct AddedLines<'a> {
     at: At,
     commit: Option<String>,
     path: Option<PathBuf>,
+    path_if_new: Option<PathBuf>,
     bytes_of_the_file: usize,
     is_binary: bool,
+    is_new_and_empty_so_far: bool,
     first_line: usize,
     text: String,
     pub commits: usize,
@@ -65,8 +69,10 @@ impl<'a> AddedLines<'a> {
             at: At::BetweenHunks,
             commit: None,
             path: None,
+            path_if_new: None,
             bytes_of_the_file: 0,
             is_binary: false,
+            is_new_and_empty_so_far: false,
             first_line: 1,
             text: String::new(),
             commits: 0,
@@ -80,6 +86,7 @@ impl<'a> AddedLines<'a> {
     }
 
     fn enters(&mut self, path: Option<PathBuf>) {
+        self.tell_a_new_and_empty_one();
         self.path = path;
         self.bytes_of_the_file = 0;
         self.is_binary = false;
@@ -137,20 +144,28 @@ impl<'a> AddedLines<'a> {
 
     fn between_hunks(&mut self, line: &[u8]) {
         if let Some(commit) = line.strip_prefix(&[MARK]) {
+            self.enters(None);
             self.commit = Some(String::from_utf8_lossy(commit).into_owned());
             self.commits += 1;
-            self.enters(None);
             self.at = At::InAMessage { line: 1 };
         } else if line.starts_with(b"diff ") {
             let combined = COMBINES.iter().find_map(|opens| line.strip_prefix(*opens));
             self.enters(combined.map(|path| path_of(unquoted(path))));
+            self.path_if_new = line.strip_prefix(OPENS_A_FILE).and_then(path_on_both_sides);
+        } else if line.starts_with(IS_NEW) {
+            self.is_new_and_empty_so_far = true;
+            let named = self.path_if_new.take();
+            self.path = self.path.take().or(named);
         } else if line.starts_with(IS_NOT_SHOWN) {
+            self.is_new_and_empty_so_far = false;
             if let (Some(commit), Some(path)) = (&self.commit, &self.path) {
                 self.not_shown.push((commit.clone(), path.clone()));
             }
         } else if let Some(path) = line.strip_prefix(b"+++ ") {
+            self.is_new_and_empty_so_far = false;
             self.enters(path_named(path));
         } else if line.starts_with(b"@@") {
+            self.is_new_and_empty_so_far = false;
             self.at = hunk(&String::from_utf8_lossy(line)).unwrap_or(At::BetweenHunks);
         }
     }
@@ -164,7 +179,7 @@ impl<'a> AddedLines<'a> {
         if line.iter().take(looked_at).any(|byte| *byte == 0) {
             self.is_binary = true;
             self.text.clear();
-            self.tells(String::new());
+            self.tells(String::new(), false);
         } else {
             self.keep(nth, line);
         }
@@ -181,15 +196,23 @@ impl<'a> AddedLines<'a> {
         self.text.push('\n');
     }
 
+    fn tell_a_new_and_empty_one(&mut self) {
+        if std::mem::take(&mut self.is_new_and_empty_so_far) {
+            self.first_line = 1;
+            self.tells(String::new(), true);
+        }
+    }
+
     pub fn tell(&mut self) {
+        self.tell_a_new_and_empty_one();
         if self.text.is_empty() {
             return;
         }
         let text = std::mem::take(&mut self.text);
-        self.tells(text);
+        self.tells(text, false);
     }
 
-    fn tells(&mut self, text: String) {
+    fn tells(&mut self, text: String, is_only_its_path: bool) {
         if self
             .commit
             .as_deref()
@@ -209,8 +232,16 @@ impl<'a> AddedLines<'a> {
             place,
             first_line: self.first_line,
             text,
+            is_only_its_path,
         });
     }
+}
+
+fn path_on_both_sides(written: &[u8]) -> Option<PathBuf> {
+    let (one, other) = written.split_at_checked(written.len() / 2)?;
+    let path = unquoted(one).strip_prefix(b"a/")?;
+    let is_the_same = unquoted(other.strip_prefix(b" ")?).strip_prefix(b"b/")? == path;
+    is_the_same.then(|| path_of(path))
 }
 
 fn path_named(written: &[u8]) -> Option<PathBuf> {
@@ -272,6 +303,27 @@ mod tests {
                     String::from("++ b/c\n@@ -1 +1 @@\nx\n")
                 ),
                 (String::from("a"), 12, String::from("y\n")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_and_empty_file_is_told_with_its_commit_and_one_whose_mode_changed_is_not() {
+        let diff = "\0abcdef0123456789\nx\n\0\n\ndiff --git a/b c b/b c\nnew file mode 100644\nindex 0000000..e69de29\ndiff --git a/d b/d\nold mode 100644\nnew mode 100755\ndiff --git a/e b/e\nnew file mode 100644\nindex 0000000..587be6b\n--- /dev/null\n+++ b/e\n@@ -0,0 +1 @@\n+x\n\0bcdef01234567890\ny\n\0\n\ndiff --git a/f b/f\nnew file mode 100644\nindex 0000000..e69de29\n";
+        let files: Vec<_> = told(diff)
+            .into_iter()
+            .filter(|(place, ..)| !place.starts_with("the message"))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                (String::from("b c in commit abcdef0123"), 1, String::new()),
+                (
+                    String::from("e in commit abcdef0123"),
+                    1,
+                    String::from("x\n")
+                ),
+                (String::from("f in commit bcdef01234"), 1, String::new()),
             ]
         );
     }

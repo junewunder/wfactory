@@ -19,6 +19,7 @@ mod through;
 mod well_known;
 mod written;
 
+pub use escapes::with_escapes_undone;
 pub(crate) use exit::{ToldByAPipe, told_by_pipes};
 pub use exit::{ToldByExit, told_by_exit};
 pub(crate) use files_run::{FilesRun, ScriptRun, Scripts, UpTo};
@@ -88,7 +89,7 @@ struct VariableUse {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Simple {
     words: Vec<Word>,
-    heredoc: Option<String>,
+    heredoc: Option<Word>,
     here_string: Option<Word>,
     is_fed_by_a_pipe: bool,
     redirects: Vec<(String, Option<Word>)>,
@@ -109,6 +110,7 @@ pub struct InlineScript {
 
 struct Pending {
     delimiter: String,
+    is_filled_in: bool,
     strip_tabs: bool,
     slot: usize,
 }
@@ -117,7 +119,7 @@ struct Lexer {
     chars: Vec<char>,
     at: usize,
     tokens: Vec<Token>,
-    bodies: Vec<String>,
+    bodies: Vec<Word>,
     word: Option<Word>,
     pending: Vec<Pending>,
     data_since_paren: Option<usize>,
@@ -485,18 +487,23 @@ impl Lexer {
         }
     }
 
-    fn take_delimiter(&mut self) -> String {
+    fn take_delimiter(&mut self) -> (String, bool) {
         while matches!(self.peek(0), Some(' ' | '\t')) {
             self.at += 1;
         }
         let mut delimiter = String::new();
+        let mut is_quoted = false;
         while let Some(c) = self.peek(0) {
             match c {
                 '\'' | '"' => {
                     self.at += 1;
+                    is_quoted = true;
                     delimiter.push_str(&self.take_until(c));
                 }
-                '\\' => self.at += 1,
+                '\\' => {
+                    self.at += 1;
+                    is_quoted = true;
+                }
                 c if c.is_whitespace() || matches!(c, ';' | '&' | '|' | '<' | '>' | ')') => break,
                 c => {
                     self.at += 1;
@@ -504,7 +511,29 @@ impl Lexer {
                 }
             }
         }
-        delimiter
+        (delimiter, is_quoted)
+    }
+
+    fn body_filled_in_by_the_shell(&mut self, body: &str) -> Word {
+        let mut inside = Lexer::new(body.chars().collect(), 0);
+        while let Some(c) = inside.peek(0) {
+            match c {
+                '\\' => {
+                    let escaped = inside.chars.iter().skip(inside.at).take(2);
+                    let escaped: String = escaped.collect();
+                    inside.at += 2;
+                    inside.word().text.push_str(&escaped);
+                }
+                '`' => inside.take_backticks(),
+                '$' => inside.take_dollar(true),
+                c => {
+                    inside.at += 1;
+                    inside.word().text.push(c);
+                }
+            }
+        }
+        self.is_cut_off |= inside.is_cut_off;
+        inside.word.unwrap_or_default()
     }
 
     fn read_bodies(&mut self) {
@@ -533,8 +562,17 @@ impl Lexer {
                 }
                 body.push(line);
             }
+            let text = body.join("\n");
+            let body = if pending.is_filled_in && !self.only_finds_its_end {
+                self.body_filled_in_by_the_shell(&text)
+            } else {
+                Word {
+                    text,
+                    ..Word::default()
+                }
+            };
             if let Some(slot) = self.bodies.get_mut(pending.slot) {
-                *slot = body.join("\n");
+                *slot = body;
             }
         }
     }
@@ -558,11 +596,12 @@ impl Lexer {
             if strip_tabs {
                 self.at += 1;
             }
-            let delimiter = self.take_delimiter();
+            let (delimiter, is_quoted) = self.take_delimiter();
             let slot = self.bodies.len();
-            self.bodies.push(String::new());
+            self.bodies.push(Word::default());
             self.pending.push(Pending {
                 delimiter,
+                is_filled_in: !is_quoted,
                 strip_tabs,
                 slot,
             });
@@ -1000,6 +1039,7 @@ impl Simple {
         self.words
             .iter()
             .chain(&self.here_string)
+            .chain(&self.heredoc)
             .flat_map(|word| &word.substitutions)
     }
 
@@ -1071,10 +1111,8 @@ impl Simple {
             return args.get(flag + 1).map(|code| script((*code).to_owned()));
         }
         interpreter_of_its_input(program, args)?;
-        self.heredoc
-            .clone()
-            .or_else(|| self.here_string.as_ref().map(|word| word.text.clone()))
-            .map(script)
+        let given = self.heredoc.as_ref().or(self.here_string.as_ref());
+        given.map(|word| script(word.text.clone()))
     }
 }
 
@@ -1958,5 +1996,17 @@ mod tests {
         assert_eq!(inside("echo '$(ls out)'"), Vec::<String>::new());
         assert_eq!(inside("echo \"\\$(ls out)\""), Vec::<String>::new());
         assert_eq!(inside("echo $((1 + 2)) $("), Vec::<String>::new());
+        assert_eq!(
+            inside("cat <<EOF\nit's \"$(ls out)\" `pwd`\nEOF"),
+            ["ls out", "pwd"]
+        );
+        for only_text in [
+            "cat <<'EOF'\n$(ls out)\nEOF",
+            "cat <<\"EOF\"\n`ls out`\nEOF",
+            "cat <<\\EOF\n$(ls out)\nEOF",
+            "cat <<EOF\n\\$(ls out) \\`ls out\\`\nEOF",
+        ] {
+            assert_eq!(inside(only_text), Vec::<String>::new(), "{only_text}");
+        }
     }
 }

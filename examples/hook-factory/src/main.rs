@@ -85,6 +85,11 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_REFUSES_UNCHECKED").is_some() {
+        factory.refuses_commits_left_unchecked()
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_HIDDEN_BY_A_PIPE").is_some() {
         factory
             .owner_check(OwnerCheck::from(RunCheck {
@@ -115,6 +120,7 @@ fn main() -> ExitCode {
     };
     let factory = match std::env::var("HOOK_GUIDES").as_deref() {
         Ok("one-for-units") => guides::register_for::<OneForUnits>(factory),
+        Ok("stops-edits") => guides::register_for::<WithInstructions<StopsEdits>>(factory),
         Ok("limits-of-its-own") => guides::register_for::<WithInstructions<OfItsOwn>>(factory),
         Ok("with-instructions") => guides::register_for::<WithInstructions<EveryGuide>>(factory),
         Ok(_) => guides::register(factory),
@@ -301,6 +307,16 @@ struct OneForUnits;
 impl ForUnits for OneForUnits {
     fn given_in(_: &Step, _: &Hand<'_, ()>) -> wf::anyhow::Result<Given> {
         Ok(Given::Only([String::from("top")].into()))
+    }
+}
+
+struct StopsEdits;
+
+impl ForUnits for StopsEdits {
+    const MAY_STOP_EDITS: &'static [&'static str] = &["migrations"];
+
+    fn given_in(_: &Step, _: &Hand<'_, ()>) -> wf::anyhow::Result<Given> {
+        Ok(Given::Every)
     }
 }
 

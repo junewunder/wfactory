@@ -23,6 +23,7 @@ mod hand;
 pub mod hook;
 mod hosts;
 mod install;
+mod instructions_conflicts;
 mod instructions_needed;
 mod instructions_view;
 mod issue_needs;

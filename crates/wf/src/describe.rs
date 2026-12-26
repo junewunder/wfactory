@@ -245,6 +245,7 @@ pub struct Setup {
     pub explains_failures: bool,
     pub tells_of_named_issues: bool,
     pub fetches_the_branch_every: Option<Time>,
+    pub refuses_commits_left_unchecked: bool,
     pub news_moved: Vec<NewsMoved>,
     pub sends_messages: bool,
     pub holds_messages: bool,
@@ -804,6 +805,12 @@ impl Setup {
             rows.push(fact(
                 "default branch",
                 format!("fetched in the background every {every} while people's sessions are active, and a session is told when it moved"),
+            ));
+        }
+        if self.refuses_commits_left_unchecked {
+            rows.push(fact(
+                "commits",
+                "refused by git's pre-commit hook, once guards install-git-hooks wrote it, while a check the staged files call for has not passed on exactly them",
             ));
         }
         rows.extend(self.news_moved.iter().map(|moved| {

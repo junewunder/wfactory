@@ -1,4 +1,5 @@
 mod came;
+mod followed;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -10,9 +11,10 @@ use wf::Hand;
 use wf::report::{self, LoggedCall, SessionKey, Sources, Step, shell};
 
 use self::came::Came;
+use self::followed::Effect;
 use crate::checkout::{files_in, has_a_file_of, in_checkout, tree_around};
 use crate::given::{DELIVERED, HELD_BACK};
-use crate::guide::INSTRUCTIONS;
+use crate::guide::{Guide, INSTRUCTIONS};
 
 pub fn show(
     since: Option<SignedDuration>,
@@ -31,8 +33,13 @@ pub fn show(
     };
     let given = events("arm.given")?;
     let mut offers = offered_by_guide(&given);
-    let deliveries = events(DELIVERED)?;
-    let held_back = events(HELD_BACK)?;
+    let of_the_repos_guides = |name: &str| -> anyhow::Result<Vec<logdb::EventRow>> {
+        let mut rows = events(name)?;
+        rows.retain(is_of_the_repos_guide);
+        Ok(rows)
+    };
+    let deliveries = of_the_repos_guides(DELIVERED)?;
+    let held_back = of_the_repos_guides(HELD_BACK)?;
     let mut came = came::by_guide(&deliveries, &held_back, &reader, hand)?;
     let sources = if offers.is_empty() {
         Sources::default()
@@ -46,15 +53,18 @@ pub fn show(
         .map(|name| (name.to_owned(), None))
         .collect();
     let mut files_here = None;
+    let mut guides_here: Vec<Guide> = Vec::new();
     if let Ok(root) = hand.root() {
         files_here = Some(files_in(&tree_around(root)?)?);
-        let guides = in_checkout(root)?.guides;
-        cues.extend(guides.into_iter().map(|it| (it.name, Some(it.cue))));
+        guides_here = in_checkout(root)?.guides;
+        let named = guides_here.iter();
+        cues.extend(named.map(|it| (it.name.clone(), Some(it.cue.clone()))));
         if gives_instructions {
             let beside = instructions::beside_code(root)?.into_iter();
             cues.extend(beside.map(|it| (it.path, Some(INSTRUCTIONS.to_owned()))));
         }
     }
+    let mut effects = followed::by_guide(&guides_here, &deliveries, &reader, hand)?;
     let guides: Vec<_> = cues
         .into_iter()
         .map(|(name, cue)| {
@@ -65,18 +75,24 @@ pub fn show(
             Usage {
                 gone: is_gone,
                 came: came.remove(&name).unwrap_or_default(),
+                effect: effects.remove(&name),
                 ..usage(name, cue, attempts, &deliveries, &sources)
             }
         })
         .collect();
-    let human = guides
+    let measured = guides
         .iter()
-        .map(Usage::human)
-        .collect::<Vec<_>>()
-        .join("\n");
-    hand.show(&human, &json!({ "guides": guides }))
+        .filter_map(|guide| Some((guide.name.as_str(), guide.effect.as_ref()?)));
+    let left_undone = followed::left_undone_by_many(measured);
+    let mut human: Vec<String> = guides.iter().map(Usage::human).collect();
+    human.extend(followed::left_undone_in_words(&left_undone));
+    hand.show(
+        &human.join("\n"),
+        &json!({ "guides": guides, "a_check_or_a_guard_should_hold": left_undone }),
+    )
 }
 
+const NOT_MEASURED: &str = "not measured";
 const NOT_HERE: &str = "No guide of this checkout.";
 const GONE: &str = "Gone: its file is no longer in this checkout.";
 
@@ -91,6 +107,7 @@ struct Usage {
     gone: Option<bool>,
     #[serde(flatten)]
     came: Came,
+    effect: Option<Effect>,
 }
 
 #[derive(Serialize)]
@@ -120,6 +137,10 @@ fn offered_by_guide(given: &[logdb::EventRow]) -> BTreeMap<&str, BTreeMap<Sessio
         }
     }
     offers
+}
+
+fn is_of_the_repos_guide(row: &logdb::EventRow) -> bool {
+    row.fields["personal"].is_null()
 }
 
 fn guide_of(row: &logdb::EventRow) -> Option<&str> {
@@ -154,6 +175,7 @@ fn usage(
         cue,
         gone: None,
         came: Came::default(),
+        effect: None,
     }
 }
 
@@ -198,6 +220,10 @@ impl Usage {
             lines.push(format!("  unit {unit}, attempt {attempt}  {read}"));
         }
         lines.extend(self.came.human());
+        match &self.effect {
+            Some(effect) => lines.extend(effect.human()),
+            None => lines.push(format!("  {NOT_MEASURED}")),
+        }
         lines.join("\n")
     }
 }

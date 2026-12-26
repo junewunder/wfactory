@@ -4,6 +4,7 @@ use std::process::Command;
 use wf::report::shell::everything_ran_from;
 
 use super::*;
+use crate::git::write_settings;
 
 const MERGE: &str = "`git fetch origin topic` and then `git merge origin/topic`";
 
@@ -19,14 +20,15 @@ impl Clones {
         clones.git_in(".", &["init", "-q", "--bare", "-b", "main", "remote"]);
         for (name, author) in [("mine", "Mine"), ("theirs", "Theirs")] {
             clones.git_in(".", &["clone", "-q", "remote", name]);
-            for (key, value) in [
-                ("user.name", author),
-                ("user.email", "test@localhost"),
-                ("commit.gpgSign", "false"),
-                ("push.default", "simple"),
-            ] {
-                clones.git_in(name, &["config", key, value]);
-            }
+            write_settings(
+                &clones.folder.path().join(name),
+                &[
+                    ("user.name", author),
+                    ("user.email", "test@localhost"),
+                    ("commit.gpgSign", "false"),
+                    ("push.default", "simple"),
+                ],
+            );
             if name == "mine" {
                 clones.git_in(name, &["checkout", "-q", "-B", "main"]);
                 clones.commit("mine", "Start");

@@ -15,6 +15,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use wf::guard::Asked;
 use wf::report::shell::RanIn;
 use wf::report::shell::git::with_home;
 
@@ -22,12 +23,18 @@ pub use self::at_git::each_text_git_sends;
 use self::before::CHANGES_WHAT_IS_SENT;
 use self::tree::Tree;
 use crate::git_words::subcommand;
+use crate::in_time::in_time;
+
+pub use self::flags::Flags;
+pub use self::github::{Repository, repository_of};
+pub use self::ignored::text_it_writes;
 
 const LETTERS_OF_A_COMMIT_SHOWN: usize = 10;
 const LARGEST_FILE_READ: u64 = 20_000_000;
 const BYTES_THAT_TELL_A_BINARY: usize = 8000;
 const LINES_AT_ONCE: usize = 1000;
-const SHOWS_A_FILE: [&str; 7] = ["cat", "less", "bat", "nl", "head", "tail", "sed"];
+pub const LINKS: &str = "ln";
+pub const SHOWS_A_FILE: [&str; 7] = ["cat", "less", "bat", "nl", "head", "tail", "sed"];
 const SUBSTITUTES: [&str; 2] = ["$(", "`"];
 const READS_A_FILE: &str = "$(<";
 const STANDARD_INPUT: &str = "-";
@@ -38,11 +45,15 @@ pub enum Place {
         path: PathBuf,
         commit: Option<String>,
     },
+    GivenFile(PathBuf),
+    BranchName,
+    TagName,
     MessageOfACommit(Option<String>),
     Flag(String),
     Input,
     TheCall,
     ItsScripts,
+    WrittenByTheCall(Option<PathBuf>),
 }
 
 impl fmt::Display for Place {
@@ -54,7 +65,11 @@ impl fmt::Display for Place {
                 .to_owned()
         };
         match self {
-            Place::File { path, commit: None } => write!(f, "{}", path.display()),
+            Place::File { path, commit: None } | Place::GivenFile(path) => {
+                write!(f, "{}", path.display())
+            }
+            Place::BranchName => f.write_str("the branch name"),
+            Place::TagName => f.write_str("the tag name"),
             Place::File {
                 path,
                 commit: Some(commit),
@@ -67,6 +82,7 @@ impl fmt::Display for Place {
             Place::Input => f.write_str("the text on standard input"),
             Place::TheCall => f.write_str("this call itself"),
             Place::ItsScripts => f.write_str("the scripts of this call"),
+            Place::WrittenByTheCall(_) => f.write_str("what this call writes"),
         }
     }
 }
@@ -76,6 +92,18 @@ pub struct Text {
     pub place: Place,
     pub first_line: usize,
     pub text: String,
+    pub is_only_its_path: bool,
+}
+
+impl Text {
+    pub fn only_the_path(path: PathBuf, commit: Option<String>) -> Text {
+        Text {
+            place: Place::File { path, commit },
+            first_line: 1,
+            text: String::new(),
+            is_only_its_path: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +123,36 @@ pub struct Call {
     pub stops_by: Option<Instant>,
 }
 
+impl Call {
+    pub fn writes(&self, file: &Path) -> bool {
+        self.written_and_linked()
+            .iter()
+            .any(|written| written == file)
+    }
+
+    pub fn written_and_linked(&self) -> Vec<PathBuf> {
+        let links = self.ran.iter().filter(|found| found.ran.program == LINKS);
+        let linked = links.filter_map(|found| {
+            let folder = found.folder.as_ref()?;
+            let mut operands = found.ran.args.iter().filter(|arg| !arg.starts_with('-'));
+            let target = Path::new(operands.next()?);
+            let name = target.file_name()?;
+            let link = operands.next_back().map_or(folder.join(name), |link| {
+                let link = folder.join(link);
+                if link.is_dir() { link.join(name) } else { link }
+            });
+            Some(wf::guard::where_it_is_or_would_be(&link))
+        });
+        self.written.iter().cloned().chain(linked).collect()
+    }
+
+    pub fn sends(&self) -> impl Iterator<Item = &RanIn> {
+        self.ran
+            .iter()
+            .filter(|found| may_send_out(&found.ran.program, &found.ran.args))
+    }
+}
+
 pub fn may_send_out(program: &str, args: &[String]) -> bool {
     match program {
         "git" => subcommand(args).is_some_and(|(name, _)| matches!(name, "commit" | "push")),
@@ -103,13 +161,40 @@ pub fn may_send_out(program: &str, args: &[String]) -> bool {
     }
 }
 
-pub fn each_text_sent_out(call: &Call, take: &mut dyn FnMut(Text)) -> anyhow::Result<Vec<String>> {
-    let mut sending = Sending {
-        call,
-        take,
-        not_read: Vec::new(),
-        has_told_the_call: false,
+pub fn within_the_time<T: Send + 'static>(
+    asked: &Asked<'_>,
+    look: impl FnOnce(&mut Call) -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    let command = asked.command().unwrap_or_default().to_owned();
+    let with_scripts = asked.command_and_scripts().unwrap_or_default();
+    let its_scripts = with_scripts.strip_prefix(&command).unwrap_or_default();
+    let mut call = Call {
+        moment: Moment::BeforeItRuns,
+        its_scripts: its_scripts.trim_start_matches('\n').to_owned(),
+        command,
+        ran: asked.ran_in_folders(),
+        written: asked
+            .written_files()
+            .into_iter()
+            .map(Path::to_path_buf)
+            .collect(),
+        index: None,
+        stops_by: None,
     };
+    match asked.time_left() {
+        Some(left) => in_time(left, move |stops_by| {
+            call.stops_by = Some(stops_by);
+            look(&mut call)
+        }),
+        None => look(&mut call),
+    }
+}
+
+pub fn each_text_sent_out<'c>(
+    call: &'c Call,
+    take: &mut dyn FnMut(&'c RanIn, Text),
+) -> anyhow::Result<Vec<String>> {
+    let mut not_read = Vec::new();
     let mut trees: BTreeMap<PathBuf, Tree> = BTreeMap::new();
     for (nth, found) in call.ran.iter().enumerate() {
         let sends = |found: &RanIn| may_send_out(&found.ran.program, &found.ran.args);
@@ -125,11 +210,17 @@ pub fn each_text_sent_out(call: &Call, take: &mut dyn FnMut(Text)) -> anyhow::Re
         let is_read_now = if found.ran.program == "gh" {
             call.moment != Moment::AfterItCommitted
         } else {
-            subcommand_now.is_some_and(|name| sending.reads_now(name))
+            subcommand_now.is_some_and(|name| call.moment.reads(name))
         };
         if !is_read_now {
             continue;
         }
+        let mut sending = Sending {
+            call,
+            take: &mut |text| take(found, text),
+            not_read: &mut not_read,
+            has_told_the_call: false,
+        };
         let Some(folder) = &found.folder else {
             sending.leaves_out("the folder it runs in is known only to the shell");
             continue;
@@ -140,13 +231,13 @@ pub fn each_text_sent_out(call: &Call, take: &mut dyn FnMut(Text)) -> anyhow::Re
             sending.git(found, folder, &mut trees)?;
         }
     }
-    Ok(sending.not_read)
+    Ok(not_read)
 }
 
 struct Sending<'a> {
     call: &'a Call,
     take: &'a mut dyn FnMut(Text),
-    not_read: Vec<String>,
+    not_read: &'a mut Vec<String>,
     has_told_the_call: bool,
 }
 
@@ -175,12 +266,19 @@ impl Sending<'_> {
                 place: place.clone(),
                 first_line,
                 text: some.concat(),
+                is_only_its_path: false,
             });
             first_line += some.len();
         }
     }
 
-    fn tells_the_call(&mut self) {
+    fn tells_the_call(&mut self, sent: Option<&Path>) {
+        (self.take)(Text {
+            place: Place::WrittenByTheCall(sent.map(Path::to_path_buf)),
+            first_line: 1,
+            text: String::new(),
+            is_only_its_path: false,
+        });
         if !std::mem::replace(&mut self.has_told_the_call, true) {
             let command = self.call.command.clone();
             self.tells(&Place::TheCall, &command);
@@ -189,11 +287,7 @@ impl Sending<'_> {
         }
     }
 
-    fn tells_a_file(&mut self, file: &Path, called: PathBuf) {
-        let place = Place::File {
-            path: called,
-            commit: None,
-        };
+    fn tells_a_file(&mut self, file: &Path, place: Place) {
         if !file.is_file() {
             return;
         }
@@ -204,12 +298,17 @@ impl Sending<'_> {
         if !is_whole {
             self.leaves_out(&format!("{place} is too large or cannot be read"));
         }
+        if let (true, Place::File { path, commit }) = (is_whole && bytes.is_empty(), &place) {
+            (self.take)(Text::only_the_path(path.clone(), commit.clone()));
+            return;
+        }
         let start = &bytes[..bytes.len().min(BYTES_THAT_TELL_A_BINARY)];
         if start.contains(&0) {
             (self.take)(Text {
                 place,
                 first_line: 1,
                 text: String::new(),
+                is_only_its_path: false,
             });
         } else {
             self.tells(&place, &String::from_utf8_lossy(&bytes));
@@ -219,18 +318,12 @@ impl Sending<'_> {
     fn tells_a_file_named(&mut self, named: &str, folder: &Path) {
         let there = with_home(&[named.to_owned()], std::env::home_dir().as_deref());
         let file = folder.join(there.concat());
-        let is_written_first = file
-            .canonicalize()
-            .map_or_else(|_| self.is_written(&file), |file| self.is_written(&file));
-        if is_written_first {
-            self.tells_the_call();
+        let there = file.canonicalize().unwrap_or_else(|_| file.clone());
+        let there = wf::guard::where_it_is_or_would_be(&there);
+        if self.call.writes(&there) {
+            self.tells_the_call(Some(&there));
         }
-        self.tells_a_file(&file, PathBuf::from(named));
-    }
-
-    fn is_written(&self, file: &Path) -> bool {
-        let file = wf::guard::where_it_is_or_would_be(file);
-        self.call.written.contains(&file)
+        self.tells_a_file(&file, Place::GivenFile(PathBuf::from(named)));
     }
 
     fn tells_a_file_or_the_input(&mut self, named: &str, found: &RanIn, folder: &Path) {
@@ -246,7 +339,7 @@ impl Sending<'_> {
             self.tells_a_file_named(file, folder);
         }
         if found.ran.read_from.is_empty() {
-            self.tells_the_call();
+            self.tells_the_call(None);
             self.tells_files_shown(|_| true);
         }
     }

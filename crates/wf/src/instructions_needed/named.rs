@@ -194,7 +194,7 @@ impl Repository<'_> {
             .collect()
     }
 
-    fn path(&self, span: &str, beside: &str) -> Option<NamedPath> {
+    pub fn path(&self, span: &str, beside: &str) -> Option<NamedPath> {
         let span = without_a_line_number(span.split('#').next()?);
         let is_no_path = span.is_empty()
             || span.contains(char::is_whitespace)

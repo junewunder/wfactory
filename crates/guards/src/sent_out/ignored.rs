@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 use wf::guard::where_it_is_or_would_be;
-use wf::report::shell::RanIn;
+use wf::report::shell::{RanIn, with_escapes_undone};
 
 use crate::git::Git;
 
@@ -77,7 +77,7 @@ impl IgnoredByThen {
     }
 }
 
-fn text_it_writes(found: &RanIn) -> Option<String> {
+pub fn text_it_writes(found: &RanIn) -> Option<String> {
     let args = &found.ran.args;
     match found.ran.program.as_str() {
         "echo" => {
@@ -93,7 +93,7 @@ fn text_it_writes(found: &RanIn) -> Option<String> {
                 .collect();
             let mut text = words.join(" ");
             if flags.contains('e') {
-                text = with_its_line_ends(&text);
+                text = with_escapes_undone(&text);
             }
             if !flags.contains('n') {
                 text.push('\n');
@@ -102,7 +102,7 @@ fn text_it_writes(found: &RanIn) -> Option<String> {
         }
         "printf" => {
             let (format, values) = args.split_first()?;
-            let format = with_its_line_ends(format);
+            let format = with_escapes_undone(format);
             if values.is_empty() {
                 return Some(format);
             }
@@ -122,8 +122,4 @@ fn text_it_writes(found: &RanIn) -> Option<String> {
 
 fn is_of_echo(letter: char) -> bool {
     FLAGS_OF_ECHO.contains(&letter)
-}
-
-fn with_its_line_ends(text: &str) -> String {
-    text.replace("\\n", "\n")
 }

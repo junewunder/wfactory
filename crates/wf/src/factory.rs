@@ -93,6 +93,7 @@ pub struct Factory {
     owner_jobs: Vec<lane::Run>,
     owner_checks: Vec<lane::OwnerCheck>,
     proves_new_tests: bool,
+    refuses_commits_left_unchecked: bool,
     fresh_reviewer: Option<crate::FreshReviewer>,
     job_targets: Vec<JobTarget>,
     env: Vec<(String, String)>,
@@ -176,6 +177,7 @@ impl Factory {
             owner_jobs: Vec::new(),
             owner_checks: Vec::new(),
             proves_new_tests: false,
+            refuses_commits_left_unchecked: false,
             fresh_reviewer: None,
             job_targets: Vec::new(),
             env: Vec::new(),
@@ -705,6 +707,11 @@ impl Factory {
 
     pub fn owner_check(mut self, check: impl Into<lane::OwnerCheck>) -> Factory {
         self.owner_checks.push(check.into());
+        self
+    }
+
+    pub fn refuses_commits_left_unchecked(mut self) -> Factory {
+        self.refuses_commits_left_unchecked = true;
         self
     }
 

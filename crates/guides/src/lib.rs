@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod ask;
+mod asked;
 mod checkout;
 mod command;
 mod correction;
@@ -13,6 +14,7 @@ mod names;
 mod nested;
 mod notes;
 mod passages;
+mod personal;
 mod private;
 mod quotes;
 mod ranking;

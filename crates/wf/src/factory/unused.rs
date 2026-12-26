@@ -131,6 +131,7 @@ impl Factory {
             }),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
             "reads_replies_with" => self.reads_replies_with.is_some(),
+            "refuses_commits_left_unchecked" => self.refuses_commits_left_unchecked,
             "refuses_up_when" => !self.refuses_up_when.is_empty(),
             "softens_guard" => self.guards.softens_any(),
             "tells_a_session_of_a_failure_a_pipe_hid" => self
@@ -334,6 +335,10 @@ mod tests {
         ("offers_reviews", |f| {
             f.offers_reviews(crate::FreshReviewer::new("Look for lamps."))
         }),
+        (
+            "refuses_commits_left_unchecked",
+            Factory::refuses_commits_left_unchecked,
+        ),
         ("sends_messages_with", |f| f.sends_messages_with(|_| Ok(()))),
         ("stack_lander_checks_reused_conflicts_with", |f| {
             f.stack_lander_checks_reused_conflicts_with(check())

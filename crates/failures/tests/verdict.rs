@@ -47,6 +47,27 @@ fn an_output_cut_to_its_last_lines_still_tells_how_many_failed() {
 }
 
 #[test]
+fn the_failures_of_other_tools_than_cargo_are_counted_too() {
+    for (output, failures) in [
+        (
+            "=========================== short test summary info ============================\nFAILED tests/test_a.py::test_one - assert 1 == 2\nFAILED tests/test_b.py::test_two - assert 3 == 4\n========================= 2 failed, 3 passed in 0.02s ==========================\n",
+            2,
+        ),
+        ("src/a.ts(3,1): error TS1005: ';' expected.\n", 1),
+        (
+            "@w/a:tsc: cache miss, executing 0f\n@w/a:tsc: src/a.ts(3,1): error TS1005: ';' expected.\n",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            verdict(output.as_bytes()).unwrap(),
+            failed(failures),
+            "{output}"
+        );
+    }
+}
+
+#[test]
 fn a_pass_is_told_from_an_output_that_says_nothing() {
     for (output, expected) in [
         (PASSED, Some(Verdict::TestsPassed)),

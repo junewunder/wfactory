@@ -1,0 +1,2 @@
+What changed: `report instructions --conflicts` lists each command, environment variable and path that one instruction file or guide of a repository tells agents not to use and another names without saying so, with both sentences, their files and the apps that read each. Pairs that no single session sees are listed apart. It judges nothing, exits zero whatever it finds and changes no file.
+What to do: Nothing. Run it when a repository's AGENTS.md, CLAUDE.md, rules, skills and guides were written at different times, and settle the pairs that do disagree.

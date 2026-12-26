@@ -6,28 +6,36 @@ use anyhow::bail;
 use clap::{ArgGroup, ArgMatches, Command, FromArgMatches, Subcommand};
 use instructions::{App, beside_code};
 use jiff::SignedDuration;
-use serde_json::json;
+use serde_json::{Value, json};
 use wf::{Factory, Hand};
 
 use crate::checkout::{InCheckout, files_in, in_checkout, tree_around};
 use crate::given::ForUnits;
-use crate::guide::Guide;
-use crate::limits::{Limits, never_given_together};
+use crate::guide::{Guide, Read};
+use crate::limits::never_given_together;
 use crate::tried::{self, Tried};
-use crate::{NAME, names, notes, private, used};
+use crate::{NAME, names, notes, personal, private, used};
 
 const HISTORY_NOT_CHECKED: &str = "History was not checked, since this clone does not have all of it: a path that a commit moved or removed is listed as unsure. Get the rest with git fetch --unshallow, or in a workflow check out with fetch-depth: 0";
+
+const NOT_ASKED_FOR: &str = "its before stops edits alone, and the factory's code does not ask for that, so it is given after the edit: name it in MAY_STOP_EDITS of the factory's guides::ForUnits, add the commands it is about, or leave out before";
 
 #[derive(Subcommand)]
 enum GuideCommand {
     #[command(
         about = "List this checkout's guides, what calls for each and the questions nothing answered",
-        after_help = "A guide is guides/NAME.md in any folder of the repository. Its paths are globs relative to the folder that holds guides. It begins with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"], commands = [\"git worktree add\"], reads = [\"vendor/**\"], finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] } or failed = { check = \"tests\", output = \"some text it printed\" }, one or more of them, then another line +++ and a body of at most 200 words. A line reason = \"...\" beside the cue may say why no check can hold what the guide asks. A line quotes = [{ file = \"src/a.rs\", words = \"words that stand there\" }] names what the guide leans on: guides check fails once the words leave the file, which is named relative to the folder that holds guides. Line breaks and runs of spaces do not count.\n\nInstead of a body, a line from = \"docs/a.md#a-heading\" beside the cue names a document, or with # and a heading's anchor as GitHub makes it, one section of it, relative to the folder that holds guides. A session gets that text as it stands in the checkout. Of a text over 200 words it gets the path, the first paragraph and the headings, and is told to read it before it goes on. One guide may give each of several areas its document: below the cue write [[areas]], paths = [\"src/**\"] and from = \"docs/a.md\" for each. Each area is listed, and given once, on its own.\n\nA session gets the body once in each context, after it first edits a file there under the paths. One a person opened also gets it after a shell command that changed such a file, and with a message the person typed that says one of the words. Words count whole and in their order, in any case, but not as part of a longer name such as target/release, nor in a code block, a quote or a pasted log. With commands, a session gets it after a shell command that ran one of those programs with those first arguments in the folder that holds guides or below it, also behind a cd, a wrapper such as sudo, or git -C, and not when the words are only text, as in echo or grep. A program written with a slash, such as ./release.sh, is that file relative to the folder that holds guides, run from anywhere, also with sh. With reads, whose globs are written as in paths, a session gets it after it reads such a file with its app's read tool or in the shell, such as with cat or a grep that names the file, or enters a folder with cd whose files they match. A search of a folder is no read. A guide with several of these comes once, at the first that matches. With finished, a session gets it when it is about to finish and changed a file under changed and none under untouched: one a person opened at its stop, which it holds once, and a lane's before its work is handed in, where the first submit with done is refused once. A lane's session that submits through the shell, or runs in Codex without hooks, is not reminded. With failed, a session gets it at the end of the answer in which run_check or job tells it that a check or a job failed: one with the name under check, one that printed the text under output on one line anywhere in its whole output, or, with both, one of that name that printed it. A pass and a run with no verdict bring nothing. No hook is needed for it. A subagent's call counts as its parent's here. For anything else a subagent has a context of its own, and a compaction starts a new one. A guide that is not whole is not listed: guides check says why.\n\nA session gets at most 400 words of guides at one moment and 1500 in one context, unless its factory sets LIMITS in its guides::ForUnits. When more apply, those that fit are given whole, the closest first: the one whose paths or reads leave the least of the file's path open, and among equals by file name. Each of the others is named once in a context, by its cue and its file, and is given whole at a later moment that calls for it and has room. At the finish it is named and does not hold the session again. What ask_guides answered counts towards the 1500 and is never held back.\n\nWhere the factory gives instructions kept beside the code, such as services/a/AGENTS.md or a rules file with paths, they are listed after the guides, each with the paths it is about and the apps it is written for. A session gets one, on the same terms as a guide with paths, only where its own app does not load it, the outermost first. The files at the top of the repository are never given, and a session in Copilot CLI or Gemini CLI gets none. A factory gives them by calling guides::register_for with guides::WithInstructions<U>, where U is what it would pass otherwise, such as guides::EveryGuide; they go to a unit's session whatever guides U chose for it.\n\nThe questions listed after the guides are those a session asked with the tool ask_guides, where the factory offers it, and no passage answered: they are the guides that are missing. One that a guide here would answer now is left out. ask_guides matches words, so a page under many headings answers better than a few long sections."
+        after_help = "A guide is guides/NAME.md in any folder of the repository. Its paths are globs relative to the folder that holds guides. It begins with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"], commands = [\"git worktree add\"], reads = [\"vendor/**\"], finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] } or failed = { check = \"tests\", output = \"some text it printed\" }, one or more of them, then another line +++ and a body of at most 200 words. A line reason = \"...\" beside the cue may say why no check can hold what the guide asks. A line before = true beside commands or paths has the guide stop a call, as told below. A line quotes = [{ file = \"src/a.rs\", words = \"words that stand there\" }] names what the guide leans on: guides check fails once the words leave the file, which is named relative to the folder that holds guides. Line breaks and runs of spaces do not count. A line followed = { command = \"cargo xtask machines\" }, followed = { path = \"machines/**\" } or followed = { check = \"tests\" }, or else avoided = { command = \"git stash\" }, says how one can tell that a session did what the guide asks, and guides used counts it. The command is written as in commands, the path as in paths, and the check by the name run_check takes.\n\nInstead of a body, a line from = \"docs/a.md#a-heading\" beside the cue names a document, or with # and a heading's anchor as GitHub makes it, one section of it, relative to the folder that holds guides. A session gets that text as it stands in the checkout. Of a text over 200 words it gets the path, the first paragraph and the headings, and is told to read it before it goes on. One guide may give each of several areas its document: below the cue write [[areas]], paths = [\"src/**\"] and from = \"docs/a.md\" for each. Each area is listed, and given once, on its own.\n\nA session gets the body once in each context, after it first edits a file there under the paths. One a person opened also gets it after a shell command that changed such a file, and with a message the person typed that says one of the words. Words count whole and in their order, in any case, but not as part of a longer name such as target/release, nor in a code block, a quote or a pasted log. With commands, a session gets it after a shell command that ran one of those programs with those first arguments in the folder that holds guides or below it, also behind a cd, a wrapper such as sudo, or git -C, and not when the words are only text, as in echo or grep. A program written with a slash, such as ./release.sh, is that file relative to the folder that holds guides, run from anywhere, also with sh. With reads, whose globs are written as in paths, a session gets it after it reads such a file with its app's read tool or in the shell, such as with cat or a grep that names the file, or enters a folder with cd whose files they match. A search of a folder is no read. A guide with several of these comes once, at the first that matches.\n\nWhat a hook adds before a call is shown beside its result, too late for a command that cannot be taken back. With before = true, the first call in a conversation that would run one of the guide's commands, or edit a file under its paths with an editing tool, is stopped: it does not run, and the session gets the body and is told that the same call will now go through. No later call is stopped by that guide in that conversation, whatever its arguments and also after a compaction, which brings the body after a matching call as for any other guide. A subagent's conversation is its own. A session that had the guide already is not stopped, and neither is one whose stop cannot be recorded, since it would then be stopped again and again: the call runs with the body beside it. The body of a stop is given whole whatever the limits below, and counts towards the 1500. A stop costs a call, so those guides are marked here, and one with paths and no commands stops only when the factory names it in MAY_STOP_EDITS of its guides::ForUnits. It judges nothing and never holds a call for good: that takes a guard. A shell command that changes a file under the paths is not stopped, since what it changes shows only once it ran.\n\nWith finished, a session gets it when it is about to finish and changed a file under changed and none under untouched: one a person opened at its stop, which it holds once, and a lane's before its work is handed in, where the first submit with done is refused once. A lane's session that submits through the shell, or runs in Codex without hooks, is not reminded. With failed, a session gets it at the end of the answer in which run_check or job tells it that a check or a job failed: one with the name under check, one that printed the text under output on one line anywhere in its whole output, or, with both, one of that name that printed it. A pass and a run with no verdict bring nothing. No hook is needed for it. A subagent's call counts as its parent's here. For anything else a subagent has a context of its own, and a compaction starts a new one. A guide that is not whole is not listed: guides check says why.\n\nA session gets at most 400 words of guides at one moment and 1500 in one context, unless its factory sets LIMITS in its guides::ForUnits. When more apply, those that fit are given whole, the closest first: the one whose paths or reads leave the least of the file's path open, and among equals by file name. Each of the others is named once in a context, by its cue and its file, and is given whole at a later moment that calls for it and has room. At the finish it is named and does not hold the session again. What ask_guides answered counts towards the 1500 and is never held back.\n\nWhere the factory gives instructions kept beside the code, such as services/a/AGENTS.md or a rules file with paths, they are listed after the guides, each with the paths it is about and the apps it is written for. A session gets one, on the same terms as a guide with paths, only where its own app does not load it, the outermost first. The files at the top of the repository are never given, and a session in Copilot CLI or Gemini CLI gets none. A factory gives them by calling guides::register_for with guides::WithInstructions<U>, where U is what it would pass otherwise, such as guides::EveryGuide; they go to a unit's session whatever guides U chose for it.\n\nThe questions listed after the guides are those a session asked with the tool ask_guides, where the factory offers it, and no passage answered: they are the guides that are missing. One that a guide here would answer now is left out. ask_guides matches words, so a page under many headings answers better than a few long sections.\n\nGuides of your own stay out of the repository: put them in wf/guides in $XDG_CONFIG_HOME, or in ~/.config where that is not set. A file wf/guides/NAME.md there is for every repository, and wf/guides/HOST/OWNER/REPO/NAME.md, such as wf/guides/github.com/ada/toy/NAME.md, for the one whose remote origin is at that address, in lowercase and without .git, wherever its checkouts are. guides list --personal names both folders. They are written as the others are, but their paths and from are relative to the top of the checkout. Only sessions a person opened on this machine get them, never one the harness started, in a lane or to settle a conflict. They come after the repository's guides, introduced as that person's preference, and count towards the same limits. The log keeps the guide's name and none of its text. They are listed apart, with what is wrong with them, and --json leaves them out without --personal. wf writes nothing there."
     )]
-    List,
+    List {
+        #[arg(
+            long,
+            help = "Show your own guides also with --json, and name the folders they are read from"
+        )]
+        personal: bool,
+    },
     #[command(
         about = "Say what is wrong with this checkout's guides, also what they name that is gone, and fail if anything is",
-        after_help = "Run it in the gate: a session is given the other guides and hears nothing of one that is wrong. It warns, and does not fail, when the guides that apply to one file by their paths are too long to be given together.\n\nOf what a guide names, its code spans and links are checked, and no code block. Where from names a document, the whole of it is checked, or the whole section, also where a session is given only its first paragraph. A path fails when git's history held it and it is gone now, and the message gives the new path where git saw it move. A link to a file that is not here fails too, as does a quote whose words left their file. A path is looked for from the guide's folder and from each folder above it. A path that is not here and was never committed, or that git ignores now, is listed as unsure and fails nothing: it may be an output, an example or a placeholder. A clone without its whole history says so, and lists what it cannot tell as unsure. In a workflow, check out with fetch-depth: 0.\n\nOf commands, just RECIPE, cargo xtask VERB and a script run through npm, pnpm or yarn are checked, by reading the justfiles, the package.json files and the sources of xtask, and none is run. Every justfile and package.json of the repository counts. A verb counts as there while a source of xtask has it as a text or as the name of a variant. A recipe, a script or a verb whose whole file was removed, in any folder, fails when some commit had it there. Without run, a word after pnpm or yarn may be a program a package brings, so it fails only when it once was a script. In an instruction file, which may be copied from elsewhere, a recipe or a script fails only when this repository once had it. Other commands are not checked.\n\nA guide is for everyone who has the repository, so one fails when a line holds a path in a person's home directory or an email address, except stand-ins such as /home/user and a@example.com. While no commit has the guide, it also fails when it holds this machine's own name or home directory, which no other machine could tell. A line that guides from-notes marked fails until the mark is gone."
+        after_help = "Run it in the gate: a session is given the other guides and hears nothing of one that is wrong. It warns, and does not fail, when the guides that apply to one file by their paths are too long to be given together.\n\nOf what a guide names, its code spans and links are checked, and no code block. Where from names a document, the whole of it is checked, or the whole section, also where a session is given only its first paragraph. A path fails when git's history held it and it is gone now, and the message gives the new path where git saw it move. A link to a file that is not here fails too, as does a quote whose words left their file. A path is looked for from the guide's folder and from each folder above it. A path that is not here and was never committed, or that git ignores now, is listed as unsure and fails nothing: it may be an output, an example or a placeholder. A clone without its whole history says so, and lists what it cannot tell as unsure. In a workflow, check out with fetch-depth: 0.\n\nOf commands, just RECIPE, cargo xtask VERB and a script run through npm, pnpm or yarn are checked, by reading the justfiles, the package.json files and the sources of xtask, and none is run. Every justfile and package.json of the repository counts. A verb counts as there while a source of xtask has it as a text or as the name of a variant. A recipe, a script or a verb whose whole file was removed, in any folder, fails when some commit had it there. Without run, a word after pnpm or yarn may be a program a package brings, so it fails only when it once was a script. In an instruction file, which may be copied from elsewhere, a recipe or a script fails only when this repository once had it. Other commands are not checked.\n\nA guide is for everyone who has the repository, so one fails when a line holds a path in a person's home directory or an email address, except stand-ins such as /home/user and a@example.com. While no commit has the guide, it also fails when it holds this machine's own name or home directory, which no other machine could tell. A line that guides from-notes marked fails until the mark is gone.\n\nA person's own guides are not looked at, so they never fail a gate: guides list says what is wrong with them."
     )]
     Check {
         #[arg(
@@ -50,7 +58,7 @@ enum GuideCommand {
     },
     #[command(
         about = "Show which sessions got each guide, which were only told of it and opened it, and which attempts were offered it",
-        after_help = "An attempt counts once per guide, across all its sessions. A Read or a shell command that reads or searches the gathered guide file counts as an open. This includes commands passed to sh, bash or zsh with -c or -lc. Each delivery, by a hook or with the answer about a failure, counts separately, even when the attempt had no offer, and also in a session with no unit. A guide the log names and this checkout does not have is shown without its cue, and as gone where no file of its name is left.\n\nBelow that come the sessions that got it whole, each once, also when it came again after a compaction: those of lanes, and those people opened, which are all that no lane ran. Each delivery says what brought it, by its key in the guide or question for an answer of ask_guides, and how long after the session's start and after how many of its own calls. A session that was only told to read the file, for want of room, is listed apart. It opened the file when the agent that was told read or searched it later, in the same ways as above. A read before that does not count.\n\nStart, calls and reads come from Claude Code's transcripts of this checkout and its worktrees. Without a transcript, or outside a checkout, the start of a lane's session comes from the log and the rest is unknown, null in --json. Whether a guide changed what a session did is not judged."
+        after_help = "An attempt counts once per guide, across all its sessions. A Read or a shell command that reads or searches the gathered guide file counts as an open. This includes commands passed to sh, bash or zsh with -c or -lc. Each delivery, by a hook or with the answer about a failure, counts separately, even when the attempt had no offer, and also in a session with no unit. A guide the log names and this checkout does not have is shown without its cue, and as gone where no file of its name is left. A person's own guides are left out.\n\nBelow that come the sessions that got it whole, each once, also when it came again after a compaction: those of lanes, and those people opened, which are all that no lane ran. Each delivery says what brought it, by its key in the guide or question for an answer of ask_guides, and how long after the session's start and after how many of its own calls, and whether it stopped the call. A session that was only told to read the file, for want of room, is listed apart. It opened the file when the agent that was told read or searched it later, in the same ways as above. A read before that does not count.\n\nStart, calls and reads come from Claude Code's transcripts of this checkout and its worktrees. Without a transcript, or outside a checkout, the start of a lane's session comes from the log and the rest is unknown, null in --json. Where the guide has followed or avoided, the sessions that got it are counted that did so afterwards: that ran the command, changed a file under the path or were told by run_check that the check passed, or that did not run the command again. What came before the guide does not count. Beside it stands the same count for the sessions from before the guide existed whose calls or requests its cue matches, counted from the first match: the guide began with the commit that added its file, also under an earlier name in the same folder, or with the first session that was told of it. --since does not limit these. Reviewers are not among them, nor does failed match any, since what a check printed is not kept with a session. A session that made at most one call after the guide or the match is left out. One without a whole transcript is not known, unless what could be read settles it. What a subagent did counts, a call that was refused does not, and a file that only a script changed is not seen. A session still open counts as it stands. With fewer than ten sessions on a side no comparison is given, and a comparison shows no cause, since other things changed too. Guides that five sessions or more got and did not follow are listed again at the end."
     )]
     Used {
         #[arg(
@@ -63,7 +71,7 @@ enum GuideCommand {
     },
     #[command(
         about = "Show which guides an edit, a command or a request would bring, or how many past sessions each would have come to",
-        after_help = "Nothing is run or changed, and no guide is recorded as given.\n\nWith --edit, --command or --request it prints what a session someone opens now in this folder with Claude Code would get, word for word and within the limits guides list tells of, and then, for each other guide that such a thing can call for, why it does not. A path need not exist yet. Of a command, the files count that its words name as changed: what a script changes shows only once it ran. What it runs and reads is taken from its words too. A file git ignores does not count, though an edit of it does. An edit also brings the instructions kept beside the code, where the factory gives them.\n\nWith --since it holds today's guides, or the one of NAME, against the sessions that went on in that time: those someone opened, from Claude Code's transcripts of this checkout and its worktrees, and those of lanes from the log. Reviewers are left out. A session counts once, at the first thing in it that called for the guide. A subagent's calls count for its session, and are numbered apart. A guide only words call for is held against the sessions someone opened, since a lane's prompt brings none. A lane's session counts as though the factory gave it every guide, and only the files its editing tools changed call for one with paths there. Of a command that names a file which this checkout ignores today, that file does not count either. Whether a path it names is a file or a folder is looked up in this checkout where the one of then is gone. A guide the limits would only have named counts as one that came. finished is judged once, by what the whole session changed. failed is not tried, since what a check printed is not kept with a session.\n\nA session with a transcript, or a line of it, that cannot be read is counted apart, unless what could be read called for the guide. So is a lane's session where the log kept only the start of an edit or, for a guide with finished, commands or reads, of a command, since that call may have brought the guide. A guide that would have come to more than half of the sessions, or to none, is marked. Of what was said and done in a session only the path or command that matched is printed, or which of the guide's own words did.",
+        after_help = "Nothing is run or changed, and no guide is recorded as given.\n\nWhere a guide with before = true would stop the call, that comes first, and then what the call would bring once it is sent again.\n\nWith --edit, --command or --request it prints what a session someone opens now in this folder with Claude Code would get, word for word and within the limits guides list tells of, and then, for each other guide that such a thing can call for, why it does not. A path need not exist yet. Of a command, the files count that its words name as changed: what a script changes shows only once it ran. What it runs and reads is taken from its words too. A file git ignores does not count, though an edit of it does. An edit also brings the instructions kept beside the code, where the factory gives them. Guides of your own are among both, except in a session the harness started.\n\nWith --since it holds today's guides of the repository, or the one of NAME, against the sessions that went on in that time: those someone opened, from Claude Code's transcripts of this checkout and its worktrees, and those of lanes from the log. Reviewers are left out. A session counts once, at the first thing in it that called for the guide. A subagent's calls count for its session, and are numbered apart. A guide only words call for is held against the sessions someone opened, since a lane's prompt brings none. A lane's session counts as though the factory gave it every guide, and only the files its editing tools changed call for one with paths there. Of a command that names a file which this checkout ignores today, that file does not count either. Whether a path it names is a file or a folder is looked up in this checkout where the one of then is gone. A guide the limits would only have named counts as one that came. finished is judged once, by what the whole session changed. failed is not tried, since what a check printed is not kept with a session.\n\nA session with a transcript, or a line of it, that cannot be read is counted apart, unless what could be read called for the guide. So is a lane's session where the log kept only the start of an edit or, for a guide with finished, commands or reads, of a command, since that call may have brought the guide. A guide that would have come to more than half of the sessions, or to none, is marked. Of what was said and done in a session only the path or command that matched is printed, or which of the guide's own words did.",
         group(ArgGroup::new("what").required(true).args(["edit", "command", "request", "since"]))
     )]
     Try {
@@ -114,8 +122,8 @@ pub fn register<U: ForUnits>(factory: Factory) -> Factory {
 
 fn run<U: ForUnits>(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     match GuideCommand::from_arg_matches(matches)? {
-        GuideCommand::List => list(U::GIVES_INSTRUCTIONS, hand),
-        GuideCommand::Check { instructions } => check(U::LIMITS, instructions, hand),
+        GuideCommand::List { personal } => list::<U>(personal, hand),
+        GuideCommand::Check { instructions } => check::<U>(instructions, hand),
         GuideCommand::FromNotes { draft: None } => notes::list(hand),
         GuideCommand::FromNotes { draft: Some(note) } => notes::draft(&note, hand),
         GuideCommand::Used { since } => used::show(since, U::GIVES_INSTRUCTIONS, hand),
@@ -139,15 +147,18 @@ fn run<U: ForUnits>(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result
     }
 }
 
-fn list(gives_instructions: bool, hand: &Hand<'_>) -> anyhow::Result<()> {
+fn list<U: ForUnits>(asked_for_personal: bool, hand: &Hand<'_>) -> anyhow::Result<()> {
     let root = hand.root()?;
     let InCheckout { guides, faults } = in_checkout(root)?;
-    let beside_code = if gives_instructions {
+    let beside_code = if U::GIVES_INSTRUCTIONS {
         beside_code(root)?
     } else {
         Vec::new()
     };
-    let mut human: Vec<String> = guides.iter().map(in_words).collect();
+    let mut human: Vec<String> = guides
+        .iter()
+        .map(|guide| in_words(guide, U::MAY_STOP_EDITS))
+        .collect();
     if !faults.is_empty() {
         human.push(String::from(tried::SOMETHING_IS_WRONG));
     }
@@ -174,23 +185,79 @@ fn list(gives_instructions: bool, hand: &Hand<'_>) -> anyhow::Result<()> {
             format!("  {} (asked {} {times})", missing.question, missing.asked)
         }));
     }
-    let shown: Vec<_> = guides
-        .iter()
-        .map(|guide| json!({ "file": guide.file(), "guide": guide }))
-        .collect();
-    hand.show(
-        &human.join("\n"),
-        &json!({ "guides": shown, "instructions": beside_code, "faults": faults, "not_found": missing }),
-    )
+    let mut json = json!({ "guides": with_their_files(&guides, U::MAY_STOP_EDITS), "instructions": beside_code, "faults": faults, "not_found": missing });
+    if personal::the_harness_started_it(None) {
+        if asked_for_personal {
+            bail!(
+                "a session the harness started does not get a person's own guides, nor their list: leave out --personal"
+            );
+        }
+    } else {
+        let tree = tree_around(root)?;
+        let Read { guides, faults } = personal::kept_for(&tree)?;
+        if asked_for_personal || !guides.is_empty() || !faults.is_empty() {
+            human.push(String::from(
+                "Your own, which only sessions you open on this machine get:",
+            ));
+            human.extend(
+                guides
+                    .iter()
+                    .map(|guide| in_words(guide, U::MAY_STOP_EDITS)),
+            );
+            human.extend(faults.iter().map(|fault| format!("Not given: {fault}")));
+        }
+        if asked_for_personal {
+            let every_repo = personal::for_every_repo();
+            let this_repo = personal::for_this_repo(&tree)?;
+            human.push(format!("Read for every repo: {}", every_repo.display()));
+            human.push(match &this_repo {
+                Some(folder) => format!("Read for this repo: {}", folder.display()),
+                None => String::from(
+                    "Read for this repo: no folder, since no remote named origin says which repo it is",
+                ),
+            });
+            json["personal"] = json!({
+                "guides": with_their_files(&guides, U::MAY_STOP_EDITS),
+                "faults": faults,
+                "every_repo": every_repo,
+                "this_repo": this_repo,
+            });
+        }
+    }
+    hand.show(&human.join("\n"), &json)
 }
 
-fn in_words(guide: &Guide) -> String {
+fn with_their_files(guides: &[Guide], may_stop_edits: &[&str]) -> Vec<Value> {
+    guides
+        .iter()
+        .map(|guide| {
+            json!({
+                "file": guide.file(),
+                "guide": guide,
+                "stops_a_call": guide.stops_a_call(may_stop_edits),
+            })
+        })
+        .collect()
+}
+
+fn stops_edits_unasked(guide: &Guide, may_stop_edits: &[&str]) -> bool {
+    guide.is_before_edits_alone() && !guide.stops_a_call(may_stop_edits)
+}
+
+fn in_words(guide: &Guide, may_stop_edits: &[&str]) -> String {
     let mut lines = vec![format!(
         "{} ({})\n  {}",
         guide.cue,
         guide.name,
         guide.file().display()
     )];
+    if guide.stops_a_call(may_stop_edits) {
+        lines.push(String::from(
+            "  STOPS A CALL: the first matching one in a conversation, once",
+        ));
+    } else if stops_edits_unasked(guide, may_stop_edits) {
+        lines.push(format!("  {NOT_ASKED_FOR}"));
+    }
     lines.extend(
         guide
             .every_cue()
@@ -218,6 +285,12 @@ fn in_words(guide: &Guide) -> String {
     );
     lines.extend(
         guide
+            .asked
+            .iter()
+            .map(|asked| format!("  {}", asked.in_words())),
+    );
+    lines.extend(
+        guide
             .reason
             .iter()
             .map(|reason| format!("  reason: {reason}")),
@@ -225,9 +298,16 @@ fn in_words(guide: &Guide) -> String {
     lines.join("\n")
 }
 
-fn check(limits: Limits, with_instructions: bool, hand: &Hand<'_>) -> anyhow::Result<()> {
+fn check<U: ForUnits>(with_instructions: bool, hand: &Hand<'_>) -> anyhow::Result<()> {
     let root = hand.root()?;
     let InCheckout { guides, mut faults } = in_checkout(root)?;
+    let mut unasked: Vec<String> = guides
+        .iter()
+        .filter(|guide| stops_edits_unasked(guide, U::MAY_STOP_EDITS))
+        .map(|guide| format!("{}: {NOT_ASKED_FOR}", guide.file().display()))
+        .collect();
+    unasked.dedup();
+    faults.extend(unasked);
     let tree = tree_around(root)?;
     let mut texts = names::of_guides(&tree, &guides)?;
     let instructions = if with_instructions {
@@ -260,7 +340,7 @@ fn check(limits: Limits, with_instructions: bool, hand: &Hand<'_>) -> anyhow::Re
     }
     let files: BTreeSet<_> = guides.iter().map(Guide::file).collect();
     let count = files.len();
-    let warnings = never_given_together(&guides, &files_here, limits);
+    let warnings = never_given_together(&guides, &files_here, U::LIMITS);
     let mut human = format!("Nothing is wrong with the guides here, {count} in all");
     let mut json = json!({
         "guides": count,

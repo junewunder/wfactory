@@ -5,6 +5,11 @@ const HEX: u32 = 16;
 const OCTAL: u32 = 8;
 const KEPT_OF_A_CONTROL_CHARACTER: u32 = 0x1f;
 
+pub fn with_escapes_undone(text: &str) -> String {
+    let letters: Vec<char> = text.chars().collect();
+    decoded(&letters)
+}
+
 pub(super) fn decoded(quoted: &[char]) -> String {
     let mut bytes = Vec::new();
     let mut rest = quoted.iter().peekable();

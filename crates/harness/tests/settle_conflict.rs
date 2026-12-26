@@ -14,6 +14,7 @@ const SIDES: [&str; 3] = ["first\n", "first\none\n", "first\ntwo\n"];
 const DIAGRAM: &str = "machines/lamp.mmd";
 const NEW_DIAGRAM: &str = "machines/door.mmd";
 const HOOK: &str = "crates/harness/hook.sh";
+const MARK: &str = "WF_STARTED_OUTSIDE_A_UNIT";
 
 fn git(world: &World, args: &[&str]) -> Output {
     std::process::Command::new("git")
@@ -76,12 +77,15 @@ case "$*" in
   *--resume*) role=mend; . '{mends}' ;;
   *) role=settle; . '{settles}' ;;
 esac
+printf '%s %s\n' "$role" "${{{mark}-no mark}}" >> '{marks}'
 printf '%s %s\n' "$role" "$(printf '%s' "$*" | tr '\n' ' ')" >> '{calls}'
 printf '{{"result":"%s","session_id":"the-session"}}\n' "$said""#,
                 reviews = at("reviews"),
                 mends = at("mends"),
                 settles = at("settles"),
                 calls = at("sessions"),
+                mark = MARK,
+                marks = at("marks"),
             ),
         );
         world.installs(
@@ -180,6 +184,20 @@ fn a_settled_conflict_is_left_staged_once_it_compiles_and_a_fresh_review_passes_
     let cargo = merging.lines("cargo-calls");
     assert!(cargo.iter().any(|call| call.starts_with("check ")));
     assert!(cargo.iter().any(|call| call == "xtask lint"), "{cargo:?}");
+}
+
+#[test]
+fn every_session_that_settles_is_marked_as_one_no_person_opened() {
+    let merging = Merging::begun();
+    merging.when_it("reviews", "said='list.txt lost one'");
+    merging.when_it("mends", "echo more >> list.txt; git add list.txt");
+    merging.is_not_settled();
+    let marks = merging.lines("marks");
+    assert_eq!(
+        marks[..3],
+        ["settle 1", "review 1", "mend 1"],
+        "Set {MARK} on each session of settle-conflict, or it gets the guides of whoever runs the lander"
+    );
 }
 
 #[test]

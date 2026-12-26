@@ -7,9 +7,9 @@ use wf::report::shell::git::GitWords;
 use super::ran::{
     self, Below, FILLED_IN_BY_THE_SHELL, InATree, Ran, any_file_in, in_a_tree_of_ours, placed, real,
 };
-use super::{By, Called, Distance, Heard, Judged, Kind, those_called_for};
-use crate::checkout;
+use super::{By, Called, Distance, Heard, Judged, Kind, that_may_apply, those_called_for};
 use crate::guide::Guide;
+use crate::personal::ForSession;
 
 pub const KIND: Kind = Kind {
     key: "commands",
@@ -28,7 +28,7 @@ pub fn words_of(written: &str) -> Vec<&str> {
     written.split_whitespace().collect()
 }
 
-fn fault(written: &str) -> Option<String> {
+pub fn fault(written: &str) -> Option<String> {
     let ran = everything_ran_from(written, Path::new("/"));
     let is_filled_in = written.contains(FILLED_IN_BY_THE_SHELL);
     let is_read_as_written = !is_filled_in
@@ -76,20 +76,35 @@ fn by_a_command(by: By) -> Judged {
 }
 
 fn called_for(event: &Event) -> Vec<Called> {
-    started_by(event).iter().flat_map(called_for_by).collect()
+    called_for_by_all(event, &started_by(event))
+}
+
+pub fn called_for_before_it_runs(event: &Event) -> Vec<Called> {
+    called_for_by_all(event, &started(&ran::by_the_call_to_come(event)))
+}
+
+fn called_for_by_all(event: &Event, started: &[Started]) -> Vec<Called> {
+    let own = ForSession::at(event.step);
+    started
+        .iter()
+        .flat_map(|started| called_for_by(started, &own))
+        .collect()
 }
 
 pub fn started_by(event: &Event) -> Vec<Started> {
-    ran::by_this_call(event)
-        .iter()
+    started(&ran::by_this_call(event))
+}
+
+fn started(ran: &[Ran]) -> Vec<Started> {
+    ran.iter()
         .map(|ran| Started::by(ran, &in_a_tree_of_ours))
         .collect()
 }
 
-fn called_for_by(started: &Started) -> Vec<Called> {
+fn called_for_by(started: &Started, own: &ForSession) -> Vec<Called> {
     let mut called = Vec::new();
     for place in &started.places {
-        let guides = checkout::above(&place.top, [place.place.as_path()]);
+        let guides = that_may_apply(own, &place.top, [place.place.as_path()]);
         called.extend(those_called_for(guides, |guide| {
             started
                 .calls_with(guide, place)
@@ -146,14 +161,20 @@ impl Started {
     }
 
     fn calls_with(&self, guide: &Guide, place: &Below) -> Option<By> {
-        if !place.place.starts_with(guide.folder()) {
-            return None;
-        }
-        let stands_in = place.top.join(guide.folder());
         let mut commands = guide.called_for_by(KIND.key).iter();
         commands
-            .find(|written| self.is_what_is_meant_by(written, &stands_in))
+            .find(|written| self.runs(written, guide.folder(), place))
             .map(|written| By::Command(written.clone()))
+    }
+
+    fn runs(&self, written: &str, guides_folder: &Path, place: &Below) -> bool {
+        place.place.starts_with(guides_folder)
+            && self.is_what_is_meant_by(written, &place.top.join(guides_folder))
+    }
+
+    pub fn runs_for(&self, guide: &Guide, written: &str) -> bool {
+        let mut places = self.places.iter();
+        places.any(|place| self.runs(written, guide.folder(), place))
     }
 
     fn is_what_is_meant_by(&self, written: &str, guides_stand_in: &Path) -> bool {

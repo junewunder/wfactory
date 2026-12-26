@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Seek, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::Context;
+use jiff::Timestamp;
 use wf::first_look::WorkTree;
 
 const MOVES_FOLLOWED: usize = 10;
@@ -168,6 +170,61 @@ impl<'a> History<'a> {
         }
         let most = places.into_iter().max_by_key(|(_, files)| *files);
         Ok(most.map(|(place, _)| place))
+    }
+
+    pub fn added(&self, files: &BTreeSet<&Path>) -> anyhow::Result<BTreeMap<PathBuf, Timestamp>> {
+        let mut added = BTreeMap::new();
+        if files.is_empty() || !self.has_a_commit {
+            return Ok(added);
+        }
+        let folders: BTreeSet<String> = files
+            .iter()
+            .filter_map(|file| Some(file.parent()?.to_string_lossy().into_owned()))
+            .collect();
+        let mut args = vec![
+            "log",
+            "--root",
+            "--no-show-signature",
+            "--raw",
+            "-z",
+            "-M",
+            "--diff-filter=AR",
+            "--format=%at",
+            "HEAD",
+            "--",
+        ];
+        args.extend(folders.iter().map(String::as_str));
+        let answer = self.answer(&args)?;
+        let mut known_as: BTreeMap<String, BTreeSet<&Path>> = files
+            .iter()
+            .map(|file| (file.to_string_lossy().into_owned(), BTreeSet::from([*file])))
+            .collect();
+        let mut at = None;
+        let mut parts = answer.split('\0').map(str::trim_start);
+        while let Some(part) = parts.next() {
+            let Some(change) = part.strip_prefix(':') else {
+                if let Ok(second) = part.parse() {
+                    at = Some(Timestamp::from_second(second)?);
+                }
+                continue;
+            };
+            let file = parts.next().unwrap_or_default();
+            let is_a_move = change
+                .rsplit(' ')
+                .next()
+                .is_some_and(|how| how.starts_with('R'));
+            if is_a_move {
+                let now = parts.next().unwrap_or_default();
+                let its = known_as.remove(now).unwrap_or_default();
+                known_as.entry(file.to_owned()).or_default().extend(its);
+            } else if let Some(at) = at {
+                for its in known_as.get(file).into_iter().flatten() {
+                    let first = added.entry(its.to_path_buf()).or_insert(at);
+                    *first = at.min(*first);
+                }
+            }
+        }
+        Ok(added)
     }
 
     pub fn ever_had(&self, pattern: &str, folder: &str) -> anyhow::Result<bool> {

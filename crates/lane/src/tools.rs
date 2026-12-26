@@ -615,7 +615,7 @@ impl SessionScope {
                 }
                 let placed = match self.builds_for(runner, check, budget)? {
                     Ready::Placed(placed) => placed,
-                    Ready::Answer(answer) => return Ok(self.answered(answer, unanswered)),
+                    Ready::Answer(answer) => return Ok(self.answered(*answer, unanswered)),
                 };
                 let run_in = match &check.keyed {
                     Some(keyed) => {

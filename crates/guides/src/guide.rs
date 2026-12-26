@@ -3,17 +3,41 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::asked::{self, Asked};
 use crate::cues::failed::{self, Failed};
 use crate::cues::finished::{self, Finished};
-use crate::cues::{KINDS, paths, words};
+use crate::cues::{KINDS, commands, paths, words};
 use crate::document::Named;
 use crate::quotes::{self, Quote};
 
 pub const BODY_MAX_WORDS: usize = 200;
 pub const INSTRUCTIONS: &str = "Instructions kept beside the code they are about.";
+pub const PERSONS_OWN: &str =
+    "A preference of the person who opened this session, from a guide of their own:\n\n";
 pub const FENCE: &str = "+++";
 const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"], commands = [\"git worktree add\"], reads = [\"vendor/**\"], finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] } or failed = { check = \"tests\", output = \"some text it printed\" }, one or more of them, then another line +++ and the body, or from = \"docs/a.md#a-heading\" among them and no body";
 const AREAS_FORM: &str = "write [[areas]], then paths = [\"src/**\"] and from = \"docs/a.md#a-heading\", once for each area";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Keeper {
+    Repo,
+    PersonForEveryRepo,
+    PersonForThisRepo,
+}
+
+impl Keeper {
+    pub fn is_a_person(self) -> bool {
+        self != Keeper::Repo
+    }
+
+    pub fn logged(self) -> Option<&'static str> {
+        match self {
+            Keeper::Repo => None,
+            Keeper::PersonForEveryRepo => Some("every_repo"),
+            Keeper::PersonForThisRepo => Some("this_repo"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Guide {
@@ -21,6 +45,8 @@ pub struct Guide {
     pub cue: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "is_given_after")]
+    pub before: bool,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -31,20 +57,30 @@ pub struct Guide {
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub quotes: Vec<Quote>,
+    #[serde(flatten)]
+    pub asked: Option<Asked>,
     pub body: String,
     #[serde(skip)]
     file: PathBuf,
+    #[serde(skip)]
+    keeper: Keeper,
+    #[serde(skip)]
+    area: usize,
 }
 
 #[derive(Deserialize)]
 struct Front {
     cue: String,
     reason: Option<String>,
+    #[serde(default)]
+    before: bool,
     finished: Option<toml::Value>,
     failed: Option<toml::Value>,
     from: Option<String>,
     areas: Option<Vec<Area>>,
     quotes: Option<toml::Value>,
+    followed: Option<toml::Value>,
+    avoided: Option<toml::Value>,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, toml::Value>,
 }
@@ -69,7 +105,7 @@ pub struct Read {
 
 impl Guide {
     pub fn read(file: &Path, text: &str) -> Result<Guide, Vec<String>> {
-        let Read { mut guides, faults } = Guide::every_in(file, text, |document| {
+        let Read { mut guides, faults } = Guide::every_in(file, text, Keeper::Repo, |document| {
             Err(format!(
                 "its text is in {}, and only a checkout has that: give the guide a body",
                 document.display()
@@ -84,20 +120,24 @@ impl Guide {
     pub(crate) fn every_in(
         file: &Path,
         text: &str,
+        keeper: Keeper,
         document: impl Fn(&Path) -> Result<String, String>,
     ) -> Read {
         let mut read = Read::default();
-        let (common, written) = match Guide::as_written(file, text) {
+        let (common, written) = match Guide::as_written(file, text, keeper) {
             Ok(parts) => parts,
             Err(faults) => {
                 read.faults = faults;
                 return read;
             }
         };
-        for Written {
-            called_for_by,
-            from,
-        } in written
+        for (
+            area,
+            Written {
+                called_for_by,
+                from,
+            },
+        ) in written.into_iter().enumerate()
         {
             let body = match &from {
                 None => Ok(common.body.clone()),
@@ -109,6 +149,7 @@ impl Guide {
                     called_for_by,
                     from,
                     body,
+                    area,
                     ..common.clone()
                 }),
                 Err(fault) => read.faults.push(fault),
@@ -117,7 +158,11 @@ impl Guide {
         read
     }
 
-    fn as_written(file: &Path, text: &str) -> Result<(Guide, Vec<Written>), Vec<String>> {
+    fn as_written(
+        file: &Path,
+        text: &str,
+        keeper: Keeper,
+    ) -> Result<(Guide, Vec<Written>), Vec<String>> {
         let text = text.replace("\r\n", "\n");
         let (front, body) =
             split(&text).ok_or_else(|| vec![format!("it has no front matter: {FORM}")])?;
@@ -176,6 +221,17 @@ impl Guide {
                 every_key()
             ));
         }
+        let may_stop_a_call = front.areas.is_some()
+            || [commands::KIND.key, paths::KIND.key]
+                .iter()
+                .any(|key| front.called_for_by.contains_key(*key));
+        if front.before && !may_stop_a_call {
+            faults.push(format!(
+                "its before stops nothing, since only {} and {} are known before a call runs: add one of them, or leave out before",
+                commands::KIND.key,
+                paths::KIND.key
+            ));
+        }
         let called_for_by = called_for_by(front.called_for_by, &mut faults);
         let finished = front
             .finished
@@ -186,6 +242,7 @@ impl Guide {
         let quotes = front
             .quotes
             .map_or_else(Vec::new, |written| quotes::read(written, &mut faults));
+        let asked = asked::read(front.followed, front.avoided, &mut faults);
         let written = match front.areas {
             None => vec![Written {
                 called_for_by,
@@ -201,13 +258,17 @@ impl Guide {
                 name,
                 cue,
                 reason,
+                before: front.before,
                 called_for_by: BTreeMap::new(),
                 finished,
                 failed,
                 from: None,
                 quotes,
+                asked,
                 body,
                 file: file.to_path_buf(),
+                keeper,
+                area: 0,
             };
             Ok((common, written))
         } else {
@@ -220,13 +281,17 @@ impl Guide {
             name: path.to_owned(),
             cue: String::from(INSTRUCTIONS),
             reason: None,
+            before: false,
             called_for_by: BTreeMap::new(),
             finished: None,
             failed: None,
             from: None,
             quotes: Vec::new(),
+            asked: None,
             body,
             file: PathBuf::from(path),
+            keeper: Keeper::Repo,
+            area: 0,
         }
     }
 
@@ -234,7 +299,30 @@ impl Guide {
         &self.file
     }
 
+    pub fn keeper(&self) -> Keeper {
+        self.keeper
+    }
+
+    pub fn area(&self) -> usize {
+        self.area
+    }
+
+    pub fn introduction(&self) -> &'static str {
+        if self.keeper.is_a_person() {
+            PERSONS_OWN
+        } else {
+            ""
+        }
+    }
+
+    pub fn as_told(&self) -> String {
+        format!("{}{}", self.introduction(), self.body)
+    }
+
     pub fn folder(&self) -> &Path {
+        if self.keeper.is_a_person() {
+            return Path::new("");
+        }
         self.file
             .parent()
             .and_then(Path::parent)
@@ -251,6 +339,15 @@ impl Guide {
             .map(|(key, written)| (key.as_str(), written.as_slice()))
     }
 
+    pub fn is_before_edits_alone(&self) -> bool {
+        self.before && self.called_for_by(commands::KIND.key).is_empty()
+    }
+
+    pub fn stops_a_call(&self, may_stop_edits: &[&str]) -> bool {
+        self.before
+            && (!self.is_before_edits_alone() || may_stop_edits.contains(&self.name.as_str()))
+    }
+
     pub fn has_its_words_in<'a>(&self, texts: impl IntoIterator<Item = &'a str>) -> bool {
         words::are_said_in(self, texts)
     }
@@ -264,6 +361,14 @@ impl Area {
             from: Some(self.from),
         }
     }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde hands a field over by reference"
+)]
+fn is_given_after(before: &bool) -> bool {
+    !before
 }
 
 fn split(text: &str) -> Option<(&str, &str)> {
@@ -295,8 +400,10 @@ fn called_for_by(
     for (key, value) in written {
         let Some(kind) = KINDS.iter().find(|kind| kind.key == key) else {
             faults.push(format!(
-                "its front matter has {key:?}, which means nothing: it takes cue, reason, from, areas, {}, {}",
+                "its front matter has {key:?}, which means nothing: it takes cue, reason, before, from, areas, {}, {}, {}, {}",
                 quotes::KEY,
+                asked::FOLLOWED,
+                asked::AVOIDED,
                 every_key()
             ));
             continue;
@@ -352,6 +459,15 @@ mod tests {
         assert!(read(FILE, "cue = \"a\"\nwords = [\"b\"]", "c").is_ok());
         let finished = "cue = \"a\"\nfinished = { changed = [\"b\"], untouched = [\"c\"] }";
         assert!(read(FILE, finished, "c").is_ok());
+        for asked in [
+            "followed = { command = \"make all\" }",
+            "followed = { path = \"src/**\" }",
+            "followed = { check = \"tests\" }",
+            "avoided = { command = \"git stash\" }",
+        ] {
+            let guide = read(FILE, &format!("{FRONT}\n{asked}"), "c").unwrap();
+            assert!(guide.asked.is_some(), "{asked}");
+        }
         let too_long = format!("{longest} word");
         for (file, front, body, says) in [
             ("guides/README.md", FRONT, "a", "\"README\" is no name"),
@@ -440,6 +556,62 @@ mod tests {
                 "a",
                 "in quotes, ",
             ),
+            (
+                FILE,
+                "cue = \"a\"\nbefore = true\nwords = [\"b\"]",
+                "a",
+                "its before stops nothing",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nbefore = \"yes\""),
+                "a",
+                "cannot be read",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nfollowed = \"make\""),
+                "a",
+                "its followed is not one command, path or check",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nfollowed = {{ command = \"make\", path = \"b\" }}"),
+                "a",
+                "its followed is not one command, path or check",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nfollowed = {{ command = \"cd a && make\" }}"),
+                "a",
+                "in followed, ",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nfollowed = {{ path = \"../b\" }}"),
+                "a",
+                "in followed, ",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nfollowed = {{ check = \" \" }}"),
+                "a",
+                "in followed, ",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\navoided = {{ path = \"b\" }}"),
+                "a",
+                "its avoided is not one command",
+            ),
+            (
+                FILE,
+                &format!(
+                    "{FRONT}\nfollowed = {{ check = \"b\" }}\navoided = {{ command = \"c\" }}"
+                ),
+                "a",
+                "both followed and avoided",
+            ),
             (FILE, FRONT, " ", "has 0 words"),
             (FILE, FRONT, &too_long, "has 201 words"),
         ] {
@@ -464,7 +636,7 @@ mod tests {
     fn a_guide_that_names_a_document_has_no_body_and_areas_stand_alone() {
         let every = |front: &str, body: &str| {
             let text = format!("+++\ncue = \"a\"\n{front}\n+++\n{body}\n");
-            Guide::every_in(Path::new(FILE), &text, |path| {
+            Guide::every_in(Path::new(FILE), &text, Keeper::Repo, |path| {
                 Ok(format!("Text of {}.", path.display()))
             })
         };

@@ -417,12 +417,13 @@ fn a_call_a_person_let_through_the_apps_hook_passes_gits_once_and_only_as_that_c
 
 #[test]
 fn where_the_repository_has_hooks_nothing_is_written_and_the_line_printed_works() {
-    let prepares: [fn(&World); 3] = [
+    let prepares: [fn(&World); 4] = [
         |world| {
             passed(&world.git(&["config", "core.hooksPath", "../my hooks"]));
         },
         |world| world.write("lefthook.yml", ""),
         |world| os::write_program(world.hook("pre-push"), "#!/bin/sh\necho mine\n").unwrap(),
+        |world| os::write_program(world.hook("pre-commit"), "#!/bin/sh\necho mine\n").unwrap(),
     ];
     for prepare in prepares {
         let world = World::new();

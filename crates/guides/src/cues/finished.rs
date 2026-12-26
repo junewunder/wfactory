@@ -7,9 +7,9 @@ use together::{Changed, Notes, Session, Whose};
 use wf::first_look::WorkTree;
 use wf::hook::{Event, Moment};
 
-use super::{By, Called, Heard, Judged, paths, those_called_for};
-use crate::checkout;
+use super::{By, Called, Heard, Judged, paths, that_may_apply, those_called_for};
 use crate::guide::Guide;
+use crate::personal::ForSession;
 
 pub const KEY: &str = "finished";
 const FORM: &str = "finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }";
@@ -61,30 +61,38 @@ pub fn called_for(event: &Event, state_dir: &Path) -> anyhow::Result<Vec<Called>
     let Some(own) = paths::own_tree().filter(|_| !note.changed.is_empty()) else {
         return Ok(Vec::new());
     };
-    let mut by_tree: BTreeMap<&Path, Vec<&Changed>> = BTreeMap::new();
+    let mut by_top: BTreeMap<&Path, Vec<&Changed>> = BTreeMap::new();
     for changed in &note.changed {
-        by_tree.entry(&changed.work_tree).or_default().push(changed);
+        by_top.entry(&changed.work_tree).or_default().push(changed);
     }
-    by_tree.retain(|top, _| {
-        WorkTree::around(top).is_some_and(|tree| tree.repository == own.repository)
-    });
-    Ok(called_for_by_what_was_changed(&by_tree))
+    let by_tree: Vec<(WorkTree, Vec<&Changed>)> = by_top
+        .into_iter()
+        .filter_map(|(top, changed)| Some((WorkTree::around(top)?, changed)))
+        .filter(|(tree, _)| tree.repository == own.repository)
+        .collect();
+    Ok(called_for_by_what_was_changed(
+        &by_tree,
+        &ForSession::at(event.step),
+    ))
 }
 
-fn called_for_by_what_was_changed(by_tree: &BTreeMap<&Path, Vec<&Changed>>) -> Vec<Called> {
+fn called_for_by_what_was_changed(
+    by_tree: &[(WorkTree, Vec<&Changed>)],
+    own: &ForSession,
+) -> Vec<Called> {
     let everywhere: Vec<PathBuf> = by_tree
-        .values()
-        .flatten()
+        .iter()
+        .flat_map(|(_, changed)| changed)
         .map(|changed| changed.path.clone())
         .collect();
     let mut called = Vec::new();
-    for (top, changed) in by_tree {
+    for (tree, changed) in by_tree {
         let its: Vec<PathBuf> = changed
             .iter()
             .filter(|changed| !matches!(changed.whose, Whose::OneOf(_)))
             .map(|changed| changed.path.clone())
             .collect();
-        let guides = checkout::above(top, its.iter().map(PathBuf::as_path));
+        let guides = that_may_apply(own, tree.folder(), its.iter().map(PathBuf::as_path));
         let heard = Heard::Finish {
             changed: its,
             everywhere: everywhere.clone(),

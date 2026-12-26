@@ -71,6 +71,10 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("fresh_reviewer", |f| {
         f.offers_reviews(crate::FreshReviewer::new("Look for folds."))
     }),
+    (
+        "refuses_commits_left_unchecked",
+        Factory::refuses_commits_left_unchecked,
+    ),
     ("job_targets", |f| f.job_target(target("fold"))),
     ("env", |f| f.env("FOLD_MODE", "tight")),
     ("prepare", |f| f.prepare(|_| Ok(()))),

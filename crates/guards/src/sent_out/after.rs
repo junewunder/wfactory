@@ -11,15 +11,17 @@ const TRACKED: &str = "refs/remotes/";
 const SAYS_A_PUSH_MOVED_IT: &str = "update by push";
 const HASH_AND_WHY: &str = "--format=%H %gs";
 
-impl Sending<'_> {
-    pub(super) fn reads_now(&self, git_command: &str) -> bool {
-        match self.call.moment {
+impl Moment {
+    pub(super) fn reads(self, git_command: &str) -> bool {
+        match self {
             Moment::BeforeItRuns => true,
             Moment::AfterItCommitted => git_command == "commit",
             Moment::AfterItSent => git_command == "push",
         }
     }
+}
 
+impl Sending<'_> {
     pub(super) fn committed(
         &mut self,
         does: &Does,
@@ -29,6 +31,7 @@ impl Sending<'_> {
         if *does == Does::OnlyReads || tree.now.tip.is_none() {
             return Ok(());
         }
+        self.tells_the_branch(tree);
         let commits = self
             .call
             .ran
