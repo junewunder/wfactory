@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use lane::Gh;
 use serde::Deserialize;
 
@@ -9,11 +9,11 @@ use crate::reading::{List, MOST_PAGES, OfRepository, Page, asked};
 
 const SINCE: &str = "query=query IssuesSince($owner:String!,$name:String!,$since:DateTime!,$found:String){\
     repository(owner:$owner,name:$name){issues(filterBy:{since:$since},first:100,after:$found,orderBy:{field:CREATED_AT,direction:DESC}){\
-    totalCount pageInfo{hasNextPage endCursor} nodes{number url title body viewerDidAuthor}}}}";
+    totalCount pageInfo{hasNextPage endCursor} nodes{number url title body state viewerDidAuthor}}}}";
 
 const OPEN: &str = "query=query OpenIssues($owner:String!,$name:String!,$found:String){\
     repository(owner:$owner,name:$name){issues(states:OPEN,first:100,after:$found,orderBy:{field:CREATED_AT,direction:DESC}){\
-    totalCount pageInfo{hasNextPage endCursor} nodes{number url title body viewerDidAuthor}}}}";
+    totalCount pageInfo{hasNextPage endCursor} nodes{number url title body state viewerDidAuthor}}}}";
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +22,7 @@ pub struct Issue {
     pub url: String,
     pub title: String,
     body: String,
+    state: String,
     viewer_did_author: bool,
 }
 
@@ -45,6 +46,10 @@ fn mark_of(pull_request: u64, note: &Note) -> String {
 }
 
 impl Issue {
+    pub fn is_open(&self) -> bool {
+        self.state == "OPEN"
+    }
+
     pub fn is_of(&self, pull_request: u64, note: &Note) -> bool {
         self.viewer_did_author && self.body.contains(&mark_of(pull_request, note))
     }
@@ -54,12 +59,12 @@ impl Issue {
     }
 }
 
-fn listed(
-    gh: &Gh,
-    root: &Path,
-    query: &str,
-    variables: &[&str],
-) -> anyhow::Result<(Vec<Issue>, Option<String>)> {
+pub struct Issues {
+    pub read: Vec<Issue>,
+    pub cut: Option<String>,
+}
+
+fn listed(gh: &Gh, root: &Path, query: &str, variables: &[&str]) -> anyhow::Result<Issues> {
     let mut list: List<Issue> = List::unread();
     for _ in 0..MOST_PAGES {
         let cursors = [list.cursor("found")];
@@ -70,19 +75,19 @@ fn listed(
         }
     }
     let cut = list.cut("issues");
-    Ok((list.items, cut))
+    Ok(Issues {
+        read: list.items,
+        cut,
+    })
 }
 
-pub fn changed_since(gh: &Gh, root: &Path, merged_at: &str) -> anyhow::Result<Vec<Issue>> {
+pub fn changed_since(gh: &Gh, root: &Path, merged_at: &str) -> anyhow::Result<Issues> {
     let since = format!("since={merged_at}");
-    match listed(gh, root, SINCE, &["-f", &since])? {
-        (issues, None) => Ok(issues),
-        (_, Some(cut)) => bail!("whether the notes were filed before cannot be told, since {cut}"),
-    }
+    listed(gh, root, SINCE, &["-f", &since])
 }
 
-pub fn newest_open(gh: &Gh, root: &Path) -> anyhow::Result<Vec<Issue>> {
-    Ok(listed(gh, root, OPEN, &[])?.0)
+pub fn newest_open(gh: &Gh, root: &Path) -> anyhow::Result<Issues> {
+    listed(gh, root, OPEN, &[])
 }
 
 pub fn file(

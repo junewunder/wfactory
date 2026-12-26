@@ -83,6 +83,11 @@ impl Note {
         format!("{}{place}{reason}", self.title)
     }
 
+    pub fn names_one_of(&self, issues: &[u64]) -> bool {
+        let named = self.issue.as_deref();
+        named.is_some_and(|named| issues.iter().any(|issue| named == format!("#{issue}")))
+    }
+
     fn written(&self) -> String {
         let Note {
             name,
@@ -196,14 +201,27 @@ impl LeftForLater {
         LeftForLater::read(&self.body)
     }
 
-    pub fn settled(mut self, name: &str, issue: u64) -> anyhow::Result<LeftForLater> {
-        let ends = self
-            .waiting()
-            .find(|note| note.name == name)
-            .map(|note| note.lines.end);
-        if let Some(ends) = ends {
-            let end = self.body[..ends].trim_end().len();
-            self.body.insert_str(end, &format!("\n  {ISSUE}#{issue}"));
+    pub fn settled(
+        mut self,
+        name: &str,
+        issue: u64,
+        doubles: &[u64],
+    ) -> anyhow::Result<LeftForLater> {
+        let Some(note) = self.notes.iter().find(|note| note.name == name) else {
+            return Ok(self);
+        };
+        let lines = note.lines.clone();
+        match &note.issue {
+            None => {
+                let end = self.body[..lines.end].trim_end().len();
+                self.body.insert_str(end, &format!("\n  {ISSUE}#{issue}"));
+            }
+            Some(named) if note.names_one_of(doubles) => {
+                let named = format!("{ISSUE}{named}");
+                let written = self.body[lines.clone()].replace(&named, &format!("{ISSUE}#{issue}"));
+                self.body.replace_range(lines, &written);
+            }
+            Some(_) => {}
         }
         LeftForLater::read(&self.body)
     }
@@ -295,7 +313,7 @@ mod tests {
             .replace("It has none", "It has none\n  A person's word")
             .replace('\n', "\r\n");
         let left = after(&by_hand, |left| {
-            left.settled(&two.name, 12)?.without(&one.name)
+            left.settled(&two.name, 12, &[])?.without(&one.name)
         });
         assert!(left.body.contains("`src/lamp.rs`\n  - Issue: #12"));
         assert!(left.body.contains("A person's word"));

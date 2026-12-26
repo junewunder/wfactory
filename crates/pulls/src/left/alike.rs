@@ -32,11 +32,15 @@ fn file_in(place: &str) -> String {
         true => first,
         false => place,
     };
-    let before_the_line = named
+    let starts_what_is_in_it = |at: usize| {
+        named[..at].contains(['.', '/'])
+            || named[at + 1..].starts_with(|c: char| c.is_ascii_digit())
+    };
+    let file = named
         .match_indices(':')
-        .find(|(at, _)| named[at + 1..].starts_with(|c: char| c.is_ascii_digit()))
+        .find(|(at, _)| starts_what_is_in_it(*at))
         .map_or(named, |(at, _)| &named[..at]);
-    before_the_line.trim_start_matches("./").to_lowercase()
+    file.trim_start_matches("./").to_lowercase()
 }
 
 impl Note {
@@ -79,10 +83,15 @@ mod tests {
             "./src/send.rs:40",
             "src/send.rs:40-52",
             "src/send.rs#L40",
+            "src/send.rs:L40",
+            "src/send.rs:retry",
+            "src/send.rs::retry",
+            "./src/send.rs::Sender::retry",
             "src/send.rs, in retry",
         ] {
             assert_eq!(file_in(place), "src/send.rs");
         }
+        assert_eq!(file_in("Makefile:40"), "makefile");
         assert_eq!(file_in("lane::Issues::close"), "lane::issues::close");
         assert_eq!(file_in("The upload page"), "the upload page");
     }
