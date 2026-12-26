@@ -21,6 +21,12 @@ enum Says {
     IsForbidden,
 }
 
+enum Subject {
+    Before,
+    After,
+    Both,
+}
+
 struct Ban {
     says: Says,
     begins: usize,
@@ -39,10 +45,7 @@ const TURNS_AWAY: [&str; 28] = [
     "so", "except", "outside", "but", "besides", "than", "instead", "rather", "once", "where",
     "then", "only", "just", "that", "which", "what", "by", "whether",
 ];
-const SEPARATES_CLAUSES: [&str; 13] = [
-    "unless", "until", "when", "if", "while", "because", "since", "so", "but", "once", "where",
-    "then", "whether",
-];
+const SEPARATES_CLAUSES: [&str; 7] = ["because", "since", "so", "but", "where", "then", "whether"];
 const ASKS_FOR_IT: [&str; 15] = [
     "skip", "skipping", "forget", "omit", "miss", "hesitate", "ignore", "bypass", "need", "fail",
     "worry", "assume", "neglect", "leave", "leaving",
@@ -235,7 +238,8 @@ pub fn forbidden(
     };
     let mut forbidden: Vec<usize> = (0..sentence.tokens.len())
         .filter_map(|at| sentence.ban_at(at))
-        .flat_map(|ban| sentence.governed_by(&ban))
+        .filter_map(|ban| sentence.governed_by(&ban))
+        .flatten()
         .collect();
     forbidden.sort_unstable();
     forbidden.dedup();
@@ -421,7 +425,7 @@ impl Sentence<'_> {
         let turns_away = (from..first).any(|at| IS_NOT_ASKED_OF_ALL.contains(&self.word(at)));
         let is_taken_back = (first..self.tokens.len())
             .filter_map(|at| self.ban_at(at))
-            .any(|ban| self.governed_by(&ban).is_empty());
+            .any(|ban| self.governed_by(&ban).is_none());
         if turns_away || is_taken_back {
             return Vec::new();
         }
@@ -517,20 +521,21 @@ impl Sentence<'_> {
             .is_some_and(|at| self.span(at).is_some())
     }
 
-    fn governed_by(&self, ban: &Ban) -> Vec<usize> {
+    fn governed_by(&self, ban: &Ban) -> Option<Vec<usize>> {
         let tells_which = self.tells_which(ban.begins);
-        match ban.says {
-            Says::IsForbidden if tells_which.is_some() && self.word(ban.ends) == "to" => Vec::new(),
+        let names = match ban.says {
+            Says::IsForbidden if tells_which.is_some() && self.word(ban.ends) == "to" => {
+                return None;
+            }
             Says::NotThis => self.after(ban.ends),
             Says::IsForbidden => {
-                let before = self.before(ban.begins);
                 let another_clause_follows = self.tokens.get(ban.ends) == Some(&Token::Mark(','))
                     || JOINS.contains(&self.word(ban.ends));
-                if before.is_empty() && !another_clause_follows {
-                    self.after(ban.ends)
-                } else {
-                    before
+                let before = self.before(ban.begins);
+                if before.is_some() || another_clause_follows {
+                    return before;
                 }
+                self.after(ban.ends)
             }
             Says::NotTo => {
                 let modal = ["must", "should", "shall"];
@@ -545,29 +550,30 @@ impl Sentence<'_> {
                 let is_of_something_else =
                     |pronoun| !is_passive || !self.is_said_of_a_name(pronoun);
                 if tells_which.is_some_and(is_of_something_else) {
-                    return Vec::new();
+                    return None;
                 }
                 if is_passive {
                     let done = self.word(ends + usize::from(self.word(ends) == "be"));
                     return if LEFT_OUT.contains(&done) {
-                        Vec::new()
+                        None
                     } else {
                         self.before(begins)
                     };
                 }
                 let after = self.after(ends);
-                if !after.is_empty() || self.asks_for_something(ends) {
-                    return after;
-                }
                 let subject_ends = begins - usize::from(is_not_to && follows_is);
                 let has_a_subject = subject_ends.checked_sub(1).and_then(|at| self.span(at));
                 let says_so = is_modal || follows_a_modal || (is_not_to && follows_is);
-                if has_a_subject.is_some() && says_so {
+                if !after.is_empty() || self.asks_for_something(ends) {
+                    after
+                } else if has_a_subject.is_some() && says_so {
                     return self.before(begins);
+                } else {
+                    self.what_it_points_back_to(ban.begins, ends)
                 }
-                self.what_it_points_back_to(ban.begins, ends)
             }
-        }
+        };
+        (!names.is_empty()).then_some(names)
     }
 
     fn asks_for_something(&self, from: usize) -> bool {
@@ -691,12 +697,16 @@ impl Sentence<'_> {
         if before == "by" {
             return MADE.contains(&self.word_before(command - 1));
         }
-        let describes_a_name =
-            matches!(before, "that" | "which") && self.is_said_of_a_name(command - 1);
-        let is_no_command = NAMES_A_FILE.contains(&before)
-            || NAMES_A_VARIABLE.contains(&before)
-            || NAMES_ANYTHING.contains(&before)
-            || describes_a_name;
+        let relative = matches!(before, "that" | "which");
+        let thing = if relative {
+            self.word_before(command - 1)
+        } else {
+            before
+        };
+        let is_no_command = NAMES_A_FILE.contains(&thing)
+            || NAMES_A_VARIABLE.contains(&thing)
+            || NAMES_ANYTHING.contains(&thing)
+            || (relative && self.is_said_of_a_name(command - 1));
         if !is_no_command {
             return false;
         }
@@ -819,57 +829,104 @@ impl Sentence<'_> {
         })
     }
 
-    fn intervening_clause(&self, ban: usize) -> Option<usize> {
-        let mut earlier = (self.clause_begins(ban)..ban).rev();
-        let last = earlier.find(|at| self.span(*at).is_some())?;
-        let clause = earlier.find(|at| {
-            let word = self.word(*at);
-            SEPARATES_CLAUSES.contains(&word) || SAYS_WHEN.contains(&word)
-        })?;
-        let word = self.word(clause);
-        if matches!(word, "so" | "but" | "then") {
-            return None;
+    fn subject_across(&self, between: Range<usize>, ban: usize) -> Subject {
+        if between
+            .clone()
+            .any(|at| SEPARATES_CLAUSES.contains(&self.word(at)))
+        {
+            return Subject::After;
         }
-        let subject =
-            earlier.find(|at| self.span(*at).is_some() && !self.tells_who_makes_them(*at))?;
-        let verb = self.verb_begins(ban);
-        let join = self.word_before(verb);
-        let (at, first_verb) = self.verb_after(subject);
-        let shares_a_subject =
-            (JOINS.contains(&join) || join == "but") && at < clause && !goes_on(first_verb);
-        let describes_an_action = self.word_before(self.name_begins(subject)).ends_with("ing")
-            || MADE.contains(&first_verb);
-        let says_when = SAYS_WHEN.contains(&word)
-            || (matches!(word, "if" | "when" | "unless")
-                && (self.verb_after(last).0 < verb || PEOPLE.contains(&self.word(clause + 1))));
-        (shares_a_subject || (describes_an_action && says_when)).then_some(clause)
+        let Some(condition) = between.rev().find(|at| starts_condition(self.word(*at))) else {
+            return Subject::Both;
+        };
+        let begins = (0..condition)
+            .rev()
+            .find(|at| {
+                self.is_a_mark(*at)
+                    || SEPARATES_CLAUSES.contains(&self.word(*at))
+                    || starts_condition(self.word(*at))
+            })
+            .map_or(0, |at| at + 1);
+        let Some(first) = (begins..condition).find(|at| self.span(*at).is_some()) else {
+            return Subject::Both;
+        };
+        let relative = (begins..condition)
+            .find(|at| TELLS_WHICH.contains(&self.word(*at)))
+            .unwrap_or(condition);
+        let main = begins..relative;
+        let request = (begins..first.min(relative))
+            .any(|at| self.asks_at(at) || (at == begins && acts_on(self.word(at)).is_some()));
+        let person = main.clone().any(|at| {
+            let verb = self.word(at + 1);
+            PEOPLE.contains(&self.word(at))
+                && at + 1 < relative
+                && !verb.is_empty()
+                && !goes_on(verb)
+        });
+        if request || person {
+            return Subject::After;
+        }
+        let has_verb = main
+            .clone()
+            .filter(|at| self.span(*at).is_some())
+            .any(|at| {
+                let (verb, word) = self.verb_after(at);
+                verb < relative
+                    && (BEGINS_ANOTHER_CLAUSE.contains(&word)
+                        || (describes(word) && !is_no_verb(word) && !goes_on(word)))
+            });
+        if has_verb {
+            let join = self.word_before(self.verb_begins(ban));
+            return if JOINS.contains(&join) || join == "but" {
+                Subject::Before
+            } else {
+                Subject::After
+            };
+        }
+        let noun_phrase = begins == first
+            || relative < condition
+            || main.into_iter().any(|at| {
+                let word = self.word(at);
+                word.ends_with("ing") || SAYS_WHAT_IT_IS.contains(&word)
+            });
+        if noun_phrase {
+            Subject::Before
+        } else {
+            Subject::Both
+        }
     }
 
-    fn before(&self, ban: usize) -> Vec<usize> {
-        let until = self.intervening_clause(ban).unwrap_or(ban);
+    fn before(&self, ban: usize) -> Option<Vec<usize>> {
         let mut governed = Vec::new();
-        let mut nearest = until;
+        let mut nearest = ban;
         let mut joined = false;
-        for at in (0..until).rev() {
-            if nearest < until && SEPARATES_CLAUSES.contains(&self.word(at)) {
-                break;
-            }
+        for at in (0..ban).rev() {
             let Some(span) = self.span(at) else {
                 continue;
             };
             let between = at + 1..nearest;
             let has_a_mark = between.clone().any(|it| self.is_a_mark(it));
             joined |= between.clone().any(|it| JOINS.contains(&self.word(it)));
-            let is_a_list = !governed.is_empty() && joined && self.is_glue(between);
+            let is_a_list = nearest < ban && joined && self.is_glue(between.clone());
             if has_a_mark && !is_a_list {
                 break;
+            }
+            if nearest < ban {
+                match self.subject_across(between, ban) {
+                    Subject::After => break,
+                    Subject::Before => {
+                        governed.clear();
+                        joined = false;
+                    }
+                    Subject::Both => {}
+                }
             }
             if !self.tells_who_makes_them(at) {
                 governed.push(span);
             }
             nearest = at;
         }
-        governed
+        (nearest < ban).then_some(governed)
     }
 
     fn what_it_points_back_to(&self, ban: usize, deed: usize) -> Vec<usize> {
@@ -882,14 +939,10 @@ impl Sentence<'_> {
             .iter()
             .any(|words| words.contains(&after))
             || after.is_empty();
-        let done_to = match self.word(deed) {
-            "edit" | "modify" | "touch" | "change" | "commit" | "delete" | "remove" | "move"
-            | "rename" | "write" => Some(NameKind::Path),
-            "run" | "execute" | "call" | "invoke" => Some(NameKind::Command),
-            "set" | "export" | "define" | "override" => Some(NameKind::Variable),
-            "use" => None,
-            _ => return Vec::new(),
-        };
+        let done_to = acts_on(self.word(deed));
+        if done_to.is_none() && self.word(deed) != "use" {
+            return Vec::new();
+        }
         let fits = |at: &usize| {
             self.span(*at)
                 .and_then(|span| self.kinds[span])
@@ -909,6 +962,20 @@ impl Sentence<'_> {
         }
         governed.iter().filter_map(|at| self.span(*at)).collect()
     }
+}
+
+fn acts_on(verb: &str) -> Option<NameKind> {
+    match verb {
+        "edit" | "modify" | "touch" | "change" | "commit" | "delete" | "remove" | "move"
+        | "rename" | "write" => Some(NameKind::Path),
+        "run" | "execute" | "call" | "invoke" => Some(NameKind::Command),
+        "set" | "export" | "define" | "override" => Some(NameKind::Variable),
+        _ => None,
+    }
+}
+
+fn starts_condition(word: &str) -> bool {
+    SAYS_WHEN.contains(&word) || matches!(word, "when" | "if" | "unless")
 }
 
 fn says_how(word: &str) -> bool {
@@ -999,6 +1066,19 @@ mod tests {
             ("Use `pnpm` but `npm` isn't allowed.", &["npm"]),
             ("Use `pnpm` when `npm` is forbidden.", &["npm"]),
             ("Use `pnpm` if `npm` is banned.", &["npm"]),
+            ("We use `pnpm` when `npm` is forbidden.", &["npm"]),
+            ("Set `API_URL` if `BASE_URL` is forbidden.", &["BASE_URL"]),
+            ("`pnpm` is required if `npm` is banned.", &["npm"]),
+            (
+                "`pnpm` is required because `npm` is deprecated and must not be used.",
+                &["npm"],
+            ),
+            (
+                "`pnpm` is required since `npm` is broken and must not be used.",
+                &["npm"],
+            ),
+            ("Run `make setup` before `npm` is forbidden.", &["npm"]),
+            ("Using `pnpm` when possible, `npm` is forbidden.", &["npm"]),
             (
                 "`gen/` is overwritten when `make gen` runs and must never be edited.",
                 &["gen/"],
@@ -1190,6 +1270,31 @@ mod tests {
     }
 
     #[test]
+    fn a_condition_between_a_subject_and_its_ban_does_not_supply_the_subject() {
+        for (text, name) in [
+            (
+                "Setting `API_URL` when running `make dev` is not allowed.",
+                "API_URL",
+            ),
+            ("Using `npm` when running `make test` is forbidden.", "npm"),
+            (
+                "Editing files in `gen/` while `make gen` runs is not allowed.",
+                "gen/",
+            ),
+            (
+                "Files in `gen/` rebuilt when `make gen` runs must not be edited.",
+                "gen/",
+            ),
+            (
+                "Files in `gen/` that change when `make gen` runs must never be edited.",
+                "gen/",
+            ),
+        ] {
+            assert_eq!(forbidden_in(text), [name], "{text}");
+        }
+    }
+
+    #[test]
     fn a_ban_on_something_else_or_on_leaving_a_name_out_forbids_no_name() {
         for text in [
             "Never push without `make test`.",
@@ -1209,6 +1314,8 @@ mod tests {
             "Never edit snapshots `make gen` writes.",
             "Never run the scripts `make gen` calls.",
             "The files `make gen` writes must not be edited.",
+            "Files written by `make gen` are not allowed in `src/`.",
+            "Files that `make gen` writes are not allowed in `src/`.",
             "Do not guess, run `make test`.",
             "If you do not set `A_B`, the server fails.",
             "`make dev` never sets `A_B`.",
@@ -1265,6 +1372,10 @@ mod tests {
             ("Use `pnpm` because `npm` is not allowed.", &["pnpm"]),
             ("Do not guess, run `make test`.", &["make test"]),
             ("Never edit `gen/`; run `make gen`.", &["make gen"]),
+            (
+                "Run `make gen`; files written by `make gen` must not be edited.",
+                &["make gen"],
+            ),
             ("Do not run `make test`.", &[]),
             ("Do not build the app and run `make test`.", &[]),
             ("Do not build, test or run `make test`.", &[]),

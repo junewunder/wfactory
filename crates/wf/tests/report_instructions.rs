@@ -677,6 +677,25 @@ fn a_command_that_says_when_a_ban_applies_does_not_conflict_with_running_it() {
 }
 
 #[test]
+fn a_ban_on_setting_a_variable_leaves_the_build_commands_and_destination_alone() {
+    let (_, json) = conflicts(&[
+        (
+            "AGENTS.md",
+            "Setting `API_URL` when running `make dev` is not allowed. Files written by `make gen` are not allowed in `src/`.",
+        ),
+        (
+            ".cursor/rules/web.mdc",
+            "Set `API_URL`. Run `make dev` and `make gen`. Edit `src/`.",
+        ),
+        ("src/main.rs", ""),
+    ]);
+    assert_eq!(
+        pairs(&json["conflicts"]),
+        [["API_URL", "AGENTS.md", ".cursor/rules/web.mdc"]]
+    );
+}
+
+#[test]
 fn a_ban_on_a_folder_forbids_the_folder_and_not_the_command_that_writes_it() {
     let (_, json) = conflicts(&[
         (
