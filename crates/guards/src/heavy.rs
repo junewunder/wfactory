@@ -216,7 +216,7 @@ fn reason(heavy: &Weighed<'_>) -> String {
             bytes_in_words(bytes)
         ),
         None => format!(
-            "the factory lists it as heavy, and no earlier job is known to have run it to success below 1/{HEAVY_ABOVE_ONE_IN} of this machine's memory (a pipe after it hides whether it succeeded)"
+            "the factory lists it as heavy. A pipe can hide a failure. One successful run as a job without the pipe lets this command pass if it uses less than 1/{HEAVY_ABOVE_ONE_IN} of this machine's memory"
         ),
     };
     format!(

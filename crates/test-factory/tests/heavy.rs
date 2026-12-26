@@ -157,6 +157,22 @@ fn a_listed_build_is_refused_and_the_line_offered_builds_the_same_in_the_same_fo
 }
 
 #[test]
+fn the_refusal_explains_how_one_run_without_the_pipe_lets_the_command_pass() {
+    let world = World::new();
+    let piped = "cargo test one_small_test 2>&1 | tail -3";
+    world.ran_as_a_job(&["sh", "-c", piped], GIB);
+    let refused = world.refusal(piped).unwrap();
+    assert!(
+        refused.contains("One successful run as a job without the pipe")
+            && refused.contains("less than 1/8"),
+        "{refused}"
+    );
+    assert!(line_offered(&refused).contains(piped), "{refused}");
+    world.ran_as_a_job(&["cargo", "test", "one_small_test"], GIB);
+    assert_eq!(world.refusal(piped), None);
+}
+
+#[test]
 fn earlier_runs_decide_whatever_the_factory_lists() {
     let world = World::new();
     assert_eq!(world.refusal("simulate all"), None);
