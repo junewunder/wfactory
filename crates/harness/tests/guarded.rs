@@ -11,6 +11,7 @@ use wf::{Value, json};
 
 const STEP: [&str; 3] = ["1", "2", "7"];
 const SESSION: &str = "s1";
+const ANOTHER_SESSION: &str = "s2";
 const GATE: &str = "cargo xtask check";
 const HEAVY: &str = "make a-world-simulation";
 const MORE_THAN_ANY_MACHINE_HAS: u64 = 1 << 50;
@@ -119,6 +120,23 @@ impl World {
     }
 
     fn hears(&self, event: &str, more: &Value) -> String {
+        self.hears_from(self.who, event, more)
+    }
+
+    fn another_session_writes(&self, file: &str) {
+        let mut call = json!({
+            "session_id": ANOTHER_SESSION,
+            "tool_name": "Write",
+            "tool_use_id": "theirs",
+            "tool_input": {"file_path": self.repo().join(file)},
+        });
+        self.hears_from(Who::SomeoneOpened, "PreToolUse", &call);
+        self.write(file, "another session's\n");
+        call["tool_response"] = json!({});
+        self.hears_from(Who::SomeoneOpened, "PostToolUse", &call);
+    }
+
+    fn hears_from(&self, who: Who, event: &str, more: &Value) -> String {
         let mut input = json!({
             "session_id": SESSION,
             "cwd": self.repo(),
@@ -128,7 +146,7 @@ impl World {
             .as_object_mut()
             .unwrap()
             .extend(more.as_object().unwrap().clone());
-        let step = (self.who == Who::ALane).then_some(STEP);
+        let step = (who == Who::ALane).then_some(STEP);
         let output = hooked(&self.repo(), &self.state(), step, &input);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
@@ -366,6 +384,14 @@ fn recorded() -> Vec<Recorded> {
             },
             |_| runs("git stash pop"),
         ),
+        Recorded {
+            before: |world| world.another_session_writes("tracked"),
+            ..same(
+                "others-work",
+                |_| runs("git switch topic"),
+                Refuses("session s2 (claude-code) changed tracked"),
+            )
+        },
         watched(
             "switched-checkout",
             |world| {

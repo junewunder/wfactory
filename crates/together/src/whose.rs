@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::calls::NotedCall;
+use crate::git::Commit;
 use crate::note::{Session, Whose};
+use crate::on_disk::NANOS_IN_A_SECOND;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
@@ -45,6 +47,23 @@ impl NotedCall {
     }
 }
 
+fn made_within(call: &NotedCall, commit: &Commit) -> bool {
+    let second = commit.at.as_second();
+    call.only_files.is_none()
+        && second >= call.began.div_euclid(NANOS_IN_A_SECOND)
+        && call
+            .ended
+            .is_none_or(|ended| second <= ended.div_euclid(NANOS_IN_A_SECOND))
+}
+
+pub fn whose_commit(calls: &[&NotedCall], commit: &Commit) -> Vec<(Session, Whose)> {
+    let mut could: BTreeMap<&Session, bool> = BTreeMap::new();
+    for call in calls.iter().filter(|call| made_within(call, commit)) {
+        *could.entry(&call.session).or_default() |= call.state.surely_ran();
+    }
+    among(could)
+}
+
 pub fn whose(calls: &[&NotedCall], path: &Path, when: When) -> Vec<(Session, Whose)> {
     let mut could: BTreeMap<&Session, bool> = BTreeMap::new();
     for call in calls {
@@ -52,6 +71,10 @@ pub fn whose(calls: &[&NotedCall], path: &Path, when: When) -> Vec<(Session, Who
             *could.entry(&call.session).or_default() |= surely;
         }
     }
+    among(could)
+}
+
+fn among(could: BTreeMap<&Session, bool>) -> Vec<(Session, Whose)> {
     let all: Vec<Session> = could.keys().map(|session| (*session).clone()).collect();
     could
         .into_iter()

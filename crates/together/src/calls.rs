@@ -251,6 +251,22 @@ impl Calls {
         calls.write(&locked)
     }
 
+    pub fn give_up_one(folder: &Folder, event: &Event, call: &Call) -> anyhow::Result<()> {
+        let is_it = |noted: &NotedCall| {
+            noted.is_of(event) && noted.id == call.id && noted.state.awaits_its_answer()
+        };
+        if !Calls::under_way(folder)?.iter().any(is_it) {
+            return Ok(());
+        }
+        let locked = folder.lock()?;
+        let mut calls = Calls::read(&locked)?;
+        let at = locked.time_files_get_now()?;
+        if let Some(noted) = calls.0.iter_mut().rfind(|noted| is_it(noted)) {
+            noted.moves(Change::GiveUp, at)?;
+        }
+        calls.write(&locked)
+    }
+
     pub fn forget_those_of(locked: &Locked<'_>, session: &Session) -> anyhow::Result<()> {
         let mut calls = Calls::read(locked)?;
         let known = calls.0.len();

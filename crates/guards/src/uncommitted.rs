@@ -208,6 +208,10 @@ fn may_have(ran: &Ran, has: impl Fn(&Flags<'_>) -> bool) -> bool {
         .any(|(_, args)| has(&Flags(args)))
 }
 
+pub(crate) fn always_discards(ran: &Ran) -> bool {
+    discards(ran) == Discards::Always
+}
+
 fn discards(ran: &Ran) -> Discards {
     let [whole, split] = readings(ran).map(discards_with);
     whole.max(split)

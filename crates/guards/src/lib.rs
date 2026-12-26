@@ -14,6 +14,7 @@ pub mod lost_tests;
 pub mod machine_install;
 pub mod no_verify;
 pub mod no_way_back;
+pub mod others_work;
 pub mod packs;
 mod patterns;
 pub mod persons_settings;
@@ -41,6 +42,7 @@ pub fn all() -> Vec<Guard> {
         killing::guard(),
         heavy::guard::<heavy::NoneListed>(),
         shared_stash::guard(),
+        others_work::guard(),
         forced_push::guard(),
         pushed_commits::guard(),
         waiting::guard(),

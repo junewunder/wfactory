@@ -11,7 +11,7 @@ use crate::note::{Notes, Session};
 pub const CHANGED_FILES: Place = Place {
     name: "changed-files",
     path: DIR,
-    holds: "the paths of the files each session changed and read, when, a SHA-256 of what it changed, and after which of its calls the work tree was looked at; a change no call was running for is in no note, and one a detached process made later counts for the session whose call ran then",
+    holds: "the paths of the files each session changed and read, when, a SHA-256 of what it changed, which commits it made, and after which of its calls the work tree was looked at; a change no call was running for is in no note, and one a detached process made later counts for the session whose call ran then",
     typed_by_a_person: false,
     count,
     remove,

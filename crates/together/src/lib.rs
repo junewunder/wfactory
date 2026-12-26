@@ -9,10 +9,12 @@ mod kept;
 mod look;
 mod note;
 mod on_disk;
+mod others;
 mod path_text;
 mod place;
 mod whose;
 
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use wf::hook::{Answer, App, Call, Ended, Event, Handler, Moment, StartedBy, StateDir};
@@ -25,8 +27,11 @@ use crate::look::Looker;
 pub use crate::asked::{first_asked, transcript_of};
 pub use crate::git::{Commit, commits_made, uncommitted};
 pub use crate::kept::as_file_name;
-pub use crate::note::{Changed, Content, LookedAfter, Note, Notes, Read, Session, Whose};
+pub use crate::note::{
+    Changed, Committed, Content, LookedAfter, Note, Notes, Read, Session, Whose,
+};
 pub use crate::on_disk::content_of;
+pub use crate::others::{Left, Others, Worked};
 pub use crate::place::CHANGED_FILES;
 
 pub const NAME: &str = "together";
@@ -111,6 +116,13 @@ fn keep(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
         Moment::BeforeTool(_) => {}
     }
     Ok(Answer::Nothing)
+}
+
+pub fn was_refused(event: &Event, state_dir: &Path) -> anyhow::Result<()> {
+    match &event.moment {
+        Moment::BeforeTool(call) => Calls::give_up_one(&Folder::of(state_dir), event, call),
+        _ => Ok(()),
+    }
 }
 
 type Seen = Result<Vec<Changed>, String>;
