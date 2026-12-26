@@ -24,7 +24,7 @@ pub struct BehindIssue {
 
 impl Verb for BehindIssue {
     const NAME: &'static str = "issue";
-    const ABOUT: &'static str = "Give everything behind an issue in one answer: whether it is closed, blocked or in someone's hands, its text and discussion, its parent, blockers and sub-issues, and each pull request linked to it";
+    const ABOUT: &'static str = "Give everything behind an issue in one answer: whether it is closed, blocked or in someone's hands, its text and discussion, its parent, blockers and sub-issues, each pull request linked to it, and what was tried for it before without landing";
 
     fn properties() -> Value {
         json!({

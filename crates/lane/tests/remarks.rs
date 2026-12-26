@@ -164,6 +164,28 @@ fn ids(remarks: &[Remark]) -> Vec<&str> {
 }
 
 #[test]
+fn the_remarks_of_a_pull_request_elsewhere_are_asked_for_in_its_own_repository() {
+    let github = Github::new(Everyone);
+    github.says(
+        FIRST,
+        &[],
+        &[said("IC_1", "keeper", "Hello.")],
+        page(&[], None),
+    );
+    let elsewhere = lane::IssueRef {
+        repo: String::from("other/place"),
+        number: 5,
+    };
+    let remarks = lane::remarks_of(&github.gh, github.dir.path(), &elsewhere).unwrap();
+    assert_eq!(ids(&remarks.heard), ["IC_1"]);
+    let calls = std::fs::read_to_string(github.dir.path().join("calls")).unwrap();
+    assert!(
+        calls.contains("-f owner=other -f name=place -F number=5"),
+        "{calls}"
+    );
+}
+
+#[test]
 fn an_open_thread_on_a_line_changed_since_is_read_and_marked_outdated() {
     let github = Github::new(Everyone);
     let comment = |id| page(&[said(id, "keeper", "Say hello.")], None);

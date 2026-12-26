@@ -84,6 +84,7 @@ mod take_unit;
 mod told_messages;
 mod types;
 mod undoes;
+mod units_of_issue;
 mod wait_input;
 mod waits;
 mod when;
@@ -271,6 +272,7 @@ pub use crate::types::{
     is_spelled_as_no_unit,
 };
 pub use crate::undoes::newest_undo_of_each;
+pub use crate::units_of_issue::{UnitOfIssue, units_of_issue};
 pub use crate::waits::{
     LastLanding, Resume, StalledIn, Standing, Stands, UNREAD_WAIT, WAIT_STEP, WaitInput, Waiting,
     WaitingSince, Woke, jobs_waited_for, landed_commit, last_landing, refuse_wait_cycle,

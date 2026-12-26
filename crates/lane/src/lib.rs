@@ -460,7 +460,9 @@ pub use crate::ready_first::{
 };
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
-pub use crate::remarks::{Remark, RemarkAuthor, RemarkPlace, RemarkThread, Remarks, remarks};
+pub use crate::remarks::{
+    Remark, RemarkAuthor, RemarkPlace, RemarkThread, Remarks, remarks, remarks_of,
+};
 pub use crate::remote_branches::{
     BranchKept, DeletedBranches, Leftover, Leftovers, RemoteBranches,
 };

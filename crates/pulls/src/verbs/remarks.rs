@@ -12,7 +12,7 @@ use crate::text::one_line;
 use crate::verb::{Said, Verb};
 
 const ROOM_FOR_TEXTS: usize = 20 * 1024;
-const SOMEONE: &str = "a deleted account";
+pub const SOMEONE: &str = "a deleted account";
 const STANDING: &str = "query=query PullRequestStanding($owner:String!,$name:String!,$number:Int!){\
     viewer{__typename login} repository(owner:$owner,name:$name){pullRequest(number:$number){\
     id url state headRefOid author{__typename login} \
@@ -216,7 +216,7 @@ impl OpenRemark {
         )
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         let said = self.said.iter().map(|comment| {
             let by = comment.by.as_deref().unwrap_or(SOMEONE);
             let lines = comment.text.lines().map(|line| format!("\n    {line}"));
