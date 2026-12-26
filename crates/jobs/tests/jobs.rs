@@ -5611,6 +5611,7 @@ fn heavy_is_taken_by_a_supervised_job(dir: &std::path::Path) -> (Supervised, Job
             stop_timeout: Duration::from_secs(5),
             time_limit: None,
             until_stopped: false,
+            keeps_awake: false,
             sandbox: None,
         })
         .unwrap();

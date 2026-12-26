@@ -13,6 +13,7 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, setsid, 
 use serde::{Deserialize, Serialize};
 
 use crate::asleep::{Asleep, BothClocks};
+use crate::awake::AwakeWhileThisProcessRuns;
 use crate::job_memory::{JobMemory, MemoryRead};
 use crate::job_processes::{JobProcesses, Left, Orphan, ThisMachine};
 use crate::machine_folder::System;
@@ -21,7 +22,7 @@ use crate::supervised_record::{
     FileOfAJobAround, JobFolder, Record, SeenRunning, alone_with_the_records, is_folder_of_a_job,
 };
 use crate::surroundings::raise_open_files;
-use crate::{End, How, Ps, RUNNING_IMAGE, program_in_dir};
+use crate::{AWAKE_NOT_HELD_EVENT, End, How, Ps, RUNNING_IMAGE, program_in_dir};
 
 pub const SUPERVISE_JOB: &str = "supervise-job";
 pub const DETACHED: &str = "--detached";
@@ -46,12 +47,14 @@ pub(crate) struct Order {
     pub(crate) output: PathBuf,
     pub(crate) time_limit: Option<Duration>,
     pub(crate) memory_max: Option<u64>,
+    pub(crate) stays_awake_by: Option<PathBuf>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Answer {
     Runs,
+    RunsWhileTheMachineMaySleep { why: String },
     CannotRun { why: String },
 }
 
@@ -115,22 +118,49 @@ fn supervise(folder: &JobFolder) -> Result<()> {
         let (file, held) = folder
             .file_for_the_job()
             .map_err(|error| format!("cannot make the file its processes hold: {error}"))?;
+        let awake = order
+            .stays_awake_by
+            .as_deref()
+            .map(AwakeWhileThisProcessRuns::by);
         let command = order.runs(held)?;
         let limits = Limits::of(&order, began);
         Ok((
             Running::recorded(command, file, around, folder, &mut record, began)?,
             limits,
+            awake,
         ))
     });
     match running {
-        Ok((running, limits)) => {
-            answer(&Answer::Runs);
+        Ok((running, limits, awake)) => {
+            answer(&awake.map_or(Answer::Runs, |awake| how_it_stays_awake(awake, folder)));
             running.until_it_ends(folder, &mut record, &limits)
         }
         Err(why) => {
             let gone = folder.step(&mut record, Event::CannotRun, |_| {});
             answer(&Answer::CannotRun { why });
             gone
+        }
+    }
+}
+
+fn how_it_stays_awake(
+    awake: std::result::Result<AwakeWhileThisProcessRuns, String>,
+    folder: &JobFolder,
+) -> Answer {
+    let says = |folder: &JobFolder, why: &str| {
+        folder.note(&format!(
+            "{AWAKE_NOT_HELD_EVENT}: the machine may sleep under the job: {why}"
+        ));
+    };
+    match awake.and_then(AwakeWhileThisProcessRuns::unless_it_ended_already) {
+        Ok(awake) => {
+            let folder = folder.clone();
+            std::thread::spawn(move || says(&folder, &awake.why_it_ended()));
+            Answer::Runs
+        }
+        Err(why) => {
+            says(folder, &why);
+            Answer::RunsWhileTheMachineMaySleep { why }
         }
     }
 }
@@ -485,6 +515,7 @@ mod tests {
             output: PathBuf::new(),
             time_limit: Some(10 * MINUTE),
             memory_max: None,
+            stays_awake_by: None,
         };
         let began = BothClocks::now();
         let limits = Limits::of(&order, began);

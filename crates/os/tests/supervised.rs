@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use os::{
@@ -1059,4 +1060,167 @@ fn on_a_mac_memory_and_cores_come_from_its_programs_unless_the_folder_holds_a_me
     let given = dir.path().join(os::MEMINFO_IN_ITS_FOLDER);
     std::fs::write(given, "MemAvailable: 7 kB\n").unwrap();
     assert_eq!(mac.memory_available(), Memory::Known { bytes: 7 * 1024 });
+}
+
+const WATCHES_THE_PID_IT_IS_GIVEN: &str = concat!(
+    "[ \"$3\" = -w ] || exec sleep 60\n",
+    test_services::wait_in_sh!(until "! kill -0 \"$4\" 2>/dev/null", "the watched process to end")
+);
+
+fn a_mac_whose_caffeinate(unit: &Unit, does: &str) -> (Supervised, PathBuf) {
+    let caffeinate = unit.dir.path().join("caffeinate");
+    os::write_program(&caffeinate, format!("#!/bin/sh\n{does}\n")).unwrap();
+    let mac = unit.os.clone().on_a_mac_with(MacPrograms {
+        caffeinate: caffeinate.clone(),
+        ..MacPrograms::default()
+    });
+    (mac, caffeinate)
+}
+
+fn arguments_of_each_that_runs(program: &Path) -> Vec<String> {
+    let listed = os::Processes::list(&os::Ps::default()).unwrap();
+    listed
+        .iter()
+        .filter(|listed| !listed.ended)
+        .filter_map(|listed| listed.command.split_once(program.to_str().unwrap()))
+        .map(|(_, arguments)| arguments.trim().to_owned())
+        .collect()
+}
+
+fn parent_of(pid: Pid) -> u32 {
+    let listed = os::Processes::process(&os::Ps::default(), raw(pid));
+    listed.unwrap().unwrap().parent
+}
+
+#[test]
+fn on_a_mac_a_job_with_a_limit_or_the_flag_keeps_it_awake_while_its_supervisor_runs_and_no_other_does()
+ {
+    for (time_limit, keeps_awake) in [
+        (Some(Duration::from_secs(300)), false),
+        (None, true),
+        (None, false),
+    ] {
+        let unit = Unit::new("awake");
+        let (mac, caffeinate) = a_mac_whose_caffeinate(&unit, WATCHES_THE_PID_IT_IS_GIVEN);
+        let spec = JobSpec {
+            time_limit,
+            keeps_awake,
+            ..unit.spec(&["sleep", "300"])
+        };
+        mac.start(&spec).unwrap();
+        let supervisor = parent_of(pid_of(&unit.observe()));
+        let running = arguments_of_each_that_runs(&caffeinate);
+        if time_limit.is_none() && !keeps_awake {
+            assert!(running.is_empty(), "{running:?}");
+            continue;
+        }
+        assert_eq!(running, [format!("-i -s -w {supervisor}")]);
+        unit.os.stop(&unit.name).unwrap();
+        assert_eq!(unit.ended().how, How::Signaled { signal: 15 });
+        test_services::until("caffeinate to end with the job", || {
+            arguments_of_each_that_runs(&caffeinate).is_empty()
+        });
+    }
+}
+
+#[test]
+fn a_supervisor_that_is_killed_leaves_nothing_that_keeps_the_mac_awake() {
+    let unit = Unit::new("awakekilled");
+    let (mac, caffeinate) = a_mac_whose_caffeinate(&unit, WATCHES_THE_PID_IT_IS_GIVEN);
+    let spec = JobSpec {
+        time_limit: Some(Duration::from_secs(300)),
+        ..unit.spec(&["sleep", "300"])
+    };
+    mac.start(&spec).unwrap();
+    assert_eq!(arguments_of_each_that_runs(&caffeinate).len(), 1);
+    let job = killed_supervisor_of(&unit);
+    test_services::until("caffeinate to end with the supervisor", || {
+        arguments_of_each_that_runs(&caffeinate).is_empty()
+    });
+    assert_eq!(pid_of(&unit.observe()), job);
+}
+
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<String>>>);
+
+struct Said<'a>(&'a mut String);
+
+impl tracing::field::Visit for Said<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push_str(&format!(" {field}={value:?}"));
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logged {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = event.metadata().name().to_owned();
+        event.record(&mut Said(&mut line));
+        self.0.lock().unwrap().push(line);
+    }
+}
+
+impl Logged {
+    fn not_awake(&self) -> Vec<String> {
+        let lines = self.0.lock().unwrap().clone();
+        lines
+            .into_iter()
+            .filter(|line| line.starts_with(os::AWAKE_NOT_HELD_EVENT))
+            .collect()
+    }
+}
+
+fn starts_logged(os: &Supervised, spec: &JobSpec) -> Vec<String> {
+    let logged = Logged::default();
+    test_log::captured_by(logged.clone(), || os.start(spec)).unwrap();
+    logged.not_awake()
+}
+
+#[test]
+fn a_job_whose_caffeinate_is_missing_or_fails_runs_to_its_end_and_the_log_says_why_once() {
+    let missing = Unit::new("nocaffeinate");
+    let (mac, caffeinate) = a_mac_whose_caffeinate(&missing, "exit 0");
+    std::fs::remove_file(caffeinate).unwrap();
+    let ends_when_told = format!(
+        "{}; exit 3",
+        test_services::wait_in_sh!(until "[ -e go ]", "the word to end")
+    );
+    let spec = |unit: &Unit| JobSpec {
+        time_limit: Some(Duration::from_secs(300)),
+        ..unit.spec(&["sh", "-c", &ends_when_told])
+    };
+    let logged = starts_logged(&mac, &spec(&missing));
+    let [line] = logged.as_slice() else {
+        panic!("{logged:?}");
+    };
+    assert!(
+        line.contains(missing.name.as_str()) && line.contains("cannot start"),
+        "{line}"
+    );
+
+    let fails = Unit::new("badcaffeinate");
+    let (mac, _) = a_mac_whose_caffeinate(&fails, "echo 'no assertion today' >&2; exit 1");
+    mac.start(&spec(&fails)).unwrap();
+    for (unit, why) in [(&missing, "cannot start"), (&fails, "no assertion today")] {
+        test_services::until("the log to say why", || log_of(unit).contains(why));
+        std::fs::write(unit.dir.path().join("go"), "").unwrap();
+        assert_eq!(unit.ended().how, How::Exited { code: 3 });
+        let log = log_of(unit);
+        assert_eq!(log.matches(os::AWAKE_NOT_HELD_EVENT).count(), 1, "{log}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_only_a_job_with_the_flag_logs_that_it_does_not_keep_the_machine_awake() {
+    for (keeps_awake, lines) in [(true, 1), (false, 0)] {
+        let unit = Unit::new("linuxawake");
+        let spec = JobSpec {
+            time_limit: Some(Duration::from_secs(300)),
+            keeps_awake,
+            ..unit.spec(&["true"])
+        };
+        let logged = starts_logged(&unit.os, &spec);
+        assert_eq!(logged.len(), lines, "{logged:?}");
+        assert_eq!(unit.ended().how, How::Exited { code: 0 });
+    }
 }

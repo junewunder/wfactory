@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::awake::log_flag_that_only_a_mac_heeds;
 use crate::cores::{Cores, LOADAVG, ONLINE, parse_cpu_stat, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
 use crate::folder_lock::read_held_folder;
@@ -636,7 +637,10 @@ impl Os for Systemd {
             })
         };
         let refused = match self.launch(&spec.name, &args)? {
-            Launch::Answered | Launch::FoundByName => return Ok(()),
+            Launch::Answered | Launch::FoundByName => {
+                log_flag_that_only_a_mac_heeds(spec);
+                return Ok(());
+            }
             Launch::Refused(ran) => refusal("systemd-run", &ran),
             Launch::NotAsked(message) => {
                 return Err(StartError::NotAsked {
@@ -1081,6 +1085,7 @@ mod tests {
             memory_earlier_curve: Curve::of([(0, 300), (1, 200), (4, 40)]),
             launched_at: jiff::Timestamp::from_millisecond(1_800_000_000_123).unwrap(),
             until_stopped: false,
+            keeps_awake: false,
             slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
             time_limit: Some(Duration::from_secs(90)),
@@ -1231,6 +1236,7 @@ mod tests {
             time_limit: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
             until_stopped: false,
+            keeps_awake: false,
             sandbox: Some(Sandbox {
                 hidden: vec![PathBuf::from("/home/someone"), PathBuf::from("/state")],
                 writable: vec![PathBuf::from("/state/keyed/lane/tree")],

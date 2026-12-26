@@ -1618,6 +1618,7 @@ field os::JobSpec::command: Vec<String>
 field os::JobSpec::cpu_weight: Option<u32>
 field os::JobSpec::dir: std::path::PathBuf
 field os::JobSpec::env: std::collections::BTreeMap<String, String>
+field os::JobSpec::keeps_awake: bool
 field os::JobSpec::launched_at: jiff::Timestamp
 field os::JobSpec::memory_earlier_curve: Option<os::promised::Curve>
 field os::JobSpec::memory_earlier_peak: Option<os::held::EarlierPeak>

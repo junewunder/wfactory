@@ -6,7 +6,6 @@ use serde::Serialize;
 use crate::logging::log_path;
 use crate::status::LaneLine;
 
-const NOT_HELD_EVENT: &str = "awake.not_held";
 const NOT_NEEDED_EVENT: &str = "awake.not_needed";
 
 pub fn stay_awake(why: &str) -> Option<os::Awake> {
@@ -30,14 +29,7 @@ pub(crate) fn log_asked(asked: &io::Result<os::Awake>, why: &str, job: Option<&o
             means = format!("{} is masked, so this machine cannot sleep", os::SLEEP_TARGET),
             "awake.not_needed"
         ),
-        Err(error) => tracing::warn!(
-            name: NOT_HELD_EVENT,
-            why,
-            job,
-            means = "the machine may sleep",
-            error = %error,
-            "awake.not_held"
-        ),
+        Err(error) => os::log_awake_not_held(why, job, error),
     }
 }
 
@@ -76,7 +68,7 @@ pub fn may_sleep<'a>(
     let events = logdb::Reader::open(&log, None)
         .and_then(|reader| {
             reader.events(&logdb::Filter {
-                name: Some(NOT_HELD_EVENT.to_owned()),
+                name: Some(os::AWAKE_NOT_HELD_EVENT.to_owned()),
                 limit: u32::MAX,
                 ..logdb::Filter::default()
             })

@@ -1,12 +1,15 @@
 use std::io::{self, BufRead, BufReader};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
-use crate::DEFAULT_LIMIT;
+use crate::{DEFAULT_LIMIT, JobSpec};
 
 pub const AWAKE_WHO: &str = "wfactory";
 pub const AWAKE_WHAT: &str = "sleep:idle:handle-lid-switch";
+
+pub const AWAKE_NOT_HELD_EVENT: &str = "awake.not_held";
 
 pub const SLEEP_TARGET: &str = "sleep.target";
 
@@ -72,6 +75,67 @@ pub fn stay_awake(why: &str) -> io::Result<Awake> {
             )))
         }
         reason => Err(io::Error::other(format!("systemd-inhibit: {reason}"))),
+    }
+}
+
+pub fn log_awake_not_held(why: &str, job: Option<&str>, error: &dyn std::fmt::Display) {
+    tracing::warn!(
+        name: AWAKE_NOT_HELD_EVENT,
+        why,
+        job,
+        means = "the machine may sleep",
+        error = %error,
+        "awake.not_held"
+    );
+}
+
+pub(crate) fn log_job_does_not_keep_awake(job: &str, error: &dyn std::fmt::Display) {
+    log_awake_not_held(&format!("job {job} is running"), Some(job), error);
+}
+
+pub(crate) fn log_flag_that_only_a_mac_heeds(spec: &JobSpec) {
+    if spec.keeps_awake {
+        let error = "only on a Mac can a job keep the machine awake";
+        log_job_does_not_keep_awake(spec.name.as_str(), &error);
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct AwakeWhileThisProcessRuns {
+    program: String,
+    helper: Child,
+}
+
+impl AwakeWhileThisProcessRuns {
+    pub(crate) fn by(caffeinate: &Path) -> Result<AwakeWhileThisProcessRuns, String> {
+        let program = caffeinate.display().to_string();
+        Command::new(caffeinate)
+            .args(["-i", "-s", "-w", &std::process::id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("cannot start {program}: {error}"))
+            .map(|helper| AwakeWhileThisProcessRuns { program, helper })
+    }
+
+    pub(crate) fn unless_it_ended_already(mut self) -> Result<AwakeWhileThisProcessRuns, String> {
+        match self.helper.try_wait() {
+            Ok(None) => Ok(self),
+            _ => Err(self.why_it_ended()),
+        }
+    }
+
+    pub(crate) fn why_it_ended(self) -> String {
+        let program = self.program;
+        match self.helper.wait_with_output() {
+            Ok(ended) => format!(
+                "{program} ended before the job did, with {}: {}",
+                ended.status,
+                String::from_utf8_lossy(&ended.stderr).trim()
+            ),
+            Err(error) => format!("cannot follow {program}: {error}"),
+        }
     }
 }
 

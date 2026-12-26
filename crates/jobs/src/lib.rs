@@ -92,6 +92,7 @@ pub struct Jobs<'a> {
     policy: Policy,
     prefix: String,
     takes_slots: TakesSlots,
+    keeps_awake: bool,
     room_read: Cell<Option<Duration>>,
 }
 
@@ -184,12 +185,18 @@ impl<'a> Jobs<'a> {
             policy: Policy::default(),
             prefix,
             takes_slots: TakesSlots::default(),
+            keeps_awake: false,
             room_read: Cell::new(None),
         }
     }
 
     pub fn with_policy(mut self, policy: Policy) -> Jobs<'a> {
         self.policy = policy;
+        self
+    }
+
+    pub fn keeping_the_machine_awake(mut self, keeps_awake: bool) -> Jobs<'a> {
+        self.keeps_awake = keeps_awake;
         self
     }
 
@@ -683,6 +690,7 @@ impl<'a> Jobs<'a> {
                 .time_limit
                 .and_then(|limit| std::time::Duration::try_from(limit).ok()),
             until_stopped: runs == Runs::UntilStopped,
+            keeps_awake: self.keeps_awake,
             sandbox: request.sandbox.clone(),
         };
         let reservation = admitted

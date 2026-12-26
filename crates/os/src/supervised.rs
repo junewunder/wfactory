@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use machines::supervised_job::{Event, State};
 
+use crate::awake::{log_flag_that_only_a_mac_heeds, log_job_does_not_keep_awake};
 use crate::boot::this_boot;
 use crate::cores::{LOADAVG, ONLINE, read_cores};
 use crate::fence::{given_only, hidden_by_every_fence, refused_by_env};
@@ -215,6 +216,11 @@ impl Supervised {
         match told.recv_timeout(LAUNCH_LIMITS.first_try) {
             Ok(answer) => answer.map(|answer| match answer {
                 Answer::Runs => Launch::Runs,
+                Answer::RunsWhileTheMachineMaySleep { why } => {
+                    let job = folder.path().file_name().unwrap_or_default();
+                    log_job_does_not_keep_awake(&job.to_string_lossy(), &why);
+                    Launch::Runs
+                }
                 Answer::CannotRun { why } => Launch::CannotRun(why),
             }),
             Err(_) => Some(Launch::NoAnswer(format!(
@@ -222,6 +228,11 @@ impl Supervised {
                 LAUNCH_LIMITS.first_try
             ))),
         }
+    }
+
+    fn stays_awake_by(&self, spec: &JobSpec) -> Option<PathBuf> {
+        let mac = self.mac.as_ref()?;
+        (spec.keeps_awake || spec.time_limit.is_some()).then(|| mac.caffeinate.clone())
     }
 
     fn order_behind_a_fence(
@@ -414,6 +425,7 @@ impl Order {
             output: std::path::absolute(&spec.output)?,
             time_limit: spec.time_limit,
             memory_max: spec.memory_max,
+            stays_awake_by: None,
         })
     }
 }
@@ -453,12 +465,21 @@ impl Os for Supervised {
             None => Order::unfenced(spec, self.path_for_a_job(&spec.env))
                 .map_err(|error| not_asked(format!("its command cannot be handed on: {error}")))?,
         };
+        let order = Order {
+            stays_awake_by: self.stays_awake_by(spec),
+            ..order
+        };
         let order = serde_json::to_vec(&order)
             .map_err(|error| not_asked(format!("its command cannot be handed on: {error}")))?;
         let began = call_began();
         let launched = self.started(spec, &folder, order);
         let (ended, answer) = match launched {
-            Launch::Runs => (ANSWERED, Ok(())),
+            Launch::Runs => {
+                if self.mac.is_none() {
+                    log_flag_that_only_a_mac_heeds(spec);
+                }
+                (ANSWERED, Ok(()))
+            }
             Launch::CannotRun(why) => ("refused", Err(refused(why))),
             Launch::NotAsked(why) => ("not_asked", Err(not_asked(why))),
             Launch::NoAnswer(why) => ("unreachable", Err(cannot(&why).into())),
