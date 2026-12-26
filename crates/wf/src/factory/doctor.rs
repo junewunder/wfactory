@@ -7,6 +7,7 @@ mod jobs_start;
 mod program;
 mod programs;
 mod server;
+mod shell_line;
 mod state;
 #[cfg(test)]
 mod tests;

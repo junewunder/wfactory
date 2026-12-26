@@ -36,7 +36,7 @@ pub use crate::schema::{
 pub use crate::schema::{
     copy_a_new_store_to, create_as_of, newest_migration_but_one, rewrite_as_of,
 };
-pub use crate::untouched::Untouched;
+pub use crate::untouched::{Untouched, opened_by_untouched};
 pub use crate::version_in_source::schema_version_in;
 
 pub const OPEN_RETRIED_FOR: Duration = Duration::from_secs(5);

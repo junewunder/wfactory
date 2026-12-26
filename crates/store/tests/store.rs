@@ -670,6 +670,13 @@ fn an_older_store_is_read_as_a_migrated_copy_and_a_newer_one_is_refused_and_neit
         Store::open_untouched(&newer.path, scratch.path()),
         Err(Error::SchemaTooNew { .. })
     ));
+    assert_eq!(
+        store::opened_by_untouched(&newer.path, scratch.path()).unwrap(),
+        store::OpenedBy::Neither(store::NotOpened {
+            found: store::SCHEMA_VERSION + 1,
+            open_run: None,
+        })
+    );
     assert!(files_in(newer.path.parent().unwrap()) == before);
 }
 

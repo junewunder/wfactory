@@ -65,6 +65,10 @@ pub(super) enum Command {
         user: u32,
         path: PathBuf,
     },
+    MakeFor {
+        user: u32,
+        folder: PathBuf,
+    },
     MakeRunnable(PathBuf),
     InstallProgram {
         with: PackageManager,
@@ -153,6 +157,15 @@ impl Command {
             Command::GiveTo { user, path } => {
                 words(&["sudo", "chown", "-R", &user.to_string(), &text(path)])
             }
+            Command::MakeFor { user, folder } => words(&[
+                "sudo",
+                "install",
+                "-d",
+                "-o",
+                &user.to_string(),
+                "--",
+                &text(folder),
+            ]),
             Command::MakeRunnable(path) => words(&["chmod", "+x", &text(path)]),
             Command::InstallProgram {
                 with,

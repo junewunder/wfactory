@@ -10,42 +10,81 @@ use super::fix::Command;
 
 const ASIDE: &str = "broken";
 
-pub(super) fn why_it_cannot_be_written(path: &Path) -> Option<Stands> {
-    let metadata = match path.metadata() {
-        Ok(metadata) => metadata,
+enum Refused {
+    ByItsMode { owner: u32 },
+    Otherwise(Stands),
+}
+
+fn refused(path: &Path, wanted: Access) -> Option<Refused> {
+    let owner = match path.metadata() {
+        Ok(metadata) => metadata.uid(),
         Err(error) => {
-            return Some(Stands::unknown(format!(
+            return Some(Refused::Otherwise(Stands::unknown(format!(
                 "cannot look at {}: {error}",
                 path.display()
-            )));
+            ))));
         }
     };
+    Some(match rustix::fs::access(path, wanted).err()? {
+        Errno::ACCESS | Errno::PERM => Refused::ByItsMode { owner },
+        Errno::ROFS => Refused::Otherwise(Stands::mended_by_hand(
+            format!("{} is on a file system mounted read-only", path.display()),
+            "mount it for writing, or name a state directory elsewhere with WF_STATE_DIR",
+        )),
+        other => Refused::Otherwise(Stands::unknown(format!(
+            "cannot find out whether {} can be written: {other}",
+            path.display()
+        ))),
+    })
+}
+
+pub(super) fn why_it_cannot_be_written(path: &Path) -> Option<Stands> {
     let mut wanted = Access::READ_OK | Access::WRITE_OK;
-    if metadata.is_dir() {
+    if path.is_dir() {
         wanted |= Access::EXEC_OK;
     }
-    let refused = rustix::fs::access(path, wanted).err()?;
     let evidence = format!("this user cannot read and write {}", path.display());
     let user = rustix::process::geteuid().as_raw();
-    Some(match refused {
-        Errno::ACCESS | Errno::PERM if metadata.uid() == user => {
+    Some(match refused(path, wanted)? {
+        Refused::Otherwise(stands) => stands,
+        Refused::ByItsMode { owner } if owner == user => {
             Stands::mended_by(evidence, Command::LetTheOwnerWrite(path.to_path_buf()))
         }
-        Errno::ACCESS | Errno::PERM => Stands::mended_by(
-            format!("{evidence}, which belongs to user {}", metadata.uid()),
+        Refused::ByItsMode { owner } => Stands::mended_by(
+            format!("{evidence}, which belongs to user {owner}"),
             Command::GiveTo {
                 user,
                 path: path.to_path_buf(),
             },
         ),
-        Errno::ROFS => Stands::mended_by_hand(
-            format!("{} is on a file system mounted read-only", path.display()),
-            "mount it for writing, or name a state directory elsewhere with WF_STATE_DIR",
+    })
+}
+
+pub(super) fn why_it_cannot_be_made(folder: &Path, above: &Path) -> Option<Stands> {
+    let evidence = format!(
+        "there is no {} yet, and this user cannot make it in {}",
+        folder.display(),
+        above.display()
+    );
+    let elsewhere = "name a state directory elsewhere with WF_STATE_DIR";
+    if !above.is_dir() {
+        return Some(Stands::mended_by_hand(
+            format!("{evidence}, which is not a directory"),
+            elsewhere,
+        ));
+    }
+    Some(match refused(above, Access::WRITE_OK | Access::EXEC_OK)? {
+        Refused::Otherwise(stands) => stands,
+        Refused::ByItsMode { .. } if refused(above, Access::EXEC_OK).is_some() => {
+            Stands::mended_by_hand(format!("{evidence}, nor enter that"), elsewhere)
+        }
+        Refused::ByItsMode { .. } => Stands::mended_by(
+            evidence,
+            Command::MakeFor {
+                user: rustix::process::geteuid().as_raw(),
+                folder: folder.to_path_buf(),
+            },
         ),
-        other => Stands::unknown(format!(
-            "cannot find out whether {} can be written: {other}",
-            path.display()
-        )),
     })
 }
 

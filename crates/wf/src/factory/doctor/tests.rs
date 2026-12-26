@@ -261,9 +261,11 @@ fn a_store_of_a_newer_wf_says_which_schema_it_needs_and_pulls_the_code_that_made
     assert!(fix.ends_with("pull origin main"), "{fix}");
 }
 
-#[test]
-fn a_store_a_run_holds_for_another_build_works_only_while_that_build_can_answer() {
-    let world = World::new();
+fn another_build() -> String {
+    "0".repeat(os::Build::running().unwrap().hex().len())
+}
+
+fn with_a_run_on_another_build_at(world: &World, schema: i64) -> tracker::RunId {
     std::fs::create_dir(world.state_dir()).unwrap();
     let mut store = open_store(&world.state_dir(), crate::now()).unwrap();
     let up = tracker::Up {
@@ -275,37 +277,104 @@ fn a_store_a_run_holds_for_another_build_works_only_while_that_build_can_answer(
         .unwrap();
     drop(store);
     let database = world.state_dir().join(DATABASE_FILE);
-    store::rewrite_as_of(&database, store::newest_migration_but_one()).unwrap();
-    let older = store::SCHEMA_VERSION - 1;
-    let other = "0".repeat(os::Build::running().unwrap().hex().len());
+    if schema < store::SCHEMA_VERSION {
+        store::rewrite_as_of(&database, store::newest_migration_but_one()).unwrap();
+    }
     let conn = rusqlite::Connection::open(&database).unwrap();
+    conn.pragma_update(None, "user_version", schema).unwrap();
     conn.execute(
         "UPDATE run SET build = ?1, build_schema = ?2, build_at = started_at",
-        rusqlite::params![other, older],
+        rusqlite::params![another_build(), schema],
     )
     .unwrap();
-    drop(conn);
-    let factory = world.factory(&["lint"]);
-    let (evidence, fix) = fix_of(world.state(&factory));
-    assert!(evidence.contains("is gone"), "{evidence}");
-    assert_eq!(fix, "x up");
-    os::write_program(
-        world.state_dir().join("run").join(&other).join("x"),
-        "#!/bin/sh\n",
-    )
-    .unwrap();
-    match world.state(&factory) {
-        Stands::Working { evidence } => {
-            for part in [
-                format!("at schema {older}"),
-                format!("Run {} is open", run.run.id),
-                String::from("which answers in place of this one"),
-            ] {
-                assert!(evidence.contains(&part), "{part}: {evidence}");
+    run.run.id
+}
+
+fn keep_the_other_build(world: &World) {
+    let copy = world.state_dir().join("run").join(another_build());
+    os::write_program(copy.join("x"), "#!/bin/sh\n").unwrap();
+}
+
+#[test]
+fn a_store_a_run_holds_for_another_build_works_only_while_that_build_can_answer() {
+    let newer = store::SCHEMA_VERSION + 1;
+    for (schema, said_when_gone, fix_when_gone) in [
+        (store::SCHEMA_VERSION - 1, "is gone", "x up"),
+        (newer, "needs a newer wf", "pull origin main"),
+    ] {
+        let world = World::new();
+        let run = with_a_run_on_another_build_at(&world, schema);
+        let factory = world.factory(&["lint"]);
+        let (evidence, fix) = fix_of(world.state(&factory));
+        assert!(evidence.contains(said_when_gone), "{evidence}");
+        assert!(fix.ends_with(fix_when_gone), "{fix}");
+        keep_the_other_build(&world);
+        let before = world.every_file();
+        match world.state(&factory) {
+            Stands::Working { evidence } => {
+                for part in [
+                    format!("at schema {schema}"),
+                    format!("Run {run} is open"),
+                    String::from("which answers in place of this one"),
+                ] {
+                    assert!(evidence.contains(&part), "{part}: {evidence}");
+                }
             }
+            seen => panic!("{schema}: {seen:?}"),
         }
-        seen => panic!("{seen:?}"),
+        assert!(world.every_file() == before, "a file changed");
     }
+}
+
+#[test]
+fn a_state_directory_that_cannot_be_made_is_made_alone_and_the_folder_above_stays_as_it_is() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let world = World::new();
+    let factory = world.factory(&["lint"]);
+    let state = |dir: &Path| {
+        let mut here = world.here(&factory);
+        here.state_dir = Ok(StateDirFound {
+            dir: dir.to_path_buf(),
+            chosen_by: ChosenBy::Flag,
+        });
+        only(&super::state::StateDirectory, &here)
+    };
+    let user = rustix::process::geteuid().as_raw();
+    let closed = world.dir.path().join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    run(&format!("chmod 555 '{}'", closed.display()));
+    let missing_below_the_root = Path::new("/no-such-folder-of-wf/state");
+    for dir in [missing_below_the_root, &closed.join("state")] {
+        match state(dir) {
+            Stands::Broken {
+                fix: Fix::Run(command),
+                ..
+            } => assert_eq!(
+                command.to_string(),
+                format!("sudo install -d -o {user} -- {}", dir.display())
+            ),
+            Stands::Broken {
+                evidence,
+                fix: Fix::ByHand(what),
+            } => {
+                assert!(evidence.contains("read-only"), "{evidence}");
+                assert!(what.contains("WF_STATE_DIR"), "{what}");
+            }
+            seen => panic!("{seen:?}"),
+        }
+    }
+    run(&format!("chmod 600 '{}'", closed.display()));
+    let file = world.bin().join("lint");
+    for dir in [closed.join("state"), file.join("state")] {
+        let seen = state(&dir);
+        assert!(
+            matches!(&seen, Stands::Broken { fix: Fix::ByHand(what), .. } if what.contains("WF_STATE_DIR")),
+            "{seen:?}"
+        );
+    }
+    run(&format!("chmod 700 '{}'", closed.display()));
 }
 
 #[test]
@@ -399,8 +468,88 @@ fn a_shell_line_is_broken_by_its_missing_program_and_not_by_a_word_of_the_shell(
         let seen = programs(line);
         assert!(matches!(seen, Stands::Working { .. }), "{line}: {seen:?}");
     }
-    let seen = programs("no-such-lint --all");
-    assert!(matches!(seen, Stands::Broken { .. }), "{seen:?}");
+    for line in [
+        "no-such-lint --all",
+        "no-such-lint; true",
+        "cd . && no-such-lint",
+        "if no-such-lint; then true; fi",
+        "A=\"b c\" no-such-lint",
+        "lint | no-such-lint",
+    ] {
+        match programs(line) {
+            Stands::Broken { evidence, .. } => assert!(
+                evidence.contains("the check lint starts no-such-lint"),
+                "{evidence}"
+            ),
+            seen => panic!("{line}: {seen:?}"),
+        }
+    }
+    for line in [
+        "$LINT",
+        "(no-such-lint)",
+        "PATH=/other no-such-lint",
+        "lint && ./made-by-lint",
+    ] {
+        let why = evidence_of_unknown(programs(line));
+        assert!(why.contains("the check lint"), "{line}: {why}");
+    }
+}
+
+#[test]
+fn a_program_after_cd_is_looked_for_in_that_folder() {
+    let world = World::new();
+    let programs = |line: &str| {
+        only(
+            &super::programs::Programs,
+            &world.here(&world.factory(&["sh", "-c", line])),
+        )
+    };
+    os::write_program(world.bin().join("sh"), "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
+    os::write_program(world.top().join("f/check"), "#!/bin/sh\n").unwrap();
+    let there = programs("cd f && ./check");
+    assert!(matches!(there, Stands::Working { .. }), "{there:?}");
+    for line in ["./check", "cd f && ./no-such-check"] {
+        let seen = programs(line);
+        assert!(matches!(seen, Stands::Broken { .. }), "{line}: {seen:?}");
+    }
+}
+
+#[test]
+fn a_script_tool_whose_interpreter_cannot_be_told_is_unknown_and_a_compiled_one_needs_none() {
+    let world = World::new();
+    let factory = world.factory(&["lint"]).script_tools("tools");
+    let tools = world.top().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    let declared = "description = \"Counts\"\ntime = \"10s\"\n";
+    std::fs::write(tools.join("count.toml"), declared).unwrap();
+    let script = tools.join("count.sh");
+    let programs = || only(&super::programs::Programs, &world.here(&factory));
+    for (held, why) in [
+        (&b"echo 3\n"[..], "names no interpreter in its first line"),
+        (b"", "names no interpreter in its first line"),
+        (
+            b"#!/usr/bin/env\n",
+            "names no interpreter in its first line",
+        ),
+        (b"#!/bin/\xff\n", "is not text"),
+        (b"#!/usr/bin/env -i lint\n", "gives env -i"),
+    ] {
+        os::write_program(&script, held).unwrap();
+        let said = evidence_of_unknown(programs());
+        for part in ["the tool count", why] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
+    for held in [&b"\x7fELF\x02\x01"[..], b"#!/usr/bin/env -S lint --all\n"] {
+        os::write_program(&script, held).unwrap();
+        let seen = programs();
+        assert!(matches!(seen, Stands::Working { .. }), "{seen:?}");
+    }
+    if !rustix::process::geteuid().is_root() {
+        os::write_program_with_mode(&script, "#!/bin/sh\n", 0o111).unwrap();
+        let said = evidence_of_unknown(programs());
+        assert!(said.contains("cannot be read"), "{said}");
+    }
 }
 
 #[test]
@@ -561,6 +710,10 @@ fn filled(command: &Command, own: &[String]) -> Vec<Command> {
             user: 1,
             path: path(),
         },
+        Command::MakeFor { .. } => Command::MakeFor {
+            user: 1,
+            folder: path(),
+        },
         Command::MakeRunnable(_) => Command::MakeRunnable(path()),
         Command::SignInToGitHub { .. } => Command::SignInToGitHub { host: text() },
         Command::InstallProgram { .. } => {
@@ -577,7 +730,7 @@ fn filled(command: &Command, own: &[String]) -> Vec<Command> {
     }]
 }
 
-const EXIST_OUTSIDE: [&str; 16] = [
+const EXIST_OUTSIDE: [&str; 17] = [
     "apk add ",
     "apt-get install ",
     "brew install ",
@@ -589,6 +742,7 @@ const EXIST_OUTSIDE: [&str; 16] = [
     "git init",
     "git -C /a folder/it pull ",
     "git -C /a folder/it restore -- ",
+    "install -d -o ",
     "loginctl enable-linger",
     "mkdir -- ",
     "mv -- ",

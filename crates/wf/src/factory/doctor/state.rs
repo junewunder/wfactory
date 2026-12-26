@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use store::{NotOpened, OpenedBy, Store};
+use store::{NotOpened, OpenRunsBuild, OpenedBy, Store};
 
-use super::files::why_it_cannot_be_written;
+use super::files::{why_it_cannot_be_made, why_it_cannot_be_written};
 use super::fix::{Command, OwnCommand};
 use super::{Finding, Here, Stands};
 use crate::commands::DATABASE_FILE;
@@ -30,12 +30,14 @@ fn of_the_directory(here: &Here<'_>, dir: &Path) -> Stands {
     let dir = absolute.as_path();
     if dir.symlink_metadata().is_err() {
         let above = dir.ancestors().skip(1).find(|above| above.exists());
-        return above.and_then(why_it_cannot_be_written).unwrap_or_else(|| {
-            Stands::working(format!(
-                "there is no {} yet, and the first command that needs it can make it",
-                dir.display()
-            ))
-        });
+        return above
+            .and_then(|above| why_it_cannot_be_made(dir, above))
+            .unwrap_or_else(|| {
+                Stands::working(format!(
+                    "there is no {} yet, and the first command that needs it can make it",
+                    dir.display()
+                ))
+            });
     }
     if !dir.is_dir() {
         return Stands::mended_by_hand(
@@ -78,6 +80,12 @@ fn of_the_store(here: &Here<'_>, dir: &Path) -> Stands {
         Ok((schema, opened_by)) => stands_by(here, dir, schema, opened_by),
         Err(Unread::NoScratch(why)) => Stands::unknown(why),
         Err(Unread::Store(store::Error::SchemaTooNew { found, install, .. })) => {
+            if let Some(of) = kept_build_that_opens(dir, &database) {
+                return Stands::working(format!(
+                    "{at} is at schema {found}, and this wf understands {understood}. Run {} is open on wf build {}, which answers in place of this one. Only a wf at schema {found} or newer opens the store itself",
+                    of.run, of.build
+                ));
+            }
             let evidence = format!(
                 "{at} is at schema {found}, which needs a newer wf than this one: it understands {understood}"
             );
@@ -151,6 +159,14 @@ fn stands_by(here: &Here<'_>, dir: &Path, schema: i64, opened_by: OpenedBy) -> S
             ),
             moves_here(),
         ),
+    }
+}
+
+fn kept_build_that_opens(dir: &Path, database: &Path) -> Option<OpenRunsBuild> {
+    let scratch = tempfile::tempdir().ok()?;
+    match store::opened_by_untouched(database, scratch.path()).ok()? {
+        OpenedBy::TheRunsBuild(of) => crate::run_image::kept(dir, &of.build).is_ok().then_some(of),
+        OpenedBy::ThisBuild | OpenedBy::Neither(_) => None,
     }
 }
 

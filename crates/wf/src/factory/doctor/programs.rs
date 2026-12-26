@@ -1,14 +1,20 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use super::fix::OwnCommand;
-use super::program::{Needed, needed_by};
+use super::program::{self, Needed, needed_by, set_variable};
 use super::{Finding, Here, Stands};
 use crate::factory::{Factory, harness_file};
 use crate::script_tools::ScriptTools;
 
 const LONGEST_FIRST_LINE: u64 = 1024;
+const COMPILED: [&[u8]; 4] = [
+    b"\x7fELF",
+    b"\xcf\xfa\xed\xfe",
+    b"\xce\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+];
 
 pub(super) struct Programs;
 
@@ -31,24 +37,45 @@ impl Finding for Programs {
         }
         .or_else(|| here.path.clone());
         let mut needed: BTreeMap<Needed, Vec<String>> = BTreeMap::new();
+        let mut not_told: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (who, command) in commands_of(factory) {
-            for program in needed_by(command, path.as_deref()) {
-                needed.entry(program).or_default().push(who.clone());
+            let program::Programs {
+                needed: of_this,
+                not_told: why,
+            } = needed_by(command, path.as_deref());
+            for program in of_this {
+                name_once(needed.entry(program).or_default(), &who);
+            }
+            for why in why {
+                name_once(not_told.entry(why).or_default(), &who);
             }
         }
         let scripts = factory.script_tools_in(top, &os::RunsWithInput::default());
         for script in &scripts.scripts {
-            if let Some(program) = interpreter_of(&script.script) {
-                needed
-                    .entry(Needed::on(&program, here.path.as_deref()))
-                    .or_default()
-                    .push(format!("the tool {}", script.name));
+            let who = format!("the tool {}", script.name);
+            match runs(&script.script) {
+                Ok(RunBy::Itself) => {}
+                Ok(RunBy::Interpreter(program)) => {
+                    let program = Needed::on(&program, here.path.as_deref());
+                    name_once(needed.entry(program).or_default(), &who);
+                }
+                Err(why) => name_once(not_told.entry(why).or_default(), &who),
             }
         }
-        let count = needed.len();
+        let names: BTreeSet<&str> = needed
+            .keys()
+            .map(|needed| needed.program.as_str())
+            .collect();
+        let count = names.len();
         let mut seen: Vec<Stands> = needed
             .into_iter()
             .filter_map(|(program, who)| program.why_it_does_not_run(here, top, &who.join(" and ")))
+            .chain(not_told.into_iter().map(|(why, who)| {
+                Stands::unknown(format!(
+                    "not every program that {} needs is known: {why}",
+                    who.join(" and ")
+                ))
+            }))
             .chain(left_out(here, &scripts))
             .collect();
         if factory.refused_file().is_err() {
@@ -59,7 +86,7 @@ impl Finding for Programs {
         }
         if seen.is_empty() {
             seen.push(Stands::working(match count {
-                0 => String::from("no check, job or tool starts a program"),
+                0 => String::from("no check, job or tool needs another program"),
                 _ => format!("of {count} that the checks, jobs and tools start, none is missing"),
             }));
         }
@@ -138,19 +165,47 @@ fn left_out(here: &Here<'_>, scripts: &ScriptTools) -> Vec<Stands> {
         .collect()
 }
 
-fn interpreter_of(script: &Path) -> Option<String> {
-    let file = std::fs::File::open(script).ok()?;
-    let mut line = Vec::new();
-    BufReader::new(file.take(LONGEST_FIRST_LINE))
-        .read_until(b'\n', &mut line)
-        .ok()?;
-    let line = String::from_utf8(line).ok()?;
-    let mut words = line.strip_prefix("#!")?.split_ascii_whitespace();
-    let interpreter = words.next()?;
-    if !interpreter.ends_with("/env") {
-        return Some(interpreter.to_owned());
+fn name_once(names: &mut Vec<String>, who: &str) {
+    if !names.iter().any(|name| name == who) {
+        names.push(who.to_owned());
     }
-    words
-        .find(|word| !word.starts_with('-') && !word.contains('='))
-        .map(str::to_owned)
+}
+
+enum RunBy {
+    Itself,
+    Interpreter(String),
+}
+
+fn runs(script: &Path) -> Result<RunBy, String> {
+    let at = script.display();
+    let mut line = Vec::new();
+    std::fs::File::open(script)
+        .and_then(|file| BufReader::new(file.take(LONGEST_FIRST_LINE)).read_until(b'\n', &mut line))
+        .map_err(|error| format!("{at} cannot be read: {error}"))?;
+    if COMPILED.iter().any(|start| line.starts_with(start)) {
+        return Ok(RunBy::Itself);
+    }
+    let names_none = || format!("{at} names no interpreter in its first line, such as #!/bin/sh");
+    let line = line.strip_prefix(b"#!").ok_or_else(names_none)?;
+    let line = std::str::from_utf8(line)
+        .map_err(|error| format!("the first line of {at} is not text: {error}"))?;
+    let mut words = line.split_ascii_whitespace();
+    let interpreter = words.next().ok_or_else(names_none)?;
+    if !interpreter.ends_with("/env") {
+        return Ok(RunBy::Interpreter(interpreter.to_owned()));
+    }
+    for word in words {
+        match set_variable(word) {
+            _ if word == "-S" => {}
+            Some((os::PATH, _)) => return Err(format!("the first line of {at} sets PATH")),
+            Some(_) => {}
+            None if word.starts_with('-') => {
+                return Err(format!(
+                    "the first line of {at} gives env {word}, and what it starts then is not read"
+                ));
+            }
+            None => return Ok(RunBy::Interpreter(word.to_owned())),
+        }
+    }
+    Err(names_none())
 }
