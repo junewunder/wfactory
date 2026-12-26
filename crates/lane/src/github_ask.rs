@@ -7,17 +7,18 @@ use serde::de::DeserializeOwned;
 use crate::latest_checks::latest_of;
 use crate::pull_request::{CheckState, Standing, job_of_link};
 use crate::references::is_repository_name;
+use crate::threads_shown::threads;
 use crate::words::{GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, WordsFrom, github_read};
 use crate::{Error, Gh, ToolAnswer};
 
 const LISTED_AT_ONCE: usize = 50;
-const ROOM_FOR_FRAMES: usize = 2 * 1024;
+pub(crate) const ROOM_FOR_FRAMES: usize = 2 * 1024;
 const FOUND_FIELDS: &str = "id number title state createdAt labels(first:20){nodes{name}}";
 const FILE_FIELDS: &str =
     ".[] | {filename, previous_filename, status, additions, deletions, patch}";
 const FOR_CHANGES: &str = "id,number,state,url,isCrossRepository,changedFiles";
 const FOR_CHECKS: &str = "id,number,state,url,isCrossRepository,headRefOid,statusCheckRollup";
-const MAY_HOLD_OTHERS_WORDS: &str = "another account wrote or edited the pull request, or its branch is in another repository, so they may hold that account's words";
+pub(crate) const MAY_HOLD_OTHERS_WORDS: &str = "another account wrote or edited the pull request, or its branch is in another repository, so they may hold that account's words";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -29,6 +30,7 @@ pub enum GithubAsk {
     Prs(ListedBy),
     Changes { number: u64, file: Option<String> },
     Checks { number: u64 },
+    Threads { number: u64, after: Option<String> },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -101,7 +103,8 @@ impl GithubAsk {
             GithubAsk::Issues(_)
             | GithubAsk::Prs(_)
             | GithubAsk::Changes { .. }
-            | GithubAsk::Checks { .. } => None,
+            | GithubAsk::Checks { .. }
+            | GithubAsk::Threads { .. } => None,
         }
     }
 
@@ -116,6 +119,9 @@ impl GithubAsk {
                 changes(gh, dir, *number, given(file.as_ref()), room)
             }
             GithubAsk::Checks { number } => failed_checks(gh, dir, *number),
+            GithubAsk::Threads { number, after } => {
+                threads(gh, dir, *number, given(after.as_ref()), room)
+            }
         }
     }
 }
@@ -218,7 +224,7 @@ impl Found {
     }
 }
 
-fn on_one_line(text: &str) -> String {
+pub(crate) fn on_one_line(text: &str) -> String {
     text.split(['\n', '\r']).collect::<Vec<_>>().join(" ")
 }
 
@@ -434,7 +440,7 @@ fn changes(
     let mut said = format!(
         "{} changes {}.",
         seen.named(),
-        counted_files(seen.changed_files)
+        count_of(seen.changed_files, "file")
     );
     if files.len() < seen.changed_files {
         said.push_str(&format!(" GitHub lists only {} of them.", files.len()));
@@ -458,8 +464,8 @@ fn changes(
     })
 }
 
-fn counted_files(files: usize) -> String {
-    counted(i64::try_from(files).unwrap_or(i64::MAX), "file")
+pub(crate) fn count_of(things: usize, noun: &str) -> String {
+    counted(i64::try_from(things).unwrap_or(i64::MAX), noun)
 }
 
 fn diff_of_one(

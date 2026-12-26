@@ -132,6 +132,7 @@ mod ready_first;
 mod recorded;
 mod red_at_base;
 mod references;
+mod remarks;
 mod remote_branches;
 mod repair_again;
 mod repair_note;
@@ -173,6 +174,7 @@ mod taken_by;
 mod taken_in;
 mod tests_ran;
 mod text_as_of;
+mod threads_shown;
 mod told;
 mod tools;
 mod tree_asked;
@@ -445,6 +447,7 @@ pub use crate::ready_first::{
 };
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
+pub use crate::remarks::{Remark, RemarkAuthor, RemarkPlace, RemarkThread, Remarks, remarks};
 pub use crate::remote_branches::{
     BranchKept, DeletedBranches, Leftover, Leftovers, RemoteBranches,
 };
