@@ -1,4 +1,4 @@
-use lane::{Finding, FindingKind, HandedIn, SUBMIT_TOOL, SessionScope, Submitted, Submitter};
+use lane::{Finding, FindingKind, SUBMIT_TOOL, SessionScope, Submitted, Submitter};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -247,7 +247,7 @@ fn outcomes(
         .collect()
 }
 
-pub(super) fn review_submit_tool(may_ask_for_another_approach: bool) -> Value {
+fn review_submit_tool(may_ask_for_another_approach: bool) -> Value {
     let (outcome, report) = match may_ask_for_another_approach {
         true => (
             "pass: the work is right as it is. fix: it needs changes before it lands. another_approach: the design is wrong, so the work starts over from the base branch.",
@@ -302,21 +302,4 @@ pub(super) fn review_submit_tool(may_ask_for_another_approach: bool) -> Value {
             "additionalProperties": false
         }
     })
-}
-
-pub(super) fn review_handed_in(arguments: Value) -> Result<HandedIn, String> {
-    let shape = format!(
-        "submit takes outcome, one of pass or fix; report, what you checked, for pass only; and {FINDINGS_SHAPE}"
-    );
-    let args: SubmitArgs =
-        serde_json::from_value(arguments).map_err(|error| format!("{shape}: {error}"))?;
-    match (args.outcome.as_str(), args.report, args.job) {
-        ("pass", Some(report), None) if args.findings.is_empty() => Ok(HandedIn::Pass { report }),
-        ("fix", None, None) => Ok(HandedIn::Fix {
-            findings: args.findings,
-        }),
-        (outcome, ..) => Err(format!(
-            "{shape}: these arguments do not fit outcome {outcome:?}"
-        )),
-    }
 }

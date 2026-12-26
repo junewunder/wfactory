@@ -421,6 +421,17 @@ pub enum FactoryCommand {
     )]
     Saw(SawArgs),
     #[command(
+        about = "List what reviews of this branch found and nobody settled yet, with what the session said of each and the last answer to that",
+        after_help = "The findings are those of reviews that sessions with no unit asked for with ask_review, in the checkout or work tree you stand in and on its branch. A commit leaves them. One is open, claimed_fixed or disputed until a later review or a person settles it.\n\nWith --json it prints one object with findings, each with number, review (the review that found it), file, finding, state, claim (what the session said last: claim, reason and at, or null) and answer (the last answer: review, null for a person, reason and at, or null)."
+    )]
+    ReviewFindings,
+    #[command(
+        name = lane::SETTLE_FINDING,
+        about = "Settle one finding of a review a session asked for, by its number and with a sentence on why",
+        after_help = "review-findings lists the numbers. A settled finding stays settled, and later reviews are not asked about it.\n\nIt is for a person in a terminal. Where a variable is set that an agent app sets for what it starts, such as CLAUDECODE or CODEX_THREAD_ID, it keeps nothing, names the variable and exits 1. That stops a session that follows its instructions, not one that clears its environment.\n\nWith --json it prints the finding, as review-findings lists one."
+    )]
+    SettleFinding(crate::review_findings::SettleFindingArgs),
+    #[command(
         about = "Attach a picture or short recording to a check only a person can do, with a line on what it shows, for the person to judge",
         after_help = "The checks are those the factory declares with Factory::check_by_eye. A session that has a picture of how it looked before the change, or of how it looks now, attaches it here, so the person need not build and start anything to see it. It settles nothing: the check waits until a person answers it with saw.\n\nRun it in the checkout or work tree that holds the change. The file is copied under the state directory, named by its content, with the git tree of the files as they stand. Attach a picture right after you take it: one from after the change is marked as older than the files once a file under the check's paths differs from what it was then. The times of files do not count. Attached again, the same picture counts for the files as they stand now.\n\nA picture belongs to the branch it was attached on. One attached on the default branch, or on none, belongs to the change that starts from the same commit in the same checkout, also once that has a branch. One from before can be attached before anything changed. Pictures are kept 30 days.\n\nWhat a file is told by is its first bytes, whatever its name.\n\nneeded-checks names the pictures, and needed-checks --page FILE writes one page that shows them.\n\nWith --json it prints one object: check, taken, shows, file (the copy), tree, attached_at and older_than_the_files."
     )]

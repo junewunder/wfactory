@@ -39,7 +39,7 @@ impl Factory {
         };
         let command = named();
         let words: Vec<OsString> = std::env::args_os().collect();
-        if let Err(refused) = self.refuse_an_agent_that_saw(named, &words) {
+        if let Err(refused) = self.refuse_an_agent_a_persons_command(named, &words) {
             return crate::exit_code(Err(refused));
         }
         let words =
@@ -340,6 +340,22 @@ impl Factory {
                     self.saw(args, state_dir, clock, out)
                 })
             }
+            FactoryCommand::ReviewFindings => crate::run_where(
+                no_state,
+                &cli.global,
+                "review-findings",
+                |state_dir, clock, out| {
+                    let (scope, _, store) = self.checks_of_this_checkout(state_dir, clock)?;
+                    crate::review_findings::list(&scope, &store, out)
+                },
+            ),
+            FactoryCommand::SettleFinding(args) => crate::run(
+                &cli.global,
+                lane::SETTLE_FINDING,
+                |state_dir, clock, out| {
+                    crate::review_findings::settle(args, state_dir, clock(), out)
+                },
+            ),
             FactoryCommand::AttachPicture(args) => crate::run(
                 &cli.global,
                 lane::ATTACH_PICTURE_COMMAND,

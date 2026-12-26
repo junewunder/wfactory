@@ -52,6 +52,7 @@ const NUMBERS_THAT_NAME_NO_UNIT: &[(&str, &str)] = &[
     ("mcp", "unit"),
     ("report decisions", "run"),
     ("resize", "run"),
+    ("settle-finding", "finding"),
     ("stack-lander", "run"),
     ("submit", "effect"),
     ("submit", "unit"),
