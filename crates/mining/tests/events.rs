@@ -672,6 +672,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("what a test's stand-in for GitHub answers, in its temporary folder"),
     ),
     (
+        "crates/wf/src/factory/question_comments.rs",
+        Words::NotKept("an empty lock file"),
+    ),
+    (
         "crates/wf/src/factory/unapproved_tests.rs",
         Words::NotKept("a test's own files"),
     ),

@@ -121,6 +121,28 @@ pub const SETTLED_WITHOUT_THE_OWNER: &str = "You asked the owner, and nobody ans
 pub fn answer_in_words(heard: &Standing) -> String {
     let what = match &heard.stands {
         Stands::Answered {
+            github: Some(reply),
+            option,
+            note,
+        } => {
+            let choice = option.as_ref().map_or_else(
+                || "answered".to_owned(),
+                |option| {
+                    format!(
+                        "chose {} ({}), which changes this: {}",
+                        option.key,
+                        option.label,
+                        option.changes.trim_end_matches('.')
+                    )
+                },
+            );
+            format!(
+                "{} {choice} on GitHub ({}). Note: {note}",
+                reply.login, reply.url
+            )
+        }
+        Stands::Answered {
+            github: None,
             option: Some(option),
             note,
         } => format!(
@@ -129,7 +151,9 @@ pub fn answer_in_words(heard: &Standing) -> String {
             option.label,
             option.changes.trim_end_matches('.')
         ),
-        Stands::Answered { option: None, note } => format!("the owner answered: {note}"),
+        Stands::Answered {
+            option: None, note, ..
+        } => format!("the owner answered: {note}"),
         Stands::Withdrawn { note } => {
             format!("the owner withdrew it, so decide for yourself: {note}")
         }

@@ -895,10 +895,18 @@ pub struct AskedBy {
     pub attempt: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubReply {
+    pub login: String,
+    pub url: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Resolution {
     Answered {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        github: Option<GithubReply>,
         at: Timestamp,
         chosen: Option<String>,
         note: String,
@@ -991,6 +999,7 @@ impl Question {
                 at,
                 chosen: Some(key),
                 note,
+                ..
             } => match self.option(key) {
                 Some(option) => format!("answered {key} ({:?}) at {at}: {note}", option.label),
                 None => format!("answered {key} at {at}: {note}"),
@@ -999,6 +1008,7 @@ impl Question {
                 at,
                 chosen: None,
                 note,
+                ..
             } => format!("answered at {at}: {note}"),
             Resolution::Withdrawn { at, note } => format!("withdrawn at {at}: {note}"),
             Resolution::Defaulted { at, chosen, note } => match self.option(chosen) {
@@ -1034,6 +1044,8 @@ pub struct Settled {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
     Answered {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        github: Option<GithubReply>,
         option: Option<QuestionOption>,
         note: String,
     },

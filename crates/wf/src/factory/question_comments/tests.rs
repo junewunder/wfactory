@@ -51,6 +51,35 @@ impl World {
         round(store, self.dir.path(), &self.gh, now())
     }
 
+    fn save(&self, file: &str, value: Value) {
+        fs::write(self.dir.path().join("api").join(file), value.to_string()).unwrap();
+    }
+
+    fn reply(&self, body: &str, writer: &str, editor: Option<&str>) {
+        let mut comments = self.held("comments");
+        let account = |name: &str| json!({"login": name, "__typename": "User"});
+        comments.push(json!(["issues/4/comments", body, {
+            "viewerDidAuthor": writer == "keeper",
+            "author": account(writer),
+            "editor": editor.filter(|name| !name.is_empty()).map(account),
+            "lastEditedAt": editor.map(|_| "2026-01-01T00:00:00Z"),
+        }]));
+        self.save("comments", json!(comments));
+    }
+
+    fn posted(&self) -> String {
+        self.held("comments")[0][1].as_str().unwrap().to_owned()
+    }
+
+    fn command(&self, ending: &str) -> String {
+        self.posted()
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("wf answer ") && line.ends_with(ending))
+            .unwrap()
+            .to_owned()
+    }
+
     fn fault(&self, lands: bool) {
         fs::write(
             self.dir.path().join("api/fault"),
@@ -418,17 +447,29 @@ fn a_deleted_issue_retries_only_its_own_question_until_it_is_settled() {
     let mut store = world.store("state");
     assert!(world.sync(&mut store).is_err());
     let calls = world.held("calls");
-    assert_eq!(calls.len(), first + 1, "retry only the failed question");
-    assert_eq!(calls[first].as_array().unwrap().last().unwrap(), "number=7");
+    assert_eq!(
+        calls.len(),
+        first + 2,
+        "poll both open questions and retry the missing issue alone"
+    );
+    assert_eq!(
+        calls[first + 1].as_array().unwrap().last().unwrap(),
+        "number=7"
+    );
     cli(&store, &["withdraw", "1", "--note", "obsolete"]);
     world.sync(&mut store).unwrap();
     let calls = world.held("calls");
-    assert_eq!(calls.len(), first + 2, "combine retry and settlement");
+    assert_eq!(calls.len(), first + 4, "combine retry and settlement");
     world.sync(&mut store).unwrap();
+    let later = world.held("calls");
     assert_eq!(
-        world.held("calls"),
-        calls,
-        "retire a settled question on a deleted issue"
+        later.len(),
+        calls.len() + 1,
+        "retire the settled question on the deleted issue"
+    );
+    assert_eq!(
+        later.last().unwrap().as_array().unwrap().last().unwrap(),
+        "number=4"
     );
 }
 
@@ -577,4 +618,274 @@ fn checkout_and_work_tree_secrets_stay_out_of_questions_and_answer_notes() {
                 .contains(secret)
         );
     }
+}
+
+#[test]
+fn the_first_approved_reply_releases_work_once_and_records_its_writer_and_link() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    let reference = tracker::QuestionRef::Id(tracker::QuestionId(1));
+    let mut tracker = Tracker::new(&mut store);
+    let unit = tracker
+        .add_unit(
+            &tracker::NewUnit {
+                title: "Use the format",
+                kind: "work",
+                needs: &[tracker::On::Question(reference.clone())],
+                ..Default::default()
+            },
+            now(),
+        )
+        .unwrap();
+    assert!(!tracker.claimable(now()).unwrap().contains(&unit));
+    world.sync(&mut store).unwrap();
+    world.save("approvers", json!(["keeper", "another"]));
+    world.reply(
+        &format!("{}\r\n\r\nmigrate this week", world.command(" new")),
+        "keeper",
+        Some("another"),
+    );
+    world.reply(&world.command(" old"), "another", None);
+    world.fault(true);
+    assert!(
+        world.sync(&mut store).is_err(),
+        "lose the edit after recording the decision"
+    );
+    assert!(
+        fs::read(store.state_dir().join("question-comments.lock"))
+            .unwrap()
+            .is_empty(),
+        "keep question and reply text out of the lock file even when an edit fails"
+    );
+    drop(store);
+    let mut store = world.store("state");
+    world.sync(&mut store).unwrap();
+    let mut tracker = Tracker::new(&mut store);
+    assert!(tracker.claimable(now()).unwrap().contains(&unit));
+    assert!(matches!(
+        tracker.answer(&reference, Some("old"), "too late", now()),
+        Err(tracker::Error::AlreadyResolved { .. })
+    ));
+    let answers = tracker.answers(unit).unwrap();
+    let tracker::Reply::Answered {
+        option: Some(option),
+        note,
+        github: Some(source),
+    } = &answers[0].reply
+    else {
+        panic!("deliver the option, note and GitHub source to the unit: {answers:?}")
+    };
+    assert_eq!(option.key, "new");
+    assert_eq!(note, "migrate this week");
+    assert_eq!(source.login, "keeper");
+    assert_eq!(
+        source.url,
+        "https://github.test/o/r/issues/4#issuecomment-2"
+    );
+    let posted = world.posted();
+    assert!(posted.contains("Answered by keeper — new"), "{posted}");
+    assert!(
+        posted.contains("Reply 3") && posted.contains("first decision stands"),
+        "{posted}"
+    );
+    assert!(
+        !posted.contains("Reply 2]"),
+        "do not reject the accepted reply on retry"
+    );
+    assert_eq!(
+        world
+            .held("calls")
+            .iter()
+            .filter(|call| call[3] == "PATCH")
+            .count(),
+        1
+    );
+    let (count, actor): (i64, String) = store.sql().unwrap().query_row(
+        "SELECT count(*), actor FROM transition WHERE machine = 'question' AND event = 'answer'",
+        [], |row| Ok((row.get(0)?, row.get(1)?))
+    ).unwrap();
+    assert_eq!((count, actor), (1, "keeper".to_owned()));
+}
+
+#[test]
+fn permissions_are_fresh_for_both_accounts_and_a_session_cannot_answer_as_its_maintainer() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.sync(&mut store).unwrap();
+    let command = world.command(" new");
+    world.save("approvers", json!(["visitor"]));
+    let roles = lane::Roles::new(&world.gh, world.dir.path(), "o/r");
+    assert!(roles.of("visitor").unwrap().may_approve());
+    world.save("approvers", json!(["keeper"]));
+    world.reply("b looks risky", "keeper", None);
+    world.reply(&format!("Only discussing this\n{command}"), "keeper", None);
+    world.reply(&command, "visitor", Some("keeper"));
+    world.reply(
+        &format!("{command}\n\n<!-- wf wrote this -->"),
+        "keeper",
+        None,
+    );
+    world.reply(&command, "keeper", Some("visitor"));
+    world.reply(&command, "keeper", Some(""));
+    world.reply(&command.replace(" new", " unoffered"), "keeper", None);
+    world.sync(&mut store).unwrap();
+    assert!(
+        Tracker::new(&mut store).questions().unwrap()[0]
+            .resolution
+            .is_none()
+    );
+    let posted = world.posted();
+    for reason in [
+        "writer has no",
+        "factory's mark",
+        "last editor has no",
+        "cannot identify the last editor",
+        "option keys",
+    ] {
+        assert!(posted.contains(reason), "explain {reason} in {posted}");
+    }
+    assert_eq!(posted.matches("did not count").count(), 6, "{posted}");
+    world.sync(&mut store).unwrap();
+    assert_eq!(world.posted(), posted);
+    assert_eq!(
+        world
+            .held("calls")
+            .iter()
+            .filter(|call| call[3] == "PATCH")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn free_text_belongs_to_one_stores_question_and_must_follow_its_post() {
+    let world = World::new();
+    let mut first = world.store("first");
+    let mut second = world.store("second");
+    for store in [&mut first, &mut second] {
+        let by = claim(store, "github:o/r#4");
+        Tracker::new(store)
+            .add_question(
+                &NewQuestion {
+                    title: "What should we call it?",
+                    asked_by: Some(by),
+                    ..Default::default()
+                },
+                now(),
+            )
+            .unwrap();
+        world.sync(store).unwrap();
+    }
+    world.save("approvers", json!(["decider"]));
+    let template = world.command("[your answer]");
+    let answer = template.replace("[your answer]", "A short title");
+    world.reply(&answer, "decider", None);
+    let mut comments = world.held("comments");
+    comments.rotate_right(1);
+    world.save("comments", json!(comments));
+    world.sync(&mut first).unwrap();
+    assert!(
+        Tracker::new(&mut first).questions().unwrap()[0]
+            .resolution
+            .is_none()
+    );
+    world.reply(&template, "decider", None);
+    world.reply(&answer, "decider", None);
+    world.sync(&mut first).unwrap();
+    let edited = world.held("comments");
+    assert!(
+        edited[1][1]
+            .as_str()
+            .unwrap()
+            .contains("give your answer on the first line")
+    );
+    world.sync(&mut first).unwrap();
+    assert_eq!(
+        world.held("comments"),
+        edited,
+        "preserve the reason an earlier reply did not count"
+    );
+    world.sync(&mut second).unwrap();
+    assert!(matches!(
+        &Tracker::new(&mut first).questions().unwrap()[0].resolution,
+        Some(tracker::Resolution::Answered { chosen: None, note, .. }) if note == "A short title"
+    ));
+    assert!(
+        Tracker::new(&mut second).questions().unwrap()[0]
+            .resolution
+            .is_none()
+    );
+}
+
+#[test]
+fn a_local_decision_stands_when_a_reply_arrives_before_the_next_poll() {
+    let world = World::new();
+    let mut store = world.store("state");
+    ask_on_issue(&mut store);
+    world.sync(&mut store).unwrap();
+    cli(&store, &["answer", "1", "old", "--note", "already decided"]);
+    world.save("approvers", json!(["decider"]));
+    world.reply(&world.command(" new"), "decider", None);
+    world.sync(&mut store).unwrap();
+    let posted = world.posted();
+    assert!(
+        posted.contains("Answered by owner — old")
+            && posted.contains("Reply 2")
+            && posted.contains("already settled"),
+        "{posted}"
+    );
+}
+
+#[test]
+fn ten_open_questions_on_ten_issues_take_one_read_per_poll_when_each_fits_one_page() {
+    let world = World::new();
+    let mut store = world.store("state");
+    for number in 1..=10 {
+        let by = claim(&mut store, &format!("github:o/r#{number}"));
+        ask(&mut store, Some(by), "Which format?", "Switch");
+    }
+    world.sync(&mut store).unwrap();
+    assert_eq!(world.held("comments").len(), 10);
+    world.save("calls", json!([]));
+    world.sync(&mut store).unwrap();
+    let calls = world.held("calls");
+    assert_eq!(calls.len(), 1, "batch the ten issues in one GraphQL call");
+    let query = calls[0][3].as_str().unwrap();
+    for number in 1..=10 {
+        assert!(
+            query.contains(&format!("issue(number:{number})")),
+            "read every open issue in {query}"
+        );
+    }
+    assert!(
+        query.contains("author{") && query.contains("editor{") && query.contains("lastEditedAt"),
+        "{query}"
+    );
+    let comments = world.held("comments");
+    let command = comments[3][1]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("wf answer ") && line.ends_with(" new"))
+        .unwrap();
+    world.save("approvers", json!(["decider"]));
+    world.reply(command, "Decider", None);
+    world.sync(&mut store).unwrap();
+    let questions = Tracker::new(&mut store).questions().unwrap();
+    assert_eq!(
+        questions.iter().filter(|q| q.resolution.is_some()).count(),
+        1
+    );
+    let question = questions.iter().find(|q| q.id.0 == 4).unwrap();
+    assert!(
+        matches!(
+            &question.resolution,
+            Some(tracker::Resolution::Answered { chosen: Some(key), github: Some(source), .. })
+                if key == "new" && source.login == "Decider"
+        ),
+        "take a copied option line from the right issue and preserve the writer's login"
+    );
 }

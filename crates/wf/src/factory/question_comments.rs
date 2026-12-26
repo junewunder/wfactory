@@ -1,9 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::Path;
 
 use jiff::Timestamp;
-use lane::{Gh, IssueRef};
+use lane::issue_comments::{Comment, all_comments, short_threads};
+use lane::{Gh, IssueRef, Roles};
 use secrets::Secrets;
 use store::Store;
 use tracker::{Question, QuestionChange, Resolution, Tracker};
@@ -11,6 +12,8 @@ use tracker::{Question, QuestionChange, Resolution, Tracker};
 use super::Factory;
 use crate::hand::Hand;
 use crate::status::NeedsTheOwner;
+
+const ALREADY_SETTLED: &str = "the question is already settled and the first decision stands";
 
 pub(super) const NAME: &str = "question-comments";
 
@@ -37,38 +40,76 @@ fn round(store: &mut Store, root: &Path, gh: &Gh, now: Timestamp) -> anyhow::Res
     );
     let mut failed = None;
     let mut retry = Vec::new();
+    let mut repos = BTreeMap::<String, BTreeMap<u64, Vec<_>>>::new();
     for change in changes {
         let Some(issue) = issue_of(store, &change.question)? else {
             continue;
         };
-        let question = &change.question;
-        let marker = format!("<!-- wf question {}:{} -->", store.id(), question.id.0);
-        let _span = tracing::info_span!(
-            "question_comment",
-            question = question.id.0,
-            unit = question.asked_by.map(|by| by.unit.0),
-            repo = issue.repo,
-            issue = issue.number
-        )
-        .entered();
-        let people = match question.asked_by {
-            Some(by) => tracker::issue_people_at(store.sql()?, by.unit, Some(by.attempt))?,
-            None => None,
-        };
-        let approver = people.as_ref().map(|people| people.approved_by.as_str());
-        if let Err(error) = reflect(gh, root, &issue, &marker, &change, &secrets, approver) {
-            if change.settled_by.is_some()
-                && let Some(status) = permanent_refusal(&error)
-            {
-                tracing::warn!(name: "question.comment_unavailable", status, "question.comment_unavailable");
-                continue;
+        if let Ok(text) = public_question(&change.question, &secrets) {
+            repos
+                .entry(issue.repo)
+                .or_default()
+                .entry(issue.number)
+                .or_default()
+                .push((change, text));
+        }
+    }
+    for (repo, issues) in repos {
+        let numbers: Vec<_> = issues.keys().copied().collect();
+        let mut threads = short_threads(gh, root, &repo, &numbers);
+        for (number, questions) in issues {
+            let issue = IssueRef {
+                repo: repo.clone(),
+                number,
+            };
+            let comments = threads
+                .remove(&number)
+                .map_or_else(|| all_comments(gh, root, &repo, number), Ok);
+            let thread = Thread {
+                gh,
+                root,
+                issue: &issue,
+                secrets: &secrets,
+                now,
+            };
+            for (mut change, text) in questions {
+                let question = &change.question;
+                let _span = tracing::info_span!(
+                    "question_comment",
+                    question = question.id.0,
+                    unit = question.asked_by.map(|by| by.unit.0),
+                    repo = issue.repo,
+                    issue = issue.number
+                )
+                .entered();
+                let people = match question.asked_by {
+                    Some(by) => tracker::issue_people_at(store.sql()?, by.unit, Some(by.attempt))?,
+                    None => None,
+                };
+                let approver = people.as_ref().map(|people| people.approved_by.as_str());
+                let written = comments
+                    .as_ref()
+                    .map(|comments| thread.reflect(store, &mut change, &text, comments, approver));
+                let error = match &written {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(error)) => error,
+                    Err(error) => *error,
+                };
+                if change.settled_by.is_some()
+                    && let Some(status) = permanent_refusal(error)
+                {
+                    tracing::warn!(name: "question.comment_unavailable", status, "question.comment_unavailable");
+                    continue;
+                }
+                retry.push(change.question.id);
+                failed.get_or_insert_with(|| {
+                    anyhow::anyhow!(
+                        "cannot update {} on {}: {error}",
+                        change.question.reference(),
+                        issue.key()
+                    )
+                });
             }
-            retry.push(question.id);
-            failed.get_or_insert(anyhow::Error::new(error).context(format!(
-                "cannot update {} on {}",
-                question.reference(),
-                issue.key()
-            )));
         }
     }
     tracker::record_question_comments(store, through, &retry)?;
@@ -244,75 +285,222 @@ fn settlement(question: &Question, actor: &str, secrets: &Secrets) -> String {
     format!("{action} by {actor}{choice}\n{note}")
 }
 
-fn reflect(
-    gh: &Gh,
-    root: &Path,
-    issue: &IssueRef,
-    marker: &str,
-    change: &QuestionChange,
-    secrets: &Secrets,
-    approver: Option<&str>,
-) -> Result<(), lane::Error> {
-    let question = &change.question;
-    let Ok(text) = public_question(question, secrets) else {
-        return Ok(());
+struct Thread<'a> {
+    gh: &'a Gh,
+    root: &'a Path,
+    issue: &'a IssueRef,
+    secrets: &'a Secrets,
+    now: Timestamp,
+}
+
+fn instructions(question: &Question, command: &str) -> String {
+    if question.options.is_empty() {
+        format!(
+            "Reply on the first line, replacing the brackets and their contents with your answer.\n\n    {command} [your answer]"
+        )
+    } else {
+        let choices = question
+            .options
+            .iter()
+            .map(|option| format!("    {command} {}", option.key))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "Copy one line to the start of your reply. Add an optional note below it.\n\n{choices}"
+        )
+    }
+}
+
+fn parse<'a>(
+    question: &Question,
+    command: &str,
+    body: &'a str,
+) -> Result<(Option<&'a str>, &'a str), &'static str> {
+    let Some(rest) = body
+        .strip_prefix(command)
+        .and_then(|rest| rest.strip_prefix(' '))
+    else {
+        return Err("start the first line with the command shown above");
     };
-    let repo = &issue.repo;
-    let comments = lane::issue_comments::own_comments(gh, root, repo, issue.number)?;
-    let found = comments
-        .iter()
-        .find(|comment| comment.body.lines().next() == Some(marker));
-    let mention = approver
-        .filter(|login| {
-            !login.is_empty()
-                && *login != "unknown"
-                && login
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                && private(login, secrets).is_none()
-        })
-        .map(|login| format!("@{login}\n\n"))
-        .unwrap_or_default();
-    let mut body = format!("{marker}\n\n### Question\n\n{mention}{}", quote(&text));
-    let (method, path) = match (found, change.settled_by.as_deref()) {
-        (None, None) => (
-            "POST",
-            format!("repos/{repo}/issues/{}/comments", issue.number),
-        ),
-        (Some(comment), Some(actor)) => {
-            let id: u64 =
-                comment
-                    .full_database_id
-                    .parse()
-                    .map_err(|_| lane::Error::Unanswered {
-                        asked: format!("comments on {}", issue.key()),
-                        why: "expected a numeric GitHub comment id".to_owned(),
-                    })?;
-            body.push_str(&format!(
-                "\n\n### Resolution\n\n{}",
-                quote(&settlement(question, actor, secrets))
-            ));
-            if comment.body.replace("\r\n", "\n").trim_end() == body.trim_end() {
-                return Ok(());
-            }
-            ("PATCH", format!("repos/{repo}/issues/comments/{id}"))
+    let (first, more) = rest.split_once('\n').unwrap_or((rest, ""));
+    let first = first.trim();
+    if question.options.is_empty() {
+        if first.is_empty() || first == "[your answer]" {
+            return Err("give your answer on the first line");
         }
-        _ => return Ok(()),
-    };
-    gh.run(
-        root,
-        &[
-            "api",
-            "--silent",
-            "-X",
-            method,
-            &path,
-            "-f",
-            &format!("body={body}"),
-        ],
-    )?;
-    tracing::info!(name: "question.comment_written", method, path, "question.comment_written");
-    Ok(())
+        return Ok((None, rest.trim()));
+    }
+    if question.option(first).is_none() {
+        return Err("use one of the option keys above and put any note on the next line");
+    }
+    let note = more.trim();
+    Ok((Some(first), if note.is_empty() { first } else { note }))
+}
+
+impl Thread<'_> {
+    fn replies(
+        &self,
+        store: &mut Store,
+        change: &mut QuestionChange,
+        id: &str,
+        command: &str,
+        replies: &[Comment],
+    ) -> Result<String, lane::Error> {
+        let roles = Roles::new(self.gh, self.root, &self.issue.repo);
+        let accepted = match &change.question.resolution {
+            Some(Resolution::Answered {
+                github: Some(source),
+                ..
+            }) => replies.iter().position(|reply| reply.url == source.url),
+            _ => None,
+        };
+        let mut feedback = String::new();
+        for (index, reply) in replies.iter().enumerate() {
+            if accepted == Some(index)
+                || !reply
+                    .body
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                    .any(|word| word == id)
+            {
+                continue;
+            }
+            let number = self.comment_id(reply)?;
+            let _span = tracing::info_span!("question_reply", comment = number).entered();
+            let why = if change.settled_by.is_some() && accepted.is_none_or(|at| index > at) {
+                ALREADY_SETTLED
+            } else if let Some(why) = self.consider(store, change, command, reply, &roles)? {
+                why
+            } else {
+                continue;
+            };
+            feedback.push_str(&format!(
+                "\n- [Reply {number}](#issuecomment-{number}) did not count because {why}."
+            ));
+        }
+        Ok(feedback)
+    }
+
+    fn consider(
+        &self,
+        store: &mut Store,
+        change: &mut QuestionChange,
+        command: &str,
+        reply: &Comment,
+        roles: &Roles<'_>,
+    ) -> Result<Option<&'static str>, lane::Error> {
+        let (key, note) = match parse(&change.question, command, &reply.body) {
+            Ok(answer) => answer,
+            Err(why) => return Ok(Some(why)),
+        };
+        let source = match reply.approver(roles)? {
+            Ok(source) => source,
+            Err(why) => return Ok(Some(why)),
+        };
+        if change.settled_by.is_some() {
+            return Ok(Some(ALREADY_SETTLED));
+        }
+        match Tracker::new(store).answer_from_github(
+            change.question.id,
+            key,
+            note,
+            &source,
+            self.now,
+        ) {
+            Ok(settled) => {
+                change.question = settled.question;
+                change.settled_by = Some(source.login);
+                Ok(None)
+            }
+            Err(tracker::Error::AlreadyResolved { .. }) => Ok(Some(ALREADY_SETTLED)),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn comment_id(&self, comment: &Comment) -> Result<u64, lane::Error> {
+        comment
+            .full_database_id
+            .parse()
+            .map_err(|_| lane::Error::Unanswered {
+                asked: format!("comments on {}", self.issue.key()),
+                why: "expected a numeric GitHub comment id".to_owned(),
+            })
+    }
+
+    fn reflect(
+        &self,
+        store: &mut Store,
+        change: &mut QuestionChange,
+        text: &str,
+        comments: &[Comment],
+        approver: Option<&str>,
+    ) -> Result<(), lane::Error> {
+        let repo = &self.issue.repo;
+        let question = &change.question;
+        let marker = format!("<!-- wf question {}:{} -->", store.id(), question.id.0);
+        let id = format!(
+            "q-{}-{}",
+            &store.id().simple().to_string()[20..],
+            question.id.0
+        );
+        let command = format!("wf answer {id}");
+        let mention = approver
+            .filter(|login| {
+                !login.is_empty()
+                    && *login != "unknown"
+                    && login
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                    && private(login, self.secrets).is_none()
+            })
+            .map(|login| format!("@{login}\n\n"))
+            .unwrap_or_default();
+        let mut body = format!(
+            "{marker}\n\n### Question\n\n{mention}{}\n\n{}",
+            quote(text),
+            instructions(question, &command)
+        );
+        let mut following = comments.iter();
+        let found = following.find(|comment| {
+            comment.viewer_did_author && comment.body.lines().next() == Some(&marker)
+        });
+        let (method, path) = match found {
+            None if change.settled_by.is_none() => (
+                "POST",
+                format!("repos/{repo}/issues/{}/comments", self.issue.number),
+            ),
+            None => return Ok(()),
+            Some(comment) => {
+                let number = self.comment_id(comment)?;
+                let feedback = self.replies(store, change, &id, &command, following.as_slice())?;
+                if let Some(actor) = &change.settled_by {
+                    let decision = quote(&settlement(&change.question, actor, self.secrets));
+                    body.push_str(&format!("\n\n### Resolution\n\n{decision}\n\nThe first decision stands. Later replies cannot change it."));
+                }
+                if !feedback.is_empty() {
+                    body.push('\n');
+                    body.push_str(&feedback);
+                }
+                if comment.body.replace("\r\n", "\n").trim_end() == body.trim_end() {
+                    return Ok(());
+                }
+                ("PATCH", format!("repos/{repo}/issues/comments/{number}"))
+            }
+        };
+        self.gh.run(
+            self.root,
+            &[
+                "api",
+                "--silent",
+                "-X",
+                method,
+                &path,
+                "-f",
+                &format!("body={body}"),
+            ],
+        )?;
+        tracing::info!(name: "question.comment_written", method, path, "question.comment_written");
+        Ok(())
+    }
 }
 
 #[cfg(test)]

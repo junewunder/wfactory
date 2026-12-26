@@ -12,16 +12,17 @@ use crate::needs::{CLAIMABLE, insert_need, resolved};
 use crate::question_defaults::keep_the_most_careful_time;
 use crate::types::question_ref;
 use crate::{
-    Answer, AskedBy, Asking, Cursor, Error, NewQuestion, On, OwnerAction, Question, QuestionId,
-    QuestionOption, QuestionRef, Reply, Resolution, Resolved, Settled, TAKEN, TakesDefault,
-    Tracker, Unit, UnitId, is_option_key, is_question_name, load,
+    Answer, AskedBy, Asking, Cursor, Error, GithubReply, NewQuestion, On, OwnerAction, Question,
+    QuestionId, QuestionOption, QuestionRef, Reply, Resolution, Resolved, Settled, TAKEN,
+    TakesDefault, Tracker, Unit, UnitId, is_option_key, is_question_name, load,
 };
 
 const QUESTION_COLUMNS: &str = "question.id, question.name, question.title, question.detail, question.options, question.default_option, question.asked_by_unit, question.asked_by_attempt, question.created_at, question.resolved_at, question.resolution, question.chosen, question.note, question.default_after_ms, question.waited_ms,
   CASE WHEN question.resolved_at IS NULL THEN (
     SELECT count(*) FROM need JOIN unit ON unit.id = need.unit
     WHERE need.on_question = question.id AND unit.state NOT IN ('done', 'dropped')
-  ) ELSE 0 END";
+  ) ELSE 0 END,
+  (SELECT json_extract(detail, '$.github') FROM transition WHERE machine = 'question' AND subject = question.id)";
 
 const COMMENTS_CURSOR: &str = "question_comments_cursor";
 const COMMENTS_RETRY: &str = "question_comments_retry";
@@ -58,22 +59,21 @@ pub fn question_changes(
     let conn = store.sql()?;
     let mut statement = conn.prepare_cached(
         "WITH changed(id) AS (
-           SELECT id FROM question WHERE resolved_at IS NULL AND id > ?2 AND id <= ?3
+           SELECT id FROM question WHERE resolved_at IS NULL AND id <= ?2
            UNION
-           SELECT subject FROM transition WHERE machine = ?1 AND id > ?4 AND id <= ?5
+           SELECT subject FROM transition WHERE machine = ?1 AND id > ?3 AND id <= ?4
            UNION
-           SELECT value FROM json_each((SELECT value FROM meta WHERE key = ?6))
+           SELECT value FROM json_each((SELECT value FROM meta WHERE key = ?5))
          )
          SELECT question.id, transition.actor FROM changed
          JOIN question ON question.id = changed.id
          LEFT JOIN transition ON transition.machine = ?1 AND transition.subject = question.id
          WHERE question.asked_by_unit IS NOT NULL
-           AND (question.resolved_at IS NULL OR transition.id <= ?5)
+           AND (question.resolved_at IS NULL OR transition.id <= ?4)
          ORDER BY question.id",
     )?;
     let mut rows = statement.query(params![
         State::NAME,
-        after.question,
         through.question,
         after.transition,
         through.transition,
@@ -131,7 +131,26 @@ impl Tracker<'_> {
         now: Timestamp,
     ) -> Result<Settled, Error> {
         let by_hand = (Event::Answer, OwnerAction::Answer, Resolved::Answered);
-        self.resolve(question, by_hand, key, note, now)
+        self.resolve(question, by_hand, key, note, None, now)
+    }
+
+    pub fn answer_from_github(
+        &mut self,
+        question: QuestionId,
+        key: Option<&str>,
+        note: &str,
+        reply: &GithubReply,
+        now: Timestamp,
+    ) -> Result<Settled, Error> {
+        let answer = (Event::Answer, OwnerAction::Answer, Resolved::Answered);
+        self.resolve(
+            &QuestionRef::Id(question),
+            answer,
+            key,
+            note,
+            Some(reply),
+            now,
+        )
     }
 
     pub fn withdraw(
@@ -141,7 +160,7 @@ impl Tracker<'_> {
         now: Timestamp,
     ) -> Result<Settled, Error> {
         let by_hand = (Event::Withdraw, OwnerAction::Withdraw, Resolved::Withdrawn);
-        self.resolve(question, by_hand, None, note, now)
+        self.resolve(question, by_hand, None, note, None, now)
     }
 
     fn resolve(
@@ -150,12 +169,22 @@ impl Tracker<'_> {
         (event, action, how): (Event, OwnerAction, Resolved),
         key: Option<&str>,
         note: &str,
+        github: Option<&GithubReply>,
         now: Timestamp,
     ) -> Result<Settled, Error> {
-        let actor = self.acting.name().to_owned();
+        let actor = github
+            .map_or(self.acting.name(), |reply| &reply.login)
+            .to_owned();
         let mut change = self.begin()?;
         let before = check_resolution(change.sql(), reference, how, (key, note))?;
-        let settled = settle(&mut change, &before, (event, &actor), (key, note), now)?;
+        let settled = settle(
+            &mut change,
+            &before,
+            (event, &actor),
+            (key, note),
+            github,
+            now,
+        )?;
         change.commit()?;
         log_resolved(&settled, &actor);
         log_owner_action(&actor, action, note, &[], &Stood::Question(&before));
@@ -198,6 +227,7 @@ pub(crate) fn settle(
     open: &Question,
     (event, actor): (Event, &str),
     (key, note): (Option<&str>, &str),
+    github: Option<&GithubReply>,
     now: Timestamp,
 ) -> Result<Settled, Error> {
     let settled = change.transition(
@@ -206,7 +236,10 @@ pub(crate) fn settle(
         event,
         actor,
         "",
-        serde_json::json!({}),
+        match github {
+            Some(reply) => serde_json::json!({"github": reply}),
+            None => serde_json::json!({}),
+        },
         now,
     )?;
     change.sql().execute(
@@ -317,7 +350,13 @@ pub fn answers(conn: &Connection, unit: UnitId) -> Result<Vec<Answer>, Error> {
 
 fn answer_of(question: Question) -> Option<Answer> {
     let reply = match question.resolution.as_ref()? {
-        Resolution::Answered { chosen, note, .. } => Reply::Answered {
+        Resolution::Answered {
+            chosen,
+            note,
+            github,
+            ..
+        } => Reply::Answered {
+            github: github.clone(),
             option: chosen
                 .as_deref()
                 .and_then(|key| question.option(key))
@@ -687,6 +726,7 @@ struct QuestionRow {
     default_after_ms: Option<i64>,
     waited_ms: i64,
     waiting: i64,
+    github: Option<String>,
 }
 
 impl QuestionRow {
@@ -708,6 +748,7 @@ impl QuestionRow {
             default_after_ms: row.get(13)?,
             waited_ms: row.get(14)?,
             waiting: row.get(15)?,
+            github: row.get(16)?,
         })
     }
 
@@ -724,6 +765,11 @@ impl QuestionRow {
             (None, None, None) => None,
             (Some(ms), Some(how), Some(note)) => Some(match resolved(id, how)? {
                 Resolved::Answered => Resolution::Answered {
+                    github: self
+                        .github
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()?,
                     at: at("resolved_at", ms)?,
                     chosen: self.chosen.clone(),
                     note: note.clone(),

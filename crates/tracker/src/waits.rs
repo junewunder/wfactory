@@ -64,6 +64,8 @@ pub enum Stands {
         note: String,
     },
     Answered {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        github: Option<crate::GithubReply>,
         option: Option<QuestionOption>,
         note: String,
     },
@@ -143,6 +145,7 @@ impl Display for Stands {
             Stands::Answered {
                 option: Some(option),
                 note,
+                ..
             } => write!(
                 f,
                 "answered {} ({:?}){}",
@@ -150,7 +153,9 @@ impl Display for Stands {
                 option.label,
                 said(note)
             ),
-            Stands::Answered { option: None, note } => write!(f, "answered{}", said(note)),
+            Stands::Answered {
+                option: None, note, ..
+            } => write!(f, "answered{}", said(note)),
             Stands::Withdrawn { note } => write!(f, "withdrawn{}", said(note)),
             Stands::Defaulted {
                 option: Some(option),
@@ -470,7 +475,13 @@ pub(crate) fn standing(conn: &Connection, on: &On, now: Timestamp) -> Result<Sta
         On::Question(reference) => {
             let question = load_question(conn, reference)?;
             let stands = match &question.resolution {
-                Some(Resolution::Answered { chosen, note, .. }) => Stands::Answered {
+                Some(Resolution::Answered {
+                    chosen,
+                    note,
+                    github,
+                    ..
+                }) => Stands::Answered {
+                    github: github.clone(),
                     option: chosen
                         .as_deref()
                         .and_then(|key| question.option(key))
