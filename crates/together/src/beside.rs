@@ -326,7 +326,11 @@ impl Committed {
             let head = String::from_utf8_lossy(head);
             let mut words = head.split(' ').skip(1);
             let is_a_file = words.next() == Some("blob");
-            let size: usize = words.next().with_context(unread)?.parse()?;
+            let Some(size) = words.next() else {
+                rest = after.get(1..).with_context(unread)?;
+                continue;
+            };
+            let size: usize = size.parse().with_context(unread)?;
             let bytes = after.get(1..=size).with_context(unread)?;
             if is_a_file {
                 self.in_the_commit

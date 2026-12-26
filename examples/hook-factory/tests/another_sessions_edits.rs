@@ -1,10 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
+use support::hook_factory;
 use test_services::command_in_world;
 
 const A: &str = "session-a";
@@ -33,14 +36,18 @@ impl World {
         world.sh("git init -q -b main; mkdir docs; for f in a b c docs/a.md docs/b.md; do echo first > $f; done; git add .; git commit -qm first");
         let made = world.command(&["job", "sweep"]).output().unwrap();
         assert!(made.status.success(), "{made:?}");
-        let projects = world.top().join(".claude/projects/-repo");
+        world.is_asked_of_a(ASKED_OF_A);
+        world
+    }
+
+    fn is_asked_of_a(&self, request: &str) {
+        let projects = self.top().join(".claude/projects/-repo");
         std::fs::create_dir_all(&projects).unwrap();
         let line = json!({
             "type": "user", "uuid": "u", "sessionId": A, "timestamp": "2026-01-01T00:00:00Z",
-            "message": {"role": "user", "content": ASKED_OF_A},
+            "message": {"role": "user", "content": request},
         });
         std::fs::write(projects.join(format!("{A}.jsonl")), line.to_string()).unwrap();
-        world
     }
 
     fn with_both_begun() -> World {
@@ -81,12 +88,11 @@ impl World {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_hook-factory"), self.dir.path());
+        let mut command = hook_factory(&self.top());
         command
             .args(args)
             .current_dir(self.repo())
             .env("HOME", self.top())
-            .env("WF_STATE_DIR", self.top().join("state"))
             .env("HOOK_HANDLERS", "looks-first")
             .env("HOOK_TOGETHER", "1")
             .env("HOOK_PACKS", GUARDS)
@@ -96,9 +102,6 @@ impl World {
             .env_remove("HOOK_GUARDS")
             .env_remove("HOOK_READY_GUARDS")
             .env_remove("HOOK_START_LINES")
-            .env_remove("WF_UNIT")
-            .env_remove("WF_ATTEMPT")
-            .env_remove("WF_EFFECT")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -365,6 +368,64 @@ fn what_no_session_or_perhaps_the_other_changed_is_left_out_of_the_offer_and_sai
 }
 
 #[test]
+fn a_sweep_that_takes_a_file_perhaps_of_the_other_session_is_warned_about() {
+    let world = World::with_both_begun();
+    world.begins(B, "long");
+    world.does(A, "echo as >> docs/a.md");
+    world.finishes(B, "long");
+    world.does(B, "echo bs >> docs/b.md");
+    for sweep in [SWEEP, "git add docs", "git commit -am docs/a.md"] {
+        let said = world.warning(B, sweep);
+        has(
+            &said,
+            &[
+                "Changed while calls of this session and of another open one ran",
+                "the other session's: docs/a.md.",
+                "Read `git diff HEAD -- docs/a.md`.",
+            ],
+        );
+    }
+    for names_it in [
+        "git add docs/a.md docs/b.md && git commit -m x",
+        "cd docs && git add ./a.md b.md",
+        "git -C docs add a.md",
+        "git commit -m x docs/a.md",
+        "git commit -m x -- docs/a.md",
+    ] {
+        world.passes(B, names_it);
+    }
+}
+
+#[test]
+fn a_moved_submodule_beside_the_other_sessions_file_does_not_keep_the_sweep_from_being_refused() {
+    for (mover, taken) in [(A, "docs/a.md, sub ("), (B, "docs/a.md (")] {
+        let world = World::new();
+        world.sh("git init -q sub; cd sub; echo first > d; git add d; git commit -qm first; cd ..; git add sub; git commit -qm sub");
+        world.starts(A);
+        world.starts(B);
+        world.does(mover, "cd sub; echo new > e; git add e; git commit -qm e");
+        world.does(A, "echo as >> docs/a.md");
+        world.does(B, "echo bs >> docs/b.md");
+        let said = world.refusal(B, SWEEP);
+        has(&said, &["still changing", taken, "docs/b.md"]);
+    }
+}
+
+#[test]
+fn a_listed_word_where_the_other_sessions_request_is_cut_is_hidden_whole() {
+    let world = World::with_a_file_of_each();
+    std::fs::write(world.top().join("list"), "marzipan\nnut cake\n").unwrap();
+    world.sh("git config wf.keptOutWords \"$(cd .. && pwd)/list\"");
+    let before_the_word = "fold ".repeat(15);
+    world.is_asked_of_a(&format!("nut\ncake {before_the_word}"));
+    let said = world.refusal(B, SWEEP);
+    has(&said, &["the session asked \"(hidden) fold"]);
+    world.is_asked_of_a(&format!("{before_the_word}marzipan for the guests"));
+    let said = world.refusal(B, SWEEP);
+    has(&said, &[&format!("asked \"{before_the_word}(hidd…\"")]);
+}
+
+#[test]
 fn a_file_one_session_edited_by_name_while_a_long_call_of_the_other_ran_is_that_sessions() {
     let world = World::with_both_begun();
     let edits = |session: &str, file: &str| {
@@ -412,6 +473,47 @@ fn an_app_that_judges_no_call_beforehand_is_told_what_it_took_of_the_other_sessi
         &[
             "The last commit holds",
             "docs/a.md",
+            "git reset --soft HEAD~1",
+        ],
+    );
+}
+
+#[test]
+fn an_app_that_judges_no_call_beforehand_is_told_of_a_shared_and_of_a_doubtful_file_it_took() {
+    let world = World::with_both_begun();
+    world.does(A, "echo as >> c");
+    world.sh("echo bs >> c");
+    world.finishes(B, "unheard");
+    world.begins(A, "long");
+    world.sh("echo bs >> b");
+    world.finishes(B, "unheard too");
+    world.finishes(A, "long");
+    let told = |command: &str| {
+        let call = json!({"tool_name": "Bash", "tool_use_id": command, "tool_input": {"command": command}, "tool_response": {}});
+        let said = world.hook(B, "PostToolUse", &call).unwrap();
+        said["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let shared = "of another open session beside the session's own: c.";
+    let doubtful = "so that they may be the other session's: b.";
+    world.sh("git add -A");
+    let said = told("git add -A");
+    has(
+        &said,
+        &["may have staged", shared, doubtful, "git restore --staged"],
+    );
+    let said = told("git add b c");
+    assert!(said.contains(shared) && !said.contains(doubtful), "{said}");
+    world.sh("git commit -qm x");
+    let said = told(SWEEP);
+    has(
+        &said,
+        &[
+            "The last commit holds",
+            shared,
+            doubtful,
             "git reset --soft HEAD~1",
         ],
     );
