@@ -137,6 +137,7 @@ pub use lane::{
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
+pub use proof::TestFiles;
 pub use serde_json::{Value, json};
 pub use store::Revision;
 pub use tracker::Wait as TakeWait;

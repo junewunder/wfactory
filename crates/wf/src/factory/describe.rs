@@ -613,6 +613,13 @@ impl Factory {
                     .map(|pattern| unprinted.setting(pattern))
                     .collect()
             }),
+            test_files: self.test_files.as_ref().map(|files| {
+                files
+                    .patterns()
+                    .iter()
+                    .map(|pattern| unprinted.setting(pattern))
+                    .collect()
+            }),
             ground_rules: self
                 .ground_rules
                 .iter()

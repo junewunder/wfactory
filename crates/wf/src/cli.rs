@@ -506,6 +506,11 @@ pub enum FactoryCommand {
     NewTestsInACopy {
         #[arg(long, help = "The commit the copy's changes are counted from")]
         base: String,
+        #[arg(
+            long,
+            help = "Which files count as tests, in place of the tools' defaults"
+        )]
+        test_files: Vec<String>,
         #[arg(last = true, required = true, help = "The command that runs the tests")]
         command: Vec<std::ffi::OsString>,
     },

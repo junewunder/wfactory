@@ -97,6 +97,7 @@ pub struct Factory {
     checks_by_eye: Vec<lane::CheckByEye>,
     deciding_files: Option<lane::DecidingFiles>,
     proves_new_tests: bool,
+    test_files: Option<proof::TestFiles>,
     refuses_commits_left_unchecked: bool,
     fresh_reviewer: Option<crate::FreshReviewer>,
     job_targets: Vec<JobTarget>,
@@ -183,6 +184,7 @@ impl Factory {
             checks_by_eye: Vec::new(),
             deciding_files: None,
             proves_new_tests: false,
+            test_files: None,
             refuses_commits_left_unchecked: false,
             fresh_reviewer: None,
             job_targets: Vec::new(),
@@ -740,6 +742,11 @@ impl Factory {
 
     pub fn proves_new_tests(mut self) -> Factory {
         self.proves_new_tests = true;
+        self
+    }
+
+    pub fn test_files(mut self, files: proof::TestFiles) -> Factory {
+        self.test_files = Some(files);
         self
     }
 

@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
@@ -9,7 +9,7 @@ use lane::{
     CopiedFor, CopyAsk, CopyRun, DEFAULT_CHECK_WAIT, FilesCopies, FilesCopy, MAX_CHECK_WAIT,
     NEW_TESTS_TOOL, Run, Unanswered, shell_join,
 };
-use proof::{NewTests, Reading, new_tests, readings_table, tests_added};
+use proof::{NewTests, RUNS_AT_MOST, Reading, TestFiles, new_tests, readings_table, tests_added};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -32,7 +32,6 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
 
 pub const IN_A_COPY: &str = "new-tests-in-a-copy";
 const THE_LAST_COMMIT: &str = "HEAD";
-const RUNS_OF_THE_COMMAND: i32 = 2;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,6 +57,7 @@ struct NewTestsArgs {
 pub fn prove_in_a_copy(
     state_dir: &Path,
     base: &str,
+    test_files: &[String],
     command: &[OsString],
 ) -> anyhow::Result<ExitCode> {
     let dir = std::env::current_dir().context("cannot read the current directory")?;
@@ -67,10 +67,15 @@ pub fn prove_in_a_copy(
             dir.display()
         )
     })?;
+    let test_files = match test_files {
+        [] => None,
+        patterns => Some(TestFiles::new(patterns)?),
+    };
     let proved = new_tests(
         &dir,
         &NewTests {
             base,
+            test_files: test_files.as_ref(),
             command,
             show: |output| std::io::stdout().write_all(output),
         },
@@ -104,6 +109,7 @@ pub fn prove_in_a_copy(
 #[derive(Debug, Clone, Default)]
 pub struct Proving {
     pub command: Vec<String>,
+    pub test_files: Option<TestFiles>,
     pub in_owners_sessions: bool,
     pub remote: String,
     pub branch: String,
@@ -135,7 +141,7 @@ fn tool(copied_for: &CopiedFor, targets: &[JobTarget]) -> Value {
     };
     let mut tool = json!({
         "name": NEW_TESTS_TOOL,
-        "description": format!("Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change. It runs the check's command twice on a copy of the files as they stand, uncommitted ones included, once as they are and once with everything but the tests taken back to base, and answers with a reading for each new test. {files}, its index and its stash are not touched, so go on working meanwhile, and never take your change out by hand to see a test fail. It reads Rust tests, from output lines such as `test NAME ... ok`. With no new test it runs nothing. If still running, call new_tests again with the same check, target and base to keep waiting. Never poll with sleep in Bash."),
+        "description": format!("Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change. It runs the check's command twice on a copy of the files as they stand, uncommitted ones included, once as they are and once with everything but the tests taken back to base, and a third time on the files at base when you edited a JavaScript, TypeScript or Python test file. It answers with a reading for each new test. {files}, its index and its stash are not touched, so go on working meanwhile, and never take your change out by hand to see a test fail. It reads Rust tests, from output lines such as `test NAME ... ok`, tests run by Vitest or Jest, from the JSON report on standard output, and by pytest, from the JUnit XML report there. With no new test it runs nothing. If still running, call new_tests again with the same check, target and base to keep waiting. Never poll with sleep in Bash."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -150,7 +156,7 @@ fn tool(copied_for: &CopiedFor, targets: &[JobTarget]) -> Value {
                     "minimum": 0,
                     "maximum": MAX_CHECK_WAIT.as_secs(),
                     "default": DEFAULT_CHECK_WAIT.as_secs(),
-                    "description": "How long to wait for both runs before answering; 0 starts them and answers at once"
+                    "description": "How long to wait for the runs before answering; 0 starts them and answers at once"
                 },
                 "restart": {
                     "type": "boolean",
@@ -253,7 +259,7 @@ impl Server<'_> {
             .flatten()
             .collect::<Vec<_>>()
             .join(" "),
-            time_limit: check.time_limit.saturating_mul(RUNS_OF_THE_COMMAND),
+            time_limit: check.time_limit.saturating_mul(RUNS_AT_MOST),
             ..check.clone()
         };
         let asked = serde_json::to_string(&args).map_err(|error| error.to_string())?;
@@ -285,9 +291,18 @@ impl Server<'_> {
                         .own_changes_start(&self.proving.remote, &self.proving.branch)
                         .map_err(lane_error)?,
                 };
-                let added = tests_added(scope.files_in(), &base, &files.tree)
-                    .map_err(|error| format!("{error:#}"))?;
-                if added.tests == 0 {
+                let added = tests_added(
+                    scope.files_in(),
+                    &base,
+                    &files.tree,
+                    self.proving.test_files.as_ref(),
+                )
+                .map_err(|error| format!("{error:#}"))?;
+                let nothing_to_run = added.tests == 0 && added.read_from_results.is_empty();
+                if nothing_to_run && !added.with_no_reader.is_empty() {
+                    return Ok(Answer::ok(with_no_reader(&added.with_no_reader, &base)));
+                }
+                if nothing_to_run {
                     let committed = match (&args.base, scope) {
                         (None, CopiedFor::Unit(_)) => "",
                         _ => {
@@ -298,7 +313,11 @@ impl Server<'_> {
                         "The files as they stand add no test to {base}, so nothing was run.{committed}"
                     )));
                 }
-                run.command = [self.proving.command.clone(), vec![added.base]].concat();
+                run.command = self.proving.command.clone();
+                let patterns = self.proving.test_files.iter().flat_map(TestFiles::patterns);
+                run.command
+                    .extend(patterns.map(|pattern| format!("--test-files={pattern}")));
+                run.command.extend([String::from("--base"), added.base]);
                 run.command.push(String::from("--"));
                 run.command.extend(command);
                 scope.run_in_a_copy(
@@ -330,6 +349,17 @@ impl Server<'_> {
         };
         Ok(Answer::ok(in_words(&ran, &shown, since)))
     }
+}
+
+fn with_no_reader(files: &[PathBuf], base: &str) -> String {
+    let files: Vec<String> = files
+        .iter()
+        .map(|file| format!("\n- {}", file.display()))
+        .collect();
+    format!(
+        "Could not tell whether the files as they stand add a test to {base}: tests in the language of these changed files cannot be read here, so nothing was run.{}",
+        files.concat()
+    )
 }
 
 fn whole_seconds(duration: SignedDuration) -> SignedDuration {
@@ -379,7 +409,7 @@ fn in_words(ran: &CopyRun, command: &str, since: &str) -> String {
             output,
             ..
         } => format!(
-            "still running `{command}` on a copy: it started at {started}, {:#} ago, and is stopped at its limit of {time_limit:#} for both runs, or when this session ends.{since} Call {NEW_TESTS_TOOL} with the same check, target and base to keep waiting; do not poll it with sleep in Bash. Full output for job {job} is in {}.",
+            "still running `{command}` on a copy: it started at {started}, {:#} ago, and is stopped at its limit of {time_limit:#} for all its runs, or when this session ends.{since} Call {NEW_TESTS_TOOL} with the same check, target and base to keep waiting; do not poll it with sleep in Bash. Full output for job {job} is in {}.",
             whole_seconds(*ran),
             output.display()
         ),

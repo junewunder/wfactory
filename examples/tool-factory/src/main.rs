@@ -151,6 +151,9 @@ fn main() -> ExitCode {
 }
 
 fn proves_new_tests(factory: Factory) -> Factory {
+    let Ok(files) = wf::TestFiles::new(["e2e.ts"]) else {
+        return factory;
+    };
     let runs = |name: &str, program: &str| RunCheck {
         command: vec![program.to_owned()],
         ..shell_check(name, "")
@@ -168,6 +171,7 @@ fn proves_new_tests(factory: Factory) -> Factory {
             std::fs::write(made.tree.join(PREPARED), "prepared").map_err(|error| error.to_string())
         })
         .proves_new_tests()
+        .test_files(files)
 }
 
 fn file_in(root: &std::path::Path, target: &str) -> Result<Vec<String>, String> {

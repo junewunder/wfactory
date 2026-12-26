@@ -2592,6 +2592,7 @@ fn Factory::tells_a_session_what_it_still_holds(self) -> Factory, in impl Factor
 fn Factory::tells_of_named_issues(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_what_was_checked(self) -> Factory, in impl Factory
 fn Factory::tells_the_person_when_tools_are_missing(self) -> Factory, in impl Factory
+fn Factory::test_files(self, TestFiles) -> Factory, in impl Factory
 fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
 fn Factory::updates_with(self, &str) -> Factory, in impl Factory
@@ -2844,6 +2845,8 @@ fn Take::holder(&self) -> &str, in impl<'a> Take<'a>
 fn Take::now(&self) -> jiff::Timestamp, in impl<'a> Take<'a>
 fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
+fn TestFiles::new(impl IntoIterator<Item = impl Into<String>>) -> anyhow::Result<TestFiles>, in impl TestFiles
+fn TestFiles::patterns(&self) -> &[String], in impl TestFiles
 fn ToolCall::input_hiding(&self, &secrets::Secrets) -> String, in impl ToolCall
 fn ToolCall::input_shown(&self) -> String, in impl ToolCall
 fn ToolCall::made(String, &serde_json::Value) -> ToolCall, in impl ToolCall
@@ -3568,6 +3571,7 @@ impl Clone for Stands
 impl Clone for Started
 impl Clone for Submitter
 impl Clone for TakeWait
+impl Clone for TestFiles
 impl Clone for Tier
 impl Clone for Took
 impl Clone for ToolCall
@@ -5484,6 +5488,7 @@ impl std::fmt::Debug for Stop
 impl std::fmt::Debug for Submitter
 impl std::fmt::Debug for TakeFailed
 impl std::fmt::Debug for TakeWait
+impl std::fmt::Debug for TestFiles
 impl std::fmt::Debug for Tier
 impl std::fmt::Debug for Took
 impl std::fmt::Debug for ToolCall
@@ -6113,6 +6118,7 @@ struct Standing, open
 struct Started, open
 struct SystemClock, open
 struct Take<'a>
+struct TestFiles
 struct ToolCall, open
 struct ToolScope<'a>, open
 struct Tracker<'store>

@@ -242,6 +242,7 @@ pub struct Setup {
     pub env: Vec<Printable>,
     pub prepares_work_trees: bool,
     pub deciding_files: Option<Vec<Printable>>,
+    pub test_files: Option<Vec<Printable>>,
     pub ground_rules: Vec<Printable>,
     pub hook_handlers: Vec<Printable>,
     pub guards: Vec<Printable>,
@@ -788,6 +789,9 @@ impl Setup {
         }
         if let Some(files) = &self.deciding_files {
             rows.push(fact("files that decide checks", listed(files)));
+        }
+        if let Some(files) = &self.test_files {
+            rows.push(fact("test files", listed(files)));
         }
         rows.extend(
             self.ground_rules
