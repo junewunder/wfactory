@@ -110,6 +110,7 @@ fn holds_all_of(whole: &HarnessFile, parts: [&HarnessFile; 2]) -> bool {
     let checks: Vec<_> = parts.iter().flat_map(|part| &part.checks).collect();
     let jobs: Vec<_> = parts.iter().flat_map(|part| &part.jobs).collect();
     let tools: Vec<_> = parts.iter().flat_map(|part| &part.tools).collect();
+    let declined: Vec<_> = parts.iter().flat_map(|part| &part.declined).collect();
     let mistaken: usize = parts.iter().map(|part| part.tool_mistakes.len()).sum();
     let folder = parts.iter().find_map(|part| part.tool_folder.as_ref());
     whole.checks.len() == checks.len()
@@ -117,6 +118,7 @@ fn holds_all_of(whole: &HarnessFile, parts: [&HarnessFile; 2]) -> bool {
         && whole.tools.len() == tools.len()
         && whole.tool_mistakes.len() == mistaken
         && whole.tool_folder.as_ref() == folder
+        && whole.declined.iter().eq(declined)
         && checks.iter().all(|check| whole.checks.contains(check))
         && jobs.iter().all(|job| whole.jobs.contains(job))
         && tools

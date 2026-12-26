@@ -1,11 +1,45 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use crate::install::OwnApp;
 
+const NONE: &str = "none";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Accepted(pub BTreeSet<usize>);
+
+impl FromStr for Accepted {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Accepted, String> {
+        if text == NONE {
+            return Ok(Accepted::default());
+        }
+        let numbers = text.split(',').map(|number| number.trim().parse());
+        numbers.collect::<Result<_, _>>().map(Accepted).map_err(|_| {
+            format!("{text:?} names no proposals: give their numbers, such as 1,3,4, or {NONE} to decline them all")
+        })
+    }
+}
+
 #[derive(Debug, clap::Args)]
 #[group(skip)]
-#[command(group = clap::ArgGroup::new("form").required(true).args(["private", "share"]))]
+#[command(group = clap::ArgGroup::new("form").args(["private", "share"]))]
 pub struct SetupAsked {
+    #[arg(
+        long,
+        value_name = "NUMBERS",
+        conflicts_with = "form",
+        help = "Write the proposals of these numbers into wf.toml, such as 1,3,4, and remember there that the others shown were declined; none declines them all"
+    )]
+    pub accept: Option<Accepted>,
+    #[arg(
+        long,
+        conflicts_with = "form",
+        help = "Show every proposal, also those that are only counted without it"
+    )]
+    pub all: bool,
     #[arg(
         long,
         help = "Keep the harness to yourself: its file in the state directory, its server in your own settings of Claude Code and Codex"
@@ -19,6 +53,7 @@ pub struct SetupAsked {
     #[arg(
         long = "app",
         value_name = "APP",
+        requires = "private",
         conflicts_with = "share",
         help = "Set up this app alone; repeat it for each. Without it, each of the two that has settings on this machine"
     )]
@@ -26,6 +61,7 @@ pub struct SetupAsked {
     #[arg(
         long,
         value_name = "SHA256SUMS",
+        requires = "private",
         conflicts_with = "share",
         help = "Run the wf of the release this file came from, as write-launcher pins one. Without it, the wf that runs this command"
     )]

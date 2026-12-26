@@ -77,6 +77,7 @@ mod session_end;
 mod session_input;
 mod session_server;
 mod session_shown;
+mod setup;
 mod stack_lander;
 pub mod start;
 mod status;

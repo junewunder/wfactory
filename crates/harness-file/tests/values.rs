@@ -24,6 +24,9 @@ time = \"90s\"
 [check.build]
 command = [\"make\"]
 time = \"10m\"
+
+[setup]
+declined = [\"make docs\", \"npm run lint in web\"]
 ";
     let plain = |command, time_limit| Runs {
         command,
@@ -59,13 +62,11 @@ time = \"10m\"
                 SignedDuration::from_secs(90),
             ),
         }],
+        vec!["make docs".to_owned(), "npm run lint in web".to_owned()],
     );
     for text in [text.to_owned(), text.replace('\n', "\r\n")] {
         let read = HarnessFile::parse(&text)?;
-        assert_eq!(
-            (read.checks, read.jobs),
-            (expected.0.clone(), expected.1.clone())
-        );
+        assert_eq!((read.checks, read.jobs, read.declined), expected);
     }
     Ok(())
 }

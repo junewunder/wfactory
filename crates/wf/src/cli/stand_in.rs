@@ -163,9 +163,9 @@ impl Command {
             Command::Submit { .. }
             | Command::Changes { .. }
             | Command::Machines
+            | Command::Setup(_)
             | Command::TryChecks(_)
             | Command::WriteLauncher(_)
-            | Command::Setup(_)
             | Command::Remove(_)
             | Command::AnswerUpdate(_)
             | Command::SuperviseJob { .. }

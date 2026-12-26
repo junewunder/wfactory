@@ -2,6 +2,7 @@ mod arguments;
 mod ci;
 mod commands;
 mod covered;
+mod effects;
 mod files;
 mod followed;
 mod git;
@@ -27,8 +28,9 @@ pub use crate::commands::kind_of_check_run_by;
 pub use crate::covered::{
     Asked, Doubt, NotRun, Offered, Unrun, Verdict, not_run_by, not_run_by_as_on,
 };
+pub use crate::effects::{Command, Effect};
 pub use crate::lints::Lints;
-pub use crate::names::says_it_checks;
+pub use crate::names::{build_word_in, says_it_checks};
 pub use crate::whose::{LeftOut, Named, Why};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
@@ -72,6 +74,12 @@ pub struct Evidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Script {
+    #[serde(skip)]
+    pub name: String,
+    #[serde(skip)]
+    pub runs: Vec<String>,
+    #[serde(skip)]
+    pub commands: Vec<Command>,
     pub command: String,
     pub directory: String,
     pub file: String,
@@ -117,6 +125,19 @@ pub struct Listing {
     pub not_read: Vec<NotRead>,
     pub left_out: Vec<LeftOut>,
     pub not_on_disk: usize,
+}
+
+pub fn files_looked_for() -> impl Iterator<Item = &'static str> {
+    sources::file_names()
+}
+
+pub fn scripts_called_by(folder: &Path, commands: &[Vec<String>]) -> anyhow::Result<Vec<Called>> {
+    let found = sources::read(&files::Files::of(folder, &Named::default())?);
+    let index = judge::Index::of(&found.entries);
+    let called = commands.iter();
+    Ok(called
+        .flat_map(|words| index.scripts_called_by_words(words))
+        .collect())
 }
 
 pub fn list(folder: &Path) -> anyhow::Result<Listing> {

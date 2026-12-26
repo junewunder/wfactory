@@ -4,7 +4,9 @@ use globset::GlobBuilder;
 
 use crate::commands::{self, Call, Known, Reading, Where};
 use crate::sources::{Entry, Runner};
-use crate::{Called, Check, Does, Evidence, Kind, NotACheck, SaidBy, Script, names, paths};
+use crate::{
+    Called, Check, Command, Does, Evidence, Kind, NotACheck, SaidBy, Script, names, paths, shell,
+};
 
 pub struct Index<'a> {
     entries: &'a [Entry],
@@ -33,7 +35,14 @@ impl<'a> Index<'a> {
     }
 
     pub fn scripts_called(&self, text: &str, directory: Option<&str>) -> Vec<Called> {
-        let reading = commands::read(&[text.to_owned()], directory, self);
+        self.scripts_in(&commands::read(&[text.to_owned()], directory, self))
+    }
+
+    pub fn scripts_called_by_words(&self, words: &[String]) -> Vec<Called> {
+        self.scripts_in(&commands::read_words(words, Some(paths::TOP), self))
+    }
+
+    fn scripts_in(&self, reading: &Reading) -> Vec<Called> {
         let mut seen = BTreeSet::new();
         reading
             .calls
@@ -161,9 +170,29 @@ impl Known for Index<'_> {
 struct Judged<'a> {
     entry: &'a Entry,
     reading: Reading,
+    commands: Vec<(Vec<String>, Vec<usize>)>,
     calls: Vec<usize>,
     really_run: Vec<usize>,
     called_before_or_after: usize,
+}
+
+fn commands_of(
+    entry: &Entry,
+    reading: &Reading,
+    index: &Index<'_>,
+) -> Vec<(Vec<String>, Vec<usize>)> {
+    let beside = index
+        .each_beside(entry)
+        .map(|(name, found)| (entry.runner.call_of(name), found));
+    let texts = entry.declared.runs.iter();
+    let substituted: Vec<String> = texts.flat_map(|text| shell::substituted(text)).collect();
+    let substituted = commands::read(&substituted, Some(&entry.directory), index);
+    let ran = substituted.ran.iter().chain(&reading.ran).map(|ran| {
+        let calls = ran.calls.iter().filter(|call| !call.is_a_dry_run);
+        let called = calls.flat_map(|call| index.called(call)).collect();
+        (ran.words.clone(), called)
+    });
+    beside.chain(ran).collect()
 }
 
 struct Judge<'a> {
@@ -201,6 +230,7 @@ pub fn sorted(index: &Index<'_>) -> (Vec<Check>, Vec<NotACheck>) {
             );
             Judged {
                 entry,
+                commands: commands_of(entry, &reading, index),
                 reading,
                 calls,
                 really_run,
@@ -231,6 +261,9 @@ impl Judge<'_> {
     fn script(&self, at: usize) -> Script {
         let Judged { entry, calls, .. } = &self.judged[at];
         Script {
+            name: entry.declared.name.clone(),
+            runs: entry.declared.runs.clone(),
+            commands: self.commands(at, &mut BTreeSet::new()),
             command: entry.declared.command.clone(),
             directory: paths::shown(&entry.directory),
             file: entry.file.clone(),
@@ -242,6 +275,27 @@ impl Judge<'_> {
                 .map(called)
                 .collect(),
         }
+    }
+
+    fn commands(&self, at: usize, seen: &mut BTreeSet<usize>) -> Vec<Command> {
+        seen.insert(at);
+        let mut commands = Vec::new();
+        for (words, called_ones) in &self.judged[at].commands {
+            let mut calls = Vec::new();
+            for at in called_ones {
+                let entry = self.judged[*at].entry;
+                if !entry.declared.only_called {
+                    calls.push(called(entry));
+                } else if !seen.contains(at) {
+                    commands.extend(self.commands(*at, seen));
+                }
+            }
+            commands.push(Command {
+                words: words.clone(),
+                calls,
+            });
+        }
+        commands
     }
 
     fn own_act(&self, at: usize) -> Option<(Does, Evidence)> {

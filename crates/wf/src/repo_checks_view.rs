@@ -5,7 +5,7 @@ use crate::output::Render;
 
 const FOLDERS_SHOWN: usize = 20;
 
-fn from(evidence: &Evidence) -> String {
+pub(crate) fn from(evidence: &Evidence) -> String {
     format!("{}: {}", evidence.by, evidence.words.join(", "))
 }
 

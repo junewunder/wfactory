@@ -453,13 +453,6 @@ fn value_of<'a>(words: &'a [String], flags: &[&str]) -> Option<&'a str> {
     })
 }
 
-fn unversioned(program: &str) -> &str {
-    match program.split_once('@') {
-        Some((name, _)) if !name.is_empty() => name,
-        _ => program,
-    }
-}
-
 fn is_only_a_value(given: &Positional<'_>) -> bool {
     let Some(option) = given.after_the_option else {
         return false;
@@ -594,7 +587,7 @@ impl<'a> Reader<'a> {
                 .filter(|word| !SAY_NOTHING_MORE_AROUND.contains(&word.as_str()))
                 .cloned(),
         );
-        let program = unversioned(paths::file_name(first));
+        let program = paths::unversioned(paths::file_name(first));
         let is_a_dry_run = is_a_dry_run(program, rest);
         let around = std::mem::replace(&mut self.is_a_dry_run, is_a_dry_run);
         let ran_unknown = std::mem::take(&mut self.reading.ran_unknown);
@@ -640,7 +633,7 @@ impl<'a> Reader<'a> {
     }
 
     fn program(&mut self, first: &str, rest: &[String], directory: Option<&str>, depth: usize) {
-        let program = unversioned(paths::file_name(first));
+        let program = paths::unversioned(paths::file_name(first));
         if PACKAGE_MANAGERS.contains(&program) {
             return self.package_manager(program, rest, directory, depth);
         }
@@ -986,7 +979,7 @@ impl<'a> Reader<'a> {
     }
 
     fn means(&mut self, program: &str, rest: &[String]) -> bool {
-        let program = unversioned(program);
+        let program = paths::unversioned(program);
         let after_the_file = if RUN_A_FILE.contains(&program) {
             arguments::leading(rest, Takes::by(program)).1.len()
         } else {

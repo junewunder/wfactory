@@ -247,6 +247,7 @@ impl Factory {
             tool_folder: _,
             tools: _,
             tool_mistakes: _,
+            declined: _,
         } = &held_back.file;
         let checks = checks.iter().map(|check| (&check.name, &check.runs));
         let jobs = jobs.iter().map(|job| (&job.name, &job.runs));

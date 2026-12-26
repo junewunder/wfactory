@@ -8,6 +8,7 @@ mod mistake;
 mod open_value;
 mod renamed;
 mod runs;
+mod setup;
 mod table;
 mod tool;
 
@@ -28,7 +29,14 @@ use crate::mended::Mended;
 use crate::mistake::Found;
 use crate::table::Table;
 
-const KEYS: &[&str] = &[format::KEY, check::KEY, job::KEY, tool::FOLDER, tool::KEY];
+const KEYS: &[&str] = &[
+    format::KEY,
+    check::KEY,
+    job::KEY,
+    tool::FOLDER,
+    tool::KEY,
+    setup::KEY,
+];
 
 #[derive(Debug, Clone, Default)]
 pub struct HarnessFile {
@@ -37,6 +45,7 @@ pub struct HarnessFile {
     pub tool_folder: Option<PathBuf>,
     pub tools: Vec<Tool>,
     pub tool_mistakes: Vec<ToolMistake>,
+    pub declined: Vec<String>,
 }
 
 impl HarnessFile {
@@ -55,6 +64,7 @@ impl HarnessFile {
             tool_folder: tool::read_folder(&root, &mut found),
             tools: tool::read(&root, &mended.text, &mut found),
             tool_mistakes: Vec::new(),
+            declined: setup::declined(&root, &mut found),
         };
         read.tool_mistakes = found.only_in_tools()?;
         let is_mistaken = |name: &str| read.tool_mistakes.iter().any(|told| told.tool == name);
