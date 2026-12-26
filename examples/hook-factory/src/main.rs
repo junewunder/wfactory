@@ -412,6 +412,7 @@ fn declared_guards() -> [Guard; 5] {
                 undo: String::from("Print the sheets again."),
                 next_time: String::from("Name the sheets, as in shred SHEET."),
             })),
+            at_git: None,
         },
         Guard {
             name: String::from("generated"),
@@ -428,6 +429,7 @@ fn declared_guards() -> [Guard; 5] {
             looks_again: None,
             follows_commands: None,
             after_the_call: None,
+            at_git: None,
         },
         Guard {
             name: String::from("jams"),
@@ -451,6 +453,7 @@ fn declared_guards() -> [Guard; 5] {
             looks_again: None,
             follows_commands: None,
             after_the_call: None,
+            at_git: None,
         },
         Guard {
             name: String::from("no-burn"),
@@ -467,6 +470,7 @@ fn declared_guards() -> [Guard; 5] {
             looks_again: None,
             follows_commands: None,
             after_the_call: None,
+            at_git: None,
         },
         Guard {
             name: String::from("asks-git"),
@@ -483,6 +487,7 @@ fn declared_guards() -> [Guard; 5] {
             looks_again: Some(asks_git),
             follows_commands: None,
             after_the_call: None,
+            at_git: None,
         },
     ]
 }

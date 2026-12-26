@@ -316,7 +316,9 @@ fn a_tree_whose_left_work_cannot_be_committed_is_kept_for_tidy_and_the_unit_rele
     add(&harness, "build the site");
     writes_built(&harness);
     let hook = harness.root.join(".git/hooks/pre-commit");
-    os::write_program(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    let seen = harness.state_dir.join("seen-by-the-hook");
+    let notes = format!("printf %s \"$WF_ITS_OWN_GIT\" >'{}'", seen.display());
+    os::write_program(&hook, format!("#!/bin/sh\n{notes}\nexit 1\n")).unwrap();
     let claim = harness.claim_next("lane");
     let mut store = harness.store();
     let settled = lane::run(
@@ -330,6 +332,11 @@ fn a_tree_whose_left_work_cannot_be_committed_is_kept_for_tidy_and_the_unit_rele
     assert!(
         reason.starts_with(lane::LEFT_WORK_NOT_COMMITTED),
         "{reason}"
+    );
+    let told = std::fs::read_to_string(&seen).unwrap();
+    assert_eq!(
+        told, "1",
+        "a git hook cannot tell wf's own commit from an agent's"
     );
     assert_eq!(unit(&harness).state, State::Queued);
     let tree = lane::work_tree(&harness.state_dir, UnitId(1), 1);

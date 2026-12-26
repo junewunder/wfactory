@@ -154,6 +154,7 @@ pub struct Git<'s> {
 }
 
 pub const GIT_PROTOCOLS_ENV: &str = "GIT_ALLOW_PROTOCOL";
+pub const WFS_OWN_GIT: &str = "WF_ITS_OWN_GIT";
 
 pub const AUTHOR: [&str; 6] = [
     "-c",
@@ -205,6 +206,7 @@ impl Git<'_> {
     ) -> Result<Ran, ToolError> {
         let mut env = env.to_vec();
         env.push(("GIT_TERMINAL_PROMPT", "0"));
+        env.push((WFS_OWN_GIT, "1"));
         let ran = ran_with_limit(Tool::git(), dir, args, self.limit, &env)?;
         tracing::debug!(name: "git.run", args = shown(args), dir = %dir.display(), code = ran.code, "git.run");
         Ok(ran)
@@ -237,6 +239,7 @@ impl Git<'_> {
     ) -> Result<Vec<u8>, ToolError> {
         let mut env = env.to_vec();
         env.push(("GIT_TERMINAL_PROMPT", "0"));
+        env.push((WFS_OWN_GIT, "1"));
         let ran = ran_bytes(Tool::git(), dir, args, self.limit, &env, input)?;
         tracing::debug!(name: "git.run", args = shown(args), dir = %dir.display(), code = ran.code, "git.run");
         if ran.code == Some(0) {

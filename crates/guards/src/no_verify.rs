@@ -97,6 +97,7 @@ pub fn guard() -> Guard {
                 "Run git without it, and fix what a failing hook names. If a hook is itself broken, tell the person you work for before you skip it.",
             ),
         })),
+        at_git: None,
     }
 }
 

@@ -103,6 +103,7 @@ fn guard(
         looks_again: Some(looks_again),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Looks(looks_after)),
+        at_git: None,
     }
 }
 

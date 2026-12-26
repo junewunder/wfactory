@@ -71,6 +71,7 @@ pub fn guard() -> Guard {
         looks_again: Some(refuses_after_a_switch_elsewhere),
         follows_commands: Some(notes_the_branch),
         after_the_call: Some(AfterTheCall::Looks(says_which_branch_it_acted_on)),
+        at_git: None,
     }
 }
 

@@ -117,6 +117,7 @@ enum first_look::ChangedBefore, open
 enum guard::AfterTheCall, open
 enum guard::Answer, open
 enum guard::Example, open
+enum guard::GitAct, open
 enum guard::InThePast, open
 enum guard::Pattern, open
 enum hook::Answer, open
@@ -830,6 +831,8 @@ field guard::Advice::instead: String
 field guard::Advice::reason: String
 field guard::AfterTheCall::Looks::0: guard::LooksAfter
 field guard::AfterTheCall::Tells::0: guard::WhatRan
+field guard::AtGit::looks: guard::LooksAtGit
+field guard::AtGit::refuses_a_person: bool
 field guard::ChangedFile::file: &'a std::path::Path
 field guard::ChangedFile::in_checkout: Option<&'a std::path::Path>
 field guard::CommandLine::arguments_in_order: Vec<String>
@@ -843,14 +846,21 @@ field guard::Followed::has_spoken: bool
 field guard::Followed::is_refused: bool
 field guard::Found::advice: guard::Advice
 field guard::Found::answer: guard::Answer
+field guard::GitAct::Commit::index: Option<std::path::PathBuf>
+field guard::GitAct::Push::refs: Vec<guard::RefSent>
+field guard::GitAct::Push::remote: String
 field guard::Guard::advice: guard::Advice
 field guard::Guard::after_the_call: Option<guard::AfterTheCall>
 field guard::Guard::answer: guard::Answer
+field guard::Guard::at_git: Option<guard::AtGit>
 field guard::Guard::examples: guard::Examples
 field guard::Guard::follows_commands: Option<guard::FollowsCommands>
 field guard::Guard::looks_again: Option<guard::LooksAgain>
 field guard::Guard::name: String
 field guard::Guard::stops: guard::Pattern
+field guard::InGit::act: guard::GitAct
+field guard::InGit::answer_by: Option<std::time::Instant>
+field guard::InGit::folder: std::path::PathBuf
 field guard::KeptRefusals::file: std::path::PathBuf
 field guard::KeptRefusals::session: String
 field guard::Pack::guards: Vec<guard::Guard>
@@ -859,6 +869,10 @@ field guard::Pattern::Edits::0: Vec<String>
 field guard::Pattern::Runs::0: Vec<guard::CommandLine>
 field guard::Pattern::Where::0: fn(&guard::Asked<'_>) -> bool
 field guard::Pattern::Writes::0: Vec<String>
+field guard::RefSent::local: Option<String>
+field guard::RefSent::local_name: String
+field guard::RefSent::remote: Option<String>
+field guard::RefSent::remote_name: String
 field guard::WhatRan::happened: String
 field guard::WhatRan::next_time: String
 field guard::WhatRan::undo: String
@@ -2964,6 +2978,7 @@ fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
 fn guard::Followed::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl guard::Followed<'_>
 fn guard::Guard::matches_example(&self, &guard::Example) -> anyhow::Result<bool>, in impl guard::Guard
 fn guard::Guard::on_a_past_call(&self, &hook::Event, &guard::CheckoutsThen) -> anyhow::Result<guard::InThePast>, in impl guard::Guard
+fn guard::RefSent::each_in(&str) -> anyhow::Result<Vec<guard::RefSent>>, in impl guard::RefSent
 fn guard::faults(&[guard::Guard]) -> Vec<String>
 fn guard::forget_refusals(&std::path::Path, impl Fn(&guard::KeptRefusals) -> anyhow::Result<bool>) -> anyhow::Result<()>
 fn guard::kept_refusals(&std::path::Path) -> anyhow::Result<Vec<guard::KeptRefusals>>
@@ -3450,6 +3465,7 @@ impl Clone for first_look::WorkTree
 impl Clone for guard::Advice
 impl Clone for guard::AfterTheCall
 impl Clone for guard::Answer
+impl Clone for guard::AtGit
 impl Clone for guard::ChangedFile
 impl Clone for guard::CheckoutsThen
 impl Clone for guard::CommandLine
@@ -3457,11 +3473,14 @@ impl Clone for guard::Example
 impl Clone for guard::Examples
 impl Clone for guard::Followed
 impl Clone for guard::Found
+impl Clone for guard::GitAct
 impl Clone for guard::Guard
+impl Clone for guard::InGit
 impl Clone for guard::InThePast
 impl Clone for guard::KeptRefusals
 impl Clone for guard::Pack
 impl Clone for guard::Pattern
+impl Clone for guard::RefSent
 impl Clone for guard::WhatRan
 impl Clone for hook::Answer
 impl Clone for hook::App
@@ -3775,6 +3794,7 @@ impl Copy for UnitState
 impl Copy for WordsFrom
 impl Copy for first_look::ChangedBefore
 impl Copy for guard::Answer
+impl Copy for guard::AtGit
 impl Copy for guard::ChangedFile
 impl Copy for guard::Followed
 impl Copy for guard::InThePast
@@ -4042,8 +4062,11 @@ impl Eq for guard::CommandLine
 impl Eq for guard::Example
 impl Eq for guard::Examples
 impl Eq for guard::Found
+impl Eq for guard::GitAct
+impl Eq for guard::InGit
 impl Eq for guard::InThePast
 impl Eq for guard::KeptRefusals
+impl Eq for guard::RefSent
 impl Eq for guard::WhatRan
 impl Eq for hook::Answer
 impl Eq for hook::App
@@ -4518,8 +4541,11 @@ impl PartialEq for guard::CommandLine
 impl PartialEq for guard::Example
 impl PartialEq for guard::Examples
 impl PartialEq for guard::Found
+impl PartialEq for guard::GitAct
+impl PartialEq for guard::InGit
 impl PartialEq for guard::InThePast
 impl PartialEq for guard::KeptRefusals
+impl PartialEq for guard::RefSent
 impl PartialEq for guard::WhatRan
 impl PartialEq for hook::Answer
 impl PartialEq for hook::App
@@ -5303,6 +5329,7 @@ impl std::fmt::Debug for first_look::WorkTree
 impl std::fmt::Debug for guard::Advice
 impl std::fmt::Debug for guard::AfterTheCall
 impl std::fmt::Debug for guard::Answer
+impl std::fmt::Debug for guard::AtGit
 impl std::fmt::Debug for guard::ChangedFile
 impl std::fmt::Debug for guard::CheckoutsThen
 impl std::fmt::Debug for guard::CommandLine
@@ -5310,11 +5337,14 @@ impl std::fmt::Debug for guard::Example
 impl std::fmt::Debug for guard::Examples
 impl std::fmt::Debug for guard::Followed
 impl std::fmt::Debug for guard::Found
+impl std::fmt::Debug for guard::GitAct
 impl std::fmt::Debug for guard::Guard
+impl std::fmt::Debug for guard::InGit
 impl std::fmt::Debug for guard::InThePast
 impl std::fmt::Debug for guard::KeptRefusals
 impl std::fmt::Debug for guard::Pack
 impl std::fmt::Debug for guard::Pattern
+impl std::fmt::Debug for guard::RefSent
 impl std::fmt::Debug for guard::WhatRan
 impl std::fmt::Debug for hook::Answer
 impl std::fmt::Debug for hook::App
@@ -5902,6 +5932,7 @@ struct executable::ExecutableUnknown, open
 struct first_look::WorkTree, open
 struct guard::Advice, open
 struct guard::Asked<'a>
+struct guard::AtGit, open
 struct guard::ChangedFile<'a>, open
 struct guard::CheckoutsThen
 struct guard::CommandLine, open
@@ -5909,8 +5940,10 @@ struct guard::Examples, open
 struct guard::Followed<'a>, open
 struct guard::Found, open
 struct guard::Guard, open
+struct guard::InGit, open
 struct guard::KeptRefusals, open
 struct guard::Pack, open
+struct guard::RefSent, open
 struct guard::WhatRan, open
 struct hook::Call, open
 struct hook::Event, open
@@ -6163,6 +6196,7 @@ type ScopeOf = fn(&Unit) -> String
 type guard::FollowsCommands = fn(&guard::Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<guard::ToLog>>
 type guard::LooksAfter = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::WhatRan>>
 type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Found>>
+type guard::LooksAtGit = fn(&guard::InGit) -> anyhow::Result<Option<guard::Found>>
 type guard::ToLog = Box<dyn FnOnce()>
 type hook::Concerns = fn(&hook::Event, &hook::StateDir) -> bool
 type lane::NamedWorkers = std::collections::BTreeMap<String, std::sync::Arc<dyn Worker + Send + Sync>>, unnamed
@@ -6479,6 +6513,8 @@ variant guard::Answer::RefuseOnce, open
 variant guard::Answer::Warn, open
 variant guard::Example::Edits(), open
 variant guard::Example::Runs(), open
+variant guard::GitAct::Commit {}, open
+variant guard::GitAct::Push {}, open
 variant guard::InThePast::DependsOnTheStateThen, open
 variant guard::InThePast::DependsOnWhichFoldersWereCheckouts, open
 variant guard::InThePast::LetsItThrough, open

@@ -3,11 +3,11 @@ mod moves;
 
 use wf::Hand;
 use wf::guard::{
-    Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
+    Advice, AfterTheCall, Answer, Asked, AtGit, Example, Examples, Found, Guard, Pattern, WhatRan,
 };
 use wf::report::shell::Ran;
 
-use self::judged::{Rules, judged, makes_a_commit};
+use self::judged::{Rules, judged, judged_in_git, makes_a_commit};
 use crate::generated::matcher;
 use crate::git_words::subcommand;
 
@@ -83,6 +83,10 @@ pub fn guard_for<H: HeldBranches>() -> Guard {
         looks_again: Some(refuses_on_a_held_branch::<H>),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Looks(says_what_it_may_have_changed::<H>)),
+        at_git: Some(AtGit {
+            looks: |in_git| Ok(judged_in_git(in_git, &Rules::of::<H>()?)?.map(refused)),
+            refuses_a_person: false,
+        }),
     }
 }
 
@@ -102,10 +106,14 @@ fn refuses_on_a_held_branch<H: HeldBranches>(
     asked: &Asked<'_>,
     _: &Hand<'_, ()>,
 ) -> anyhow::Result<Option<Found>> {
-    Ok(goes_to_a_held_branch::<H>(asked)?.map(|advice| Found {
+    Ok(goes_to_a_held_branch::<H>(asked)?.map(refused))
+}
+
+fn refused(advice: Advice) -> Found {
+    Found {
         answer: Answer::Refuse,
         advice,
-    }))
+    }
 }
 
 fn says_what_it_may_have_changed<H: HeldBranches>(

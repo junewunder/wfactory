@@ -1,5 +1,6 @@
 mod at_command;
 mod cache_command;
+mod git_hook_args;
 mod global;
 mod goal_lane_command;
 mod guards_command;
@@ -37,6 +38,7 @@ use crate::unit_name::{UnitName, VALUE_NAME};
 
 pub use self::at_command::*;
 pub use self::cache_command::*;
+pub use self::git_hook_args::*;
 pub use self::global::*;
 pub use self::goal_lane_command::*;
 pub use self::guards_command::*;
@@ -454,6 +456,13 @@ pub enum FactoryCommand {
         after_help = "Run by the launcher mcp --install writes, not by hand. In a session someone opened it keeps that session's record, opening the state at its start, at its end, and otherwise at most once a minute. The record and each handler are worked on at the same time, and each waits at most 0.3 seconds for a database another process holds locked: then the record is left for the next event, and a handler that needs the store fails. In a session someone opened, a build that cannot open the state first hands over to the open run's own build, which it asks for at most once a minute while no build changes. When no build can open it, the session is told once that its guards that need the state do not work, and status counts it. In a lane's session with no handler (Factory::on_hook), no guard (Factory::guard) and no start line (Factory::start_line) registered it reads nothing and opens no state. With no handler, it reads each moment's input and, beside that record, opens the state only at a session's start, to tell the session the start lines, at a prompt that names an issue, if the factory has an issue lane and tells of its issues (Factory::tells_of_named_issues), where a background fetch of the default branch is due or has moved it (Factory::fetches_the_branch_every), and for a tool call that a guard answers, fails on or has to look at the state for. A guard that fails, panics or is not done when the time for the moment is up lets the call through, and the others are still heard. After five such calls in a row it is left out for ten minutes in every session, and then tried again. A guard or a handler that failed only because its build cannot open the state is not left out for it, and works again at the next call a build that can open it answers. status lists each that broke in the last day. In a session someone opened, a guard's refusal ends with a code for guards allow. In such a session, if its app has told of tool calls only after them, never before one, the guards judge each call then, and the answer says that it ran, what it did or may have done and how to undo it (Guard::after_the_call). Each event about a tool call is noted for its session, which is how the tool server knows whether guards run there. Input it cannot read, as when an update of the app renamed a field, is counted under the app's name, which status lists too. A handler that fails, input it cannot read and a state directory it cannot open are said on stderr and never refuse a call: it exits 0, and only the refusal of a guard or a handler refuses. An argument it does not know exits 2, which an agent app takes as a refusal, so an app is only ever pointed at the launcher. An event that Copilot CLI or Cursor sent through the .claude/settings.json is known by its fields and answered in that app's form, unless Cursor has wf's hooks in a .cursor/hooks.json of its own, which answers it already. What the app has no form for, such as a line for the person in Cursor, is left out and logged as hook.untold, once a session for each kind and moment."
     )]
     Hook(HookArgs),
+    #[command(
+        hide = true,
+        name = GIT_HOOK,
+        about = "Answer git's pre-commit or pre-push hook: ask the guards that are about a commit or a push, with the facts taken from git",
+        after_help = "Run by the hooks guards install-git-hooks writes, not by hand. It exits 77 to refuse and 0 to let git go on, which it also does when it cannot look, so the hook takes any other exit status for a build that cannot answer."
+    )]
+    GitHook(GitHookArgs),
     #[command(
         hide = true,
         name = crate::branch_fetch::FETCH_BRANCH,

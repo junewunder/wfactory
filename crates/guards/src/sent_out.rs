@@ -1,5 +1,6 @@
 mod added_lines;
 mod after;
+mod at_git;
 mod before;
 mod commit;
 mod flags;
@@ -17,6 +18,7 @@ use std::time::Instant;
 use wf::report::shell::RanIn;
 use wf::report::shell::git::with_home;
 
+pub use self::at_git::each_text_git_sends;
 use self::before::CHANGES_WHAT_IS_SENT;
 use self::tree::Tree;
 use crate::git_words::subcommand;
@@ -89,6 +91,7 @@ pub struct Call {
     pub its_scripts: String,
     pub ran: Vec<RanIn>,
     pub written: Vec<PathBuf>,
+    pub index: Option<PathBuf>,
     pub stops_by: Option<Instant>,
 }
 

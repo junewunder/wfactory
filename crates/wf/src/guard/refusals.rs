@@ -10,12 +10,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::at_git::IN_WORDS_BEGINS;
 use crate::hook::kept::KeptForSession;
 use crate::hook::{Event, Moment};
 use crate::up::local_time;
 
 pub const DIR: &str = "guard-refusals";
 pub const HOLDS_FOR: SignedDuration = SignedDuration::from_mins(30);
+const A_CALL_MAY_COMMIT_WITHIN: SignedDuration = SignedDuration::from_mins(10);
 const NAMED_AFTER_ITS_END_FOR: SignedDuration = SignedDuration::from_hours(24);
 const LETTERS: &[u8; 31] = b"abcdefghjkmnpqrstuvwxyz23456789";
 const LETTERS_IN_A_CODE: usize = 5;
@@ -256,6 +258,24 @@ fn settle_under_the_lock(
     }
     silent.extend(let_through);
     Ok(Settled { silent, code })
+}
+
+pub fn let_through_lately(state_dir: &Path, session: &str, now: Timestamp) -> BTreeSet<String> {
+    let of_a_tool_call = |refusal: &Refusal| {
+        !refusal
+            .words
+            .as_ref()
+            .is_some_and(|words| words.starts_with(IN_WORDS_BEGINS))
+    };
+    read_or_none(&kept_for(state_dir, session).file)
+        .into_iter()
+        .filter(|refusal| {
+            refusal.state == State::Used
+                && now.duration_since(refusal.until) < A_CALL_MAY_COMMIT_WITHIN
+                && of_a_tool_call(refusal)
+        })
+        .flat_map(|refusal| refusal.guards)
+        .collect()
 }
 
 fn refused_again_or_anew(
