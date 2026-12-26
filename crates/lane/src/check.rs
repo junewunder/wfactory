@@ -21,6 +21,7 @@ use crate::missing_check_program::MissingCheckProgram;
 use crate::name_pattern::{BadNamePattern, NamePattern};
 use crate::needed_checks::changed_files;
 use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
+use crate::tests_ran::{MustRunTests, TestsRan};
 use crate::wait::{Launch, Waited, run_ms};
 use crate::what_failed::{failures_shown, shown_then_tail};
 use crate::workspace::Workspace;
@@ -52,6 +53,8 @@ pub struct RunCheck {
     pub keyed: Option<Keyed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub red_at_base: Option<WhenRedAtBase>,
+    #[serde(default, skip_serializing_if = "MustRunTests::is_on_a_target")]
+    pub must_run_tests: MustRunTests,
 }
 
 impl RunCheck {
@@ -481,6 +484,8 @@ pub(crate) struct CheckRecord {
     pub(crate) failures: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) stopped: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) ran_no_test: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) never_launched: Option<Box<MissingCheckProgram>>,
 }
@@ -507,6 +512,7 @@ impl CheckRecord {
             outside: Vec::new(),
             failures: None,
             stopped: false,
+            ran_no_test: false,
             never_launched: None,
         }
     }
@@ -622,7 +628,7 @@ impl Cx<'_> {
                     let key = self
                         .key_at(KeyOf::Check, &check.command, keyed, candidate.commit())?
                         .key;
-                    self.passed_under(&key)?.is_some()
+                    self.passed_under(check, &key)?.is_some()
                 }
             };
             if !reused {
@@ -878,6 +884,7 @@ impl Cx<'_> {
             }
             (_, judged) => judged,
         };
+        let (judged, tests_ran) = check.judged_by_tests_ran(judged, &waited.job.spec.output)?;
         let output_tail = match judged {
             Judged::Fail { .. } => Some(output_tail(&waited.job.spec.output)?),
             _ => None,
@@ -894,6 +901,7 @@ impl Cx<'_> {
             output_tail,
             what_failed,
             failures,
+            ran_no_test: tests_ran == TestsRan::NotOne,
             stopped: !waited.timed_out() && was_stopped(&waited.job),
             never_launched: never_launched.map(Box::new),
             ..CheckRecord::of(check, tree, judged, key)
@@ -1004,7 +1012,7 @@ impl Cx<'_> {
                 && input["commit"] == candidate.commit();
             let passed = serde_json::from_str::<CheckRecord>(&result)
                 .is_ok_and(|record| record.judged == Judged::Pass);
-            if same && passed {
+            if same && passed && self.pass_counts_for(check, id)? {
                 return Ok(Some(id));
             }
         }
@@ -1058,6 +1066,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
             key: None,
             failures: None,
             stopped: false,
+            ran_no_test: false,
             never_launched: None,
         };
     }
@@ -1087,6 +1096,7 @@ fn judge_changes(may_change: &MayChange, changed: &[String]) -> CheckRecord {
         outside: outside.iter().map(|path| String::from(*path)).collect(),
         failures: None,
         stopped: false,
+        ran_no_test: false,
         never_launched: None,
     }
 }

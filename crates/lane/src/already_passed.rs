@@ -9,6 +9,7 @@ use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
 use crate::files_here::{a_commit_can_hold, any_checkout_of, git_tree_of, hold_submodules};
 use crate::git::Git;
 use crate::since_pass::stack_gate_runs;
+use crate::tests_ran::pass_of_job_counts;
 use crate::tools::ended_job;
 use crate::{DEFAULT_GIT_LIMIT, EarlierPasses, Error, Gated, StackGate, ToGate};
 
@@ -294,11 +295,17 @@ fn step_verdicts(
             at: run.at,
         },
     };
-    Ok([latest, failure]
-        .into_iter()
-        .flatten()
-        .map(verdict)
-        .collect())
+    let mut verdicts = Vec::new();
+    for run in [latest, failure].into_iter().flatten() {
+        if run.verdict == CheckVerdict::Pass
+            && let Some(job) = run.job
+            && !pass_of_job_counts(store, check, JobId(job))?
+        {
+            continue;
+        }
+        verdicts.push(verdict(run));
+    }
+    Ok(verdicts)
 }
 
 struct SessionRow {
@@ -346,13 +353,14 @@ fn session_verdicts(
     let mut verdicts = Vec::new();
     for row in rows {
         let job = load_job(store.sql()?, row.job)?;
-        let Some((at, judged)) = ended_as(store, check.time_limit, &job)? else {
+        let Some((at, judged)) = check_ended_as(store, check, &job)? else {
             continue;
         };
+        let passed = row.passed && judged == Judged::Pass;
         let failed = matches!(judged, Judged::Fail { .. });
-        if row.passed || failed {
+        if passed || failed {
             verdicts.push(Verdict {
-                passed: row.passed,
+                passed,
                 by: row.by,
                 run: EarlierPass {
                     unit: row.unit,
@@ -378,6 +386,18 @@ fn ended_as(
         at,
         verdict_of(&ending, stopped_past_limit, time_limit),
     )))
+}
+
+fn check_ended_as(
+    store: &Store,
+    check: &RunCheck,
+    job: &Job,
+) -> Result<Option<(Timestamp, Judged)>, Error> {
+    let Some((at, judged)) = ended_as(store, check.time_limit, job)? else {
+        return Ok(None);
+    };
+    let (judged, _) = check.judged_by_tests_ran(judged, &job.spec.output)?;
+    Ok(Some((at, judged)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -458,7 +478,7 @@ pub(crate) fn unit_session_runs(store: &Store, check: &RunCheck) -> Result<Vec<S
     let mut runs = Vec::new();
     for (job, started_on, passed_on_its_files) in rows {
         let job = load_job(store.sql()?, JobId(job))?;
-        let ended = ended_as(store, check.time_limit, &job)?;
+        let ended = check_ended_as(store, check, &job)?;
         runs.push(SessionRun {
             job,
             started_on,

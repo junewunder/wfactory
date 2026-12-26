@@ -10,7 +10,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Output, Stdio};
 use newer_build::MovedStore;
 use serde_json::{Value, json};
 use test_services::command_in_world;
-use wf::{ANSWER_LIMIT_BYTES, Ask, ReviewAsk, Run, RunCheck, SignedDuration};
+use wf::{ANSWER_LIMIT_BYTES, Ask, MustRunTests, ReviewAsk, Run, RunCheck, SignedDuration};
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 
@@ -35,6 +35,7 @@ fn shell_check(name: &str, script: &str, limit: SignedDuration) -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 

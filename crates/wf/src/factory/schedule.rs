@@ -63,6 +63,7 @@ impl Factory {
                     memory_reserve,
                     offers,
                     owner_jobs,
+                    stack_gates,
                     issue_queues,
                     guards,
                 ) = (
@@ -76,6 +77,7 @@ impl Factory {
                     *self.memory_reserve,
                     self.tools_offered(),
                     self.owner_jobs.clone(),
+                    self.stack_gates(),
                     self.issue_queues(),
                     self.guards.in_force().to_vec(),
                 );
@@ -99,6 +101,7 @@ impl Factory {
                             answer_by: None,
                             guards,
                             owner_jobs,
+                            stack_gates,
                             issue_queues,
                             out,
                         };

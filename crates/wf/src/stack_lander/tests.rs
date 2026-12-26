@@ -12,8 +12,8 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{Jobs, Policy, Request};
 use lane::{
     CONFLICT_TAG, EarlierPasses, Gated, LEFT_BY_A_FAILED_ROUND, LEFT_BY_AN_EARLIER_LANDER,
-    QUICK_CHECK_PASSED_ON, RunCheck, STACK_GATE_TAG, Settling, StackGate, StackLander, StackRound,
-    ToGate, ToSettle, stack_gate_tag,
+    MustRunTests, QUICK_CHECK_PASSED_ON, RunCheck, STACK_GATE_TAG, Settling, StackGate,
+    StackLander, StackRound, ToGate, ToSettle, stack_gate_tag,
 };
 use machines::job::State;
 use os::{End, How, Memory, Observed};
@@ -91,6 +91,7 @@ impl Fixture {
                 slots: Vec::new(),
                 keyed: None,
                 red_at_base: None,
+                must_run_tests: MustRunTests::OnATarget,
             },
             quick_check: None,
             named_tests: None,
@@ -344,6 +345,28 @@ fn a_check_that_only_refused_a_file_is_told_by_that_file_and_not_by_a_line_a_tes
 }
 
 #[test]
+fn a_stack_gate_that_must_run_tests_gives_no_verdict_when_none_ran_and_is_listed_as_none() {
+    let mut fixture = Fixture::new();
+    fixture.check.must_run_tests = MustRunTests::Always;
+    fixture.os.on_start(|spec| {
+        std::fs::write(
+            &spec.output,
+            "test result: ok. 0 passed; 0 failed; 0 ignored\n",
+        )
+        .unwrap();
+        vec![ended(How::Exited { code: 0 })]
+    });
+    let gated = fixture.gate(&now);
+    assert!(
+        matches!(&gated, Gated::NoVerdict { why } if why == lane::NO_TEST_RAN),
+        "{gated:?}"
+    );
+    let gates = [fixture.check.clone()];
+    let listed = lane::judged_stack_gates(&fixture.store(), &gates).unwrap();
+    assert!(listed.is_empty(), "{listed:?}");
+}
+
+#[test]
 fn named_tests_run_with_their_command_wake_nobody_and_count_as_no_gate() {
     let mut fixture = Fixture::new();
     fixture.named_tests = Some(names_failed_tests(&fixture));
@@ -375,7 +398,7 @@ fn named_tests_run_with_their_command_wake_nobody_and_count_as_no_gate() {
             .is_none(),
         "the full check that named the test was told already"
     );
-    assert!(lane::judged_stack_gates(&store).unwrap().is_empty());
+    assert!(lane::judged_stack_gates(&store, &[]).unwrap().is_empty());
     let tagged = Jobs::new(&mut store, &fixture.os).tagged_from(STACK_GATE_TAG);
     assert_eq!(tagged.unwrap().len(), 1, "a later lander finds it to stop");
 }

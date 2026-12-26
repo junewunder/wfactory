@@ -61,6 +61,7 @@ impl ToRun {
         Ok(ToRun {
             check: RunCheck {
                 command: [whole.command.clone(), more].concat(),
+                must_run_tests: whole.must_run_tests.run_on_a_target(),
                 ..whole.clone()
             },
             part: Some(Part {

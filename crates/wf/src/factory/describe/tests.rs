@@ -237,6 +237,7 @@ fn check(name: &str) -> lane::RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: lane::MustRunTests::OnATarget,
     }
 }
 

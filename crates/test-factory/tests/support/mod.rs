@@ -1,4 +1,4 @@
-use wf::{Ask, RunCheck, SignedDuration, WhenRedAtBase};
+use wf::{Ask, MustRunTests, RunCheck, SignedDuration, WhenRedAtBase};
 
 pub fn check(name: &str, red_at_base: Option<WhenRedAtBase>) -> RunCheck {
     RunCheck {
@@ -10,6 +10,7 @@ pub fn check(name: &str, red_at_base: Option<WhenRedAtBase>) -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 

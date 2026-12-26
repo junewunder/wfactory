@@ -1959,6 +1959,7 @@ mod tests {
                 slots: Vec::new(),
                 keyed: None,
                 red_at_base: None,
+                must_run_tests: crate::MustRunTests::OnATarget,
             }],
             may_start: Vec::new(),
             may_prove: Vec::new(),

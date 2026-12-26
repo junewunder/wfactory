@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use failures::{Failure, MESSAGE_LINE_CHARS, MESSAGE_LINES, Place, WhatFailed, read};
+use failures::{Failure, MESSAGE_LINE_CHARS, MESSAGE_LINES, Place, WhatFailed, read, tests_ran};
 
 fn known(output: impl AsRef<[u8]>) -> WhatFailed {
     let output = output.as_ref();
@@ -618,4 +618,46 @@ fn a_message_keeps_its_first_lines_and_the_start_of_a_long_one() {
     let message = &read.failures[0].message;
     assert_eq!(message.len(), MESSAGE_LINES);
     assert_eq!(message[0], "é".repeat(MESSAGE_LINE_CHARS) + "…");
+}
+
+#[test]
+fn the_tests_that_ran_are_counted_over_the_whole_output() {
+    let title = |name: &str| {
+        format!("     Running tests/{name}.rs (target/debug/deps/{name}-0123456789abcdef)\n")
+    };
+    let none = "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n";
+    let three = "\nrunning 3 tests\ntest a ... ok\ntest b ... ok\ntest c ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n";
+    let ignored = "\nrunning 1 test\ntest a ... ignored\n\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n";
+    for (output, ran) in [
+        (format!("{}{none}{}{none}", title("a"), title("b")), Some(0)),
+        (format!("{}{ignored}", title("a")), Some(0)),
+        (none.repeat(2), Some(0)),
+        (
+            format!("{}{none}{}{three}", title("a"), title("b")),
+            Some(3),
+        ),
+        (
+            format!("{}{three}{}{none}", title("a"), title("b")),
+            Some(3),
+        ),
+        (
+            format!("{}all good\n{}{none}", title("own_harness"), title("b")),
+            None,
+        ),
+        (
+            format!("{}{none}{}all good\n", title("a"), title("own_harness")),
+            None,
+        ),
+        (
+            format!("{}all good\n{}{three}", title("own_harness"), title("b")),
+            Some(3),
+        ),
+        (
+            String::from("error[E0308]: mismatched types\n --> src/a.rs:1:1\n"),
+            None,
+        ),
+        (String::from("Finished in 2s\n"), None),
+    ] {
+        assert_eq!(tests_ran(output.as_bytes()).unwrap(), ran, "{output}");
+    }
 }

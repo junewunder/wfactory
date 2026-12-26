@@ -16,8 +16,8 @@ use wf::hook::{Answer, App, Event, Handler, Limits, Moment, Step};
 use wf::last_look;
 use wf::start::{LEFT, Says, Start, StartLine};
 use wf::{
-    Cx, Factory, Hand, On, Outcome, OwnerCheck, Run, RunCheck, Script, SignedDuration, Stop, Unit,
-    Wait, json,
+    Cx, Factory, Hand, MustRunTests, On, Outcome, OwnerCheck, Run, RunCheck, Script,
+    SignedDuration, Stop, Unit, Wait, json,
 };
 
 pub const NOTHING_TO_WORK: &str = "this factory exists to test a factory's own commands and scheduled functions, and works no unit";
@@ -685,6 +685,7 @@ fn check_of_the_checkout(name: &str) -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 

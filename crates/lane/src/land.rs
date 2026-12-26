@@ -709,6 +709,7 @@ mod tests {
             slots: Vec::new(),
             keyed,
             red_at_base: None,
+            must_run_tests: crate::MustRunTests::OnATarget,
         })
     }
 

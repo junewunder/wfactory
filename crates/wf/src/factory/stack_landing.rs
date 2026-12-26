@@ -210,6 +210,7 @@ mod tests {
             slots: Vec::new(),
             keyed: None,
             red_at_base: None,
+            must_run_tests: lane::MustRunTests::OnATarget,
         }
     }
 

@@ -5,8 +5,9 @@ mod wrapped_tool;
 use std::process::ExitCode;
 
 use wf::{
-    Ask, Check, Checkout, Cx, Factory, JobTarget, KeepsCurrent, Outcome, Run, RunCheck, Said,
-    Script, SessionTool, SignedDuration, Stop, ToolFn, ToolScope, Unit, Value, Verdict, json,
+    Ask, Check, Checkout, Cx, Factory, JobTarget, KeepsCurrent, MustRunTests, Outcome, Run,
+    RunCheck, Said, Script, SessionTool, SignedDuration, Stop, ToolFn, ToolScope, Unit, Value,
+    Verdict, json,
 };
 
 pub const SERVES_TOOLS_ONLY: &str =
@@ -219,6 +220,7 @@ fn shell_check(name: &str, script: &str) -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 

@@ -116,7 +116,7 @@ pub use lane::{
     Effort, FailedAt, FailureNames, Findings, FixGate, FixRound, GITHUB_KEY_PREFIX, GateOrWhyNone,
     Gathered, Gh, HandedOff, HoldsFn, HowItRan, Issue, IssueHold, IssueQueue, IssueRef, Issues,
     Judged, KEPT_DIR, Keeps, Keyed, Landed, Lander, LanderOf, LaneKind, LatestCall, ListedIssues,
-    MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod, MergedFiles, Merges,
+    MOVED_BASE_ROUNDS, MayChange, Measured, MergeMethod, MergedFiles, Merges, MustRunTests,
     NOT_THE_FACTORYS_WORDS, ONLY_MAY_RUN_DIFFERS, OpenPullRequest, Outcome, OwnerCheck, Pause,
     PermissionMode, Placed, Plan, Prepare, PrepareTree, PreviousAttempt, PreviousRefusal, Program,
     PullRequest, QUEUE_KIND, Ran, Rebase, RedAtBase, Refusal, RefusedTry, ResolveFn, Resolver,

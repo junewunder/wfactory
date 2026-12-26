@@ -147,6 +147,7 @@ mod t3;
 mod take;
 mod taken_by;
 mod taken_in;
+mod tests_ran;
 mod text_as_of;
 mod told;
 mod tools;
@@ -446,6 +447,7 @@ pub use crate::taken_by::{
     T3_HOLDER_PREFIX, T3_THREAD_VAR, TAKE_TOOL, TakenBy, held_by_a_session, launched_by,
     prompt_for_owners_session, step_in_flight, unit_with_key, units_of_issue_number,
 };
+pub use crate::tests_ran::{MustRunTests, NO_TEST_RAN, TESTS_NOT_COUNTED, TestsRan};
 pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, FAILED_BEFORE_TOOL,

@@ -516,6 +516,7 @@ impl OwnerScope {
                 }
             };
         let job = load_job(runner.store.sql()?, id)?;
+        let (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
         let kept = self.keep_end(runner, check, &job, &judged)?;
         unanswered.ran.remove(&id);
         checks.unreported.remove(&id);
@@ -529,6 +530,7 @@ impl OwnerScope {
             ran: SignedDuration::from_millis(ran.ms),
             output: ran.output,
             output_tail,
+            tests_ran,
         }))
     }
 
@@ -612,6 +614,7 @@ pub(crate) fn files_of(store: &Store, job: JobId, tree: &str) -> Result<FilesOfR
 pub(crate) struct RanOn {
     pub(crate) started_on: Option<String>,
     ended_on: Option<String>,
+    pub(crate) gave_no_verdict: bool,
 }
 
 impl RanOn {
@@ -619,12 +622,13 @@ impl RanOn {
         Ok(store
             .sql()?
             .query_row(
-                "SELECT started_on, ended_on FROM owner_check_run WHERE job = ?1",
+                "SELECT started_on, ended_on, verdict IS 'no_verdict' FROM owner_check_run WHERE job = ?1",
                 params![job.0],
                 |row| {
                     Ok(RanOn {
                         started_on: row.get(0)?,
                         ended_on: row.get(1)?,
+                        gave_no_verdict: row.get(2)?,
                     })
                 },
             )

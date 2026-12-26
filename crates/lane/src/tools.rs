@@ -1064,6 +1064,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         Some(_) => fenced_verdict(&ending.ended, judged),
         None => judged,
     };
+    let (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
     Ok(CheckRun::Ended(FinishedCheck {
         check: check.name.clone(),
         target: None,
@@ -1073,6 +1074,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         ran: job.ran().unwrap_or_default(),
         output: job.spec.output.clone(),
         output_tail: output_tail(&job.spec.output)?,
+        tests_ran,
         reuse: Some(Reuse::AdvisoryOnly),
     }))
 }

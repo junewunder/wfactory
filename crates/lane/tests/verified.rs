@@ -4,9 +4,9 @@ mod support;
 
 use jiff::SignedDuration;
 use lane::{
-    Ask, AskedAbout, CheckRun, CheckedLine, Clock, Cx, Error, OwnerCheck,
-    PATH_OUTSIDE_THE_CHECKOUT, Places, Repo, RunAsk, VERIFIED_PARTS, Verified, VerifiedLine,
-    VerifiedPart, session_scope,
+    Ask, AskedAbout, CheckRun, CheckedLine, Clock, Cx, Error, MustRunTests, NO_TEST_RAN,
+    OwnerCheck, PATH_OUTSIDE_THE_CHECKOUT, Places, Repo, RunAsk, VERIFIED_PARTS, Verified,
+    VerifiedLine, VerifiedPart, session_scope,
 };
 use serde_json::{Value, json};
 use support::owner_session::{GATE, NOTES, OwnerSession, RUNNING, unit_judged};
@@ -683,4 +683,28 @@ fn an_edit_of_the_same_length_in_the_second_git_last_wrote_its_index_is_seen() {
         session.scope.files_as_they_stand().unwrap(),
         git(root, &["rev-parse", "HEAD^{tree}"])
     );
+}
+
+#[test]
+fn a_run_in_which_no_test_ran_is_no_verdict_even_once_its_output_was_cut() {
+    let harness = Harness::new();
+    let none_ran = "test result: ok. 0 passed; 0 failed; 0 ignored\n";
+    harness.check_does(GATE, move |spec| {
+        std::fs::write(&spec.output, none_ran).unwrap();
+        vec![exited(0)]
+    });
+    let mut session = OwnerSession::of(&harness);
+    session.scope.may_run[0].run.must_run_tests = MustRunTests::Always;
+    session.writes(NOTES, "one\n");
+    let lane::OwnerCheckRun::Ended(finished) = session.runs() else {
+        panic!("the check did not end");
+    };
+    let note = "wf took 9000 bytes out of the start of this output at 2027-01-15T08:00:00Z, and its last 4000 bytes follow\n";
+    assert!(jobs::is_cut_note(note.trim_end()));
+    for kept in [none_ran.to_owned(), format!("{note}{none_ran}")] {
+        std::fs::write(&finished.output, kept).unwrap();
+        let reason = only_reason(&verified(&session));
+        assert_eq!(reason["reason"], "no_verdict", "{reason}");
+        assert_eq!(reason["why"], NO_TEST_RAN, "{reason}");
+    }
 }

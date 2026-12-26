@@ -31,6 +31,7 @@ gh api --silent -X POST "repos/$1/statuses/$head" -f state=success {fields}"#
             slots: Vec::new(),
             keyed: None,
             red_at_base: None,
+            must_run_tests: crate::MustRunTests::OnATarget,
         }
     }
 }

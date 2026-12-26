@@ -81,6 +81,7 @@ enum MergeMethod, open
 enum MergedFiles, open
 enum Merges, open
 enum MessageKind, open
+enum MustRunTests, open
 enum NewsKind, open
 enum On, open
 enum Outcome, open
@@ -141,6 +142,7 @@ enum lane::session::ProviderLink, unnamed
 enum lane::sign_in::HeldSignIn, unnamed
 enum lane::submit::Submitted, unnamed
 enum lane::taken_by::Handing, unnamed
+enum lane::tests_ran::TestsRan, unnamed
 enum lane::text_as_of::TextAsOf, unnamed
 enum lane::usage::WindowName, unnamed
 enum logdb::error::Error, unnamed
@@ -580,6 +582,7 @@ field RunCheck::command: Vec<String>
 field RunCheck::keyed: Option<Keyed>
 field RunCheck::memory_max: Option<u64>
 field RunCheck::memory_needed: Option<u64>
+field RunCheck::must_run_tests: MustRunTests
 field RunCheck::name: String
 field RunCheck::red_at_base: Option<WhenRedAtBase>
 field RunCheck::slots: Vec<String>
@@ -2725,6 +2728,7 @@ fn Resolver::writes_again(impl Into<String>, impl Into<String>, impl Into<String
 fn Reviewed::name(&self) -> &'static str, in impl Reviewed
 fn Revision::names_this_program(self), in impl Revision
 fn Revision::of_wf(&'static str) -> Revision, in impl Revision, const
+fn RunCheck::judged_by_tests_ran(&self, Judged, &std::path::Path) -> Result<(Judged, lane::tests_ran::TestsRan), lane::error::Error>, in impl RunCheck
 fn RunCheck::posts_status(&str, &str, &str) -> RunCheck, in impl RunCheck
 fn RunCopy::holds(&self, &std::path::Path, &str) -> Holds, in impl RunCopy
 fn RunCopy::of_open_run(&mut store::Store, &std::path::Path) -> RunCopy, in impl RunCopy
@@ -3424,6 +3428,7 @@ impl Clone for Merges
 impl Clone for Message
 impl Clone for MessageKind
 impl Clone for MessageOption
+impl Clone for MustRunTests
 impl Clone for NewUnit
 impl Clone for NewsKind
 impl Clone for NoVerdictRun
@@ -3588,6 +3593,7 @@ impl Clone for lane::taken_by::OutOfReach
 impl Clone for lane::taken_by::Prompted
 impl Clone for lane::taken_by::SessionIds
 impl Clone for lane::taken_by::TakenBy
+impl Clone for lane::tests_ran::TestsRan
 impl Clone for lane::text_as_of::PullRequestAsOf
 impl Clone for lane::text_as_of::Stood
 impl Clone for lane::text_as_of::TextAsOf
@@ -3819,6 +3825,7 @@ impl Copy for MergeMethod
 impl Copy for MergedFiles
 impl Copy for Merges
 impl Copy for MessageKind
+impl Copy for MustRunTests
 impl Copy for NewUnit
 impl Copy for NewsKind
 impl Copy for PermissionMode
@@ -3855,6 +3862,7 @@ impl Copy for lane::owner_calls::UnitsSpan
 impl Copy for lane::sign_in::HeldSignIn
 impl Copy for lane::sign_in::WorkerSignIn
 impl Copy for lane::submit::Submitted
+impl Copy for lane::tests_ran::TestsRan
 impl Copy for lane::usage::RateLimits
 impl Copy for lane::usage::Window
 impl Copy for lane::usage::WindowName
@@ -3910,6 +3918,7 @@ impl Default for Cause
 impl Default for EarlierText
 impl Default for LabelFilter
 impl Default for MergeMethod
+impl Default for MustRunTests
 impl Default for NewUnit
 impl Default for PermissionMode
 impl Default for QueueHeld
@@ -4025,6 +4034,7 @@ impl Eq for Merges
 impl Eq for Message
 impl Eq for MessageKind
 impl Eq for MessageOption
+impl Eq for MustRunTests
 impl Eq for NewUnit
 impl Eq for NewsKind
 impl Eq for NoVerdictRun
@@ -4171,6 +4181,7 @@ impl Eq for lane::taken_by::Handing
 impl Eq for lane::taken_by::OutOfReach
 impl Eq for lane::taken_by::Prompted
 impl Eq for lane::taken_by::SessionIds
+impl Eq for lane::tests_ran::TestsRan
 impl Eq for lane::text_as_of::PullRequestAsOf
 impl Eq for lane::text_as_of::Stood
 impl Eq for lane::text_as_of::TextAsOf
@@ -4506,6 +4517,7 @@ impl PartialEq for Merges
 impl PartialEq for Message
 impl PartialEq for MessageKind
 impl PartialEq for MessageOption
+impl PartialEq for MustRunTests
 impl PartialEq for NewUnit
 impl PartialEq for NewsKind
 impl PartialEq for NoVerdictRun
@@ -4657,6 +4669,7 @@ impl PartialEq for lane::taken_by::Handing
 impl PartialEq for lane::taken_by::OutOfReach
 impl PartialEq for lane::taken_by::Prompted
 impl PartialEq for lane::taken_by::SessionIds
+impl PartialEq for lane::tests_ran::TestsRan
 impl PartialEq for lane::text_as_of::PullRequestAsOf
 impl PartialEq for lane::text_as_of::Stood
 impl PartialEq for lane::text_as_of::TextAsOf
@@ -4925,6 +4938,7 @@ impl serde::Deserialize for MergeMethod
 impl serde::Deserialize for MergedFiles
 impl serde::Deserialize for Merges
 impl serde::Deserialize for MessageOption
+impl serde::Deserialize for MustRunTests
 impl serde::Deserialize for On
 impl serde::Deserialize for Pause
 impl serde::Deserialize for PermissionMode
@@ -5032,6 +5046,7 @@ impl serde::Serialize for Merges
 impl serde::Serialize for Message
 impl serde::Serialize for MessageKind
 impl serde::Serialize for MessageOption
+impl serde::Serialize for MustRunTests
 impl serde::Serialize for NewsKind
 impl serde::Serialize for NoVerdictRun
 impl serde::Serialize for On
@@ -5294,6 +5309,7 @@ impl std::fmt::Debug for Merges
 impl std::fmt::Debug for Message
 impl std::fmt::Debug for MessageKind
 impl std::fmt::Debug for MessageOption
+impl std::fmt::Debug for MustRunTests
 impl std::fmt::Debug for NewUnit
 impl std::fmt::Debug for NewsKind
 impl std::fmt::Debug for NoVerdictRun
@@ -5465,6 +5481,7 @@ impl std::fmt::Debug for lane::taken_by::OutOfReach
 impl std::fmt::Debug for lane::taken_by::Prompted
 impl std::fmt::Debug for lane::taken_by::SessionIds
 impl std::fmt::Debug for lane::taken_by::TakenBy
+impl std::fmt::Debug for lane::tests_ran::TestsRan
 impl std::fmt::Debug for lane::text_as_of::PullRequestAsOf
 impl std::fmt::Debug for lane::text_as_of::Stood
 impl std::fmt::Debug for lane::text_as_of::TextAsOf
@@ -6358,6 +6375,9 @@ variant Merges::Owner, open
 variant Merges::StackLander, open
 variant MessageKind::HeldInQuietHours, open
 variant MessageKind::News(), open
+variant MustRunTests::Always, open
+variant MustRunTests::Never, open
+variant MustRunTests::OnATarget, open
 variant NewsKind::AllWaitOnTheOwner, open
 variant NewsKind::BranchBroken, open
 variant NewsKind::BranchMended, open
@@ -6755,6 +6775,10 @@ variant lane::taken_by::Handing::Ended {}
 variant lane::taken_by::Handing::Nothing
 variant lane::taken_by::Handing::Prompt()
 variant lane::taken_by::Handing::Running {}
+variant lane::tests_ran::TestsRan::AtLeastOne
+variant lane::tests_ran::TestsRan::NotAsked
+variant lane::tests_ran::TestsRan::NotOne
+variant lane::tests_ran::TestsRan::Unknown
 variant lane::text_as_of::TextAsOf::CannotBeKnown {}
 variant lane::text_as_of::TextAsOf::Stood()
 variant lane::usage::WindowName::FiveHour

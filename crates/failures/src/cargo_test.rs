@@ -24,6 +24,7 @@ pub struct CargoTest {
     printed_by_passing_tests: Vec<std::ops::RangeInclusive<usize>>,
     started_and_not_finished: Vec<String>,
     ran: u64,
+    a_binary_gave_no_totals: bool,
     failed_without_a_name: u64,
     passed: Vec<Named>,
     ignored: Vec<Named>,
@@ -471,6 +472,7 @@ impl CargoTest {
                     .extend(title.filter(|_| names_all_it_left_out));
             }
             None => {
+                self.a_binary_gave_no_totals |= title.is_some() || binary.lists_tests;
                 self.ran += binary.finished;
                 self.started_and_not_finished.extend(binary.running_long);
                 self.started_and_not_finished
@@ -722,6 +724,7 @@ impl Format for CargoTest {
             started_and_not_finished: self.started_and_not_finished,
             failed_without_a_name: self.failed_without_a_name,
             tests_ran: Some(self.ran),
+            a_binary_gave_no_totals: self.a_binary_gave_no_totals,
             passed: self.passed,
             ignored: self.ignored,
             binaries_run: self.binaries_run,

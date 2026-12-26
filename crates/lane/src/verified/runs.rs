@@ -14,6 +14,7 @@ use crate::git::Git;
 use crate::needed_checks::{FilesOfRun, changed_files};
 use crate::owner::OwnerJobTag;
 use crate::owner_check::{EarlierRun, RanOn, files_of};
+use crate::tests_ran::NO_TEST_RAN;
 use crate::tools::ended_job;
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
@@ -89,7 +90,9 @@ fn of_step(run: RunOnTree, on: RanOnFiles) -> PastRun {
 impl AskedAbout<'_> {
     fn judged(&self, job: &Job, check: &RunCheck) -> Result<RanTo, Error> {
         let (ending, stopped_past_limit) = ended_job(job, self.store)?;
-        Ok(verdict_of(&ending, stopped_past_limit, check.time_limit).into())
+        let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
+        let (judged, _) = check.judged_by_tests_ran(judged, &job.spec.output)?;
+        Ok(judged.into())
     }
 
     pub(super) fn job_of(&self, job: JobId, check: &RunCheck) -> Result<(Job, RanTo), Error> {
@@ -236,6 +239,12 @@ impl AskedAbout<'_> {
                 continue;
             };
             let ran_on = RanOn::kept(self.store, job.id)?;
+            let ran = match self.judged(&job, check)? {
+                RanTo::Passed if ran_on.gave_no_verdict => RanTo::NoVerdict {
+                    why: String::from(NO_TEST_RAN),
+                },
+                ran => ran,
+            };
             runs.push(PastRun {
                 files_stayed: matches!(
                     ran_on.reuse(),
@@ -244,7 +253,7 @@ impl AskedAbout<'_> {
                 on: ran_on.started_on.map_or(RanOnFiles::Unknown, |files| {
                     self.on(files, behind, Some(&job.spec.dir))
                 }),
-                ran: self.judged(&job, check)?,
+                ran,
                 at,
                 job: Some(job.id),
                 failures: Vec::new(),

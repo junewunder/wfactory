@@ -7,8 +7,9 @@ use clap::{ArgMatches, CommandFactory, Parser};
 use synthetic::CHECK;
 use synthetic_factory::{Asked, Assigned, GATE, GH_VAR, KIND, Rehearsal, Worked, Workload};
 use wf::{
-    Ask, BaseMoved, CONFLICT_ROUNDS, Check, Cx, Factory, Gh, Hand, MergeMethod, Merges, Outcome,
-    PullRequest, RunCheck, Said, Script, SignedDuration, Stop, Unit, UnitId, Verdict,
+    Ask, BaseMoved, CONFLICT_ROUNDS, Check, Cx, Factory, Gh, Hand, MergeMethod, Merges,
+    MustRunTests, Outcome, PullRequest, RunCheck, Said, Script, SignedDuration, Stop, Unit, UnitId,
+    Verdict,
 };
 
 const REHEARSE: &str = "rehearse";
@@ -180,6 +181,7 @@ fn gate(workload: &Workload) -> RunCheck {
         slots: Vec::new(),
         keyed: None,
         red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
     }
 }
 
