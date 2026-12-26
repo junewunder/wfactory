@@ -37,6 +37,7 @@ use crate::hook::told::Untold;
 use crate::hook::tools_heard;
 use crate::hook::unread::why_unread;
 use crate::hook::untold;
+use crate::hook::warning::{Warning, WarnsOf};
 use crate::hook::which_build::{self, Hands};
 use crate::hook::{
     Answer, App, Concerns, Event, Handler, Limits, Moment, StateDir, Step,
@@ -49,6 +50,7 @@ use crate::output;
 use crate::start::{self, Asked, LINES_WAIT, LeftOut, START_TEXT, Start, StartLine, StartText};
 use crate::unit_stands::AskingSession;
 
+const HARNESS_FILE_UNREAD: &str = "hook-harness-file-unread";
 const OPENED_SESSION: &str = "opened_session";
 const TOGETHER_WORTH_LOGGING: Duration = Duration::from_millis(100);
 const AROUND_THE_HANDLERS: Duration = Duration::from_secs(2);
@@ -345,13 +347,16 @@ impl Factory {
             && to_look_in
                 .find()
                 .is_ok_and(|state_dir| asked_calls::has_any(&state_dir, &event.session));
-        let warning = not_opened
-            .and_then(|not_opened| state_not_opened::Warning::due(not_opened, &event, &to_look_in));
+        let warnings: Vec<Warning> = self
+            .to_warn_of(not_opened)
+            .into_iter()
+            .filter_map(|of| Warning::due(of, &event, &to_look_in))
+            .collect();
         let asks_no_other = concerned.is_empty()
             && !ends_a_way
             && !may_end_a_watched_call
             && !may_settle_an_asked_call
-            && warning.is_none()
+            && warnings.is_empty()
             && named.is_empty()
             && branch_work.is_none()
             && !self.tells_the_start(&event.moment);
@@ -428,15 +433,13 @@ impl Factory {
             } else {
                 judged.answer(&settled, &self.name)
             };
-            let build = self.install().ok().map(|install| install.build_words());
-            let warned = warning.as_ref().and_then(|warning| {
-                warning.say(clock(), |not_opened| {
-                    state_not_opened::text(not_opened, &self.name, build.as_deref())
-                })
-            });
+            let warned: Vec<(&Warning, Answer)> = warnings
+                .iter()
+                .filter_map(|warning| Some((warning, warning.say(clock())?)))
+                .collect();
             let answers: Vec<Answer> = [of_the_guards, beside_a_question]
                 .into_iter()
-                .chain(warned.clone())
+                .chain(warned.iter().map(|(_, said)| said.clone()))
                 .chain(told_at_the_start)
                 .chain(hearing.answers())
                 .collect();
@@ -471,7 +474,7 @@ impl Factory {
             } else {
                 &told.untold
             };
-            if let Some((warning, said)) = warning.as_ref().zip(warned.as_ref()) {
+            for (warning, said) in &warned {
                 warning.say_again_what_was_untold(said, untold, clock());
             }
             if may_end_a_watched_call {
@@ -525,6 +528,26 @@ impl Factory {
             Ok(ExitCode::SUCCESS)
         })
         .map(|_: ExitCode| ())
+    }
+
+    fn to_warn_of(&self, not_opened: Option<&NotOpened>) -> Vec<WarnsOf> {
+        let of_the_state = not_opened.map(|not_opened| {
+            let build = self.install().ok().map(|install| install.build_words());
+            WarnsOf {
+                kept_in: state_not_opened::DIR,
+                told_again_when_this_changes: String::new(),
+                text: state_not_opened::text(not_opened, &self.name, build.as_deref()),
+            }
+        });
+        let of_the_file = self
+            .tells_a_session_of_the_file()
+            .filter(|_| !is_of_an_asked_reviewer())
+            .map(|text| WarnsOf {
+                kept_in: HARNESS_FILE_UNREAD,
+                told_again_when_this_changes: text.clone(),
+                text,
+            });
+        of_the_state.into_iter().chain(of_the_file).collect()
     }
 
     fn counts_unread(
@@ -581,7 +604,7 @@ impl Factory {
         let runs = runs
             .as_deref()
             .and_then(|program| program.file_name()?.to_str());
-        let built = self.built_from.as_ref().map(|(_, binary)| binary.as_str());
+        let built = self.crate_built_from().map(|(_, binary)| binary);
         let programs: Vec<&str> = [Some(self.name.as_str()), built, runs]
             .into_iter()
             .flatten()

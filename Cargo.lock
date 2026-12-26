@@ -2216,6 +2216,7 @@ dependencies = [
  "clap",
  "failures",
  "globset",
+ "harness-file",
  "instructions",
  "jiff",
  "jobs",

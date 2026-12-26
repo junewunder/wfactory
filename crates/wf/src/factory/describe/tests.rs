@@ -145,7 +145,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("scope_of", |f| {
         f.scope_of(|_| String::from(lane::SHARED_SCOPE))
     }),
-    ("built_from", |f| f.built_from("fold/Cargo.toml", "fold")),
+    ("built", |f| f.built_from("fold/Cargo.toml", "fold")),
     ("keeps_its_build_current", |f| {
         f.keeps_its_build_current(crate::own_build::KeepsCurrent {
             memory_needed: 92 << 30,
@@ -209,6 +209,10 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     (
         "names_within",
         "job room shows the names it gives where such a factory's job runs",
+    ),
+    (
+        "harness_file",
+        "the checks and jobs read from it are listed with the factory's own, and without it describe ends with what is wrong with the file",
     ),
 ];
 

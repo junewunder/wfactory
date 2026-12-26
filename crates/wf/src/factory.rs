@@ -10,6 +10,7 @@ mod dispatch;
 mod git_hook;
 mod goal_lane;
 mod guards;
+mod harness_file;
 mod hook;
 mod in_flight;
 mod in_the_lanes;
@@ -69,6 +70,12 @@ pub(crate) use run_check::NO_VERDICT_EXIT;
 pub const DEFAULT_MODEL: &str = "opus";
 const DEFAULT_IDLE: SignedDuration = SignedDuration::from_secs(5);
 
+enum Built {
+    NotSaid,
+    From { manifest: String, bin: String },
+    NotHere,
+}
+
 pub struct Factory {
     name: String,
     programs: Programs,
@@ -126,7 +133,8 @@ pub struct Factory {
     scopes: Vec<lane::Scope>,
     scope_of: Option<lane::ScopeOf>,
     scoped: Option<lane::Scopes>,
-    built_from: Option<(String, String)>,
+    built: Built,
+    harness_file: Option<harness_file::Loaded>,
     keeps_its_build_current: Chosen<Option<crate::own_build::KeepsCurrent>>,
     requires: Vec<String>,
     refuses_up_when: Vec<fn() -> Option<String>>,
@@ -216,7 +224,8 @@ impl Factory {
             scopes: Vec::new(),
             scope_of: None,
             scoped: None,
-            built_from: None,
+            built: Built::NotSaid,
+            harness_file: None,
             keeps_its_build_current: Chosen::by_wf(None),
             requires: Vec::new(),
             refuses_up_when: Vec::new(),
@@ -265,8 +274,18 @@ impl Factory {
     }
 
     pub fn built_from(mut self, manifest: &str, bin: &str) -> Factory {
-        self.built_from = Some((manifest.to_owned(), bin.to_owned()));
+        self.built = Built::From {
+            manifest: manifest.to_owned(),
+            bin: bin.to_owned(),
+        };
         self
+    }
+
+    fn crate_built_from(&self) -> Option<(&str, &str)> {
+        match &self.built {
+            Built::From { manifest, bin } => Some((manifest, bin)),
+            Built::NotSaid | Built::NotHere => None,
+        }
     }
 
     pub fn keeps_its_build_current(mut self, build: crate::own_build::KeepsCurrent) -> Factory {
@@ -275,7 +294,7 @@ impl Factory {
     }
 
     fn checked_own_build(&self) -> Result<(), String> {
-        if self.keeps_its_build_current.is_some() && self.built_from.is_none() {
+        if self.keeps_its_build_current.is_some() && self.crate_built_from().is_none() {
             return Err(String::from(
                 "the factory sets keeps_its_build_current and does not say how it is built: add .built_from(manifest, env!(\"CARGO_BIN_NAME\")) with its Cargo.toml relative to the repo's top, or drop keeps_its_build_current",
             ));
@@ -809,6 +828,7 @@ impl Factory {
 
     fn refused_owner_checks(&self) -> Result<(), String> {
         if self.proves_new_tests
+            && self.refused_file().is_ok()
             && self
                 .owner_checks
                 .iter()

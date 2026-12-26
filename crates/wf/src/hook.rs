@@ -21,6 +21,7 @@ pub(crate) mod told;
 pub(crate) mod tools_heard;
 pub(crate) mod unread;
 pub(crate) mod untold;
+pub(crate) mod warning;
 pub(crate) mod which_build;
 
 use std::path::{Path, PathBuf};

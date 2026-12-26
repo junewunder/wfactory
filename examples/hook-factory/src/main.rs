@@ -96,6 +96,16 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_READS_WF_TOML").is_some() {
+        factory.reads_wf_toml()
+    } else {
+        factory
+    };
+    let factory = if std::env::var_os("HOOK_PROVES_NEW_TESTS").is_some() {
+        factory.proves_new_tests()
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_HIDDEN_BY_A_PIPE").is_some() {
         factory
             .owner_check(OwnerCheck::from(RunCheck {

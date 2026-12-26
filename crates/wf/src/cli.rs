@@ -99,7 +99,8 @@ pub fn revision_in(version_line: &str) -> Option<&str> {
 #[command(
     name = "wf",
     version = version(),
-    about = "wfactory 2: a queue of units that agents claim, work and hand back"
+    about = "wfactory 2: a queue of units that agents claim, work and hand back",
+    after_help = "In a checkout with a wf.toml at its top, wf is that repository's harness: it has a factory's commands too, such as mcp, status and run-check, and wf mcp offers the checks and jobs the file names. A linked worktree's own file counts there. The file holds no programs, so commands that work units, such as up and lane, need a factory in a Rust crate, which can keep the file through Factory::reads_wf_toml."
 )]
 pub struct Cli {
     #[command(flatten)]
@@ -480,7 +481,7 @@ pub enum FactoryCommand {
         hide = true,
         name = GIT_HOOK,
         about = "Answer git's pre-commit or pre-push hook: ask the guards that are about a commit or a push, with the facts taken from git, and at a commit look up which checks the staged files call for have no pass on exactly them",
-        after_help = "Run by the hooks guards install-git-hooks writes, not by hand. It exits 77 to refuse and 0 to let git go on, which it also does when it cannot look, so the hook takes any other exit status for a build that cannot answer.\n\nThe checks are those of Factory::owner_check that cover a file the index changes against HEAD. It starts none: it looks for a pass on the tree of the index. What is missing is a warning, or a refusal with Factory::refuses_commits_left_unchecked. Commits of wf itself and commits in a unit's work tree are left to that unit's own checks. When the state cannot be opened, or the lookup takes over two seconds, the commit goes on after one line that says why."
+        after_help = "Run by the hooks guards install-git-hooks writes, not by hand. It exits 77 to refuse and 0 to let git go on, which it also does when it cannot look, so the hook takes any other exit status for a build that cannot answer.\n\nThe checks are those of Factory::owner_check that cover a file the index changes against HEAD. It starts none: it looks for a pass on the tree of the index. What is missing is a warning, or a refusal with Factory::refuses_commits_left_unchecked. Commits of wf itself and commits in a unit's work tree are left to that unit's own checks. When the state cannot be opened, or the lookup takes over two seconds, the commit goes on after one line that says why, as it does when the factory reads a wf.toml that cannot be used."
     )]
     GitHook(GitHookArgs),
     #[command(
