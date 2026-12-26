@@ -175,6 +175,7 @@ impl Looker<'_> {
                         path: path.clone(),
                         at: as_time(when.time())?,
                         content: content.clone(),
+                        mode: seen.map(|seen| seen.mode),
                         whose,
                     });
                 }

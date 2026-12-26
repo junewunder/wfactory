@@ -132,6 +132,26 @@ impl<'a> Git<'a> {
         }
     }
 
+    pub fn is_reached_from(&self, tip: &str, commit: &str) -> anyhow::Result<bool> {
+        let args = ["merge-base", "--is-ancestor", commit, tip];
+        match self.ran(&args, b"")? {
+            (Some(0), ..) => Ok(true),
+            (Some(NOT_THERE), ..) => Ok(false),
+            (_, _, said) => Err(self.failed(&args, &said)),
+        }
+    }
+
+    pub fn heeds_modes(&self) -> anyhow::Result<bool> {
+        let asked = [
+            "config",
+            "--type=bool",
+            "--default=true",
+            "--get",
+            "core.fileMode",
+        ];
+        Ok(self.text(&asked)? == "true")
+    }
+
     pub fn entries_in_the_index(&self, wanted: &HashSet<&Path>) -> anyhow::Result<Entries> {
         entries(
             &self.bytes(&["ls-files", "--stage", "-z"])?,

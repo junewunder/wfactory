@@ -183,6 +183,7 @@ fn note(tree: &Path, changed: &[(&str, usize)]) -> Note {
                 path: path.into(),
                 at: at(*second).parse().unwrap(),
                 content: Content::NotRead,
+                mode: None,
                 whose: Whose::Its,
             })
             .collect(),

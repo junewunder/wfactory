@@ -43,6 +43,8 @@ pub struct Changed {
     pub path: PathBuf,
     pub at: Timestamp,
     pub content: Content,
+    #[serde(default)]
+    pub mode: Option<u32>,
     pub whose: Whose,
 }
 
@@ -190,7 +192,7 @@ impl Notes {
         }
         let locked = self.folder.lock()?;
         Calls::forget_those_of(&locked, session)?;
-        Move::forget_that_of(&locked, session)?;
+        Move::forget_those_of(&locked, session)?;
         locked.remove(&session.file())
     }
 }

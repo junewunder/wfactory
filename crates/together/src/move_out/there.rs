@@ -68,6 +68,14 @@ fn as_git_keeps(mode: u32) -> u32 {
     }
 }
 
+pub fn as_git_writes(mode: u32) -> &'static str {
+    match as_git_keeps(mode) {
+        LINK => "120000",
+        kept if kept & RUNS_FOR_ITS_OWNER != 0 => "100755",
+        _ => "100644",
+    }
+}
+
 pub fn is_below_a_link(top: &Path, path: &Path) -> anyhow::Result<bool> {
     for folder in path.ancestors().skip(1) {
         if look_at(&top.join(folder))?.is_some_and(|there| there.is_symlink()) {

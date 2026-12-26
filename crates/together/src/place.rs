@@ -28,9 +28,7 @@ fn by_session(state_dir: &Path) -> anyhow::Result<BTreeMap<Session, Held>> {
             found.insert(note.session, held);
         }
     }
-    for moved in Move::all(&folder)? {
-        let bytes = folder.path(&moved.file()).metadata()?.len();
-        let session = moved.session;
+    for (session, bytes) in Move::bytes_by_session(&folder)? {
         let held = found
             .entry(session.clone())
             .or_insert_with(|| nothing_yet_of(&session));

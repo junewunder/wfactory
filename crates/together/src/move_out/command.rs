@@ -21,7 +21,7 @@ const LEAVE_SHARED: &str = "leave-shared";
 pub fn move_out_command() -> (Command, Handler) {
     let command = Command::new(MOVE_OUT)
         .about("Move one session's uncommitted changes out of this checkout into a branch and work tree of their own")
-        .after_help("Commits the files the session changed, new and deleted ones included, to a new branch from the current head, makes a work tree for it beside this checkout and checks that it holds exactly those files. Only then are they put back here to what the head has. Nothing is pushed, and no other file here is written. What the session had staged of its files is no longer staged here.\n\nWhich files are the session's comes from what wf saw change while its calls ran. A file another session changed too, that was changed before the session began or that something else changed after it, is named and nothing is moved, unless --leave-shared is given. Files git ignores stay.\n\nIf it is stopped on the way, run it again: it finishes the same move. A file that changes here meanwhile is left as it is. A session still open is told its new folder at its next call.\n\nWith --json it prints one object with session, path, branch, moved (a list of paths) and stayed (each with path and why). With --dry-run, path and branch are null.")
+        .after_help("Commits the files the session changed, new and deleted ones included, to a new branch from the current head, makes a work tree for it beside this checkout and checks that it holds exactly those files. Only then are they put back here to what the head has. Nothing is pushed, and no other file here is written. What the session had staged of its files is no longer staged here.\n\nWhich files are the session's comes from what wf saw change while its calls ran. A file another session changed too, that was changed before the session began or may have been, or that something else changed after it, is named and nothing is moved, unless --leave-shared is given. Files git ignores stay.\n\nIf it is stopped on the way, run it again: it finishes the same move, and makes the branch and work tree again if they are gone. A file that changes here meanwhile is left as it is. A session still open is told its new folder at its next call.\n\nWith --json it prints one object with session, path, branch, moved (a list of paths) and stayed (each with path and why). With --dry-run, path and branch are null.")
         .arg(
             Arg::new(SESSION)
                 .value_name("SESSION")
@@ -70,7 +70,9 @@ fn move_out(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCod
     let session = session_named(id, hand.state_dir())?;
     let folder = Folder::of(hand.state_dir());
     let _only_one_at_a_time = folder.lock_moves()?;
-    let begun = Move::of(&folder, &session)?.filter(|begun| begun.state.is_under_way());
+    let begun = Move::those_of(&folder, &session)?
+        .into_iter()
+        .find(|begun| begun.state.is_under_way());
     if let Some(mut begun) = begun {
         if is_dry {
             let first = "An earlier move-out was stopped on the way. Run without --dry-run to finish it. It moves";

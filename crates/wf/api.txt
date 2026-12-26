@@ -3250,6 +3250,7 @@ fn hook::App::read_file(self, &hook::Call) -> Option<&std::path::Path>, in impl 
 fn hook::App::removed_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl hook::App
 fn hook::App::session_process(self) -> Option<os::process::Process>, in impl hook::App
 fn hook::App::shell_command(self, &hook::Call) -> Option<&str>, in impl hook::App
+fn hook::Event::lets_the_agent_be_told(&self) -> bool, in impl hook::Event
 fn hook::KeptForSession::in_folder(&std::path::Path, &str, &str) -> hook::KeptForSession, in impl hook::KeptForSession
 fn hook::KeptForSession::lock(&self) -> anyhow::Result<std::fs::File>, in impl hook::KeptForSession
 fn hook::KeptForSession::read<T: Default + serde::de::DeserializeOwned>(&self) -> anyhow::Result<T>, in impl hook::KeptForSession

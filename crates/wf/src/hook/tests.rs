@@ -381,3 +381,13 @@ fn a_refusal_beside_a_question_wins_and_tells_both() {
     assert_eq!(said["permissionDecision"], "deny");
     assert_eq!(said["permissionDecisionReason"], "no\n\nsure?");
 }
+
+#[test]
+fn the_other_apps_let_the_agent_be_told_after_a_call_and_copilot_only_of_an_answered_one() {
+    for (app, _) in OTHER_APPS {
+        let lets = |moment: &str| read(app, moment).lets_the_agent_be_told();
+        assert!(!lets("before_a_command"), "{app}");
+        assert!(lets("after_a_command"), "{app}");
+        assert_eq!(lets("after_a_failure"), app != App::Copilot, "{app}");
+    }
+}

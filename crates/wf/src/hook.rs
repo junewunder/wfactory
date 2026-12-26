@@ -479,6 +479,11 @@ impl Event {
         })
     }
 
+    pub fn lets_the_agent_be_told(&self) -> bool {
+        let told = self.tell(&[Answer::ForAgent(String::from("news"))]);
+        told.reply.is_some() && told.untold.is_empty()
+    }
+
     pub(crate) fn tell(&self, answers: &[Answer]) -> Told {
         let heard = Heard::of(answers, self);
         match self.app {

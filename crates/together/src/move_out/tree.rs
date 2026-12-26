@@ -29,13 +29,51 @@ fn in_words(path: &Path) -> anyhow::Result<&str> {
     })
 }
 
-pub fn make_branch(moved: &Move) -> anyhow::Result<()> {
+pub fn commit_is_kept(moved: &Move) -> anyhow::Result<bool> {
+    let kept = Git::in_folder(&moved.checkout).commit_at(&moved.commit)?;
+    Ok(kept.is_some())
+}
+
+pub fn points_elsewhere(moved: &Move, tip: &str) -> anyhow::Error {
+    let Move { branch, commit, .. } = moved;
+    anyhow::anyhow!(
+        "the branch {branch} now points at {tip}, and the changes were put in {commit}, so nothing more was changed in {}. Give that branch another name with git branch -m {branch} NAME, then run this again: it makes {branch} again",
+        moved.checkout.display()
+    )
+}
+
+pub fn make_branch(moved: &Move) -> anyhow::Result<String> {
     let git = Git::in_folder(&moved.checkout);
     let reference = reference(moved);
-    if git.commit_at(&reference)?.as_ref() == Some(&moved.commit) {
+    let commit = &moved.commit;
+    match git.commit_at(&reference)? {
+        None => {
+            git.bytes(&["update-ref", &reference, commit, MUST_NOT_EXIST])?;
+            Ok(commit.clone())
+        }
+        Some(tip) if tip == *commit || git.is_reached_from(&tip, commit)? => Ok(tip),
+        Some(tip) => Err(points_elsewhere(moved, &tip)),
+    }
+}
+
+pub fn make_again_what_is_gone(moved: &Move) -> anyhow::Result<()> {
+    let tip = make_branch(moved)?;
+    if moved.folder.is_dir() && is_registered(moved)? {
         return Ok(());
     }
-    git.bytes(&["update-ref", &reference, &moved.commit, MUST_NOT_EXIST])?;
+    add(moved)?;
+    if tip != moved.commit {
+        return Ok(());
+    }
+    if let Some(differs) = difference(moved)? {
+        remove(moved)?;
+        bail!(
+            "nothing more was changed in {}: its new work tree was gone, and in the one made again {differs}. The changes are in {} on the branch {}. Run this again to try once more",
+            moved.checkout.display(),
+            moved.commit,
+            moved.branch
+        );
+    }
     Ok(())
 }
 
@@ -58,28 +96,45 @@ fn holds_what_nobody_else_has(moved: &Move) -> anyhow::Result<bool> {
 
 pub fn make(moved: &Move) -> anyhow::Result<Result<(), String>> {
     let folder = in_words(&moved.folder)?;
-    let git = Git::in_folder(&moved.checkout);
-    if is_registered(moved)? {
-        if moved.folder.is_dir() {
-            if difference(moved).is_ok_and(|differs| differs.is_none()) {
-                return Ok(Ok(()));
-            }
-            if holds_what_nobody_else_has(moved)? {
-                bail!(
-                    "{folder} was left half made, and a file there is in no commit: look at it, remove it with git worktree remove --force --force {folder}, then run this again"
-                );
-            }
+    if moved.folder.is_dir() && is_registered(moved)? {
+        if difference(moved).is_ok_and(|differs| differs.is_none()) {
+            return Ok(Ok(()));
         }
-        git.bytes(&[REMOVE.as_slice(), &[folder]].concat())?;
+        if holds_what_nobody_else_has(moved)? {
+            bail!(
+                "{folder} was left half made, and a file there is in no commit: look at it, remove it with git worktree remove --force --force {folder}, then run this again"
+            );
+        }
     }
-    git.bytes(&["worktree", "add", "--quiet", folder, &moved.branch])?;
-    for file in &moved.files {
-        give_its_mode(&moved.folder, &file.path.0, &file.was)?;
-    }
+    add(moved)?;
     Ok(match difference(moved)? {
         None => Ok(()),
         Some(differs) => Err(differs),
     })
+}
+
+fn add(moved: &Move) -> anyhow::Result<()> {
+    if is_registered(moved)? {
+        remove(moved)?;
+    }
+    let folder = in_words(&moved.folder)?;
+    Git::in_folder(&moved.checkout).bytes(&[
+        "worktree",
+        "add",
+        "--quiet",
+        folder,
+        &moved.branch,
+    ])?;
+    for file in &moved.files {
+        give_its_mode(&moved.folder, &file.path.0, &file.was)?;
+    }
+    Ok(())
+}
+
+fn remove(moved: &Move) -> anyhow::Result<()> {
+    let folder = in_words(&moved.folder)?;
+    Git::in_folder(&moved.checkout).bytes(&[REMOVE.as_slice(), &[folder]].concat())?;
+    Ok(())
 }
 
 fn give_its_mode(folder: &Path, path: &Path, was: &There) -> anyhow::Result<()> {
@@ -142,8 +197,12 @@ fn difference(moved: &Move) -> anyhow::Result<Option<String>> {
 }
 
 pub fn take_back(moved: &Move) -> anyhow::Result<()> {
-    let git = Git::in_folder(&moved.checkout);
-    git.bytes(&[REMOVE.as_slice(), &[in_words(&moved.folder)?]].concat())?;
-    git.bytes(&["update-ref", "-d", &reference(moved), &moved.commit])?;
+    remove(moved)?;
+    Git::in_folder(&moved.checkout).bytes(&[
+        "update-ref",
+        "-d",
+        &reference(moved),
+        &moved.commit,
+    ])?;
     Ok(())
 }

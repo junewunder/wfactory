@@ -19,7 +19,7 @@ echo "$*" >> "$GIT_CALLS"
 nth=$(wc -l < "$GIT_CALLS")
 note_the_disk() {
     if [ -z "$DISKS" ]; then return; fi
-    sum=$(cd "$WORLD" && tar cf - repo* state | cksum)
+    sum=$(cd "$WORLD" && tar cf - --exclude='*.db*' repo* state | cksum)
     echo "$1 $((nth)) $sum" >> "$DISKS"
 }
 note_the_disk KILL_BEFORE
@@ -211,6 +211,35 @@ impl World {
         self.hears(session, "PostToolUse", &call);
     }
 
+    fn runs_in_the_other_tree(&self, script: &str) {
+        let other = self.folder("other");
+        let call = json!({"cwd": other, "tool_name": "Bash", "tool_use_id": "other", "tool_input": {"command": "make it so"}, "tool_response": {}});
+        self.hears(TWO, "PreToolUse", &call);
+        sh(&other, script);
+        self.hears(TWO, "PostToolUse", &call);
+    }
+
+    fn cursor_hears(&self, event: &str) -> String {
+        let input = json!({
+            "conversation_id": TWO, "cursor_version": "1.7.2", "cwd": self.repo(), "hook_event_name": event,
+            "tool_name": "Shell", "tool_use_id": "only", "tool_input": {"command": "make it so"}, "tool_output": "{}",
+        });
+        let mut child = self.command(&["hook", "cursor"]).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn refuses_to_move(&self, why: &str, before: &Seen) {
+        let refused = self.moves_out(&[]);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(text(&refused).contains(why), "{}", text(&refused));
+        assert_eq!(&seen_in(&self.repo()), before);
+    }
+
     fn told_at_a_read(&self, session: &str, subagent: Option<&str>) -> String {
         let call = json!({"tool_name": "Read", "tool_use_id": "r", "agent_id": subagent, "tool_input": {"file_path": self.repo().join("one")}});
         self.hears(session, "PreToolUse", &call)
@@ -313,10 +342,12 @@ impl World {
         assert!(!there.contains_key(Path::new("sub/new-of-one")));
         assert!(!there.contains_key(Path::new("ignored/of-two")));
         assert_eq!(
-            sh(&self.repo(), "git branch --list 'moved-out*' | wc -l").trim(),
-            "1"
+            sh(
+                &self.repo(),
+                "git branch --list 'moved-out*' | wc -l; git worktree list | wc -l"
+            ),
+            "1\n2\n"
         );
-        assert_eq!(sh(&self.repo(), "git worktree list | wc -l").trim(), "2");
     }
 }
 
@@ -465,8 +496,14 @@ fn a_file_the_other_session_committed_before_is_not_shared() {
     let world = World::new();
     world.starts(ONE);
     world.starts(TWO);
-    world.runs(ONE, "echo of-one >> one; git commit -qam of-one");
-    world.runs(TWO, "echo of-two >> one");
+    world.runs(
+        ONE,
+        "echo of-one >> one; echo of-one >> two; chmod 755 four; git commit -qam of-one",
+    );
+    world.runs(
+        TWO,
+        "echo of-two >> one; chmod 755 two; echo of-two >> four",
+    );
     let done = world.moves_out(&[]);
     assert!(done.status.success(), "{done:?}");
     assert_eq!(sh(&world.repo(), "git status --porcelain"), "");
@@ -571,12 +608,14 @@ fn a_second_run_finishes(world: &World, variable: &str, nth: &str) {
     killed_at(world, variable, nth);
     let now = contents(&seen_in(&world.repo()));
     let had = contents(&before);
-    for moved in MOVED {
-        if now.get(Path::new(moved)) != had.get(Path::new(moved)) {
-            let kept = sh(
-                &world.repo(),
-                &format!("git ls-tree -r --name-only {BRANCH}"),
-            );
+    let differs = |moved: &&str| now.get(Path::new(moved)) != had.get(Path::new(moved));
+    let restored: Vec<&str> = MOVED.into_iter().filter(differs).collect();
+    if !restored.is_empty() {
+        let kept = sh(
+            &world.repo(),
+            &format!("git ls-tree -r --name-only {BRANCH}"),
+        );
+        for moved in restored {
             let was_deleted = moved == "gone/seven";
             assert_ne!(
                 kept.lines().any(|kept| kept == moved),
@@ -622,4 +661,131 @@ fn a_file_changed_between_the_commit_and_the_restore_is_left_and_named() {
     assert_eq!(sh(&world.repo(), "cat two"), "first\nof-two\nand-more\n");
     assert_eq!(sh(&world.moved(), "cat two"), "first\nof-two\n");
     assert!(!world.repo().join("new").exists());
+}
+
+#[test]
+fn a_file_whose_mode_one_session_changed_and_whose_text_the_other_did_is_shared() {
+    let world = World::new();
+    world.starts(ONE);
+    world.starts(TWO);
+    world.runs(ONE, "chmod 755 four");
+    world.runs(TWO, "echo of-two >> four; chmod 755 sub/five");
+    world.runs(ONE, "echo of-one >> sub/five");
+    let before = seen_in(&world.repo());
+    let why = format!("  four: {ONE} changed it too\n  sub/five: {ONE} changed it too\n");
+    world.refuses_to_move(&why, &before);
+}
+
+#[test]
+fn a_file_of_a_session_whose_beginning_was_not_seen_stays() {
+    let world = World::new();
+    sh(&world.repo(), "echo by-hand >> one");
+    world.runs(TWO, "echo of-two >> one");
+    let before = seen_in(&world.repo());
+    let why = "  one: it is not known whether it was already changed when the session began\n";
+    world.refuses_to_move(why, &before);
+    let left = world.moves_out(&["--leave-shared"]);
+    assert!(text(&left).contains("nothing to move"), "{left:?}");
+    assert_eq!(seen_in(&world.repo()), before);
+}
+
+#[test]
+fn an_app_that_lets_an_agent_hear_nothing_before_a_call_tells_it_after_the_call() {
+    let world = World::new();
+    world.cursor_hears("sessionStart");
+    world.cursor_hears("preToolUse");
+    sh(&world.repo(), "echo of-two >> two");
+    world.cursor_hears("postToolUse");
+    let done = world.moves_out(&[]);
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(world.cursor_hears("preToolUse"), "");
+    let told = world.cursor_hears("postToolUse");
+    assert!(told.contains(world.moved().to_str().unwrap()), "{told}");
+    assert_eq!(world.cursor_hears("postToolUse"), "");
+}
+
+#[test]
+fn a_session_moved_twice_before_its_next_call_is_told_of_both_folders() {
+    let world = World::new();
+    sh(&world.repo(), "git worktree add -q ../other");
+    world.starts(TWO);
+    world.runs(TWO, "echo of-two >> two");
+    world.runs_in_the_other_tree("printf 'of-two\\r\\n' > one");
+    assert!(world.moves_out(&[]).status.success());
+
+    let moves_the_other = || {
+        let mut command = world.move_out(&[]);
+        command.current_dir(world.folder("other")).output().unwrap()
+    };
+    sh(&world.repo(), "git config core.autocrlf input");
+    let given_up = moves_the_other();
+    assert!(
+        text(&given_up).contains("one is not what it was"),
+        "{given_up:?}"
+    );
+    sh(&world.repo(), "git config --unset core.autocrlf");
+    let done = moves_the_other();
+    assert!(done.status.success(), "{done:?}");
+
+    let told = world.told_at_a_read(TWO, None);
+    for folder in [world.moved(), world.folder(&format!("other-{BRANCH}-2"))] {
+        let named = format!("{}. Go on there", folder.display());
+        assert!(folder.is_dir() && told.contains(&named), "{told}");
+    }
+    assert_eq!(world.told_at_a_read(TWO, None), "");
+}
+
+#[test]
+fn a_branch_and_tree_gone_after_a_kill_are_made_again_before_anything_is_restored() {
+    let world = World::mixed();
+    world.keep_a_copy();
+    for killed_after in ["worktree add", "checkout-index"] {
+        world.put_the_copy_back();
+        let (before, index) = (seen_in(&world.repo()), world.index());
+        killed_at(&world, "KILL_AFTER_CALL", killed_after);
+        let here = seen_in(&world.repo());
+        if killed_after == "checkout-index" {
+            std::fs::remove_dir_all(world.moved()).unwrap();
+            sh(&world.repo(), "git config core.autocrlf true");
+            world.refuses_to_move("its new work tree was gone", &here);
+            world.refuses_to_move("its new work tree was gone", &here);
+            sh(
+                &world.repo(),
+                &format!(
+                    "git config --unset core.autocrlf; git rev-parse --verify {BRANCH}; git worktree add -q {} {BRANCH}",
+                    world.moved().display()
+                ),
+            );
+        }
+        sh(
+            &world.repo(),
+            &format!(
+                "git worktree remove --force {}; git branch -f {BRANCH} main",
+                world.moved().display()
+            ),
+        );
+        world.refuses_to_move(&format!("the branch {BRANCH} now points at"), &here);
+        sh(&world.repo(), &format!("git branch -D {BRANCH}"));
+        let done = world.moves_out(&[]);
+        assert!(done.status.success(), "{killed_after}: {done:?}");
+        world.is_wholly_moved(&before, &index);
+    }
+}
+
+#[test]
+fn killed_while_a_move_is_taken_back_the_next_run_goes_on_from_there() {
+    let world = World::new();
+    sh(&world.repo(), "git config core.autocrlf input");
+    world.starts(TWO);
+    world.runs(TWO, "printf 'of-two\\r\\n' > two; echo of-two > one");
+    let before = seen_in(&world.repo());
+    killed_at(&world, "KILL_AFTER_CALL", "update-ref -d");
+    assert_eq!(sh(&world.repo(), "git branch --list 'moved-out*'"), "");
+    world.refuses_to_move("two is not what it was in the shared checkout", &before);
+    assert_eq!(sh(&world.repo(), "git branch --list 'moved-out*'"), "");
+    assert!(!world.moved().exists());
+    sh(&world.repo(), "git config --unset core.autocrlf");
+    let done = world.moves_out(&[]);
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(sh(&world.moved(), "cat two one"), "of-two\r\nof-two\n");
 }

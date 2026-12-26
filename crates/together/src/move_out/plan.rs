@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use wf::first_look::{ChangedBefore, WorkTree};
 
 use super::git::{Entry, Git, listed, parts};
-use super::there::There;
+use super::there::{There, as_git_writes};
 use super::{Move, MovedFile, Stays};
 use crate::kept::Folder;
 use crate::look::Looker;
@@ -19,6 +19,7 @@ use crate::path_text::AnyPath;
 const LETTERS_OF_THE_SESSION: usize = 8;
 const NAMED: &str = "moved-out";
 const MESSAGE: &str = "Changes of one session, moved out of a shared checkout";
+const NEW_MODE_FIELD: usize = 1;
 const NEW_BLOB_FIELD: usize = 3;
 
 pub struct Planned {
@@ -33,6 +34,12 @@ pub type ChangedEarlier<'a> = dyn Fn(&[PathBuf]) -> anyhow::Result<Vec<ChangedBe
 struct Asked<'a> {
     git: Git<'a>,
     base: &'a str,
+    heeds_modes: bool,
+}
+
+struct Committed {
+    mode: String,
+    blob: String,
 }
 
 struct Changes<'a> {
@@ -48,16 +55,28 @@ fn last_changes<'a>(note: &'a Note, top: &Path) -> Vec<&'a Changed> {
         .collect()
 }
 
-fn is_what_is_there(content: &Content, there: &There) -> bool {
-    match (content, there) {
+fn is_what_is_there(changed: &Changed, there: &There) -> bool {
+    match (&changed.content, there) {
         (Content::Deleted, There::Nothing) => true,
-        (Content::Sha256(known), There::File { sha256, .. }) => known == sha256,
+        (Content::Sha256(known), There::File { sha256, mode }) => {
+            known == sha256 && changed.mode.is_none_or(|known| known == *mode)
+        }
         _ => false,
     }
 }
 
+fn committed_by(raw: &[u8]) -> Option<Option<Committed>> {
+    let field = |nth| {
+        let field = raw.split(|byte| *byte == b' ').nth(nth)?;
+        Some(String::from_utf8_lossy(field).into_owned())
+    };
+    let (mode, blob) = (field(NEW_MODE_FIELD)?, field(NEW_BLOB_FIELD)?);
+    let is_there = blob.bytes().any(|digit| digit != b'0');
+    Some(is_there.then_some(Committed { mode, blob }))
+}
+
 impl Asked<'_> {
-    fn is_committed(&self, changed: &Changed) -> anyhow::Result<bool> {
+    fn is_committed(&self, changed: &Changed, there: &There) -> anyhow::Result<bool> {
         let path = changed
             .path
             .to_str()
@@ -80,20 +99,32 @@ impl Asked<'_> {
             "--",
             path,
         ])?;
-        let mut blobs: Vec<Option<String>> = parts(&answer)
+        let mut committed: Vec<Option<Committed>> = parts(&answer)
             .filter(|part| part.starts_with(b":"))
-            .filter_map(|part| part.split(|byte| *byte == b' ').nth(NEW_BLOB_FIELD))
-            .map(|blob| String::from_utf8_lossy(blob).into_owned())
-            .map(|blob| (!blob.bytes().all(|digit| digit == b'0')).then_some(blob))
+            .filter_map(committed_by)
             .collect();
         let at_base = self
             .git
             .entries_at(self.base, &HashSet::from([changed.path.as_path()]))?;
-        blobs.push(at_base.get(&changed.path).map(|entry| entry.blob.clone()));
-        for blob in blobs {
-            let is_it = match (&changed.content, blob) {
+        let at_base = at_base.get(&changed.path).map(|entry| Committed {
+            mode: entry.mode.clone(),
+            blob: entry.blob.clone(),
+        });
+        let has_the_mode_of_the_base = match (there, &at_base) {
+            (There::File { mode, .. }, Some(at_base)) => as_git_writes(*mode) == at_base.mode,
+            _ => false,
+        };
+        let any_mode_will_do = !self.heeds_modes || has_the_mode_of_the_base;
+        committed.push(at_base);
+        for committed in committed {
+            let is_it = match (&changed.content, committed) {
                 (Content::Deleted, None) => true,
-                (Content::Sha256(known), Some(blob)) => {
+                (Content::Sha256(known), Some(Committed { mode, blob }))
+                    if any_mode_will_do
+                        || changed
+                            .mode
+                            .is_some_and(|known| as_git_writes(known) == mode) =>
+                {
                     let as_path = format!("--path={path}");
                     let text = self
                         .git
@@ -175,7 +206,7 @@ fn why_shared(
     let mut others: Vec<&str> = Vec::new();
     for (session, other) in of_others {
         if other.path == changed.path
-            && (is_what_is_there(&other.content, there) || !asked.is_committed(other)?)
+            && (is_what_is_there(other, there) || !asked.is_committed(other, there)?)
         {
             others.push(&session.id);
         }
@@ -187,7 +218,7 @@ fn why_shared(
         let could: Vec<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
         return Ok(Some(format!("{} changed it", could.join(" or "))));
     }
-    if changed.content != Content::NotRead && !is_what_is_there(&changed.content, there) {
+    if changed.content != Content::NotRead && !is_what_is_there(changed, there) {
         return Ok(Some(String::from(
             "it was changed again, and by none of the session's calls",
         )));
@@ -239,16 +270,18 @@ pub fn plan(
     changes
         .of_the_session
         .sort_by(|one, other| one.path.cmp(&other.path));
+    let git = Git::in_folder(&top);
     let asked = Asked {
-        git: Git::in_folder(&top),
+        heeds_modes: git.heeds_modes()?,
+        git,
         base: &base,
     };
     let mut its = Vec::new();
     for changed in changes.of_the_session {
         let there = There::at(&top, &changed.path)?;
         let is_its = changed.content == Content::NotRead
-            || is_what_is_there(&changed.content, &there)
-            || !asked.is_committed(changed)?;
+            || is_what_is_there(changed, &there)
+            || !asked.is_committed(changed, &there)?;
         if is_its {
             its.push((changed, there));
         }
@@ -277,7 +310,15 @@ pub fn plan(
                     "it was already changed when the session began",
                 ))
             }
-            None => asked.why_staged_apart((path, &there), in_git.0, in_git.1)?,
+            None => asked
+                .why_staged_apart((path, &there), in_git.0, in_git.1)?
+                .or_else(|| {
+                    (earlier == ChangedBefore::NotKnown).then(|| {
+                        String::from(
+                            "it is not known whether it was already changed when the session began",
+                        )
+                    })
+                }),
         };
         let path = AnyPath(path.clone());
         match why {

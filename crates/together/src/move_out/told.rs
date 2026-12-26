@@ -46,14 +46,18 @@ impl Move {
 }
 
 pub fn has_news_for(event: &Event, state_dir: &StateDir) -> bool {
-    if !matches!(event.moment, Moment::BeforeTool(_)) || crate::is_of_a_lane(event) {
+    let is_at_a_call = matches!(
+        event.moment,
+        Moment::BeforeTool(_) | Moment::AfterTool { .. }
+    );
+    if !is_at_a_call || !event.lets_the_agent_be_told() || crate::is_of_a_lane(event) {
         return false;
     }
-    let moved = state_dir
+    let moves = state_dir
         .find()
-        .and_then(|dir| Move::of(&Folder::of(&dir), &Session::of(event)));
-    match moved {
-        Ok(moved) => moved.is_some_and(|moved| moved.is_news_for(event)),
+        .and_then(|dir| Move::those_of(&Folder::of(&dir), &Session::of(event)));
+    match moves {
+        Ok(moves) => moves.iter().any(|moved| moved.is_news_for(event)),
         Err(_) => true,
     }
 }
@@ -61,16 +65,22 @@ pub fn has_news_for(event: &Event, state_dir: &StateDir) -> bool {
 pub fn tell_of_the_new_folder(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     let folder = Folder::of(hand.state_dir());
     let locked = folder.lock()?;
-    let moved = Move::of(&folder, &Session::of(event))?;
-    let Some(mut moved) = moved.filter(|moved| moved.is_news_for(event)) else {
-        return Ok(Answer::Nothing);
-    };
-    match &event.subagent {
-        Some(subagent) => {
-            moved.told_subagents.push(subagent.clone());
-            moved.keep(&locked)?;
+    let mut news = Vec::new();
+    for mut moved in Move::those_of(&folder, &Session::of(event))? {
+        if !moved.is_news_for(event) {
+            continue;
         }
-        None => moved.moves(Change::Tell, &locked)?,
+        match &event.subagent {
+            Some(subagent) => {
+                moved.told_subagents.push(subagent.clone());
+                moved.keep(&locked)?;
+            }
+            None => moved.moves(Change::Tell, &locked)?,
+        }
+        news.push(moved.in_words());
     }
-    Ok(Answer::ForAgent(moved.in_words()))
+    if news.is_empty() {
+        return Ok(Answer::Nothing);
+    }
+    Ok(Answer::ForAgent(news.join("\n\n")))
 }
