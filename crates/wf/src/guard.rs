@@ -42,7 +42,8 @@ pub use self::packs::Pack;
 pub use self::past::{CheckoutsThen, InThePast};
 pub use self::refusals::{DIR as REFUSALS_DIR, KeptRefusals, forget_refusals, kept_refusals};
 pub use self::ways::DIR as WAYS_DIR;
-pub use crate::install::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK, where_it_is_or_would_be};
+pub use crate::install::{HOOK_LAUNCHER, HOOK_LAUNCHER_MARK};
+pub use os::where_it_is_or_would_be;
 
 pub(crate) const FIRED_EVENT: &str = "guard.fired";
 pub(crate) const BROKE_EVENT: &str = "guard.broke";
@@ -232,7 +233,7 @@ impl Edited {
             .find(|above| above.join(".git").exists())
             .map_or_else(|| where_it_is_or_would_be(folder), Path::to_path_buf);
         Edited {
-            in_checkout: file.strip_prefix(top).ok().map(Path::to_path_buf),
+            in_checkout: os::place_in(&top, &file),
             file,
             named,
             is_only_removed: false,

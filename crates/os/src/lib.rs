@@ -47,6 +47,7 @@ mod services;
 mod shared_blocks;
 mod show;
 mod slot_use;
+mod spelled_path;
 mod supervised;
 mod supervised_record;
 mod supervisor;
@@ -147,6 +148,9 @@ pub use crate::show::{
     parse_held, parse_show, parse_stop_timeout,
 };
 pub use crate::slot_use::{HOLDS_ENV, HeldFor, INSIDE_HOLD_ENV, SlotUse};
+pub use crate::spelled_path::{
+    LetterCase, is_same_folder, place_in, where_it_is_even_if_a_link, where_it_is_or_would_be,
+};
 pub use crate::supervised::{JOB_SUPERVISOR, Supervised};
 pub use crate::supervisor::{DETACHED, SUPERVISE_JOB, supervise_job};
 pub use crate::surroundings::{FROM_THE_CALLER, JobPath, OPEN_FILES, PATH};

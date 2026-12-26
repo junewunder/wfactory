@@ -143,10 +143,7 @@ pub fn in_our_trees(folder: &Path, files: Vec<&Path>) -> Vec<(WorkTree, PathBuf)
     };
     files
         .into_iter()
-        .filter_map(|file| {
-            let named = folder.join(file);
-            work_tree_holding(&named.canonicalize().unwrap_or(named))
-        })
+        .filter_map(|file| work_tree_holding(&os::where_it_is_or_would_be(&folder.join(file))))
         .filter(|(tree, _)| tree.repository == own.repository)
         .collect()
 }

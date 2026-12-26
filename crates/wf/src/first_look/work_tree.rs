@@ -106,17 +106,7 @@ pub(super) fn has_linked_trees(repository: &str) -> bool {
 
 pub fn holding(path: &Path) -> Option<(WorkTree, PathBuf)> {
     let real = match path.components().next_back()? {
-        Component::Normal(name) => {
-            let (parent, below) = path.ancestors().skip(1).find_map(|folder| {
-                let below = path.parent()?.strip_prefix(folder).ok()?;
-                Some((folder.canonicalize().ok()?, below))
-            })?;
-            let climbs = below.components().any(|part| part == Component::ParentDir);
-            if climbs {
-                return None;
-            }
-            parent.join(below).join(name)
-        }
+        Component::Normal(_) => os::where_it_is_even_if_a_link(path),
         _ => path.canonicalize().ok()?,
     };
     let tree = tree_that_lists(&real)?;
