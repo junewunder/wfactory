@@ -32,7 +32,7 @@ pub fn jest(job: &str) -> JobTarget {
 
 fn takes(runner: &str) -> String {
     format!(
-        "one {runner} file by its path from the top of the checkout, as src/NAME.test.ts, or one test in it by its whole name, as src/NAME.test.ts::adds two numbers, with the names of the describe blocks around it before it if wanted, as src/NAME.test.ts::sums > adds two numbers"
+        "one {runner} file by its path from the top of the checkout, as src/NAME.test.ts, or one test in it by its whole name, as src/NAME.test.ts::adds two numbers, with the names of the describe blocks around it before it if wanted, as src/NAME.test.ts::sums > adds two numbers. A name that matches no test skips them all and still passes, so check in the output that the test ran"
     )
 }
 

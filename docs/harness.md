@@ -122,7 +122,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    - several `gh` calls to learn why a pull request is not merged → `pulls::register` of `crates/pulls`;
    - a command that judges work → a `RunCheck` in the program's gate and in `Ask::may_run`, and `Factory::owner_check` for an owner's session (a formatter: `OwnerCheck::fixed_by`);
    - a heavy command → a `Run` in `Ask::may_start`, and `Factory::owner_job` for an owner's session;
-   - one test file run in the shell → `Factory::job_target` with the function of `crates/test-targets` for Cargo, pytest, Vitest, Jest or `go test`;
+   - one test file run in the shell → `Factory::job_target` with the function of `crates/test-targets` for Cargo, pytest, Vitest, Jest or a `go test` with no flag of its own;
    - a slow command whose result depends only on its inputs → `wf::Cache`, as in `examples/cache-factory`;
    - a mistake sessions repeat → a check whose message names the fix;
    - one kind of command or edit to stop before it runs → `Factory::guard_pack` with a pack of `guards::packs`, or `Factory::guard` for one of the repo's own;

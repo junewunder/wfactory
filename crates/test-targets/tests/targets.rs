@@ -5,7 +5,9 @@ use tempfile::TempDir;
 use test_targets::{go_test, jest, pytest, vitest};
 use wf::{JobTarget, anyhow};
 
+const PASSES_WITH_NOTHING_RUN: &str = "A name that matches no test skips them all and still passes, so check in the output that the test ran";
 const GO_TESTS: &str = "package sums\n\nfunc TestAdds(t *testing.T) {\n}\n\nfunc TestTakesAway(t *testing.T) {\n}\n\nfunc helps() {}\n";
+const GO_MAIN_AND_HELPERS: &str = "package sums\n\nfunc TestMain(m *testing.M) {\n}\n\nfunc Testdata() {\n}\n\nfunc ExampleSilent() {\n}\n\nfunc ExampleShort() {}\n\nfunc ExampleAdds() {\n\tfmt.Println(1 + 1)\n\t// Output: 2\n}\n";
 
 fn checkout_of(files: &[&str]) -> anyhow::Result<TempDir> {
     let dir = tempfile::tempdir()?;
@@ -120,6 +122,7 @@ fn jest_takes_the_path_as_a_path_and_the_name_as_no_pattern() -> anyhow::Result<
             r"(?:^| )sums(?: [>›])? adds \(1 \+ 1\)$",
         ],
     );
+    assert!(takes.description.contains(PASSES_WITH_NOTHING_RUN));
     Ok(())
 }
 
@@ -144,6 +147,7 @@ fn vitest_takes_a_file_and_one_test_in_it() -> anyhow::Result<()> {
         ],
     );
     assert!(takes.description.contains("also runs"));
+    assert!(takes.description.contains(PASSES_WITH_NOTHING_RUN));
     Ok(())
 }
 
@@ -191,6 +195,12 @@ fn a_go_package_of_a_module_below_the_top_is_run_from_the_top_in_its_module() ->
         "tools/lint/rules::TestAdds",
         &["-C", "tools/lint", "-run", "^TestAdds$", "./rules"],
     );
+    assert!(
+        takes
+            .description
+            .contains("The job must be go test with no flag of its own"),
+        "Go refuses -C after another flag, so the description has to say so"
+    );
     Ok(())
 }
 
@@ -198,7 +208,14 @@ fn a_go_package_of_a_module_below_the_top_is_run_from_the_top_in_its_module() ->
 fn go_refuses_what_is_no_package_with_tests_and_a_test_the_package_does_not_have()
 -> anyhow::Result<()> {
     let dir = checkout_of(&["go.mod", "sums/sums_test.go", "words/words.go"])?;
+    write(dir.path(), "sums/main_test.go", GO_MAIN_AND_HELPERS)?;
     let takes = go_test("test");
+    gives(
+        &takes,
+        dir.path(),
+        "./sums::ExampleAdds",
+        &["-run", "^ExampleAdds$", "./sums"],
+    );
     for (target, why, near) in [
         ("sums/sums_test.go", "is a file", "are ./sums"),
         ("./words", "holds no _test.go file", "are ./sums"),
@@ -206,6 +223,22 @@ fn go_refuses_what_is_no_package_with_tests_and_a_test_the_package_does_not_have
         ("./...", "does not exist", "are ./sums"),
         ("./sums::TestAdd", "no test named", "are TestAdds, "),
         ("./sums::helps", "no test named", "TestAdds"),
+        (
+            "./sums::TestMain",
+            "no test named",
+            "are TestAdds, TestTakesAway, ExampleAdds",
+        ),
+        (
+            "./sums::Testdata",
+            "no test named",
+            "are TestAdds, TestTakesAway, ExampleAdds",
+        ),
+        (
+            "./sums::ExampleSilent",
+            "no test named",
+            "are ExampleAdds, ",
+        ),
+        ("./sums::ExampleShort", "no test named", "are ExampleAdds, "),
         (
             "./sums::TestAdds|TestTakesAway",
             "no test named",
