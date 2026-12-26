@@ -7,14 +7,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use lane::{
-    BEING_CHECKED_REFS, ConflictSettler, Conflicts, Error, FAILED_LOOKS_BORNE, Gated,
-    KEPT_STILL_AT_MOST, LEFT_TO_ITS_LANE, MOST_TRIES_AT_A_CONFLICT, Repo, Resolver,
-    SETTLES_CONFLICTS, SOLVED_CONFLICTS_DIR, Settling, StackLander, StackRound, ToGate, ToSettle,
-    Turn,
+    A_SETTLING_IS_WAITED_FOR, BEING_CHECKED_REFS, Clock, ConflictSettler, Conflicts, Error,
+    FAILED_LOOKS_BORNE, Gated, KEPT_STILL_AT_MOST, LEFT_TO_ITS_LANE, MOST_TRIES_AT_A_CONFLICT,
+    Repo, Resolver, SETTLES_CONFLICTS, SOLVED_CONFLICTS_DIR, Settling, StackLander, StackRound,
+    ToGate, ToSettle, Turn,
 };
 use support::fake_gh::{FakeGh, fork_opens_from};
 use support::{Harness, captured};
@@ -190,6 +191,179 @@ fn conflicts_settled_while_a_stack_is_checked_land_together_in_the_next_round() 
         support::remote_head(&queue.harness)
     );
     assert_eq!(queue.gh.head_of(2), two, "its branch was not pushed to");
+}
+
+impl Queue {
+    fn one_that_missed_a_stack(&self, settler: &mut ConflictSettler) -> u64 {
+        let (missed, _) = self.adds("missed");
+        self.main_adds("moved");
+        let settled = Turn::Settled {
+            pull_request: missed,
+        };
+        assert_eq!(turn(settler, keeps_both), settled);
+        support::push_elsewhere(&self.harness.origin, LIST, "all else\n");
+        missed
+    }
+
+    fn finishes_beside(&self, name: &str) -> u64 {
+        self.finishes(name, &format!("{name}.txt"), name).0
+    }
+
+    fn while_it_settles(&self, settler: &mut ConflictSettler, lands: &mut dyn FnMut()) {
+        let ended = settler.turn(&mut |_: &ToSettle<'_>| {
+            lands();
+            let why = String::from("cut off");
+            Ok::<_, Error>(Settling::Interrupted { why })
+        });
+        assert!(matches!(ended, Ok(Turn::Interrupted { .. })), "{ended:?}");
+    }
+}
+
+fn settles_when_told(
+    mut settler: ConflictSettler,
+    began: &Sender<()>,
+    ends: &Receiver<()>,
+) -> (Turn, Turn) {
+    let settled = settler
+        .turn(&mut |asked: &ToSettle<'_>| {
+            began.send(()).unwrap();
+            ends.recv().unwrap();
+            Ok::<_, Error>(keeps_both(asked))
+        })
+        .unwrap();
+    (settled, turn(&mut settler, |_| panic!("settled again")))
+}
+
+#[test]
+fn one_that_missed_a_stack_is_waited_for_and_goes_first_though_its_settling_ends_after_the_landing()
+{
+    let queue = Queue::new();
+    let missed = queue.one_that_missed_a_stack(&mut queue.settler());
+    let under = queue.finishes_beside("under");
+    let mut lander = queue.lander();
+    let (began, begins) = channel();
+    let (end, ends) = channel();
+    let (gh, conflicts) = (queue.gh.shared(), queue.conflicts.clone());
+    let (root, state_dir) = (&queue.harness.root, &queue.harness.state_dir);
+    std::thread::scope(|scope| {
+        let mut settles = None;
+        let mut ends = Some((gh, conflicts, began, ends));
+        let round = queue.round(&mut lander, &mut || {
+            let (gh, conflicts, began, ends) = ends.take().unwrap();
+            settles = Some(scope.spawn(move || {
+                let plain = StackLander::new(gh, Repo::new(root), state_dir, GATE);
+                settles_when_told(ConflictSettler::new(plain, conflicts), &began, &ends)
+            }));
+            begins.recv().unwrap();
+        });
+        assert_eq!(round.landed[0].pull_requests, [under]);
+        let beside = queue.finishes_beside("beside");
+        let round = queue.round(&mut lander, &mut || panic!("it does not wait"));
+        let waits = round.waits_for_settling.unwrap();
+        assert_eq!(waits.pull_request, missed);
+        assert_eq!(waits.until, waits.since + A_SETTLING_IS_WAITED_FOR);
+        let kept = lane::waits_for_settling(state_dir, waits.since);
+        assert_eq!(kept, Some(waits), "status reads what the round said");
+        assert!(lander.still_waits_for_a_settling());
+        end.send(()).unwrap();
+        let settled = Turn::Settled {
+            pull_request: missed,
+        };
+        let turns = settles.unwrap().join().unwrap();
+        assert_eq!(turns, (settled, Turn::NothingToSettle));
+        assert!(!lander.still_waits_for_a_settling());
+        let round = queue.round(&mut lander, &mut || {});
+        assert_eq!(round.landed[0].pull_requests, [missed, beside]);
+        assert_eq!(round.waits_for_settling, None);
+        assert_eq!(
+            lane::waits_for_settling(state_dir, Timestamp::UNIX_EPOCH),
+            None
+        );
+    });
+}
+
+#[test]
+fn a_settling_that_never_ends_holds_the_lander_for_the_bound_once_and_no_longer() {
+    let queue = Queue::new();
+    let clock = &queue.harness.clock;
+    let mut settler = queue.settler();
+    queue.one_that_missed_a_stack(&mut settler);
+    let beside = queue.finishes_beside("beside");
+    let mut lander = queue.lander();
+    queue.while_it_settles(&mut settler, &mut || {
+        let mut waits = || queue.round(&mut lander, &mut || {}).waits_for_settling;
+        let first = waits().unwrap();
+        clock.advance(A_SETTLING_IS_WAITED_FOR - SignedDuration::from_secs(1));
+        assert_eq!(waits(), Some(first), "the bound counts from the first look");
+        clock.advance(SignedDuration::from_secs(1));
+        let fails = |_: &ToGate<'_>| {
+            let why = String::from("killed for memory");
+            Ok::<_, Error>(Gated::NoVerdict { why })
+        };
+        let round = lander.round(&mut { fails }).unwrap();
+        assert_eq!(round.waits_for_settling, None);
+        assert!(round.no_verdict.is_some(), "{round:?}");
+        let round = queue.round(&mut lander, &mut || {});
+        assert_eq!(round.landed[0].pull_requests, [beside], "it waits again");
+    });
+}
+
+#[test]
+fn a_settling_of_one_that_never_missed_or_that_failed_holds_no_stack_back() {
+    for missed in [false, true] {
+        let queue = Queue::new();
+        let mut settler = queue.settler();
+        if missed {
+            queue.one_that_missed_a_stack(&mut settler);
+        } else {
+            queue.adds("new");
+            queue.main_adds("moved");
+        }
+        let beside = queue.finishes_beside("beside");
+        let mut lander = queue.lander();
+        queue.while_it_settles(&mut settler, &mut || {
+            let round = queue.round(&mut lander, &mut || {});
+            assert_eq!(round.waits_for_settling.is_some(), missed, "{round:?}");
+            assert_eq!(round.landed.is_empty(), missed, "{round:?}");
+        });
+        if missed {
+            let round = queue.round(&mut lander, &mut || {});
+            assert_eq!(round.landed[0].pull_requests, [beside]);
+        }
+    }
+}
+
+#[test]
+fn the_waits_for_company_and_for_a_settling_last_no_longer_together_than_the_longer_one() {
+    let company = A_SETTLING_IS_WAITED_FOR * 2;
+    for company_first in [true, false] {
+        let queue = Queue::new();
+        let clock = &queue.harness.clock;
+        let mut settler = queue.settler();
+        queue.one_that_missed_a_stack(&mut settler);
+        let beside = queue.finishes_beside("beside");
+        let mut lander = queue.lander().a_lone_change_waits(Some(company));
+        let began = clock.now();
+        if company_first {
+            let round = queue.round(&mut lander, &mut || {});
+            assert_eq!(round.waits_for_company.unwrap().until, began + company);
+            clock.advance(company - SignedDuration::from_mins(1));
+        }
+        queue.while_it_settles(&mut settler, &mut || {
+            let round = queue.round(&mut lander, &mut || {});
+            let until = round.waits_for_settling.unwrap().until;
+            let bound = [A_SETTLING_IS_WAITED_FOR, company][usize::from(company_first)];
+            assert_eq!(until, began + bound);
+            clock.advance(until.duration_since(clock.now()));
+            if !company_first {
+                let round = queue.round(&mut lander, &mut || {});
+                assert_eq!(round.waits_for_company.unwrap().until, began + company);
+                clock.advance(company - A_SETTLING_IS_WAITED_FOR);
+            }
+            let round = queue.round(&mut lander, &mut || {});
+            assert_eq!(round.landed[0].pull_requests, [beside], "{round:?}");
+        });
+    }
 }
 
 #[test]

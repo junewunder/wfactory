@@ -1983,6 +1983,48 @@ fn a_lander_looks_again_the_moment_a_lone_change_waited_long_enough_and_status_s
 }
 
 #[test]
+fn a_lander_looks_again_the_moment_the_settling_it_waits_for_ended() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let mut jobs = fixture.jobs(&mut store, &now);
+    let ended = jobs.told_to_end_within(SignedDuration::from_hours(1), &|| false);
+    assert_eq!(ended.unwrap(), None);
+}
+
+#[test]
+fn status_and_the_round_say_which_settling_the_next_stack_waits_for_and_until_when() {
+    let fixture = Fixture::new();
+    let until = now() + lane::A_SETTLING_IS_WAITED_FOR;
+    let settling = lane::WaitsForSettling {
+        pull_request: 7,
+        since: now(),
+        until,
+    };
+    let kept = serde_json::json!({"alone": null, "settling": settling});
+    std::fs::write(fixture.path(lane::COMPANY_WAIT_FILE), kept.to_string()).unwrap();
+    let landers = crate::status::Landers {
+        branch: "main",
+        scopes: None,
+        landing_limit: lane::LANDING_LIMIT,
+        fetched_base: None,
+    };
+    let line = super::waits_for_settling_in_words(&settling);
+    assert!(line.contains("the conflict of #7"), "{line}");
+    assert!(line.contains(&crate::up::local_time(until)), "{line}");
+    let mut store = fixture.store();
+    for (at, says) in [(now(), true), (until, false)] {
+        let shown =
+            crate::status::status(&mut store, &fixture.os, at, None, &landers, None).unwrap();
+        assert_eq!(shown.human().contains(&line), says, "{}", shown.human());
+    }
+    let round = StackRound {
+        waits_for_settling: Some(settling),
+        ..StackRound::default()
+    };
+    assert_eq!(round.human(), line);
+}
+
+#[test]
 fn a_round_says_why_a_pull_request_whose_file_could_not_be_written_again_was_left_out() {
     let round = StackRound {
         not_written_again: [(7, String::from("`make list` ended with exit 2"))].into(),

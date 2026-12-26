@@ -132,7 +132,9 @@ impl Factory {
     }
 
     pub(super) fn landing_limit(&self) -> jiff::SignedDuration {
-        lane::landing_limit(*self.stack_lander_waits_for_company)
+        let settles = self.stack_lander_settles_with.is_some();
+        let for_a_settling = settles.then_some(lane::A_SETTLING_IS_WAITED_FOR);
+        lane::landing_limit(for_a_settling.max(*self.stack_lander_waits_for_company))
     }
 
     fn stack_lander_policy(&self) -> jobs::Policy {
@@ -233,6 +235,19 @@ mod tests {
         assert!(!says_so(&lands_stacks(), &["--stack-lander"]));
         assert!(!says_so(&lands_stacks(), &["--lanes", "2"]));
         assert!(says_so(&lands_stacks(), &["--stack-lander=false"]));
+    }
+
+    #[test]
+    fn landing_stalls_only_after_the_longest_a_finished_change_may_be_held_back() {
+        let company = lane::A_SETTLING_IS_WAITED_FOR * 2;
+        let settles = || lands_stacks().stack_lander_settles_conflicts_with(runs("settle"));
+        for (factory, held) in [
+            (lands_stacks(), jiff::SignedDuration::ZERO),
+            (settles(), lane::A_SETTLING_IS_WAITED_FOR),
+            (settles().stack_lander_waits_for_company(company), company),
+        ] {
+            assert_eq!(factory.landing_limit(), lane::LANDING_LIMIT + held);
+        }
     }
 
     #[test]
