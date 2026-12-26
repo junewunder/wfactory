@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -8,11 +9,11 @@ use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const STARTS_AT_ONCE: usize = 6;
-const SERVES: &str =
-    "echo serving in \"$(pwd)\"; sleep 300 & echo child $!; [ -e broken ] && exit 3; wait";
+const SERVES: &str = "echo serving in \"$(pwd)\" on ${PORT:-none}; sleep 300 & echo child $!; [ -e broken ] && exit 3; wait";
 
 struct World {
     dir: tempfile::TempDir,
+    ports_from: Option<u16>,
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -39,6 +40,7 @@ impl World {
     fn new() -> World {
         let world = World {
             dir: tempfile::tempdir().unwrap(),
+            ports_from: None,
         };
         std::fs::create_dir(world.at("repo")).unwrap();
         let repo = world.at("repo");
@@ -68,6 +70,9 @@ impl World {
             .env_remove("WF_ATTEMPT")
             .env_remove("WF_EFFECT")
             .stdin(Stdio::null());
+        if let Some(first) = self.ports_from {
+            command.env("WF_TEST_DEV_SERVER_PORTS", first.to_string());
+        }
         command
     }
 
@@ -223,4 +228,33 @@ fn a_server_that_died_is_shown_with_its_last_lines_and_start_begins_a_new_one() 
     let started = world.dev("repo", &["start", "web"]);
     assert_eq!(started["last_run"]["job"], 2, "{started}");
     assert_eq!(world.state("repo"), "running");
+}
+
+#[test]
+fn a_port_that_a_real_program_holds_is_refused_with_its_process_and_passed_once_replaced() {
+    let mut world = World::new();
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = other.local_addr().unwrap().port();
+    world.ports_from = Some(held);
+    drop(other);
+    let port = |told: &Value| told["ports"][0]["port"].as_u64().unwrap();
+    let kept = port(&world.dev("repo", &["start", "web"]));
+    world.dev("repo", &["stop", "web"]);
+    let kept_port = u16::try_from(kept).unwrap();
+    let other = TcpListener::bind(("127.0.0.1", kept_port)).unwrap();
+    let refused = world.command("repo", &["dev", "start", "web"]).output();
+    let refused = refused.unwrap();
+    let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(
+        !refused.status.success() && why.contains(&format!("process {}", std::process::id())),
+        "{refused:?}"
+    );
+    let replaced = world.dev("repo", &["start", "web", "--replace-held-port"]);
+    let new = port(&replaced);
+    assert_ne!(new, kept);
+    drop(other);
+    let log = replaced["last_run"]["log"].as_str().unwrap();
+    test_services::until("the server to say its port", || {
+        std::fs::read_to_string(log).is_ok_and(|said| said.contains(&format!(" on {new}\n")))
+    });
 }

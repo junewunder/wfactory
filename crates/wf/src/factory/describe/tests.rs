@@ -70,7 +70,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.checkout_job(lane::Run::from(&check("fold")))
     }),
     ("dev_servers", |f| {
-        f.dev_server(lane::DevServer::new("fold", ["fold"], 1 << 30))
+        f.dev_server(lane::DevServer::new("fold", ["fold"], 1 << 30).port("FOLD_PORT", 4000..=4099))
     }),
     ("owner_checks", |f| f.owner_check(check("folded"))),
     ("deciding_files", |f| {

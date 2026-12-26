@@ -1,4 +1,4 @@
-use lane::{DEV_SERVER_TOOL, DevServer, DevServers, SESSION_ACTOR, Submitter};
+use lane::{DEV_SERVER_TOOL, DevServer, DevServers, HeldPort, SESSION_ACTOR, Submitter};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -36,6 +36,8 @@ enum Action {
 struct DevServerArgs {
     action: Action,
     name: String,
+    #[serde(default)]
+    replace_held_port: bool,
 }
 
 fn names(servers: &[DevServer]) -> Vec<&str> {
@@ -48,10 +50,15 @@ impl Server<'_> {
             Ok(args) => args,
             Err(error) => {
                 return Answer::refused(format!(
-                    "{DEV_SERVER_TOOL} takes action (start, show or stop) and name, one of {}: {error}",
+                    "{DEV_SERVER_TOOL} takes action (start, show or stop) and name, one of {}, and for start also replace_held_port: {error}",
                     names(self.dev_servers).join(", ")
                 ));
             }
+        };
+        let held_port = if args.replace_held_port {
+            HeldPort::Replace
+        } else {
+            HeldPort::Refuse
         };
         let held = self.held_scope();
         let checkout = match (&held, &self.session) {
@@ -72,7 +79,7 @@ impl Server<'_> {
         };
         let answered = match args.action {
             Action::Start => servers
-                .start(&args.name)
+                .start(&args.name, held_port)
                 .map(|started| (started.now.is_up(), started.in_words())),
             Action::Show => servers.show(&args.name).map(|now| (true, now.in_words())),
             Action::Stop => servers
@@ -91,8 +98,16 @@ fn dev_server_tool(servers: &[DevServer]) -> Value {
     let listed: Vec<String> = servers
         .iter()
         .map(|server| {
+            let ports: Vec<String> = server
+                .ports()
+                .map(|(env, from)| format!("{env} from {} to {}", from.start(), from.end()))
+                .collect();
+            let given = match ports.as_slice() {
+                [] => String::new(),
+                ports => format!(", given {}", ports.join(" and ")),
+            };
             format!(
-                "{}: `{}`",
+                "{}: `{}`{given}",
                 server.name(),
                 lane::shell_join(server.command())
             )
@@ -101,14 +116,15 @@ fn dev_server_tool(servers: &[DevServer]) -> Value {
     json!({
         "name": DEV_SERVER_TOOL,
         "description": format!(
-            "Start, show or stop a dev server of this checkout by its name. Use it instead of starting one in the background or killing processes by name. A checkout has at most one of each: start answers with the one that already runs, whichever session started it. It has no time limit and runs on when this session ends, so stop it when nobody needs it. show says whether it runs, since when, where its log is and how the log ends. stop ends it with every process it started, and leaves the servers of other checkouts. Servers: {}.",
+            "Start, show or stop a dev server of this checkout by its name. Use it instead of starting one in the background or killing processes by name. A checkout has at most one of each: start answers with the one that already runs, whichever session started it. It has no time limit and runs on when this session ends, so stop it when nobody needs it. A server given a port gets one that this checkout keeps: read the address in the answer of start or show, and never assume one. show says whether it runs, since when, where its log is and how the log ends. stop ends it with every process it started, and leaves the servers of other checkouts. Servers: {}.",
             listed.join("; ")
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["start", "show", "stop"]},
-                "name": {"type": "string", "enum": names(servers), "description": "Which dev server"}
+                "name": {"type": "string", "enum": names(servers), "description": "Which dev server"},
+                "replace_held_port": {"type": "boolean", "description": "For start, when it was refused because another program holds the port kept here: give the server a new one. Leave false unless the port may change, since an open browser tab points at the old one"}
             },
             "required": ["action", "name"],
             "additionalProperties": false

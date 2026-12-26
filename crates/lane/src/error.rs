@@ -400,6 +400,30 @@ pub enum Error {
         "the dev server {name} was not started: its last run, job {job}, was told to stop and has not ended yet. Ask again in a moment"
     )]
     DevServerStillStops { name: String, job: i64 },
+    #[error(
+        "the dev server {server} was not started: {holder} listens on port {port}, which this checkout keeps for it ({env}). End that process and start again. Only if the port may change, start with --replace-held-port, or replace_held_port in the tool dev_server: an open browser tab still points at {port}"
+    )]
+    PortHeld {
+        server: String,
+        env: String,
+        port: u16,
+        holder: os::PortHolder,
+    },
+    #[error(
+        "the dev server {server} was not started: no port from {first} to {last} is free for {env}. {}. Remove a checkout nobody needs, or give the server a wider range in the factory",
+        held.join("; ")
+    )]
+    NoFreePort {
+        server: String,
+        env: String,
+        first: u16,
+        last: u16,
+        held: Vec<String>,
+    },
+    #[error(
+        "the dev server {server} was not started: which ports other programs hold could not be read: {why}"
+    )]
+    PortsUnread { server: String, why: String },
     #[error("job {job} was not started by this session: the jobs it started are {started}")]
     NotStartedBySession { job: i64, started: String },
     #[error(

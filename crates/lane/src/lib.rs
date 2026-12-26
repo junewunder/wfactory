@@ -40,6 +40,7 @@ mod command;
 mod commit_title;
 mod company;
 mod deciding_files;
+mod dev_ports;
 mod dev_server;
 mod divergence;
 mod draft_close;
@@ -280,6 +281,7 @@ pub use crate::company::{
     branch_is_broken, company_may_come, landing_limit, waits_for_company, waits_for_settling,
 };
 pub use crate::deciding_files::DecidingFiles;
+pub use crate::dev_ports::{DevServerPort, HeldPort};
 pub use crate::dev_server::{
     DEV_COMMAND, DevServer, DevServerNow, DevServerRun, DevServers, StartedDevServer,
     StoppedDevServer,

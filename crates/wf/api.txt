@@ -164,6 +164,7 @@ enum os::StartError, unnamed
 enum os::admits::Admits, unnamed
 enum os::build::ThisBuild, unnamed
 enum os::cores::Cores, unnamed
+enum os::listening::PortHolder, unnamed
 enum os::memory::Memory, unnamed
 enum os::program::FoundProgram, unnamed
 enum os::promised::NotAdmitted, unnamed
@@ -1249,6 +1250,11 @@ field lane::error::Error::NoFileToFix::check: String
 field lane::error::Error::NoFileToFix::fix: String
 field lane::error::Error::NoFindingToClaim::here: String
 field lane::error::Error::NoFindingToClaim::number: i64
+field lane::error::Error::NoFreePort::env: String
+field lane::error::Error::NoFreePort::first: u16
+field lane::error::Error::NoFreePort::held: Vec<String>
+field lane::error::Error::NoFreePort::last: u16
+field lane::error::Error::NoFreePort::server: String
 field lane::error::Error::NoPlaceForAPackage::check: String
 field lane::error::Error::NoScopeNamed::named: String
 field lane::error::Error::NoScopeNamed::names: String
@@ -1282,6 +1288,12 @@ field lane::error::Error::NotThisStepsOutcome::step: &'static str
 field lane::error::Error::OwnersCheckoutOnTheUnitsBranch::branch: String
 field lane::error::Error::OwnersCheckoutOnTheUnitsBranch::checkout: std::path::PathBuf
 field lane::error::Error::OwnersCheckoutOnTheUnitsBranch::unit: UnitId
+field lane::error::Error::PortHeld::env: String
+field lane::error::Error::PortHeld::holder: os::listening::PortHolder
+field lane::error::Error::PortHeld::port: u16
+field lane::error::Error::PortHeld::server: String
+field lane::error::Error::PortsUnread::server: String
+field lane::error::Error::PortsUnread::why: String
 field lane::error::Error::PrepareFailed::tree: std::path::PathBuf
 field lane::error::Error::PrepareFailed::why: String
 field lane::error::Error::PullRequestBranchKeptMoving::branch: String
@@ -1586,6 +1598,8 @@ field os::line::Ticket::resting: bool
 field os::line::Ticket::said: Option<os::line::SaidInLine>
 field os::line::Ticket::slots: Vec<String>
 field os::line::Ticket::wait: os::name::JobName
+field os::listening::PortHolder::Process::command: String
+field os::listening::PortHolder::Process::pid: u32
 field os::manager_calls::SlowManager::last_unanswered: jiff::Timestamp
 field os::manager_calls::SlowManager::since: jiff::Timestamp
 field os::manager_calls::SlowManager::unanswered: usize
@@ -2577,6 +2591,8 @@ fn DevServer::command(&self) -> &[String], in impl DevServer
 fn DevServer::memory_max(&self) -> u64, in impl DevServer
 fn DevServer::name(&self) -> &str, in impl DevServer
 fn DevServer::new(&str, impl IntoIterator<Item = impl Into<String>>, u64) -> DevServer, in impl DevServer
+fn DevServer::port(self, &str, std::ops::RangeInclusive<u16>) -> DevServer, in impl DevServer
+fn DevServer::ports(&self) -> impl Iterator<Item = (&str, std::ops::RangeInclusive<u16>)>, in impl DevServer
 fn DevServer::refused(&self) -> Option<String>, in impl DevServer
 fn EachPackage::of_cargo() -> EachPackage, in impl EachPackage
 fn EachPackage::of_javascript() -> EachPackage, in impl EachPackage
@@ -3356,6 +3372,7 @@ fn os::Os::start_service(&self, &os::name::JobName, bool) -> Result<(), os::Unre
 fn os::Os::stop(&self, &os::name::JobName) -> Result<(), os::Unreachable>
 fn os::Os::units_held(&self) -> Result<os::manager_calls::UnitsHeld, os::Unreachable>
 fn os::Os::waits_for_folder(&self, &os::name::JobName) -> Result<Option<os::folder_lock::HeldFolder>, String>
+fn os::Os::who_listens(&self, &std::collections::BTreeSet<u16>) -> Result<std::collections::BTreeMap<u16, os::listening::PortHolder>, String>
 fn os::admits::Admits::apart_in(&self) -> Option<&str>, in impl os::admits::Admits
 fn os::build::Build::hex(&self) -> &str, in impl os::build::Build
 fn os::build::ThisBuild::build(&self) -> Result<os::build::Build, os::build::BuildUnread>, in impl os::build::ThisBuild
@@ -3857,6 +3874,7 @@ impl Clone for os::line::InLine
 impl Clone for os::line::MemoryHeld
 impl Clone for os::line::SaidInLine
 impl Clone for os::line::Ticket
+impl Clone for os::listening::PortHolder
 impl Clone for os::manager_calls::SlowManager
 impl Clone for os::manager_calls::UnitsHeld
 impl Clone for os::memory::Memory
@@ -4469,6 +4487,7 @@ impl Eq for os::line::InLine
 impl Eq for os::line::MemoryHeld
 impl Eq for os::line::SaidInLine
 impl Eq for os::line::Ticket
+impl Eq for os::listening::PortHolder
 impl Eq for os::manager_calls::SlowManager
 impl Eq for os::manager_calls::UnitsHeld
 impl Eq for os::memory::Memory
@@ -4985,6 +5004,7 @@ impl PartialEq for os::line::InLine
 impl PartialEq for os::line::MemoryHeld
 impl PartialEq for os::line::SaidInLine
 impl PartialEq for os::line::Ticket
+impl PartialEq for os::listening::PortHolder
 impl PartialEq for os::manager_calls::SlowManager
 impl PartialEq for os::manager_calls::UnitsHeld
 impl PartialEq for os::memory::Memory
@@ -5837,6 +5857,7 @@ impl std::fmt::Debug for os::line::MemoryHeld
 impl std::fmt::Debug for os::line::Place
 impl std::fmt::Debug for os::line::SaidInLine
 impl std::fmt::Debug for os::line::Ticket
+impl std::fmt::Debug for os::listening::PortHolder
 impl std::fmt::Debug for os::manager_calls::SlowManager
 impl std::fmt::Debug for os::manager_calls::UnitsHeld
 impl std::fmt::Debug for os::memory::Memory
@@ -6093,6 +6114,7 @@ impl std::fmt::Display for os::StartError
 impl std::fmt::Display for os::Unreachable
 impl std::fmt::Display for os::build::Build
 impl std::fmt::Display for os::build::BuildUnread
+impl std::fmt::Display for os::listening::PortHolder
 impl std::fmt::Display for os::name::BadName
 impl std::fmt::Display for os::name::JobName
 impl std::fmt::Display for os::promised::Curve
@@ -7087,6 +7109,7 @@ variant lane::error::Error::NameTaken {}
 variant lane::error::Error::NoChangeToShowAfter {}
 variant lane::error::Error::NoFileToFix {}
 variant lane::error::Error::NoFindingToClaim {}
+variant lane::error::Error::NoFreePort {}
 variant lane::error::Error::NoLandingToWorkIn
 variant lane::error::Error::NoPlaceForAPackage {}
 variant lane::error::Error::NoScopeNamed {}
@@ -7109,6 +7132,8 @@ variant lane::error::Error::NothingSaidOfWhatItShows
 variant lane::error::Error::NothingSaidOfWhatWasSeen
 variant lane::error::Error::OwnersCheckoutOnTheUnitsBranch {}
 variant lane::error::Error::PassLeavesAFindingOpen
+variant lane::error::Error::PortHeld {}
+variant lane::error::Error::PortsUnread {}
 variant lane::error::Error::PrepareFailed {}
 variant lane::error::Error::PullRequestBranchKeptMoving {}
 variant lane::error::Error::ReviewDoesNotAsk
@@ -7242,6 +7267,8 @@ variant os::build::ThisBuild::Given()
 variant os::build::ThisBuild::Running
 variant os::cores::Cores::Known {}
 variant os::cores::Cores::Unknown {}
+variant os::listening::PortHolder::OutOfSight
+variant os::listening::PortHolder::Process {}
 variant os::memory::Memory::Known {}
 variant os::memory::Memory::Unknown {}
 variant os::program::FoundProgram::NotExecutable()

@@ -17,6 +17,7 @@ const ROOM_ONCE_THERE_IS_ENV: &str = "WF_TEST_ROOM_ONCE_THERE_IS";
 const GUARD_THAT_ASKS_THE_RUNNER: &str = "killing";
 const BUILD_FOLDER: &str = "the-build-folder";
 const DEV_SERVER_ENV: &str = "WF_TEST_DEV_SERVER";
+const DEV_SERVER_PORTS_ENV: &str = "WF_TEST_DEV_SERVER_PORTS";
 const RUNNER: &str = "the runner of this test";
 
 const FAILED: os::End = os::End {
@@ -116,6 +117,17 @@ fn scripted() -> JobRunner {
     runner
 }
 
+fn dev_server(script: &str) -> DevServer {
+    let server = DevServer::new("web", ["sh", "-c", script], 1 << 30);
+    let first = std::env::var(DEV_SERVER_PORTS_ENV)
+        .ok()
+        .and_then(|first| first.parse().ok());
+    match first {
+        Some(first) => server.port("PORT", first..=u16::MAX),
+        None => server,
+    }
+}
+
 fn main() -> ExitCode {
     let runner = if std::env::var_os(SUPERVISES_ENV).is_some() {
         Arc::new(os::Supervised::new())
@@ -139,7 +151,7 @@ fn main() -> ExitCode {
         session_ends: limit,
     });
     let factory = match std::env::var(DEV_SERVER_ENV) {
-        Ok(script) => factory.dev_server(DevServer::new("web", ["sh", "-c", &script], 1 << 30)),
+        Ok(script) => factory.dev_server(dev_server(&script)),
         Err(_) => factory,
     };
     guards::all()
