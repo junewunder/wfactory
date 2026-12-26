@@ -158,6 +158,10 @@ impl Os for PickedAtEachUse {
         self.now().memory_available()
     }
 
+    fn memory_pressure(&self) -> Option<os::MemoryPressure> {
+        self.now().memory_pressure()
+    }
+
     fn memory_total(&self) -> Memory {
         self.now().memory_total()
     }

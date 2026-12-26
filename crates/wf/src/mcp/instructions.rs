@@ -359,7 +359,7 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
     )];
     if has_programs || has_jobs {
         advice.push(format!(
-            "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{command} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{command} job start --wait 8h` waits for room itself: never write a loop around start."
+            "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{command} job room` mean wider or more jobs are yours to start, and a job refused or waiting despite enough available memory and no memory pressure is a fault to fix then. `{command} job start --wait 8h` waits for room itself: never write a loop around start."
         ));
     }
     if has_programs || rules.has_commands {
@@ -488,7 +488,7 @@ mod tests {
     const LANES: &str = "Lanes may be working right now, each in a work tree of its own: leave those, the state directory /repo/.wf and the git refs under refs/wf/ alone.";
     const GITHUB: &str = "Read GitHub with `github_read`: issues and pull requests, lists of both, a pull request's changes and failed checks, and job logs. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.";
     const HELP: &str = "The factory's own commands: run `plain --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes.";
-    const FAN_OUT: &str = "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `plain job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `plain job start --wait 8h` waits for room itself: never write a loop around start.";
+    const FAN_OUT: &str = "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `plain job room` mean wider or more jobs are yours to start, and a job refused or waiting despite enough available memory and no memory pressure is a fault to fix then. `plain job start --wait 8h` waits for room itself: never write a loop around start.";
     const CACHE: &str = "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `plain cache --help` says how.";
 
     fn told(rules: &OwnerRules<'_>) -> String {

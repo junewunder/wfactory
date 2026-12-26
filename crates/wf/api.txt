@@ -181,6 +181,7 @@ enum os::build::ThisBuild, unnamed
 enum os::cores::Cores, unnamed
 enum os::listening::PortHolder, unnamed
 enum os::memory::Memory, unnamed
+enum os::memory::MemoryPressure, unnamed
 enum os::program::FoundProgram, unnamed
 enum os::promised::NotAdmitted, unnamed
 enum os::service::InstallError, unnamed
@@ -1153,6 +1154,7 @@ field jobs::types::Room::end_by_themselves: Vec<jobs::limit_for_a_while::EndsByI
 field jobs::types::Room::in_use_by_jobs: u64
 field jobs::types::Room::line: Vec<os::line::Ticket>
 field jobs::types::Room::memory_limit: Option<u64>
+field jobs::types::Room::memory_pressure: Option<os::memory::MemoryPressure>
 field jobs::types::Room::promised: Vec<jobs::types::Promise>
 field jobs::types::Room::reserve: u64
 field jobs::types::Room::slots: Vec<jobs::types::Slot>
@@ -3622,6 +3624,7 @@ fn os::Os::manager_answers(&self) -> Result<(), os::NoManager>
 fn os::Os::memory_available(&self) -> os::memory::Memory
 fn os::Os::memory_held(&self, &os::name::JobName) -> os::memory::Memory
 fn os::Os::memory_limit(&self) -> Option<u64>
+fn os::Os::memory_pressure(&self) -> Option<os::memory::MemoryPressure>
 fn os::Os::memory_total(&self) -> os::memory::Memory
 fn os::Os::names(&self, &str) -> Result<Vec<os::name::JobName>, os::Unreachable>
 fn os::Os::names_other_factories(&self) -> bool
@@ -3650,6 +3653,7 @@ fn os::build::ThisBuild::build(&self) -> Result<os::build::Build, os::build::Bui
 fn os::line::Place::rest(self, &os::line::Ticket) -> Result<(), os::Unreachable>, in impl os::line::Place
 fn os::line::Ticket::unnamed_unless_of(self, &str) -> os::line::Ticket, in impl os::line::Ticket
 fn os::memory::Memory::known(&self) -> Option<u64>, in impl os::memory::Memory
+fn os::memory::MemoryPressure::is_high(self) -> bool, in impl os::memory::MemoryPressure
 fn os::name::JobName::as_str(&self) -> &str, in impl os::name::JobName
 fn os::name::JobName::systemd_unit(&self) -> String, in impl os::name::JobName
 fn os::process::Process::ancestors(&self) -> Vec<os::process::Process>, in impl os::process::Process
@@ -4200,6 +4204,7 @@ impl Clone for os::listening::PortHolder
 impl Clone for os::manager_calls::SlowManager
 impl Clone for os::manager_calls::UnitsHeld
 impl Clone for os::memory::Memory
+impl Clone for os::memory::MemoryPressure
 impl Clone for os::name::BadName
 impl Clone for os::name::JobName
 impl Clone for os::process::Process
@@ -4469,6 +4474,7 @@ impl Copy for os::held::EarlierPeak
 impl Copy for os::held::HeldPeak
 impl Copy for os::held::InUse
 impl Copy for os::manager_calls::UnitsHeld
+impl Copy for os::memory::MemoryPressure
 impl Copy for os::process::Process
 impl Copy for os::service::Installed
 impl Copy for os::services::ServiceState
@@ -4863,6 +4869,7 @@ impl Eq for os::listening::PortHolder
 impl Eq for os::manager_calls::SlowManager
 impl Eq for os::manager_calls::UnitsHeld
 impl Eq for os::memory::Memory
+impl Eq for os::memory::MemoryPressure
 impl Eq for os::name::BadName
 impl Eq for os::name::JobName
 impl Eq for os::process::Process
@@ -5411,6 +5418,7 @@ impl PartialEq for os::listening::PortHolder
 impl PartialEq for os::manager_calls::SlowManager
 impl PartialEq for os::manager_calls::UnitsHeld
 impl PartialEq for os::memory::Memory
+impl PartialEq for os::memory::MemoryPressure
 impl PartialEq for os::name::BadName
 impl PartialEq for os::name::JobName
 impl PartialEq for os::process::Process
@@ -5847,6 +5855,7 @@ impl serde::Serialize for os::line::Ticket
 impl serde::Serialize for os::manager_calls::SlowManager
 impl serde::Serialize for os::manager_calls::UnitsHeld
 impl serde::Serialize for os::memory::Memory
+impl serde::Serialize for os::memory::MemoryPressure
 impl serde::Serialize for os::name::JobName
 impl serde::Serialize for os::process::Process
 impl serde::Serialize for os::promised::Curve
@@ -6318,6 +6327,7 @@ impl std::fmt::Debug for os::listening::PortHolder
 impl std::fmt::Debug for os::manager_calls::SlowManager
 impl std::fmt::Debug for os::manager_calls::UnitsHeld
 impl std::fmt::Debug for os::memory::Memory
+impl std::fmt::Debug for os::memory::MemoryPressure
 impl std::fmt::Debug for os::name::BadName
 impl std::fmt::Debug for os::name::JobName
 impl std::fmt::Debug for os::process::Process
@@ -6587,6 +6597,7 @@ impl std::fmt::Display for os::Unreachable
 impl std::fmt::Display for os::build::Build
 impl std::fmt::Display for os::build::BuildUnread
 impl std::fmt::Display for os::listening::PortHolder
+impl std::fmt::Display for os::memory::MemoryPressure
 impl std::fmt::Display for os::name::BadName
 impl std::fmt::Display for os::name::JobName
 impl std::fmt::Display for os::promised::Curve
@@ -7859,6 +7870,10 @@ variant os::listening::PortHolder::OutOfSight
 variant os::listening::PortHolder::Process {}
 variant os::memory::Memory::Known {}
 variant os::memory::Memory::Unknown {}
+variant os::memory::MemoryPressure::Critical
+variant os::memory::MemoryPressure::Normal
+variant os::memory::MemoryPressure::Unknown
+variant os::memory::MemoryPressure::Warning
 variant os::program::FoundProgram::NotExecutable()
 variant os::program::FoundProgram::Nowhere
 variant os::program::FoundProgram::Runnable

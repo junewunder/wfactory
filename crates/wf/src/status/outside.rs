@@ -279,6 +279,10 @@ impl Os for AsksBriefly<'_> {
         self.os.memory_available()
     }
 
+    fn memory_pressure(&self) -> Option<os::MemoryPressure> {
+        self.os.memory_pressure()
+    }
+
     fn disk(&self, dir: &Path) -> Result<Disk, String> {
         let (read, at) = (self.disk, dir.to_path_buf());
         let answer = within(DISK_LIMIT, move || read(&at))

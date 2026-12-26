@@ -314,6 +314,7 @@ impl<'a> Jobs<'a> {
         let mut room = Room {
             disk: DiskSpace::read(self.store, self.os),
             available: self.os.memory_available(),
+            memory_pressure: self.os.memory_pressure(),
             memory_limit: self.os.memory_limit(),
             reserve: machine.memory_reserve.unwrap_or(self.policy.memory_reserve),
             promised,
@@ -546,6 +547,7 @@ impl<'a> Jobs<'a> {
                     .clone()
                     .unwrap_or_else(|| String::from("it was not read for this job")),
             },
+            memory_pressure: None,
             memory_limit: None,
             reserve: self.policy.memory_reserve,
             promised: Vec::new(),

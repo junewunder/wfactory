@@ -117,7 +117,7 @@ pub use crate::machine_name::machine_name;
 pub use crate::manager_calls::{
     MANAGER_JUDGED_OVER, SlowManager, UNANSWERED_CALLS_THAT_SHOW_A_SLOW_MANAGER, UnitsHeld,
 };
-pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, parse_meminfo};
+pub use crate::memory::{AVAILABLE_FIELD, MEMINFO, Memory, MemoryPressure, parse_meminfo};
 pub use crate::name::{BadName, JobName};
 pub use crate::process::Process;
 pub use crate::processes::{
@@ -336,6 +336,9 @@ pub trait Os {
     fn environment(&self) -> Result<BTreeMap<String, String>, Unreachable>;
     fn admits(&self) -> &Admits;
     fn memory_available(&self) -> Memory;
+    fn memory_pressure(&self) -> Option<MemoryPressure> {
+        None
+    }
     fn memory_total(&self) -> Memory;
     fn memory_limit(&self) -> Option<u64> {
         None

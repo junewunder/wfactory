@@ -31,9 +31,9 @@ use crate::supervisor::{Answer, Order, SUPERVISE_JOB, folder_supervised_by, own_
 use crate::surroundings::{TMPDIR, from_the_caller, home_in};
 use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, Cores, DEFAULT_LIMIT, ForgetError, HeldFolder, HeldPeak,
-    InLine, JobName, JobPath, JobSpec, LAUNCH_LIMITS, ListedProcess, Memory, NotAdmitted,
-    OTHER_FACTORIES_ENV, Observed, Os, PATH, Processes, ProcessesUnread, Promised, Ps, Reserved,
-    Sandbox, StartError, Unreachable,
+    InLine, JobName, JobPath, JobSpec, LAUNCH_LIMITS, ListedProcess, Memory, MemoryPressure,
+    NotAdmitted, OTHER_FACTORIES_ENV, Observed, Os, PATH, Processes, ProcessesUnread, Promised, Ps,
+    Reserved, Sandbox, StartError, Unreachable,
 };
 
 pub const JOB_SUPERVISOR: &str = "the job supervisor";
@@ -647,6 +647,12 @@ impl Os for Supervised {
                 |allowed| allowed.left,
             ),
         }
+    }
+
+    fn memory_pressure(&self) -> Option<MemoryPressure> {
+        self.mac
+            .as_ref()
+            .map(|mac| mac.memory_pressure(DEFAULT_LIMIT))
     }
 
     fn memory_total(&self) -> Memory {

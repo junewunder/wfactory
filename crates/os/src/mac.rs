@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::run::ask;
-use crate::{Cores, Memory};
+use crate::{Cores, Memory, MemoryPressure};
 
 pub(crate) const ENV: &str = "/usr/bin/env";
 const IN_ONE_LANGUAGE: &str = "LC_ALL=C";
@@ -14,6 +14,7 @@ const CAFFEINATE: &str = "/usr/bin/caffeinate";
 
 const PAGE_SIZE: &str = "page size of";
 const AVAILABLE_PAGES: [&str; 3] = ["Pages free:", "Pages inactive:", "Pages speculative:"];
+const PRESSURE: &str = "kern.memorystatus_vm_pressure_level";
 
 const LOGICAL_CORES: &str = "hw.logicalcpu";
 const LOAD: &str = "vm.loadavg";
@@ -42,6 +43,18 @@ impl MacPrograms {
         match printed_by(&self.vm_stat, &[], limit) {
             Ok(text) => parse_vm_stat(&text),
             Err(why) => Memory::Unknown { why },
+        }
+    }
+
+    pub(crate) fn memory_pressure(&self, limit: Duration) -> MemoryPressure {
+        match printed_by(&self.sysctl, &["-n", PRESSURE], limit)
+            .as_deref()
+            .map(str::trim)
+        {
+            Ok("1") => MemoryPressure::Normal,
+            Ok("2") => MemoryPressure::Warning,
+            Ok("4") => MemoryPressure::Critical,
+            _ => MemoryPressure::Unknown,
         }
     }
 
@@ -146,7 +159,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{MacPrograms, parse_sysctl, parse_vm_loadavg, parse_vm_stat};
-    use crate::{Cores, Memory};
+    use crate::{Cores, Memory, MemoryPressure, Os, Supervised};
 
     const FROM_VM_STAT: &str = "\
 Mach Virtual Memory Statistics: (page size of 16384 bytes)
@@ -252,6 +265,27 @@ Pages occupied by compressor:            151020.
             crate::write_program(program, format!("#!/bin/sh\n{script}\n")).unwrap();
         }
         (dir, programs)
+    }
+
+    #[test]
+    fn a_mac_reads_memory_pressure_from_sysctl_and_ignores_output_on_failure() {
+        for (script, level) in [
+            ("echo 1", MemoryPressure::Normal),
+            ("echo 2", MemoryPressure::Warning),
+            ("echo 4", MemoryPressure::Critical),
+            ("echo garbage", MemoryPressure::Unknown),
+            ("echo 4; exit 1", MemoryPressure::Unknown),
+        ] {
+            let (_dir, mac) = a_mac_where(
+                "exit 1",
+                &format!(
+                    r#"[ "$LC_ALL $*" = 'C -n kern.memorystatus_vm_pressure_level' ] || exit 1
+{script}"#
+                ),
+            );
+            let runner = Supervised::new().on_a_mac_with(mac);
+            assert_eq!(runner.memory_pressure(), Some(level), "{script}");
+        }
     }
 
     #[test]
