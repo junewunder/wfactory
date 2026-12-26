@@ -9,6 +9,7 @@ mod measures;
 mod names;
 mod owner_needs;
 mod owner_view;
+mod posted;
 mod progress;
 mod records;
 mod report;
@@ -31,6 +32,7 @@ pub use crate::owner_view::{
     Correction, MistakeName, OnGoal, Remark, Seen, ViewError, correct, open_corrections,
     record_changes, see,
 };
+pub use crate::posted::{CommentWrite, DIGEST_TARGET_FILE, DigestTarget, Posting, Wrote};
 pub use crate::progress::{
     Demonstrated, Fact, Furthest, InTheRun, Landed, Progress, Proposed, Sources, landed_on,
 };

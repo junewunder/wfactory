@@ -3,7 +3,7 @@ use serde::Serialize;
 use crate::owner_needs::{Choice, OpenQuestion, ToRequeue, answer_command, counted};
 use crate::report::{GoalReport, Reached, Report};
 
-const MOST_CHARS: usize = 4000;
+pub(crate) const MOST_CHARS: usize = 4000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Digest {
@@ -14,7 +14,7 @@ pub struct Digest {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Options {
+pub(crate) enum Options {
     Shown,
     LeftOut,
 }
@@ -27,7 +27,7 @@ impl Choice {
 }
 
 impl OpenQuestion {
-    fn digested(&self, factory: &str, options: Options) -> Vec<String> {
+    pub(crate) fn digested(&self, factory: &str, options: Options) -> Vec<String> {
         let answer = answer_command(factory, self.question.id());
         let command = if self.options.is_empty() {
             format!("  `{answer} --note \"\"`")
