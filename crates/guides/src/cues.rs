@@ -163,6 +163,13 @@ pub fn called_for_in_an_opened_session(event: &Event) -> anyhow::Result<Vec<Call
     Ok(called)
 }
 
+pub fn that_stop(event: &Event, may_stop_edits: &[&str]) -> Vec<Called> {
+    let mut called = commands::called_for_before_it_runs(event);
+    called.extend(paths::called_for_before_it_is_made(event));
+    called.retain(|called| called.guide.stops_a_call(may_stop_edits));
+    called
+}
+
 pub fn called_for_by_changes(top: &Path, changed: &[&Path]) -> Vec<Called> {
     paths::called_for_by_changes(top, changed)
 }

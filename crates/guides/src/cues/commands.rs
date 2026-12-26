@@ -79,9 +79,19 @@ fn called_for(event: &Event) -> Vec<Called> {
     started_by(event).iter().flat_map(called_for_by).collect()
 }
 
-pub fn started_by(event: &Event) -> Vec<Started> {
-    ran::by_this_call(event)
+pub fn called_for_before_it_runs(event: &Event) -> Vec<Called> {
+    started(&ran::by_the_call_to_come(event))
         .iter()
+        .flat_map(called_for_by)
+        .collect()
+}
+
+pub fn started_by(event: &Event) -> Vec<Started> {
+    started(&ran::by_this_call(event))
+}
+
+fn started(ran: &[Ran]) -> Vec<Started> {
+    ran.iter()
         .map(|ran| Started::by(ran, &in_a_tree_of_ours))
         .collect()
 }

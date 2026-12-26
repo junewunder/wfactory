@@ -43,6 +43,14 @@ pub fn by_this_call(event: &Event) -> Vec<Ran> {
     each_in_its_folder(ran, &event.folder)
 }
 
+pub fn by_the_call_to_come(event: &Event) -> Vec<Ran> {
+    let Moment::BeforeTool(call) = &event.moment else {
+        return Vec::new();
+    };
+    let command = event.app.shell_command(call).unwrap_or_default();
+    each_in_its_folder(everything_ran_from(command, &event.folder), &event.folder)
+}
+
 pub fn by_a_past_command(command: &str, folder: &Path) -> Vec<Ran> {
     each_in_its_folder(
         everything_ran_in_the_past_with_folders_as_named(command, folder),

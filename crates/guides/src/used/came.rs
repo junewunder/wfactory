@@ -83,6 +83,7 @@ struct Moment {
     subagent: Option<String>,
     seconds_in: Option<i64>,
     calls_before: Option<usize>,
+    stopped: bool,
 }
 
 struct Told {
@@ -95,6 +96,7 @@ struct Told {
     by: Option<String>,
     from: Option<String>,
     file: PathBuf,
+    stopped: bool,
 }
 
 type Whom<'t> = (&'t str, &'t str);
@@ -176,6 +178,7 @@ impl Told {
             cue: text("cue").or(inferred.map(str::to_owned)),
             by,
             from: text("from"),
+            stopped: row.fields["stopped"] == true,
             file: text("file").map_or_else(|| checkout::file_of(&guide), PathBuf::from),
             guide,
         })
@@ -206,6 +209,7 @@ impl Reached {
                     subagent: told.subagent.clone(),
                     seconds_in: seen.and_then(|seen| seen.seconds_until(told.at_micros)),
                     calls_before: seen.and_then(|seen| seen.calls_until(told.at_micros)),
+                    stopped: told.stopped,
                 })
                 .collect(),
         }
@@ -498,6 +502,9 @@ impl Moment {
         let how_far: Vec<String> = time.into_iter().chain(calls).collect();
         if !how_far.is_empty() {
             said.push_str(&format!(", after {}", how_far.join(" and ")));
+        }
+        if self.stopped {
+            said.push_str(", and stopped the call");
         }
         if let Some(subagent) = &self.subagent {
             said.push_str(&format!(", to subagent {subagent}"));
