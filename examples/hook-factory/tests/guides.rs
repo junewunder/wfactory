@@ -264,10 +264,10 @@ fn a_lanes_session_and_one_with_no_unit_get_the_same_text_once_each() {
     assert_eq!(
         world.logged("guide.delivered"),
         [
-            json!({"session": "opened", "guide": "of-a", "path": "apps/a/src/x.rs"}),
+            json!({"session": "opened", "guide": "of-a", "path": "apps/a/src/x.rs", "body_words": 2}),
             json!({
                 "unit": 1, "attempt": 2, "effect": 7,
-                "session": "lane", "guide": "of-a", "path": "apps/a/src/x.rs",
+                "session": "lane", "guide": "of-a", "path": "apps/a/src/x.rs", "body_words": 2,
             }),
         ]
     );
@@ -565,7 +565,7 @@ fn one_guide_gives_each_of_its_areas_its_own_document_once() {
     }
     let given = &world.logged("guide.delivered")[0];
     let limits = json!({
-        "session": "s", "guide": "top", "from": "docs/providers.md#limits", "path": "shared/x.rs",
+        "session": "s", "guide": "top", "from": "docs/providers.md#limits", "path": "shared/x.rs", "body_words": 3,
     });
     assert_eq!(given, &limits);
     let checked: Value = serde_json::from_slice(&world.asks("check").stdout).unwrap();
@@ -608,8 +608,8 @@ fn a_script_that_names_no_path_brings_the_guides_of_what_it_changed_once() {
     assert_eq!(
         world.logged("guide.delivered"),
         [
-            json!({"session": "s", "guide": "of-a", "path": "apps/a/src/x.rs"}),
-            json!({"session": "s", "guide": "top", "path": "shared/x.rs"}),
+            json!({"session": "s", "guide": "of-a", "path": "apps/a/src/x.rs", "body_words": 2}),
+            json!({"session": "s", "guide": "top", "path": "shared/x.rs", "body_words": 1}),
         ]
     );
 }
@@ -668,7 +668,8 @@ fn a_file_two_sessions_could_have_changed_brings_the_guide_to_the_one_whose_call
     let changes = || world.put("shared/x.rs", "changed");
     let told = world.runs("ended", NAMES_NO_PATH, changes);
     assert_eq!(context(&told), "Share.");
-    let given = [json!({"session": "ended", "guide": "top", "path": "shared/x.rs"})];
+    let given =
+        [json!({"session": "ended", "guide": "top", "path": "shared/x.rs", "body_words": 1})];
     assert_eq!(world.logged("guide.delivered"), given);
 }
 
@@ -795,7 +796,7 @@ fn a_session_that_left_the_counterpart_alone_is_held_at_its_stop_once() {
     assert_eq!(world.stops(world.hook(), "s", false), "");
     assert_eq!(
         world.logged("guide.delivered"),
-        [json!({"session": "s", "guide": "counterpart", "path": WEB})]
+        [json!({"session": "s", "guide": "counterpart", "path": WEB, "body_words": 5})]
     );
 }
 
@@ -1040,7 +1041,7 @@ fn a_guide_that_applies_in_the_same_place_is_named_and_not_doubled() {
     assert!(!refused, "{told}");
     assert_eq!(
         context(&world.edits("later", "apps/a/src/x.rs")),
-        "Mind a.\n\nGreet once."
+        "Greet once.\n\nMind a."
     );
 }
 
@@ -1100,7 +1101,7 @@ fn a_prompt_with_a_guides_words_brings_its_body_once_and_the_log_keeps_only_thos
     assert_eq!(world.edits("s", "apps/a/dist/x"), "");
     assert_eq!(
         world.logged("guide.delivered"),
-        [json!({"session": "s", "guide": "releases", "words": "ship it"})]
+        [json!({"session": "s", "guide": "releases", "words": "ship it", "body_words": 2})]
     );
     let log = logdb::Reader::open(&world.log(), None).unwrap();
     let rows = log
@@ -1288,7 +1289,7 @@ fn a_guide_an_answer_holds_counts_as_given_to_the_one_that_asked() {
     assert_eq!(world.hears_the_answer(SUBAGENT, &answer), "");
     assert_eq!(
         world.logged("guide.delivered"),
-        [json!({"session": "s", "subagent": "a1", "guide": "top"})]
+        [json!({"session": "s", "subagent": "a1", "guide": "top", "body_words": 1})]
     );
     assert_eq!(world.edits_as(SUBAGENT, "shared/x.rs"), "");
     assert_eq!(context(&world.edits_as(PARENT, "shared/x.rs")), "Share.");
@@ -1305,4 +1306,212 @@ fn the_tool_for_questions_is_served_only_where_the_factory_asks_for_it() {
         tools.iter().any(|tool| tool["name"] == "ask_guides")
     };
     assert_eq!([Some("HOOK_QUESTIONS"), None].map(is_served), [true, false]);
+}
+
+const DEEP: &str = "crates/store/src/schema.rs";
+const LIMITS_OF_ITS_OWN: &str = "limits-of-its-own";
+
+fn of_words(name: &str, count: usize) -> String {
+    let mut body = vec![name; count - 1].join(" ");
+    body.push_str(" end.");
+    body
+}
+
+fn named(file: &str) -> String {
+    format!("Read {file} if this applies, since there is no room for it here: When it applies.")
+}
+
+impl World {
+    fn put_of_words(&self, name: &str, paths: &str, count: usize) {
+        let text = guide(paths, &of_words(name, count));
+        self.put(&format!("guides/{name}.md"), &text);
+    }
+
+    fn guides_in(&self, event: &str) -> Vec<String> {
+        let rows = self.logged(event);
+        let names = rows.iter().map(|row| row["guide"].as_str().unwrap());
+        names.map(str::to_owned).collect()
+    }
+}
+
+fn a_world_where_three_apply() -> World {
+    let world = World::new();
+    world.put_of_words("around", "crates/**", 180);
+    world.put_of_words("exact", DEEP, 180);
+    world.put_of_words("near", "crates/store/**", 180);
+    world
+}
+
+#[test]
+fn of_three_guides_the_two_closest_come_whole_and_the_third_as_one_line_until_it_fits() {
+    let world = a_world_where_three_apply();
+    let told = context(&world.edits("s", DEEP));
+    let whole = [of_words("exact", 180), of_words("near", 180)];
+    assert_eq!(
+        told,
+        format!(
+            "{}\n\n{}\n\n{}",
+            whole[0],
+            whole[1],
+            named("guides/around.md")
+        )
+    );
+    assert_eq!(world.guides_in("guide.delivered"), ["exact", "near"]);
+    assert_eq!(
+        world.logged("guide.held_back"),
+        [json!({
+            "session": "s", "guide": "around", "path": DEEP,
+            "body_words": 180, "at_the_finish": false,
+        })]
+    );
+    assert_eq!(context(&world.edits("other", DEEP)), told, "two runs");
+    let later = world.edits("s", "crates/store/src/lib.rs");
+    assert_eq!(context(&later), of_words("around", 180));
+    assert_eq!(world.edits("s", DEEP), "");
+}
+
+#[test]
+fn a_shell_call_gives_the_closest_of_all_it_changed() {
+    let world = a_world_where_three_apply();
+    world.commits();
+    let changes = || {
+        for file in ["crates/a.rs", DEEP] {
+            world.put(file, "changed");
+        }
+    };
+    let told = context(&world.runs("s", NAMES_NO_PATH, changes));
+    assert!(told.starts_with(&of_words("exact", 180)), "{told}");
+    assert_eq!(world.guides_in("guide.delivered"), ["exact", "around"]);
+    assert_eq!(world.guides_in("guide.held_back"), ["near"]);
+}
+
+#[test]
+fn guides_equally_close_come_in_the_order_of_their_files() {
+    let world = World::new();
+    for name in ["c", "a", "b"] {
+        world.put(
+            &format!("guides/{name}.md"),
+            &guide("crates/**", &format!("Mind {name}.")),
+        );
+    }
+    for session in ["one", "two"] {
+        assert_eq!(
+            context(&world.edits(session, DEEP)),
+            "Mind a.\n\nMind b.\n\nMind c."
+        );
+    }
+    world.put("web/guides/from-web.md", &guide("src/**", "From web."));
+    world.put("guides/web.md", &guide("web/src/**", "From the top."));
+    assert_eq!(
+        context(&world.edits("one", "web/src/x.rs")),
+        "From the top.\n\nFrom web."
+    );
+}
+
+#[test]
+fn past_1500_words_a_guide_is_named_once_and_a_compaction_makes_room_again() {
+    let world = World::new();
+    for number in 0..8 {
+        world.put_of_words(&format!("g{number}"), &format!("area{number}/**"), 200);
+    }
+    for number in 0..7 {
+        let told = world.edits("s", &format!("area{number}/x.rs"));
+        assert_eq!(context(&told), of_words(&format!("g{number}"), 200));
+    }
+    let last = "area7/x.rs";
+    assert_eq!(context(&world.edits("s", last)), named("guides/g7.md"));
+    assert_eq!(world.edits("s", last), "", "it was named");
+    assert_eq!(world.logged("guide.held_back").len(), 1);
+    assert_eq!(context(&world.edits("s", "shared/x.rs")), "Share.");
+    assert_eq!(
+        context(&world.edits_as(SUBAGENT, last)),
+        of_words("g7", 200),
+        "a subagent has a context of its own"
+    );
+    world.session_starts(PARENT, "compact");
+    assert_eq!(context(&world.edits("s", last)), of_words("g7", 200));
+}
+
+#[test]
+fn a_factory_may_set_limits_of_its_own_and_instructions_keep_to_them_too() {
+    let world = World::new();
+    world.put("CLAUDE.md", "Top.");
+    world.put("shared/AGENTS.md", "Two.");
+    world.put("guides/other.md", &guide("shared/x.rs", "One two."));
+    let edits = |file: &str| world.edits_in_a_lane(LIMITS_OF_ITS_OWN, "lane", file);
+    assert_eq!(
+        context(&edits("shared/x.rs")),
+        "One two.\n\nShare.\n\nRead shared/AGENTS.md if this applies, since there is no room for it here: Instructions kept beside the code they are about."
+    );
+    assert_eq!(
+        context(&edits("shared/y.rs")),
+        "From shared/AGENTS.md:\n\nTwo."
+    );
+    assert_eq!(context(&edits("apps/a/src/x.rs")), "Mind a.");
+    world.put("guides/last.md", &guide("last/**", "Last."));
+    assert_eq!(context(&edits("last/x.rs")), named("guides/last.md"));
+}
+
+fn a_world_where_four_apply_at_the_finish() -> World {
+    let world = a_world_with_a_counterpart();
+    for name in ["a", "b", "c"] {
+        world.put(
+            &format!("guides/{name}.md"),
+            &format!(
+                "+++\ncue = \"When it applies.\"\nfinished = {{ changed = [\"apps/web/**\"], untouched = [\"apps/mobile/**\"] }}\n+++\n{}\n",
+                of_words(name, 190)
+            ),
+        );
+    }
+    world.commits();
+    world
+}
+
+#[test]
+fn a_guide_only_named_before_the_work_is_handed_in_does_not_hold_the_session_again() {
+    let world = a_world_where_four_apply_at_the_finish();
+    let hook = || world.hook_in_a_lane(EVERY);
+    world.begins_its_session(hook(), "l");
+    world.runs_in_a_lane("l", || world.put(WEB, "changed"));
+    let told = world.submits(hook(), "l", "done");
+    assert!(told.contains(&named("guides/c.md")), "{told}");
+    assert!(told.contains(REMINDER), "{told}");
+    assert_eq!(world.submits(hook(), "l", "done"), "");
+}
+
+#[test]
+fn a_guide_only_named_at_a_stop_does_not_hold_the_next_one() {
+    let world = a_world_where_four_apply_at_the_finish();
+    world.begins_its_session(world.hook(), "s");
+    world.runs("s", NAMES_NO_PATH, || world.put(WEB, "changed"));
+    let held = held_with(&world.stops(world.hook(), "s", false));
+    assert!(held.contains(&named("guides/c.md")), "{held}");
+    assert_eq!(world.stops(world.hook(), "s", false), "");
+}
+
+#[test]
+fn the_check_warns_of_guides_that_share_a_path_and_cannot_be_given_together() {
+    let world = a_world_where_three_apply();
+    let checked = || {
+        let checked = world.asks("check");
+        assert!(checked.status.success(), "{checked:?}");
+        let checked: Value = serde_json::from_slice(&checked.stdout).unwrap();
+        checked["warnings"].as_array().unwrap().clone()
+    };
+    assert_eq!(checked(), [Value::Null; 0], "no file is under all three");
+    world.put(DEEP, "");
+    let warnings = checked();
+    let [warning] = &warnings[..] else {
+        panic!("{warnings:?}");
+    };
+    let warning = warning.as_str().unwrap();
+    for part in [
+        DEEP,
+        "guides/around.md, guides/exact.md, guides/near.md",
+        "540 words",
+    ] {
+        assert!(warning.contains(part), "{part}: {warning}");
+    }
+    world.put_of_words("around", "crates/**", 40);
+    assert_eq!(checked(), [Value::Null; 0]);
 }

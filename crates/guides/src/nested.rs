@@ -6,8 +6,8 @@ use together::Changed;
 use wf::first_look::WorkTree;
 use wf::hook::{App, Event};
 
-use crate::cues::paths::{edited_in_our_trees, tree_of_ours_around};
-use crate::cues::{By, Called};
+use crate::cues::paths::{distance_to, edited_in_our_trees, tree_of_ours_around};
+use crate::cues::{By, Called, Distance, Told};
 use crate::document::Named;
 use crate::guide::{BODY_MAX_WORDS, Guide};
 
@@ -64,9 +64,17 @@ fn called_for_in<'c>(
     Ok(not_loaded(tree.folder(), session, &changed)?
         .into_iter()
         .filter_map(|(found, path)| {
+            let path = PathBuf::from(path);
+            let as_far_as_can_be = Distance {
+                parts_left_open: path.components().count(),
+                ..Distance::default()
+            };
             Some(Called {
                 guide: Guide::of_instructions(&found.path, given_from(&found)?),
-                by: By::Path(PathBuf::from(path)),
+                distance: distance_to(Path::new(""), &found.about)(&path)
+                    .unwrap_or(as_far_as_can_be),
+                by: By::Path(path),
+                told: Told::AfterThoseInTheOrderCalled,
             })
         })
         .collect())

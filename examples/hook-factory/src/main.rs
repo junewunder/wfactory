@@ -96,6 +96,7 @@ fn main() -> ExitCode {
     };
     let factory = match std::env::var("HOOK_GUIDES").as_deref() {
         Ok("one-for-units") => guides::register_for::<OneForUnits>(factory),
+        Ok("limits-of-its-own") => guides::register_for::<WithInstructions<OfItsOwn>>(factory),
         Ok("with-instructions") => guides::register_for::<WithInstructions<EveryGuide>>(factory),
         Ok(_) => guides::register(factory),
         Err(_) => factory,
@@ -281,6 +282,19 @@ struct OneForUnits;
 impl ForUnits for OneForUnits {
     fn given_in(_: &Step, _: &Hand<'_, ()>) -> wf::anyhow::Result<Given> {
         Ok(Given::Only([String::from("top")].into()))
+    }
+}
+
+struct OfItsOwn;
+
+impl ForUnits for OfItsOwn {
+    const LIMITS: guides::Limits = guides::Limits {
+        words_at_once: 5,
+        words_in_a_conversation: 8,
+    };
+
+    fn given_in(_: &Step, _: &Hand<'_, ()>) -> wf::anyhow::Result<Given> {
+        Ok(Given::Every)
     }
 }
 
