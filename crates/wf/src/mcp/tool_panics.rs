@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use machines::Machine;
 use machines::tool_panics::{Event, State};
@@ -8,8 +9,8 @@ use super::{Served, Server};
 use crate::panics::{Panicked, caught};
 use crate::tool_answer::Answer;
 
-#[derive(Debug, Default)]
-pub struct ToolPanics(BTreeMap<String, OfOneTool>);
+#[derive(Debug, Clone, Default)]
+pub struct ToolPanics(Arc<Mutex<BTreeMap<String, OfOneTool>>>);
 
 #[derive(Debug)]
 struct OfOneTool {
@@ -18,8 +19,13 @@ struct OfOneTool {
 }
 
 impl ToolPanics {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, OfOneTool>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn out_of_use(&self, tool: &str) -> Option<Answer> {
-        let of_it = self.0.get(tool)?;
+        let panics = self.lock();
+        let of_it = panics.get(tool)?;
         (of_it.state == State::OutOfUse).then(|| {
             Answer::refused(format!(
                 "{tool} is out of use in this session: it panicked three times, first at {}: {}\nThis session's other tools work as before. Go on without {tool}, and say in your report or to the person that it is broken.",
@@ -57,14 +63,11 @@ impl Server<'_> {
     }
 
     fn note_a_panic(&mut self, tool: &str, panicked: &Panicked) {
-        let of_it = self
-            .panics
-            .0
-            .entry(tool.to_owned())
-            .or_insert_with(|| OfOneTool {
-                state: State::INITIAL,
-                first: panicked.clone(),
-            });
+        let mut panics = self.panics.lock();
+        let of_it = panics.entry(tool.to_owned()).or_insert_with(|| OfOneTool {
+            state: State::INITIAL,
+            first: panicked.clone(),
+        });
         let Some(to) = of_it.state.on(Event::Panic) else {
             return;
         };
@@ -94,12 +97,12 @@ impl Server<'_> {
 #[cfg(test)]
 mod tests {
     use std::panic::panic_any;
+    use std::sync::Arc;
 
-    use lane::Unanswered;
     use serde_json::{Value, json};
 
     use super::super::for_tests::{every_job_runs, owner_session, serving};
-    use super::super::harness_tool::{HarnessTool, Place};
+    use super::super::harness_tool::{Beside, HarnessTool, Place};
     use super::super::made_up::asked;
     use super::super::{HARNESS_TOOLS, Served, Server};
     use crate::tool_answer::Answer;
@@ -116,6 +119,7 @@ mod tests {
             lanes_sessions: true,
             owners_sessions: |_| true,
             waits: false,
+            beside: Beside::CallsThatWait,
             place: |_| Place::AfterTheFactorys,
             offer: |_| Some(json!({ "name": "crashing", "inputSchema": { "type": "object" } })),
             call,
@@ -194,7 +198,9 @@ mod tests {
         let os = every_job_runs();
         let mut session = owner_session(false);
         if let Served::Owner(owner) = &mut session {
-            owner.session_lock = Some(Ok(lane::hold_session(state.path(), HOLDER).unwrap()));
+            owner.session_lock = Some(Ok(Arc::new(
+                lane::hold_session(state.path(), HOLDER).unwrap(),
+            )));
         }
         let mut server = serving(session, state.path(), &os);
         server.harness_tools = &tools;
@@ -203,18 +209,17 @@ mod tests {
         let follow = json!({ "id": 1, "wait_seconds": 0 });
         let running = call(&mut server, "job", follow.clone());
         assert!(!running.0, "{}", running.1);
-        let followed = server.unanswered.clone();
-        assert_ne!(followed, Unanswered::new());
+        assert!(!server.unanswered.follows_nothing());
 
         let (refused, text) = call(&mut server, "while_following_a_job", json!({}));
         assert!(refused && text.contains("while following a job"), "{text}");
 
-        assert_eq!(server.unanswered, followed);
+        assert!(!server.unanswered.follows_nothing());
         assert!(lane::session_is_served(state.path(), HOLDER).unwrap());
         let Served::Owner(owner) = &server.session else {
             unreachable!("the session is an owner's")
         };
-        assert_eq!(owner.started.len(), 1);
+        assert_eq!(owner.started.all().len(), 1);
         let (refused, text) = call(&mut server, "job", follow);
         assert!(!refused, "{text}");
     }

@@ -56,9 +56,9 @@ fn hold_session_lock(state_dir: &Path, holder: &str) -> Result<lane::NameGuard, 
 fn session_lock_of(
     state_dir: &Path,
     holder: Option<&str>,
-) -> Option<Result<lane::NameGuard, String>> {
+) -> Option<Result<std::sync::Arc<lane::NameGuard>, String>> {
     let holder = holder?;
-    let lock = hold_session_lock(state_dir, holder);
+    let lock = hold_session_lock(state_dir, holder).map(std::sync::Arc::new);
     if let Err(why) = &lock {
         tracing::warn!(
             name: "mcp.session_lock_not_held",
@@ -257,6 +257,7 @@ impl Factory {
             },
             searches_sessions: self.searches_sessions,
             room_waits: room_waits.clone(),
+            this_call: None,
         };
         let Served::Owner(owner) = &server.session else {
             return self.serve_lane(&mut server, read_before(held.as_deref(), handed), handed);
@@ -333,7 +334,7 @@ impl Factory {
         let put_back = std::cell::Cell::new(None);
         let mut lines = std::iter::from_fn(|| put_back.take().map(Ok).or_else(|| input.next()));
         let served = loop {
-            let served = server.serve(&mut lines, std::io::stdout());
+            let served = server.serve(&mut lines, input.noting_each_answer(std::io::stdout()));
             let call = match served {
                 Ok(Ended::NewerBuild(call)) => call,
                 Ok(Ended::SessionNamed(call)) => {
@@ -785,9 +786,10 @@ impl Factory {
             servers,
             started: owner
                 .started
-                .iter()
+                .all()
+                .into_iter()
                 .map(|started| StartedBefore {
-                    run: started.run.clone(),
+                    run: started.run,
                     job: started.job.0,
                 })
                 .collect(),
@@ -1034,7 +1036,7 @@ impl Factory {
             scope,
             instructions,
             taking,
-            started: Vec::new(),
+            started: crate::mcp::StartedJobs::default(),
             checks: lane::OwnerChecks::new(),
             repo,
             session_lock,

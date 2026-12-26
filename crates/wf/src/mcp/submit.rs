@@ -2,7 +2,7 @@ use lane::{Finding, FindingKind, SUBMIT_TOOL, SessionScope, Submitted, Submitter
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::harness_tool::{HarnessTool, Place};
+use super::harness_tool::{Beside, HarnessTool, Place};
 use super::start_job::offers_jobs;
 use super::{NEEDS_A_UNIT, Served, Server};
 use crate::output::Render;
@@ -15,6 +15,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: true,
     owners_sessions: |owners| owners.takes_units,
     waits: true,
+    beside: Beside::CallsThatOnlyRead,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => Some(server.submit_tool(scope)),

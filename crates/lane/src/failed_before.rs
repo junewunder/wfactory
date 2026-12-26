@@ -474,6 +474,7 @@ impl OwnerScope {
                         self.keep_start(runner, check, job.id, (on.as_deref(), None))?;
                         job.id
                     }
+                    CopyStart::Joined(job) => job,
                     CopyStart::WaitingForRoom { no_room } => {
                         return Ok(BeforeRun::WaitingForRoom {
                             check: check.name.clone(),

@@ -4,6 +4,7 @@ pub(crate) mod target;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, NoRoom, load_job};
@@ -35,7 +36,9 @@ use crate::owner::{EarlierRuns, OwnerJobTag, OwnerScope};
 use crate::ready_first::{NotReady, Readiness};
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tests_ran::MustRunTests;
-use crate::tools::{Budget, CheckRunner, RESTARTED, Restart, RunAsk, Unanswered};
+use crate::tools::{
+    Budget, CheckRunner, RESTARTED, Restart, RunAsk, Unanswered, unless_begun_meanwhile,
+};
 use crate::tree_asked::tree_mark;
 use crate::unsteady::unsteady_among;
 use earlier_files::FILES_CHANGED;
@@ -140,8 +143,11 @@ struct OfferedIn {
     tree: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct OwnerChecks {
+#[derive(Debug, Clone, Default)]
+pub struct OwnerChecks(Arc<Mutex<Heard>>);
+
+#[derive(Debug, Default)]
+struct Heard {
     unreported: BTreeSet<(JobId, OfferedIn)>,
     set_aside: BTreeMap<CheckedFiles, BTreeSet<JobId>>,
 }
@@ -223,8 +229,16 @@ impl OwnerChecks {
         OwnerChecks::default()
     }
 
+    fn lock(&self) -> MutexGuard<'_, Heard> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_to_be_heard(&self, job: JobId, of: OfferedIn) {
+        self.lock().unreported.insert((job, of));
+    }
+
     pub fn has_one_not_heard_to_its_end(&self) -> bool {
-        !self.unreported.is_empty()
+        !self.lock().unreported.is_empty()
     }
 
     pub(crate) fn verdict_on(
@@ -259,11 +273,7 @@ impl OwnerChecks {
         files
             .each()
             .filter(|(holds_by, _)| *holds_by == run.holds_by)
-            .filter_map(|(_, files)| {
-                self.set_aside
-                    .get(&CheckedFiles::of(check, files.as_kept()))
-            })
-            .any(|jobs| jobs.contains(&run.job))
+            .any(|(_, files)| self.given_up_on(check, files.as_kept()).contains(&run.job))
     }
 
     fn passes_for(
@@ -295,7 +305,7 @@ impl OwnerChecks {
     }
 
     fn set_passes_aside(
-        &mut self,
+        &self,
         store: &mut Store,
         to_run: &ToRun,
         files: AskedFiles<'_>,
@@ -304,7 +314,8 @@ impl OwnerChecks {
         for check in std::iter::once(&to_run.check).chain(whole) {
             for (holds_by, asked) in files.each() {
                 if let OnTheseFiles::Passed(run) = on_record(store, check, files, holds_by)? {
-                    self.set_aside
+                    self.lock()
+                        .set_aside
                         .entry(CheckedFiles::of(&to_run.check, asked.as_kept()))
                         .or_default()
                         .insert(run.job);
@@ -315,36 +326,43 @@ impl OwnerChecks {
     }
 
     fn unreported_run_of(&self, asked: &OfferedIn) -> Option<JobId> {
-        self.unreported
+        self.lock()
+            .unreported
             .iter()
             .find(|(_, of)| of == asked)
             .map(|(job, _)| *job)
     }
 
     fn is_to_hear(&self, job: JobId, tree: &str) -> bool {
-        self.unreported
+        self.lock()
+            .unreported
             .iter()
             .any(|(to_hear, of)| *to_hear == job && of.tree == tree)
     }
 
-    pub(crate) fn forget(&mut self, job: JobId) {
-        self.unreported.retain(|(to_hear, _)| *to_hear != job);
+    pub(crate) fn forget(&self, job: JobId) {
+        self.lock()
+            .unreported
+            .retain(|(to_hear, _)| *to_hear != job);
     }
 
-    fn hears_no_more_of(&mut self, job: JobId, tree: &str) {
-        self.unreported
+    fn hears_no_more_of(&self, job: JobId, tree: &str) {
+        self.lock()
+            .unreported
             .retain(|(to_hear, of)| *to_hear != job || of.tree != tree);
     }
 
     fn given_up_on(&self, check: &RunCheck, tree: &str) -> BTreeSet<JobId> {
-        self.set_aside
+        self.lock()
+            .set_aside
             .get(&CheckedFiles::of(check, tree))
             .cloned()
             .unwrap_or_default()
     }
 
-    fn gives_up_on(&mut self, check: &RunCheck, tree: &str, job: JobId) {
-        self.set_aside
+    fn gives_up_on(&self, check: &RunCheck, tree: &str, job: JobId) {
+        self.lock()
+            .set_aside
             .entry(CheckedFiles::of(check, tree))
             .or_default()
             .insert(job);
@@ -691,7 +709,9 @@ impl OwnerScope {
             budget: Budget::start(runner.clock, ask.wait),
             started,
         };
-        let answer = self.answer_check(runner, &asked, ask.restart, checks, unanswered)?;
+        let answer = unless_begun_meanwhile(|| {
+            self.answer_check(runner, &asked, ask.restart, checks, unanswered)
+        })?;
         tracing::info!(
             name: "check.tried_by_owner_session",
             owner_session = self.server,
@@ -755,7 +775,7 @@ impl OwnerScope {
                     checks.gives_up_on(check, &files, job);
                 }
                 checks.hears_no_more_of(job, &tree_mark(&self.checkout));
-                unanswered.ran.remove(&job);
+                unanswered.times_no_more(job);
             }
         } else if let Some(job) = so_far.to_hear() {
             let outdated = match restart {
@@ -779,7 +799,7 @@ impl OwnerScope {
             };
             let became = self.lets_go_of(runner, job, FILES_CHANGED)?;
             checks.hears_no_more_of(job, &tree_mark(&self.checkout));
-            unanswered.ran.remove(&job);
+            unanswered.times_no_more(job);
             on_earlier_files = Some(RunOnEarlierFiles { became, ..outdated });
         }
         let nth = so_far.earlier.last_run + 1;
@@ -938,10 +958,8 @@ impl OwnerScope {
     }
 
     fn begins_to_hear(&self, asked: &Asked<'_>, job: &Job, checks: &mut OwnerChecks) {
-        checks.unreported.insert((
-            job.id,
-            self.offered_here(asked.offered, &asked.to_run.check),
-        ));
+        let of = self.offered_here(asked.offered, &asked.to_run.check);
+        checks.is_to_be_heard(job.id, of);
         (asked.started)(RunToHear {
             job,
             shared: self.shared_run(job).as_ref(),
@@ -996,9 +1014,7 @@ impl OwnerScope {
                 goes,
                 ..
             } => {
-                checks
-                    .unreported
-                    .insert((id, self.offered_here(asked.offered, check)));
+                checks.is_to_be_heard(id, self.offered_here(asked.offered, check));
                 return Ok(OwnerCheckRun::Running {
                     check: name,
                     target: asked.to_run.target(),
@@ -1020,7 +1036,7 @@ impl OwnerScope {
         let kept = self.keep_end(runner, check, &job, &judged)?;
         let now = runner.clock.now();
         self.told_the_end(runner.store, id, now)?;
-        unanswered.ran.remove(&id);
+        unanswered.times_no_more(id);
         checks.hears_no_more_of(id, &tree_mark(&self.checkout));
         let files_now = self.tree_of(&self.checkout);
         let elsewhere = shared.as_ref().is_some_and(|run| run.elsewhere.is_some());

@@ -50,6 +50,8 @@ pub enum Error {
     BuildUnread(#[from] os::BuildUnread),
     #[error("job {job} runs the same check on the same files, and this session waits for that one")]
     JoinedARun { job: i64 },
+    #[error("another call of this session began a run under the same number: make the call again")]
+    BegunMeanwhile,
     #[error("the job {name} already runs in this checkout as job {job}, and is not started twice")]
     RunsInTheCheckout { name: String, job: i64 },
     #[error("the state database: {0}")]

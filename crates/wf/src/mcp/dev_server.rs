@@ -2,7 +2,7 @@ use lane::{DEV_SERVER_TOOL, DevServer, DevServers, HeldPort, SESSION_ACTOR, Subm
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::harness_tool::{HarnessTool, Place};
+use super::harness_tool::{Beside, HarnessTool, Place};
 use super::{Served, Server};
 use crate::tool_answer::Answer;
 
@@ -12,6 +12,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: true,
     owners_sessions: |owners| owners.has_dev_servers,
     waits: true,
+    beside: Beside::CallsThatWait,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| {
         let may_start = match &server.session {

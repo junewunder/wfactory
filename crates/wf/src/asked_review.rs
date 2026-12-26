@@ -11,7 +11,7 @@ use lane::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::mcp::{Followed, HarnessTool, Place, Served, Server};
+use crate::mcp::{Beside, Followed, HarnessTool, Place, Served, Server};
 use crate::review_findings::after_a_review;
 use crate::tool_answer::Answer;
 
@@ -26,6 +26,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: false,
     owners_sessions: |owners| owners.offers_reviews,
     waits: true,
+    beside: Beside::CallsThatWait,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match (&server.session, &server.reviewing) {
         (Served::Owner(_), Some(_)) => Some(tool()),
@@ -67,9 +68,10 @@ impl FreshReviewer {
     }
 }
 
+#[derive(Clone)]
 pub struct Reviewing<'a> {
     pub reviewer: &'a FreshReviewer,
-    pub worker: &'a dyn Worker,
+    pub worker: &'a (dyn Worker + Send + Sync),
     pub submit_command: Vec<String>,
     pub tools_command: Option<Vec<String>>,
     pub settings: Settings,
@@ -349,6 +351,9 @@ fn in_words(now: &ReviewNow) -> String {
         ReviewNow::WaitingForRoom { no_room } => {
             format!("No review has started: {no_room}. Call {REVIEW_TOOL} again to try again.")
         }
+        ReviewNow::StartedByAnotherCall { since } => format!(
+            "The review has not started yet: another call of this session asked for it at {since} and waits for room for its reviewer. Call {REVIEW_TOOL} again to keep waiting; that starts no second one."
+        ),
         ReviewNow::Paused { pause } => format!(
             "No review has started: the reviewer's plan is paused. {pause}. Call {REVIEW_TOOL} again after that."
         ),

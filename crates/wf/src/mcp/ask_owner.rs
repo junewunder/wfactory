@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracker::{Question, QuestionOption};
 
-use super::harness_tool::{HarnessTool, Place};
+use super::harness_tool::{Beside, HarnessTool, Place};
 use super::{NEEDS_A_UNIT, Served, Server};
 use crate::tool_answer::Answer;
 
@@ -14,6 +14,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: true,
     owners_sessions: |_| false,
     waits: false,
+    beside: Beside::CallsThatWait,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => (scope.submitter == Submitter::Session)

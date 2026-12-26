@@ -1,4 +1,5 @@
 mod ask_owner;
+mod calls;
 mod conversation;
 mod dev_server;
 mod factory_tool;
@@ -25,6 +26,7 @@ mod without_tools;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -35,16 +37,19 @@ use serde_json::{Value, json};
 use store::Store;
 use tracker::ServerWas;
 
+use self::calls::{Calls, UntilTold};
 use self::factory_tool::factory_tool_json;
 use crate::new_tests::Proving;
+use crate::tool_answer::{Answer, Sent};
 
+pub use self::calls::ThisCall;
 pub use self::conversation::CallNamingTheSession;
 pub(crate) use self::factory_tool::tool_refused_beside;
 pub use self::factory_tool::{
     Checkout, InParts, SessionTool, ToolFn, ToolScope, WithData, check_tools,
 };
 pub use self::failed_run::{Explainers, ExplainsFailures, FailedHere, FailedRun};
-pub use self::harness_tool::{HarnessTool, Place};
+pub use self::harness_tool::{Beside, HarnessTool, Place};
 pub(crate) use self::instructions::holds_line;
 pub use self::instructions::{
     Fitted, OwnerRules, OwnerText, Takes, owner_text, some_variables_missing, unheard,
@@ -57,7 +62,7 @@ pub use self::past_answers::SearchesSessions;
 pub use self::reviewer::ReviewerServer;
 pub(crate) use self::run_check::names_to_offer;
 pub(crate) use self::served::Followed;
-pub use self::served::{NEEDS_A_UNIT, OwnerSession, Served, StartedHere};
+pub use self::served::{NEEDS_A_UNIT, OwnerSession, Served, StartedHere, StartedJobs};
 pub use self::tool_panics::ToolPanics;
 pub use self::unguarded::GuardsHere;
 pub(crate) use self::without_tools::ToolsOffered;
@@ -99,8 +104,8 @@ pub struct Server<'a> {
     pub session: Served,
     pub state_dir: PathBuf,
     pub store: Store,
-    pub os: &'a dyn Os,
-    pub clock: &'a dyn Clock,
+    pub os: &'a (dyn Os + Send + Sync),
+    pub clock: &'a (dyn Clock + Sync),
     pub harness_tools: &'a [HarnessTool],
     pub tools: &'a [SessionTool],
     pub job_targets: &'a [JobTarget],
@@ -126,6 +131,7 @@ pub struct Server<'a> {
     pub explainers: Explainers,
     pub searches_sessions: Option<SearchesSessions>,
     pub room_waits: Option<crate::room_waits::RoomWaits>,
+    pub this_call: Option<ThisCall>,
 }
 
 struct RpcError {
@@ -171,69 +177,6 @@ impl Server<'_> {
         }
     }
 
-    pub fn serve(
-        &mut self,
-        input: impl Iterator<Item = std::io::Result<String>>,
-        mut output: impl Write,
-    ) -> anyhow::Result<Ended> {
-        for line in input {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            self.remember_what_started_after_a_wait();
-            let reply = match serde_json::from_str::<Value>(&line) {
-                Ok(message) if is_tool_call(&message) => match self.store.moved() {
-                    Ok(Some(moved)) => {
-                        let id = message.get("id").cloned().unwrap_or(Value::Null);
-                        let refusal = json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": {
-                                "content": [{ "type": "text", "text": self.store_moved_answer(moved) }],
-                                "isError": true,
-                            },
-                        });
-                        return Ok(Ended::StoreMoved(CallAfterTheMove {
-                            moved,
-                            line,
-                            refusal,
-                        }));
-                    }
-                    Ok(None) | Err(_) if let Some(placed) = self.newer_build() => {
-                        return Ok(Ended::NewerBuild(CallForTheNewerBuild {
-                            refusal: newer_build_failed_answer(&message, &placed),
-                            placed,
-                            line,
-                        }));
-                    }
-                    Ok(None) | Err(_) if let Some(codex_thread) = self.named_first_by(&message) => {
-                        return Ok(Ended::SessionNamed(CallNamingTheSession {
-                            codex_thread,
-                            line,
-                        }));
-                    }
-                    Ok(None) | Err(_) => self
-                        .handle(&message)
-                        .map(|reply| self.or_moved_meanwhile(reply))
-                        .map(|reply| self.with_messages_told(&message, reply)),
-                },
-                Ok(message) => self.handle(&message),
-                Err(error) => Some(error_reply(
-                    Value::Null,
-                    RpcError {
-                        code: PARSE_ERROR,
-                        message: format!("not JSON: {error}"),
-                    },
-                )),
-            };
-            if let Some(reply) = reply {
-                send(&mut output, &reply)?;
-            }
-        }
-        Ok(Ended::InputClosed)
-    }
-
     fn handle(&mut self, message: &Value) -> Option<Value> {
         let id = message.get("id").cloned()?;
         let Some(method) = message.get("method").and_then(Value::as_str) else {
@@ -264,6 +207,9 @@ impl Server<'_> {
                 ),
             }),
         };
+        if !self.is_to_be_answered() {
+            return None;
+        }
         Some(match result {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
             Err(error) => error_reply(id, error),
@@ -350,6 +296,7 @@ impl Server<'_> {
             .unwrap_or_default()
             .to_owned();
         if !self.offers(&name) {
+            self.is_to_be_answered();
             let offered: Vec<Value> = self
                 .tool_list()
                 .into_iter()
@@ -381,7 +328,6 @@ impl Server<'_> {
         };
         let _entered = span.enter();
         let began = self.clock.awake();
-        self.opened_session_was(ServerWas::Called);
         let another = self.another_conversation(params);
         let answer = another
             .as_ref()
@@ -391,10 +337,26 @@ impl Server<'_> {
             .failed()
             .and_then(|failed| self.explained(params, failed));
         let answer = answer.ending_with(explained).within_limit();
-        if !answer.refused && another.is_none() {
+        let cancelled = !self.is_to_be_answered();
+        if !answer.refused && !cancelled && another.is_none() {
             self.note_a_wanted_call(&name);
         }
         let took_ms = (self.clock.awake() - began).as_millis() as i64;
+        self.log_the_call(&name, &answer, took_ms, cancelled);
+        let mut content = vec![json!({ "type": "text", "text": answer.text })];
+        if !cancelled && std::mem::take(&mut self.instructions_unheard) {
+            content.push(json!({ "type": "text", "text": unheard(&self.instructions().text) }));
+        }
+        if !cancelled
+            && another.is_none()
+            && let Some(notice) = self.unguarded_notice(params)
+        {
+            content.push(json!({ "type": "text", "text": notice }));
+        }
+        Ok(json!({ "content": content, "isError": answer.refused }))
+    }
+
+    fn log_the_call(&self, name: &str, answer: &Sent, took_ms: i64, cancelled: bool) {
         let why = answer.why_refused();
         match &self.session {
             Served::Lane(scope) => tracing::info!(
@@ -408,6 +370,7 @@ impl Server<'_> {
                 left_out_bytes = answer.left_out_bytes,
                 took_ms,
                 why,
+                cancelled,
                 "tool.called"
             ),
             Served::Owner(owner) => tracing::info!(
@@ -419,19 +382,27 @@ impl Server<'_> {
                 left_out_bytes = answer.left_out_bytes,
                 took_ms,
                 why,
+                cancelled,
                 "tool.called"
             ),
         }
-        let mut content = vec![json!({ "type": "text", "text": answer.text })];
-        if std::mem::take(&mut self.instructions_unheard) {
-            content.push(json!({ "type": "text", "text": unheard(&self.instructions().text) }));
+    }
+
+    pub(crate) fn lets_others_answer_during<T>(&self, rest: impl FnOnce() -> T) -> T {
+        match &self.this_call {
+            Some(call) => call.lets_others_work_during(rest),
+            None => rest(),
         }
-        if another.is_none()
-            && let Some(notice) = self.unguarded_notice(params)
-        {
-            content.push(json!({ "type": "text", "text": notice }));
+    }
+
+    pub(crate) fn lets_calls_that_wait_begin(&self) {
+        if let Some(call) = &self.this_call {
+            call.lets_calls_that_wait_begin();
         }
-        Ok(json!({ "content": content, "isError": answer.refused }))
+    }
+
+    fn is_to_be_answered(&self) -> bool {
+        self.this_call.as_ref().is_none_or(ThisCall::ends)
     }
 
     pub(crate) fn runner(&mut self) -> CheckRunner<'_> {
@@ -451,6 +422,271 @@ impl Server<'_> {
             max_attempts: self.max_attempts,
         }
     }
+}
+
+fn refusal(id: Value, why: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "content": [{ "type": "text", "text": why }], "isError": true },
+    })
+}
+
+impl<'a> Server<'a> {
+    pub fn serve(
+        &mut self,
+        mut input: impl Iterator<Item = std::io::Result<String>>,
+        output: impl Write + Send,
+    ) -> anyhow::Result<Ended> {
+        self.serve_in_threads(&mut input, output, std::thread::Builder::new)
+    }
+
+    fn serve_in_threads(
+        &mut self,
+        input: &mut impl Iterator<Item = std::io::Result<String>>,
+        output: impl Write + Send,
+        thread: fn() -> std::thread::Builder,
+    ) -> anyhow::Result<Ended> {
+        let output = Mutex::new(output);
+        let calls = Calls::default();
+        let ended = std::thread::scope(|scope| {
+            let ended = self.serve_beside((scope, thread), input, &output, &calls);
+            if !matches!(ended, Ok(Ended::InputClosed)) {
+                calls.all_answer_now();
+            }
+            ended
+        });
+        self.instructions_unheard |= calls.left_instructions_unheard();
+        let ended = match ended? {
+            Ended::StoreMoved(call) => Ended::StoreMoved(CallAfterTheMove {
+                refusal: refusal(
+                    call.refusal["id"].clone(),
+                    &self.store_moved_answer(call.moved),
+                ),
+                ..call
+            }),
+            ended => ended,
+        };
+        match calls.not_sent() {
+            Some(error) => Err(error.into()),
+            None => Ok(ended),
+        }
+    }
+
+    fn serve_beside<'scope, 'env, W: Write + Send>(
+        &mut self,
+        (scope, thread): (
+            &'scope std::thread::Scope<'scope, 'env>,
+            fn() -> std::thread::Builder,
+        ),
+        input: &mut impl Iterator<Item = std::io::Result<String>>,
+        output: &'env Mutex<W>,
+        calls: &Calls,
+    ) -> anyhow::Result<Ended>
+    where
+        'a: 'scope,
+    {
+        for line in input {
+            let line = line?;
+            if let Some(error) = calls.not_sent() {
+                return Err(error.into());
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            self.remember_what_started_after_a_wait();
+            let message = match serde_json::from_str::<Value>(&line) {
+                Ok(message) => message,
+                Err(error) => {
+                    let not_json = RpcError {
+                        code: PARSE_ERROR,
+                        message: format!("not JSON: {error}"),
+                    };
+                    send_in_turn(output, &error_reply(Value::Null, not_json))?;
+                    continue;
+                }
+            };
+            if let Some(id) = calls::cancels(&message) {
+                calls.cancel(id);
+                continue;
+            }
+            if !is_tool_call(&message) {
+                if let Some(reply) = self.handle(&message) {
+                    send_in_turn(output, &reply)?;
+                }
+                continue;
+            }
+            if let Ok(Some(moved)) = self.store.moved() {
+                let id = message.get("id").cloned().unwrap_or(Value::Null);
+                return Ok(Ended::StoreMoved(CallAfterTheMove {
+                    moved,
+                    line,
+                    refusal: refusal(id, ""),
+                }));
+            }
+            if calls.none_goes_on()
+                && let Some(placed) = self.newer_build()
+            {
+                return Ok(Ended::NewerBuild(CallForTheNewerBuild {
+                    refusal: newer_build_failed_answer(&message, &placed),
+                    placed,
+                    line,
+                }));
+            }
+            if let Some(codex_thread) = self.named_first_by(&message) {
+                return Ok(Ended::SessionNamed(CallNamingTheSession {
+                    codex_thread,
+                    line,
+                }));
+            }
+            self.opened_session_was(ServerWas::Called);
+            self.begin_call((scope, thread()), message, output, calls)?;
+        }
+        Ok(Ended::InputClosed)
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a call goes on in a thread of its own and logs where its server logs"
+    )]
+    fn begin_call<'scope, 'env, W: Write + Send>(
+        &mut self,
+        (scope, thread): (
+            &'scope std::thread::Scope<'scope, 'env>,
+            std::thread::Builder,
+        ),
+        message: Value,
+        output: &'env Mutex<W>,
+        calls: &Calls,
+    ) -> anyhow::Result<()>
+    where
+        'a: 'scope,
+    {
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let tool = message
+            .pointer("/params/name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let store = match calls.idle_store() {
+            Some(store) => store,
+            None => match crate::commands::open_store(&self.state_dir, self.clock.now()) {
+                Ok(store) => store.reporting_moves(),
+                Err(error) => {
+                    let why = format!("Nothing was done: {error:#}. Make the same call again.");
+                    return Ok(send_in_turn(output, &refusal(id, &why))?);
+                }
+            },
+        };
+        self.instructions_unheard |= calls.left_instructions_unheard();
+        let offered = self.offers(&tool);
+        let named = offered.then_some(tool.as_str());
+        let this_call = calls.arrives(id.clone(), &self.session, (named, self.beside(&tool)));
+        let leaves = this_call.leaves_when_dropped();
+        let instructions_unheard = self.instructions_unheard;
+        let server = self.for_a_call(store, this_call.clone());
+        let calls = calls.clone();
+        let (span, logs) = (
+            tracing::Span::current(),
+            tracing::dispatcher::get_default(Clone::clone),
+        );
+        let answers = move || {
+            let _leaves = leaves;
+            let clock = UntilTold {
+                clock: server.clock,
+                call: &this_call,
+            };
+            let mut server: Server<'_> = server;
+            server.clock = &clock;
+            let reply = match this_call.begins() {
+                true => server.reply_to(&message),
+                false => {
+                    this_call.ends();
+                    if offered {
+                        let nothing = Answer::ok(String::new()).within_limit();
+                        server.log_the_call(&tool, &nothing, 0, true);
+                    }
+                    None
+                }
+            };
+            if let Some(reply) = reply
+                && let Err(error) = send_in_turn(output, &reply)
+            {
+                calls.could_not_send(error);
+            }
+            calls.is_done_with(server.store, server.instructions_unheard);
+        };
+        let started = thread
+            .name(String::from("answers-a-call"))
+            .spawn_scoped(scope, move || {
+                tracing::dispatcher::with_default(&logs, || span.in_scope(answers));
+            });
+        if let Err(error) = started {
+            self.instructions_unheard = instructions_unheard;
+            tracing::warn!(name: "mcp.call_not_begun", why = %error, "mcp.call_not_begun");
+            let why = format!(
+                "Nothing was done: the thread that answers this call cannot be started: {error}. Make the same call again."
+            );
+            send_in_turn(output, &refusal(id, &why))?;
+        }
+        Ok(())
+    }
+
+    fn reply_to(&mut self, call: &Value) -> Option<Value> {
+        let reply = self.handle(call)?;
+        let reply = self.or_moved_meanwhile(reply);
+        Some(self.with_messages_told(call, reply))
+    }
+
+    fn beside(&self, tool: &str) -> Beside {
+        self.harness_tools
+            .iter()
+            .find(|known| known.name == tool)
+            .map_or(Beside::CallsThatWait, |known| known.beside)
+    }
+
+    fn for_a_call(&mut self, store: Store, this_call: ThisCall) -> Server<'a> {
+        Server {
+            gh: self.gh.clone(),
+            factory: self.factory,
+            session: self.session.clone(),
+            state_dir: self.state_dir.clone(),
+            store,
+            os: self.os,
+            clock: self.clock,
+            harness_tools: self.harness_tools,
+            tools: self.tools,
+            job_targets: self.job_targets,
+            job_variables: self.job_variables,
+            dev_servers: self.dev_servers,
+            passed_env: self.passed_env.clone(),
+            memory_reserve: self.memory_reserve,
+            machine_file: self.machine_file.clone(),
+            stop_timeout: self.stop_timeout,
+            poll: self.poll,
+            room_poll: self.room_poll,
+            max_attempts: self.max_attempts,
+            questions_take_defaults_after: self.questions_take_defaults_after,
+            unanswered: self.unanswered.clone(),
+            prepare: self.prepare,
+            instructions_unheard: std::mem::take(&mut self.instructions_unheard),
+            copies: self.copies.clone(),
+            moves: None,
+            proving: self.proving.clone(),
+            reviewing: self.reviewing.clone(),
+            panics: self.panics.clone(),
+            guards: self.guards.clone(),
+            explainers: self.explainers.clone(),
+            searches_sessions: self.searches_sessions,
+            room_waits: self.room_waits.clone(),
+            this_call: Some(this_call),
+        }
+    }
+}
+
+fn send_in_turn(output: &Mutex<impl Write>, message: &Value) -> std::io::Result<()> {
+    let mut output = output.lock().unwrap_or_else(PoisonError::into_inner);
+    send(&mut *output, message)
 }
 
 fn protocol_version(params: &Value) -> &str {

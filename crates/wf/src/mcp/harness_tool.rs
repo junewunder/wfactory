@@ -4,6 +4,8 @@ use super::{Served, Server};
 use crate::describe::OwnersSession;
 use crate::tool_answer::Answer;
 
+pub use super::calls::Beside;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
     First,
@@ -19,6 +21,7 @@ pub struct HarnessTool {
     pub lanes_sessions: bool,
     pub owners_sessions: fn(&OwnersSession) -> bool,
     pub(crate) waits: bool,
+    pub(crate) beside: Beside,
     pub place: fn(&Served) -> Place,
     pub offer: fn(&Server<'_>) -> Option<Value>,
     pub(crate) call: fn(&mut Server<'_>, Value) -> Answer,

@@ -3392,13 +3392,13 @@ fn a_lane_for_queued_units_with_nothing_queued_stops_beside_a_full_landing_queue
 
 #[test]
 fn a_lane_that_loses_the_last_place_during_its_look_claims_nothing() {
-    let harness = std::rc::Rc::new(Harness::new());
+    let harness = std::sync::Arc::new(Harness::new());
     let fake = FakeGh::new(&*harness);
     list_on_github(&fake, &[1, 2]);
     harness.plan(SessionPlan::done("hello, world"));
     let gh = fake.gh();
     let other_lane = {
-        let harness = std::rc::Rc::clone(&harness);
+        let harness = std::sync::Arc::clone(&harness);
         let gh = gh.clone();
         move || {
             let mut store = harness.store();
@@ -3411,9 +3411,9 @@ fn a_lane_that_loses_the_last_place_during_its_look_claims_nothing() {
             lane::work(&mut setup, &programs, Mode::Once).unwrap()
         }
     };
-    let raced = std::cell::Cell::new(false);
+    let raced = std::sync::atomic::AtomicBool::new(false);
     let kind = LaneKind::new("issues", move |take| {
-        if !raced.replace(true) {
+        if !raced.swap(true, std::sync::atomic::Ordering::SeqCst) {
             let settled = other_lane();
             assert!(
                 matches!(settled[0].ended, Ok(Outcome::HandedOff(_))),

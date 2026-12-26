@@ -87,7 +87,7 @@ pub(crate) fn owner_session(takes: bool) -> Served {
             held_while_paused: None,
             probes: Vec::new(),
         }),
-        started: Vec::new(),
+        started: crate::mcp::StartedJobs::default(),
         checks: lane::OwnerChecks::new(),
         repo: Repo::new("/repo"),
         session_lock: None,
@@ -181,6 +181,7 @@ pub(crate) fn serving<'a>(
         explainers: super::Explainers::default(),
         searches_sessions: None,
         room_waits: None,
+        this_call: None,
     }
 }
 

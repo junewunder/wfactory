@@ -427,7 +427,10 @@ impl Factory {
     pub fn lane(
         mut self,
         name: &str,
-        take: impl Fn(&mut lane::Take<'_>) -> Result<lane::Took, lane::TakeFailed> + 'static,
+        take: impl Fn(&mut lane::Take<'_>) -> Result<lane::Took, lane::TakeFailed>
+        + Send
+        + Sync
+        + 'static,
     ) -> Factory {
         self.kinds.push(lane::LaneKind::new(name, take));
         self
@@ -1089,13 +1092,13 @@ A declaration that cannot be used is named as the server starts, and the other t
             .chain(self.named_workers.values().filter_map(|w| w.plan()))
     }
 
-    fn worker_for(&self, choice: &lane::WorkerChoice) -> Option<&dyn Worker> {
+    fn worker_for(&self, choice: &lane::WorkerChoice) -> Option<&(dyn Worker + Send + Sync)> {
         match &choice.name {
             None => Some(&**self.worker),
             Some(name) => self
                 .named_workers
                 .get(name)
-                .map(|worker| &**worker as &dyn Worker),
+                .map(|worker| &**worker as &(dyn Worker + Send + Sync)),
         }
     }
 

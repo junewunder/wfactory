@@ -3,7 +3,7 @@ use lane::{Submitter, VirtualClock};
 use serde_json::{Value, json};
 
 use super::for_tests::{lane_session, owner_session, serving};
-use super::harness_tool::{HarnessTool, Place};
+use super::harness_tool::{Beside, HarnessTool, Place};
 use super::{HARNESS_TOOLS, INVALID_PARAMS, Served, Server};
 use crate::tool_answer::Answer;
 
@@ -13,6 +13,7 @@ const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: true,
     owners_sessions: |_| false,
     waits: false,
+    beside: Beside::CallsThatWait,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(_) => Some(json!({
@@ -75,12 +76,45 @@ fn a_tool_is_listed_offered_and_answered_by_its_entry_in_the_one_list() {
     );
 }
 
+#[test]
+fn a_call_whose_thread_cannot_be_started_is_refused_and_the_server_ends() {
+    let state = tempfile::tempdir().unwrap();
+    let os = test_services::Scripted::new();
+    let mut server = serving(owner_session(false), state.path(), &os);
+    server.instructions_unheard = true;
+    let calls = [1, 2].map(|id| {
+        let params = json!({ "name": "past_answers", "arguments": { "words": "colour" } });
+        let call = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params });
+        Ok(call.to_string())
+    });
+    let mut said = Vec::new();
+    server
+        .serve_in_threads(&mut calls.into_iter(), &mut said, || {
+            std::thread::Builder::new().stack_size(1 << 62)
+        })
+        .unwrap();
+    let said = String::from_utf8(said).unwrap();
+    let replies: Vec<Value> = said
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    for (reply, id) in replies.iter().zip([1, 2]) {
+        assert_eq!(reply["id"], id);
+        assert_eq!(reply["result"]["isError"], true);
+        let why = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(why.contains("Make the same call again"), "{why}");
+    }
+    assert!(server.instructions_unheard);
+}
+
 const REFUSING: HarnessTool = HarnessTool {
     name: "refusing",
     says: "Refuse.",
     lanes_sessions: true,
     owners_sessions: |_| true,
     waits: false,
+    beside: Beside::CallsThatWait,
     place: |_| Place::AfterTheFactorys,
     offer: |_| Some(json!({ "name": "refusing", "inputSchema": { "type": "object" } })),
     call: |server, _| {

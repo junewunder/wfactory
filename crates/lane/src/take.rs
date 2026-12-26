@@ -18,7 +18,7 @@ use crate::{Gh, Repo};
 
 pub const QUEUE_KIND: &str = "queue";
 
-pub type TakeFn = Arc<dyn Fn(&mut Take<'_>) -> Result<Took, TakeFailed>>;
+pub type TakeFn = Arc<dyn Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TakeFailed {
@@ -103,7 +103,7 @@ pub struct LaneKind {
 impl LaneKind {
     pub fn new(
         name: &str,
-        take: impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static,
+        take: impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + Send + Sync + 'static,
     ) -> LaneKind {
         LaneKind {
             name: name.to_owned(),

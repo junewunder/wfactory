@@ -9,7 +9,6 @@ use store::Store;
 use tracker::UnitId;
 
 use crate::check::{Judged, output_tail, verdict_of};
-use crate::clock::Stopwatch;
 use crate::command::{HowItRan, Ran, Run};
 use crate::early_failure::{AnswersAt, output_so_far};
 use crate::how_it_goes::{HowItGoes, earlier_as_a_sentence};
@@ -18,7 +17,7 @@ use crate::owner::OwnerJobTag;
 use crate::session::shell_join;
 use crate::tools::{
     Budget, CheckRunner, RoomWithin, RunIn, SESSION_ACTOR, SessionScope, StartsLater, Unanswered,
-    ended_job, live_check_runs, past_its_limit,
+    ended_job, live_check_runs, past_its_limit, unless_begun_meanwhile,
 };
 use crate::wait::run_ms;
 use crate::what_failed::{
@@ -749,8 +748,11 @@ impl SessionScope {
         wait_for_room: SignedDuration,
         unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
-        let within = RoomWithin::TheCall(wait_for_room);
-        self.start_with_room(runner, name, more_args, within, unanswered)
+        let budget = Budget::start(runner.clock, wait_for_room);
+        unless_begun_meanwhile(|| {
+            let within = RoomWithin::TheCall(budget.left(runner.clock));
+            self.start_with_room(runner, name, more_args, within, unanswered)
+        })
     }
 
     pub fn start_job_later(
@@ -890,11 +892,7 @@ pub(crate) fn follow_job(
         }
         runner.jobs().refuse_one_under_another_runner(&job)?;
         let (clock, os) = (runner.clock, runner.os);
-        let ran = unanswered
-            .ran
-            .entry(id)
-            .or_insert_with(|| Stopwatch::of_a_job(clock, os, &job))
-            .elapsed(clock);
+        let ran = unanswered.time_run((clock, os), &job);
         if job.state != State::Stopping && ran > run.time_limit {
             Jobs::new(runner.store, runner.os).stop_past_limit(
                 id,

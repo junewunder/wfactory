@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::sync::{Arc, Mutex};
+
 use jiff::SignedDuration;
 use jobs::JobId;
 use lane::{
@@ -252,4 +254,36 @@ fn a_pattern_that_does_not_parse_is_refused_naming_the_fix() {
         refused.contains("the fix format") && refused.contains("src/{a"),
         "{refused}"
     );
+}
+
+#[test]
+fn a_fix_asked_for_again_while_the_first_call_waits_for_room_runs_once_though_the_files_changed() {
+    let harness = Arc::new(on_a_branch());
+    harness.os.on_start(|_| vec![RUNNING]);
+    harness.os.set_available(os::Memory::Known { bytes: 0 });
+    let needs_room = Run {
+        memory_needed: Some(1 << 30),
+        ..format_run()
+    };
+    let mut first = session(&harness, gate().fixed_by(CheckFix::from(needs_room)));
+    first.writes("old.rs", "bad again");
+    let other_call = Mutex::new(Some(first.scope.clone()));
+    let began = Arc::new(Mutex::new(None));
+    let (hooked, heard) = (Arc::downgrade(&harness), Arc::clone(&began));
+    harness.clock.on_sleep(move |_| {
+        let (Some(harness), Some(scope)) = (hooked.upgrade(), other_call.lock().unwrap().take())
+        else {
+            return;
+        };
+        harness
+            .os
+            .set_available(os::Memory::Known { bytes: 1 << 40 });
+        let mut second = OwnerSession::of(&harness);
+        second.scope = scope;
+        second.writes("another.rs", "bad");
+        *heard.lock().unwrap() = Some(started(&mut second));
+    });
+    let job = started(&mut first);
+    assert_eq!(*began.lock().unwrap(), Some(job));
+    assert_eq!(first.started(), 1);
 }
