@@ -1223,7 +1223,11 @@ impl Cx<'_> {
                 "check.tree_kept"
             );
         }
-        self.record_of(check, tree, &waited, never_launched, Some(keying.key))
+        let record = self.record_of(check, tree, &waited, never_launched, Some(keying.key))?;
+        Ok(CheckRecord {
+            what_failed: self.unsteady_noted(check, &record, &waited.job, None),
+            ..record
+        })
     }
 
     pub(crate) fn passed_under(&self, key: &str) -> Result<Option<i64>, Error> {

@@ -5,6 +5,7 @@ use failures::{Failure, WhatFailed};
 
 use crate::Error;
 use crate::check::{Judged, OUTPUT_TAIL_BYTES, output_tail};
+use crate::unsteady::{self, UnsteadyTest};
 
 const ANSWER_BYTES: usize = OUTPUT_TAIL_BYTES as usize;
 const TAIL_KEEPS_BYTES: usize = 1000;
@@ -150,8 +151,19 @@ pub fn output_of_a_failure_with_each_line(
     output_of_a_failure(copy.path())
 }
 
-pub(crate) fn failures_then_tail(what_failed: Option<&WhatFailed>, output_tail: &str) -> String {
-    shown_then_tail(what_failed.and_then(in_short).as_deref(), output_tail)
+pub(crate) fn failures_then_tail(
+    what_failed: Option<&WhatFailed>,
+    unsteady: &[UnsteadyTest],
+    output_tail: &str,
+) -> String {
+    let shown = what_failed
+        .and_then(in_short)
+        .map(|shown| with_unsteady_noted(&shown, unsteady));
+    shown_then_tail(shown.as_deref(), output_tail)
+}
+
+pub(crate) fn with_unsteady_noted(shown: &str, unsteady: &[UnsteadyTest]) -> String {
+    format!("{shown}{}", unsteady::note(unsteady).unwrap_or_default())
 }
 
 pub(crate) fn shown_then_tail(shown: Option<&str>, output_tail: &str) -> String {
@@ -258,7 +270,7 @@ fn not_finished(tests: &[String]) -> String {
     said
 }
 
-fn start_of(text: &str, bytes: usize) -> String {
+pub(crate) fn start_of(text: &str, bytes: usize) -> String {
     if text.len() <= bytes {
         return text.to_owned();
     }
@@ -295,8 +307,8 @@ mod tests {
             tests_ran: Some(4),
             ..WhatFailed::default()
         };
-        assert_eq!(failures_then_tail(None, &tail), tail);
-        assert_eq!(failures_then_tail(Some(&nothing_failed), &tail), tail);
+        assert_eq!(failures_then_tail(None, &[], &tail), tail);
+        assert_eq!(failures_then_tail(Some(&nothing_failed), &[], &tail), tail);
     }
 
     #[test]
@@ -358,7 +370,7 @@ mod tests {
             tests_skipped: 2,
         };
         assert_eq!(
-            failures_then_tail(Some(&read), "the end\n"),
+            failures_then_tail(Some(&read), &[], "the end\n"),
             "The output shows 1 failure (the test results in it count 4 run and 2 skipped):\n- t at src/a.rs:3\n    why\n      left: 1\nStarted and not finished: slow, stuck.\nThe output ends:\nthe end\n"
         );
         let only_stopped = WhatFailed {
@@ -366,7 +378,7 @@ mod tests {
             ..read
         };
         assert_eq!(
-            failures_then_tail(Some(&only_stopped), "the end\n"),
+            failures_then_tail(Some(&only_stopped), &[], "the end\n"),
             "Started and not finished: slow, stuck.\nThe output ends:\nthe end\n"
         );
     }
@@ -414,7 +426,7 @@ mod tests {
                 tests_ran: Some(u64::MAX),
                 tests_skipped: u64::MAX,
             };
-            let said = failures_then_tail(Some(&read), &tail);
+            let said = failures_then_tail(Some(&read), &[], &tail);
             assert!(said.len() <= ANSWER_BYTES, "{count}: {}", said.len());
             let (before, end) = said.split_once("The output ends:\n").unwrap();
             let kept = end.strip_prefix(CUT_SHORT).unwrap();

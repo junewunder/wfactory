@@ -1753,6 +1753,19 @@ CREATE TABLE left_job (
         sql: "ALTER TABLE probe ADD COLUMN needs_a_person INTEGER NOT NULL DEFAULT 0 CHECK (needs_a_person = 0 OR (needs_a_person = 1 AND goes_on = 0 AND met_at IS NULL));",
         then: None,
     },
+    Migration {
+        name: "session_check_failed_on",
+        sql: "
+ALTER TABLE session_check_tree ADD COLUMN failed_on TEXT
+  CHECK (failed_on IS NULL OR (failed_on = started_on AND passed_on IS NULL));
+CREATE TRIGGER session_check_tree_fails_once BEFORE UPDATE OF failed_on ON session_check_tree
+WHEN OLD.failed_on IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a session check run fails once: its failure is never rewritten');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -4232,6 +4245,25 @@ mod tests {
         assert!(
             refused(&conn, "UPDATE owner_check_run SET verdict = 'pass'").contains("ends once")
         );
+    }
+
+    #[test]
+    fn a_session_check_run_fails_once_on_the_tree_it_started_on_and_never_passes_after() {
+        let (_dir, conn) = fresh();
+        conn.execute_batch(
+            "INSERT INTO job (name, state, spec, launched_at) VALUES ('check', 'running', '{}', 0);
+             INSERT INTO session_check_tree (job, unit, check_name, command, time_limit_ms, started_on)
+             VALUES (1, 1, 'tests', '[\"cargo\",\"test\"]', 60000, printf('%040d', 1));",
+        )
+        .unwrap();
+        let elsewhere = "UPDATE session_check_tree SET failed_on = printf('%040d', 2)";
+        assert!(refused(&conn, elsewhere).contains("CHECK"));
+        conn.execute("UPDATE session_check_tree SET failed_on = started_on", [])
+            .unwrap();
+        let passes = "UPDATE session_check_tree SET passed_on = started_on";
+        assert!(refused(&conn, passes).contains("CHECK"));
+        let again = "UPDATE session_check_tree SET failed_on = NULL";
+        assert!(refused(&conn, again).contains("fails once"));
     }
 
     #[test]

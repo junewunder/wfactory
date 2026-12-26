@@ -29,6 +29,7 @@ use crate::session::{Ask, SessionStart, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT, fresh
 use crate::session_build::Ready;
 use crate::session_time::CheckCall;
 use crate::submit::Submitter;
+use crate::unsteady::unsteady_among;
 use crate::what_failed::what_failed;
 use crate::work::CheckRunTag;
 use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, Repo, work_tree};
@@ -566,7 +567,7 @@ impl SessionScope {
             && unanswered.open.contains(&job.id)
         {
             let answer = follow(runner, check, job.id, budget, unanswered)?;
-            let answer = self.passed_on_tree(runner, check, answer)?;
+            let answer = self.ended_on_tree(runner, check, answer)?;
             return Ok(self.answered(answer, unanswered));
         }
         let job = match in_flight {
@@ -688,7 +689,7 @@ impl SessionScope {
             }
         };
         let answer = follow(runner, check, job.id, budget, unanswered)?;
-        let answer = self.passed_on_tree(runner, check, answer)?;
+        let answer = self.ended_on_tree(runner, check, answer)?;
         Ok(self.answered(answer, unanswered))
     }
 
@@ -745,16 +746,47 @@ impl SessionScope {
         Ok(reuse)
     }
 
-    fn passed_on_tree(
+    fn record_failure_on(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        check: &str,
+        job: JobId,
+        started_on: &str,
+    ) -> Result<(), Error> {
+        let Some(failed_on) = self.tree_if_read(&format!("fail-{}", job.0)) else {
+            return Ok(());
+        };
+        runner.store.sql()?.execute(
+            "UPDATE session_check_tree SET failed_on = ?1 WHERE job = ?2 AND started_on = ?1 AND failed_on IS NULL",
+            params![failed_on, job.0],
+        )?;
+        tracing::info!(
+            name: "check.failed_on_tree",
+            unit = self.unit.id.0,
+            attempt = self.attempt,
+            effect = self.effect,
+            check,
+            job = job.0,
+            started_on,
+            failed_on,
+            "check.failed_on_tree"
+        );
+        Ok(())
+    }
+
+    fn ended_on_tree(
         &self,
         runner: &mut CheckRunner<'_>,
         check: &RunCheck,
         answer: CheckRun,
     ) -> Result<CheckRun, Error> {
         let mut finished = match answer {
-            CheckRun::Ended(finished) if finished.judged == Judged::Pass => finished,
+            CheckRun::Ended(finished) if !matches!(finished.judged, Judged::NoVerdict { .. }) => {
+                finished
+            }
             other => return Ok(other),
         };
+        let passed = finished.judged == Judged::Pass;
         let started_on: Option<String> = runner
             .store
             .sql()?
@@ -765,9 +797,24 @@ impl SessionScope {
             )
             .optional()?;
         if let (Some(started_on), None) = (started_on, &check.keyed) {
-            finished.reuse =
-                Some(self.record_pass_on(runner, &finished.check, finished.job, &started_on)?);
+            if passed {
+                finished.reuse = Some(self.record_pass_on(
+                    runner,
+                    &finished.check,
+                    finished.job,
+                    &started_on,
+                )?);
+            } else {
+                self.record_failure_on(runner, &finished.check, finished.job, &started_on)?;
+            }
         }
+        finished.unsteady = unsteady_among(
+            runner.store,
+            check,
+            &finished.judged,
+            &finished.output,
+            None,
+        );
         Ok(CheckRun::Ended(finished))
     }
 
@@ -1068,7 +1115,8 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         check: check.name.clone(),
         target: None,
         job: job.id,
-        what_failed: what_failed(&judged, &job.spec.output)?,
+        what_failed: what_failed(&judged, &job.spec.output)?.map(Box::new),
+        unsteady: Vec::new(),
         judged,
         ran: job.ran().unwrap_or_default(),
         output: job.spec.output.clone(),

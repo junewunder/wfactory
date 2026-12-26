@@ -21,8 +21,9 @@ use crate::missing_check_program::MissingCheckProgram;
 use crate::name_pattern::{BadNamePattern, NamePattern};
 use crate::needed_checks::changed_files;
 use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
+use crate::unsteady::{NotOnRecordYet, unsteady_among};
 use crate::wait::{Launch, Waited, run_ms};
-use crate::what_failed::{failures_shown, shown_then_tail};
+use crate::what_failed::{failures_shown, shown_then_tail, with_unsteady_noted};
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
 
@@ -800,10 +801,29 @@ impl Cx<'_> {
             .map_err(Error::from)?;
         drop(trees);
         let tree = self.tree_of(candidate.commit())?;
+        let this_run = NotOnRecordYet {
+            job: &waited.job,
+            files: files.as_deref().unwrap_or(&tree),
+        };
+        let record = self.record_of(check, tree.clone(), &waited, never_launched, None)?;
         Ok(CheckRecord {
+            what_failed: self.unsteady_noted(check, &record, &waited.job, Some(this_run)),
             files,
-            ..self.record_of(check, tree, &waited, never_launched, None)?
+            ..record
         })
+    }
+
+    pub(crate) fn unsteady_noted(
+        &mut self,
+        check: &RunCheck,
+        record: &CheckRecord,
+        job: &Job,
+        this_run: Option<NotOnRecordYet<'_>>,
+    ) -> Option<Box<str>> {
+        let shown = record.what_failed.as_deref()?;
+        let output = &job.spec.output;
+        let unsteady = unsteady_among(self.store, check, &record.judged, output, this_run);
+        Some(with_unsteady_noted(shown, &unsteady).into_boxed_str())
     }
 
     fn files_at_candidate(

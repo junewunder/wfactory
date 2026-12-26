@@ -16,7 +16,6 @@ use crate::finished_check::FinishedCheck;
 use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles};
 use crate::owner::OwnerScope;
 use crate::tools::{Budget, CheckRunner, RunAsk, SESSION_ACTOR, Unanswered};
-use crate::what_failed::failures_then_tail;
 use crate::{Error, Repo};
 
 pub const ALL_NEEDED: &str = "needed";
@@ -192,7 +191,7 @@ impl AllNeededRun {
             told.push(format!(
                 "\nFrom the output of {}:\n{}",
                 run.check,
-                failures_then_tail(run.what_failed.as_ref(), &run.output_tail)
+                run.output_in_words()
             ));
         }
         told.join("\n")
