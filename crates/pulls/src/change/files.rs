@@ -123,6 +123,20 @@ impl Local {
             })
     }
 
+    fn objects_the_base_lacks(&self) -> anyhow::Result<BTreeSet<String>> {
+        let without_the_base = format!("^{}", self.base_commit);
+        let without_its_files = format!("^{}^{{tree}}", self.base_commit);
+        let listed = self.run(&[
+            "rev-list",
+            "--objects",
+            "--no-object-names",
+            &self.head,
+            &without_the_base,
+            &without_its_files,
+        ])?;
+        Ok(listed.lines().map(str::to_owned).collect())
+    }
+
     fn sizes(&self, objects: &BTreeSet<&str>) -> anyhow::Result<BTreeMap<String, u64>> {
         let asked: String = objects.iter().map(|object| format!("{object}\n")).collect();
         let args = ["cat-file", "--batch-check=%(objectname) %(objectsize)"];
@@ -199,28 +213,40 @@ fn kept_by_the_history(
     changes: &[Entry],
 ) -> anyhow::Result<Vec<Finding>> {
     let still_there: BTreeSet<&str> = changes.iter().map(|entry| &*entry.new).collect();
-    let on_the_base: BTreeMap<&str, &str> = changes
+    let added = local.objects_the_base_lacks()?;
+    let by_commit = local.by_commit(commits)?;
+    let on_the_base: BTreeSet<(&str, &str)> = by_commit
         .iter()
-        .filter(|entry| entry.how != HowChanged::Added)
+        .map(|(_, entry)| entry)
+        .chain(changes)
+        .filter(|entry| entry.how != HowChanged::Added && !added.contains(&entry.old))
         .map(|entry| (&*entry.path, &*entry.old))
         .collect();
-    let by_commit = local.by_commit(commits)?;
     let gone: Vec<&(String, Entry)> = by_commit
         .iter()
-        .filter(|(_, entry)| entry.holds_text_or_data() && !still_there.contains(&*entry.new))
+        .filter(|(_, entry)| {
+            entry.holds_text_or_data()
+                && added.contains(&entry.new)
+                && !still_there.contains(&*entry.new)
+        })
         .collect();
     let sizes = local.sizes(
         &gone
             .iter()
             .map(|(_, entry)| &*entry.new)
-            .chain(on_the_base.values().copied())
+            .chain(on_the_base.iter().map(|(_, old)| *old))
             .collect(),
     )?;
     let size_of = |object: &str| sizes.get(object).copied().unwrap_or(0);
+    let mut size_on_the_base: BTreeMap<&str, u64> = BTreeMap::new();
+    for (path, old) in on_the_base {
+        let largest = size_on_the_base.entry(path).or_default();
+        *largest = size_of(old).max(*largest);
+    }
     let mut largest: BTreeMap<&str, (u64, &str)> = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for (commit, entry) in gone {
-        let before = on_the_base.get(&*entry.path).map_or(0, |old| size_of(old));
+        let before = size_on_the_base.get(&*entry.path).copied().unwrap_or(0);
         let size = size_of(&entry.new);
         let is_new = seen.insert(&*entry.new);
         if !is_new || size.saturating_sub(before) < LARGE {

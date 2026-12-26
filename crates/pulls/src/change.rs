@@ -206,6 +206,12 @@ pub fn look_over(
     let changes = local.changes()?;
     let branch = local.branch(&changes)?;
     if !branch.commits.is_empty() {
+        if local.default_branch.is_none() {
+            let remote = &local.remote;
+            found.leaves_out(format!(
+                "commits of the local default branch, because this clone does not know the default branch of {remote}: run git remote set-head {remote} --auto"
+            ));
+        }
         found.takes(
             "commits of local branches",
             commits::on_a_local_branch(&local, &branch.commits),

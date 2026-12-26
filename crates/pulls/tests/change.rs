@@ -204,6 +204,36 @@ fn commits_of_the_default_branch_are_named_when_the_base_is_another() {
 }
 
 #[test]
+fn a_clone_that_does_not_know_the_default_branch_says_its_commits_were_not_compared() {
+    let world = World::new();
+    git_in(&world.elsewhere(), &["branch", "release"]);
+    world.git(&["switch", "-q", "main"]);
+    world.commits(&[("mine.txt", b"mine\n")], "Not for anyone yet");
+    world.git(&["switch", "-q", "-C", "topic"]);
+    world.commits(&[("a.txt", b"a\n")], "Add a");
+    world.git(&["config", "remote.origin.followRemoteHEAD", "never"]);
+    world.git(&["remote", "set-head", "origin", "--delete"]);
+    let human = || {
+        world
+            .with(|checkout| change(checkout, Some("release"), &[]))
+            .unwrap()
+            .human()
+    };
+    let unknown = human();
+    assert!(
+        unknown.contains("- not looked at: commits of the local default branch")
+            && unknown.contains("git remote set-head origin --auto"),
+        "{unknown}"
+    );
+    world.git(&["remote", "set-head", "origin", "--auto"]);
+    let known = human();
+    assert!(
+        known.contains("also on the local branch main") && !known.contains("not looked at"),
+        "{known}"
+    );
+}
+
+#[test]
 fn commits_of_the_branch_below_are_named_once_it_was_squashed_onto_the_base() {
     let world = World::new();
     let below = [
@@ -316,6 +346,53 @@ fn a_large_file_is_named_with_its_size_also_when_a_later_commit_removed_it() {
         named[0].1.contains("5.0 MB") && named[0].1.contains(&added[..9]),
         "{named:?}"
     );
+}
+
+#[test]
+fn a_large_file_of_the_base_that_the_branch_changes_and_restores_is_not_named() {
+    let lock = "a line of the lock file\n".repeat(50_000);
+    let edited = lock.replacen("a line", "one line", 1);
+    let start = || {
+        let world = World::new();
+        world.lands(&[("package-lock.json", lock.as_bytes())], "Lock");
+        world.git(&["pull", "-q", "origin", "main"]);
+        world
+    };
+    let restore = |world: &World| {
+        world.commits(&[("package-lock.json", lock.as_bytes())], "Restore it");
+        world.commits(&[("a.txt", b"a\n")], "Add a");
+    };
+    let is_clean = |world: &World| {
+        let human = world.change().human();
+        assert_eq!(human.lines().count(), 1, "{human}");
+    };
+
+    let world = start();
+    world.commits(&[("package-lock.json", edited.as_bytes())], "Edit it");
+    restore(&world);
+    is_clean(&world);
+
+    let world = start();
+    world.git(&["rm", "-q", "package-lock.json"]);
+    world.git(&["commit", "-q", "-m", "Delete it"]);
+    restore(&world);
+    is_clean(&world);
+
+    let world = start();
+    world.git(&["mv", "package-lock.json", "away.json"]);
+    world.git(&["commit", "-q", "-m", "Move it away"]);
+    world.git(&["mv", "away.json", "package-lock.json"]);
+    world.commits(&[("a.txt", b"a\n")], "Move it back, and add a");
+    is_clean(&world);
+
+    let world = start();
+    world.commits(&[("package-lock.json", edited.as_bytes())], "Edit it");
+    restore(&world);
+    git_in(&world.elsewhere(), &["rm", "-q", "package-lock.json"]);
+    git_in(&world.elsewhere(), &["commit", "-q", "-m", "Drop the lock"]);
+    world.git(&["fetch", "-q"]);
+    world.git(&["merge", "-q", "-m", "Merge main", "origin/main"]);
+    is_clean(&world);
 }
 
 #[test]
