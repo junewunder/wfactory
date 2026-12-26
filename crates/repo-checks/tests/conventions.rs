@@ -94,7 +94,7 @@ fn a_go_module_gives_its_commands_in_its_folder_below_what_a_file_states() {
 fn a_go_command_that_a_listed_check_runs_on_the_whole_module_is_not_listed_twice() {
     const BOTH: &[&str] = &["go vet ./...", "go test ./..."];
     const VET: &[&str] = &["go vet ./..."];
-    let table: [(&str, &str, &[&str]); 14] = [
+    let table: [(&str, &str, &[&str]); 25] = [
         ("Makefile", "test:\n\tgo test ./...\n", VET),
         (
             "Makefile",
@@ -112,6 +112,37 @@ fn a_go_command_that_a_listed_check_runs_on_the_whole_module_is_not_listed_twice
             VET,
         ),
         ("Makefile", "test:\n\tgotestsum -- -race ./...\n", VET),
+        ("Makefile", "test:\n\tgotestsum\n", VET),
+        ("Makefile", "test:\n\tgotestsum -f testname\n", VET),
+        (
+            "Makefile",
+            "test:\n\tgotestsum --packages=./... -- -race\n",
+            VET,
+        ),
+        ("Makefile", "test:\n\tgotestsum --packages=\"./...\"\n", VET),
+        (
+            "Makefile",
+            "test:\n\tgotestsum --packages './cmd ./...' -- -race\n",
+            VET,
+        ),
+        (
+            "Makefile",
+            "PKGS := $(shell go list ./...)\ntest:\n\tgotestsum -- $(PKGS)\n",
+            VET,
+        ),
+        ("Makefile", "test:\n\tgotestsum -- ./internal/foo\n", BOTH),
+        ("Makefile", "test:\n\tgotestsum ./internal/foo\n", BOTH),
+        (
+            "Makefile",
+            "test:\n\tgotestsum --packages=./internal/... -- -race\n",
+            BOTH,
+        ),
+        (
+            "Makefile",
+            "test:\n\tgotestsum --packages ./internal/foo\n",
+            BOTH,
+        ),
+        ("Makefile", "test:\n\tgotestsum -- -race\n", BOTH),
         ("Makefile", "test:\n\t./run.sh all\n", VET),
         (
             "package.json",
@@ -245,14 +276,21 @@ fn a_test_preset_that_a_recipe_runs_is_not_listed_twice() {
     let listing = listed(&[
         (
             "CMakePresets.json",
-            r#"{"testPresets": [{"name": "a"}, {"name": "b"}, {"name": "c"}]}"#,
+            r#"{"testPresets": [{"name": "a"}, {"name": "b"}, {"name": "c"}, {"name": "d"}, {"name": "e"}]}"#,
         ),
         (
             "Makefile",
-            "test:\n\tctest --preset a\n\tctest --preset=b -j4\nsome:\n\tctest --preset c -R slow\n",
+            "test:\n\tctest --preset a\n\tctest --preset=b -j4\nsome:\n\tctest --preset c -R slow\n\tctest --preset d -LE slow\n\tctest --preset e --exclude-regex=slow\n",
         ),
     ]);
-    assert_eq!(usual(&listing), [("ctest --preset c", ".")]);
+    assert_eq!(
+        usual(&listing),
+        [
+            ("ctest --preset c", "."),
+            ("ctest --preset d", "."),
+            ("ctest --preset e", ".")
+        ]
+    );
 }
 
 #[test]
@@ -276,6 +314,16 @@ fn a_cmake_project_without_a_usable_test_preset_gives_no_command_and_one_sentenc
     for (file, text) in [
         ("Makefile", "test:\n\tcmake -B out && cd out && ctest\n"),
         ("Makefile", "test:\n\tcmake --build cpp/out --target test\n"),
+        (
+            "cpp/justfile",
+            "test:\n    cmake -B build && cmake --build build && make -C build test\n",
+        ),
+        (
+            "cpp/justfile",
+            "test:\n    cmake -B build && cd build && make && make test\n",
+        ),
+        ("cpp/justfile", "test:\n    ninja -C build test\n"),
+        ("cpp/Makefile", "test:\n\t$(MAKE) -C build test\n"),
         ("cpp/CMakePresets.json", "{"),
     ] {
         let listing = listed(&[project, (file, text)]);
@@ -287,12 +335,34 @@ fn a_cmake_project_without_a_usable_test_preset_gives_no_command_and_one_sentenc
         ("other/CMakeLists.txt", ""),
         ("other/Makefile", "test:\n\tctest\n"),
     ]);
-    let files: Vec<&str> = elsewhere
-        .no_command
-        .iter()
-        .map(|no| no.file.as_str())
-        .collect();
-    assert_eq!(files, ["cpp/CMakeLists.txt"]);
+    let of_the_repositorys_own_makefile = listed(&[
+        project,
+        ("cpp/Makefile", "test:\n\t./run.sh\n"),
+        ("cpp/justfile", "test:\n    make test\n"),
+    ]);
+    let by_a_target_no_makefile_read_here_has = listed(&[
+        project,
+        ("cpp/Makefile", "include more.mk\n"),
+        ("cpp/justfile", "test:\n    make test\n"),
+    ]);
+    let in_the_build_folder_of_another = listed(&[
+        project,
+        ("other/CMakeLists.txt", ""),
+        ("justfile", "test:\n    make -C other/build test\n"),
+    ]);
+    for listing in [
+        elsewhere,
+        of_the_repositorys_own_makefile,
+        by_a_target_no_makefile_read_here_has,
+        in_the_build_folder_of_another,
+    ] {
+        let files: Vec<&str> = listing
+            .no_command
+            .iter()
+            .map(|no| no.file.as_str())
+            .collect();
+        assert_eq!(files, ["cpp/CMakeLists.txt"], "{:#?}", listing.checks);
+    }
 }
 
 #[test]
@@ -317,7 +387,7 @@ fn pytest_is_started_as_the_lock_file_says() {
 fn pytest_is_not_added_where_a_check_runs_the_tests_or_there_are_none() {
     let project = "[project]\n";
     let tests = ("py/tests/test_a.py", "");
-    let table: [(&str, &str, bool); 13] = [
+    let table: [(&str, &str, bool); 30] = [
         ("Makefile", "test:\n\tcd py && uv run pytest -q\n", false),
         ("Makefile", "test:\n\tpytest\n", false),
         (
@@ -336,6 +406,51 @@ fn pytest_is_not_added_where_a_check_runs_the_tests_or_there_are_none() {
         ("py/Makefile", "test:\n\tpytest tests/test_a.py\n", true),
         ("py/Makefile", "test:\n\tpytest -k fast\n", true),
         ("py/Makefile", "test:\n\tpytest src\n", true),
+        ("py/Makefile", "test:\n\tpytest -q src\n", true),
+        ("py/Makefile", "test:\n\tpytest -vx src\n", true),
+        ("py/Makefile", "test:\n\tpytest -s src\n", true),
+        ("py/Makefile", "test:\n\tpytest --verbose src\n", true),
+        ("py/Makefile", "test:\n\tpytest -n 4 src\n", true),
+        ("py/Makefile", "test:\n\tpytest -v src tests\n", false),
+        ("py/Makefile", "test:\n\tpytest -m unit\n", true),
+        ("py/Makefile", "test:\n\tpython -m pytest -m unit\n", true),
+        ("py/Makefile", "test:\n\tpytest -qm unit\n", true),
+        ("py/Makefile", "test:\n\tpython -m unittest\n", false),
+        (
+            "py/Makefile",
+            "test:\n\tpython -m unittest -v discover_me\n",
+            true,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpython -m unittest discover\n",
+            false,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpython -m unittest discover tests\n",
+            false,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpython -m unittest discover -s src\n",
+            true,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpython -m unittest discover -p test_a.py\n",
+            true,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpython -m unittest tests.test_a\n",
+            true,
+        ),
+        (
+            "py/Makefile",
+            "test:\n\tpython -m unittest -v tests.test_a.Case\n",
+            true,
+        ),
         ("web/Makefile", "test:\n\tpytest\n", true),
         ("py/Makefile", "test:\n\tpip install . && pytest\n", true),
         ("py/Makefile", "docs:\n\tsphinx-build docs out\n", true),

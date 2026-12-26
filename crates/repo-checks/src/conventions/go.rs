@@ -1,5 +1,5 @@
 use super::Known;
-use crate::arguments::Arguments;
+use crate::arguments::{self, Arguments, Takes};
 use crate::followed::Followed;
 use crate::paths;
 use crate::sources::{Contents, Declared, Place};
@@ -50,16 +50,24 @@ fn runs_on_the_whole_module(ran: &Followed, subcommand: &str, module: &str) -> b
             .and_then(|folder| paths::joined(from, folder))
             .is_some_and(|folder| folder == module)
     };
+    let covers = |from: &str, packages: &[&str]| {
+        let are_listed_as_it_runs = packages.last().is_some_and(|last| last.starts_with('$'));
+        packages.iter().any(|package| reaches(from, package))
+            || (are_listed_as_it_runs && from == module)
+    };
     match paths::file_name(program) {
         "gotestsum" if subcommand == "test" => {
-            let mut packages = rest
-                .iter()
-                .filter(|word| word.ends_with(EVERY_PACKAGE_BELOW))
-                .peekable();
-            if packages.peek().is_none() {
-                return directory == module;
-            }
-            packages.any(|package| reaches(directory, package))
+            let (own, passed_on) = arguments::leading(rest, Takes::by("gotestsum"));
+            let to_go = Arguments::of("go", passed_on).words();
+            let its_own = match own.value(&["--packages"]) {
+                Some(listed) if listed.starts_with('$') => vec![listed],
+                Some(named) => named.split_whitespace().collect(),
+                None => Vec::new(),
+            };
+            let runs_its_default = passed_on.is_empty() && its_own.is_empty();
+            (runs_its_default && directory == module)
+                || covers(directory, &to_go)
+                || covers(directory, &its_own)
         }
         "go" => {
             let given = Arguments::of("go", rest);
@@ -72,10 +80,7 @@ fn runs_on_the_whole_module(ran: &Followed, subcommand: &str, module: &str) -> b
             let Some((first, packages)) = named.split_first() else {
                 return false;
             };
-            let are_listed_as_it_runs = packages.last().is_some_and(|last| last.starts_with('$'));
-            *first == subcommand
-                && (packages.iter().any(|package| reaches(&from, package))
-                    || (are_listed_as_it_runs && from == module))
+            *first == subcommand && covers(&from, packages)
         }
         _ => false,
     }

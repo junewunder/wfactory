@@ -119,6 +119,7 @@ impl Place<'_> {
     }
 }
 
+pub const MAKEFILES: &[&str] = &["GNUmakefile", "makefile", "Makefile"];
 const SOURCES: &[Source<Reads>] = &[
     Source {
         runner: Runner::Package,
@@ -127,7 +128,7 @@ const SOURCES: &[Source<Reads>] = &[
     },
     Source {
         runner: Runner::Make,
-        names_the_first_wins: &["GNUmakefile", "makefile", "Makefile"],
+        names_the_first_wins: MAKEFILES,
         read: makefile::read,
     },
     Source {

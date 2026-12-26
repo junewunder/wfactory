@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::Known;
+use crate::arguments::Arguments;
 use crate::files::Files;
 use crate::followed::Followed;
-use crate::sources::{Contents, Declared, Place};
+use crate::sources::{Contents, Declared, MAKEFILES, Place};
 use crate::{System, paths, shell};
 
 pub const PRESETS: &str = "CMakePresets.json";
@@ -16,10 +17,19 @@ const PICK_SOME_TESTS: &[&str] = &[
     "--tests-regex",
     "-L",
     "--label-regex",
+    "-E",
+    "--exclude-regex",
+    "-LE",
+    "--label-exclude",
+    "-I",
+    "--tests-information",
+    "--rerun-failed",
+    "--tests-from-file",
+    "--exclude-from-file",
     "-N",
     "--show-only",
 ];
-const BUILD_A_TARGET: &[&str] = &["cmake", "ninja"];
+const TEST: &str = "test";
 
 #[derive(Default)]
 struct Presets {
@@ -97,9 +107,31 @@ fn may_run_tests_of(ran: &Followed, place: &Place<'_>) -> bool {
         return false;
     };
     let program = paths::file_name(program);
-    let runs_tests = program == "ctest"
-        || (BUILD_A_TARGET.contains(&program) && rest.iter().any(|word| word == "test"));
-    let is_in_another_project = ran.directory.as_deref().is_some_and(|directory| {
+    let given = Arguments::of(program, rest);
+    let directory = match (program, given.options.value(&["-C", "--directory"])) {
+        ("make" | "gmake" | "ninja", Some(to)) => ran
+            .directory
+            .as_deref()
+            .and_then(|from| paths::joined(from, to)),
+        _ => ran.directory.clone(),
+    };
+    let is_the_repositorys_own = || {
+        let names_a_makefile = given.options.has(&["-f", "--file", "--makefile"]);
+        let is_beside_one = directory.as_deref().is_some_and(|directory| {
+            MAKEFILES
+                .iter()
+                .any(|name| place.files.has(&paths::inside(directory, name)))
+        });
+        !ran.scripts.is_empty() || names_a_makefile || is_beside_one
+    };
+    let runs_tests = match program {
+        "ctest" => true,
+        "cmake" => rest.iter().any(|word| word == TEST),
+        "ninja" => given.words().contains(&TEST),
+        "make" | "gmake" => given.words().contains(&TEST) && !is_the_repositorys_own(),
+        _ => false,
+    };
+    let is_in_another_project = directory.as_deref().is_some_and(|directory| {
         let is_in_this_one = paths::upward(directory).any(|at| at == place.directory);
         !is_in_this_one
             && paths::upward(directory).any(|at| place.files.has(&paths::inside(at, PROJECT)))
