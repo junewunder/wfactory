@@ -547,7 +547,7 @@ printf '{"testResults":[{"name":"%s/e2e.ts","assertionResults":[{"ancestorTitles
     checkout.writes("src/lib.rs", FIXED);
     checkout.writes(
         "e2e.ts",
-        "describe('cart', () => { it('adds', () => { go(); }); });\n",
+        "for (const one of cases) it(one.name, one.run);\n",
     );
     let said = mcp.answer(json!({"check": "run_tests", "target": "jest.sh"}));
     assert!(

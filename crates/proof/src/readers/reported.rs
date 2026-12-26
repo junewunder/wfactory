@@ -98,7 +98,7 @@ impl ReadsTests for ReportedTests<'_> {
                 });
             };
             let Some(tests) = with.tests.get(&file.path) else {
-                if file.may_hold_tests {
+                if file.may_add_tests() {
                     push(EVERY_TEST, Reading::CouldNotTell(with.why_none_of(file)));
                 }
                 continue;

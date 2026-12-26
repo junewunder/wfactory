@@ -4,14 +4,66 @@ use anyhow::Context;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
 use crate::git;
+use crate::new_tests::is_rust;
 use crate::other_tests::is_named_like_a_test_file;
-use crate::readers::{TOOLS, Tool};
+use crate::readers::TOOLS;
 
-const HAVE_NO_READER: [&str; 36] = [
-    "bats", "c", "cc", "clj", "cljs", "cpp", "cs", "cxx", "dart", "elm", "erl", "ex", "exs", "fs",
-    "go", "groovy", "hs", "java", "jl", "kt", "kts", "lua", "m", "ml", "mm", "nim", "php", "pl",
-    "r", "R", "rb", "scala", "sh", "swift", "vb", "zig",
+const HOLD_NO_CODE: [&str; 53] = [
+    "adoc",
+    "avif",
+    "bmp",
+    "cfg",
+    "conf",
+    "css",
+    "csv",
+    "diff",
+    "gif",
+    "ico",
+    "ini",
+    "jpeg",
+    "jpg",
+    "json",
+    "json5",
+    "jsonc",
+    "jsonl",
+    "lock",
+    "lockb",
+    "log",
+    "map",
+    "markdown",
+    "md",
+    "mmd",
+    "mod",
+    "mp3",
+    "mp4",
+    "ndjson",
+    "otf",
+    "parquet",
+    "patch",
+    "pdf",
+    "png",
+    "po",
+    "pot",
+    "properties",
+    "rst",
+    "snap",
+    "sum",
+    "svg",
+    "tiff",
+    "toml",
+    "tsv",
+    "ttf",
+    "txt",
+    "typed",
+    "wav",
+    "webm",
+    "webp",
+    "woff",
+    "woff2",
+    "yaml",
+    "yml",
 ];
+const BEGINS_A_SCRIPT: &[u8] = b"#!";
 const HOLDS_ONLY_TESTS: &str = "bats";
 
 #[derive(Debug, Clone)]
@@ -45,13 +97,16 @@ pub struct ChangedTests {
     pub path: PathBuf,
     pub before: Option<String>,
     pub after: Option<String>,
-    pub may_hold_tests: bool,
     tool: usize,
 }
 
 impl ChangedTests {
+    pub fn may_add_tests(&self) -> bool {
+        self.after.is_some() && self.before != self.after
+    }
+
     pub fn is_edited(&self) -> bool {
-        self.before.is_some() && self.after.is_some() && self.before != self.after
+        self.before.is_some() && self.may_add_tests()
     }
 
     pub fn is_read_by(&self, tool: usize) -> bool {
@@ -89,9 +144,6 @@ pub fn changed_tests(
     };
     let (before, after) = (text(&change.base)?, text(&change.candidate)?);
     Ok(Some(ChangedTests {
-        may_hold_tests: after
-            .as_deref()
-            .is_some_and(|after| holds_tests(*tool, path, after)),
         path: path.clone(),
         before,
         after,
@@ -99,20 +151,23 @@ pub fn changed_tests(
     }))
 }
 
-fn holds_tests(tool: &dyn Tool, path: &Path, source: &str) -> bool {
-    is_named_like_a_test_file(path) || !tool.tests_in(source).is_empty()
+pub fn has_no_reader(top: &Path, change: &git::Change) -> anyhow::Result<bool> {
+    let path = &change.path;
+    let Some(extension) = path.extension() else {
+        let content = change.candidate.content(top)?;
+        return Ok(content.is_some_and(|content| content.starts_with(BEGINS_A_SCRIPT)));
+    };
+    let has_a_reader = is_rust(path) || TOOLS.iter().any(|tool| tool.reads(path));
+    let holds_no_code = HOLD_NO_CODE
+        .iter()
+        .any(|one| extension.eq_ignore_ascii_case(one));
+    Ok(!has_a_reader && !holds_no_code)
 }
 
-pub fn has_no_reader(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| HAVE_NO_READER.iter().any(|one| extension == *one))
-}
-
-pub fn is_a_test_file_with_no_reader(path: &Path, named: Option<&TestFiles>) -> bool {
-    has_no_reader(path)
-        && (is_named_like_a_test_file(path)
-            || path
-                .extension()
-                .is_some_and(|extension| extension == HOLDS_ONLY_TESTS)
-            || named.is_some_and(|named| named.set.is_match(path)))
+pub fn is_a_test_file_in_any_language(path: &Path, named: Option<&TestFiles>) -> bool {
+    is_named_like_a_test_file(path)
+        || path
+            .extension()
+            .is_some_and(|extension| extension == HOLDS_ONLY_TESTS)
+        || named.is_some_and(|named| named.set.is_match(path))
 }

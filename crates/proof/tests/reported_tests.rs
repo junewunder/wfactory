@@ -20,7 +20,7 @@ jest_file() {
     between=,; comma=
     while [ $# -gt 0 ]; do
         how=passed
-        [ "$2" = tied ] && ! grep -qs 'answer = 2' src/code && how=failed
+        [ "$2" = tied ] && ! grep -qs 'answer = 2' src/answer.toml && how=failed
         [ "$2" = skipped ] && how=pending
         grep -qs -- "$1" "$file" && jest_case "$file" "" "$1" "$how"
         shift 2
@@ -34,7 +34,7 @@ pytest_file() {
     module=$(echo "${file%.py}" | tr / .)
     while [ $# -gt 0 ]; do
         inside=
-        [ "$2" = tied ] && ! grep -qs 'answer = 2' src/code && inside='<failure message="assert 1 == 2">no</failure>'
+        [ "$2" = tied ] && ! grep -qs 'answer = 2' src/answer.toml && inside='<failure message="assert 1 == 2">no</failure>'
         [ "$2" = skipped ] && inside='<skipped type="pytest.skip" message="x"/>'
         grep -qs -- "${1%%\[*}" "$file" && printf '<testcase classname="%s.TestCart" name="%s" time="0.1">%s</testcase>' "$module" "$1" "$inside"
         shift 2
@@ -113,8 +113,8 @@ fn a_test_tied_to_the_fix_and_an_unrelated_one_read_as_in_rust_in_each_tool() {
         ),
     ] {
         let fixture = Fixture::new(
-            &[("src/code", OLD)],
-            &[("src/code", FIXED), (file, &source)],
+            &[("src/answer.toml", OLD)],
+            &[("src/answer.toml", FIXED), (file, &source)],
         );
         let found = asked(&fixture, script, None);
         assert_eq!(
@@ -147,14 +147,14 @@ fn an_edited_test_file_costs_a_run_of_the_base_and_only_its_new_names_are_new() 
             "TestCart::test_adds",
         ),
     ] {
-        let base = [("src/code", OLD), (file, before.as_str())];
-        let fixture = Fixture::new(&base, &[("src/code", FIXED), (file, &after)]);
+        let base = [("src/answer.toml", OLD), (file, before.as_str())];
+        let fixture = Fixture::new(&base, &[("src/answer.toml", FIXED), (file, &after)]);
         let found = asked(&fixture, script, None);
         assert_eq!(readings(&found), [(file, name, Reading::FailsWithout)]);
         assert_eq!(runs(&fixture), 3, "{file}");
 
         let only_edited = before.replace("check", "check_more");
-        let fixture = Fixture::new(&base, &[("src/code", FIXED), (file, &only_edited)]);
+        let fixture = Fixture::new(&base, &[("src/answer.toml", FIXED), (file, &only_edited)]);
         let found = asked(&fixture, script, None);
         assert_eq!(readings(&found), []);
         assert_eq!(verdict(&found), 1);
@@ -181,8 +181,8 @@ fn tests_of_one_name_in_two_files_are_told_apart() {
             "TestCart::test_adds",
         ),
     ] {
-        let candidate = [("src/code", FIXED), (one, source), (other, source)];
-        let fixture = Fixture::new(&[("src/code", OLD)], &candidate);
+        let candidate = [("src/answer.toml", FIXED), (one, source), (other, source)];
+        let fixture = Fixture::new(&[("src/answer.toml", OLD)], &candidate);
         assert_eq!(
             readings(&asked(&fixture, script, None)),
             [
@@ -190,7 +190,7 @@ fn tests_of_one_name_in_two_files_are_told_apart() {
                 (other, name, Reading::PassesEitherWay),
             ]
         );
-        let base = [("src/code", OLD), (one, source.as_str())];
+        let base = [("src/answer.toml", OLD), (one, source.as_str())];
         let fixture = Fixture::new(&base, &candidate);
         assert_eq!(
             readings(&asked(&fixture, script, None)),
@@ -217,7 +217,7 @@ fn a_test_a_loop_makes_is_found_by_the_name_it_ran_under() {
             "cart.test.ts",
             looped("1"),
             looped("1, 2"),
-            "one() { printf '{\"name\":\"%s/cart.test.ts\",\"assertionResults\":[{\"ancestorTitles\":[\"cart\"],\"title\":\"adds 1\",\"status\":\"passed\"}' \"$top\"; grep -q '1, 2' cart.test.ts && { grep -q 2 src/code && how=passed || how=failed; printf ',{\"ancestorTitles\":[\"cart\"],\"title\":\"adds 2\",\"status\":\"%s\"}' $how; }; printf ']}'; }; jest one",
+            "one() { printf '{\"name\":\"%s/cart.test.ts\",\"assertionResults\":[{\"ancestorTitles\":[\"cart\"],\"title\":\"adds 1\",\"status\":\"passed\"}' \"$top\"; grep -q '1, 2' cart.test.ts && { grep -q 2 src/answer.toml && how=passed || how=failed; printf ',{\"ancestorTitles\":[\"cart\"],\"title\":\"adds 2\",\"status\":\"%s\"}' $how; }; printf ']}'; }; jest one",
             "cart > adds 2",
         ),
         (
@@ -229,8 +229,8 @@ fn a_test_a_loop_makes_is_found_by_the_name_it_ran_under() {
         ),
     ] {
         let fixture = Fixture::new(
-            &[("src/code", OLD), (file, &base)],
-            &[("src/code", FIXED), (file, &candidate)],
+            &[("src/answer.toml", OLD), (file, &base)],
+            &[("src/answer.toml", FIXED), (file, &candidate)],
         );
         let found = asked(&fixture, script, None);
         assert_eq!(readings(&found), [(file, name, Reading::FailsWithout)]);
@@ -239,10 +239,20 @@ fn a_test_a_loop_makes_is_found_by_the_name_it_ran_under() {
 
 #[test]
 fn a_changed_file_in_a_language_with_no_reader_is_named_and_gives_no_verdict() {
-    for file in ["cart_test.go", "cart.go", "spec/cart_spec.rb"] {
+    for file in [
+        "cart_test.go",
+        "cart.go",
+        "spec/cart_spec.rb",
+        "test/Cart.t.sol",
+        "spec/cart_spec.cr",
+        "Cart.Tests.ps1",
+        "src/Cart.vue",
+        "cart.language-of-tomorrow",
+        "bin/cart",
+    ] {
         let fixture = Fixture::new(
-            &[("src/code", OLD)],
-            &[("src/code", OLD), (file, "candidate")],
+            &[("src/answer.toml", OLD)],
+            &[("src/answer.toml", OLD), (file, "#!/bin/sh\n")],
         );
         let found = asked(&fixture, "exit 1", None);
         let no_reader = Reading::CouldNotTell(Why::NoReaderForItsLanguage);
@@ -250,14 +260,41 @@ fn a_changed_file_in_a_language_with_no_reader_is_named_and_gives_no_verdict() {
         assert_eq!(verdict(&found), 75);
         assert_eq!(runs(&fixture), 0);
     }
+}
+
+#[test]
+fn a_file_with_no_reader_is_named_beside_a_test_that_passes_either_way() {
     let rust = "#[test]\nfn unrelated() {}\n";
-    for (file, status) in [("cart_test.go", 75), ("cart.go", 1), ("README.md", 1)] {
+    for (file, is_named) in [
+        ("cart_test.go", true),
+        ("cart.go", true),
+        ("src/test/java/CartIT.java", true),
+        ("t/cart.pl", true),
+        ("README.MD", false),
+        ("yarn.lock", false),
+        ("docs/cart.PNG", false),
+        ("LICENSE", false),
+        ("web/.gitignore", false),
+    ] {
         let fixture = Fixture::new(
-            &[("src/code", OLD)],
-            &[("src/code", FIXED), ("tests/it.rs", rust), (file, "new")],
+            &[("src/answer.toml", OLD)],
+            &[
+                ("src/answer.toml", FIXED),
+                ("tests/it.rs", rust),
+                (file, "new"),
+            ],
         );
         let found = asked(&fixture, "echo 'test unrelated ... ok'", None);
-        assert_eq!(verdict(&found), status, "{file}");
+        let named = found.iter().any(|test| test.file.to_str() == Some(file));
+        assert_eq!(named, is_named, "{file}");
+        assert_eq!(verdict(&found), if is_named { 75 } else { 1 }, "{file}");
+
+        let tied =
+            "grep -q 2 src/answer.toml && how=ok || how=FAILED; echo \"test unrelated ... $how\"";
+        let found = asked(&fixture, tied, None);
+        let named = found.iter().any(|test| test.file.to_str() == Some(file));
+        assert_eq!(named, file == "cart_test.go", "{file}");
+        assert_eq!(verdict(&found), 0, "{file}");
     }
 }
 
@@ -266,7 +303,7 @@ fn a_test_with_no_clear_result_is_listed_as_one_that_could_not_be_told() {
     let source = jest_test(&["adds"]);
     let file = "cart.test.ts";
     let not_loaded = "printf '{\"testResults\":[{\"name\":\"%s/cart.test.ts\",\"status\":\"failed\",\"message\":\"no such export\",\"assertionResults\":[]}]}\\n' \"$top\"";
-    let base_only = "grep -q 'answer = 1' src/code";
+    let base_only = "grep -q 'answer = 1' src/answer.toml";
     let run = "jest jest_file cart.test.ts adds free";
     let told = Reading::CouldNotTell;
     for (script, name, reading) in [
@@ -297,8 +334,8 @@ fn a_test_with_no_clear_result_is_listed_as_one_that_could_not_be_told() {
         ),
     ] {
         let fixture = Fixture::new(
-            &[("src/code", OLD)],
-            &[("src/code", FIXED), (file, &source)],
+            &[("src/answer.toml", OLD)],
+            &[("src/answer.toml", FIXED), (file, &source)],
         );
         let found = asked(&fixture, &script, None);
         assert_eq!(readings(&found), [(file, name, reading)], "{script}");
@@ -306,8 +343,8 @@ fn a_test_with_no_clear_result_is_listed_as_one_that_could_not_be_told() {
 
     let edited = jest_test(&["old", "adds"]);
     let fixture = Fixture::new(
-        &[("src/code", OLD), (file, &jest_test(&["old"]))],
-        &[("src/code", FIXED), (file, &edited)],
+        &[("src/answer.toml", OLD), (file, &jest_test(&["old"]))],
+        &[("src/answer.toml", FIXED), (file, &edited)],
     );
     let found = asked(
         &fixture,
@@ -329,12 +366,12 @@ fn a_python_file_that_cannot_be_collected_without_the_change_does_not_build() {
     let file = "tests/test_cart.py";
     let source = pytest_test(&["test_adds"]);
     let fixture = Fixture::new(
-        &[("src/code", OLD)],
-        &[("src/code", FIXED), (file, &source)],
+        &[("src/answer.toml", OLD)],
+        &[("src/answer.toml", FIXED), (file, &source)],
     );
     let found = asked(
         &fixture,
-        "broken() { printf '<testcase classname=\"\" name=\"tests.test_cart\" time=\"0\"><error message=\"collection failure\">ImportError</error></testcase>'; }\ngrep -q 'answer = 1' src/code && pytest broken || pytest pytest_file tests/test_cart.py test_adds free",
+        "broken() { printf '<testcase classname=\"\" name=\"tests.test_cart\" time=\"0\"><error message=\"collection failure\">ImportError</error></testcase>'; }\ngrep -q 'answer = 1' src/answer.toml && pytest broken || pytest pytest_file tests/test_cart.py test_adds free",
         None,
     );
     let without = Reading::DoesNotBuildWithout;
@@ -347,8 +384,8 @@ fn a_test_moved_unchanged_to_another_file_is_not_new_and_one_only_named_like_it_
     let rewritten = moved.replace("check", "check_more");
     for (after, is_new) in [(&moved, false), (&rewritten, true)] {
         let fixture = Fixture::new(
-            &[("src/code", OLD), ("old.test.ts", &moved)],
-            &[("src/code", FIXED), ("new.test.ts", after)],
+            &[("src/answer.toml", OLD), ("old.test.ts", &moved)],
+            &[("src/answer.toml", FIXED), ("new.test.ts", after)],
         );
         let found = asked(&fixture, "jest jest_file new.test.ts adds tied", None);
         assert_eq!(!found.is_empty(), is_new);
@@ -359,9 +396,9 @@ fn a_test_moved_unchanged_to_another_file_is_not_new_and_one_only_named_like_it_
 fn what_tests_share_is_kept_and_a_factory_can_name_its_own_test_files() {
     let source = pytest_test(&["test_adds"]);
     let fixture = Fixture::new(
-        &[("src/code", OLD)],
+        &[("src/answer.toml", OLD)],
         &[
-            ("src/code", FIXED),
+            ("src/answer.toml", FIXED),
             ("pkg/conftest.py", "shared"),
             ("pkg/__snapshots__/a.snap", "shared"),
             ("pkg/test_cart.py", &source),
@@ -373,9 +410,9 @@ fn what_tests_share_is_kept_and_a_factory_can_name_its_own_test_files() {
 
     let source = jest_test(&["adds"]);
     let fixture = Fixture::new(
-        &[("src/code", OLD)],
+        &[("src/answer.toml", OLD)],
         &[
-            ("src/code", FIXED),
+            ("src/answer.toml", FIXED),
             ("e2e/cart.ts", &source),
             ("e2e/cart.json", "{}"),
         ],
@@ -389,4 +426,61 @@ fn what_tests_share_is_kept_and_a_factory_can_name_its_own_test_files() {
         [("e2e/cart.ts", "cart > adds", Reading::FailsWithout)]
     );
     assert!(TestFiles::new(["e2e/["]).is_err());
+}
+
+#[test]
+fn a_test_file_whose_tests_the_source_does_not_show_is_run_all_the_same() {
+    let named = TestFiles::new(["e2e/**"]).unwrap();
+    for (file, source, patterns) in [
+        (
+            "src/__tests__/cart.js",
+            "for (const c of cases) it(c.name, c.run); // adds idles\n",
+            None,
+        ),
+        (
+            "e2e/cart.ts",
+            "runCases(cases); // adds idles\n",
+            Some(&named),
+        ),
+    ] {
+        let fixture = Fixture::new(
+            &[("src/answer.toml", OLD)],
+            &[("src/answer.toml", FIXED), (file, source)],
+        );
+        let script = format!("jest jest_file {file} adds tied idles free");
+        assert_eq!(
+            readings(&asked(&fixture, &script, patterns)),
+            [
+                (file, "cart > adds", Reading::FailsWithout),
+                (file, "cart > idles", Reading::PassesEitherWay),
+            ]
+        );
+        let found = asked(&fixture, "jest true", patterns);
+        let no_result = Reading::CouldNotTell(Why::NoResultWithTheChange);
+        assert_eq!(readings(&found), [(file, EVERY_TEST, no_result)]);
+        assert_eq!(verdict(&found), 75);
+    }
+}
+
+#[test]
+fn data_an_unrelated_test_reads_from_a_tests_folder_of_jest_is_kept() {
+    let file = "src/__tests__/cart.test.ts";
+    let data = "src/__tests__/fixtures/cart.json";
+    let fixture = Fixture::new(
+        &[("src/answer.toml", OLD)],
+        &[
+            ("src/answer.toml", FIXED),
+            (file, &jest_test(&["reads"])),
+            (data, "{}"),
+        ],
+    );
+    let script = format!(
+        "[ -e {data} ] && how=passed || how=failed\nprintf '{{\"testResults\":[{{\"name\":\"%s/{file}\",\"assertionResults\":[{{\"ancestorTitles\":[\"cart\"],\"title\":\"reads\",\"status\":\"%s\"}}]}}]}}\\n' \"$top\" $how"
+    );
+    let found = asked(&fixture, &script, None);
+    assert_eq!(
+        readings(&found),
+        [(file, "cart > reads", Reading::PassesEitherWay)]
+    );
+    assert_eq!(verdict(&found), 1);
 }

@@ -3,7 +3,7 @@ mod reported;
 mod rust;
 mod script;
 
-pub use reported::{Checkout, ReportedTests, TOOLS, Tool};
+pub use reported::{Checkout, ReportedTests, TOOLS};
 pub use rust::{Found, RustTests};
 
 use crate::new_tests::{Added, Reading, Why};

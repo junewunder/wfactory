@@ -9,7 +9,7 @@ use crate::tests_seen::{INSIDE_A_GROUP, ReadTest};
 
 const HOLDS_ONLY_TESTS: &str = "__tests__";
 const NAMES_A_TEST_FILE: [&str; 2] = ["test", "spec"];
-const BELONG_TO_TESTS: [&str; 2] = ["__snapshots__", "__mocks__"];
+const BELONG_TO_TESTS: [&str; 3] = [HOLDS_ONLY_TESTS, "__snapshots__", "__mocks__"];
 const FAILED: &str = "failed";
 
 pub struct VitestOrJest;

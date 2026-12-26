@@ -15,7 +15,7 @@ use crate::readers::{Checkout, Found, ReadsTests, ReportedTests, Runs, RustTests
 use crate::rust_source::{TakenBack, taken_back, test_functions, tests_outside_test_modules};
 use crate::table::{self, Table};
 use crate::test_files::{
-    ChangedTests, TestFiles, changed_tests, has_no_reader, is_a_test_file_with_no_reader, is_kept,
+    ChangedTests, TestFiles, changed_tests, has_no_reader, is_a_test_file_in_any_language, is_kept,
 };
 
 pub const NEW_TESTS: &str = "new-tests";
@@ -32,17 +32,17 @@ const NO_VERDICT: u8 = 75;
 
 const LONG_ABOUT: &str = "Say which of the candidate's new tests fail without its other changes. This costs two runs of the command: one on the checked-out candidate, and one with its changes outside tests taken back to the base. It costs a third run, of the base's own files, when the candidate edited a JavaScript, TypeScript or Python test file the base has and the first run printed results for it. The tree must be clean, and is put back after each run as with-base does.
 
-The run without the change keeps the candidate's files in tests folders, its files named tests.rs, its files that only #[cfg(test)] module declarations lead to from a lib.rs or main.rs, and the #[cfg(test)] modules of source files the base has too. It also keeps the test files of JavaScript, TypeScript and Python, every conftest.py, and what is in __snapshots__ and __mocks__ folders. Every other changed file is as at the base.
+The run without the change keeps the candidate's files in tests folders, its files named tests.rs, its files that only #[cfg(test)] module declarations lead to from a lib.rs or main.rs, and the #[cfg(test)] modules of source files the base has too. It also keeps the test files of JavaScript, TypeScript and Python, every conftest.py, and every file in __tests__, __snapshots__ and __mocks__ folders, in whatever language. Every other changed file is as at the base.
 
 In Rust, new tests are the functions marked #[test] or #[...::test] that the base lacks, apart from ones moved unchanged. Tests a macro writes are not found. Results are read from lines on the command's standard output such as `test NAME ... ok` or `test NAME ... FAILED`; that output is shown on standard error. A test with no such line in the run without the change reads as one that does not build without the change, so have cargo test go on after a failure with --no-fail-fast. A test in a #[cfg(test)] module of a new source file reads the same way, since that file goes away with the change. A test that is neither in a #[cfg(test)] module nor in a kept file cannot be told, since it is taken back with the change.
 
-In JavaScript, TypeScript and Python, new tests are looked for in the test files the candidate changed: one is new when its full name, with its groups or classes, is in the results for that file with the change and not in those of the base's own files, apart from ones moved unchanged. So tests a loop or a table makes are found by the names they ran under. Test files are those Vitest, Jest and pytest find by default: *.test.* and *.spec.* files, what is in __tests__ folders, test_*.py and *_test.py. --test-files names others. The command must print the tool's own report on standard output:
+In JavaScript, TypeScript and Python, new tests are looked for in the test files the candidate changed: one is new when its full name, with its groups or classes, is in the results for that file with the change and not in those of the base's own files, apart from ones moved unchanged. So tests a loop or a table makes are found by the names they ran under. Test files are those Vitest, Jest and pytest find by default: *.test.* and *.spec.* files, the scripts in __tests__ folders, test_*.py and *_test.py. --test-files names others. The command must print the tool's own report on standard output, and is best given the tool's exit status too, so that it can also serve as a check:
   Vitest: npx vitest run --reporter=json
   Jest: npx jest --json
-  pytest: sh -c 'f=$(mktemp); pytest --continue-on-collection-errors --junitxml=\"$f\"; cat \"$f\"; rm \"$f\"'
+  pytest: sh -c 'f=$(mktemp); pytest --continue-on-collection-errors --junitxml=\"$f\"; s=$?; cat \"$f\"; rm \"$f\"; exit $s'
 Do not give pytest /dev/stdout as that file, since its other output can write over the report. A test whose file the tool could not load without the change reads as one that does not build without it. A changed test file with no results is listed as one that could not be told.
 
-A changed file in a language with no reader here, such as Go or Ruby, is listed as one that could not be told when it is named like a test file, or when no changed file could hold a test that can be read.
+When no new test is shown to fail without the change, every changed file in a language with no reader here, such as Go or Ruby, is listed as one that could not be told. When one is, only those named like a test file are. A file counts as one with no reader unless its extension is one of documents, data, configuration, lock files or images. One with no extension counts only when it begins with #!.
 
 Exits with 0 when at least one new test fails without the change, 1 when none does or none was added, and 75 when it could not tell, also for the reasons with-base gives no answer.";
 
@@ -205,12 +205,12 @@ pub fn tests_added(
 ) -> anyhow::Result<TestsAdded> {
     let base = git::commit(dir, base)?;
     let changes = Changes::of(dir, git::changes_between(dir, &base, tree)?, test_files)?;
-    let to_run = changes.reported.iter().filter(|file| file.may_hold_tests);
+    let to_run = changes.reported.iter().filter(|file| file.may_add_tests());
     Ok(TestsAdded {
         base,
         tests: changes.added.len(),
         read_from_results: to_run.map(|file| file.path.clone()).collect(),
-        with_no_reader: changes.with_no_reader(),
+        with_no_reader: changes.no_reader.clone(),
     })
 }
 
@@ -226,11 +226,17 @@ pub fn new_tests(dir: &Path, asked: &NewTests<'_>) -> anyhow::Result<Vec<Added>>
     if changes.has_tests_to_run() {
         added = read_from_runs(dir, &top, &base, tree, &changes, asked)?;
     }
-    added.extend(changes.with_no_reader().into_iter().map(|file| Added {
-        file,
-        name: EVERY_TEST.to_owned(),
-        reading: Reading::CouldNotTell(Why::NoReaderForItsLanguage),
-    }));
+    let is_shown = verdict(&added) == SOME_FAIL_WITHOUT;
+    added.extend(
+        changes
+            .with_no_reader(is_shown)
+            .into_iter()
+            .map(|file| Added {
+                file,
+                name: EVERY_TEST.to_owned(),
+                reading: Reading::CouldNotTell(Why::NoReaderForItsLanguage),
+            }),
+    );
     tracing::debug!(name: "proof.new_tests.end", added = added.len(), verdict = verdict(&added), "proof.new_tests.end");
     Ok(added)
 }
@@ -330,7 +336,10 @@ impl Changes {
             let reported = changed_tests(top, &change, test_files)
                 .with_context(|| format!("cannot read {}", change.path.display()))?;
             changes.reported.extend(reported);
-            if change.kind != Kind::OnlyInBase && has_no_reader(&change.path) {
+            let is_unread = change.kind != Kind::OnlyInBase
+                && has_no_reader(top, &change)
+                    .with_context(|| format!("cannot read {}", change.path.display()))?;
+            if is_unread {
                 changes.no_reader.push(change.path.clone());
             }
             let kept_whole = is_test_file(&change.path)
@@ -380,17 +389,15 @@ impl Changes {
     }
 
     fn has_tests_to_run(&self) -> bool {
-        !self.added.is_empty() || self.reported.iter().any(|file| file.may_hold_tests)
+        !self.added.is_empty() || self.reported.iter().any(ChangedTests::may_add_tests)
     }
 
-    fn with_no_reader(&self) -> Vec<PathBuf> {
-        let may_have_none_elsewhere =
-            self.added.is_empty() && !self.reported.iter().any(|file| file.may_hold_tests);
+    fn with_no_reader(&self, one_is_shown_to_fail: bool) -> Vec<PathBuf> {
         self.no_reader
             .iter()
             .filter(|path| {
-                may_have_none_elsewhere
-                    || is_a_test_file_with_no_reader(path, self.test_files.as_ref())
+                !one_is_shown_to_fail
+                    || is_a_test_file_in_any_language(path, self.test_files.as_ref())
             })
             .cloned()
             .collect()
@@ -454,4 +461,32 @@ pub fn is_in_a_tests_folder(path: &Path) -> bool {
 fn is_test_file(path: &Path) -> bool {
     is_in_a_tests_folder(path)
         || (is_rust(path) && path.file_stem().is_some_and(|stem| stem == TESTS))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pytest_command_in_the_help_prints_the_report_and_keeps_the_status_of_pytest() {
+        let shown = LONG_ABOUT
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("pytest: "))
+            .unwrap();
+        for status in [0, 1] {
+            let stands_in = format!(
+                "pytest() {{ for last; do :; done; echo '<testsuites/>' > \"${{last#--junitxml=}}\"; return {status}; }}\n"
+            );
+            let script = shown
+                .strip_prefix("sh -c '")
+                .and_then(|shown| shown.strip_suffix('\''))
+                .unwrap();
+            let ran = std::process::Command::new("sh")
+                .args(["-c", &format!("{stands_in}{script}")])
+                .output()
+                .unwrap();
+            assert_eq!(ran.stdout, b"<testsuites/>\n");
+            assert_eq!(ran.status.code(), Some(status));
+        }
+    }
 }
