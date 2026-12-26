@@ -8,8 +8,8 @@ use crate::git::Git;
 use crate::land::Refusal;
 use crate::work::work_tree_of;
 use crate::{
-    Cx, Error, Fence, PrepareTree, Stop, TREES_LOCK, WORK_DIR, base_tree, kept_dir, landing_tree,
-    unit_branch, work_tree,
+    Cx, Error, Fence, Prepare, PrepareTree, Stop, TREES_LOCK, WORK_DIR, base_tree, kept_dir,
+    landing_tree, unit_branch, work_tree,
 };
 use tracker::{Cause, UnitId};
 
@@ -288,14 +288,7 @@ impl Cx<'_> {
         };
         let kept = std::path::absolute(kept_dir(self.state_dir, &self.settings.holder))
             .map_err(|error| failed(error.to_string()))?;
-        std::fs::create_dir_all(&kept)
-            .map_err(|error| failed(format!("cannot create {}: {error}", kept.display())))?;
-        prepare(&PrepareTree {
-            checkout: &self.repo.root,
-            tree,
-            kept: &kept,
-        })
-        .map_err(failed)
+        prepare_with(prepare, &self.repo.root, tree, &kept).map_err(failed)
     }
 
     pub(crate) fn make_detached_workspace(
@@ -567,6 +560,21 @@ impl Cx<'_> {
             held_by: None,
         })
     }
+}
+
+pub(crate) fn prepare_with(
+    prepare: Prepare,
+    checkout: &Path,
+    tree: &Path,
+    kept: &Path,
+) -> Result<(), String> {
+    std::fs::create_dir_all(kept)
+        .map_err(|error| format!("cannot create {}: {error}", kept.display()))?;
+    prepare(&PrepareTree {
+        checkout,
+        tree,
+        kept,
+    })
 }
 
 pub(crate) fn is_work_tree_root(git: &Git, path: &Path) -> bool {

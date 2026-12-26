@@ -31,6 +31,7 @@ mod submit_outcome;
 mod tests;
 mod tracker_args;
 mod tracker_command;
+mod trees_command;
 mod try_checks_command;
 mod view_args;
 mod where_no_state_is;
@@ -73,6 +74,7 @@ pub use self::stand_in::{FOR_ITS_RUN, STAND_IN, StandInArgs};
 pub use self::submit_outcome::*;
 pub use self::tracker_args::*;
 pub use self::tracker_command::*;
+pub use self::trees_command::*;
 pub use self::try_checks_command::*;
 pub use self::view_args::*;
 pub use self::worker_args::*;
@@ -442,6 +444,11 @@ pub enum FactoryCommand {
         after_help = "The checks are those the factory declares with Factory::check_by_eye. A session that has a picture of how it looked before the change, or of how it looks now, attaches it here, so the person need not build and start anything to see it. It settles nothing: the check waits until a person answers it with saw.\n\nRun it in the checkout or work tree that holds the change. The file is copied under the state directory, named by its content, with the git tree of the files as they stand. Attach a picture right after you take it: one from after the change is marked as older than the files once a file under the check's paths differs from what it was then. The times of files do not count. Attached again, the same picture counts for the files as they stand now.\n\nA picture belongs to the branch it was attached on. One attached on the default branch, or on none, belongs to the change that starts from the same commit in the same checkout, also once that has a branch. One from before can be attached before anything changed. Pictures are kept 30 days.\n\nWhat a file is told by is its first bytes, whatever its name.\n\nneeded-checks names the pictures, and needed-checks --page FILE writes one page that shows them.\n\nWith --json it prints one object: check, taken, shows, file (the copy), tree, attached_at and older_than_the_files."
     )]
     AttachPicture(AttachPictureArgs),
+    #[command(
+        subcommand,
+        about = "Make a work tree a session can build in, beside the checkout, with the ignored files and set-up the project needs"
+    )]
+    Trees(TreesCommand),
     #[command(
         about = "Run one of the factory's checks on this checkout, wait for it, and answer pass or fail",
         after_help = format!("It runs a check the factory names with Factory::owner_check, as the tool run_check does in a session with no unit: at the top of the checkout you stand in, on the files as they are, as a job under the check's own time limit. A name the factory does not have is refused with those it has. A check declared for each package runs for the one named, as NAME:PACKAGE.\n\nIt waits up to {patience:#} for room on the machine, prints the job and its output file as soon as it starts, and prints the verdict when it ends, with the end of the output unless it passed. If the latest pass or fail of the check on exactly these files, uncommitted ones included and ignored ones left out, is a pass, it starts nothing and names that run. Where the factory switches it on for a check that runs for each package (EachPackage::pass_holds_by_its_files), a pass also counts while the files of the package, of the packages it depends on and outside every package are the same, though others differ: then it starts nothing either, and says by what the pass holds. --restart runs the check regardless.\n\nExits 0 when the check passed, now or earlier with a pass that still counts, 1 when it failed, and {no_verdict} when it gave no verdict or could not be run: the last line says why. Ctrl-C, SIGTERM or SIGHUP stops the check and exits 128 plus the signal.\n\nThe verdict is kept for every session: needed-checks and verified read it on the files as they stand, and checks --at HEAD once a commit holds those files.\n\nWith --json it prints one line when a job starts, with check, job and output, and one at the end, with check, verdict (pass, fail, no_verdict, already_passed or waiting_for_room), job, exit_code, in_words and, only with already_passed, holds_by (exact_files, or package_files for a pass that holds only by its package's files).", patience = crate::job_run::PATIENCE, no_verdict = crate::factory::NO_VERDICT_EXIT)

@@ -118,6 +118,7 @@ mod own_jobs;
 mod owner;
 mod owner_calls;
 mod owner_check;
+mod persons_trees;
 mod picture_links;
 mod pictures;
 mod places;
@@ -408,6 +409,7 @@ pub use crate::owner_check::{
     NeededWait, OwnerCheckAnswer, OwnerCheckRun, OwnerChecks, RunNotCounted, RunOnEarlierFiles,
     RunToHear,
 };
+pub use crate::persons_trees::{MadeTree, NewTree, PersonsTrees, Prepared, TreeRefused};
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,
     PICTURES_STEP, keep_picture, picture_link,

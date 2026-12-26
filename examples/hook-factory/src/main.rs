@@ -91,6 +91,14 @@ fn main() -> ExitCode {
             .check_by_eye(look),
         _ => factory,
     };
+    let factory = if std::env::var_os("HOOK_PREPARES").is_some() {
+        factory.prepare(|at| {
+            at.copy(&["settings"])?;
+            at.link(&["data"])
+        })
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_REFUSES_UNCHECKED").is_some() {
         factory.refuses_commits_left_unchecked()
     } else {
