@@ -82,6 +82,7 @@ mod issue_queue;
 mod issue_titles;
 mod issues;
 mod its_pull_request;
+mod job_log;
 mod journal;
 mod keeper;
 mod kept_input;
