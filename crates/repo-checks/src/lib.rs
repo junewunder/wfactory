@@ -2,6 +2,7 @@ mod arguments;
 mod ci;
 mod commands;
 mod covered;
+mod effects;
 mod files;
 mod followed;
 mod judge;
@@ -25,8 +26,9 @@ pub use crate::commands::kind_of_check_run_by;
 pub use crate::covered::{
     Asked, Doubt, NotRun, Offered, Unrun, Verdict, not_run_by, not_run_by_as_on,
 };
+pub use crate::effects::{Command, Effect};
 pub use crate::lints::Lints;
-pub use crate::names::says_it_checks;
+pub use crate::names::{build_word_in, says_it_checks};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
 #[serde(rename_all = "snake_case")]
@@ -73,6 +75,8 @@ pub struct Script {
     pub name: String,
     #[serde(skip)]
     pub runs: Vec<String>,
+    #[serde(skip)]
+    pub commands: Vec<Command>,
     pub command: String,
     pub directory: String,
     pub file: String,

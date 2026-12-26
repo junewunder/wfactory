@@ -11,6 +11,7 @@ fn check(name: &str, runs: &str, directory: &str, kind: Kind) -> Check {
         script: Script {
             name: name.to_owned(),
             runs: vec![runs.to_owned()],
+            commands: Vec::new(),
             command: format!("npm run {name}"),
             directory: directory.to_owned(),
             file: String::from("package.json"),
@@ -41,41 +42,168 @@ fn names(sorted: &Sorted) -> Vec<&str> {
     proposals.map(|proposal| proposal.name.as_str()).collect()
 }
 
+fn listed(files: &[(&str, &str)]) -> Listing {
+    let folder = tempfile::tempdir().unwrap();
+    let made = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(folder.path())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    for (name, text) in files {
+        std::fs::write(folder.path().join(name), text).unwrap();
+    }
+    repo_checks::list(folder.path()).unwrap()
+}
+
+fn listed_scripts(scripts: &[(&str, &str)]) -> Listing {
+    let scripts: serde_json::Map<String, serde_json::Value> = scripts
+        .iter()
+        .map(|(name, runs)| ((*name).to_owned(), (*runs).into()))
+        .collect();
+    let package = serde_json::json!({ "scripts": scripts }).to_string();
+    listed(&[("package.json", &package)])
+}
+
+fn why_left_out(listing: &Listing, command: &str) -> Option<String> {
+    let sorted = sorted(listing, &InTheFile::default());
+    let left_out = sorted.left_out.into_iter();
+    let why = left_out
+        .filter(|it| it.command == command)
+        .map(|it| it.why)
+        .next();
+    let is_proposed = sorted.proposals.iter().any(|it| it.command == command);
+    assert_ne!(is_proposed, why.is_some(), "{command}");
+    why
+}
+
+const REWRITES: Option<&str> = Some("rewrites files");
+const NEVER_ENDS: Option<&str> = Some("watches the files and does not end");
+const PRINTS: Option<&str> = Some("prints the files formatted and judges nothing");
+
 #[test]
 fn what_rewrites_files_never_ends_or_says_nothing_is_no_proposal() {
     let table = [
         ("lint", "eslint .", Kind::Lint, None),
-        ("lint", "eslint . --fix", Kind::Lint, Some("rewrites files")),
-        ("lint:fix", "x", Kind::Lint, Some("rewrites files")),
-        ("format", "prettier .", Kind::Format, Some("rewrites files")),
+        ("lint", "eslint . --fix", Kind::Lint, REWRITES),
+        ("lint:fix", "x", Kind::Lint, REWRITES),
+        ("lint", "black . && flake8", Kind::Lint, REWRITES),
+        ("lint", "black --check . && flake8", Kind::Lint, None),
+        ("lint", "gofmt -w . && go vet", Kind::Lint, REWRITES),
+        (
+            "check",
+            "cargo fmt && cargo clippy",
+            Kind::CannotTell,
+            REWRITES,
+        ),
+        (
+            "check",
+            "sh -c 'isort . && flake8'",
+            Kind::CannotTell,
+            REWRITES,
+        ),
+        ("format", "prettier .", Kind::Format, PRINTS),
         ("format", "prettier . --check", Kind::Format, None),
+        ("format", "black -l 100 .", Kind::Format, REWRITES),
+        ("format", "isort -l 100 .", Kind::Format, REWRITES),
+        ("format", "isort -c .", Kind::Format, None),
+        ("format", "./tidy", Kind::Format, REWRITES),
         ("format:check", "x", Kind::Format, None),
-        ("fmt", "gofmt -w .", Kind::Format, Some("rewrites files")),
-        ("test", "vitest --watch", Kind::Tests, Some("does not end")),
-        ("types", "tsc -w", Kind::Types, Some("does not end")),
+        (
+            "format:check",
+            "npm run format:check -w web",
+            Kind::Format,
+            None,
+        ),
+        ("fmt", "gofmt -w .", Kind::Format, REWRITES),
+        ("fmt", "test -z \"$(gofmt -l .)\"", Kind::Format, None),
+        ("test", "vitest --watch", Kind::Tests, NEVER_ENDS),
+        ("types", "tsc -w", Kind::Types, NEVER_ENDS),
+        ("typecheck", "npm run typecheck -w web", Kind::Types, None),
         ("test", "npm test -w web", Kind::Tests, None),
         ("verify", "./x", Kind::CannotTell, None),
-        ("clean", "rm -r out", Kind::CannotTell, Some("nothing says")),
+        (
+            "clean",
+            "rm -r out",
+            Kind::CannotTell,
+            Some("nothing says what it judges"),
+        ),
     ];
     for (name, runs, kind, why) in table {
-        let sorted = sorted_of(vec![check(name, runs, ".", kind)]);
-        let left_out = sorted.left_out.first().map(|it| it.why.as_str());
-        match why {
-            None => assert_eq!((sorted.proposals.len(), left_out), (1, None), "{runs}"),
-            Some(why) => assert!(left_out.unwrap_or_default().contains(why), "{runs}"),
-        }
+        let listing = listed_scripts(&[(name, runs)]);
+        assert_eq!(listing.checks[0].kind, kind, "{name}: {runs}");
+        let left_out = why_left_out(&listing, &format!("npm run {name}"));
+        assert_eq!(left_out.as_deref(), why, "{name}: {runs}");
     }
 }
 
 #[test]
 fn a_script_that_calls_one_that_rewrites_files_is_left_out_with_it() {
-    let mut calls = check("lint", "npm run tidy", ".", Kind::Lint);
-    calls.script.calls = vec![repo_checks::Called {
-        command: String::from("npm run tidy"),
-        directory: String::from("."),
-    }];
-    let tidy = check("tidy", "eslint --fix .", ".", Kind::Lint);
-    assert_eq!(sorted_of(vec![calls, tidy]).left_out.len(), 2);
+    let makefile = |fmt: &str| {
+        format!(
+            "check: fmt lint\nall-checks: check\nby-file: out/tidy\nout/tidy:\n\t{fmt}\nfmt:\n\t{fmt}\nlint:\n\tcargo clippy\n.PHONY: check all-checks by-file fmt lint\n"
+        )
+    };
+    for (fmt, why) in [
+        ("cargo fmt", REWRITES),
+        ("./tidy", REWRITES),
+        ("cargo fmt --check", None),
+    ] {
+        let listing = listed(&[("Makefile", &makefile(fmt))]);
+        for target in ["fmt", "check", "all-checks"] {
+            let left_out = why_left_out(&listing, &format!("make {target}"));
+            assert_eq!(left_out.as_deref(), why, "{target}: {fmt}");
+        }
+        assert_eq!(why_left_out(&listing, "make lint"), None);
+    }
+    let listing = listed(&[("Makefile", &makefile("cargo fmt"))]);
+    let by_a_file = why_left_out(&listing, "make by-file");
+    assert_eq!(by_a_file.as_deref(), REWRITES);
+}
+
+#[test]
+fn a_script_is_judged_by_the_arguments_it_passes_to_the_one_it_calls() {
+    let table = [
+        ("black .", "npm run format -- --check", None),
+        ("black .", "npm run format --check", REWRITES),
+        ("isort . && black .", "npm run format -- --check", REWRITES),
+        ("prettier .", "npm run format -- --write", REWRITES),
+        ("./tidy", "npm run format -- --check", None),
+    ];
+    for (format, calls, why) in table {
+        let listing = listed_scripts(&[("format", format), ("style:check", calls)]);
+        let left_out = why_left_out(&listing, "npm run style:check");
+        assert_eq!(left_out.as_deref(), why, "{calls}: {format}");
+    }
+}
+
+#[test]
+fn scripts_that_call_each_other_are_judged_to_an_end() {
+    let listing = listed_scripts(&[
+        ("check", "pnpm run verify --a"),
+        ("verify", "pnpm run check --b && cargo fmt"),
+    ]);
+    for name in ["check", "verify"] {
+        let left_out = why_left_out(&listing, &format!("npm run {name}"));
+        assert_eq!(left_out.as_deref(), REWRITES, "{name}");
+    }
+}
+
+#[test]
+fn a_name_that_holds_a_build_word_is_a_job_whatever_else_it_holds() {
+    for (name, runs) in [
+        ("build:tests", "node make-bundle.js"),
+        ("build:tests", "node pack.js"),
+        ("build:types", "tsc --emitDeclarationOnly"),
+    ] {
+        let sorted = sorted(&listed_scripts(&[(name, runs)]), &InTheFile::default());
+        let [proposal] = sorted.proposals.as_slice() else {
+            panic!("{name} is not the one proposal");
+        };
+        assert_eq!(proposal.proposed_as, As::Job, "{name}");
+        assert!(proposal.why.starts_with("it builds ("), "{name}");
+        assert!(proposal.table.contains("time = \"30m\""), "{name}");
+    }
 }
 
 #[test]

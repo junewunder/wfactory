@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
-use repo_checks::{Check, Kind, Listing, Script, says_it_checks};
+use repo_checks::{Check, Effect, Kind, Listing, Script, build_word_in, says_it_checks};
 use serde::Serialize;
 use toml_edit::Value;
 
@@ -8,22 +8,9 @@ use crate::repo_checks_view::from;
 use crate::try_checks::declared::argv;
 
 const SHOWN_OF_EACH: usize = 6;
-const REWRITES: &[&str] = &["--fix", "--write", "--in-place"];
 const REWRITES_BY_NAME: &[&str] = &["fix", "write"];
-const KEEPS_RUNNING: &[&str] = &["--watch", "--watchAll", "nodemon", "watchexec", "watch"];
 const KEEPS_RUNNING_BY_NAME: &[&str] = &["watch"];
-const ONLY_COMPARES: &[&str] = &[
-    "--check",
-    "--check-only",
-    "--diff",
-    "--list-different",
-    "--dry-run",
-    "-c",
-    "-d",
-    "-l",
-    "ci",
-];
-const ONLY_COMPARES_BY_NAME: &[&str] = &["check", "checks", "ci", "diff", "verify"];
+const COMPARES_BY_NAME: &[&str] = &["check", "checks", "ci", "diff", "verify"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
 #[serde(rename_all = "snake_case")]
@@ -86,19 +73,29 @@ pub fn place(command: &str, directory: &str) -> String {
 }
 
 struct Fit<'a> {
-    check: &'a Check,
+    script: &'a Script,
+    kind: Kind,
     proposed_as: As,
     why: String,
 }
 
+type Place<'a> = (&'a str, &'a str);
+type ByPlace<'a> = BTreeMap<Place<'a>, (&'a Script, Option<Kind>)>;
+
+#[derive(Default)]
+struct Followed<'a> {
+    open: BTreeSet<Place<'a>>,
+    told: BTreeMap<(Place<'a>, Vec<String>), BTreeSet<Effect>>,
+}
+
 pub fn sorted(listing: &Listing, there: &InTheFile) -> Sorted {
     let mut sorted = Sorted::default();
-    let by_place: BTreeMap<(&str, &str), &Script> = listing
-        .checks
-        .iter()
-        .map(|check| &check.script)
-        .chain(listing.not_checks.iter().map(|not| &not.script))
-        .map(|script| ((script.command.as_str(), script.directory.as_str()), script))
+    let checks = listing.checks.iter();
+    let not_checks = listing.not_checks.iter();
+    let by_place: ByPlace<'_> = checks
+        .map(|check| (&check.script, Some(check.kind)))
+        .chain(not_checks.map(|not| (&not.script, None)))
+        .map(|(script, kind)| (place_of(script), (script, kind)))
         .collect();
     let mut fits = Vec::new();
     for check in &listing.checks {
@@ -113,11 +110,7 @@ pub fn sorted(listing: &Listing, there: &InTheFile) -> Sorted {
             sorted.declined += 1;
         } else {
             match judged(check, &by_place) {
-                Ok((proposed_as, why)) => fits.push(Fit {
-                    check,
-                    proposed_as,
-                    why,
-                }),
+                Ok(fit) => fits.push(fit),
                 Err(why) => sorted.left_out.push(left_out(script, why)),
             }
         }
@@ -139,64 +132,62 @@ fn left_out(script: &Script, why: String) -> LeftOut {
     }
 }
 
-fn judged(
-    check: &Check,
-    by_place: &BTreeMap<(&str, &str), &Script>,
-) -> Result<(As, String), String> {
+fn place_of(script: &Script) -> Place<'_> {
+    (&script.command, &script.directory)
+}
+
+fn judged<'a>(check: &'a Check, by_place: &ByPlace<'a>) -> Result<Fit<'a>, String> {
     let script = &check.script;
     if !script.needs.is_empty() {
         return Err(format!("takes arguments: {}", script.needs.join(", ")));
     }
-    let all = with_all_it_calls(script, by_place);
-    let any = |words: &[&str], in_names: &[&str], flag: Option<&str>| {
-        all.iter().any(|script| {
-            words_of(&script.name)
-                .iter()
-                .any(|word| in_names.contains(&word.as_str()))
-                || script
-                    .runs
-                    .iter()
-                    .flat_map(|text| tokens(text))
-                    .any(|it| words.contains(&it) || flag == Some(it))
-        })
-    };
-    let kind = check.kind;
-    if any(
-        KEEPS_RUNNING,
-        KEEPS_RUNNING_BY_NAME,
-        (kind == Kind::Types).then_some("-w"),
-    ) {
+    let effects = effects(
+        script,
+        Some(check.kind),
+        &[],
+        by_place,
+        &mut Followed::default(),
+    );
+    let has = |effect| effects.contains(&effect);
+    if has(Effect::KeepsRunning) {
         return Err(String::from("watches the files and does not end"));
     }
-    let only_formats = kind == Kind::Format && !any(ONLY_COMPARES, ONLY_COMPARES_BY_NAME, None);
-    if only_formats
-        || any(
-            REWRITES,
-            REWRITES_BY_NAME,
-            (kind == Kind::Format).then_some("-w"),
-        )
-    {
+    if has(Effect::Rewrites) {
         return Err(String::from("rewrites files"));
     }
-    let said = check.from.as_ref().map(from).unwrap_or_default();
-    match kind {
-        Kind::Build => Ok((
-            As::Job,
-            format!("it builds ({said}), which is heavy, and a job waits for room"),
-        )),
-        Kind::CannotTell if says_it_checks(&script.name) => Ok((
-            As::Check,
-            format!(
-                "its name says that it checks something (name: {})",
-                script.name
-            ),
-        )),
-        Kind::CannotTell => Err(String::from("nothing says what it judges")),
-        Kind::Format | Kind::Lint | Kind::Types | Kind::Tests => Ok((
-            As::Check,
-            format!("it judges the {} ({said})", subject(kind)),
-        )),
+    if check.kind == Kind::Format && !has(Effect::Compares) {
+        return Err(String::from(
+            "prints the files formatted and judges nothing",
+        ));
     }
+    let said = check.from.as_ref().map(from).unwrap_or_default();
+    let fits = |kind, proposed_as, why| {
+        Ok(Fit {
+            script,
+            kind,
+            proposed_as,
+            why,
+        })
+    };
+    let builds = |said: &str| {
+        let why = format!("it builds ({said}), which is heavy, and a job waits for room");
+        fits(Kind::Build, As::Job, why)
+    };
+    if check.kind == Kind::Build {
+        return builds(&said);
+    }
+    if let Some(word) = build_word_in(&script.name) {
+        return builds(&format!("name: {word}"));
+    }
+    let why = match check.kind {
+        Kind::CannotTell if says_it_checks(&script.name) => format!(
+            "its name says that it checks something (name: {})",
+            script.name
+        ),
+        Kind::CannotTell => return Err(String::from("nothing says what it judges")),
+        kind => format!("it judges the {} ({said})", subject(kind)),
+    };
+    fits(check.kind, As::Check, why)
 }
 
 fn subject(kind: Kind) -> &'static str {
@@ -208,28 +199,51 @@ fn subject(kind: Kind) -> &'static str {
     }
 }
 
-fn with_all_it_calls<'a>(
+fn effects<'a>(
     script: &'a Script,
-    by_place: &BTreeMap<(&str, &str), &'a Script>,
-) -> Vec<&'a Script> {
-    let mut seen = BTreeSet::from([(script.command.as_str(), script.directory.as_str())]);
-    let mut to_read = VecDeque::from([script]);
-    let mut all = Vec::new();
-    while let Some(script) = to_read.pop_front() {
-        all.push(script);
-        for called in &script.calls {
-            let key = (called.command.as_str(), called.directory.as_str());
-            if let Some(script) = by_place.get(&key).filter(|_| seen.insert(key)) {
-                to_read.push_back(script);
+    kind: Option<Kind>,
+    passed: &[String],
+    by_place: &ByPlace<'a>,
+    followed: &mut Followed<'a>,
+) -> BTreeSet<Effect> {
+    let place = place_of(script);
+    let key = (place, passed.to_vec());
+    if let Some(told) = followed.told.get(&key) {
+        return told.clone();
+    }
+    let mut found = BTreeSet::new();
+    if !followed.open.insert(place) {
+        return found;
+    }
+    for (nth, command) in script.commands.iter().enumerate() {
+        let is_last = nth + 1 == script.commands.len();
+        let command = command.given(if is_last { passed } else { &[] });
+        found.extend(command.effects());
+        for called in &command.calls {
+            let called = (called.command.as_str(), called.directory.as_str());
+            if let Some((called, kind)) = by_place.get(&called) {
+                let passed = command.passes_on_to(&called.name);
+                found.extend(effects(called, *kind, &passed, by_place, followed));
             }
         }
     }
-    all
-}
-
-fn tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|it: char| it.is_whitespace() || "\"'`;&|()".contains(it))
-        .filter(|token| !token.is_empty())
+    let words = words_of(&script.name);
+    for (effect, names) in [
+        (Effect::Rewrites, REWRITES_BY_NAME),
+        (Effect::KeepsRunning, KEEPS_RUNNING_BY_NAME),
+        (Effect::Compares, COMPARES_BY_NAME),
+    ] {
+        if words.iter().any(|word| names.contains(&word.as_str())) {
+            found.insert(effect);
+        }
+    }
+    let says_what_it_does = found.contains(&Effect::Compares) || found.contains(&Effect::Prints);
+    if kind == Some(Kind::Format) && !says_what_it_does {
+        found.insert(Effect::Rewrites);
+    }
+    followed.open.remove(&place);
+    followed.told.insert(key, found.clone());
+    found
 }
 
 fn words_of(name: &str) -> Vec<String> {
@@ -253,21 +267,21 @@ fn words_of(name: &str) -> Vec<String> {
 
 fn in_order(mut fits: Vec<Fit<'_>>) -> Vec<Fit<'_>> {
     fits.sort_by_key(|fit| {
-        let directory = &fit.check.script.directory;
+        let directory = &fit.script.directory;
         let depth = if directory == "." {
             0
         } else {
             directory.split('/').count()
         };
-        (depth, words_of(&fit.check.script.name).len())
+        (depth, words_of(&fit.script.name).len())
     });
     let mut met: BTreeMap<Kind, usize> = BTreeMap::new();
     let mut ranked: Vec<(As, usize, usize, Fit<'_>)> = fits
         .into_iter()
         .map(|fit| {
-            let turn = met.entry(fit.check.kind).or_default();
+            let turn = met.entry(fit.kind).or_default();
             *turn += 1;
-            (fit.proposed_as, *turn, turn_of(fit.check.kind), fit)
+            (fit.proposed_as, *turn, turn_of(fit.kind), fit)
         })
         .collect();
     ranked.sort_by_key(|(proposed_as, turn, kind, _)| (*proposed_as, *turn, *kind));
@@ -305,14 +319,14 @@ fn numbered(fits: Vec<Fit<'_>>, names: &BTreeSet<String>) -> Vec<Proposal> {
     fits.into_iter()
         .enumerate()
         .map(|(index, fit)| {
-            let script = &fit.check.script;
+            let script = fit.script;
             let name = free_name(script, &mut taken);
             let nth = met.entry(fit.proposed_as).or_default();
             *nth += 1;
             Proposal {
                 number: index + 1,
                 proposed_as: fit.proposed_as,
-                table: table(fit.proposed_as, &name, script, fit.check.kind),
+                table: table(fit.proposed_as, &name, script, fit.kind),
                 name,
                 command: script.command.clone(),
                 directory: script.directory.clone(),

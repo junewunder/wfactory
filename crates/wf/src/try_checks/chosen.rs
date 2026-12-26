@@ -153,6 +153,7 @@ mod tests {
         Script {
             name: String::new(),
             runs: Vec::new(),
+            commands: Vec::new(),
             command: command.to_owned(),
             directory: directory.to_owned(),
             file: String::from("made-up"),

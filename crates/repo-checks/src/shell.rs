@@ -242,6 +242,49 @@ pub fn exiting_on_error(text: &str, does_so: bool) -> String {
     format!("{first}{text}")
 }
 
+pub fn substituted(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let (mut is_in_single, mut is_in_double) = (false, false);
+    let mut backtick = None;
+    let mut before = '\n';
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        let after = &text[at + c.len_utf8()..];
+        match c {
+            '\'' if !is_in_double => is_in_single = !is_in_single,
+            _ if is_in_single => {}
+            '\\' => {
+                chars.next();
+            }
+            '"' => is_in_double = !is_in_double,
+            '#' if !is_in_double && before.is_whitespace() => {
+                chars.by_ref().find(|(_, c)| *c == '\n');
+            }
+            '$' if after.starts_with('(') => found.push(until_closed(&after[1..]).to_owned()),
+            '`' => match backtick.take() {
+                Some(from) => found.push(text[from..at].to_owned()),
+                None => backtick = Some(at + 1),
+            },
+            _ => {}
+        }
+        before = c;
+    }
+    found
+}
+
+fn until_closed(text: &str) -> &str {
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return &text[..at],
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    text
+}
+
 pub fn quoted(word: &str) -> String {
     let is_plain = !word.is_empty()
         && word
@@ -256,7 +299,22 @@ pub fn quoted(word: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::commands;
+    use super::{commands, substituted};
+
+    #[test]
+    fn a_text_within_quotes_that_the_shell_runs_is_found_and_one_it_only_prints_is_not() {
+        let table: [(&str, &[&str]); 6] = [
+            ("test -z \"$(gofmt -l .)\"", &["gofmt -l ."]),
+            ("out=\"`gofmt -l .`\"", &["gofmt -l ."]),
+            ("a \"$(b $(c) d)\"", &["b $(c) d", "c"]),
+            ("echo 'run `black .`' '$(a)'", &[]),
+            ("a # don't $(b)\nc \"$(d)\"", &["d"]),
+            ("a \\$(b)", &[]),
+        ];
+        for (text, expected) in table {
+            assert_eq!(substituted(text), expected, "{text}");
+        }
+    }
 
     #[test]
     fn a_line_is_split_into_the_commands_it_runs_and_where() {
