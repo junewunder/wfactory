@@ -454,6 +454,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "file-factory"
+version = "0.1.0"
+dependencies = [
+ "same-features",
+ "serde_json",
+ "store",
+ "tempfile",
+ "test-services",
+ "toml",
+ "wf",
+]
+
+[[package]]
 name = "filetime"
 version = "0.2.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"

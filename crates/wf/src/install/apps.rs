@@ -177,7 +177,11 @@ impl Install {
             };
             let as_in_mcp_json = app.as_in_mcp_json(&held);
             if !self.wrote(top, &as_in_mcp_json) {
-                return Err(self.not_ours(&path, as_in_mcp_json["command"].as_str()));
+                return Err(self.not_ours(
+                    &path,
+                    as_in_mcp_json["command"].as_str(),
+                    &self.says_to_install(),
+                ));
             }
             for (keys, value) in differing(&entry, &held) {
                 text = form

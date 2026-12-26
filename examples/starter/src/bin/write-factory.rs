@@ -1,19 +1,15 @@
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use wf::anyhow::{self, Context, bail};
+use wf::anyhow::{self, bail};
 use wf::clap::{self, Parser, builder::NonEmptyStringValueParser};
-use wf::{Install, json};
+use wf::{ExampleCrate, WfFrom};
 
-const STARTER: &str = include_str!("../main.rs");
-const STARTER_NAME: &str = "\"starter\"";
-const STARTER_MANIFEST: &str = "\"examples/starter/Cargo.toml\"";
-const CRATE: &str = "harness";
-const MANIFEST: &str = "harness/Cargo.toml";
-const IGNORED: &str = "/target\n";
-const GUARDS_BESIDE_WF: &str = "../guards";
-const TOGETHER_BESIDE_WF: &str = "../together";
+const STARTER: ExampleCrate = ExampleCrate {
+    name: "starter",
+    source: include_str!("../main.rs"),
+    dependencies: &["guards", "together", "wf"],
+};
 const FETCHED_ANYWHERE: [&str; 3] = ["https://", "http://", "ssh://"];
 
 #[derive(Parser)]
@@ -65,40 +61,27 @@ fn main() -> ExitCode {
 }
 
 fn write_factory(args: &Args) -> anyhow::Result<String> {
-    let install = Install::new(&args.name, MANIFEST, CRATE)?;
-    let manifest = manifest(&dependencies(args)?);
-    let source = source(&install)?;
+    let new = STARTER.as_harness(&args.name, wf_from(args)?)?;
     if !args.repo.join(".git").exists() {
         bail!(
-            "{} is not the top of a git checkout, where the factory's command looks for {MANIFEST}: give the directory that holds .git, or run git init there first",
-            args.repo.display()
+            "{} is not the top of a git checkout, where the factory's command looks for {}: give the directory that holds .git, or run git init there first",
+            args.repo.display(),
+            new.install.manifest
         );
     }
-    write_crate(&args.repo.join(CRATE), &manifest, &source)?;
+    new.write(&args.repo)?;
+    let [manifest, source, ignored] = new.files().map(|file| file.display().to_string());
     Ok(format!(
-        "wrote {MANIFEST}, {CRATE}/src/main.rs and {CRATE}/.gitignore in {repo}\nrun next, in {repo}:\n  {} install\n  {} mcp --install\n",
-        install.cargo_run(),
-        install.name,
+        "wrote {manifest}, {source} and {ignored} in {repo}\nrun next, in {repo}:\n  {} install\n  {} mcp --install\n",
+        new.install.cargo_run(),
+        new.install.name,
         repo = args.repo.display(),
     ))
 }
 
-struct Dependencies {
-    guards: String,
-    together: String,
-    wf: String,
-}
-
-fn dependencies(args: &Args) -> anyhow::Result<Dependencies> {
+fn wf_from(args: &Args) -> anyhow::Result<WfFrom<'_>> {
     match (&args.wf_path, &args.git, &args.rev) {
-        (Some(path), _, _) => {
-            let at = |dir: &str| format!("{{ path = {} }}", quoted(dir));
-            Ok(Dependencies {
-                guards: at(&crate_at(&path.join(GUARDS_BESIDE_WF), "guards")?),
-                together: at(&crate_at(&path.join(TOGETHER_BESIDE_WF), "together")?),
-                wf: at(&crate_at(path, "wf")?),
-            })
-        }
+        (Some(path), _, _) => Ok(WfFrom::CrateHere(path)),
         (None, Some(url), Some(rev)) => {
             if !FETCHED_ANYWHERE
                 .iter()
@@ -109,82 +92,8 @@ fn dependencies(args: &Args) -> anyhow::Result<Dependencies> {
                     FETCHED_ANYWHERE.join(", ")
                 );
             }
-            let fetched = format!("{{ git = {}, rev = {} }}", quoted(url), quoted(rev));
-            Ok(Dependencies {
-                guards: fetched.clone(),
-                together: fetched.clone(),
-                wf: fetched,
-            })
+            Ok(WfFrom::Commit { url, rev })
         }
         _ => bail!("say where wf comes from: --git with --rev, or --wf-path"),
     }
-}
-
-fn crate_at(path: &Path, name: &str) -> anyhow::Result<String> {
-    let line_that_names_it = format!("name = \"{name}\"");
-    let is_it = std::fs::read_to_string(path.join("Cargo.toml"))
-        .is_ok_and(|manifest| manifest.lines().any(|line| line == line_that_names_it));
-    if !is_it {
-        bail!(
-            "--wf-path leads to {}, which does not hold the {name} crate: give crates/wf in a checkout of wfactory",
-            path.display()
-        );
-    }
-    let absolute = path
-        .canonicalize()
-        .with_context(|| format!("cannot resolve {}", path.display()))?;
-    absolute.to_str().map(str::to_owned).with_context(|| {
-        format!(
-            "{} is not UTF-8, which a manifest must be: move the checkout",
-            absolute.display()
-        )
-    })
-}
-
-fn quoted(text: &str) -> String {
-    json!(text).to_string()
-}
-
-fn manifest(dependencies: &Dependencies) -> String {
-    let Dependencies {
-        guards,
-        together,
-        wf,
-    } = dependencies;
-    format!(
-        "[package]\nname = \"{CRATE}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nguards = {guards}\ntogether = {together}\nwf = {wf}\n\n[workspace]\n"
-    )
-}
-
-fn source(install: &Install) -> anyhow::Result<String> {
-    let named = replace_only(STARTER, STARTER_NAME, &install.name)?;
-    replace_only(&named, STARTER_MANIFEST, &install.manifest)
-}
-
-fn replace_only(source: &str, literal: &str, value: &str) -> anyhow::Result<String> {
-    let found = source.matches(literal).count();
-    if found != 1 {
-        bail!(
-            "examples/starter/src/main.rs holds {literal} {found} times, and write-factory replaces the only one: change its constants with the starter"
-        );
-    }
-    Ok(source.replacen(literal, &quoted(value), 1))
-}
-
-fn write_crate(dir: &Path, manifest: &str, source: &str) -> anyhow::Result<()> {
-    std::fs::create_dir(dir).map_err(|error| match error.kind() {
-        ErrorKind::AlreadyExists => anyhow::anyhow!(
-            "{} is already there, and write-factory leaves it as it is: move it away to start over",
-            dir.display()
-        ),
-        _ => anyhow::anyhow!("cannot make {}: {error}", dir.display()),
-    })?;
-    let written = std::fs::write(dir.join("Cargo.toml"), manifest)
-        .and_then(|()| std::fs::write(dir.join(".gitignore"), IGNORED))
-        .and_then(|()| std::fs::create_dir(dir.join("src")))
-        .and_then(|()| std::fs::write(dir.join("src/main.rs"), source));
-    if written.is_err() {
-        let _ = std::fs::remove_dir_all(dir);
-    }
-    written.with_context(|| format!("cannot write the crate in {}", dir.display()))
 }

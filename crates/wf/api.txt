@@ -122,6 +122,7 @@ enum UnitEvent, open
 enum UnitState, open
 enum ValueRefused, open
 enum Verdict, open
+enum WfFrom<'a>, open
 enum WhenRedAtBase, open
 enum WordsFrom, open
 enum first_look::ChangedBefore, open
@@ -353,6 +354,9 @@ field Ensured::Added::0: UnitId
 field Ensured::Exists::0: Box<Unit>
 field Entry::Hit::0: Hit<'c>
 field Entry::Miss::0: Writer<'c>
+field ExampleCrate::dependencies: &'static [&'static str]
+field ExampleCrate::name: &'static str
+field ExampleCrate::source: &'static str
 field FailedAt::commit: String
 field FailedAt::failures: Vec<String>
 field FailedAt::unit: UnitId
@@ -500,6 +504,7 @@ field MessageKind::News::0: NewsKind
 field MessageOption::key: String
 field MessageOption::label: String
 field MessageOption::reply: Option<String>
+field NewCrate::install: Install
 field NewUnit::body: &'a str
 field NewUnit::kind: &'a str
 field NewUnit::labels: &'a [String]
@@ -914,6 +919,9 @@ field VerifiedHere::tree: String
 field Wait::give_up_after: Option<jiff::SignedDuration>
 field Wait::on: Vec<On>
 field Wait::wake_on_stalled: bool
+field WfFrom::Commit::rev: &'a str
+field WfFrom::Commit::url: &'a str
+field WfFrom::CrateHere::0: &'a std::path::Path
 field WhatToLookAt::do_this: String
 field WhatToLookAt::should_see: String
 field WhenRedAtBase::NoNewFailures::0: FailureNames
@@ -2761,6 +2769,7 @@ fn EachPackage::reached_from_outside_by(self, impl IntoIterator<Item = impl Into
 fn Effort::name(self) -> &'static str, in impl Effort
 fn EndValue::of<T: serde::Serialize + ?Sized>(&T) -> Result<EndValue, ValueRefused>, in impl EndValue
 fn Ensured::id(&self) -> UnitId, in impl Ensured
+fn ExampleCrate::as_harness(&self, &str, WfFrom<'_>) -> anyhow::Result<NewCrate>, in impl ExampleCrate
 fn Factory::backs_up_every(self, jiff::SignedDuration, impl Into<std::path::PathBuf>, u32) -> Factory, in impl Factory
 fn Factory::builds_kept_unused(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::builds_make_again(self, MadeAgain) -> Factory, in impl Factory
@@ -3038,6 +3047,9 @@ fn MergeMethod::flag(self) -> &'static str, in impl MergeMethod
 fn MergedFiles::name(self) -> &'static str, in impl MergedFiles
 fn Merges::probe(self) -> &'static str, in impl Merges
 fn MessageKind::name(self) -> &'static str, in impl MessageKind
+fn NewCrate::files(&self) -> [std::path::PathBuf; 3], in impl NewCrate
+fn NewCrate::refuse_if_there(&std::path::Path) -> anyhow::Result<()>, in impl NewCrate
+fn NewCrate::write(&self, &std::path::Path) -> anyhow::Result<()>, in impl NewCrate
 fn NewsKind::name(self) -> &'static str, in impl NewsKind
 fn NewsKind::named(&str) -> Option<NewsKind>, in impl NewsKind
 fn NewsKind::tier(self) -> Tier, in impl NewsKind
@@ -3838,6 +3850,7 @@ impl Clone for EndValue
 impl Clone for EndedAttempt
 impl Clone for EndedOnACopy
 impl Clone for Ensured
+impl Clone for ExampleCrate
 impl Clone for FailedAt
 impl Clone for FailedHere
 impl Clone for FailedRun
@@ -3981,6 +3994,7 @@ impl Clone for ValueRefused
 impl Clone for Verdict
 impl Clone for VerifiedHere
 impl Clone for Wait
+impl Clone for WfFrom
 impl Clone for WhatToLookAt
 impl Clone for WhenRedAtBase
 impl Clone for Wished
@@ -4326,6 +4340,7 @@ impl Copy for CheckVerdict
 impl Copy for Checkout
 impl Copy for CommitTree
 impl Copy for Effort
+impl Copy for ExampleCrate
 impl Copy for Got
 impl Copy for Hours
 impl Copy for InParts
@@ -4356,6 +4371,7 @@ impl Copy for Trust
 impl Copy for UnitEvent
 impl Copy for UnitId
 impl Copy for UnitState
+impl Copy for WfFrom
 impl Copy for Wished
 impl Copy for WishedIn
 impl Copy for Wishes
@@ -5927,6 +5943,7 @@ impl std::fmt::Debug for EndValue
 impl std::fmt::Debug for EndedAttempt
 impl std::fmt::Debug for EndedOnACopy
 impl std::fmt::Debug for Ensured
+impl std::fmt::Debug for ExampleCrate
 impl std::fmt::Debug for FailedAt
 impl std::fmt::Debug for FailedHere
 impl std::fmt::Debug for FailedRun
@@ -5984,6 +6001,7 @@ impl std::fmt::Debug for Message
 impl std::fmt::Debug for MessageKind
 impl std::fmt::Debug for MessageOption
 impl std::fmt::Debug for MustRunTests
+impl std::fmt::Debug for NewCrate
 impl std::fmt::Debug for NewUnit
 impl std::fmt::Debug for NewsKind
 impl std::fmt::Debug for NoVerdictRun
@@ -6073,6 +6091,7 @@ impl std::fmt::Debug for ValueRefused
 impl std::fmt::Debug for Verdict
 impl std::fmt::Debug for VerifiedHere
 impl std::fmt::Debug for Wait
+impl std::fmt::Debug for WfFrom
 impl std::fmt::Debug for WhatToLookAt
 impl std::fmt::Debug for WhenRedAtBase
 impl std::fmt::Debug for Wished
@@ -6653,6 +6672,7 @@ struct EarlierText, open
 struct EndValue
 struct EndedAttempt, open
 struct EndedOnACopy, open
+struct ExampleCrate, open
 struct Factory
 struct FailedAt, open
 struct FailedHere, open
@@ -6702,6 +6722,7 @@ struct MayChange
 struct Measured, open
 struct Message, open
 struct MessageOption, open
+struct NewCrate
 struct NewUnit<'a>, open
 struct NoVerdictRun, open
 struct OnACopy
@@ -7390,6 +7411,8 @@ variant ValueRefused::TooLarge {}, open
 variant Verdict::Fail(), open
 variant Verdict::NoVerdict {}, open
 variant Verdict::Pass(), open
+variant WfFrom::Commit {}, open
+variant WfFrom::CrateHere(), open
 variant WhenRedAtBase::NoNewFailures(), open
 variant WhenRedAtBase::SameExit, open
 variant WordsFrom::Everyone, open

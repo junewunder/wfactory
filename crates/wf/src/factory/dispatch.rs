@@ -111,6 +111,9 @@ impl Factory {
                 crate::now(),
                 Output::of(cli.global.json),
             ),
+            FactoryCommand::Wf(Command::WriteCrate(asked)) => self
+                .write_crate(asked, Output::of(cli.global.json))
+                .map(|()| ExitCode::SUCCESS),
             FactoryCommand::Wf(command) if self.is_plain_wf() => {
                 crate::run_as_plain_wf(&cli.global, command, &acting)
             }

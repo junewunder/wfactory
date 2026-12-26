@@ -125,6 +125,7 @@ pub fn execute(
             return crate::removal::remove(asked, Some(state_dir), factory, now, out);
         }
         Command::WriteLauncher(asked) => out.show(&crate::install::write_pinned_launcher(asked)?),
+        Command::WriteCrate(asked) => out.show(&crate::install::write_crate_for_the_file(asked)?),
         Command::Cache(command) => {
             let mut store = open_store(state_dir, now)?;
             crate::cache_view::execute(command, &mut store, out)

@@ -111,6 +111,7 @@ pub struct Factory {
     checkout_jobs: BTreeSet<String>,
     dev_servers: Vec<lane::DevServer>,
     owner_checks: Vec<lane::OwnerCheck>,
+    checks_named_in_rust: Vec<(String, &'static std::panic::Location<'static>)>,
     checks_by_eye: Vec<lane::CheckByEye>,
     left_to_ci: Vec<lane::LeftToCi>,
     deciding_files: Option<lane::DecidingFiles>,
@@ -210,6 +211,7 @@ impl Factory {
             checkout_jobs: BTreeSet::new(),
             dev_servers: Vec::new(),
             owner_checks: Vec::new(),
+            checks_named_in_rust: Vec::new(),
             checks_by_eye: Vec::new(),
             left_to_ci: Vec::new(),
             deciding_files: None,
@@ -900,8 +902,12 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
+    #[track_caller]
     pub fn owner_check(mut self, check: impl Into<lane::OwnerCheck>) -> Factory {
-        self.owner_checks.push(check.into());
+        let check = check.into();
+        let named_at = (check.run.name.clone(), std::panic::Location::caller());
+        self.checks_named_in_rust.push(named_at);
+        self.owner_checks.push(check);
         self
     }
 
@@ -1042,7 +1048,8 @@ A declaration that cannot be used is named as the server starts, and the other t
                 .any(|earlier| earlier.run.name == *name)
             {
                 return Err(format!(
-                    "two of the owner's checks are named {name:?}: rename one"
+                    "two of the owner's checks are named {name:?}, at {}: rename one",
+                    self.places_that_name_the_check(name).join(" and ")
                 ));
             }
             if let Some(each) = self.check_whose_packages_take(name) {

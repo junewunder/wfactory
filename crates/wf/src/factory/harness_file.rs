@@ -7,8 +7,9 @@ use harness_file::{HarnessFile, Runs};
 pub(super) use harness_file::FILE;
 
 use super::{Built, Factory};
-use crate::cli::{FactoryCli, FactoryCommand, McpArgs};
+use crate::cli::{FactoryCli, FactoryCommand, McpArgs, WriteCrateAsked};
 use crate::declared_names::ReadFromFiles;
+use crate::output::Output;
 
 const PLAIN_WF: &str = "wf";
 
@@ -19,6 +20,7 @@ pub(super) enum Loaded {
 
 pub(super) struct OfTheFile {
     checks: Range<usize>,
+    lines_of_checks: Vec<usize>,
     jobs: Range<usize>,
 }
 
@@ -85,9 +87,10 @@ impl Factory {
             ));
         }
         let (first_check, first_job) = (self.owner_checks.len(), self.owner_jobs.len());
-        let with_checks = read.checks.into_iter().fold(self, |factory, check| {
+        let lines_of_checks = read.checks.iter().map(|check| check.line).collect();
+        let with_checks = read.checks.into_iter().fold(self, |mut factory, check| {
             let command = command_with_its_env(&check.runs);
-            factory.owner_check(lane::RunCheck {
+            let check = lane::RunCheck {
                 name: check.name,
                 command,
                 time_limit: check.runs.time_limit,
@@ -97,7 +100,9 @@ impl Factory {
                 keyed: None,
                 red_at_base: None,
                 must_run_tests: lane::MustRunTests::OnATarget,
-            })
+            };
+            factory.owner_checks.push(check.into());
+            factory
         });
         let with_both = read.jobs.into_iter().fold(with_checks, |factory, job| {
             let command = command_with_its_env(&job.runs);
@@ -113,6 +118,7 @@ impl Factory {
         Factory {
             harness_file: Some(Loaded::Whole(OfTheFile {
                 checks: first_check..with_both.owner_checks.len(),
+                lines_of_checks,
                 jobs: first_job..with_both.owner_jobs.len(),
             })),
             ..with_both
@@ -135,6 +141,38 @@ impl Factory {
             checks: checks.map(|check| check.run.name.clone()).collect(),
             jobs: jobs.map(|job| job.name.clone()).collect(),
         }
+    }
+
+    pub(super) fn places_that_name_the_check(&self, name: &str) -> Vec<String> {
+        let of_the_file = match &self.harness_file {
+            Some(Loaded::Whole(of_the_file)) => Some(of_the_file),
+            Some(Loaded::Refused(_)) | None => None,
+        };
+        let in_the_file = of_the_file.into_iter().flat_map(|of_the_file| {
+            let checks = self.owner_checks.get(of_the_file.checks.clone());
+            checks
+                .unwrap_or_default()
+                .iter()
+                .zip(&of_the_file.lines_of_checks)
+                .filter(|(check, _)| check.run.name == name)
+                .map(|(_, line)| format!("{FILE}:{line}"))
+        });
+        let in_rust = self.checks_named_in_rust.iter();
+        let in_rust = in_rust
+            .filter(|(named, _)| named == name)
+            .map(|(_, at)| format!("{}:{}", at.file(), at.line()));
+        in_the_file.chain(in_rust).collect()
+    }
+
+    pub(super) fn write_crate(&self, asked: &WriteCrateAsked, out: Output) -> anyhow::Result<()> {
+        if !self.is_plain_wf() {
+            anyhow::bail!(
+                "{} is a factory in a Rust crate already: call .reads_wf_toml() in it to have the checks and jobs of a {FILE}",
+                self.name
+            );
+        }
+        self.refused_file().map_err(anyhow::Error::msg)?;
+        out.show(&crate::install::write_crate_for_the_file(asked)?)
     }
 
     pub(super) fn refused_file(&self) -> Result<(), String> {
@@ -181,7 +219,7 @@ impl Factory {
     pub(super) fn refuse_what_needs_a_crate(&self, command: &FactoryCommand) -> anyhow::Result<()> {
         match command.works_units_as() {
             Some(name) if self.is_plain_wf() => anyhow::bail!(
-                "{name} needs a program that works units, and a {FILE} holds only checks and jobs: a Rust crate is needed for it, with a factory that can keep this file through Factory::reads_wf_toml"
+                "{name} needs a program that works units, and a {FILE} holds only checks and jobs: a Rust crate is needed for it, and `wf write-crate NAME` writes one that keeps this file"
             ),
             _ => Ok(()),
         }
@@ -274,7 +312,10 @@ mod tests {
         assert_eq!(check_names(&more), ["lint", "tests"]);
         assert_eq!(refused(more), "");
         let twice = refused(loaded().owner_check(lint_of_its_own()));
-        assert!(twice.contains("two of the owner's checks"), "{twice}");
+        let named_at = "two of the owner's checks are named \"lint\", at wf.toml:3 and ";
+        assert!(twice.contains(named_at), "{twice}");
+        let in_rust = twice.split_once(named_at).unwrap().1;
+        assert!(in_rust.contains("harness_file.rs:"), "{twice}");
         let clashes = loaded().owner_check(lint_of_its_own()).checked().unwrap();
         assert_eq!(check_names(&clashes), ["lint"]);
         assert!(clashes.refused_file().is_err());

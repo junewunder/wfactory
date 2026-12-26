@@ -241,6 +241,10 @@ const NOT_SHOWN: &[(&str, &str)] = &[
         "job room shows the names it gives where such a factory's job runs",
     ),
     (
+        "checks_named_in_rust",
+        "the refusal of a name given twice says where each check is named",
+    ),
+    (
         "harness_file",
         "the checks and jobs read from it are listed with the factory's own, and without it describe ends with what is wrong with the file",
     ),

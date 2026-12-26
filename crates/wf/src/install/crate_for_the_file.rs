@@ -1,0 +1,139 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use harness_file::{FILE, HarnessFile};
+use lane::Git;
+use serde::Serialize;
+
+use super::{MCP_JSON, Which};
+use crate::cli::WriteCrateAsked;
+use crate::new_crate::{ExampleCrate, NewCrate, WfFrom};
+use crate::output::Render;
+
+const READS_THE_FILE: ExampleCrate = ExampleCrate {
+    name: "file-factory",
+    source: include_str!("../../../../examples/file-factory/src/main.rs"),
+    dependencies: &["wf"],
+};
+const REPOSITORY: &str = "https://github.com/junewunder/wfactory";
+const PLAIN_WF: &str = "wf";
+const GIT_LIMIT: Duration = Duration::from_secs(60);
+
+pub(crate) fn write_crate_for_the_file(asked: &WriteCrateAsked) -> anyhow::Result<CrateWritten> {
+    let top = crate::logging::git_toplevel()
+        .context("write-crate writes harness/ at the top of the checkout it runs in, and this directory is not in one")?
+        .canonicalize()?;
+    let file = std::fs::read_to_string(top.join(FILE)).with_context(|| {
+        format!(
+            "write-crate writes a factory that reads {}, and that file cannot be read",
+            top.join(FILE).display()
+        )
+    })?;
+    HarnessFile::parse(&file)?;
+    if asked.name == PLAIN_WF {
+        bail!(
+            "{PLAIN_WF} is the name of the plain program, whose place in ~/.local/bin the factory's command would take: give the factory another name"
+        );
+    }
+    let revision = store::wfactory_rev();
+    if !is_a_commit(revision) {
+        bail!(
+            "this wf does not know the commit it was built from, which the crate would pin: build wf in a git checkout of {REPOSITORY}, or install it with cargo install --git {REPOSITORY} wf"
+        );
+    }
+    let from = WfFrom::Commit {
+        url: REPOSITORY,
+        rev: revision,
+    };
+    let new = READS_THE_FILE.as_harness(&asked.name, from)?;
+    NewCrate::refuse_if_there(&top)?;
+    refuse_what_is_not_committed(&top)?;
+    let run_again = format!("{PLAIN_WF} write-crate {}", asked.name);
+    let entry = new.install.plan_mcp_json(&top, &run_again)?;
+    let launcher = new.install.plan_launcher(&top, Which::Mcp)?;
+    new.write_and(&top, || {
+        launcher.write()?;
+        entry.write()
+    })?;
+    let mut wrote = new.files().to_vec();
+    wrote.push(new.install.launcher_path());
+    Ok(CrateWritten {
+        top,
+        wrote,
+        mcp_json: entry.path,
+        wf_revision: revision,
+        run_next: [
+            format!("{} install", new.install.cargo_run()),
+            new.install.says_to_install(),
+        ],
+    })
+}
+
+fn is_a_commit(revision: &str) -> bool {
+    matches!(revision.len(), 40 | 64) && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn refuse_what_is_not_committed(top: &Path) -> anyhow::Result<()> {
+    let named = top.join(MCP_JSON);
+    let rewritten = match named.canonicalize() {
+        Ok(rewritten) => rewritten,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => named.clone(),
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot look at {}", named.display()));
+        }
+    };
+    let Ok(in_git) = rewritten.strip_prefix(top) else {
+        bail!(
+            "{} is a link to {}, outside this checkout, where git could not give back how it was: put a file of its own in its place",
+            named.display(),
+            rewritten.display()
+        );
+    };
+    let changed = Git::limited_to(GIT_LIMIT).bytes(
+        top,
+        &[
+            "--literal-pathspecs",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            &in_git.to_string_lossy(),
+        ],
+        None,
+    )?;
+    if changed.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "{} has changes that are not committed, and write-crate would write over the file: commit them or take them back, then run it again",
+        rewritten.display()
+    )
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct CrateWritten {
+    top: PathBuf,
+    wrote: Vec<PathBuf>,
+    mcp_json: PathBuf,
+    wf_revision: &'static str,
+    run_next: [String; 2],
+}
+
+impl Render for CrateWritten {
+    fn human(&self) -> String {
+        let wrote: Vec<String> = self
+            .wrote
+            .iter()
+            .map(|file| file.display().to_string())
+            .collect();
+        let [install, mcp_install] = &self.run_next;
+        format!(
+            "wrote {}, and {} starts the crate now: commit them\nthe crate takes wf from commit {}, and reads the checks and jobs of {FILE} each time it starts\nprograms, tools and lanes go into harness/src/main.rs, after .reads_wf_toml()\nrun next, in {}:\n  {install}\n  {mcp_install}\n",
+            wrote.join(", "),
+            self.mcp_json.display(),
+            self.wf_revision,
+            self.top.display(),
+        )
+    }
+}

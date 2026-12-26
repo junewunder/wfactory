@@ -1,0 +1,429 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+
+use serde_json::{Value, json};
+use test_services::command_in_world;
+
+const PLAIN_WF: &str = env!("CARGO_BIN_EXE_plain-wf");
+const THE_CRATE: &str = env!("CARGO_BIN_EXE_file-factory");
+const REPOSITORY: &str = "https://github.com/junewunder/wfactory";
+const FILE: &str = r#"format = 1
+
+[check.lint]
+command = "test ! -e broken"
+time = "1m"
+
+[job.sweep]
+command = "true"
+time = "1m"
+"#;
+const ONE_MORE_CHECK: &str = "\n[check.types]\ncommand = \"true\"\ntime = \"1m\"\n";
+const STARTS_PLAIN_WF: &str = r#"{
+  "mcpServers": {
+    "zed": { "command": "z" },
+    "wf": { "command": "sh", "args": ["wf.sh", "mcp"] }
+  }
+}
+"#;
+
+struct World {
+    dir: tempfile::TempDir,
+    repo: PathBuf,
+}
+
+impl World {
+    fn holding(files: &[(&str, &str)]) -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let world = World { dir, repo };
+        world.git(&["init", "-q", "-b", "main"]);
+        world.put(".gitignore", ".wf/\n");
+        for (file, text) in files {
+            world.put(file, text);
+        }
+        world.git(&["add", "."]);
+        world.git(&["commit", "-qm", "first"]);
+        world
+    }
+
+    fn ready() -> World {
+        World::holding(&[("wf.toml", FILE), (".mcp.json", STARTS_PLAIN_WF)])
+    }
+
+    fn put(&self, file: &str, text: &str) {
+        std::fs::write(self.repo.join(file), text).unwrap();
+    }
+
+    fn read(&self, file: &str) -> String {
+        std::fs::read_to_string(self.repo.join(file)).unwrap()
+    }
+
+    fn git(&self, args: &[&str]) {
+        let ran = Command::new("git")
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&self.repo)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "git {args:?}: {ran:?}");
+    }
+
+    fn command(&self, program: &str, args: &[&str]) -> Command {
+        let mut command = command_in_world(program, self.dir.path());
+        command.args(args).current_dir(&self.repo);
+        for name in [
+            "WF_STATE_DIR",
+            "WF_UNIT",
+            "WF_ATTEMPT",
+            "WF_EFFECT",
+            "T3CODE_THREAD_ID",
+            "CLAUDE_CODE_SESSION_ID",
+        ] {
+            command.env_remove(name);
+        }
+        command
+    }
+
+    fn run(&self, program: &str, args: &[&str]) -> Output {
+        let mut command = self.command(program, args);
+        command.stdin(Stdio::null()).output().unwrap()
+    }
+
+    fn json(&self, program: &str, args: &[&str]) -> Value {
+        let ran = self.run(program, &[&["--json"], args].concat());
+        assert!(ran.status.success(), "{args:?}: {}", said(&ran));
+        serde_json::from_slice(&ran.stdout).unwrap()
+    }
+
+    fn writes_the_crate(&self) -> Value {
+        self.json(PLAIN_WF, &["write-crate", "sample"])
+    }
+
+    fn refuses_and_writes_nothing(&self, name: &str) -> String {
+        let before = files_under(&self.repo);
+        let refused = self.run(PLAIN_WF, &["write-crate", name]);
+        assert!(!refused.status.success(), "{}", said(&refused));
+        assert_eq!(files_under(&self.repo), before);
+        said(&refused)
+    }
+
+    fn session(&self, command: Command) -> Mcp {
+        Mcp::started(command)
+    }
+
+    fn tools_of(&self, program: &str) -> Vec<Value> {
+        self.session(self.command(program, &["mcp"])).tools()
+    }
+}
+
+fn files_under(top: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut unread = vec![top.to_owned()];
+    while let Some(folder) = unread.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_symlink() || path.is_file() {
+                let held = std::fs::read(&path).unwrap_or_default();
+                files.insert(path, held);
+            } else if path.is_dir() && path.file_name().is_some_and(|name| name != ".git") {
+                files.insert(path.clone(), Vec::new());
+                unread.push(path);
+            }
+        }
+    }
+    files
+}
+
+fn said(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+struct Mcp {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Mcp {
+    fn started(mut command: Command) -> Mcp {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut mcp = Mcp {
+            stdin: child.stdin.take().unwrap(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            child,
+        };
+        mcp.request(
+            "initialize",
+            &json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+        );
+        mcp
+    }
+
+    fn request(&mut self, method: &str, params: &Value) -> Value {
+        let asked = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(self.stdin, "{asked}").unwrap();
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        let mut reply: Value =
+            serde_json::from_str(&line).unwrap_or_else(|_| panic!("{method}: {line:?}"));
+        reply["result"].take()
+    }
+
+    fn tools(&mut self) -> Vec<Value> {
+        let mut listed = self.request("tools/list", &json!({}));
+        serde_json::from_value(listed["tools"].take()).unwrap()
+    }
+
+    fn call(&mut self, tool: &str, arguments: &Value) -> String {
+        let result = self.request("tools/call", &json!({"name": tool, "arguments": arguments}));
+        assert_eq!(result["isError"], false, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn choices(tools: &[Value], tool: &str, argument: &str) -> Vec<String> {
+    let found = tools.iter().find(|offered| offered["name"] == tool);
+    let found = found.unwrap_or_else(|| panic!("no {tool} in {tools:?}"));
+    let choices = &found["inputSchema"]["properties"][argument]["enum"];
+    serde_json::from_value(choices.clone()).unwrap()
+}
+
+#[test]
+fn a_session_is_offered_the_same_before_and_after_and_a_check_added_to_the_file_later() {
+    let world = World::ready();
+    let ran = world.run(PLAIN_WF, &["run-check", "lint"]);
+    assert!(ran.status.success(), "{}", said(&ran));
+    let before = world.tools_of(PLAIN_WF);
+    assert!(choices(&before, "run_check", "check").contains(&String::from("lint")));
+    assert_eq!(choices(&before, "start_job", "name"), ["sweep"]);
+    let checked = world.json(PLAIN_WF, &["checks", "HEAD"]);
+    assert_eq!(checked["owner_checks"][0]["check"], "lint", "{checked}");
+    let state = files_under(&world.repo.join(".wf"));
+
+    world.writes_the_crate();
+    assert_eq!(files_under(&world.repo.join(".wf")), state);
+    assert_eq!(world.read("wf.toml"), FILE);
+    assert_eq!(world.tools_of(THE_CRATE), before);
+    assert_eq!(world.json(THE_CRATE, &["checks", "HEAD"]), checked);
+
+    world.put("wf.toml", &format!("{FILE}{ONE_MORE_CHECK}"));
+    let after_an_edit = world.tools_of(THE_CRATE);
+    let checks = choices(&after_an_edit, "run_check", "check");
+    assert!(checks.contains(&String::from("types")), "{checks:?}");
+    let ran = world.run(THE_CRATE, &["run-check", "types"]);
+    assert!(ran.status.success(), "{}", said(&ran));
+}
+
+#[test]
+fn the_crate_is_the_compiled_example_under_its_own_name_and_pins_the_commit_of_this_wf() {
+    let world = World::ready();
+    let told = world.writes_the_crate();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = std::fs::read_to_string(example.join("src/main.rs")).unwrap();
+    let expected = source
+        .replace("\"file-factory\"", "\"sample\"")
+        .replace("examples/file-factory/Cargo.toml", "harness/Cargo.toml");
+    assert_eq!(world.read("harness/src/main.rs"), expected);
+    let manifest: toml::Table = world.read("harness/Cargo.toml").parse().unwrap();
+    let its_example: toml::Table = std::fs::read_to_string(example.join("Cargo.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let names = |manifest: &toml::Table| -> Vec<String> {
+        let dependencies = manifest["dependencies"].as_table().unwrap();
+        dependencies.keys().cloned().collect()
+    };
+    assert_eq!(names(&manifest), names(&its_example));
+    let version = said(&world.run(PLAIN_WF, &["--version"]));
+    let pin = &manifest["dependencies"]["wf"];
+    let rev = pin["rev"].as_str().unwrap();
+    assert!(version.contains(rev), "{rev}: {version}");
+    assert_eq!(told["wf_revision"], rev);
+    assert_eq!(pin["git"].as_str(), Some(REPOSITORY));
+    assert!(manifest.contains_key("workspace"));
+    assert!(!world.repo.join(".wf").exists());
+}
+
+#[test]
+fn the_wf_server_of_mcp_json_starts_the_crate_and_the_other_servers_stay() {
+    for wf in [
+        json!({"command": "sh", "args": ["wf.sh", "mcp"]}),
+        json!({"command": "wf", "args": ["mcp"]}),
+        json!({"type": "stdio", "command": "/opt/bin/wf", "args": ["mcp"], "env": {}}),
+    ] {
+        let file = json!({"mcpServers": {"zed": {"command": "z"}, "wf": wf}}).to_string();
+        let world = World::holding(&[("wf.toml", FILE), (".mcp.json", &file)]);
+        world.writes_the_crate();
+        let after: Value = serde_json::from_str(&world.read(".mcp.json")).unwrap();
+        assert_eq!(after["mcpServers"]["zed"], json!({"command": "z"}));
+        let line = after["mcpServers"]["wf"]["args"][1].as_str().unwrap();
+        assert!(line.contains("exec sh \"$top/harness/mcp.sh\""), "{after}");
+        assert!(world.repo.join("harness/mcp.sh").is_file());
+    }
+    let without = World::holding(&[("wf.toml", FILE)]);
+    without.writes_the_crate();
+    assert!(without.read(".mcp.json").contains("harness/mcp.sh"));
+}
+
+#[test]
+fn a_harness_or_a_change_that_is_not_committed_is_left_and_nothing_is_written() {
+    let world = World::ready();
+    std::fs::create_dir(world.repo.join("harness")).unwrap();
+    let told = world.refuses_and_writes_nothing("sample");
+    assert!(told.contains("is already there"), "{told}");
+    std::fs::remove_dir(world.repo.join("harness")).unwrap();
+
+    world.put(".mcp.json", &format!("{STARTS_PLAIN_WF}\n"));
+    let told = world.refuses_and_writes_nothing("sample");
+    assert!(told.contains("changes that are not committed"), "{told}");
+    world.git(&["add", ".mcp.json"]);
+    let told = world.refuses_and_writes_nothing("sample");
+    assert!(told.contains("changes that are not committed"), "{told}");
+    world.git(&["commit", "-qm", "second"]);
+    world.writes_the_crate();
+
+    let never_committed = World::holding(&[("wf.toml", FILE)]);
+    never_committed.put(".mcp.json", STARTS_PLAIN_WF);
+    let told = never_committed.refuses_and_writes_nothing("sample");
+    assert!(told.contains("changes that are not committed"), "{told}");
+}
+
+#[test]
+fn a_linked_mcp_json_is_judged_by_the_file_it_leads_to() {
+    let world = World::holding(&[("wf.toml", FILE), ("shared.json", STARTS_PLAIN_WF)]);
+    let link = world.repo.join(".mcp.json");
+    std::os::unix::fs::symlink("shared.json", &link).unwrap();
+    world.git(&["add", "."]);
+    world.git(&["commit", "-qm", "linked"]);
+    world.put("shared.json", &format!("{STARTS_PLAIN_WF}\n"));
+    let told = world.refuses_and_writes_nothing("sample");
+    assert!(told.contains("changes that are not committed"), "{told}");
+
+    let outside = world.dir.path().join("outside.json");
+    std::fs::write(&outside, STARTS_PLAIN_WF).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let told = world.refuses_and_writes_nothing("sample");
+    assert!(told.contains("outside this checkout"), "{told}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), STARTS_PLAIN_WF);
+}
+
+#[test]
+fn what_would_not_become_a_working_crate_is_refused_and_nothing_is_written() {
+    let another_server = r#"{"mcpServers": {"wf": {"command": "workflows"}}}"#;
+    let with_a_variable =
+        r#"{"mcpServers": {"wf": {"command": "wf", "args": ["mcp"], "env": {"A": "b"}}}}"#;
+    for (files, name, why) in [
+        (&[("README", "")][..], "sample", "that file cannot be read"),
+        (
+            &[("wf.toml", "format = 1\n[check.lint]\ntime = \"1m\"\n")],
+            "sample",
+            "wf.toml:2: check.lint.command: ",
+        ),
+        (&[("wf.toml", FILE)], "wf", "another name"),
+        (&[("wf.toml", FILE)], "my/factory", "the factory's name"),
+        (
+            &[("wf.toml", FILE), (".mcp.json", another_server)],
+            "sample",
+            "then run `wf write-crate sample` again",
+        ),
+        (
+            &[("wf.toml", FILE), (".mcp.json", with_a_variable)],
+            "sample",
+            "then run `wf write-crate sample` again",
+        ),
+        (
+            &[("wf.toml", FILE), (".mcp.json", "{")],
+            "sample",
+            "is not JSON",
+        ),
+    ] {
+        let told = World::holding(files).refuses_and_writes_nothing(name);
+        assert!(told.contains(why), "{why}: {told}");
+    }
+    let world = World::ready();
+    let told = said(&world.run(THE_CRATE, &["write-crate", "sample"]));
+    assert!(told.contains("in a Rust crate already"), "{told}");
+    assert!(!world.repo.join("harness").exists());
+}
+
+#[test]
+#[ignore = "builds wf in release for a crate outside the workspace: run cargo test -p file-factory --test write_crate -- --ignored the_written_crate"]
+fn the_written_crate_builds_inside_a_rust_workspace_and_serves_a_session() {
+    let package =
+        "[package]\nname = \"project\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n";
+    let world = World::holding(&[
+        ("wf.toml", FILE),
+        (".mcp.json", STARTS_PLAIN_WF),
+        ("Cargo.toml", package),
+    ]);
+    std::fs::create_dir(world.repo.join("src")).unwrap();
+    world.put("src/lib.rs", "");
+    let before = world.tools_of(PLAIN_WF);
+    let told = world.writes_the_crate();
+    let home = world.dir.path().canonicalize().unwrap().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let real_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let tool_home = |variable: &str, default: &str| {
+        std::env::var_os(variable).map_or_else(|| real_home.join(default), PathBuf::from)
+    };
+    let this_checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(home.join(".local/bin"))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let as_a_person = |command: &str| {
+        let mut shell = world.command("sh", &["-c", command]);
+        shell
+            .env("CARGO_HOME", tool_home("CARGO_HOME", ".cargo"))
+            .env("RUSTUP_HOME", tool_home("RUSTUP_HOME", ".rustup"))
+            .env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.file://{}.insteadOf", this_checkout.display()),
+            )
+            .env("GIT_CONFIG_VALUE_0", REPOSITORY)
+            .env("HOME", &home)
+            .env("PATH", &path)
+            .env_remove("CARGO_TARGET_DIR");
+        shell
+    };
+    for command in told["run_next"].as_array().unwrap() {
+        let command = command.as_str().unwrap();
+        let ran = as_a_person(command).output().unwrap();
+        assert!(ran.status.success(), "{command}: {}", said(&ran));
+    }
+    let file: Value = serde_json::from_str(&world.read(".mcp.json")).unwrap();
+    let line = file["mcpServers"]["wf"]["args"][1].as_str().unwrap();
+    let mut session = world.session(as_a_person(line));
+    assert_eq!(session.tools(), before);
+    let passed = session.call("run_check", &json!({"check": "lint"}));
+    assert!(passed.contains("passed"), "{passed}");
+}

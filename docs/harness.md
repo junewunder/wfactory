@@ -119,6 +119,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    Leave exploration of the checkout to the agent.
    Start with what is missing from the checkout and with decisions that depend on other sessions.
    Create the crate with `cargo run -p starter --bin write-factory -- REPO NAME --git URL --rev REV` in a checkout of wfactory, run the `install` and `mcp --install` it prints, keep its everyday guards, and replace its other samples with the repo's own.
+   In a repository whose harness is a `wf.toml`, run `wf write-crate NAME` there instead: that crate keeps the file.
    [crates/wf/by-hand.txt](../crates/wf/by-hand.txt), which `<factory> unused --help` prints too, says for each kind of work sessions do by hand what to use instead.
    Then open a fresh session and try the jobs and tools.
 3. **Name the checks.**

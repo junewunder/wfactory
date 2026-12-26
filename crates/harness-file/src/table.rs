@@ -7,7 +7,7 @@ use crate::mistake::Found;
 pub(crate) struct Table<'t> {
     pub(crate) name: &'t str,
     path: String,
-    at: usize,
+    pub(crate) at: usize,
     entries: Vec<Entry<'t>>,
 }
 
