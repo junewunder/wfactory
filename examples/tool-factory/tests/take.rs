@@ -940,9 +940,13 @@ impl Factory {
     }
 
     fn told_with(&self, session: &str, source: &str, setting: (&str, &str)) -> String {
+        self.told_with_all(session, source, &[setting])
+    }
+
+    fn told_with_all(&self, session: &str, source: &str, settings: &[(&str, &str)]) -> String {
         let mut hook = self
             .command(&["hook", "claude-code"])
-            .env(setting.0, setting.1)
+            .envs(settings.iter().copied())
             .env("CLAUDE_CODE_SESSION_ID", session)
             .env("CLAUDE_PID", std::process::id().to_string())
             .stdin(Stdio::piped())
@@ -1317,8 +1321,34 @@ fn how_a_job_ended_is_not_told_again_to_a_codex_session_with_no_holder_that_wait
     assert_eq!(job_named_in(&told), unheard, "{told}");
 }
 
+fn transcript_with(factory: &Factory, calls: &[(&str, Value, &str)]) -> tempfile::TempDir {
+    let mut lines = vec![json!({"type": "user", "message": {"content": "Write the notes"}})];
+    for (nth, (tool, input, said)) in calls.iter().enumerate() {
+        lines.push(json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": nth.to_string(), "name": tool, "input": input},
+        ]}}));
+        lines.push(json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": nth.to_string(), "content": said},
+        ]}}));
+    }
+    let config = tempfile::tempdir().unwrap();
+    let project = config.path().join("projects/a-project");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut transcript = String::new();
+    for (mut line, second) in lines.into_iter().zip(10..) {
+        line["uuid"] = json!(second.to_string());
+        line["sessionId"] = json!(SESSION);
+        line["timestamp"] = json!(format!("2026-01-01T00:00:{second}Z"));
+        line["cwd"] = json!(factory.root);
+        transcript.push_str(&format!("{line}\n"));
+    }
+    std::fs::write(project.join(format!("{SESSION}.jsonl")), transcript).unwrap();
+    config
+}
+
 #[test]
-fn a_compacted_session_hears_of_its_unit_and_its_own_jobs_until_it_no_longer_has_them() {
+fn a_compacted_session_hears_of_its_unit_and_its_own_jobs_once_beside_its_facts_and_until_it_has_them_no_more()
+ {
     let (factory, unit) = Factory::with_notes_to_write();
     let mut other = mcp_in(&factory.root, Some("another-session"));
     let others = job_started(&other.answered("start_job", json!({"name": "count_slowly"})));
@@ -1327,8 +1357,10 @@ fn a_compacted_session_hears_of_its_unit_and_its_own_jobs_until_it_no_longer_has
 
     let asked = mcp.answered("take", json!({"unit": unit.to_string()}));
     let tree = work_tree_asked(&asked);
-    let slow = job_started(&mcp.answered("start_job", json!({"name": "count_slowly"})));
-    let counted = job_started(&mcp.answered("start_job", json!({"name": "count_note_lines"})));
+    let slow_began = mcp.answered("start_job", json!({"name": "count_slowly"}));
+    let slow = job_started(&slow_began);
+    let counted_began = mcp.answered("start_job", json!({"name": "count_note_lines"}));
+    let counted = job_started(&counted_began);
     factory.wait_for_job(counted);
     assert_ne!(slow, others);
 
@@ -1366,6 +1398,48 @@ fn a_compacted_session_hears_of_its_unit_and_its_own_jobs_until_it_no_longer_has
         [holds, runs],
         "how a job ended is told once"
     );
+
+    let how_it_ended = mcp.answered("job", json!({"id": counted, "wait_seconds": 0}));
+    let config = transcript_with(
+        &factory,
+        &[
+            (
+                "mcp__wf__start_job",
+                json!({"name": "count_slowly"}),
+                &slow_began,
+            ),
+            (
+                "mcp__wf__start_job",
+                json!({"name": "count_note_lines"}),
+                &counted_began,
+            ),
+            ("mcp__wf__job", json!({"id": counted}), &how_it_ended),
+            (
+                "Edit",
+                json!({"file_path": factory.root.join("notes.txt")}),
+                "edited",
+            ),
+        ],
+    );
+    let both = factory.told_with_all(
+        SESSION,
+        "compact",
+        &[
+            ("TOOL_FACTORY_TELLS_FACTS_TOO", "1"),
+            ("CLAUDE_CONFIG_DIR", config.path().to_str().unwrap()),
+        ],
+    );
+    for once in [
+        holds,
+        runs,
+        "count_slowly",
+        "count_note_lines",
+        "- job count_note_lines: passed",
+        "- notes.txt",
+        "Write the notes",
+    ] {
+        assert_eq!(both.matches(once).count(), 1, "{once:?} in: {both}");
+    }
 
     mcp.answered(
         "submit",
