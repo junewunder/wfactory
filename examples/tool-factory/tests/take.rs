@@ -456,6 +456,7 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
             "needed_checks",
             "failed_before",
             "verified",
+            "run_by_person",
             "github_read"
         ]
     );

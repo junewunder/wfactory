@@ -71,6 +71,7 @@ pub const HARNESS_TOOLS: &[HarnessTool] = &[
     crate::needed_checks::TOOL,
     crate::failed_before::TOOL,
     crate::verified::TOOL,
+    crate::person_command::TOOL,
     hand_over::TOOL,
     github_read::TOOL,
 ];

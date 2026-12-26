@@ -87,6 +87,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "owner_session.calls_not_copied",
     "owner_session.calls_not_understood",
     "owner_session.ended",
+    "person_command.asked",
     "recap.written",
     "reply.refused",
     "session.asked",

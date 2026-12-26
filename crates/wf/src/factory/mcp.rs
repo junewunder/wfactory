@@ -948,6 +948,7 @@ impl Factory {
             session_lock,
             opened,
             hands_over_to,
+            command,
         })
     }
 

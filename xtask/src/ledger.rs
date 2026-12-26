@@ -145,6 +145,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "Text on GitHub reaches a session only from the accounts `Gh::words_from` names",
     },
     Promise {
+        name: "a-command-for-a-person-runs-once-and-its-words-are-not-kept",
+        opening: "A command a session hands to a person runs at most once",
+    },
+    Promise {
         name: "every-change-is-logged",
         opening: "Every state change is logged by the one function that makes it",
     },

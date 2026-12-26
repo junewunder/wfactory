@@ -651,17 +651,19 @@ fn change_to_read(store: &Store, review: &AskedReview, copy: &FilesCopy) -> Resu
 }
 
 impl OwnerScope {
-    fn session_name(&self) -> &str {
+    pub(crate) fn session_name(&self) -> &str {
         self.holder.as_deref().unwrap_or(&self.server)
     }
 
-    fn latest_review(&self, store: &Store) -> Result<Option<AskedReview>, Error> {
-        let names: Vec<&str> = self
-            .took_over_from
+    pub(crate) fn session_names(&self) -> Vec<&str> {
+        self.took_over_from
             .iter()
             .map(String::as_str)
             .chain([self.session_name(), &self.server])
-            .collect();
+            .collect()
+    }
+
+    fn latest_review(&self, store: &Store) -> Result<Option<AskedReview>, Error> {
         store
             .sql()?
             .query_row(
@@ -669,7 +671,7 @@ impl OwnerScope {
                     "SELECT {COLUMNS} FROM asked_review
                      WHERE session IN (SELECT value FROM json_each(?1)) ORDER BY id DESC LIMIT 1"
                 ),
-                params![serde_json::to_string(&names)?],
+                params![serde_json::to_string(&self.session_names())?],
                 StoredReview::read,
             )
             .optional()?

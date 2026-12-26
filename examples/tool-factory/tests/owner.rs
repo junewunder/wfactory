@@ -441,6 +441,7 @@ fn an_owners_session_is_served_take_and_every_tool_and_those_on_a_unit_wait_for_
         "needed_checks",
         "failed_before",
         "verified",
+        "run_by_person",
         "github_read",
     ];
     assert_eq!(names(&mut mcp), offered);

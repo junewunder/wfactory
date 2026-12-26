@@ -124,6 +124,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
             session_lock: None,
             opened: None,
             hands_over_to: None,
+            command: String::from("f"),
         })),
         state_dir: dir.join("state"),
         store: crate::commands::open_store(&dir.join("state"), Timestamp::UNIX_EPOCH).unwrap(),

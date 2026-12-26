@@ -1930,6 +1930,45 @@ CREATE TABLE claim_confirmation (
 ",
         then: None,
     },
+    Migration {
+        name: "person_command",
+        sql: "
+CREATE TABLE person_command (
+  id INTEGER PRIMARY KEY,
+  session TEXT NOT NULL CHECK (length(session) > 0),
+  reason TEXT NOT NULL CHECK (length(reason) > 0),
+  command TEXT NOT NULL CHECK (length(command) > 0),
+  dir TEXT NOT NULL CHECK (length(dir) > 0),
+  state TEXT NOT NULL CHECK (state IN ('asked', 'running', 'ended', 'declined', 'withdrawn', 'expired')),
+  asked_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  pid INTEGER,
+  process_started INTEGER CHECK ((process_started IS NULL) = (pid IS NULL)),
+  began_at INTEGER CHECK ((began_at IS NOT NULL) = (state IN ('running', 'ended'))),
+  exit_code INTEGER,
+  why TEXT,
+  ended_at INTEGER CHECK ((ended_at IS NULL) = (state IN ('asked', 'running'))),
+  CHECK (pid IS NULL OR began_at IS NOT NULL),
+  CHECK ((state = 'ended') = ((exit_code IS NULL) <> (why IS NULL)))
+) STRICT;
+CREATE INDEX person_command_open ON person_command(session) WHERE ended_at IS NULL;
+CREATE TRIGGER person_command_keeps_what_was_asked BEFORE UPDATE OF id, session, reason, command, dir, asked_at, expires_at ON person_command
+BEGIN
+  SELECT RAISE(ABORT, 'a request keeps what the person is shown: asking for something else is a new row');
+END;
+CREATE TRIGGER person_command_runs_once BEFORE UPDATE OF state, began_at ON person_command
+WHEN OLD.began_at IS NOT NULL AND (NEW.began_at IS NOT OLD.began_at OR NEW.state <> 'ended')
+BEGIN
+  SELECT RAISE(ABORT, 'a request runs once: to run the command again is a new row');
+END;
+CREATE TRIGGER person_command_ends_once BEFORE UPDATE ON person_command
+WHEN OLD.ended_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a request ends once: how it ended is never rewritten');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -4614,5 +4653,47 @@ mod tests {
             refused(&conn, "UPDATE review_finding SET state = 'open'").contains("stays settled")
         );
         assert!(refused(&conn, "UPDATE asked_review SET branch = 'x'").contains("keeps the files"));
+    }
+
+    #[test]
+    fn a_command_for_a_person_keeps_what_was_asked_runs_once_and_ends_once() {
+        let (_dir, conn) = fresh();
+        let ask = "INSERT INTO person_command (session, reason, command, dir, state, asked_at, expires_at)
+             VALUES ('s1', 'to sign in', 'login', '/repo', 'asked', 1, 9)";
+        conn.execute(ask, []).unwrap();
+        for (update, why) in [
+            ("SET command = 'other'", "keeps what the person is shown"),
+            ("SET state = 'running'", "CHECK"),
+            ("SET state = 'declined'", "CHECK"),
+        ] {
+            let update = format!("UPDATE person_command {update}");
+            assert!(refused(&conn, &update).contains(why), "{update}");
+        }
+        conn.execute(
+            "UPDATE person_command SET state = 'running', began_at = 2, pid = 7, process_started = 1",
+            [],
+        )
+        .unwrap();
+        for (update, why) in [
+            (
+                "SET state = 'asked', began_at = NULL, pid = NULL, process_started = NULL",
+                "runs once",
+            ),
+            ("SET began_at = 3", "runs once"),
+            ("SET state = 'ended', ended_at = 3", "CHECK"),
+            (
+                "SET state = 'ended', ended_at = 3, exit_code = 0, why = 'x'",
+                "CHECK",
+            ),
+        ] {
+            let update = format!("UPDATE person_command {update}");
+            assert!(refused(&conn, &update).contains(why), "{update}");
+        }
+        conn.execute(
+            "UPDATE person_command SET state = 'ended', ended_at = 3, exit_code = 3",
+            [],
+        )
+        .unwrap();
+        assert!(refused(&conn, "UPDATE person_command SET exit_code = 0").contains("ends once"));
     }
 }

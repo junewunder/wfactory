@@ -109,6 +109,7 @@ mod overload_watch;
 mod owner;
 mod owner_calls;
 mod owner_check;
+mod person_command;
 mod picture_links;
 mod pictures;
 mod places;
@@ -376,6 +377,11 @@ pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
     ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, NeededWait, OwnerCheckRun,
     OwnerChecks, RunNotCounted, RunToHear,
+};
+pub use crate::person_command::{
+    A_PERSON_ANSWERS_WITHIN, PersonCommand, PersonCommandEnd, PersonCommandStands,
+    RUN_BY_PERSON_COMMAND, RUN_BY_PERSON_TOOL, person_command, person_command_ended,
+    person_said_no, person_said_yes,
 };
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,

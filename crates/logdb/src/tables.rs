@@ -389,6 +389,11 @@ const STATE: &[Line] = &[
         columns: "job session check_name command time_limit_ms memory_max started_on verdict ended_on",
     },
     Line {
+        name: "person_command",
+        row: "one command a session asked a person to run in their own terminal, and how that ended, with nothing it read or printed",
+        columns: "id session reason command dir state asked_at:ms expires_at:ms pid process_started began_at:ms exit_code why ended_at:ms",
+    },
+    Line {
         name: "probe",
         row: "one outside condition that units wait for, with its last answer",
         columns: "id name arg checked_at:ms error met_at:ms detail why goes_on needs_a_person",

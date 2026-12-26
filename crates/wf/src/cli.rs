@@ -432,6 +432,18 @@ pub enum FactoryCommand {
     )]
     SettleFinding(crate::review_findings::SettleFindingArgs),
     #[command(
+        name = lane::RUN_BY_PERSON_COMMAND,
+        about = "Run a command that a session asked a person to run, in this terminal, after showing it and asking for a yes",
+        after_help = "A session with no unit asks with its tool run_by_person, for a command that needs a password, a code or a sign-in, and shows you this command with the request's number.\n\nIt prints why the command is wanted, the folder it runs in and the whole command, and asks for a yes. After a yes it runs the command in that folder with sh and this terminal as its own. After a no it runs nothing. Either answer reaches the session, and with a yes the exit code and how long it took. What the command reads or prints is kept nowhere.\n\nA request runs once and waits a day for an answer. Ctrl-D or Ctrl-C at the question leaves it waiting. If this terminal closes while the command runs, or a signal ends the command, the session hears that it ended without a result.\n\nIt exits with the command's own code, 0 after a no, and 1 when nothing ran or the command ended without a code.\n\nIt is for a person in a terminal. Where a variable is set that an agent app sets for what it starts, such as CLAUDECODE or CODEX_THREAD_ID, it runs nothing, names the variable and exits 1. That stops a session that follows its instructions, not one that clears its environment."
+    )]
+    RunByPerson {
+        #[arg(
+            value_name = "REQUEST",
+            help = "The request's number, as the session shows it"
+        )]
+        request: i64,
+    },
+    #[command(
         about = "Attach a picture or short recording to a check only a person can do, with a line on what it shows, for the person to judge",
         after_help = "The checks are those the factory declares with Factory::check_by_eye. A session that has a picture of how it looked before the change, or of how it looks now, attaches it here, so the person need not build and start anything to see it. It settles nothing: the check waits until a person answers it with saw.\n\nRun it in the checkout or work tree that holds the change. The file is copied under the state directory, named by its content, with the git tree of the files as they stand. Attach a picture right after you take it: one from after the change is marked as older than the files once a file under the check's paths differs from what it was then. The times of files do not count. Attached again, the same picture counts for the files as they stand now.\n\nA picture belongs to the branch it was attached on. One attached on the default branch, or on none, belongs to the change that starts from the same commit in the same checkout, also once that has a branch. One from before can be attached before anything changed. Pictures are kept 30 days.\n\nWhat a file is told by is its first bytes, whatever its name.\n\nneeded-checks names the pictures, and needed-checks --page FILE writes one page that shows them.\n\nWith --json it prints one object: check, taken, shows, file (the copy), tree, attached_at and older_than_the_files."
     )]
