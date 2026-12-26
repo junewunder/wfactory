@@ -10,8 +10,9 @@ use crate::brought_in::{BaseTold, undone_in_words};
 use crate::rules::asks_for_rebased_branches;
 use crate::text::one_line;
 use crate::verb::{Chosen, Said, Verb};
+use crate::verbs::branch_property;
 
-const BRANCH: &str = "The remote's branch to merge in. Without it, the one the open pull request of this branch merges into, else the one this factory lands on";
+pub const BRANCH: &str = "The remote's branch to merge in. Without it, the one the open pull request of this branch merges into, else the one this factory lands on";
 const UNDO: &str = "Undo the merge, finished or not, with every edit made since it began, and leave the branch at its old commit";
 
 #[derive(Debug, Args, Deserialize)]
@@ -31,7 +32,7 @@ impl Verb for Base {
 
     fn properties() -> Value {
         json!({
-            "branch": {"type": "string", "minLength": 1, "description": BRANCH},
+            "branch": branch_property(),
             "undo": {"type": "boolean", "description": UNDO},
         })
     }

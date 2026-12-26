@@ -46,6 +46,7 @@ mod dev_server;
 mod divergence;
 mod draft_close;
 mod each_package;
+mod earlier_branch;
 mod early_failure;
 mod ending;
 mod entries;
@@ -320,6 +321,10 @@ pub use crate::dev_server::{
     dev_server_of_tag,
 };
 pub use crate::each_package::{DIRECTORY_PLACE, EachPackage, PACKAGE_PLACE, PackagesUnread};
+pub use crate::earlier_branch::{
+    BranchStands, CommitSeen, EarlierBranch, ForcedPush, LocalBranch, NotPickedUp, PickedUp,
+    UnitOfBranch, WhoseCommits,
+};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
     FILES_DIR, KeptFile, LOCKS_DIR, MANIFEST, Manifest, Pruned, SCRATCH_DIR, Taken, take_entry,

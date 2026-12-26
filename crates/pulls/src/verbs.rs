@@ -7,6 +7,7 @@ pub mod issue;
 pub mod merge;
 pub mod open;
 pub mod remarks;
+pub mod resume;
 pub mod rules;
 pub mod show;
 pub mod start;
@@ -22,6 +23,7 @@ pub const VERBS: &[Entry] = &[
     Entry::of::<rules::OfRepository>(),
     Entry::of::<issue::BehindIssue>(),
     Entry::of::<start::Start>(),
+    Entry::of::<resume::Resume>(),
     Entry::of::<change::OfBranch>(),
     Entry::of::<behind::BehindBase>(),
     Entry::of::<open::Open>(),
@@ -53,5 +55,13 @@ pub fn title_property() -> Value {
         "type": "string",
         "minLength": 1,
         "description": format!("{}. For start: {}", open::TITLE, start::TITLE),
+    })
+}
+
+pub fn branch_property() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "description": format!("For base: {}. For resume: {}", base::BRANCH, resume::BRANCH),
     })
 }

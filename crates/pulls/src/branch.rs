@@ -139,7 +139,7 @@ pub fn a_push_from_here_replaced(
     Ok(just_now && pushed != head && moves.any(|earlier| earlier.starts_with(head)))
 }
 
-fn as_written(root: &Path, remote: &str) -> anyhow::Result<Option<String>> {
+pub fn as_written(root: &Path, remote: &str) -> anyhow::Result<Option<String>> {
     for key in ["pushurl", "url"] {
         let written = git(
             root,
@@ -264,22 +264,34 @@ pub fn branch_here(root: &Path) -> anyhow::Result<Option<String>> {
 }
 
 pub fn pull_request_meant(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<u64> {
-    number.map_or_else(|| pull_request_of_the_branch(checkout, Which::Open), Ok)
+    match number {
+        Some(number) => Ok(number),
+        None => pull_request_of(checkout, &branch_checked_out(checkout.root)?),
+    }
 }
 
 pub fn merged_one_meant(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<u64> {
-    number.map_or_else(|| pull_request_of_the_branch(checkout, Which::Merged), Ok)
+    match number {
+        Some(number) => Ok(number),
+        None => the_one_from(checkout, Which::Merged, &branch_checked_out(checkout.root)?),
+    }
 }
 
-fn pull_request_of_the_branch(checkout: &Checkout<'_>, which: Which) -> anyhow::Result<u64> {
+pub fn branch_checked_out(root: &Path) -> anyhow::Result<String> {
+    branch_here(root)?.context("HEAD is on no branch here, so give the pull request's number")
+}
+
+pub fn pull_request_of(checkout: &Checkout<'_>, branch: &str) -> anyhow::Result<u64> {
+    the_one_from(checkout, Which::Open, branch)
+}
+
+fn the_one_from(checkout: &Checkout<'_>, which: Which, branch: &str) -> anyhow::Result<u64> {
     let root = checkout.root;
-    let branch = branch_here(root)?
-        .context("HEAD is on no branch here, so give the pull request's number")?;
-    if let Some(number) = checked_out_by_number(root, &branch)? {
+    if let Some(number) = checked_out_by_number(root, branch)? {
         return Ok(number);
     }
     let ComingFrom { found, of, cut } =
-        ones_from(checkout, which, &branch).context("give the pull request's number")?;
+        ones_from(checkout, which, branch).context("give the pull request's number")?;
     let word = which.word();
     let or_else = match which {
         Which::Open => "open one, or ",

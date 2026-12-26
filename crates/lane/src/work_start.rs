@@ -549,12 +549,7 @@ impl Start<'_> {
     }
 
     fn checked_out_in(&self) -> Result<Option<PathBuf>, StartRefused> {
-        let listed = GIT.run(self.root(), &["worktree", "list", "--porcelain"])?;
-        let trees = holders(&listed, &self.local());
-        Ok(trees
-            .into_iter()
-            .map(PathBuf::from)
-            .find(|tree| tree.exists()))
+        Ok(checked_out_in(self.root(), &self.local())?)
     }
 
     fn can_be_placed(&self) -> Result<Option<String>, StartRefused> {
@@ -579,33 +574,12 @@ impl Start<'_> {
 
     fn has_a_place(&self) -> Result<(), StartRefused> {
         if !self.asked.in_a_new_tree {
-            return self.is_clean();
+            return can_leave_its_commit(self.root());
         }
         let main = main_work_tree(self.root())?;
         let tree = self.trees(&main).place_of(&self.subject.branch)?;
         if tree.symlink_metadata().is_ok() {
             return Err(TreeRefused::FolderTaken(tree).into());
-        }
-        Ok(())
-    }
-
-    fn is_clean(&self) -> Result<(), StartRefused> {
-        let root = self.root();
-        let not_clean = |why| {
-            Err(StartRefused::NotClean {
-                root: root.to_path_buf(),
-                why,
-            })
-        };
-        if !GIT.is_clean(root)? {
-            return not_clean("has uncommitted changes");
-        }
-        if GIT.rebasing(root)? || merging(&GIT, root)? {
-            return not_clean("is in the middle of a rebase or a merge");
-        }
-        let on_no_ref = ["HEAD", "--not", "--branches", "--remotes", "--tags"];
-        if holds_what_no_other_has(root, &on_no_ref)? {
-            return not_clean("is at a commit that no branch holds");
         }
         Ok(())
     }
@@ -826,7 +800,36 @@ fn remembered(claim: &str) -> String {
     format!("{STARTED_REFS}{claim}")
 }
 
-fn commit_of(dir: &Path, rev: &str) -> Result<Option<String>, ToolError> {
+pub(crate) fn checked_out_in(dir: &Path, local: &str) -> Result<Option<PathBuf>, ToolError> {
+    let listed = GIT.run(dir, &["worktree", "list", "--porcelain"])?;
+    let trees = holders(&listed, local);
+    Ok(trees
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|tree| tree.exists()))
+}
+
+pub(crate) fn can_leave_its_commit(root: &Path) -> Result<(), StartRefused> {
+    let not_clean = |why| {
+        Err(StartRefused::NotClean {
+            root: root.to_path_buf(),
+            why,
+        })
+    };
+    if !GIT.is_clean(root)? {
+        return not_clean("has uncommitted changes");
+    }
+    if GIT.rebasing(root)? || merging(&GIT, root)? {
+        return not_clean("is in the middle of a rebase or a merge");
+    }
+    let on_no_ref = ["HEAD", "--not", "--branches", "--remotes", "--tags"];
+    if holds_what_no_other_has(root, &on_no_ref)? {
+        return not_clean("is at a commit that no branch holds");
+    }
+    Ok(())
+}
+
+pub(crate) fn commit_of(dir: &Path, rev: &str) -> Result<Option<String>, ToolError> {
     let commit = format!("{rev}^{{commit}}");
     let ran = GIT.ran(dir, &["rev-parse", "--verify", "--quiet", &commit])?;
     Ok((ran.code == Some(0)).then(|| ran.stdout.trim_end().to_owned()))
@@ -845,7 +848,7 @@ fn head_of(dir: &Path) -> Result<HeadWas, ToolError> {
     })
 }
 
-fn main_work_tree(dir: &Path) -> Result<PathBuf, ToolError> {
+pub(crate) fn main_work_tree(dir: &Path) -> Result<PathBuf, ToolError> {
     let listed = GIT.run(dir, &["worktree", "list", "--porcelain"])?;
     let first = listed
         .lines()
@@ -858,10 +861,10 @@ fn resolved(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn is_same(one: &Path, other: &Path) -> bool {
+pub(crate) fn is_same(one: &Path, other: &Path) -> bool {
     resolved(one) == resolved(other)
 }
 
-fn is_within(path: &Path, folder: &Path) -> bool {
+pub(crate) fn is_within(path: &Path, folder: &Path) -> bool {
     resolved(path).starts_with(resolved(folder))
 }
