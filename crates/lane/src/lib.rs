@@ -445,9 +445,9 @@ pub use crate::own_jobs::{
 pub use crate::owner::{OwnerJobTag, OwnerScope, StoppedOrLeft};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
-    ALL_NEEDED, AllNeededAsk, AllNeededRun, Became, ChangedFiles, CheckTarget, EarlierRun, HoldsBy,
-    NeededWait, OwnerCheckAnswer, OwnerCheckRun, OwnerChecks, RunNotCounted, RunOnEarlierFiles,
-    RunToHear,
+    ALL_NEEDED, AllNeededAsk, AllNeededRun, Became, BeganHere, ChangedFiles, CheckTarget,
+    EarlierRun, HoldsBy, NeededWait, OwnerCheckAnswer, OwnerCheckRun, OwnerChecks, RunNotCounted,
+    RunOnEarlierFiles, RunToHear, RunsHere,
 };
 pub use crate::person_command::{
     A_PERSON_ANSWERS_WITHIN, PersonCommand, PersonCommandEnd, PersonCommandStands,

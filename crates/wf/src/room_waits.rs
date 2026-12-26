@@ -157,6 +157,7 @@ impl ToStart {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct RunnerParts {
     pub state_dir: PathBuf,
     pub passed_env: BTreeMap<String, String>,
@@ -167,6 +168,31 @@ pub struct RunnerParts {
     pub room_poll: SignedDuration,
     pub prepare: Option<lane::Prepare>,
     pub max_attempts: u32,
+}
+
+impl RunnerParts {
+    pub fn runner<'a>(
+        &'a self,
+        store: &'a mut Store,
+        os: &'a dyn os::Os,
+        clock: &'a dyn lane::Clock,
+    ) -> CheckRunner<'a> {
+        CheckRunner {
+            store,
+            inside_hold: None,
+            os,
+            clock,
+            state_dir: &self.state_dir,
+            passed_env: &self.passed_env,
+            memory_reserve: self.memory_reserve,
+            machine_file: self.machine_file.as_deref(),
+            stop_timeout: self.stop_timeout,
+            poll: self.poll,
+            room_poll: self.room_poll,
+            prepare: self.prepare,
+            max_attempts: self.max_attempts,
+        }
+    }
 }
 
 impl RoomWaits {
@@ -397,19 +423,9 @@ impl RoomWaits {
             inside,
         };
         let mut runner = CheckRunner {
-            store,
             inside_hold: inside,
-            os: &**os,
-            clock: &clock,
-            state_dir: &parts.state_dir,
-            passed_env: &parts.passed_env,
-            memory_reserve: parts.memory_reserve,
-            machine_file: parts.machine_file.as_deref(),
-            stop_timeout: parts.stop_timeout,
-            poll: parts.poll,
             room_poll: parts.room_poll.min(FIRST_IN_LINE_POLL),
-            prepare: parts.prepare,
-            max_attempts: parts.max_attempts,
+            ..parts.runner(store, &**os, &clock)
         };
         let later = StartsLater {
             asked_at: asks.since,

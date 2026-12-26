@@ -11,6 +11,7 @@ use wf::Checkout;
 
 use crate::branch::{NUMBER, pull_request_meant};
 use crate::discussion::{Discussion, How, Mark, Talk, Who};
+use crate::host::host_of;
 use crate::reading::changed;
 use crate::verb::{Chosen, Said, Verb};
 use crate::verbs::number_property;
@@ -75,12 +76,7 @@ impl Verb for Settle {
     }
 
     fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
-        let answered = settled(checkout, self)?;
-        Ok(Said {
-            answer: answered.human().into(),
-            json: serde_json::to_value(&answered)?,
-            exit: 0,
-        })
+        host_of(checkout)?.settles(self)
     }
 }
 

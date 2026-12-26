@@ -151,6 +151,7 @@ impl World {
             starts: Default::default(),
             default_branch: DefaultBranch::default(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            runs_checks_with: None,
             offers: ToolsOffered {
                 to_owners_sessions: vec![JOB_TOOL],
                 ..ToolsOffered::default()

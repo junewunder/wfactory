@@ -297,6 +297,7 @@ impl World {
             starts: Default::default(),
             default_branch: self.factory.default_branch(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            runs_checks_with: None,
             offers: crate::mcp::ToolsOffered::default(),
             answer_by: None,
             guards: Vec::new(),

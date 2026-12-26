@@ -4,6 +4,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use wf::Checkout;
 
+use crate::host::host_of;
 use crate::issue::link::Asked;
 use crate::verb::{Chosen, Said, Verb};
 use crate::verbs::{issue_property, title_property};
@@ -56,24 +57,22 @@ impl Verb for Start {
             (None, Some(title)) => StartOn::Title(title.clone()),
             _ => anyhow::bail!("give either the issue's number or a title (--title by hand)"),
         };
-        let started = WorkStart {
-            starting: checkout.starting,
-            root: checkout.root,
-            state_dir: checkout.state_dir,
-            gh: checkout.gh,
-            on,
-            in_a_new_tree: self.tree,
-        }
-        .begin()?;
-        Ok(Said {
-            answer: told(&started).into(),
-            json: serde_json::to_value(&started)?,
-            exit: 0,
-        })
+        host_of(checkout)?.starts(on, self.tree)
     }
 }
 
-fn told(started: &WorkStarted) -> String {
+pub fn work_start<'a>(checkout: &Checkout<'a>, on: StartOn, in_a_new_tree: bool) -> WorkStart<'a> {
+    WorkStart {
+        starting: checkout.starting,
+        root: checkout.root,
+        state_dir: checkout.state_dir,
+        gh: checkout.gh,
+        on,
+        in_a_new_tree,
+    }
+}
+
+pub fn told(started: &WorkStarted) -> String {
     let WorkStarted {
         key,
         branch,
@@ -94,8 +93,14 @@ fn told(started: &WorkStarted) -> String {
         if *started_before {
             format!("You started {work} before: go on with the branch {branch}.")
         } else {
+            let has_it = match held_by {
+                HeldBy::BranchOfThisClone => "",
+                HeldBy::Draft { .. } | HeldBy::BranchAlone | HeldBy::Nothing => {
+                    " as the remote has it now"
+                }
+            };
             format!(
-                "Started {work} on the new branch {branch}, from {base} as the remote has it now. It begins at {at}."
+                "Started {work} on the new branch {branch}, from {base}{has_it}. It begins at {at}."
             )
         },
         format!("Work in {}.", work_in.display()),
@@ -105,6 +110,9 @@ fn told(started: &WorkStarted) -> String {
             ),
             HeldBy::BranchAlone => String::from(
                 "This factory opens no draft for it, so the pushed branch alone shows that it is taken. Deleting the branch on the remote lets the work go.",
+            ),
+            HeldBy::BranchOfThisClone => String::from(
+                "This repository has no remote, so the branch is only in this clone, and it alone shows that the work is begun.",
             ),
             HeldBy::Nothing => String::from(
                 "The account gh is signed in as may not push here, so the branch is only in this clone. It holds nothing: anyone else can start the same work.",
@@ -122,7 +130,7 @@ fn told(started: &WorkStarted) -> String {
                 format!("close the draft with gh pr close {number} --delete-branch, then ")
             }
             HeldBy::BranchAlone => String::from("delete the branch on the remote, then "),
-            HeldBy::Nothing => String::new(),
+            HeldBy::BranchOfThisClone | HeldBy::Nothing => String::new(),
         };
         lines.push(format!(
             "Better: this factory has a program for this issue ({kind}), which also checks and lands the work. To use it, {first}take {key}."

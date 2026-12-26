@@ -394,7 +394,7 @@ impl OwnerScope {
             .collect()
     }
 
-    fn check_run_as(&self, job: &Job) -> Option<RunCheck> {
+    pub(super) fn check_run_as(&self, job: &Job) -> Option<RunCheck> {
         let tag = job.tag.as_deref().and_then(crate::OwnerJobTag::parse)?;
         self.is_of_this_tree(&tag, job).then_some(())?;
         let (offered, _) = self.offer_of(&tag, job)?;
@@ -469,7 +469,11 @@ impl OwnerScope {
     }
 }
 
-fn has_stopped(runner: &mut CheckRunner<'_>, job: JobId, budget: Budget) -> Result<bool, Error> {
+pub(super) fn has_stopped(
+    runner: &mut CheckRunner<'_>,
+    job: JobId,
+    budget: Budget,
+) -> Result<bool, Error> {
     loop {
         let now = runner.clock.now();
         let seen = runner.jobs().observe(job, now)?;

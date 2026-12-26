@@ -79,6 +79,7 @@ impl World {
         gh.backoff.file = Some(dir.path().join("github.json"));
         let world = World { dir, gh };
         world.git(&["init", "-q", "-b", "fix-lamp"]);
+        world.git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
         world.stands(json!({}));
         world.allows(&["MERGE", "SQUASH", "REBASE"]);
         world.answers(REQUIRED, &answer_with(open_pull_request(json!({}))));

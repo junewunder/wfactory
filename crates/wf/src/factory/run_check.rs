@@ -13,11 +13,13 @@ use lane::{
 use serde::Serialize;
 
 use super::{Factory, SystemClock};
+use crate::checked_tree::{TreeChecked, TreeToCheck, TreeVerdict, run_the_checks};
 use crate::cli::RunCheckArgs;
 use crate::commands::open_store;
 use crate::job::{ended_by_signal, ending_signals};
 use crate::job_run::PATIENCE;
 use crate::output::{Output, Render};
+use crate::room_waits::RunnerParts;
 
 const FAILED_EXIT: u8 = 1;
 pub const NO_VERDICT_EXIT: u8 = 2;
@@ -77,23 +79,8 @@ impl Factory {
         };
         let mut store = open_store(state_dir, clock.now())?;
         let os = jobs::job_runner()?;
-        let settings = self.settings("run-check", Vec::new());
-        let passed_env = self.passed_env();
-        let mut runner = CheckRunner {
-            inside_hold: None,
-            store: &mut store,
-            os: &*os,
-            clock: &clock,
-            state_dir,
-            passed_env: &passed_env,
-            memory_reserve: settings.memory_reserve,
-            machine_file: settings.machine_file.as_deref(),
-            stop_timeout: settings.stop_timeout,
-            poll: settings.poll,
-            room_poll: settings.room_poll,
-            prepare: self.prepare,
-            max_attempts: settings.max_attempts,
-        };
+        let parts = self.runner_parts(state_dir);
+        let mut runner = parts.runner(&mut store, &*os, &clock);
         let scope = OwnerScope::new(checkout.clone(), self.owner_jobs.clone(), None)
             .where_no_job_is_started()
             .with_checks(self.owner_checks.clone());
@@ -126,6 +113,21 @@ impl Factory {
         Ok(ExitCode::from(answered.exit_code))
     }
 
+    pub(crate) fn runner_parts(&self, state_dir: &Path) -> RunnerParts {
+        let settings = self.settings("run-check", Vec::new());
+        RunnerParts {
+            state_dir: state_dir.to_path_buf(),
+            passed_env: self.passed_env(),
+            memory_reserve: settings.memory_reserve,
+            machine_file: settings.machine_file,
+            stop_timeout: settings.stop_timeout,
+            poll: settings.poll,
+            room_poll: settings.room_poll,
+            prepare: self.prepare,
+            max_attempts: settings.max_attempts,
+        }
+    }
+
     fn refuse_an_unknown_check(&self, name: &str) -> anyhow::Result<()> {
         let names: Vec<String> = self
             .owner_checks
@@ -144,6 +146,33 @@ impl Factory {
             names.join(", ")
         );
         Ok(())
+    }
+}
+
+pub(crate) fn checked_to_the_end(
+    asked: &TreeToCheck<'_>,
+    scope: &OwnerScope,
+    store: &mut store::Store,
+    parts: &RunnerParts,
+    repo: &lane::Repo,
+) -> anyhow::Result<TreeChecked> {
+    let clock = UntilASignal {
+        signals: ending_signals()?,
+        heard: Cell::new(None),
+    };
+    let os = jobs::job_runner()?;
+    let mut runner = parts.runner(store, &*os, &clock);
+    let (mut checks, mut unanswered) = (OwnerChecks::new(), Unanswered::new());
+    loop {
+        let heard = (&mut checks, &mut unanswered);
+        let checked = run_the_checks(asked, scope, &mut runner, repo, PATIENCE, heard)?;
+        if let Some(signal) = clock.heard() {
+            scope.stop_or_leave_started(&mut runner)?;
+            anyhow::bail!("signal {signal} ended the wait for the checks");
+        }
+        if !matches!(checked.verdict, TreeVerdict::StillRunning { .. }) {
+            return Ok(checked);
+        }
     }
 }
 

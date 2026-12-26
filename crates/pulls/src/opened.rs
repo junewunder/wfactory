@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::{Context, bail};
@@ -24,6 +25,8 @@ use crate::text::one_line;
 const PLAIN_SECTIONS: [&str; 3] = ["What changed", "Why", "How to try it"];
 const CHECKED_HEADING: &str = "## What was checked";
 const FILES_NAMED: usize = 5;
+pub const ONLY_CHECKS_RENEWED: &str =
+    "Only that part was renewed, and the rest of the description and the title are as they were.";
 const TO_TICK: &str = "- [ ]";
 
 static CLOSES: LazyLock<Option<Regex>> = LazyLock::new(|| {
@@ -85,9 +88,7 @@ impl Opened {
             format!("wf's part of the description says: {}", self.verified),
         ];
         if self.only_checks_renewed {
-            said.push(String::from(
-                "Only that part was renewed, and the rest of the description and the title are as they were.",
-            ));
+            said.push(String::from(ONLY_CHECKS_RENEWED));
         }
         if !self.closes.is_empty() {
             said.push(format!("Its text closes {}.", self.closes.join(", ")));
@@ -102,14 +103,47 @@ impl Opened {
     }
 }
 
-struct Form {
+pub struct BaseTip<'a> {
+    pub root: &'a Path,
+    pub branch: &'a str,
+    pub commit: &'a str,
+}
+
+pub struct Form {
     opening: String,
     parts: Vec<Part>,
     source: String,
-    notes: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 impl Form {
+    pub fn described(
+        &mut self,
+        existing: &str,
+        verified: &VerifiedHere,
+        here: &CommitHere,
+        base: &BaseTip<'_>,
+    ) -> anyhow::Result<Merged> {
+        let starts_from = match existing.trim() {
+            "" => self.opens_a_new_description(),
+            _ => existing.to_owned(),
+        };
+        let notes = &mut self.notes;
+        let written_now = || {
+            written_for(base.root, base.commit, &here.commit)
+                .map_err(|error| {
+                    notes.push(format!(
+                        "show will not tell when the change moves on from this description, since where the branch left {} could not be told ({})",
+                        base.branch,
+                        one_line(&format!("{error:#}"))
+                    ));
+                })
+                .ok()
+        };
+        let block = checked_block(verified, &here.commit);
+        merged(&starts_from, &self.parts, &block, written_now)
+    }
+
     fn opens_a_new_description(&mut self) -> String {
         if self.opening.is_empty() {
             return String::new();
@@ -203,8 +237,12 @@ fn chosen<'t>(
     }
 }
 
-fn form(checkout: &Checkout<'_>, rules: &Rules, draft: &Draft) -> anyhow::Result<Form> {
-    let templates = match &rules.templates {
+pub fn form(
+    templates: &Known<Vec<Template>>,
+    text_of: impl FnOnce(&Template) -> anyhow::Result<String>,
+    draft: &Draft,
+) -> anyhow::Result<Form> {
+    let templates = match templates {
         Known::Read(templates) => templates,
         Known::NotRead(why) => {
             bail!(
@@ -215,7 +253,7 @@ fn form(checkout: &Checkout<'_>, rules: &Rules, draft: &Draft) -> anyhow::Result
     let Some(template) = chosen(templates, draft.template.as_deref())? else {
         return filled(plain_form(), draft, &[], "");
     };
-    let text = text_of(checkout.gh, checkout.root, template, &rules.repository)?;
+    let text = text_of(template)?;
     let text = text.replace("\r\n", "\n");
     let path = one_line(&template.path);
     let wanted = wanted_by(&text);
@@ -311,7 +349,7 @@ fn refuse_what_wf_alone_may_write(place: &str, text: &str) -> anyhow::Result<()>
     Ok(())
 }
 
-fn refuse_what_may_not_be_sent(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<()> {
+pub fn refuse_what_may_not_be_sent(checkout: &Checkout<'_>, draft: &Draft) -> anyhow::Result<()> {
     if draft.has_no_texts() {
         anyhow::ensure!(
             draft.template.is_none() && draft.closes.is_none(),
@@ -346,7 +384,7 @@ fn refuse_what_may_not_be_sent(checkout: &Checkout<'_>, draft: &Draft) -> anyhow
     Ok(())
 }
 
-fn verified_on(checkout: &Checkout<'_>, here: &CommitHere) -> anyhow::Result<VerifiedHere> {
+pub fn verified_on(checkout: &Checkout<'_>, here: &CommitHere) -> anyhow::Result<VerifiedHere> {
     let verified = checkout.record.verified().map_err(anyhow::Error::msg)?;
     if verified.tree == here.tree {
         return Ok(verified);
@@ -408,31 +446,18 @@ fn with_new_texts(
     rules: &Rules,
     existing: &str,
 ) -> anyhow::Result<ToWrite> {
-    let mut form = form(checkout, rules, draft)?;
+    let text_of =
+        |template: &Template| text_of(checkout.gh, checkout.root, template, &rules.repository);
+    let mut form = form(&rules.templates, text_of, draft)?;
     let here = commit_here(checkout.root)?;
     let verified = verified_on(checkout, &here)?;
-    let starts_from = match existing.trim() {
-        "" => form.opens_a_new_description(),
-        _ => existing.to_owned(),
+    let base = BaseTip {
+        root: checkout.root,
+        branch: &rules.base,
+        commit: &rules.commit,
     };
+    let mut merged = form.described(existing, &verified, &here, &base)?;
     let mut notes = form.notes;
-    let written_now = || {
-        written_for(checkout.root, &rules.commit, &here.commit)
-            .map_err(|error| {
-                notes.push(format!(
-                    "show will not tell when the change moves on from this description, since where the branch left {} could not be told ({})",
-                    rules.base,
-                    one_line(&format!("{error:#}"))
-                ));
-            })
-            .ok()
-    };
-    let mut merged = merged(
-        &starts_from,
-        &form.parts,
-        &checked_block(&verified, &here.commit),
-        written_now,
-    )?;
     if let Some(issue) = draft.closes {
         let named = format!("#{issue}");
         merged.close_with(&format!("Closes {named}"), |body| {
@@ -445,22 +470,36 @@ fn with_new_texts(
             "the form of this repository's titles could not be read ({why})"
         )),
     }
-    let Merged {
-        body,
-        left_as_they_were,
-    } = merged;
-    notes.extend(left_as_they_were.iter().map(|heading| {
+    notes.extend(left_as_they_were(&merged));
+    Ok(ToWrite {
+        title: Some(title.to_owned()),
+        body: merged.body,
+        here,
+        verified,
+        notes,
+    })
+}
+
+pub fn left_as_they_were(merged: &Merged) -> impl Iterator<Item = String> {
+    merged.left_as_they_were.iter().map(|heading| {
         format!(
             "the text under \"{}\" was left as it is, since someone else wrote or changed it, and yours is not in the description. So the description does not count as written for this commit: if the text there is right, call open again and give that same text for this section",
             one_line(heading)
         )
-    }));
-    Ok(ToWrite {
-        title: Some(title.to_owned()),
-        body,
-        here,
-        verified,
-        notes,
+    })
+}
+
+pub fn with_its_checks_renewed(
+    existing: &str,
+    verified: &VerifiedHere,
+    here: &CommitHere,
+    whose: &str,
+) -> anyhow::Result<String> {
+    let block = checked_block(verified, &here.commit);
+    with_the_checks_renewed(existing, &block)?.with_context(|| {
+        format!(
+            "nothing was written or pushed: the description of {whose} has no {CHECKED_STARTS} and {CHECKED_ENDS}, the markers around the part on what was checked, so someone took them out or wf never wrote it. To have wf write that part again, give a title and sections"
+        )
     })
 }
 
@@ -473,13 +512,8 @@ fn with_the_checks_alone(
     )?;
     let here = commit_here(checkout.root)?;
     let verified = verified_on(checkout, &here)?;
-    let block = checked_block(&verified, &here.commit);
-    let body = with_the_checks_renewed(&open.body, &block)?.with_context(|| {
-        format!(
-            "nothing was written or pushed: the description of pull request {} has no {CHECKED_STARTS} and {CHECKED_ENDS}, the markers around the part on what was checked, so someone took them out or wf never wrote it. To have wf write that part again, give a title and sections",
-            open.number
-        )
-    })?;
+    let whose = format!("pull request {}", open.number);
+    let body = with_its_checks_renewed(&open.body, &verified, &here, &whose)?;
     Ok(ToWrite {
         title: None,
         body,

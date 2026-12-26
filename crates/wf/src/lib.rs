@@ -8,6 +8,7 @@ mod branch_fetch;
 mod by_eye_page;
 mod cache_view;
 mod changes;
+mod checked_tree;
 mod checkout_files;
 mod checks;
 mod cli;
@@ -102,6 +103,7 @@ use crate::output::Output;
 
 pub use crate::asked_review::FreshReviewer;
 pub use crate::backup::KEPT_REFS;
+pub use crate::checked_tree::{TreeChecked, TreeToCheck, TreeVerdict};
 pub use crate::checks::{ChecksAt, LatestOwnerCheck, LatestStackGate};
 pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};

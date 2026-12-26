@@ -19,6 +19,9 @@ fn commits_in(local: &Local, tip: &str) -> anyhow::Result<BTreeSet<String>> {
 }
 
 pub fn on_a_local_branch(local: &Local, commits: &[AddedCommit]) -> anyhow::Result<Vec<Finding>> {
+    let Some(remote) = &local.remote else {
+        return Ok(Vec::new());
+    };
     let branches: BTreeSet<&String> = local
         .default_branch
         .iter()
@@ -31,7 +34,7 @@ pub fn on_a_local_branch(local: &Local, commits: &[AddedCommit]) -> anyhow::Resu
         if git(&local.root, &["rev-parse", "--verify", "--quiet", &here])?.is_none() {
             continue;
         }
-        let there = format!("{}/{branch}", local.remote);
+        let there = format!("{remote}/{branch}");
         let tracking = format!("refs/remotes/{there}");
         let pushed = match git(
             &local.root,

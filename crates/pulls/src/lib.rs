@@ -10,6 +10,7 @@ mod change;
 mod discussion;
 mod done;
 mod headings;
+mod host;
 mod issue;
 mod judged;
 mod last_shown;
@@ -36,6 +37,7 @@ pub use crate::change::{
 };
 pub use crate::discussion::How;
 pub use crate::done::{Done, DoneLine, Every, Fate, Part};
+pub use crate::host::{BranchShown, Described, MergedHere, RulesHere, merge_here};
 pub use crate::issue::link::Asked;
 pub use crate::issue::shown::{IssueShown, Linked, Links, Words};
 pub use crate::issue::tried::Tries;

@@ -5,6 +5,7 @@ use lane::{Places, VERIFIED_PARTS, VERIFIED_TOOL, Verified};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::checked_tree::{TreeChecked, TreeToCheck};
 use crate::mcp::{Beside, HarnessTool, Place, Served, Server};
 use crate::output::Render;
 use crate::tool_answer::Answer;
@@ -49,8 +50,14 @@ impl VerifiedHere {
     }
 }
 
+type Verifies<'a> = &'a dyn Fn() -> Result<VerifiedHere, String>;
+type ChecksATree<'a> = &'a dyn Fn(&TreeToCheck<'_>) -> Result<TreeChecked, String>;
+
 #[derive(Clone, Copy)]
-pub struct CheckRecord<'a>(&'a dyn Fn() -> Result<VerifiedHere, String>);
+pub struct CheckRecord<'a> {
+    verifies: Verifies<'a>,
+    checks_a_tree: Option<ChecksATree<'a>>,
+}
 
 impl fmt::Debug for CheckRecord<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -60,17 +67,35 @@ impl fmt::Debug for CheckRecord<'_> {
 
 impl<'a> CheckRecord<'a> {
     pub fn answered_by(asks: &'a dyn Fn() -> Result<VerifiedHere, String>) -> CheckRecord<'a> {
-        CheckRecord(asks)
+        CheckRecord {
+            verifies: asks,
+            checks_a_tree: None,
+        }
+    }
+
+    pub fn added_to_by(
+        self,
+        checks_a_tree: &'a dyn Fn(&TreeToCheck<'_>) -> Result<TreeChecked, String>,
+    ) -> CheckRecord<'a> {
+        CheckRecord {
+            checks_a_tree: Some(checks_a_tree),
+            ..self
+        }
     }
 
     pub fn verified(self) -> Result<VerifiedHere, String> {
-        (self.0)()
+        (self.verifies)()
+    }
+
+    pub fn check(self, tree: &TreeToCheck<'_>) -> Result<TreeChecked, String> {
+        let checks = self.checks_a_tree.ok_or(NO_RECORD)?;
+        checks(tree)
     }
 }
 
 impl CheckRecord<'static> {
     pub fn none() -> CheckRecord<'static> {
-        CheckRecord(&|| Err(NO_RECORD.to_owned()))
+        CheckRecord::answered_by(&|| Err(NO_RECORD.to_owned()))
     }
 }
 

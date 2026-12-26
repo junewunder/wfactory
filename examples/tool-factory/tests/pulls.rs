@@ -32,12 +32,8 @@ impl World {
 
     fn where_it(stands: Value) -> World {
         let dir = tempfile::tempdir().unwrap();
-        let init = Command::new("git")
-            .args(["init", "-q", "-b", "main"])
-            .current_dir(dir.path())
-            .status()
-            .unwrap();
-        assert!(init.success());
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        git(dir.path(), &["remote", "add", "origin", "elsewhere.git"]);
         let programs = dir.path().join("programs");
         std::fs::create_dir(&programs).unwrap();
         let draft = open_pull_request(json!({
@@ -268,7 +264,7 @@ impl World {
         let bare = format!("url.{}/o.git.insteadOf", root.display());
         let address = "https://github.com/o/r.git";
         git(root, &["config", &bare, address]);
-        git(root, &["remote", "add", "origin", address]);
+        git(root, &["remote", "set-url", "origin", address]);
         std::fs::write(root.join(".git/info/exclude"), "*\n").unwrap();
         for (branch, notes) in [("main", "two"), ("notes", "three")] {
             git(root, &["switch", "-q", "-C", branch]);

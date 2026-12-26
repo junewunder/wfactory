@@ -297,7 +297,7 @@ impl Server<'_> {
         Ok(env)
     }
 
-    fn runner_parts(&self, passed_env: Variables) -> RunnerParts {
+    pub(super) fn runner_parts(&self, passed_env: Variables) -> RunnerParts {
         RunnerParts {
             state_dir: self.state_dir.clone(),
             passed_env,

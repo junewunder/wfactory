@@ -123,6 +123,13 @@ impl ForPackages {
         })
     }
 
+    pub(crate) fn passing_on_exact_files_alone(self) -> ForPackages {
+        ForPackages {
+            pass_holds_by_its_files: false,
+            ..self
+        }
+    }
+
     pub(crate) fn pass_holds_for(&self, package: &Package) -> Option<OnePackage> {
         self.pass_holds_by_its_files.then(|| OnePackage {
             workspace: self.workspace,

@@ -5,11 +5,11 @@ use serde_json::{Value, json};
 use wf::Checkout;
 
 use crate::branch::NUMBER;
-use crate::merging::{MergeOutcome, merge};
+use crate::host::host_of;
 use crate::verb::{Chosen, Said, Verb};
 use crate::verbs::number_property;
 
-const QUEUED: u8 = 3;
+pub const NOT_YET: u8 = 3;
 
 #[derive(Debug, Args, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,7 +21,7 @@ pub struct Merge {
 
 impl Verb for Merge {
     const NAME: &'static str = "merge";
-    const ABOUT: &'static str = "Merge a pull request by the repository's rules, where the factory allows it (pulls::register_merging), and say \"merged\" only with the commit that is on the base. The command exits 0 once it is merged and 3 while it is queued";
+    const ABOUT: &'static str = "Merge a pull request by the repository's rules, where the factory allows it (pulls::register_merging), and say \"merged\" only with the commit that is on the base. The command exits 0 once it is merged and 3 while it is queued or its checks still run";
 
     fn properties() -> Value {
         json!({"number": number_property()})
@@ -33,14 +33,6 @@ impl Verb for Merge {
                 "this session works a unit, whose pull request wf merges when its checks have passed: submit done and leave the merge to wf"
             );
         }
-        let ended = merge(checkout, chosen.merging, self.number)?;
-        Ok(Said {
-            answer: ended.human().into(),
-            json: serde_json::to_value(&ended)?,
-            exit: match ended {
-                MergeOutcome::Merged { .. } => 0,
-                MergeOutcome::Queued { .. } => QUEUED,
-            },
-        })
+        host_of(checkout)?.merges(chosen.merging, self.number)
     }
 }

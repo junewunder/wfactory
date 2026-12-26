@@ -520,7 +520,7 @@ impl OwnerScope {
         };
         let ended = load_job(runner.store.sql()?, job)?;
         let (judged, _) = check.judged_by_tests_ran(judged, &ended.spec.output)?;
-        let kept = self.keep_end(runner, check, &ended, &judged);
+        let kept = self.keep_end(runner, &check.name, &ended, &judged);
         copied_for.done_with_copy(copies, job, unanswered)?;
         kept?;
         if let Judged::NoVerdict { why } = judged {

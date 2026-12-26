@@ -229,6 +229,7 @@ mod tests {
             default_branch: DefaultBranch::default(),
             starts: Default::default(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            runs_checks_with: None,
             offers: ToolsOffered::default(),
             answer_by: None,
             guards: Vec::new(),

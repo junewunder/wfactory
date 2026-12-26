@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
@@ -10,6 +11,10 @@ use tracker::Tracker;
 use crate::mcp::ToolsOffered;
 use crate::on_a_copy::DefaultWorker;
 use crate::output::{Output, Render};
+use crate::room_waits::RunnerParts;
+
+const NOTHING_TO_RUN_WITH: &str =
+    "nothing here can run a check: call this as a command of the factory";
 
 pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) store: S,
@@ -28,6 +33,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) default_branch: DefaultBranch,
     pub(crate) starts: StartsBy,
     pub(crate) memory_reserve: u64,
+    pub(crate) runs_checks_with: Option<RunnerParts>,
     pub(crate) offers: ToolsOffered,
     pub(crate) guards: Vec<crate::guard::Guard>,
     pub(crate) answer_by: Option<Instant>,
@@ -229,21 +235,47 @@ impl Hand<'_> {
 }
 
 impl Hand<'_, ()> {
-    pub fn verified(&self) -> anyhow::Result<crate::VerifiedHere> {
+    fn store_outside_a_unit(&self) -> anyhow::Result<Store> {
         anyhow::ensure!(
             std::env::var_os(lane::WF_UNIT).is_none(),
             crate::verified::OF_A_UNIT
         );
-        let checkout = self.root()?.to_path_buf();
         let mut store = crate::commands::open_store(self.state_dir, self.now())?;
         if let Some(holder) = crate::jobs_heard::holder_running_this_command(&store)? {
             let held = tracker::Tracker::new(&mut store).held_by(&holder)?;
             anyhow::ensure!(held.is_empty(), crate::verified::OF_A_UNIT);
         }
-        let scope = lane::OwnerScope::new(checkout.clone(), Vec::new(), None)
+        Ok(store)
+    }
+
+    fn scope(&self, checkout: &Path) -> lane::OwnerScope {
+        lane::OwnerScope::new(checkout.to_path_buf(), Vec::new(), None)
             .with_checks(self.owner_checks.clone())
             .with_deciding_files(self.deciding_files.clone())
-            .with_checks_by_eye(self.checks_by_eye.clone());
+            .with_checks_by_eye(self.checks_by_eye.clone())
+    }
+
+    pub fn checks_a_tree(
+        &self,
+        asked: &crate::TreeToCheck<'_>,
+    ) -> anyhow::Result<crate::TreeChecked> {
+        let mut store = self.store_outside_a_unit()?;
+        let scope = crate::checked_tree::scope_of(asked.tree, &self.scope(asked.tree))?;
+        let repo = lane::Repo {
+            branch: asked.base.to_owned(),
+            ..self.default_branch.of(asked.tree)
+        };
+        let parts = self
+            .runs_checks_with
+            .as_ref()
+            .context(NOTHING_TO_RUN_WITH)?;
+        crate::factory::checked_to_the_end(asked, &scope, &mut store, parts, &repo)
+    }
+
+    pub fn verified(&self) -> anyhow::Result<crate::VerifiedHere> {
+        let checkout = self.root()?.to_path_buf();
+        let mut store = self.store_outside_a_unit()?;
+        let scope = self.scope(&checkout);
         let verified = scope.verified(
             &mut store,
             &*jobs::job_runner()?,
@@ -286,6 +318,7 @@ impl Hand<'_, ()> {
             owner_checks: self.owner_checks,
             checks_by_eye: self.checks_by_eye,
             deciding_files: self.deciding_files,
+            runs_checks_with: self.runs_checks_with,
             issue_queues: self.issue_queues,
             owner_jobs: self.owner_jobs,
             default_worker: self.default_worker,

@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use wf::Checkout;
 
+use crate::host::host_of;
 use crate::opened::{Draft, Opened, Section, open};
 use crate::verb::{Chosen, Said, Verb};
 use crate::verbs::title_property;
@@ -77,21 +78,13 @@ impl Verb for Open {
     }
 
     fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
-        let opened = opened(
-            checkout,
-            &Draft {
-                title: self.title.clone(),
-                sections: self.sections.clone(),
-                base: self.base.clone(),
-                template: self.template.clone(),
-                closes: self.closes,
-                ready: self.ready,
-            },
-        )?;
-        Ok(Said {
-            answer: opened.human().into(),
-            json: serde_json::to_value(&opened)?,
-            exit: 0,
+        host_of(checkout)?.opens(&Draft {
+            title: self.title.clone(),
+            sections: self.sections.clone(),
+            base: self.base.clone(),
+            template: self.template.clone(),
+            closes: self.closes,
+            ready: self.ready,
         })
     }
 }

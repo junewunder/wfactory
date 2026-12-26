@@ -69,7 +69,7 @@ pub(crate) use git_hook::REFUSES_EXIT as GIT_HOOK_REFUSES_EXIT;
 pub use git_hook::{SET_BY_AN_AGENT_APP, set_by_an_agent_app};
 pub use rehearsed::{Rehearsed, Stage};
 pub(crate) use run_answers::ANSWERS_ITSELF_ENV;
-pub(crate) use run_check::NO_VERDICT_EXIT;
+pub(crate) use run_check::{NO_VERDICT_EXIT, checked_to_the_end};
 
 pub const DEFAULT_MODEL: &str = "opus";
 const DEFAULT_IDLE: SignedDuration = SignedDuration::from_secs(5);
