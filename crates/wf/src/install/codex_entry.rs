@@ -189,6 +189,17 @@ impl Install {
         }))
     }
 
+    pub(super) fn without_the_codex_server(&self, top: &Path, text: &str) -> Result<String, Unfit> {
+        match toml_in_place::value_at(text, &ENTRY)? {
+            Some(held) if self.wrote(top, &held) => toml_in_place::without_table(text, &ENTRY),
+            _ => Ok(text.to_owned()),
+        }
+    }
+
+    pub(super) fn is_in_a_persons_own_folder(&self, file: &Path) -> bool {
+        self.is_a_persons_own(file) || is_in_or_linked_from(file, &self.own_app_folders)
+    }
+
     pub(crate) fn gives_codex_no_server(&self, top: &Path) -> bool {
         match std::fs::read_to_string(top.join(CODEX_CONFIG)) {
             Err(error) => error.kind() == std::io::ErrorKind::NotFound,

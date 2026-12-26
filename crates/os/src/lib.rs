@@ -383,6 +383,12 @@ pub trait Os {
             why: format!("{SERVICES_UNSUPPORTED}: cannot disable {name}"),
         })
     }
+    fn remove_service(&self, name: &JobName) -> Result<(), InstallError> {
+        Err(InstallError::Unreachable(Unreachable {
+            runner: self.runner_name(),
+            why: format!("{SERVICES_UNSUPPORTED}: cannot remove {name}"),
+        }))
+    }
     fn set_timer(&self, timed: &TimedCommand) -> Result<(), InstallError> {
         Err(InstallError::Unreachable(Unreachable {
             runner: self.runner_name(),

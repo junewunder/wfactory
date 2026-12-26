@@ -49,6 +49,57 @@ impl Form {
         Ok(text)
     }
 
+    pub(super) fn without(self, text: &str, path: &[&str]) -> Result<String, Unfit> {
+        let seen = self.seen(text);
+        let spot = Spot::of(&seen, path)?;
+        let Some((at, own)) = spot.found.zip(spot.member()) else {
+            return Ok(text.to_owned());
+        };
+        let bare = match self {
+            Form::Json => text.to_owned(),
+            Form::JsonWithComments => without_comments(text),
+        };
+        let comma_after = |value_end: usize| {
+            let next = after_space(&bare, value_end);
+            bare[next..].starts_with(',').then_some(next)
+        };
+        let own_comma = comma_after(own.value.end);
+        let end = own_comma.map_or(own.value.end, |comma| comma + 1);
+        let members = &spot.object.members;
+        let is_followed = members.len() > at + 1;
+        let before = at.checked_sub(1).map(|before| &members[before]);
+        let inside = spot.object.inside();
+        let lead_from = before.map_or(inside.start, |before| before.value.end);
+        let has_a_comment = |place: Range<usize>| bare[place.clone()] != text[place];
+        let line_ends = text[end..]
+            .trim_start_matches([' ', '\t'])
+            .starts_with(['\r', '\n']);
+        let start = if has_a_comment(lead_from..own.key_start) && !line_ends {
+            own.key_start
+        } else {
+            text[..own.key_start].trim_end_matches(is_space).len()
+        };
+        let (gone, comma_before) = if is_followed {
+            (own.key_start..after_space(text, end), None)
+        } else if let Some(before) = before {
+            let comma_before = match own_comma {
+                Some(_) => None,
+                None => comma_after(before.value.end),
+            };
+            (start..end, comma_before)
+        } else if has_a_comment(inside.clone()) {
+            (start..end, None)
+        } else {
+            (inside, None)
+        };
+        let mut left = text.to_owned();
+        left.replace_range(gone, "");
+        if let Some(comma) = comma_before {
+            left.replace_range(comma..=comma, "");
+        }
+        Ok(left)
+    }
+
     fn seen(self, text: &str) -> String {
         match self {
             Form::Json => text.to_owned(),
@@ -57,21 +108,8 @@ impl Form {
     }
 }
 
-#[cfg(test)]
-pub(super) fn without(text: &str, path: &[&str]) -> Result<String, Unfit> {
-    let mut text = filled(text);
-    let spot = Spot::of(&text, path)?;
-    let Some(at) = spot.found else {
-        return Ok(text);
-    };
-    let members = &spot.object.members;
-    let gone = match (at.checked_sub(1), members.get(at + 1)) {
-        (_, Some(next)) => members[at].key_start..next.key_start,
-        (Some(before), None) => members[before].value.end..members[at].value.end,
-        (None, None) => spot.object.inside(),
-    };
-    text.replace_range(gone, "");
-    Ok(text)
+pub(super) fn is_an_empty_object(text: &str) -> bool {
+    text.chars().filter(|c| !is_space(*c)).eq(['{', '}'])
 }
 
 fn string_end(text: &str, start: usize) -> usize {
@@ -478,7 +516,7 @@ fn value_end(text: &str, start: usize) -> usize {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Form, Unfit, without};
+    use super::{Form, Unfit};
 
     fn with(text: &str, path: &[&str], value: &Value) -> Result<String, Unfit> {
         Form::Json.with(text, path, value)
@@ -486,6 +524,10 @@ mod tests {
 
     fn value_at(text: &str, path: &[&str]) -> Result<Option<Value>, Unfit> {
         Form::Json.value_at(text, path)
+    }
+
+    fn without(text: &str, path: &[&str]) -> Result<String, Unfit> {
+        Form::Json.without(text, path)
     }
 
     const PATH: [&str; 2] = ["servers", "own"];
@@ -622,8 +664,29 @@ mod tests {
             assert_eq!(written, after);
             assert_eq!(form.value_at(&written, &PATH).unwrap(), Some(json!(1)));
             assert_eq!(form.with(&written, &PATH, &json!(1)).unwrap(), written);
+            assert_eq!(form.without(&written, &PATH).unwrap(), before);
             assert!(matches!(value_at(before, &PATH), Err(Unfit::NotJson(_))));
         }
+    }
+
+    #[test]
+    fn taking_an_entry_out_leaves_the_comments_of_its_neighbours() {
+        for (before, after) in [
+            (
+                "{\n  \"servers\": {\n    \"own\": 1, // the next\n    // is a\n    \"a\": 2\n  }\n}",
+                "{\n  \"servers\": {\n    // the next\n    // is a\n    \"a\": 2\n  }\n}",
+            ),
+            (
+                "{\"servers\": {\"a\": 2, // a\n\"own\": 1 }}",
+                "{\"servers\": {\"a\": 2 // a\n }}",
+            ),
+        ] {
+            let form = Form::JsonWithComments;
+            let left = form.without(before, &PATH).unwrap();
+            assert_eq!(left, after);
+            assert_eq!(form.value(&left).unwrap(), json!({"servers": {"a": 2}}));
+        }
+        assert_eq!(without("{\"n\": 1 }", &PATH).unwrap(), "{\"n\": 1 }");
     }
 
     #[test]

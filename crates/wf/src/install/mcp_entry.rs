@@ -3,13 +3,17 @@ use std::path::Path;
 use anyhow::Context;
 use serde_json::{Value, json};
 
+use super::apps::without_the_server_and_what_it_leaves_empty;
 use super::json_in_place::{Form, Unfit};
+use super::pinned::PINNED_LAUNCHER;
 use super::{
     Found, Install, LAUNCHER, LAUNCHER_MARK, MCP_JSON, MCP_SERVER, McpJsonDrift, Planned, Written,
     plain,
 };
 
 const ENTRY: [&str; 2] = ["mcpServers", MCP_SERVER];
+
+const PINNED_START: [&str; 2] = [PINNED_LAUNCHER, "mcp"];
 
 fn start_line(name: &str, launcher: &str) -> String {
     format!(
@@ -18,6 +22,10 @@ fn start_line(name: &str, launcher: &str) -> String {
 }
 
 fn is_a_start_line(line: &str) -> bool {
+    name_and_launcher(line).is_some()
+}
+
+fn name_and_launcher(line: &str) -> Option<(&str, &str)> {
     let name = line
         .split_once("echo \"")
         .and_then(|(_, rest)| rest.split_once(": "))
@@ -25,17 +33,43 @@ fn is_a_start_line(line: &str) -> bool {
     let launcher = line
         .rsplit_once("\"$top/")
         .and_then(|(_, rest)| rest.strip_suffix('"'));
-    let (Some(name), Some(launcher)) = (name, launcher) else {
-        return false;
-    };
-    plain(name) && is_a_launchers_path(launcher) && line == start_line(name, launcher)
+    let (name, launcher) = name.zip(launcher)?;
+    let is_one = plain(name) && is_a_launchers_path(launcher) && line == start_line(name, launcher);
+    is_one.then_some((name, launcher))
 }
 
 fn is_a_launchers_path(path: &str) -> bool {
     plain(path) && Path::new(path).file_name().is_some_and(|it| it == LAUNCHER)
 }
 
+pub(super) fn without_the_pinned_server(text: &str) -> Result<String, Unfit> {
+    match Form::Json.value_at(text, &ENTRY)? {
+        Some(held) if held["command"] == "sh" && held["args"] == json!(PINNED_START) => {
+            without_the_server_and_what_it_leaves_empty(Form::Json, text, &ENTRY)
+        }
+        _ => Ok(text.to_owned()),
+    }
+}
+
 impl Install {
+    pub(crate) fn that_wrote_the_entry_in(top: &Path) -> Option<Install> {
+        let text = std::fs::read_to_string(top.join(MCP_JSON)).ok()?;
+        let entry = Form::Json.value_at(&text, &ENTRY).ok()??;
+        let (name, launcher) = name_and_launcher(entry["args"][1].as_str()?)?;
+        let manifest = Path::new(launcher).with_file_name("Cargo.toml");
+        let install = Install::new(name, manifest.to_str()?, name).ok()?;
+        Some(install.beside_this_persons_own_settings())
+    }
+
+    pub(super) fn without_its_mcp_entry(&self, top: &Path, text: &str) -> Result<String, Unfit> {
+        match Form::Json.value_at(text, &ENTRY)? {
+            Some(held) if self.wrote(top, &held) => {
+                without_the_server_and_what_it_leaves_empty(Form::Json, text, &ENTRY)
+            }
+            _ => Ok(text.to_owned()),
+        }
+    }
+
     pub fn mcp_entry(&self) -> Value {
         let launcher = self.launcher_path().display().to_string();
         json!({ "command": "sh", "args": ["-c", start_line(&self.name, &launcher)] })

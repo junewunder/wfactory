@@ -62,6 +62,12 @@ struct LineToAdd {
     line: String,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct GitHooksThere {
+    pub(crate) as_written: Vec<PathBuf>,
+    pub(crate) changed_since: Vec<PathBuf>,
+}
+
 enum There {
     Nothing,
     AsWritten(String),
@@ -264,6 +270,20 @@ impl Install {
             left_alone: None,
             lines_to_add: Vec::new(),
         })
+    }
+
+    pub(crate) fn git_hooks_there(&self, folder: &Path) -> anyhow::Result<GitHooksThere> {
+        let hooks = where_git_keeps_hooks(folder)?;
+        let mut there = GitHooksThere::default();
+        for hook in GitHook::value_variants() {
+            let path = hooks.join(hook.to_string());
+            match self.there_at(&path)? {
+                There::Nothing | There::AnothersFile => {}
+                There::ChangedSince => there.changed_since.push(path),
+                There::AsWritten(_) => there.as_written.push(path),
+            }
+        }
+        Ok(there)
     }
 
     pub(crate) fn remove_git_hooks(&self, folder: &Path) -> anyhow::Result<GitHooksInstalled> {

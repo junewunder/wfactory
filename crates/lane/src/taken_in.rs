@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 use rusqlite::params;
 use tracker::{LandingStep, UnitId};
 
-use crate::landed_change::{Landings, Range};
+use crate::landed_change::{Landings, Range, recorded_head};
 use crate::recorded::{NotSure, Records, WhyNotSure};
 use crate::undo::NotUndone;
 use crate::workspace::WORKSPACE_STEP;
@@ -108,7 +108,7 @@ impl Landings<'_> {
             if !by.contains(&step.unit) || !below.commits.contains(&step.commit) {
                 continue;
             }
-            let Some(head) = self.recorded_head(step)? else {
+            let Some(head) = recorded_head(self.conn, step)? else {
                 continue;
             };
             if head == commit

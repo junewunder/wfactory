@@ -465,6 +465,15 @@ fn is_same_folder(one: &Path, other: &Path) -> bool {
     resolved(one) == resolved(other)
 }
 
+fn remove_unit_file(file: &Path) -> Result<(), InstallError> {
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(unit_file_error("remove", file)(error))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn unit_file_error(what: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> InstallError {
     let path = path.to_path_buf();
     move |error| InstallError::File {
@@ -871,6 +880,17 @@ impl Os for Systemd {
         self.unit_call(&self.enabling("disable"), name)
     }
 
+    fn remove_service(&self, name: &JobName) -> Result<(), InstallError> {
+        let file = self.unit_dir()?.join(name.systemd_unit());
+        if file.symlink_metadata().is_err() {
+            return Ok(());
+        }
+        self.unit_call(&["stop"], name)?;
+        self.unit_call(&self.enabling("disable"), name)?;
+        remove_unit_file(&file)?;
+        Ok(self.reload()?)
+    }
+
     fn set_timer(&self, timed: &TimedCommand) -> Result<(), InstallError> {
         if timed.command.is_empty() {
             return Err(InstallError::EmptyCommand(timed.name.clone()));
@@ -899,15 +919,7 @@ impl Os for Systemd {
         if let Err(error) = self.ask_of_unit(&["clean", "--what=state"], &timer) {
             tracing::warn!(name: "os.timer_stamp_left", timer, why = error.why, "os.timer_stamp_left");
         }
-        for file in files {
-            match std::fs::remove_file(&file) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(unit_file_error("remove", &file)(error));
-                }
-                _ => {}
-            }
-        }
-        Ok(())
+        files.iter().try_for_each(|file| remove_unit_file(file))
     }
 
     fn manager_answers(&self) -> Result<(), NoManager> {

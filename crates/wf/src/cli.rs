@@ -16,6 +16,7 @@ mod mcp_args;
 mod news_kinds;
 mod parsers;
 mod question_command;
+mod remove_args;
 mod repo_checks_command;
 mod report_command;
 mod run_args;
@@ -59,6 +60,7 @@ pub use self::machine_command::*;
 pub use self::mcp_args::*;
 pub use self::parsers::{MIN_ROOM_POLL, parse_report_window};
 pub use self::question_command::*;
+pub use self::remove_args::*;
 pub use self::repo_checks_command::*;
 pub use self::report_command::*;
 pub use self::run_args::*;
@@ -649,6 +651,11 @@ pub enum Command {
     )]
     WriteLauncher(WriteLauncherAsked),
     #[command(
+        about = "Say what wf has put into this repository and on this machine for it, by kind and size, and take it out again with --yes",
+        after_help = "Without --yes it only looks. With --yes these go: wf's entries and hooks in the settings of agent apps, its launchers, the git hooks it wrote, its services, the work trees, branches of units and refs it made, its command in ~/.local/bin, and last the state directory with everything in it, the log and the build cache included.\n\nA settings file nobody changed since mcp --install gets back the bytes it had before, and one that install made is deleted. In a file that changed since, only wf's own lines are taken out, and it is deleted only if nothing else is left in it. A server named wf that wf did not write stays. It edits the main checkout and the one it is run in, and commits nothing.\n\nThe factory's crate, its guides and wf.toml are your own work, so they stay unless --with-harness is given, which refuses while any of it is not committed.\n\nWork that is nowhere else stops it, and then nothing at all is removed: an open run, a unit somebody holds, a running job, a branch with commits on no other branch, changes in a work tree that are not committed, a work tree that git does not list, and a copy the kept guard made of work a git command discarded. The answer names each. Commits that landed are no such work, even squashed. --yes does not override that. For a branch, a work tree or a copy --discard NAME does, one name at a time; the rest has to end first.\n\nThis machine's limits, the wf that sh wf.sh fetched and every other repository stay as they are."
+    )]
+    Remove(RemoveAsked),
+    #[command(
         about = "Keep the result of a slow step whose output depends only on its inputs, and see what the cache holds",
         after_help = "For a step that takes minutes and gives the same output for the same inputs: an analysis, a generated dataset, a model's output. A factory's own code calls it: Cache::open on the state directory, then a key from what the step reads (file for content wf hashes, value for what the code states, depends_on for another entry's key, depends_on_copy for a folder holding a copy of one, sees for a path by name), then entry, which is a hit to copy_to a folder or a miss whose writer runs the step and commits the folder. get_or_build does both in one call. The folder is the cache's: copy_to and get_or_build empty it and leave exactly the entry there, with a .wf-cache-entry file naming its key, and refuse a folder holding other files. wf makes the key itself, and an entry promises only what was declared. One process writes a key at a time and the others wait; a writer that dies hands the key and its scratch folder to the next. The example factory examples/cache-factory in the wfactory repository shows it. status shows the keys being written and who waits on them, and names commands started as jobs that succeeded several times in a day, long, with one command line, which are worth caching.",
         subcommand
@@ -737,6 +744,7 @@ impl Command {
             Command::RepoChecks(_) => "repo-checks",
             Command::TryChecks(_) => "try-checks",
             Command::WriteLauncher(_) => "write-launcher",
+            Command::Remove(_) => "remove",
             Command::Cache(CacheCommand::List) => "cache list",
             Command::Cache(CacheCommand::Why { .. }) => "cache why",
             Command::Scratch(scratch) => scratch.name(),

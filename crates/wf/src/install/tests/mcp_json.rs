@@ -3,7 +3,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::super::json_in_place;
-use super::super::{Found, MCP_JSON, Written};
+use super::super::{App, BeforeInstall, Found, Install, MCP_JSON, Written, take_out_of_a_checkout};
 use super::{gbaa, repo_with_manifest};
 
 struct Repo {
@@ -70,7 +70,9 @@ fn an_install_adds_its_lines_to_a_file_with_servers_and_changes_no_other_byte() 
         assert_eq!(repo.installs(), Written::Unchanged);
         assert_eq!(repo.text(), after);
         assert_eq!(
-            json_in_place::without(&after, &["mcpServers", "wf"]).unwrap(),
+            json_in_place::Form::Json
+                .without(&after, &["mcpServers", "wf"])
+                .unwrap(),
             before
         );
     }
@@ -179,4 +181,32 @@ fn an_empty_file_gets_what_a_missing_one_gets() {
     std::fs::remove_file(repo.top().join(MCP_JSON)).unwrap();
     assert_eq!(repo.installs(), Written::Added);
     assert_eq!(repo.text(), filled);
+}
+
+#[test]
+fn wf_without_the_factory_knows_from_the_entry_what_was_installed_and_takes_it_all_out() {
+    let repo = tempfile::tempdir().unwrap();
+    let top = repo.path().canonicalize().unwrap();
+    repo_with_manifest(&top);
+    let every_app = [App::Codex, App::Cursor, App::OpenCode, App::Gemini];
+    gbaa().write_entries(&top, &every_app).unwrap();
+    let found = Install::that_wrote_the_entry_in(&top).unwrap();
+    assert_eq!(
+        (&found.name, &found.manifest),
+        (&gbaa().name, &gbaa().manifest)
+    );
+    let nothing_kept = BeforeInstall::kept_in(&top.join("no-state"));
+    let taken_out = take_out_of_a_checkout(&top, Some(&found), &nothing_kept).unwrap();
+    assert!(taken_out.stays.is_empty() && taken_out.refused.is_empty());
+    for change in &taken_out.changes {
+        change.make(&top).unwrap();
+    }
+    let mut left: Vec<_> = std::fs::read_dir(&top)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, [".git", "harness"]);
+    assert_eq!(std::fs::read_dir(top.join("harness")).unwrap().count(), 1);
+    assert!(Install::that_wrote_the_entry_in(&top).is_none());
 }

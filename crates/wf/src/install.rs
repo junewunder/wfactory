@@ -1,11 +1,13 @@
 mod apps;
 pub(crate) mod asks;
+mod before;
 mod codex_entry;
 mod git_hooks;
 mod hooks;
 mod json_in_place;
 mod mcp_entry;
 mod pinned;
+mod taken_out;
 mod toml_in_place;
 mod whose;
 
@@ -28,10 +30,12 @@ use crate::own_build::FailedBuild;
 pub use apps::AppInstalled;
 pub(crate) use apps::a_persons_own_folders;
 pub use asks::Asks;
+pub(crate) use before::BeforeInstall;
 pub use codex_entry::where_it_is_or_would_be;
 pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
 pub(crate) use hooks::have_claude_ask;
 pub(crate) use pinned::write_pinned_launcher;
+pub(crate) use taken_out::{TakenOut, What, take_out_of_a_checkout};
 pub(crate) use whose::{withheld_from_a_session, without_a_sign_in};
 
 pub const MCP_JSON: &str = ".mcp.json";
@@ -104,6 +108,19 @@ impl Install {
             codex_homes: Vec::new(),
             own_app_folders: Vec::new(),
         })
+    }
+
+    pub(crate) fn beside_this_persons_own_settings(self) -> Install {
+        let set = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        Install {
+            codex_homes: set("CODEX_HOME")
+                .into_iter()
+                .chain(set("HOME").map(|home| home.join(CODEX_FOLDER)))
+                .filter(|home| home.is_absolute())
+                .collect(),
+            own_app_folders: a_persons_own_folders(&set),
+            ..self
+        }
     }
 
     pub fn shim(&self) -> String {
@@ -191,6 +208,10 @@ impl Install {
 
     pub fn launcher_path(&self) -> PathBuf {
         Path::new(&self.manifest).with_file_name(LAUNCHER)
+    }
+
+    pub(crate) fn launchers(&self) -> [PathBuf; 2] {
+        [self.launcher_path(), self.hook_launcher_path()]
     }
 
     fn releases(&self) -> Vec<String> {
@@ -396,6 +417,15 @@ impl Install {
     }
 
     pub fn write_entries(&self, top: &Path, named: &[App]) -> anyhow::Result<McpInstalled> {
+        self.write_entries_and_keep(top, named, None)
+    }
+
+    pub(crate) fn write_entries_and_keep(
+        &self,
+        top: &Path,
+        named: &[App],
+        before: Option<&BeforeInstall>,
+    ) -> anyhow::Result<McpInstalled> {
         self.checks_repo(top)?;
         let server = [
             self.plan_mcp_json(top)?,
@@ -415,6 +445,9 @@ impl Install {
             .chain(&codex_hooks)
             .chain(apps.iter().flat_map(|app| &app.files))
         {
+            if let Some(before) = before {
+                before.keep(top, planned)?;
+            }
             planned.write()?;
         }
         let asks = std::iter::once(asks::CLAUDE_CODE)

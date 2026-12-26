@@ -120,6 +120,10 @@ pub fn execute(
         Command::TryChecks(asked) => {
             return crate::try_checks::execute(asked, state_dir, clock, memory_reserve, out);
         }
+        Command::Remove(asked) => {
+            let factory = crate::removal::OfTheFactory::default();
+            return crate::removal::remove(asked, Some(state_dir), factory, now, out);
+        }
         Command::WriteLauncher(asked) => out.show(&crate::install::write_pinned_launcher(asked)?),
         Command::Cache(command) => {
             let mut store = open_store(state_dir, now)?;

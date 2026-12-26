@@ -474,6 +474,33 @@ fn a_disabled_service_keeps_its_file_and_the_next_install_enables_it() {
     assert_eq!(verbs, ["enable", "disable", "enable"], "{said}");
 }
 
+#[test]
+fn a_removed_service_is_stopped_and_disabled_before_its_file_goes_and_one_not_there_asks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (units, calls) = (dir.path().join("units"), dir.path().join("calls"));
+    let systemctl = script(
+        dir.path(),
+        "systemctl",
+        &format!("echo \"$*\" >> {}", calls.display()),
+    );
+    let os = Systemd::new()
+        .with_systemctl(&systemctl)
+        .with_runtime_systemd_unit_dir(&units);
+    let keeper = service("/bin/keeper", dir.path());
+    os.remove_service(&keeper.name).unwrap();
+    assert!(!calls.exists());
+    os.install_service(&keeper).unwrap();
+    std::fs::remove_file(&calls).unwrap();
+    os.remove_service(&keeper.name).unwrap();
+    assert!(!units.join(keeper.name.systemd_unit()).exists());
+    let said = std::fs::read_to_string(&calls).unwrap();
+    let verbs: Vec<&str> = said
+        .lines()
+        .filter_map(|call| call.split(' ').nth(1))
+        .collect();
+    assert_eq!(verbs, ["stop", "disable", "daemon-reload"], "{said}");
+}
+
 struct Counted {
     dir: tempfile::TempDir,
     os: Systemd,
