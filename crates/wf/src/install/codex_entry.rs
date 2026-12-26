@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use os::where_it_is_or_would_be;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -22,7 +23,6 @@ const PROGRAMS_WF_STARTS_READ: [&str; 4] = [
 ];
 
 const CODEX_ALWAYS_PASSES: [&str; 6] = ["HOME", "PATH", "SHELL", "USER", "LANG", "LOGNAME"];
-const LINKS_FOLLOWED: u8 = 40;
 
 pub(super) fn passed_on(of_jobs: &[String]) -> Vec<&str> {
     let mut names: Vec<&str> = lane::CODEX_SERVER_ENV
@@ -47,23 +47,6 @@ fn with_all_of(ours: &Value, held: &Value) -> Value {
     };
     let missing = ours.iter().filter(|name| !held.contains(name));
     held.iter().chain(missing).cloned().collect()
-}
-
-pub fn where_it_is_or_would_be(path: &Path) -> PathBuf {
-    followed(path, LINKS_FOLLOWED)
-}
-
-fn followed(path: &Path, links_left: u8) -> PathBuf {
-    if let Ok(there) = path.canonicalize() {
-        return there;
-    }
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-        return path.to_owned();
-    };
-    match path.read_link() {
-        Ok(target) if links_left > 0 => followed(&folder.join(target), links_left - 1),
-        _ => followed(folder, links_left).join(name),
-    }
 }
 
 pub(super) fn is_in_or_linked_from(file: &Path, own_folders: &[PathBuf]) -> bool {

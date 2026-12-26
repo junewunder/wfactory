@@ -87,9 +87,11 @@ impl Protected {
 }
 
 pub fn place_removed(path: &Path, follows_a_link: bool) -> Option<PathBuf> {
-    let place = match (path.parent(), path.file_name()) {
-        (Some(folder), Some(name)) if !follows_a_link => where_it_is_or_would_be(folder).join(name),
-        _ => where_it_is_or_would_be(path),
+    let is_a_name = path.file_name().is_some();
+    let place = if is_a_name && !follows_a_link {
+        os::where_it_is_even_if_a_link(path)
+    } else {
+        where_it_is_or_would_be(path)
     };
     let about = place.symlink_metadata().ok()?;
     (!about.is_symlink()).then_some(place)

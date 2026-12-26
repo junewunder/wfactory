@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::cues::ran::{Below, by_a_past_command, real};
+use crate::cues::ran::{Below, by_a_past_command};
 use crate::cues::{Read, Started, commands, paths, reads};
 use crate::guide::Guide;
 
@@ -11,7 +11,7 @@ impl Guide {
 
     pub fn is_called_for_by_running(&self, command: &str, folder: &Path, top: &Path) -> bool {
         let in_the_tree = |place: PathBuf| {
-            let seen_at = real(place);
+            let seen_at = os::where_it_is_or_would_be(&place);
             let place = seen_at.strip_prefix(top).ok()?.to_path_buf();
             Some(Below {
                 top: top.to_path_buf(),

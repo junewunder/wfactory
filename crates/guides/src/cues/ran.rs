@@ -1,4 +1,4 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use wf::first_look::work_tree_holding;
 use wf::hook::{Event, Moment};
@@ -109,28 +109,12 @@ pub fn placed(word: &str, folder: &Path) -> Option<PathBuf> {
 
 pub fn in_a_tree_of_ours(place: PathBuf) -> Option<Below> {
     let own = own_tree()?;
-    let seen_at = real(place);
+    let seen_at = os::where_it_is_or_would_be(&place);
     let (tree, place) = work_tree_holding(&seen_at)?;
     (tree.repository == own.repository).then(|| Below {
         top: tree.folder().to_path_buf(),
         place,
         seen_at,
-    })
-}
-
-pub fn real(path: PathBuf) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| {
-        let mut plain = PathBuf::new();
-        for part in path.components() {
-            match part {
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    plain.pop();
-                }
-                other => plain.push(other),
-            }
-        }
-        plain
     })
 }
 

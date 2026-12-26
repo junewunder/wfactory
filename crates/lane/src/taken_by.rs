@@ -308,7 +308,7 @@ Other outcomes: `cant` if it cannot be done, with `report` saying why: the unit 
 {checks}{jobs}{inputs}";
 
 pub fn prompt_for_owners_session(asked: &str, ask: &Ask, tree: &Path, checkout: &Path) -> String {
-    let place = if same_dir(tree, checkout) {
+    let place = if os::is_same_folder(tree, checkout) {
         String::new()
     } else {
         format!(
@@ -347,13 +347,6 @@ pub fn prompt_for_owners_session(asked: &str, ask: &Ask, tree: &Path, checkout: 
         .replace("{jobs}", &jobs)
         .replace("{inputs}", &inputs);
     format!("{asked}{}", footer.trim_end())
-}
-
-pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    }
 }
 
 impl Cx<'_> {
