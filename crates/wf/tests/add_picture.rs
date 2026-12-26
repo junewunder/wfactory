@@ -9,7 +9,7 @@ use test_services::command_in_world;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nthe button, cut off";
 
 fn wf(state: &Path, args: &[&str]) -> Output {
-    command_in_world(env!("CARGO_BIN_EXE_wf"), state)
+    command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), state)
         .args(args)
         .env("WF_STATE_DIR", state)
         .output()

@@ -18,7 +18,7 @@ use wf::{DATABASE_FILE, Hand, shell_join};
 
 use self::narrower::{
     OwnFiles, Switching, for_files, is_a_hard_reset, paths_whose_staged_files_it_takes,
-    takes_ignored, takes_untracked,
+    takes_ignored, takes_only_staged, takes_untracked,
 };
 use crate::git::what_git_would_do;
 use crate::git_words::{named, subcommand};
@@ -109,10 +109,10 @@ fn acts_of(ran: &Ran, folder: &Path) -> anyhow::Result<Option<Vec<Act>>> {
     })
 }
 
-fn untracked_staged_by(acts: Vec<Act>) -> BTreeSet<PathBuf> {
+fn staged_by(acts: Vec<Act>) -> BTreeSet<PathBuf> {
     acts.into_iter()
         .filter_map(|act| match act {
-            Act::Stages { untracked, .. } => Some(untracked),
+            Act::Stages { files, .. } => Some(files),
             _ => None,
         })
         .flatten()
@@ -143,22 +143,39 @@ fn has_been_read<T>(read: Option<T>, asked: &str, top: &Path) -> anyhow::Result<
     })
 }
 
-impl Staged {
-    fn is_empty(&self) -> bool {
-        self.surely.is_empty() && self.perhaps.is_empty()
-    }
+#[derive(Default)]
+struct Added {
+    all: Staged,
+    untracked: Staged,
+}
 
+impl Added {
     fn add(&mut self, does: Does, top: &Path) -> anyhow::Result<()> {
-        match does {
-            Does::OnlyReads => {}
-            Does::Acts(acts) => self.surely.extend(untracked_staged_by(acts)),
+        let (acts, all, new) = match does {
+            Does::OnlyReads => return Ok(()),
+            Does::Acts(acts) => (acts, &mut self.all.surely, &mut self.untracked.surely),
             _ => {
                 let acts = acts_of(&git(&STAGES_ALL), top)?;
                 let acts = has_been_read(acts, &STAGES_ALL.join(" "), top)?;
-                self.perhaps.extend(untracked_staged_by(acts));
+                (acts, &mut self.all.perhaps, &mut self.untracked.perhaps)
+            }
+        };
+        for act in acts {
+            if let Act::Stages {
+                files, untracked, ..
+            } = act
+            {
+                all.extend(files);
+                new.extend(untracked);
             }
         }
         Ok(())
+    }
+}
+
+impl Staged {
+    fn is_empty(&self) -> bool {
+        self.surely.is_empty() && self.perhaps.is_empty()
     }
 
     fn among(&self, files: &BTreeSet<PathBuf>) -> Staged {
@@ -220,7 +237,7 @@ struct Taking {
     would: &'static str,
     files: BTreeSet<PathBuf>,
     unsure: BTreeSet<PathBuf>,
-    untracked_until_staged: BTreeSet<PathBuf>,
+    to_stage_first: BTreeSet<PathBuf>,
 }
 
 struct Call<'a> {
@@ -266,7 +283,7 @@ fn told_of(event: &Event, ran: Vec<RanIn>, hand: &Hand<'_, ()>) -> anyhow::Resul
     }
     let here = event.folder.canonicalize().ok();
     let mut told: Vec<Told> = Vec::new();
-    let mut staged: BTreeMap<PathBuf, Staged> = BTreeMap::new();
+    let mut staged: BTreeMap<PathBuf, Added> = BTreeMap::new();
     for found in ran {
         let Some(folder) = found
             .folder
@@ -290,7 +307,11 @@ fn told_of(event: &Event, ran: Vec<RanIn>, hand: &Hand<'_, ()>) -> anyhow::Resul
         let call = Call {
             ran: &found.ran,
             folder: &folder,
-            staged: staged_here,
+            staged: if takes_only_staged(&found.ran) {
+                &staged_here.all
+            } else {
+                &staged_here.untracked
+            },
             is_here: here.as_deref() == Some(tree.folder()),
             tree: &tree,
             others: &others,
@@ -383,7 +404,7 @@ impl Call<'_> {
             } else {
                 files.clone()
             };
-            let mut untracked_until_staged = BTreeSet::new();
+            let mut to_stage_first = BTreeSet::new();
             if takes_the_staged {
                 let Staged { surely, perhaps } = std::mem::take(&mut staged);
                 let only_perhaps = perhaps.difference(&surely).cloned();
@@ -392,14 +413,14 @@ impl Call<'_> {
                     unsure.extend(surely.iter().cloned());
                 }
                 let all = surely.into_iter().chain(perhaps);
-                untracked_until_staged = all.filter(|file| !files.contains(file)).collect();
-                files.extend(untracked_until_staged.iter().cloned());
+                to_stage_first = all.filter(|file| !files.contains(file)).collect();
+                files.extend(to_stage_first.iter().cloned());
             }
             takings.push(Taking {
                 would,
                 files,
                 unsure,
-                untracked_until_staged,
+                to_stage_first,
             });
         }
         Ok(takings)
@@ -433,7 +454,7 @@ impl Call<'_> {
         args.push(String::from("--"));
         args.extend(paths);
         Ok(match acts_of(&git_with(args), self.folder)? {
-            Some(acts) => self.staged.among(&untracked_staged_by(acts)),
+            Some(acts) => self.staged.among(&staged_by(acts)),
             None => self.staged.clone(),
         })
     }
@@ -512,7 +533,7 @@ impl Call<'_> {
                 self.elsewhere(),
                 &OwnFiles {
                     all: &own,
-                    untracked_until_staged: &taking.untracked_until_staged,
+                    to_stage_first: &taking.to_stage_first,
                 },
             )
         };

@@ -79,6 +79,7 @@ pub struct CommitRead {
 pub struct Status {
     pub head: Option<String>,
     pub uncommitted: Vec<Listed>,
+    pub ignored: Vec<PathBuf>,
 }
 
 fn baseline_file(tree: &WorkTree) -> String {
@@ -137,11 +138,18 @@ pub fn status(tree: &WorkTree) -> anyhow::Result<Status> {
     status_as_asked(tree, &STATUS)
 }
 
+pub fn status_at_start(tree: &WorkTree) -> anyhow::Result<Status> {
+    let mut asked = STATUS.to_vec();
+    asked.push("--ignored=matching");
+    status_as_asked(tree, &asked)
+}
+
 fn status_as_asked(tree: &WorkTree, asked: &[&str]) -> anyhow::Result<Status> {
     let answer = tree.git(asked, None, None)?;
     let mut status = Status {
         head: None,
         uncommitted: Vec::new(),
+        ignored: Vec::new(),
     };
     for entry in answer.split(|byte| *byte == 0) {
         if let Some(head) = entry.strip_prefix(HEAD_LINE) {
@@ -166,6 +174,10 @@ fn status_as_asked(tree: &WorkTree, asked: &[&str]) -> anyhow::Result<Status> {
             let entry = String::from_utf8_lossy(entry);
             format!("cannot read git's status line {entry:?}")
         })?;
+        if entry.starts_with(b"!") {
+            status.ignored.push(path_from(path));
+            continue;
+        }
         status.uncommitted.push(Listed {
             path: path_from(path),
             is_new: before_the_path == 1 || letters.contains(&b'A'),
@@ -370,8 +382,10 @@ pub fn uncommitted_among(
     asked.extend(&named);
     let status = status_as_asked(tree, &asked)?;
     let is_listed = |file: &Path| {
-        let mut listed = status.uncommitted.iter();
-        listed.any(|listed| file.starts_with(&listed.path))
+        let listed = status.uncommitted.iter().map(|listed| &listed.path);
+        listed
+            .chain(&status.ignored)
+            .any(|path| file.starts_with(path))
     };
     let mut still: Vec<StillUncommitted> = named
         .iter()

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const SESSIONS: u64 = 5;
+const SESSIONS_BEGAN: i64 = 1_767_583_020;
 const COMPILED_IN: &str = "find_session";
 const LANDED: &str = "say";
 const LANDED_AND_GONE_HERE: &str = "gone_here";
@@ -17,18 +18,28 @@ const OF_THE_FILE: &str = "lint";
 const OF_THE_CHANGED_FILE: &str = "quillon_lint";
 const JOB_OF_THE_FILE: &str = "sweep";
 const JOB_OF_THE_CHANGED_FILE: &str = "quillon_sweep";
+const GUARD_OF_THE_CODE: &str = "no-fold";
+const GUARD_OF_THE_FILE: &str = "no-shred";
+const GUARD_OF_THE_CHANGED_FILE: &str = "quillon-guard";
 
 fn declared(tool: &str) -> String {
     format!("tools/session/{tool}.toml")
 }
 
-fn wf_toml(checks: &[&str], jobs: &[&str]) -> String {
+fn wf_toml(checks: &[&str], jobs: &[&str], guards: &[&str]) -> String {
     let runs = "command = \"true\"\ntime = \"1m\"\n";
     let checks = checks.iter().map(|name| format!("[check.{name}]\n{runs}"));
     let jobs = jobs.iter().map(|name| format!("[job.{name}]\n{runs}"));
+    let guards = guards.iter().map(|name| {
+        format!("[[guard]]\nname = \"{name}\"\ncommands = [\"shred\"]\nanswer = \"warn\"\nreason = \"It is gone.\"\ninstead = \"Fold it.\"\n")
+    });
     format!(
         "format = 1\n{}",
-        checks.chain(jobs).collect::<Vec<_>>().concat()
+        checks
+            .chain(jobs)
+            .chain(guards)
+            .collect::<Vec<_>>()
+            .concat()
     )
 }
 
@@ -47,7 +58,10 @@ impl World {
         world.git(&["init", "-q", "-b", "main"]);
         world.write(&declared(LANDED), "");
         world.write(&declared(LANDED_AND_GONE_HERE), "");
-        world.write("wf.toml", &wf_toml(&[OF_THE_FILE], &[JOB_OF_THE_FILE]));
+        world.write(
+            "wf.toml",
+            &wf_toml(&[OF_THE_FILE], &[JOB_OF_THE_FILE], &[GUARD_OF_THE_FILE]),
+        );
         world.lands();
         world.git(&["switch", "-q", "-c", "quillon/leave-vexley"]);
         world.write(&declared(ON_A_PRIVATE_BRANCH), "");
@@ -59,14 +73,29 @@ impl World {
             &wf_toml(
                 &[OF_THE_FILE, OF_THE_CHANGED_FILE],
                 &[JOB_OF_THE_FILE, JOB_OF_THE_CHANGED_FILE],
+                &[GUARD_OF_THE_FILE, GUARD_OF_THE_CHANGED_FILE],
             ),
         );
         let database = world.state().join(wf::DATABASE_FILE);
         drop(store::Store::open(&database, uuid::Uuid::from_u128(1)).unwrap());
         let log = wf::log_path(&world.state());
         drop(logdb::open(&log, "fixture".into(), |error| panic!("{error}")).unwrap());
+        let log = rusqlite::Connection::open(log).unwrap();
         for n in 0..SESSIONS {
-            world.has_a_session(&format!("0a1b2c3d-0000-4000-8000-00000000000{n}"));
+            let session = format!("0a1b2c3d-0000-4000-8000-00000000000{n}");
+            world.has_a_session(&session);
+            for guard in [
+                GUARD_OF_THE_CODE,
+                GUARD_OF_THE_FILE,
+                GUARD_OF_THE_CHANGED_FILE,
+            ] {
+                let fired = json!({"guard": guard, "answer": "warn", "session": session});
+                log.execute(
+                    "INSERT INTO event (at, level, target, name, invocation, fields) VALUES (?1, 'INFO', 't', 'guard.fired', 'i', ?2)",
+                    rusqlite::params![SESSIONS_BEGAN * 1_000_000, fired.to_string()],
+                )
+                .unwrap();
+            }
         }
         world
     }
@@ -218,6 +247,7 @@ fn a_name_read_from_the_working_folder_leaves_only_when_the_default_branch_decla
         ),
         ("checks_asked_for", vec!["gate", OF_THE_FILE]),
         ("jobs_asked_for", vec![JOB_OF_THE_FILE]),
+        ("guards_fired", vec![GUARD_OF_THE_CODE, GUARD_OF_THE_FILE]),
     ] {
         let expected: BTreeMap<&str, u64> =
             expected.into_iter().map(|name| (name, SESSIONS)).collect();
@@ -229,7 +259,7 @@ fn a_name_read_from_the_working_folder_leaves_only_when_the_default_branch_decla
     }
     assert_eq!(
         left_out(&said),
-        json!({"tools_called": 2, "checks_asked_for": 1, "jobs_asked_for": 1})
+        json!({"tools_called": 2, "checks_asked_for": 1, "jobs_asked_for": 1, "guards_fired": 1})
     );
 }
 
@@ -249,4 +279,8 @@ fn without_a_default_branch_only_what_is_compiled_in_is_named() {
         [("gate", SESSIONS)].into()
     );
     assert_eq!(names(&file, "jobs_asked_for"), BTreeMap::new());
+    assert_eq!(
+        names(&file, "guards_fired"),
+        [(GUARD_OF_THE_CODE, SESSIONS)].into()
+    );
 }

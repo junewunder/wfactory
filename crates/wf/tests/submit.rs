@@ -17,7 +17,7 @@ fn wall_clock() -> Timestamp {
 }
 
 fn submit(state_dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
-    let mut command = command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir);
+    let mut command = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), state_dir);
     command
         .arg("submit")
         .args(args)

@@ -197,10 +197,21 @@ impl Factory {
                 "mcp.script_tool_left_out"
             );
         }
+        for left in self.left_out_of_its_files() {
+            tracing::warn!(
+                name: "mcp.guard_left_out",
+                file = left.place(),
+                why = left.why,
+                "mcp.guard_left_out"
+            );
+        }
         let reads_github = !matches!(lane::KeptTexts::in_state_dir(state_dir), Ok(None))
             || self.reads_github_from(checkout);
         if let Served::Owner(owner) = &mut session {
             owner.instructions.without_script_tools(&scripts.left_out);
+            owner
+                .instructions
+                .without_guards(self.left_out_of_its_files());
             if let Some(held_back) = self.held_back_file() {
                 tracing::warn!(name: "mcp.harness_file_held_back", why = held_back, "mcp.harness_file_held_back");
                 owner.instructions.without_the_file(held_back);
@@ -266,7 +277,7 @@ impl Factory {
             panics: crate::mcp::ToolPanics::default(),
             guards: GuardsHere::of(
                 &self.name,
-                self.install().ok(),
+                self.hooks_written_by(),
                 &self
                     .guards
                     .to_judge(&Ways::read(state_dir).unwrap_or_default())

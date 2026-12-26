@@ -92,8 +92,18 @@ impl Sure {
         self.stands.of_commands[step][at]
     }
 
-    pub(super) fn opens_a_group_that_redirects(&self, spot: Spot) -> bool {
-        self.stands.redirected_groups.contains(&spot)
+    pub(super) fn redirects_of_groups_opened_at(&self, spot: Spot) -> &[Spot] {
+        self.stands
+            .redirected_groups
+            .get(&spot)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn background_chains_starting_at(&self, step: usize) -> &[usize] {
+        self.stands
+            .background_chains
+            .get(&step)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(super) fn input_redirect_of_group(&self, spot: Spot) -> Option<&Simple> {
@@ -127,6 +137,13 @@ enum InTheChain {
 }
 
 #[derive(Debug, Clone)]
+struct BeforeChain {
+    first_step: usize,
+    has_moved: bool,
+    is_in_doubt: bool,
+}
+
+#[derive(Debug, Clone)]
 struct Level {
     opened_at: Spot,
     is_fed_by_a_pipe: bool,
@@ -135,6 +152,7 @@ struct Level {
     goes_on_after_a_failure: bool,
     began_in_doubt: bool,
     has_moved: bool,
+    before_chain: BeforeChain,
     at: InTheChain,
     chain_has_moved: bool,
     is_in_doubt: bool,
@@ -152,6 +170,11 @@ impl Level {
             goes_on_after_a_failure: false,
             began_in_doubt: is_in_doubt,
             has_moved: false,
+            before_chain: BeforeChain {
+                first_step: opened_at.0,
+                has_moved: false,
+                is_in_doubt,
+            },
             at: InTheChain::First,
             chain_has_moved: false,
             is_in_doubt,
@@ -160,7 +183,12 @@ impl Level {
         }
     }
 
-    fn begins_a_chain(&mut self, is_in_doubt: bool) {
+    fn begins_a_chain(&mut self, first_step: usize, is_in_doubt: bool) {
+        self.before_chain = BeforeChain {
+            first_step,
+            has_moved: self.has_moved,
+            is_in_doubt,
+        };
         self.at = InTheChain::First;
         self.chain_has_moved = false;
         self.is_in_doubt = is_in_doubt;
@@ -168,11 +196,11 @@ impl Level {
         self.is_in_doubt_after_the_chain = is_in_doubt;
     }
 
-    fn goes_on_after(&mut self, joint: Joint) {
+    fn goes_on_after(&mut self, joint: Joint, nth: usize) {
         match joint {
             Joint::Group => {}
             Joint::Sequence | Joint::Background => {
-                self.begins_a_chain(self.is_in_doubt_after_the_chain);
+                self.begins_a_chain(nth, self.is_in_doubt_after_the_chain);
             }
             Joint::And => {
                 self.at = InTheChain::AfterAnd;
@@ -186,6 +214,13 @@ impl Level {
         }
     }
 
+    fn sends_chain_to_background(&mut self, last: usize) -> usize {
+        let first = self.before_chain.first_step;
+        self.has_moved = self.before_chain.has_moved;
+        self.begins_a_chain(last + 1, self.before_chain.is_in_doubt);
+        first
+    }
+
     fn moves(&mut self, is_in_doubt_there: bool) {
         self.has_moved = true;
         self.chain_has_moved = true;
@@ -197,7 +232,8 @@ impl Level {
 struct Stands {
     of_redirects_alone: Vec<Stand>,
     of_commands: Vec<Vec<Stand>>,
-    redirected_groups: BTreeSet<Spot>,
+    redirected_groups: BTreeMap<Spot, Vec<Spot>>,
+    background_chains: BTreeMap<usize, Vec<usize>>,
     input_redirects: BTreeMap<Spot, Simple>,
 }
 
@@ -231,7 +267,8 @@ impl Follower {
             stands: Stands {
                 of_redirects_alone: Vec::new(),
                 of_commands: Vec::new(),
-                redirected_groups: BTreeSet::new(),
+                redirected_groups: BTreeMap::new(),
+                background_chains: BTreeMap::new(),
                 input_redirects: BTreeMap::new(),
             },
         };
@@ -271,9 +308,7 @@ impl Follower {
             .zip(step.subshells)
             .take_while(|((id, _), now)| id == *now)
             .count();
-        if let Some((_, levels_outside)) = self.subshells.drain(still_open..).next() {
-            self.levels.truncate(levels_outside);
-        }
+        self.leave_subshells(still_open);
         if let Some(redirect) = step.input_of_piped_subshell.filter(|s| s.redirects_input()) {
             self.stands
                 .input_redirects
@@ -297,17 +332,35 @@ impl Follower {
             .map(|at| self.command((nth, at), step, &mut joint))
             .collect();
         self.stands.of_commands.push(stands);
+        if let Some(depth) = step.background_at_depth {
+            self.leave_subshells(depth);
+            let first = self.level().sends_chain_to_background(nth);
+            self.stands
+                .background_chains
+                .entry(first)
+                .or_default()
+                .push(nth);
+        }
+    }
+
+    fn leave_subshells(&mut self, depth: usize) {
+        if let Some((_, levels_outside)) = self.subshells.get(depth) {
+            self.levels.truncate(*levels_outside);
+            self.subshells.truncate(depth);
+        }
     }
 
     fn goes_on_after(&mut self, joint: &mut Option<Joint>) {
         if let Some(joint) = joint.take() {
-            self.level().goes_on_after(joint);
+            let nth = self.stands.of_commands.len();
+            self.level().goes_on_after(joint, nth);
         }
     }
 
     fn begins_another_branch(&mut self) {
+        let nth = self.stands.of_commands.len();
         let level = self.level();
-        level.begins_a_chain(level.began_in_doubt || level.has_moved);
+        level.begins_a_chain(nth, level.began_in_doubt || level.has_moved);
     }
 
     fn command(&mut self, spot: Spot, step: &Step<'_>, joint: &mut Option<Joint>) -> Stand {
@@ -324,7 +377,10 @@ impl Follower {
                 *joint = None;
                 let level = self.level();
                 let has_failed_to_move = level.goes_on_after_a_failure && level.has_moved;
-                level.begins_a_chain(level.is_in_doubt_after_a_success || has_failed_to_move);
+                level.begins_a_chain(
+                    spot.0,
+                    level.is_in_doubt_after_a_success || has_failed_to_move,
+                );
             } else if BEGINS_ANOTHER_BRANCH.contains(&word) {
                 *joint = None;
                 self.begins_another_branch();
@@ -360,7 +416,11 @@ impl Follower {
         };
         if let Some(opened_at) = closed {
             if !simple.redirects.is_empty() {
-                self.stands.redirected_groups.insert(opened_at);
+                self.stands
+                    .redirected_groups
+                    .entry(opened_at)
+                    .or_default()
+                    .push(spot);
             }
         } else if let Some(ran) = simple.moves_the_shell() {
             let is_last = spot.1 + 1 == step.commands.len();

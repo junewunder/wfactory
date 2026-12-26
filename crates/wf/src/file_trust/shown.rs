@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use harness_file::{Command, FILE, HarnessFile, Ready, Remedy, Runs, Targets, ToldBy, Tool};
+use harness_file::{
+    Command, FILE, Guard, GuardAnswer, GuardedCommand, HarnessFile, Instead, Mistake, Ready,
+    Remedy, Runs, Targets, ToldBy, Tool,
+};
 use jiff::SignedDuration;
 use serde::Serialize;
 
@@ -22,6 +25,13 @@ enum Entry<'f> {
         time_limit: Option<SignedDuration>,
     },
     FolderOfTools,
+    Guard {
+        commands: &'f [GuardedCommand],
+        answer: GuardAnswer,
+        reason: &'f str,
+        instead: &'f Instead,
+    },
+    Guides,
 }
 
 impl Entry<'_> {
@@ -30,6 +40,32 @@ impl Entry<'_> {
         Entry::Tool {
             command: &tool.command,
             time_limit: declared.and_then(|it| SignedDuration::try_from(it.time_limit).ok()),
+        }
+    }
+
+    fn of_a_guard(guard: &Guard) -> Entry<'_> {
+        let Guard {
+            name: _,
+            commands,
+            answer,
+            reason,
+            instead,
+            stops: _,
+            lets_through: _,
+            line: _,
+        } = guard;
+        Entry::Guard {
+            commands,
+            answer: *answer,
+            reason,
+            instead,
+        }
+    }
+
+    fn is_a_command(&self) -> bool {
+        match self {
+            Entry::Runs { .. } | Entry::Tool { .. } | Entry::FolderOfTools => true,
+            Entry::Guard { .. } | Entry::Guides => false,
         }
     }
 }
@@ -61,7 +97,19 @@ fn over_lines(text: &str) -> String {
 }
 
 fn entries(file: &HarnessFile) -> Entries<'_> {
-    let checks = file.checks.iter();
+    let HarnessFile {
+        checks,
+        jobs,
+        globs: _,
+        tool_folder,
+        tools,
+        tool_mistakes: _,
+        guards,
+        guard_mistakes: _,
+        guides_switched_on_line,
+        declined: _,
+    } = file;
+    let checks = checks.iter();
     let checks = checks.map(|check| {
         let entry = Entry::Runs {
             runs: &check.runs,
@@ -69,7 +117,7 @@ fn entries(file: &HarnessFile) -> Entries<'_> {
         };
         (("check", check.name.as_str()), entry)
     });
-    let jobs = file.jobs.iter();
+    let jobs = jobs.iter();
     let jobs = jobs.map(|job| {
         let entry = Entry::Runs {
             runs: &job.runs,
@@ -77,11 +125,29 @@ fn entries(file: &HarnessFile) -> Entries<'_> {
         };
         (("job", job.name.as_str()), entry)
     });
-    let tools = file.tools.iter();
+    let tools = tools.iter();
     let tools = tools.map(|tool| (("tool", tool.name.as_str()), Entry::of_a_tool(tool)));
-    let folder = file.tool_folder.as_deref().and_then(Path::to_str);
+    let folder = tool_folder.as_deref().and_then(Path::to_str);
     let folder = folder.map(|folder| (("tools", folder), Entry::FolderOfTools));
-    checks.chain(jobs).chain(tools).chain(folder).collect()
+    let guards = guards.iter();
+    let guards = guards.map(|guard| (("guard", guard.name.as_str()), Entry::of_a_guard(guard)));
+    let guides = guides_switched_on_line.map(|_| (("guides", "= true"), Entry::Guides));
+    checks
+        .chain(jobs)
+        .chain(tools)
+        .chain(folder)
+        .chain(guards)
+        .chain(guides)
+        .collect()
+}
+
+fn guards_left_out(mistakes: &[Mistake]) -> Option<String> {
+    let each = mistakes.iter().map(|mistake| {
+        let (line, key) = (mistake.line, plain(&mistake.key));
+        let wrong = plain(&mistake.wrong);
+        format!("A guard is left out for a mistake at line {line}: {key}: {wrong}\n")
+    });
+    (!mistakes.is_empty()).then(|| each.collect())
 }
 
 pub(crate) fn command_in_words(command: &Command) -> String {
@@ -132,7 +198,46 @@ fn what_runs(entry: &Entry<'_>) -> String {
         Entry::FolderOfTools => String::from(
             "  runs:    each script of this folder with a declaration beside it, now or later\n",
         ),
+        Entry::Guard {
+            commands,
+            answer,
+            reason,
+            instead,
+        } => what_a_guard_does(commands, *answer, reason, instead),
+        Entry::Guides => String::from(
+            "  gives:   sessions each guide of this repository, now or later, whose text is not shown here\n",
+        ),
     }
+}
+
+fn what_a_guard_does(
+    commands: &[GuardedCommand],
+    answer: GuardAnswer,
+    reason: &str,
+    instead: &Instead,
+) -> String {
+    let answers = match answer {
+        GuardAnswer::Refuse => "refuses:",
+        GuardAnswer::Warn => "warns:  ",
+    };
+    let mut shown = String::new();
+    for command in commands {
+        let words: Vec<&str> = std::iter::once(&command.program)
+            .chain(&command.arguments)
+            .map(String::as_str)
+            .collect();
+        shown.push_str(&format!("  {answers} {}\n", over_lines(&words.join(" "))));
+    }
+    let instead = match instead {
+        Instead::Text(text) => over_lines(text),
+        Instead::Check(name) => format!("the check {}", plain(name)),
+        Instead::Job(name) => format!("the job {}", plain(name)),
+    };
+    shown.push_str(&format!(
+        "  reason:  {}\n  instead: {instead}\n",
+        over_lines(reason)
+    ));
+    shown
 }
 
 fn what_a_run_runs(runs: &Runs) -> String {
@@ -159,19 +264,22 @@ fn what_a_run_runs(runs: &Runs) -> String {
     shown
 }
 
-fn every_command(file: &HarnessFile) -> String {
+fn everything(file: &HarnessFile) -> String {
     let entries = entries(file);
-    if entries.is_empty() {
-        return String::from("It names no command.\n");
+    let left_out = guards_left_out(&file.guard_mistakes);
+    if entries.is_empty() && left_out.is_none() {
+        return String::from("It has no guard and does not switch guides on.\n");
     }
     let each: Vec<String> = entries
         .iter()
         .map(|((kind, name), entry)| format!("{kind} {}\n{}", plain(name), what_runs(entry)))
+        .chain(left_out)
         .collect();
     each.join("\n")
 }
 
 fn what_changed(before: &HarnessFile, now: &HarnessFile) -> String {
+    let left_out = guards_left_out(&now.guard_mistakes);
     let (before, now) = (entries(before), entries(now));
     let mut each = Vec::new();
     let mut same = 0;
@@ -180,7 +288,12 @@ fn what_changed(before: &HarnessFile, now: &HarnessFile) -> String {
         match before.get(&(*kind, *name)) {
             Some(was) if was == entry => same += 1,
             Some(was) => each.push(format!(
-                "{kind} {shown} is another command now:\n{}  and was:\n{}",
+                "{kind} {shown} is {} now:\n{}  and was:\n{}",
+                if entry.is_a_command() {
+                    "another command"
+                } else {
+                    "different"
+                },
                 what_runs(entry),
                 what_runs(was)
             )),
@@ -192,12 +305,24 @@ fn what_changed(before: &HarnessFile, now: &HarnessFile) -> String {
     }
     if each.is_empty() {
         each.push(String::from(
-            "Every command is as it was: only text that wf does not run is different.\n",
+            "Every command and guard is as it was, and guides are given or not as before: only other text is different.\n",
         ));
     } else if same > 0 {
         each.push(format!("As they were: {same}\n"));
     }
+    each.extend(left_out);
     each.join("\n")
+}
+
+fn what_it_names(file: &HarnessFile) -> (&'static str, &'static str) {
+    if entries(file).values().any(Entry::is_a_command) {
+        (
+            "names commands that would run as you, whenever a session asks for one",
+            "The scripts these run are not shown.\n",
+        )
+    } else {
+        ("names no command", "")
+    }
 }
 
 impl FileTrust {
@@ -241,7 +366,8 @@ impl FileTrust {
             ),
             _ => String::new(),
         };
-        let commands = compared.unwrap_or_else(|| every_command(file));
+        let shown = compared.unwrap_or_else(|| everything(file));
+        let (names, not_shown) = what_it_names(file);
         let is_new_to_the_branch = !self.has_been_on(self.branch_now(), text)?;
         let this_version =
             "This version is accepted by its content: after another edit wf asks again.";
@@ -257,7 +383,7 @@ impl FileTrust {
             ),
         };
         Ok(Asked(format!(
-            "{opening}The {FILE} in {} names commands that would run as you, whenever a session asks for one.\n\n{commands}\nThe scripts these run are not shown.\n{counts_for}\nAccept? Type yes or no:",
+            "{opening}The {FILE} in {} {names}.\n\n{shown}\n{not_shown}{counts_for}\nAccept? Type yes or no:",
             plain(&self.top.to_string_lossy())
         )))
     }
@@ -267,7 +393,7 @@ impl FileTrust {
 mod tests {
     use harness_file::HarnessFile;
 
-    use super::{every_command, what_changed};
+    use super::{everything, what_changed, what_it_names};
 
     fn file(tables: &str) -> HarnessFile {
         HarnessFile::parse(&format!("format = 1\n{tables}")).unwrap()
@@ -275,7 +401,7 @@ mod tests {
 
     #[test]
     fn a_command_cannot_hide_from_who_looks_at_it() {
-        let shown = every_command(&file(
+        let shown = everything(&file(
             "[check.a]\ncommand = \"true\\u001b[2K\\rmake \\u202e lint\\ncheck b\"\ntime = \"1m\"\nenv = { PATH = \"/made-up\\nLAMP=on\" }\n",
         ));
         assert_eq!(
@@ -289,13 +415,88 @@ mod tests {
         let before =
             file("[tool.say]\ncommand = \"one\"\ndescription = \"Say it\"\ntime = \"20s\"\n");
         let shown = "tool say\n  runs:    one\n  limits:  20s\n";
-        assert_eq!(every_command(&before), shown);
+        assert_eq!(everything(&before), shown);
         let now = file(
             "tools = \"lookups\"\n[tool.say]\ncommand = [\"two\"]\ndescription = \"Say it\"\ntime = \"20s\"\n",
         );
         assert_eq!(
             what_changed(&before, &now),
             "tool say is another command now:\n  runs:    two\n  limits:  20s\n  and was:\n  runs:    one\n  limits:  20s\n\ntools lookups is new:\n  runs:    each script of this folder with a declaration beside it, now or later\n"
+        );
+    }
+
+    const NO_PKILL: &str = "[[guard]]\nname = \"no-pkill\"\ncommands = [\"pkill -f\", \"killall\"]\nanswer = \"refuse\"\nreason = \"It ends\\u001b[2K others.\\nAlways.\"\ninstead = \"End the job by its id.\"\n";
+    const NO_PKILL_SHOWN: &str = "guard no-pkill\n  refuses: pkill -f\n  refuses: killall\n  reason:  It ends\\u{1b}[2K others.\n         | Always.\n  instead: End the job by its id.\n";
+    const LINT: &str = "[check.lint]\ncommand = \"true\"\ntime = \"1m\"\n";
+
+    #[test]
+    fn a_first_look_shows_guards_and_the_guides_switch_also_where_no_command_is_named() {
+        let guarded = file(&format!("guides = true\n{NO_PKILL}"));
+        assert_eq!(
+            everything(&guarded),
+            format!(
+                "{NO_PKILL_SHOWN}\nguides = true\n  gives:   sessions each guide of this repository, now or later, whose text is not shown here\n"
+            )
+        );
+        assert_eq!(what_it_names(&guarded), ("names no command", ""));
+        assert!(what_it_names(&file(LINT)).0.starts_with("names commands"));
+        assert!(everything(&file("")).starts_with("It has no guard"));
+    }
+
+    #[test]
+    fn a_guard_that_is_gone_new_or_changed_in_any_part_is_told() {
+        let before = file(&format!("{LINT}{NO_PKILL}"));
+        let without = file(LINT);
+        assert_eq!(
+            what_changed(&before, &without),
+            "guard no-pkill is gone\n\nAs they were: 1\n"
+        );
+        let added = what_changed(&without, &before);
+        assert!(added.starts_with("guard no-pkill is new:\n  refuses: pkill -f\n"));
+        for (from, to, shown) in [
+            ("\"refuse\"", "\"warn\"", "  warns:   pkill -f\n"),
+            ("pkill -f", "pkill -f never", "  refuses: pkill -f never\n"),
+            ("Always.", "Never.", "| Never.\n"),
+            ("End the job by its id.", "Go on.", "  instead: Go on.\n"),
+            (
+                "\"End the job by its id.\"",
+                "{ check = \"lint\" }",
+                "  instead: the check lint\n",
+            ),
+        ] {
+            let now = file(&format!("{LINT}{}", NO_PKILL.replace(from, to)));
+            let told = what_changed(&before, &now);
+            let (is_now, was) = told.split_once("  and was:\n").unwrap();
+            assert!(is_now.starts_with("guard no-pkill is different now:\n"));
+            assert!(is_now.contains(shown), "{told}");
+            assert_eq!(
+                was,
+                format!(
+                    "{}\nAs they were: 1\n",
+                    NO_PKILL_SHOWN.split_once('\n').unwrap().1
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_guard_left_out_for_a_mistake_is_told_with_its_line() {
+        let mistaken = NO_PKILL.replace("\"refuse\"", "\"perhaps\"");
+        let told = what_changed(&file(NO_PKILL), &file(&mistaken));
+        assert!(told.starts_with("guard no-pkill is gone\n"), "{told}");
+        let left_out = "A guard is left out for a mistake at line 5: guard.answer: ";
+        assert!(told.contains(left_out), "{told}");
+        assert!(everything(&file(&mistaken)).starts_with(left_out));
+    }
+
+    #[test]
+    fn a_change_of_the_guides_switch_alone_is_told() {
+        let (off, on) = (file(LINT), file(&format!("guides = true\n{LINT}")));
+        let told = what_changed(&off, &on);
+        assert!(told.starts_with("guides = true is new:\n"), "{told}");
+        assert_eq!(
+            what_changed(&on, &off),
+            "guides = true is gone\n\nAs they were: 1\n"
         );
     }
 
@@ -312,7 +513,10 @@ mod tests {
             "check b is another command now:\n  runs:    two\n  with:    A=b\n  limits:  1m\n  and was:\n  runs:    two\n  limits:  1m\n\njob b is new:\n  runs:    four\n  limits:  1m, 2.0 GiB, slots heavy\n\njob c is gone\n\nAs they were: 1\n"
         );
         let same = what_changed(&now, &now);
-        assert!(same.starts_with("Every command is as it was"), "{same}");
+        assert!(
+            same.starts_with("Every command and guard is as it was"),
+            "{same}"
+        );
     }
 
     #[test]
@@ -322,7 +526,7 @@ mod tests {
                 "[ready]\ncommand = \"{first}\"\nremedy = \"npm ci\"\n[check.a]\ncommand = \"one\"\ntime = \"1m\"\n"
             ))
         };
-        let shown = every_command(&with("true"));
+        let shown = everything(&with("true"));
         assert_eq!(
             shown,
             "check a\n  first:   true\n  or else: npm ci\n  runs:    one\n  limits:  1m\n"
@@ -332,7 +536,7 @@ mod tests {
         let compares = file(
             "[ready]\nlock = \"a.lock\"\ninstalled = \"b/a.lock\"\nremedy = \"c\"\n[check.a]\ncommand = \"one\"\ntime = \"1m\"\n[job.c]\ncommand = \"two\"\ntime = \"1m\"\n",
         );
-        let shown = every_command(&compares);
+        let shown = everything(&compares);
         assert!(
             shown.contains("  first:   compares a.lock with b/a.lock\n  or else: job c\n"),
             "{shown}"
@@ -341,7 +545,7 @@ mod tests {
 
     #[test]
     fn the_command_that_lists_targets_is_shown_as_one_that_runs() {
-        let shown = every_command(&file(
+        let shown = everything(&file(
             "[check.a]\ncommand = [\"make\", \"{target}\"]\ntime = \"1m\"\ntargets = { command = \"ls | sort\" }\n[job.b]\ncommand = [\"make\", \"{target}\"]\ntime = \"1m\"\ntargets = \"apps/*\"\n",
         ));
         assert_eq!(

@@ -15,7 +15,7 @@ use crate::logging::{
 use crate::output::{Output, Render};
 pub(crate) use share::{in_the_file, is_the_same_name, named_in_both, tools_in_both};
 
-pub(crate) const HELP: &str = "--private makes .wf/private in the main checkout, which git ignores with the rest of the state directory: wf.toml for your checks, jobs and tools, a guides folder, and wf.sh, which starts the wf you chose. No file of the repository changes, .gitignore included. Run again, it keeps what is there.\n\nThe server starts from your own settings, for this checkout and every worktree of it, made before or later. Claude Code has a place for one repository in ~/.claude.json, or .claude.json in $CLAUDE_CONFIG_DIR. Codex has none outside the checkout, so ~/.codex/config.toml, or the one in $CODEX_HOME, gets one server for all repositories: wf-private.sh beside it holds the list of those with a private harness, and offers nothing in any other. Neither gets hooks from it.\n\nWhere the repository has a harness, yours adds to it: another check, another job, another tool. A name in both is a mistake, and the answer names both files. A factory in a Rust crate reads your file by itself, so your settings stay as they are there. Guides in .wf/private/guides reach the sessions you open where the factory gives guides; plain wf gives none yet. status says which entries are private.\n\n--share moves wf.toml and the guides to the top of the checkout it runs in, or adds them to the wf.toml there, and the private copies are gone. A wf.sh that pins a release is copied there if it has none. Your own settings go on starting the server. Where plain wf reads that wf.toml, its checks, jobs and tools are held back until you accept it with wf trust. It commits nothing.\n\nremove takes all of it out again, a private file you did not share included.";
+pub(crate) const HELP: &str = "--private makes .wf/private in the main checkout, which git ignores with the rest of the state directory: wf.toml for your checks, jobs, tools and guards, a guides folder, and wf.sh, which starts the wf you chose. No file of the repository changes, .gitignore included. Run again, it keeps what is there.\n\nThe server starts from your own settings, for this checkout and every worktree of it, made before or later. Claude Code has a place for one repository in ~/.claude.json, or .claude.json in $CLAUDE_CONFIG_DIR. Codex has none outside the checkout, so ~/.codex/config.toml, or the one in $CODEX_HOME, gets one server for all repositories: wf-private.sh beside it holds the list of those with a private harness, and offers nothing in any other. Neither gets hooks from it.\n\nWhere the repository has a harness, yours adds to it: another check, another job, another tool. A name in both is a mistake, and the answer names both files. A factory in a Rust crate reads your file by itself, so your settings stay as they are there. Guides in .wf/private/guides reach the sessions you open where the factory gives guides; plain wf does with guides = true in either wf.toml. status says which entries are private.\n\n--share moves wf.toml and the guides to the top of the checkout it runs in, or adds them to the wf.toml there, and the private copies are gone. A wf.sh that pins a release is copied there if it has none. Your own settings go on starting the server. Where plain wf reads that wf.toml, its checks, jobs, tools and guards are held back until you accept it with wf trust. It commits nothing.\n\nremove takes all of it out again, a private file you did not share included.";
 const FOLDER: &str = "private";
 const GUIDES: &str = "guides";
 const GUIDE: &str = "md";
@@ -100,6 +100,7 @@ pub struct PrivateEntries {
     pub checks: Vec<String>,
     pub jobs: Vec<String>,
     pub tools: Vec<String>,
+    pub guards: Vec<String>,
     pub guides: Vec<String>,
 }
 
@@ -109,6 +110,7 @@ impl PrivateEntries {
         checks: &[String],
         jobs: &[String],
         tools: &[String],
+        guards: &[String],
     ) -> PrivateEntries {
         let guides = file
             .parent()
@@ -119,6 +121,7 @@ impl PrivateEntries {
             checks: checks.to_vec(),
             jobs: jobs.to_vec(),
             tools: tools.to_vec(),
+            guards: guards.to_vec(),
             guides: guides
                 .iter()
                 .filter_map(|guide| Some(guide.file_stem()?.to_string_lossy().into_owned()))
@@ -134,6 +137,7 @@ impl PrivateEntries {
             of("checks", &self.checks),
             of("jobs", &self.jobs),
             of("tools", &self.tools),
+            of("guards", &self.guards),
             of("guides", &self.guides),
         ]
         .into_iter()
@@ -335,7 +339,7 @@ impl Render for PrivateSetup {
     fn human(&self) -> String {
         let file = self.file.display();
         let mut text = if self.file_is_new {
-            format!("wrote {file}: put your checks, jobs and tools there\n")
+            format!("wrote {file}: put your checks, jobs, tools and guards there\n")
         } else {
             format!("{file} stays as it is\n")
         };

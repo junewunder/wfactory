@@ -1,11 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
+
+use support::HOLDS_THE_DIGEST_OF_THE_FACTORY;
 
 const ONE: &str = "session-one";
 const TWO: &str = "session-two";
@@ -78,6 +82,7 @@ impl World {
             .args(args)
             .current_dir(self.repo())
             .env("HOME", self.folder(""))
+            .env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_THE_FACTORY)
             .env("WF_STATE_DIR", self.folder("state"))
             .env("HOOK_SHARED_FILES", "1")
             .env("HOOK_LIMIT_MS", "60000")

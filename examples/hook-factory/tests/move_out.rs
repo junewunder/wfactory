@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod support;
+
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -8,6 +10,8 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
+
+use support::HOLDS_THE_DIGEST_OF_THE_FACTORY;
 
 const ONE: &str = "session-one";
 const TWO: &str = "session-two";
@@ -169,6 +173,7 @@ impl World {
             .args(args)
             .current_dir(self.repo())
             .env("HOME", self.folder(""))
+            .env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_THE_FACTORY)
             .env("WF_STATE_DIR", self.folder("state"))
             .env("HOOK_TOGETHER", "1")
             .env("HOOK_HANDLERS", "looks-first")
@@ -386,6 +391,67 @@ fn one_sessions_changes_move_and_the_others_files_and_index_are_not_written() {
     let again = world.moves_out(&[]);
     assert_eq!(again.status.code(), Some(1), "{again:?}");
     assert!(text(&again).contains("nothing to move"), "{again:?}");
+}
+
+#[test]
+fn a_file_added_to_the_other_sessions_untracked_folder_moves_alone() {
+    let world = World::new();
+    world.starts(ONE);
+    world.runs(ONE, "mkdir new; echo one > new/of-one");
+    world.starts(TWO);
+    let before = seen_in(&world.repo());
+    let index = world.index();
+    world.runs(TWO, "echo two > new/of-two");
+    world.hears(TWO, "SessionStart", &json!({"source": "resume"}));
+
+    let dry = world.moves_out(&["--dry-run", "--json"]);
+    let plan: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(plan["moved"], json!(["new/of-two"]), "{dry:?}");
+    assert_eq!(plan["stayed"], json!([]));
+    let done = world.moves_out(&[]);
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(seen_in(&world.repo()), before);
+    assert_eq!(world.index(), index);
+    assert_eq!(world.changed_in_the_new_tree(), "A\tnew/of-two\n1\n");
+    assert_eq!(sh(&world.moved(), "cat new/of-two"), "two\n");
+}
+
+#[test]
+fn replacing_an_untracked_file_does_not_make_it_the_sessions_own() {
+    let world = World::new();
+    sh(
+        &world.repo(),
+        "mkdir new; echo before > new/draft; echo new/hidden >> .git/info/exclude; echo before > new/hidden",
+    );
+    world.starts(TWO);
+    world.runs(TWO, "echo two > new/of-two; rm .git/info/exclude; for f in draft hidden; do echo replacement > tmp; mv tmp new/$f; done");
+    let before = seen_in(&world.repo());
+    world.refuses_to_move("  new/draft:", &before);
+    let done = world.moves_out(&["--leave-shared"]);
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(world.changed_in_the_new_tree(), "A\tnew/of-two\n1\n");
+    assert_eq!(
+        sh(&world.repo(), "cat new/draft new/hidden"),
+        "replacement\nreplacement\n"
+    );
+}
+
+#[test]
+fn a_later_look_cannot_replace_the_forgotten_list_of_files_at_the_start() {
+    let world = World::new();
+    sh(&world.repo(), "mkdir new; echo before > new/draft");
+    world.starts(TWO);
+    let forgot = world
+        .command(&["--json", "forget-note", TWO])
+        .output()
+        .unwrap();
+    assert_eq!(text(&forgot).trim(), "true");
+    world.hears(TWO, "SessionStart", &json!({"source": "resume"}));
+    world.runs(TWO, "echo two > new/of-two");
+    world.refuses_to_move(
+        "  new/of-two: it is not known whether it was already changed when the session began",
+        &seen_in(&world.repo()),
+    );
 }
 
 #[test]

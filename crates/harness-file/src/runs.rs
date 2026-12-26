@@ -79,7 +79,7 @@ pub(crate) fn needed<T>(
     key: &str,
     fix: &str,
     found: &mut Found<'_>,
-    read: fn(&Entry<'_>, &mut Found<'_>) -> Option<T>,
+    read: impl FnOnce(&Entry<'_>, &mut Found<'_>) -> Option<T>,
 ) -> Option<T> {
     let Some(entry) = table.entry(key) else {
         table.is_missing(key, fix, found);

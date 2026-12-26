@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use test_services::command_in_world;
 
 fn listed(repo: &Path, world: &Path, args: &[&str]) -> Vec<u8> {
-    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), world)
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), world)
         .arg("repo-checks")
         .args(args)
         .current_dir(repo)

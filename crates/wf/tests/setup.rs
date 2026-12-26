@@ -77,7 +77,7 @@ impl Repo {
     fn setup(&self, args: &[&str]) -> Output {
         let path = std::env::var("PATH").unwrap();
         let bin = self.dir.path().join("bin");
-        let ran = command_in_world(env!("CARGO_BIN_EXE_wf"), self.dir.path())
+        let ran = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), self.dir.path())
             .arg("setup")
             .args(args)
             .current_dir(&self.root)

@@ -127,7 +127,7 @@ fn or_a_revision(named: &str) -> String {
 
 pub struct OwnFiles<'a> {
     pub all: &'a [PathBuf],
-    pub untracked_until_staged: &'a BTreeSet<PathBuf>,
+    pub to_stage_first: &'a BTreeSet<PathBuf>,
 }
 
 pub fn for_files(
@@ -147,7 +147,7 @@ pub fn for_files(
     let to_stage: Vec<&Path> = files
         .iter()
         .copied()
-        .filter(|file| own.untracked_until_staged.contains(*file))
+        .filter(|file| own.to_stage_first.contains(*file))
         .collect();
     let mut line = line_naming(elsewhere, &does, &files);
     if !to_stage.is_empty() {
@@ -202,6 +202,14 @@ fn stash_words(args: &[String]) -> (&[String], bool) {
         Some((first, rest)) if first == "push" || first == "save" => (rest, first == "save"),
         _ => (args, false),
     }
+}
+
+pub fn takes_only_staged(ran: &Ran) -> bool {
+    subcommand(&ran.args).is_some_and(|(name, args)| match name {
+        "stash" => Given::to(name, stash_words(args).0).has(&["S", "staged"]),
+        "reset" => Given::to(name, args).has(&["merge"]),
+        _ => false,
+    })
 }
 
 pub fn takes_untracked(ran: &Ran) -> bool {

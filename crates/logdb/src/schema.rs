@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, ErrorCode, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 
 use crate::{Error, OPEN_RETRIED_FOR};
 
@@ -72,9 +72,14 @@ pub fn open(path: &Path) -> Result<Connection, Error> {
     }
 }
 
-fn open_once(path: &Path) -> Result<Connection, Error> {
-    let mut conn = Connection::open(path)?;
+pub fn writer(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
+    let mut conn = Connection::open_with_flags(path, flags)?;
     conn.busy_handler(Some(os::retry_while_busy))?;
+    Ok(conn)
+}
+
+fn open_once(path: &Path) -> Result<Connection, Error> {
+    let mut conn = writer(path, OpenFlags::default())?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut conn)?;
@@ -97,4 +102,27 @@ fn migrate(conn: &mut Connection) -> Result<(), Error> {
     }
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::OpenFlags;
+
+    #[test]
+    fn the_log_leaves_fullfsync_off_for_writes_and_checkpoints_on_every_system()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("log.db");
+        for conn in [
+            super::open(&path)?,
+            super::writer(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?,
+        ] {
+            let enabled: bool = conn.pragma_query_value(None, "fullfsync", |row| row.get(0))?;
+            assert!(
+                !enabled,
+                "enable fullfsync only for the store, leave it off for the log"
+            );
+        }
+        Ok(())
+    }
 }

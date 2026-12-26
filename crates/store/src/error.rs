@@ -3,9 +3,9 @@ use machines::Illegal;
 pub fn install_wf(revision: &str) -> String {
     let install = "cargo install --git https://github.com/junewunder/wfactory";
     if revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        format!("{install} --rev {revision} wf")
+        format!("{install} --rev {revision} plain-wf")
     } else {
-        format!("{install} wf")
+        format!("{install} plain-wf")
     }
 }
 

@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use anyhow::{Context, bail};
 use serde_json::json;
 use wf::clap::{Arg, ArgAction, ArgMatches, Command};
-use wf::first_look::{WorkTree, changed_before_each};
+use wf::first_look::WorkTree;
 use wf::hook::App;
 use wf::{Hand, Handler};
 
@@ -90,9 +90,7 @@ fn move_out(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCod
     let tree =
         WorkTree::around(root).with_context(|| format!("{} is in no work tree", root.display()))?;
     let app = app_of(&session)?;
-    let planned = plan(&folder, hand.state_dir(), &session, tree, &|files| {
-        changed_before_each(hand, app, &session.id, files)
-    })?;
+    let planned = plan(&folder, hand, &session, tree, app)?;
     if is_dry {
         let what = What {
             moved: &planned.moves,

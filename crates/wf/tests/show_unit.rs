@@ -39,7 +39,7 @@ impl Checkout {
     }
 
     fn wf_from(&self, dir: &Path, args: &[&str]) -> String {
-        let output = command_in_world(env!("CARGO_BIN_EXE_wf"), &self.root)
+        let output = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), &self.root)
             .args(args)
             .current_dir(dir)
             .env("WF_STATE_DIR", self.state())

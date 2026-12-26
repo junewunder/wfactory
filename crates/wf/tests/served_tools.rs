@@ -34,7 +34,7 @@ fn fixture(calls: impl FnOnce()) -> tempfile::TempDir {
 }
 
 fn said(state: &Path, args: &[&str]) -> String {
-    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), state)
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), state)
         .args(["report", "served-tools"])
         .args(args)
         .env("WF_STATE_DIR", state)

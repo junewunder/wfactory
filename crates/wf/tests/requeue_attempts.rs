@@ -7,7 +7,7 @@ use serde_json::Value;
 use test_services::command_in_world;
 
 fn run(state_dir: &Path, args: &[&str]) -> Output {
-    command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
+    command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .env("TZ", "UTC0")

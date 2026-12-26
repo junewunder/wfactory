@@ -21,10 +21,37 @@ const LIST_STAYS_UNDER_BYTES: usize = 1000;
 #[derive(Debug, Clone, Default)]
 pub struct GuardsHere {
     factory: String,
-    install: Option<Install>,
+    hooks: HooksWrittenBy,
     declares_any: bool,
     serves_since: Timestamp,
     refusing: Vec<Rule>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub enum HooksWrittenBy {
+    Install(Box<Install>),
+    #[default]
+    NotSaid,
+    APerson,
+}
+
+impl HooksWrittenBy {
+    fn has_its_hook(&self, app: App, checkout: &Path) -> bool {
+        match self {
+            HooksWrittenBy::Install(install) => {
+                install.apps_asked_before_a_tool(checkout).contains(&app)
+            }
+            HooksWrittenBy::NotSaid => true,
+            HooksWrittenBy::APerson => false,
+        }
+    }
+}
+
+pub fn how_a_person_adds_the_hook(program: &str) -> String {
+    format!(
+        "wf writes no hook for a harness that is a {} alone. A person can add one to the settings of the app that runs `{program} hook APP || true` before and after each tool call, with APP as in `{program} hook --help`. In .claude/settings.json that is a hook of type command under PreToolUse and PostToolUse, with `{program} hook claude-code || true`",
+        harness_file::FILE
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,13 +112,13 @@ impl Caller {
 impl GuardsHere {
     pub fn of(
         factory: &str,
-        install: Option<Install>,
+        hooks: HooksWrittenBy,
         guards: &[InForce],
         serves_since: Timestamp,
     ) -> GuardsHere {
         GuardsHere {
             factory: factory.to_owned(),
-            install,
+            hooks,
             declares_any: !guards.is_empty(),
             serves_since,
             refusing: guards
@@ -133,11 +160,10 @@ impl GuardsHere {
 
     fn why_and_what_a_person_can_do(&self, app: Option<App>, checkout: &Path) -> String {
         let factory = &self.factory;
-        let has_its_hook = |app: App| {
-            self.install
-                .as_ref()
-                .is_none_or(|install| install.apps_asked_before_a_tool(checkout).contains(&app))
-        };
+        if matches!(self.hooks, HooksWrittenBy::APerson) {
+            return format!("{}.", how_a_person_adds_the_hook(factory));
+        }
+        let has_its_hook = |app: App| self.hooks.has_its_hook(app, checkout);
         match app {
             None => format!(
                 "Which app this is cannot be told from here, and so not why either. A person can run `{factory} mcp --install` in this checkout: it writes the hooks of the apps in use here that wf has hooks for, and says what each asks before it runs them."

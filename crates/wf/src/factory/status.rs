@@ -27,6 +27,11 @@ impl Factory {
         let began = os::call_began();
         let found = crate::logging::find_state_dir_in_time(global.state_dir.as_deref())?;
         let found_in = began.elapsed();
+        if found.refuse_without_state(WhereNoStateIs::Fails).is_err() {
+            for wrong in self.wrong_in_its_files() {
+                crate::output::step(wrong.line().trim_end());
+            }
+        }
         crate::run_at(
             &found,
             WhereNoStateIs::Fails,
@@ -166,6 +171,7 @@ impl Factory {
             ),
         }
         shown.private = part("private", || self.private_entries());
+        shown.wrong_in_wf_toml = part("wrong_in_wf_toml", || self.wrong_in_its_files());
         shown.globs_of_no_file = part("globs_of_no_file", || self.globs_that_match_no_file())
             .unwrap_or_else(|error| {
                 tracing::warn!(

@@ -39,7 +39,8 @@ pub(crate) fn write_crate_for_the_file(asked: &WriteCrateAsked) -> anyhow::Resul
     let revision = store::wfactory_rev();
     if !is_a_commit(revision) {
         bail!(
-            "this wf does not know the commit it was built from, which the crate would pin: build wf in a git checkout of {REPOSITORY}, or install it with cargo install --git {REPOSITORY} wf"
+            "this wf does not know the commit it was built from, which the crate would pin: build wf in a git checkout of {REPOSITORY}, or install it with {}",
+            store::install_wf(revision)
         );
     }
     let from = WfFrom::Commit {

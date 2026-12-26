@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use test_services::command_in_world;
 
-const WF: &str = env!("CARGO_BIN_EXE_wf");
+const WF: &str = env!("CARGO_BIN_EXE_wf-without-guides");
 const SYSTEMS: [&str; 4] = [
     "aarch64-apple-darwin",
     "aarch64-unknown-linux-musl",

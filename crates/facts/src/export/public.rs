@@ -128,11 +128,7 @@ impl Public {
         Ok(Public {
             checks: declared.checks,
             jobs: declared.jobs,
-            guards: hand
-                .guards()
-                .iter()
-                .map(|guard| guard.name.to_string())
-                .collect(),
+            guards: declared.guards,
             guides,
             tools: declared.tools,
             files,

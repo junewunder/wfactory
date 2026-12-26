@@ -539,6 +539,7 @@ impl Factory {
 
     pub(super) fn checked(mut self) -> Result<Factory, String> {
         self = self.without_a_file_that_does_not_fit();
+        self = self.with_the_guards_and_guides_of_its_files();
         self = self.checked_fork()?;
         self.checked_queue_cap()?;
         self.checked_kinds_worked_from_a_body()?;
