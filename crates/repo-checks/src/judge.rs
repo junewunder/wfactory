@@ -4,7 +4,9 @@ use globset::GlobBuilder;
 
 use crate::commands::{self, Call, Known, Reading, Where};
 use crate::sources::{Entry, Runner};
-use crate::{Called, Check, Does, Evidence, Kind, NotACheck, SaidBy, Script, names, paths};
+use crate::{
+    Called, Check, Does, Evidence, Kind, NotACheck, Said, SaidBy, Script, guides, names, paths,
+};
 
 pub struct Index<'a> {
     entries: &'a [Entry],
@@ -44,6 +46,10 @@ impl<'a> Index<'a> {
             .filter(|entry| !entry.declared.only_called)
             .map(called)
             .collect()
+    }
+
+    pub fn entries(&self) -> &'a [Entry] {
+        self.entries
     }
 
     pub fn entry(&self, at: usize) -> &'a Entry {
@@ -168,9 +174,10 @@ struct Judged<'a> {
 
 struct Judge<'a> {
     judged: Vec<Judged<'a>>,
+    said_of: &'a [Vec<Said>],
 }
 
-pub fn sorted(index: &Index<'_>) -> (Vec<Check>, Vec<NotACheck>) {
+pub fn sorted(index: &Index<'_>, said_of: &[Vec<Said>]) -> (Vec<Check>, Vec<NotACheck>) {
     let entries = index.entries;
     let judged = entries
         .iter()
@@ -208,7 +215,7 @@ pub fn sorted(index: &Index<'_>) -> (Vec<Check>, Vec<NotACheck>) {
             }
         })
         .collect();
-    let judge = Judge { judged };
+    let judge = Judge { judged, said_of };
     let mut checks = Vec::new();
     let mut not_checks = Vec::new();
     for (at, entry) in entries.iter().enumerate() {
@@ -241,6 +248,8 @@ impl Judge<'_> {
                 .filter(|entry| !entry.declared.only_called)
                 .map(called)
                 .collect(),
+            advice: guides::advice(&self.said_of[at]),
+            guides: self.said_of[at].clone(),
         }
     }
 

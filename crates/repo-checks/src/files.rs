@@ -78,6 +78,11 @@ impl Files {
         self.has(name) || self.top.join(name).exists()
     }
 
+    pub fn real(&self, name: &str) -> Option<String> {
+        let real = self.top.join(name).canonicalize().ok()?;
+        Some(real.strip_prefix(&self.top).ok()?.to_str()?.to_owned())
+    }
+
     pub fn text(&self, name: &str) -> Result<Option<String>, String> {
         let path = self.top.join(name);
         match path.symlink_metadata() {

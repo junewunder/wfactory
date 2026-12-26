@@ -1,5 +1,5 @@
 use anyhow::{Context, bail, ensure};
-use repo_checks::{Does, Kind, Listing, Script};
+use repo_checks::{Advice, Does, Kind, Listing, Script};
 use serde::Serialize;
 
 const SEE_THE_LIST: &str = "repo-checks lists what there is";
@@ -46,6 +46,24 @@ fn why_it_cannot_run(script: &Script) -> Option<String> {
     })
 }
 
+fn why_its_kind_is_not_enough(script: &Script) -> Option<String> {
+    let by_name = "so it is tried only by name";
+    if script.advice == Some(Advice::Discouraged) {
+        let said = script
+            .guides
+            .iter()
+            .find(|said| said.advice == script.advice)?;
+        let sentence = said.sentence.as_deref().unwrap_or_default();
+        return Some(format!(
+            "{}:{} discourages it, {by_name}: {sentence}",
+            said.file, said.line
+        ));
+    }
+    script
+        .is_only_in_a_guide()
+        .then(|| format!("only the text of {} names it, {by_name}", script.file))
+}
+
 impl Wanted<'_> {
     pub fn of<'l>(&self, listing: &'l Listing) -> anyhow::Result<Chosen<'l>> {
         let checks = listing.checks.iter().map(|check| Listed {
@@ -87,7 +105,7 @@ impl Wanted<'_> {
             if named.contains(&script) {
                 chosen.to_try.push(script);
             } else if kind.is_some_and(|kind| self.kinds.contains(&kind)) {
-                match why_it_cannot_run(script) {
+                match why_it_cannot_run(script).or_else(|| why_its_kind_is_not_enough(script)) {
                     None => chosen.to_try.push(script),
                     Some(why) => chosen.not_tried.push(NotTried {
                         command: script.command.clone(),
@@ -145,7 +163,9 @@ fn named_by<'l>(listed: &[Listed<'l>], name: &str) -> anyhow::Result<&'l Script>
 
 #[cfg(test)]
 mod tests {
-    use repo_checks::{Check, Does, Evidence, Kind, Listing, NotACheck, SaidBy, Script};
+    use repo_checks::{
+        Advice, Check, Does, Evidence, Kind, Listing, NotACheck, Said, SaidBy, Script,
+    };
 
     use super::{Wanted, place};
 
@@ -156,6 +176,8 @@ mod tests {
             file: String::from("made-up"),
             needs: needs.iter().map(ToString::to_string).collect(),
             calls: Vec::new(),
+            advice: None,
+            guides: Vec::new(),
         }
     }
 
@@ -256,6 +278,48 @@ mod tests {
             chosen(&["make ship"], &[], None),
             Ok(vec![String::from("make ship")])
         );
+    }
+
+    #[test]
+    fn a_command_a_guide_discourages_or_alone_names_is_tried_by_name_and_not_by_its_kind() {
+        let mut listing = listing();
+        listing.checks.truncate(3);
+        for (at, file, advice) in [
+            (0, "made-up", Some(Advice::Recommended)),
+            (1, "AGENTS.md", Some(Advice::Discouraged)),
+        ] {
+            listing.checks[at].script.advice = advice;
+            listing.checks[at].script.guides = vec![Said {
+                file: file.to_owned(),
+                line: 3,
+                command: String::from("npm run lint"),
+                sentence: Some(String::from("Never.")),
+                advice,
+            }];
+        }
+        let by = |names: &[String], kinds: &[Kind], directory| {
+            let wanted = Wanted {
+                names,
+                kinds,
+                directory,
+            };
+            let chosen = wanted.of(&listing).unwrap();
+            let why = chosen.not_tried.iter().map(|not| not.why.clone());
+            (chosen.to_try.len(), why.collect::<Vec<_>>())
+        };
+        assert_eq!(
+            by(&[], &[Kind::Lint], None),
+            (
+                0,
+                vec![
+                    String::from("only the text of made-up names it, so it is tried only by name"),
+                    String::from("AGENTS.md:3 discourages it, so it is tried only by name: Never."),
+                ]
+            )
+        );
+        let names = [String::from("lint")];
+        assert_eq!(by(&names, &[], Some("api")), (1, Vec::new()));
+        assert_eq!(by(&names, &[], Some("web")), (1, Vec::new()));
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
 
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::files::Files;
 use crate::paths::{below, file_name, parent};
@@ -19,6 +19,19 @@ pub struct Sentence {
     pub line: usize,
     pub text: String,
     pub code_spans: Vec<Range<usize>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeBlock {
+    pub line: usize,
+    pub language: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Passage {
+    Sentence(Sentence),
+    CodeBlock(CodeBlock),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,14 +160,35 @@ struct Block {
 }
 
 fn sentences(whole: &str, body: &str) -> Vec<Sentence> {
+    let only_a_sentence = |passage| match passage {
+        Passage::Sentence(sentence) => Some(sentence),
+        Passage::CodeBlock(_) => None,
+    };
+    let passages = passages_of(whole, body).into_iter();
+    passages.filter_map(only_a_sentence).collect()
+}
+
+pub fn passages(text: &str) -> Vec<Passage> {
+    passages_of(text, front::split(text).1)
+}
+
+fn passages_of(whole: &str, body: &str) -> Vec<Passage> {
     let before = whole.len() - body.len();
-    let mut sentences = Vec::new();
+    let mut passages = Vec::new();
     let mut block = Block::default();
-    let mut in_a_code_block = false;
+    let mut code: Option<CodeBlock> = None;
     for (event, at) in Parser::new_ext(body, Options::ENABLE_TABLES).into_offset_iter() {
         let at = at.start + before;
         match event {
-            Event::Text(text) if !in_a_code_block => block.add(&text, at),
+            Event::Text(text) => match &mut code {
+                None => block.add(&text, at),
+                Some(code) => {
+                    if code.text.is_empty() {
+                        code.line = line_at(whole, at);
+                    }
+                    code.text.push_str(&text);
+                }
+            },
             Event::Code(code) => {
                 block.add("`", at);
                 let start = block.text.len();
@@ -164,11 +198,21 @@ fn sentences(whole: &str, body: &str) -> Vec<Sentence> {
             }
             Event::SoftBreak | Event::HardBreak => block.text.push(' '),
             Event::End(TagEnd::TableCell) => block.text.push_str(BETWEEN_CELLS),
-            Event::Start(Tag::CodeBlock(_)) => {
-                block.end(whole, &mut sentences);
-                in_a_code_block = true;
+            Event::Start(Tag::CodeBlock(kind)) => {
+                block.end(whole, &mut passages);
+                let language = match &kind {
+                    CodeBlockKind::Fenced(info) => info.split([' ', ',', '{']).next(),
+                    CodeBlockKind::Indented => None,
+                };
+                code = Some(CodeBlock {
+                    line: line_at(whole, at),
+                    language: language.unwrap_or_default().to_lowercase(),
+                    text: String::new(),
+                });
             }
-            Event::End(TagEnd::CodeBlock) => in_a_code_block = false,
+            Event::End(TagEnd::CodeBlock) => {
+                passages.extend(code.take().map(Passage::CodeBlock));
+            }
             Event::Start(
                 Tag::Paragraph
                 | Tag::Heading { .. }
@@ -182,12 +226,16 @@ fn sentences(whole: &str, body: &str) -> Vec<Sentence> {
                 | TagEnd::Item
                 | TagEnd::TableHead
                 | TagEnd::TableRow,
-            ) => block.end(whole, &mut sentences),
+            ) => block.end(whole, &mut passages),
             _ => {}
         }
     }
-    block.end(whole, &mut sentences);
-    sentences
+    block.end(whole, &mut passages);
+    passages
+}
+
+fn line_at(whole: &str, at: usize) -> usize {
+    whole[..at].matches('\n').count() + 1
 }
 
 impl Block {
@@ -196,7 +244,7 @@ impl Block {
         self.text.push_str(text);
     }
 
-    fn end(&mut self, whole: &str, sentences: &mut Vec<Sentence>) {
+    fn end(&mut self, whole: &str, passages: &mut Vec<Passage>) {
         let block = std::mem::take(self);
         let mut from = 0;
         for end in block.ends() {
@@ -209,8 +257,8 @@ impl Block {
             }
             let piece = block.pieces.iter().rfind(|(begins, _)| *begins <= start);
             let at = piece.map_or(0, |(_, at)| *at);
-            sentences.push(Sentence {
-                line: whole[..at].matches('\n').count() + 1,
+            passages.push(Passage::Sentence(Sentence {
+                line: line_at(whole, at),
                 text: text.trim_end().to_owned(),
                 code_spans: block
                     .code_spans
@@ -218,7 +266,7 @@ impl Block {
                     .filter(|span| (start..end).contains(&span.start))
                     .map(|span| span.start - start..span.end - start)
                     .collect(),
-            });
+            }));
         }
     }
 
@@ -244,7 +292,7 @@ impl Block {
 
 #[cfg(test)]
 mod tests {
-    use super::{body_of_a_guide, sentences};
+    use super::{CodeBlock, Passage, body_of_a_guide, passages, sentences};
 
     #[test]
     fn a_sentence_ends_at_its_mark_or_with_its_block_and_keeps_its_line_and_code_spans() {
@@ -275,6 +323,23 @@ mod tests {
                 sentence(14, "`u` | no.", &["u"]),
                 sentence(14, "Yes", &[]),
             ]
+        );
+    }
+
+    #[test]
+    fn a_code_block_keeps_its_place_its_language_and_the_line_it_begins_at() {
+        let found = passages("---\na: b\n---\nRun:\n\n```SH runs\na\n\nb\n```\n\n    c\n");
+        let block = |line, language: &str, text: &str| {
+            Passage::CodeBlock(CodeBlock {
+                line,
+                language: language.to_owned(),
+                text: text.to_owned(),
+            })
+        };
+        assert!(matches!(&found[0], Passage::Sentence(it) if it.text == "Run:"));
+        assert_eq!(
+            found[1..],
+            [block(7, "sh", "a\n\nb\n"), block(12, "", "c\n")]
         );
     }
 

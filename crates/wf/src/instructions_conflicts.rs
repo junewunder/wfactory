@@ -1,13 +1,11 @@
-mod forbidding;
 mod names;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use instructions::{App, NotCounted, Sentence, Worded};
+use instructions::{App, NameKind, NotCounted, Sentence, Worded};
 use serde::Serialize;
 
-use self::forbidding::Kind;
 use self::names::{Names, variables};
 use crate::instructions_needed::named::Repository;
 use crate::output::Render;
@@ -80,6 +78,7 @@ pub fn conflicts(checkout: &Path) -> anyhow::Result<InstructionConflicts> {
     let declared = repo_checks::list(checkout)?.checks;
     let declared = declared
         .iter()
+        .filter(|check| !check.script.is_only_in_a_guide())
         .filter_map(|check| check.script.command.split_whitespace().next());
     let sentences = || found.files.iter().flat_map(|file| &file.sentences);
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -213,11 +212,11 @@ impl<'a> Read<'a> {
             let kinds: Vec<_> = named
                 .iter()
                 .map(|(span, names)| {
-                    let may_be_a_command = program_if_a_command(span).map(|_| Kind::Command);
+                    let may_be_a_command = program_if_a_command(span).map(|_| NameKind::Command);
                     names.kind().or(may_be_a_command)
                 })
                 .collect();
-            let forbidden = forbidding::forbidden(&sentence.text, &sentence.code_spans, &kinds);
+            let forbidden = instructions::forbidden(&sentence.text, &sentence.code_spans, &kinds);
             let every = named.into_iter().enumerate();
             mentions.extend(every.map(|(n, (written, names))| Mention {
                 written,

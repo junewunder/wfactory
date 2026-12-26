@@ -16,6 +16,7 @@ pub enum Runner {
     Just,
     Cargo,
     Python,
+    Guide,
 }
 
 impl Runner {
@@ -25,7 +26,7 @@ impl Runner {
             Runner::Make => &["make"],
             Runner::Just => &["just"],
             Runner::Cargo => &["cargo"],
-            Runner::Python => &[],
+            Runner::Python | Runner::Guide => &[],
         };
         words
             .iter()

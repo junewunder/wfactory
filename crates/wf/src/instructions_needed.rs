@@ -129,6 +129,7 @@ impl Checks {
             commands: listed
                 .checks
                 .into_iter()
+                .filter(|check| !check.script.is_only_in_a_guide())
                 .map(|check| CheckCommand {
                     command: check.script.command,
                     file: check.script.file,
