@@ -129,8 +129,8 @@ pub struct AskedReview {
     pub diffed_from: String,
     pub started_at: Timestamp,
     pub reviewed: Option<Reviewed>,
+    pub given: Vec<i64>,
     place: Option<ReviewedPlace>,
-    given: Vec<i64>,
     listed: ReviewLists,
     copy: String,
     job: Option<JobId>,
@@ -920,21 +920,36 @@ impl OwnerScope {
         if let Some(job) = review.job {
             runner.stop_to_restart(job)?;
             unanswered.ran.remove(&job);
-            copies.0.remove(&job);
         }
         let now = runner.clock.now();
-        let handed_in = load(runner.store.sql()?, review.id)?.handed_in_at.is_some();
-        let ended = set_aside(runner.store, review, STARTED_OVER, now)?;
-        if let Some(job) = review.job {
-            let job = jobs::load_job(runner.store.sql()?, job)?;
-            let transcript = reader.read(&job);
-            log_ended(&ended, &job, &transcript);
-            let ran = (&job, handed_in);
-            keep_usage(reader.worker, reader.settings, &transcript, ran, now);
+        let copy = FilesCopy::of_an_owners_session(runner.state_dir, &review.copy)?;
+        let job = match review.job {
+            Some(job) => Some(jobs::load_job(runner.store.sql()?, job)?),
+            None => None,
+        };
+        let stands = load(runner.store.sql()?, review.id)?.state;
+        let ended = match &job {
+            Some(job) if stands == State::HandedIn => {
+                reader.settle(runner.store, review, &copy, job, now)?
+            }
+            _ => {
+                let ended = set_aside(runner.store, review, STARTED_OVER, now)?;
+                if let Some(job) = &job {
+                    let transcript = reader.read(job);
+                    log_ended(&ended, job, &transcript);
+                    let ran = (job, false);
+                    keep_usage(reader.worker, reader.settings, &transcript, ran, now);
+                }
+                ended
+            }
+        };
+        if matches!(ended.reviewed, Some(Reviewed::NoVerdict { .. })) {
+            self.was_told(runner, &ended)?;
         }
-        self.was_told(runner, &ended)?;
-        FilesCopy::of_an_owners_session(runner.state_dir, &review.copy)?
-            .remove_or_warn(&self.checkout);
+        copy.remove_or_warn(&self.checkout);
+        if let Some(job) = &job {
+            copies.0.remove(&job.id);
+        }
         Ok(())
     }
 

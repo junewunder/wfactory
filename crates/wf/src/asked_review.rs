@@ -4,9 +4,9 @@ use std::process::ExitCode;
 use clap::ValueEnum;
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    AskedReview, DEFAULT_CHECK_WAIT, FindingAnswer, FoundInReview, HandedIn, MAX_CHECK_WAIT,
-    REVIEW_TOOL, ReviewAsked, ReviewNow, ReviewReader, Reviewed, ReviewerOffer, Settings, Worker,
-    WorkerChoice,
+    AskedReview, DEFAULT_CHECK_WAIT, FINDINGS_TOOL, FindingAnswer, FoundInReview, HandedIn,
+    MAX_CHECK_WAIT, REVIEW_TOOL, ReviewAsked, ReviewNow, ReviewReader, Reviewed, ReviewerOffer,
+    Settings, Worker, WorkerChoice,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -183,7 +183,7 @@ fn tool() -> Value {
                 "restart": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Stop the review under way, or pass over the last verdict, and have the files reviewed as they are now. Leave false to keep waiting"
+                    "description": "Stop the review under way, or pass over the last verdict, and have the files reviewed as they are now. What a review handed in before that stays, and the new one answers it. Leave false to keep waiting"
                 }
             },
             "additionalProperties": false
@@ -329,8 +329,17 @@ fn in_words(now: &ReviewNow) -> String {
                 }
                 false => "",
             };
+            let given = match review.given.len() {
+                0 => String::new(),
+                1 => format!(
+                    " It first answers 1 finding not settled yet, which {FINDINGS_TOOL} lists."
+                ),
+                many => format!(
+                    " It first answers {many} findings not settled yet, which {FINDINGS_TOOL} lists."
+                ),
+            };
             format!(
-                "The review is still running, on the files as they stood at {}: it has run {:#}, and is stopped at its limit of {time_limit:#}, or when this session ends.{changed} Call {REVIEW_TOOL} again to keep waiting; do not poll it with sleep in Bash. Full output for job {job} is in {}.",
+                "The review is still running, on the files as they stood at {}: it has run {:#}, and is stopped at its limit of {time_limit:#}, or when this session ends.{changed}{given} Call {REVIEW_TOOL} again to keep waiting; do not poll it with sleep in Bash. Full output for job {job} is in {}.",
                 review.started_at,
                 SignedDuration::from_secs(ran.as_secs()),
                 output.display()

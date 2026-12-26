@@ -285,9 +285,12 @@ impl ReviewFinding {
                 Some(review) => format!("Review {review}"),
                 None => String::from("A person"),
             };
-            let answered = match self.is_settled() {
-                true => "settled it",
-                false => "left it open",
+            let read_before_the_claim = self.waits_for_a_review()
+                && self.claim.as_ref().is_some_and(|claim| said.at > claim.at);
+            let answered = match (self.is_settled(), read_before_the_claim) {
+                (true, _) => "settled it",
+                (false, true) => "read the files from before that and left it open",
+                (false, false) => "left it open",
             };
             (said.at, format!("{who} {answered}: {}", said.reason))
         });
@@ -446,10 +449,14 @@ pub(crate) fn keep_what_a_review_listed(
         if finding.is_settled() {
             continue;
         }
-        let claimed_since = finding.claim.is_some_and(|claim| claim.at > started_at);
+        let claimed_since = finding.waits_for_a_review()
+            && finding
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.at > started_at);
         let event = match answer.answer {
             FindingStands::Settled => Event::ReviewSettles,
-            FindingStands::StillOpen if claimed_since => continue,
+            FindingStands::StillOpen if claimed_since => Event::ReviewLeavesClaim,
             FindingStands::StillOpen => Event::ReviewReopens,
         };
         let by = AnsweredBy {

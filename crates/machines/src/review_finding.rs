@@ -18,6 +18,7 @@ pub enum Event {
     SessionDisputes,
     ReviewSettles,
     ReviewReopens,
+    ReviewLeavesClaim,
     PersonSettles,
 }
 
@@ -38,11 +39,13 @@ impl Machine for State {
         (S::ClaimedFixed, E::SessionDisputes, S::Disputed),
         (S::ClaimedFixed, E::ReviewSettles, S::Settled),
         (S::ClaimedFixed, E::ReviewReopens, S::Open),
+        (S::ClaimedFixed, E::ReviewLeavesClaim, S::ClaimedFixed),
         (S::ClaimedFixed, E::PersonSettles, S::Settled),
         (S::Disputed, E::SessionClaimsFixed, S::ClaimedFixed),
         (S::Disputed, E::SessionDisputes, S::Disputed),
         (S::Disputed, E::ReviewSettles, S::Settled),
         (S::Disputed, E::ReviewReopens, S::Open),
+        (S::Disputed, E::ReviewLeavesClaim, S::Disputed),
         (S::Disputed, E::PersonSettles, S::Settled),
     ];
 }
@@ -70,6 +73,18 @@ mod tests {
                 assert_eq!(state.on(event), Some(State::Settled), "{state} on {event}");
             }
             assert_eq!(state.on(Event::ReviewReopens), Some(State::Open), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_review_that_leaves_a_claim_changes_no_state_and_needs_a_claim() {
+        for state in State::iter() {
+            let claimed = matches!(state, State::ClaimedFixed | State::Disputed);
+            assert_eq!(
+                state.on(Event::ReviewLeavesClaim),
+                claimed.then_some(state),
+                "{state}"
+            );
         }
     }
 

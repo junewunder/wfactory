@@ -120,6 +120,10 @@ impl World {
 
 impl Asker<'_> {
     fn asks(&mut self, wait: SignedDuration) -> ReviewNow {
+        self.asks_with(wait, false)
+    }
+
+    fn asks_with(&mut self, wait: SignedDuration, restart: bool) -> ReviewNow {
         let Asker {
             session, copies, ..
         } = self;
@@ -144,7 +148,7 @@ impl Asker<'_> {
         let asked = ReviewAsked {
             change_is_for: Some("A greeting."),
             wait,
-            restart: false,
+            restart,
         };
         session.with_runner(|scope, runner, _, unanswered| {
             scope
@@ -161,12 +165,15 @@ impl Asker<'_> {
     }
 
     fn is_told(&mut self) -> (Reviewed, Vec<ReviewFinding>) {
-        match self.asks(SignedDuration::from_mins(1)) {
-            ReviewNow::Ended {
-                reviewed, findings, ..
-            } => (reviewed, findings),
-            other => panic!("{other:?}"),
-        }
+        verdict_of(self.asks(SignedDuration::from_mins(1)))
+    }
+
+    fn starts_a_review_that_keeps_reading(&mut self) {
+        let os: &Scripted = &self.world.harness.os;
+        os.on_start(|_| vec![RUNNING]);
+        os.on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));
+        let now = self.asks(SignedDuration::ZERO);
+        assert!(matches!(now, ReviewNow::Running { .. }), "{now:?}");
     }
 
     fn claims(&self, claims: &[FindingClaim]) -> Result<(), String> {
@@ -185,6 +192,15 @@ impl Asker<'_> {
             .into_iter()
             .map(|finding| (finding.number, finding.state.to_string()))
             .collect()
+    }
+}
+
+fn verdict_of(now: ReviewNow) -> (Reviewed, Vec<ReviewFinding>) {
+    match now {
+        ReviewNow::Ended {
+            reviewed, findings, ..
+        } => (reviewed, findings),
+        other => panic!("{other:?}"),
     }
 }
 
@@ -323,14 +339,8 @@ fn a_claim_made_while_the_review_read_earlier_files_waits_for_the_next_review() 
     world.reviewer_says(1, lists_two());
     session.is_told();
 
-    world.harness.os.on_start(|_| vec![RUNNING]);
-    world
-        .harness
-        .os
-        .on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));
     world.writes("hello, you\n");
-    let now = session.asks(SignedDuration::ZERO);
-    assert!(matches!(now, ReviewNow::Running { .. }), "{now:?}");
+    session.starts_a_review_that_keeps_reading();
     world.harness.clock.suspend(SignedDuration::from_secs(5));
     session
         .claims(&[claim(1, ClaimKind::Fixed, "it names the reader now")])
@@ -340,18 +350,82 @@ fn a_claim_made_while_the_review_read_earlier_files_waits_for_the_next_review() 
         findings: Vec::new(),
         answers: answers(&[(1, still_open, "no name"), (2, still_open, "no mark")]),
     };
+    world.harness.clock.suspend(SignedDuration::from_secs(5));
     let handed_in_at = world.harness.clock.now();
     hand_in_review(&mut world.harness.store(), 2, says, handed_in_at).unwrap();
-    match session.asks(SignedDuration::from_mins(10)) {
-        ReviewNow::Ended { reviewed, .. } => {
-            assert!(matches!(reviewed, Reviewed::Fix { .. }), "{reviewed:?}");
-        }
-        other => panic!("{other:?}"),
-    }
+    let (reviewed, findings) = verdict_of(session.asks(SignedDuration::from_mins(10)));
+    assert!(matches!(reviewed, Reviewed::Fix { .. }), "{reviewed:?}");
     assert_eq!(
         session.stand(),
         standing(&[(1, "claimed_fixed"), (2, "open")])
     );
+    let both_reasons = "The session said it is fixed: it names the reader now\n  Review 2 read the files from before that and left it open: no name";
+    let told = findings[0].in_words();
+    assert!(told.contains(both_reasons), "{told}");
+
+    let settled = FindingStands::Settled;
+    world.reviewer_says(3, passes_with(&[(1, settled, "ok"), (2, settled, "ok")]));
+    session.is_told();
+    let prompt = world.heard("prompt");
+    assert!(prompt.contains(both_reasons), "{prompt}");
+    assert_eq!(session.stand(), []);
+}
+
+#[test]
+fn a_restart_keeps_what_the_review_had_handed_in_and_gives_it_to_the_new_one() {
+    let world = World::new();
+    let mut session = world.session("one");
+    session.starts_a_review_that_keeps_reading();
+    let now = world.harness.clock.now();
+    hand_in_review(&mut world.harness.store(), 1, lists_two(), now).unwrap();
+
+    world.writes("hello, reader\n");
+    let says = HandedIn::Fix {
+        findings: Vec::new(),
+        answers: answers(&[
+            (1, FindingStands::Settled, "it does"),
+            (2, FindingStands::StillOpen, "no mark"),
+        ]),
+    };
+    world.reviewer_says(2, says);
+    let (reviewed, findings) = verdict_of(session.asks_with(SignedDuration::from_mins(1), true));
+    assert_eq!(world.heard("refused"), "");
+    assert!(matches!(reviewed, Reviewed::Fix { .. }), "{reviewed:?}");
+    assert_eq!(findings.len(), 2);
+    assert_eq!(session.stand(), standing(&[(2, "open")]));
+    let prompt = world.heard("prompt");
+    for given in [
+        "- Finding 1, new.txt (open): it greets nobody",
+        "- Finding 2, new.txt (open): it has no mark",
+        "-hello\n+hello, reader",
+    ] {
+        assert!(prompt.contains(given), "no {given:?} in {prompt}");
+    }
+    assert!(session.copies.is_empty());
+}
+
+#[test]
+fn a_restart_keeps_nothing_of_a_reviewer_that_changed_its_work_tree() {
+    let world = World::new();
+    let mut session = world.session("one");
+    let tree = world.told("tree");
+    world.harness.os.on_start(move |job| {
+        std::fs::write(&tree, job.dir.to_str().unwrap()).unwrap();
+        vec![RUNNING]
+    });
+    world
+        .harness
+        .os
+        .on_stop(|_| Some(support::ended(os::How::Signaled { signal: 15 })));
+    session.asks(SignedDuration::ZERO);
+    std::fs::write(PathBuf::from(world.heard("tree")).join("new.txt"), "bye\n").unwrap();
+    let now = world.harness.clock.now();
+    hand_in_review(&mut world.harness.store(), 1, lists_two(), now).unwrap();
+
+    world.reviewer_says(2, passes_with(&[]));
+    let (reviewed, _) = verdict_of(session.asks_with(SignedDuration::from_mins(1), true));
+    assert!(matches!(reviewed, Reviewed::Pass { .. }), "{reviewed:?}");
+    assert_eq!(session.stand(), []);
 }
 
 #[test]

@@ -9,10 +9,12 @@ stateDiagram-v2
     claimed_fixed --> disputed: session_disputes
     claimed_fixed --> settled: review_settles
     claimed_fixed --> open: review_reopens
+    claimed_fixed --> claimed_fixed: review_leaves_claim
     claimed_fixed --> settled: person_settles
     disputed --> claimed_fixed: session_claims_fixed
     disputed --> disputed: session_disputes
     disputed --> settled: review_settles
     disputed --> open: review_reopens
+    disputed --> disputed: review_leaves_claim
     disputed --> settled: person_settles
     settled --> [*]
