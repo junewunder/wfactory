@@ -5,7 +5,7 @@ mod reach;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-pub use reach::{BothEnds, Reached};
+pub use reach::{BothEnds, BuiltFrom, Reached};
 
 const ROOT: &str = "";
 const ROOT_SHOWN: &str = ".";

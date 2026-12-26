@@ -7,6 +7,7 @@ use super::{
 };
 use crate::check_by_eye::what_to_look_at;
 use crate::needed_checks::{FilesOfRun, PATHS_NAMED_PER_CHECK};
+use crate::owner_check::{BY_THEIR_PACKAGES_FILES, HoldsBy};
 use crate::places::{Places, without_climbing_paths};
 
 const LOOSENED_LINES_SAID: usize = 50;
@@ -140,10 +141,15 @@ impl CheckedLine {
             );
         }
         format!(
-            "{}: passed at {}{}{}",
+            "{}: passed at {}{}{}{}",
             reader.free(&self.what),
             time(self.at),
             after(self.took),
+            match self.holds_by {
+                Some(HoldsBy::PackageFiles) =>
+                    format!(", on {}", HoldsBy::PackageFiles.which_files()),
+                Some(HoldsBy::ExactFiles) | None => String::new(),
+            },
             reader.output_of(self.run.as_ref())
         )
     }
@@ -342,6 +348,17 @@ impl Verified {
             return format!(
                 "Nothing about these changes was checked: no check passed on the files as they stand ({not_passed})."
             );
+        }
+        let by_package = |line: &CheckedLine| line.holds_by == Some(HoldsBy::PackageFiles);
+        if self.checked.iter().any(by_package) {
+            let passed = match self.failed.is_empty() && self.not_checked.is_empty() {
+                true => String::from("Every check these changes call for passed"),
+                false => format!(
+                    "Only part of what these changes call for passed (passed: {}, {not_passed})",
+                    self.checked.len()
+                ),
+            };
+            return format!("{passed}, some only {BY_THEIR_PACKAGES_FILES}.");
         }
         if self.failed.is_empty() && self.not_checked.is_empty() {
             return String::from(

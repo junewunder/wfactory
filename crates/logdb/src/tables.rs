@@ -371,7 +371,7 @@ const STATE: &[Line] = &[
     Line {
         name: "owner_check_run",
         row: "one run of a check that an owner's session started",
-        columns: "job session check_name command time_limit_ms memory_max started_on verdict ended_on",
+        columns: "job session check_name command time_limit_ms memory_max started_on verdict ended_on package_files",
     },
     Line {
         name: "probe",

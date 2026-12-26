@@ -8,13 +8,15 @@ use rusqlite::params;
 use store::Store;
 use tracker::{CheckVerdict, Tracker};
 
-use super::{OwnerCheckRun, OwnerChecks, files_of, whole_seconds};
+use super::{
+    BY_THEIR_PACKAGES_FILES, HoldsBy, OwnerCheckRun, OwnerChecks, files_of, whole_seconds,
+};
 use crate::check::{Judged, RunCheck};
 use crate::check_answer::NOT_COUNTED_STARTED_ON;
 use crate::check_by_eye::NeededByEye;
 use crate::each_package::PackagesUnread;
 use crate::finished_check::FinishedCheck;
-use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles, OwnerCheck};
+use crate::needed_checks::{FilesOfRun, NeededChecks, OnTheseFiles};
 use crate::owner::OwnerScope;
 use crate::tools::{Budget, CheckRunner, RunAsk, SESSION_ACTOR, Unanswered};
 use crate::{Error, Repo};
@@ -82,6 +84,12 @@ impl AllNeededRun {
             .all(|needed| matches!(needed.on_these_files, OnTheseFiles::Passed(_)))
     }
 
+    fn some_hold_by_their_packages_files(&self) -> bool {
+        self.needed.checks.iter().any(|needed| {
+            matches!(&needed.on_these_files, OnTheseFiles::Passed(run) if run.holds_by == HoldsBy::PackageFiles)
+        })
+    }
+
     fn stands(&self) -> String {
         let again = format!("call run_check with {ALL_NEEDED}");
         match &self.waits {
@@ -108,6 +116,9 @@ impl AllNeededRun {
             .any(|needed| matches!(needed.on_these_files, OnTheseFiles::Failed(_)));
         let not_passed = failed || self.ended.iter().any(|run| run.judged != Judged::Pass);
         match (not_passed, self.left.is_empty()) {
+            (false, true) if self.some_hold_by_their_packages_files() => {
+                format!("All of them passed, some only {BY_THEIR_PACKAGES_FILES}.")
+            }
             (false, true) => String::from("All of them passed on the files as they stand."),
             (true, true) => String::from("Each has run, and not all of them passed."),
             (true, false) => format!(
@@ -286,7 +297,7 @@ impl OwnerScope {
             };
             let ran = match needed.checks.iter().find(|needed| needed.check == next) {
                 Some(needed) => {
-                    let check = OwnerCheck::from(needed.run.clone());
+                    let check = needed.to_run();
                     self.run_offered(
                         runner,
                         (needed.offered, &check),

@@ -18,7 +18,7 @@ use crate::finished_check::FinishedCheck;
 use crate::git::Git;
 use crate::needed_checks::OnTheseFiles;
 use crate::owner::OwnerScope;
-use crate::owner_check::{OwnerChecks, RanOn};
+use crate::owner_check::{AskedFiles, OwnerChecks, RanOn};
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{Budget, CheckRunner, FAILED_BEFORE_TOOL, Unanswered};
 use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
@@ -470,7 +470,7 @@ impl OwnerScope {
                 match copied_for.start_copy(runner, copies, of, &copy, budget)? {
                     CopyStart::Started(job) => {
                         let on = self.tree_of(&job.spec.dir);
-                        self.keep_start(runner, check, job.id, on.as_deref())?;
+                        self.keep_start(runner, check, job.id, (on.as_deref(), None))?;
                         job.id
                     }
                     CopyStart::WaitingForRoom { no_room } => {
@@ -546,7 +546,7 @@ impl OwnerScope {
     ) -> Result<Option<FailedRun>, Error> {
         let files = self.tree_of(&self.checkout);
         if let Some(files) = &files {
-            match checks.verdict_on(runner.store, check, files)? {
+            match checks.verdict_on(runner.store, check, AskedFiles::here(files, None))? {
                 OnTheseFiles::Failed(run) => {
                     return Ok(Some(FailedRun {
                         output: run.output,

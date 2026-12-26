@@ -2494,6 +2494,7 @@ fn DecidingFiles::new(impl IntoIterator<Item = impl Into<String>>) -> Result<Dec
 fn DecidingFiles::patterns(&self) -> &[String], in impl DecidingFiles
 fn EachPackage::of_cargo() -> EachPackage, in impl EachPackage
 fn EachPackage::of_javascript() -> EachPackage, in impl EachPackage
+fn EachPackage::pass_holds_by_its_files(self) -> EachPackage, in impl EachPackage
 fn EachPackage::reached_from_outside_by(self, impl IntoIterator<Item = impl Into<String>>) -> EachPackage, in impl EachPackage
 fn Effort::name(self) -> &'static str, in impl Effort
 fn EndValue::of<T: serde::Serialize + ?Sized>(&T) -> Result<EndValue, ValueRefused>, in impl EndValue
@@ -2760,6 +2761,7 @@ fn OwnerCheck::for_each_package(self, EachPackage) -> Result<OwnerCheck, lane::e
 fn OwnerCheck::is_asked_for_by(&self, &str) -> bool, in impl OwnerCheck
 fn OwnerCheck::name_to_ask_for(&self) -> String, in impl OwnerCheck
 fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
+fn OwnerCheck::pass_holds_by_its_packages_files(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode

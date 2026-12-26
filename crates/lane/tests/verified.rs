@@ -535,6 +535,7 @@ fn another_part_adds_its_lines_to_the_same_lists() {
             at: support::start(),
             took: None,
             run: None,
+            holds_by: None,
             seen: None,
         })])
     }

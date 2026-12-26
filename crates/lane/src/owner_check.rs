@@ -16,7 +16,9 @@ use crate::already_passed::{EarlierPass, OnFiles, VerdictsOnFiles};
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap};
 use crate::check_answer::check_and_target;
 use crate::command::Run;
-use crate::each_package::{on_package, package_asked_for, packages_in};
+use crate::each_package::{
+    OnePackage, on_package, package_asked_for, package_files_in, packages_in,
+};
 use crate::files_here::{a_commit_can_hold, files_as_they_stand, git_tree_of};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::needed_checks::{FilesOfRun, OnTheseFiles, OwnerCheck};
@@ -32,17 +34,66 @@ use target::{ONLY_THE_TARGET, ToRun};
 pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunNotCounted};
 pub use target::CheckTarget;
 
+pub(crate) const BY_THEIR_PACKAGES_FILES: &str = "by the files of their packages, the packages those depend on and the files outside every package";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldsBy {
+    ExactFiles,
+    PackageFiles,
+}
+
+impl HoldsBy {
+    pub(crate) fn which_files(self) -> &'static str {
+        match self {
+            HoldsBy::ExactFiles => "these files",
+            HoldsBy::PackageFiles => {
+                "these files of its package, the packages it depends on and outside every package, while others differ"
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AskedFiles<'a> {
+    pub(crate) all: OnFiles<'a>,
+    pub(crate) of_package: Option<OnFiles<'a>>,
+}
+
+impl<'a> AskedFiles<'a> {
+    pub(crate) fn here(all: &'a str, of_package: Option<&'a str>) -> AskedFiles<'a> {
+        AskedFiles {
+            all: OnFiles::Here(all),
+            of_package: of_package.map(OnFiles::Here),
+        }
+    }
+
+    fn each(self) -> impl Iterator<Item = (HoldsBy, OnFiles<'a>)> {
+        let of_package = self.of_package.map(|files| (HoldsBy::PackageFiles, files));
+        std::iter::once((HoldsBy::ExactFiles, self.all)).chain(of_package)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EarlierRun {
     pub unit: Option<UnitId>,
     pub job: JobId,
     pub at: Timestamp,
     pub output: PathBuf,
+    pub holds_by: HoldsBy,
 }
 
 impl EarlierRun {
     pub fn in_words(&self) -> String {
-        self.as_a_pass().in_words()
+        match self.holds_by {
+            HoldsBy::ExactFiles => self.as_a_pass().in_words(),
+            HoldsBy::PackageFiles => format!(
+                "it already passed on {}, at {}, as job {}. That it still holds goes by the package's files alone, so no gate takes this pass",
+                self.holds_by.which_files(),
+                self.at,
+                self.job
+            ),
+        }
     }
 
     fn as_a_pass(&self) -> EarlierPass {
@@ -82,12 +133,18 @@ pub struct OwnerChecks {
     set_aside: BTreeMap<CheckedFiles, BTreeSet<JobId>>,
 }
 
-pub(crate) fn on_record(
+fn on_record(
     store: &mut Store,
     check: &RunCheck,
-    files: OnFiles<'_>,
+    (holds_by, files): (HoldsBy, OnFiles<'_>),
 ) -> Result<OnTheseFiles, Error> {
-    let Some(latest) = VerdictsOnFiles::of(store, check, files)?.latest() else {
+    let verdicts = match holds_by {
+        HoldsBy::ExactFiles => VerdictsOnFiles::of(store, check, files)?,
+        HoldsBy::PackageFiles => {
+            VerdictsOnFiles::of_package_files_and_for_no_gate(store, check, files)?
+        }
+    };
+    let Some(latest) = verdicts.latest() else {
         return Ok(OnTheseFiles::NeverRan);
     };
     let Some(job) = latest.run.job else {
@@ -98,6 +155,7 @@ pub(crate) fn on_record(
         job,
         at: latest.run.at,
         output: load_job(store.sql()?, job)?.spec.output,
+        holds_by,
     };
     Ok(if latest.passed {
         OnTheseFiles::Passed(run)
@@ -119,35 +177,59 @@ impl OwnerChecks {
         &self,
         store: &mut Store,
         check: &RunCheck,
-        tree: &str,
+        files: AskedFiles<'_>,
     ) -> Result<OnTheseFiles, Error> {
-        Ok(match on_record(store, check, OnFiles::Here(tree))? {
-            OnTheseFiles::Passed(run) if self.is_set_aside(check, tree, run.job) => {
+        let on_all = match on_record(store, check, (HoldsBy::ExactFiles, files.all))? {
+            OnTheseFiles::Passed(run) if self.is_set_aside(check, files, &run) => {
                 OnTheseFiles::PassSetAside(run)
             }
             recorded => recorded,
-        })
+        };
+        if let (Some(of_package), OnTheseFiles::NeverRan | OnTheseFiles::PassSetAside(_)) =
+            (files.of_package, &on_all)
+            && let OnTheseFiles::Passed(run) =
+                on_record(store, check, (HoldsBy::PackageFiles, of_package))?
+        {
+            if !self.is_set_aside(check, files, &run) {
+                return Ok(OnTheseFiles::Passed(run));
+            }
+            if on_all == OnTheseFiles::NeverRan {
+                return Ok(OnTheseFiles::PassSetAside(run));
+            }
+        }
+        Ok(on_all)
     }
 
-    fn is_set_aside(&self, check: &RunCheck, tree: &str, job: JobId) -> bool {
-        self.set_aside
-            .get(&CheckedFiles::of(check, tree))
-            .is_some_and(|jobs| jobs.contains(&job))
+    fn is_set_aside(&self, check: &RunCheck, files: AskedFiles<'_>, run: &EarlierRun) -> bool {
+        files
+            .each()
+            .filter(|(holds_by, _)| *holds_by == run.holds_by)
+            .filter_map(|(_, files)| {
+                self.set_aside
+                    .get(&CheckedFiles::of(check, files.as_kept()))
+            })
+            .any(|jobs| jobs.contains(&run.job))
     }
 
     fn passes_for(
         &self,
         store: &mut Store,
         to_run: &ToRun,
-        tree: &str,
+        files: AskedFiles<'_>,
     ) -> Result<Vec<PassFor>, Error> {
-        let own = self.verdict_on(store, &to_run.check, tree)?;
+        let own = self.verdict_on(store, &to_run.check, files)?;
+        let mut own_failed_at = None;
+        for files in files.each() {
+            if let OnTheseFiles::Failed(run) = on_record(store, &to_run.check, files)? {
+                own_failed_at = own_failed_at.max(Some(run.at));
+            }
+        }
         let mut passes = Vec::new();
         if to_run.check.must_run_tests != MustRunTests::Always
             && let Some(part) = &to_run.part
-            && let OnTheseFiles::Passed(run) = self.verdict_on(store, &part.whole, tree)?
-            && !self.is_set_aside(&to_run.check, tree, run.job)
-            && !matches!(&own, OnTheseFiles::Failed(failed) if failed.at >= run.at)
+            && let OnTheseFiles::Passed(run) = self.verdict_on(store, &part.whole, files)?
+            && !self.is_set_aside(&to_run.check, files, &run)
+            && own_failed_at.is_none_or(|failed_at| failed_at < run.at)
         {
             passes.push(PassFor {
                 run,
@@ -167,14 +249,18 @@ impl OwnerChecks {
         &mut self,
         store: &mut Store,
         to_run: &ToRun,
-        tree: &str,
+        files: AskedFiles<'_>,
     ) -> Result<(), Error> {
-        let passes = self.passes_for(store, to_run, tree)?;
-        if !passes.is_empty() {
-            self.set_aside
-                .entry(CheckedFiles::of(&to_run.check, tree))
-                .or_default()
-                .extend(passes.iter().map(|pass| pass.run.job));
+        let whole = to_run.part.as_ref().map(|part| &part.whole);
+        for check in std::iter::once(&to_run.check).chain(whole) {
+            for (holds_by, files) in files.each() {
+                if let OnTheseFiles::Passed(run) = on_record(store, check, (holds_by, files))? {
+                    self.set_aside
+                        .entry(CheckedFiles::of(&to_run.check, files.as_kept()))
+                        .or_default()
+                        .insert(run.job);
+                }
+            }
         }
         Ok(())
     }
@@ -311,6 +397,7 @@ impl RunsSoFar {
 
 struct Asked<'a> {
     to_run: ToRun,
+    pass_holds_for: Option<&'a OnePackage>,
     offered: usize,
     budget: Budget,
     started: &'a dyn Fn(&Job),
@@ -343,7 +430,8 @@ impl OwnerScope {
             for package in packages_in(packages.workspace, &self.checkout, git_tree_of(&files))? {
                 let run = on_package(&check.run, &package);
                 if run.name == name {
-                    return Ok((index, check.on_one_package(run)));
+                    let pass_holds_for = packages.pass_holds_for(&package);
+                    return Ok((index, check.on_one_package(run, pass_holds_for)));
                 }
                 found.push(run.name);
             }
@@ -427,6 +515,7 @@ impl OwnerScope {
         let _entered = span.enter();
         let asked = Asked {
             to_run: ToRun::of(check, target, &self.checkout)?,
+            pass_holds_for: check.pass_holds_for(),
             offered: self.offer_of_check(index),
             budget: Budget::start(runner.clock, ask.wait),
             started,
@@ -493,11 +582,16 @@ impl OwnerScope {
             return self.follow_check(runner, asked, job, checks, unanswered);
         }
         let started_on = self.tree_of(&self.checkout);
-        if let Some(tree) = &started_on {
+        let package_files = match (&started_on, asked.pass_holds_for) {
+            (Some(files), Some(of)) => package_files_in(files, &self.checkout, check, of)?,
+            _ => None,
+        };
+        if let Some(files) = &started_on {
+            let files = AskedFiles::here(files, package_files.as_deref());
             if restart {
-                checks.set_passes_aside(runner.store, &asked.to_run, tree)?;
+                checks.set_passes_aside(runner.store, &asked.to_run, files)?;
             } else if let Some(pass) = checks
-                .passes_for(runner.store, &asked.to_run, tree)?
+                .passes_for(runner.store, &asked.to_run, files)?
                 .into_iter()
                 .next()
             {
@@ -518,7 +612,8 @@ impl OwnerScope {
             asked.budget,
         )? {
             Ok(job) => {
-                self.keep_start(runner, check, job.id, started_on.as_deref())?;
+                let files = (started_on.as_deref(), package_files.as_deref());
+                self.keep_start(runner, check, job.id, files)?;
                 checks
                     .unreported
                     .insert(job.id, self.offered_here(asked.offered, check));
@@ -599,10 +694,10 @@ impl OwnerScope {
         runner: &CheckRunner<'_>,
         check: &RunCheck,
         job: JobId,
-        started_on: Option<&str>,
+        (started_on, package_files): (Option<&str>, Option<&str>),
     ) -> Result<(), Error> {
         runner.store.sql()?.execute(
-            "INSERT INTO owner_check_run (job, session, check_name, command, time_limit_ms, memory_max, started_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO owner_check_run (job, session, check_name, command, time_limit_ms, memory_max, started_on, package_files) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 job.0,
                 self.holder.as_deref().unwrap_or(&self.server),
@@ -610,7 +705,8 @@ impl OwnerScope {
                 serde_json::to_string(&check.command)?,
                 limit_ms(check.time_limit),
                 memory_cap(check.memory_max),
-                started_on
+                started_on,
+                package_files
             ],
         )?;
         Ok(())

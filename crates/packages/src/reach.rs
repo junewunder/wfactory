@@ -6,6 +6,7 @@ use crate::{Files, Package, Workspace, directory_of, lies_in};
 pub struct BothEnds {
     before: Vec<Package>,
     after: Vec<Package>,
+    after_is_known: bool,
     unread: Option<String>,
 }
 
@@ -25,11 +26,13 @@ impl BothEnds {
             (Ok(before), Ok(after)) => BothEnds {
                 before,
                 after,
+                after_is_known: true,
                 unread: None,
             },
             (Err(why), Ok(after)) => BothEnds {
                 before: Vec::new(),
                 after,
+                after_is_known: true,
                 unread: Some(format!("where this branch began, {why}")),
             },
             (read_before, Err(why)) => {
@@ -49,6 +52,7 @@ impl BothEnds {
                 BothEnds {
                     before: Vec::new(),
                     after: packages,
+                    after_is_known: false,
                     unread: Some(why),
                 }
             }
@@ -57,6 +61,10 @@ impl BothEnds {
 
     pub fn unread(&self) -> Option<&str> {
         self.unread.as_deref()
+    }
+
+    pub fn packages_now(&self) -> Option<&[Package]> {
+        self.after_is_known.then_some(self.after.as_slice())
     }
 
     pub fn reached_by(
@@ -95,15 +103,45 @@ impl BothEnds {
     }
 
     fn needs(&self) -> BTreeMap<&str, BTreeSet<&str>> {
-        let mut needs: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        for package in self.before.iter().chain(&self.after) {
-            needs
-                .entry(&package.directory)
-                .or_default()
-                .extend(package.depends_on.iter().map(String::as_str));
-        }
-        needs
+        needs_of(self.before.iter().chain(&self.after))
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltFrom<'a> {
+    packages: &'a [Package],
+    directories: BTreeSet<&'a str>,
+}
+
+impl<'a> BuiltFrom<'a> {
+    pub fn of(package: &'a Package, packages: &'a [Package]) -> Option<BuiltFrom<'a>> {
+        let directories = all_needed_by(&package.directory, &needs_of(packages));
+        let known: BTreeSet<&str> = packages
+            .iter()
+            .map(|package| package.directory.as_str())
+            .collect();
+        directories.is_subset(&known).then_some(BuiltFrom {
+            packages,
+            directories,
+        })
+    }
+
+    pub fn or_no_package_holds(&self, path: &str) -> bool {
+        holder(self.packages, path).is_none_or(|held_by| self.directories.contains(held_by))
+    }
+}
+
+fn needs_of<'p>(
+    packages: impl IntoIterator<Item = &'p Package>,
+) -> BTreeMap<&'p str, BTreeSet<&'p str>> {
+    let mut needs: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for package in packages {
+        needs
+            .entry(&package.directory)
+            .or_default()
+            .extend(package.depends_on.iter().map(String::as_str));
+    }
+    needs
 }
 
 fn holder<'p>(packages: &'p [Package], path: &str) -> Option<&'p str> {

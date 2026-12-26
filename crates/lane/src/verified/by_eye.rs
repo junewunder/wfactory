@@ -14,6 +14,7 @@ fn line(needed: &NeededByEye) -> VerifiedLine {
             at: person.at,
             took: None,
             run: None,
+            holds_by: None,
             seen: Some(person.said.clone()),
         }),
         SeenOnTheseFiles::NotAsItShouldBe(person) => VerifiedLine::Failed(FailedLine {

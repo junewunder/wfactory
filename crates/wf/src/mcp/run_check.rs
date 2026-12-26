@@ -276,9 +276,22 @@ fn packages_words(scope: &OwnerScope) -> Option<String> {
         .filter(|check| check.runs_for_each_package())
         .map(OwnerCheck::name_to_ask_for)
         .collect();
+    let by_package: Vec<String> = scope
+        .may_run
+        .iter()
+        .filter(|check| check.pass_holds_by_its_packages_files())
+        .map(OwnerCheck::name_to_ask_for)
+        .collect();
+    let holds = match by_package.is_empty() {
+        true => String::new(),
+        false => format!(
+            " A pass of {} also answers after an edit in other packages than its own and those it depends on, and the answer says so; restart runs it all the same.",
+            by_package.join(" or ")
+        ),
+    };
     (!names.is_empty()).then(|| {
         format!(
-            "One with a package in its name runs for one package of the workspace at a time: ask for {} with the package put in, as needed_checks names it.",
+            "One with a package in its name runs for one package of the workspace at a time: ask for {} with the package put in, as needed_checks names it.{holds}",
             names.join(" or ")
         )
     })
@@ -502,6 +515,31 @@ mod tests {
             );
             let says = tool["description"].as_str().unwrap();
             assert!(says.contains("ask for test:{package} with"), "{says}");
+        }
+    }
+
+    #[test]
+    fn a_pass_that_outlives_an_edit_elsewhere_is_announced_only_where_the_factory_switched_it_on() {
+        let os = every_job_runs();
+        for (each, is_said) in [
+            (EachPackage::of_cargo(), false),
+            (EachPackage::of_cargo().pass_holds_by_its_files(), true),
+        ] {
+            let check = OwnerCheck::from(RunCheck {
+                command: vec![String::from("{package}")],
+                ..gate()
+            })
+            .for_each_package(each)
+            .unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let server = serving(with_checks(false, vec![check]), state.path(), &os);
+            let tool = (super::TOOL.offer)(&server).unwrap();
+            let says = tool["description"].as_str().unwrap();
+            assert_eq!(
+                says.contains("also answers after an edit in other packages"),
+                is_said,
+                "{says}"
+            );
         }
     }
 
