@@ -33,6 +33,7 @@ pub use self::printed::PRINTED;
 pub use self::prompts::PROMPTS;
 pub use self::refusals::REFUSALS;
 pub use self::refused_calls::REFUSED_CALLS;
+pub use self::units::units_sessions_took;
 pub(crate) use self::units::{Worked, units_of_sessions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

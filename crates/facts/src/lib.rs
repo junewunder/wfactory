@@ -32,7 +32,7 @@ pub use crate::harness::{Harness, INSTRUCTION_FILES, Kind, Part};
 pub use crate::kept::{
     COPIED_CALLS, COPIED_EVENTS, Goes, Held, JOB_OUTPUT, Keeping, LANE_OUTPUT, LOGGED_WORDS,
     PRINTED, PROMPTS, Place, REFUSALS, REFUSED_CALLS, SharedRow, Threads, WORDS_IN_EVENTS,
-    WORDS_IN_SPANS, unit_a_lanes_session_ran_for,
+    WORDS_IN_SPANS, unit_a_lanes_session_ran_for, units_sessions_took,
 };
 pub use crate::kept_facts::SESSION_FACTS;
 pub use crate::line::{
@@ -41,7 +41,7 @@ pub use crate::line::{
 };
 pub use crate::logged::{GUIDES, GUIDES_AFTER_SHELL, GUIDES_NOTES_IN_A_LANE};
 pub use crate::mentions::{Mention, in_a_launched_chat, mentions_in};
-pub use crate::read::{LINE_LIMIT_BYTES, read};
+pub use crate::read::{LINE_LIMIT_BYTES, Told, read, read_with_the_apps_totals};
 pub use crate::reading::{Reading, facts_of};
 pub use crate::search::{SEARCH_INDEX, find_tool};
 pub use crate::sessions::{Listed, OpenedTranscripts, Sessions, TranscriptsRead};

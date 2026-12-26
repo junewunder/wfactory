@@ -32,6 +32,11 @@ use crate::tip::tip_of_the_default_branch;
 const SUBAGENTS_DIR: &str = "subagents";
 pub(crate) const SUBAGENTS_FILE_PREFIX: &str = "agent-";
 
+struct CodexSubagent {
+    works_for: String,
+    path: PathBuf,
+}
+
 #[derive(Clone)]
 struct Transcript {
     path: PathBuf,
@@ -104,6 +109,7 @@ pub struct Sessions {
     transcripts: BTreeMap<String, Transcript>,
     of_subagents: Vec<PathBuf>,
     codex_histories: BTreeMap<String, Transcript>,
+    codex_subagents: BTreeMap<String, CodexSubagent>,
     log: Log,
     named: NamedChecks,
     forgotten: Forgotten,
@@ -133,6 +139,7 @@ impl Sessions {
             transcripts: BTreeMap::new(),
             of_subagents: Vec::new(),
             codex_histories: BTreeMap::new(),
+            codex_subagents: BTreeMap::new(),
             log,
             named,
             forgotten: Forgotten::read(state_dir)?,
@@ -219,7 +226,7 @@ impl Sessions {
         let mut of_claude_code = Vec::new();
         for path in lane::transcript_files(folder)? {
             match codex_meta_of(&path)? {
-                Some(meta) if meta.is_of_a_subagent() => {}
+                Some(meta) if meta.is_of_a_subagent() => self.add_codex_subagent(&meta, path),
                 Some(meta) => add_the_newer(&mut self.codex_histories, meta.id, path)?,
                 None => of_claude_code.push(path),
             }
@@ -233,14 +240,37 @@ impl Sessions {
         worktrees: &Worktrees,
     ) -> anyhow::Result<()> {
         for path in files_if_any(histories)? {
-            let Some(meta) = codex_meta_of(&path)?.filter(|meta| !meta.is_of_a_subagent()) else {
+            let Some(meta) = codex_meta_of(&path)? else {
                 continue;
             };
-            if self.log.has_a_lane_session(&meta.id) || worktrees.hold(&meta.cwd) {
+            if meta.is_of_a_subagent() {
+                self.add_codex_subagent(&meta, path);
+            } else if self.log.has_a_lane_session(&meta.id) || worktrees.hold(&meta.cwd) {
                 add_the_newer(&mut self.codex_histories, meta.id, path)?;
             }
         }
         Ok(())
+    }
+
+    fn add_codex_subagent(&mut self, meta: &codex::Meta, path: PathBuf) {
+        if let Some(works_for) = meta.works_for() {
+            let subagent = CodexSubagent {
+                works_for: works_for.to_owned(),
+                path,
+            };
+            self.codex_subagents.insert(meta.id.clone(), subagent);
+        }
+    }
+
+    fn codex_session_of<'a>(&'a self, subagent: &'a CodexSubagent) -> &'a str {
+        let mut session = subagent.works_for.as_str();
+        for _ in &self.codex_subagents {
+            match self.codex_subagents.get(session) {
+                Some(above) => session = &above.works_for,
+                None => break,
+            }
+        }
+        session
     }
 
     fn add_folder(&mut self, folder: &Path) -> anyhow::Result<()> {
@@ -361,17 +391,36 @@ impl Sessions {
     }
 
     pub fn opened(&self, since: Option<Timestamp>) -> anyhow::Result<Vec<OpenedTranscripts>> {
-        let mut opened = Vec::new();
-        for found in self.found(|session| !self.log.has_a_lane_session(session))? {
-            let mut last_written = written_at(&found.own)?;
-            for path in &found.of_its_subagents {
-                last_written = last_written.max(written_at(path)?);
-            }
-            if since.is_none_or(|since| last_written >= since) {
-                opened.push(found);
-            }
+        written_since(
+            self.found(|session| !self.log.has_a_lane_session(session))?,
+            since,
+        )
+    }
+
+    pub fn opened_in_codex(
+        &self,
+        since: Option<Timestamp>,
+    ) -> anyhow::Result<Vec<OpenedTranscripts>> {
+        let mut of_subagents: BTreeMap<&str, Vec<PathBuf>> = BTreeMap::new();
+        for subagent in self.codex_subagents.values() {
+            of_subagents
+                .entry(self.codex_session_of(subagent))
+                .or_default()
+                .push(subagent.path.clone());
         }
-        Ok(opened)
+        let found = self
+            .codex_histories
+            .iter()
+            .filter(|(session, _)| {
+                !self.forgotten.has(session) && !self.log.has_a_lane_session(session)
+            })
+            .map(|(session, history)| OpenedTranscripts {
+                session: session.clone(),
+                own: history.path.clone(),
+                of_its_subagents: of_subagents.remove(session.as_str()).unwrap_or_default(),
+            })
+            .collect();
+        written_since(found, since)
     }
 
     pub fn lane_sessions_without_an_id(&self) -> usize {
@@ -386,6 +435,15 @@ impl Sessions {
         self.forgotten
             .sessions()
             .filter(|session| self.knows(session))
+            .count()
+    }
+
+    pub fn opened_left_out_on_request(&self) -> usize {
+        self.forgotten
+            .sessions()
+            .filter(|session| {
+                self.transcript_of(session).is_some() && !self.log.has_a_lane_session(session)
+            })
             .count()
     }
 
@@ -588,6 +646,23 @@ impl Sessions {
         timing.has_read_a_file(lacks);
         Ok(timing.divided(session))
     }
+}
+
+fn written_since(
+    found: Vec<OpenedTranscripts>,
+    since: Option<Timestamp>,
+) -> anyhow::Result<Vec<OpenedTranscripts>> {
+    let mut kept = Vec::new();
+    for found in found {
+        let mut last_written = written_at(&found.own)?;
+        for path in &found.of_its_subagents {
+            last_written = last_written.max(written_at(path)?);
+        }
+        if since.is_none_or(|since| last_written >= since) {
+            kept.push(found);
+        }
+    }
+    Ok(kept)
 }
 
 fn add_the_newer(

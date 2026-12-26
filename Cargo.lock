@@ -285,6 +285,7 @@ name = "cost"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "facts",
  "jiff",
  "jobs",
  "lane",

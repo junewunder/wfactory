@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::event::{Event, events_of};
 use crate::formats::NotUnderstood;
-use crate::line::Line;
+use crate::line::{Line, Usage};
 
 pub const LINE_LIMIT_BYTES: usize = 64 << 20;
 const TIMESTAMP: &str = "timestamp";
@@ -25,6 +25,12 @@ pub(crate) enum Read {
     End,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum Told {
+    Event(Box<Event>),
+    AppsOwnTotal(Usage),
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Lacks {
     pub(crate) broken_lines: u64,
@@ -35,6 +41,26 @@ pub fn read(lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result
     read_lines(lines, |seen| {
         if let Seen::Line(line) = seen {
             events_of(*line).into_iter().for_each(&mut take);
+        }
+    })
+}
+
+pub fn read_with_the_apps_totals(
+    lines: impl BufRead,
+    mut take: impl FnMut(Told),
+) -> std::io::Result<u64> {
+    read_lines(lines, |seen| {
+        let Seen::Line(line) = seen else {
+            return;
+        };
+        match *line {
+            Line::CostState(state) => state
+                .total()
+                .into_iter()
+                .for_each(|total| take(Told::AppsOwnTotal(total))),
+            line => events_of(line)
+                .into_iter()
+                .for_each(|event| take(Told::Event(Box::new(event)))),
         }
     })
 }

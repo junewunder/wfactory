@@ -28,6 +28,8 @@ const CHECKS_TRIED: &str = "StateLog::check_reruns in crates/mining/src/check_re
 const FACTS: &str =
     "Log::open in crates/facts/src/logged.rs, for facts list, facts show and facts harness";
 const KEPT: &str = "groups in crates/facts/src/kept/copied.rs and Whose::read in crates/facts/src/kept/whose.rs, for facts kept and facts forget";
+const UNITS_TAKEN: &str =
+    "units_sessions_took in crates/facts/src/kept/units.rs, for cost sessions";
 const LOOKS: &str = "StateLog::looked_in_on_while_running in crates/mining/src/looks.rs";
 const OWNER_SESSIONS: &str = "StateLog::owner_sessions in crates/mining/src/owners.rs";
 const TAKINGS: &str = "StateLog::takings in crates/mining/src/opened.rs, which counts a session once though its transcript holds the same calls";
@@ -58,6 +60,18 @@ const fn told_by_the_idle_log(name: &'static str) -> ReadEvent {
 }
 
 pub const READ_EVENTS: &[ReadEvent] = &[
+    ReadEvent {
+        name: "unit.taken_by_hand",
+        fields: &["id", "holder"],
+        writer: Writer::PrivateCodeIn("crates/tracker/src/take_unit.rs"),
+        reader: UNITS_TAKEN,
+    },
+    ReadEvent {
+        name: "unit.claimed_outside",
+        fields: &["id", "holder"],
+        writer: Writer::PrivateCodeIn("crates/tracker/src/outside.rs"),
+        reader: UNITS_TAKEN,
+    },
     ReadEvent {
         name: "session.tool",
         fields: &["unit", "attempt", "job", "n", "tool", "input"],

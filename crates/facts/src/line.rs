@@ -57,6 +57,7 @@ pub enum Line {
     Assistant(Assistant),
     Attachment(Attached),
     System(System),
+    CostState(CostState),
     #[serde(
         rename = "mode",
         alias = "agent-name",
@@ -67,7 +68,6 @@ pub enum Line {
         alias = "api-request-shape",
         alias = "atis-latch",
         alias = "call-started",
-        alias = "cost-state",
         alias = "custom-title",
         alias = "data-flow-records",
         alias = "derived-from",
@@ -99,7 +99,16 @@ pub struct Head {
     is_meta: bool,
     entrypoint: Option<String>,
     pub cwd: Option<PathBuf>,
+    pub git_branch: Option<String>,
+    forked_from: Option<IgnoredAny>,
     pub version: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostState {
+    #[serde(default)]
+    model_usage: Value,
 }
 
 #[derive(Deserialize)]
@@ -320,7 +329,7 @@ impl Line {
             Line::Assistant(assistant) => Some(&assistant.head),
             Line::Attachment(attached) => Some(&attached.head),
             Line::System(system) => Some(&system.head),
-            Line::HoldsNoFact | Line::Other => None,
+            Line::CostState(_) | Line::HoldsNoFact | Line::Other => None,
         }
     }
 
@@ -402,6 +411,10 @@ impl Content {
 }
 
 impl Head {
+    pub fn is_copied_from_another_session(&self) -> bool {
+        self.forked_from.is_some()
+    }
+
     pub fn headless(&self) -> Option<bool> {
         Some(self.entrypoint.as_deref()? == HEADLESS)
     }
@@ -599,6 +612,24 @@ pub enum Said {
     },
 }
 
+impl CostState {
+    pub fn total(&self) -> Option<Usage> {
+        let of_each_model = self.model_usage.as_object()?;
+        let sum = |name: &str| {
+            of_each_model
+                .values()
+                .map(|used| used[name].as_u64())
+                .sum::<Option<u64>>()
+        };
+        Some(Usage {
+            input_tokens: sum("inputTokens"),
+            cache_creation_input_tokens: sum("cacheCreationInputTokens"),
+            cache_read_input_tokens: sum("cacheReadInputTokens"),
+            output_tokens: sum("outputTokens"),
+        })
+    }
+}
+
 pub(crate) struct CallMade<'a> {
     pub id: Option<&'a str>,
     pub is_a_shell_call_without_a_command: bool,
@@ -619,6 +650,10 @@ impl Assistant {
 
     pub fn usage(&self) -> Option<&Usage> {
         self.message.usage.as_ref()
+    }
+
+    pub fn has_its_last_count(&self) -> bool {
+        self.message.stop_reason.is_some()
     }
 
     pub fn ends_the_turn(&self) -> bool {

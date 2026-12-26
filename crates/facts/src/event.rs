@@ -12,6 +12,8 @@ pub struct Event {
     pub subagent: Option<String>,
     pub headless: Option<bool>,
     pub folder: Option<PathBuf>,
+    pub branch: Option<String>,
+    pub is_copied_from_another_session: bool,
     pub what: What,
 }
 
@@ -45,6 +47,7 @@ pub enum What {
         reply: Option<String>,
         model: Option<String>,
         used: Option<Usage>,
+        is_its_last_count: bool,
     },
     Compaction,
     Interruption,
@@ -111,6 +114,7 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
                 reply: assistant.reply().map(str::to_owned),
                 model: assistant.model().map(str::to_owned),
                 used: assistant.usage().cloned(),
+                is_its_last_count: assistant.has_its_last_count(),
             }];
             what.extend(assistant.into_said().into_iter().map(|said| match said {
                 Said::Text(text) => What::Answer {
@@ -126,7 +130,9 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
             }));
             (head, what)
         }
-        Line::Assistant(_) | Line::HoldsNoFact | Line::Other => return Vec::new(),
+        Line::Assistant(_) | Line::CostState(_) | Line::HoldsNoFact | Line::Other => {
+            return Vec::new();
+        }
     };
     what.into_iter()
         .map(|what| Event {
@@ -135,6 +141,8 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
             subagent: head.agent_id.clone(),
             headless: head.headless(),
             folder: head.cwd.clone(),
+            branch: head.git_branch.clone(),
+            is_copied_from_another_session: head.is_copied_from_another_session(),
             what,
         })
         .collect()

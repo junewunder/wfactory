@@ -189,6 +189,12 @@ impl Whose {
         of_it.into_iter().cloned().collect()
     }
 
+    pub fn units_and_sessions(&self) -> impl Iterator<Item = (i64, &str)> {
+        self.attempts.iter().flat_map(|((unit, _), sessions)| {
+            sessions.iter().map(|session| (*unit, session.as_str()))
+        })
+    }
+
     pub fn unit_of(&self, session: &str) -> Option<i64> {
         self.attempts
             .iter()
