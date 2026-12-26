@@ -276,14 +276,16 @@ Pages occupied by compressor:            151020.
             ("echo garbage", MemoryPressure::Unknown),
             ("echo 4; exit 1", MemoryPressure::Unknown),
         ] {
-            let (_dir, mac) = a_mac_where(
+            let (dir, mac) = a_mac_where(
                 "exit 1",
                 &format!(
                     r#"[ "$LC_ALL $*" = 'C -n kern.memorystatus_vm_pressure_level' ] || exit 1
 {script}"#
                 ),
             );
-            let runner = Supervised::new().on_a_mac_with(mac);
+            let runner = Supervised::new()
+                .admitting_apart_in(dir.path())
+                .on_a_mac_with(mac);
             assert_eq!(runner.memory_pressure(), Some(level), "{script}");
         }
     }

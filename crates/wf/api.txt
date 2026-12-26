@@ -1164,6 +1164,7 @@ field jobs::types::Slot::held_by: Vec<os::name::JobName>
 field jobs::types::Slot::holds: Vec<jobs::hold::SlotHold>
 field jobs::types::Slot::name: String
 field jobs::wait::Lacks::disk: bool
+field jobs::wait::Lacks::high_memory_pressure: Option<os::memory::MemoryPressure>
 field jobs::wait::Lacks::memory: Option<u64>
 field jobs::wait::Lacks::memory_goes_to_a_merge_check: bool
 field jobs::wait::Lacks::slots: Vec<String>

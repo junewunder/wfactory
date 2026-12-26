@@ -827,11 +827,16 @@ pub struct NoRoom {
 }
 
 impl NoRoom {
-    pub(crate) fn lacks_memory(&self) -> Option<&Expected> {
+    pub(crate) fn high_memory_pressure(&self) -> Option<MemoryPressure> {
+        self.needed?;
+        self.room.memory_pressure.filter(|level| level.is_high())
+    }
+
+    pub(crate) fn lacks_bytes(&self) -> Option<&Expected> {
         self.expected
             .as_ref()
             .filter(|_| self.needed.is_some() && self.lock_busy.is_none())
-            .filter(|expected| !self.room.admits_memory(expected, self.room.reserve))
+            .filter(|expected| !self.room.has_bytes_for(expected, self.room.reserve))
     }
 
     pub(crate) fn waits_behind_memory_held_for_a_check(&self) -> bool {
@@ -872,13 +877,11 @@ impl Display for NoRoom {
         if room.disk.refuses() {
             reasons.push(room.disk.to_string());
         }
-        if self.needed.is_some()
-            && let Some(pressure) = room.memory_pressure.filter(|level| level.is_high())
-        {
+        if let Some(pressure) = self.high_memory_pressure() {
             reasons.push(format!("memory pressure is at {pressure} level"));
         }
         if room.unseen.is_none()
-            && let Some(expected) = self.lacks_memory()
+            && let Some(expected) = self.lacks_bytes()
         {
             let available = match &room.available {
                 Memory::Known { bytes } => bytes_in_words(*bytes),

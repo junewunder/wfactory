@@ -1515,7 +1515,8 @@ fn memory_pressure_refuses_a_declared_need_even_when_the_bytes_would_fit() {
         fixture.os.set_memory_pressure(pressure);
         let refused = no_room(factory.launches(&request, 0));
         assert_eq!(refused.room.left(), Some(6 * GIB));
-        assert_eq!(refused.lacks().memory, Some(2 * GIB));
+        assert_eq!(refused.lacks().high_memory_pressure, Some(pressure));
+        assert_eq!(refused.lacks().memory, None, "the bytes fit");
         let why = refused.to_string();
         assert!(
             why.contains("memory pressure") && why.contains(&pressure.to_string()),
@@ -2335,6 +2336,37 @@ fn a_wait_says_why_again_when_what_it_lacks_changes_and_only_then() {
         "{:?}",
         waits[1]
     );
+}
+
+#[test]
+fn a_wait_logs_when_the_bytes_fit_but_memory_pressure_is_high() {
+    let fixture = Fixture::new();
+    let ((), capture) = captured(|| {
+        let mut factory = fixture.factory(&[]);
+        let request = fixture.needing(2);
+        let mut wait = WaitForRoom::new();
+        fixture.os.set_available(gib(4));
+        no_room(factory.asks(&request, &mut wait, 0));
+        fixture.os.set_available(gib(9));
+        fixture.os.set_memory_pressure(MemoryPressure::Warning);
+        no_room(factory.asks(&request, &mut wait, 15));
+        fixture.os.set_memory_pressure(MemoryPressure::Normal);
+        factory.asks(&request, &mut wait, 30).unwrap();
+    });
+    let waits = capture.named(WAITS_FOR_ROOM_EVENT);
+    assert_eq!(
+        waits.len(),
+        2,
+        "log the change to memory pressure at once: {waits:?}"
+    );
+    assert!(waits[0]["why"].starts_with("no room: it needs 2.0 GiB free"));
+    assert_eq!(waits[1]["waited_ms"], "15000");
+    assert_eq!(
+        waits[1]["why"],
+        "no room: memory pressure is at warning level"
+    );
+    let found = capture.named(FOUND_ROOM_EVENT);
+    assert_eq!(found[0]["waited_for"], "memory pressure to ease");
 }
 
 #[test]
