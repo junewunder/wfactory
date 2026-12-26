@@ -156,6 +156,7 @@ fn the_first_edit_under_a_guides_paths_prints_its_body_and_the_next_prints_nothi
                 "effect": 7,
                 "session": "one",
                 "guide": "machine-first",
+                "cue": "paths",
                 "path": MACHINE,
                 "body_words": words_of_machine_first(),
             })]
@@ -226,7 +227,7 @@ fn a_session_with_no_unit_gets_the_text_a_lanes_session_gets_and_once() {
     assert_eq!(worked.hears(None, "opened", "Edit", &edited), "");
     assert_eq!(
         worked.deliveries()[1],
-        json!({"session": "opened", "guide": "machine-first", "path": MACHINE, "body_words": words_of_machine_first()})
+        json!({"session": "opened", "guide": "machine-first", "cue": "paths", "path": MACHINE, "body_words": words_of_machine_first()})
     );
 }
 
@@ -287,6 +288,7 @@ fn a_lane_under_the_current_arm_gets_each_guide_of_its_checkout_once_but_the_one
             "effect": 7,
             "session": "one",
             "guide": guide,
+            "cue": "paths",
             "path": path,
             "body_words": body_words,
         })

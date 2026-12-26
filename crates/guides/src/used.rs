@@ -1,3 +1,5 @@
+mod came;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -7,8 +9,9 @@ use serde_json::json;
 use wf::Hand;
 use wf::report::{self, LoggedCall, SessionKey, Sources, Step, shell};
 
-use crate::checkout::in_checkout;
-use crate::given::DELIVERED;
+use self::came::Came;
+use crate::checkout::{files_in, has_a_file_of, in_checkout, tree_around};
+use crate::given::{DELIVERED, HELD_BACK};
 use crate::guide::INSTRUCTIONS;
 
 pub fn show(
@@ -29,6 +32,8 @@ pub fn show(
     let given = events("arm.given")?;
     let mut offers = offered_by_guide(&given);
     let deliveries = events(DELIVERED)?;
+    let held_back = events(HELD_BACK)?;
+    let mut came = came::by_guide(&deliveries, &held_back, &reader, hand)?;
     let sources = if offers.is_empty() {
         Sources::default()
     } else {
@@ -37,10 +42,12 @@ pub fn show(
     let mut cues: BTreeMap<String, Option<String>> = offers
         .keys()
         .copied()
-        .chain(deliveries.iter().filter_map(guide_of))
+        .chain(deliveries.iter().chain(&held_back).filter_map(guide_of))
         .map(|name| (name.to_owned(), None))
         .collect();
+    let mut files_here = None;
     if let Ok(root) = hand.root() {
+        files_here = Some(files_in(&tree_around(root)?)?);
         let guides = in_checkout(root)?.guides;
         cues.extend(guides.into_iter().map(|it| (it.name, Some(it.cue))));
         if gives_instructions {
@@ -52,7 +59,14 @@ pub fn show(
         .into_iter()
         .map(|(name, cue)| {
             let attempts = offers.remove(name.as_str()).unwrap_or_default();
-            usage(name, cue, attempts, &deliveries, &sources)
+            let is_gone = files_here
+                .as_ref()
+                .map(|files| cue.is_none() && !has_a_file_of(files, &name));
+            Usage {
+                gone: is_gone,
+                came: came.remove(&name).unwrap_or_default(),
+                ..usage(name, cue, attempts, &deliveries, &sources)
+            }
         })
         .collect();
     let human = guides
@@ -64,6 +78,7 @@ pub fn show(
 }
 
 const NOT_HERE: &str = "No guide of this checkout.";
+const GONE: &str = "Gone: its file is no longer in this checkout.";
 
 #[derive(Serialize)]
 struct Usage {
@@ -73,6 +88,9 @@ struct Usage {
     opened: usize,
     delivered: usize,
     attempts: Vec<Attempt>,
+    gone: Option<bool>,
+    #[serde(flatten)]
+    came: Came,
 }
 
 #[derive(Serialize)]
@@ -134,6 +152,8 @@ fn usage(
         attempts: attempts.into_values().collect(),
         name,
         cue,
+        gone: None,
+        came: Came::default(),
     }
 }
 
@@ -155,9 +175,14 @@ fn shell_reads(command: &str, matches: &impl Fn(String) -> bool) -> bool {
 
 impl Usage {
     fn human(&self) -> String {
+        let not_here = if self.gone == Some(true) {
+            GONE
+        } else {
+            NOT_HERE
+        };
         let mut lines = vec![format!(
             "{} ({})\n  {} offered, {} opened, {} delivered",
-            self.cue.as_deref().unwrap_or(NOT_HERE),
+            self.cue.as_deref().unwrap_or(not_here),
             self.name,
             self.offered,
             self.opened,
@@ -172,6 +197,7 @@ impl Usage {
             let read = if *opened { "opened" } else { "no read logged" };
             lines.push(format!("  unit {unit}, attempt {attempt}  {read}"));
         }
+        lines.extend(self.came.human());
         lines.join("\n")
     }
 }

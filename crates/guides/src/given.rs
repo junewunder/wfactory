@@ -12,15 +12,18 @@ use wf::{FailedHere, Hand};
 
 use crate::ask;
 use crate::checkout;
-use crate::cues::{self, By, Called, Distance, Told, failed, finished};
+use crate::cues::{
+    self, By, Called, Distance, Told, commands, failed, finished, paths, reads, words as said,
+};
 use crate::document::words;
 use crate::guide::Guide;
-use crate::limits::{Limits, named};
+use crate::limits::{Limits, file_to_read, named};
 use crate::nested;
 
 pub const DELIVERED: &str = "guide.delivered";
-const HELD_BACK: &str = "guide.held_back";
+pub const HELD_BACK: &str = "guide.held_back";
 const COMPACTED: &str = "guide.context_compacted";
+const QUESTION: &str = "question";
 const LOCK: &str = "guides.lock";
 const NOT_HANDED_IN: &str = "Your work is not handed in yet: this is said once, before it is. Do what applies, or nothing if nothing does, then submit again.";
 
@@ -275,6 +278,7 @@ fn tell_new_ones(
     let keeps_words = lane::forgotten_on_request(state_dir, context.session).is_none();
     let mut told = Vec::new();
     for (_, Called { guide, by, .. }) in given {
+        let cue = by.kind();
         let Logged {
             path,
             words: said,
@@ -292,6 +296,7 @@ fn tell_new_ones(
             compactions = (context.compactions > 0).then_some(context.compactions),
             guide = guide.name,
             from = guide.from,
+            cue,
             path,
             words = said,
             command,
@@ -306,6 +311,7 @@ fn tell_new_ones(
         if named_before.contains(&key_of(&guide)) {
             continue;
         }
+        let cue = by.kind();
         let Logged {
             path,
             words: said,
@@ -323,12 +329,14 @@ fn tell_new_ones(
             compactions = (context.compactions > 0).then_some(context.compactions),
             guide = guide.name,
             from = guide.from,
+            cue,
             path,
             words = said,
             command,
             read,
             failed,
             body_words = words(&guide.body),
+            file = %file_to_read(&guide).display(),
             at_the_finish = at.is_the_finish(),
             "guide.held_back"
         );
@@ -358,10 +366,22 @@ struct Logged {
 }
 
 impl By {
+    fn kind(&self) -> &'static str {
+        match self {
+            By::Path(_) => paths::KIND.key,
+            By::Finish(_) => finished::KEY,
+            By::Words(_) => said::KIND.key,
+            By::Command(_) => commands::KIND.key,
+            By::Read(_) => reads::KIND.key,
+            By::Failure(_) => failed::KEY,
+            By::Question => QUESTION,
+        }
+    }
+
     fn logged(self, keeps_words: bool) -> Logged {
         let mut cue = Logged::default();
         match self {
-            By::Path(path) => cue.path = Some(path.display().to_string()),
+            By::Path(path) | By::Finish(path) => cue.path = Some(path.display().to_string()),
             By::Words(words) => cue.words = Some(words),
             By::Command(command) => cue.command = Some(command),
             By::Read(read) => cue.read = Some(read.display().to_string()),

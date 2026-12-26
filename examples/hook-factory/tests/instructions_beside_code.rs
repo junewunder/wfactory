@@ -138,6 +138,10 @@ fn claude_code_gets_a_subfolders_agents_md_it_skips_for_a_root_claude_md_once_a_
             &json!(2)
         )
     );
+    assert_eq!(
+        (&used["gone"], &used["got"]["sessions"]),
+        (&json!(false), &json!(1))
+    );
 }
 
 #[test]

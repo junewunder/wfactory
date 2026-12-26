@@ -2,7 +2,7 @@ pub mod commands;
 pub mod failed;
 pub mod finished;
 pub mod paths;
-mod ran;
+pub mod ran;
 pub mod reads;
 pub mod words;
 
@@ -42,6 +42,7 @@ pub enum Told {
 
 pub enum By {
     Path(PathBuf),
+    Finish(PathBuf),
     Words(String),
     Command(String),
     Read(PathBuf),

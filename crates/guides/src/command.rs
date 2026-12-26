@@ -35,15 +35,15 @@ enum GuideCommand {
         instructions: bool,
     },
     #[command(
-        about = "Show which attempts were offered each guide, which opened it and how often it was delivered",
-        after_help = "An attempt counts once per guide, across all its sessions. A Read or a shell command that reads or searches the gathered guide file counts as an open. This includes commands passed to sh, bash or zsh with -c or -lc. Each delivery, by a hook or with the answer about a failure, counts separately, even when the attempt had no offer, and also in a session with no unit. A guide the log names and this checkout does not have is shown without its cue."
+        about = "Show which sessions got each guide, which were only told of it and opened it, and which attempts were offered it",
+        after_help = "An attempt counts once per guide, across all its sessions. A Read or a shell command that reads or searches the gathered guide file counts as an open. This includes commands passed to sh, bash or zsh with -c or -lc. Each delivery, by a hook or with the answer about a failure, counts separately, even when the attempt had no offer, and also in a session with no unit. A guide the log names and this checkout does not have is shown without its cue, and as gone where no file of its name is left.\n\nBelow that come the sessions that got it whole, each once, also when it came again after a compaction: those of lanes, and those people opened, which are all that no lane ran. Each delivery says what brought it, by its key in the guide or question for an answer of ask_guides, and how long after the session's start and after how many of its own calls. A session that was only told to read the file, for want of room, is listed apart. It opened the file when the agent that was told read or searched it later, in the same ways as above. A read before that does not count.\n\nStart, calls and reads come from Claude Code's transcripts of this checkout and its worktrees. Without a transcript, or outside a checkout, the start of a lane's session comes from the log and the rest is unknown, null in --json. Whether a guide changed what a session did is not judged."
     )]
     Used {
         #[arg(
             long,
             value_name = "DURATION",
             value_parser = wf::parse_report_window,
-            help = "Limit offers, opens and deliveries to the last DURATION, such as 2h or 7d"
+            help = "Limit offers, opens, deliveries and what was only named to the last DURATION, such as 2h or 7d"
         )]
         since: Option<SignedDuration>,
     },

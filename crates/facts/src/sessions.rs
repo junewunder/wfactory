@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -32,6 +32,14 @@ pub struct OpenedTranscripts {
 }
 
 impl OpenedTranscripts {
+    pub fn of_subagent(&self, id: &str) -> Option<&Path> {
+        let name = format!("{SUBAGENTS_FILE_PREFIX}{id}");
+        self.of_its_subagents
+            .iter()
+            .find(|path| path.file_stem().is_some_and(|stem| stem == name.as_str()))
+            .map(PathBuf::as_path)
+    }
+
     pub fn files(&self) -> impl Iterator<Item = &Path> {
         std::iter::once(&self.own)
             .chain(&self.of_its_subagents)
@@ -108,7 +116,15 @@ impl Sessions {
             })
             .filter(|path| path.is_file())
             .collect();
-        paths.into_iter().try_for_each(|path| self.add(path))
+        for path in paths {
+            let of_its_subagents = path.with_extension("").join(SUBAGENTS_DIR);
+            if of_its_subagents.is_dir() {
+                self.of_subagents
+                    .extend(lane::transcript_files(&of_its_subagents)?);
+            }
+            self.add(path)?;
+        }
+        Ok(())
     }
 
     fn add(&mut self, path: PathBuf) -> anyhow::Result<()> {
@@ -128,7 +144,7 @@ impl Sessions {
         Ok(())
     }
 
-    pub fn opened(&self, since: Option<Timestamp>) -> anyhow::Result<Vec<OpenedTranscripts>> {
+    fn found(&self, of: impl Fn(&str) -> bool) -> anyhow::Result<Vec<OpenedTranscripts>> {
         let mut of_subagents: BTreeMap<String, BTreeMap<OsString, PathBuf>> = BTreeMap::new();
         for path in &self.of_subagents {
             if let Some((session, name)) = session_that_started(path)?.zip(path.file_name()) {
@@ -138,12 +154,11 @@ impl Sessions {
                     .insert(name.to_owned(), path.clone());
             }
         }
-        let mut opened = Vec::new();
-        for (session, transcript) in &self.transcripts {
-            if self.forgotten.has(session) || self.log.has_a_lane_session(session) {
-                continue;
-            }
-            let found = OpenedTranscripts {
+        Ok(self
+            .transcripts
+            .iter()
+            .filter(|(session, _)| !self.forgotten.has(session) && of(session))
+            .map(|(session, transcript)| OpenedTranscripts {
                 session: session.clone(),
                 own: transcript.path.clone(),
                 of_its_subagents: of_subagents
@@ -151,8 +166,21 @@ impl Sessions {
                     .unwrap_or_default()
                     .into_values()
                     .collect(),
-            };
-            let mut last_written = transcript.written;
+            })
+            .collect())
+    }
+
+    pub fn transcripts_of(
+        &self,
+        sessions: &BTreeSet<&str>,
+    ) -> anyhow::Result<Vec<OpenedTranscripts>> {
+        self.found(|session| sessions.contains(session))
+    }
+
+    pub fn opened(&self, since: Option<Timestamp>) -> anyhow::Result<Vec<OpenedTranscripts>> {
+        let mut opened = Vec::new();
+        for found in self.found(|session| !self.log.has_a_lane_session(session))? {
+            let mut last_written = written_at(&found.own)?;
             for path in &found.of_its_subagents {
                 last_written = last_written.max(written_at(path)?);
             }
