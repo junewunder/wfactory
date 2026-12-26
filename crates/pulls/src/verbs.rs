@@ -1,5 +1,6 @@
 pub mod answer;
 pub mod issue;
+pub mod left;
 pub mod open;
 pub mod remarks;
 pub mod rules;
@@ -19,6 +20,7 @@ pub const VERBS: &[Entry] = &[
     Entry::of::<open::Open>(),
     Entry::of::<remarks::List>(),
     Entry::of::<answer::Settle>(),
+    Entry::of::<left::Halfway>(),
     Entry::of::<wait::UntilItNeedsYou>(),
 ];
 

@@ -20,7 +20,7 @@ use crate::ignored_files::{IgnoredFiles, Removed};
 use crate::pull_request::is_ancestor;
 use crate::tree_asked::real;
 use crate::workspace::hold_trees;
-use crate::{Error, Repo, TREES_LOCK};
+use crate::{DEFAULT_GIT_LIMIT, Error, Repo, TREES_LOCK};
 
 pub const BUILDS_GO_AFTER: SignedDuration = SignedDuration::from_hours(7 * 24);
 
@@ -406,7 +406,7 @@ impl Trees<'_> {
         if gone {
             return Some(LeftAlone::Gone);
         }
-        if self.is_of_wf(&entry.path) {
+        if is_of_wf(&entry.path, self.state_dir) {
             return Some(LeftAlone::OfWf);
         }
         if let Some(why) = &entry.locked {
@@ -416,14 +416,6 @@ impl Trees<'_> {
             return Some(LeftAlone::Session(open.clone()));
         }
         look.process_in(&entry.path)
-    }
-
-    fn is_of_wf(&self, tree: &Path) -> bool {
-        tree.starts_with(real(self.state_dir))
-            || tree
-                .ancestors()
-                .skip(1)
-                .any(|above| above.join(TREES_LOCK).is_file())
     }
 
     fn fate(
@@ -642,6 +634,44 @@ impl Look {
             .unwrap_or_default();
         Some(LeftAlone::Process { pid: *pid, command })
     }
+}
+
+fn is_of_wf(tree: &Path, state_dir: &Path) -> bool {
+    tree.starts_with(real(state_dir))
+        || tree
+            .ancestors()
+            .skip(1)
+            .any(|above| above.join(TREES_LOCK).is_file())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedTree {
+    pub path: PathBuf,
+    pub commit: Option<String>,
+    pub branch: Option<String>,
+    pub is_main: bool,
+    pub is_bare: bool,
+    pub is_gone: bool,
+    pub is_of_wf: bool,
+}
+
+pub fn listed_trees(root: &Path, state_dir: &Path) -> Result<Vec<ListedTree>, Error> {
+    let held = hold_trees(state_dir)?;
+    let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+    let listed = git.bytes(root, &["worktree", "list", "--porcelain", "-z"], None)?;
+    drop(held);
+    Ok(entries(&listed)
+        .into_iter()
+        .map(|entry| ListedTree {
+            is_gone: is_gone(&entry.path),
+            is_of_wf: !entry.is_main && is_of_wf(&entry.path, state_dir),
+            path: entry.path,
+            commit: entry.head,
+            branch: entry.branch,
+            is_main: entry.is_main,
+            is_bare: entry.is_bare,
+        })
+        .collect())
 }
 
 fn entries(listed: &[u8]) -> Vec<Entry> {

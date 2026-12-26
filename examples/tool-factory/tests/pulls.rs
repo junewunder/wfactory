@@ -152,7 +152,7 @@ fn one_call_adds_one_command_and_one_tool_and_without_it_nothing_else_differs() 
     assert_eq!(
         pr["inputSchema"]["properties"]["verb"]["enum"],
         json!([
-            "show", "rules", "issue", "start", "open", "remarks", "answer"
+            "show", "rules", "issue", "start", "open", "remarks", "answer", "left"
         ])
     );
     assert_eq!(tools, world.tools(false));
