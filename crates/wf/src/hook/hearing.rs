@@ -89,6 +89,16 @@ pub enum Failure {
     OverTime,
 }
 
+impl Failure {
+    pub fn why(&self, limit: Duration) -> String {
+        match self {
+            Failure::Error(error) | Failure::StateNotOpened(error) => error.clone(),
+            Failure::Panicked { at } => format!("it panicked at {at}"),
+            Failure::OverTime => format!("it gave no answer within {limit:?}"),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Said<T = Answer> {
     pub handler: String,

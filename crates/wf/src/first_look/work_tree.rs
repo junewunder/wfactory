@@ -150,6 +150,13 @@ pub(crate) fn git_folder_of(top: &Path) -> Option<PathBuf> {
     Some(top.join(pointer.strip_prefix(POINTS_TO)?.trim()))
 }
 
+pub(crate) fn is_in_no_repository(folder: &Path) -> bool {
+    let holds_none = |folder: &Path| matches!(folder.join(GIT).try_exists(), Ok(false));
+    folder
+        .canonicalize()
+        .is_ok_and(|real| real.ancestors().all(holds_none))
+}
+
 pub(crate) fn repository_of(top: &Path) -> Option<PathBuf> {
     let own = git_folder_of(top)?;
     let shared = std::fs::read_to_string(own.join(SHARED_WITH))

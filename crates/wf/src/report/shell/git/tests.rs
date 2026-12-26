@@ -450,6 +450,29 @@ fn clean_lists_what_it_would_remove_and_only_reads_when_it_would_not() {
 }
 
 #[test]
+fn a_clean_git_lists_only_in_part_is_unknown() {
+    let fixture = Fixture::dirty();
+    fixture.write("shut/loose", "untracked");
+    let shut = fixture.a().join("shut");
+    let may = |mode| std::os::unix::fs::PermissionsExt::from_mode(mode);
+    std::fs::set_permissions(&shut, may(0o444)).unwrap();
+    let listed = run("git", &fixture.a(), &["clean", "-nd"]);
+    let does = fixture.does("git clean -fd");
+    std::fs::set_permissions(&shut, may(0o755)).unwrap();
+    assert_eq!(listed.status.code(), Some(1), "{listed:?}");
+    let printed = String::from_utf8(listed.stdout).unwrap();
+    assert!(printed.contains("Would remove loose"), "{printed}");
+    assert_eq!(does, Does::Unknown);
+}
+
+#[test]
+fn a_clean_is_unknown_when_git_cannot_say_whether_it_needs_force() {
+    let fixture = Fixture::dirty();
+    fixture.in_a(&["config", "clean.requireForce", "perhaps"]);
+    assert_eq!(fixture.does("git clean -d"), Does::Unknown);
+}
+
+#[test]
 fn a_reset_unstages_moves_the_branch_and_discards_by_its_mode() {
     let fixture = Fixture::with_a_remote();
     fixture.write("later", "3");
