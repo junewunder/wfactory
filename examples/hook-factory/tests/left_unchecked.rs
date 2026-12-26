@@ -12,6 +12,7 @@ const SESSION: &str = "0193b3c4-unchecked";
 const TYPES_NEVER_RAN: &str =
     "- types, for src/a: not run: no pass or failure is on record for these files.";
 const RUN_TYPES: &str = "Call run_check with check \"types\".";
+const LONG_BEFORE: &str = "2001-01-01T00:00:00Z";
 const RUNS_ON: &str = "sleep 60";
 
 struct World {
@@ -65,13 +66,57 @@ impl World {
     }
 
     fn git(&self, args: &[&str]) {
-        let ran = command_in_world("git", self.dir.path())
-            .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
-            .args(args)
-            .current_dir(self.repo())
-            .output()
-            .unwrap();
+        let ran = self.git_in(&self.repo(), args).output().unwrap();
         assert!(ran.status.success(), "{args:?}: {ran:?}");
+    }
+
+    fn git_in(&self, folder: &Path, args: &[&str]) -> Command {
+        let mut git = command_in_world("git", self.dir.path());
+        git.args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+            .args(args)
+            .current_dir(folder);
+        git
+    }
+
+    fn another_commits(&self, branch: &str, file: &str) {
+        let folder = self.at("of-another");
+        let repo = self.repo();
+        let on_branch = format!("+HEAD:refs/heads/{branch}");
+        if !folder.exists() {
+            self.git(&["clone", "-q", ".", folder.to_str().unwrap()]);
+        }
+        let run = |args: &[&str]| {
+            let mut git = self.git_in(&folder, args);
+            git.env("GIT_AUTHOR_DATE", LONG_BEFORE)
+                .env("GIT_COMMITTER_DATE", LONG_BEFORE);
+            let ran = git.output().unwrap();
+            assert!(ran.status.success(), "{args:?}: {ran:?}");
+        };
+        std::fs::write(folder.join(file), format!("by another on {branch}\n")).unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "by another"]);
+        run(&["push", "-q", repo.to_str().unwrap(), &on_branch]);
+    }
+
+    fn sends_to_the_background(&self, task: &str) {
+        let mut call = json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": "make", "run_in_background": true},
+            "tool_use_id": task,
+        });
+        assert_eq!(self.hook("PreToolUse", &call), None);
+        call["tool_response"] = json!({"stdout": "", "backgroundTaskId": task});
+        assert_eq!(self.hook("PostToolUse", &call), None);
+    }
+
+    fn hears_the_end_of(&self, task: &str) {
+        let notice = format!(
+            "<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>\n</task-notification>"
+        );
+        assert_eq!(
+            self.hook("UserPromptSubmit", &json!({"prompt": notice})),
+            None
+        );
     }
 
     fn commits(&self, message: &str) {
@@ -419,5 +464,71 @@ fn a_lanes_session_hears_nothing() {
     let mut hook = world.command(&["hook", "claude-code"], None);
     hook.envs([("WF_UNIT", "7"), ("WF_ATTEMPT", "1"), ("WF_EFFECT", "2")]);
     assert_eq!(world.answer_of(hook, "Stop", &json!({})), None);
+    world.is_told(&[TYPES_NEVER_RAN]);
+}
+
+#[test]
+fn what_another_committed_calls_for_nothing_once_checked_out_until_the_session_edits_there() {
+    let world = World::new();
+    world.another_commits("feature", "src/a");
+    world.another_commits("feature", "src/b");
+    world.starts();
+    world.runs("git checkout feature", || {
+        world.git(&["checkout", "-q", "feature"]);
+    });
+    world.stops_unheld();
+    world.edits("src/a", "edited there\n");
+    world.is_told(&[TYPES_NEVER_RAN, RUN_TYPES]);
+    world.runs("git commit -qam edited", || world.commits("edited"));
+    world.is_told(&[TYPES_NEVER_RAN, RUN_TYPES]);
+}
+
+#[test]
+fn a_pull_of_what_another_committed_calls_for_nothing_beside_the_sessions_own_commit() {
+    let world = World::begun();
+    world.another_commits("theirs", "src/b");
+    world.runs("git pull . theirs", || {
+        world.git(&["pull", "-q", "--ff-only", ".", "theirs"]);
+    });
+    world.stops_unheld();
+    world.runs("make && git commit -qam own", || {
+        world.put("src/a", "second\n");
+        world.commits("own");
+    });
+    world.is_told(&[TYPES_NEVER_RAN]);
+    world.another_commits("theirs", "src/c");
+    world.runs("git pull --rebase . theirs", || {
+        world.git(&["pull", "-q", "--rebase", ".", "theirs"]);
+    });
+    world.is_told(&[TYPES_NEVER_RAN]);
+    world.another_commits("theirs", "src/d");
+    world.runs("git merge --no-commit theirs", || {
+        world.git(&["merge", "-q", "--no-ff", "--no-commit", "theirs"]);
+    });
+    world.is_told(&[TYPES_NEVER_RAN]);
+    world.runs("git commit -qm merged", || world.commits("merged"));
+    world.is_told(&[TYPES_NEVER_RAN]);
+}
+
+#[test]
+fn a_command_in_the_background_wrote_what_changed_while_it_ran_and_nothing_after_its_end() {
+    let world = World::begun();
+    let lists = |tasks: Value| {
+        let fields = json!({"stop_hook_active": true, "background_tasks": tasks});
+        assert_eq!(world.hook("Stop", &fields), None);
+    };
+    world.sends_to_the_background("b1");
+    world.hears_the_end_of("b1");
+    world.put("src/b", "after a notice\n");
+    world.sends_to_the_background("b2");
+    world.calls("TaskStop", &json!({"task_id": "b2"}), || {});
+    world.put("src/c", "after a call that stops it\n");
+    world.stops_unheld();
+    world.sends_to_the_background("b3");
+    lists(json!([{"id": "b3"}]));
+    world.put("src/a", "by the command\n");
+    world.is_told(&[TYPES_NEVER_RAN]);
+    lists(json!([]));
+    world.put("src/b", "after a stop that lists it no more\n");
     world.is_told(&[TYPES_NEVER_RAN]);
 }

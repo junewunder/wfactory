@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -189,19 +188,15 @@ impl OwnerScope {
         Ok(self.needed_on_files(store, os, now, repo, known)?.0)
     }
 
-    pub fn needed_checks_and_changed_since(
+    pub fn needed_checks_and_tree(
         &self,
         store: &mut Store,
         os: &dyn Os,
         now: Timestamp,
         repo: &Repo,
-        commit: Option<&str>,
-    ) -> Result<(NeededChecks, BTreeSet<String>), Error> {
+    ) -> Result<(NeededChecks, String), Error> {
         let (needed, files) = self.needed_on_files(store, os, now, repo, &OwnerChecks::new())?;
-        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
-        let commit = commit.unwrap_or(&needed.since);
-        let changed = changed_files(&git, &self.checkout, commit, git_tree_of(&files))?;
-        Ok((needed, changed.into_iter().collect()))
+        Ok((needed, git_tree_of(&files).to_owned()))
     }
 
     pub(crate) fn needed_on_files(

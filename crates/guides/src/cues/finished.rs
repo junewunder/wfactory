@@ -41,7 +41,7 @@ pub fn read(written: toml::Value, faults: &mut Vec<String>) -> Option<Finished> 
 
 pub fn is_the_moment(event: &Event) -> bool {
     match &event.moment {
-        Moment::Stops { held_before } => !held_before && event.step.is_none(),
+        Moment::Stops { held_before, .. } => !held_before && event.step.is_none(),
         Moment::BeforeTool(call) => {
             call.tool == served_name(SUBMIT_TOOL)
                 && call.input["outcome"] == Submitted::Done.stored()

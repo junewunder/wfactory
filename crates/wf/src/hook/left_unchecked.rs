@@ -1,4 +1,5 @@
 mod own_calls;
+mod own_commits;
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -20,6 +21,7 @@ use crate::hand::Hand;
 use crate::opened::WAITS_FOR_THE_STORE;
 use crate::session_server::ServedAs;
 use own_calls::{OwnCalls, may_write};
+use own_commits::{OwnCommits, commits_checked_out, differing};
 
 pub const NAME: &str = "what the session left unchecked";
 pub const HANDLER: Handler = Handler::WithoutStore(tell_the_agent);
@@ -31,7 +33,7 @@ pub fn concerns(event: &Event, state_dir: &StateDir) -> bool {
     if event.step.is_some() || event.session.is_empty() {
         return false;
     }
-    let noted = |asked: fn(&OwnCalls) -> bool| {
+    let noted = |asked: &dyn Fn(&OwnCalls) -> bool| {
         state_dir
             .find()
             .and_then(|state_dir| kept(&state_dir, event).read())
@@ -39,10 +41,18 @@ pub fn concerns(event: &Event, state_dir: &StateDir) -> bool {
     };
     match &event.moment {
         Moment::SessionStarts(_) => true,
-        Moment::BeforeTool(call) | Moment::AfterTool { call, .. } => may_write(event, call),
-        Moment::PromptSent { .. } => noted(OwnCalls::await_an_end),
-        Moment::Stops { held_before } => !held_before && noted(|own| !own.are_none()),
-        Moment::SessionEnds => false,
+        Moment::BeforeTool(call) => may_write(event, call),
+        Moment::AfterTool { call, .. } => {
+            may_write(event, call)
+                || (!event.app.tasks_told_ended(&event.moment).is_empty()
+                    && noted(&|own| own.hear_of_an_end_in(event)))
+        }
+        Moment::Stops {
+            held_before: false, ..
+        } => noted(&|own| !own.are_none()),
+        Moment::PromptSent { .. } | Moment::Stops { .. } | Moment::SessionEnds => {
+            noted(&|own| own.hear_of_an_end_in(event))
+        }
     }
 }
 
@@ -56,16 +66,35 @@ fn tell_the_agent(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> 
     }
     let kept = kept(hand.state_dir(), event);
     match &event.moment {
-        Moment::Stops { .. } => return answer_in_time(event, kept.read()?, hand),
-        Moment::SessionStarts(_) | Moment::SessionEnds => {}
+        Moment::Stops { held_before, .. } => {
+            let mut own: OwnCalls = kept.read()?;
+            if own.hear_of_an_end_in(event) {
+                own = note(event, &kept, hand)?;
+            }
+            if *held_before {
+                return Ok(Answer::Nothing);
+            }
+            return answer_in_time(event, own, hand);
+        }
+        Moment::SessionStarts(_) | Moment::SessionEnds => {
+            let own: OwnCalls = kept.read().unwrap_or_default();
+            if own.hear_of_an_end_in(event) {
+                note(event, &kept, hand)?;
+            }
+        }
         Moment::PromptSent { .. } | Moment::BeforeTool(_) | Moment::AfterTool { .. } => {
-            let _locked = kept.lock()?;
-            let mut own: OwnCalls = kept.read().unwrap_or_default();
-            own.note(event, hand.now());
-            kept.write(&own, hand.now())?;
+            note(event, &kept, hand)?;
         }
     }
     look_first(event, hand)
+}
+
+fn note(event: &Event, kept: &KeptForSession, hand: &Hand<'_, ()>) -> anyhow::Result<OwnCalls> {
+    let _locked = kept.lock()?;
+    let mut own: OwnCalls = kept.read().unwrap_or_default();
+    own.note(event, hand.now());
+    kept.write(&own, hand.now())?;
+    Ok(own)
 }
 
 fn answer_in_time(event: &Event, own: OwnCalls, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
@@ -102,12 +131,14 @@ fn left_unchecked(event: &Event, own: &OwnCalls, hand: &Hand<'_, ()>) -> anyhow:
         .with_checks(hand.owner_checks().to_vec())
         .taking_over_from(servers);
     let mut told = Vec::new();
-    for tree in trees_worked_in(event, &here, hand, &store)? {
+    let trees = trees_worked_in(event, &here, hand, &store)?;
+    let commits = OwnCommits::made_in(&trees, event, own, &store)?;
+    for tree in trees {
         let scope = OwnerScope {
             checkout: tree.folder().to_path_buf(),
             ..scope.clone()
         };
-        let left = left_in(&tree, &scope, (event, own), hand, &mut store)?;
+        let left = left_in(&tree, &scope, (event, own, &commits), hand, &mut store)?;
         told.extend(left.in_words((tree != here).then(|| tree.folder())));
     }
     if told.is_empty() {
@@ -144,7 +175,7 @@ struct Left {
 fn left_in(
     tree: &WorkTree,
     scope: &OwnerScope,
-    (event, own): (&Event, &OwnCalls),
+    (event, own, commits): (&Event, &OwnCalls, &OwnCommits),
     hand: &Hand<'_, ()>,
     store: &mut Store,
 ) -> anyhow::Result<Left> {
@@ -152,24 +183,28 @@ fn left_in(
     let head_then = tracker::first_look(store.sql()?, &app, &event.session, &tree.top)?
         .and_then(|look| look.head);
     let (os, repo) = (jobs::job_runner()?, hand.default_branch.of(&scope.checkout));
-    let (needed, changed) = scope.needed_checks_and_changed_since(
-        store,
-        &*os,
-        hand.now(),
-        &repo,
-        head_then.as_deref(),
-    )?;
+    let (needed, files_now) = scope.needed_checks_and_tree(store, &*os, hand.now(), &repo)?;
+    let since = needed.since;
+    let changed = differing(tree, head_then.as_deref().unwrap_or(&since), &files_now)?;
     let mut left: Vec<NeededCheck> = needed
         .checks
         .into_iter()
         .filter(|check| !has_passed(check))
         .collect();
     let all_left = left.len();
-    let written: BTreeSet<&String> = left
+    let mut written: BTreeSet<&String> = left
         .iter()
         .flat_map(|check| &check.called_for_by)
         .filter(|path| changed.contains(*path) && own.wrote(&tree.folder().join(path)))
         .collect();
+    if !written.is_empty() {
+        let checked_out = commits_checked_out(tree)?;
+        let committed = commits.put_here(tree, &checked_out, &since)?;
+        for commit in &checked_out {
+            let uncommitted = differing(tree, commit, &files_now)?;
+            written.retain(|path| uncommitted.contains(*path) || committed.contains(*path));
+        }
+    }
     let files: Vec<_> = written
         .iter()
         .map(|path| tree.folder().join(path))

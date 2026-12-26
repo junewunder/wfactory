@@ -104,6 +104,7 @@ pub fn event(input: &[u8], step: Option<Step>) -> Option<Event> {
         },
         At::AfterAgent { stop_hook_active } => Moment::Stops {
             held_before: stop_hook_active,
+            still_running: None,
         },
         At::SessionEnd => Moment::SessionEnds,
     };

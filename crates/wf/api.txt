@@ -904,6 +904,7 @@ field hook::Moment::BeforeTool::0: hook::Call
 field hook::Moment::PromptSent::prompt: String
 field hook::Moment::SessionStarts::0: hook::StartedBy
 field hook::Moment::Stops::held_before: bool
+field hook::Moment::Stops::still_running: Option<Vec<String>>
 field hook::Step::attempt: u32
 field hook::Step::effect: i64
 field hook::Step::unit: UnitId

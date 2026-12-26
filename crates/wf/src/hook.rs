@@ -91,10 +91,18 @@ pub struct Step {
 #[strum(serialize_all = "snake_case")]
 pub enum Moment {
     SessionStarts(StartedBy),
-    PromptSent { prompt: String },
+    PromptSent {
+        prompt: String,
+    },
     BeforeTool(Call),
-    AfterTool { call: Call, ended: Ended },
-    Stops { held_before: bool },
+    AfterTool {
+        call: Call,
+        ended: Ended,
+    },
+    Stops {
+        held_before: bool,
+        still_running: Option<Vec<String>>,
+    },
     SessionEnds,
 }
 
@@ -223,6 +231,24 @@ impl App {
                 claude_code::leaves_its_command_running(call, ended)
             }
             App::Codex => false,
+        }
+    }
+
+    pub(crate) fn task_left_running(self, ended: &Ended) -> Option<&str> {
+        match self {
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => {
+                claude_code::task_left_running(ended)
+            }
+            App::Codex => None,
+        }
+    }
+
+    pub(crate) fn tasks_told_ended(self, moment: &Moment) -> Vec<&str> {
+        match self {
+            App::ClaudeCode | App::Copilot | App::Cursor | App::Gemini => {
+                claude_code::tasks_told_ended(moment)
+            }
+            App::Codex => Vec::new(),
         }
     }
 
@@ -465,7 +491,12 @@ impl Heard {
                 self.add(&Answer::ForAgent(agent.clone()), moment);
             }
             (Answer::ForPerson(line), _) => self.for_person.push(line.clone()),
-            (_, Moment::Stops { held_before: true }) => {}
+            (
+                _,
+                Moment::Stops {
+                    held_before: true, ..
+                },
+            ) => {}
             (Answer::ForAgent(text), Moment::Stops { .. }) => self.refusals.push(text.clone()),
             (Answer::Refusal(why) | Answer::Ask(why), Moment::SessionStarts(_)) => {
                 self.for_agent.push(why.clone());
