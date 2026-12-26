@@ -767,6 +767,7 @@ fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> 
                 base_moved: lane::BaseMoved::MergesAsChecked,
                 conflict_rounds: lane::CONFLICT_ROUNDS,
                 resolvers: Vec::new(),
+                remarks_send_it_back: false,
             },
         ),
         Err(outcome) => Ok(outcome),
@@ -5686,4 +5687,186 @@ fn a_session_does_not_start_an_issue_a_lane_holds() {
         .to_string();
     assert!(refused.contains("owner-session"), "{refused}");
     assert_eq!(support::git(&person.root, &["rev-parse", "HEAD"]), was);
+}
+
+fn heard_refs(harness: &Harness) -> String {
+    let refs = [
+        "for-each-ref",
+        "--format=%(refname)",
+        lane::REMARKS_HEARD_REFS,
+    ];
+    support::git(&harness.origin, &refs)
+}
+
+fn hears_remarks_on(harness: &Harness, number: u64) {
+    let refs = format!("{}{}", lane::REMARKS_HEARD_REFS, issue_branch(number));
+    for name in ["listens", "0a1b2c3d4e5f"] {
+        support::git(
+            &harness.origin,
+            &["update-ref", &format!("{refs}/{name}"), "main"],
+        );
+    }
+}
+
+#[test]
+fn a_draft_wf_or_a_person_closed_leaves_nothing_of_what_its_unit_heard_on_the_remote() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Closed {
+        ByWf,
+        ByAPerson,
+        WithItsBranch,
+    }
+    for closed in [Closed::ByWf, Closed::ByAPerson, Closed::WithItsBranch] {
+        let harness = Harness::new();
+        let fake = FakeGh::new(&harness);
+        let machine = dropped_with_open_draft(&harness, &fake);
+        std::fs::remove_file(fake.state.join("refuse_close")).unwrap();
+        hears_remarks_on(&harness, 52);
+        if closed != Closed::ByWf {
+            fake.run(&["pr", "close", "1"]);
+        }
+        if closed == Closed::WithItsBranch {
+            let branch = format!("refs/heads/{}", issue_branch(52));
+            support::git(&harness.origin, &["update-ref", "-d", &branch]);
+        }
+        tidy_drafts(&harness, &fake.gh());
+        assert_eq!(fake.pr_file(1, "state"), "CLOSED");
+        assert_eq!(heard_refs(&harness), "", "{closed:?}");
+        assert!(machine.unit_under(52).is_some());
+    }
+}
+
+#[test]
+fn a_take_that_finds_its_draft_closed_leaves_nothing_of_what_the_unit_heard_on_the_remote() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let now = harness.clock.now();
+    let claim = machine.take(&fake.gh(), 52, now).unwrap().unwrap();
+    Tracker::new(&mut machine.store())
+        .release(claim.unit.id, claim.attempt, "handed back", now)
+        .unwrap();
+    hears_remarks_on(&harness, 52);
+    fake.run(&["pr", "close", "1"]);
+    harness.clock.advance(SignedDuration::from_hours(1));
+    let refused = machine.take(&fake.gh(), 52, harness.clock.now());
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(heard_refs(&harness), "");
+}
+
+#[test]
+fn what_another_holder_of_the_branch_heard_outlives_the_draft_of_a_dropped_unit() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = dropped_with_open_draft(&harness, &fake);
+    std::fs::remove_file(fake.state.join("refuse_close")).unwrap();
+    let branch = issue_branch(52);
+    let old = remote_tip(&harness, &branch).unwrap();
+    let above = claim_commit(&machine.root, 52, &old, harness.clock.now());
+    let to = format!("{above}:refs/heads/{branch}");
+    support::git(&machine.root, &["push", "-q", "origin", &to]);
+    hears_remarks_on(&harness, 52);
+    tidy_drafts(&harness, &fake.gh());
+    assert_eq!(heard_refs(&harness).lines().count(), 2);
+}
+
+fn closed_with_its_branch(harness: &Harness, fake: &FakeGh, number: u64) {
+    fake.run(&["pr", "close", "1"]);
+    let branch = format!("refs/heads/{}", issue_branch(number));
+    support::git(&harness.origin, &["update-ref", "-d", &branch]);
+}
+
+#[test]
+fn a_waiting_unit_whose_draft_was_closed_with_its_branch_leaves_nothing_it_heard_on_the_remote() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    let programs = Programs::new().with(ISSUE_KIND, lands_by_pull_request);
+    let settled = work_with_probes(&harness, &fake, &programs);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::Suspended { .. })),
+        "{settled:?}"
+    );
+    hears_remarks_on(&harness, 12);
+    closed_with_its_branch(&harness, &fake, 12);
+    harness.clock.advance(EVERY);
+    harness.plan(SessionPlan::done("hello, world"));
+    let settled = work_with_probes(&harness, &fake, &programs);
+    assert!(
+        matches!(settled[0].ended, Err(Stop::FenceLost { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(heard_refs(&harness), "");
+}
+
+#[test]
+fn a_take_whose_draft_was_closed_with_its_branch_leaves_nothing_the_unit_heard_on_the_remote() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let now = harness.clock.now();
+    let claim = machine.take(&fake.gh(), 52, now).unwrap().unwrap();
+    Tracker::new(&mut machine.store())
+        .release(claim.unit.id, claim.attempt, "handed back", now)
+        .unwrap();
+    hears_remarks_on(&harness, 52);
+    closed_with_its_branch(&harness, &fake, 52);
+    harness.clock.advance(SignedDuration::from_hours(1));
+    let refused = machine.take(&fake.gh(), 52, harness.clock.now());
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(machine.unit_under(52).unwrap().state, State::Dropped);
+    assert_eq!(heard_refs(&harness), "");
+}
+
+#[test]
+fn a_draft_closed_with_its_branch_during_the_run_leaves_nothing_the_unit_heard_on_the_remote() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    harness.plan(SessionPlan::done("hello, world"));
+    let (gh, origin) = (fake.gh(), harness.origin.clone());
+    hears_remarks_on(&harness, 52);
+    midway(move || {
+        std::process::Command::new(&gh.program)
+            .args(["pr", "close", "1"])
+            .output()
+            .unwrap();
+        let branch = format!("refs/heads/{}", issue_branch(52));
+        support::git(&origin, &["update-ref", "-d", &branch]);
+    });
+    let settled = Machine::first(&harness).work(
+        &harness,
+        &fake.gh(),
+        &[52],
+        &Programs::new().with(ISSUE_KIND, taken_over_then_lands_by_pull_request),
+        Mode::Once,
+    );
+    assert!(
+        matches!(settled[0].ended, Err(Stop::FenceLost { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(heard_refs(&harness), "");
+}
+
+#[test]
+fn a_resume_that_finds_another_holders_claim_leaves_what_that_holder_heard() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let machine = Machine::first(&harness);
+    let claim = machine
+        .take(&fake.gh(), 52, harness.clock.now())
+        .unwrap()
+        .unwrap();
+    let branch = issue_branch(52);
+    let old = remote_tip(&harness, &branch).unwrap();
+    let above = claim_commit(&machine.root, 52, &old, harness.clock.now());
+    let to = format!("{above}:refs/heads/{branch}");
+    support::git(&machine.root, &["push", "-q", "origin", &to]);
+    fake.run(&["pr", "close", "1"]);
+    hears_remarks_on(&harness, 52);
+    let settled = run_as(&machine, &harness, &fake, &claim);
+    assert!(
+        matches!(settled.ended, Err(Stop::FenceLost { .. })),
+        "{settled:?}"
+    );
+    assert_eq!(heard_refs(&harness).lines().count(), 2);
 }

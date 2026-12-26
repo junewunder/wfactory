@@ -286,6 +286,7 @@ fn lands_by_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> 
                 base_moved: lane::BaseMoved::MergesAsChecked,
                 conflict_rounds: lane::CONFLICT_ROUNDS,
                 resolvers: Vec::new(),
+                remarks_send_it_back: false,
             },
         ),
         Err(outcome) => Ok(outcome),

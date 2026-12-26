@@ -2749,11 +2749,11 @@ fn a_dropped_tip_that_could_not_be_fetched_holds_the_round_and_is_asked_for_agai
     std::fs::write(stacks.gh.state.join("moved_back_from"), &newer).unwrap();
     let before = stacks.tip();
     let scratch = stacks.harness.dir.path();
-    let upload_pack = scratch.join("drops-the-second-connection.sh");
+    let upload_pack = scratch.join("drops-the-third-connection.sh");
     std::fs::write(
         &upload_pack,
         format!(
-            "cd {} || exit 1\nif mkdir first 2>/dev/null; then exec git-upload-pack \"$@\"; fi\nif mkdir second 2>/dev/null; then echo 'the connection dropped' >&2; exit 1; fi\nexec git-upload-pack \"$@\"\n",
+            "cd {} || exit 1\nif mkdir lists-heard-remarks 2>/dev/null; then exec git-upload-pack \"$@\"; fi\nif mkdir fetches-the-branch 2>/dev/null; then exec git-upload-pack \"$@\"; fi\nif mkdir fetches-a-dropped-tip 2>/dev/null; then echo 'the connection dropped' >&2; exit 1; fi\nexec git-upload-pack \"$@\"\n",
             scratch.display()
         ),
     )

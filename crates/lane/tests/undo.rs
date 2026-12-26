@@ -153,6 +153,7 @@ fn sessions_then(
             base_moved: BaseMoved::MergesAsChecked,
             conflict_rounds: 1,
             resolvers: Vec::new(),
+            remarks_send_it_back: false,
         },
     )
 }

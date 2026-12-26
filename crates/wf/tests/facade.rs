@@ -60,6 +60,7 @@ fn lands_through_its_pull_request(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcom
                 base_moved: wf::BaseMoved::MergesAsChecked,
                 conflict_rounds: wf::CONFLICT_ROUNDS,
                 resolvers: Vec::new(),
+                remarks_send_it_back: false,
             },
         ),
         Verdict::Fail(findings) => Ok(Outcome::HandedBack {

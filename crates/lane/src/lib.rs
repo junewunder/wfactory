@@ -139,6 +139,7 @@ mod recorded;
 mod red_at_base;
 mod references;
 mod remarks;
+mod remarks_heard;
 mod remote_branches;
 mod repair_again;
 mod repair_note;
@@ -471,6 +472,9 @@ pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
 pub use crate::remarks::{
     Remark, RemarkAuthor, RemarkPlace, RemarkThread, Remarks, remarks, remarks_of,
+};
+pub use crate::remarks_heard::{
+    REMARKS_HEARD_REFS, REMARKS_HEARD_STEP, REMARKS_QUIET_FOR, REMARKS_STEP, WFS_COMMENT_OPENS,
 };
 pub use crate::remote_branches::{
     BranchKept, DeletedBranches, Leftover, Leftovers, RemoteBranches,

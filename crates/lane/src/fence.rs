@@ -10,6 +10,7 @@ use crate::ending::EndedBy;
 use crate::fork::{Head, UnitHeads};
 use crate::git::{AUTHOR, Git};
 use crate::pull_request::{LISTED_FOR_A_BRANCH, Listed, is_ancestor, open_for};
+use crate::remarks_heard::{forget_remarks_heard_or_warn, written_by_wf};
 use crate::{Error, Gh, Repo};
 
 pub const YOUNG_CLAIM: SignedDuration = SignedDuration::from_mins(15);
@@ -1214,12 +1215,14 @@ impl Site<'_> {
                 return Ok(Hold::Held);
             }
             if let Err(why) = self.holds(&key, &fence)? {
+                self.forget_its_remarks_unless_taken_over(&key, &fence)?;
                 return Ok(Hold::Lost {
                     by: EndedBy::ClaimedElsewhere,
                     why,
                 });
             }
             let PullState::Open { body } = state else {
+                self.forget_its_remarks(&fence);
                 return Ok(Hold::LetGo {
                     why: draft_closed(&key, recorded, false),
                 });
@@ -1290,15 +1293,34 @@ impl Site<'_> {
             return Ok(false);
         };
         if self.holds(key, fence)?.is_err() {
+            self.forget_its_remarks_unless_taken_over(key, fence)?;
             return Ok(false);
         }
         if !matches!(self.pull_state(recorded.number)?, PullState::Open { .. }) {
+            self.forget_its_remarks(fence);
             return Ok(false);
         }
         let number = recorded.number.to_string();
-        self.gh
-            .run(&self.repo.root, &["pr", "close", &number, "--comment", why])?;
+        let why = written_by_wf(why);
+        let args = ["pr", "close", &number, "--comment", &why];
+        self.gh.run(&self.repo.root, &args)?;
+        self.forget_its_remarks(fence);
         Ok(true)
+    }
+
+    pub(crate) fn forget_its_remarks_unless_taken_over(
+        &self,
+        key: &str,
+        fence: &Fence,
+    ) -> Result<(), Error> {
+        if self.taken_over(key, fence)?.is_none() {
+            self.forget_its_remarks(fence);
+        }
+        Ok(())
+    }
+
+    fn forget_its_remarks(&self, fence: &Fence) {
+        forget_remarks_heard_or_warn(&self.git, self.repo, fence.unit, &fence.branch);
     }
 }
 

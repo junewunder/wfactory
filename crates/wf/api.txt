@@ -563,6 +563,7 @@ field PullRequest::fix: Ask
 field PullRequest::gate: Vec<Check>
 field PullRequest::merges: Merges
 field PullRequest::method: MergeMethod
+field PullRequest::remarks_send_it_back: bool
 field PullRequest::resolvers: Vec<Resolver>
 field PullRequest::review: Option<ReviewAsk>
 field PullRequest::rounds: u32

@@ -4,6 +4,7 @@ use crate::brings_back::lost_in;
 use crate::fence::merged_tree;
 use crate::latest_checks::{an_earlier_run_failed_or_was_held, holding_a_landing};
 use crate::pull_request::{AWAITS_A_REVIEW, CheckState, Standing, changes_asked_for, is_ancestor};
+use crate::remarks_heard::HeardOnBranches;
 
 const CHECKS_OF_A_COMMIT: &str = "query=query ChecksOfACommit($owner:String!,$name:String!,$commit:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){object(oid:$commit){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){nodes{... on CheckRun{name status conclusion startedAt checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state}} pageInfo{hasNextPage endCursor}}}}}}}";
 const CHECKS_OF_A_PAGE: &str = "[.data.repository.object.statusCheckRollup.contexts.nodes[]? | .workflowName = .checkSuite.workflowRun.workflow.name]";
@@ -23,6 +24,7 @@ impl StackLander {
         if self.git.run(root, &["rev-parse", "--verify", &tip])? != stack.base {
             return Ok(Lands::NotOnAMovedBranch);
         }
+        let heard = HeardOnBranches::read(&self.git, &self.repo)?;
         let mut moved = Vec::new();
         for (at, checked) in stack.on.iter().enumerate() {
             let now = open.iter().find(|one| one.number() == checked.number());
@@ -34,6 +36,10 @@ impl StackLander {
                 return Ok(Lands::Without { at, why });
             };
             if let Some(why) = self.why_withdrawn(checked, now)? {
+                return Ok(Lands::Without { at, why });
+            }
+            if self.unheard_on(now, &heard)? > 0 {
+                let why = String::from("a remark on it was not heard by its unit yet");
                 return Ok(Lands::Without { at, why });
             }
             if now.head() != checked.head() {
