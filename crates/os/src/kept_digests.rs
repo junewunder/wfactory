@@ -7,6 +7,8 @@ use tempfile::NamedTempFile;
 
 use crate::build::{Build, BuildUnread};
 
+pub const DOCTOR_STATE_DIR: &str = "WF_DOCTOR_STATE_DIR";
+
 const KEPT_IN: &str = "wf/builds";
 const KEPT_AT_MOST: usize = 512;
 
@@ -26,6 +28,8 @@ struct ExactFile {
 
 #[derive(Debug, thiserror::Error)]
 enum NotKept {
+    #[error("doctor leaves the build cache as it found it")]
+    ReadOnly,
     #[error("neither XDG_CACHE_HOME nor HOME names a folder to keep it in")]
     NoFolder,
     #[error("cannot write it in {}: {why}", dir.display())]
@@ -104,6 +108,9 @@ impl KeptDigests {
     }
 
     fn begin(&self) -> Result<NamedTempFile, NotKept> {
+        if std::env::var_os(DOCTOR_STATE_DIR).is_some() {
+            return Err(NotKept::ReadOnly);
+        }
         let dir = self.dir.as_ref().ok_or(NotKept::NoFolder)?;
         std::fs::create_dir_all(dir)
             .and_then(|()| NamedTempFile::new_in(dir))

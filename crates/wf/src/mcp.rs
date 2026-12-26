@@ -202,7 +202,7 @@ impl Server<'_> {
                 Ok(self.initialize(&params))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(self.offer_tools()),
+            "tools/list" => Ok(self.offer_tools(&params)),
             "tools/call" => self.call(&params),
             other => Err(RpcError {
                 code: METHOD_NOT_FOUND,
@@ -229,7 +229,7 @@ impl Server<'_> {
         })
     }
 
-    fn offer_tools(&self) -> Value {
+    fn offer_tools(&self, params: &Value) -> Value {
         let tools = self.tool_list();
         let names: Value = tools.iter().map(|tool| tool["name"].clone()).collect();
         let tools = Value::from(tools);
@@ -271,7 +271,9 @@ impl Server<'_> {
                 "tools.offered"
             ),
         }
-        json!({ "tools": tools })
+        let mut result = json!({ "tools": tools });
+        self.answer_doctor(params, &mut result);
+        result
     }
 
     fn tool_list(&self) -> Vec<Value> {

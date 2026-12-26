@@ -4,10 +4,10 @@ use std::process::Stdio;
 use os::FoundProgram;
 use strum::IntoEnumIterator;
 
+use super::Stands;
 use super::files::git_can_restore;
 use super::fix::{Command, PackageManager};
 use super::shell_line::{Joined, Part, ShellLine, Word};
-use super::{Here, Stands};
 
 const SHELLS: [&str; 5] = ["sh", "bash", "dash", "zsh", "ksh"];
 const PLAIN_SHELL_FLAGS: &str = "ceuvx";
@@ -306,7 +306,8 @@ impl Needed {
 
     pub(super) fn why_it_does_not_run(
         &self,
-        here: &Here<'_>,
+        runner: Option<&dyn os::Os>,
+        shell_path: Option<&str>,
         top: &Path,
         who: &str,
     ) -> Option<Stands> {
@@ -315,9 +316,9 @@ impl Needed {
             Some(folder) => top.join(folder),
             None => top.to_path_buf(),
         };
-        let found = match &here.runner {
-            Ok(runner) => runner.find_program(dir, program, path.as_deref()),
-            Err(_) => os::find_program_from(dir, program, path.as_deref()),
+        let found = match runner {
+            Some(runner) => runner.find_program(dir, program, path.as_deref()),
+            None => os::find_program_from(dir, program, path.as_deref()),
         };
         match found {
             FoundProgram::Runnable => None,
@@ -347,7 +348,7 @@ impl Needed {
             }
             FoundProgram::Nowhere => match self.is_the_shells_own(top) {
                 Ok(true) => None,
-                Ok(false) => Some(self.is_nowhere(here, who)),
+                Ok(false) => Some(self.is_nowhere(shell_path, who)),
                 Err(why) => Some(Stands::unknown(why)),
             },
         }
@@ -372,14 +373,14 @@ impl Needed {
             })
     }
 
-    fn is_nowhere(&self, here: &Here<'_>, who: &str) -> Stands {
+    fn is_nowhere(&self, shell_path: Option<&str>, who: &str) -> Stands {
         let Needed { program, path, .. } = self;
         let evidence = format!(
             "{who} starts {program}, which is not on its PATH ({})",
             path.as_deref().unwrap_or("<unset>")
         );
         let runs_from = |program: &str| {
-            os::find_program(Path::new(program), here.path.as_deref()) == FoundProgram::Runnable
+            os::find_program(Path::new(program), shell_path) == FoundProgram::Runnable
         };
         if runs_from(program) {
             return Stands::mended_by_hand(

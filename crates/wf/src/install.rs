@@ -38,6 +38,7 @@ pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
 pub(crate) use crate_for_the_file::write_crate_for_the_file;
 pub(crate) use hooks::have_claude_ask;
 pub(crate) use json_in_place::newline_of;
+pub(crate) use mcp_entry::session_entry;
 pub(crate) use pinned::{PINNED_LAUNCHER, Pinned, PinnedServer, write_pinned_launcher};
 pub use private_entries::OwnApp;
 pub(crate) use private_entries::{Edit, OwnSettings, PrivateLauncher, write_launcher};

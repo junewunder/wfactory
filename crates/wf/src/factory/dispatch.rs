@@ -90,10 +90,15 @@ impl Factory {
             });
             return crate::exit_code_or(ran, own.run.on_error());
         }
-        let cli = match FactoryCli::from_arg_matches(&matches) {
+        let mut cli = match FactoryCli::from_arg_matches(&matches) {
             Ok(cli) => cli,
             Err(error) => error.exit(),
         };
+        if matches!(cli.command, FactoryCommand::Mcp(_))
+            && let Some(temporary) = std::env::var_os(os::DOCTOR_STATE_DIR)
+        {
+            cli.global.state_dir = Some(temporary.into());
+        }
         let acting = match cli.acting() {
             Ok(acting) => acting,
             Err(refused) => return crate::exit_code(Err(refused)),

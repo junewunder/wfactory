@@ -103,6 +103,7 @@ pub use crate::held::{
     parse_memory_stat,
 };
 pub use crate::jobs_slice::JOBS_SLICE;
+pub use crate::kept_digests::DOCTOR_STATE_DIR;
 pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, Placed, STALL_A_CALL_OUTLASTS};
 pub use crate::line::{InLine, MemoryHeld, Place, SaidInLine, Ticket};
 pub use crate::listeners::{Listeners, listeners_at};

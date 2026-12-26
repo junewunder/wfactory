@@ -470,7 +470,8 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "work.login_unknown",
     "work.no_upstream",
 ];
-const SPANS_WITH_NO_WORDS_OF_A_SESSION: &[&str] = &["cmd", "list_targets", "soak.kill"];
+const SPANS_WITH_NO_WORDS_OF_A_SESSION: &[&str] =
+    &["cmd", "doctor.session", "list_targets", "soak.kill"];
 
 const RUN_IS_THE_NUMBER_OF_A_RUN: &[&str] = &[
     "goals.run_summarized",
