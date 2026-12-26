@@ -33,6 +33,7 @@ fn sorted_of(checks: Vec<Check>) -> Sorted {
         top: String::from("/made-up"),
         checks,
         not_checks: Vec::new(),
+        no_command: Vec::new(),
         ci: Vec::new(),
         not_read: Vec::new(),
         left_out: Vec::new(),

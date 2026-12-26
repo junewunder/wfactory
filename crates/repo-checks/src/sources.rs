@@ -2,12 +2,12 @@ mod cargo_config;
 mod justfile;
 mod makefile;
 mod package_json;
-mod pyproject;
+pub mod pyproject;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::files::Files;
-use crate::{NotRead, paths};
+use crate::{NoCommand, NotRead, paths};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Runner {
@@ -16,6 +16,7 @@ pub enum Runner {
     Just,
     Cargo,
     Python,
+    Convention,
     Guide,
 }
 
@@ -26,7 +27,7 @@ impl Runner {
             Runner::Make => &["make"],
             Runner::Just => &["just"],
             Runner::Cargo => &["cargo"],
-            Runner::Python | Runner::Guide => &[],
+            Runner::Python | Runner::Convention | Runner::Guide => &[],
         };
         words
             .iter()
@@ -54,6 +55,14 @@ pub struct Declared {
 }
 
 impl Declared {
+    pub fn usual(command: String, run_by: &str) -> Declared {
+        Declared {
+            command: format!("{run_by}{command}"),
+            runs: vec![command],
+            ..Declared::default()
+        }
+    }
+
     fn adds(&mut self, runs: Vec<String>, calls: Vec<String>, may_skip: bool) {
         if may_skip {
             let from = self.runs.len();
@@ -70,6 +79,7 @@ pub struct Contents {
     pub declared: Vec<Declared>,
     pub package: Option<String>,
     pub left_out: Vec<String>,
+    pub missing: Option<String>,
 }
 
 #[derive(Debug)]
@@ -84,12 +94,15 @@ pub struct Entry {
 pub struct Found {
     pub entries: Vec<Entry>,
     pub not_read: Vec<NotRead>,
+    pub no_command: Vec<NoCommand>,
 }
 
-struct Source {
-    runner: Runner,
-    names_the_first_wins: &'static [&'static str],
-    read: fn(&Place<'_>, &str) -> Result<Contents, String>,
+type Reads = fn(&Place<'_>, &str) -> Result<Contents, String>;
+
+pub struct Source<R> {
+    pub runner: Runner,
+    pub names_the_first_wins: &'static [&'static str],
+    pub read: R,
 }
 
 pub struct Place<'a> {
@@ -107,7 +120,8 @@ impl Place<'_> {
     }
 }
 
-const SOURCES: &[Source] = &[
+pub const MAKEFILES: &[&str] = &["GNUmakefile", "makefile", "Makefile"];
+const SOURCES: &[Source<Reads>] = &[
     Source {
         runner: Runner::Package,
         names_the_first_wins: &["package.json"],
@@ -115,7 +129,7 @@ const SOURCES: &[Source] = &[
     },
     Source {
         runner: Runner::Make,
-        names_the_first_wins: &["GNUmakefile", "makefile", "Makefile"],
+        names_the_first_wins: MAKEFILES,
         read: makefile::read,
     },
     Source {
@@ -136,12 +150,16 @@ const SOURCES: &[Source] = &[
 ];
 
 pub fn file_names() -> impl Iterator<Item = &'static str> {
-    SOURCES
+    names_of(SOURCES)
+}
+
+pub fn names_of<R>(sources: &'static [Source<R>]) -> impl Iterator<Item = &'static str> {
+    sources
         .iter()
         .flat_map(|source| source.names_the_first_wins.iter().copied())
 }
 
-impl Source {
+impl<R> Source<R> {
     fn directory_and_rank<'a>(&self, file: &'a str) -> Option<(&'a str, usize)> {
         self.names_the_first_wins
             .iter()
@@ -158,11 +176,20 @@ impl Source {
 }
 
 pub fn read(files: &Files) -> Found {
+    read_each(files, SOURCES, |read, place, text| read(place, text))
+}
+
+pub fn read_each<R>(
+    files: &Files,
+    sources: &[Source<R>],
+    read: impl Fn(&R, &Place<'_>, &str) -> Result<Contents, String>,
+) -> Found {
     let mut found = Found {
         entries: Vec::new(),
         not_read: Vec::new(),
+        no_command: Vec::new(),
     };
-    for source in SOURCES {
+    for source in sources {
         for name in files.unreadable_names() {
             if source.directory_and_rank(name).is_some() {
                 found.not_read.push(NotRead {
@@ -180,9 +207,10 @@ pub fn read(files: &Files) -> Found {
         }
         for (directory, (_, file)) in used {
             let place = Place { files, directory };
-            let contents = files
-                .text(file)
-                .and_then(|text| text.map(|text| (source.read)(&place, &text)).transpose());
+            let contents = files.text(file).and_then(|text| {
+                text.map(|text| read(&source.read, &place, &text))
+                    .transpose()
+            });
             match contents {
                 Ok(None) => {}
                 Ok(Some(contents)) => {
@@ -193,6 +221,12 @@ pub fn read(files: &Files) -> Found {
                     found
                         .not_read
                         .extend(contents.left_out.into_iter().map(named));
+                    found
+                        .no_command
+                        .extend(contents.missing.map(|missing| NoCommand {
+                            file: file.to_owned(),
+                            missing,
+                        }));
                     found
                         .entries
                         .extend(contents.declared.into_iter().map(|declared| Entry {
@@ -214,7 +248,7 @@ pub fn read(files: &Files) -> Found {
     found
 }
 
-fn toml_table(text: &str) -> Result<toml::Table, String> {
+pub fn toml_table(text: &str) -> Result<toml::Table, String> {
     text.parse().map_err(|error: toml::de::Error| {
         let line = error
             .span()

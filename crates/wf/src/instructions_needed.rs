@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use instructions::{App, Carried, CarriedPart, NotCounted, Opens};
 use jiff::Timestamp;
-use repo_checks::{Kind, Lints, says_it_checks};
+use repo_checks::{Kind, Lints, SaidBy, says_it_checks};
 use serde::Serialize;
 
 use self::named::{Named, NamedCommand, NamedPath, Repository};
@@ -115,6 +115,7 @@ struct CheckCommand {
     command: String,
     file: String,
     is_known_to_check: bool,
+    is_written_down: bool,
 }
 
 struct Checks {
@@ -134,6 +135,7 @@ impl Checks {
                     command: check.script.command,
                     file: check.script.file,
                     is_known_to_check: check.kind != Kind::CannotTell,
+                    is_written_down: check.from.is_none_or(|from| from.by != SaidBy::Convention),
                 })
                 .collect(),
             lints: Lints::of(checkout)?,
@@ -233,7 +235,7 @@ fn held(
         .filter(|(check, about)| {
             named.commands.iter().any(|command| {
                 let says_so = command.begins().iter().any(|word| says_it_checks(word));
-                command.runs(check) && (about.is_known_to_check || says_so)
+                command.runs(check) && about.is_written_down && (about.is_known_to_check || says_so)
             })
         })
         .map(|(_, about)| (about.command.clone(), about.file.clone()));

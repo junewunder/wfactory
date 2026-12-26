@@ -205,9 +205,9 @@ struct Judge<'a> {
     said_of: &'a [Vec<Said>],
 }
 
-pub fn sorted(index: &Index<'_>, said_of: &[Vec<Said>]) -> (Vec<Check>, Vec<NotACheck>) {
-    let entries = index.entries;
-    let judged = entries
+fn judged<'a>(index: &Index<'a>) -> Vec<Judged<'a>> {
+    index
+        .entries
         .iter()
         .enumerate()
         .map(|(own, entry)| {
@@ -243,8 +243,25 @@ pub fn sorted(index: &Index<'_>, said_of: &[Vec<Said>]) -> (Vec<Check>, Vec<NotA
                 called_before_or_after,
             }
         })
-        .collect();
-    let judge = Judge { judged, said_of };
+        .collect()
+}
+
+pub fn listed_as_checks(index: &Index<'_>) -> Vec<usize> {
+    let judge = Judge {
+        judged: judged(index),
+        said_of: &[],
+    };
+    (0..index.entries.len())
+        .filter(|at| !index.entries[*at].declared.only_called && judge.act(*at).is_none())
+        .collect()
+}
+
+pub fn sorted(index: &Index<'_>, said_of: &[Vec<Said>]) -> (Vec<Check>, Vec<NotACheck>) {
+    let entries = index.entries;
+    let judge = Judge {
+        judged: judged(index),
+        said_of,
+    };
     let mut checks = Vec::new();
     let mut not_checks = Vec::new();
     for (at, entry) in entries.iter().enumerate() {
@@ -255,7 +272,15 @@ pub fn sorted(index: &Index<'_>, said_of: &[Vec<Said>]) -> (Vec<Check>, Vec<NotA
         match judge.act(at) {
             Some((does, from)) => not_checks.push(NotACheck { script, does, from }),
             None => {
-                let (kind, from) = judge.kind(at);
+                let (kind, said) = judge.kind(at);
+                let from = if entry.runner == Runner::Convention {
+                    Some(Evidence {
+                        by: SaidBy::Convention,
+                        words: vec![paths::file_name(&entry.file).to_owned()],
+                    })
+                } else {
+                    said
+                };
                 checks.push(Check { script, kind, from });
             }
         }

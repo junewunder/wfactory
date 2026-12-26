@@ -1,6 +1,7 @@
 mod arguments;
 mod ci;
 mod commands;
+mod conventions;
 mod covered;
 mod effects;
 mod files;
@@ -20,6 +21,8 @@ mod wrappers;
 use std::path::Path;
 
 use serde::Serialize;
+
+use crate::followed::{Followed, Follower};
 
 pub use crate::ci::{
     Job, NotFollowed, NotFollowedBecause, Reason, Runner, Runs, RunsHere, Step, System, Trigger,
@@ -65,6 +68,7 @@ pub enum SaidBy {
     Name,
     Tools,
     Calls,
+    Convention,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -145,10 +149,17 @@ pub struct NotRead {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NoCommand {
+    pub file: String,
+    pub missing: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Listing {
     pub top: String,
     pub checks: Vec<Check>,
     pub not_checks: Vec<NotACheck>,
+    pub no_command: Vec<NoCommand>,
     pub ci: Vec<Job>,
     pub not_read: Vec<NotRead>,
     pub left_out: Vec<LeftOut>,
@@ -156,7 +167,9 @@ pub struct Listing {
 }
 
 pub fn files_looked_for() -> impl Iterator<Item = &'static str> {
-    sources::file_names()
+    let is_among_the_sources = |name: &&str| sources::file_names().any(|other| other == *name);
+    let others = conventions::file_names().filter(move |name| !is_among_the_sources(name));
+    sources::file_names().chain(others)
 }
 
 pub fn scripts_called_by(folder: &Path, commands: &[Vec<String>]) -> anyhow::Result<Vec<Called>> {
@@ -184,12 +197,20 @@ fn listed(folder: &Path, named: &Named, here: System) -> anyhow::Result<Listing>
     let tracked = files::Files::of(folder, named)?;
     let mut found = sources::read(&tracked);
     let index = judge::Index::of(&found.entries);
+    let already_run: Vec<Followed> = judge::listed_as_checks(&index)
+        .into_iter()
+        .flat_map(|check| Follower::new(&index, &tracked).run_by(check))
+        .collect();
+    let usual = conventions::read(&tracked, &already_run, here);
+    found.entries.extend(usual.entries);
+    let index = judge::Index::of(&found.entries);
     let mut ci = ci::read(&tracked, &index, here);
     let guides = guides::read(&tracked, &index, &mut ci.jobs);
     found.entries.extend(guides.entries);
     let index = judge::Index::of(&found.entries);
     let (checks, not_checks) = judge::sorted(&index, &guides.said_of);
     let mut not_read = found.not_read;
+    not_read.extend(usual.not_read);
     not_read.extend(ci.not_read);
     not_read.extend(guides.not_read);
     not_read.sort();
@@ -198,6 +219,7 @@ fn listed(folder: &Path, named: &Named, here: System) -> anyhow::Result<Listing>
         top: tracked.top().display().to_string(),
         checks,
         not_checks,
+        no_command: usual.no_command,
         ci: ci.jobs,
         not_read,
         left_out: tracked.left_out().to_vec(),

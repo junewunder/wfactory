@@ -496,9 +496,10 @@ fn a_part_that_names_a_lint_or_a_check_of_the_repository_is_marked_as_held() {
     let past = Past::of(&[
         (
             "AGENTS.md",
-            "- Never `clippy::unwrap_used`.\n- Run `just lint` first.\n- `cargo xtask check` passes.\n- `cargo xtask api` writes.\n- Run `just ship`.\n",
+            "- Never `clippy::unwrap_used`.\n- Run `just lint` first.\n- `cargo xtask check` passes.\n- `cargo xtask api` writes.\n- Run `just ship`.\n- Run `go vet ./...`.\n",
         ),
         ("Cargo.toml", "[lints.clippy]\nunwrap_used = \"deny\"\n"),
+        ("go.mod", "module x\n"),
         ("justfile", "lint:\n    cargo clippy\nship:\n    ./deploy\n"),
         (
             ".cargo/config.toml",
@@ -519,6 +520,7 @@ fn a_part_that_names_a_lint_or_a_check_of_the_repository_is_marked_as_held() {
             &json!([{"name": "clippy::unwrap_used", "file": "Cargo.toml"}]),
             &json!([{"name": "just lint", "file": "justfile"}]),
             &json!([{"name": "cargo xtask", "file": ".cargo/config.toml"}]),
+            &json!([]),
             &json!([]),
             &json!([]),
         ]

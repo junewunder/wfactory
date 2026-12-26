@@ -211,3 +211,39 @@ fn what_the_guides_recommend_and_discourage_is_listed_with_its_sentence() {
         assert!(text.contains(part), "{part}\n{text}");
     }
 }
+
+#[test]
+fn a_command_from_convention_says_so_and_a_project_that_gives_none_says_what_is_missing() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(repo.join("tools/api")).unwrap();
+    let made = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    std::fs::write(repo.join("tools/api/go.mod"), "module x\n").unwrap();
+    std::fs::write(repo.join("CMakeLists.txt"), "").unwrap();
+
+    let json: Value = serde_json::from_slice(&listed(&repo, temp.path(), &["--json"])).unwrap();
+    assert_eq!(
+        json["checks"][1],
+        json!({"command": "go test ./...", "directory": "tools/api", "file": "tools/api/go.mod", "calls": [], "kind": "tests", "from": {"by": "convention", "words": ["go.mod"]}})
+    );
+    assert_eq!(json["no_command"][0]["file"], "CMakeLists.txt");
+
+    let text = String::from_utf8(listed(&repo, temp.path(), &[])).unwrap();
+    let (_, table) = text.split_once('\n').unwrap();
+    assert_eq!(
+        table,
+        "\
+COMMAND        DIRECTORY  KIND   FROM                                                FILE              CALLS
+go vet ./...   tools/api  lint   convention: go.mod, written in no script or recipe  tools/api/go.mod  -
+go test ./...  tools/api  tests  convention: go.mod, written in no script or recipe  tools/api/go.mod  -
+
+No command known:
+CMakeLists.txt: its tests need a build folder and nothing says which: what is missing is a CMakePresets.json beside it with a test preset that is neither hidden nor disabled on this system
+"
+    );
+}

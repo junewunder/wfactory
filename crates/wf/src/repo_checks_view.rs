@@ -1,5 +1,5 @@
 use repo_checks::{
-    Advice, Called, Evidence, Job, LeftOut, Listing, Said, Script, Step, Trigger, What,
+    Advice, Called, Evidence, Job, LeftOut, Listing, Said, SaidBy, Script, Step, Trigger, What,
 };
 
 use crate::commands::table;
@@ -8,7 +8,11 @@ use crate::output::Render;
 const FOLDERS_SHOWN: usize = 20;
 
 pub(crate) fn from(evidence: &Evidence) -> String {
-    format!("{}: {}", evidence.by, evidence.words.join(", "))
+    let said = format!("{}: {}", evidence.by, evidence.words.join(", "));
+    match evidence.by {
+        SaidBy::Convention => format!("{said}, written in no script or recipe"),
+        SaidBy::Name | SaidBy::Tools | SaidBy::Calls => said,
+    }
 }
 
 fn calls(called: &[Called], from: &str) -> String {
@@ -220,6 +224,14 @@ impl Render for Listing {
                 .iter()
                 .map(|not| row(&not.script, not.does.to_string(), from(&not.from)));
             parts.push(format!("Not checks:\n{}", headed("DOES", rows)));
+        }
+        if !self.no_command.is_empty() {
+            let lines: Vec<String> = self
+                .no_command
+                .iter()
+                .map(|no| format!("{}: {}", no.file, no.missing))
+                .collect();
+            parts.push(format!("No command known:\n{}", lines.join("\n")));
         }
         parts.extend(
             [Advice::Recommended, Advice::Discouraged]

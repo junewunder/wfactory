@@ -85,6 +85,11 @@ impl<'a> Follower<'a> {
         }
     }
 
+    pub fn run_by(&mut self, script: usize) -> Vec<Followed> {
+        self.seen.insert(Seen::Script(script));
+        self.script(script, true)
+    }
+
     pub fn words(&mut self, words: &[String]) -> Vec<Followed> {
         let reading = commands::read_words(words, Some(paths::TOP), self.scripts);
         self.all(reading, true)

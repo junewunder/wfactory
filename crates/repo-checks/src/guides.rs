@@ -181,7 +181,7 @@ impl Named {
         called.unwrap_or_else(|| {
             let is_its_command = |entry: &Entry| {
                 let command = &entry.declared.command;
-                entry.runner == Runner::Python
+                matches!(entry.runner, Runner::Python | Runner::Convention)
                     && matches!(programs_run(command, Some(&entry.directory)).as_slice(), [ran] if self.is_just(ran))
             };
             (0..scripts.entries().len())
