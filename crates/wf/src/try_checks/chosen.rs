@@ -121,11 +121,17 @@ impl Wanted<'_> {
 
 fn named_by<'l>(listed: &[Listed<'l>], name: &str) -> anyhow::Result<&'l Script> {
     let that = |fits: &dyn Fn(&str) -> bool| -> Vec<Listed<'l>> {
-        listed
+        let fitting = listed
             .iter()
             .filter(|listed| fits(&listed.script.command))
-            .copied()
-            .collect()
+            .copied();
+        let (only_in_a_guide, declared): (Vec<_>, Vec<_>) =
+            fitting.partition(|listed| listed.script.is_only_in_a_guide());
+        if declared.is_empty() {
+            only_in_a_guide
+        } else {
+            declared
+        }
     };
     let outright = that(&|command| command == name);
     let is_outright = !outright.is_empty();
@@ -320,6 +326,57 @@ mod tests {
         let names = [String::from("lint")];
         assert_eq!(by(&names, &[], Some("api")), (1, Vec::new()));
         assert_eq!(by(&names, &[], Some("web")), (1, Vec::new()));
+    }
+
+    #[test]
+    fn a_name_picks_a_declared_command_before_one_only_a_guide_names() {
+        let mut listing = listing();
+        for (command, directory) in [
+            ("cargo tests", "."),
+            ("pnpm tests", "."),
+            ("x only", "."),
+            ("make tests", "web"),
+        ] {
+            let mut script = script(command, directory, &[]);
+            script.file = String::from("README.md");
+            script.guides = vec![Said {
+                file: script.file.clone(),
+                line: 1,
+                command: command.to_owned(),
+                sentence: None,
+                advice: None,
+            }];
+            listing.checks.push(Check {
+                script,
+                kind: Kind::Tests,
+                from: None,
+            });
+        }
+        let picked = |listing: &Listing, name: &str, directory| {
+            let wanted = Wanted {
+                names: &[name.to_owned()],
+                kinds: &[],
+                directory,
+            };
+            let chosen = wanted.of(listing).map_err(|error| error.to_string())?;
+            Ok::<_, String>(place(chosen.to_try[0]))
+        };
+        for (name, directory, expected) in [
+            ("tests", None, "make tests"),
+            ("tests", Some("."), "make tests"),
+            ("make tests", None, "make tests"),
+            ("make tests", Some("web"), "make tests in web"),
+            ("cargo tests", None, "cargo tests"),
+            ("only", None, "x only"),
+        ] {
+            let picked = picked(&listing, name, directory);
+            assert_eq!(picked.as_deref(), Ok(expected), "{name}");
+        }
+        listing
+            .checks
+            .retain(|check| check.script.file == "README.md");
+        let refused = picked(&listing, "tests", Some(".")).unwrap_err();
+        assert!(refused.contains("cargo tests, pnpm tests"), "{refused}");
     }
 
     #[test]

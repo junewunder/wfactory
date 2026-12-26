@@ -119,6 +119,65 @@ fn a_command_a_script_or_ci_also_has_is_one_entry_that_keeps_the_mark_and_every_
 }
 
 #[test]
+fn a_mention_without_a_mark_does_not_keep_a_ban_from_the_script_it_is_said_of() {
+    let package = r#"{"scripts": {"all": "x test -r"}}"#;
+    for readme in ["```sh\nnpm run all\n```\n", "CI runs `npm run all`.\n"] {
+        let listing = listed(&[
+            ("package.json", package),
+            (
+                "AGENTS.md",
+                "Do not run every test (`x test -r`) unless asked.\n",
+            ),
+            ("README.md", readme),
+        ]);
+        assert_eq!(
+            marks(&listing),
+            [("npm run all", Some(Discouraged))],
+            "{readme}"
+        );
+        assert_eq!(
+            sources(scripts(&listing)[0]),
+            ["package.json", "README.md", "AGENTS.md"]
+        );
+    }
+}
+
+#[test]
+fn a_command_is_told_apart_from_its_script_only_where_the_guides_judge_them_differently() {
+    for (guide, expected) in [
+        (
+            "Run `npm run all`. CI runs `x test -r`.\n",
+            &[("npm run all", Some(Recommended))][..],
+        ),
+        (
+            "Never run `npm run all`. Run `x test -r`.\n",
+            &[
+                ("npm run all", Some(Discouraged)),
+                ("x test -r", Some(Recommended)),
+            ],
+        ),
+    ] {
+        let package = r#"{"scripts": {"all": "x test -r"}}"#;
+        let listing = listed(&[("package.json", package), ("AGENTS.md", guide)]);
+        assert_eq!(marks(&listing), expected, "{guide}");
+    }
+}
+
+#[test]
+fn words_that_tell_which_tests_are_meant_do_not_discourage_the_command_that_runs_them() {
+    for guide in [
+        "Run the tests that do not touch the database: `npm run test:unit`\n",
+        "Run the tests that do not touch the database:\n\n```sh\nnpm run test:unit\n```\n",
+        "```sh\nnpm run test:unit # tests which never touch the database\n```\n",
+    ] {
+        let package = r#"{"scripts": {"test:unit": "x unit"}}"#;
+        let listing = listed(&[("package.json", package), ("README.md", guide)]);
+        assert_eq!(marks(&listing), [("npm run test:unit", None)], "{guide}");
+        assert_eq!(scripts(&listing)[0].guides.len(), 1, "{guide}");
+    }
+}
+
+#[test]
 fn a_guide_that_names_the_script_marks_it_and_one_with_more_arguments_is_its_own() {
     let listing = listed(&[
         (

@@ -58,16 +58,20 @@ pub fn read(files: &Files, scripts: &Index<'_>, jobs: &mut [Job]) -> Found {
             add(&mut found.said_of[at], &named.said);
         }
     }
-    let is_named_itself: Vec<bool> = found.said_of.iter().map(|said| !said.is_empty()).collect();
+    let of_the_script: Vec<Option<Advice>> = found.said_of.iter().map(|it| advice(it)).collect();
     for (_, named) in others {
-        let does_just_that: Vec<usize> = (0..is_named_itself.len())
-            .filter(|at| !is_named_itself[*at] && named.is_all_of(scripts.entry(*at)))
+        let is_told_apart = |at: usize| {
+            let both = of_the_script[at].zip(named.said.advice);
+            both.is_some_and(|(script, command)| script != command)
+        };
+        let does_just_that: Vec<usize> = (0..of_the_script.len())
+            .filter(|at| !is_told_apart(*at) && named.is_all_of(scripts.entry(*at)))
             .collect();
         for at in &does_just_that {
             add(&mut found.said_of[*at], &named.said);
         }
         if does_just_that.is_empty() {
-            found.add_its_own(named, is_named_itself.len());
+            found.add_its_own(named, of_the_script.len());
         }
     }
     found
