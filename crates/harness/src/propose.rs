@@ -323,7 +323,7 @@ fn words(title: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn close(one: &str, other: &str) -> bool {
+pub fn close(one: &str, other: &str) -> bool {
     let (one, other) = (words(one), words(other));
     let shared = one.intersection(&other).count();
     let all = one.union(&other).count();

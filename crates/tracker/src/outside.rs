@@ -7,9 +7,10 @@ use serde_json::Value;
 use crate::added::{insert_unit, log_added, refuse_unfit};
 use crate::branches::NamedBy;
 use crate::fences::{NewFence, record_fence};
-use crate::needs::CLAIMABLE;
+use crate::needs::CLAIMABLE_BY_NAME;
 use crate::parked_issues::{give_what_its_issue_kept, is_parked};
 use crate::run_move::held_for_a_move;
+use crate::wishes::opens_once_a_listing_offers_it;
 use crate::{
     Claim, Error, Hold, Keeps, LabelFilter, NewUnit, Tracker, Unit, UnitId, Wait, apply,
     lease_until, load, queue_full, waiting_to_land,
@@ -181,6 +182,7 @@ impl Tracker<'_> {
                 (id, true)
             }
         };
+        opens_once_a_listing_offers_it(&mut change, &candidate.key, holder, now)?;
         let unit = apply(
             &mut change,
             id,
@@ -241,7 +243,7 @@ fn found_under(conn: &Connection, key: &str, now: Timestamp) -> Result<Found, Er
     let open: Option<(i64, String, bool)> = conn
         .query_row(
             &format!(
-                "SELECT id, kind, ({CLAIMABLE}) FROM unit WHERE key = :key AND state != 'dropped' ORDER BY id DESC LIMIT 1"
+                "SELECT id, kind, ({CLAIMABLE_BY_NAME}) FROM unit WHERE key = :key AND state != 'dropped' ORDER BY id DESC LIMIT 1"
             ),
             named_params! {":key": key, ":now": now.as_millisecond()},
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

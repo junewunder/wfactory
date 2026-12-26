@@ -490,6 +490,12 @@ impl Factory {
                 |holds| Amount::Whether(*holds),
             ),
             limit(
+                "takes_wishes",
+                "whether an owner's session can file what a person asked for and take it in one call",
+                &self.takes_wishes,
+                |wishes| Amount::Whether(wishes.is_some()),
+            ),
+            limit(
                 "looks_at_jobs_every",
                 "time between looks at a running job",
                 &self.poll,

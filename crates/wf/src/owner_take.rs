@@ -15,10 +15,11 @@ use machines::unit::State;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use store::Store;
-use tracker::{Claim, HeldByLevel, NotTaken, Probe, Probes, Tracker, Unit, UnitId, Wait};
+use tracker::{Claim, FiledAs, HeldByLevel, NotTaken, Probe, Probes, Tracker, Unit, UnitId, Wait};
 
 use crate::mcp::{Beside, HarnessTool, Place, Served, Server};
 use crate::tool_answer::Answer;
+use crate::wish::{TAKES_A_WISH, WishArgs, Wishes, wish_schema};
 
 pub(crate) const TOOL: HarnessTool = HarnessTool {
     name: TAKE_TOOL,
@@ -28,7 +29,11 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     waits: true,
     beside: Beside::CallsThatWait,
     place: |_| Place::BeforeTheFactorys,
-    offer: |server| server.taking().map(|_| take_tool()),
+    offer: |server| {
+        server
+            .taking()
+            .map(|taking| take_tool(taking.wishes.is_some()))
+    },
     call: |server, arguments| server.take(arguments),
 };
 
@@ -60,6 +65,7 @@ pub struct Taking {
     pub gh: Gh,
     pub held_while_paused: Option<LanesPlan>,
     pub probes: Vec<Probe>,
+    pub wishes: Option<Wishes>,
 }
 
 #[derive(Clone)]
@@ -135,6 +141,8 @@ impl LanesPlan {
 struct TakeArgs {
     #[serde(default)]
     unit: Option<Value>,
+    #[serde(default)]
+    wish: Option<WishArgs>,
     #[serde(default)]
     wait_seconds: Option<u64>,
 }
@@ -250,14 +258,14 @@ pub fn waited(seconds: Option<u64>, shape: &str) -> Result<SignedDuration, Strin
     }
 }
 
-fn held_for_usage(named: &str, why: &str) -> String {
+pub(crate) fn held_for_usage(named: &str, why: &str) -> String {
     format!(
         "unit {named} is not taken: this factory holds an owner's take while its lanes are paused for the plan's usage. {why}. Call take again then, or sooner if a new reading leaves room"
     )
 }
 
-fn take_tool() -> Value {
-    json!({
+fn take_tool(takes_wishes: bool) -> Value {
+    let mut tool = json!({
         "name": TAKE_TOOL,
         "description": "Take one of the factory's units for this session, by its id or its key: the factory claims it for this session, runs its program here, and answers with what the program asks of you. The program then checks and lands the work as it would a lane's. With no unit, it answers where the unit this session holds stands, waiting up to wait_seconds for its program to ask something or end; that is also how to pick a unit up again after the server restarted. While the unit's program waits, such as for its pull request, take waits along for up to wait_seconds and goes on once the wait is over; it answers at once when only a person's answer to a question ends the wait.",
         "inputSchema": {
@@ -277,7 +285,14 @@ fn take_tool() -> Value {
             },
             "additionalProperties": false
         }
-    })
+    });
+    if takes_wishes {
+        if let Value::String(description) = &mut tool["description"] {
+            description.push_str(TAKES_A_WISH);
+        }
+        tool["inputSchema"]["properties"]["wish"] = wish_schema();
+    }
+    tool
 }
 
 pub fn owners_submit_tool() -> Value {
@@ -333,7 +348,7 @@ pub fn tree_changes(tree: &Path) -> Result<String, String> {
 }
 
 impl Server<'_> {
-    fn taking(&self) -> Option<&Taking> {
+    pub(crate) fn taking(&self) -> Option<&Taking> {
         match &self.session {
             Served::Owner(owner) => owner.taking.as_ref(),
             Served::Lane(_) => None,
@@ -431,8 +446,14 @@ impl Server<'_> {
     }
 
     pub(crate) fn take(&mut self, arguments: Value) -> Answer {
+        let takes_wishes = self.taking().is_some_and(|taking| taking.wishes.is_some());
         let shape = format!(
-            "take takes unit, a unit's id or key, left out to see where this session's unit stands, and wait_seconds, from 0 to {}",
+            "take takes unit, a unit's id or key, left out to see where this session's unit stands, {}and wait_seconds, from 0 to {}",
+            if takes_wishes {
+                "or in its place wish, with title, why, words and perhaps none_of, "
+            } else {
+                ""
+            },
             MAX_CHECK_WAIT.as_secs()
         );
         let args: TakeArgs = match serde_json::from_value(arguments) {
@@ -443,6 +464,16 @@ impl Server<'_> {
             Ok(wait) => wait,
             Err(text) => return Answer::refused(text),
         };
+        if args.wish.is_some() && (!takes_wishes || args.unit.is_some()) {
+            return Answer::refused(format!(
+                "{shape}: {}",
+                if takes_wishes {
+                    "give unit or wish, not both"
+                } else {
+                    "unknown field `wish`"
+                }
+            ));
+        }
         let named = match &args.unit {
             None => None,
             Some(value) => match Named::of(value) {
@@ -464,11 +495,13 @@ impl Server<'_> {
             Err(text) => return Answer::refused(text),
         };
         let patience = Patience::start(self.clock, wait);
+        if let Some(wish) = &args.wish {
+            return self.take_a_wish(wish, held, &patience);
+        }
         match (held, named) {
-            (Some(claim), Some(named)) if !named.names(&claim) => Answer::refused(format!(
-                "this session holds unit {} ({}) already: submit it or hand it back before taking another",
-                claim.unit.id, claim.unit.title
-            )),
+            (Some(claim), Some(named)) if !named.names(&claim) => {
+                Answer::refused(holds_another(&claim))
+            }
             (Some(claim), _) => self.follow(claim, &patience),
             (None, None) => match self
                 .handover()
@@ -487,6 +520,43 @@ impl Server<'_> {
                     Answer::refused(says)
                 }
             },
+        }
+    }
+
+    fn take_a_wish(&mut self, wish: &WishArgs, held: Option<Claim>, patience: &Patience) -> Answer {
+        if let Some(claim) = held {
+            return match self.wish_filed_before(wish) {
+                Ok(Some(filed)) if claim.unit.key.as_ref() == Some(&filed.key) => {
+                    self.follow(claim, patience)
+                }
+                Ok(_) => Answer::refused(holds_another(&claim)),
+                Err(text) => Answer::refused(text),
+            };
+        }
+        let filed = match self.file_wish(wish) {
+            Ok(filed) => filed,
+            Err(text) => return Answer::refused(text),
+        };
+        let FiledAs { key, shown } = &filed;
+        let taken = self
+            .take_once_its_wait_is_over(&Named::Key(key.clone()), patience)
+            .and_then(|claim| {
+                self.run_its_program(&claim, patience)?;
+                Ok(claim)
+            });
+        match taken {
+            Ok(claim) => match self.what_follows(claim, patience) {
+                Ok(says) => Answer::ok(format!(
+                    "The person's words are filed as {key}: {shown}.\n\n{says}"
+                )),
+                Err(why) => Answer::refused(why),
+            },
+            Err(Untaken::Ended(says)) => Answer::ok(says),
+            Err(Untaken::WaitNotOver { says, .. } | Untaken::Refused(says)) => {
+                Answer::refused(format!(
+                    "{key} ({shown}) holds the person's words, and this session does not hold its unit: {says}. Make the same call again to take it: nothing is filed a second time"
+                ))
+            }
         }
     }
 
@@ -514,23 +584,28 @@ impl Server<'_> {
         handover.unheard_ending(Duration::ZERO)
     }
 
-    fn follow(&mut self, mut claim: Claim, patience: &Patience) -> Answer {
+    fn follow(&mut self, claim: Claim, patience: &Patience) -> Answer {
+        match self.what_follows(claim, patience) {
+            Ok(says) => Answer::ok(says),
+            Err(why) => Answer::refused(why),
+        }
+    }
+
+    fn what_follows(&mut self, mut claim: Claim, patience: &Patience) -> Result<String, String> {
         loop {
             let says = self.progress(&claim, patience.left(self.clock), None);
             if patience.left(self.clock).is_zero() || !self.waits_after(&claim) {
-                return Answer::ok(says);
+                return Ok(says);
             }
             let named = Named::Id(claim.unit.id);
             claim = match self.take_once_its_wait_is_over(&named, patience) {
                 Ok(claim) => claim,
                 Err(Untaken::WaitNotOver { says, .. } | Untaken::Ended(says)) => {
-                    return Answer::ok(format!("{says}. This session holds no unit now."));
+                    return Ok(format!("{says}. This session holds no unit now."));
                 }
-                Err(Untaken::Refused(says)) => return Answer::refused(says),
+                Err(Untaken::Refused(says)) => return Err(says),
             };
-            if let Err(text) = self.run_its_program(&claim, patience) {
-                return Answer::refused(text);
-            }
+            self.run_its_program(&claim, patience)?;
         }
     }
 
@@ -612,26 +687,9 @@ impl Server<'_> {
         };
         let holder = taking.holder.clone().unwrap_or_default();
         let lease = taking.lease;
-        let now = self.clock.now();
-        let pause = taking
-            .held_while_paused
-            .as_ref()
-            .map(|lanes| lanes.pause(&self.store, unit.as_ref(), now))
-            .transpose()
-            .map_err(|error| error.to_string())?
-            .flatten();
-        if let Some(pause) = pause {
-            tracing::info!(
-                name: "mcp.owner_take_held",
-                asked = %named,
-                until = %pause.until,
-                why = pause.why,
-                "mcp.owner_take_held"
-            );
-            return Err(held_for_usage(&named.to_string(), &pause.to_string()).into());
-        }
+        let probes = taking.probes.clone();
+        self.refuse_while_paused(&named.to_string(), unit.as_ref(), self.clock.now())?;
         if let Some(id) = id {
-            let probes = taking.probes.clone();
             let clock = self.clock;
             Probes::new(&mut self.store)
                 .run_for_the_wait_of(id, &probes, answer_no_older_than, &|| clock.now())
@@ -699,12 +757,38 @@ impl Server<'_> {
         }
     }
 
+    pub(crate) fn refuse_while_paused(
+        &self,
+        asked: &str,
+        unit: Option<&Unit>,
+        now: Timestamp,
+    ) -> Result<(), String> {
+        let pause = self
+            .taking()
+            .and_then(|taking| taking.held_while_paused.as_ref())
+            .map(|lanes| lanes.pause(&self.store, unit, now))
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .flatten();
+        let Some(pause) = pause else {
+            return Ok(());
+        };
+        tracing::info!(
+            name: "mcp.owner_take_held",
+            asked,
+            until = %pause.until,
+            why = pause.why,
+            "mcp.owner_take_held"
+        );
+        Err(held_for_usage(asked, &pause.to_string()))
+    }
+
     fn landed(&self, id: UnitId) -> Result<Option<String>, String> {
         let conn = self.store.sql().map_err(|error| error.to_string())?;
         tracker::landed_commit(conn, id).map_err(|error| error.to_string())
     }
 
-    fn levels_of_new_units(&self, now: Timestamp) -> Result<HeldByLevel, String> {
+    pub(crate) fn levels_of_new_units(&self, now: Timestamp) -> Result<HeldByLevel, String> {
         self.taking()
             .and_then(|taking| taking.held_while_paused.as_ref())
             .map(|lanes| lanes.levels_of_new_units(&self.store, now))
@@ -1013,6 +1097,13 @@ impl Server<'_> {
         };
         format!("{WAITS_REFUSED}: {why}. {started}")
     }
+}
+
+fn holds_another(claim: &Claim) -> String {
+    format!(
+        "this session holds unit {} ({}) already: submit it or hand it back before taking another",
+        claim.unit.id, claim.unit.title
+    )
 }
 
 fn scope_of(prompted: Prompted) -> SessionScope {

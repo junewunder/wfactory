@@ -133,6 +133,12 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("holds_takes_while_paused", |f| {
         f.holds_takes_while_paused(true)
     }),
+    ("takes_wishes", |f| {
+        f.takes_wishes(crate::Wishes {
+            already_open: |_, _| Err(String::from("nothing")),
+            file: |_, _| Err(String::from("nothing")),
+        })
+    }),
     ("kinds", |f| f.queued_lane("folds", &["fold"])),
     ("gh", |f| {
         f.gh(lane::Gh {

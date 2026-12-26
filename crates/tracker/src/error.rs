@@ -268,6 +268,8 @@ pub enum Error {
     NotExempt { key: String, has: String },
     #[error("{key} has no unit and is not parked; the issues parked here: {parked}")]
     IssueNotParked { key: String, parked: String },
+    #[error("{key} is recorded for a wish that no session began to file")]
+    WishNotBegun { key: String },
     #[error(
         "unit {0} stays parked until `tracker unpark {0}`: --for is only for an issue that has no unit yet, so park it without --for"
     )]

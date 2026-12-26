@@ -61,6 +61,7 @@ mod three_plans;
 mod trial;
 mod trial_run;
 mod unit_usage;
+mod wish;
 mod worker;
 
 use std::collections::BTreeMap;
@@ -169,6 +170,7 @@ fn usual_factory() -> Result<Factory, String> {
         .deciding_files(judge_changes::deciding_files()?)
         .builds_make_again(wf::MadeAgain::new([BUILT]).map_err(|error| error.to_string())?)
         .issue_lane("issues", QUEUE)
+        .takes_wishes(wish::WISHES)
         .every("issue-needs", SignedDuration::from_mins(1), |hand| {
             hand.issue_needs(QUEUE)
         })

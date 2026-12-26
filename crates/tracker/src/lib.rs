@@ -87,6 +87,7 @@ mod undoes;
 mod wait_input;
 mod waits;
 mod when;
+mod wishes;
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -108,7 +109,7 @@ use crate::grants::drop_grants_used;
 use crate::held_by_level::NOT_HELD_BY_LEVEL;
 use crate::labels::set_labels;
 use crate::lander_takes::{NOT_ON_A_BROKEN_BASE, TAKES};
-use crate::needs::{CLAIMABLE, WAITING_ON_BROKEN_BASE};
+use crate::needs::{CLAIMABLE, OPEN_TO_LANES, WAITING_ON_BROKEN_BASE};
 use crate::run_move::held_for_a_move;
 use crate::waits::{moving_without_the_owner, waiting_taken};
 
@@ -277,6 +278,7 @@ pub use crate::waits::{
     resolve_wait, wait_of, waiting_since,
 };
 pub use crate::when::{ClaimRules, Foreseen, Together, UnitForeseen, When};
+pub use crate::wishes::{FiledAs, Wish};
 
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 pub const DEFAULT_MAX_REFUSALS: u32 = 3;
@@ -1575,7 +1577,7 @@ fn none_of_kinds(
     };
     let (queued, taken): (i64, i64) = conn.query_row(
         &format!(
-            "SELECT (SELECT count(*) FROM unit WHERE state = 'queued' AND {OF_KINDS}), (SELECT count(*) FROM unit WHERE state IN ('queued', 'waiting') AND {OF_KINDS} AND {TAKEN})"
+            "SELECT (SELECT count(*) FROM unit WHERE state = 'queued' AND {OF_KINDS} AND {OPEN_TO_LANES}), (SELECT count(*) FROM unit WHERE state IN ('queued', 'waiting') AND {OF_KINDS} AND {TAKEN} AND {OPEN_TO_LANES})"
         ),
         named_params! {":only": only, ":not": not, ":kinds": kinds},
         |row| Ok((row.get(0)?, row.get(1)?)),
@@ -1597,7 +1599,7 @@ fn blocked_or_empty(
 ) -> Result<Wait, Error> {
     let (queued, taken): (i64, i64) = conn.query_row(
         &format!(
-            "SELECT (SELECT count(*) FROM unit WHERE state = 'queued'), (SELECT count(*) FROM unit WHERE state = 'queued' AND {TAKEN})"
+            "SELECT (SELECT count(*) FROM unit WHERE state = 'queued' AND {OPEN_TO_LANES}), (SELECT count(*) FROM unit WHERE state = 'queued' AND {TAKEN} AND {OPEN_TO_LANES})"
         ),
         named_params! {":only": only, ":not": not},
         |row| Ok((row.get(0)?, row.get(1)?)),

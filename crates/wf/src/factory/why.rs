@@ -257,6 +257,14 @@ fn unit_is_held(tracker: &Tracker<'_>, unit: &Unit, now: Timestamp) -> anyhow::R
             ),
         ));
     }
+    if let Some(session) = tracker.kept_for_the_session_that_asked(id)? {
+        held.push(Held::new(
+            Reason::KeptForItsSession,
+            Lasts::UntilSomeoneActs,
+            format!("a person asked for it in the session {session}, and that approved it for that session alone"),
+            "that session takes it again, or it is approved for lanes in the tracker it was filed in",
+        ));
+    }
     if held.is_empty() && unit.state == State::Queued && !tracker.claimable(now)?.contains(&id) {
         anyhow::bail!(
             "no lane may claim unit {id} now, and why knows no reason for it: if it says so again, report it as a defect of wf"

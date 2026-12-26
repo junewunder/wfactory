@@ -121,17 +121,35 @@ macro_rules! needs_met {
     };
 }
 
+macro_rules! open_to_lanes {
+    () => {
+        "(unit.key IS NULL OR unit.key NOT IN (SELECT json_extract(wish.detail, '$.key') FROM transition AS wish
+           WHERE wish.id IN (SELECT max(id) FROM transition WHERE machine = 'wish' GROUP BY subject)
+             AND wish.to_state = 'kept_for_its_session'))"
+    };
+}
+
 macro_rules! left_running {
     () => {
         "EXISTS (SELECT 1 FROM job WHERE job.state IN ('launching', 'running', 'stopping') AND job.tag LIKE 't' || unit.id || '.a' || unit.attempt || '.%')"
     };
 }
 
-pub(crate) const NEEDS_MET: &str = needs_met!();
+pub(crate) const OPEN_TO_LANES: &str = open_to_lanes!();
+
+pub(crate) const NEEDS_MET: &str = concat!(needs_met!(), " AND ", open_to_lanes!());
 
 pub(crate) const LEFT_RUNNING: &str = left_running!();
 
-pub(crate) const CLAIMABLE: &str = concat!(needs_met!(), " AND NOT ", left_running!());
+pub(crate) const CLAIMABLE_BY_NAME: &str = concat!(needs_met!(), " AND NOT ", left_running!());
+
+pub(crate) const CLAIMABLE: &str = concat!(
+    needs_met!(),
+    " AND NOT ",
+    left_running!(),
+    " AND ",
+    open_to_lanes!()
+);
 
 pub(crate) const TAKES_ITS_DEFAULT: &str = "SELECT id FROM question WHERE resolved_at IS NULL AND default_after_ms IS NOT NULL AND EXISTS (SELECT 1 FROM run WHERE ended_at IS NULL)";
 

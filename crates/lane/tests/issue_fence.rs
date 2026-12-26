@@ -3742,6 +3742,113 @@ fn a_refused_close_does_not_count_as_held_elsewhere_or_keep_a_lane_from_the_next
 }
 
 #[test]
+fn a_wish_filed_without_the_label_is_its_sessions_alone_while_lanes_of_every_kind_poll() {
+    let harness = Harness::new();
+    let fake = FakeGh::new(&harness);
+    let kind = LaneKind::issues(
+        "issues",
+        lane::IssueQueue {
+            kind: ISSUE_KIND,
+            label: "ready",
+            repository: |_| Ok(REPO.into()),
+            prerequisites: None,
+            holds: None,
+        },
+    );
+    let github_shows = |labels: &[&str], state: &str| {
+        let labels: Vec<_> = labels
+            .iter()
+            .map(|name| serde_json::json!({ "name": name }))
+            .collect();
+        let record = serde_json::json!({"data": {"repository": {"i55": {
+            "number": 55, "title": "issue 55", "state": state, "labels": {"nodes": labels},
+            "blockedBy": {"totalCount": 0, "nodes": []}
+        }}}});
+        for file in ["listing", "fresh"] {
+            std::fs::write(fake.state.join(file), record.to_string()).unwrap();
+        }
+    };
+    std::fs::write(
+        fake.state.join("issues"),
+        serde_json::to_string(&[issue(55)]).unwrap(),
+    )
+    .unwrap();
+    let lanes_take = || -> usize {
+        [kind.clone(), LaneKind::queue()]
+            .into_iter()
+            .map(|kind| {
+                let mut store = harness.store();
+                let mut setup = harness.setup(&mut store, &harness.worker);
+                setup.settings.gh = fake.gh();
+                setup.kind = Some(kind);
+                let worked = lane::work(&mut setup, &just_works(), Mode::Once).unwrap();
+                worked.len()
+            })
+            .sum()
+    };
+    let takes = |holder: &str| {
+        lane::take_by_key(
+            &mut harness.store(),
+            std::slice::from_ref(&kind),
+            &ByKey {
+                key: &key(55),
+                holder,
+                ttl: TTL,
+                now: harness.clock.now(),
+                max_attempts: tracker::DEFAULT_MAX_ATTEMPTS,
+                repo: &Repo::new(&harness.root),
+                git_limit: DEFAULT_GIT_LIMIT,
+                gh: &fake.gh(),
+                held_by_level: &tracker::HeldByLevel::default(),
+            },
+        )
+        .map(claimed)
+        .map_err(|error| error.to_string())
+    };
+    let gives_back = |claim: &Claim| {
+        let now = harness.clock.now();
+        Tracker::new(&mut harness.store())
+            .let_go(claim.unit.id, claim.attempt, "handed back", now)
+            .unwrap();
+    };
+
+    github_shows(&[], "OPEN");
+    assert_eq!(lanes_take(), 0, "before wf has recorded the filing");
+    let refused = takes("asked-here").unwrap_err();
+    assert!(refused.contains("apply ready"), "{refused}");
+    let mut store = harness.store();
+    let mut tracker = Tracker::new(&mut store);
+    let now = harness.clock.now();
+    tracker
+        .begin_to_file_a_wish("asked-here", "digest", now)
+        .unwrap();
+    let filed = tracker::FiledAs {
+        key: key(55),
+        shown: String::from("issue 55 (#55)"),
+    };
+    tracker
+        .wish_is_filed("asked-here", "digest", &filed, now)
+        .unwrap();
+    assert_eq!(lanes_take(), 0, "between the filing and the claim");
+    let refused = takes("another-session").unwrap_err();
+    assert!(refused.contains("apply ready"), "{refused}");
+
+    let first = takes("asked-here").unwrap().expect("its session takes it");
+    assert_eq!(lanes_take(), 0, "while its session holds it");
+    gives_back(&first);
+    assert_eq!(lanes_take(), 0, "after its session gave it back");
+    let again = takes("asked-here").unwrap().expect("and takes it again");
+    assert_eq!(again.unit.id, first.unit.id);
+    gives_back(&again);
+
+    github_shows(&[], "CLOSED");
+    let refused = takes("asked-here").unwrap_err();
+    assert!(refused.contains("reopen it on GitHub"), "{refused}");
+    github_shows(&["ready"], "OPEN");
+    assert_eq!(lanes_take(), 1, "once a person applied the label");
+}
+
+#[test]
 fn a_refused_close_that_someone_else_finished_is_forgotten() {
     let harness = Harness::new();
     let fake = FakeGh::new(&harness);
