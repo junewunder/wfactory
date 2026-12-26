@@ -171,7 +171,7 @@ impl Facts {
         let uncommitted = gathered.uncommitted();
         let is_uncommitted = |file: &Path| {
             let all = uncommitted.as_deref().unwrap_or_default();
-            all.iter().any(|uncommitted| file.starts_with(uncommitted))
+            all.iter().any(|uncommitted| file == uncommitted)
         };
         let mut files: Vec<(bool, String)> = gathered
             .files()

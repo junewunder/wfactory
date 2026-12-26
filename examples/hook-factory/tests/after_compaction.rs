@@ -99,9 +99,13 @@ impl World {
     }
 
     fn commits(&self, subject: &str) {
+        self.commits_in(".", subject);
+    }
+
+    fn commits_in(&self, tree: &str, subject: &str) {
         self.calls("Bash", &json!({"command": "git commit"}), || {
-            self.git(&["add", "."]);
-            self.git(&["commit", "-q", "-m", subject]);
+            self.git(&["-C", tree, "add", "."]);
+            self.git(&["-C", tree, "commit", "-q", "-m", subject]);
         });
     }
 
@@ -230,6 +234,30 @@ fn after_a_second_compaction_the_facts_are_current_and_the_first_messages_still_
         has(&told, line);
     }
     assert!(!told.contains("zanzibar"), "{told}");
+}
+
+#[test]
+fn a_file_committed_in_a_work_tree_inside_the_checkout_is_not_told_as_uncommitted() {
+    const INNER: &str = ".claude/worktrees/x";
+    let world = World::new();
+    world.types("Fold the map");
+    world.edits("creased.rs");
+    world.git(&["worktree", "add", "-q", "-b", "x", INNER]);
+    world.edits(&format!("{INNER}/folded.rs"));
+    world.commits_in(INNER, "Fold it");
+    world.edits(&format!("{INNER}/stapled.rs"));
+    world.compacts();
+
+    let told = world.told();
+    for line in [
+        "Changed files (3)",
+        "- creased.rs (uncommitted)",
+        "- .claude/worktrees/x/folded.rs",
+        "- .claude/worktrees/x/stapled.rs (uncommitted)",
+        "Commits (1)",
+    ] {
+        has(&told, line);
+    }
 }
 
 #[test]
