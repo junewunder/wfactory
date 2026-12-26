@@ -50,7 +50,7 @@ impl Server<'_> {
         match scope.submitter {
             Submitter::Session if offers_jobs(scope) => json!({
                 "name": SUBMIT_TOOL,
-                "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. Leave the final commit to the harness after done.",
+                "description": "End this session: record how it ended, then stop. Call it as your last action: once it is recorded the session is over, and a session that keeps running after it is stopped. If the answer says that it is not recorded, the call does not count: do what the answer says, then submit again. Leave the final commit to the harness after done.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -74,7 +74,7 @@ impl Server<'_> {
             }),
             Submitter::Session => json!({
                 "name": SUBMIT_TOOL,
-                "description": "End this session: record how it ended, then stop. Call it once, as your last action: once it is called the session is over, and a session that keeps running after it is stopped. Leave the final commit to the harness after done.",
+                "description": "End this session: record how it ended, then stop. Call it as your last action: once it is recorded the session is over, and a session that keeps running after it is stopped. If the answer says that it is not recorded, the call does not count: do what the answer says, then submit again. Leave the final commit to the harness after done.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

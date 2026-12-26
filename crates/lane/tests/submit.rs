@@ -294,7 +294,9 @@ fn the_first_done_without_a_wanted_call_is_not_recorded_and_the_second_is_with_o
         let ((), log) = captured(|| {
             let asked = submits(&harness, effect, Submitted::Done).unwrap_err();
             assert!(
-                asked.contains(TOOL) && asked.contains("submit done again"),
+                asked.contains(TOOL)
+                    && asked.contains("This submit does not count and the session goes on")
+                    && asked.contains("submit done again"),
                 "{asked}"
             );
             assert_eq!(submission(&harness, effect), None);
