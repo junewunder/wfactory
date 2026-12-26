@@ -321,6 +321,135 @@ fn an_edit_made_while_the_other_session_only_ran_a_command_is_not_blamed_on_that
     assert_eq!(world.reads(ONE), NOTHING);
 }
 
+fn assert_may_have(told: Option<&String>, file: &str, request: &str) {
+    assert_tells(told, file, request);
+    let told = told.unwrap();
+    assert!(
+        told.contains(&format!("may have changed, and not committed, {file}")),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_script_run_while_the_other_sessions_tests_ran_is_told_to_both_and_the_other_only_as_likely() {
+    let world = World::new();
+    assert_eq!(world.edits(ONE, "README.md"), NOTHING);
+    let tests = shell("run the tests");
+    assert_eq!(world.hook(ONE, "PreToolUse", &tests), None);
+    let [before, after] = world.runs(TWO, "echo y >> README.md");
+    assert_eq!(before, None);
+    assert_tells(after.as_ref(), "README.md", "Fold the paper");
+    assert!(after.unwrap().contains("checkout has changed"));
+    let at_its_end = world.hook(ONE, "PostToolUse", &tests);
+    assert_may_have(at_its_end.as_ref(), "README.md", "Staple the paper");
+    for session in [TWO, ONE] {
+        assert_eq!(world.edits(session, "README.md"), NOTHING);
+    }
+}
+
+#[test]
+fn an_edit_after_a_script_that_ran_beside_the_sessions_own_tests_is_told_before_it() {
+    let world = World::new();
+    let tests = shell("run the tests");
+    assert_eq!(world.hook(TWO, "PreToolUse", &tests), None);
+    assert_eq!(world.runs(ONE, "echo x >> README.md"), NOTHING);
+    assert_eq!(world.hook(TWO, "PostToolUse", &tests), None);
+    assert_eq!(world.reads(ONE), NOTHING, "one change is not two");
+    let [before, after] = world.edits(TWO, "README.md");
+    assert_may_have(before.as_ref(), "README.md", "Fold the paper");
+    assert_eq!(after, None);
+    let [before, _] = world.reads(ONE);
+    assert_tells(before.as_ref(), "README.md", "Staple the paper");
+    assert!(before.unwrap().contains("checkout has changed"));
+}
+
+#[test]
+fn a_script_of_a_session_that_a_running_call_launched_is_surely_of_that_family_and_told_once() {
+    for child_ends in [false, true] {
+        let world = World::new();
+        let launch = shell("launch another session");
+        assert_eq!(world.hook(ONE, "PreToolUse", &launch), None);
+        let launched = |command: &mut Command| {
+            command.env("CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS", ONE);
+        };
+        let who = ("claude-code", "session-of-one");
+        world.hook_as(launched, who, "SessionStart", &json!({"source": "startup"}));
+        let change = || sh_at(&world.repo(), "echo x >> README.md", None);
+        assert_eq!(
+            world.calls_as(launched, who, &shell("make it so"), change),
+            NOTHING
+        );
+        if child_ends {
+            world.hook_as(launched, who, "SessionEnd", &json!({}));
+        }
+        assert_eq!(world.hook(ONE, "PostToolUse", &launch), None);
+        let [before, after] = world.edits(TWO, "README.md");
+        assert_tells(before.as_ref(), "README.md", "Fold the paper");
+        assert_eq!(before.unwrap().matches("Another session").count(), 1);
+        assert_eq!(after, None);
+    }
+}
+
+#[test]
+fn a_later_edit_that_an_amend_did_not_take_is_still_told() {
+    for by_script in [false, true] {
+        let world = World::new();
+        assert_eq!(world.edits(ONE, "README.md"), NOTHING);
+        assert_eq!(world.runs(ONE, "git commit -qam mine"), NOTHING);
+        assert_eq!(world.edits(ONE, "README.md"), NOTHING);
+        assert_eq!(world.runs(ONE, "git commit -q --amend -m better"), NOTHING);
+        let [before, after] = if by_script {
+            world.runs(TWO, "echo y >> README.md")
+        } else {
+            world.edits(TWO, "README.md")
+        };
+        let told = if by_script { after } else { before };
+        assert_tells(told.as_ref(), "README.md", "Fold the paper");
+    }
+}
+
+#[test]
+fn an_edit_made_after_staging_is_still_told_when_only_the_staged_version_was_committed() {
+    for by_script in [false, true] {
+        let world = World::new();
+        assert_eq!(world.edits(ONE, "README.md"), NOTHING);
+        assert_eq!(world.runs(ONE, "git add README.md"), NOTHING);
+        assert_eq!(world.edits(ONE, "README.md"), NOTHING);
+        assert_eq!(world.runs(ONE, "git commit -qm staged"), NOTHING);
+        let [before, after] = if by_script {
+            world.runs(TWO, "echo y >> README.md")
+        } else {
+            world.edits(TWO, "README.md")
+        };
+        let told = if by_script { after } else { before };
+        assert_tells(told.as_ref(), "README.md", "Fold the paper");
+    }
+}
+
+#[test]
+fn what_a_person_changed_further_and_committed_is_not_told() {
+    let world = World::new();
+    assert_eq!(world.edits(ONE, "README.md"), NOTHING);
+    sh_at(
+        &world.repo(),
+        "echo by hand >> README.md; git commit -qam all",
+        None,
+    );
+    assert_eq!(world.runs(TWO, "echo y >> README.md"), NOTHING);
+    assert_eq!(world.edits(TWO, "README.md"), NOTHING);
+}
+
+#[test]
+fn a_committed_file_that_git_checks_out_with_other_line_ends_is_not_told() {
+    let world = World::new();
+    sh_at(&world.repo(), "git config core.autocrlf true", None);
+    let write = json!({"tool_name": "Write", "tool_use_id": "w", "tool_input": {"file_path": world.repo().join("README.md")}, "tool_response": {}});
+    let script = "printf 'one\\r\\ntwo\\r\\n' > README.md";
+    assert_eq!(world.calls(ONE, &write, script), NOTHING);
+    assert_eq!(world.runs(ONE, "git commit -qam mine"), NOTHING);
+    assert_eq!(world.edits(TWO, "README.md"), NOTHING);
+}
+
 #[test]
 fn a_server_each_session_left_running_hides_no_shared_file_and_is_blamed_for_none() {
     let world = World::new();

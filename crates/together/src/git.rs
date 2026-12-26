@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use wf::first_look::WorkTree;
 
 use crate::kept::Locked;
+use crate::note::Content;
 use crate::on_disk::Seen;
 use crate::path_text::AnyPath;
 
@@ -201,27 +202,48 @@ pub fn committed_here(
     Ok(listed)
 }
 
-const COMMITS_WITH_FILES: [&str; 6] = [
+const COMMITS_WITH_FILES: [&str; 8] = [
     "log",
-    "-m",
+    "--diff-merges=first-parent",
     "-z",
+    "--raw",
+    "--no-abbrev",
     "--no-renames",
     "--no-show-signature",
-    "--name-only",
+    "--format=//%ct %at",
 ];
-const BEFORE_A_COMMITS_TIME: &str = "//";
+const BEFORE_A_COMMITS_TIMES: &[u8] = b"//";
+const OF_A_SUBMODULE: &[u8] = b"160000";
+const NOT_THERE: &[u8] = b"000000";
 
-pub struct StillUncommitted {
+pub struct FileOfACommit {
+    pub committed_at: i64,
+    pub authored_at: i64,
     path: PathBuf,
-    a_commit_took_it_at: Option<i64>,
+    blob: Blob,
 }
 
-impl StillUncommitted {
-    pub fn holds(&self, path: &Path, changed_at: Timestamp) -> bool {
-        self.path == path
-            && self
-                .a_commit_took_it_at
-                .is_none_or(|second| second < changed_at.as_second())
+enum Blob {
+    Gone,
+    Submodule,
+    Named(String),
+}
+
+pub struct StillUncommitted {
+    pub path: PathBuf,
+    pub commits: Vec<FileOfACommit>,
+}
+
+impl FileOfACommit {
+    pub fn content(&self, tree: &WorkTree) -> anyhow::Result<Content> {
+        let id = match &self.blob {
+            Blob::Gone => return Ok(Content::Deleted),
+            Blob::Submodule => return Ok(Content::NotRead),
+            Blob::Named(id) => id,
+        };
+        let path = format!("--path={}", self.path.display());
+        let content = tree.git(&["cat-file", "--filters", &path, id], None, None)?;
+        Ok(Content::Sha256(format!("{:x}", Sha256::digest(content))))
     }
 }
 
@@ -248,35 +270,60 @@ pub fn uncommitted_among(
         .filter(|file| is_listed(file))
         .map(|file| StillUncommitted {
             path: file.to_path_buf(),
-            a_commit_took_it_at: None,
+            commits: Vec::new(),
         })
         .collect();
     if status.head.is_none() || still.is_empty() {
         return Ok(still);
     }
-    let format = format!("--format={BEFORE_A_COMMITS_TIME}%ct");
     let since = format!("--max-age={}", changed_since.as_second());
     let mut asked = COMMITS_WITH_FILES.to_vec();
-    asked.extend([format.as_str(), &since, "HEAD", "--"]);
+    asked.extend([&since, "HEAD", "--"]);
     asked.extend(&named);
     let answer = tree.git(&asked, None, None)?;
-    let mut committed_at = None;
-    for part in answer
-        .split(|byte| *byte == 0)
-        .map(<[u8]>::trim_ascii_start)
-    {
-        if let Some(second) = part.strip_prefix(BEFORE_A_COMMITS_TIME.as_bytes()) {
-            let second = String::from_utf8_lossy(second);
-            let unread = || format!("cannot read git's time of a commit {second:?}");
-            committed_at = Some(second.trim().parse().with_context(unread)?);
-        } else if let Some(file) = still
-            .iter_mut()
-            .find(|file| file.path.as_os_str().as_bytes() == part)
-        {
-            file.a_commit_took_it_at = file.a_commit_took_it_at.max(committed_at);
+    for commit in files_of_commits(&answer)? {
+        if let Some(file) = still.iter_mut().find(|file| file.path == commit.path) {
+            file.commits.push(commit);
         }
     }
     Ok(still)
+}
+
+fn files_of_commits(answer: &[u8]) -> anyhow::Result<Vec<FileOfACommit>> {
+    let mut files = Vec::new();
+    let mut times = None;
+    let mut parts = answer.split(|byte| *byte == 0);
+    while let Some(part) = parts.next() {
+        let part = part.trim_ascii_start();
+        let unread = || {
+            let part = String::from_utf8_lossy(part);
+            format!("cannot read git's line on a commit {part:?}")
+        };
+        if let Some(line) = part.strip_prefix(BEFORE_A_COMMITS_TIMES) {
+            let line = String::from_utf8_lossy(line);
+            let (committed, authored) = line.trim().split_once(' ').with_context(unread)?;
+            times = Some((
+                committed.parse().with_context(unread)?,
+                authored.parse().with_context(unread)?,
+            ));
+        } else if let Some(line) = part.strip_prefix(b":") {
+            let mut fields = line.split(|byte| *byte == b' ').skip(1);
+            let (mode, blob) = fields.next().zip(fields.nth(1)).with_context(unread)?;
+            let path = parts.next().with_context(unread)?;
+            let (committed_at, authored_at) = times.with_context(unread)?;
+            files.push(FileOfACommit {
+                committed_at,
+                authored_at,
+                path: path_from(path),
+                blob: match mode {
+                    NOT_THERE => Blob::Gone,
+                    OF_A_SUBMODULE => Blob::Submodule,
+                    _ => Blob::Named(String::from_utf8_lossy(blob).into_owned()),
+                },
+            });
+        }
+    }
+    Ok(files)
 }
 
 fn files_of(tree: &WorkTree, commits: &[String]) -> anyhow::Result<Vec<u8>> {

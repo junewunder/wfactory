@@ -177,7 +177,8 @@ impl Looker<'_> {
                             at: as_time(when.time())?,
                             content: content.clone(),
                             whose: credit.whose,
-                            is_likeliest: credit.is_likeliest,
+                            likely: credit.likely,
+                            earlier: Vec::new(),
                         });
                 }
             }

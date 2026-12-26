@@ -97,9 +97,11 @@ impl Heard {
         notices.find(|notice| notice.is_about(other, file))
     }
 
-    pub fn is_waiting(&self, other: &Session, file: &File) -> bool {
-        let mut notices = self.notices.iter();
-        notices.any(|notice| notice.is_about(other, file) && notice.state == State::Waiting)
+    pub fn told_of<'a>(&'a self, file: &'a File) -> impl Iterator<Item = &'a Session> {
+        self.notices
+            .iter()
+            .filter(|notice| notice.state == State::Told && notice.is_about(&notice.other, file))
+            .map(|notice| &notice.other)
     }
 
     pub fn wait_to_tell(&mut self, other: &Session, file: &File) -> anyhow::Result<bool> {

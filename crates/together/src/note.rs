@@ -12,6 +12,7 @@ use crate::path_text;
 use crate::shared::Heard;
 
 const NOTES: &str = "notes";
+const EARLIER_VERSIONS_AT_MOST: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Session {
@@ -35,6 +36,21 @@ pub enum Whose {
     OneOf(Vec<Session>),
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Likely {
+    #[default]
+    Less,
+    AsMuchAs(Vec<Session>),
+    Most,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub at: Timestamp,
+    pub content: Content,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Changed {
     pub work_tree: PathBuf,
@@ -44,7 +60,9 @@ pub struct Changed {
     pub content: Content,
     pub whose: Whose,
     #[serde(default)]
-    pub is_likeliest: bool,
+    pub likely: Likely,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<Version>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,12 +130,23 @@ impl Changed {
         self.work_tree.join(&self.path)
     }
 
-    pub fn is_most_likely_its(&self) -> bool {
-        self.whose == Whose::Its || self.is_likeliest
+    pub(crate) fn versions(&self) -> impl Iterator<Item = Version> {
+        let last = Version {
+            at: self.at,
+            content: self.content.clone(),
+        };
+        self.earlier.iter().cloned().chain([last])
     }
 
     fn is_known_as_well_as(&self, other: &Changed) -> bool {
-        self.whose == other.whose && self.is_likeliest == other.is_likeliest
+        self.whose == other.whose && self.likely == other.likely
+    }
+
+    fn followed_by(&self, next: Changed) -> Changed {
+        let mut earlier: Vec<Version> = self.versions().collect();
+        let too_many = earlier.len().saturating_sub(EARLIER_VERSIONS_AT_MOST);
+        earlier.drain(..too_many);
+        Changed { earlier, ..next }
     }
 }
 
@@ -144,12 +173,14 @@ impl Note {
             .rfind(|changed| changed.path == place && changed.work_tree == tree.folder())
     }
 
-    pub(crate) fn last_likely_change_of(&self, tree: &Path, path: &Path) -> Option<&Changed> {
+    pub(crate) fn changes_of<'a>(
+        &'a self,
+        tree: &'a Path,
+        path: &'a Path,
+    ) -> impl Iterator<Item = &'a Changed> {
         self.changed
             .iter()
-            .filter(|changed| changed.path == path && changed.work_tree == tree)
-            .filter(|changed| changed.is_most_likely_its())
-            .max_by_key(|changed| changed.at)
+            .filter(move |changed| changed.path == path && changed.work_tree == tree)
     }
 
     fn add_changes(&mut self, added: Vec<Changed>) {
@@ -162,7 +193,9 @@ impl Note {
         for changed in added {
             let file = (changed.work_tree.clone(), changed.path.clone());
             match last.get(&file).and_then(|nth| self.changed.get_mut(*nth)) {
-                Some(known) if known.is_known_as_well_as(&changed) => *known = changed,
+                Some(known) if known.is_known_as_well_as(&changed) => {
+                    *known = known.followed_by(changed);
+                }
                 _ => {
                     last.insert(file, self.changed.len());
                     self.changed.push(changed);

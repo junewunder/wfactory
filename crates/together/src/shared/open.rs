@@ -1,36 +1,61 @@
 use std::path::Path;
 
 use store::Store;
-use tracker::OpenedSession;
+use tracker::{OpenedSession, opened_session, sessions_held_open};
 
 use crate::note::Session;
 
-pub fn others_open_beside(state_dir: &Path, session: &Session) -> anyhow::Result<Vec<Session>> {
-    let store = state_dir.join(wf::DATABASE_FILE);
-    if !store.exists() {
-        return Ok(Vec::new());
-    }
-    let mut open = tracker::sessions_held_open(Store::open_to_read(&store)?.sql()?)?;
-    open.retain(|opened| opened.process.is_none_or(|process| process.still_runs()));
-    let own = first_of_its_family(&session.id, &open);
-    Ok(open
-        .iter()
-        .filter(|opened| first_of_its_family(&opened.session, &open) != own)
-        .map(|opened| Session {
-            app: opened.app.clone(),
-            id: opened.session.clone(),
-        })
-        .collect())
+pub struct OpenSessions {
+    store: Store,
+    open: Vec<OpenedSession>,
 }
 
-fn first_of_its_family<'a>(session: &'a str, open: &'a [OpenedSession]) -> &'a str {
-    let mut first = session;
-    for _ in open {
-        let known = open.iter().find(|opened| opened.session == first);
-        match known.and_then(|opened| opened.parent.as_deref()) {
-            Some(parent) => first = parent,
-            None => break,
+impl OpenSessions {
+    pub fn read(state_dir: &Path) -> anyhow::Result<Option<OpenSessions>> {
+        let store = state_dir.join(wf::DATABASE_FILE);
+        if !store.exists() {
+            return Ok(None);
         }
+        let store = Store::open_to_read(&store)?;
+        let mut open = sessions_held_open(store.sql()?)?;
+        open.retain(|opened| opened.process.is_none_or(|process| process.still_runs()));
+        Ok(Some(OpenSessions { store, open }))
     }
-    first
+
+    pub fn beside(&self, session: &Session) -> anyhow::Result<Vec<Session>> {
+        let own = self.first_of_the_family_of(session)?;
+        let mut beside = Vec::new();
+        for opened in &self.open {
+            let other = Session {
+                app: opened.app.clone(),
+                id: opened.session.clone(),
+            };
+            if self.first_of_the_family_of(&other)? != own {
+                beside.push(other);
+            }
+        }
+        Ok(beside)
+    }
+
+    pub fn first_of_the_family_of(&self, session: &Session) -> anyhow::Result<String> {
+        let mut family = vec![session.id.clone()];
+        let mut parent = self.parent_of(session)?;
+        while let Some(id) = parent.filter(|id| !family.contains(id)) {
+            parent = self.parent_of(&Session {
+                app: session.app.clone(),
+                id: id.clone(),
+            })?;
+            family.push(id);
+        }
+        Ok(family.pop().unwrap_or_default())
+    }
+
+    fn parent_of(&self, session: &Session) -> anyhow::Result<Option<String>> {
+        let mut open = self.open.iter();
+        if let Some(opened) = open.find(|opened| opened.session == session.id) {
+            return Ok(opened.parent.clone());
+        }
+        let ended = opened_session(self.store.sql()?, &session.app, &session.id)?;
+        Ok(ended.and_then(|ended| ended.parent))
+    }
 }

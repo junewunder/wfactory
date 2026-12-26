@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::calls::NotedCall;
-use crate::note::{Session, Whose};
+use crate::note::{Likely, Session, Whose};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
@@ -27,7 +27,7 @@ enum Did {
 pub struct Credit {
     pub session: Session,
     pub whose: Whose,
-    pub is_likeliest: bool,
+    pub likely: Likely,
 }
 
 impl NotedCall {
@@ -77,7 +77,11 @@ pub fn whose(calls: &[&NotedCall], path: &Path, when: When) -> Vec<Credit> {
     }
     let all: Vec<Session> = could.keys().map(|session| (*session).clone()).collect();
     let most = could.values().copied().max().unwrap_or(Did::Perhaps);
-    let with_the_most = could.values().filter(|did| **did == most).count();
+    let surely: Vec<Session> = could
+        .iter()
+        .filter(|(_, did)| **did == Did::Surely)
+        .map(|(session, _)| (*session).clone())
+        .collect();
     could
         .into_iter()
         .map(|(session, did)| Credit {
@@ -87,10 +91,11 @@ pub fn whose(calls: &[&NotedCall], path: &Path, when: When) -> Vec<Credit> {
                 (1, _) => Whose::Its,
                 _ => Whose::OneOf(all.clone()),
             },
-            is_likeliest: match did {
-                Did::Perhaps => false,
-                Did::Surely => did == most && with_the_most == 1,
-                Did::ByName => true,
+            likely: match did {
+                Did::ByName => Likely::Most,
+                Did::Surely if did == most && surely.len() == 1 => Likely::Most,
+                Did::Surely if did == most => Likely::AsMuchAs(surely.clone()),
+                Did::Surely | Did::Perhaps => Likely::Less,
             },
         })
         .collect()
