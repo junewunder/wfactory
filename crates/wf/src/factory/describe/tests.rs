@@ -71,6 +71,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.deciding_files(lane::DecidingFiles::new(["fold/**"]).unwrap())
     }),
     ("checks_by_eye", |f| f.check_by_eye(by_eye("unfolded"))),
+    ("left_to_ci", |f| {
+        f.left_to_ci(lane::LeftToCi::new("fold it", "It needs a press.").unwrap())
+    }),
     ("proves_new_tests", Factory::proves_new_tests),
     ("test_files", |f| {
         f.test_files(proof::TestFiles::new(["fold/**"]).unwrap())

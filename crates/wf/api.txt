@@ -1209,6 +1209,8 @@ field lane::error::Error::LanderTaken::branch: String
 field lane::error::Error::LandingIllegal::0: machines::Illegal
 field lane::error::Error::LandingWorksInItsCandidate::asked: &'static str
 field lane::error::Error::LandsThroughItsScope::called: &'static str
+field lane::error::Error::LeftToCiLacks::needs: &'static str
+field lane::error::Error::LeftToCiLacks::step: String
 field lane::error::Error::LogLeftOut::job: String
 field lane::error::Error::LoosenedNotRead::since: String
 field lane::error::Error::LoosenedNotRead::why: String
@@ -2563,6 +2565,7 @@ fn Factory::keeps_the_choice_of_worker(self, &str) -> Factory, in impl Factory
 fn Factory::lander(self, Lander) -> Factory, in impl Factory
 fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> Factory, in impl Factory
 fn Factory::lease(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::left_to_ci(self, LeftToCi) -> Factory, in impl Factory
 fn Factory::looks_at_jobs_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::looks_for_work_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::main(self, Revision) -> std::process::ExitCode, in impl Factory
@@ -2769,6 +2772,9 @@ fn LaneKind::queued(&str, &[&str]) -> LaneKind, in impl LaneKind
 fn LaneKind::take(&self, &mut Take<'_>) -> Result<Took, TakeFailed>, in impl LaneKind
 fn LaneKind::unit_kinds(&self) -> Option<&[String]>, in impl LaneKind
 fn LaneKind::work_is_listed(&self) -> bool, in impl LaneKind
+fn LeftToCi::because(&self) -> &str, in impl LeftToCi
+fn LeftToCi::new(&str, &str) -> Result<LeftToCi, lane::error::Error>, in impl LeftToCi
+fn LeftToCi::step(&self) -> &str, in impl LeftToCi
 fn ListedIssues::failed_at(&self, &str, &RunCheck) -> Result<Option<FailedAt>, lane::error::Error>, in impl ListedIssues<'_>
 fn MayChange::allows(&self, &str) -> bool, in impl MayChange
 fn MayChange::new(impl IntoIterator<Item = impl Into<String>>) -> Result<MayChange, lane::error::Error>, in impl MayChange
@@ -3554,6 +3560,7 @@ impl Clone for LatestCall
 impl Clone for LatestCheck
 impl Clone for LatestOwnerCheck
 impl Clone for LatestStackGate
+impl Clone for LeftToCi
 impl Clone for MayChange
 impl Clone for Measured
 impl Clone for MergeMethod
@@ -4177,6 +4184,7 @@ impl Eq for LatestCall
 impl Eq for LatestCheck
 impl Eq for LatestOwnerCheck
 impl Eq for LatestStackGate
+impl Eq for LeftToCi
 impl Eq for MayChange
 impl Eq for Measured
 impl Eq for MergeMethod
@@ -4674,6 +4682,7 @@ impl PartialEq for LatestCall
 impl PartialEq for LatestCheck
 impl PartialEq for LatestOwnerCheck
 impl PartialEq for LatestStackGate
+impl PartialEq for LeftToCi
 impl PartialEq for MayChange
 impl PartialEq for Measured
 impl PartialEq for MergeMethod
@@ -5482,6 +5491,7 @@ impl std::fmt::Debug for LatestCall
 impl std::fmt::Debug for LatestCheck
 impl std::fmt::Debug for LatestOwnerCheck
 impl std::fmt::Debug for LatestStackGate
+impl std::fmt::Debug for LeftToCi
 impl std::fmt::Debug for MayChange
 impl std::fmt::Debug for Measured
 impl std::fmt::Debug for MergeMethod
@@ -6135,6 +6145,7 @@ struct LatestCall, open
 struct LatestCheck, open
 struct LatestOwnerCheck, open
 struct LatestStackGate, open
+struct LeftToCi
 struct ListedIssues<'a>, open
 struct MayChange
 struct Measured, open
@@ -6934,6 +6945,7 @@ variant lane::error::Error::LandingIllegal()
 variant lane::error::Error::LandingStartsNoJob
 variant lane::error::Error::LandingWorksInItsCandidate {}
 variant lane::error::Error::LandsThroughItsScope {}
+variant lane::error::Error::LeftToCiLacks {}
 variant lane::error::Error::LogLeftOut {}
 variant lane::error::Error::LoosenedNotRead {}
 variant lane::error::Error::MeasuresAwayFromItsBranch {}

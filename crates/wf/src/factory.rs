@@ -102,6 +102,7 @@ pub struct Factory {
     owner_jobs: Vec<lane::Run>,
     owner_checks: Vec<lane::OwnerCheck>,
     checks_by_eye: Vec<lane::CheckByEye>,
+    left_to_ci: Vec<lane::LeftToCi>,
     deciding_files: Option<lane::DecidingFiles>,
     proves_new_tests: bool,
     test_files: Option<proof::TestFiles>,
@@ -190,6 +191,7 @@ impl Factory {
             owner_jobs: Vec::new(),
             owner_checks: Vec::new(),
             checks_by_eye: Vec::new(),
+            left_to_ci: Vec::new(),
             deciding_files: None,
             proves_new_tests: false,
             test_files: None,
@@ -757,6 +759,11 @@ impl Factory {
 
     pub fn check_by_eye(mut self, check: lane::CheckByEye) -> Factory {
         self.checks_by_eye.push(check);
+        self
+    }
+
+    pub fn left_to_ci(mut self, step: lane::LeftToCi) -> Factory {
+        self.left_to_ci.push(step);
         self
     }
 

@@ -1,15 +1,30 @@
+mod failure;
+
+use self::failure::{Command, Lead, Role};
 use crate::paths;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
     pub words: Vec<String>,
     pub directory: Option<String>,
+    pub fails_the_text: bool,
+    pub asserts: bool,
+    pub fails_when_it_passes: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Joint {
+    Next,
+    And,
+    Or,
+    Pipe,
+    Loses,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Part {
     Word(String),
-    Ends,
+    Ends(Joint),
     Opens,
     Closes,
 }
@@ -47,7 +62,11 @@ fn parts(text: &str) -> Vec<Part> {
             '&' if before == Some('>') || chars.peek() == Some(&'>') => {
                 word.get_or_insert_default().push(c);
             }
-            ';' | '&' | '|' | '\n' | '`' => ends = Some(Part::Ends),
+            '&' if chars.next_if_eq(&'&').is_some() => ends = Some(Part::Ends(Joint::And)),
+            '|' if chars.next_if_eq(&'|').is_some() => ends = Some(Part::Ends(Joint::Or)),
+            '|' => ends = Some(Part::Ends(Joint::Pipe)),
+            '&' | '`' => ends = Some(Part::Ends(Joint::Loses)),
+            ';' | '\n' => ends = Some(Part::Ends(Joint::Next)),
             '(' => ends = Some(Part::Opens),
             ')' => ends = Some(Part::Closes),
             c if c.is_whitespace() => parts.extend(word.take().map(Part::Word)),
@@ -60,42 +79,167 @@ fn parts(text: &str) -> Vec<Part> {
         before = Some(c);
     }
     parts.extend(word.map(Part::Word));
-    parts.push(Part::Ends);
+    parts.push(Part::Ends(Joint::Next));
     parts
 }
 
+#[derive(Default)]
+struct Standing {
+    compounds: usize,
+    substitutions: Vec<bool>,
+    follows_a_substitution: bool,
+    exits_on_error: bool,
+    goes_no_further: bool,
+    is_in_a_condition: bool,
+    parentheses_opened: usize,
+    awaits_the_body_of_a_function: bool,
+}
+
+impl Standing {
+    fn is_plain(&self) -> bool {
+        self.compounds == 0
+            && !self.goes_no_further
+            && !self.follows_a_substitution
+            && !self.substitutions.contains(&true)
+    }
+
+    fn takes(&mut self, words: Vec<String>, before: Option<Joint>) -> Command {
+        let was_plain_before = self.is_plain();
+        let (mut lead, rest) = Lead::of(&words);
+        let role = Role::of(rest);
+        if std::mem::take(&mut self.awaits_the_body_of_a_function) {
+            lead.is_the_body_of_a_function();
+        }
+        self.compounds += lead.opens;
+        lead.opens += std::mem::take(&mut self.parentheses_opened);
+        self.is_in_a_condition =
+            lead.head.is_some() || (self.is_in_a_condition && !lead.starts_a_branch);
+        let depth = self.compounds + self.substitutions.len();
+        let is_plain = self.is_plain() && !lead.is_negated;
+        if role == Role::Closes {
+            self.compounds = self.compounds.saturating_sub(1);
+        }
+        let always_runs = is_plain && !matches!(before, Some(Joint::And | Joint::Or));
+        if let [set, options @ ..] = rest
+            && set == "set"
+        {
+            self.sets(options, always_runs);
+        }
+        let reads_a_text = words
+            .iter()
+            .any(|word| word.starts_with("<<") && !word.starts_with("<<<"));
+        let may_end_the_text_without_failing =
+            reads_a_text || role.may_leave_without_failing(before);
+        self.goes_no_further |=
+            may_end_the_text_without_failing || (always_runs && matches!(role, Role::Leaves(_)));
+        Command {
+            role,
+            lead,
+            is_plain,
+            was_plain_before,
+            is_in_a_condition: self.is_in_a_condition,
+            exits_on_error: self.exits_on_error,
+            may_end_the_text_without_failing,
+            depth,
+            parentheses: self.substitutions.len(),
+            joint: Joint::Next,
+            ran: Some(Ran {
+                words,
+                directory: None,
+                fails_the_text: false,
+                asserts: false,
+                fails_when_it_passes: false,
+            }),
+        }
+    }
+
+    fn sets(&mut self, options: &[String], always_runs: bool) {
+        for option in options {
+            if option == "errexit" || (is_short(option, '-') && option.contains('e')) {
+                self.exits_on_error |= always_runs;
+            } else if is_short(option, '+') && option.contains('e') {
+                self.exits_on_error = false;
+            }
+        }
+    }
+}
+
+fn is_short(option: &str, sign: char) -> bool {
+    option
+        .strip_prefix(sign)
+        .is_some_and(|letters| !letters.starts_with(sign))
+}
+
 pub fn commands(text: &str, directory: Option<&str>) -> Vec<Ran> {
-    let mut ran = Vec::new();
+    let mut commands: Vec<Command> = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut directory = directory.map(str::to_owned);
     let mut around = Vec::new();
+    let mut standing = Standing::default();
+    let mut just_closed = false;
+    let mut just_opened_after_a_name = false;
     for part in parts(text) {
         if let Part::Word(word) = part {
             words.push(word);
             continue;
         }
         let words = std::mem::take(&mut words);
-        if let [cd, to, ..] = words.as_slice()
-            && cd == "cd"
-        {
-            directory = directory.and_then(|from| paths::joined(&from, to));
-        } else if !words.is_empty() {
-            ran.push(Ran {
-                words,
-                directory: directory.clone(),
-            });
+        let is_a_substitution = words.last().is_some_and(|word| word.ends_with('$'));
+        let opens_after_a_name =
+            part == Part::Opens && words.last().is_some_and(|word| !word.ends_with(['$', '=']));
+        let defines_a_function =
+            just_opened_after_a_name && part == Part::Closes && words.is_empty();
+        just_opened_after_a_name = opens_after_a_name;
+        let joint = match part {
+            Part::Ends(joint) => joint,
+            Part::Opens if !words.is_empty() => Joint::Loses,
+            _ => Joint::Next,
+        };
+        if words.is_empty() {
+            if let Some(last) = commands.last_mut().filter(|_| just_closed) {
+                last.joint = joint;
+            }
+        } else {
+            let moves_to = match words.as_slice() {
+                [cd, to, ..] if cd == "cd" => Some(to.clone()),
+                _ => None,
+            };
+            let mut command = standing.takes(words, commands.last().map(|last| last.joint));
+            command.joint = joint;
+            if let Some(to) = moves_to {
+                directory = directory.and_then(|from| paths::joined(&from, &to));
+                command.ran = None;
+            } else if let Some(ran) = &mut command.ran {
+                ran.directory.clone_from(&directory);
+            }
+            commands.push(command);
         }
+        just_closed = part == Part::Closes;
         match part {
-            Part::Opens => around.push(directory.clone()),
+            Part::Opens => {
+                around.push(directory.clone());
+                standing.parentheses_opened += 1;
+                let is_a_body = std::mem::take(&mut standing.awaits_the_body_of_a_function);
+                standing.substitutions.push(is_a_substitution || is_a_body);
+            }
             Part::Closes => {
+                standing.parentheses_opened = standing.parentheses_opened.saturating_sub(1);
                 if let Some(outer) = around.pop() {
                     directory = outer;
                 }
+                standing.follows_a_substitution = standing.substitutions.pop() == Some(true);
+                standing.awaits_the_body_of_a_function = defines_a_function;
             }
-            Part::Word(_) | Part::Ends => {}
+            Part::Ends(_) => standing.follows_a_substitution = false,
+            Part::Word(_) => {}
         }
     }
-    ran
+    failure::told(commands)
+}
+
+pub fn exiting_on_error(text: &str, does_so: bool) -> String {
+    let first = if does_so { "set -e\n" } else { "" };
+    format!("{first}{text}")
 }
 
 pub fn quoted(word: &str) -> String {
@@ -143,5 +287,131 @@ mod tests {
             assert_eq!(ran, expected, "{text}");
         }
         assert_eq!(commands("cd /tmp && lint", Some(""))[0].directory, None);
+    }
+
+    #[test]
+    fn a_command_whose_failure_the_text_may_lose_is_told_from_one_whose_failure_it_keeps() {
+        for text in [
+            "lint",
+            "a && lint",
+            "lint && a",
+            "a; lint",
+            "a | lint",
+            "(cd web && lint) && a",
+            "cd web\nlint",
+            "set -e\nlint\na",
+            "set -euo pipefail; lint; a",
+            "set -o errexit\nlint\na",
+            "if a; then b; fi\nlint",
+            "lint && cd web",
+            "cd web || exit 1\nlint",
+            "if [ -z \"$CI\" ]; then exit 1; fi\nlint",
+            "[ -n \"$CI\" ] && lint",
+            "lint || exit 1\na",
+            "lint || { echo bad; exit 1; }\na",
+            "if ! lint; then echo bad; exit 1; fi\na",
+            "if lint; then a; else exit 1; fi\na",
+            "lint || { [ -z \"$CI\" ] && echo here; exit 1; }",
+            "check() { a || exit 1; }\nlint || exit 1\nb",
+            "check() (a)\nlint",
+            "all=()\nlint",
+        ] {
+            assert!(keeps_the_failure(text), "{text}");
+        }
+        for text in [
+            "lint || true",
+            "a || lint",
+            "lint; a",
+            "lint\na",
+            "lint | tee out",
+            "lint &",
+            "! lint",
+            "if a; then lint; fi",
+            "set -e\nif lint; then a; fi",
+            "set -e\nlint && a\nb",
+            "set -e\nset +e\nlint\na",
+            "for one in a b; do lint; done",
+            "said=$(lint)",
+            "exit 0\nlint",
+            "cat <<END\nlint\nEND",
+            "check() {\n  lint\n}",
+            "[ -n \"$CI\" ] || exit 0\nlint",
+            "[ -z \"$CI\" ] && exit 0\nlint",
+            "[ -n \"$CI\" ] || { echo skipped; exit 0; }\nlint",
+            "if [ -z \"$CI\" ]; then exit 0; fi\nlint",
+            "if [ -z \"$CI\" ]; then exit; fi\nlint",
+            "if [ -z \"$CI\" ]; then exit $code; fi\nlint",
+            "[ -z \"$CI\" ] && exec true\nlint",
+            "set -e\n[ -n \"$CI\" ] && lint\necho done",
+            "[ -n \"$CI\" ] && set -e\nlint\na",
+            "if a; then if b; then c; fi; lint; fi",
+            "if a; then lint || exit 1; fi",
+            "for one in a b; do lint || exit 1; done",
+            "(lint || exit 1)\na",
+            "a && lint || exit 1",
+            "a && if ! lint; then exit 1; fi\nb",
+            "if a; then b; elif lint; then exit 1; fi",
+            "check() { lint || exit 1; }\na",
+            "check() { if ! lint; then exit 1; fi; }\na",
+            "check()\n{ lint || exit 1; }\na",
+            "check() {\n  lint || exit 1\n}\na",
+            "function check { lint || exit 1; }\na",
+            "function check() { lint || exit 1; }\na",
+            "check() ( a; lint )",
+            "lint || { check() { exit 1; }; }\na",
+            "if ! lint; then check() { exit 1; }; fi\na",
+            "lint || { [ -z \"$CI\" ] && exit 0; exit 1; }",
+            "if ! lint; then [ -z \"$CI\" ] && exit 0; exit 1; fi",
+            "if ! lint; then if a; then exit; fi; exit 1; fi",
+            "lint || { cat <<END\nexit 1\nEND\n}\na",
+        ] {
+            assert!(!keeps_the_failure(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_test_that_can_fail_the_text_is_told_from_one_that_only_chooses_what_runs() {
+        let table: [(&str, &[&str]); 20] = [
+            ("[ a ]", &["[ a ]"]),
+            ("gen\ntest a", &["test a"]),
+            ("! test a", &["! test a"]),
+            ("a && [[ b ]]", &["[[ b ]]"]),
+            ("[ a ] && b", &["[ a ]"]),
+            ("[ a ] || b", &[]),
+            ("[ a ] && b\nc", &[]),
+            ("if [ a ]; then b; fi", &[]),
+            ("if a; then [ b ]; fi", &["[ b ]"]),
+            ("[ a ] || exit 1", &["[ a ]"]),
+            ("[ a ] || (echo b; exit 1)", &["[ a ]"]),
+            ("[ a ] && { echo b; exit 1; }", &["! [ a ]"]),
+            ("if [ a ]; then echo b; exit 1; fi", &["! [ a ]"]),
+            ("if ! [ a ]; then exit 1; fi", &["[ a ]"]),
+            ("if [ a ]; then b; else exit 1; fi", &["[ a ]"]),
+            ("if [ a ]; then b || exit 1; fi", &[]),
+            ("if [ a ]; then exit 0; fi", &[]),
+            ("mkdir a || exit 1; cd b || exit 1", &[]),
+            ("while read one; do exit 1; done", &["exit 1"]),
+            ("b\nexit $failed", &["exit $failed"]),
+        ];
+        for (text, expected) in table {
+            let found: Vec<String> = commands(text, Some(""))
+                .iter()
+                .filter(|ran| ran.asserts)
+                .map(|ran| {
+                    let (_, words) = super::Lead::of(&ran.words);
+                    let not = if ran.fails_when_it_passes { "! " } else { "" };
+                    format!("{not}{}", words.join(" "))
+                })
+                .collect();
+            assert_eq!(found, expected, "{text}");
+        }
+    }
+
+    fn keeps_the_failure(text: &str) -> bool {
+        let ran = commands(text, Some(""));
+        let of_lint = ran
+            .iter()
+            .find(|ran| ran.words.iter().any(|word| word == "lint"));
+        of_lint.unwrap().fails_the_text
     }
 }

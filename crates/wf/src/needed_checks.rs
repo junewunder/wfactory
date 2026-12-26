@@ -27,7 +27,7 @@ impl Render for NeededChecks {
 fn tool() -> Value {
     json!({
         "name": NEEDED_CHECKS_TOOL,
-        "description": "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand. run_check with needed runs those that are left. The change is every file that differs from where this branch left the default branch: committed, uncommitted and untracked ones, deleted ones, and both names of a renamed one. It names the changed files no check covers. A check only a person can do is listed with what to do and what should be seen: tell the person, who alone can answer it. The pictures attached to it are named. It runs nothing.",
+        "description": "Say which checks this checkout's change calls for, and whether each passed, failed or never ran on the files as they stand. run_check with needed runs those that are left. The change is every file that differs from where this branch left the default branch: committed, uncommitted and untracked ones, deleted ones, and both names of a renamed one. It names the changed files no check covers. A check only a person can do is listed with what to do and what should be seen: tell the person, who alone can answer it. The pictures attached to it are named. It also names the steps of the GitHub workflows that this change sets off and no check here runs, with the command to try each by hand if there is one. It runs nothing.",
         "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
     })
 }

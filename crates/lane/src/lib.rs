@@ -90,6 +90,7 @@ mod landing_watch;
 mod latest_call;
 mod latest_checks;
 mod left_behind;
+mod left_to_ci;
 mod look_outside;
 mod looks;
 mod lost_tools;
@@ -357,6 +358,7 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::landing_watch::{base_last_moved, last_landing_of_any};
 pub use crate::latest_call::{INPUT_START_CHARS, LatestCall, STREAM_END_BYTES, start_of_input};
+pub use crate::left_to_ci::{LeftToCi, OfCi};
 pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
 pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};
