@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
 use crate::line::{Line, PersonsAnswers, RefusedByAPerson, Said, Sender, Usage};
@@ -46,6 +46,11 @@ pub enum What {
         model: Option<String>,
         used: Option<Usage>,
     },
+    HookAnswered {
+        call: Option<String>,
+        command: String,
+        took: SignedDuration,
+    },
     Compaction,
     Interruption,
     ProviderError {
@@ -80,9 +85,11 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
             (user.head, what)
         }
         Line::Attachment(attached) => {
-            let what = attached.sender().map(|from| What::Message {
-                from,
-                text: attached.words(),
+            let what = attached.hook_before_a_call().or_else(|| {
+                attached.sender().map(|from| What::Message {
+                    from,
+                    text: attached.words(),
+                })
             });
             (attached.head, what.into_iter().collect())
         }

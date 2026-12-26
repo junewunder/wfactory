@@ -6,6 +6,7 @@ pub mod codex;
 mod event;
 mod facts;
 mod formats;
+mod guards;
 pub mod harness;
 mod kept;
 mod kept_facts;

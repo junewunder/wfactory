@@ -245,6 +245,7 @@ impl Reading {
             What::Message { .. }
             | What::Answer { .. }
             | What::Tokens { .. }
+            | What::HookAnswered { .. }
             | What::Compaction
             | What::Interruption
             | What::ProviderError { .. } => {}

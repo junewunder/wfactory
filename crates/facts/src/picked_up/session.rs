@@ -178,7 +178,10 @@ impl<'k> Picking<'k> {
                 }
             }
             What::Interruption => self.close(event.at),
-            What::Answer { .. } | What::Compaction | What::ProviderError { .. } => {}
+            What::Answer { .. }
+            | What::HookAnswered { .. }
+            | What::Compaction
+            | What::ProviderError { .. } => {}
         }
         self.last = self.last.max(event.at);
     }
