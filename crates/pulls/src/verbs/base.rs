@@ -7,10 +7,9 @@ use wf::Checkout;
 
 use crate::branch::base_of_the_pull_request;
 use crate::brought_in::{BaseTold, undone_in_words};
-use crate::merging::Merging;
 use crate::rules::asks_for_rebased_branches;
 use crate::text::one_line;
-use crate::verb::{Said, Verb};
+use crate::verb::{Chosen, Said, Verb};
 
 const BRANCH: &str = "The remote's branch to merge in. Without it, the one the open pull request of this branch merges into, else the one this factory lands on";
 const UNDO: &str = "Undo the merge, finished or not, with every edit made since it began, and leave the branch at its old commit";
@@ -37,7 +36,7 @@ impl Verb for Base {
         })
     }
 
-    fn answer(&self, checkout: &Checkout<'_>, _: &Merging) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
         if self.undo {
             if self.branch.is_some() {
                 bail!("undo takes no branch: it undoes the one merge made here");

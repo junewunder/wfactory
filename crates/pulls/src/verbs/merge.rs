@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use wf::Checkout;
 
 use crate::branch::NUMBER;
-use crate::merging::{MergeOutcome, Merging, merge};
-use crate::verb::{Said, Verb};
+use crate::merging::{MergeOutcome, merge};
+use crate::verb::{Chosen, Said, Verb};
 
 const QUEUED: u8 = 3;
 
@@ -26,13 +26,13 @@ impl Verb for Merge {
         json!({"number": {"type": "integer", "minimum": 1, "description": NUMBER}})
     }
 
-    fn answer(&self, checkout: &Checkout<'_>, merging: &Merging) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, chosen: &Chosen) -> anyhow::Result<Said> {
         if std::env::var_os(lane::WF_UNIT).is_some() {
             bail!(
                 "this session works a unit, whose pull request wf merges when its checks have passed: submit done and leave the merge to wf"
             );
         }
-        let ended = merge(checkout, *merging, self.number)?;
+        let ended = merge(checkout, chosen.merging, self.number)?;
         Ok(Said {
             answer: ended.human().into(),
             json: serde_json::to_value(&ended)?,

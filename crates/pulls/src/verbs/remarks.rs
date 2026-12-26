@@ -7,10 +7,9 @@ use wf::{Checkout, ToolAnswer};
 
 use crate::branch::{NUMBER, pull_request_meant};
 use crate::discussion::{Discussion, Talk, Who};
-use crate::merging::Merging;
 use crate::reading::{Account, Nodes, Requested, asked};
 use crate::text::one_line;
-use crate::verb::{Said, Verb};
+use crate::verb::{Chosen, Said, Verb};
 
 const ROOM_FOR_TEXTS: usize = 20 * 1024;
 const SOMEONE: &str = "a deleted account";
@@ -104,7 +103,7 @@ impl Verb for List {
         json!({"number": {"type": "integer", "minimum": 1, "description": NUMBER}})
     }
 
-    fn answer(&self, checkout: &Checkout<'_>, _: &Merging) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
         let open = remarks(checkout, self.number)?;
         let own = ToolAnswer::from(open.human());
         let answer = match open.open.is_empty() {

@@ -5,8 +5,7 @@ use serde_json::{Value, json};
 use wf::Checkout;
 
 use crate::issue::link::Asked;
-use crate::merging::Merging;
-use crate::verb::{Said, Verb};
+use crate::verb::{Chosen, Said, Verb};
 use crate::verbs::{issue_property, title_property};
 
 const ISSUE: &str = "The number of the issue to start";
@@ -51,7 +50,7 @@ impl Verb for Start {
         })
     }
 
-    fn answer(&self, checkout: &Checkout<'_>, _: &Merging) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
         let on = match (self.issue, &self.title) {
             (Some(issue), None) => StartOn::Issue(issue),
             (None, Some(title)) => StartOn::Title(title.clone()),

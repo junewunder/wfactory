@@ -59,7 +59,7 @@ struct Answer {
     repository: Listed,
 }
 
-fn git(root: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
+pub fn git(root: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
     let ran = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -137,7 +137,7 @@ fn as_written(root: &Path, remote: &str) -> anyhow::Result<Option<String>> {
     Ok(None)
 }
 
-fn pushed_to(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
+pub fn pushed_to(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
     let configured = push_remote(root, branch)?;
     let remote = configured.as_deref().unwrap_or(DEFAULT_REMOTE);
     let named = git(root, &["remote", "get-url", "--push", remote])?;
@@ -147,7 +147,7 @@ fn pushed_to(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
     }
 }
 
-fn checked_out_by_number(root: &Path, branch: &str) -> anyhow::Result<Option<u64>> {
+pub fn checked_out_by_number(root: &Path, branch: &str) -> anyhow::Result<Option<u64>> {
     let merge = git(
         root,
         &["config", "--get", &format!("branch.{branch}.merge")],

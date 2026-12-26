@@ -4,9 +4,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use wf::Checkout;
 
-use crate::merging::Merging;
 use crate::opened::{Draft, Opened, Section, open};
-use crate::verb::{Said, Verb};
+use crate::verb::{Chosen, Said, Verb};
 use crate::verbs::title_property;
 
 pub const TITLE: &str = "For open: the title, in the form this repository's titles have";
@@ -76,7 +75,7 @@ impl Verb for Open {
         })
     }
 
-    fn answer(&self, checkout: &Checkout<'_>, _: &Merging) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
         let opened = opened(
             checkout,
             &Draft {
