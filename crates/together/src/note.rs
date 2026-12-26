@@ -164,6 +164,10 @@ impl Changed {
         matches!(self.whose, Whose::OneOf(_)) && !self.named_by_its_call
     }
 
+    pub fn is_surely_its(&self) -> bool {
+        self.whose == Whose::Its || self.likely == Likely::Most
+    }
+
     pub fn file(&self) -> PathBuf {
         self.work_tree.join(&self.path)
     }
@@ -288,6 +292,10 @@ impl Notes {
 
     pub fn all(&self) -> anyhow::Result<Vec<Note>> {
         self.written_since(i64::MIN)
+    }
+
+    pub fn all_that_may_follow(&self, change: Timestamp) -> anyhow::Result<Vec<Note>> {
+        self.written_since(i64::try_from(change.as_nanosecond()).unwrap_or(i64::MIN))
     }
 
     pub(crate) fn written_since(&self, since: i64) -> anyhow::Result<Vec<Note>> {
