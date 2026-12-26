@@ -32,6 +32,7 @@ const LIST_GLUE: [&str; 9] = [
     "and", "or", "nor", "the", "a", "any", "also", "even", "either",
 ];
 const JOINS: [&str; 3] = ["and", "or", "nor"];
+const NEGATES: [&str; 5] = ["not", "isn't", "aren't", "wasn't", "weren't"];
 const BEGINS_AN_EXAMPLE: [&str; 8] = ["such", "as", "e.g", "i.e", "like", "for", "example", "the"];
 const TURNS_AWAY: [&str; 28] = [
     "without", "unless", "until", "before", "after", "when", "if", "while", "because", "since",
@@ -344,9 +345,11 @@ impl Sentence<'_> {
             ("instead", "of") | ("rather", "than") if !self.is_in_a_ban(at) => {
                 ban(Says::NotThis, at + 2)
             }
-            ("not", "allowed" | "permitted") => ban(Says::IsForbidden, at + 2),
+            (word, "allowed" | "permitted") if NEGATES.contains(&word) => {
+                ban(Says::IsForbidden, at + 2)
+            }
             ("forbidden" | "prohibited" | "banned" | "disallowed" | "off-limits", _)
-                if before != "not" =>
+                if !NEGATES.contains(&before) =>
             {
                 ban(Says::IsForbidden, at + 1)
             }
@@ -798,6 +801,9 @@ impl Sentence<'_> {
         let mut nearest = until;
         let mut joined = false;
         for at in (0..until).rev() {
+            if nearest < until && TURNS_AWAY.contains(&self.word(at)) {
+                break;
+            }
             let Some(span) = self.span(at) else {
                 continue;
             };
@@ -931,11 +937,25 @@ mod tests {
             ("In CI you must not set `A_B`.", &["A_B"]),
             ("After `make gen`, `gen/` must never be edited.", &["gen/"]),
             (
+                "Run `make gen` because `gen/` must never be edited.",
+                &["gen/"],
+            ),
+            ("Use `pnpm` because `npm` is not allowed.", &["npm"]),
+            (
+                "Use `pnpm` since `npm` and `yarn` are banned.",
+                &["npm", "yarn"],
+            ),
+            ("We use `pnpm` so `npm` is forbidden.", &["npm"]),
+            (
                 "`A_B`, `C_D` and `E_F` should not be set.",
                 &["A_B", "C_D", "E_F"],
             ),
             ("`A_B` must not appear in dev.", &["A_B"]),
             ("`npm` is not allowed here, use `pnpm`.", &["npm"]),
+            ("`npm` isn't allowed here.", &["npm"]),
+            ("`A_B` and `C_D` aren't permitted in dev.", &["A_B", "C_D"]),
+            ("`npm` wasn\u{2019}t permitted.", &["npm"]),
+            ("`A_B` and `C_D` weren't allowed.", &["A_B", "C_D"]),
             ("Forbidden: `npm`.", &["npm"]),
             ("Avoid `npm`.", &["npm"]),
             ("`gen/`: written by `make gen`, do not edit", &["gen/"]),
@@ -1069,6 +1089,7 @@ mod tests {
             "Set `A_B` to avoid a slow start.",
             "Run `make test`, and never push to main.",
             "`npm` is not forbidden.",
+            "`npm` isn't forbidden.",
             "Export `A_B`.",
             "Never edit generated files, and run `make gen`.",
             "Never push to main and run `make test` first.",
@@ -1115,6 +1136,7 @@ mod tests {
             ("Format it and run `make test`.", &["make test"]),
             ("Use `pnpm` instead of `npm`.", &["pnpm"]),
             ("Use `pnpm`, not `npm`.", &["pnpm"]),
+            ("Use `pnpm` because `npm` is not allowed.", &["pnpm"]),
             ("Do not guess, run `make test`.", &["make test"]),
             ("Never edit `gen/`; run `make gen`.", &["make gen"]),
             ("Do not run `make test`.", &[]),

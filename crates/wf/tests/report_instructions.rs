@@ -620,6 +620,25 @@ fn two_files_that_both_forbid_a_name_do_not_disagree() {
 }
 
 #[test]
+fn two_files_can_agree_on_which_command_to_use_and_disagree_on_a_setting() {
+    let (_, json) = conflicts(&[
+        (
+            "AGENTS.md",
+            "Use `pnpm` because `npm` isn't allowed. `A_B` and `C_D` aren't permitted in dev.",
+        ),
+        (
+            ".cursor/rules/web.mdc",
+            "Use `pnpm`. Never use `npm`. Set `A_B`.",
+        ),
+    ]);
+    assert_eq!(
+        pairs(&json["conflicts"]),
+        [["A_B", "AGENTS.md", ".cursor/rules/web.mdc"]]
+    );
+    assert_eq!(json["seen_by_no_single_session"], json!([]));
+}
+
+#[test]
 fn a_ban_on_a_folder_forbids_the_folder_and_not_the_command_that_writes_it() {
     let (_, json) = conflicts(&[
         (
