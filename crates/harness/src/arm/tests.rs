@@ -251,7 +251,7 @@ fn the_fingerprint_changes_with_each_thing_the_arm_gives_and_not_with_its_name()
 #[test]
 fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
     type Edit = fn(&mut Arm);
-    let edits: [(Edit, &[&str]); 15] = [
+    let edits: [(Edit, &[&str]); 14] = [
         (|arm| arm.name = "renamed".to_owned(), &[]),
         (|arm| drop(arm.jobs.remove(1)), &["job build"]),
         (
@@ -269,10 +269,6 @@ fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
         (
             |arm| arm.guides.place("machine-first", Moment::Cue).unwrap(),
             &["guide machine-first"],
-        ),
-        (
-            |arm| arm.guides = arm.guides.none_given(),
-            &["guides of the checkout"],
         ),
         (
             |arm| arm.plan_first = Some(PlanFirst::offered()),
@@ -307,6 +303,16 @@ fn each_thing_an_arm_gives_is_a_part_it_can_differ_in_and_its_name_is_not() {
         assert_eq!(current().parts_that_differ(&edited), parts);
         assert_eq!(edited.parts_that_differ(&current()), parts);
     }
+    let mut without = current();
+    without.guides = without.guides.none_given();
+    let mut parts: Vec<String> = current()
+        .guides
+        .given()
+        .map(|placed| format!("guide {}", placed.guide.name))
+        .collect();
+    parts.push("guides of the checkout".to_owned());
+    assert_eq!(current().parts_that_differ(&without), parts);
+    assert_eq!(without.parts_that_differ(&current()), parts);
 }
 
 #[test]
