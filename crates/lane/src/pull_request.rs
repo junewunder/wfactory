@@ -60,6 +60,7 @@ pub(crate) const AWAITS_A_REVIEW: &str = "waits for an approving review";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gh {
     pub program: PathBuf,
+    pub token_command: Option<Vec<String>>,
     pub limit: Duration,
     pub backoff: Backoff,
     pub words_from: WordsFrom,
@@ -74,6 +75,7 @@ impl Gh {
     pub fn on(clock: impl Clock + Send + Sync + 'static) -> Gh {
         Gh {
             program: PathBuf::from(DEFAULT_GH_PROGRAM),
+            token_command: None,
             limit: DEFAULT_GH_LIMIT,
             backoff: Backoff::default(),
             words_from: WordsFrom::default(),
@@ -123,6 +125,11 @@ impl Gh {
         let mut env = vec![("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1")];
         env.extend_from_slice(extra);
         env.extend(project.as_deref().map(|project| ("GH_REPO", project)));
+        if let Some(command) = &self.token_command {
+            return self
+                .with_token(dir, args, &env, command, None)
+                .map(Ran::from);
+        }
         let ran = ran_with_limit(Tool::gh(&self.program), dir, args, self.limit, &env)?;
         crate::gh_log::ran(dir, args, self.about.as_deref(), ran.code);
         Ok(ran)

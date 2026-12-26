@@ -205,7 +205,7 @@ impl Factory {
             anyhow::bail!(refused);
         }
         let services_env = || os.environment().unwrap_or_default();
-        let sign_in_lost_at_reboot =
+        let github_sign_in =
             self.github_sign_in_for_up(root, services_env, || self.passed_env())?;
         self.refuse_a_stack_lander_not_set_up(args)?;
         let lingering = os.lingering();
@@ -340,7 +340,7 @@ impl Factory {
                     asked,
                     build.clone(),
                     lingering.clone(),
-                    sign_in_lost_at_reboot.clone(),
+                    github_sign_in.clone(),
                     sign_ins,
                     now,
                 )
@@ -491,7 +491,7 @@ impl Factory {
             keeper: name.to_string(),
             installed: crate::up::installed_name(started.installed),
             lingering,
-            sign_in_lost_at_reboot,
+            github_sign_in,
             build,
             unit_scopes: self.unit_scopes(),
             session_settings: self.settings_shown(session_settings),

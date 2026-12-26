@@ -83,6 +83,8 @@ impl<'p> Tool<'p> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
+    #[error("GitHub sign-in failed: {why}. Check the token command in wf/github.toml")]
+    SignIn { why: &'static str },
     #[error("cannot run {program} {args} in {}: {source}", dir.display())]
     Spawn {
         program: String,
@@ -150,7 +152,10 @@ impl ToolError {
         let (ToolError::Spawn { program, args, .. }
         | ToolError::TimedOut { program, args, .. }
         | ToolError::RateLimited { program, args, .. }
-        | ToolError::Failed { program, args, .. }) = self;
+        | ToolError::Failed { program, args, .. }) = self
+        else {
+            return true;
+        };
         (program != "git" || crate::outage::asks_a_remote(args)) && !self.no_such_issue()
     }
 
@@ -163,7 +168,10 @@ impl ToolError {
     }
 
     pub fn says_nothing_about_the_work(&self) -> bool {
-        matches!(self, ToolError::RateLimited { .. }) || self.unanswered().is_some()
+        matches!(
+            self,
+            ToolError::RateLimited { .. } | ToolError::SignIn { .. }
+        ) || self.unanswered().is_some()
     }
 }
 
@@ -564,12 +572,17 @@ pub fn ran_with_limit(
     limit: Duration,
     env: &[(&str, &str)],
 ) -> Result<Ran, ToolError> {
-    let ran = ran_bytes(tool, dir, args, limit, env, None)?;
-    Ok(Ran {
-        code: ran.code,
-        stdout: String::from_utf8_lossy(&ran.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&ran.stderr).into_owned(),
-    })
+    ran_bytes(tool, dir, args, limit, env, None).map(Ran::from)
+}
+
+impl From<RanBytes> for Ran {
+    fn from(ran: RanBytes) -> Self {
+        Self {
+            code: ran.code,
+            stdout: String::from_utf8_lossy(&ran.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&ran.stderr).into_owned(),
+        }
+    }
 }
 
 pub struct RanBytes {

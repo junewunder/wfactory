@@ -1570,7 +1570,7 @@ impl<'a> Cx<'a> {
         };
         let prompt_file =
             sent_prompt_path(self.state_dir, self.unit.id, self.attempt, in_flight.seq);
-        let vars = BTreeMap::from([
+        let mut vars = BTreeMap::from([
             (
                 String::from(WF_STATE_DIR),
                 self.state_dir.to_string_lossy().into_owned(),
@@ -1587,6 +1587,9 @@ impl<'a> Cx<'a> {
                 shell_join(&self.settings.submit_command),
             ),
         ]);
+        if let Some(path) = &self.settings.session_path {
+            vars.insert(String::from("PATH"), path.clone());
+        }
         let command_now = command(self)?;
         let job = self.launch_within(
             in_flight.seq,

@@ -75,14 +75,19 @@ pub(crate) fn local_time(at: Timestamp) -> String {
         .to_string()
 }
 
-pub(super) fn sign_in_lines(
-    github: Option<&SignInLostAtReboot>,
-    sign_ins: &[SignInLine],
-) -> String {
-    github
-        .map(|lost| &lost.says)
-        .into_iter()
-        .chain(sign_ins.iter().map(|line| &line.says))
-        .map(|says| format!("\n{says}"))
-        .collect()
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GithubSignIn {
+    GithubLogin(String),
+    SignInLostAtReboot(SignInLostAtReboot),
+}
+
+pub(super) fn sign_in_lines(github: Option<&GithubSignIn>, sign_ins: &[SignInLine]) -> String {
+    let mut lines = match github {
+        Some(GithubSignIn::GithubLogin(login)) => format!("\nwf writes on GitHub as {login}"),
+        Some(GithubSignIn::SignInLostAtReboot(lost)) => format!("\n{}", lost.says),
+        None => String::new(),
+    };
+    lines.extend(sign_ins.iter().map(|line| format!("\n{}", line.says)));
+    lines
 }

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use jiff::Timestamp;
 
-use crate::git::{Git, Tool, ToolError, ran_with_limit};
+use crate::git::{Git, RanBytes, Tool, ToolError, ran_bytes, ran_with_limit};
 use crate::pull_request::Gh;
 
 pub const GITHUB_HOST: &str = "github.com";
@@ -33,13 +33,111 @@ pub struct WorkerSignIn {
     pub ends_at: Option<Timestamp>,
 }
 
+fn sign_in_failed(why: &'static str) -> ToolError {
+    crate::gather::tool_failure(|| ToolError::SignIn { why })
+}
+
+fn refused_token(ran: &RanBytes) -> bool {
+    if ran.code == Some(0) {
+        return false;
+    }
+    let error = String::from_utf8_lossy(&ran.stderr).to_ascii_lowercase();
+    ran.code == Some(4)
+        || error.contains("http 401")
+        || error.contains("401 unauthorized")
+        || error.contains("bad credentials")
+}
+
+fn hide_token(output: &mut [u8], token: &[u8]) {
+    let mut rest = output;
+    while let Some(at) = rest.windows(token.len()).position(|word| word == token) {
+        let end = at + token.len();
+        rest[at..end].fill(b'*');
+        rest = &mut rest[end..];
+    }
+}
+
 impl Gh {
+    fn token(&self, command: &[String]) -> Result<String, ToolError> {
+        let failed = || sign_in_failed("the command must print one token and exit successfully");
+        let (program, args) = command.split_first().ok_or_else(failed)?;
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let ran = ran_bytes(
+            Tool::given_no_words(Path::new(program)),
+            Path::new("/"),
+            &args,
+            self.limit,
+            &[],
+            None,
+        )
+        .map_err(|_| failed())?;
+        let output = std::str::from_utf8(&ran.stdout).map_err(|_| failed())?;
+        let token = output.trim();
+        if ran.code != Some(0) || token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(failed());
+        }
+        Ok(token.to_owned())
+    }
+
+    pub(crate) fn with_token(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        command: &[String],
+        input: Option<&[u8]>,
+    ) -> Result<RanBytes, ToolError> {
+        let call = || {
+            let token = self.token(command)?;
+            let mut env = env.to_vec();
+            env.push(("GH_TOKEN", &token));
+            let mut ran = ran_bytes(Tool::gh(&self.program), dir, args, self.limit, &env, input)?;
+            crate::gh_log::ran(dir, args, self.about.as_deref(), ran.code);
+            if refused_token(&ran) {
+                return Ok(None);
+            }
+            hide_token(&mut ran.stdout, token.as_bytes());
+            hide_token(&mut ran.stderr, token.as_bytes());
+            Ok::<_, ToolError>(Some(ran))
+        };
+        if let Some(ran) = call()? {
+            return Ok(ran);
+        }
+        call()?.ok_or_else(|| sign_in_failed("GitHub refused the replacement token too"))
+    }
+
+    pub fn session_gh(
+        &self,
+        args: &[&str],
+    ) -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
+        use std::io::{Read, Write};
+        let command = self
+            .token_command
+            .as_ref()
+            .ok_or_else(|| sign_in_failed("no session token command was found"))?;
+        let mut input = Vec::new();
+        if args.iter().any(|arg| *arg == "-" || arg.ends_with("@-")) {
+            std::io::stdin().read_to_end(&mut input)?;
+        }
+        let ran = self.with_token(Path::new("."), args, &[], command, Some(&input))?;
+        std::io::stdout().write_all(&ran.stdout)?;
+        std::io::stderr().write_all(&ran.stderr)?;
+        Ok(std::process::ExitCode::from(
+            ran.code
+                .and_then(|code| u8::try_from(code).ok())
+                .unwrap_or(1),
+        ))
+    }
+
     pub fn sign_in_held(
         &self,
         dir: &Path,
         host: &str,
         lanes_env: &BTreeMap<String, String>,
     ) -> Result<HeldSignIn, ToolError> {
+        if self.token_command.is_some() {
+            return Ok(HeldSignIn::WithNobodyLoggedIn);
+        }
         Ok(
             if self.finds_a_token(dir, host, lanes_env, Some(NO_LOGIN_SESSION))? {
                 HeldSignIn::WithNobodyLoggedIn

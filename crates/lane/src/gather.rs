@@ -166,7 +166,9 @@ pub(crate) fn tool_failure(error: impl Fn() -> ToolError) -> ToolError {
         if let Some(errors) = failures {
             let failure = error();
             match &failure {
-                ToolError::RateLimited { .. } => errors.insert(0, failure),
+                ToolError::RateLimited { .. } | ToolError::SignIn { .. } => {
+                    errors.insert(0, failure)
+                }
                 failed if failed.unanswered().is_some() => errors.push(failure),
                 ToolError::Failed { stderr, .. } if crate::outage::unreached(stderr) => {
                     errors.push(failure)

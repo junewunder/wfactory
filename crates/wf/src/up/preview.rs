@@ -14,7 +14,7 @@ use super::session_settings::{
 use super::settings::{
     EnvironmentChanges, SettingChange, beside_settings_line, ignored_settings_lines, setting_lines,
 };
-use super::sign_ins::{SignInLine, SignInLostAtReboot, sign_in_lines};
+use super::sign_ins::{GithubSignIn, SignInLine, sign_in_lines};
 use crate::output::Render;
 
 pub const PREVIEW_DIR_PREFIX: &str = ".up-preview-";
@@ -42,8 +42,8 @@ pub struct InFlightLine {
     pub cannot_tell: usize,
     pub in_flight: Vec<Preview>,
     pub lingering: Lingering,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sign_in_lost_at_reboot: Option<SignInLostAtReboot>,
+    #[serde(flatten)]
+    pub github_sign_in: Option<GithubSignIn>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<SignInLine>,
     #[serde(skip)]
@@ -120,7 +120,7 @@ impl InFlight {
         asked: AskedOfRun,
         build: os::Build,
         lingering: Lingering,
-        sign_in_lost_at_reboot: Option<SignInLostAtReboot>,
+        github_sign_in: Option<GithubSignIn>,
         sign_ins: Vec<SignInLine>,
         now: Timestamp,
     ) -> InFlightLine {
@@ -143,7 +143,7 @@ impl InFlight {
             ignored_settings: Vec::new(),
             in_flight: self.units,
             lingering,
-            sign_in_lost_at_reboot,
+            github_sign_in,
             sign_ins,
             now,
         }
@@ -322,10 +322,7 @@ impl Render for InFlightLine {
         if let Some(warning) = logout_warning(&self.lingering) {
             text.push_str(&format!("\n{warning}"));
         }
-        text.push_str(&sign_in_lines(
-            self.sign_in_lost_at_reboot.as_ref(),
-            &self.sign_ins,
-        ));
+        text.push_str(&sign_in_lines(self.github_sign_in.as_ref(), &self.sign_ins));
         text
     }
 }

@@ -471,6 +471,7 @@ pub fn latest_of(checks: &[Check]) -> Vec<&Check> {
 fn naming_the_query(mut error: ToolError, query: &str) -> ToolError {
     let name = query.split([' ', '(']).nth(1).unwrap_or_default();
     match &mut error {
+        ToolError::SignIn { .. } => {}
         ToolError::Spawn { args, .. }
         | ToolError::TimedOut { args, .. }
         | ToolError::RateLimited { args, .. }

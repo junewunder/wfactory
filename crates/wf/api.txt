@@ -399,6 +399,7 @@ field Gh::labels_from: LabelsFrom
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
 field Gh::project: Option<String>
+field Gh::token_command: Option<Vec<String>>
 field Gh::words_from: WordsFrom
 field HandedValue::json: serde_json::Value
 field HandedValue::title: String
@@ -822,6 +823,7 @@ field ToolError::RateLimited::dir: std::path::PathBuf
 field ToolError::RateLimited::program: String
 field ToolError::RateLimited::until: jiff::Timestamp
 field ToolError::RateLimited::why: String
+field ToolError::SignIn::why: &'static str
 field ToolError::Spawn::args: String
 field ToolError::Spawn::dir: std::path::PathBuf
 field ToolError::Spawn::program: String
@@ -1203,6 +1205,7 @@ field lane::Settings::queue_cap: u32
 field lane::Settings::resolvers: Vec<Resolver>
 field lane::Settings::room_poll: jiff::SignedDuration
 field lane::Settings::run: Option<tracker::runs::RunId>
+field lane::Settings::session_path: Option<String>
 field lane::Settings::stop_timeout: std::time::Duration
 field lane::Settings::submit_command: Vec<String>
 field lane::Settings::submit_grace: jiff::SignedDuration
@@ -2938,7 +2941,9 @@ fn Gh::on(impl lane::clock::Clock + Send + Sync + 'static) -> Gh, in impl Gh
 fn Gh::ran(&self, &std::path::Path, &[&str]) -> Result<lane::git::Ran, ToolError>, in impl Gh
 fn Gh::rendered_issue(&self, &std::path::Path, &IssueRef) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::run(&self, &std::path::Path, &[&str]) -> Result<String, ToolError>, in impl Gh
+fn Gh::session_gh(&self, &[&str]) -> Result<std::process::ExitCode, Box<dyn std::error::Error>>, in impl Gh
 fn Gh::sign_in_held(&self, &std::path::Path, &str, &std::collections::BTreeMap<String, String>) -> Result<lane::sign_in::HeldSignIn, ToolError>, in impl Gh
+fn Gh::signed_in_login(&self, &std::path::Path) -> Result<String, lane::error::Error>, in impl Gh
 fn Gh::text_as_of(&self, &std::path::Path, &IssueRef, jiff::Timestamp) -> Result<lane::text_as_of::TextAsOf, lane::error::Error>, in impl Gh
 fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::trusted_among<'t>(&self, &std::path::Path, &str, impl IntoIterator<Item = (u64, &'t str)>) -> Result<Trusted, lane::error::Error>, in impl Gh
@@ -7437,6 +7442,7 @@ variant Took::Claimed(), open
 variant Took::Nothing(), open
 variant ToolError::Failed {}, open
 variant ToolError::RateLimited {}, open
+variant ToolError::SignIn {}, open
 variant ToolError::Spawn {}, open
 variant ToolError::TimedOut {}, open
 variant ToolFn::Anywhere(), open

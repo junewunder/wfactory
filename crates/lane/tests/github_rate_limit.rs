@@ -360,6 +360,88 @@ fn asks_github(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     Ok(Outcome::finished(shown))
 }
 
+#[test]
+fn a_refused_token_is_replaced_once_and_a_second_refusal_costs_no_attempt() {
+    for accepts_replacement in [true, false] {
+        let harness = Harness::new();
+        let github = FakeGithub::of(&harness);
+        let token = github.dir.join("get-token");
+        os::write_program(
+            &token,
+            r#"#!/bin/sh
+echo token >> "$1/calls"
+if [ -f "$1/asked" ]; then echo synthetic-new; else touch "$1/asked"; echo synthetic-old; fi
+"#,
+        )
+        .unwrap();
+        os::write_program(
+            github.dir.join("gh"),
+            r#"#!/bin/sh
+echo "$*" >> calls
+if [ "$GH_TOKEN" = synthetic-new ] && [ -f accept ]; then echo answered; exit 0; fi
+echo "gh: Bad credentials (HTTP 401) $GH_TOKEN" >&2
+exit 1
+"#,
+        )
+        .unwrap();
+        if accepts_replacement {
+            std::fs::write(github.dir.join("accept"), "").unwrap();
+        }
+        let unit = add(&harness, &github);
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.settings.gh.token_command = Some(vec![
+            token.display().to_string(),
+            github.dir.display().to_string(),
+        ]);
+        let programs = Programs::new().with("unit", asks_github);
+        let settled = lane::work(&mut setup, &programs, Mode::Once).unwrap();
+        assert_eq!(github.calls(), ["token", "pr view 1", "token", "pr view 1"]);
+        if accepts_replacement {
+            assert!(
+                matches!(&settled[0].ended, Ok(Outcome::Finished {note, ..}) if note == "answered")
+            );
+        } else {
+            let why = tracker::not_counted(store.sql().unwrap(), unit, 1)
+                .unwrap()
+                .expect("release a unit without charging it for a refused GitHub sign-in");
+            assert!(
+                why.contains("sign-in") && !why.contains("synthetic-"),
+                "{why}"
+            );
+            let (_, transitions) = Tracker::new(&mut store).show(unit).unwrap();
+            assert_eq!(
+                transitions.last().unwrap().cause,
+                tracker::Cause::ProviderSignIn
+            );
+        }
+    }
+}
+
+#[test]
+fn a_broken_token_command_never_falls_back_to_the_operator_or_reports_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let github = FakeGithub::new(dir.path());
+    let mut gh = github.gh(Duration::ZERO);
+    let token = dir.path().join("get-token");
+    gh.token_command = Some(vec![token.display().to_string()]);
+    for script in [
+        "exit 0",
+        "echo synthetic-token; exit 1",
+        "echo synthetic-token; echo extra",
+    ] {
+        os::write_program(
+            &token,
+            format!("#!/bin/sh\necho synthetic-token >&2\n{script}\n"),
+        )
+        .unwrap();
+        let error = gh.run(dir.path(), &VIEW).unwrap_err();
+        assert!(matches!(error, ToolError::SignIn { .. }));
+        assert!(!format!("{error:?} {error}").contains("synthetic-token"));
+        assert!(github.calls().is_empty());
+    }
+}
+
 fn add(harness: &Harness, github: &FakeGithub) -> UnitId {
     Tracker::new(&mut harness.store())
         .add(
