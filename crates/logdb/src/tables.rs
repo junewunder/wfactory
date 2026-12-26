@@ -319,6 +319,11 @@ const STATE: &[Line] = &[
         columns: "first_look path staged untracked deleted blob",
     },
     Line {
+        name: "issue_named_in_session",
+        row: "one issue of this repository a person named in a session they opened",
+        columns: "opened_session issue first_named_at:ms",
+    },
+    Line {
         name: "job",
         row: "one command run detached, with its state and how it ended",
         columns: "id name tag state spec launched_at:ms ended_at:ms ending seen",
@@ -447,6 +452,11 @@ const STATE: &[Line] = &[
         name: "submission",
         row: "how one session or review said it ended, with its report",
         columns: "effect outcome report at:ms job acted_on findings",
+    },
+    Line {
+        name: "told_of_session",
+        row: "one opened session that was told of another one where the same issue was named",
+        columns: "opened_session issue other told_at:ms",
     },
     Line {
         name: "transition",

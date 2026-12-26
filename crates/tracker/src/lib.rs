@@ -48,6 +48,7 @@ mod made_like;
 mod manager_watch;
 mod message_about;
 mod messages;
+mod named_in_sessions;
 mod needs;
 mod news;
 mod opened_sessions;
@@ -186,6 +187,7 @@ pub use crate::messages::{
     MessageOption, Messages, MessagesNotTaken, REFUSAL_FORGOTTEN, messages_not_taken, pause_after,
     units_whose_questions_it_tells,
 };
+pub use crate::named_in_sessions::AlsoNamed;
 pub use crate::news::{
     BrokenAt, Cursor, LANDER_SEAT, LONG_FOLDER_WAIT, LONG_WAIT, LandedUnit, News, NewsItem,
     NewsKind, NotAsOf, SETTLED_AFTER, SIGN_IN_REFUSED, Tier, broken_branch, failing_checks,

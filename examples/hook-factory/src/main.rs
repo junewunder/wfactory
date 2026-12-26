@@ -136,6 +136,11 @@ fn main() -> ExitCode {
     } else {
         factory
     };
+    let factory = if std::env::var_os("HOOK_SAME_ISSUE").is_some() {
+        together::register_same_issue(factory)
+    } else {
+        factory
+    };
     let factory = if std::env::var_os("HOOK_SHARED_FILES").is_some() {
         together::tells_of_shared_files(factory)
     } else {

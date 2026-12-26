@@ -1957,6 +1957,28 @@ CREATE TABLE dev_server_port (
 ",
         then: None,
     },
+    Migration {
+        name: "issue_named_in_session",
+        sql: "
+CREATE TABLE issue_named_in_session (
+  opened_session INTEGER NOT NULL REFERENCES opened_session(id),
+  issue INTEGER NOT NULL CHECK (issue > 0),
+  first_named_at INTEGER NOT NULL,
+  PRIMARY KEY (opened_session, issue)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX issue_named_in_session_by_issue ON issue_named_in_session(issue);
+CREATE TABLE told_of_session (
+  opened_session INTEGER NOT NULL,
+  issue INTEGER NOT NULL,
+  other INTEGER NOT NULL CHECK (other != opened_session),
+  told_at INTEGER NOT NULL,
+  PRIMARY KEY (opened_session, issue, other),
+  FOREIGN KEY (opened_session, issue) REFERENCES issue_named_in_session(opened_session, issue),
+  FOREIGN KEY (other, issue) REFERENCES issue_named_in_session(opened_session, issue)
+) STRICT, WITHOUT ROWID;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {

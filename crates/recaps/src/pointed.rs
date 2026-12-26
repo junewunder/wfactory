@@ -12,10 +12,10 @@ use machines::opened_session::State;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use store::Store;
-use together::Session;
+use together::{Session, typed_in};
 use tracker::OpenedSession;
 use wf::first_look::WorkTree;
-use wf::hook::{Answer, App, Event, Handler, Moment, StateDir, sent_by_a_program};
+use wf::hook::{Answer, App, Event, Handler, StateDir};
 use wf::{Factory, Hand};
 
 use crate::command::{Maker, SESSIONS, SHOW};
@@ -38,18 +38,6 @@ pub fn register_pointed_at(factory: Factory) -> Factory {
         is_concerned_by,
         Handler::WithoutStore(tell_of_named_sessions),
     )
-}
-
-fn typed_in(event: &Event) -> Option<&str> {
-    let of_a_lane = event.step.is_some() || std::env::var_os(lane::WF_UNIT).is_some();
-    match &event.moment {
-        Moment::PromptSent { prompt }
-            if !of_a_lane && !event.session.is_empty() && !sent_by_a_program(prompt) =>
-        {
-            Some(prompt)
-        }
-        _ => None,
-    }
 }
 
 fn is_concerned_by(event: &Event, _: &StateDir) -> bool {

@@ -478,6 +478,10 @@ pub enum Error {
     },
     #[error("first look {id}: looked_at holds {looked_at}, which is not a valid time")]
     CorruptFirstLook { id: i64, looked_at: i64 },
+    #[error(
+        "issue {issue} named in opened session {session}: first_named_at holds {at}, which is not a valid time"
+    )]
+    CorruptNamedIssue { session: i64, issue: i64, at: i64 },
     #[error("last look {id}: looked_at holds {looked_at}, which is not a valid time")]
     CorruptLastLook { id: i64, looked_at: i64 },
     #[error(transparent)]

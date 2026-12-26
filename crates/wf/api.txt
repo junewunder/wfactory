@@ -155,6 +155,8 @@ enum logdb::error::Error, unnamed
 enum logdb::tables::TimeUnit, unnamed
 enum machines::goal_lane::Event, unnamed
 enum machines::goal_lane::State, unnamed
+enum machines::opened_session::Event, unnamed
+enum machines::opened_session::State, unnamed
 enum machines::planned_command::Event, unnamed
 enum machines::planned_command::State, unnamed
 enum machines::told_message::Event, unnamed
@@ -196,6 +198,7 @@ enum tracker::find::Place, unnamed
 enum tracker::find::Subject, unnamed
 enum tracker::grants::Grantable, unnamed
 enum tracker::lander_takes::LanderTakes, unnamed
+enum tracker::opened_sessions::ReachedBy, unnamed
 enum tracker::parked_issues::UnitOrParkedIssue, unnamed
 enum tracker::plan::PlanFault, unnamed
 enum tracker::plan::PlanNeed, unnamed
@@ -1985,6 +1988,9 @@ field tracker::error::Error::CorruptLastLook::looked_at: i64
 field tracker::error::Error::CorruptMessage::column: &'static str
 field tracker::error::Error::CorruptMessage::id: i64
 field tracker::error::Error::CorruptMessage::value: String
+field tracker::error::Error::CorruptNamedIssue::at: i64
+field tracker::error::Error::CorruptNamedIssue::issue: i64
+field tracker::error::Error::CorruptNamedIssue::session: i64
 field tracker::error::Error::CorruptOpenedSession::column: &'static str
 field tracker::error::Error::CorruptOpenedSession::id: i64
 field tracker::error::Error::CorruptOpenedSession::value: String
@@ -2189,6 +2195,22 @@ field tracker::left_running::LeftRunning::attempt: u32
 field tracker::left_running::LeftRunning::job: JobId
 field tracker::left_running::LeftRunning::title: String
 field tracker::left_running::LeftRunning::unit: UnitId
+field tracker::named_in_sessions::AlsoNamed::issue: u32
+field tracker::named_in_sessions::AlsoNamed::session: tracker::opened_sessions::OpenedSession
+field tracker::named_in_sessions::AlsoNamed::since: jiff::Timestamp
+field tracker::opened_sessions::OpenedSession::app: String
+field tracker::opened_sessions::OpenedSession::checkout: std::path::PathBuf
+field tracker::opened_sessions::OpenedSession::ended_at: Option<jiff::Timestamp>
+field tracker::opened_sessions::OpenedSession::id: tracker::opened_sessions::OpenedSessionId
+field tracker::opened_sessions::OpenedSession::parent: Option<String>
+field tracker::opened_sessions::OpenedSession::process: Option<os::process::Process>
+field tracker::opened_sessions::OpenedSession::reached_by: tracker::opened_sessions::ReachedBy
+field tracker::opened_sessions::OpenedSession::seen_at: jiff::Timestamp
+field tracker::opened_sessions::OpenedSession::session: String
+field tracker::opened_sessions::OpenedSession::started_at: jiff::Timestamp
+field tracker::opened_sessions::OpenedSession::state: machines::opened_session::State
+field tracker::opened_sessions::OpenedSession::thread: Option<String>
+field tracker::opened_sessions::OpenedSessionId::0: i64
 field tracker::over_budget::BudgetOutput::job: JobId
 field tracker::over_budget::BudgetOutput::path: std::path::PathBuf
 field tracker::parked_issues::ParkedIssue::at: jiff::Timestamp
@@ -2760,6 +2782,7 @@ fn Hand::issue_needs(&mut self, IssueQueue) -> Result<(), String>, in impl Hand<
 fn Hand::memory_reserve(&self) -> u64, in impl<S> Hand<'_, S>
 fn Hand::now(&self) -> jiff::Timestamp, in impl<S> Hand<'_, S>
 fn Hand::on_a_copy(&self, &str) -> anyhow::Result<OnACopy>, in impl Hand<'_>
+fn Hand::opened_session(&mut self, &hook::Event) -> anyhow::Result<Option<tracker::opened_sessions::OpenedSessionId>>, in impl Hand<'_>
 fn Hand::owner_checks(&self) -> &[OwnerCheck], in impl<S> Hand<'_, S>
 fn Hand::owner_jobs(&self) -> &[Run], in impl<S> Hand<'_, S>
 fn Hand::root(&self) -> anyhow::Result<&std::path::Path>, in impl<S> Hand<'_, S>
@@ -3063,6 +3086,8 @@ fn Tracker::held_by(&self, &str) -> Result<Vec<tracker::types::Claim>, tracker::
 fn Tracker::hold_defaults_to(&mut self, Option<jiff::SignedDuration>) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::keep_files_over_budget(&mut self, JobId, &std::collections::BTreeMap<String, String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &std::collections::BTreeSet<String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::keep_issues_named_in(&mut self, tracker::opened_sessions::OpenedSessionId, &[u32], jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::keep_told_of(&mut self, tracker::opened_sessions::OpenedSessionId, &[(tracker::opened_sessions::OpenedSessionId, u32)], jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::kept_priorities(&self) -> Result<Vec<tracker::priorities::KeptPriority>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::label(&mut self, UnitId, &[tracker::types::LabelChange]) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::land(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -3143,6 +3168,7 @@ fn Tracker::unneed(&mut self, UnitId, &On, jiff::Timestamp) -> Result<Vec<tracke
 fn Tracker::unpark(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::unpark_by_factory(&mut self, UnitId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::unpark_issue(&mut self, &str, jiff::Timestamp) -> Result<tracker::parked_issues::UnitOrParkedIssue, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::untold_sessions_that_named(&self, u32, tracker::opened_sessions::OpenedSessionId) -> Result<Vec<tracker::named_in_sessions::AlsoNamed>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::verdict_at(&self, &str, &[String], CommitTree<'_>, Option<UnitId>) -> Result<Option<CheckVerdict>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::verdict_on_tree(&self, &str, &[String], tracker::checks::OnTree<'_>) -> Result<Option<tracker::checks::VerdictRun>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::verdict_step_at(&self, &str, &[String], CommitTree<'_>, Option<UnitId>) -> Result<Option<i64>, tracker::error::Error>, in impl Tracker<'_>
@@ -3552,6 +3578,9 @@ fn tracker::held_by_level::HeldByLevel::lets_one_start_that_has_its_own(&self) -
 fn tracker::held_by_level::HeldByLevel::starts_past_a_pause(&self, UnitId, &str) -> bool, in impl tracker::held_by_level::HeldByLevel
 fn tracker::held_by_level::HeldByLevel::why(&self, Option<UnitId>, &str) -> Option<&str>, in impl tracker::held_by_level::HeldByLevel
 fn tracker::left_running::LeftRunning::line(&self) -> String, in impl tracker::left_running::LeftRunning
+fn tracker::opened_sessions::OpenedSession::is_still_open_beside(&self, Option<os::process::Process>) -> bool, in impl tracker::opened_sessions::OpenedSession
+fn tracker::opened_sessions::ReachedBy::and(self, tracker::opened_sessions::ReachedBy) -> tracker::opened_sessions::ReachedBy, in impl tracker::opened_sessions::ReachedBy
+fn tracker::opened_sessions::ReachedBy::includes(self, tracker::opened_sessions::ReachedBy) -> bool, in impl tracker::opened_sessions::ReachedBy
 fn tracker::runs::Run::asked_to_finish(&self, Option<jiff::Timestamp>, jiff::Timestamp) -> Result<tracker::runs::Run, tracker::error::Error>, in impl tracker::runs::Run
 fn tracker::runs::Run::asked_to_restart(&self, u32) -> Option<&tracker::seats::Restart>, in impl tracker::runs::Run
 fn tracker::runs::Run::downed(&self, Option<jiff::SignedDuration>, jiff::Timestamp) -> tracker::runs::Run, in impl tracker::runs::Run
@@ -3872,6 +3901,8 @@ impl Clone for logdb::tables::TimeUnit
 impl Clone for machines::Illegal
 impl Clone for machines::goal_lane::Event
 impl Clone for machines::goal_lane::State
+impl Clone for machines::opened_session::Event
+impl Clone for machines::opened_session::State
 impl Clone for machines::planned_command::Event
 impl Clone for machines::planned_command::State
 impl Clone for machines::told_message::Event
@@ -4011,6 +4042,10 @@ impl Clone for tracker::held_by_level::PassedOverForLevel
 impl Clone for tracker::hours::Closed
 impl Clone for tracker::lander_takes::LanderTakes
 impl Clone for tracker::left_running::LeftRunning
+impl Clone for tracker::named_in_sessions::AlsoNamed
+impl Clone for tracker::opened_sessions::OpenedSession
+impl Clone for tracker::opened_sessions::OpenedSessionId
+impl Clone for tracker::opened_sessions::ReachedBy
 impl Clone for tracker::over_budget::BudgetOutput
 impl Clone for tracker::parked_issues::ParkedIssue
 impl Clone for tracker::parked_issues::UnitOrParkedIssue
@@ -4142,6 +4177,8 @@ impl Copy for lane::usage::WindowName
 impl Copy for logdb::tables::TimeUnit
 impl Copy for machines::goal_lane::Event
 impl Copy for machines::goal_lane::State
+impl Copy for machines::opened_session::Event
+impl Copy for machines::opened_session::State
 impl Copy for machines::planned_command::Event
 impl Copy for machines::planned_command::State
 impl Copy for machines::told_message::Event
@@ -4173,6 +4210,8 @@ impl Copy for tracker::edits::NewText
 impl Copy for tracker::find::Place
 impl Copy for tracker::grants::Grantable
 impl Copy for tracker::hours::Closed
+impl Copy for tracker::opened_sessions::OpenedSessionId
+impl Copy for tracker::opened_sessions::ReachedBy
 impl Copy for tracker::priorities::NewPriority
 impl Copy for tracker::runs::RunId
 impl Copy for tracker::runs::StopsClaiming
@@ -4491,6 +4530,8 @@ impl Eq for logdb::tables::TimeUnit
 impl Eq for machines::Illegal
 impl Eq for machines::goal_lane::Event
 impl Eq for machines::goal_lane::State
+impl Eq for machines::opened_session::Event
+impl Eq for machines::opened_session::State
 impl Eq for machines::planned_command::Event
 impl Eq for machines::planned_command::State
 impl Eq for machines::told_message::Event
@@ -4612,6 +4653,10 @@ impl Eq for tracker::held_by_level::PassedOverForLevel
 impl Eq for tracker::hours::Closed
 impl Eq for tracker::lander_takes::LanderTakes
 impl Eq for tracker::left_running::LeftRunning
+impl Eq for tracker::named_in_sessions::AlsoNamed
+impl Eq for tracker::opened_sessions::OpenedSession
+impl Eq for tracker::opened_sessions::OpenedSessionId
+impl Eq for tracker::opened_sessions::ReachedBy
 impl Eq for tracker::over_budget::BudgetOutput
 impl Eq for tracker::parked_issues::ParkedIssue
 impl Eq for tracker::plan::PlanNeed
@@ -5009,6 +5054,8 @@ impl PartialEq for logdb::tables::TimeUnit
 impl PartialEq for machines::Illegal
 impl PartialEq for machines::goal_lane::Event
 impl PartialEq for machines::goal_lane::State
+impl PartialEq for machines::opened_session::Event
+impl PartialEq for machines::opened_session::State
 impl PartialEq for machines::planned_command::Event
 impl PartialEq for machines::planned_command::State
 impl PartialEq for machines::told_message::Event
@@ -5140,6 +5187,10 @@ impl PartialEq for tracker::held_by_level::PassedOverForLevel
 impl PartialEq for tracker::hours::Closed
 impl PartialEq for tracker::lander_takes::LanderTakes
 impl PartialEq for tracker::left_running::LeftRunning
+impl PartialEq for tracker::named_in_sessions::AlsoNamed
+impl PartialEq for tracker::opened_sessions::OpenedSession
+impl PartialEq for tracker::opened_sessions::OpenedSessionId
+impl PartialEq for tracker::opened_sessions::ReachedBy
 impl PartialEq for tracker::over_budget::BudgetOutput
 impl PartialEq for tracker::parked_issues::ParkedIssue
 impl PartialEq for tracker::parked_issues::UnitOrParkedIssue
@@ -5240,6 +5291,7 @@ impl lane::clock::Clock for SystemClock
 impl lane::clock::Clock for std::sync::Arc<C>
 impl machines::Machine for UnitState
 impl machines::Machine for machines::goal_lane::State
+impl machines::Machine for machines::opened_session::State
 impl machines::Machine for machines::planned_command::State
 impl machines::Machine for machines::told_message::State
 impl serde::Deserialize for AnotherApproach
@@ -5327,6 +5379,8 @@ impl serde::Deserialize for os::process::Process
 impl serde::Deserialize for os::slot_use::HeldFor
 impl serde::Deserialize for tracker::check_by_eye::AskedByEye
 impl serde::Deserialize for tracker::grants::Grantable
+impl serde::Deserialize for tracker::opened_sessions::OpenedSessionId
+impl serde::Deserialize for tracker::opened_sessions::ReachedBy
 impl serde::Deserialize for tracker::plan::PlanEntry
 impl serde::Deserialize for tracker::runs::RunId
 impl serde::Deserialize for tracker::session_settings::SettingPlace
@@ -5492,6 +5546,8 @@ impl serde::Serialize for tracker::find::Subject
 impl serde::Serialize for tracker::find::Where
 impl serde::Serialize for tracker::grants::Grantable
 impl serde::Serialize for tracker::left_running::LeftRunning
+impl serde::Serialize for tracker::opened_sessions::OpenedSessionId
+impl serde::Serialize for tracker::opened_sessions::ReachedBy
 impl serde::Serialize for tracker::parked_issues::ParkedIssue
 impl serde::Serialize for tracker::plan::PlannedNeed
 impl serde::Serialize for tracker::plan::PlannedUnit
@@ -5862,6 +5918,8 @@ impl std::fmt::Debug for logdb::tables::TimeUnit
 impl std::fmt::Debug for machines::Illegal
 impl std::fmt::Debug for machines::goal_lane::Event
 impl std::fmt::Debug for machines::goal_lane::State
+impl std::fmt::Debug for machines::opened_session::Event
+impl std::fmt::Debug for machines::opened_session::State
 impl std::fmt::Debug for machines::planned_command::Event
 impl std::fmt::Debug for machines::planned_command::State
 impl std::fmt::Debug for machines::told_message::Event
@@ -6007,6 +6065,10 @@ impl std::fmt::Debug for tracker::held_by_level::PassedOverForLevel
 impl std::fmt::Debug for tracker::hours::Closed
 impl std::fmt::Debug for tracker::lander_takes::LanderTakes
 impl std::fmt::Debug for tracker::left_running::LeftRunning
+impl std::fmt::Debug for tracker::named_in_sessions::AlsoNamed
+impl std::fmt::Debug for tracker::opened_sessions::OpenedSession
+impl std::fmt::Debug for tracker::opened_sessions::OpenedSessionId
+impl std::fmt::Debug for tracker::opened_sessions::ReachedBy
 impl std::fmt::Debug for tracker::over_budget::BudgetOutput
 impl std::fmt::Debug for tracker::parked_issues::ParkedIssue
 impl std::fmt::Debug for tracker::parked_issues::UnitOrParkedIssue
@@ -6139,6 +6201,8 @@ impl std::fmt::Display for logdb::tables::Column
 impl std::fmt::Display for machines::Illegal
 impl std::fmt::Display for machines::goal_lane::Event
 impl std::fmt::Display for machines::goal_lane::State
+impl std::fmt::Display for machines::opened_session::Event
+impl std::fmt::Display for machines::opened_session::State
 impl std::fmt::Display for machines::planned_command::Event
 impl std::fmt::Display for machines::planned_command::State
 impl std::fmt::Display for machines::told_message::Event
@@ -6168,6 +6232,7 @@ impl std::fmt::Display for tracker::find::Where
 impl std::fmt::Display for tracker::grants::Grantable
 impl std::fmt::Display for tracker::grants::NotGranted
 impl std::fmt::Display for tracker::left_running::LeftRunning
+impl std::fmt::Display for tracker::opened_sessions::ReachedBy
 impl std::fmt::Display for tracker::plan::PlanFault
 impl std::fmt::Display for tracker::plan::PlanNeed
 impl std::fmt::Display for tracker::plan::PlannedNeed
@@ -6198,6 +6263,8 @@ impl std::hash::Hash for UnitId
 impl std::hash::Hash for UnitState
 impl std::hash::Hash for machines::goal_lane::Event
 impl std::hash::Hash for machines::goal_lane::State
+impl std::hash::Hash for machines::opened_session::Event
+impl std::hash::Hash for machines::opened_session::State
 impl std::hash::Hash for machines::planned_command::Event
 impl std::hash::Hash for machines::planned_command::State
 impl std::hash::Hash for machines::told_message::Event
@@ -6220,12 +6287,15 @@ impl std::str::FromStr for UnitState
 impl std::str::FromStr for jobs::machine_change::Limit
 impl std::str::FromStr for machines::goal_lane::Event
 impl std::str::FromStr for machines::goal_lane::State
+impl std::str::FromStr for machines::opened_session::Event
+impl std::str::FromStr for machines::opened_session::State
 impl std::str::FromStr for machines::planned_command::Event
 impl std::str::FromStr for machines::planned_command::State
 impl std::str::FromStr for machines::told_message::Event
 impl std::str::FromStr for machines::told_message::State
 impl std::str::FromStr for tracker::find::Place
 impl std::str::FromStr for tracker::grants::Grantable
+impl std::str::FromStr for tracker::opened_sessions::ReachedBy
 impl std::str::FromStr for tracker::types::LabelChange
 impl strum::EnumCount for NewsKind
 impl strum::EnumIter for Plan
@@ -6233,6 +6303,8 @@ impl strum::EnumIter for UnitEvent
 impl strum::EnumIter for UnitState
 impl strum::EnumIter for machines::goal_lane::Event
 impl strum::EnumIter for machines::goal_lane::State
+impl strum::EnumIter for machines::opened_session::Event
+impl strum::EnumIter for machines::opened_session::State
 impl strum::EnumIter for machines::planned_command::Event
 impl strum::EnumIter for machines::planned_command::State
 impl strum::EnumIter for machines::told_message::Event
@@ -6248,6 +6320,8 @@ impl strum::IntoStaticStr for hook::Answer
 impl strum::IntoStaticStr for hook::Moment
 impl strum::IntoStaticStr for machines::goal_lane::Event
 impl strum::IntoStaticStr for machines::goal_lane::State
+impl strum::IntoStaticStr for machines::opened_session::Event
+impl strum::IntoStaticStr for machines::opened_session::State
 impl strum::IntoStaticStr for machines::planned_command::Event
 impl strum::IntoStaticStr for machines::planned_command::State
 impl strum::IntoStaticStr for machines::told_message::Event
@@ -6579,6 +6653,9 @@ struct tracker::held_by_level::HeldByLevel, unnamed
 struct tracker::held_by_level::PassedOverForLevel, unnamed
 struct tracker::hours::Closed, unnamed
 struct tracker::left_running::LeftRunning, unnamed
+struct tracker::named_in_sessions::AlsoNamed, unnamed
+struct tracker::opened_sessions::OpenedSession, unnamed
+struct tracker::opened_sessions::OpenedSessionId, unnamed
 struct tracker::over_budget::BudgetOutput, unnamed
 struct tracker::parked_issues::ParkedIssue, unnamed
 struct tracker::plan::PlanEntry, unnamed
@@ -6646,6 +6723,7 @@ type <UnitState as machines::Machine>::Event = UnitEvent
 type <jobs::machine_change::Limit as std::str::FromStr>::Err = String
 type <lane::clock::SharedClock as std::ops::Deref>::Target = dyn lane::clock::Clock + Send + Sync
 type <machines::goal_lane::State as machines::Machine>::Event = machines::goal_lane::Event
+type <machines::opened_session::State as machines::Machine>::Event = machines::opened_session::Event
 type <machines::planned_command::State as machines::Machine>::Event = machines::planned_command::Event
 type <machines::told_message::State as machines::Machine>::Event = machines::told_message::Event
 type <os::name::JobName as TryFrom<String>>::Error = os::name::BadName
@@ -7258,6 +7336,12 @@ variant machines::goal_lane::State::Ended
 variant machines::goal_lane::State::Ending
 variant machines::goal_lane::State::NotStarted
 variant machines::goal_lane::State::Working
+variant machines::opened_session::Event::End
+variant machines::opened_session::Event::GoSilent
+variant machines::opened_session::Event::Return
+variant machines::opened_session::State::Ended
+variant machines::opened_session::State::Open
+variant machines::opened_session::State::Unknown
 variant machines::planned_command::Event::Cancel
 variant machines::planned_command::Event::CannotStart
 variant machines::planned_command::Event::CutOff
@@ -7429,6 +7513,7 @@ variant tracker::error::Error::CorruptGrant {}
 variant tracker::error::Error::CorruptLaneWait {}
 variant tracker::error::Error::CorruptLastLook {}
 variant tracker::error::Error::CorruptMessage {}
+variant tracker::error::Error::CorruptNamedIssue {}
 variant tracker::error::Error::CorruptOpenedSession {}
 variant tracker::error::Error::CorruptPlannedCommand {}
 variant tracker::error::Error::CorruptProbe {}
@@ -7533,6 +7618,9 @@ variant tracker::grants::Grantable::WiderRun
 variant tracker::lander_takes::LanderTakes::Every
 variant tracker::lander_takes::LanderTakes::Scope()
 variant tracker::lander_takes::LanderTakes::Shared {}
+variant tracker::opened_sessions::ReachedBy::Both
+variant tracker::opened_sessions::ReachedBy::Hooks
+variant tracker::opened_sessions::ReachedBy::Tools
 variant tracker::parked_issues::UnitOrParkedIssue::Issue()
 variant tracker::parked_issues::UnitOrParkedIssue::Unit()
 variant tracker::plan::PlanFault::BadName()
