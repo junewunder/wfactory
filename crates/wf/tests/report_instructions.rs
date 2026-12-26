@@ -281,6 +281,10 @@ fn a_name_that_only_stood_in_a_search_or_its_result_does_not_count() {
         ("git-tree", bash("git ls-tree -r HEAD infra/")),
         ("git-status", bash("git status --short infra/")),
         ("git-names", bash("git diff --name-only main -- infra/")),
+        (
+            "git-show-names",
+            bash("git show --name-only HEAD -- infra/"),
+        ),
         ("git-message", bash("git show --grep HEAD:infra/main.tf")),
         ("git-pathspec", bash("git show -- HEAD:infra/main.tf")),
         ("rg-list", bash("rg --files infra/ | head")),
@@ -308,8 +312,10 @@ fn a_git_or_search_command_that_opens_or_changes_a_named_file_counts() {
     let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
     let commands = [
         "rg vpc infra/",
+        "rg -g 'infra/*.tf' vpc",
         "git grep vpc -- infra/",
         "git show HEAD:infra/main.tf",
+        "git show --name-only HEAD:infra/main.tf",
         "git show HEAD~1:infra/gone.tf",
         "git -C infra show HEAD:./main.tf",
         "git add infra/main.tf",
@@ -355,6 +361,11 @@ fn recursive_searches_without_a_path_use_the_folder_they_ran_in() {
         "cd infra && rg vpc",
         "cd infra && git grep vpc",
         "git -C infra grep -n -e vpc",
+        "git -C infra grep --name-only vpc",
+        "git -C infra grep -f ../AGENTS.md",
+        "cd infra && git grep -- -vpc",
+        "cd infra && rg -f ../AGENTS.md",
+        "cd infra && rg -n -e vpc",
         "cd infra && rg -g '*.tf' vpc | head",
         "cd infra && grep -rn vpc",
     ];
@@ -373,7 +384,13 @@ fn listing_files_or_searching_input_or_another_path_does_not_search_here() {
     for (n, command) in [
         "rg --files",
         "rg --help",
+        "rg vpc -",
+        "rg -g '!*' vpc -",
+        "rg -g '*.md' vpc ../AGENTS.md",
+        "rg -e vpc ../AGENTS.md",
+        "rg -f ../AGENTS.md ../AGENTS.md",
         "git grep -h",
+        "git grep -e vpc -- ../AGENTS.md",
         "grep vpc",
         "echo vpc | rg vpc",
         "rg vpc < ../AGENTS.md",

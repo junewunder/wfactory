@@ -289,6 +289,12 @@ impl<'a> Given<'a> {
             .find(|flag| names.contains(&flag.name))?
             .value
     }
+
+    pub(crate) fn values(&self, names: &[&str]) -> impl Iterator<Item = &'a str> {
+        self.flags
+            .iter()
+            .filter_map(move |flag| flag.value.filter(|_| names.contains(&flag.name)))
+    }
 }
 
 impl Flags {

@@ -162,19 +162,22 @@ impl GitWords<'_> {
         let only_names_them = if takes_only_files {
             has_any(&ONLY_SAYS_WHAT_IT_WOULD_DO)
         } else {
-            has_any(&LISTS_CHANGED_FILES) && !has_any(&SHOWS_THE_CHANGES_TOO)
+            self.name != GREP && has_any(&LISTS_CHANGED_FILES) && !has_any(&SHOWS_THE_CHANGES_TOO)
         };
-        if only_names_them {
-            return Vec::new();
-        }
         let before_no_file = FLAGS_BEFORE_NO_FILE
             .iter()
             .find(|(name, _)| *name == self.name)
             .map_or(&[][..], |(_, flags)| flags);
         let mut previous = "";
         let mut files = Vec::new();
+        let mut searches_here =
+            has_grep_pattern && only_operands.is_empty() && !has_any(&["--help"]);
         for word in words {
             let follows = std::mem::replace(&mut previous, word);
+            if self.name == GREP && follows == "-f" {
+                files.push(word.clone());
+                continue;
+            }
             if word.starts_with('-') || before_no_file.contains(&follows) {
                 continue;
             }
@@ -189,12 +192,15 @@ impl GitWords<'_> {
                 } else {
                     files.push(from_top(path));
                 }
-            } else if takes_only_files || is_there(word) {
+            } else if !only_names_them && (takes_only_files || is_there(word)) {
                 files.push(word.clone());
+                searches_here = false;
             }
         }
-        files.extend(only_operands);
-        if has_grep_pattern && files.is_empty() && !has_any(&["--help"]) {
+        if !only_names_them {
+            files.extend(only_operands);
+        }
+        if searches_here {
             files.push(".".to_owned());
         }
         files.retain(|file| !file.starts_with(':'));

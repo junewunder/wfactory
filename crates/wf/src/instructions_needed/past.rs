@@ -90,24 +90,55 @@ fn only_names_files(program: &str, args: &[String]) -> bool {
             .any(|(search, flag)| *search == program && args.iter().any(|arg| arg == flag))
 }
 
-fn searches_here(ran: &shell::Ran, has_input: bool) -> bool {
-    let program = ran.program.as_str();
-    if !matches!(program, "rg" | "grep" | "egrep" | "fgrep") {
-        return false;
-    }
+fn searched_paths(ran: &shell::Ran, has_input: bool) -> Option<Vec<String>> {
+    let options = match ran.program.as_str() {
+        "rg" => shell::RIPGREP_FLAGS,
+        "grep" | "egrep" | "fgrep" => shell::GREP_FLAGS,
+        _ => return None,
+    };
     let args = &ran.args_as_sh_splits_them;
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (flags, operands) = shell::flags("ef", &["regexp", "file"]).read_among_operands(&words);
-    if flags.has(&["help", "version"])
-        || (operands.is_empty() && flags.value(&["e", "f", "regexp", "file"]).is_none())
+    let (flags, operands) = options.read_among_operands(&words);
+    let mut paths = ran.read_from.clone();
+    let ripgrep = ran.program == "rg";
+    if flags.has(&["help", "version", "V"])
+        || (ripgrep && flags.has(&["h", "files", "type-list", "generate"]))
     {
-        return false;
+        return Some(paths);
     }
-    if program == "rg" {
-        !has_input
+    let files = if flags.value(shell::GIVE_THE_PATTERN).is_some() {
+        operands.as_slice()
+    } else if let Some((_, files)) = operands.split_first() {
+        files
     } else {
-        flags.has(&["r", "R", "recursive", "dereference-recursive"])
+        return Some(paths);
+    };
+    let searches_here = if ripgrep {
+        !has_input && ran.read_from.is_empty()
+    } else {
+        flags.has(shell::GREP_GOES_INTO_FOLDERS)
+    };
+    if files.is_empty() && searches_here && !ran.paths_named.iter().any(|path| path == "-") {
+        paths.push(".".to_owned());
+        if ripgrep {
+            let globs = flags.values(&["g", "glob", "iglob"]);
+            paths.extend(
+                globs
+                    .filter(|glob| glob.contains('/') && !glob.starts_with('!'))
+                    .map(str::to_owned),
+            );
+        }
     }
+    let inputs = flags.values(&["f", "file", "ignore-file", "exclude-from", "pre"]);
+    paths.extend(
+        files
+            .iter()
+            .copied()
+            .chain(inputs)
+            .filter(|path| *path != "-")
+            .map(str::to_owned),
+    );
+    Some(paths)
 }
 
 struct Seen<'a> {
@@ -203,12 +234,11 @@ impl Seen<'_> {
             let from_top = |path: &str| self.path_from_top(folder.as_deref(), path);
             paths.extend(words.files_opened_or_changed(is_there, from_top));
             paths.extend(ran.read_from.iter().cloned());
+        } else if let Some(searched) = searched_paths(&ran, has_input) {
+            paths = searched;
         } else if !only_names_files {
             paths.extend(ran.reads());
             paths.extend(ran.searches_in());
-            if paths.is_empty() && searches_here(&ran, has_input) {
-                paths.push(".".to_owned());
-            }
             if paths.is_empty() {
                 let named = ran.paths_named.iter().filter(|path| {
                     path.contains(['/', '.'])
