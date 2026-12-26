@@ -7,6 +7,7 @@ mod jobs_start;
 mod program;
 mod programs;
 mod server;
+mod session;
 mod shell_line;
 mod state;
 #[cfg(test)]
@@ -25,7 +26,7 @@ use crate::cli::Global;
 use crate::no_state::{ChosenBy, StateDirFound};
 use crate::output::{Output, Render};
 
-const FINDINGS: [&dyn Finding; 7] = [
+const FINDINGS: &[&dyn Finding] = &[
     &checkout::Checkout,
     &server::Server,
     &state::StateDirectory,
@@ -33,6 +34,7 @@ const FINDINGS: [&dyn Finding; 7] = [
     &jobs_start::JobsStart,
     &agent_apps::AgentApps,
     &github::GitHub,
+    &session::Session,
 ];
 
 trait Finding: Sync {
@@ -43,6 +45,7 @@ trait Finding: Sync {
 struct Here<'a> {
     factory: &'a Factory,
     top: Option<PathBuf>,
+    folder: PathBuf,
     state_dir: Result<StateDirFound, String>,
     runner: Result<JobRunner, BadMachineFile>,
     machine_file: PathBuf,
@@ -137,7 +140,19 @@ impl Diagnosis {
 impl Render for Diagnosis {
     fn human(&self) -> String {
         if self.works {
-            let mut looked_at: Vec<&str> = self.findings.iter().map(|shown| shown.about).collect();
+            let mut looked_at: Vec<String> = self
+                .findings
+                .iter()
+                .map(|shown| {
+                    if shown.about == session::ABOUT
+                        && let Stands::Working { evidence } = &shown.stands
+                    {
+                        format!("{} ({evidence})", shown.about)
+                    } else {
+                        shown.about.to_owned()
+                    }
+                })
+                .collect();
             looked_at.dedup();
             return format!(
                 "{}: this harness works here: {}\n",
@@ -168,6 +183,13 @@ impl Shown {
 }
 
 impl Here<'_> {
+    fn os(&self) -> Option<&dyn os::Os> {
+        self.runner
+            .as_deref()
+            .ok()
+            .map(|runner| runner as &dyn os::Os)
+    }
+
     fn own(&self, command: OwnCommand) -> Command {
         let mut own = vec![self.factory.name.clone()];
         if let Ok(StateDirFound {
@@ -186,6 +208,7 @@ impl Factory {
     pub(super) fn doctor(&self, global: &Global) -> anyhow::Result<ExitCode> {
         let here = Here {
             factory: self,
+            folder: std::env::current_dir()?,
             top: crate::logging::toplevel_by_files_or_git(),
             state_dir: crate::logging::find_state_dir_in_time(global.state_dir.as_deref())
                 .map_err(|error| format!("{error:#}")),
@@ -193,7 +216,19 @@ impl Factory {
             machine_file: jobs::machine_file(),
             path: std::env::var(os::PATH).ok(),
         };
-        let diagnosis = Diagnosis::by(&FINDINGS, &here);
+        anyhow::ensure!(
+            std::env::var_os(os::DOCTOR_STATE_DIR).is_none(),
+            "the server entry starts doctor again: start mcp instead"
+        );
+        let adopts = os::adopt_orphans().is_ok();
+        let diagnosis = Diagnosis::by(FINDINGS, &here);
+        if adopts
+            && os::end_descendants(std::time::Duration::from_secs(1)) == os::Descendants::SomeLeft
+        {
+            anyhow::bail!(
+                "a process the launcher started is still there after SIGKILL: end it by hand"
+            );
+        }
         Output::of(global.json).show(&diagnosis)?;
         Ok(diagnosis.exit_code())
     }

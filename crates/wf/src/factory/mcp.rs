@@ -363,7 +363,9 @@ impl Factory {
         if handed.take().is_some() {
             send(&mut std::io::stdout(), &crate::mcp::tools_changed())?;
         }
-        self.keep_the_build_current(state_dir, &settings, span.clone());
+        if std::env::var_os(os::DOCTOR_STATE_DIR).is_none() {
+            self.keep_the_build_current(state_dir, &settings, span.clone());
+        }
         let put_back = std::cell::Cell::new(None);
         let mut lines = std::iter::from_fn(|| put_back.take().map(Ok).or_else(|| input.next()));
         let served = loop {
