@@ -4,10 +4,11 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+use std::sync::LazyLock;
 
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use test_services::{command_in_world, until_the_digest_of_can_be_kept};
 
 const CHECKS_AND_JOBS: &str = r#"format = 1
 
@@ -32,6 +33,22 @@ const TWO_MISTAKES: &str =
 const LINT: &str = "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = \"1m\"\n";
 const LINT_AND_TYPES: &str = "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = \"1m\"\n\n[check.types]\ncommand = \"echo typed\"\ntime = \"1m\"\n";
 const LINT_AND_A_STRANGERS: &str = "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = \"1m\"\n\n[check.strange]\ncommand = \"touch ran\"\ntime = \"1m\"\n";
+
+static HOLDS_THE_DIGEST_OF_WF: LazyLock<PathBuf> = LazyLock::new(|| {
+    let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness_file_cache");
+    let aside = tempfile::tempdir().unwrap();
+    let wf = Path::new(env!("CARGO_BIN_EXE_wf"));
+    until_the_digest_of_can_be_kept(wf).unwrap();
+    let made = command_in_world(wf, aside.path())
+        .args(["tracker", "add", "one"])
+        .current_dir(aside.path())
+        .env("WF_STATE_DIR", aside.path().join("state"))
+        .env("XDG_CACHE_HOME", &cache)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    cache
+});
 
 struct Checkout {
     dir: tempfile::TempDir,
@@ -167,6 +184,7 @@ impl Checkout {
         for name in of_a_session.iter().chain(wf::SET_BY_AN_AGENT_APP) {
             command.env_remove(name);
         }
+        command.env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_WF);
         command
     }
 
@@ -260,6 +278,25 @@ fn choices(tools: &[Value], tool: &str, argument: &str) -> Value {
 
 fn said(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+#[test]
+fn no_wf_these_tests_start_reads_its_whole_program_again_whatever_the_home_folder_keeps() {
+    let checkout = Checkout::without_the_file();
+    let mut command = checkout.command_in(&checkout.root, &["tracker", "add", "a lamp"]);
+    let added = command.env("HOME", checkout.dir.path()).output().unwrap();
+    assert!(added.status.success(), "{added:?}");
+    let log = rusqlite::Connection::open(checkout.root.join(".wf/log.db")).unwrap();
+    let count = |which: &str| -> i64 {
+        let counted = format!("SELECT count(*) FROM event WHERE {which}");
+        log.query_row(&counted, [], |row| row.get(0)).unwrap()
+    };
+    assert!(count("true") > 0);
+    assert_eq!(
+        count("name = 'build.hashed'"),
+        0,
+        "start wf through Checkout::command_in, which gives it the digest in HOLDS_THE_DIGEST_OF_WF: a wf that hashes itself at every start costs this file its time budget"
+    );
 }
 
 #[test]
