@@ -20,13 +20,10 @@ pub struct ListedWords {
     pub lists: usize,
     pub lists_not_read: usize,
     pub lines_not_read: usize,
+    pub settings_not_read: Vec<String>,
 }
 
 impl ListedWords {
-    pub fn is_read_whole(&self) -> bool {
-        self.lists_not_read == 0 && self.lines_not_read == 0
-    }
-
     pub fn hidden(&self) -> Secrets {
         Secrets::of_words(self.words.clone())
     }
@@ -53,6 +50,7 @@ impl ListedWords {
 pub struct ToHide {
     listed: Option<Secrets>,
     words: usize,
+    settings_not_read: Vec<String>,
 }
 
 impl ToHide {
@@ -61,20 +59,38 @@ impl ToHide {
         let named = folders.iter().map(PathBuf::as_path);
         let each = named.chain(folders.is_empty().then_some(here));
         let mut words = Words::default();
+        let mut lists_not_read = 0;
+        let mut settings_not_read = Vec::new();
         for folder in each {
             let listed = listed_words_but_for_addresses(folder);
-            if listed.lists_not_read > 0 {
-                return ToHide {
-                    listed: None,
-                    words: 0,
-                };
-            }
+            lists_not_read += listed.lists_not_read;
+            settings_not_read.extend(listed.settings_not_read);
             words = words.and(listed.words);
         }
+        let are_read = lists_not_read == 0;
         ToHide {
-            words: words.len(),
-            listed: Some(Secrets::of_words(words)),
+            words: if are_read { words.len() } else { 0 },
+            listed: are_read.then(|| Secrets::of_words(words)),
+            settings_not_read,
         }
+    }
+
+    fn logs_the_settings_not_read(&self) {
+        if self.settings_not_read.is_empty() {
+            return;
+        }
+        let error = self.settings_not_read.join("; ");
+        let log = || {
+            tracing::warn!(
+                name: "kept_out.setting_not_read",
+                setting = LIST_SETTING,
+                error,
+                "kept_out.setting_not_read"
+            );
+        };
+        std::thread::scope(|beside_the_event_being_logged| {
+            let _ = std::thread::Builder::new().spawn_scoped(beside_the_event_being_logged, log);
+        });
     }
 
     pub fn words_listed(&self) -> usize {
@@ -119,9 +135,15 @@ pub fn hides_in_the_log_what_is_listed_in(
 
 pub fn to_hide_in_the_log() -> ToHide {
     let mut in_the_log = IN_THE_LOG.lock().unwrap_or_else(PoisonError::into_inner);
-    let InTheLog { folders, to_hide } = &mut *in_the_log;
-    let read = || ToHide::listed_in(&folders.take().map(|tell| tell()).unwrap_or_default());
-    to_hide.get_or_insert_with(read).clone()
+    if let Some(read_before) = &in_the_log.to_hide {
+        return read_before.clone();
+    }
+    let folders = in_the_log.folders.take().map(|tell| tell());
+    let to_hide = ToHide::listed_in(&folders.unwrap_or_default());
+    in_the_log.to_hide = Some(to_hide.clone());
+    drop(in_the_log);
+    to_hide.logs_the_settings_not_read();
+    to_hide
 }
 
 pub fn without_listed_words(text: &str) -> String {
@@ -142,7 +164,7 @@ pub fn listed_words_of_each<'a>(folders: impl IntoIterator<Item = &'a Path>) -> 
     for folder in folders {
         match lists_named(folder) {
             Ok(named) => lists.extend(named),
-            Err(_) => listed.lists_not_read += 1,
+            Err(error) => listed.settings_not_read.push(error.to_string()),
         }
     }
     let mut read = BTreeSet::new();
@@ -192,12 +214,47 @@ fn lists_named(folder: &Path) -> Result<Vec<PathBuf>, ToolError> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_text_is_left_out_where_a_list_was_not_read() {
+    const CALL: &str = "reset --hard marzipan~1";
+
+    fn checkout_with(config: &str) -> tempfile::TempDir {
         let folder = tempfile::tempdir().unwrap();
-        let gone = BTreeSet::from([folder.path().join("gone")]);
-        let to_hide = ToHide::listed_in(&gone);
-        assert_eq!(to_hide.hide("reset --hard marzipan~1"), LEFT_OUT);
-        assert_eq!(to_hide.hide_listed("reset --hard marzipan~1"), LEFT_OUT);
+        git_unlogged(folder.path(), &["init", "-q"]).unwrap();
+        std::fs::write(folder.path().join(".git/config"), config).unwrap();
+        folder
+    }
+
+    fn naming(list: &Path) -> tempfile::TempDir {
+        checkout_with(&format!("[wf]\n\tkeptOutWords = {}\n", list.display()))
+    }
+
+    fn to_hide_in(checkouts: &[&tempfile::TempDir]) -> ToHide {
+        let folders = checkouts.iter().map(|folder| folder.path().to_path_buf());
+        ToHide::listed_in(&folders.collect())
+    }
+
+    #[test]
+    fn a_text_is_left_out_where_a_named_list_was_not_read_also_beside_a_setting_git_cannot_tell() {
+        let held = tempfile::tempdir().unwrap();
+        let (gone, broken) = (naming(&held.path().join("gone")), checkout_with("["));
+        for to_hide in [to_hide_in(&[&gone]), to_hide_in(&[&gone, &broken])] {
+            assert_eq!(to_hide.hide(CALL), LEFT_OUT);
+            assert_eq!(to_hide.hide_listed(CALL), LEFT_OUT);
+        }
+    }
+
+    #[test]
+    fn a_setting_git_cannot_tell_hides_nothing_itself_and_keeps_the_words_of_other_lists_hidden() {
+        let held = tempfile::tempdir().unwrap();
+        let list = held.path().join("list");
+        std::fs::write(&list, "marzipan\n").unwrap();
+        let (named, broken) = (naming(&list), checkout_with("["));
+        for (to_hide, shown) in [
+            (to_hide_in(&[&broken]), CALL),
+            (to_hide_in(&[&named, &broken]), "reset --hard (hidden)~1"),
+        ] {
+            assert_eq!(to_hide.hide(CALL), shown);
+            assert_eq!(to_hide.settings_not_read.len(), 1);
+        }
+        assert!(to_hide_in(&[&named]).settings_not_read.is_empty());
     }
 }

@@ -82,6 +82,7 @@ pub struct Known {
     words: Vec<(What, Words)>,
     lists_not_read: usize,
     lines_not_read: usize,
+    settings_not_read: usize,
     pub holds_in_private_too: bool,
 }
 
@@ -134,6 +135,7 @@ impl Known {
             words: listed,
             lists_not_read,
             lines_not_read,
+            settings_not_read,
             ..
         } = lane::listed_words_of_each(folders);
         let mut words = machine.words();
@@ -151,6 +153,7 @@ impl Known {
             words,
             lists_not_read,
             lines_not_read,
+            settings_not_read: settings_not_read.len(),
             holds_in_private_too,
         }
     }
@@ -187,6 +190,12 @@ impl Known {
 
     pub fn not_read(&self) -> Vec<String> {
         let mut why = Vec::new();
+        if self.settings_not_read > 0 {
+            why.push(format!(
+                "git could not say whether git config {} names a list of the person's words",
+                lane::LIST_SETTING
+            ));
+        }
         if self.lists_not_read > 0 {
             why.push(format!(
                 "{} of the lists named by git config {} cannot be read, and the person can correct it",

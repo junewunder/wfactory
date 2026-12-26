@@ -222,6 +222,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "kept.dropped",
     "kept.not_compared",
     "kept.not_dropped",
+    "kept_out.setting_not_read",
     "kept_still.changes_not_read",
     "kept_still.conflicts_not_read",
     "kept_still.illegal",

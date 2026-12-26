@@ -70,6 +70,10 @@ impl World {
     }
 
     fn hears_beside(&self, guards: &str, command: &str) -> Value {
+        self.hears_with(&std::env::var("PATH").unwrap(), guards, command)
+    }
+
+    fn hears_with(&self, path: &str, guards: &str, command: &str) -> Value {
         let input = json!({
             "session_id": "0193b3c4-words",
             "cwd": self.folder(),
@@ -80,6 +84,7 @@ impl World {
         let mut hook = self
             .command(&["hook", "claude-code"])
             .env("HOOK_PACKS", format!("guards={guards}"))
+            .env("PATH", path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -245,4 +250,40 @@ fn what_guards_ask_git_is_left_out_of_the_log_where_a_list_cannot_be_read() {
     }
     let log = world.prints(&["log", "--json"]);
     assert!(!log.contains("praline"), "{log}");
+}
+
+#[test]
+fn what_guards_ask_git_is_logged_with_one_line_where_git_cannot_say_whether_a_list_is_named() {
+    let world = World::with_a_branch_named_by_each_list();
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|folder| folder.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    let in_front = world.dir.path().join("in-front");
+    std::fs::create_dir(&in_front).unwrap();
+    let script = format!(
+        "#!/bin/sh\nfor word; do if [ \"$word\" = wf.keptOutWords ]; then\necho 'fatal: out of memory' >&2; exit 128\nfi; done\nexec {} \"$@\"\n",
+        real.display()
+    );
+    os::write_program(in_front.join("git"), script).unwrap();
+    let path = format!("{}:{path}", in_front.display());
+    world.hears_with(&path, BOTH, "git reset --hard main~1");
+    let runs = world.git_runs();
+    assert!(
+        runs.iter()
+            .any(|run| run["args"].as_str().unwrap().contains("main~1")),
+        "{runs:#?}"
+    );
+    let log = world.prints(&["log", "--json"]);
+    assert!(!log.contains("(left out: "), "{log}");
+    let log: Vec<Value> = serde_json::from_str(&log).unwrap();
+    let mut told = log
+        .iter()
+        .filter(|event| event["name"] == "kept_out.setting_not_read");
+    let fields = &told.next().unwrap()["fields"];
+    assert_eq!(fields["setting"], "wf.keptOutWords");
+    let error = fields["error"].as_str().unwrap();
+    assert!(error.contains("out of memory"), "{error}");
+    assert!(told.next().is_none());
 }

@@ -212,9 +212,16 @@ impl GuardsShown {
             lists,
             lists_not_read,
             lines_not_read,
+            ref settings_not_read,
             ..
         } = self.lists;
-        if lists == 0 && lists_not_read == 0 {
+        if !settings_not_read.is_empty() {
+            return Some(format!(
+                "Words you listed to keep out of public places: not known. {}",
+                settings_not_read.join("; ")
+            ));
+        }
+        if lists == 0 {
             return None;
         }
         let mut said = format!(
