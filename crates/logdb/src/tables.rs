@@ -209,6 +209,11 @@ const STATE: &[Line] = &[
         columns: "effect question",
     },
     Line {
+        name: "asked_review",
+        row: "one review a session with no unit asked for, with its verdict and the files it was about",
+        columns: "id session change_is_for files commit_read diffed_from copy started_at:ms job state verdict said handed_in_at:ms why ended_at:ms told_at:ms",
+    },
+    Line {
         name: "attempt_not_counted",
         row: "one attempt of a unit that does not count against its limit, and why",
         columns: "unit attempt why at:ms build",

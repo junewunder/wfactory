@@ -800,7 +800,7 @@ impl Factory {
             TrackerCommand::Withdraw { question, note } => {
                 question_then(question, Resolved::Withdrawn, (None, note), look)
             }
-            TrackerCommand::Add { .. }
+            TrackerCommand::Add(_)
             | TrackerCommand::Label { .. }
             | TrackerCommand::Need { .. }
             | TrackerCommand::Unneed { .. }

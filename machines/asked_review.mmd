@@ -1,0 +1,9 @@
+stateDiagram-v2
+    [*] --> reading
+    reading --> handed_in: hand_in
+    handed_in --> handed_in: hand_in
+    handed_in --> counted: count
+    reading --> no_verdict: set_aside
+    handed_in --> no_verdict: set_aside
+    counted --> [*]
+    no_verdict --> [*]

@@ -354,6 +354,12 @@ pub enum Error {
     )]
     FixWithoutFindings,
     #[error(
+        "no review has the id {review}: submit with the command or tool the review's prompt names"
+    )]
+    NoSuchReview { review: i64 },
+    #[error("the review {review} is over ({state}), so nothing was recorded: stop now")]
+    ReviewIsOver { review: i64, state: &'static str },
+    #[error(
         "this session already submitted {first}, and the lane {acted}: a second submit is refused and nothing was recorded, so stop now"
     )]
     SubmittedAlready { first: String, acted: &'static str },

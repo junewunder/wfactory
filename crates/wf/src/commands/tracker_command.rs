@@ -31,7 +31,7 @@ mod whereabouts;
 use std::process::ExitCode;
 
 use super::Call;
-use crate::cli::TrackerCommand;
+use crate::cli::{AddArgs, TrackerCommand};
 use crate::like::Given;
 use add::add;
 pub(crate) use add::{Start, pin_start};
@@ -71,12 +71,12 @@ pub(super) fn execute_tracker(
             let until = if *all { Until::All } else { Until::First };
             return wait(&call.units(ids)?, until, *length, call);
         }
-        TrackerCommand::Add {
+        TrackerCommand::Add(AddArgs {
             file: Some(file),
             dry_run,
             ..
-        } => plan::add_plan(file, *dry_run, call),
-        TrackerCommand::Add {
+        }) => plan::add_plan(file, *dry_run, call),
+        TrackerCommand::Add(AddArgs {
             title,
             like,
             body,
@@ -89,7 +89,7 @@ pub(super) fn execute_tracker(
             priority,
             pictures,
             ..
-        } => {
+        }) => {
             let given = Given {
                 title: title.as_deref(),
                 body: body.as_deref(),

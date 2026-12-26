@@ -98,6 +98,7 @@ impl FactoryCommand {
             | FactoryCommand::RunCheck(_)
             | FactoryCommand::Saw(_)
             | FactoryCommand::NewTestsInACopy { .. }
+            | FactoryCommand::SubmitReview(_)
             | FactoryCommand::BuildItself
             | FactoryCommand::StandIn(_)
             | FactoryCommand::AnswersForItsRun(_) => false,
@@ -156,7 +157,7 @@ impl TrackerCommand {
                 QuestionCommand::List | QuestionCommand::Show { .. } => true,
                 QuestionCommand::Add { .. } => false,
             },
-            TrackerCommand::Add { .. }
+            TrackerCommand::Add(_)
             | TrackerCommand::Label { .. }
             | TrackerCommand::Prioritize { .. }
             | TrackerCommand::Exempt { .. }

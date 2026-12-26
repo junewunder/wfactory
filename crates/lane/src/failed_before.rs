@@ -9,6 +9,7 @@ use serde_json::json;
 use store::Store;
 
 use crate::already_passed::{OnFiles, VerdictsOnFiles};
+use crate::asked_review::ReviewReader;
 use crate::check::{Judged, RunCheck};
 use crate::command::Run;
 use crate::files_copy::{CopiedFor, CopyAsk, CopyOf, CopyStart, FilesCopies};
@@ -403,6 +404,7 @@ impl OwnerScope {
         repo: &Repo,
         ask: &BeforeAsk,
         (checks, copies, unanswered): (&OwnerChecks, &mut FilesCopies, &mut Unanswered),
+        reader: Option<&ReviewReader<'_>>,
     ) -> Result<BeforeRun, Error> {
         let check = self
             .check_named(&ask.check)
@@ -416,8 +418,13 @@ impl OwnerScope {
             check = check.name
         );
         let _entered = span.enter();
-        let answer =
-            self.answer_before(runner, repo, (check, ask), (checks, copies, unanswered))?;
+        let answer = self.answer_before(
+            runner,
+            repo,
+            (check, ask),
+            (checks, copies, unanswered),
+            reader,
+        )?;
         tracing::info!(
             name: "check.compared_with_before",
             owner_session = self.server,
@@ -434,6 +441,7 @@ impl OwnerScope {
         repo: &Repo,
         (check, ask): (&RunCheck, &BeforeAsk),
         (checks, copies, unanswered): (&OwnerChecks, &mut FilesCopies, &mut Unanswered),
+        reader: Option<&ReviewReader<'_>>,
     ) -> Result<BeforeRun, Error> {
         let budget = Budget::start(runner.clock, ask.wait);
         let copied_for = CopiedFor::Owner(Box::new(self.clone()));
@@ -451,7 +459,7 @@ impl OwnerScope {
                 if let Some(job) = under_way {
                     copied_for.give_up_copy(runner, copies, job, unanswered)?;
                 }
-                self.remove_copies_left(runner)?;
+                self.remove_copies_left(runner, reader)?;
                 let Some(failed) = self.failed_run_here(runner, check, checks)? else {
                     return Ok(BeforeRun::NothingFailed {
                         check: check.name.clone(),
