@@ -92,7 +92,7 @@ impl World {
         self.command(env!("CARGO_BIN_EXE_wf"), &["hook", "claude-code"])
     }
 
-    fn hears_after_an_edit(&self, session: &str, mut command: Command) -> String {
+    fn hears_after_an_edit(&self, session: &str, command: Command) -> String {
         let input = json!({
             "session_id": session,
             "cwd": self.repo(),
@@ -100,6 +100,10 @@ impl World {
             "tool_name": "Edit",
             "tool_input": {"file_path": self.repo().join("lamps/one")},
         });
+        Self::hook_answer(command, input)
+    }
+
+    fn hook_answer(mut command: Command, input: Value) -> String {
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = command.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
@@ -229,6 +233,16 @@ exit 1
         .unwrap();
     }
 
+    let hook = || world.offline_launcher(&["hook", "claude-code"]);
+    World::hook_answer(
+        hook(),
+        json!({
+            "session_id": "session-1",
+            "cwd": world.repo(),
+            "hook_event_name": "SessionStart",
+            "source": "startup",
+        }),
+    );
     let mut server = world
         .offline_launcher(&["mcp"])
         .stdin(Stdio::piped())
@@ -263,7 +277,7 @@ exit 1
         ended.contains("succeeded") && ended.contains("swept"),
         "{ended}"
     );
-    world.receives_guide(|| world.offline_launcher(&["hook", "claude-code"]));
+    world.receives_guide(hook);
     assert!(
         !calls.exists(),
         "a local operation asked the network: {:?}",

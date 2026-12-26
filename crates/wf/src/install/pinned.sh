@@ -74,6 +74,33 @@ mirror_folder() {
     }'
 }
 
+# A client can start its connect timeout over for each address or redirect. Give them
+# one deadline until the first bytes arrive, then leave stalled reads to the client.
+download() {
+  "$@" "$fetched/archive" "$from" &
+  client=$!
+  (
+    # Cancellation can arrive as soon as sleep starts. Until then $! can still be the client.
+    trap 'if [ "$!" != "$client" ]; then kill "$!"; wait "$!"; fi; exit' TERM
+    sleep 16 &
+    wait "$!"
+    [ -s "$fetched/archive" ] || kill "$client"
+    : >"$fetched/elapsed"
+  ) </dev/null >/dev/null 2>&1 &
+  deadline=$!
+  trap 'kill "$client"; cancel_deadline; exit 1' HUP INT TERM
+  wait "$client" 2>/dev/null
+  result=$?
+  trap 'exit 1' HUP INT TERM
+  cancel_deadline
+  return "$result"
+}
+
+cancel_deadline() {
+  [ -f "$fetched/elapsed" ] || kill "$deadline" 2>/dev/null
+  wait "$deadline" 2>/dev/null
+}
+
 # A subshell, so that whatever ends it takes away what was fetched. The program is moved to
 # its place whole, so another run sees all of it or nothing.
 get() (
@@ -96,11 +123,11 @@ get() (
     *)
       from=${releases%/}/v$version/$archive.tar.gz
       if command -v curl >/dev/null 2>&1; then
-        fetch='curl -q -fgsSL --connect-timeout 8 --speed-limit 1 --speed-time 8 -o'
+        fetch='curl -fgsSL --retry 0 --connect-timeout 8 --speed-limit 1 --speed-time 8 --no-buffer -o'
       elif command -v wget >/dev/null 2>&1; then
         fetch='wget -q -T 5 -t 1 -O'
-        export https_proxy=${https_proxy:-${HTTPS_PROXY:-${all_proxy:-${ALL_PROXY-}}}}
-        export no_proxy=${no_proxy:-${NO_PROXY-}}
+        export https_proxy="${https_proxy:-${HTTPS_PROXY:-${all_proxy:-${ALL_PROXY-}}}}"
+        export no_proxy="${no_proxy:-${NO_PROXY-}}"
       else
         cannot_fetch "install curl or wget to fetch wf $version"
       fi
@@ -119,7 +146,7 @@ get() (
   trap 'exit 1' HUP INT TERM
   if [ -n "$fetch" ]; then
     printf 'wf.sh: fetching %s\n' "$from" >&2
-    $fetch "$fetched/archive" "$from" || cannot_fetch "could not fetch $from"
+    download $fetch || cannot_fetch "could not fetch $from"
   else
     [ -f "$from" ] && cat <"$from" >"$fetched/archive" ||
       cannot_fetch "could not read $from"

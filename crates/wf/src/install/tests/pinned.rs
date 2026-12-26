@@ -14,13 +14,19 @@ use super::super::pinned::Pinned;
 use super::{Client, Written, a_path_with_only, request};
 
 const SAYS_WHAT_IT_GOT: &str = "#!/bin/sh\necho \"the pinned wf got $*\"\n";
-const NEEDS: [&str; 9] = [
-    "sh", "awk", "gzip", "mkdir", "mktemp", "mv", "rm", "tar", "uname",
+const NEEDS: &[&str] = &[
+    "sh", "awk", "gzip", "mkdir", "mktemp", "mv", "rm", "sleep", "tar", "uname",
 ];
+const SUM: &str = if cfg!(target_os = "macos") {
+    "shasum"
+} else {
+    "sha256sum"
+};
 
 #[derive(Clone)]
 enum Sends {
     Whole,
+    Slowly,
     HalfAndCloses,
     WholeOnceTwoAsked(Arc<Barrier>),
 }
@@ -68,15 +74,29 @@ fn answer(
         both.wait();
     }
     let (status, body) = file.map_or(("404 Not Found", &[][..]), |file| ("200 OK", file));
-    let sent = match sends {
-        Sends::HalfAndCloses => &body[..body.len() / 2],
-        Sends::Whole | Sends::WholeOnceTwoAsked(_) => body,
-    };
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(&[head.as_bytes(), sent].concat());
+    let _ = stream.write_all(head.as_bytes());
+    match sends {
+        Sends::Slowly => {
+            for (i, chunk) in body.chunks(body.len().div_ceil(8).max(1)).enumerate() {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                if stream.write_all(chunk).is_err() {
+                    break;
+                }
+            }
+        }
+        Sends::HalfAndCloses => {
+            let _ = stream.write_all(&body[..body.len() / 2]);
+        }
+        Sends::Whole | Sends::WholeOnceTwoAsked(_) => {
+            let _ = stream.write_all(body);
+        }
+    }
 }
 
 fn this_system() -> &'static str {
@@ -159,6 +179,9 @@ impl Cloned {
             .arg("wf.sh")
             .args(args)
             .current_dir(self.dir.path())
+            .env("HOME", self.dir.path())
+            .env_remove("CURL_HOME")
+            .env_remove("XDG_CONFIG_HOME")
             .env("XDG_CACHE_HOME", self.cache())
             .env_remove("WF_RELEASES")
             .env("no_proxy", "127.0.0.1")
@@ -284,12 +307,7 @@ fn a_file_mirror_needs_only_the_archive_and_no_downloader() {
         };
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join(format!("wf-1.2.3-{}.tar.gz", this_system()));
-        let sum = if cfg!(target_os = "macos") {
-            "shasum"
-        } else {
-            "sha256sum"
-        };
-        let only = a_path_with_only(cloned.dir.path(), &[&NEEDS[..], &["cat", sum]].concat());
+        let only = a_path_with_only(cloned.dir.path(), &[NEEDS, &["cat", SUM]].concat());
         let address = if versioned {
             format!("file://{}/", mirror.display()).replace(' ', "%20")
         } else {
@@ -310,6 +328,18 @@ fn a_file_mirror_needs_only_the_archive_and_no_downloader() {
         assert_eq!(stdout(&ran), "the pinned wf got status\n", "{ran:?}");
         assert!(cloned.page.asked().is_empty());
     }
+}
+
+#[test]
+fn curl_reads_the_settings_in_the_installers_home() {
+    let cloned = Cloned::new();
+    let home = cloned.dir.path();
+    std::fs::write(home.join(".curlrc"), "dump-header = headers\n").unwrap();
+    let ran = cloned.runs(&["get"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let headers = std::fs::read_to_string(home.join("headers"))
+        .expect("let curl read ~/.curlrc for proxy and certificate settings");
+    assert!(headers.contains("200 OK"), "{headers}");
 }
 
 #[test]
@@ -375,13 +405,81 @@ fn a_mirror_that_never_answers_gives_way_to_all_three_remedies_within_twenty_sec
     drop(silent);
     let ran = child.wait_with_output().unwrap();
     assert!(ended.is_some(), "bound the wait for the mirror to answer");
+    assert_fetch_failed(&cloned, &ran);
+}
+
+fn assert_fetch_failed(cloned: &Cloned, ran: &Output) {
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
     let expected = format!("sh wf.sh get wf-1.2.3-{}.tar.gz", this_system());
     for part in ["GitHub", "HTTPS_PROXY", "WF_RELEASES", &expected] {
-        assert!(stderr(&ran).contains(part), "{part}: {ran:?}");
+        assert!(stderr(ran).contains(part), "{part}: {ran:?}");
     }
     assert!(cloned.cached().is_empty());
     assert!(cloned.page.asked().is_empty());
+}
+
+#[test]
+fn wget_gets_the_proxy_settings_and_one_deadline_for_all_addresses() {
+    let cloned = Cloned::new();
+    let only = a_path_with_only(cloned.dir.path(), &[NEEDS, &[SUM]].concat());
+    os::write_program(
+        only.join("wget"),
+        r#"#!/bin/sh
+printf '%s\n' "$https_proxy" "$no_proxy" > proxies
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = -O ]; then : >"$2"; break; fi
+    shift
+done
+exec sleep 24
+"#,
+    )
+    .unwrap();
+    let mut child = cloned
+        .command("sh", &["get"])
+        .env("PATH", only)
+        .env_remove("https_proxy")
+        .env_remove("no_proxy")
+        .env("HTTPS_PROXY", "http://proxy.example")
+        .env("NO_PROXY", "localhost, 127.0.0.1")
+        .env("WF_RELEASES", "https://mirror.example")
+        .spawn()
+        .unwrap();
+    let ended = child.wait_timeout(Duration::from_secs(20)).unwrap();
+    let ran = child.wait_with_output().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(cloned.dir.path().join("proxies")).unwrap(),
+        "http://proxy.example\nlocalhost, 127.0.0.1\n"
+    );
+    assert!(ended.is_some(), "bound the whole wait for wget to connect");
+    assert_fetch_failed(&cloned, &ran);
+}
+
+#[test]
+fn the_connection_deadline_leaves_a_slow_download_making_progress_alone() {
+    let path = std::env::var_os("PATH").unwrap();
+    let archive = packed(SAYS_WHAT_IT_GOT);
+    let mut downloads = Vec::new();
+    for client in ["curl", "wget"] {
+        if std::env::split_paths(&path).any(|dir| dir.join(client).is_file()) {
+            let cloned = Cloned::of(&checksum(&archive), archive.clone(), Sends::Slowly);
+            let only = a_path_with_only(cloned.dir.path(), &[NEEDS, &[client, SUM]].concat());
+            let child = cloned
+                .command("sh", &["status"])
+                .env("PATH", only)
+                .spawn()
+                .unwrap();
+            downloads.push((cloned, client, child));
+        }
+    }
+    assert!(!downloads.is_empty());
+    for (_cloned, client, child) in downloads {
+        let ran = child.wait_with_output().unwrap();
+        assert_eq!(
+            stdout(&ran),
+            "the pinned wf got status\n",
+            "{client}: {ran:?}"
+        );
+    }
 }
 
 #[test]
@@ -557,7 +655,7 @@ fn each_system_fetches_the_archive_that_was_packed_for_it() {
 #[test]
 fn wget_and_shasum_do_where_there_is_no_curl_and_no_sha256sum() {
     let cloned = Cloned::new();
-    let only = a_path_with_only(cloned.dir.path(), &NEEDS);
+    let only = a_path_with_only(cloned.dir.path(), NEEDS);
     let runs = || {
         cloned
             .command("sh", &["status"])
