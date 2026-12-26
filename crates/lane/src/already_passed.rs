@@ -9,7 +9,9 @@ use tracker::{CheckVerdict, OnTree, Tracker, UnitId, VerdictRun};
 
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
 use crate::each_package::PackageFiles;
-use crate::files_here::{a_commit_can_hold, any_checkout_of, git_tree_of, hold_submodules};
+use crate::files_here::{
+    a_commit_can_hold, git_tree_of, hold_submodules, start_of_any_checkout_of,
+};
 use crate::git::Git;
 use crate::since_pass::stack_gate_runs;
 use crate::tests_ran::{OUTPUT_GONE_AND_NO_PASS_KEPT, TestsRan, pass_of_job_counts};
@@ -86,9 +88,9 @@ impl<'a> OnFiles<'a> {
         }
     }
 
-    fn any_checkout(self) -> Option<String> {
+    fn start_of_any_checkout(self) -> Option<String> {
         match self {
-            OnFiles::Commit(tree) => Some(any_checkout_of(tree)),
+            OnFiles::Commit(tree) => Some(start_of_any_checkout_of(tree)),
             OnFiles::Here(_) => None,
         }
     }
@@ -118,14 +120,7 @@ impl VerdictsOnFiles {
         check: &RunCheck,
         package_files: OnFiles<'_>,
     ) -> Result<VerdictsOnFiles, Error> {
-        let rows = session_rows(
-            store,
-            check,
-            package_files,
-            "SELECT job, NULL, verdict IS 'pass' AND ended_on IS started_on, time_limit_ms, memory_max
-             FROM owner_check_run
-             WHERE check_name = ?1 AND command = ?2 AND (package_files = ?3 OR package_files GLOB ?4)",
-        )?;
+        let rows = session_rows(store, check, package_files, ON_PACKAGE_FILES)?;
         Ok(VerdictsOnFiles(ended_verdicts(store, check, rows)?))
     }
 
@@ -400,6 +395,18 @@ fn step_verdicts(
     Ok(verdicts)
 }
 
+const ON_FILES: &str = "SELECT job, unit, passed_on IS NOT NULL, time_limit_ms, memory_max
+     FROM session_check_tree
+     WHERE check_name = ?1 AND command = ?2 AND (started_on = ?3 OR started_on > ?4 AND started_on < ?4 || char(0x10FFFF))
+     UNION ALL
+     SELECT job, NULL, verdict IS 'pass' AND ended_on IS started_on, time_limit_ms, memory_max
+     FROM owner_check_run
+     WHERE check_name = ?1 AND command = ?2 AND (started_on = ?3 OR started_on > ?4 AND started_on < ?4 || char(0x10FFFF))";
+
+const ON_PACKAGE_FILES: &str = "SELECT job, NULL, verdict IS 'pass' AND ended_on IS started_on, time_limit_ms, memory_max
+     FROM owner_check_run
+     WHERE check_name = ?1 AND command = ?2 AND (package_files = ?3 OR package_files > ?4 AND package_files < ?4 || char(0x10FFFF))";
+
 struct SessionRow {
     job: JobId,
     unit: Option<UnitId>,
@@ -412,18 +419,7 @@ fn session_verdicts(
     check: &RunCheck,
     files: OnFiles<'_>,
 ) -> Result<Vec<Verdict>, Error> {
-    let rows = session_rows(
-        store,
-        check,
-        files,
-        "SELECT job, unit, passed_on IS NOT NULL, time_limit_ms, memory_max
-             FROM session_check_tree
-             WHERE check_name = ?1 AND command = ?2 AND (started_on = ?3 OR started_on GLOB ?4)
-             UNION ALL
-             SELECT job, NULL, verdict IS 'pass' AND ended_on IS started_on, time_limit_ms, memory_max
-             FROM owner_check_run
-             WHERE check_name = ?1 AND command = ?2 AND (started_on = ?3 OR started_on GLOB ?4)",
-    )?;
+    let rows = session_rows(store, check, files, ON_FILES)?;
     ended_verdicts(store, check, rows)
 }
 
@@ -441,7 +437,7 @@ fn session_rows(
                 check.name,
                 serde_json::to_string(&check.command)?,
                 files.as_kept(),
-                files.any_checkout()
+                files.start_of_any_checkout()
             ],
             |row| {
                 Ok(SessionRow {
@@ -608,4 +604,47 @@ pub(crate) fn unit_session_runs(store: &Store, check: &RunCheck) -> Result<Vec<S
         });
     }
     Ok(runs)
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::params;
+    use store::Store;
+    use uuid::Uuid;
+
+    use super::{ON_FILES, ON_PACKAGE_FILES, OnFiles};
+
+    #[test]
+    fn earlier_runs_on_the_same_files_are_found_by_an_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("state.db"), Uuid::from_u128(1)).unwrap();
+        let files = OnFiles::Commit("tree");
+        for (asked, index) in [
+            (ON_FILES, "owner_check_run_on_files"),
+            (ON_PACKAGE_FILES, "owner_check_run_on_package_files"),
+        ] {
+            let plan: Vec<String> = store
+                .sql()
+                .unwrap()
+                .prepare(&format!("EXPLAIN QUERY PLAN {asked}"))
+                .unwrap()
+                .query_map(
+                    params![
+                        "check",
+                        "[]",
+                        files.as_kept(),
+                        files.start_of_any_checkout()
+                    ],
+                    |row| row.get(3),
+                )
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(
+                plan.iter().any(|step| step.contains(index))
+                    && !plan.iter().any(|step| step == "SCAN owner_check_run"),
+                "every gate asks this, and the table keeps a row for each run of a check: {plan:#?}"
+            );
+        }
+    }
 }

@@ -9,6 +9,7 @@ use crate::probes::was_ever_answered;
 use crate::run_finish::goes_on;
 use crate::runs::{corrupt_time, load as load_run, open_run};
 use crate::waits::{moving_without_the_owner, wait_of, waiting_taken};
+use crate::wishes::kept_for;
 use crate::{
     Error, On, Run, RunId, Runs, STACK_LANDER_SEAT, Stands, StopsClaiming, Tracker, Unit, UnitId,
     Waiting, label_params, load,
@@ -258,7 +259,7 @@ fn anything_goes_on(
     going.extend(to_land_or_to_close);
     for id in going {
         let unit = load(conn, id)?;
-        let taken = run.takes(&unit.labels);
+        let taken = run.takes(&unit.labels) && kept_for(conn, id)?.is_none();
         let holds_the_run = match unit.state {
             State::Queued => {
                 let passed_over =

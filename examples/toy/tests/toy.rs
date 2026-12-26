@@ -140,7 +140,7 @@ fn without_a_service_manager_up_lane_lander_and_job_start_say_which_kind_of_none
     const NEEDS_LINUX: &str = "needs Linux with a systemd user session";
     const LINGERING: &str = "loginctl enable-linger";
     let toy = Toy::unfiled(&RIGHT);
-    let bin = a_path_with_only(&toy, &["bash", "env", "git", "install", "python3", "sh"]);
+    let bin = a_path_with_only(&toy, &["bash", "cp", "env", "git", "python3", "sh"]);
     let on_that_path = |args: &[&str]| toy.toy(args).env("PATH", &bin).output().unwrap();
     let all_refuse = |says: &[&str], never: &str| {
         for (args, did_nothing) in COMMANDS {

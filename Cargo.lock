@@ -1278,6 +1278,8 @@ dependencies = [
  "tempfile",
  "test-github",
  "tracing",
+ "tracker",
+ "uuid",
  "wf",
 ]
 

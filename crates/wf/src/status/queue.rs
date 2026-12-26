@@ -64,6 +64,7 @@ pub struct QueuedCounts {
     pub held_elsewhere: u32,
     pub stale: u32,
     pub under_their_level: u32,
+    pub kept_for_sessions: u32,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -147,6 +148,19 @@ impl StaleLine {
             units => format!("units {} need it", units.join(", ")),
         };
         Some(format!("kept even if its issue is closed, because {who}"))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct KeptLine {
+    pub unit: UnitId,
+    pub title: String,
+    pub session: String,
+}
+
+impl KeptLine {
+    pub(super) fn why(&self) -> String {
+        crate::wish::kept_in_the_queue(self.unit, &self.session)
     }
 }
 
@@ -394,6 +408,8 @@ pub struct Queue {
     pub under_their_level: Vec<UnderLevelLine>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub to_land_under_their_level: Vec<UnderLevelLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept_for_sessions: Vec<KeptLine>,
     pub stale: Vec<StaleLine>,
     pub new: Vec<NewLine>,
     pub held_back: Vec<HeldBackLine>,
@@ -563,6 +579,12 @@ impl Queue {
         if self.queued.waiting > 0 {
             parts.push(format!("{} waiting on prerequisites", self.queued.waiting));
         }
+        if self.queued.kept_for_sessions > 0 {
+            parts.push(format!(
+                "{} kept for the session that asked",
+                self.queued.kept_for_sessions
+            ));
+        }
         if !self.held_back.is_empty() {
             parts.push(counted(
                 self.held_back.len(),
@@ -605,7 +627,8 @@ impl Queue {
             + queued.waiting
             + queued.held_elsewhere
             + queued.stale
-            + queued.under_their_level;
+            + queued.under_their_level
+            + queued.kept_for_sessions;
         if total == 0
             && self.held_elsewhere.is_empty()
             && self.under_their_level.is_empty()
@@ -623,8 +646,12 @@ impl Queue {
             0 => String::new(),
             units => format!(", {units} passed over for their pause level"),
         };
+        let kept_for_sessions = match queued.kept_for_sessions {
+            0 => String::new(),
+            units => format!(", {units} kept for the session that asked"),
+        };
         text.push_str(&format!(
-            "queued: {}: {} takeable now, {} waiting on prerequisites, {} held elsewhere, {} stale{under_their_level}\n",
+            "queued: {}: {} takeable now, {} waiting on prerequisites, {} held elsewhere, {} stale{under_their_level}{kept_for_sessions}\n",
             counted(total as usize, "unit", "units"),
             queued.takeable,
             queued.waiting,
@@ -654,6 +681,14 @@ impl Queue {
                 "  held elsewhere: {who}: {by} (seen by {} at {})\n",
                 held.by,
                 clock_time(held.seen_at)
+            ));
+        }
+        for kept in &self.kept_for_sessions {
+            text.push_str(&format!(
+                "  unit {} {:?} is {}\n",
+                kept.unit,
+                kept.title,
+                kept.why()
             ));
         }
         if !self.stale.is_empty() {
@@ -746,6 +781,7 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
         .filter(|need| !need.met)
         .map(|need| need.unit)
         .collect();
+    let mut kept_for = tracker.kept_for_their_sessions()?;
     let held: BTreeMap<&str, &HeldSeen> = seen
         .held
         .iter()
@@ -786,14 +822,21 @@ pub fn queue(store: &mut Store, now: Timestamp, seen: &QueueSeen) -> anyhow::Res
     };
     for unit in all.iter().filter(|unit| unit.state == State::Queued) {
         let key = unit.key.as_deref();
-        if let Some((at, listed)) = listing_of(unit)
+        let is_listed = listing_of(unit).is_some_and(|(at, listed)| {
+            let mut issues = listed.listing.issues.iter();
+            issues.any(|issue| issue.number == at.number)
+        });
+        if let Some(session) = kept_for.remove(&unit.id).filter(|_| !is_listed) {
+            shown.queued.kept_for_sessions += 1;
+            shown.kept_for_sessions.push(KeptLine {
+                unit: unit.id,
+                title: unit.title.clone(),
+                session,
+            });
+        } else if let Some((at, listed)) = listing_of(unit)
             && listed.listing.complete
             && unit.created_at < listed.listing.at
-            && !listed
-                .listing
-                .issues
-                .iter()
-                .any(|issue| issue.number == at.number)
+            && !is_listed
         {
             let imported = crate::issue_needs::imported_waits_on(&all, unit.id);
             shown.queued.stale += 1;

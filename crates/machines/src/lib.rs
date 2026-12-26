@@ -140,6 +140,7 @@ machines! {
     pub mod hold_exemption;
     pub mod kept_priority;
     pub mod parked_issue;
+    pub mod wish;
     pub mod limit_for_a_while;
     pub mod held_watch;
     pub mod folder_wait;

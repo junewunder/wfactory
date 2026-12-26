@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use jiff::{SignedDuration, Timestamp};
-use lane::{BUILDS_GO_AFTER, Cleaned, DEFAULT_GIT_LIMIT, MadeAgain, Repo, Tree, TreeFate, Trees};
+use lane::{
+    BUILDS_GO_AFTER, BranchTrees, Cleaned, DEFAULT_GIT_LIMIT, MadeAgain, Repo, Tree, TreeFate,
+    TreeKept, Trees,
+};
 use os::Process;
 use store::Store;
 use support::git;
@@ -363,4 +366,64 @@ fn a_folder_that_is_gone_or_was_replaced_is_told_and_left_to_git() {
     assert!(tree.because.contains("another checkout"), "{tree:?}");
     assert!(replaced.join("tracked").exists());
     assert_eq!(world.lists(world.just_now()).len(), 3);
+}
+
+#[test]
+fn a_finished_branch_loses_its_tree_with_ignored_files_once_no_session_is_open_in_it() {
+    let world = World::new();
+    let path = world.tree_with("late", &[".env"]);
+    git(&path, &["switch", "-q", "-c", "late"]);
+    commits(&path);
+    let ends = |ends: bool| {
+        world.session(&path, world.just_now(), ends);
+        let (root, state_dir, store) = (world.root(), world.state_dir(), world.store());
+        let trees = BranchTrees {
+            root: &root,
+            state_dir: &state_dir,
+            store: Some(&store),
+            git_limit: DEFAULT_GIT_LIMIT,
+        };
+        let on = trees.on("late").unwrap().trees;
+        let [tree] = on.as_slice() else {
+            panic!("{on:?}");
+        };
+        assert_eq!(tree.path, path);
+        trees.remove("late", tree).unwrap()
+    };
+    let kept = ends(false);
+    assert!(
+        matches!(&kept, Some(TreeKept::InUse { why, .. }) if why.contains("is open in it")),
+        "{kept:?}"
+    );
+    assert!(path.join(".env").exists());
+    assert_eq!(ends(true), None);
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_removal_that_stops_at_the_ignored_files_leaves_a_tree_the_next_call_removes() {
+    let world = World::new();
+    let path = world.tree_with("late", &["target/stuck/large"]);
+    git(&path, &["switch", "-q", "-c", "late"]);
+    let (root, state_dir) = (world.root(), world.state_dir());
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let trees = BranchTrees {
+        root: &root,
+        state_dir: &state_dir,
+        store: None,
+        git_limit: DEFAULT_GIT_LIMIT,
+    };
+    let removes = || trees.remove("late", &trees.on("late").unwrap().trees[0]);
+    let stuck = path.join("target/stuck");
+    let writable = stuck.metadata().unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&stuck, read_only).unwrap();
+    let failed = removes().unwrap_err().to_string();
+    assert!(failed.contains("target"), "{failed}");
+    assert!(path.join("tracked").exists());
+    assert_eq!(git(&path, &["status", "--porcelain"]), "");
+    std::fs::set_permissions(&stuck, writable).unwrap();
+    assert_eq!(removes().unwrap(), None);
+    assert!(!path.exists());
 }

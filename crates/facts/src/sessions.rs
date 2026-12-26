@@ -1,3 +1,5 @@
+mod worktrees;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::File;
@@ -10,9 +12,11 @@ use lane::Forgotten;
 use serde_json::Value;
 use wf::Hand;
 use wf::guard::CheckoutsThen;
-use wf::report::checkout::folders_of;
+use wf::report::checkout::{CheckoutFolders, folders_of};
 
+use self::worktrees::Worktrees;
 use crate::check::NamedChecks;
+use crate::codex;
 use crate::facts::Facts;
 use crate::harness::{Checkout, Harness, History, Parts};
 use crate::kept::Keeping;
@@ -20,8 +24,8 @@ use crate::logged::Log;
 use crate::past::Of;
 use crate::read::read;
 use crate::reading::Reading;
+use crate::tip::tip_of_the_default_branch;
 
-const HEAD: &str = "HEAD";
 const SUBAGENTS_DIR: &str = "subagents";
 pub(crate) const SUBAGENTS_FILE_PREFIX: &str = "agent-";
 
@@ -62,7 +66,11 @@ impl OpenedTranscripts {
 }
 
 fn below_its_own_folder(own: &Path) -> std::io::Result<Vec<PathBuf>> {
-    match lane::transcript_files(&own.with_extension("").join(SUBAGENTS_DIR)) {
+    files_if_any(&own.with_extension("").join(SUBAGENTS_DIR))
+}
+
+fn files_if_any(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    match lane::transcript_files(folder) {
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             Ok(Vec::new())
         }
@@ -73,6 +81,7 @@ fn below_its_own_folder(own: &Path) -> std::io::Result<Vec<PathBuf>> {
 pub struct Sessions {
     transcripts: BTreeMap<String, Transcript>,
     of_subagents: Vec<PathBuf>,
+    codex_histories: BTreeMap<String, Transcript>,
     log: Log,
     named: NamedChecks,
     forgotten: Forgotten,
@@ -99,20 +108,30 @@ impl Sessions {
         let mut found = Sessions {
             transcripts: BTreeMap::new(),
             of_subagents: Vec::new(),
+            codex_histories: BTreeMap::new(),
             log,
             named,
             forgotten: Forgotten::read(state_dir)?,
             checkout: None,
         };
         for folder in folders {
-            found.add_folder(folder)?;
+            found.add_folder_of_any_app(folder)?;
         }
-        if let Some(projects) = lane::default_projects_dir().filter(|projects| projects.is_dir()) {
-            let checkout = folders_of(root?, Some(state_dir), &projects)?;
-            for read in &checkout.read {
-                found.add_folder(Path::new(&read.folder))?;
-            }
+        let projects = lane::default_projects_dir().filter(|projects| projects.is_dir());
+        let histories = lane::Codex::new("").sessions.filter(|dir| dir.is_dir());
+        let checkout = match (&projects, &histories, root) {
+            (Some(kept_in), _, root) => folders_of(root?, Some(state_dir), kept_in)?,
+            (None, Some(kept_in), Ok(root)) => folders_of(root, Some(state_dir), kept_in)?,
+            (None, _, _) => CheckoutFolders::default(),
+        };
+        for read in &checkout.read {
+            found.add_folder(Path::new(&read.folder))?;
+        }
+        if let Some(projects) = projects {
             found.add_lanes(&projects)?;
+        }
+        if let Some(histories) = histories {
+            found.add_codex_histories(&histories, &Worktrees::of(&checkout, state_dir))?;
         }
         Ok(found)
     }
@@ -140,14 +159,8 @@ impl Sessions {
             .iter()
             .filter_map(|facts| facts.harness.as_ref())
             .collect();
-        let repo = hand.default_branch()?;
-        let landed = format!("refs/remotes/{}/{}", repo.remote, repo.branch);
-        let tip = if checkout.has(&landed)? {
-            (landed.as_str(), format!("{}/{}", repo.remote, repo.branch))
-        } else {
-            (HEAD, String::from("this checkout's own commits"))
-        };
-        History::of(checkout, tip, since, &met)
+        let tip = tip_of_the_default_branch(hand, |args| checkout.git(args))?;
+        History::of(checkout, (&tip.reference, tip.shown_as), since, &met)
     }
 
     fn met(&self, facts: &mut Facts, folder: Option<&Path>) -> anyhow::Result<()> {
@@ -167,8 +180,40 @@ impl Sessions {
         Ok(logged)
     }
 
-    fn add_folder(&mut self, folder: &Path) -> anyhow::Result<()> {
+    fn add_folder_of_any_app(&mut self, folder: &Path) -> anyhow::Result<()> {
+        let mut of_claude_code = Vec::new();
         for path in lane::transcript_files(folder)? {
+            match codex_meta_of(&path)? {
+                Some(meta) if meta.is_of_a_subagent() => {}
+                Some(meta) => add_the_newer(&mut self.codex_histories, meta.id, path)?,
+                None => of_claude_code.push(path),
+            }
+        }
+        self.add_files(folder, of_claude_code)
+    }
+
+    fn add_codex_histories(
+        &mut self,
+        histories: &Path,
+        worktrees: &Worktrees,
+    ) -> anyhow::Result<()> {
+        for path in files_if_any(histories)? {
+            let Some(meta) = codex_meta_of(&path)?.filter(|meta| !meta.is_of_a_subagent()) else {
+                continue;
+            };
+            if self.log.has_a_lane_session(&meta.id) || worktrees.hold(&meta.cwd) {
+                add_the_newer(&mut self.codex_histories, meta.id, path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn add_folder(&mut self, folder: &Path) -> anyhow::Result<()> {
+        self.add_files(folder, lane::transcript_files(folder)?)
+    }
+
+    fn add_files(&mut self, folder: &Path, files: Vec<PathBuf>) -> anyhow::Result<()> {
+        for path in files {
             let below = path.strip_prefix(folder).unwrap_or(&path);
             let of_a_subagent = below
                 .components()
@@ -210,17 +255,7 @@ impl Sessions {
         let Some(session) = path.file_stem().map(|stem| stem.to_string_lossy()) else {
             return Ok(());
         };
-        let session = session.into_owned();
-        let written = written_at(&path)?;
-        let newer_is_known = self
-            .transcripts
-            .get(&session)
-            .is_some_and(|known| known.written >= written);
-        if !newer_is_known {
-            self.transcripts
-                .insert(session, Transcript { path, written });
-        }
-        Ok(())
+        add_the_newer(&mut self.transcripts, session.into_owned(), path)
     }
 
     pub(crate) fn whose(&self, session: &str) -> Of {
@@ -315,6 +350,7 @@ impl Sessions {
     pub(crate) fn transcript_of(&self, session: &str) -> Option<&Path> {
         self.transcripts
             .get(session)
+            .or_else(|| self.codex_histories.get(session))
             .map(|transcript| transcript.path.as_path())
     }
 
@@ -322,29 +358,35 @@ impl Sessions {
         if self.forgotten.has(session) {
             return Ok(None);
         }
-        match self.transcripts.get(session) {
-            Some(transcript) => self.read(session, &transcript.path).map(Some),
+        if let Some(transcript) = self.transcripts.get(session) {
+            return self.read(session, &transcript.path).map(Some);
+        }
+        match self.codex_histories.get(session) {
+            Some(history) => self.read_codex(session, &history.path).map(Some),
             None => Ok(self.only_logged(&[session])?.pop()),
         }
     }
 
     pub fn since(&self, since: Option<Timestamp>) -> anyhow::Result<Vec<Facts>> {
         let mut every = Vec::new();
+        let is_asked_for = |session: &str, transcript: &Transcript| {
+            !self.forgotten.has(session) && since.is_none_or(|since| transcript.written >= since)
+        };
         for (session, transcript) in &self.transcripts {
-            if self.forgotten.has(session) {
-                continue;
-            }
-            if since.is_none_or(|since| transcript.written >= since) {
+            if is_asked_for(session, transcript) {
                 every.push(self.read(session, &transcript.path)?);
+            }
+        }
+        for (session, history) in &self.codex_histories {
+            if is_asked_for(session, history) {
+                every.push(self.read_codex(session, &history.path)?);
             }
         }
         let only_logged: Vec<&str> = self
             .log
             .lane_sessions()
             .map(|(session, _)| session)
-            .filter(|session| {
-                !self.transcripts.contains_key(*session) && !self.forgotten.has(session)
-            })
+            .filter(|session| self.transcript_of(session).is_none() && !self.forgotten.has(session))
             .collect();
         every.extend(self.only_logged(&only_logged)?);
         let seen_last = |facts: &Facts| facts.last_event.or(facts.first_event);
@@ -367,11 +409,43 @@ impl Sessions {
             reading.take(event);
         })
         .with_context(cannot_read)?;
-        let mut facts = reading.facts(session, broken_lines);
+        let facts = reading.facts(session, broken_lines);
+        self.with_the_log(facts, started_in.as_deref())
+    }
+
+    fn read_codex(&self, session: &str, path: &Path) -> anyhow::Result<Facts> {
+        let cannot_read = || format!("cannot read the transcript {}", path.display());
+        let started_in = codex_meta_of(path)?.map(|meta| meta.cwd);
+        let file = File::open(path).with_context(cannot_read)?;
+        let facts = codex::facts_of(session, BufReader::new(file), &self.named)
+            .with_context(cannot_read)?;
+        self.with_the_log(facts, started_in.as_deref())
+    }
+
+    fn with_the_log(&self, mut facts: Facts, started_in: Option<&Path>) -> anyhow::Result<Facts> {
         self.log.add_to(&mut facts);
-        self.met(&mut facts, started_in.as_deref())?;
+        self.met(&mut facts, started_in)?;
         Ok(facts)
     }
+}
+
+fn add_the_newer(
+    known: &mut BTreeMap<String, Transcript>,
+    session: String,
+    path: PathBuf,
+) -> anyhow::Result<()> {
+    let written = written_at(&path)?;
+    let newer_is_known = known
+        .get(&session)
+        .is_some_and(|known| known.written >= written);
+    if !newer_is_known {
+        known.insert(session, Transcript { path, written });
+    }
+    Ok(())
+}
+
+fn codex_meta_of(path: &Path) -> anyhow::Result<Option<codex::Meta>> {
+    codex::meta_of(path).with_context(|| format!("cannot read the transcript {}", path.display()))
 }
 
 fn written_at(path: &Path) -> anyhow::Result<Timestamp> {

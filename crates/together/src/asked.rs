@@ -3,15 +3,13 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use facts::codex::without_what_an_editor_added;
 use facts::line::Line;
 use jiff::Timestamp;
 use serde::Deserialize;
 use wf::hook::App;
 
 use crate::note::Session;
-
-const ADDED_BY_AN_EDITOR: &str = "# Context from my IDE setup:";
-const REQUEST_BELOW_WHAT_AN_EDITOR_ADDED: &str = "## My request for Codex:";
 
 #[derive(Deserialize)]
 struct CodexLine {
@@ -126,12 +124,7 @@ impl CodexLine {
             }
             _ => return None,
         };
-        let typed = match message.trim_start().starts_with(ADDED_BY_AN_EDITOR) {
-            true => message.split_once(REQUEST_BELOW_WHAT_AN_EDITOR_ADDED)?.1,
-            false => message.as_str(),
-        }
-        .trim();
-        (!typed.is_empty()).then(|| typed.to_owned())
+        without_what_an_editor_added(&message).map(str::to_owned)
     }
 }
 

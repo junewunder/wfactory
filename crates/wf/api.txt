@@ -162,6 +162,8 @@ enum machines::planned_command::Event, unnamed
 enum machines::planned_command::State, unnamed
 enum machines::told_message::Event, unnamed
 enum machines::told_message::State, unnamed
+enum machines::wish::Event, unnamed
+enum machines::wish::State, unnamed
 enum os::ForgetError, unnamed
 enum os::How, unnamed
 enum os::NoManager, unnamed
@@ -181,6 +183,7 @@ enum os::services::ServiceState, unnamed
 enum os::slot_use::SlotUse, unnamed
 enum report::SessionKey, open
 enum report::Step, open
+enum report::checkout::FoundBy, open
 enum report::shell::GoesOn
 enum report::shell::Joint, open
 enum report::shell::Place
@@ -221,6 +224,8 @@ enum tracker::when::Foreseen, unnamed
 enum wf::install::App, unnamed
 enum wf::install::Found, unnamed
 enum wf::install::Written, unnamed
+field AlreadyOpen::close: Vec<FiledAs>
+field AlreadyOpen::this_wish: Option<FiledAs>
 field AnotherApproach::must_choose_after_fixes: u32
 field Answer::question: QuestionId
 field Answer::reply: Reply
@@ -351,6 +356,8 @@ field FailedHere::step: Option<hook::Step>
 field FailedRun::job: JobId
 field FailedRun::name: String
 field FailedRun::output: std::path::PathBuf
+field FiledAs::key: String
+field FiledAs::shown: String
 field Findings::check: String
 field Findings::exit: Option<i32>
 field Findings::output_tail: String
@@ -563,6 +570,7 @@ field PullRequest::fix: Ask
 field PullRequest::gate: Vec<Check>
 field PullRequest::merges: Merges
 field PullRequest::method: MergeMethod
+field PullRequest::remarks_send_it_back: bool
 field PullRequest::resolvers: Vec<Resolver>
 field PullRequest::review: Option<ReviewAsk>
 field PullRequest::rounds: u32
@@ -893,6 +901,13 @@ field Wait::wake_on_stalled: bool
 field WhatToLookAt::do_this: String
 field WhatToLookAt::should_see: String
 field WhenRedAtBase::NoNewFailures::0: FailureNames
+field Wished::title: &'a str
+field Wished::why: &'a str
+field Wished::words: &'a str
+field WishedIn::gh: &'a Gh
+field WishedIn::root: &'a std::path::Path
+field Wishes::already_open: fn(&WishedIn<'_>, &Wished<'_>) -> Result<AlreadyOpen, String>
+field Wishes::file: fn(&WishedIn<'_>, &Wished<'_>) -> Result<FiledAs, String>
 field Woke::gave_up: bool
 field Woke::things: Vec<Standing>
 field WordsFrom::SignedInAccountAnd::0: &'static [&'static str]
@@ -1262,6 +1277,8 @@ field lane::error::Error::GhAnswer::answer: String
 field lane::error::Error::GhAnswer::asked: String
 field lane::error::Error::GhAnswer::why: String
 field lane::error::Error::HolderNotAsked::why: String
+field lane::error::Error::IgnoredFilesStay::path: std::path::PathBuf
+field lane::error::Error::IgnoredFilesStay::why: String
 field lane::error::Error::InUse::by: Vec<lane::clean::InTheWay>
 field lane::error::Error::Io::path: std::path::PathBuf
 field lane::error::Error::Io::source: std::io::Error
@@ -1793,10 +1810,16 @@ field report::ToolShare::tool: String
 field report::ToolsReport::checkout: Option<report::checkout::CheckoutFolders>
 field report::ToolsReport::kinds: Vec<report::KindReport>
 field report::checkout::CheckoutFolders::main_checkout_not_recorded_in: Option<String>
+field report::checkout::CheckoutFolders::may_belong_here: Vec<report::checkout::WorktreeFolder>
 field report::checkout::CheckoutFolders::read: Vec<report::checkout::WorktreeFolder>
+field report::checkout::CheckoutFolders::removed_in_a_state_dir: usize
+field report::checkout::CheckoutFolders::removed_of_another_repository: Vec<report::checkout::WorktreeFolder>
 field report::checkout::CheckoutFolders::worktrees_in_the_state_dir: Vec<String>
 field report::checkout::CheckoutFolders::worktrees_without_transcripts: Vec<String>
+field report::checkout::FoundBy::OriginalCheckout::0: String
+field report::checkout::FoundBy::PullRequest::0: String
 field report::checkout::WorktreeFolder::folder: String
+field report::checkout::WorktreeFolder::removed_and_found_by: Option<report::checkout::FoundBy>
 field report::checkout::WorktreeFolder::worktree: String
 field report::served_tools::Refusals::calls: usize
 field report::served_tools::Refusals::why: Option<String>
@@ -2172,6 +2195,7 @@ field tracker::error::Error::WaitCycle::on: UnitId
 field tracker::error::Error::WaitCycle::title: String
 field tracker::error::Error::WaitsOnItself::id: UnitId
 field tracker::error::Error::WaitsOnItself::title: String
+field tracker::error::Error::WishNotBegun::key: String
 field tracker::error::KeyMisfit::asked_kind: String
 field tracker::error::KeyMisfit::asked_payload: String
 field tracker::error::KeyMisfit::child: UnitId
@@ -2530,6 +2554,10 @@ field tracker::when::When::played_at_every_kinds_length: Vec<String>
 field tracker::when::When::together: Option<tracker::when::Together>
 field tracker::when::When::units: Vec<tracker::when::UnitForeseen>
 field tracker::when::When::until: Option<jiff::Timestamp>
+field tracker::wishes::Wish::asked: String
+field tracker::wishes::Wish::filed: Option<FiledAs>
+field tracker::wishes::Wish::session: String
+field tracker::wishes::Wish::state: machines::wish::State
 field wf::cli::report_command::DecisionsAsked::all: bool
 field wf::cli::report_command::DecisionsAsked::by: Option<String>
 field wf::cli::report_command::DecisionsAsked::run: Option<i64>
@@ -2653,6 +2681,7 @@ fn Cx::previous_refusal(&self) -> Result<Option<PreviousRefusal>, Stop>, in impl
 fn Cx::rebase_onto_tip(&mut self, &Workspace) -> Result<Rebase, Stop>, in impl Cx<'_>
 fn Cx::repo(&self) -> &lane::Repo, in impl<'a> Cx<'a>
 fn Cx::review(&mut self, &Workspace, &Candidate, &ReviewAsk) -> Result<Reviewed, Stop>, in impl Cx<'_>
+fn Cx::reviews_read_what_merges_left_out(&mut self), in impl Cx<'_>
 fn Cx::run(&mut self, &Workspace, Run) -> Result<Ran, Stop>, in impl Cx<'_>
 fn Cx::run_again_what_failed(&mut self, impl Fn(&std::path::Path, &str, &[Check]) -> Vec<Check> + Send + Sync + 'static), in impl Cx<'_>
 fn Cx::run_leaving_out(&mut self, &Workspace, Run, &dyn Fn(jiff::Timestamp, jiff::Timestamp) -> jiff::SignedDuration) -> Result<Ran, Stop>, in impl Cx<'_>
@@ -2794,6 +2823,7 @@ fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
 fn Factory::starts_without_a_draft(self) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
+fn Factory::takes_wishes(self, Wishes) -> Factory, in impl Factory
 fn Factory::tells_a_session_of_a_failure_a_pipe_hid(self) -> Factory, in impl Factory
 fn Factory::tells_a_session_what_it_left_unchecked(self) -> Factory, in impl Factory
 fn Factory::tells_a_session_what_it_still_holds(self) -> Factory, in impl Factory
@@ -3089,6 +3119,7 @@ fn Take::checkout(&self) -> &std::path::Path, in impl<'a> Take<'a>
 fn Take::claim_first(&mut self, impl IntoIterator<Item = Outside>) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn Take::gh(&self) -> &Gh, in impl<'a> Take<'a>
 fn Take::holder(&self) -> &str, in impl<'a> Take<'a>
+fn Take::is_of_a_wish(&mut self) -> Result<bool, tracker::error::Error>, in impl<'a> Take<'a>
 fn Take::now(&self) -> jiff::Timestamp, in impl<'a> Take<'a>
 fn Take::queued(&mut self, &LabelFilter) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
 fn Take::queued_of_kinds(&mut self, &[String]) -> Result<Took, TakeFailed>, in impl<'a> Take<'a>
@@ -3120,6 +3151,7 @@ fn Tracker::answered_by_eye(&self, &tracker::check_by_eye::AskedByEye) -> Result
 fn Tracker::answers(&self, UnitId) -> Result<Vec<Answer>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::any_waiting(&self) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::any_waiting_to_finish(&self, &tracker::runs::Run, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::begin_to_file_a_wish(&mut self, &str, &str, jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::broken_bases_waiting(&self, &tracker::lander_takes::LanderTakes) -> Result<Vec<String>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::candidates(&self, UnitId) -> Result<Vec<tracker::types::Candidate>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::candidates_passed_over_for_level(&self, &tracker::lander_takes::LanderTakes, Option<&str>) -> Result<Vec<tracker::held_by_level::PassedOverForLevel>, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -3161,10 +3193,13 @@ fn Tracker::has_a_unit_its_level_lets_start(&self, jiff::Timestamp) -> Result<bo
 fn Tracker::held(&self) -> Result<Vec<Unit>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::held_by(&self, &str) -> Result<Vec<tracker::types::Claim>, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::hold_defaults_to(&mut self, Option<jiff::SignedDuration>) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::is_a_wish_of(&self, &str, &str) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::keep_files_over_budget(&mut self, JobId, &std::collections::BTreeMap<String, String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::keep_flaky_tests(&mut self, JobId, Option<UnitId>, &std::collections::BTreeSet<String>, jiff::Timestamp) -> Result<bool, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::keep_issues_named_in(&mut self, tracker::opened_sessions::OpenedSessionId, &[u32], jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::keep_told_of(&mut self, tracker::opened_sessions::OpenedSessionId, &[(tracker::opened_sessions::OpenedSessionId, u32)], jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::kept_for_the_session_that_asked(&self, UnitId) -> Result<Option<String>, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::kept_for_their_sessions(&self) -> Result<std::collections::BTreeMap<UnitId, String>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::kept_priorities(&self) -> Result<Vec<tracker::priorities::KeptPriority>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::label(&mut self, UnitId, &[tracker::types::LabelChange]) -> Result<Unit, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::land(&mut self, UnitId, CandidateId, &str, jiff::Timestamp) -> Result<Unit, tracker::error::Error>, in impl<'store> Tracker<'store>
@@ -3255,6 +3290,8 @@ fn Tracker::wait_of(&self, UnitId, jiff::Timestamp) -> Result<Option<tracker::wa
 fn Tracker::waits(&self, jiff::Timestamp) -> Result<Vec<tracker::waits::Waiting>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::watch_held(&mut self, &std::collections::BTreeMap<UnitId, String>, Option<UnitId>, jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::when(&self, &[UnitId], &tracker::when::ClaimRules, jiff::Timestamp) -> Result<tracker::when::When, tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::wish_is_filed(&mut self, &str, &str, &FiledAs, jiff::Timestamp) -> Result<(), tracker::error::Error>, in impl Tracker<'_>
+fn Tracker::wish_of(&self, &str, &str) -> Result<Option<tracker::wishes::Wish>, tracker::error::Error>, in impl Tracker<'_>
 fn Tracker::with_fenced_keys(self, &str) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_held_by_level(self, &tracker::held_by_level::HeldByLevel) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::with_labels(self, LabelFilter) -> Tracker<'store>, in impl<'store> Tracker<'store>
@@ -3541,6 +3578,7 @@ fn report::add_owner_sessions(&mut report::Sources, &logdb::read::Reader, Option
 fn report::checkout::CheckoutFolders::human(&self) -> String, in impl report::checkout::CheckoutFolders
 fn report::checkout::CheckoutFolders::refuse_none_read(&self, &std::path::Path, &std::path::Path) -> anyhow::Result<()>, in impl report::checkout::CheckoutFolders
 fn report::checkout::folders_of(&std::path::Path, Option<&std::path::Path>, &std::path::Path) -> anyhow::Result<report::checkout::CheckoutFolders>
+fn report::checkout::read_checkout(Option<&std::path::Path>, &std::path::Path, &[std::path::PathBuf]) -> anyhow::Result<(report::checkout::CheckoutFolders, Vec<std::path::PathBuf>)>
 fn report::decisions::decisions(&mut store::Store, &logdb::read::Reader, &wf::cli::report_command::DecisionsAsked) -> anyhow::Result<report::decisions::Decisions>
 fn report::grep_path(&str) -> Option<String>
 fn report::load(&logdb::read::Reader, bool, &std::path::Path, Option<i64>) -> Result<report::Sources, logdb::error::Error>
@@ -3706,6 +3744,7 @@ fn uuid_v7(jiff::Timestamp) -> uuid::Uuid
 fn wait_until_logged(std::time::Duration)
 fn wf::install::McpJsonDrift::line(&self) -> String, in impl wf::install::McpJsonDrift
 fn wf::install::codex_entry::CodexDrift::line(&self) -> String, in impl wf::install::codex_entry::CodexDrift
+impl Clone for AlreadyOpen
 impl Clone for AnotherApproach
 impl Clone for Answer
 impl Clone for AnswerPart
@@ -3747,6 +3786,7 @@ impl Clone for FailedAt
 impl Clone for FailedHere
 impl Clone for FailedRun
 impl Clone for FailureNames
+impl Clone for FiledAs
 impl Clone for Findings
 impl Clone for FixGate
 impl Clone for FixRound
@@ -3884,6 +3924,9 @@ impl Clone for VerifiedHere
 impl Clone for Wait
 impl Clone for WhatToLookAt
 impl Clone for WhenRedAtBase
+impl Clone for Wished
+impl Clone for WishedIn
+impl Clone for Wishes
 impl Clone for WithData
 impl Clone for Woke
 impl Clone for WordsFrom
@@ -4001,6 +4044,8 @@ impl Clone for machines::planned_command::Event
 impl Clone for machines::planned_command::State
 impl Clone for machines::told_message::Event
 impl Clone for machines::told_message::State
+impl Clone for machines::wish::Event
+impl Clone for machines::wish::State
 impl Clone for os::End
 impl Clone for os::ForgetError
 impl Clone for os::How
@@ -4062,6 +4107,7 @@ impl Clone for report::TheirSubagents
 impl Clone for report::ToolShare
 impl Clone for report::ToolsReport
 impl Clone for report::checkout::CheckoutFolders
+impl Clone for report::checkout::FoundBy
 impl Clone for report::checkout::WorktreeFolder
 impl Clone for report::decisions::Decisions
 impl Clone for report::served_tools::Refusals
@@ -4197,6 +4243,7 @@ impl Clone for tracker::when::Foreseen
 impl Clone for tracker::when::Together
 impl Clone for tracker::when::UnitForeseen
 impl Clone for tracker::when::When
+impl Clone for tracker::wishes::Wish
 impl Clone for wf::install::App
 impl Clone for wf::install::Found
 impl Clone for wf::install::McpJsonDrift
@@ -4244,6 +4291,9 @@ impl Copy for Trust
 impl Copy for UnitEvent
 impl Copy for UnitId
 impl Copy for UnitState
+impl Copy for Wished
+impl Copy for WishedIn
+impl Copy for Wishes
 impl Copy for WordsFrom
 impl Copy for first_look::ChangedBefore
 impl Copy for guard::Answer
@@ -4277,6 +4327,8 @@ impl Copy for machines::planned_command::Event
 impl Copy for machines::planned_command::State
 impl Copy for machines::told_message::Event
 impl Copy for machines::told_message::State
+impl Copy for machines::wish::Event
+impl Copy for machines::wish::State
 impl Copy for os::How
 impl Copy for os::disk::Disk
 impl Copy for os::held::EarlierPeak
@@ -4319,6 +4371,7 @@ impl Copy for wf::install::Found
 impl Copy for wf::install::Written
 impl Copy for wf::install::asks::Asks
 impl Copy for wf::install::asks::ShownBy
+impl Default for AlreadyOpen
 impl Default for BaseMoved
 impl Default for Cause
 impl Default for DefaultBranch
@@ -4376,6 +4429,7 @@ impl Default for tracker::when::ClaimRules
 impl Drop for Writer
 impl Drop for os::line::Place
 impl Drop for os::reservation::Reservation
+impl Eq for AlreadyOpen
 impl Eq for AnotherApproach
 impl Eq for Answer
 impl Eq for AnswerPart
@@ -4412,6 +4466,7 @@ impl Eq for FailedAt
 impl Eq for FailedHere
 impl Eq for FailedRun
 impl Eq for FailureNames
+impl Eq for FiledAs
 impl Eq for Findings
 impl Eq for FixGate
 impl Eq for FixRound
@@ -4636,6 +4691,8 @@ impl Eq for machines::planned_command::Event
 impl Eq for machines::planned_command::State
 impl Eq for machines::told_message::Event
 impl Eq for machines::told_message::State
+impl Eq for machines::wish::Event
+impl Eq for machines::wish::State
 impl Eq for os::End
 impl Eq for os::ForgetError
 impl Eq for os::How
@@ -4687,6 +4744,7 @@ impl Eq for report::SessionKey
 impl Eq for report::Step
 impl Eq for report::TheirSubagents
 impl Eq for report::checkout::CheckoutFolders
+impl Eq for report::checkout::FoundBy
 impl Eq for report::checkout::WorktreeFolder
 impl Eq for report::served_tools::Refusals
 impl Eq for report::served_tools::ServedTool
@@ -4806,6 +4864,7 @@ impl Eq for tracker::when::Foreseen
 impl Eq for tracker::when::Together
 impl Eq for tracker::when::UnitForeseen
 impl Eq for tracker::when::When
+impl Eq for tracker::wishes::Wish
 impl Eq for wf::install::App
 impl Eq for wf::install::Found
 impl Eq for wf::install::McpJsonDrift
@@ -4898,6 +4957,7 @@ impl Ord for tracker::grants::Grantable
 impl Ord for tracker::runs::RunId
 impl Ord for tracker::session_settings::SettingPlace
 impl Ord for tracker::types::QueuePlace
+impl PartialEq for AlreadyOpen
 impl PartialEq for AnotherApproach
 impl PartialEq for Answer
 impl PartialEq for AnswerPart
@@ -4934,6 +4994,7 @@ impl PartialEq for FailedAt
 impl PartialEq for FailedHere
 impl PartialEq for FailedRun
 impl PartialEq for FailureNames
+impl PartialEq for FiledAs
 impl PartialEq for Findings
 impl PartialEq for FixGate
 impl PartialEq for FixRound
@@ -5165,6 +5226,8 @@ impl PartialEq for machines::planned_command::Event
 impl PartialEq for machines::planned_command::State
 impl PartialEq for machines::told_message::Event
 impl PartialEq for machines::told_message::State
+impl PartialEq for machines::wish::Event
+impl PartialEq for machines::wish::State
 impl PartialEq for os::End
 impl PartialEq for os::ForgetError
 impl PartialEq for os::How
@@ -5223,6 +5286,7 @@ impl PartialEq for report::TheirSubagents
 impl PartialEq for report::ToolShare
 impl PartialEq for report::ToolsReport
 impl PartialEq for report::checkout::CheckoutFolders
+impl PartialEq for report::checkout::FoundBy
 impl PartialEq for report::checkout::WorktreeFolder
 impl PartialEq for report::decisions::Decisions
 impl PartialEq for report::served_tools::Refusals
@@ -5352,6 +5416,7 @@ impl PartialEq for tracker::when::Foreseen
 impl PartialEq for tracker::when::Together
 impl PartialEq for tracker::when::UnitForeseen
 impl PartialEq for tracker::when::When
+impl PartialEq for tracker::wishes::Wish
 impl PartialEq for wf::install::App
 impl PartialEq for wf::install::Found
 impl PartialEq for wf::install::McpJsonDrift
@@ -5399,6 +5464,7 @@ impl machines::Machine for machines::goal_lane::State
 impl machines::Machine for machines::opened_session::State
 impl machines::Machine for machines::planned_command::State
 impl machines::Machine for machines::told_message::State
+impl machines::Machine for machines::wish::State
 impl serde::Deserialize for AnotherApproach
 impl serde::Deserialize for Ask
 impl serde::Deserialize for BaseMoved
@@ -5408,6 +5474,7 @@ impl serde::Deserialize for Check
 impl serde::Deserialize for EarlierText
 impl serde::Deserialize for Effort
 impl serde::Deserialize for FailureNames
+impl serde::Deserialize for FiledAs
 impl serde::Deserialize for Findings
 impl serde::Deserialize for Gathered
 impl serde::Deserialize for HandedValue
@@ -5511,6 +5578,7 @@ impl serde::Serialize for EarlierText
 impl serde::Serialize for Effort
 impl serde::Serialize for EndedAttempt
 impl serde::Serialize for FailureNames
+impl serde::Serialize for FiledAs
 impl serde::Serialize for Findings
 impl serde::Serialize for FlakyTest
 impl serde::Serialize for Gathered
@@ -5635,6 +5703,7 @@ impl serde::Serialize for report::TheirSubagents
 impl serde::Serialize for report::ToolShare
 impl serde::Serialize for report::ToolsReport
 impl serde::Serialize for report::checkout::CheckoutFolders
+impl serde::Serialize for report::checkout::FoundBy
 impl serde::Serialize for report::checkout::WorktreeFolder
 impl serde::Serialize for report::decisions::Decisions
 impl serde::Serialize for report::served_tools::Refusals
@@ -5734,6 +5803,7 @@ impl std::error::Error for tracker::error::Error
 impl std::error::Error for tracker::error::KeyMisfit
 impl std::error::Error for tracker::grants::NotGranted
 impl std::error::Error for tracker::plan::PlanFault
+impl std::fmt::Debug for AlreadyOpen
 impl std::fmt::Debug for AnotherApproach
 impl std::fmt::Debug for Answer
 impl std::fmt::Debug for AnswerPart
@@ -5776,6 +5846,7 @@ impl std::fmt::Debug for FailedAt
 impl std::fmt::Debug for FailedHere
 impl std::fmt::Debug for FailedRun
 impl std::fmt::Debug for FailureNames
+impl std::fmt::Debug for FiledAs
 impl std::fmt::Debug for Findings
 impl std::fmt::Debug for FixGate
 impl std::fmt::Debug for FixRound
@@ -5916,6 +5987,9 @@ impl std::fmt::Debug for VerifiedHere
 impl std::fmt::Debug for Wait
 impl std::fmt::Debug for WhatToLookAt
 impl std::fmt::Debug for WhenRedAtBase
+impl std::fmt::Debug for Wished
+impl std::fmt::Debug for WishedIn
+impl std::fmt::Debug for Wishes
 impl std::fmt::Debug for WithData
 impl std::fmt::Debug for Woke
 impl std::fmt::Debug for WordsFrom
@@ -6039,6 +6113,8 @@ impl std::fmt::Debug for machines::planned_command::Event
 impl std::fmt::Debug for machines::planned_command::State
 impl std::fmt::Debug for machines::told_message::Event
 impl std::fmt::Debug for machines::told_message::State
+impl std::fmt::Debug for machines::wish::Event
+impl std::fmt::Debug for machines::wish::State
 impl std::fmt::Debug for os::End
 impl std::fmt::Debug for os::ForgetError
 impl std::fmt::Debug for os::How
@@ -6103,6 +6179,7 @@ impl std::fmt::Debug for report::TheirSubagents
 impl std::fmt::Debug for report::ToolShare
 impl std::fmt::Debug for report::ToolsReport
 impl std::fmt::Debug for report::checkout::CheckoutFolders
+impl std::fmt::Debug for report::checkout::FoundBy
 impl std::fmt::Debug for report::checkout::WorktreeFolder
 impl std::fmt::Debug for report::decisions::Decisions
 impl std::fmt::Debug for report::served_tools::Refusals
@@ -6242,6 +6319,7 @@ impl std::fmt::Debug for tracker::when::Foreseen
 impl std::fmt::Debug for tracker::when::Together
 impl std::fmt::Debug for tracker::when::UnitForeseen
 impl std::fmt::Debug for tracker::when::When
+impl std::fmt::Debug for tracker::wishes::Wish
 impl std::fmt::Debug for wf::cli::report_command::DecisionsAsked
 impl std::fmt::Debug for wf::install::App
 impl std::fmt::Debug for wf::install::CodexHooksInstalled
@@ -6322,6 +6400,8 @@ impl std::fmt::Display for machines::planned_command::Event
 impl std::fmt::Display for machines::planned_command::State
 impl std::fmt::Display for machines::told_message::Event
 impl std::fmt::Display for machines::told_message::State
+impl std::fmt::Display for machines::wish::Event
+impl std::fmt::Display for machines::wish::State
 impl std::fmt::Display for os::ForgetError
 impl std::fmt::Display for os::NoManager
 impl std::fmt::Display for os::StartError
@@ -6384,6 +6464,8 @@ impl std::hash::Hash for machines::planned_command::Event
 impl std::hash::Hash for machines::planned_command::State
 impl std::hash::Hash for machines::told_message::Event
 impl std::hash::Hash for machines::told_message::State
+impl std::hash::Hash for machines::wish::Event
+impl std::hash::Hash for machines::wish::State
 impl std::hash::Hash for os::build::Build
 impl std::hash::Hash for os::name::JobName
 impl std::hash::Hash for report::SessionKey
@@ -6408,6 +6490,8 @@ impl std::str::FromStr for machines::planned_command::Event
 impl std::str::FromStr for machines::planned_command::State
 impl std::str::FromStr for machines::told_message::Event
 impl std::str::FromStr for machines::told_message::State
+impl std::str::FromStr for machines::wish::Event
+impl std::str::FromStr for machines::wish::State
 impl std::str::FromStr for tracker::find::Place
 impl std::str::FromStr for tracker::grants::Grantable
 impl std::str::FromStr for tracker::opened_sessions::ReachedBy
@@ -6424,6 +6508,8 @@ impl strum::EnumIter for machines::planned_command::Event
 impl strum::EnumIter for machines::planned_command::State
 impl strum::EnumIter for machines::told_message::Event
 impl strum::EnumIter for machines::told_message::State
+impl strum::EnumIter for machines::wish::Event
+impl strum::EnumIter for machines::wish::State
 impl strum::EnumIter for store::Unlogged
 impl strum::EnumIter for tracker::find::Place
 impl strum::EnumIter for tracker::grants::Grantable
@@ -6441,6 +6527,9 @@ impl strum::IntoStaticStr for machines::planned_command::Event
 impl strum::IntoStaticStr for machines::planned_command::State
 impl strum::IntoStaticStr for machines::told_message::Event
 impl strum::IntoStaticStr for machines::told_message::State
+impl strum::IntoStaticStr for machines::wish::Event
+impl strum::IntoStaticStr for machines::wish::State
+struct AlreadyOpen, open
 struct AnotherApproach, open
 struct Answer, open
 struct Ask, open
@@ -6475,6 +6564,7 @@ struct FailedAt, open
 struct FailedHere, open
 struct FailedRun, open
 struct FailureNames
+struct FiledAs, open
 struct Findings, open
 struct FixGate, open
 struct FixRound, open
@@ -6580,6 +6670,9 @@ struct ValueMisfit, open
 struct VerifiedHere, open
 struct Wait, open
 struct WhatToLookAt, open
+struct Wished<'a>, open
+struct WishedIn<'a>, open
+struct Wishes, open
 struct WithData
 struct Woke, open
 struct WorkerChoice, open
@@ -6821,6 +6914,7 @@ struct tracker::when::ClaimRules, unnamed
 struct tracker::when::Together, unnamed
 struct tracker::when::UnitForeseen, unnamed
 struct tracker::when::When, unnamed
+struct tracker::wishes::Wish, unnamed
 struct wf::cli::report_command::DecisionsAsked, unnamed
 struct wf::install::CodexHooksInstalled, unnamed
 struct wf::install::HooksInstalled, unnamed
@@ -6851,6 +6945,7 @@ type <machines::goal_lane::State as machines::Machine>::Event = machines::goal_l
 type <machines::opened_session::State as machines::Machine>::Event = machines::opened_session::Event
 type <machines::planned_command::State as machines::Machine>::Event = machines::planned_command::Event
 type <machines::told_message::State as machines::Machine>::Event = machines::told_message::Event
+type <machines::wish::State as machines::Machine>::Event = machines::wish::Event
 type <os::name::JobName as TryFrom<String>>::Error = os::name::BadName
 type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
@@ -7339,6 +7434,7 @@ variant lane::error::Error::FixWithoutFindings
 variant lane::error::Error::ForkOfItsOwnAccount {}
 variant lane::error::Error::GhAnswer {}
 variant lane::error::Error::HolderNotAsked {}
+variant lane::error::Error::IgnoredFilesStay {}
 variant lane::error::Error::InUse {}
 variant lane::error::Error::Io {}
 variant lane::error::Error::IssueByOthers {}
@@ -7514,6 +7610,13 @@ variant machines::told_message::State::Given
 variant machines::told_message::State::InPrompt
 variant machines::told_message::State::Untold
 variant machines::told_message::State::Waiting
+variant machines::wish::Event::File
+variant machines::wish::Event::Filed
+variant machines::wish::Event::TakenFromAListing
+variant machines::wish::State::Filing
+variant machines::wish::State::KeptForItsSession
+variant machines::wish::State::OpenToLanes
+variant machines::wish::State::Unfiled
 variant os::ForgetError::Failed {}
 variant os::ForgetError::NoAnswer {}
 variant os::How::Exited {}
@@ -7571,6 +7674,8 @@ variant report::SessionKey::OfTranscript {}, open
 variant report::SessionKey::OfUnit {}, open
 variant report::Step::Review, open
 variant report::Step::Session, open
+variant report::checkout::FoundBy::OriginalCheckout(), open
+variant report::checkout::FoundBy::PullRequest(), open
 variant report::shell::GoesOn::ThroughAList, open
 variant report::shell::GoesOn::UntilItsConditionHolds, open
 variant report::shell::GoesOn::WhileItsConditionHolds, open
@@ -7747,6 +7852,7 @@ variant tracker::error::Error::TurnGone {}
 variant tracker::error::Error::UnitParkedForALength()
 variant tracker::error::Error::WaitCycle {}
 variant tracker::error::Error::WaitsOnItself {}
+variant tracker::error::Error::WishNotBegun {}
 variant tracker::find::Place::Body
 variant tracker::find::Place::Finding
 variant tracker::find::Place::Key

@@ -277,3 +277,11 @@ impl<'a> Discussion<'a> {
         named.next().filter(|_| named.next().is_none())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_answer_opens_as_a_comment_of_wfs_so_it_sends_no_unit_back() {
+        assert!(super::MARK_OPENS.starts_with(lane::WFS_COMMENT_OPENS));
+    }
+}

@@ -5,6 +5,7 @@ mod branch;
 mod brought_in;
 mod change;
 mod discussion;
+mod done;
 mod headings;
 mod issue;
 mod judged;
@@ -22,13 +23,19 @@ mod waiting;
 
 pub use crate::body::{CHECKED_ENDS, CHECKED_STARTS};
 pub use crate::brought_in::{BaseTold, MergedBy};
+pub use crate::change::moved_on::{Files, MovedOn, OfDescription};
 pub use crate::change::{
     AddedCommit, Branch, Change, ChangeCheck, ChangedFile, Check, Finding, HowChanged, Named,
     NoneOfItsOwn, OwnChecks,
 };
 pub use crate::discussion::How;
+pub use crate::done::{Done, DoneLine, Every, Fate, Part};
 pub use crate::issue::link::Asked;
 pub use crate::issue::shown::{IssueShown, Linked, Links, Words};
+pub use crate::issue::tried::Tries;
+pub use crate::issue::tried::branches::{Branches, LeftBranch};
+pub use crate::issue::tried::pull_requests::{ClosedUnmerged, LastWords, MergedOne, PullRequests};
+pub use crate::issue::tried::units::{Noted, UnitTried};
 pub use crate::judged::{LeftOut, Line, Shown, Turn, Way};
 pub use crate::merging::{MergeOutcome, Merging, Which, merge};
 pub use crate::news::{PULL_REQUEST_NEWS, tells_of_its_pull_request};
@@ -45,6 +52,7 @@ pub use crate::verb::{
 pub use crate::verbs::answer::{Answered, NotAsked};
 pub use crate::verbs::base::{base_undone, bring_in_base};
 pub use crate::verbs::change::change;
+pub use crate::verbs::done::{done, every_merged};
 pub use crate::verbs::issue::issue;
 pub use crate::verbs::open::opened;
 pub use crate::verbs::remarks::{Comment, MadeIn, OpenRemark, OpenRemarks, remarks};

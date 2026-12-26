@@ -674,3 +674,36 @@ fn a_queued_unit_of_a_run_with_hours_is_foreseen_once_they_begin_and_a_resumed_o
     assert_eq!(factory.foreseen(resumed), by(35, 35));
     assert_eq!(factory.foreseen(queued), by(330, 330));
 }
+
+#[test]
+fn a_unit_kept_for_the_session_that_asked_has_no_time_and_takes_no_lanes_time() {
+    let mut factory = Factory::with_finished(&[30; 5]);
+    let key = "github:o/r#7";
+    let filed = tracker::FiledAs {
+        key: key.to_owned(),
+        shown: String::from("Fold the map (#7)"),
+    };
+    let mut tracker = factory.tracker();
+    tracker
+        .begin_to_file_a_wish("a-session", "digest", at(0))
+        .unwrap();
+    tracker
+        .wish_is_filed("a-session", "digest", &filed, at(0))
+        .unwrap();
+    let listed = [tracker::Outside::new(key, "Fold the map", "unit")];
+    let claim = tracker
+        .claim_outside("a-session", TTL, at(0), &listed)
+        .unwrap()
+        .unwrap();
+    tracker
+        .let_go(claim.unit.id, claim.attempt, "handed back", at(1))
+        .unwrap();
+    let after_it = factory.queued("unit");
+    factory.lanes(1);
+    let on = factory.waits_on(claim.unit.id);
+    assert!(
+        on.len() == 1 && on[0].contains("the session a-session"),
+        "{on:?}"
+    );
+    assert_eq!(factory.foreseen(after_it), by(30, 30));
+}

@@ -2,6 +2,7 @@ mod commits;
 mod files;
 mod landed;
 mod local;
+pub mod moved_on;
 
 use std::path::PathBuf;
 

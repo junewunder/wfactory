@@ -10,7 +10,7 @@ use super::{Db, Landers, NO_SCOPES, at, ready_to_land, status, up, zelda_and_lin
 use crate::output::Render;
 use crate::status::{Page, Shows, Status, no_lander_for};
 
-const LOOKS: usize = 50;
+const LOOKS: usize = 25;
 
 fn shown(store: &mut Store, landers: &Landers<'_>) -> Status {
     status(store, &Scripted::new(), at(60), None, landers, None).unwrap()

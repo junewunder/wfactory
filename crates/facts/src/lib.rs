@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod check;
+pub mod codex;
 mod event;
 mod facts;
 pub mod harness;
@@ -12,8 +13,10 @@ pub mod past;
 mod picked_up;
 mod read;
 mod reading;
+mod rework;
 mod search;
 mod sessions;
+mod tip;
 mod view;
 mod views;
 

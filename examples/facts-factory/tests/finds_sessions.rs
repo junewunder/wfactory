@@ -731,11 +731,15 @@ fn a_session_asks_with_the_tool_its_factory_offers() {
 #[test]
 fn sessions_are_forgotten_outside_a_checkout_when_the_app_keeps_no_transcripts() {
     let world = World::new();
-    let mut forgets = world.factory();
-    forgets
-        .args(["facts", "forget", "--all"])
-        .current_dir(world.at("state"))
-        .env(lane::CONFIG_DIR_VAR, world.at("nowhere"));
-    let output = forgets.output().unwrap();
-    assert!(output.status.success(), "{output:?}");
+    std::fs::create_dir_all(world.at("codex/sessions")).unwrap();
+    for codex_home in ["nowhere", "codex"] {
+        let mut forgets = world.factory();
+        forgets
+            .args(["facts", "forget", "--all"])
+            .current_dir(world.at("state"))
+            .env(lane::CONFIG_DIR_VAR, world.at("nowhere"))
+            .env("CODEX_HOME", world.at(codex_home));
+        let output = forgets.output().unwrap();
+        assert!(output.status.success(), "{codex_home}: {output:?}");
+    }
 }

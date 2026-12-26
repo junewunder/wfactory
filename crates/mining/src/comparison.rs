@@ -9,6 +9,7 @@ use serde::Serialize;
 use wf::report::one_line;
 
 use crate::calls::{Calls, Session, SessionCalls, StateLog};
+use crate::change::{Change, HadIt, Verdict};
 use crate::check_reruns::CHECK_RERUN_UNCHANGED;
 use crate::count::FrictionName;
 use crate::friction::{Kind, name_of, title_of};
@@ -43,14 +44,6 @@ pub struct Asked {
     pub sides: Sides,
     pub tool: Option<ToolName>,
     pub min_sessions: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Verdict {
-    TooFewSessionsToSay,
-    Gone,
-    StillThere,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -96,13 +89,14 @@ pub struct ToolRead {
     pub verdict: ToolVerdict,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Comparison {
     pub title: String,
     pub name: String,
     pub kind: Kind,
     pub min_sessions: usize,
-    pub verdict: Verdict,
+    #[serde(flatten)]
+    pub change: Change,
     pub before: Side,
     pub after: Side,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -414,7 +408,7 @@ impl StateLog {
             name: name.to_owned(),
             kind: found.kind,
             min_sessions: asked.min_sessions,
-            verdict: Verdict::of(&before, &after, asked.min_sessions),
+            change: Change::between(before.had_it(), after.had_it(), asked.min_sessions),
             tool: tool.map(|tool| ToolRead {
                 kind: tool.offer.0,
                 name: tool.offer.1,
@@ -429,30 +423,6 @@ impl StateLog {
             before,
             after,
         })
-    }
-}
-
-impl Verdict {
-    fn of(before: &Side, after: &Side, min_sessions: usize) -> Verdict {
-        let fewest = before
-            .coverage
-            .sessions_judged
-            .min(after.coverage.sessions_judged);
-        if fewest < min_sessions {
-            Verdict::TooFewSessionsToSay
-        } else if after.sessions == 0 {
-            Verdict::Gone
-        } else {
-            Verdict::StillThere
-        }
-    }
-
-    pub fn human(self) -> &'static str {
-        match self {
-            Verdict::TooFewSessionsToSay => "too few sessions to say",
-            Verdict::Gone => "gone",
-            Verdict::StillThere => "still there",
-        }
     }
 }
 
@@ -486,6 +456,13 @@ fn indented(text: &str) -> impl Iterator<Item = String> {
 }
 
 impl Side {
+    fn had_it(&self) -> HadIt {
+        HadIt {
+            sessions: self.sessions,
+            judged: self.coverage.sessions_judged,
+        }
+    }
+
     fn human(&self, which: &str, tool: Option<&ToolRead>) -> Vec<String> {
         let mut lines = vec![
             format!("{which}, {}:", self.of.human()),
@@ -535,17 +512,13 @@ impl Comparison {
                 counted(unknown, "session")
             ));
         }
-        lines.push(match self.verdict {
+        let verdict = self.change.human(self.before.had_it(), self.after.had_it());
+        lines.push(match self.change.verdict {
             Verdict::TooFewSessionsToSay => format!(
-                "verdict: {} (needs {} judged on each side)",
-                self.verdict.human(),
+                "verdict: {verdict} (needs {} judged on each side)",
                 self.min_sessions
             ),
-            Verdict::Gone if self.before.sessions == 0 => format!(
-                "verdict: {} (no judged session before had it either)",
-                self.verdict.human()
-            ),
-            _ => format!("verdict: {}", self.verdict.human()),
+            _ => format!("verdict: {verdict}"),
         });
         lines.extend(tool.map(|read| {
             format!(

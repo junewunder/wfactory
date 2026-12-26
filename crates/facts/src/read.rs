@@ -4,7 +4,7 @@ use crate::event::{Event, events_of};
 
 pub const LINE_LIMIT_BYTES: usize = 64 << 20;
 
-enum Read {
+pub(crate) enum Read {
     Line,
     TooLong,
     End,
@@ -26,7 +26,11 @@ pub fn read(mut lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Re
     }
 }
 
-fn next_line(lines: &mut impl BufRead, line: &mut Vec<u8>, limit: usize) -> std::io::Result<Read> {
+pub(crate) fn next_line(
+    lines: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<Read> {
     line.clear();
     let mut too_long = false;
     let mut began = false;

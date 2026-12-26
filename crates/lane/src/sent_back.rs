@@ -13,6 +13,7 @@ pub enum SentBackFor {
     Conflict { files: Vec<String> },
     FailedChecks { checks: Vec<String> },
     ChangesRequested,
+    Remarks,
     AnotherFix,
 }
 
@@ -46,6 +47,7 @@ impl Display for SentBackFor {
                 write!(f, "failed checks: {}", some_of(checks))
             }
             SentBackFor::ChangesRequested => write!(f, "changes a review asked for"),
+            SentBackFor::Remarks => write!(f, "remarks made on it"),
             SentBackFor::AnotherFix => write!(f, "a fix its lane found it still needed"),
         }
     }
@@ -88,6 +90,7 @@ fn said_by(said: PrSaid) -> SentBackFor {
             checks: checks.into_iter().map(|check| check.name).collect(),
         },
         PrSaid::ChangesRequested { .. } => SentBackFor::ChangesRequested,
+        PrSaid::Remarks { .. } => SentBackFor::Remarks,
         PrSaid::Merged { .. }
         | PrSaid::Closed { .. }
         | PrSaid::Moved { .. }

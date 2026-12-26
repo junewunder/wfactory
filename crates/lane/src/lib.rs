@@ -83,6 +83,7 @@ mod issue_queue;
 mod issue_titles;
 mod issues;
 mod its_pull_request;
+mod job_log;
 mod journal;
 mod keeper;
 mod kept_input;
@@ -98,6 +99,7 @@ mod landing_watch;
 mod latest_call;
 mod latest_checks;
 mod left_behind;
+mod left_out;
 mod left_to_ci;
 mod look_outside;
 mod looks;
@@ -138,6 +140,7 @@ mod recorded;
 mod red_at_base;
 mod references;
 mod remarks;
+mod remarks_heard;
 mod remote_branches;
 mod repair_again;
 mod repair_note;
@@ -401,6 +404,10 @@ pub use crate::lander::{
 pub use crate::lander_of::LanderOf;
 pub use crate::landing_watch::{base_last_moved, last_landing_of_any};
 pub use crate::latest_call::{INPUT_START_CHARS, LatestCall, STREAM_END_BYTES, start_of_input};
+pub use crate::left_out::{
+    AddedBy, BY_A_RESOLVER, FunctionLeftOut, LEFT_OUT_OF_MERGES, LeftOut, LeftOutUnread,
+    LineLeftOut, LinesLeftOut, MergeSide, MergeToRead, SettledBefore, settled_by_resolvers,
+};
 pub use crate::left_to_ci::{LeftToCi, OfCi};
 pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
@@ -468,7 +475,12 @@ pub use crate::ready_first::{
 };
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};
-pub use crate::remarks::{Remark, RemarkAuthor, RemarkPlace, RemarkThread, Remarks, remarks};
+pub use crate::remarks::{
+    Remark, RemarkAuthor, RemarkPlace, RemarkThread, Remarks, remarks, remarks_of,
+};
+pub use crate::remarks_heard::{
+    REMARKS_HEARD_REFS, REMARKS_HEARD_STEP, REMARKS_QUIET_FOR, REMARKS_STEP, WFS_COMMENT_OPENS,
+};
 pub use crate::remote_branches::{
     BranchKept, DeletedBranches, Leftover, Leftovers, RemoteBranches,
 };
@@ -566,7 +578,8 @@ pub use crate::tools::{
 };
 pub use crate::tree_asked::TreeAsked;
 pub use crate::trees::{
-    BUILDS_GO_AFTER, Cleaned, IgnoredPath, MadeAgain, SessionInTree, Tree, TreeFate, Trees,
+    BUILDS_GO_AFTER, BranchTree, BranchTrees, Cleaned, IgnoredPath, MadeAgain, SessionInTree, Tree,
+    TreeFate, TreeKept, Trees, TreesOnBranch,
 };
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};
@@ -971,6 +984,7 @@ pub struct Cx<'a> {
     attempt: u32,
     next_seq: u32,
     later_inputs: Vec<gather::LaterInput>,
+    reviews_read_what_merges_left_out: bool,
     gates_fixes: Option<pull_request::GatesFixes>,
     runs_again: Option<open_failure::RunsAgain>,
     files_further: Option<further_findings::FilesFurther>,
@@ -1010,6 +1024,7 @@ impl<'a> Cx<'a> {
             attempt: claim.attempt,
             next_seq: 0,
             later_inputs: Vec::new(),
+            reviews_read_what_merges_left_out: false,
             gates_fixes: None,
             runs_again: None,
             files_further: None,
@@ -1057,6 +1072,7 @@ impl<'a> Cx<'a> {
             attempt: entry.attempt,
             next_seq: entry.steps_from,
             later_inputs: Vec::new(),
+            reviews_read_what_merges_left_out: false,
             gates_fixes: None,
             runs_again: None,
             files_further: None,

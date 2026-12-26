@@ -687,6 +687,34 @@ fn a_unit_is_held_for_every_reason_that_would_stop_a_lane_and_for_no_other() {
                 held_by: &[(LeftRunning, "`job stop 7`")],
             },
             Case {
+                name: "a person asked for it in a session",
+                given: |world| {
+                    world.up(Up::default());
+                    let filed = tracker::FiledAs {
+                        key: String::from("wish-1"),
+                        shown: String::from("wish 1"),
+                    };
+                    let mut store = world.store();
+                    let mut tracker = Tracker::new(&mut store);
+                    tracker
+                        .begin_to_file_a_wish("asked-here", "digest", start())
+                        .unwrap();
+                    tracker
+                        .wish_is_filed("asked-here", "digest", &filed, start())
+                        .unwrap();
+                    let listed = [tracker::Outside::new(filed.key.as_str(), "fold", "issue")];
+                    let claim = tracker
+                        .claim_outside("asked-here", TTL, start(), &listed)
+                        .unwrap()
+                        .unwrap();
+                    tracker
+                        .let_go(claim.unit.id, claim.attempt, "handed back", start())
+                        .unwrap();
+                    claim.unit.id.to_string()
+                },
+                held_by: &[(KeptForItsSession, "that session takes it again")],
+            },
+            Case {
                 name: "no run",
                 given: |world| world.unit("fold", &[]).to_string(),
                 held_by: &[(NoRun, "`up` starts a run")],
@@ -1201,7 +1229,7 @@ fn the_longest_reason_is_first_and_a_person_outlasts_every_known_time() {
 fn json_has_one_fixed_word_for_each_reason() {
     assert_eq!(
         Reason::words(),
-        "done, dropped, taken, waiting, stuck, parked, closed, unlabelled, not_listed, past_the_listing, listing_not_read, prerequisite, others_words, label_not_counted, factory_hold, held_elsewhere, closing_draft, left_running, no_run, no_lane, other_labels, stop_time, lanes_down, held_by_hand, held_by_up, outside_hours, finishing, run_moves, landing_queue_full, wont_fit, usage_pause, github_outage, github_limit"
+        "done, dropped, taken, waiting, stuck, parked, closed, unlabelled, not_listed, past_the_listing, listing_not_read, prerequisite, others_words, label_not_counted, factory_hold, held_elsewhere, closing_draft, left_running, kept_for_its_session, no_run, no_lane, other_labels, stop_time, lanes_down, held_by_hand, held_by_up, outside_hours, finishing, run_moves, landing_queue_full, wont_fit, usage_pause, github_outage, github_limit"
     );
     let world = World::with_a_queue();
     let id = world.unit("fold", &[]);
@@ -1237,4 +1265,54 @@ fn a_line_is_refused_with_what_to_call_where_the_factory_tells_of_none_and_as_a_
     );
     let no_file = refused("nowhere");
     assert!(no_file.contains("there is no file"), "{no_file}");
+}
+
+#[test]
+fn a_kept_unit_whose_wait_is_over_is_ahead_of_no_other() {
+    let world = World::with_a_queue();
+    world.up(Up::default());
+    let press = NewUnit {
+        title: "press",
+        kind: "unit",
+        priority: 1,
+        ..NewUnit::default()
+    };
+    let kept = Tracker::new(&mut world.store())
+        .ensure("wish-1", &press, start())
+        .unwrap()
+        .id();
+    let input = r#"{"on":[{"time":"2020-01-01T00:00:00Z"}],"wake_on_stalled":false}"#;
+    let claim = Tracker::new(&mut world.store())
+        .claim("lane-9", TTL, start())
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.unit.id, kept);
+    world.sql(&format!(
+        "INSERT INTO effect (unit, attempt, seq, kind, input, started_at)
+         VALUES ({kept}, 1, 0, 'wait', '{input}', {})",
+        start().as_millisecond()
+    ));
+    Tracker::new(&mut world.store())
+        .suspend(kept, 1, "waits", start())
+        .unwrap();
+    let after = world.waits_no_longer("fold").to_string();
+    let ahead = || {
+        let why = world.why(&after);
+        let units = why.ahead.unwrap().into_iter().filter_map(|line| line.unit);
+        units.collect::<Vec<_>>()
+    };
+    assert_eq!(ahead(), [kept]);
+    let filed = tracker::FiledAs {
+        key: String::from("wish-1"),
+        shown: String::from("wish 1"),
+    };
+    let mut store = world.store();
+    let mut tracker = Tracker::new(&mut store);
+    tracker
+        .begin_to_file_a_wish("asked-here", "digest", start())
+        .unwrap();
+    tracker
+        .wish_is_filed("asked-here", "digest", &filed, start())
+        .unwrap();
+    assert_eq!(ahead(), []);
 }

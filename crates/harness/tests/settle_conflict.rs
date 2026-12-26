@@ -6,7 +6,7 @@ use std::process::Output;
 
 use serde_json::json;
 use support::runner::Runner;
-use support::{World, answers, hooked, logged};
+use support::{World, answers, has_a_running_lane, hooked, logged};
 
 const LIST: &str = "list.txt";
 const BOTH: &str = "first\none\ntwo\n";
@@ -313,6 +313,72 @@ fn a_conflict_the_review_goes_on_refusing_fails_with_what_it_found() {
     assert!(why.contains("list.txt lost one"), "{why}");
     let mends = merging.sessions();
     assert_eq!(mends.iter().filter(|role| *role == "mend").count(), 2);
+}
+
+const KEEPS_ONE: &str = "printf 'first\\none\\n' > list.txt; git add list.txt";
+
+#[test]
+fn the_review_of_a_settled_conflict_is_given_what_it_left_out_and_nothing_when_all_is_kept() {
+    let merging = Merging::begun();
+    merging.is_settled();
+    let kept_both = merging.call_of("review");
+    assert!(!kept_both.contains("Read this list first"), "{kept_both}");
+    let merging = Merging::begun();
+    merging.when_it("settles", KEEPS_ONE);
+    merging.is_settled();
+    let review = merging.call_of("review");
+    let (_, list) = review.split_once("Read this list first").unwrap();
+    assert!(list.contains("2: two"), "{list}");
+    assert!(!list.contains("Not read"), "{list}");
+}
+
+#[test]
+fn a_session_lists_what_its_merge_left_out_before_and_after_it_commits() {
+    let merging = Merging::begun();
+    let (code, printed) = merging.ended_with(&["left-out"]);
+    assert_ne!(code, Some(0));
+    assert!(printed.contains("still unmerged: list.txt"), "{printed}");
+    std::fs::write(merging.world.repo().join(LIST), SIDES[1]).unwrap();
+    let lists = |args: &[&str]| {
+        let (code, printed) = merging.ended_with(args);
+        assert_eq!(code, Some(0), "{printed}");
+        let found: serde_json::Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(found["lines"][0]["file"], LIST, "{found:#}");
+        let line = &found["lines"][0]["lines"][0];
+        assert_eq!(line["text"], "two", "{found:#}");
+        assert_eq!(line["added_by"]["subject"], "side", "{found:#}");
+    };
+    lists(&["left-out", "--json"]);
+    git(&merging.world, &["commit", "-q", "-a", "-m", "merge"]);
+    lists(&["left-out", "--json"]);
+    lists(&["left-out", "HEAD", "--json"]);
+}
+
+#[test]
+fn a_session_gets_the_list_from_a_build_that_cannot_open_the_open_runs_database() {
+    let merging = Merging::begun();
+    std::fs::write(merging.world.repo().join(LIST), SIDES[1]).unwrap();
+    let state = merging.world.at("state");
+    has_a_running_lane(&state, jiff::Timestamp::UNIX_EPOCH);
+    let database = rusqlite::Connection::open(state.join(wf::DATABASE_FILE)).unwrap();
+    database.execute("UPDATE run SET build = NULL", []).unwrap();
+    for version in [store::SCHEMA_VERSION - 1, store::SCHEMA_VERSION + 1] {
+        database
+            .pragma_update(None, "user_version", version)
+            .unwrap();
+        let (code, printed) = merging.ended_with(&["left-out"]);
+        assert_eq!(code, Some(0), "{printed}");
+        assert!(printed.contains("2: two"), "{printed}");
+        assert!(
+            printed.contains("settled by one of the factory's resolvers could not be told")
+                && printed.contains(&format!("has schema version {version}")),
+            "{printed}"
+        );
+        let kept: i64 = database
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(kept, version);
+    }
 }
 
 #[test]

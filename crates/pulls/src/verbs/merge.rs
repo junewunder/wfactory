@@ -7,6 +7,7 @@ use wf::Checkout;
 use crate::branch::NUMBER;
 use crate::merging::{MergeOutcome, merge};
 use crate::verb::{Chosen, Said, Verb};
+use crate::verbs::number_property;
 
 const QUEUED: u8 = 3;
 
@@ -23,7 +24,7 @@ impl Verb for Merge {
     const ABOUT: &'static str = "Merge a pull request by the repository's rules, where the factory allows it (pulls::register_merging), and say \"merged\" only with the commit that is on the base. The command exits 0 once it is merged and 3 while it is queued";
 
     fn properties() -> Value {
-        json!({"number": {"type": "integer", "minimum": 1, "description": NUMBER}})
+        json!({"number": number_property()})
     }
 
     fn answer(&self, checkout: &Checkout<'_>, chosen: &Chosen) -> anyhow::Result<Said> {

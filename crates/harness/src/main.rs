@@ -28,6 +28,7 @@ mod intake;
 mod issue_work;
 mod judge_changes;
 mod landings;
+mod left_out;
 mod left_to_wf;
 mod lists;
 mod lock;
@@ -61,6 +62,7 @@ mod three_plans;
 mod trial;
 mod trial_run;
 mod unit_usage;
+mod wish;
 mod worker;
 
 use std::collections::BTreeMap;
@@ -107,7 +109,7 @@ const GATE_TIME_LIMIT: SignedDuration = SignedDuration::from_mins(30);
 const GATE_STATUS: &str = "wfactory/xtask";
 const STACK_QUICK_CHECK: &str = "xtask_quick";
 const FULL_CHECK_SLOT: &str = "full-check";
-const STACK_GATE_MEMORY: u64 = 8 << 30;
+const STACK_GATE_MEMORY: u64 = 10 << 30;
 const MAX_SESSIONS: u32 = 40;
 const LONGEST_LOOK_FOR_GUIDES: SignedDuration = SignedDuration::from_secs(10);
 const PROOF_NO_VERDICT: u8 = 75;
@@ -169,6 +171,7 @@ fn usual_factory() -> Result<Factory, String> {
         .deciding_files(judge_changes::deciding_files()?)
         .builds_make_again(wf::MadeAgain::new([BUILT]).map_err(|error| error.to_string())?)
         .issue_lane("issues", QUEUE)
+        .takes_wishes(wish::WISHES)
         .every("issue-needs", SignedDuration::from_mins(1), |hand| {
             hand.issue_needs(QUEUE)
         })
@@ -247,6 +250,7 @@ fn parts(mut factory: Factory) -> Factory {
     factory = settle_conflict::register(factory);
     factory = culprit::register(factory);
     factory = landings::register(factory);
+    factory = left_out::register(factory);
     factory = gate_time::register(factory);
     factory = handed_over::register(factory);
     factory = START_LINES

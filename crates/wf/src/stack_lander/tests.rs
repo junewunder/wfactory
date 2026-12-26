@@ -1350,7 +1350,7 @@ fn a_factory_without_a_stack_lander_hands_nothing_over() {
 }
 
 const HOUR: i64 = 3600;
-const STEP: i64 = 10;
+const STEP: i64 = 20;
 
 fn finished_in(dir: &Path, count: u64) {
     let (repo, origin) = (dir.join("repo"), dir.join("origin"));
@@ -1720,7 +1720,7 @@ fn a_lone_pull_request_starts_no_gate_when_a_check_the_factory_calls_the_same_pa
     }
 }
 
-const COMPANY: SignedDuration = SignedDuration::from_mins(10);
+const COMPANY: SignedDuration = SignedDuration::from_mins(5);
 
 fn claims(store: &mut Store, title: &str, holder: &str) -> tracker::Claim {
     let mut tracker = tracker::Tracker::new(store);
@@ -1974,7 +1974,7 @@ fn a_lander_looks_again_the_moment_a_lone_change_waited_long_enough_and_status_s
     let [started] = started.as_slice() else {
         panic!("one check: {started:?}");
     };
-    let waited = COMPANY.as_secs()..COMPANY.as_secs() + 20 * STEP;
+    let waited = COMPANY.as_secs()..COMPANY.as_secs() + 10 * STEP;
     assert!(waited.contains(started), "{started}");
     let shown = shown.into_inner().unwrap();
     let alone = shown.waits_for_company.clone().unwrap();

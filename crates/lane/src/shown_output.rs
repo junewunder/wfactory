@@ -14,13 +14,20 @@ pub(crate) fn shown_at_the_end(
         .take(READ_FROM_THE_END_BYTES)
         .read_to_end(&mut read)?;
     let most = usize::try_from(most).unwrap_or(usize::MAX);
-    let shown = if begins == 0 {
-        as_shown(&read, Begins::AtTheStart)
-    } else {
-        as_shown(after_a_code_cut_in_half(&read, most), Begins::Later)
-    };
+    if begins == 0 {
+        return Ok(end_as_shown(&read, most));
+    }
+    let shown = as_shown(after_a_code_cut_in_half(&read, most), Begins::Later);
+    Ok(last_of(&shown, most))
+}
+
+pub(crate) fn end_as_shown(whole: &[u8], most: usize) -> String {
+    last_of(&as_shown(whole, Begins::AtTheStart), most)
+}
+
+fn last_of(shown: &[u8], most: usize) -> String {
     let last = &shown[shown.len().saturating_sub(most)..];
-    Ok(String::from_utf8_lossy(last).into_owned())
+    String::from_utf8_lossy(last).into_owned()
 }
 
 fn after_a_code_cut_in_half(read: &[u8], most: usize) -> &[u8] {

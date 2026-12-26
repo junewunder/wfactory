@@ -4,6 +4,7 @@ mod added_lines;
 mod assignment;
 mod call_failures;
 mod calls;
+mod change;
 mod check_reruns;
 mod command;
 mod comparison;
@@ -53,6 +54,7 @@ pub use crate::added_lines::{ADDED_LINES_FORMAT, AddedLine, added_lines};
 pub use crate::assignment::AssignmentFiles;
 pub use crate::call_failures::WorkedNext;
 pub use crate::calls::{Call, Calls, Session, SessionCalls, StateLog};
+pub use crate::change::{Change, HadIt, Verdict};
 pub use crate::check_reruns::{
     After, CHECK_RERUN_UNCHANGED, CheckRerun, CheckReruns, RerunTotal, RunsNotJudged,
 };
@@ -61,7 +63,6 @@ pub use crate::command::{
 };
 pub use crate::comparison::{
     Asked, Comparison, Period, Side, SideOf, Sides, ToolName, ToolRead, ToolSide, ToolVerdict,
-    Verdict,
 };
 pub use crate::cost::{Cost, CountedIn, EACH_CALL, FailedCheck, LONGEST_CALL, Pattern};
 pub use crate::count::{Counted, FrictionName, NoFrictionName};

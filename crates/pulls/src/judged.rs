@@ -1,6 +1,7 @@
 use lane::Trusted;
 use serde::{Deserialize, Serialize};
 
+use crate::change::moved_on::OfDescription;
 use crate::reading::{Account, Check, Read, Review, Thread};
 use crate::text::one_line;
 
@@ -101,6 +102,7 @@ pub struct Shown {
     pub in_the_way: Vec<Line>,
     pub not_in_the_way: Vec<Line>,
     pub not_known: Vec<String>,
+    pub description: Option<OfDescription>,
     pub left_out: LeftOut,
 }
 
@@ -145,6 +147,7 @@ impl Shown {
             lines.push(String::from("Not known:"));
             lines.extend(self.not_known.iter().map(|what| format!("- {what}")));
         }
+        lines.extend(self.description.as_ref().map(OfDescription::human));
         lines.extend(self.left_out.human());
         lines.join("\n")
     }
@@ -461,6 +464,7 @@ pub fn judge(read: &Read, required: &anyhow::Result<Vec<String>>, trusted: &Trus
             in_the_way: Vec::new(),
             not_in_the_way: Vec::new(),
             not_known: Vec::new(),
+            description: None,
             left_out: LeftOut {
                 titles: usize::from(!names_are_read),
                 ..LeftOut::default()

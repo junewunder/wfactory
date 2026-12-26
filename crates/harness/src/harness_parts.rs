@@ -57,7 +57,7 @@ pub const PARTS: &[Part] = &[
             "crates/wf/src/{asked_review,failed_before,needed_checks,new_tests}.rs",
             "crates/wf/src/kept_answers.rs",
             "crates/wf/src/{kept_answers,script_tools}/**",
-            "crates/wf/src/{owner_take,person_command,review_findings,script_tools,verified}.rs",
+            "crates/wf/src/{owner_take,person_command,review_findings,script_tools,verified,wish}.rs",
         ],
     ),
 ];

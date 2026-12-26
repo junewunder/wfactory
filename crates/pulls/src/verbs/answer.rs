@@ -13,6 +13,7 @@ use crate::branch::{NUMBER, pull_request_meant};
 use crate::discussion::{Discussion, How, Mark, Talk, Who};
 use crate::reading::changed;
 use crate::verb::{Chosen, Said, Verb};
+use crate::verbs::number_property;
 use crate::verbs::remarks::{
     OpenRemark, PullRequest, everything_said, left_out_in_words, remarks_counted,
 };
@@ -69,7 +70,7 @@ impl Verb for Settle {
             "note": {"type": "string", "description": NOTE},
             "answered": {"type": "string", "description": ANSWERED},
             "declined": {"type": "string", "description": DECLINED},
-            "number": {"type": "integer", "minimum": 1, "description": NUMBER},
+            "number": number_property(),
         })
     }
 

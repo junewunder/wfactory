@@ -103,6 +103,159 @@ fn failed_checks_run_a_fix_session_with_the_failing_log_and_the_unit_waits_on_th
     assert_eq!(support::ref_of(&harness, "refs/wf/pr/t1"), None);
 }
 
+const LATER_OUTPUT: usize = 20_000;
+
+fn logged(job: &str, step: &str, printed: &str) -> String {
+    printed
+        .lines()
+        .map(|line| format!("{job}\t{step}\t2026-02-03T04:05:06.1234567Z {line}\n"))
+        .collect()
+}
+
+fn a_failed_test(name: &str) -> String {
+    format!(
+        "running 1 test\ntest {name} ... FAILED\n\nfailures:\n\n---- {name} stdout ----\n\nthread '{name}' (7) panicked at src/lib.rs:7:9:\n{name} is shy\n\n\nfailures:\n    {name}\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n"
+    )
+}
+
+fn later_output() -> String {
+    "cleaning up\n".repeat(LATER_OUTPUT / 12 + 1) + "##[error]Process completed with exit code 1.\n"
+}
+
+fn read_of(log: &str) -> String {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    std::fs::write(gh.state.join("log"), log).unwrap();
+    let answer = lane::github_read(&gh.shared(), &harness.root, lane::GithubRead::Job, 99).unwrap();
+    let [
+        lane::AnswerPart::Own(own),
+        lane::AnswerPart::Outside { text, .. },
+    ] = answer.parts()
+    else {
+        panic!("{answer:?}");
+    };
+    assert!(own.contains("`gh run view --job 99 --log`"), "{own}");
+    text.clone()
+}
+
+#[test]
+fn each_failed_step_of_a_job_is_given_under_its_name_with_failures_far_above_its_end() {
+    let log = logged(
+        "test",
+        "Unit tests",
+        &(a_failed_test("greets") + &later_output()),
+    ) + &logged(
+        "test",
+        "Lint",
+        "##[error]no greeting\n##[error]Process completed with exit code 1.",
+    ) + &logged(
+        "test",
+        "Deploy",
+        "no such host\n##[error]Process completed with exit code 1.",
+    );
+    assert_eq!(
+        read_of(&log),
+        "The step Unit tests failed.\nThe output shows 1 failure:\n- greets at src/lib.rs:7\n    greets is shy\n\nThe step Lint failed.\nThe output shows 1 failure:\n- no greeting\n\nThe step Deploy failed.\nThe log ends:\nno such host\n##[error]Process completed with exit code 1."
+    );
+}
+
+#[test]
+fn a_line_without_a_time_goes_on_with_the_message_before_it_in_the_same_step() {
+    let without_a_time = |step: &str, text: &str| format!("test\t{step}\t{text}\n");
+    let ended = "##[error]Error: The process '/usr/bin/docker' failed with exit code 1";
+    let log = logged("test", "Deploy", "##[error]Deploy failed:")
+        + &without_a_time("Deploy", "no such host")
+        + &without_a_time("Deploy", "")
+        + &without_a_time("Deploy", "at\tport 7")
+        + &logged(
+            "test",
+            "Deploy",
+            "##[error]Process completed with exit code 1.",
+        )
+        + &logged("test", "Push", "denied:")
+        + &without_a_time("Push", "no such account")
+        + &logged("test", "Push", ended);
+    assert_eq!(
+        read_of(&log),
+        format!(
+            "The step Deploy failed.\nThe output shows 1 failure:\n- Deploy failed:\n    no such host\n    at\tport 7\n\nThe step Push failed.\nThe log ends:\ndenied:\nno such account\n{ended}"
+        )
+    );
+}
+
+#[test]
+fn a_plain_log_whose_own_text_holds_tabs_names_no_step() {
+    let table = "name\tstate\tnote\nname\tstate\tother note\nlane\tred\tlate";
+    assert_eq!(read_of(table), format!("The log ends:\n{table}"));
+}
+
+#[test]
+fn a_log_without_step_names_is_read_by_its_end_and_its_failures() {
+    let printed = a_failed_test("greets") + &later_output() + "the last line\n";
+    let without_columns: String = printed
+        .lines()
+        .map(|line| format!("2026-02-03T04:05:06.1234567Z {line}\n"))
+        .collect();
+    let named_by_gh = logged("test", "UNKNOWN STEP", &printed).replacen("2026", "\u{feff}2026", 1);
+    for log in [printed, without_columns, named_by_gh] {
+        let read = read_of(&log);
+        assert!(
+            read.starts_with("The output shows 1 failure:\n- greets at src/lib.rs:7\n"),
+            "{read}"
+        );
+        assert!(
+            read.ends_with("\ncleaning up (this line 1667 times in a row)\n##[error]Process completed with exit code 1.\nthe last line"),
+            "{read}"
+        );
+    }
+}
+
+#[test]
+fn a_failure_four_jobs_of_a_matrix_share_is_given_once_and_one_only_one_has_by_itself() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let lane = Lane::new(&harness, &gh);
+    let heading = |job: u64| {
+        format!(
+            "### The check test ({job}) failed (https://github.test/o/r/actions/runs/7/job/{job})\n"
+        )
+    };
+    let checks: Vec<_> = (1..=4)
+        .map(|job| {
+            let name = format!("test ({job})");
+            let own = if job == 3 {
+                a_failed_test("waves")
+            } else {
+                String::new()
+            };
+            let printed =
+                a_failed_test("greets") + &own + &format!("took {job}s\n") + &later_output();
+            std::fs::write(
+                gh.state.join(format!("log-{job}")),
+                logged(&name, "Run tests", &printed),
+            )
+            .unwrap();
+            serde_json::json!({
+                "__typename": "CheckRun", "name": name, "status": "COMPLETED",
+                "conclusion": "FAILURE",
+                "detailsUrl": format!("https://github.test/o/r/actions/runs/7/job/{job}"),
+            })
+        })
+        .collect();
+    let checks = serde_json::Value::from(checks).to_string();
+    let prompt = fix_session_after(&harness, &gh, &lane, || gh.checks_on_head(1, &checks));
+    let shared = format!(
+        "{}\nThe step Run tests failed.\nThe output shows 1 failure:\n- greets at src/lib.rs:7\n    greets is shy\n\nTo read the whole log: `gh run view --job 1 --log`, `gh run view --job 2 --log`, `gh run view --job 3 --log`, `gh run view --job 4 --log`.",
+        (1..=4).map(heading).collect::<String>()
+    );
+    let alone = format!(
+        "{}\nThe step Run tests failed.\nThe output shows 1 failure:\n- waves at src/lib.rs:7\n    waves is shy\n\nTo read the whole log: `gh run view --job 3 --log`.",
+        heading(3)
+    );
+    assert!(prompt.contains(&format!("{shared}\n\n{alone}")), "{prompt}");
+    assert_eq!(prompt.matches("greets is shy").count(), 1, "{prompt}");
+}
+
 fn links_the_owners_data(tree: &lane::PrepareTree<'_>) -> Result<(), String> {
     std::fs::write(tree.tree.join("linked"), "the owner's data").map_err(|error| error.to_string())
 }
@@ -714,12 +867,14 @@ fn the_log_of_a_run_another_account_started_or_wrote_is_left_out() {
         std::fs::write(gh.state.join("run"), run.to_string()).unwrap();
         std::fs::write(gh.state.join("log"), "the failing test\n").unwrap();
         let read = lane::github_read(&gh.shared(), &harness.root, lane::GithubRead::Job, 99);
-        assert_eq!(
-            read.is_ok_and(|log| log
-                == lane::ToolAnswer::new().outside("the failed log of job 99", "the failing test")),
-            shown,
-            "{run}"
+        let answer = lane::ToolAnswer::from(String::from(
+            "To read the whole log: `gh run view --job 99 --log`.",
+        ))
+        .outside(
+            "the failed log of job 99",
+            "The log ends:\nthe failing test",
         );
+        assert_eq!(read.is_ok_and(|log| log == answer), shown, "{run}");
         assert_eq!(gh.called("run view"), usize::from(shown));
         let lane = Lane::new(&harness, &gh);
         let prompt = fix_session_after(&harness, &gh, &lane, || gh.checks_on_head(1, FAILED_TEST));

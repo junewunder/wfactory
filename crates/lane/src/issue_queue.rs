@@ -132,6 +132,19 @@ pub struct IssueQueue {
     pub holds: Option<HoldsFn>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadFor {
+    Listing,
+    Take,
+    Wish,
+}
+
+impl ReadFor {
+    fn is_fresh(self) -> bool {
+        self != ReadFor::Listing
+    }
+}
+
 #[derive(Default)]
 pub struct IssueListing {
     pub open: Vec<Issue>,
@@ -326,7 +339,7 @@ impl IssueQueue {
         let mut pages = issues.oldest_first(&self.search(), KEEP_LISTING);
         let mut listing = IssueListing::default();
         while let Some(page) = pages.next()? {
-            listing.extend(self.read(issues, &numbers_in_order(&page.issues), false)?);
+            listing.extend(self.read(issues, &numbers_in_order(&page.issues), ReadFor::Listing)?);
         }
         listing.complete = pages.complete();
         let takeable = self.takeable(issues, store, &listing, &LabelFilter::default(), now)?;
@@ -398,7 +411,7 @@ impl IssueQueue {
         numbers: &[u64],
         listing: &mut IssueListing,
     ) -> Result<(), TakeFailed> {
-        match (self.read(issues, numbers, false), numbers) {
+        match (self.read(issues, numbers, ReadFor::Listing), numbers) {
             (Ok(more), _) => listing.extend(more),
             (Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)), [number]) => {
                 tracing::warn!(
@@ -461,10 +474,14 @@ impl IssueQueue {
         &self,
         issues: &Issues,
         numbers: &[u64],
-        fresh: bool,
+        read_for: ReadFor,
     ) -> Result<IssueListing, TakeFailed> {
+        let fresh = read_for.is_fresh();
         let mut listing = IssueListing::default();
-        let mut approvers = Approvers::of(issues, self.label, fresh);
+        let mut approvers = match read_for {
+            ReadFor::Wish => None,
+            ReadFor::Listing | ReadFor::Take => Approvers::of(issues, self.label, fresh),
+        };
         for batch in numbers.chunks(ASKED_AT_ONCE) {
             for record in records(issues, batch, fresh, issues.gh.labels_from)? {
                 let Record {
@@ -488,13 +505,20 @@ impl IssueQueue {
                                 at: closed.at,
                             }),
                     );
-                if !self.admits(&issue) {
-                    if fresh {
+                match read_for {
+                    ReadFor::Wish if !issue.is_open() => {
+                        return Err(format!(
+                            "#{n} is closed, so there is nothing to take: reopen it on GitHub first"
+                        )
+                        .into());
+                    }
+                    ReadFor::Take if !self.admits(&issue) => {
                         return Err(
                             format!("open #{n} and apply {} before taking it", self.label).into(),
                         );
                     }
-                    continue;
+                    ReadFor::Listing if !self.admits(&issue) => continue,
+                    _ => {}
                 }
                 if !trusted {
                     if fresh {
@@ -592,7 +616,7 @@ impl IssueQueue {
     }
 
     pub fn verify(&self, issues: &Issues, n: u64) -> Result<Issue, TakeFailed> {
-        waits_on_nothing_else(self.read(issues, &[n], true)?, n)
+        waits_on_nothing_else(self.read(issues, &[n], ReadFor::Take)?, n)
     }
 
     pub(crate) fn verify_to_take(
@@ -601,7 +625,12 @@ impl IssueQueue {
         issues: &Issues,
         n: u64,
     ) -> Result<Issue, TakeFailed> {
-        let listing = self.read(issues, &[n], true)?;
+        let read_for = if take.is_of_a_wish()? {
+            ReadFor::Wish
+        } else {
+            ReadFor::Take
+        };
+        let listing = self.read(issues, &[n], read_for)?;
         Tracker::new(take.store).end_kept_priorities(&listing.closed_before, take.now)?;
         waits_on_nothing_else(listing, n)
     }
@@ -628,7 +657,7 @@ impl IssueQueue {
         while let Some(page) = pages.next()? {
             let mut numbers = numbers_in_order(&page.issues);
             numbers.retain(|number| !listing.graph.contains_key(number));
-            let mut more = self.read(&issues, &numbers, false)?;
+            let mut more = self.read(&issues, &numbers, ReadFor::Listing)?;
             if pages.on_the_first() && !pages.complete() {
                 let past_the_page: Vec<u64> = places
                     .iter()
