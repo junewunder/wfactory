@@ -8,7 +8,7 @@ use wf::first_look::{self, ChangedBefore, WorkTree, changed_before_each};
 use wf::hook::{Answer, Event, Handler, Moment, StateDir};
 use wf::{Factory, Hand};
 
-use super::noted::{Its, Noted};
+use super::noted::{Its, Noted, PossiblePartialCommits};
 use super::reading::{
     blobs_at, fits_a_line, names_of_stashes, trees_of, unpushed_where_a_remote_is_followed,
 };
@@ -223,7 +223,7 @@ impl Look<'_> {
             .filter_map(|file| file.strip_prefix(tree.folder()).ok())
             .filter(|path| changed.contains(path))
             .collect();
-        let makers = noted.who_left(tree, &paths)?;
+        let makers = noted.who_left(tree, &paths, PossiblePartialCommits::Omit)?;
         let its: Vec<&Path> = paths
             .into_iter()
             .zip(makers)
