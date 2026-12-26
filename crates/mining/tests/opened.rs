@@ -856,6 +856,22 @@ fn what_is_no_failure_of_its_own_is_in_no_group() {
             "Exit code 1\n@@ -1 +1 @@\n     error: a thing around it\n-    error: one thing\n+    error: other thing",
         ),
         (
+            "git diff /w/a /w/b",
+            "Exit code 1\n@@ -1 +1 @@\n-one line here\n+another line here",
+        ),
+        (
+            "git status; git diff --cached --quiet && git commit -m x",
+            "Exit code 1\nnothing to commit, working tree clean",
+        ),
+        (
+            "set -o pipefail; cat a.txt; grep nothing b.txt | sort",
+            "Exit code 1\nthe text of the first file",
+        ),
+        (
+            "set -euo pipefail; cat a.txt; found=$(grep nothing b.txt | sort); echo found",
+            "Exit code 1\nthe text of the first file",
+        ),
+        (
             "cargo test -p a",
             "Exit code 101\ntest one ... FAILED\n\nfailures:\n    one\n\ntest result: FAILED. 0 passed; 1 failed\n\nerror: test failed, to rerun pass `-p a --lib`",
         ),
@@ -907,6 +923,46 @@ fn a_failure_beside_a_search_or_a_comparison_is_still_a_failure() {
             "diff a b; deploy up",
             "Exit code 1\n1c1\n< error: one thing\n---\n> error: other thing\nerror: the queue is full",
             "Bash: error: the queue is full",
+        ),
+        (
+            "git diff HEAD~1 -- a.rs | git apply -R",
+            "Exit code 1\nerror: patch failed: a.rs:3\nerror: a.rs: patch does not apply",
+            "Bash: error: <path>: patch does not apply",
+        ),
+        (
+            "git diff | python3 check.py",
+            "Exit code 1\nTraceback (most recent call last):\n  File \"/w/check.py\", line 3, in <module>\nValueError: no file is named",
+            "Bash: ValueError: no file is named",
+        ),
+        (
+            "diff a b | deploy up",
+            "Exit code 1\nthe queue is full",
+            "Bash: the queue is full",
+        ),
+        (
+            "grep one a.txt | deploy up",
+            "Exit code 1\nthe queue is full",
+            "Bash: the queue is full",
+        ),
+        (
+            "for f in a b; do grep one $f; done | deploy up",
+            "Exit code 1\nthe queue is full",
+            "Bash: the queue is full",
+        ),
+        (
+            "git diff --stat && deploy up",
+            "Exit code 1\n a.rs | 2 +-\nthe queue is full",
+            "Bash: the queue is full",
+        ),
+        (
+            "git diff --cached --stat && git commit -m x",
+            "Exit code 1\n a.rs | 2 +-\nthe message names no issue",
+            "Bash: the message names no issue",
+        ),
+        (
+            "comm -12 a b && deploy up",
+            "Exit code 1\n\t\tone line\nthe queue is full",
+            "Bash: the queue is full",
         ),
         (
             "diff a b",

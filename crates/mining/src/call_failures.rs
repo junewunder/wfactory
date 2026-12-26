@@ -7,7 +7,7 @@ use serde::Serialize;
 use wf::report::BASH_TOOL;
 use wf::report::shell::git::GitWords;
 use wf::report::shell::{
-    Pipeline, SEARCHES, Scope, Simple, Variables, everything_ran, may_have_given_the_failure,
+    SEARCHES, Scope, Simple, Variables, everything_ran, may_have_given_the_failure,
 };
 
 use crate::calls::{Call, Calls, Session};
@@ -19,11 +19,14 @@ use crate::telling::Rules;
 const MOST_CHARS: usize = 200;
 const SHORT_OUTPUT_LINES: usize = 5;
 const NOTHING_FOUND: i32 = 1;
-const COMPARES: [&str; 3] = ["diff", "cmp", "comm"];
+const TELL_THAT_TWO_DIFFER: [&str; 2] = ["diff", "cmp"];
+const ONLY_SHOWS_WHAT_DIFFERS: &str = "comm";
 const ALSO_ANSWER_BY_EXIT: [&str; 5] = ["test", "[", "[[", "pgrep", "which"];
 const GIT: &str = "git";
-const GIT_COMPARES: &str = "diff";
-const GIT_SEARCHES: &str = "grep";
+const GIT_COMPARES: [&str; 4] = ["diff", "diff-files", "diff-index", "diff-tree"];
+const MAKE_GIT_TELL_THAT_TWO_DIFFER: [&str; 3] = ["--exit-code", "--quiet", "--no-index"];
+const ENDS_THE_FLAGS: &str = "--";
+const GIT_SEARCHES: [&str; 1] = ["grep"];
 const GIVE_NO_FAILURE_OF_THEIR_OWN: [&str; 9] = [
     "echo", "printf", "true", ":", "exit", "return", "set", "done", "fi",
 ];
@@ -148,7 +151,9 @@ impl FailureRules {
             return None;
         }
         let ran = &call.pipelines_besides_submit;
-        let compares = ran.iter().any(|ran| ran.commands.iter().any(compares));
+        let compares = ran
+            .iter()
+            .any(|ran| ran.commands.iter().any(shows_a_comparison));
         let not_compared: Vec<String> = lines
             .iter()
             .filter(|line| !compares || !line.starts_with(MARKS_A_COMPARED_LINE))
@@ -284,18 +289,16 @@ enum Answered {
 
 fn answered_by_exit(command: &str) -> Answered {
     let gave_it = may_have_given_the_failure(command);
-    let last_ran = || gave_it.iter().flat_map(|pipeline| &pipeline.commands);
-    if !last_ran().any(answers_by_its_exit) {
-        return Answered::NoQuestion;
-    }
-    let only_compared = last_ran().any(compares)
+    let only_compared = gave_it.iter().any(compares)
         && gave_it
             .iter()
-            .all(|pipeline| pipeline.commands.iter().any(compares) || gives_no_failure(pipeline));
+            .all(|command| compares(command) || gives_no_failure(command));
     if only_compared {
         Answered::ThatTwoDiffer
-    } else {
+    } else if gave_it.iter().any(answers_by_its_exit) {
         Answered::MaybeOne
+    } else {
+        Answered::NoQuestion
     }
 }
 
@@ -310,40 +313,42 @@ fn program_run_by(command: &Simple) -> Option<(String, Vec<String>)> {
     Some(ran.map_or_else(as_written, |ran| (ran.program, ran.args)))
 }
 
-fn gives_no_failure(pipeline: &Pipeline) -> bool {
-    pipeline.commands.iter().all(|command| {
-        program_run_by(command)
-            .is_none_or(|(program, _)| GIVE_NO_FAILURE_OF_THEIR_OWN.contains(&program.as_str()))
-    })
+fn gives_no_failure(command: &Simple) -> bool {
+    program_run_by(command)
+        .is_none_or(|(program, _)| GIVE_NO_FAILURE_OF_THEIR_OWN.contains(&program.as_str()))
 }
 
 fn compares(command: &Simple) -> bool {
     program_run_by(command).is_some_and(|(program, args)| {
-        COMPARES.contains(&program.as_str()) || runs_git(&program, &args, GIT_COMPARES)
+        TELL_THAT_TWO_DIFFER.contains(&program.as_str()) || runs_git(&program, &args, &GIT_COMPARES)
     })
 }
 
-fn runs_git(program: &str, args: &[String], subcommand: &str) -> bool {
-    program == GIT && GitWords::of(args).name == subcommand
+fn shows_a_comparison(command: &Simple) -> bool {
+    compares(command)
+        || program_run_by(command).is_some_and(|(program, _)| program == ONLY_SHOWS_WHAT_DIFFERS)
+}
+
+fn runs_git(program: &str, args: &[String], subcommands: &[&str]) -> bool {
+    program == GIT && subcommands.contains(&GitWords::of(args).name)
 }
 
 fn answers_by_its_exit(command: &Simple) -> bool {
-    let answers = |command: &Simple| {
-        compares(command)
-            || program_run_by(command).is_some_and(|(program, args)| {
-                SEARCHES.contains(&program.as_str())
-                    || ALSO_ANSWER_BY_EXIT.contains(&program.as_str())
-                    || runs_git(&program, &args, GIT_SEARCHES)
-            })
-    };
-    let only_keeps_the_answer = || {
-        command.only_sets_variables()
-            && command
-                .substitutions()
-                .last()
-                .is_some_and(|last| last.commands.iter().any(answers))
-    };
-    answers(command) || only_keeps_the_answer()
+    program_run_by(command).is_some_and(|(program, args)| {
+        let git_tells_that_two_differ = || {
+            runs_git(&program, &args, &GIT_COMPARES)
+                && GitWords::of(&args)
+                    .args
+                    .iter()
+                    .take_while(|arg| *arg != ENDS_THE_FLAGS)
+                    .any(|arg| MAKE_GIT_TELL_THAT_TWO_DIFFER.contains(&arg.as_str()))
+        };
+        SEARCHES.contains(&program.as_str())
+            || ALSO_ANSWER_BY_EXIT.contains(&program.as_str())
+            || TELL_THAT_TWO_DIFFER.contains(&program.as_str())
+            || runs_git(&program, &args, &GIT_SEARCHES)
+            || git_tells_that_two_differ()
+    })
 }
 
 pub(crate) fn shapes(_: &Calls, call: &Call) -> Vec<String> {
