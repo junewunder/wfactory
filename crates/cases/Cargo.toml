@@ -18,7 +18,6 @@ logdb.workspace = true
 os.workspace = true
 proof.workspace = true
 rusqlite.workspace = true
-rustix = { workspace = true, features = ["event"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

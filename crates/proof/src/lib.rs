@@ -14,6 +14,7 @@ mod marks;
 mod new_tests;
 mod old_tests;
 mod other_tests;
+mod relay;
 mod result_lines;
 mod results;
 mod rust_source;
@@ -27,7 +28,7 @@ mod with_base;
 use clap::{ArgMatches, Command};
 
 pub use base_tests::{BASE_TESTS, BaseTests, Report, base_tests};
-pub use command::{HeldSignals, Ran, Show, run_to_its_end};
+pub use command::{HeldSignals, Ran, Show, run_to_its_end, run_with_input_to_its_end};
 pub use git::POINTS_GIT_ELSEWHERE;
 pub use goal_check::{Goal, GoalCheck, Side, goal_check};
 pub use loose_lines::{LineAt, LooseLine, LooseLines, Loosens};
@@ -38,6 +39,7 @@ pub use new_tests::{
     verdict,
 };
 pub use old_tests::is_test_file;
+pub use relay::relaying_output;
 pub use rust_source::{builds_only_for_tests, differ_only_in_tests, logs_something_new};
 pub use table::table_file_name;
 pub use test_changes::{RemovedFile, TestChanges, test_changes};

@@ -166,7 +166,6 @@ dependencies = [
  "os",
  "proof",
  "rusqlite",
- "rustix",
  "same-features",
  "serde",
  "serde_json",

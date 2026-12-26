@@ -22,12 +22,11 @@ use crate::output;
 
 pub const REFUSES_EXIT: u8 = 77;
 const INDEX_ENV: &str = "GIT_INDEX_FILE";
-const CODEX_THREAD_ENV: &str = "CODEX_THREAD_ID";
 const SET_BY_AN_AGENT_APP: &[&str] = &[
     lane::WF_UNIT,
     lane::WF_REVIEW,
     lane::CLAUDE_SESSION_VAR,
-    CODEX_THREAD_ENV,
+    lane::CODEX_THREAD_VAR,
     "CLAUDECODE",
     "CODEX_CI",
     "CODEX_SANDBOX",
@@ -63,7 +62,7 @@ impl Who {
             return Who::Person;
         }
         let claudes = SessionIds::of(&vars).session;
-        let codexs = set(CODEX_THREAD_ENV).filter(|_| claudes.is_none());
+        let codexs = set(lane::CODEX_THREAD_VAR).filter(|_| claudes.is_none());
         let app = if codexs.is_some() {
             App::Codex
         } else {
@@ -325,7 +324,7 @@ mod tests {
 
     #[test]
     fn a_session_a_person_can_be_asked_in_is_named_and_one_wf_started_is_not() {
-        let codexs = who(&[(CODEX_THREAD_ENV, "t1")]);
+        let codexs = who(&[(lane::CODEX_THREAD_VAR, "t1")]);
         assert_eq!((codexs.app(), codexs.session()), (App::Codex, Some("t1")));
         let claudes = [("CLAUDECODE", "1"), (lane::CLAUDE_SESSION_VAR, "s1")];
         assert_eq!(who(&claudes).session(), Some("s1"));

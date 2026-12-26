@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+use rustix::process::{
+    Pid, Signal, WaitOptions, kill_process_group, test_kill_process_group, waitpgid,
+};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use wait_timeout::ChildExt;
@@ -152,7 +154,16 @@ fn read_back(mut kept: File) -> anyhow::Result<Vec<u8>> {
 }
 
 pub fn run_to_its_end(
+    asked: Command,
+    limit: Option<Duration>,
+    signals: &mut HeldSignals,
+) -> anyhow::Result<Ran> {
+    run_with_input_to_its_end(asked, Stdio::null(), limit, signals)
+}
+
+pub fn run_with_input_to_its_end(
     mut asked: Command,
+    input: Stdio,
     limit: Option<Duration>,
     signals: &mut HeldSignals,
 ) -> anyhow::Result<Ran> {
@@ -165,14 +176,14 @@ pub fn run_to_its_end(
         asked.env_remove(variable);
     }
     let mut child = asked
-        .stdin(Stdio::null())
+        .stdin(input)
         .process_group(A_GROUP_OF_ITS_OWN)
         .spawn()
         .with_context(|| format!("cannot start {shown}"))?;
     let group = Pid::from_child(&child);
     let mut interrupted = None;
     let waited = wait(&mut child, group, limit, signals, &mut interrupted);
-    let ended = end_group(&mut child, group);
+    let ended = end_group(group);
     let ran = waited.with_context(|| format!("cannot wait for {shown}"))?;
     let status = ran.status;
     ended.with_context(|| {
@@ -217,10 +228,10 @@ fn wait(
     }
 }
 
-fn end_group(child: &mut Child, group: Pid) -> anyhow::Result<()> {
+fn end_group(group: Pid) -> anyhow::Result<()> {
     let _ = kill_process_group(group, Signal::KILL);
     for _ in 0..LOOKS_FOR_THE_GROUPS_END {
-        let _ = child.try_wait();
+        while let Ok(Some(_)) = waitpgid(group, WaitOptions::NOHANG) {}
         if test_kill_process_group(group) == Err(Errno::SRCH) {
             return Ok(());
         }

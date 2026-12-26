@@ -1,5 +1,4 @@
-use std::fs::File;
-use std::io::{ErrorKind, PipeReader, Read, Write};
+use std::io::{ErrorKind, PipeReader, Read};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,16 +13,16 @@ const LOOKS_FOR_THE_END_EVERY: Timespec = Timespec {
 const READS_AT_ONCE: usize = 64 * 1024;
 const LEFT_FOR_PROCESSES_THAT_OUTLIVE_THE_COMMAND: usize = 64 * 1024;
 
-pub(crate) fn keeping_output<T>(
+pub fn relaying_output<T>(
     mut asked: Command,
+    printed: impl FnMut(&[u8]) -> std::io::Result<()> + Send,
     run: impl FnOnce(Command) -> anyhow::Result<T>,
-) -> anyhow::Result<(T, File)> {
-    let mut kept = tempfile::tempfile().context("cannot keep the command's output")?;
+) -> anyhow::Result<T> {
     let (from, to) = std::io::pipe().context("cannot read the command's output")?;
     asked.stdout(to.try_clone()?).stderr(to);
     let ended = AtomicBool::new(false);
     let (ran, relayed) = std::thread::scope(|scope| {
-        let relaying = scope.spawn(|| relay(from, &mut kept, &ended));
+        let relaying = scope.spawn(|| relay(from, printed, &ended));
         let ran = run(asked);
         ended.store(true, Ordering::Release);
         (ran, relaying.join())
@@ -32,10 +31,14 @@ pub(crate) fn keeping_output<T>(
     relayed
         .map_err(|_| anyhow!("the thread that keeps the command's output panicked"))?
         .context("cannot keep the command's output")?;
-    Ok((ran, kept))
+    Ok(ran)
 }
 
-fn relay(mut from: PipeReader, kept: &mut File, ended: &AtomicBool) -> std::io::Result<()> {
+fn relay(
+    mut from: PipeReader,
+    mut printed: impl FnMut(&[u8]) -> std::io::Result<()>,
+    ended: &AtomicBool,
+) -> std::io::Result<()> {
     let mut buffer = vec![0; READS_AT_ONCE];
     let mut left_after_the_end = None;
     loop {
@@ -61,8 +64,7 @@ fn relay(mut from: PipeReader, kept: &mut File, ended: &AtomicBool) -> std::io::
         if read == 0 {
             return Ok(());
         }
-        std::io::stderr().write_all(&buffer[..read])?;
-        kept.write_all(&buffer[..read])?;
+        printed(&buffer[..read])?;
         if let Some(left) = &mut left_after_the_end {
             *left -= read;
         }
@@ -71,23 +73,24 @@ fn relay(mut from: PipeReader, kept: &mut File, ended: &AtomicBool) -> std::io::
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Seek};
     use std::process::{Command, Stdio};
 
-    use super::keeping_output;
+    use super::relaying_output;
 
     const PAST_ONE_PIPE: usize = 300_000;
 
     fn kept_of(script: &str) -> String {
         let mut asked = Command::new("sh");
         asked.args(["-c", script]).stdin(Stdio::null());
-        let (status, mut kept) =
-            keeping_output(asked, |mut asked| Ok(asked.spawn()?.wait()?)).unwrap();
+        let mut kept = Vec::new();
+        let printed = |part: &[u8]| {
+            kept.extend_from_slice(part);
+            Ok(())
+        };
+        let status =
+            relaying_output(asked, printed, |mut asked| Ok(asked.spawn()?.wait()?)).unwrap();
         assert!(status.success(), "{status}");
-        let mut output = String::new();
-        kept.rewind().unwrap();
-        kept.read_to_string(&mut output).unwrap();
-        output
+        String::from_utf8(kept).unwrap()
     }
 
     #[test]
