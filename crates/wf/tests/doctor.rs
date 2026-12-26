@@ -91,8 +91,9 @@ impl World {
 
     fn pin_wf(&self) {
         let released = format!(
-            "{}  wf-0.2.0-x86_64-unknown-linux-musl.tar.gz\n",
-            "a".repeat(64)
+            "{}  wf-{}-x86_64-unknown-linux-musl.tar.gz\n",
+            "a".repeat(64),
+            env!("CARGO_PKG_VERSION")
         );
         std::fs::write(self.at("SHA256SUMS"), released).unwrap();
         let wrote = self.wf(&["write-launcher", "../SHA256SUMS"]);

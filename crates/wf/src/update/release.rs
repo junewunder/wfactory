@@ -18,6 +18,7 @@ use crate::script_tools::LeftOut;
 const CHECKSUMS: &str = "SHA256SUMS";
 const FETCH_LIMIT: Duration = Duration::from_secs(600);
 const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+const SAYS_ITS_VERSION_OUTSIDE_THE_CHECKOUT: &str = "cd \"$1\" && exec \"$2\" --version";
 const PRINTS_A_URL: &str = "if command -v curl >/dev/null 2>&1; then exec curl -fsSL \"$1\"; elif command -v wget >/dev/null 2>&1; then exec wget -q -O - \"$1\"; fi; echo 'install curl or wget' >&2; exit 1";
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -326,8 +327,18 @@ impl Fetched {
             .strip_prefix(&format!("wf {version} is at "))
             .map(PathBuf::from)
             .with_context(|| format!("the launcher of wf {version} printed {said:?}"))?;
-        let version_line = printed(&program, &[OsString::from("--version")], ANSWER_LIMIT)
-            .with_context(|| format!("wf {version} does not say its version"))?;
+        let version_line = printed(
+            Path::new("sh"),
+            &[
+                OsString::from("-c"),
+                OsString::from(SAYS_ITS_VERSION_OUTSIDE_THE_CHECKOUT),
+                OsString::from("sh"),
+                folder.as_os_str().to_owned(),
+                program.as_os_str().to_owned(),
+            ],
+            ANSWER_LIMIT,
+        )
+        .with_context(|| format!("wf {version} does not say its version"))?;
         Ok(Fetched {
             program,
             version_line,

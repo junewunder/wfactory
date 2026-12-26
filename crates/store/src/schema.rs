@@ -2275,6 +2275,13 @@ fn migrate_after(
                 format!("{supported}:{}", crate::wfactory_rev())
             ],
         )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            params![
+                crate::mover::MOVER_KEY,
+                crate::mover::this_program_moving_to(supported)
+            ],
+        )?;
     }
     let id = stored_id(&tx)?;
     tx.commit()?;

@@ -2,6 +2,7 @@
 
 mod carry;
 mod error;
+mod mover;
 mod restored;
 mod revision;
 mod schema;
@@ -27,6 +28,7 @@ use crate::schema::{OpenRun, Understands};
 
 pub use crate::carry::{Carry, Found, FoundRun, find, open_again, set_aside, shut, swap_in};
 pub use crate::error::{Error, install_wf, is_a_refused_write};
+pub use crate::mover::{Mover, Packed, mover_of};
 pub use crate::restored::{MovedFolder, NewIds, restore_copy};
 pub use crate::revision::{Revision, wfactory_rev};
 pub use crate::schema::{

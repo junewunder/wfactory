@@ -92,6 +92,7 @@ Everything it promises nothing about is the factory's own Rust.
 - A cache entry is what one writer committed under a key wf hashed from the inputs the factory declared, and it never changes.
   It promises nothing about an input left undeclared.
 - The `wf.sh` that `wf write-launcher` writes runs only a `wf` whose archive had the checksum the script holds.
+  Where a newer `wf` has moved the state that all worktrees share, the pinned one hands over to that one, if a launcher has fetched it on this machine.
 
 ## When a harness is worth it
 

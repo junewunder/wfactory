@@ -22,6 +22,7 @@ use crate::schedule::OwnCommand;
 impl Factory {
     pub fn main(mut self, revision: store::Revision) -> ExitCode {
         revision.names_this_program();
+        crate::pinned_version::names_this_program();
         self = self.with_planned_variables(|name| std::env::var(name).ok());
         self = self.with_this_persons_private_file();
         self = match self.checked() {
