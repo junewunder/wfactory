@@ -33,6 +33,7 @@ pub enum OwnRun {
         on_error: u8,
     },
     Subcommands {
+        with_none: Option<Handler>,
         runs: BTreeMap<String, Handler>,
         on_error: u8,
     },
@@ -56,14 +57,20 @@ impl OwnRun {
                     .map(|()| ExitCode::SUCCESS);
             }
             OwnRun::Exits { run, .. } => (run, matches),
-            OwnRun::Subcommands { runs, .. } => {
-                let Some((name, sub)) = matches.subcommand() else {
-                    anyhow::bail!("name a subcommand: see --help");
+            OwnRun::Subcommands {
+                with_none, runs, ..
+            } => {
+                let (handler, asked) = match (matches.subcommand(), with_none) {
+                    (Some((name, sub)), _) => match runs.get(name) {
+                        Some(handler) => (handler, sub),
+                        None => anyhow::bail!("unknown subcommand {name}: see --help"),
+                    },
+                    (None, Some(handler)) => (handler, matches),
+                    (None, None) => anyhow::bail!("name a subcommand: see --help"),
                 };
-                match runs.get(name) {
-                    Some(Handler::WithoutStore(run)) => return run(sub, &hand),
-                    Some(Handler::WithStore(run)) => (run, sub),
-                    None => anyhow::bail!("unknown subcommand {name}: see --help"),
+                match handler {
+                    Handler::WithoutStore(run) => return run(asked, &hand),
+                    Handler::WithStore(run) => (run, asked),
                 }
             }
         };

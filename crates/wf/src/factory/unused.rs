@@ -165,6 +165,15 @@ impl Factory {
                 .any(|hooked| hooked.name == missing_tools::NAME),
             "updates_with" => self.updates_with.is_some(),
             "checks_run_again" => by_factory(&self.checks_run_again),
+            "command_with_subcommands" => self.commands.iter().any(|own| {
+                matches!(
+                    own.run,
+                    OwnRun::Subcommands {
+                        with_none: Some(_),
+                        ..
+                    }
+                )
+            }),
             "command_with_exit_code" => self
                 .commands
                 .iter()
@@ -342,6 +351,12 @@ mod tests {
             f.command_with_exit_code(clap::Command::new("lamp"), 75, |_, _| {
                 Ok(std::process::ExitCode::SUCCESS)
             })
+        }),
+        ("command_with_subcommands", |f| {
+            let answers =
+                || crate::Handler::WithoutStore(|_, _| Ok(std::process::ExitCode::SUCCESS));
+            let sub = (clap::Command::new("shade"), answers());
+            f.command_with_subcommands(clap::Command::new("lamp"), 1, answers(), [sub])
         }),
         ("guard", |f| {
             f.guard(crate::guard::Guard {

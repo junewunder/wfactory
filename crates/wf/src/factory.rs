@@ -522,9 +522,32 @@ impl Factory {
     }
 
     pub fn subcommands(
+        self,
+        command: clap::Command,
+        on_error: u8,
+        subcommands: impl IntoIterator<Item = (clap::Command, Handler)>,
+    ) -> Factory {
+        let command = command
+            .subcommand_required(true)
+            .arg_required_else_help(true);
+        self.with_subcommands(command, on_error, None, subcommands)
+    }
+
+    pub fn command_with_subcommands(
+        self,
+        command: clap::Command,
+        on_error: u8,
+        with_none: Handler,
+        subcommands: impl IntoIterator<Item = (clap::Command, Handler)>,
+    ) -> Factory {
+        self.with_subcommands(command, on_error, Some(with_none), subcommands)
+    }
+
+    fn with_subcommands(
         mut self,
         mut command: clap::Command,
         on_error: u8,
+        with_none: Option<Handler>,
         subcommands: impl IntoIterator<Item = (clap::Command, Handler)>,
     ) -> Factory {
         let mut runs = BTreeMap::new();
@@ -533,10 +556,12 @@ impl Factory {
             command = command.subcommand(sub);
         }
         self.commands.push(OwnCommand {
-            command: command
-                .subcommand_required(true)
-                .arg_required_else_help(true),
-            run: OwnRun::Subcommands { runs, on_error },
+            command,
+            run: OwnRun::Subcommands {
+                with_none,
+                runs,
+                on_error,
+            },
         });
         self
     }

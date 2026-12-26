@@ -40,6 +40,28 @@ impl Clock for LooksWhileItSleeps<'_> {
     }
 }
 
+struct CountsWhileItSleeps<'a> {
+    harness: &'a Harness,
+    counted: RefCell<Vec<usize>>,
+}
+
+impl Clock for CountsWhileItSleeps<'_> {
+    fn now(&self) -> Timestamp {
+        self.harness.clock.now()
+    }
+
+    fn awake(&self) -> SignedDuration {
+        self.harness.clock.awake()
+    }
+
+    fn sleep(&self, time: SignedDuration) {
+        let mut store = self.harness.store();
+        let count = lane::count_sessions_running(&mut store, &*self.harness.os).unwrap();
+        self.counted.borrow_mut().push(count);
+        self.harness.clock.sleep(time);
+    }
+}
+
 fn stands_still(plan: SessionPlan, command: &str) -> SessionPlan {
     let call = serde_json::json!({
         "type": "assistant",
@@ -110,4 +132,33 @@ fn a_session_and_a_review_are_in_flight_with_their_worker_and_open_call_while_th
     );
     let after = lane::sessions_in_flight(&mut store, &*harness.os, harness.clock.now());
     assert!(after.unwrap().is_empty());
+}
+
+#[test]
+fn a_session_counts_while_its_job_runs_and_not_once_it_ended_unrecorded() {
+    let running = Observed::Running {
+        pid: 7,
+        memory_in_use: None,
+    };
+    for (looks_before_it_ends, count) in [(2, 1), (1, 0)] {
+        let harness = Harness::new();
+        let claim = harness.claim("fix the greeting");
+        let mut then = vec![running.clone(); looks_before_it_ends];
+        then.push(exited(0));
+        harness.plan(SessionPlan {
+            then,
+            ..SessionPlan::done("hello, world")
+        });
+        let clock = CountsWhileItSleeps {
+            harness: &harness,
+            counted: RefCell::default(),
+        };
+        let mut store = harness.store();
+        let mut setup = harness.setup(&mut store, &harness.worker);
+        setup.clock = &clock;
+        let mut cx = Cx::new(&mut setup, &claim);
+        let workspace = cx.workspace().unwrap();
+        cx.session(&workspace, &ask("fix it")).unwrap();
+        assert_eq!(clock.counted.borrow().first(), Some(&count));
+    }
 }
