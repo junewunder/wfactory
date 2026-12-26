@@ -454,6 +454,39 @@ fn a_job_of_that_name_still_running_is_not_started_again() {
 }
 
 #[test]
+fn start_job_names_the_other_runner_instead_of_reporting_the_sessions_job_still_running() {
+    let harness = Harness::new();
+    harness.check_ends("build", vec![support::owner_session::RUNNING]);
+    let claim = harness.claim("build the thing");
+    let effect = open_session(&harness, &claim, &jobs_ask());
+    let job = start(&harness, &claim, effect, &["build"])[0];
+    let mut store = harness.store();
+    let scope = lane::session_scope(
+        &store,
+        &harness.state_dir,
+        claim.unit.id,
+        claim.attempt,
+        effect,
+    )
+    .unwrap();
+    let supervisor = test_services::Scripted::called(os::JOB_SUPERVISOR);
+    let env = std::collections::BTreeMap::new();
+    let mut runner = support::runner(&mut store, &harness, &env);
+    assert_eq!(scope.running(&mut runner).unwrap(), [job]);
+    runner.os = &supervisor;
+    let refused = scope
+        .start_job(
+            &mut runner,
+            "build",
+            SignedDuration::ZERO,
+            &mut lane::Unanswered::new(),
+        )
+        .unwrap_err();
+    support::left_running_under_systemd(&harness, job, &refused.to_string());
+    assert!(supervisor.starts().is_empty());
+}
+
+#[test]
 fn one_offered_job_runs_on_two_targets_at_once_and_on_the_same_target_once() {
     let harness = Harness::new();
     for command in ["build one", "build two"] {

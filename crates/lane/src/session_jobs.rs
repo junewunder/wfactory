@@ -137,6 +137,7 @@ impl JobStart {
         job: &Job,
         unanswered: &mut Unanswered,
     ) -> Result<JobStart, Error> {
+        runner.jobs().refuse_one_under_another_runner(job)?;
         Ok(JobStart::Started {
             name,
             job: job.id,
