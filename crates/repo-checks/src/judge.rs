@@ -50,19 +50,21 @@ impl<'a> Index<'a> {
         &self.entries[at]
     }
 
-    pub fn beside(&self, entry: &Entry) -> Vec<usize> {
-        entry
-            .declared
-            .calls
-            .iter()
-            .flat_map(|name| {
-                self.called(&Call {
-                    runner: entry.runner,
-                    name: Some(name.clone()),
-                    at: Where::Here(entry.directory.clone()),
-                    is_a_dry_run: false,
-                })
-            })
+    pub fn each_beside<'b>(&self, entry: &'b Entry) -> impl Iterator<Item = (&'b str, Vec<usize>)> {
+        entry.declared.calls.iter().map(|name| {
+            let found = self.called(&Call {
+                runner: entry.runner,
+                name: Some(name.clone()),
+                at: Where::Here(entry.directory.clone()),
+                is_a_dry_run: false,
+            });
+            (name.as_str(), found)
+        })
+    }
+
+    fn beside(&self, entry: &Entry) -> Vec<usize> {
+        self.each_beside(entry)
+            .flat_map(|(_, found)| found)
             .collect()
     }
 

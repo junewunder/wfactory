@@ -56,6 +56,25 @@ fn not_run(files: &[(&str, &str)], offered: &[(&str, &str)], changed: &[&str]) -
     not_run_by_as_on(repo.path(), &asked, System::Linux).unwrap()
 }
 
+fn beside(files: &[(&str, &str)], step: &str, check: &str) -> Vec<Unrun> {
+    let workflow = steps(&format!("      - run: {step}\n"));
+    let mut all = vec![PACKAGE, (".github/workflows/ci.yml", workflow.as_str())];
+    all.extend(files);
+    not_run(&all, &[("it", check)], &["web/a.js"]).steps
+}
+
+fn doubts_of(steps: &[Unrun]) -> &[Doubt] {
+    match steps {
+        [
+            Unrun {
+                verdict: Verdict::CannotTell { doubts },
+                ..
+            },
+        ] => doubts,
+        other => panic!("{other:#?}"),
+    }
+}
+
 fn of_steps(written: &str, offered: &[(&str, &str)]) -> Vec<Unrun> {
     let workflow = steps(written);
     let files = [
@@ -65,6 +84,7 @@ fn of_steps(written: &str, offered: &[(&str, &str)]) -> Vec<Unrun> {
         ("ci/loses.sh", "npm run lint\nnpm test\n"),
         ("ci/all.py", "print('no shell')\n"),
         ("web/package.json", r#"{"scripts": {"lint": "eslint ."}}"#),
+        ("justfile", "shard n='1':\n    vitest run --shard {{n}}\n"),
         ("Makefile", "lint:\n\tnpm run lint\nmay:\n\t-npm run lint\n"),
     ];
     let found = not_run(&files, offered, &["web/a.js"]);
@@ -122,6 +142,9 @@ fn a_step_and_a_check_that_reach_the_same_command_count_as_one() {
         "npx eslint .",
         "make lint",
         "make -j4 lint",
+        "make lint -j 2",
+        "npm run lint --silent",
+        "npm run lint || exit 1; echo done",
         "npm run check",
         "sh ci/all.sh",
         "./ci/all.sh",
@@ -140,18 +163,9 @@ fn a_step_and_a_check_that_reach_the_same_command_count_as_one() {
 
 #[test]
 fn a_check_that_may_not_cover_a_step_is_said_to_leave_it_open() {
-    let of_all = |named: &[Unrun], of: &str| match named {
-        [
-            Unrun {
-                verdict: Verdict::CannotTell { doubts },
-                ..
-            },
-        ] => doubts.clone(),
-        other => panic!("{of}: {other:#?}"),
-    };
     let doubts = |step: &str, check: &str| {
         let named = of_steps(&format!("      - run: {step}\n"), &[("it", check)]);
-        of_all(&named, &format!("{step} by {check}"))
+        doubts_of(&named).to_vec()
     };
     for check in [
         "npm run lint || true",
@@ -161,6 +175,9 @@ fn a_check_that_may_not_cover_a_step_is_said_to_leave_it_open() {
         "make may",
         "sh ci/loses.sh",
         "if [ -n \"$X\" ]; then npm run lint; fi",
+        "[ -n \"$CI\" ] || exit 0\nnpm run lint",
+        "if [ -z \"$CI\" ]; then exit 0; fi\nnpm run lint",
+        "set -e\n[ -n \"$CI\" ] && npm run lint\necho done",
     ] {
         let found = doubts("npm run lint", check);
         assert!(
@@ -176,6 +193,17 @@ fn a_check_that_may_not_cover_a_step_is_said_to_leave_it_open() {
         ("npm run lint", "cd web && npm run lint"),
         ("npm run lint", "NODE_ENV=test npm run lint"),
         ("cargo test --workspace", "cargo test -p {package}"),
+        ("npm run lint", "NODE_ENV=test sh -c 'npm run lint'"),
+        ("npm run lint", "export NODE_ENV=test; npm run lint"),
+        ("npm run lint", "! npm run lint"),
+        ("npm test -- --dir e2e", "npm test"),
+        ("npm test -- --file e2e.ts", "npm test"),
+        ("npm test -- -w x", "npm test"),
+        ("npm test -- 2", "npm test"),
+        ("npm test", "npm test -- --dir unit"),
+        ("yarn test --dir e2e", "yarn test"),
+        ("just shard 2", "just shard 1"),
+        ("just shard 2", "just shard"),
     ] {
         let found = doubts(step, check);
         assert!(
@@ -258,6 +286,10 @@ jobs:
         }
     );
     assert_eq!(command(suite), "some/browser-suite@v1");
+    assert_eq!(
+        doubts_of(std::slice::from_ref(suite)),
+        [Doubt::ActionNotRead]
+    );
     assert!(matches!(
         secret.because.as_slice(),
         [Reason::ReadsASecret { .. }]
@@ -277,4 +309,160 @@ fn a_workflow_that_cannot_be_read_is_named() {
     let found = not_run(&files, &[], &["a"]);
     assert_eq!(found.steps, []);
     assert_eq!(found.not_read[0].file, ".github/workflows/ci.yml");
+}
+
+#[test]
+fn a_step_that_only_asserts_something_is_run_by_a_check_that_asserts_the_same() {
+    let clean = "test -z \"$(git status --porcelain)\"";
+    let stale = "if [ -n \"$(git status --porcelain)\" ]; then echo stale; exit 1; fi";
+    let or_fails = "[ -z \"$(git status --porcelain)\" ] || { echo stale; exit 1; }";
+    for assertion in [clean, stale, or_fails] {
+        let step = format!("|\n          {assertion}");
+        let lone = beside(&[], &step, "npm run lint");
+        assert_eq!(lone.len(), 1, "{assertion}");
+        assert_eq!(lone[0].verdict, Verdict::RunByNone { only: Vec::new() });
+        assert_eq!(beside(&[], &step, assertion), [], "{assertion}");
+
+        let after = |first: &str| format!("|\n          {first}\n          {assertion}");
+        let found = beside(&[], &after("npm run lint"), "npm run lint");
+        assert!(
+            matches!(&found[0].verdict, Verdict::RunByNone { only }
+                if matches!(only.as_slice(), [one] if one.contains("git status --porcelain"))),
+            "{assertion}: {found:#?}"
+        );
+        let found = beside(&[], &after("npm run gen"), "npm run gen");
+        assert!(
+            matches!(doubts_of(&found), [Doubt::CannotFollow { .. }]),
+            "{assertion}: {found:#?}"
+        );
+        let both = format!("set -e\nnpm run gen\n{assertion}");
+        assert_eq!(beside(&[], &after("npm run gen"), &both), [], "{assertion}");
+    }
+    let the_opposite = "[ -n \"$(git status --porcelain)\" ]";
+    let found = beside(&[], &format!("|\n          {stale}"), the_opposite);
+    assert!(
+        matches!(doubts_of(&found), [Doubt::RunsItOtherwise { .. }]),
+        "{found:#?}"
+    );
+    let only_chooses = "|\n          if [ -n \"$X\" ]; then npm run lint; fi";
+    assert_eq!(beside(&[], only_chooses, "npm run lint"), []);
+}
+
+#[test]
+fn a_step_with_variables_of_its_own_is_run_by_a_check_that_sets_the_same() {
+    let step = |env: &str| format!("npm test\n        env: {{{env}}}");
+    for check in ["npm test", "BROWSER=chrome npm test"] {
+        let found = beside(&[], &step("BROWSER: firefox"), check);
+        assert!(
+            matches!(doubts_of(&found), [Doubt::RunsItOtherwise { .. }]),
+            "{check}: {found:#?}"
+        );
+        assert_eq!(
+            found[0].by_hand.as_deref(),
+            Some("BROWSER=firefox npm test")
+        );
+    }
+    for check in [
+        "B=1 A='x y' npm test",
+        "env A='x y' B=1 npm test",
+        "export A='x y' B=1; npm test",
+    ] {
+        assert_eq!(beside(&[], &step("A: x y, B: 1"), check), [], "{check}");
+    }
+    let named = beside(
+        &[],
+        "cargo test\n        env: {RUSTFLAGS: -D warnings}",
+        "cargo test",
+    );
+    assert_eq!(
+        named[0].by_hand.as_deref(),
+        Some("RUSTFLAGS='-D warnings' cargo test")
+    );
+    let several = "npm test && echo $A\n        env: {A: 1}\n        working-directory: web";
+    assert_eq!(
+        beside(&[], several, "true")[0].by_hand.as_deref(),
+        Some("cd web && A=1 bash -ec 'npm test && echo $A'")
+    );
+}
+
+#[test]
+fn a_prerequisite_that_is_not_found_leaves_open_what_runs() {
+    let imported = [
+        (
+            "justfile",
+            "import 'gen.just'\ncheck: lint gen\nlint:\n    npm run lint\n",
+        ),
+        ("gen.just", "gen:\n    npm run gen\n"),
+    ];
+    let by_a_pattern = [(
+        "Makefile",
+        "check: gen.check\n%.check:\n\tnode $*.js\nown.check: Makefile\nempty:\nlint: Makefile web/a.js\n\tnpm run lint\n",
+    )];
+    for (files, step, runs) in [
+        (&imported[..], "just check", "just gen"),
+        (&by_a_pattern[..], "make check", "make gen.check"),
+        (&by_a_pattern[..], "make own.check", "make own.check"),
+        (&by_a_pattern[..], "make empty", "make empty"),
+    ] {
+        let runs = runs.to_owned();
+        let found = beside(files, step, "npm run lint");
+        assert_eq!(
+            doubts_of(&found),
+            [Doubt::PartNotFollowed { runs: runs.clone() }]
+        );
+        let check = String::from("it");
+        let found = beside(files, "npm test", step);
+        assert_eq!(doubts_of(&found), [Doubt::CannotFollow { check, runs }]);
+        assert_eq!(beside(files, step, step), [], "{step}");
+    }
+    let there = [by_a_pattern[0], ("web/a.js", "")];
+    assert_eq!(beside(&there, "make lint", "npm run lint"), []);
+    let twice = beside(&there, "make lint && make lint", "npm run lint");
+    assert_eq!(twice, []);
+}
+
+#[test]
+fn a_line_inside_a_make_condition_may_not_run() {
+    for makefile in [
+        "lint:\nifdef CI\n\tnpm run lint\nelse\n\techo skipped\nendif\n",
+        "ifdef CI\nlint:\n\tnpm run lint\nelse\nlint:\n\techo skipped\nendif\n",
+        "ifdef CI\nlint: real\nendif\nlint:\n\techo done\nreal:\n\tnpm run lint\n",
+        "LINT = echo skipped\nifdef CI\nLINT = npm run lint\nendif\nlint:\n\t$(LINT)\n",
+    ] {
+        let found = beside(&[("Makefile", makefile)], "npm run lint", "make lint");
+        assert!(
+            matches!(doubts_of(&found), [Doubt::MayLoseItsFailure { .. }]),
+            "{makefile}: {found:#?}"
+        );
+    }
+    let after = "ifdef CI\nX = 1\nendif\nlint:\n\tnpm run lint\n";
+    assert_eq!(
+        beside(&[("Makefile", after)], "npm run lint", "make lint"),
+        []
+    );
+}
+
+#[test]
+fn an_action_is_left_out_only_if_it_is_known_to_do_nothing_but_set_up() {
+    let written = "
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: golangci/golangci-lint-action@v6
+      - uses: ./.github/actions/lint
+      - uses: ./.github/actions/install-and-test
+";
+    let found = of_steps(written, &[("lint", "golangci-lint run && npm run lint")]);
+    let named: Vec<&str> = found.iter().map(command).collect();
+    assert_eq!(
+        named,
+        [
+            "golangci/golangci-lint-action@v6",
+            "./.github/actions/lint",
+            "./.github/actions/install-and-test"
+        ]
+    );
+    for step in &found {
+        let step = std::slice::from_ref(step);
+        assert_eq!(doubts_of(step), [Doubt::ActionNotRead]);
+    }
 }

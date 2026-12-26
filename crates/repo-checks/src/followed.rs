@@ -4,17 +4,12 @@ use crate::arguments::{self, Takes};
 use crate::commands::{self, Ran, Reading};
 use crate::files::Files;
 use crate::judge::Index;
+use crate::sources::{Entry, Runner};
 use crate::{Kind, paths, shell, tools};
 
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash"];
 const SHELL_ENDINGS: &[&str] = &[".sh", ".bash"];
 const MOST_FOLLOWED: usize = 10_000;
-const ONLY_SET_UP: &[&str] = &[
-    "cp", "mv", "ln", "tar", "zip", "unzip", "cat", "chmod", "touch", "ls", "cd", "pwd", "date",
-    "uname", "id", "head", "tail", "tee", "trap", "read", "local", "shift", "for", "case", "esac",
-    "function", "{", "}", "return", "unset", "pushd", "popd",
-];
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Followed {
     pub words: Vec<String>,
@@ -23,7 +18,9 @@ pub struct Followed {
     pub scripts: Vec<usize>,
     pub kinds: Vec<Kind>,
     pub only_sets_up: bool,
+    pub asserts: bool,
     pub is_unknown: bool,
+    pub was_not_followed: bool,
     pub fails_the_text: bool,
     pub within: Option<Vec<Followed>>,
     pub has_more: bool,
@@ -34,6 +31,17 @@ impl Followed {
         Followed {
             words: vec![command.to_owned()],
             is_unknown: true,
+            ..Followed::default()
+        }
+    }
+
+    fn not_followed(words: Vec<String>, directory: &str, fails: bool) -> Followed {
+        Followed {
+            words,
+            directory: Some(directory.to_owned()),
+            is_unknown: true,
+            was_not_followed: true,
+            fails_the_text: fails,
             ..Followed::default()
         }
     }
@@ -57,6 +65,7 @@ pub struct Follower<'a> {
     files: &'a Files,
     seen: BTreeSet<Seen>,
     left: usize,
+    passed_over: usize,
 }
 
 struct ShellFile {
@@ -72,6 +81,7 @@ impl<'a> Follower<'a> {
             files,
             seen: BTreeSet::new(),
             left: MOST_FOLLOWED,
+            passed_over: 0,
         }
     }
 
@@ -80,7 +90,17 @@ impl<'a> Follower<'a> {
         self.all(reading, true)
     }
 
-    pub fn text(&mut self, text: &str, directory: Option<&str>, fails: bool) -> Vec<Followed> {
+    pub fn step(
+        &mut self,
+        settings: &[String],
+        text: &str,
+        directory: Option<&str>,
+    ) -> Vec<Followed> {
+        let reading = commands::read_with(settings, &[text.to_owned()], directory, self.scripts);
+        self.all(reading, true)
+    }
+
+    fn text(&mut self, text: &str, directory: Option<&str>, fails: bool) -> Vec<Followed> {
         let reading = commands::read(&[text.to_owned()], directory, self.scripts);
         self.all(reading, fails)
     }
@@ -103,9 +123,9 @@ impl<'a> Follower<'a> {
             }
         }
         let mut followed = Followed {
-            only_sets_up: ran.only_installs
-                || tools::is_harmless(&program)
-                || ONLY_SET_UP.contains(&program.as_str()),
+            only_sets_up: !ran.asserts && (ran.only_installs || tools::only_sets_up(&program)),
+            asserts: ran.asserts,
+            was_not_followed: false,
             is_unknown: ran.is_unknown,
             kinds: ran.kinds,
             has_more: ran.has_more || !ran.around.is_empty(),
@@ -137,9 +157,12 @@ impl<'a> Follower<'a> {
                 .insert(Seen::File(file.name, followed.directory.clone()))
             {
                 is_new = true;
+                let passed_over = self.passed_over;
                 let within = self.text(&file.text, followed.directory.as_deref(), fails_the_text);
-                followed.within = Some(within);
-                followed.is_unknown = false;
+                let came_to_nothing = within.is_empty() && self.passed_over == passed_over;
+                followed.is_unknown = came_to_nothing;
+                followed.was_not_followed = came_to_nothing;
+                followed.within = (!came_to_nothing).then_some(within);
             }
         } else if followed.scripts.is_empty() {
             return Some(followed);
@@ -157,21 +180,47 @@ impl<'a> Follower<'a> {
             self.seen = before;
             return Some(followed);
         }
+        self.passed_over += usize::from(!is_new);
         is_new.then_some(followed)
     }
 
     fn script(&mut self, at: usize, fails: bool) -> Vec<Followed> {
         let entry = self.scripts.entry(at);
+        let declared = &entry.declared;
+        let not_followed = |name: &str, fails| {
+            Followed::not_followed(entry.runner.call_of(name), &entry.directory, fails)
+        };
         let mut within = Vec::new();
-        for beside in self.scripts.beside(entry) {
-            if self.seen.insert(Seen::Script(beside)) {
-                within.extend(self.script(beside, fails));
+        let passed_over = self.passed_over;
+        for (name, found) in self.scripts.each_beside(entry) {
+            let fails = fails && !declared.may_skip_calls.contains(name);
+            if found.is_empty() && !self.is_a_file_to_make(entry, name) {
+                within.push(not_followed(name, fails));
+            }
+            for beside in found {
+                if self.seen.insert(Seen::Script(beside)) {
+                    within.extend(self.script(beside, fails));
+                } else {
+                    self.passed_over += 1;
+                }
             }
         }
-        for text in &entry.declared.runs {
+        if declared.is_made_by_a_pattern {
+            within.push(not_followed(&declared.name, fails));
+        }
+        for (at, text) in declared.runs.iter().enumerate() {
+            let fails = fails && !declared.may_skip_runs.contains(&at);
             within.extend(self.text(text, Some(&entry.directory), fails));
         }
+        if within.is_empty() && self.passed_over == passed_over {
+            within.push(not_followed(&declared.name, fails));
+        }
         within
+    }
+
+    fn is_a_file_to_make(&self, entry: &Entry, name: &str) -> bool {
+        entry.runner == Runner::Make
+            && paths::joined(&entry.directory, name).is_some_and(|path| self.files.is_there(&path))
     }
 
     fn shell_file(&self, ran: &Followed) -> Option<ShellFile> {

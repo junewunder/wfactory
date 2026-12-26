@@ -192,6 +192,10 @@ fn doubt_in_words(doubt: &Doubt) -> String {
                 cut(runs)
             )
         }
+        Doubt::PartNotFollowed { runs } => {
+            format!("what its part {} runs cannot be followed", cut(runs))
+        }
+        Doubt::ActionNotRead => String::from("what its action runs was not read"),
         Doubt::StepsNotRead { because } => format!("its steps were not read: {because}"),
     }
 }

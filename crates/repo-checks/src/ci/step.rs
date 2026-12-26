@@ -8,7 +8,7 @@ use super::{Reason, Runner, Runs, RunsHere, Step, System, What, condition, matri
 use crate::files::Files;
 use crate::followed::{Followed, Follower};
 use crate::judge::Index;
-use crate::{Called, paths, shell};
+use crate::{Called, paths, shell, wrappers};
 
 pub type Named = BTreeMap<String, String>;
 
@@ -18,6 +18,7 @@ const SHELLS_LIKE_SH: &[&str] = &["sh", "bash", "pwsh", "powershell", "cmd"];
 const BY_HAND: &[&str] = &["sh", "bash"];
 const SET_BY_GITHUB: &[&str] = &["GITHUB_", "RUNNER_"];
 const STANDS_FOR_AN_EXPRESSION: &str = "$_";
+const BETWEEN_SETTINGS: &str = "\0";
 const FILE_FOR_LATER_STEPS: &str = "$GITHUB_ENV";
 
 fn is_like_sh(shell: &str) -> bool {
@@ -25,19 +26,34 @@ fn is_like_sh(shell: &str) -> bool {
     SHELLS_LIKE_SH.contains(&paths::file_name(program))
 }
 
-fn by_hand(command: &str, directory: &str, shell: &str) -> Option<String> {
+fn is_one_plain_command(command: &str) -> bool {
+    command
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || " _@%+=:,./-".contains(c))
+}
+
+fn by_hand(settings: &[String], command: &str, directory: &str, shell: &str) -> Option<String> {
     let program = shell.split_whitespace().next().map(paths::file_name)?;
     if command.contains(OPENS) || !BY_HAND.contains(&program) {
         return None;
     }
-    let command = if command.contains('\n') {
+    let mut set = String::new();
+    for setting in settings {
+        let (name, value) = setting.split_once('=')?;
+        if value.contains(OPENS) || !wrappers::is_assignment(setting) {
+            return None;
+        }
+        set.push_str(&format!("{name}={} ", shell::quoted(value)));
+    }
+    let needs_a_shell = !settings.is_empty() && !is_one_plain_command(command);
+    let command = if needs_a_shell || command.contains('\n') {
         format!("{program} -ec {}", shell::quoted(command))
     } else {
         command.to_owned()
     };
     Some(match directory {
-        paths::TOP => command,
-        directory => format!("cd {} && {command}", shell::quoted(directory)),
+        paths::TOP => format!("{set}{command}"),
+        directory => format!("cd {} && {set}{command}", shell::quoted(directory)),
     })
 }
 
@@ -319,22 +335,36 @@ impl Around<'_> {
         calls
     }
 
-    fn runs(&self, command: &str, directory: &str, shell: &str) -> Runs {
+    fn runs(&self, own_env: &Named, command: &str, directory: &str, shell: &str) -> Runs {
         let mut runs = Runs::default();
-        for (at, [command, directory, shell]) in
-            matrix::filled_in_together([command, directory, shell], self.matrices)
+        let settings: Vec<String> = own_env
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        let settings = settings.join(BETWEEN_SETTINGS);
+        for (at, [command, directory, shell, settings]) in
+            matrix::filled_in_together([command, directory, shell, &settings], self.matrices)
                 .into_iter()
                 .enumerate()
         {
             let directory = paths::joined(paths::TOP, &directory);
+            let settings: Vec<String> = settings
+                .split(BETWEEN_SETTINGS)
+                .filter(|setting| !setting.is_empty())
+                .map(str::to_owned)
+                .collect();
             if at == 0 {
                 runs.by_hand = directory
                     .as_deref()
-                    .and_then(|directory| by_hand(&command, directory, &shell));
+                    .and_then(|directory| by_hand(&settings, &command, directory, &shell));
             }
             let followed = if is_like_sh(&shell) {
                 let read = without_expressions(&command);
-                Follower::new(self.scripts, self.files).text(&read, directory.as_deref(), true)
+                let settings: Vec<String> = settings
+                    .iter()
+                    .map(|setting| without_expressions(setting))
+                    .collect();
+                Follower::new(self.scripts, self.files).step(&settings, &read, directory.as_deref())
             } else {
                 vec![Followed::not_a_shells(&command)]
             };
@@ -360,14 +390,14 @@ impl Around<'_> {
         }
     }
 
-    fn command(&self, step: &Value, command: &str, env: &Named) -> What {
+    fn command(&self, step: &Value, command: &str, env: &Named, own_env: &Named) -> What {
         let shell = self.given(step, "shell", self.shell.as_ref(), env);
         let written = self.given(step, "working-directory", self.directory.as_ref(), env);
         let directory = paths::joined(paths::TOP, written.as_deref().unwrap_or(paths::TOP));
         let from = written.as_deref().unwrap_or(paths::TOP);
         let by = shell.as_deref().unwrap_or(USUAL_SHELL);
         let calls = self.scripts_called(command, from, by);
-        let runs = self.runs(command, from, by);
+        let runs = self.runs(own_env, command, from, by);
         What::Command {
             command: command.to_owned(),
             directory: match directory {
@@ -398,7 +428,7 @@ impl Around<'_> {
                 let command = text(run).ok_or("its run is not text")?;
                 let command = filled(command.trim_end(), self.inputs, &env);
                 add(&command);
-                let what = self.command(step, &command, &env);
+                let what = self.command(step, &command, &env, &own_env);
                 if let What::Command { directory, .. } = &what {
                     add(directory);
                 }

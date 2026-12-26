@@ -292,8 +292,9 @@ pub fn read(place: &Place<'_>, text: &str) -> Result<Contents, String> {
             .find(|known| known.name == recipe.name)
         {
             Some(known) => {
-                known.runs.extend(recipe.runs);
-                known.calls.extend(recipe.calls);
+                known.may_skip_runs = (0..known.runs.len()).collect();
+                known.may_skip_calls = known.calls.iter().cloned().collect();
+                known.adds(recipe.runs, recipe.calls, true);
             }
             None => contents.declared.push(recipe),
         }

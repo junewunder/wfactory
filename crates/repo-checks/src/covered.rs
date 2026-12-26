@@ -6,21 +6,70 @@ use crate::ci::{self, Job, Reason, RunsHere, Step, System, What};
 use crate::files::Files;
 use crate::followed::{Followed, Follower};
 use crate::judge::Index;
-use crate::{NotFollowedBecause, NotRead, names, paths, sources};
+use crate::{NotFollowedBecause, NotRead, paths, sources};
 
 const RUN_NOTHING_OF_THE_REPOSITORY: &[&str] = &[
     "git", "diff", "grep", "rg", "sed", "awk", "jq", "curl", "wget", "sort", "uniq", "wc", "cut",
     "tr", "basename", "dirname", "seq",
 ];
-const SETS_UP: &[&str] = &[
-    "setup",
-    "checkout",
-    "cache",
-    "toolchain",
-    "artifact",
-    "artifacts",
-    "install",
+const ACTIONS_THAT_ONLY_SET_UP: &[&str] = &[
+    "actions/cache",
+    "actions/cache/restore",
+    "actions/cache/save",
+    "actions/checkout",
+    "actions/create-github-app-token",
+    "actions/download-artifact",
+    "actions/setup-dotnet",
+    "actions/setup-go",
+    "actions/setup-java",
+    "actions/setup-node",
+    "actions/setup-python",
+    "actions/upload-artifact",
+    "actions-rs/toolchain",
+    "actions-rust-lang/setup-rust-toolchain",
+    "arduino/setup-protoc",
+    "astral-sh/setup-uv",
+    "aws-actions/configure-aws-credentials",
+    "browser-actions/setup-chrome",
+    "cachix/cachix-action",
+    "cachix/install-nix-action",
+    "conda-incubator/setup-miniconda",
+    "denoland/setup-deno",
+    "determinatesystems/nix-installer-action",
+    "docker/login-action",
+    "docker/setup-buildx-action",
+    "docker/setup-qemu-action",
+    "dtolnay/rust-toolchain",
+    "erlef/setup-beam",
+    "extractions/setup-just",
+    "google-github-actions/auth",
+    "google-github-actions/setup-gcloud",
+    "gradle/actions/setup-gradle",
+    "hashicorp/setup-terraform",
+    "jdx/mise-action",
+    "mozilla-actions/sccache-action",
+    "oven-sh/setup-bun",
+    "pnpm/action-setup",
+    "ruby/setup-ruby",
+    "shivammathur/setup-php",
+    "step-security/harden-runner",
+    "swatinem/rust-cache",
+    "taiki-e/install-action",
+    "webfactory/ssh-agent",
 ];
+
+fn only_sets_up(action: &str) -> bool {
+    let name = action.split('@').next().unwrap_or(action);
+    ACTIONS_THAT_ONLY_SET_UP.contains(&name.to_ascii_lowercase().as_str())
+}
+
+fn is_known_only_when_it_runs(word: &str) -> bool {
+    let reads_a_variable = word.split('$').skip(1).any(|after| {
+        let is_the_output_of_a_command = after.starts_with('(') && !after.starts_with("((");
+        !is_the_output_of_a_command
+    });
+    reads_a_variable || word.contains("{{")
+}
 
 pub struct Offered<'a> {
     pub check: &'a str,
@@ -40,6 +89,8 @@ pub enum Doubt {
     KnownOnlyWhenItRuns { check: String, runs: String },
     RunsItOtherwise { check: String, runs: String },
     CannotFollow { check: String, runs: String },
+    PartNotFollowed { runs: String },
+    ActionNotRead,
     StepsNotRead { because: NotFollowedBecause },
 }
 
@@ -148,10 +199,13 @@ impl Followed {
         self.around
             .iter()
             .chain(&self.words)
-            .any(|word| word.contains(['$', '`']))
+            .any(|word| is_known_only_when_it_runs(word))
     }
 
     fn is_like(&self, other: &Followed) -> bool {
+        if self.asserts || other.asserts {
+            return self.words == other.words;
+        }
         if !self.scripts.is_empty() || !other.scripts.is_empty() {
             return self.scripts.iter().any(|one| other.scripts.contains(one));
         }
@@ -222,6 +276,9 @@ impl<'a> Pool<'a> {
         }
         parts.push(match self.doubt(ran) {
             Some(doubt) => Part::Doubted(doubt),
+            None if ran.was_not_followed => {
+                Part::Doubted(Doubt::PartNotFollowed { runs: ran.said() })
+            }
             None => Part::RunByNone(ran.said()),
         });
     }
@@ -300,18 +357,16 @@ impl<'a> Pool<'a> {
     }
 
     fn verdict(&self, step: &Step) -> Option<Verdict> {
-        let followed = match &step.what {
-            What::Action { action } => {
-                let without_its_version = action.split('@').next().unwrap_or(action);
-                let sets_up = names::words(without_its_version)
-                    .iter()
-                    .any(|word| SETS_UP.contains(&word.as_str()));
-                return (!sets_up).then(|| Verdict::RunByNone { only: Vec::new() });
-            }
-            What::Command { runs, .. } => &runs.followed,
-        };
         let mut parts = Vec::new();
-        followed.iter().for_each(|ran| self.parts(ran, &mut parts));
+        match &step.what {
+            What::Action { action } if only_sets_up(action) => {}
+            What::Action { .. } => parts.push(Part::Doubted(Doubt::ActionNotRead)),
+            What::Command { runs, .. } => {
+                for ran in &runs.followed {
+                    self.parts(ran, &mut parts);
+                }
+            }
+        }
         if parts.is_empty() {
             return None;
         }
