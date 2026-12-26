@@ -6,7 +6,7 @@ use wf::Checkout;
 use crate::branch::pull_request_of_the_branch;
 use crate::judged::{Shown, judge};
 use crate::reading::{read, required_checks};
-use crate::verb::{Said, Verb};
+use crate::verb::{Asked, Said, Verb};
 
 const NUMBER: &str =
     "The pull request's number. Without it, the open one of the branch checked out here";
@@ -27,8 +27,8 @@ impl Verb for Show {
         json!({"number": {"type": "integer", "minimum": 1, "description": NUMBER}})
     }
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
-        let shown = shown(checkout, self.number)?;
+    fn answer(&self, asked: &Asked<'_>) -> anyhow::Result<Said> {
+        let shown = shown(asked.checkout, self.number)?;
         Ok(Said {
             human: shown.human(),
             json: serde_json::to_value(&shown)?,

@@ -37,7 +37,7 @@ struct Answer {
     repository: Listed,
 }
 
-fn git(root: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
+pub fn git(root: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
     let ran = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -58,7 +58,7 @@ pub fn repository_at(url: &str) -> Option<(&str, &str)> {
     (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then_some((owner, name))
 }
 
-fn pushed_to(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
+pub fn pushed_to(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
     let of_branch = format!("refs/heads/{branch}");
     let configured = git(
         root,
@@ -72,7 +72,7 @@ fn pushed_to(root: &Path, branch: &str) -> anyhow::Result<Option<String>> {
     }
 }
 
-fn checked_out_by_number(root: &Path, branch: &str) -> anyhow::Result<Option<u64>> {
+pub fn checked_out_by_number(root: &Path, branch: &str) -> anyhow::Result<Option<u64>> {
     let merge = git(
         root,
         &["config", "--get", &format!("branch.{branch}.merge")],

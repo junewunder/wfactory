@@ -4,9 +4,7 @@ use serde_json::{Value, json};
 use wf::Checkout;
 
 use crate::rules::{Rules, read};
-use crate::verb::{Said, Verb};
-
-const BASE: &str = "The branch a pull request would merge into. Without it, the default branch";
+use crate::verb::{Asked, BASE, Said, Verb};
 
 #[derive(Debug, Args, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,8 +22,8 @@ impl Verb for OfRepository {
         json!({"base": {"type": "string", "minLength": 1, "description": BASE}})
     }
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
-        let rules = rules(checkout, self.base.as_deref())?;
+    fn answer(&self, asked: &Asked<'_>) -> anyhow::Result<Said> {
+        let rules = rules(asked.checkout, self.base.as_deref())?;
         Ok(Said {
             human: rules.human(),
             json: serde_json::to_value(&rules)?,
