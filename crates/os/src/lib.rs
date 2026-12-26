@@ -74,6 +74,7 @@ pub use crate::cores::{
 };
 pub use crate::descendants::{
     Descendants, adopt_orphans, end_descendants, start_nothing_more_and_end_descendants,
+    start_nothing_more_and_kill_descendants_for_those_who_wait_on_them,
 };
 pub use crate::disk::Disk;
 pub use crate::disk_use::{DiskUse, DiskWalk, STAT_BLOCK_BYTES};

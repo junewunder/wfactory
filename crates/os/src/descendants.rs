@@ -27,7 +27,7 @@ pub fn adopt_orphans() -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-pub fn start_nothing_more_and_end_descendants(limit: Duration) -> Descendants {
+fn start_nothing_more() {
     let _ = setrlimit(
         Resource::Nproc,
         Rlimit {
@@ -35,15 +35,32 @@ pub fn start_nothing_more_and_end_descendants(limit: Duration) -> Descendants {
             maximum: getrlimit(Resource::Nproc).maximum,
         },
     );
+}
+
+fn kill_children() {
+    for child in children() {
+        let _ = kill_process(child, Signal::KILL);
+    }
+}
+
+pub fn start_nothing_more_and_kill_descendants_for_those_who_wait_on_them(lasting: Duration) {
+    start_nothing_more();
+    let began = call_began();
+    while began.elapsed() < lasting {
+        kill_children();
+        std::thread::sleep(LOOKS_AGAIN_AFTER);
+    }
+}
+
+pub fn start_nothing_more_and_end_descendants(limit: Duration) -> Descendants {
+    start_nothing_more();
     end_descendants(limit)
 }
 
 pub fn end_descendants(limit: Duration) -> Descendants {
     let began = call_began();
     loop {
-        for child in children() {
-            let _ = kill_process(child, Signal::KILL);
-        }
+        kill_children();
         loop {
             match wait(WaitOptions::NOHANG) {
                 Ok(Some(_)) | Err(Errno::INTR) => {}

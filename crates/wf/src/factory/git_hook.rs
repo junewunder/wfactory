@@ -15,7 +15,7 @@ use crate::guard::at_git::{GitAct, InGit, RefSent};
 use crate::guard::packs::InForce;
 use crate::guard::refusals::Settled;
 use crate::guard::ways::Ways;
-use crate::guard::{Judged, Judging};
+use crate::guard::{Judged, Judging, Reached};
 use crate::hook::{Answer, App, Event, Moment, Step};
 use crate::no_state::StateDirFound;
 use crate::output;
@@ -202,7 +202,14 @@ impl Factory {
                     let is_refused = matches!(answer, Answer::Refusal(_));
                     answered = Some(answer);
                     let watched = judged.watched_call(is_refused, clock());
-                    judged.log(&event, &settled, false, watched.as_ref(), None, state_dir);
+                    judged.log(
+                        &event,
+                        &settled,
+                        false,
+                        watched.as_ref(),
+                        Reached::TheApp { asked: None },
+                        state_dir,
+                    );
                     Ok(ExitCode::SUCCESS)
                 },
             )

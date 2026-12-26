@@ -10,6 +10,12 @@ pub struct Reply {
     is_given: Mutex<bool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Given {
+    InTime,
+    TooLate,
+}
+
 impl Reply {
     pub fn to(app: App) -> Reply {
         Reply {
@@ -18,12 +24,12 @@ impl Reply {
         }
     }
 
-    pub fn give_once(&self, lines: &[Value]) {
+    pub fn give_once(&self, lines: &[Value]) -> Given {
         let Ok(mut is_given) = self.is_given.try_lock() else {
-            return;
+            return Given::TooLate;
         };
         if *is_given {
-            return;
+            return Given::TooLate;
         }
         if lines.is_empty() {
             self.app
@@ -33,5 +39,6 @@ impl Reply {
         }
         lines.iter().for_each(output::hook_reply);
         *is_given = true;
+        Given::InTime
     }
 }

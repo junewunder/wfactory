@@ -2,7 +2,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 use test_services::command_in_world;
@@ -23,6 +23,21 @@ fn git(folder: &Path, args: &[&str]) {
         .status()
         .unwrap();
     assert!(done.success(), "git {args:?}");
+}
+
+fn answer(hook: &mut Command, input: &Value) -> Output {
+    let mut hook = hook
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = hook.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let output = hook.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    output
 }
 
 impl World {
@@ -81,20 +96,10 @@ impl World {
             "tool_name": "Bash",
             "tool_input": {"command": command},
         });
-        let mut hook = self
-            .command(&["hook", "claude-code"])
-            .env("HOOK_PACKS", format!("guards={guards}"))
-            .env("PATH", path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = hook.stdin.take().unwrap();
-        stdin.write_all(input.to_string().as_bytes()).unwrap();
-        drop(stdin);
-        let output = hook.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
+        let mut hook = self.command(&["hook", "claude-code"]);
+        hook.env("HOOK_PACKS", format!("guards={guards}"))
+            .env("PATH", path);
+        let output = answer(&mut hook, &input);
         let said: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
         said["hookSpecificOutput"].clone()
     }
@@ -350,4 +355,71 @@ fn a_list_whose_path_git_cannot_expand_is_only_counted_and_leaves_calls_out_of_t
         }
     }
     shows_neither_the_list_nor_its_words(&log);
+}
+
+const TRIES_UNTIL_THE_GUARD_ANSWERS_WITHIN_ITS_LIMIT: usize = 10;
+
+fn a_call_whose_guard_answered_before_git_hung(command: &str) -> World {
+    for _ in 0..TRIES_UNTIL_THE_GUARD_ANSWERS_WITHIN_ITS_LIMIT {
+        let world = World::new();
+        let kept = world.dir.path().join("state/guard-refusals");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("late.json"), "not json, which is logged").unwrap();
+        let path = world.path_with_a_git_that(
+            "for word; do case \"$word\" in\nwf.keptOutWords) exec sleep 60;;\nesac; done",
+        );
+        let mut hook = world.command(&["hook", "claude-code"]);
+        hook.env_remove("HOOK_PACKS")
+            .env("HOOK_GUARDS", "1")
+            .env("HOOK_DEPLOYS", "1")
+            .env("HOOK_HANDLERS", "greets")
+            .env("HOOK_LIMIT_MS", "700")
+            .env("PATH", path);
+        let input = json!({
+            "session_id": "late",
+            "cwd": world.folder(),
+            "hook_event_name": "PreToolUse",
+            "permission_mode": "default",
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        });
+        let output = answer(&mut hook, &input);
+        assert!(output.stdout.is_empty(), "{command}: {output:?}");
+        if world.events("guard.broke").is_empty() && world.events("hook.over_time").is_empty() {
+            return world;
+        }
+    }
+    panic!("no guard answered {command} within its limit");
+}
+
+#[test]
+fn an_answer_later_than_the_hooks_own_limit_is_logged_as_late_and_not_as_given() {
+    for (command, guard, wanted) in [
+        ("cd office && shred --all", "no-shred", "refuse"),
+        ("./deploy.sh prod", "no-way-back", "ask"),
+    ] {
+        let world = a_call_whose_guard_answered_before_git_hung(command);
+        for claims_it_was_told in [
+            "guard.fired",
+            "hook.answered",
+            "guard.refusal_not_taken_back",
+        ] {
+            let claimed = world.events(claims_it_was_told);
+            assert!(claimed.is_empty(), "{command}: {claimed:#?}");
+        }
+        let late = world.events("guard.answered_too_late");
+        assert_eq!(late.len(), 1, "{command}: {late:#?}");
+        assert_eq!(late[0]["guard"], guard);
+        assert_eq!(late[0]["answer"], wanted);
+        let late = world.events("hook.answered_too_late");
+        assert_eq!(late.len(), 1, "{command}: {late:#?}");
+        assert_eq!(late[0]["handler"], "greets");
+        let state = world.dir.path().join("state");
+        assert!(!state.join("guard-asked-calls/late.json").exists());
+        let refusals = std::fs::read_to_string(state.join("guard-refusals/late.json"));
+        assert!(
+            !refusals.unwrap_or_default().contains("\"code\""),
+            "{command}"
+        );
+    }
 }
