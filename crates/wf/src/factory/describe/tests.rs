@@ -68,6 +68,10 @@ const EXAMPLES: &[(&str, Sets)] = &[
     }),
     ("owner_checks", |f| f.owner_check(check("folded"))),
     ("proves_new_tests", Factory::proves_new_tests),
+    (
+        "refuses_commits_left_unchecked",
+        Factory::refuses_commits_left_unchecked,
+    ),
     ("job_targets", |f| f.job_target(target("fold"))),
     ("env", |f| f.env("FOLD_MODE", "tight")),
     ("prepare", |f| f.prepare(|_| Ok(()))),

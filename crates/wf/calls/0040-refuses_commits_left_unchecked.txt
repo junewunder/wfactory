@@ -1,0 +1,3 @@
+What it gives: Git's pre-commit hook refuses a commit while a check its staged files call for has not passed on exactly them. Without the call it only warns.
+Worth it for: factories whose checks run before each commit. It needs owner_check, each better with covers, and guards install-git-hooks run once.
+Shortest call: .refuses_commits_left_unchecked()

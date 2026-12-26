@@ -160,6 +160,9 @@ ran, and is told which and how to run it.
 With `tells_a_session_of_a_failure_a_pipe_hid` a session that pipes a check
 into a program such as `tail` is told when the output shows that the check
 failed, since the exit code is then `tail`'s.
+`guards install-git-hooks` writes git hooks that ask the guards at each commit
+and push, and name the checks that have not passed on exactly the staged files.
+With `refuses_commits_left_unchecked` such a commit is refused.
 With `tells_the_person_when_tools_are_missing` the Claude Code hooks tell
 you when wf's tools do not reach your session, and why. With
 `fetches_the_branch_every` the hooks fetch the default branch

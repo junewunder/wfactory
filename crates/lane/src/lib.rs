@@ -333,6 +333,7 @@ pub use crate::name_pattern::{BadNamePattern, NamePattern};
 pub use crate::named_issues::{NamedIssue, issues_named_in, typed_by_hand};
 pub use crate::needed_checks::{
     FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles, OwnerCheck, PATHS_NAMED_PER_CHECK,
+    StagedFiles,
 };
 pub use crate::observe::{OBSERVE_STEP, ObservedUnread, last_observed};
 pub use crate::old_outputs::cut_old_outputs;

@@ -28,6 +28,7 @@ pub const HANDLER: Handler = Handler::WithoutStore(tell_the_agent);
 const DIR: &str = "own-calls";
 const LOOKS_FOR_AT_MOST: Duration = Duration::from_secs(2);
 const FILES_NAMED: usize = 3;
+const NOT_RUN: &str = "not run: no pass or failure is on record for these files";
 
 pub fn concerns(event: &Event, state_dir: &StateDir) -> bool {
     if event.step.is_some() || event.session.is_empty() {
@@ -226,7 +227,7 @@ fn left_in(
     })
 }
 
-fn has_passed(check: &NeededCheck) -> bool {
+pub fn has_passed(check: &NeededCheck) -> bool {
     matches!(
         check.on_these_files,
         OnTheseFiles::Passed(_) | OnTheseFiles::PassSetAside(_)
@@ -242,7 +243,7 @@ impl Left {
         let mut lines = vec![format!(
             "Your changes{place} call for checks that have not passed on the files as they stand:"
         )];
-        lines.extend(self.checks.iter().map(line_on));
+        lines.extend(self.checks.iter().map(|check| line_on(check, NOT_RUN)));
         lines.push(self.call(elsewhere));
         Some(lines.join("\n"))
     }
@@ -276,7 +277,7 @@ impl Left {
     }
 }
 
-fn line_on(check: &NeededCheck) -> String {
+pub fn line_on(check: &NeededCheck, no_verdict: &str) -> String {
     let stands = match &check.on_these_files {
         OnTheseFiles::Failed(run) => format!(
             "failed, as job {}. Its full output is in {}",
@@ -292,7 +293,7 @@ fn line_on(check: &NeededCheck) -> String {
             format!("still running {files}, as job {job}")
         }
         OnTheseFiles::NeverRan | OnTheseFiles::Passed(_) | OnTheseFiles::PassSetAside(_) => {
-            String::from("not run: no pass or failure is on record for these files")
+            no_verdict.to_owned()
         }
     };
     let named = check.called_for_by.len().min(FILES_NAMED);

@@ -6,11 +6,12 @@ use os::Os;
 use serde::Serialize;
 use store::Store;
 
+use crate::already_passed::OnFiles;
 use crate::check::{Globs, RunCheck};
 use crate::files_here::{files_as_they_stand, git_tree_of};
 use crate::git::Git;
 use crate::owner::OwnerScope;
-use crate::owner_check::{CheckTarget, EarlierRun, OwnerChecks, files_of};
+use crate::owner_check::{CheckTarget, EarlierRun, OwnerChecks, files_of, on_record};
 use crate::{DEFAULT_GIT_LIMIT, Error, Repo};
 
 pub const PATHS_NAMED_PER_CHECK: usize = 10;
@@ -68,6 +69,14 @@ impl OwnerCheck {
         self.covers
             .as_ref()
             .is_none_or(|covers| covers.matches(path))
+    }
+
+    fn called_for_by(&self, changed: &[String]) -> Vec<String> {
+        changed
+            .iter()
+            .filter(|path| self.is_called_for_by(path))
+            .cloned()
+            .collect()
     }
 }
 
@@ -192,7 +201,55 @@ impl NeededChecks {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedFiles {
+    tree: String,
+    call_for: Vec<(OwnerCheck, Vec<String>)>,
+}
+
+impl StagedFiles {
+    pub fn call_for_no_check(&self) -> bool {
+        self.call_for.is_empty()
+    }
+
+    pub fn needed_checks(&self, store: &mut Store) -> Result<Vec<NeededCheck>, Error> {
+        self.call_for
+            .iter()
+            .map(|(check, called_for_by)| {
+                Ok(NeededCheck {
+                    check: check.run.name.clone(),
+                    covers: check.covered_patterns().map(<[String]>::to_vec),
+                    called_for_by: called_for_by.clone(),
+                    on_these_files: on_record(store, &check.run, OnFiles::Commit(&self.tree))?,
+                })
+            })
+            .collect()
+    }
+}
+
 impl OwnerScope {
+    pub fn files_staged_in_gits_index(&self) -> Result<StagedFiles, Error> {
+        let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+        let tree = git.run(&self.checkout, &["write-tree"])?;
+        let head = git.ran(
+            &self.checkout,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        )?;
+        let from = if head.code == Some(0) {
+            head.stdout.trim_end().to_owned()
+        } else {
+            git.run(&self.checkout, &["hash-object", "-t", "tree", "/dev/null"])?
+        };
+        let changed = changed_files(&git, &self.checkout, &from, &tree)?;
+        let call_for = self
+            .may_run
+            .iter()
+            .map(|check| (check.clone(), check.called_for_by(&changed)))
+            .filter(|(_, called_for_by)| !called_for_by.is_empty())
+            .collect();
+        Ok(StagedFiles { tree, call_for })
+    }
+
     pub fn needed_checks(
         &self,
         store: &mut Store,
@@ -233,11 +290,7 @@ impl OwnerScope {
         let changed = changed_files(&git, &self.checkout, &since, git_tree_of(&files))?;
         let mut checks = Vec::new();
         for (index, check) in self.may_run.iter().enumerate() {
-            let called_for_by: Vec<String> = changed
-                .iter()
-                .filter(|path| check.is_called_for_by(path))
-                .cloned()
-                .collect();
+            let called_for_by = check.called_for_by(&changed);
             if called_for_by.is_empty() {
                 continue;
             }
