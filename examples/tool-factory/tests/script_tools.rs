@@ -185,6 +185,65 @@ fn a_script_with_a_declaration_is_listed_and_answers_and_a_broken_one_is_named_a
 }
 
 #[test]
+fn two_sessions_that_ask_at_once_run_a_script_once_and_an_uncommitted_edit_runs_it_again() {
+    let repo = Repo::new();
+    let declared = FIND.replace("\n\n", "\nreads = [\"*.txt\"]\n\n");
+    let script = "echo run >> runs; sleep 1; grep -F -- \"$INPUT_WORD\" notes.txt";
+    repo.tool("find_word", &declared, script);
+    for args in [
+        &["add", "."][..],
+        &[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@example.com",
+            "commit",
+            "-qm",
+            "first",
+        ],
+    ] {
+        let mut git = Command::new("git");
+        let ran = git.args(args).current_dir(repo.0.path()).status().unwrap();
+        assert!(ran.success());
+    }
+    let call = json!({"name": "find_word", "arguments": {"word": "moth"}});
+    let mut servers = [repo.server(), repo.server()];
+    for server in &mut servers {
+        server.request("initialize", json!({}));
+    }
+    for server in &mut servers {
+        server.asks("tools/call", call.clone());
+    }
+    let mut answers = servers.each_mut().map(|server| {
+        let mut line = String::new();
+        server.stdout.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        text.to_owned()
+    });
+    answers.sort_by_key(String::len);
+    let from_the_cache = |text: &str| {
+        let last = text.lines().last().unwrap();
+        last.starts_with("wf answered from its cache")
+    };
+    assert_eq!(answers[0], "a moth\n");
+    assert!(
+        answers[1].starts_with("a moth\n") && from_the_cache(&answers[1]),
+        "{answers:?}"
+    );
+    let runs = || {
+        let runs = std::fs::read_to_string(repo.0.path().join("runs")).unwrap();
+        runs.lines().count()
+    };
+    assert_eq!(runs(), 1);
+
+    std::fs::write(repo.0.path().join("notes.txt"), "a grey moth\n").unwrap();
+    let called = servers[0].request("tools/call", call);
+    assert_eq!(called["content"][0]["text"], "a grey moth\n");
+    assert_eq!(runs(), 2);
+}
+
+#[test]
 fn a_script_still_running_when_its_session_closes_ends_with_its_child() {
     let repo = Repo::new();
     repo.tool(

@@ -5,6 +5,7 @@ use jiff::SignedDuration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::kept_answers::Patterns;
 use crate::tool_answer::ANSWER_LIMIT_BYTES;
 
 const KIB: usize = 1024;
@@ -17,6 +18,7 @@ pub(crate) struct Declaration {
     pub(crate) inputs: BTreeMap<String, Input>,
     pub(crate) time_limit: Duration,
     pub(crate) answer_kib: usize,
+    pub(crate) reads: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -46,6 +48,8 @@ struct Written {
     description: String,
     time: Option<String>,
     size: Option<String>,
+    #[serde(default)]
+    reads: Vec<String>,
     #[serde(default)]
     input: BTreeMap<String, Input>,
 }
@@ -90,6 +94,7 @@ impl Declaration {
                 ));
             }
         }
+        Patterns::new(&written.reads)?;
         Ok(Declaration {
             description: written.description,
             inputs: written.input,
@@ -98,6 +103,7 @@ impl Declaration {
                 .size
                 .as_deref()
                 .map_or(Ok(LARGEST_ANSWER_KIB), answer_kib)?,
+            reads: written.reads,
         })
     }
 
@@ -168,7 +174,7 @@ fn answer_kib(written: &str) -> Result<usize, String> {
 mod tests {
     use super::Declaration;
 
-    const WHOLE: &str = "description = \"Find a word\"\ntime = \"10s\"\nsize = \"4K\"\n\n[input.word]\ntype = \"string\"\ndescription = \"The word\"\n";
+    const WHOLE: &str = "description = \"Find a word\"\ntime = \"10s\"\nsize = \"4K\"\nreads = [\"notes/**\"]\n\n[input.word]\ntype = \"string\"\ndescription = \"The word\"\n";
 
     #[test]
     fn a_mistake_in_a_declaration_is_named_with_its_fix() {
@@ -187,6 +193,11 @@ mod tests {
             ("4K", "4", "from \"1K\" to \"31K\""),
             ("4K", "0K", "from \"1K\" to \"31K\""),
             ("4K", "32K", "from \"1K\" to \"31K\""),
+            ("notes/", "/notes/", "\"/notes/**\" in reads cannot be used"),
+            ("notes/", "../notes/", "from the top of the checkout"),
+            ("notes/", "!notes/", "only adds files"),
+            ("notes/", ".git/", "git's own folder"),
+            ("notes/", "[notes/", "unclosed character class"),
             ("size", "sise", "line 3: unknown field `sise`"),
             (
                 "\"string\"",

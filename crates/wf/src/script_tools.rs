@@ -85,14 +85,18 @@ impl SessionTool {
         script: PathBuf,
         runs: RunsWithInput,
     ) -> SessionTool {
-        SessionTool {
+        let reads = declared.reads.clone();
+        let as_declared = format!("{declared:?}");
+        let file = script.clone();
+        let tool = SessionTool {
             name: name.clone(),
             description: declared.description.clone(),
             input_schema: declared.schema(),
             call: ToolFn::with_data(move |checkout, arguments| {
                 answer((&name, &declared, &script), &runs, checkout, arguments)
             }),
-        }
+        };
+        tool.script_reads(reads, file, as_declared)
     }
 }
 

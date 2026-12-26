@@ -272,6 +272,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "lane.waits_out_an_outage",
     "look.moved",
     "look.not_kept",
+    "mcp.answer_not_kept",
     "mcp.build_passed_over",
     "mcp.copies_not_removed",
     "mcp.held_unit_not_picked_up",
@@ -648,6 +649,10 @@ const WRITERS: &[(&str, Words)] = &[
     (
         "crates/wf/src/guard/script_tests.rs",
         Words::NotKept("a test's own files"),
+    ),
+    (
+        "crates/wf/src/kept_answers.rs",
+        Words::NotKept("what a tool found in the checkout, under a hash of what it was asked"),
     ),
     (
         "crates/wf/src/on_a_copy.rs",

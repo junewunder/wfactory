@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use tracker::{Unit, UnitId};
 
 use super::{Served, Server, harness_tools};
+use crate::kept_answers::{ANSWERED_FROM_THE_CACHE, Answered, KeptAnswers};
 use crate::tool_answer::Answer;
 
 pub const MAX_TOOL_NAME: usize = 64 - "mcp____".len() - TOOLS_SERVER.len();
@@ -18,6 +19,7 @@ pub enum ToolFn {
     InOpenedSessions(fn(&Checkout<'_>, &Value) -> Result<String, String>),
     InParts(InParts),
     WithData(WithData),
+    Kept(KeptAnswers),
 }
 
 type CallWithData =
@@ -75,6 +77,27 @@ impl ToolFn {
             ToolFn::InOpenedSessions(_) | ToolFn::InParts(InParts::InOpenedSessions(_)) => {
                 OfferedOn::OpenedSessions
             }
+            ToolFn::Kept(kept) => kept.of().offered_on(),
+        }
+    }
+
+    pub(crate) fn call_on(
+        &self,
+        checkout: &Checkout<'_>,
+        arguments: &Value,
+    ) -> Result<ToolAnswer, String> {
+        match self {
+            ToolFn::Anywhere(call) | ToolFn::InOpenedSessions(call) => {
+                call(checkout, arguments).map(ToolAnswer::from)
+            }
+            ToolFn::InParts(InParts::Anywhere(call) | InParts::InOpenedSessions(call)) => {
+                call(checkout, arguments)
+            }
+            ToolFn::WithData(held) => held.call(checkout, arguments),
+            ToolFn::Kept(kept) => kept.of().call_on(checkout, arguments),
+            ToolFn::OnUnit(_) | ToolFn::OnWork(_) | ToolFn::InParts(_) => Err(String::from(
+                "it is called on a unit, and this call has none",
+            )),
         }
     }
 
@@ -153,11 +176,16 @@ pub(crate) fn tool_refused_beside<'t>(
     if earlier.into_iter().any(|earlier| earlier.name == *name) {
         return Some(format!("two factory tools are named {name:?}: rename one"));
     }
-    tool.description.trim().is_empty().then(|| {
-        format!(
+    if tool.description.trim().is_empty() {
+        return Some(format!(
             "the factory tool {name:?} has no description: say in it when to use the tool, which is all a session has to find it by"
-        )
-    })
+        ));
+    }
+    let ToolFn::Kept(kept) = &tool.call else {
+        return None;
+    };
+    kept.refused()
+        .map(|why| format!("the factory tool {name:?} cannot keep its answers: {why}"))
 }
 
 impl Server<'_> {
@@ -175,24 +203,28 @@ impl Server<'_> {
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
             return Answer::refused(format!("no tool named {name:?}"));
         };
-        let call = tool.call.clone();
-        let answered =
-            match call {
-                ToolFn::OnUnit(call) | ToolFn::OnWork(call) => self
-                    .called_on_the_unit(name, |scope| call(scope, arguments).map(ToolAnswer::from)),
-                ToolFn::InParts(InParts::OnUnit(call) | InParts::OnWork(call)) => {
-                    self.called_on_the_unit(name, |scope| call(scope, arguments))
-                }
-                ToolFn::Anywhere(call) | ToolFn::InOpenedSessions(call) => self
-                    .called_on_the_checkout(&tool.call, |checkout| {
-                        call(checkout, arguments).map(ToolAnswer::from)
-                    }),
-                ToolFn::InParts(InParts::Anywhere(call) | InParts::InOpenedSessions(call)) => {
-                    self.called_on_the_checkout(&tool.call, |checkout| call(checkout, arguments))
-                }
-                ToolFn::WithData(held) => self
-                    .called_on_the_checkout(&tool.call, |checkout| held.call(checkout, arguments)),
-            };
+        let answered = match &tool.call {
+            ToolFn::OnUnit(call) | ToolFn::OnWork(call) => {
+                self.called_on_the_unit(name, |scope| call(scope, arguments).map(ToolAnswer::from))
+            }
+            ToolFn::InParts(InParts::OnUnit(call) | InParts::OnWork(call)) => {
+                self.called_on_the_unit(name, |scope| call(scope, arguments))
+            }
+            ToolFn::Kept(kept) => {
+                let answered = self.called_on_the_checkout(&tool.call, |checkout| {
+                    kept.call(tool, checkout, arguments)
+                });
+                return match answered {
+                    Ok(Answered {
+                        answer,
+                        from_the_cache,
+                    }) => Answer::in_parts(answer)
+                        .ending_with(from_the_cache.then(|| String::from(ANSWERED_FROM_THE_CACHE))),
+                    Err(refused) => Answer::refused(refused),
+                };
+            }
+            call => self.called_on_the_checkout(call, |checkout| call.call_on(checkout, arguments)),
+        };
         answered.map_or_else(Answer::refused, Answer::in_parts)
     }
 
@@ -215,11 +247,11 @@ impl Server<'_> {
         })
     }
 
-    fn called_on_the_checkout(
+    fn called_on_the_checkout<T>(
         &mut self,
         tool: &ToolFn,
-        call: impl FnOnce(&Checkout<'_>) -> Result<ToolAnswer, String>,
-    ) -> Result<ToolAnswer, String> {
+        call: impl FnOnce(&Checkout<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
         let held = match tool.offered_on() {
             OfferedOn::OpenedSessions => self.held_scope(),
             OfferedOn::Units | OfferedOn::Work | OfferedOn::Everything => None,
