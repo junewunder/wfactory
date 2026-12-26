@@ -110,12 +110,18 @@ impl Gh {
     }
 
     pub fn ran(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
-        crate::github::ran(self, dir, args)
+        crate::github::ran(self, dir, args, &[])
     }
 
-    pub(crate) fn ran_once(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
+    pub(crate) fn ran_once(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        extra: &[(&str, &str)],
+    ) -> Result<Ran, ToolError> {
         let project = self.project_named(dir)?;
         let mut env = vec![("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1")];
+        env.extend_from_slice(extra);
         env.extend(project.as_deref().map(|project| ("GH_REPO", project)));
         let ran = ran_with_limit(Tool::gh(&self.program), dir, args, self.limit, &env)?;
         crate::gh_log::ran(dir, args, self.about.as_deref(), ran.code);
@@ -123,7 +129,16 @@ impl Gh {
     }
 
     pub fn run(&self, dir: &Path, args: &[&str]) -> Result<String, ToolError> {
-        let ran = self.ran(dir, args)?;
+        self.run_with_env(dir, args, &[])
+    }
+
+    pub(crate) fn run_with_env(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<String, ToolError> {
+        let ran = crate::github::ran(self, dir, args, env)?;
         if ran.code == Some(0) {
             Ok(ran.stdout.trim_end().to_owned())
         } else {
@@ -560,7 +575,7 @@ pub(crate) fn said_of_open(viewed: &Viewed, head: &str, merges: Merges) -> Optio
         .then_some(PrSaid::ChecksPassed)
 }
 
-fn every_check_passed(standings: &[Standing]) -> bool {
+pub(crate) fn every_check_passed(standings: &[Standing]) -> bool {
     standings.contains(&Standing::Passed)
         && standings
             .iter()
@@ -2311,6 +2326,18 @@ impl Cx<'_> {
             }
             None => {
                 let head_named = self.repo.unit_heads()?.named(&branch);
+                let body = if self.repo.fork.is_some()
+                    && fence.is_none()
+                    && let Some(issue) = self.unit.key.as_deref().and_then(crate::issue_of_key)
+                {
+                    crate::claim_part::finished(
+                        &pull_request.body,
+                        &closes_line(&issue.repo, issue.number),
+                        "",
+                    )
+                } else {
+                    pull_request.body.clone()
+                };
                 gh.run(
                     dir,
                     &[
@@ -2323,7 +2350,7 @@ impl Cx<'_> {
                         "--title",
                         &pull_request.title,
                         "--body",
-                        &pull_request.body,
+                        &body,
                     ],
                 )
                 .map_err(Error::from)?;

@@ -290,7 +290,7 @@ pub(crate) fn take_queued_issue(
         ..Outside::new(key, &unit.title, &unit.kind)
     };
     let issues = Issues::new(take.gh, &take.repo.root, &at.repo);
-    issues.take_one(take, &candidate, None)
+    issues.take_one(take, &candidate, OfferedBy::Factory)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -445,6 +445,13 @@ impl Pages<'_> {
             complete: self.complete(),
         })
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum OfferedBy<'a> {
+    Factory,
+    Queue(&'a crate::IssueQueue),
+    Reader,
 }
 
 #[derive(Debug, Clone)]
@@ -630,19 +637,38 @@ impl Issues {
         }
     }
 
+    pub(crate) fn as_reader(&self, take: &Take<'_>) -> Result<bool, TakeFailed> {
+        let role = crate::Roles::new(&self.gh, &self.dir, &self.repo).signed_in(None)?;
+        if role.may == crate::May::Unknown {
+            return Err(role.why.into());
+        }
+        if role.may_merge() {
+            return Ok(false);
+        }
+        if take.repo.fork.is_none() {
+            return Err(format!(
+                "{}. Configure .pushes_to_fork(REMOTE) before taking an issue.",
+                role.why
+            )
+            .into());
+        }
+        take.repo.fork_can_be_named()?;
+        Ok(true)
+    }
+
     pub fn take_first(
         &self,
         take: &mut Take<'_>,
         candidates: impl IntoIterator<Item = Outside>,
     ) -> Result<Took, TakeFailed> {
-        self.take_first_checked(take, candidates, None)
+        self.take_first_checked(take, candidates, OfferedBy::Factory)
     }
 
     pub(crate) fn take_first_checked(
         &self,
         take: &mut Take<'_>,
         candidates: impl IntoIterator<Item = Outside>,
-        queue: Option<&crate::IssueQueue>,
+        offered: OfferedBy<'_>,
     ) -> Result<Took, TakeFailed> {
         let candidates: Vec<Outside> = candidates
             .into_iter()
@@ -653,7 +679,7 @@ impl Issues {
                 take.listed.held_until(until);
                 continue;
             }
-            if let Some(took) = self.take_one(take, candidate, queue)? {
+            if let Some(took) = self.take_one(take, candidate, offered)? {
                 take.listed.other += 1;
                 return Ok(took);
             }
@@ -669,7 +695,7 @@ impl Issues {
         &self,
         take: &mut Take<'_>,
         candidate: &Outside,
-        queue: Option<&crate::IssueQueue>,
+        offered: OfferedBy<'_>,
     ) -> Result<Option<Took>, TakeFailed> {
         let at: IssueRef = candidate
             .payload
@@ -702,7 +728,7 @@ impl Issues {
         {
             return Ok(None);
         }
-        if let Some(queue) = queue
+        if let OfferedBy::Queue(queue) = offered
             && !take.by_key()
         {
             let verified = queue.verify_to_take(take, self, at.number);
@@ -719,7 +745,7 @@ impl Issues {
                 Err(error) => return Err(error),
             }
         }
-        if queue.is_none() {
+        if matches!(offered, OfferedBy::Factory) {
             match self.require_trusted_text(at.number) {
                 Ok(()) => {}
                 Err(error @ Error::IssueByOthers { .. }) if !take.by_key() => {
@@ -735,15 +761,31 @@ impl Issues {
             }
             None => None,
         };
-        let branch = match &existing {
-            Some(unit) => crate::unit_branch(take.store, unit.id)?,
-            None => tracker::branch_from_key(key),
-        };
         let mut gh = self.gh.impatient();
         gh.factory = gh.factory.or_else(|| take.gh.factory.clone());
         let site = crate::fence::Site {
             gh: &gh,
             ..take.site()
+        };
+        let as_reader = match offered {
+            OfferedBy::Reader => true,
+            OfferedBy::Queue(_) => false,
+            OfferedBy::Factory => take.by_key() && self.as_reader(take)?,
+        };
+        if as_reader {
+            if existing_fence.is_some() {
+                return Err(format!("{key} already has a GitHub claim here. Release it before taking the issue as a reader.").into());
+            }
+            let notice = site.closing_notice(&at.repo, at.number)?;
+            let took = take.claim_first([candidate.clone()])?;
+            if matches!(took, Took::Claimed(_)) {
+                take.notice = notice;
+            }
+            return Ok(Some(took));
+        }
+        let branch = match &existing {
+            Some(unit) => crate::unit_branch(take.store, unit.id)?,
+            None => tracker::branch_from_key(key),
         };
         if let Retried::StillOpen { why } = crate::draft_close::retry(take.store, &site, Some(key))?
         {

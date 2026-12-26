@@ -181,9 +181,28 @@ impl Factory {
             .context("up started nothing: it could not ask gh whether it holds a sign-in")?;
         match held {
             lane::HeldSignIn::Missing => anyhow::bail!(crate::up::missing_github_sign_in(&host)),
-            lane::HeldSignIn::OnlyByTheLoginSession => Ok(Some(SignInLostAtReboot::of(&host))),
-            lane::HeldSignIn::WithNobodyLoggedIn => Ok(None),
+            lane::HeldSignIn::OnlyByTheLoginSession | lane::HeldSignIn::WithNobodyLoggedIn => {}
         }
+        let mut checked = std::collections::BTreeSet::new();
+        for queue in self.issue_queues() {
+            let Ok(repo) = (queue.repository)(root) else {
+                continue;
+            };
+            if checked.insert(repo.clone())
+                && let Ok(role) =
+                    lane::Roles::new(&question.gh, root, &repo).signed_in(Some(&question.lanes_env))
+                && role.may == lane::May::OnlySuggest
+            {
+                anyhow::bail!(
+                    "up needs write access for an issue lane. {}. Use `take` in a session to work on one issue.",
+                    role.why
+                );
+            }
+        }
+        Ok(
+            (held == lane::HeldSignIn::OnlyByTheLoginSession)
+                .then(|| SignInLostAtReboot::of(&host)),
+        )
     }
 
     pub(super) fn open_run_loses_its_sign_in_at_reboot(
@@ -239,7 +258,7 @@ mod tests {
     use test_services::Scripted;
 
     use super::Factory;
-    use crate::factory::up::tests::up_of;
+    use crate::factory::up::tests::{open_run, up_of};
     use crate::up::Starting;
 
     #[test]
@@ -319,23 +338,94 @@ mod tests {
         assert!(said(&ends_on(4), &["--dry-run", "--until", "none"]).contains("claude"));
     }
 
-    #[test]
-    fn an_issue_lane_or_pull_request_landing_needs_the_sign_in_the_lanes_will_have() {
-        let dir = tempfile::tempdir().unwrap();
+    const QUEUE: lane::IssueQueue = lane::IssueQueue {
+        kind: "k",
+        label: "l",
+        repository: |_| Ok(String::from("o/r")),
+        prerequisites: None,
+        holds: None,
+    };
+
+    fn scripted_gh(dir: &std::path::Path) -> lane::Gh {
         let git = std::process::Command::new("git")
             .args(["init", "-q"])
-            .current_dir(dir.path())
+            .current_dir(dir)
             .status()
             .unwrap();
         assert!(git.success());
-        let program = dir.path().join("gh");
-        os::write_program(&program, "#!/bin/sh\ntest -n \"$GH_TOKEN\"\n").unwrap();
-        let plain = || {
-            Factory::new("f").gh(lane::Gh {
-                program: program.clone(),
-                ..lane::Gh::on(crate::SystemClock)
-            })
+        let program = dir.join("gh");
+        os::write_program(
+            &program,
+            r#"#!/bin/sh
+test -n "$GH_TOKEN" || exit 1
+test "$1 $2" = "auth token" && exit 0
+test "$1 $2" = "api graphql" || exit 1
+case "$GH_TOKEN" in
+    offline) echo 'error connecting to api.github.com' >&2; exit 1 ;;
+    limited) echo 'GraphQL: API rate limit exceeded' >&2; exit 1 ;;
+    unknown) role=UNKNOWN ;;
+    reader) role=READ ;;
+    *) role=WRITE ;;
+esac
+printf '{"data":{"viewer":{"login":"keeper"},"repository":{"viewerPermission":"%s"}}}\n' "$role"
+"#,
+        )
+        .unwrap();
+        let mut gh = lane::Gh::on(crate::SystemClock);
+        gh.program = program;
+        gh.backoff.file = Some(dir.join("github.json"));
+        gh
+    }
+
+    #[test]
+    fn up_starts_an_issue_lane_when_signed_in_but_github_cannot_confirm_write_access() {
+        for token in ["offline", "limited", "unknown"] {
+            let dir = tempfile::tempdir().unwrap();
+            let factory = Factory::new("f")
+                .gh(scripted_gh(dir.path()))
+                .issue_lane("issues", QUEUE)
+                .env("GH_TOKEN", token);
+            let os = Scripted::new();
+            for args in [
+                &["--kind", "issues=1", "--dry-run"][..],
+                &["--kind", "issues=1"],
+            ] {
+                up_of(&factory, &os, dir.path(), args).unwrap_or_else(|why| {
+                    panic!("{token} {args:?}: let the lane wait for GitHub: {why}")
+                });
+            }
+            assert_eq!(open_run(dir.path()).unwrap().lanes, 1);
+            let calls = lane::read_github(&dir.path().join("github.json"));
+            assert_eq!(calls.last.is_some(), token == "limited");
+        }
+    }
+
+    #[test]
+    fn up_skips_only_the_issue_queue_that_cannot_name_its_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let unnamed = lane::IssueQueue {
+            repository: |_| Err(String::from("origin names no GitHub repository")),
+            ..QUEUE
         };
+        let factory = Factory::new("f")
+            .gh(scripted_gh(dir.path()))
+            .issue_lane("local", unnamed)
+            .env("GH_TOKEN", "reader");
+        let args = ["--kind", "local=1", "--dry-run"];
+        let dry_run = |factory: &Factory| up_of(factory, &Scripted::new(), dir.path(), &args);
+        dry_run(&factory).expect("skip the permission check when the repository is unknown");
+        let refused = dry_run(&factory.issue_lane("issues", QUEUE)).unwrap_err();
+        assert!(
+            refused.contains("o/r") && refused.contains("`take`"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn an_issue_lane_or_pull_request_landing_needs_the_sign_in_the_lanes_will_have() {
+        let dir = tempfile::tempdir().unwrap();
+        let gh = scripted_gh(dir.path());
+        let plain = || Factory::new("f").gh(gh.clone());
         let missing = |factory: &Factory, token: Option<&str>| {
             let services = token.map(|token| (String::from("GH_TOKEN"), token.to_owned()));
             factory
@@ -349,15 +439,33 @@ mod tests {
                 .map(|refused| refused.to_string())
         };
         assert_eq!(missing(&plain(), None), None);
-        let queue = lane::IssueQueue {
-            kind: "k",
-            label: "l",
-            repository: |_| Ok(String::from("o/r")),
-            prerequisites: None,
-            holds: None,
-        };
+        let issues = plain().issue_lane("issues", QUEUE);
+        let refused = missing(&issues, Some("reader")).unwrap();
+        assert!(
+            refused.contains("cannot push")
+                && refused.contains("o/r")
+                && refused.contains("`take`"),
+            "{refused}"
+        );
+        let refused = up_of(
+            &plain()
+                .issue_lane("issues", QUEUE)
+                .env("GH_TOKEN", "reader"),
+            &Scripted::new(),
+            dir.path(),
+            &["--dry-run"],
+        )
+        .unwrap_err();
+        assert!(
+            refused.contains("write access") && refused.contains("`take`"),
+            "{refused}"
+        );
+        assert_eq!(
+            missing(&plain().needs_github_sign_in(), Some("reader")),
+            None
+        );
         for factory in [
-            plain().issue_lane("issues", queue),
+            issues,
             plain().pull_requests(jiff::SignedDuration::from_mins(1)),
             plain().needs_github_sign_in(),
         ] {

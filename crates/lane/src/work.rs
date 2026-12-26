@@ -1061,6 +1061,7 @@ fn take_next(
         listed: Listed::default(),
         passed_on_github: PassedOnGithub::default(),
         passed_over_a_queued_issue: false,
+        notice: String::new(),
     };
     let span = tracing::info_span!("take", kind = kind.name(), holder = setup.settings.holder);
     let _entered = span.enter();
