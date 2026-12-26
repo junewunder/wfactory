@@ -60,6 +60,7 @@ pub enum Holds {
 pub struct Part {
     pub kind: Kind,
     pub holds: Holds,
+    pub takes_only: Option<fn(text: &str) -> String>,
     pub brings: Option<Brings>,
 }
 
@@ -68,7 +69,15 @@ impl Part {
         Part {
             kind,
             holds: Holds::Globs(globs),
+            takes_only: None,
             brings: None,
+        }
+    }
+
+    pub const fn taking_only(self, words: fn(text: &str) -> String) -> Part {
+        Part {
+            takes_only: Some(words),
+            ..self
         }
     }
 }
@@ -83,6 +92,7 @@ fn imported_by(path: &str, text: &str) -> Vec<Brought> {
 pub const INSTRUCTION_FILES: Part = Part {
     kind: Kind::Instructions,
     holds: Holds::Where(instructions::is_read_by_an_app),
+    takes_only: None,
     brings: Some(Brings {
         named_in: imported_by,
         hops: instructions::IMPORT_HOPS,
@@ -182,4 +192,16 @@ pub fn globs_of_no_file(declared: &[Part], files: &[String]) -> anyhow::Result<B
         }
     }
     Ok(unused)
+}
+
+pub fn files_in_no_part<'a>(
+    declared: &[Part],
+    files: &'a [String],
+) -> anyhow::Result<Vec<&'a str>> {
+    let parts = Parts::with(declared)?;
+    Ok(files
+        .iter()
+        .map(String::as_str)
+        .filter(|file| parts.of(file).is_none())
+        .collect())
 }

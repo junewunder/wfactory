@@ -605,6 +605,14 @@ const LINTS: &str = "clippy.toml";
 const SEED: &[(&str, &str)] = &[(RULES, "Greet."), (LINTS, ""), ("src/a.rs", "")];
 const ALL: &str = "36500d";
 
+fn piece_in(history: &Value, piece: &str) -> Value {
+    let changed = history["changed"].as_array().unwrap();
+    let found = changed.iter().find(|changed| changed["piece"] == piece);
+    found
+        .unwrap_or_else(|| panic!("no {piece} in {history}"))
+        .clone()
+}
+
 fn is_known(fingerprint: &Value) -> bool {
     fingerprint.as_str().is_some_and(|text| !text.is_empty())
 }
@@ -684,6 +692,82 @@ fn an_untracked_folder_may_hold_more_so_only_the_whole_harness_is_unknown() {
     assert_eq!(harness["untracked_folders"], json!(["sub/"]));
     assert_eq!(harness["fingerprint"], json!(null));
     assert!(is_known(&harness["pieces"][RULES]), "{harness}");
+}
+
+#[test]
+fn a_piece_that_lands_from_a_folder_untracked_at_the_start_is_unknown_for_that_session() {
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    checkout.lands("2026-01-01", SEED);
+    checkout.opens(&root, "before-any-of-it");
+    let new = [
+        "sub/AGENTS.md",
+        ".claude/skills/greet/SKILL.md",
+        "crates/guards/src/greet/mod.rs",
+    ];
+    checkout.write(&root, &new.map(|piece| (piece, "More.")));
+    checkout.opens(&root, "had-them-untracked");
+    checkout.commits("2026-01-02");
+    checkout.opens(&root, "had-them-committed");
+    for piece in new {
+        std::fs::remove_file(root.join(piece)).unwrap();
+    }
+    checkout.commits("2026-01-03");
+    let history = checkout.harness_since(ALL);
+    for piece in new {
+        let changed = piece_in(&history, piece);
+        assert_eq!(
+            (
+                &changed["sessions_unknown"],
+                &changed["sessions_without_it"]
+            ),
+            (&json!(1), &json!(1)),
+            "{changed}"
+        );
+        let sessions: Vec<&Value> = changed["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|state| &state["sessions"])
+            .collect();
+        assert_eq!(sessions, [&json!(1), &json!(1)], "{changed}");
+    }
+    let words = printed(checkout.facts(&["harness", "--since", ALL]));
+    assert!(
+        words.contains("1 session unknown, for uncommitted changes to it or an untracked folder"),
+        "{words}"
+    );
+}
+
+#[test]
+fn a_changed_lint_of_the_workspace_changes_the_harness_and_a_changed_dependency_does_not() {
+    const MANIFEST: &str = "Cargo.toml";
+    const BEFORE: &str = "[workspace.lints.clippy]\ntodo = \"deny\"\n\n[workspace.dependencies]\nserde = \"1.0.1\"\n";
+    let checkout = Checkout::new();
+    let root = checkout.root();
+    let first = checkout.lands("2026-01-01", &[SEED, &[(MANIFEST, BEFORE)]].concat());
+    checkout.opens(&root, "before");
+    let bumped = BEFORE.replace("1.0.1", "1.0.2");
+    checkout.lands("2026-01-02", &[(MANIFEST, &bumped)]);
+    checkout.opens(&root, "with-the-dependency");
+    let linted = bumped.replace("deny", "allow");
+    let third = checkout.lands("2026-01-03", &[(MANIFEST, &linted)]);
+    checkout.opens(&root, "with-the-lint");
+    let [before, dependency, lint] =
+        ["before", "with-the-dependency", "with-the-lint"].map(|id| checkout.harness_of(id));
+    assert!(is_known(&before["pieces"][MANIFEST]), "{before}");
+    assert_eq!(before["fingerprint"], dependency["fingerprint"]);
+    assert_ne!(dependency["pieces"][MANIFEST], lint["pieces"][MANIFEST]);
+    assert_ne!(dependency["fingerprint"], lint["fingerprint"]);
+    let changed = piece_in(&checkout.harness_since(ALL), MANIFEST);
+    let commits: Vec<&Value> = changed["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|state| &state["commit"])
+        .collect();
+    assert_eq!(changed["kind"], "check");
+    assert_eq!(commits, [&json!(first), &json!(third)]);
 }
 
 #[test]
@@ -779,13 +863,6 @@ fn the_history_dates_each_change_and_counts_the_sessions_under_each_state() {
     let third = checkout.commits("2026-01-03");
     checkout.opens(&root, "four");
     let history = checkout.harness_since(ALL);
-    let of = |piece: &str| {
-        let changed = history["changed"].as_array().unwrap();
-        let found = changed.iter().find(|changed| changed["piece"] == piece);
-        found
-            .unwrap_or_else(|| panic!("no {piece} in {history}"))
-            .clone()
-    };
     let states = |piece: &Value| -> Vec<Value> {
         let states = piece["states"].as_array().unwrap();
         let short = |state: &Value| {
@@ -798,7 +875,7 @@ fn the_history_dates_each_change_and_counts_the_sessions_under_each_state() {
         };
         states.iter().map(short).collect()
     };
-    let (rules, lints) = (of(RULES), of(LINTS));
+    let (rules, lints) = (piece_in(&history, RULES), piece_in(&history, LINTS));
     assert_eq!(
         states(&rules),
         [

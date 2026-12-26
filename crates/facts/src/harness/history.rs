@@ -83,9 +83,16 @@ fn states_of(name: &str, line: &Line) -> (Option<Kind>, Vec<State>) {
     (kind, states)
 }
 
-fn count(mut changed: Changed, met: &[&BTreeMap<String, Option<Fingerprint>>]) -> Changed {
-    for pieces in met {
+fn count(mut changed: Changed, met: &[&Harness]) -> Changed {
+    for harness in met {
+        let Some(pieces) = &harness.pieces else {
+            continue;
+        };
         let known = match pieces.get(&changed.piece) {
+            None if harness.may_have_had_untracked(&changed.piece) => {
+                changed.sessions_unknown += 1;
+                continue;
+            }
             None => {
                 changed.sessions_without_it += 1;
                 None
@@ -123,10 +130,6 @@ impl History {
             .into_iter()
             .chain(line.states.iter().flat_map(|(_, pieces)| names(pieces)))
             .collect();
-        let known: Vec<_> = met
-            .iter()
-            .filter_map(|harness| harness.pieces.as_ref())
-            .collect();
         let mut with_no_known_harness = BTreeMap::new();
         for why in met.iter().filter_map(|harness| harness.unknown) {
             *with_no_known_harness.entry(why).or_default() += 1;
@@ -152,7 +155,7 @@ impl History {
                         sessions_under_another_state: 0,
                         sessions_unknown: 0,
                     };
-                    history.changed.push(count(changed, &known));
+                    history.changed.push(count(changed, met));
                 }
                 _ => history.unchanged.push(piece),
             }

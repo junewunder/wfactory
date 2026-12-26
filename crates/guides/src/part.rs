@@ -10,6 +10,7 @@ use crate::guide::Guide;
 pub const PART: Part = Part {
     kind: Kind::Guide,
     holds: Holds::Where(is_one),
+    takes_only: None,
     brings: Some(Brings {
         named_in: documents_of,
         hops: 1,

@@ -128,12 +128,15 @@ impl<T: Texts> Reading<'_, T> {
         let Some((real, blob)) = self.behind_links(path, files, contents)? else {
             return Ok(());
         };
-        contents.insert((real, Named::ByItself), blob.clone());
-        let Some((kind, brings)) = self
-            .parts
-            .of(path)
-            .and_then(|part| Some((part.kind, part.brings?)))
-        else {
+        let part = self.parts.of(path);
+        let content = match part.and_then(|part| part.takes_only) {
+            Some(words) => {
+                Fingerprint::over([words(&self.texts.text(&blob)?).as_str()]).to_string()
+            }
+            None => blob.clone(),
+        };
+        contents.insert((real, Named::ByItself), content);
+        let Some((kind, brings)) = part.and_then(|part| Some((part.kind, part.brings?))) else {
             return Ok(());
         };
         let mut read = BTreeSet::from([path.to_owned()]);

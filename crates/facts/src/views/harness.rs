@@ -21,7 +21,7 @@ fn command() -> Command {
         .about("List when each piece of the harness was added, changed or removed, and how many sessions ran under each state")
         .arg(since_arg("30d", "Only changes this recent, and sessions with an event this recent, such as 12h or 90d"))
         .arg(transcripts_arg())
-        .after_help("A piece is an instruction file an app reads, or a file the factory declares as a guide, guard, check, job or tool. A Rust file and the folder of its name are one piece, and a piece takes in the files it imports, links to or takes its text from. This build's declaration says which files count, at every commit.\n\nThe dates are when each change landed on the default branch, as this checkout last fetched it. Sessions are not sorted by these dates: each is counted under the state its piece had in the commit that session started at. A state that comes back is the same state, so its sessions are counted at each place it stands.\n\nA piece with uncommitted changes when a session started is unknown for that session. All pieces are unknown when nothing recorded the commit it started at, or that commit is gone. Files git ignores, such as CLAUDE.local.md, are not seen, nor are those outside the repository.\n\nOnly names and fingerprints are read out, no text. facts show ID --json has the fingerprint of each piece one session met.")
+        .after_help("A piece is an instruction file an app reads, or a file the factory declares as a guide, guard, check, job or tool. A Rust file and the folder of its name are one piece, and a piece takes in the files it imports, links to or takes its text from. This build's declaration says which files count, at every commit.\n\nThe dates are when each change landed on the default branch, as this checkout last fetched it. Sessions are not sorted by these dates: each is counted under the state its piece had in the commit that session started at. A state that comes back is the same state, so its sessions are counted at each place it stands.\n\nA piece with uncommitted changes when a session started is unknown for that session, and so is one that was not committed yet when git named only an untracked folder it may have been in. All pieces are unknown when nothing recorded the commit it started at, or that commit is gone. Files git ignores, such as CLAUDE.local.md, are not seen, nor are those outside the repository.\n\nOnly names and fingerprints are read out, no text. facts show ID --json has the fingerprint of each piece one session met.")
 }
 
 fn run<K: Keeping>(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
@@ -73,7 +73,7 @@ fn block(changed: &Changed) -> String {
         ),
         (
             changed.sessions_unknown,
-            "unknown, for uncommitted changes to it",
+            "unknown, for uncommitted changes to it or an untracked folder it may have been in",
             true,
         ),
     ];

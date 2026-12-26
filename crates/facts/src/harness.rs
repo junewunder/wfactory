@@ -10,7 +10,8 @@ use serde::Serialize;
 pub(crate) use self::checkout::Checkout;
 pub(crate) use self::history::{Change, Changed, History, State};
 pub use self::parts::{
-    Brings, Brought, Holds, INSTRUCTION_FILES, Kind, Part, Parts, globs_of_no_file,
+    Brings, Brought, Holds, INSTRUCTION_FILES, Kind, Part, Parts, files_in_no_part,
+    globs_of_no_file,
 };
 pub use self::pieces::Fingerprint;
 
@@ -159,6 +160,12 @@ impl Checkout {
 }
 
 impl Harness {
+    fn may_have_had_untracked(&self, piece: &str) -> bool {
+        self.untracked_folders
+            .iter()
+            .any(|folder| touches(folder, piece))
+    }
+
     fn unknown_as(self, why: Unknown) -> Harness {
         Harness {
             unknown: Some(why),
