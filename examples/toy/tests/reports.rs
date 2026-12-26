@@ -90,12 +90,13 @@ impl Toy {
     }
 }
 
-const EVERY_REPORT: [&[&str]; 9] = [
+const EVERY_REPORT: &[&[&str]] = &[
     &["cost", "units"],
     &["cost", "summary"],
     &["cost", "forecast"],
     &["friction", "list"],
     &["friction", "list", "--sessions", "lanes"],
+    &["friction", "together"],
     &["friction", "shared"],
     &["friction", "news"],
     &["friction", "offered"],
