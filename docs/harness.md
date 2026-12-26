@@ -128,7 +128,7 @@ Steps 1 and 2 need no lanes and no units: they improve the sessions the owner al
    - a slow command whose result depends only on its inputs → `wf::Cache`, as in `examples/cache-factory`;
    - a mistake sessions repeat → a check whose message names the fix;
    - one kind of command or edit to stop before it runs → `Factory::guard_pack` with a pack of `guards::packs`, or `Factory::guard` for one of the repo's own;
-   - what a session must know when it changes or reads certain files, or runs a certain command → a guide, with `guides::register` of `crates/guides`;
+   - what a session must know when it touches certain files, commands or libraries → a guide, with `guides::register` of `crates/guides`;
    - something to tell at a set moment in every session → `Factory::on_hook`, as in `examples/hook-factory`, or `Factory::start_line`;
    - which files each session changed, and what one did that nobody remembers → `crates/together` and `crates/recaps`;
    - what units cost and what sessions stumble over → `crates/cost` and `crates/mining`, as in `examples/toy`;

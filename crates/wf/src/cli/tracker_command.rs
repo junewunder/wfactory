@@ -2,7 +2,7 @@ use clap::Subcommand;
 use tracker::{LAST_FINISHED, LEAST_FINISHED, OwnerAction};
 
 use super::tracker_args::*;
-use super::{ListArgs, OwnerAct, QuestionCommand};
+use super::{AddArgs, ListArgs, OwnerAct, QuestionCommand};
 use crate::commands::{NEEDS_SOMEBODY_EXIT, TIME_OVER_EXIT};
 
 #[derive(Debug, Subcommand)]

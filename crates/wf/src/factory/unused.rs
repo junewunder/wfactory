@@ -165,6 +165,7 @@ impl Factory {
             "hook_limits" => by_factory(&self.hook_limits),
             "prepare" => self.prepare.is_some(),
             "proves_new_tests" => self.proves_new_tests,
+            "offers_reviews" => self.fresh_reviewer.is_some(),
             "sends_messages_with" => self.sends_messages_with.is_some(),
             "stack_lander_checks_reused_conflicts_with" => {
                 self.stack_lander_checks_reused_with.is_some()
@@ -333,6 +334,9 @@ mod tests {
         }),
         ("prepare", |f| f.prepare(|_| Ok(()))),
         ("proves_new_tests", Factory::proves_new_tests),
+        ("offers_reviews", |f| {
+            f.offers_reviews(crate::FreshReviewer::new("Look for lamps."))
+        }),
         (
             "refuses_commits_left_unchecked",
             Factory::refuses_commits_left_unchecked,

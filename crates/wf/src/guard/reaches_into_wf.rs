@@ -21,7 +21,7 @@ use crate::factories_here::{FactoriesHere, Listed};
 use crate::first_look::work_tree::WorkTree;
 use crate::hand::Hand;
 use crate::hook::hearing::{Ask, Asking};
-use crate::hook::{App, Event, Moment, Step};
+use crate::hook::{App, Event, Moment, Step, is_of_a_session_wf_started};
 use crate::logging::STATE_DIR_NAME;
 use crate::no_state::ChosenBy;
 use crate::unit_stands::AskingSession;
@@ -193,9 +193,9 @@ impl<'a> ThisFactory<'a> {
             .step
             .map(|step| step.unit)
             .or_else(|| Step::of_this_process().map(|step| step.unit));
-        let is_of_a_lane = unit.is_some() || std::env::var_os(lane::WF_UNIT).is_some();
+        let is_of_wfs_own = unit.is_some() || is_of_a_session_wf_started();
         let variable = std::env::var_os(lane::WF_STATE_DIR);
-        let is_the_sessions_choice = !is_of_a_lane
+        let is_the_sessions_choice = !is_of_wfs_own
             && ChosenBy::who_gave(hand.state_dir(), variable.as_deref()) == ChosenBy::Variable;
         let state_dir = if is_the_sessions_choice {
             crate::logging::state_dir(None)

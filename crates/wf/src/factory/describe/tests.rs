@@ -69,6 +69,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("owner_checks", |f| f.owner_check(check("folded"))),
     ("checks_by_eye", |f| f.check_by_eye(by_eye("unfolded"))),
     ("proves_new_tests", Factory::proves_new_tests),
+    ("fresh_reviewer", |f| {
+        f.offers_reviews(crate::FreshReviewer::new("Look for folds."))
+    }),
     (
         "refuses_commits_left_unchecked",
         Factory::refuses_commits_left_unchecked,

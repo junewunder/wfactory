@@ -8,7 +8,7 @@ use machines::branch_watch::{Event as Change, State};
 use serde::{Deserialize, Serialize};
 
 use super::kept::KeptForSession;
-use super::{Answer, Event, Moment, StartedBy};
+use super::{Answer, Event, Moment, StartedBy, is_of_a_session_wf_started};
 use crate::branch_fetch::{Fetched, Fetches};
 use crate::first_look::work_tree::WorkTree;
 use crate::hand::DefaultBranch;
@@ -67,8 +67,8 @@ pub fn work_at(
         event.moment,
         Moment::SessionStarts(_) | Moment::PromptSent { .. } | Moment::AfterTool { .. }
     );
-    let of_a_lane = event.step.is_some() || std::env::var_os(lane::WF_UNIT).is_some();
-    if !is_active || of_a_lane || event.session.is_empty() {
+    let of_wfs_own = event.step.is_some() || is_of_a_session_wf_started();
+    if !is_active || of_wfs_own || event.session.is_empty() {
         return None;
     }
     let tree = tree_of(event)?;

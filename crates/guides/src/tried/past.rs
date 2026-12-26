@@ -20,7 +20,7 @@ use super::ignored::{Ignored, Named};
 use super::{SOMETHING_IS_WRONG, named, shown, with};
 use crate::checkout::{InCheckout, in_checkout, tree_around};
 use crate::cues::ran::{Below, by_a_past_command, real};
-use crate::cues::{self, Heard, Judged, Read, Started, Typed};
+use crate::cues::{self, Files, Heard, Judged, Read, Started, Typed};
 use crate::guide::Guide;
 
 const MOST_EXAMPLES: usize = 3;
@@ -145,6 +145,7 @@ pub struct Past<'r> {
     root: &'r Path,
     checkouts: CheckoutsThen,
     ignored: Ignored,
+    files: Files,
 }
 
 pub struct Act {
@@ -156,10 +157,12 @@ pub struct Act {
 impl<'r> Past<'r> {
     pub fn of(hand: &'r Hand<'_>, logged: &Logged) -> anyhow::Result<Past<'r>> {
         let root = hand.root()?;
+        let tree = tree_around(root)?;
         Ok(Past {
             root,
+            files: Files::as_they_stand(tree.folder()),
             checkouts: checkouts_then(hand, logged)?,
-            ignored: Ignored::by(tree_around(root)?),
+            ignored: Ignored::by(tree),
         })
     }
 
@@ -183,7 +186,7 @@ impl<'r> Past<'r> {
 
     pub fn moments_of(&mut self, session: &PastSession) -> anyhow::Result<Vec<Moment>> {
         let did = self.done_in(session)?;
-        Ok(moments_of(session, did, &self.ignored))
+        Ok(moments_of(session, did, &self.ignored, &self.files))
     }
 
     pub fn acts_of(&mut self, session: &PastSession) -> anyhow::Result<Vec<Act>> {
@@ -194,12 +197,14 @@ impl<'r> Past<'r> {
             .zip(did)
             .flat_map(|(past, did)| did.into_iter().map(|did| (past.at, did)))
             .map(|(at, did)| {
-                let (_, changed, heard) = did.heard(is_a_lanes(session), &self.ignored);
+                let (_, changed, heard) =
+                    did.heard(is_a_lanes(session), &self.ignored, &self.files);
                 let started = match heard {
                     Heard::Command { started, .. } => started,
-                    Heard::Edit(_) | Heard::Read(_) | Heard::Request(_) | Heard::Finish { .. } => {
-                        Vec::new()
-                    }
+                    Heard::Edit { .. }
+                    | Heard::Read(_)
+                    | Heard::Request(_)
+                    | Heard::Finish { .. } => Vec::new(),
                 };
                 Act {
                     at,
@@ -228,7 +233,12 @@ fn is_a_lanes(session: &PastSession) -> bool {
     session.of != Of::SomeoneOpened
 }
 
-fn moments_of(session: &PastSession, did: Vec<Vec<Did>>, ignored: &Ignored) -> Vec<Moment> {
+fn moments_of(
+    session: &PastSession,
+    did: Vec<Vec<Did>>,
+    ignored: &Ignored,
+    files: &Files,
+) -> Vec<Moment> {
     let in_a_lane = is_a_lanes(session);
     let mut moments = Vec::new();
     let mut requests = session.requests.iter().peekable();
@@ -256,11 +266,11 @@ fn moments_of(session: &PastSession, did: Vec<Vec<Did>>, ignored: &Ignored) -> V
         let call = calls_of.entry(subagent).or_default();
         *call += 1;
         for did in did.next().unwrap_or_default() {
-            let (top, paths, heard) = did.heard(in_a_lane, ignored);
+            let (top, paths, heard) = did.heard(in_a_lane, ignored, files);
             if !paths.is_empty() {
                 changed.entry(top).or_default().extend(paths);
             }
-            if let Heard::Edit(path) = &heard
+            if let Heard::Edit { path, .. } = &heard
                 && !edited.insert(path.clone())
             {
                 continue;
@@ -311,9 +321,17 @@ impl Did {
         }
     }
 
-    fn heard(self, in_a_lane: bool, ignored: &Ignored) -> (PathBuf, Vec<PathBuf>, Heard) {
+    fn heard(
+        self,
+        in_a_lane: bool,
+        ignored: &Ignored,
+        files: &Files,
+    ) -> (PathBuf, Vec<PathBuf>, Heard) {
         match self {
-            Did::Edited { top, path } => (top, vec![path.clone()], Heard::Edit(path)),
+            Did::Edited { top, path } => {
+                let files = files.clone();
+                (top, vec![path.clone()], Heard::Edit { path, files })
+            }
             Did::Read(read) => (PathBuf::new(), Vec::new(), Heard::Read(read)),
             Did::Ran {
                 command,
@@ -334,6 +352,7 @@ impl Did {
                     ignored: Vec::new(),
                     started,
                     read,
+                    files: files.clone(),
                 };
                 (top, changed, heard)
             }

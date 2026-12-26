@@ -111,12 +111,15 @@ impl Server<'_> {
                 copies,
                 unanswered,
             } = followed;
-            scope.run_before_the_change(
-                &mut server.runner(),
-                &repo,
-                &ask,
-                (&*checks, copies, unanswered),
-            )
+            server.reading_reviews(|server, reader| {
+                scope.run_before_the_change(
+                    &mut server.runner(),
+                    &repo,
+                    &ask,
+                    (&*checks, copies, unanswered),
+                    reader,
+                )
+            })
         });
         match ran {
             Ok(ran) => {

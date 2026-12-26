@@ -485,6 +485,25 @@ fn past_sessions_are_held_against_guides_on_a_command_or_a_read() {
 }
 
 #[test]
+fn past_sessions_are_held_against_a_guide_on_a_library_by_what_the_files_import_today() {
+    let world = World::of(&[
+        (
+            "guides/streams.md",
+            guide("uses = [\"streams@3\"]", "Close."),
+        ),
+        ("a.ts", String::from("import { x } from \"streams\";\n")),
+        ("b.ts", String::from("y();\n")),
+    ]);
+    world.session("imports", &[edits("b.ts"), edits("a.ts")]);
+    world.session("does-not", &[edits("b.ts")]);
+    let tried = world.tried(&LAST_30_DAYS);
+    let row = row(&tried, "streams");
+    assert_eq!(row["came_to"], 1, "{row}");
+    assert_eq!(row["sessions"], 2, "{row}");
+    assert_eq!(row["examples"][0]["matched"], "streams@3", "{row}");
+}
+
+#[test]
 fn a_guide_with_no_room_is_only_named_as_the_hook_names_it() {
     let body = ["word"; 180].join(" ");
     let world = World::of(&[

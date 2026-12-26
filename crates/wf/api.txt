@@ -340,6 +340,9 @@ field FlakyTest::last_job: JobId
 field FlakyTest::last_unit: Option<UnitId>
 field FlakyTest::test: String
 field FlakyTest::times: u32
+field FreshReviewer::prompt: String
+field FreshReviewer::time_limit: jiff::SignedDuration
+field FreshReviewer::worker: WorkerChoice
 field Gh::about: Option<String>
 field Gh::backoff: lane::github::Backoff
 field Gh::clock: lane::clock::SharedClock
@@ -1195,6 +1198,7 @@ field lane::error::Error::NoScopeNamed::names: String
 field lane::error::Error::NoSharedScope::names: String
 field lane::error::Error::NoSuchCheckByEye::name: String
 field lane::error::Error::NoSuchCheckByEye::names: String
+field lane::error::Error::NoSuchReview::review: i64
 field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
 field lane::error::Error::NotATreeToCheck::trees: String
 field lane::error::Error::NotLandable::checked: String
@@ -1218,6 +1222,8 @@ field lane::error::Error::PrepareFailed::tree: std::path::PathBuf
 field lane::error::Error::PrepareFailed::why: String
 field lane::error::Error::PullRequestBranchKeptMoving::branch: String
 field lane::error::Error::PullRequestBranchKeptMoving::rounds: u32
+field lane::error::Error::ReviewIsOver::review: i64
+field lane::error::Error::ReviewIsOver::state: &'static str
 field lane::error::Error::ScopeLanderTaken::branch: String
 field lane::error::Error::ScopeLanderTaken::scope: String
 field lane::error::Error::ScopeNamedTwice::name: String
@@ -2513,6 +2519,7 @@ fn Factory::names_factories_within(self, fn(&std::path::Path) -> std::collection
 fn Factory::needs_github_sign_in(self) -> Factory, in impl Factory
 fn Factory::new(&str) -> Factory, in impl Factory
 fn Factory::news_tier(self, NewsKind, Tier) -> Factory, in impl Factory
+fn Factory::offers_reviews(self, FreshReviewer) -> Factory, in impl Factory
 fn Factory::on_down(self, EveryFn) -> Factory, in impl Factory
 fn Factory::on_hook(self, &str, hook::Handler) -> Factory, in impl Factory
 fn Factory::on_hook_where(self, &str, hook::Concerns, hook::Handler) -> Factory, in impl Factory
@@ -2569,6 +2576,9 @@ fn FailureNames::named_in(&self, impl std::io::BufRead) -> std::io::Result<Vec<S
 fn FailureNames::new(&str) -> Result<FailureNames, lane::error::Error>, in impl FailureNames
 fn FailureNames::pattern(&self) -> &str, in impl FailureNames
 fn Findings::output(&self) -> String, in impl Findings
+fn FreshReviewer::new(&str) -> FreshReviewer, in impl FreshReviewer
+fn FreshReviewer::time_limit(self, jiff::SignedDuration) -> FreshReviewer, in impl FreshReviewer
+fn FreshReviewer::worker(self, WorkerChoice) -> FreshReviewer, in impl FreshReviewer
 fn Gathered::bytes(&self) -> usize, in impl Gathered
 fn Gathered::is_picture(&self) -> bool, in impl Gathered
 fn Gathered::name(&self) -> &str, in impl Gathered
@@ -3427,6 +3437,7 @@ impl Clone for Findings
 impl Clone for FixGate
 impl Clone for FixRound
 impl Clone for FlakyTest
+impl Clone for FreshReviewer
 impl Clone for Gathered
 impl Clone for Gh
 impl Clone for Got
@@ -4040,6 +4051,7 @@ impl Eq for Findings
 impl Eq for FixGate
 impl Eq for FixRound
 impl Eq for FlakyTest
+impl Eq for FreshReviewer
 impl Eq for Gathered
 impl Eq for Gh
 impl Eq for Got
@@ -4526,6 +4538,7 @@ impl PartialEq for Findings
 impl PartialEq for FixGate
 impl PartialEq for FixRound
 impl PartialEq for FlakyTest
+impl PartialEq for FreshReviewer
 impl PartialEq for Gathered
 impl PartialEq for Gh
 impl PartialEq for Got
@@ -5318,6 +5331,7 @@ impl std::fmt::Debug for Findings
 impl std::fmt::Debug for FixGate
 impl std::fmt::Debug for FixRound
 impl std::fmt::Debug for FlakyTest
+impl std::fmt::Debug for FreshReviewer
 impl std::fmt::Debug for Gathered
 impl std::fmt::Debug for Gh
 impl std::fmt::Debug for Got
@@ -5963,6 +5977,7 @@ struct Findings, open
 struct FixGate, open
 struct FixRound, open
 struct FlakyTest, open
+struct FreshReviewer, open
 struct Gathered
 struct Gh, open
 struct Hand<'a, S = &'a mut store::Store>
@@ -6778,6 +6793,7 @@ variant lane::error::Error::NoLandingToWorkIn
 variant lane::error::Error::NoScopeNamed {}
 variant lane::error::Error::NoSharedScope {}
 variant lane::error::Error::NoSuchCheckByEye {}
+variant lane::error::Error::NoSuchReview {}
 variant lane::error::Error::NotATreeToCheck {}
 variant lane::error::Error::NotHeldByHand
 variant lane::error::Error::NotLandable {}
@@ -6791,6 +6807,7 @@ variant lane::error::Error::OwnersCheckoutOnTheUnitsBranch {}
 variant lane::error::Error::PrepareFailed {}
 variant lane::error::Error::PullRequestBranchKeptMoving {}
 variant lane::error::Error::ReviewDoesNotAsk
+variant lane::error::Error::ReviewIsOver {}
 variant lane::error::Error::ScopeLanderTaken {}
 variant lane::error::Error::ScopeNamedTwice {}
 variant lane::error::Error::SeatWithoutScope {}

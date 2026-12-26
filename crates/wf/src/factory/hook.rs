@@ -37,7 +37,10 @@ use crate::hook::tools_heard;
 use crate::hook::unread::why_unread;
 use crate::hook::untold;
 use crate::hook::which_build::{self, Hands};
-use crate::hook::{Answer, App, Concerns, Event, Handler, Limits, Moment, StateDir, Step};
+use crate::hook::{
+    Answer, App, Concerns, Event, Handler, Limits, Moment, StateDir, Step,
+    is_of_a_session_wf_started, is_of_an_asked_reviewer,
+};
 use crate::last_look::AskedBy;
 use crate::mcp::ToolsOffered;
 use crate::opened::{Mark, Opened};
@@ -235,9 +238,9 @@ impl Factory {
     pub(super) fn answer_hook(&self, args: &HookArgs, global: &Global) -> ExitCode {
         let in_a_lane = std::env::var_os(lane::WF_UNIT).is_some();
         let answers_nothing =
-            self.hooks.is_empty() && self.guards().is_empty() && self.start_lines.is_empty();
+            self.guards().is_empty() && (is_of_an_asked_reviewer() || self.only_guards());
         let reply = Arc::new(Reply::to(args.app));
-        if in_a_lane && answers_nothing {
+        if is_of_a_session_wf_started() && answers_nothing {
             reply.give_once(&[]);
             return ExitCode::SUCCESS;
         }
@@ -249,11 +252,17 @@ impl Factory {
             args,
             global,
             &reply,
-            not_opened.as_ref().filter(|_| !answers_nothing),
+            not_opened
+                .as_ref()
+                .filter(|_| !answers_nothing && !is_of_an_asked_reviewer()),
         ) {
             output::error(&error);
         }
         end_with_all_it_started(&reply)
+    }
+
+    fn only_guards(&self) -> bool {
+        self.hooks.is_empty() && self.start_lines.is_empty()
     }
 
     fn hear(
@@ -318,6 +327,7 @@ impl Factory {
         let concerned: Vec<&Hooked> = self
             .hooks
             .iter()
+            .filter(|_| !is_of_an_asked_reviewer())
             .filter(|hooked| hooked.is_concerned_by(&event, &to_look_in))
             .collect();
         let branch_work = self.branch_work(&event, &to_look_in);
@@ -615,7 +625,7 @@ impl Factory {
     }
 
     fn issues_to_tell_of(&self, event: &Event) -> Vec<lane::NamedIssue> {
-        if self.queues_to_tell_of().is_empty() {
+        if is_of_an_asked_reviewer() || self.queues_to_tell_of().is_empty() {
             return Vec::new();
         }
         issue_news::issues_a_person_named(event)
@@ -636,7 +646,9 @@ impl Factory {
     }
 
     fn tells_the_start(&self, moment: &Moment) -> bool {
-        !self.start_lines.is_empty() && matches!(moment, Moment::SessionStarts(_))
+        !self.start_lines.is_empty()
+            && !is_of_an_asked_reviewer()
+            && matches!(moment, Moment::SessionStarts(_))
     }
 
     fn ask_start_lines(
@@ -726,6 +738,7 @@ fn span_of(event: &Event, mark: Option<Mark>) -> tracing::Span {
         session = event.session,
         opened_session = mark.map(|mark| mark.id.0),
         subagent = event.subagent,
+        review = std::env::var(lane::WF_REVIEW).ok().and_then(|id| id.parse::<i64>().ok()),
         unit = event.step.map(|step| step.unit.0),
         attempt = event.step.map(|step| step.attempt),
         effect = event.step.map(|step| step.effect),

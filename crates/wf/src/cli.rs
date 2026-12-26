@@ -1,3 +1,4 @@
+mod add_args;
 mod at_command;
 mod cache_command;
 mod git_hook_args;
@@ -38,6 +39,7 @@ use self::parsers::{parse_duration, parse_overseer, parse_place};
 use crate::on_machine::{MACHINE, SENT_TO};
 use crate::unit_name::{UnitName, VALUE_NAME};
 
+pub use self::add_args::*;
 pub use self::at_command::*;
 pub use self::cache_command::*;
 pub use self::git_hook_args::*;
@@ -498,6 +500,13 @@ pub enum FactoryCommand {
         #[arg(last = true, required = true, help = "The command that runs the tests")]
         command: Vec<std::ffi::OsString>,
     },
+    #[command(
+        hide = true,
+        name = crate::asked_review::SUBMIT_REVIEW,
+        about = "Hand in the verdict of a review a session asked for",
+        after_help = "Run once by the reviewer that ask_review starts, with the words its prompt gives, not by hand. It reads WF_STATE_DIR, which the harness sets."
+    )]
+    SubmitReview(crate::asked_review::SubmitReviewArgs),
     #[command(
         hide = true,
         name = crate::own_build::COMMAND,

@@ -525,3 +525,31 @@ fn a_session_started_from_anothers_shell_is_recorded_as_its_child_by_the_hooks_a
             .unwrap();
     assert_eq!(parents, [None, Some(String::from("the-parent"))]);
 }
+
+#[test]
+fn a_reviewer_a_session_asked_for_is_no_session_a_person_opened_and_is_held_by_the_guards() {
+    let world = World::new();
+    world.starts("opened", "startup");
+    let hears = |event: &str, fields: Value| {
+        let mut reviewer = world.command(&["hook", "claude-code"]);
+        reviewer
+            .env("WF_REVIEW", "1")
+            .env("HOOK_GUARDS", "1")
+            .env("HOOK_HANDLERS", "greets")
+            .env("HOOK_START_LINES", "1");
+        heard(reviewer, "reviewer", event, fields)
+    };
+    let runs = |command: &str| {
+        let call = json!({"command": command});
+        json!({"tool_name": "Bash", "tool_input": call, "permission_mode": "dontAsk"})
+    };
+    assert_quiet(&hears("SessionStart", json!({"source": "startup"})));
+    assert_quiet(&hears("PreToolUse", runs("burn-in draft")));
+    assert_quiet(&hears("Stop", json!({"stop_hook_active": false})));
+
+    let refused = hears("PreToolUse", runs("burn draft"));
+    let said = String::from_utf8(refused.stdout).unwrap();
+    assert!(said.contains(r#""permissionDecision":"deny""#), "{said}");
+    assert!(said.contains("Burnt paper cannot be put back."), "{said}");
+    assert_eq!(world.only_record().session, "opened");
+}

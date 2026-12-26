@@ -32,7 +32,9 @@ fn judge(guide: &Guide, heard: &Heard) -> Judged {
     let read = match heard {
         Heard::Read(read) => std::slice::from_ref(read),
         Heard::Command { read, .. } => read.as_slice(),
-        Heard::Edit(_) | Heard::Request(_) | Heard::Finish { .. } => return Judged::HasNoSuchCue,
+        Heard::Edit { .. } | Heard::Request(_) | Heard::Finish { .. } => {
+            return Judged::HasNoSuchCue;
+        }
     };
     if globs.is_empty() {
         return Judged::HasNoSuchCue;

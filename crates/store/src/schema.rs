@@ -1753,6 +1753,50 @@ CREATE TABLE left_job (
         sql: "ALTER TABLE probe ADD COLUMN needs_a_person INTEGER NOT NULL DEFAULT 0 CHECK (needs_a_person = 0 OR (needs_a_person = 1 AND goes_on = 0 AND met_at IS NULL));",
         then: None,
     },
+    Migration {
+        name: "asked_review",
+        sql: "
+CREATE TABLE asked_review (
+  id INTEGER PRIMARY KEY,
+  session TEXT NOT NULL CHECK (length(session) > 0),
+  change_is_for TEXT NOT NULL CHECK (length(change_is_for) > 0),
+  files TEXT NOT NULL CHECK (length(files) >= 40),
+  commit_read TEXT NOT NULL CHECK (length(commit_read) >= 40),
+  diffed_from TEXT NOT NULL CHECK (length(diffed_from) >= 40),
+  copy TEXT NOT NULL UNIQUE CHECK (length(copy) > 0),
+  started_at INTEGER NOT NULL,
+  job INTEGER UNIQUE REFERENCES job(id),
+  state TEXT NOT NULL CHECK (state IN ('reading', 'handed_in', 'counted', 'no_verdict')),
+  verdict TEXT CHECK (verdict IS NULL OR verdict IN ('pass', 'fix')),
+  said TEXT,
+  handed_in_at INTEGER,
+  why TEXT CHECK (why IS NULL OR length(why) > 0),
+  ended_at INTEGER,
+  told_at INTEGER,
+  CHECK ((verdict IS NOT NULL) = (state IN ('handed_in', 'counted'))),
+  CHECK ((verdict IS NULL) = (said IS NULL) AND (verdict IS NULL) = (handed_in_at IS NULL)),
+  CHECK ((why IS NOT NULL) = (state = 'no_verdict')),
+  CHECK ((ended_at IS NOT NULL) = (state IN ('counted', 'no_verdict'))),
+  CHECK (told_at IS NULL OR ended_at IS NOT NULL)
+) STRICT;
+CREATE UNIQUE INDEX asked_review_one_at_a_time ON asked_review(session) WHERE ended_at IS NULL;
+CREATE TRIGGER asked_review_keeps_its_start BEFORE UPDATE OF id, session, change_is_for, files, commit_read, diffed_from, copy, started_at ON asked_review
+BEGIN
+  SELECT RAISE(ABORT, 'a review keeps the files it was started on: a new review is a new row');
+END;
+CREATE TRIGGER asked_review_has_one_reviewer BEFORE UPDATE OF job ON asked_review
+WHEN OLD.job IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a review has one reviewer: a new reviewer is a new row');
+END;
+CREATE TRIGGER asked_review_ends_once BEFORE UPDATE OF state, verdict, said, handed_in_at, why, ended_at ON asked_review
+WHEN OLD.ended_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a review ends once: its verdict is never rewritten');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -4289,5 +4333,44 @@ mod tests {
             })
             .unwrap();
         assert_eq!(reused, Some(1));
+    }
+
+    #[test]
+    fn an_asked_review_keeps_its_files_ends_once_and_is_the_only_one_its_session_has_under_way() {
+        let (_dir, conn) = fresh();
+        let begin = |copy: &str| {
+            format!(
+                "INSERT INTO asked_review (session, change_is_for, files, commit_read, diffed_from, copy, started_at, state)
+                 VALUES ('s1', 'a greeting', '{0}', '{0}', '{0}', '{copy}', 1, 'reading')",
+                "a".repeat(40)
+            )
+        };
+        conn.execute(&begin("c1"), []).unwrap();
+        assert!(refused(&conn, &begin("c2")).contains("UNIQUE"));
+        for (update, why) in [
+            (
+                format!("UPDATE asked_review SET files = '{}'", "b".repeat(40)),
+                "keeps the files it was started on",
+            ),
+            (
+                String::from("UPDATE asked_review SET state = 'counted', ended_at = 2"),
+                "CHECK",
+            ),
+            (
+                String::from("UPDATE asked_review SET state = 'no_verdict', ended_at = 2"),
+                "CHECK",
+            ),
+        ] {
+            assert!(refused(&conn, &update).contains(why), "{update}");
+        }
+        conn.execute(
+            "UPDATE asked_review SET state = 'counted', verdict = 'fix', said = 'x', handed_in_at = 2, ended_at = 3",
+            [],
+        )
+        .unwrap();
+        assert!(refused(&conn, "UPDATE asked_review SET verdict = 'pass'").contains("ends once"));
+        conn.execute("UPDATE asked_review SET told_at = 4", [])
+            .unwrap();
+        conn.execute(&begin("c2"), []).unwrap();
     }
 }

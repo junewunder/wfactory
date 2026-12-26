@@ -98,6 +98,7 @@ impl FactoryCommand {
             | FactoryCommand::RunCheck(_)
             | FactoryCommand::Saw(_)
             | FactoryCommand::NewTestsInACopy { .. }
+            | FactoryCommand::SubmitReview(_)
             | FactoryCommand::BuildItself
             | FactoryCommand::StandIn(_)
             | FactoryCommand::AnswersForItsRun(_) => false,

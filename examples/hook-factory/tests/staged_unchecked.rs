@@ -15,7 +15,7 @@ const AS_AN_AGENT: (&str, &str) = ("CURSOR_AGENT", "1");
 const BY_WF: (&str, &str) = ("WF_ITS_OWN_GIT", "1");
 const TYPES_NEVER_CHECKED: &str = "- types, for src/a: the staged files as such were never checked: no pass or failure is on record for them.";
 const COMMIT: [&str; 4] = ["commit", "-q", "-m", "x"];
-const SET_BY_WHO_RUNS_THE_TESTS: [&str; 17] = [
+const SET_BY_WHO_RUNS_THE_TESTS: &[&str] = &[
     "AI_AGENT",
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
@@ -30,6 +30,7 @@ const SET_BY_WHO_RUNS_THE_TESTS: [&str; 17] = [
     "WF_ATTEMPT",
     "WF_EFFECT",
     "WF_ITS_OWN_GIT",
+    "WF_REVIEW",
     "WF_STATE_DIR",
     "WF_SUBMIT",
     "WF_UNIT",

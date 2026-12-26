@@ -279,6 +279,7 @@ pub struct OwnersSession {
     pub has_checks_by_eye: bool,
     pub has_jobs: bool,
     pub proves_new_tests: bool,
+    pub offers_reviews: bool,
     pub hands_over: bool,
 }
 

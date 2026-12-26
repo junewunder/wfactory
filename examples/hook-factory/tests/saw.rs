@@ -8,6 +8,7 @@ use test_services::command_in_world;
 
 const SET_BY_AGENT_APPS: &[&str] = &[
     "WF_UNIT",
+    "WF_REVIEW",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDECODE",
     "CODEX_THREAD_ID",
