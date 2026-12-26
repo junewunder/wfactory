@@ -502,6 +502,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("GitHub's list of goals"),
     ),
     (
+        "crates/guards/src/kept.rs",
+        Words::NotKept("the permissions of files, for git to read, removed once it has"),
+    ),
+    (
         "crates/guards/src/kept/restore.rs",
         Words::NotKept("files of the checkout, put back where they were"),
     ),
