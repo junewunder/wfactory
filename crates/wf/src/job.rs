@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 use anyhow::Context;
@@ -378,6 +378,46 @@ pub struct Asking<'a> {
 pub const SIGNALS_IGNORED_FIELD: &str = "SigIgn:";
 pub const OWN_STATUS: &str = "/proc/self/status";
 
+fn own_status() -> PathBuf {
+    os::Admits::asked(std::env::var_os(os::ADMISSION_DIR_ENV))
+        .apart_in()
+        .map(|dir| Path::new(dir).join("proc"))
+        .filter(|proc| proc.is_dir())
+        .map_or_else(
+            || PathBuf::from(OWN_STATUS),
+            |proc| proc.join("self/status"),
+        )
+}
+
+const IGNORED_BY_SH: &str = r#"
+ignored=0
+for signal do
+    caught=no
+    trap 'caught=yes' "$signal" || exit 1
+    kill -"$signal" "$$" || exit 1
+    if [ "$caught" = no ]; then
+        ignored=$((ignored | (1 << (signal - 1))))
+    fi
+done
+echo "$ignored"
+"#;
+
+fn ignored_by_shell(shell: &Path, signals: &[i32]) -> Option<u64> {
+    let answer = Command::new(shell)
+        .args(["-c", IGNORED_BY_SH, "sh"])
+        .args(signals.iter().map(i32::to_string))
+        .output()
+        .ok()?;
+    if !answer.status.success() {
+        return None;
+    }
+    std::str::from_utf8(&answer.stdout)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 pub fn signals_ignored(status: &str) -> u64 {
     status
         .lines()
@@ -399,12 +439,20 @@ pub fn not_ignored(signals: &[i32], ignored: u64) -> Vec<i32> {
         .collect()
 }
 
-pub fn ending_signals() -> anyhow::Result<Receiver<i32>> {
+fn signals_to_watch(status: &Path, shell: &Path) -> Vec<i32> {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-    let ignored = signals_ignored(&std::fs::read_to_string(OWN_STATUS).unwrap_or_default());
-    let mut signals =
-        signal_hook::iterator::Signals::new(not_ignored(&[SIGTERM, SIGINT, SIGHUP], ignored))
-            .context("cannot watch for the signals that end a wait for room")?;
+    let asked = [SIGTERM, SIGINT, SIGHUP];
+    let ignored = std::fs::read_to_string(status).map_or_else(
+        |_| ignored_by_shell(shell, &asked).unwrap_or(0),
+        |status| signals_ignored(&status),
+    );
+    not_ignored(&asked, ignored)
+}
+
+pub fn ending_signals() -> anyhow::Result<Receiver<i32>> {
+    let watched = signals_to_watch(&own_status(), Path::new("sh"));
+    let mut signals = signal_hook::iterator::Signals::new(watched)
+        .context("cannot watch for the signals that end a wait for room")?;
     let (sent, ended_by) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for signal in signals.forever() {
@@ -828,7 +876,7 @@ impl Render for Swept {
 mod tests {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-    use super::{Shown, not_ignored, signals_ignored};
+    use super::{Shown, not_ignored, signals_ignored, signals_to_watch};
     use crate::output::Render;
 
     const UNDER_NOHUP: &str = "Name:\twf\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000000001\nSigCgt:\t0000000000004002\n";
@@ -839,6 +887,27 @@ mod tests {
         assert_eq!(signals_ignored("SigIgn:\t0000000000004003\n"), 0x4003);
         assert_eq!(signals_ignored("Name:\twf\n"), 0);
         assert_eq!(signals_ignored("SigIgn:\tnot hex\n"), 0);
+    }
+
+    #[test]
+    fn without_proc_or_a_shell_watch_all_three_signals() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            signals_to_watch(&dir.path().join("status"), &dir.path().join("sh")),
+            [SIGTERM, SIGINT, SIGHUP]
+        );
+    }
+
+    #[test]
+    fn the_shell_can_inherit_all_three_ignored_signals_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = dir.path().join("sh");
+        os::write_program(
+            &shell,
+            "#!/bin/sh\ntrap '' HUP INT TERM\nexec /bin/sh \"$@\"\n",
+        )
+        .unwrap();
+        assert!(signals_to_watch(&dir.path().join("status"), &shell).is_empty());
     }
 
     #[test]
