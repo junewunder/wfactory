@@ -9,6 +9,7 @@ use tracker::{CheckVerdict, CommitTree, verdict_at_commit};
 
 use crate::check::{Judged, RunCheck, verdict_of};
 use crate::keeper::{STACK_GATE_TAG, commit_a_stack_gate_ran_at};
+use crate::tests_ran::TestsRan;
 use crate::tools::ended_job;
 use crate::workspace::Workspace;
 use crate::{Cx, Error, Stop};
@@ -149,10 +150,15 @@ fn judged_among(
         let (ending, stopped_past_limit) = ended_job(&job, store)?;
         let time_limit = job.spec.time_limit.unwrap_or_default();
         let mut judged = verdict_of(&ending, stopped_past_limit, time_limit);
-        for check in checks {
-            if job.spec.command.starts_with(&check.command) {
-                (judged, _) = check.judged_by_tests_ran(judged, &job.spec.output)?;
-            }
+        let mut tests_ran = TestsRan::NotAsked;
+        if let Some(check) = checks
+            .iter()
+            .find(|check| check.command == job.spec.command)
+        {
+            (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
+        }
+        if tests_ran == TestsRan::NoLongerKnown {
+            continue;
         }
         let verdict = match judged {
             Judged::Pass => CheckVerdict::Pass,

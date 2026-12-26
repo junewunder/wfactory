@@ -6776,6 +6776,7 @@ variant lane::taken_by::Handing::Nothing
 variant lane::taken_by::Handing::Prompt()
 variant lane::taken_by::Handing::Running {}
 variant lane::tests_ran::TestsRan::AtLeastOne
+variant lane::tests_ran::TestsRan::NoLongerKnown
 variant lane::tests_ran::TestsRan::NotAsked
 variant lane::tests_ran::TestsRan::NotOne
 variant lane::tests_ran::TestsRan::Unknown

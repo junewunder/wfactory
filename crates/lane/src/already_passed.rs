@@ -9,7 +9,7 @@ use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
 use crate::files_here::{a_commit_can_hold, any_checkout_of, git_tree_of, hold_submodules};
 use crate::git::Git;
 use crate::since_pass::stack_gate_runs;
-use crate::tests_ran::pass_of_job_counts;
+use crate::tests_ran::{OUTPUT_GONE_AND_NO_PASS_KEPT, TestsRan, pass_of_job_counts};
 use crate::tools::ended_job;
 use crate::{DEFAULT_GIT_LIMIT, EarlierPasses, Error, Gated, StackGate, ToGate};
 
@@ -353,7 +353,7 @@ fn session_verdicts(
     let mut verdicts = Vec::new();
     for row in rows {
         let job = load_job(store.sql()?, row.job)?;
-        let Some((at, judged)) = check_ended_as(store, check, &job)? else {
+        let Some((at, judged, _)) = check_ended_as(store, check, &job)? else {
             continue;
         };
         let passed = row.passed && judged == Judged::Pass;
@@ -392,12 +392,12 @@ fn check_ended_as(
     store: &Store,
     check: &RunCheck,
     job: &Job,
-) -> Result<Option<(Timestamp, Judged)>, Error> {
+) -> Result<Option<(Timestamp, Judged, TestsRan)>, Error> {
     let Some((at, judged)) = ended_as(store, check.time_limit, job)? else {
         return Ok(None);
     };
-    let (judged, _) = check.judged_by_tests_ran(judged, &job.spec.output)?;
-    Ok(Some((at, judged)))
+    let (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
+    Ok(Some((at, judged, tests_ran)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -478,7 +478,15 @@ pub(crate) fn unit_session_runs(store: &Store, check: &RunCheck) -> Result<Vec<S
     let mut runs = Vec::new();
     for (job, started_on, passed_on_its_files) in rows {
         let job = load_job(store.sql()?, JobId(job))?;
-        let ended = check_ended_as(store, check, &job)?;
+        let ended = check_ended_as(store, check, &job)?.map(|(at, judged, tests_ran)| {
+            let judged = match tests_ran {
+                TestsRan::NoLongerKnown if !passed_on_its_files => Judged::NoVerdict {
+                    why: String::from(OUTPUT_GONE_AND_NO_PASS_KEPT),
+                },
+                _ => judged,
+            };
+            (at, judged)
+        });
         runs.push(SessionRun {
             job,
             started_on,

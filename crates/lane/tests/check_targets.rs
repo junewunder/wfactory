@@ -114,10 +114,11 @@ fn a_pass_of_one_target_never_answers_for_the_check_or_another_target() {
 }
 
 #[test]
-fn a_pass_of_the_whole_check_answers_for_each_target_and_is_named() {
+fn a_pass_of_the_whole_check_answers_for_each_target_that_need_not_run_tests_and_is_named() {
     let harness = Harness::new();
     does(&harness, |_| vec![exited(0)]);
     let mut session = session(&harness);
+    says_of_tests(&mut session, MustRunTests::Never);
     let (whole, _) = passed(&session.runs());
     let answer = on(&mut session, GOOD);
     assert_eq!(reused(&answer), whole);
@@ -141,6 +142,7 @@ fn a_restart_on_a_target_sets_every_pass_that_answers_for_it_aside_and_no_pass_o
     let harness = Harness::new();
     does(&harness, |_| vec![exited(0)]);
     let mut session = session(&harness);
+    says_of_tests(&mut session, MustRunTests::Never);
     passed(&on(&mut session, GOOD));
     let (whole, _) = passed(&session.runs());
     does(&harness, |_| vec![exited(127)]);
@@ -315,6 +317,39 @@ fn a_whole_check_must_run_tests_only_if_its_factory_says_so_and_a_target_unless_
             matches!(session.needs(), OnTheseFiles::Passed(_)),
             whole == "pass"
         );
+
+        session.writes(NOTES, "changed again\n");
+        assert_eq!(session.runs().verdict(), whole, "{said:?}");
+        assert_eq!(
+            on(&mut session, GOOD).verdict(),
+            target.replace("pass", "already_passed"),
+            "{said:?}: the whole check ran first"
+        );
+    }
+}
+
+#[test]
+fn a_target_that_matches_no_test_gives_no_verdict_even_after_the_whole_check_ran_tests_and_passed()
+{
+    for said in [MustRunTests::OnATarget, MustRunTests::Always] {
+        let harness = Harness::new();
+        does(&harness, |spec| {
+            let output = match is_on(spec, GOOD) {
+                true => NONE_RAN,
+                false => THREE_RAN,
+            };
+            std::fs::write(&spec.output, output).unwrap();
+            vec![exited(0)]
+        });
+        let mut session = session(&harness);
+        says_of_tests(&mut session, said);
+        let (whole, _) = passed(&session.runs());
+        assert_eq!(on(&mut session, GOOD).verdict(), "no_verdict", "{said:?}");
+        let (matched, _) = passed(&on(&mut session, BAD));
+        assert_ne!(matched, whole);
+        assert_eq!(session.started(), 3);
+        assert_eq!(reused(&session.runs()), whole, "the check keeps its pass");
+        assert_eq!(reused(&on(&mut session, BAD)), matched);
     }
 }
 

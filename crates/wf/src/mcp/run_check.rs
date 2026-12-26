@@ -371,7 +371,7 @@ fn with_what_owners_add(mut tool: Value, scope: &OwnerScope) -> Value {
         tool["inputSchema"]["properties"]["target"] = json!({
             "type": "string",
             "description": format!(
-                "With no unit only: run the check on this alone and get a verdict for it. {} Any other check takes none. Its pass is reused for the same target and files, and never counts for the whole check, which is still to be run. If the whole check already passed on these files, nothing starts and the answer names that pass. Give it again to go on with a run",
+                "With no unit only: run the check on this alone and get a verdict for it. {} Any other check takes none. Its pass is reused for the same target and files, and never counts for the whole check, which is still to be run. A pass of the whole check on these files answers for it only where the factory says that a target need not run tests: otherwise it runs, since that pass does not show that a test matched. Give it again to go on with a run",
                 take_one.join(" ")
             )
         });

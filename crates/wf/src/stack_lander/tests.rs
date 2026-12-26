@@ -367,6 +367,116 @@ fn a_stack_gate_that_must_run_tests_gives_no_verdict_when_none_ran_and_is_listed
 }
 
 #[test]
+fn a_stack_gate_that_must_run_tests_is_no_pass_once_its_output_was_cut_or_is_gone() {
+    let none_ran = "test result: ok. 0 passed; 0 failed; 0 ignored\n";
+    let one_ran = "test result: ok. 1 passed; 0 failed; 0 ignored\n";
+    let long = "a line of the build\n".repeat(400);
+    for (must_run_tests, printed, when_cut, when_gone) in [
+        (
+            MustRunTests::Always,
+            format!("{long}{none_ran}"),
+            false,
+            false,
+        ),
+        (
+            MustRunTests::Always,
+            format!("{one_ran}{long}{none_ran}"),
+            false,
+            false,
+        ),
+        (
+            MustRunTests::Always,
+            format!("{long}{one_ran}{none_ran}"),
+            true,
+            false,
+        ),
+        (
+            MustRunTests::OnATarget,
+            format!("{long}{none_ran}"),
+            true,
+            true,
+        ),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.check.must_run_tests = must_run_tests;
+        fixture.os.on_start(move |spec| {
+            std::fs::write(&spec.output, &printed).unwrap();
+            vec![ended(How::Exited { code: 0 })]
+        });
+        let repo = fixture.path("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+        let commit = git(&repo, &["rev-parse", "HEAD"]);
+        let files = git(&repo, &["rev-parse", "HEAD^{tree}"]);
+        let asked = ToGate {
+            check: StackGate::Full,
+            tests: &[],
+            tree: &repo,
+            commit: commit.trim(),
+            files: files.trim(),
+            pull_requests: &[],
+            still_to_land: &BTreeMap::new(),
+            earlier_passes: EarlierPasses::Counted,
+            passed_quickly: false,
+            free_a_low_disk_before_the_start: &|| {},
+            say_it_is_still_checked: &|| {},
+        };
+        let mut store = fixture.store();
+        fixture.jobs(&mut store, &now).gate(&asked).unwrap();
+        let output = fixture.os.starts()[0].output.clone();
+        let is_a_pass = |store: &mut Store| {
+            let gates = [fixture.check.clone()];
+            let listed = lane::judged_stack_gates(store, &gates).unwrap();
+            let checks = lane::StackChecks {
+                full: &fixture.check,
+                same_as_full: &[],
+                quick: None,
+            };
+            let before = lane::passed_before(store, &fixture.os, &checks, &asked).unwrap();
+            let passed_before = matches!(before, Some(Gated::PassedBefore { .. }));
+            assert_eq!(!listed.is_empty(), passed_before, "{listed:?} {before:?}");
+            passed_before
+        };
+
+        let kept = jobs::OutputsKept {
+            whole_for: SignedDuration::ZERO,
+            at_most: 0,
+        };
+        let later = now() + SignedDuration::from_hours(1);
+        let cut = lane::cut_old_outputs(&mut store, fixture.dir.path(), &kept, later).unwrap();
+        assert_eq!(cut.files, 1);
+        assert_eq!(is_a_pass(&mut store), when_cut, "{must_run_tests:?}, cut");
+        std::fs::remove_file(&output).unwrap();
+        assert_eq!(is_a_pass(&mut store), when_gone, "{must_run_tests:?}, gone");
+    }
+}
+
+#[test]
+fn an_unmarked_stack_gate_is_listed_by_its_own_check_and_by_no_marked_one_its_command_begins_with()
+{
+    let mut fixture = Fixture::new();
+    let marked = RunCheck {
+        must_run_tests: MustRunTests::Always,
+        ..fixture.check.clone()
+    };
+    fixture.check.command.push(String::from("--workspace"));
+    fixture.os.on_start(|spec| {
+        std::fs::write(
+            &spec.output,
+            "test result: ok. 0 passed; 0 failed; 0 ignored\n",
+        )
+        .unwrap();
+        vec![ended(How::Exited { code: 0 })]
+    });
+    assert!(matches!(fixture.gate(&now), Gated::Passed { .. }));
+    let gates = [marked, fixture.check.clone()];
+    let listed = lane::judged_stack_gates(&fixture.store(), &gates).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].verdict, tracker::CheckVerdict::Pass);
+}
+
+#[test]
 fn named_tests_run_with_their_command_wake_nobody_and_count_as_no_gate() {
     let mut fixture = Fixture::new();
     fixture.named_tests = Some(names_failed_tests(&fixture));

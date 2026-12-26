@@ -302,6 +302,16 @@ mod tests {
     }
 
     #[test]
+    fn the_check_that_runs_named_tests_is_none_of_the_stack_gates() {
+        let failed = lane::FailureNames::new("^failed: (.+)$").unwrap();
+        let factory = lands_stacks()
+            .stack_lander_quick_check(runs("quick"))
+            .stack_lander_sorts_by_tests(failed, runs("tests"));
+        let (gate, _) = factory.stack_lander.clone().unwrap();
+        assert_eq!(factory.stack_gates(), [gate, runs("quick")]);
+    }
+
+    #[test]
     fn the_stack_lander_looks_at_its_gates_as_often_as_its_factory_looks_at_jobs() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = super::open_store(dir.path(), jiff::Timestamp::UNIX_EPOCH).unwrap();

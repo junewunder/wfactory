@@ -14,7 +14,7 @@ use crate::git::Git;
 use crate::needed_checks::{FilesOfRun, changed_files};
 use crate::owner::OwnerJobTag;
 use crate::owner_check::{EarlierRun, RanOn, files_of};
-use crate::tests_ran::NO_TEST_RAN;
+use crate::tests_ran::{NO_TEST_RAN, OUTPUT_GONE_AND_NO_PASS_KEPT, TestsRan};
 use crate::tools::ended_job;
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
@@ -88,16 +88,16 @@ fn of_step(run: RunOnTree, on: RanOnFiles) -> PastRun {
 }
 
 impl AskedAbout<'_> {
-    fn judged(&self, job: &Job, check: &RunCheck) -> Result<RanTo, Error> {
+    fn judged(&self, job: &Job, check: &RunCheck) -> Result<(RanTo, TestsRan), Error> {
         let (ending, stopped_past_limit) = ended_job(job, self.store)?;
         let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
-        let (judged, _) = check.judged_by_tests_ran(judged, &job.spec.output)?;
-        Ok(judged.into())
+        let (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
+        Ok((judged.into(), tests_ran))
     }
 
     pub(super) fn job_of(&self, job: JobId, check: &RunCheck) -> Result<(Job, RanTo), Error> {
         let job = load_job(self.store.sql()?, job)?;
-        let ran = self.judged(&job, check)?;
+        let (ran, _) = self.judged(&job, check)?;
         Ok((job, ran))
     }
 
@@ -240,10 +240,13 @@ impl AskedAbout<'_> {
             };
             let ran_on = RanOn::kept(self.store, job.id)?;
             let ran = match self.judged(&job, check)? {
-                RanTo::Passed if ran_on.gave_no_verdict => RanTo::NoVerdict {
+                (RanTo::Passed, _) if ran_on.gave_no_verdict => RanTo::NoVerdict {
                     why: String::from(NO_TEST_RAN),
                 },
-                ran => ran,
+                (_, TestsRan::NoLongerKnown) if !ran_on.passed => RanTo::NoVerdict {
+                    why: String::from(OUTPUT_GONE_AND_NO_PASS_KEPT),
+                },
+                (ran, _) => ran,
             };
             runs.push(PastRun {
                 files_stayed: matches!(

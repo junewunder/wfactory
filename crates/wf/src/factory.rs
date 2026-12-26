@@ -582,9 +582,7 @@ impl Factory {
 
     pub(crate) fn stack_gates(&self) -> Vec<lane::RunCheck> {
         let gate = self.stack_lander.iter().map(|(gate, _)| gate);
-        let named = self.stack_lander_named_tests.iter().map(|tests| &tests.run);
         gate.chain(&self.stack_lander_quick_check)
-            .chain(named)
             .cloned()
             .collect()
     }
