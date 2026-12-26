@@ -129,3 +129,42 @@ justfile: line 1: neither a recipe, a setting nor an assignment
     );
     assert!(!repo.join(".wf").exists());
 }
+
+#[test]
+fn a_project_kept_inside_is_named_with_the_reason_and_include_reads_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(repo.join("theirs/.github")).unwrap();
+    let made = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    for name in ["LICENSE", "README.md", ".github/x.yml"] {
+        std::fs::write(repo.join("theirs").join(name), "").unwrap();
+    }
+    std::fs::write(repo.join("theirs/Makefile"), "test:\n\tgo test\n").unwrap();
+
+    let text = String::from_utf8(listed(&repo, temp.path(), &[])).unwrap();
+    assert!(text.starts_with("No check is written down in "), "{text}");
+    let (_, left) = text.split_once("\n\n").unwrap();
+    assert_eq!(
+        left,
+        "\
+Left out as not the repository's own (--include FOLDER reads one):
+FOLDER  FILES  WHY
+theirs  4      a project of its own, with LICENSE, README.md and .github
+"
+    );
+    let answer = listed(&repo, temp.path(), &["--json"]);
+    let json: Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(
+        json["left_out"],
+        json!([{"folder": "theirs", "why": "a_project_of_its_own", "licence": "LICENSE", "readme": "README.md", "ci": ".github", "files": 4, "of": 4}])
+    );
+    let args = ["--include", "theirs", "--json"];
+    let json: Value = serde_json::from_slice(&listed(&repo, temp.path(), &args)).unwrap();
+    assert_eq!(json["checks"][0]["file"], "theirs/Makefile");
+    assert_eq!(json["left_out"], json!([]));
+}

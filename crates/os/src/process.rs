@@ -96,6 +96,7 @@ mod tests {
     use super::{Process, parse_name_and_parent, parse_started};
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "reads processes from /proc")]
     fn the_ancestors_of_a_process_are_named_nearest_first_and_leave_itself_out() {
         let own = Process::running(std::process::id()).unwrap();
         let mut child = std::process::Command::new("sleep")
@@ -110,6 +111,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "reads processes from /proc")]
     fn a_process_keeps_the_variables_it_began_with_whatever_it_gives_to_those_it_starts() {
         let mut child = std::process::Command::new("sleep")
             .arg("60")
@@ -126,6 +128,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "reads processes from /proc")]
     fn a_process_is_told_from_a_later_one_with_its_number() {
         let own = Process::running(std::process::id()).unwrap();
         assert!(own.still_runs());
@@ -137,6 +140,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "reads processes from /proc")]
     fn a_process_that_ended_does_not_run_also_before_it_is_waited_for() {
         let mut child = std::process::Command::new("cat")
             .stdin(std::process::Stdio::piped())
@@ -161,6 +165,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "reads processes from /proc")]
     fn an_ancestor_is_found_by_its_programs_name_and_a_stranger_is_not() {
         let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
         let (_, parent) = parse_name_and_parent(&stat).unwrap();

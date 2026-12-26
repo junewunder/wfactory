@@ -670,6 +670,8 @@ impl Slot {
 pub struct Room {
     pub disk: crate::DiskSpace,
     pub available: Memory,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_limit: Option<u64>,
     pub reserve: u64,
     pub promised: Vec<Promise>,
     pub in_use_by_jobs: u64,
@@ -866,6 +868,12 @@ impl Display for NoRoom {
                 Memory::Known { bytes } => bytes_in_words(*bytes),
                 Memory::Unknown { why } => format!("unknown ({why})"),
             };
+            let of_the_limit = room.memory_limit.map_or_else(String::new, |limit| {
+                format!(
+                    " of the {} that the control group of this container or session allows",
+                    bytes_in_words(limit)
+                )
+            });
             let wants = match self.needed {
                 Some(declared) if declared != expected.size => format!(
                     "it declared {} and needs {} free, as {}",
@@ -881,7 +889,7 @@ impl Display for NoRoom {
                 _ => format!("it needs {} free", bytes_in_words(expected.size)),
             };
             reasons.push(format!(
-                "{wants}, and {} is left to admit into: {available} available, less {} kept back for the rest of the machine, less {} that running jobs hold back, less {} kept as the one margin for any job outgrowing what it has shown (wf job room shows what each holds back and why)",
+                "{wants}, and {} is left to admit into: {available} available{of_the_limit}, less {} kept back for the rest of the machine, less {} that running jobs hold back, less {} kept as the one margin for any job outgrowing what it has shown (wf job room shows what each holds back and why)",
                 room.left_with(expected.margin)
                     .map_or_else(|| String::from("nothing"), bytes_in_words),
                 bytes_in_words(room.reserve),

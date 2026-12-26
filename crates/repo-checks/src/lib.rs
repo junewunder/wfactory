@@ -2,8 +2,10 @@ mod arguments;
 mod ci;
 mod commands;
 mod covered;
+mod effects;
 mod files;
 mod followed;
+mod git;
 mod judge;
 mod lints;
 mod names;
@@ -11,6 +13,7 @@ mod paths;
 mod shell;
 mod sources;
 mod tools;
+mod whose;
 mod wrappers;
 
 use std::path::Path;
@@ -25,8 +28,10 @@ pub use crate::commands::kind_of_check_run_by;
 pub use crate::covered::{
     Asked, Doubt, NotRun, Offered, Unrun, Verdict, not_run_by, not_run_by_as_on,
 };
+pub use crate::effects::{Command, Effect};
 pub use crate::lints::Lints;
-pub use crate::names::says_it_checks;
+pub use crate::names::{build_word_in, says_it_checks};
+pub use crate::whose::{LeftOut, Named, Why};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
 #[serde(rename_all = "snake_case")]
@@ -69,6 +74,12 @@ pub struct Evidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Script {
+    #[serde(skip)]
+    pub name: String,
+    #[serde(skip)]
+    pub runs: Vec<String>,
+    #[serde(skip)]
+    pub commands: Vec<Command>,
     pub command: String,
     pub directory: String,
     pub file: String,
@@ -112,14 +123,37 @@ pub struct Listing {
     pub not_checks: Vec<NotACheck>,
     pub ci: Vec<Job>,
     pub not_read: Vec<NotRead>,
+    pub left_out: Vec<LeftOut>,
+    pub not_on_disk: usize,
+}
+
+pub fn files_looked_for() -> impl Iterator<Item = &'static str> {
+    sources::file_names()
+}
+
+pub fn scripts_called_by(folder: &Path, commands: &[Vec<String>]) -> anyhow::Result<Vec<Called>> {
+    let found = sources::read(&files::Files::of(folder, &Named::default())?);
+    let index = judge::Index::of(&found.entries);
+    let called = commands.iter();
+    Ok(called
+        .flat_map(|words| index.scripts_called_by_words(words))
+        .collect())
 }
 
 pub fn list(folder: &Path) -> anyhow::Result<Listing> {
-    list_as_on(folder, System::HERE)
+    list_named(folder, &Named::default())
+}
+
+pub fn list_named(folder: &Path, named: &Named) -> anyhow::Result<Listing> {
+    listed(folder, named, System::HERE)
 }
 
 pub fn list_as_on(folder: &Path, here: System) -> anyhow::Result<Listing> {
-    let tracked = files::Files::of(folder)?;
+    listed(folder, &Named::default(), here)
+}
+
+fn listed(folder: &Path, named: &Named, here: System) -> anyhow::Result<Listing> {
+    let tracked = files::Files::of(folder, named)?;
     let found = sources::read(&tracked);
     let index = judge::Index::of(&found.entries);
     let (checks, not_checks) = judge::sorted(&index);
@@ -134,5 +168,7 @@ pub fn list_as_on(folder: &Path, here: System) -> anyhow::Result<Listing> {
         not_checks,
         ci: ci.jobs,
         not_read,
+        left_out: tracked.left_out().to_vec(),
+        not_on_disk: tracked.not_on_disk(),
     })
 }

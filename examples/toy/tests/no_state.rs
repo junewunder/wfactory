@@ -234,6 +234,7 @@ fn what_needs_no_state_still_answers_without_one() {
         &["machine", "show"],
         &["hosts", "list"],
         &["repo-checks"],
+        &["setup"],
         &["report", "instructions"],
         &["write-launcher", "SHA256SUMS"],
     ] {

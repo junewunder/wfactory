@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::mcp::{
-    Beside, Followed, HarnessTool, JobTarget, Place, Served, Server, TargetOf, target_args,
+    Beside, Followed, HarnessTool, Place, Served, Server, TakesATarget, TargetOf, target_args,
 };
 use crate::output;
 use crate::tool_answer::Answer;
@@ -123,7 +123,7 @@ fn names(may_prove: &[Run]) -> Vec<&str> {
     may_prove.iter().map(|run| run.name.as_str()).collect()
 }
 
-fn tool(copied_for: &CopiedFor, targets: &[JobTarget]) -> Value {
+fn tool(copied_for: &CopiedFor, targets: &[TakesATarget]) -> Value {
     let may_prove = copied_for.may_prove();
     let checks = names(&may_prove);
     let (files, base) = match copied_for {
@@ -172,10 +172,10 @@ fn tool(copied_for: &CopiedFor, targets: &[JobTarget]) -> Value {
             "additionalProperties": false
         }
     });
-    let described: Vec<String> = targets
+    let described: Vec<String> = may_prove
         .iter()
-        .filter(|target| checks.contains(&target.job.as_str()))
-        .map(|target| format!("{} needs one: {}.", target.job, target.description))
+        .filter_map(|check| TakesATarget::of(targets, &check.name, &check.command))
+        .map(|takes| takes.needs_one(copied_for.files_in()))
         .collect();
     if !described.is_empty() {
         tool["inputSchema"]["properties"]["target"] = json!({
@@ -247,6 +247,7 @@ impl Server<'_> {
                 tool: NEW_TESTS_TOOL,
                 what: "check",
                 name: &args.check,
+                command: &check.command,
                 target: args.target.as_deref(),
             },
             scope.files_in(),

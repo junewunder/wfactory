@@ -322,6 +322,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "looks in /proc for what a run left"
+    )]
     fn one_of_each_kind_is_listed_once_under_its_kind() {
         let world = Temporary::new();
         let sleeper = world.sleeper();
@@ -352,6 +356,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "looks in /proc for what a run left"
+    )]
     fn a_work_tree_is_left_behind_only_once_its_unit_is_done() {
         let world = Temporary::new();
         world.plant("repo/.wf/work/unit-2-a1/kept");
@@ -365,6 +373,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "looks in /proc for what a run left"
+    )]
     fn a_lock_in_the_git_directory_of_a_work_tree_is_found() {
         let world = Temporary::new();
         let lock = world.plant("repo/.git/worktrees/unit-2-a1/index.lock");
@@ -375,6 +387,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "looks in /proc for what a run left"
+    )]
     fn the_keepers_unit_file_stays_for_the_next_login_but_a_half_written_one_is_left_behind() {
         let world = Temporary::new();
         let keeper = world.keeper.systemd_unit();
@@ -390,6 +406,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "looks in /proc for what a run left"
+    )]
     fn a_keeper_that_runs_on_or_failed_is_left_behind_and_one_that_ended_well_is_not() {
         let world = Temporary::new();
         let ended = |code| {
@@ -414,6 +434,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "looks in /proc for what a run left"
+    )]
     fn a_process_older_than_the_run_was_not_left_by_it() {
         let world = Temporary::new();
         let sleeper = world.sleeper();

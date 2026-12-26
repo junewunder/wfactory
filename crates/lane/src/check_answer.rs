@@ -220,6 +220,7 @@ mod tests {
                 available: os::Memory::Unknown {
                     why: String::from("not read"),
                 },
+                memory_limit: None,
                 reserve: 0,
                 promised: Vec::new(),
                 in_use_by_jobs: 0,
@@ -386,7 +387,7 @@ mod tests {
                     what_to_do: WhatToDo::StartJob(String::from("install")),
                 },
             },
-            OwnerCheckRun::NotCopied {
+            OwnerCheckRun::DidNotRun {
                 check: check(),
                 target: target(),
                 why: String::from("its copy could not be prepared"),

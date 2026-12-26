@@ -319,6 +319,10 @@ fn a_session_is_not_told_of_itself_and_one_in_a_lane_is_told_nothing() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_session_still_open_is_not_called_the_last_until_its_process_is_gone() {
     let world = World::new();
     let mut app = Command::new("sleep").arg("300").spawn().unwrap();
@@ -446,6 +450,10 @@ fn commits_made_during_the_session_count_until_a_remote_branch_holds_them() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "puts a program in place of systemd-run"
+)]
 fn the_jobs_of_that_session_that_still_run_are_named_and_left_running() {
     let world = World::new();
     world.starts(EARLIER);
@@ -464,6 +472,10 @@ fn the_jobs_of_that_session_that_still_run_are_named_and_left_running() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "puts a program in place of systemd-run"
+)]
 fn a_job_started_after_a_clear_is_that_sessions_though_its_server_is_older() {
     let world = World::new();
     let pid = std::process::id().to_string();
@@ -486,6 +498,10 @@ fn a_job_started_after_a_clear_is_that_sessions_though_its_server_is_older() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "puts a program in place of systemd-run"
+)]
 fn a_job_started_before_a_clear_is_not_the_next_sessions_and_hides_nothing() {
     let world = World::new();
     let pid = std::process::id().to_string();

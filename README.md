@@ -140,6 +140,8 @@ crate you wrote stays unless you add `--with-harness`.
 
 `mcp --install` gives the sessions you start in the
 repo wf's tools, and `myfactory status` says when `.mcp.json` lacks them.
+When the harness does not work, `myfactory doctor` says what is wrong on
+this machine, such as a missing program, and how to fix each fault.
 Where the repo has a `.codex` folder with more in it than wf's hooks, or
 with `--app codex`, it also writes `.codex/config.toml`, which gives Codex
 sessions the same tools once you trust the project there.
@@ -189,8 +191,9 @@ is installed with `cargo install`.
 ## Status
 
 Early, and Linux only: it needs a systemd user session, though a session's
-tools, checks and jobs do without one where the machine file picks wf's own
-job supervisor (the help of `job room` says how). Lanes, landers,
+tools, checks and jobs do without one. In a container with no service manager
+they run under wf's own job supervisor, and the machine file can pick it
+elsewhere (the help of `job room` says how). Lanes, landers,
 scopes (parts of the repo that each land under their own checks), review
 sessions, questions to the owner, jobs and child units a unit waits on,
 landing through pull requests, GitHub issues as a tracker, usage pauses and

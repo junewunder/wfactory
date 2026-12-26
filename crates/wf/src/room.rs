@@ -871,6 +871,7 @@ mod tests {
     fn a_job_of_a_factory_this_one_knows_is_named_and_the_names_are_asked_for_only_then() {
         let job = |name: &str| JobName::new(name).unwrap();
         let room = |held_by: Vec<JobName>| Room {
+            memory_limit: None,
             disk: os::Disk {
                 free: 100 * GIB,
                 total: 900 * GIB,
@@ -959,6 +960,7 @@ mod tests {
             }
         };
         let room = Room {
+            memory_limit: None,
             disk: os::Disk {
                 free: 14 * GIB,
                 total: 900 * GIB,
@@ -1096,6 +1098,7 @@ gpu    unset, admits all  -         0"#
         let now = Timestamp::from_second(1_800_000_000).unwrap();
         let since = now - SignedDuration::from_secs(190);
         let room = Room {
+            memory_limit: None,
             disk: os::Disk {
                 free: 90 * GIB,
                 total: 900 * GIB,
@@ -1163,6 +1166,7 @@ gpu    unset, admits all  -         0"#
         };
         let now = launched + SignedDuration::from_mins(5);
         let room = Room {
+            memory_limit: None,
             disk: os::Disk {
                 free: 90 * GIB,
                 total: 900 * GIB,
@@ -1216,6 +1220,7 @@ gpu    unset, admits all  -         0"#
         };
         let now = launched + SignedDuration::from_mins(5);
         let room = Room {
+            memory_limit: None,
             disk: os::Disk {
                 free: 90 * GIB,
                 total: 900 * GIB,
@@ -1302,6 +1307,7 @@ gpu    unset, admits all  -         0"#
         };
         let shown = |line: Vec<Ticket>, logged: &[logdb::EventRow], unseen: Option<&str>| {
             let room = Room {
+                memory_limit: None,
                 disk: os::Disk {
                     free: 90 * GIB,
                     total: 900 * GIB,
@@ -1451,6 +1457,7 @@ gpu    unset, admits all  -         0"#
         let unread = FakeProcesses::unread("ps exited with 1: no access");
         let queue = Queue::of(logged, Vec::new(), &unread);
         let room = Room {
+            memory_limit: None,
             disk: os::Disk {
                 free: 90 * GIB,
                 total: 900 * GIB,

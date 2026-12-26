@@ -8,6 +8,13 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+pub fn unversioned(program: &str) -> &str {
+    match program.split_once('@') {
+        Some((name, _)) if !name.is_empty() => name,
+        _ => program,
+    }
+}
+
 pub fn stem(path: &str) -> &str {
     let name = file_name(path);
     match name.rsplit_once('.') {

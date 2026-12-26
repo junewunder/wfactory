@@ -19,6 +19,7 @@ use crate::each_package::{
 use crate::files_here::{files_as_they_stand, git_tree_of, submodules_of};
 use crate::git::Git;
 use crate::left_to_ci::OfCi;
+use crate::listed_targets::ListedTargets;
 use crate::owner::OwnerScope;
 use crate::owner_check::{AskedFiles, CheckTarget, EarlierRun, OwnerChecks, files_of};
 use crate::ready_first::Readiness;
@@ -30,7 +31,9 @@ pub const PATHS_NAMED_PER_CHECK: usize = 10;
 pub struct OwnerCheck {
     pub run: RunCheck,
     covers: Option<Globs>,
+    does_not_cover: Option<Globs>,
     target: Option<CheckTarget>,
+    listed: Option<ListedTargets>,
     packages: Option<ForPackages>,
     pass_holds_for: Option<OnePackage>,
     fix: Option<CheckFix>,
@@ -43,7 +46,9 @@ impl From<RunCheck> for OwnerCheck {
         OwnerCheck {
             run,
             covers: None,
+            does_not_cover: None,
             target: None,
+            listed: None,
             packages: None,
             pass_holds_for: None,
             fix: None,
@@ -58,16 +63,32 @@ impl OwnerCheck {
         self,
         patterns: impl IntoIterator<Item = impl Into<String>>,
     ) -> Result<OwnerCheck, Error> {
-        let check = &self.run.name;
-        let covers = Globs::new(patterns, |pattern, why| Error::BadCoveredPattern {
-            check: check.clone(),
+        Ok(OwnerCheck {
+            covers: self.paths(patterns)?,
+            ..self
+        })
+    }
+
+    pub fn does_not_cover(
+        self,
+        patterns: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<OwnerCheck, Error> {
+        Ok(OwnerCheck {
+            does_not_cover: self.paths(patterns)?,
+            ..self
+        })
+    }
+
+    fn paths(
+        &self,
+        patterns: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<Option<Globs>, Error> {
+        let paths = Globs::new(patterns, |pattern, why| Error::BadCoveredPattern {
+            check: self.run.name.clone(),
             pattern,
             why,
         })?;
-        Ok(OwnerCheck {
-            covers: Some(covers).filter(|covers| !covers.patterns().is_empty()),
-            ..self
-        })
+        Ok(Some(paths).filter(|paths| !paths.patterns().is_empty()))
     }
 
     pub fn on_a_target(self, target: CheckTarget) -> OwnerCheck {
@@ -75,6 +96,21 @@ impl OwnerCheck {
             target: Some(target),
             ..self
         }
+    }
+
+    pub fn on_a_listed_target(self, targets: ListedTargets) -> OwnerCheck {
+        OwnerCheck {
+            listed: Some(targets),
+            ..self
+        }
+    }
+
+    pub fn listed_targets(&self) -> Option<&ListedTargets> {
+        self.listed.as_ref()
+    }
+
+    pub fn runs_whole(&self) -> bool {
+        self.listed.is_none()
     }
 
     pub fn fixed_by(self, fix: impl Into<CheckFix>) -> OwnerCheck {
@@ -198,10 +234,15 @@ impl OwnerCheck {
         self.covers.as_ref().map(Globs::patterns)
     }
 
+    pub fn patterns_not_covered(&self) -> &[String] {
+        self.does_not_cover.as_ref().map_or(&[], Globs::patterns)
+    }
+
     pub(crate) fn is_called_for_by(&self, path: &str) -> bool {
-        self.covers
-            .as_ref()
-            .is_none_or(|covers| covers.matches(path))
+        let is_matched = |paths: &Globs| paths.matches(path);
+        self.runs_whole()
+            && self.covers.as_ref().is_none_or(is_matched)
+            && !self.does_not_cover.as_ref().is_some_and(is_matched)
     }
 
     pub(crate) fn called_for_by(&self, changed: &[String]) -> Vec<String> {
@@ -279,6 +320,8 @@ pub struct NeededCheck {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
     pub covers: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub does_not_cover: Vec<String>,
     pub called_for_by: Vec<String>,
     #[serde(flatten)]
     pub on_these_files: OnTheseFiles,
@@ -287,7 +330,7 @@ pub struct NeededCheck {
 impl NeededCheck {
     fn in_words(&self) -> String {
         let every = match (&self.covers, &self.package) {
-            (None, None) => "every change, here ",
+            (None, None) if self.does_not_cover.is_empty() => "every change, here ",
             _ => "",
         };
         format!(
@@ -312,6 +355,7 @@ impl CalledFor {
         NeededCheck {
             check: self.check.run.name.clone(),
             offered: self.offered,
+            does_not_cover: self.check.patterns_not_covered().to_vec(),
             asks_for: self.check,
             package: self.package,
             covers: self.covers,

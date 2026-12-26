@@ -762,6 +762,8 @@ fn a_word_with_places_is_the_typed_one_only_where_each_place_is_filled() {
         ("{directory}/{package}.txt", "é/é.txt", true),
         ("{directory}/{package}.txt", "/a.txt", false),
         ("a{package}a", "a", false),
+        ("--filter={target}", "--filter=packages/a", true),
+        ("--filter={target}", "--only=packages/a", false),
     ] {
         assert_eq!(
             lane::is_the_word_with_its_places_filled(word, typed),

@@ -8,7 +8,7 @@ pub const FILE: &str = "wf.toml";
 const GIVEN_TWICE: &str = "duplicate key";
 const AS_TOML: &str = "write each line as key = value, with text in \"quotes\" and a list in [\"square\", \"brackets\"]";
 const AS_HEADER: &str =
-    "write [check.NAME], [job.NAME], [tool.NAME] or [[guard]] on a line of its own";
+    "write [check.NAME], [job.NAME], [tool.NAME], [ready] or [[guard]] on a line of its own";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{FILE}:{line}: {}{wrong}; {fix}", before_the_rest(.key))]
@@ -175,6 +175,11 @@ impl<'t> Found<'t> {
         } else {
             format!("{table}.{}", key.trim())
         }
+    }
+
+    pub(crate) fn lost_a_header(&self) -> bool {
+        let mut unreadable = self.unreadable.iter();
+        unreadable.any(|line| self.mended.is_header(*line) && self.mended.part_on(*line).is_none())
     }
 
     pub(crate) fn line_at(&self, at: usize) -> usize {

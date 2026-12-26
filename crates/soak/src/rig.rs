@@ -484,6 +484,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "starts the worker through GNU timeout"
+    )]
     fn the_struck_worker_goes_on_while_starts_or_the_remote_are_disrupted() {
         for flag in [STARTS_REFUSED, STARTS_SLOW, REMOTE_AWAY] {
             let dir = tempfile::tempdir().unwrap();

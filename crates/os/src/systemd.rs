@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::awake::log_flag_that_only_a_mac_heeds;
 use crate::cores::{Cores, LOADAVG, ONLINE, parse_cpu_stat, read_cores};
 use crate::fence::{Host, fence_refusal, fenced_command};
 use crate::folder_lock::read_held_folder;
@@ -16,6 +17,7 @@ use crate::line::{line_beside, read_line};
 use crate::locks::read_job_of_process;
 use crate::manager_calls::ManagerCalls;
 use crate::memory::{read_meminfo, read_total, read_within};
+use crate::memory_limit::{AllowedOrNot, OF_THE_MOUNT_ALONE, allowed_in, no_more_than};
 use crate::program::{FoundProgram, find_program};
 use crate::promised::{
     ADMISSION_WAIT, ADMITTED_IN_ENV, JOB_PREFIX, PROMISE_ENV, PROMISED_PROPERTIES, parse_promised,
@@ -132,6 +134,12 @@ impl Systemd {
         self.meminfo
             .clone()
             .unwrap_or_else(|| self.admits.meminfo())
+    }
+
+    fn memory_allowed_to_every_service(&self) -> AllowedOrNot {
+        self.admits
+            .memory_allowed_to_a_given_world()
+            .unwrap_or_else(|| allowed_in(&self.cgroups, OF_THE_MOUNT_ALONE))
     }
 
     pub fn with_meminfo(mut self, path: impl Into<PathBuf>) -> Systemd {
@@ -604,7 +612,15 @@ impl Os for Systemd {
     }
 
     fn memory_total(&self) -> Memory {
-        read_total(&self.meminfo(), self.limit)
+        no_more_than(
+            read_total(&self.meminfo(), self.limit),
+            self.memory_allowed_to_every_service(),
+            |allowed| allowed.limit,
+        )
+    }
+
+    fn memory_limit(&self) -> Option<u64> {
+        Some(self.memory_allowed_to_every_service().ok()??.limit)
     }
 
     fn names_other_factories(&self) -> bool {
@@ -636,7 +652,10 @@ impl Os for Systemd {
             })
         };
         let refused = match self.launch(&spec.name, &args)? {
-            Launch::Answered | Launch::FoundByName => return Ok(()),
+            Launch::Answered | Launch::FoundByName => {
+                log_flag_that_only_a_mac_heeds(spec);
+                return Ok(());
+            }
             Launch::Refused(ran) => refusal("systemd-run", &ran),
             Launch::NotAsked(message) => {
                 return Err(StartError::NotAsked {
@@ -718,7 +737,11 @@ impl Os for Systemd {
     }
 
     fn memory_available(&self) -> Memory {
-        read_meminfo(&self.meminfo(), self.limit)
+        no_more_than(
+            read_meminfo(&self.meminfo(), self.limit),
+            self.memory_allowed_to_every_service(),
+            |allowed| allowed.left,
+        )
     }
 
     fn cores(&self) -> Cores {
@@ -942,7 +965,7 @@ impl Os for Systemd {
                 error => NoManager::NoAnswer(unanswered(error)),
             })?;
         if !ran.succeeded() {
-            return Err(NoManager::NoAnswer(Unreachable {
+            return Err(NoManager::Refused(Unreachable {
                 runner: SERVICE_MANAGER,
                 why: refusal("systemctl --user show", &ran),
             }));
@@ -1081,6 +1104,7 @@ mod tests {
             memory_earlier_curve: Curve::of([(0, 300), (1, 200), (4, 40)]),
             launched_at: jiff::Timestamp::from_millisecond(1_800_000_000_123).unwrap(),
             until_stopped: false,
+            keeps_awake: false,
             slots: vec![String::from("heavy"), String::from("gpu")],
             stop_timeout: Duration::from_millis(1500),
             time_limit: Some(Duration::from_secs(90)),
@@ -1231,6 +1255,7 @@ mod tests {
             time_limit: None,
             launched_at: jiff::Timestamp::UNIX_EPOCH,
             until_stopped: false,
+            keeps_awake: false,
             sandbox: Some(Sandbox {
                 hidden: vec![PathBuf::from("/home/someone"), PathBuf::from("/state")],
                 writable: vec![PathBuf::from("/state/keyed/lane/tree")],

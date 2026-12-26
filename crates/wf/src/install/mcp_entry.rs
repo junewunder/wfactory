@@ -42,13 +42,35 @@ fn is_a_launchers_path(path: &str) -> bool {
     plain(path) && Path::new(path).file_name().is_some_and(|it| it == LAUNCHER)
 }
 
+pub(super) fn starts_the_pinned_server(text: &str) -> Result<Option<bool>, Unfit> {
+    let held = Form::Json.value_at(text, &ENTRY)?;
+    Ok(held.map(|held| held["command"] == "sh" && held["args"] == json!(PINNED_START)))
+}
+
 pub(super) fn without_the_pinned_server(text: &str) -> Result<String, Unfit> {
-    match Form::Json.value_at(text, &ENTRY)? {
-        Some(held) if held["command"] == "sh" && held["args"] == json!(PINNED_START) => {
-            without_the_server_and_what_it_leaves_empty(Form::Json, text, &ENTRY)
-        }
+    match starts_the_pinned_server(text)? {
+        Some(true) => without_the_server_and_what_it_leaves_empty(Form::Json, text, &ENTRY),
         _ => Ok(text.to_owned()),
     }
+}
+
+fn starts_a_plain_wf(entry: &Value) -> bool {
+    let Some(members) = entry.as_object() else {
+        return false;
+    };
+    let says_nothing_more = members.iter().all(|(key, value)| match key.as_str() {
+        "command" | "args" => true,
+        "type" => value == "stdio",
+        "env" => *value == json!({}),
+        _ => false,
+    });
+    let program = entry["command"].as_str().map(Path::new);
+    let runs_wf = program
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "wf")
+        && entry["args"] == json!(["mcp"]);
+    let runs_the_pinned = entry["command"] == "sh" && entry["args"] == json!(PINNED_START);
+    says_nothing_more && (runs_wf || runs_the_pinned)
 }
 
 impl Install {
@@ -105,19 +127,27 @@ impl Install {
         }
     }
 
-    pub(super) fn not_ours(&self, path: &Path, command: Option<&str>) -> anyhow::Error {
+    pub(super) fn says_to_install(&self) -> String {
+        format!("{} mcp --install", self.name)
+    }
+
+    pub(super) fn not_ours(
+        &self,
+        path: &Path,
+        command: Option<&str>,
+        run_again: &str,
+    ) -> anyhow::Error {
         let runs = command.map_or_else(
             || String::from("starts no command"),
             |command| format!("runs {command:?}"),
         );
         anyhow::anyhow!(
-            "{} has a server named {MCP_SERVER:?} that {runs} and that mcp --install did not write, so it leaves it: rename or remove that server, then run `{} mcp --install` again",
-            path.display(),
-            self.name
+            "{} has a server named {MCP_SERVER:?} that {runs} and that mcp --install did not write, so it leaves it: rename or remove that server, then run `{run_again}` again",
+            path.display()
         )
     }
 
-    pub(super) fn plan_mcp_json(&self, top: &Path) -> anyhow::Result<Planned> {
+    pub(super) fn plan_mcp_json(&self, top: &Path, run_again: &str) -> anyhow::Result<Planned> {
         let path = top.join(MCP_JSON);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -131,8 +161,10 @@ impl Install {
         let done = match Form::Json.value_at(&text, &ENTRY).map_err(refused)? {
             None => Written::Added,
             Some(found) if found == entry => Written::Unchanged,
-            Some(found) if self.wrote(top, &found) => Written::Updated,
-            Some(found) => return Err(self.not_ours(&path, found["command"].as_str())),
+            Some(found) if self.wrote(top, &found) || starts_a_plain_wf(&found) => Written::Updated,
+            Some(found) => {
+                return Err(self.not_ours(&path, found["command"].as_str(), run_again));
+            }
         };
         let text = Form::Json.with(&text, &ENTRY, &entry).map_err(refused)?;
         Ok(Planned {
@@ -173,13 +205,15 @@ impl Install {
                     }
                     Found::OtherLauncher
                 }
-                Ok(Some(entry)) if self.wrote(top, &entry) => Found::Differs,
+                Ok(Some(entry)) if self.wrote(top, &entry) || starts_a_plain_wf(&entry) => {
+                    Found::Differs
+                }
                 Ok(Some(_)) => Found::NotOurs,
             },
         };
         Some(McpJsonDrift {
             found,
-            run: format!("{} mcp --install", self.name),
+            run: self.says_to_install(),
         })
     }
 }

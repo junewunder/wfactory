@@ -5,6 +5,7 @@ pub mod build;
 pub mod keys;
 mod managers;
 pub mod named;
+pub mod needs_linux;
 mod outside;
 pub mod passes;
 pub mod pool;
@@ -24,12 +25,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use anyhow::{anyhow, bail};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use os::System;
 
 use at_base::Base;
 use budgets::{Budgets, RefusedIn};
 use build::{Built, Executable, Workspace};
 use keys::{Checkout, Digests};
 use managers::Managers;
+use needs_linux::NeedsLinux;
 use outside::Seen;
 use passes::Passes;
 use pool::{Docs, Ended, Ran, Shape};
@@ -62,7 +65,10 @@ fn run(root: &Path, every_test: bool) -> anyhow::Result<()> {
     run_in(
         root,
         &shape,
-        every_test,
+        Asked {
+            every_test,
+            system: System::HERE,
+        },
         refused_in,
         now(),
         Managers::here,
@@ -89,6 +95,12 @@ struct Keys {
     on_these_files: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+struct Asked {
+    every_test: bool,
+    system: System,
+}
+
 struct Kept {
     folder: PathBuf,
     now: Timestamp,
@@ -97,6 +109,7 @@ struct Kept {
     budgets: Budgets,
     managers: Managers,
     targets: Option<Targets>,
+    left_out: NeedsLinux,
     before_the_build: Option<Checkout>,
 }
 
@@ -189,6 +202,7 @@ fn run_targets_in(
         budgets,
         managers,
         targets: Some(targets),
+        left_out: NeedsLinux::default(),
         before_the_build,
     };
     let no_docs = || Docs {
@@ -270,7 +284,7 @@ fn forget_passes_of<'r>(
 fn run_in(
     root: &Path,
     shape: &Shape,
-    every_test: bool,
+    asked: Asked,
     refused_in: RefusedIn,
     now: Timestamp,
     managers: impl FnOnce() -> Managers,
@@ -279,6 +293,7 @@ fn run_in(
     let workspace = Workspace::of(root)?;
     let root = &workspace.root;
     let budgets = Budgets::of(root, refused_in)?;
+    let left_out = NeedsLinux::left_out_on(asked.system, root)?;
     let before_the_build = Checkout::read(root, &mut Digests::default()).ok();
     let built = build::built(root, &[String::from("--workspace")])?;
     say(&format!(
@@ -299,10 +314,11 @@ fn run_in(
         seen: outside::seen_by_tests(&workspace, &built, &files),
         folder: workspace.target_folder.clone(),
         now,
-        every_test,
+        every_test: asked.every_test,
         budgets,
         managers,
         targets: None,
+        left_out,
         before_the_build,
     };
     run_them(root, built.tests, &kept, &docs, shape, say)
@@ -321,6 +337,7 @@ fn run_them(
         let file = in_the_workspace(root, executable);
         say(&format!("{BUILT_FROM}{file}: {}\n", executable.title));
     }
+    let (executables, told_of_the_left_out) = kept.left_out.leave_out(root, executables);
     let mut digests = kept
         .before_the_build
         .as_ref()
@@ -342,7 +359,9 @@ fn run_them(
             "what passed could not be kept, so the next run starts every test: {error}\n"
         ));
     }
-    settle(root, (ran, docs), kept, shape, say)
+    let settled = settle(root, (ran, docs), kept, shape, say);
+    say(&told_of_the_left_out);
+    settled
 }
 
 fn in_parallel<T: Ord + Send + Sync, R: Send>(
@@ -793,6 +812,7 @@ mod tests {
                 budgets: self.budgets(),
                 managers: self.managers(),
                 targets,
+                left_out: NeedsLinux::default(),
                 before_the_build: keys::Checkout::read(self.root.path(), &mut Digests::default())
                     .ok(),
             }
@@ -847,12 +867,60 @@ mod tests {
             (judged, said)
         }
 
+        fn checked_on(&self, system: System) -> (anyhow::Result<()>, String) {
+            let kept = Kept {
+                left_out: NeedsLinux::left_out_on(system, self.root.path()).unwrap(),
+                ..self.kept(true, NOON, None)
+            };
+            let mut said = String::new();
+            let judged = run_them(
+                self.root.path(),
+                self.executables.clone(),
+                &kept,
+                &NO_DOCS,
+                &TWO_AT_ONCE,
+                &mut |text| said.push_str(text),
+            );
+            (judged, said)
+        }
+
         fn starts(&self, name: &str) -> usize {
             std::fs::read_to_string(self.root.path().join(name).join("starts"))
                 .unwrap()
                 .lines()
                 .count()
         }
+    }
+
+    #[test]
+    fn a_mac_leaves_out_what_is_listed_and_tells_each_reason_once_and_linux_runs_it_all() {
+        const ALL: [&str; 5] = ["lanes", "lander", "terminal", "portable", "new"];
+        let programs = ALL.into_iter().fold(Programs::new(), |programs, name| {
+            programs.with(name, &format!("echo 'test of_{name} ... ok'\n"))
+        });
+        std::fs::create_dir(programs.root.path().join("xtask")).unwrap();
+        std::fs::write(
+            programs.root.path().join(needs_linux::LISTED_IN),
+            "\"runs lanes\" = [\"lanes/tests/lanes.rs\", \"lander/tests/lander.rs\"]\n\"opens a terminal\" = [\"terminal/tests/terminal.rs\"]\n",
+        )
+        .unwrap();
+        let ran_on = |system: System| {
+            let (judged, said) = programs.checked_on(system);
+            judged.unwrap();
+            let ran = ALL.map(|name| said.contains(&format!("test of_{name} ... ok")));
+            (ran, said)
+        };
+        let (ran, said) = ran_on(System::MacOs);
+        assert_eq!(ran, [false, false, false, true, true], "{said}");
+        assert!(
+            said.ends_with(
+                "     Left out 3 of 5 test file(s), which xtask/needs_linux.toml says need Linux:\n     Left out 1: opens a terminal\n         terminal/tests/terminal.rs\n     Left out 2: runs lanes\n         lander/tests/lander.rs\n         lanes/tests/lanes.rs\n"
+            ),
+            "{said}"
+        );
+        let (ran, said) = ran_on(System::Linux);
+        assert_eq!(ran, [true; 5], "{said}");
+        assert!(!said.contains("Left out"), "{said}");
     }
 
     #[test]
@@ -1438,11 +1506,21 @@ mod tests {
     #[test]
     fn the_tests_run_are_those_cargo_test_runs_and_a_first_doc_test_in_a_crate_fails_the_gate() {
         let root = workspace();
+        std::fs::create_dir(root.path().join("xtask")).unwrap();
+        std::fs::write(
+            root.path().join(needs_linux::LISTED_IN),
+            "\"runs lanes\" = [\"two/src/lib.rs\"]\n",
+        )
+        .unwrap();
+        let changed_on = |system: System| Asked {
+            every_test: false,
+            system,
+        };
         let mut said = String::new();
         run_in(
             root.path(),
             &TWO_AT_ONCE,
-            false,
+            changed_on(System::Linux),
             RefusedIn::NoPackage,
             NOON,
             Managers::here,
@@ -1496,7 +1574,7 @@ mod tests {
         let judged = run_in(
             root.path(),
             &TWO_AT_ONCE,
-            false,
+            changed_on(System::MacOs),
             RefusedIn::NoPackage,
             NOON,
             no_managers,
@@ -1507,6 +1585,11 @@ mod tests {
         assert_eq!(
             judged.unwrap_err().to_string(),
             "2 failed:\none/tests/outside.rs: fails_once\na doc test, shown above"
+        );
+        assert!(!said.contains("in_the_second_package"), "{said}");
+        assert!(
+            said.ends_with("     Left out 1: runs lanes\n         two/src/lib.rs\n"),
+            "{said}"
         );
         assert!(
             said.contains("test two/src/lib.rs - documented (line 3) ... FAILED"),
@@ -1669,7 +1752,6 @@ mod tests {
     }
 
     const LESS_THAN_50_MILLISECONDS: &str = "0m0?0[0-4]*";
-    #[cfg(target_os = "linux")]
     const LESS_THAN_100_MILLISECONDS: &str = "0m0?0*";
 
     fn burning_while_it_has_used(less: &str) -> String {
@@ -1786,7 +1868,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts the services started under systemd"
+    )]
     fn the_work_of_a_job_and_of_a_process_that_detached_counts_and_a_new_file_is_held_to_it() {
         const BURNS_ELSEWHERE: &str = "burn='BURN; touch \"$0\"'\nHOW sh -c \"$burn\" \"$0.done\" > /dev/null 2>&1\nfor _ in $(seq 600); do [ -e \"$0.done\" ] && break; sleep 0.1; done\nrm \"$0.done\"\n";
         let burns = |how: &str| {
@@ -1821,7 +1906,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts the services started under systemd"
+    )]
     fn a_file_that_starts_three_services_is_refused_at_the_number_two_and_passes_at_three() {
         let starts = |times: usize| "systemd-run --user --quiet true\n".repeat(times);
         let three_one_of_them_by_a_job = format!(
@@ -1869,7 +1957,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts the services started under systemd"
+    )]
     fn a_file_that_starts_too_many_services_only_beside_others_passes_and_both_counts_are_told() {
         let mut programs = Programs::new().with(
             "varies",
@@ -1887,7 +1978,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts the services started under systemd"
+    )]
     fn a_file_named_for_its_services_is_judged_by_that_file_alone_and_passes_where_it_starts_few() {
         const TEST: &str = "alone/tests/services.rs";
         let checkout = Checkout::of_packages_that_depend_on_each_other(&["alone"]);
@@ -2116,7 +2210,10 @@ mod tests {
             let judged = run_in(
                 self.0.path(),
                 &TWO_AT_ONCE,
-                false,
+                Asked {
+                    every_test: false,
+                    system: System::Linux,
+                },
                 RefusedIn::NoPackage,
                 NOON,
                 no_managers,

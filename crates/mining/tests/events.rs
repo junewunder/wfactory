@@ -99,6 +99,8 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "session.forgotten",
     "session.fresh_instead",
     "session.lost_its_tools",
+    "targets.examples_left_out",
+    "targets.not_listed",
     "together.call",
     "together.move_out",
     "together.shared_change",
@@ -423,6 +425,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "status.own_build_unread",
     "status.pinned_since_unknown",
     "status.sign_in_after_a_reboot_unknown",
+    "status.tracked_files_not_read",
     "status.wf_behind_unknown",
     "step.unread_from_another_build",
     "store.moved",
@@ -465,7 +468,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "work.login_unknown",
     "work.no_upstream",
 ];
-const SPANS_WITH_NO_WORDS_OF_A_SESSION: &[&str] = &["cmd", "soak.kill"];
+const SPANS_WITH_NO_WORDS_OF_A_SESSION: &[&str] = &["cmd", "list_targets", "soak.kill"];
 
 const RUN_IS_THE_NUMBER_OF_A_RUN: &[&str] = &[
     "goals.run_summarized",
@@ -538,6 +541,10 @@ const WRITERS: &[(&str, Words)] = &[
     (
         "crates/goals/src/listing.rs",
         Words::NotKept("GitHub's list of goals"),
+    ),
+    (
+        "crates/goals/src/posted.rs",
+        Words::NotKept("which issue the digest goes to"),
     ),
     (
         "crates/guards/src/kept/restore.rs",

@@ -216,12 +216,12 @@ fn the_manifest_has_the_edition_and_dependencies_the_starter_is_compiled_with() 
     assert_eq!(
         names(&written),
         names(&starters),
-        "write-factory writes other dependencies than examples/starter has: change its manifest()"
+        "write-factory writes other dependencies than examples/starter has: change those of its STARTER"
     );
     assert_eq!(
         written["package"]["edition"],
         table(&workspace().join("Cargo.toml"))["workspace"]["package"]["edition"],
-        "write-factory writes another edition than the workspace has: change its manifest()"
+        "write-factory writes another edition than the workspace has: change it in crates/wf/src/new_crate.rs"
     );
 }
 

@@ -92,6 +92,7 @@ Everything it promises nothing about is the factory's own Rust.
 - A cache entry is what one writer committed under a key wf hashed from the inputs the factory declared, and it never changes.
   It promises nothing about an input left undeclared.
 - The `wf.sh` that `wf write-launcher` writes runs only a `wf` whose archive had the checksum the script holds.
+  Where a newer `wf` has moved the state that all worktrees share, the pinned one hands over to that one, if a launcher has fetched it on this machine.
 
 ## When a harness is worth it
 
@@ -125,6 +126,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    Then open a fresh session and try the jobs and tools.
 3. **Name the checks.**
    `wf repo-checks` lists the repo's, and `wf try-checks` tries them.
+   `wf setup` proposes those worth having as tables of a `wf.toml`.
    Decide with the owner which commands say a unit is done.
    Done when each runs from a clean work tree and fails on work known wrong.
 4. **Write one kind's program and work it by hand.**

@@ -225,6 +225,10 @@ const NOT_SHOWN: &[(&str, &str)] = &[
         "main reads it from the timer of a planned command, never from the factory's code",
     ),
     (
+        "runs_ended_with_the_session",
+        "it holds what a session has running, and nothing the factory's code declares",
+    ),
+    (
         "commands",
         "--help lists each of the factory's commands with its about",
     ),
@@ -239,6 +243,10 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     (
         "names_within",
         "job room shows the names it gives where such a factory's job runs",
+    ),
+    (
+        "checks_named_in_rust",
+        "the refusal of a name given twice says where each check is named",
     ),
     (
         "harness_file",
@@ -715,6 +723,36 @@ fn what_tells_that_a_check_can_run_is_shown_with_what_to_do_when_it_cannot() {
         let human = human_of(&factory);
         assert!(human.contains(&line), "{human}");
     }
+}
+
+#[test]
+fn a_check_shows_the_paths_it_does_not_cover_and_the_files_that_tell_it_can_run() {
+    let folded = lane::OwnerCheck::from(check("folded"))
+        .does_not_cover(["*.md"])
+        .and_then(|folded| {
+            folded.only_when_ready(lane::Readiness::installed_as_locked(
+                "a.lock",
+                "b/a.lock",
+                lane::Remedy::job("press"),
+            ))
+        });
+    let factory = Factory::new("f").owner_check(folded.unwrap());
+    let shown = json_of(&factory)["checks"][0].take();
+    assert_eq!(shown["does_not_cover"], json!(["*.md"]));
+    assert_eq!(
+        shown["only_when_ready"],
+        json!({
+            "lock": "a.lock",
+            "installed": "b/a.lock",
+            "job": "press",
+            "what_to_do": null,
+        })
+    );
+    let human = human_of(&factory);
+    assert!(
+        human.contains("; only when b/a.lock says that what a.lock asks for is installed, or else: the job press; does not cover *.md\n"),
+        "{human}"
+    );
 }
 
 #[test]

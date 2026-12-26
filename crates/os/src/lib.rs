@@ -32,6 +32,7 @@ mod machine_folder;
 mod machine_name;
 mod manager_calls;
 mod memory;
+mod memory_limit;
 mod name;
 mod process;
 mod processes;
@@ -55,6 +56,7 @@ mod supervisor;
 mod surroundings;
 mod systemd;
 mod timer;
+mod user_manager;
 mod with_input;
 mod working_folders;
 
@@ -66,10 +68,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use crate::admits::{
-    ADMISSION_DIR_ENV, Admits, MEMINFO_IN_ITS_FOLDER, OTHER_FACTORIES_ENV, OTHER_FACTORIES_UNNAMED,
+    ADMISSION_DIR_ENV, Admits, CGROUPS_IN_ITS_FOLDER, MEMINFO_IN_ITS_FOLDER, OTHER_FACTORIES_ENV,
+    OTHER_FACTORIES_UNNAMED, RUNTIME_IN_ITS_FOLDER,
 };
 pub use crate::apart::Apart;
-pub use crate::awake::{AWAKE_WHAT, AWAKE_WHO, Awake, SLEEP_TARGET, sleep_is_masked, stay_awake};
+pub use crate::awake::{
+    AWAKE_NOT_HELD_EVENT, AWAKE_WHAT, AWAKE_WHO, Awake, SLEEP_TARGET, log_awake_not_held,
+    sleep_is_masked, stay_awake,
+};
 pub use crate::build::{
     BUILD_HEX_DIGITS, BUILD_SHOWN_DIGITS, Build, BuildUnread, RUNNING_IMAGE, ThisBuild,
 };
@@ -101,7 +107,9 @@ pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, Placed, STALL_A_CALL_OUTLAS
 pub use crate::line::{InLine, MemoryHeld, Place, SaidInLine, Ticket};
 pub use crate::listeners::{Listeners, listeners_at};
 pub use crate::listening::PortHolder;
-pub use crate::locks::{FlockHolders, PROC_LOCKS, parse_flock_holders, read_flock_holders};
+pub use crate::locks::{
+    FlockHolders, PROC_LOCKS, parse_flock_holders, parse_flock_openers, read_flock_holders,
+};
 pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
 pub use crate::mac::{MacPrograms, parse_sysctl, parse_vm_loadavg, parse_vm_stat};
 pub use crate::machine_folder::{System, machine_folder, runtime_dir};
@@ -162,6 +170,7 @@ pub use crate::systemd::{
     Systemd, start_args,
 };
 pub use crate::timer::{TimedCommand, timed_service_text, timer_unit, timer_unit_text};
+pub use crate::user_manager::why_there_is_no_user_manager;
 pub use crate::with_input::{EndWithInput, EndedWithInput, KeptOutput, RunsWithInput, WithInput};
 pub use crate::working_folders::working_folders;
 
@@ -183,6 +192,7 @@ pub struct JobSpec {
     pub stop_timeout: Duration,
     pub time_limit: Option<Duration>,
     pub until_stopped: bool,
+    pub keeps_awake: bool,
     pub sandbox: Option<Sandbox>,
 }
 
@@ -261,6 +271,8 @@ pub enum NoManager {
     #[error("this machine has no program that asks the service manager: {why}")]
     Missing { why: String },
     #[error(transparent)]
+    Refused(Unreachable),
+    #[error(transparent)]
     NoAnswer(#[from] Unreachable),
 }
 
@@ -322,6 +334,9 @@ pub trait Os {
     fn admits(&self) -> &Admits;
     fn memory_available(&self) -> Memory;
     fn memory_total(&self) -> Memory;
+    fn memory_limit(&self) -> Option<u64> {
+        None
+    }
     fn disk(&self, dir: &Path) -> Result<Disk, String> {
         Disk::read(dir)
     }

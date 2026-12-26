@@ -218,6 +218,16 @@ fn run_within(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran,
     ran_within(command, || without_the_jobs_command(program, args), limit)
 }
 
+pub(crate) fn run_in_english(
+    program: &Path,
+    args: &[OsString],
+    limit: Duration,
+) -> Result<Ran, RunError> {
+    let mut command = Command::new(program);
+    command.args(args).env("LC_ALL", "C");
+    ran_within(command, || without_the_jobs_command(program, args), limit)
+}
+
 fn ran_within(
     mut command: Command,
     shown: impl Fn() -> String,

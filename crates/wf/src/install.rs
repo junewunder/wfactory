@@ -2,11 +2,12 @@ mod apps;
 pub(crate) mod asks;
 mod before;
 mod codex_entry;
+mod crate_for_the_file;
 mod git_hooks;
 mod hooks;
 mod json_in_place;
 mod mcp_entry;
-mod pinned;
+pub(crate) mod pinned;
 mod private_entries;
 mod taken_out;
 mod toml_in_place;
@@ -34,8 +35,10 @@ pub(crate) use apps::a_persons_own_folders;
 pub use asks::Asks;
 pub(crate) use before::BeforeInstall;
 pub use codex_entry::{CODEX_FOLDER, CodexDrift, CodexInstalled};
+pub(crate) use crate_for_the_file::write_crate_for_the_file;
 pub(crate) use hooks::have_claude_ask;
-pub(crate) use pinned::{PINNED_LAUNCHER, write_pinned_launcher};
+pub(crate) use json_in_place::newline_of;
+pub(crate) use pinned::{PINNED_LAUNCHER, Pinned, PinnedServer, write_pinned_launcher};
 pub use private_entries::OwnApp;
 pub(crate) use private_entries::{Edit, OwnSettings, PrivateLauncher, write_launcher};
 pub(crate) use taken_out::{TakenOut, What, take_out_of_a_checkout};
@@ -72,6 +75,14 @@ pub enum App {
     #[value(name = "opencode")]
     OpenCode,
     Gemini,
+}
+
+struct Plans {
+    server: [Planned; 2],
+    hooks: [Planned; 2],
+    codex: Option<Planned>,
+    codex_hooks: Option<Planned>,
+    apps: Vec<apps::PlannedFor>,
 }
 
 fn plain(word: &str) -> bool {
@@ -426,24 +437,41 @@ impl Install {
         self.write_entries_and_keep(top, named, None)
     }
 
+    fn plans(&self, top: &Path, named: &[App]) -> anyhow::Result<Plans> {
+        self.checks_repo(top)?;
+        Ok(Plans {
+            server: [
+                self.plan_mcp_json(top, &self.says_to_install())?,
+                self.plan_launcher(top, Which::Mcp)?,
+            ],
+            hooks: [
+                self.claude_hooks().plan(top)?,
+                self.plan_launcher(top, Which::Hook)?,
+            ],
+            codex: self.plan_codex_config(top, named.contains(&App::Codex))?,
+            codex_hooks: self.plan_codex_hooks(top)?,
+            apps: self.plan_apps(top, named)?,
+        })
+    }
+
+    pub(crate) fn why_mcp_install_would_refuse(&self, top: &Path) -> Option<String> {
+        let refused = self.plans(top, &[]).err()?;
+        Some(format!("{refused:#}"))
+    }
+
     pub(crate) fn write_entries_and_keep(
         &self,
         top: &Path,
         named: &[App],
         before: Option<&BeforeInstall>,
     ) -> anyhow::Result<McpInstalled> {
-        self.checks_repo(top)?;
-        let server = [
-            self.plan_mcp_json(top)?,
-            self.plan_launcher(top, Which::Mcp)?,
-        ];
-        let hooks = [
-            self.claude_hooks().plan(top)?,
-            self.plan_launcher(top, Which::Hook)?,
-        ];
-        let codex = self.plan_codex_config(top, named.contains(&App::Codex))?;
-        let codex_hooks = self.plan_codex_hooks(top)?;
-        let apps = self.plan_apps(top, named)?;
+        let Plans {
+            server,
+            hooks,
+            codex,
+            codex_hooks,
+            apps,
+        } = self.plans(top, named)?;
         for planned in server
             .iter()
             .chain(&hooks)
@@ -739,13 +767,13 @@ impl Planned {
             std::fs::create_dir_all(folder)
                 .with_context(|| format!("cannot make {}", folder.display()))?;
         }
-        let through_a_link = self.path.canonicalize();
-        replace(
-            through_a_link.as_deref().unwrap_or(&self.path),
-            &self.text,
-            self.executable,
-        )
+        rewrite(&self.path, &self.text, self.executable)
     }
+}
+
+pub(crate) fn rewrite(path: &Path, text: &str, executable: bool) -> anyhow::Result<()> {
+    let through_a_link = path.canonicalize();
+    replace(through_a_link.as_deref().unwrap_or(path), text, executable)
 }
 
 fn done_with([file, launcher]: &[Planned; 2]) -> Written {
@@ -967,10 +995,19 @@ impl McpJsonDrift {
     pub fn line(&self) -> String {
         drift_line(MCP_JSON, self.found, "sessions you start here", &self.run)
     }
+
+    pub(crate) fn what(&self) -> String {
+        what_and_what_first(MCP_JSON, self.found).0
+    }
 }
 
 fn drift_line(file: &str, found: Found, sessions: &str, run: &str) -> String {
-    let (what, first) = match found {
+    let (what, first) = what_and_what_first(file, found);
+    format!("{what}, so {sessions} may not get wf's tools: {first}run `{run}`")
+}
+
+fn what_and_what_first(file: &str, found: Found) -> (String, &'static str) {
+    match found {
         Found::NoFile => (format!("the repo has no {file}"), ""),
         Found::NotJson => (format!("the repo's {file} is not JSON"), ""),
         Found::NotToml => (format!("the repo's {file} is not TOML"), ""),
@@ -996,8 +1033,7 @@ fn drift_line(file: &str, found: Found, sessions: &str, run: &str) -> String {
             ),
             "",
         ),
-    };
-    format!("{what}, so {sessions} may not get wf's tools: {first}run `{run}`")
+    }
 }
 
 impl Render for McpJsonDrift {

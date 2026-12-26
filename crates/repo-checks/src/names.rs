@@ -107,6 +107,15 @@ pub fn says_it_checks(name: &str) -> bool {
     })
 }
 
+pub fn build_word_in(name: &str) -> Option<String> {
+    let is_one = |word: &String| {
+        KIND_WORDS
+            .iter()
+            .any(|(kind, words)| *kind == Kind::Build && words.contains(&word.as_str()))
+    };
+    words(name).into_iter().find(is_one)
+}
+
 pub fn the_one_kind(said: Vec<(Kind, String)>) -> Option<(Kind, Vec<String>)> {
     let first = said.first()?.0;
     if said.iter().any(|(kind, _)| *kind != first) {

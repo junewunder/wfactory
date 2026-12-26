@@ -151,6 +151,9 @@ mod tests {
 
     fn script(command: &str, directory: &str, needs: &[&str]) -> Script {
         Script {
+            name: String::new(),
+            runs: Vec::new(),
+            commands: Vec::new(),
             command: command.to_owned(),
             directory: directory.to_owned(),
             file: String::from("made-up"),
@@ -184,6 +187,8 @@ mod tests {
             }],
             ci: Vec::new(),
             not_read: Vec::new(),
+            left_out: Vec::new(),
+            not_on_disk: 0,
         }
     }
 

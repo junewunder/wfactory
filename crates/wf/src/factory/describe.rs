@@ -7,12 +7,13 @@ use crate::describe::{
     Amount, AskedPortShown, BuiltFrom, CheckShown, Description, DevServerShown, FixShown,
     FunctionShown, Functions, Group, JobShown, KindShown, Kinds, Landing, LaneShown, LeftToCiShown,
     LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE, Printable, ReadinessShown,
-    ResolverShown, ScopeShown, Setup, StackLanderShown, Time, ToolShown, Tools, Unprinted,
-    WorkerShown, names_a_secret, wf_tools,
+    ResolverShown, ScopeShown, Setup, StackLanderShown, TellsReadyShown, Time, ToolShown, Tools,
+    Unprinted, WorkerShown, names_a_secret, wf_tools,
 };
 use crate::guard::Answer;
 use crate::guard::packs::{InForce, Way};
 use crate::guard::ways::Ways;
+use crate::mcp::TakesATarget;
 use crate::schedule::Runs;
 
 const LANE_OF_ITS_OWN_TAKE: &str = "what its own function claims";
@@ -114,6 +115,7 @@ impl Factory {
             should_see: None,
             run_by: unprinted.prose(run_by),
             covers: None,
+            does_not_cover: Vec::new(),
             for_each_package: false,
             only_when_ready: None,
             pass_holds_by_its_packages_files: false,
@@ -126,10 +128,25 @@ impl Factory {
             covers: check
                 .covered_patterns()
                 .map(|paths| paths.iter().map(|path| unprinted.setting(path)).collect()),
+            does_not_cover: check
+                .patterns_not_covered()
+                .iter()
+                .map(|path| unprinted.setting(path))
+                .collect(),
             for_each_package: check.runs_for_each_package(),
             only_when_ready: check.readiness().map(|readiness| ReadinessShown {
-                command: unprinted.command(readiness.command()),
-                time_limit: Time::from(readiness.limit()),
+                tells: match readiness.tells() {
+                    lane::TellsReady::Command(command) => TellsReadyShown::Command {
+                        command: unprinted.command(command),
+                        time_limit: Time::from(readiness.limit()),
+                    },
+                    lane::TellsReady::InstalledAsLocked { lock, installed } => {
+                        TellsReadyShown::InstalledAsLocked {
+                            lock: unprinted.setting(lock),
+                            installed: unprinted.setting(installed),
+                        }
+                    }
+                },
                 job: match readiness.remedy() {
                     lane::Remedy::Job(job) => Some(unprinted.prose(job)),
                     lane::Remedy::Words(_) => None,
@@ -141,12 +158,14 @@ impl Factory {
             }),
             pass_holds_by_its_packages_files: check.pass_holds_by_its_packages_files(),
             on_a_copy: check.runs_on_a_copy(),
-            target: check
-                .target()
-                .map(|target| unprinted.first_sentence(&target.description)),
+            target: match (check.listed_targets(), check.target()) {
+                (Some(listed), _) => Some(unprinted.prose(&listed.rule_in_words())),
+                (None, Some(target)) => Some(unprinted.first_sentence(&target.description)),
+                (None, None) => None,
+            },
             new_tests_target: self
                 .proves_new_tests
-                .then(|| self.target_shown(&check.run.name, unprinted))
+                .then(|| self.target_shown(&check.run.name, &check.run.command, unprinted))
                 .flatten(),
             fix: check.fix().map(|fix| FixShown {
                 job: unprinted.prose(&fix.run.name),
@@ -170,6 +189,7 @@ impl Factory {
                     .map(|path| unprinted.setting(path))
                     .collect(),
             ),
+            does_not_cover: Vec::new(),
             for_each_package: false,
             only_when_ready: None,
             pass_holds_by_its_packages_files: false,
@@ -210,11 +230,19 @@ impl Factory {
             .collect()
     }
 
-    fn target_shown(&self, name: &str, unprinted: &Unprinted) -> Option<Printable> {
-        self.job_targets
-            .iter()
-            .find(|target| target.job == name)
-            .map(|target| unprinted.first_sentence(&target.description))
+    fn target_shown(
+        &self,
+        name: &str,
+        command: &[String],
+        unprinted: &Unprinted,
+    ) -> Option<Printable> {
+        TakesATarget::of(&self.job_targets, name, command).map(|takes| {
+            let rule = takes.rule_in_words();
+            match takes.fills_a_place() {
+                true => unprinted.prose(&rule),
+                false => unprinted.first_sentence(&rule),
+            }
+        })
     }
 
     fn variables_shown(
@@ -237,7 +265,7 @@ impl Factory {
             job: unprinted.prose(&run.name),
             command: Some(unprinted.command(&run.command)),
             time_limit: Some(Time::from(run.time_limit)),
-            target: self.target_shown(&run.name, unprinted),
+            target: self.target_shown(&run.name, &run.command, unprinted),
             belongs_to_the_checkout: self.checkout_jobs.contains(&run.name),
             needs_variables: self.variables_shown(&run.name, |of| &of.needs),
             takes_variables: self.variables_shown(&run.name, |of| &of.takes),
@@ -251,7 +279,7 @@ impl Factory {
                 job: unprinted.prose(&target.job),
                 command: None,
                 time_limit: None,
-                target: self.target_shown(&target.job, unprinted),
+                target: self.target_shown(&target.job, &[], unprinted),
                 belongs_to_the_checkout: false,
                 needs_variables: Vec::new(),
                 takes_variables: Vec::new(),
@@ -287,6 +315,7 @@ impl Factory {
         OwnersSession {
             takes_units: self.programs.kinds().next().is_some(),
             has_checks: !self.owner_checks.is_empty(),
+            has_whole_checks: self.owner_checks.iter().any(lane::OwnerCheck::runs_whole),
             has_checks_by_eye: !self.checks_by_eye.is_empty(),
             has_jobs: !self.owner_jobs.is_empty()
                 || self.owner_checks.iter().any(|check| check.fix().is_some()),

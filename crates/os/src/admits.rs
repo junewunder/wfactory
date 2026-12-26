@@ -1,14 +1,18 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::Unreachable;
+use crate::held::CGROUPS;
 use crate::machine_folder::{System, machine_folder};
 use crate::memory::MEMINFO;
+use crate::memory_limit::{AllowedOrNot, OF_THE_MOUNT_ALONE, allowed_in, own_cgroups};
 
 pub const ADMISSION_DIR_ENV: &str = "WF_ADMISSION_DIR";
 pub const OTHER_FACTORIES_ENV: &str = "WF_OTHER_FACTORIES";
 pub const OTHER_FACTORIES_UNNAMED: &str = "unnamed";
 pub const MEMINFO_IN_ITS_FOLDER: &str = "meminfo";
+pub const CGROUPS_IN_ITS_FOLDER: &str = "cgroup";
+pub const RUNTIME_IN_ITS_FOLDER: &str = "runtime";
 const LOCK_IN_ITS_FOLDER: &str = "admission.lock";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,9 +44,30 @@ impl Admits {
     }
 
     pub(crate) fn given_meminfo(&self) -> Option<PathBuf> {
+        self.given(MEMINFO_IN_ITS_FOLDER)
+    }
+
+    pub(crate) fn given_runtime_dir(&self) -> Option<PathBuf> {
+        self.given(RUNTIME_IN_ITS_FOLDER)
+    }
+
+    fn given(&self, name: &str) -> Option<PathBuf> {
         self.apart_in()
-            .map(|dir| PathBuf::from(dir).join(MEMINFO_IN_ITS_FOLDER))
+            .map(|dir| PathBuf::from(dir).join(name))
             .filter(|given| given.exists())
+    }
+
+    pub(crate) fn memory_allowed_to_this_process(&self) -> AllowedOrNot {
+        self.memory_allowed_to_a_given_world()
+            .unwrap_or_else(|| allowed_in(Path::new(CGROUPS), &own_cgroups()))
+    }
+
+    pub(crate) fn memory_allowed_to_a_given_world(&self) -> Option<AllowedOrNot> {
+        self.given_meminfo()?;
+        Some(match self.given(CGROUPS_IN_ITS_FOLDER) {
+            Some(mount) => allowed_in(&mount, OF_THE_MOUNT_ALONE),
+            None => Ok(None),
+        })
     }
 
     pub(crate) fn lock(&self) -> Result<PathBuf, Unreachable> {
@@ -87,13 +112,20 @@ mod tests {
     use std::path::Path;
 
     use super::{Admits, LOCK_IN_ITS_FOLDER, MEMINFO_IN_ITS_FOLDER};
+    use crate::machine_folder::{System, machine_folder};
     use crate::{ADMISSION_LOCK, MEMINFO, runtime_dir};
 
     #[test]
     fn a_factory_told_nothing_shares_the_machines_lock_and_one_told_a_folder_has_its_own() {
         let machine = Admits::asked(None);
         assert_eq!(machine.apart_in(), None);
-        assert_eq!(machine.lock().unwrap(), runtime_dir().join(ADMISSION_LOCK));
+        let of_the_machine = match System::HERE {
+            System::Linux => runtime_dir().join(ADMISSION_LOCK),
+            System::MacOs => machine_folder(System::MacOs, |name| std::env::var_os(name))
+                .unwrap()
+                .join(LOCK_IN_ITS_FOLDER),
+        };
+        assert_eq!(machine.lock().unwrap(), of_the_machine);
 
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().canonicalize().unwrap();

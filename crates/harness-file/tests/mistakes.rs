@@ -3,16 +3,28 @@ use harness_file::{HarnessFile, Mistakes};
 const GOOD: &str = "\
 format = 1
 
+[ready]
+lock = \"a.lock\"
+installed = \"b/a.lock\"
+remedy = \"build\"
+
 [check.lint]
 command = [\"make\", \"lint\"]
 time = \"10m\"
 slots = [\"heavy\"]
+for = [\"src/**\"]
+ready = { command = \"make -q\", remedy = [\"make\"] }
 
 [job.build]
 command = \"make | tee log\"
 time = \"1h 30m\"
 memory = \"2G\"
 env = { CI = \"1\" }
+
+[job.unit]
+command = [\"make\", \"{target}\"]
+time = \"5m\"
+targets = { command = [\"ls\", \"packages\"] }
 ";
 
 fn told(text: &str) -> Vec<String> {
@@ -55,7 +67,7 @@ retries = 3
         [
             "wf.toml:5: check.lint.time: 10 has no unit; write a number with its unit, such as time = \"90s\", \"10m\" or \"1h 30m\"",
             "wf.toml:7: check.Lint: only upper and lower case tell this name from check.lint on line 3; rename one of the two",
-            "wf.toml:10: check.Lint.retries: there is no such key; the keys here are command, time, memory, slots, env",
+            "wf.toml:10: check.Lint.retries: there is no such key; the keys here are command, time, memory, slots, env, targets, for, not_for, ready",
         ]
     );
 }
@@ -73,7 +85,7 @@ fn a_misspelt_key_is_told_once_with_the_key_that_was_meant() {
     assert_eq!(
         told("format = 1\nrules = \"be kind\"\n"),
         [
-            "wf.toml:2: rules: there is no such key; the keys here are format, check, job, tools, tool, guides, guard"
+            "wf.toml:2: rules: there is no such key; the keys here are format, check, job, ready, tools, tool, guides, guard, setup"
         ]
     );
 }
@@ -211,13 +223,13 @@ fn a_line_that_is_no_toml_is_told_beside_the_other_mistakes_and_causes_none() {
     assert_told(
         "format = 1\n[check.lint\ncommand = \"make\"\ntime = \"1m\"\n",
         &[
-            "wf.toml:2: check.lint: unclosed table, expected `]`; write [check.NAME], [job.NAME], [tool.NAME] or [[guard]] on a line of its own",
+            "wf.toml:2: check.lint: unclosed table, expected `]`; write [check.NAME], [job.NAME], [tool.NAME], [ready] or [[guard]] on a line of its own",
         ],
     );
     assert_told(
         "format = 1\ncheck.lint]\ncommand = \"make\"\ntime = \"1m\"\n",
         &[
-            "wf.toml:2: check.lint: key with no value, expected `=`; write [check.NAME], [job.NAME], [tool.NAME] or [[guard]] on a line of its own",
+            "wf.toml:2: check.lint: key with no value, expected `=`; write [check.NAME], [job.NAME], [tool.NAME], [ready] or [[guard]] on a line of its own",
         ],
     );
     assert_told(
@@ -590,4 +602,278 @@ fn a_good_file_with_any_one_character_gone_or_cut_short_names_only_lines_it_has(
             );
         }
     }
+}
+
+fn with_ready(lines: &str) -> String {
+    format!(
+        "format = 1\n[ready]\n{lines}\n[check.lint]\ncommand = \"make\"\ntime = \"1m\"\n[job.install]\ncommand = \"npm ci\"\ntime = \"5m\"\n"
+    )
+}
+
+#[test]
+fn a_remedy_that_is_no_job_of_the_file_and_no_command_is_told_at_its_line() {
+    let told_ready = |remedy: &str| with_ready(&format!("command = \"true\"\nremedy = {remedy}"));
+    for remedy in ["\"install\"", "\"npm ci\"", "[\"make\"]"] {
+        assert_eq!(told(&told_ready(remedy)), Vec::<String>::new(), "{remedy}");
+    }
+    assert_eq!(
+        told(&told_ready("\"instal\"")),
+        [
+            "wf.toml:4: ready.remedy: \"instal\" is no job of this file and no command; write install"
+        ]
+    );
+    for (remedy, wrong) in [
+        (
+            "\"make\"",
+            "\"make\" is no job of this file and no command; write the name of a job of this file, or a command",
+        ),
+        ("\"\"", "\"\" is no job of this file"),
+        ("3", "this is not a list of texts; write the name of a job"),
+        (
+            "[]",
+            "this names no program to run; write the name of a job",
+        ),
+    ] {
+        assert_told(
+            &told_ready(remedy),
+            &[&format!("wf.toml:4: ready.remedy: {wrong}")],
+        );
+    }
+    assert_told(
+        &check(
+            "command = \"make\"\ntime = \"1m\"\nready = { command = \"true\", remedy = \"nobody\" }",
+        ),
+        &["wf.toml:5: check.lint.ready.remedy: \"nobody\" is no job of this file"],
+    );
+}
+
+#[test]
+fn a_remedy_whose_job_has_a_mistake_of_its_own_is_not_told() {
+    let ready = "[ready]\ncommand = \"true\"\nremedy = \"install\"\n";
+    assert_told(
+        &format!("format = 1\n{ready}[job.install]\ncommand = \"npm ci\"\n"),
+        &["wf.toml:5: job.install.time: this is missing"],
+    );
+    for header in ["[job.install", "job install]"] {
+        assert_told(
+            &format!("format = 1\n{ready}{header}\ncommand = \"npm ci\"\ntime = \"1m\"\n"),
+            &["wf.toml:5: "],
+        );
+    }
+}
+
+#[test]
+fn what_tells_that_a_check_can_run_is_whole_and_one_of_two_forms() {
+    for (lines, expected) in [
+        (
+            "",
+            &[
+                "wf.toml:2: ready.command: this is missing; write lock = ",
+                "wf.toml:2: ready.remedy: this is missing; write the name of a job",
+            ][..],
+        ),
+        (
+            "lock = \"a.lock\"\nremedy = \"install\"",
+            &["wf.toml:2: ready.installed: this is missing; "],
+        ),
+        (
+            "installed = \"b\"\nremedy = \"install\"",
+            &["wf.toml:2: ready.lock: this is missing; "],
+        ),
+        (
+            "command = \"true\"\nlock = \"a.lock\"\nremedy = \"install\"",
+            &["wf.toml:4: ready.lock: a command tells already"],
+        ),
+        (
+            "lock = \"/a.lock\"\ninstalled = \"../b\"\nremedy = \"install\"",
+            &[
+                "wf.toml:3: ready.lock: this is no path from the top",
+                "wf.toml:4: ready.installed: this is no path from the top",
+            ],
+        ),
+        (
+            "comand = \"true\"\nremedy = \"install\"",
+            &["wf.toml:3: ready.comand: there is no such key; write command"],
+        ),
+    ] {
+        assert_told(&with_ready(lines), expected);
+    }
+    assert_told(
+        "format = 1\nready = true\n[check.a]\ncommand = \"a\"\ntime = \"1m\"\nready = true\n",
+        &[
+            "wf.toml:2: ready: this is not a table; write [ready] on a line of its own",
+            "wf.toml:6: check.a.ready: this is neither false nor a table; write ready = false",
+        ],
+    );
+    assert_told(
+        "format = 1\n[job.a]\ncommand = \"a\"\ntime = \"1m\"\nready = false\nfor = [\"a\"]\n",
+        &[
+            "wf.toml:5: job.a.ready: there is no such key",
+            "wf.toml:6: job.a.for: there is no such key",
+        ],
+    );
+}
+
+#[test]
+fn a_mistake_in_the_ready_of_all_checks_is_told_once() {
+    assert_told(
+        "format = 1\n[ready]\ncommand = \"true\"\nremedy = \"nobody\"\n[check.a]\ncommand = \"a\"\ntime = \"1m\"\nready = { command = \"true\" }\n[check.b]\ncommand = \"b\"\ntime = \"1m\"\n",
+        &["wf.toml:4: ready.remedy: "],
+    );
+}
+
+#[test]
+fn a_broken_header_of_ready_hides_no_mistake_below_it() {
+    for header in ["[ready", "ready]", "[[ready]", "- [ready]", "[ready=]"] {
+        assert_told(
+            &format!(
+                "format = 1\n{header}\ncommand = \"\"\nremedy = \"npm ci\"\n[check.a]\ncommand = \"a\"\ntime = 10\n"
+            ),
+            &[
+                "wf.toml:2: ready: ",
+                "wf.toml:3: ready.command: this names no program",
+                "wf.toml:7: check.a.time: 10 has no unit",
+            ],
+        );
+    }
+}
+
+#[test]
+fn paths_that_are_no_list_of_globs_are_told_at_the_line_of_each() {
+    let with = |line: &str| check(&format!("command = \"make\"\ntime = \"1m\"\n{line}"));
+    for (line, wrong) in [
+        ("for = \"src/**\"", "5: check.lint.for: this is not a list"),
+        ("for = []", "5: check.lint.for: this names no path; "),
+        (
+            "not_for = [\n  \"a\",\n  \"b/{c\",\n]",
+            "7: check.lint.not_for: \"b/{c\" is no glob: ",
+        ),
+    ] {
+        assert_told(&with(line), &[&format!("wf.toml:{wrong}")]);
+    }
+}
+
+#[test]
+fn what_was_declined_is_a_list_of_texts_in_a_table_of_its_own() {
+    assert_told(
+        "format = 1\nsetup = true\n",
+        &["wf.toml:2: setup: this is not a table; start a table with [setup]"],
+    );
+    assert_told(
+        "format = 1\n[setup]\ndeclned = []\n",
+        &["wf.toml:3: setup.declned: there is no such key; write declined"],
+    );
+    assert_told(
+        "format = 1\n[setup]\ndeclined = \"make\"\n",
+        &["wf.toml:3: setup.declined: this is not a list of texts; write a list of the commands"],
+    );
+    assert_told(
+        "format = 1\n[check.lint]\ntime = \"1m\"\ncommand = \"\"\"\nmake\n[setup]\ndeclined = [1]\n",
+        &[
+            "wf.toml:4: check.lint.command: this text has no end",
+            "wf.toml:7: setup.declined: the list holds something that is not text",
+        ],
+    );
+}
+
+#[test]
+fn a_place_for_a_target_without_targets_and_targets_without_a_place_are_told() {
+    let without_targets = "command = [\"make\", \"{target}\"]\ntime = \"1m\"";
+    assert_told(
+        &check(without_targets),
+        &[
+            "wf.toml:2: check.lint.targets: this is missing; the command holds {target}, so say which there are: write a glob",
+        ],
+    );
+    assert_told(
+        &check(&format!("{without_targets}\ntarget = \"a/*\"")),
+        &["wf.toml:5: check.lint.target: there is no such key; write targets"],
+    );
+    assert_told(
+        &check("command = [\"make\"]\ntime = \"1m\"\ntargets = \"a/*\""),
+        &[
+            "wf.toml:5: check.lint.targets: the command has no {target} to put one of these in; write \"{target}\" where",
+        ],
+    );
+}
+
+#[test]
+fn a_place_for_a_target_where_its_characters_would_be_read_as_a_script_is_told() {
+    let in_a_script = "wf.toml:3: check.lint.command: {target} inside a script is not one argument";
+    for (command, told) in [
+        ("\"make {target}\"", in_a_script),
+        ("[\"sh\", \"-c\", \"make {target}\"]", in_a_script),
+        ("[\"sh\", \"-c\", \"{target}\"]", in_a_script),
+        (
+            "[\"nice\", \"/bin/bash\", \"-ec\", \"X={target}\"]",
+            in_a_script,
+        ),
+        ("[\"bash\", \"-c\", \"-e\", \"{target}\"]", in_a_script),
+        ("[\"sh\", \"-c\", \"--\", \"{target}\"]", in_a_script),
+        (
+            "[\"bash\", \"-eo\", \"pipefail\", \"-c\", \"{target}\"]",
+            in_a_script,
+        ),
+        ("[\"python3\", \"-c\", \"open('{target}')\"]", in_a_script),
+        (
+            "[\"{target}\"]",
+            "wf.toml:3: check.lint.command: {target} stands where the program belongs",
+        ),
+    ] {
+        assert_told(
+            &check(&format!(
+                "command = {command}\ntime = \"1m\"\ntargets = \"a/*\""
+            )),
+            &[told],
+        );
+    }
+    for command in [
+        "[\"sh\", \"-c\", \"make \\\"$1\\\"\", \"sh\", \"{target}\"]",
+        "[\"sh\", \"{target}\"]",
+        "[\"eslint\", \"-c\", \"{target}\"]",
+        "[\"bash\", \"scripts/go-test.sh\", \"-race\", \"{target}\"]",
+        "[\"sh\", \"-c\", \"eslint \\\"$@\\\"\", \"sh\", \"-c\", \"{target}\"]",
+    ] {
+        assert_told(
+            &check(&format!(
+                "command = {command}\ntime = \"1m\"\ntargets = \"a/*\""
+            )),
+            &[],
+        );
+    }
+}
+
+#[test]
+fn targets_that_name_none_are_told_with_what_to_write() {
+    for (targets, wrong) in [
+        ("\"\"", "targets: this names no folder or file"),
+        ("\"../*\"", "targets: this matches no path as git lists it"),
+        ("\"/srv/*\"", "targets: this matches no path"),
+        ("\"./a/*\"", "targets: this matches no path"),
+        ("\"a/*/\"", "targets: this matches no path"),
+        ("\"a/[\"", "targets: this is not a glob, "),
+        ("3", "targets: this is neither a glob nor a command"),
+        ("[\"a/*\"]", "targets: this is neither a glob nor a command"),
+        ("{}", "targets.command: this is missing"),
+        ("{ command = [] }", "targets.command: this names no program"),
+        (
+            "{ command = \"ls\", time = \"1m\" }",
+            "targets.time: there is no such key",
+        ),
+    ] {
+        assert_told(
+            &check(&format!(
+                "command = [\"make\", \"{{target}}\"]\ntime = \"1m\"\ntargets = {targets}"
+            )),
+            &[&format!("wf.toml:5: check.lint.{wrong}")],
+        );
+    }
+}
+
+#[test]
+fn a_broken_header_of_a_tool_hides_no_mistake_in_a_remedy() {
+    assert_told(
+        "format = 1\n[ready]\ncommand = \"true\"\nremedy = \"nobody\"\n[check.a]\ncommand = \"a\"\ntime = \"1m\"\n[tool.say\ncommand = \"b\"\n",
+        &["wf.toml:4: ready.remedy: ", "wf.toml:8: tool.say: "],
+    );
 }

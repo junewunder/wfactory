@@ -50,8 +50,9 @@ pub use crate::line::{
     FIRST_IN_LINE_POLL, PLACE_IN_LINE_EVENT, PLACE_LASTS_UNHEARD, PlaceFor, Standing,
 };
 pub use crate::machine::{
-    BadMachineFile, CPU_WEIGHT_THAT_GIVES_WAY, MACHINE_FILE, MachineLimits, SLOT_NAME_RULE,
-    USUAL_CPU_WEIGHT, config_dir, is_slot_name, machine_file, parse_size,
+    BadMachineFile, CPU_WEIGHT_THAT_GIVES_WAY, MACHINE_FILE, MachineLimits, RunnerPicked,
+    SLOT_NAME_RULE, USUAL_CPU_WEIGHT, WhyThisRunner, config_dir, is_slot_name, machine_file,
+    parse_size,
 };
 pub use crate::machine_change::{
     Change, LastChange, Limit, NewLimit, NotChanged, change_limit, last_changes,
@@ -65,8 +66,8 @@ pub use crate::old_outputs::{
 pub use crate::reservation::RESERVATION_ENDED_EVENT;
 use crate::reservation::{Counted, Reservation};
 pub use crate::runner::{
-    UnderAnotherRunner, job_of_process_under_any_runner, job_runner, job_runner_picked_at_each_use,
-    job_runner_read_within,
+    UnderAnotherRunner, job_of_process_under_any_runner, job_runner, job_runner_and_why,
+    job_runner_picked_at_each_use, job_runner_read_within,
 };
 pub use crate::types::{
     Basis, CountsFiles, DEFAULT_LAUNCH_TIMEOUT, DEFAULT_MEMORY_RESERVE, DEFAULT_MEMORY_SETTLE,
@@ -92,6 +93,7 @@ pub struct Jobs<'a> {
     policy: Policy,
     prefix: String,
     takes_slots: TakesSlots,
+    keeps_awake: bool,
     room_read: Cell<Option<Duration>>,
 }
 
@@ -184,12 +186,18 @@ impl<'a> Jobs<'a> {
             policy: Policy::default(),
             prefix,
             takes_slots: TakesSlots::default(),
+            keeps_awake: false,
             room_read: Cell::new(None),
         }
     }
 
     pub fn with_policy(mut self, policy: Policy) -> Jobs<'a> {
         self.policy = policy;
+        self
+    }
+
+    pub fn keeping_the_machine_awake(mut self, keeps_awake: bool) -> Jobs<'a> {
+        self.keeps_awake = keeps_awake;
         self
     }
 
@@ -285,6 +293,7 @@ impl<'a> Jobs<'a> {
         let mut room = Room {
             disk: DiskSpace::read(self.store, self.os),
             available: self.os.memory_available(),
+            memory_limit: self.os.memory_limit(),
             reserve: machine.memory_reserve.unwrap_or(self.policy.memory_reserve),
             promised,
             in_use_by_jobs,
@@ -516,6 +525,7 @@ impl<'a> Jobs<'a> {
                     .clone()
                     .unwrap_or_else(|| String::from("it was not read for this job")),
             },
+            memory_limit: None,
             reserve: self.policy.memory_reserve,
             promised: Vec::new(),
             in_use_by_jobs: 0,
@@ -683,6 +693,7 @@ impl<'a> Jobs<'a> {
                 .time_limit
                 .and_then(|limit| std::time::Duration::try_from(limit).ok()),
             until_stopped: runs == Runs::UntilStopped,
+            keeps_awake: self.keeps_awake,
             sandbox: request.sandbox.clone(),
         };
         let reservation = admitted

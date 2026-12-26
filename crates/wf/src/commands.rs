@@ -116,7 +116,7 @@ pub fn execute(
             crate::job::hold_while_it_runs(*process, Timestamp::from_millisecond(*since_ms)?);
             Ok(())
         }
-        Command::RepoChecks(asked) => out.show(&repo_checks::list(&asked.folder)?),
+        Command::RepoChecks(asked) => out.show(&asked.listing()?),
         Command::TryChecks(asked) => {
             return crate::try_checks::execute(asked, state_dir, clock, memory_reserve, out);
         }
@@ -124,10 +124,12 @@ pub fn execute(
             let factory = crate::removal::OfTheFactory::default();
             return crate::removal::remove(asked, Some(state_dir), factory, now, out);
         }
+        Command::AnswerUpdate(asked) => out.show(&crate::update::ReleaseAnswer::to(asked)?),
         Command::Setup(_) => {
             anyhow::bail!("setup is answered before the state is opened")
         }
         Command::WriteLauncher(asked) => out.show(&crate::install::write_pinned_launcher(asked)?),
+        Command::WriteCrate(asked) => out.show(&crate::install::write_crate_for_the_file(asked)?),
         Command::Cache(command) => {
             let mut store = open_store(state_dir, now)?;
             crate::cache_view::execute(command, &mut store, out)

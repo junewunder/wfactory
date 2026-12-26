@@ -47,6 +47,7 @@ mod meant;
 mod merging;
 mod move_back;
 mod needed_checks;
+mod new_crate;
 mod new_tests;
 mod no_state;
 mod on_a_copy;
@@ -60,6 +61,7 @@ mod owner_take;
 mod page_names;
 mod panics;
 mod person_command;
+mod pinned_version;
 mod removal;
 mod repo_checks_view;
 pub mod report;
@@ -77,6 +79,7 @@ mod session_end;
 mod session_input;
 mod session_server;
 mod session_shown;
+mod setup;
 mod stack_lander;
 pub mod start;
 mod status;
@@ -125,6 +128,7 @@ pub use crate::mcp::{
     Checkout, ExplainsFailures, FailedHere, FailedRun, InParts, JobTarget, SearchesSessions,
     SessionTool, ToolFn, ToolScope, WithData, harness_tools,
 };
+pub use crate::new_crate::{ExampleCrate, NewCrate, WfFrom};
 pub use crate::on_a_copy::{CheckOnACopy, EndedOnACopy, OnACopy, SessionOnACopy};
 pub use crate::own_build::KeepsCurrent;
 pub use crate::own_harness::private_guides;
@@ -158,10 +162,10 @@ pub use lane::{
     RedAtBase, Refusal, RefusedTry, Remedy, ResolveFn, Resolver, ReviewAsk, Reviewed, Run,
     RunCheck, SHARED_SCOPE, Said, SaidOrDid, Scope, ScopeOf, Scopes, Script, SessionEntry,
     SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Starting, Stop,
-    Submitter, Take, TakeFailed, Took, ToolAnswer, ToolCall, ToolError, Transcript, Trusted, Try,
-    Verdict, Wait, WhatToLookAt, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
-    as_one_list, fence_around, github_repository, issue_in_output, issue_key, parse_issue,
-    sent_prompt_path, shell_join,
+    Submitter, Take, TakeFailed, TellsReady, Took, ToolAnswer, ToolCall, ToolError, Transcript,
+    Trusted, Try, Verdict, Wait, WhatToLookAt, WhenRedAtBase, Woke, WordsFrom, Worker,
+    WorkerChoice, Workspace, as_one_list, fence_around, github_repository, issue_in_output,
+    issue_key, parse_issue, sent_prompt_path, shell_join,
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
@@ -194,6 +198,12 @@ const REVISION_IN_TESTS: &str = "0123456789abcdef0123456789abcdef01234567";
 
 pub fn plain_main(revision: Revision, gives_guides: Option<GivesGuides>) -> ExitCode {
     revision.names_this_program();
+    pinned_version::names_this_program();
+    match pinned_version::hand_over() {
+        Ok(None) => {}
+        Ok(Some(code)) => return code,
+        Err(refused) => return exit_code(Err(refused)),
+    }
     if let Some(factory) = Factory::of_this_checkouts_file() {
         return factory.giving_guides_with(gives_guides).main(revision);
     }
@@ -280,11 +290,19 @@ fn run_command(
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::RepoChecks(asked) = command {
-        Output::of(global.json).show(&repo_checks::list(&asked.folder)?)?;
+        Output::of(global.json).show(&asked.listing()?)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::WriteLauncher(asked) = command {
         Output::of(global.json).show(&install::write_pinned_launcher(asked)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::WriteCrate(asked) = command {
+        Output::of(global.json).show(&install::write_crate_for_the_file(asked)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::AnswerUpdate(asked) = command {
+        Output::of(true).show(&update::ReleaseAnswer::to(asked)?)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::Remove(asked) = command {

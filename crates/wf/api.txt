@@ -112,6 +112,7 @@ enum Stop, open
 enum Submitter, open
 enum TakeFailed, open
 enum TakeWait, open
+enum TellsReady, open
 enum Tier, open
 enum Took, open
 enum ToolError, open
@@ -122,6 +123,7 @@ enum UnitEvent, open
 enum UnitState, open
 enum ValueRefused, open
 enum Verdict, open
+enum WfFrom<'a>, open
 enum WhenRedAtBase, open
 enum WordsFrom, open
 enum first_look::ChangedBefore, open
@@ -149,6 +151,7 @@ enum lane::clean::InTheWay, unnamed
 enum lane::closed_issues::ClosedBy, unnamed
 enum lane::error::Error, unnamed
 enum lane::forge::Forge, unnamed
+enum lane::listed_targets::NoTarget, unnamed
 enum lane::session::ProviderLink, unnamed
 enum lane::sign_in::HeldSignIn, unnamed
 enum lane::submit::Submitted, unnamed
@@ -354,6 +357,9 @@ field Ensured::Added::0: UnitId
 field Ensured::Exists::0: Box<Unit>
 field Entry::Hit::0: Hit<'c>
 field Entry::Miss::0: Writer<'c>
+field ExampleCrate::dependencies: &'static [&'static str]
+field ExampleCrate::name: &'static str
+field ExampleCrate::source: &'static str
 field FailedAt::commit: String
 field FailedAt::failures: Vec<String>
 field FailedAt::unit: UnitId
@@ -436,7 +442,7 @@ field IssueQueue::repository: fn(&std::path::Path) -> Result<String, String>
 field IssueRef::number: u64
 field IssueRef::repo: String
 field JobId::0: i64
-field JobTarget::args: fn(&std::path::Path, &str) -> Result<Vec<String>, String>
+field JobTarget::args: Args
 field JobTarget::description: String
 field JobTarget::job: String
 field Judged::Fail::exit: Option<i32>
@@ -501,6 +507,7 @@ field MessageKind::News::0: NewsKind
 field MessageOption::key: String
 field MessageOption::label: String
 field MessageOption::reply: Option<String>
+field NewCrate::install: Install
 field NewUnit::body: &'a str
 field NewUnit::kind: &'a str
 field NewUnit::labels: &'a [String]
@@ -796,6 +803,9 @@ field TakeWait::UnderTheirLevel::queued: u32
 field TakeWait::UnderTheirLevel::why: String
 field TakeWait::Waiting::moving: u32
 field TakeWait::Waiting::on_the_owner: Vec<String>
+field TellsReady::Command::0: Vec<String>
+field TellsReady::InstalledAsLocked::installed: String
+field TellsReady::InstalledAsLocked::lock: String
 field Took::Claimed::0: Box<tracker::types::Claim>
 field Took::Nothing::0: TakeWait
 field ToolCall::input: String
@@ -915,6 +925,9 @@ field VerifiedHere::tree: String
 field Wait::give_up_after: Option<jiff::SignedDuration>
 field Wait::on: Vec<On>
 field Wait::wake_on_stalled: bool
+field WfFrom::Commit::rev: &'a str
+field WfFrom::Commit::url: &'a str
+field WfFrom::CrateHere::0: &'a std::path::Path
 field WhatToLookAt::do_this: String
 field WhatToLookAt::should_see: String
 field WhenRedAtBase::NoNewFailures::0: FailureNames
@@ -1138,6 +1151,7 @@ field jobs::types::Room::disk: jobs::disk::DiskSpace
 field jobs::types::Room::end_by_themselves: Vec<jobs::limit_for_a_while::EndsByItself>
 field jobs::types::Room::in_use_by_jobs: u64
 field jobs::types::Room::line: Vec<os::line::Ticket>
+field jobs::types::Room::memory_limit: Option<u64>
 field jobs::types::Room::promised: Vec<jobs::types::Promise>
 field jobs::types::Room::reserve: u64
 field jobs::types::Room::slots: Vec<jobs::types::Slot>
@@ -1252,6 +1266,8 @@ field lane::error::Error::BadResolverPattern::resolver: String
 field lane::error::Error::BadResolverPattern::why: String
 field lane::error::Error::BadScopeName::name: String
 field lane::error::Error::BadSeenPath::path: String
+field lane::error::Error::BadTargetPattern::pattern: String
+field lane::error::Error::BadTargetPattern::why: String
 field lane::error::Error::BadTouchesEverythingPattern::pattern: String
 field lane::error::Error::BadTouchesEverythingPattern::why: String
 field lane::error::Error::BringsBack::why: String
@@ -1270,11 +1286,15 @@ field lane::error::Error::CheckByEyeLacks::needs: &'static str
 field lane::error::Error::CheckByEyeNotCalledFor::check: String
 field lane::error::Error::CheckByEyeNotCalledFor::checkout: std::path::PathBuf
 field lane::error::Error::CheckByEyeNotCalledFor::covers: String
+field lane::error::Error::CheckNeedsATarget::name: String
+field lane::error::Error::CheckNeedsATarget::takes: String
 field lane::error::Error::CheckTakesNoTarget::name: String
 field lane::error::Error::CheckTargetIsTheWhole::name: String
 field lane::error::Error::CheckTargetIsTheWhole::target: String
 field lane::error::Error::CheckTargetRefused::name: String
 field lane::error::Error::CheckTargetRefused::why: String
+field lane::error::Error::CheckTargetsUnread::name: String
+field lane::error::Error::CheckTargetsUnread::why: String
 field lane::error::Error::ClaimHoldIllegal::0: machines::Illegal
 field lane::error::Error::Corrupt::column: &'static str
 field lane::error::Error::Corrupt::effect: i64
@@ -1369,6 +1389,7 @@ field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
 field lane::error::Error::NotATreeToCheck::trees: String
 field lane::error::Error::NotAWorkTreeOfThisRepository::path: std::path::PathBuf
 field lane::error::Error::NotAWorkTreeOfThisRepository::why: String
+field lane::error::Error::NotComparedOnATarget::name: String
 field lane::error::Error::NotLandable::checked: String
 field lane::error::Error::NotLandable::clean: bool
 field lane::error::Error::NotLandable::head: String
@@ -1475,6 +1496,8 @@ field lane::lander::Entry::checks: Vec<Check>
 field lane::lander::Entry::commit: String
 field lane::lander::Entry::scope: Option<String>
 field lane::lander::Entry::unit: Unit
+field lane::listed_targets::NoTarget::Refused::0: String
+field lane::listed_targets::NoTarget::Unread::0: String
 field lane::missing_check_program::MissingCheckProgram::check: String
 field lane::missing_check_program::MissingCheckProgram::program: String
 field lane::owner_calls::UnitsSpan::from: jiff::Timestamp
@@ -1619,6 +1642,7 @@ field os::JobSpec::command: Vec<String>
 field os::JobSpec::cpu_weight: Option<u32>
 field os::JobSpec::dir: std::path::PathBuf
 field os::JobSpec::env: std::collections::BTreeMap<String, String>
+field os::JobSpec::keeps_awake: bool
 field os::JobSpec::launched_at: jiff::Timestamp
 field os::JobSpec::memory_earlier_curve: Option<os::promised::Curve>
 field os::JobSpec::memory_earlier_peak: Option<os::held::EarlierPeak>
@@ -1634,6 +1658,7 @@ field os::JobSpec::time_limit: Option<std::time::Duration>
 field os::JobSpec::until_stopped: bool
 field os::NoManager::Missing::why: String
 field os::NoManager::NoAnswer::0: os::Unreachable
+field os::NoManager::Refused::0: os::Unreachable
 field os::Observed::Ended::0: os::End
 field os::Observed::Lost::why: String
 field os::Observed::Running::memory_in_use: Option<os::held::InUse>
@@ -2762,6 +2787,7 @@ fn EachPackage::reached_from_outside_by(self, impl IntoIterator<Item = impl Into
 fn Effort::name(self) -> &'static str, in impl Effort
 fn EndValue::of<T: serde::Serialize + ?Sized>(&T) -> Result<EndValue, ValueRefused>, in impl EndValue
 fn Ensured::id(&self) -> UnitId, in impl Ensured
+fn ExampleCrate::as_harness(&self, &str, WfFrom<'_>) -> anyhow::Result<NewCrate>, in impl ExampleCrate
 fn Factory::backs_up_every(self, jiff::SignedDuration, impl Into<std::path::PathBuf>, u32) -> Factory, in impl Factory
 fn Factory::builds_kept_unused(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::builds_make_again(self, MadeAgain) -> Factory, in impl Factory
@@ -2793,7 +2819,7 @@ fn Factory::hook_limits(self, hook::Limits) -> Factory, in impl Factory
 fn Factory::issue_lane(self, &str, IssueQueue) -> Factory, in impl Factory
 fn Factory::job_outputs_at_most(self, u64) -> Factory, in impl Factory
 fn Factory::job_outputs_whole_for(self, jiff::SignedDuration) -> Factory, in impl Factory
-fn Factory::job_target(self, JobTarget) -> Factory, in impl Factory
+fn Factory::job_target<Args>(self, JobTarget<Args>) -> Factory where Args: Fn(&std::path::Path, &str) -> Result<Vec<String>, String> + Send + Sync + 'static, in impl Factory
 fn Factory::job_variables(self, JobVariables) -> Factory, in impl Factory
 fn Factory::keeps_its_build_current(self, KeepsCurrent) -> Factory, in impl Factory
 fn Factory::keeps_the_choice_of_worker(self, &str) -> Factory, in impl Factory
@@ -3039,6 +3065,9 @@ fn MergeMethod::flag(self) -> &'static str, in impl MergeMethod
 fn MergedFiles::name(self) -> &'static str, in impl MergedFiles
 fn Merges::probe(self) -> &'static str, in impl Merges
 fn MessageKind::name(self) -> &'static str, in impl MessageKind
+fn NewCrate::files(&self) -> [std::path::PathBuf; 3], in impl NewCrate
+fn NewCrate::refuse_if_there(&std::path::Path) -> anyhow::Result<()>, in impl NewCrate
+fn NewCrate::write(&self, &std::path::Path) -> anyhow::Result<()>, in impl NewCrate
 fn NewsKind::name(self) -> &'static str, in impl NewsKind
 fn NewsKind::named(&str) -> Option<NewsKind>, in impl NewsKind
 fn NewsKind::tier(self) -> Tier, in impl NewsKind
@@ -3051,20 +3080,25 @@ fn Outcome::finished_with<T: serde::Serialize + ?Sized>(impl Into<String>, &T) -
 fn Outside::new(&str, &str, &str) -> Outside, in impl Outside
 fn OwnerCheck::covered_patterns(&self) -> Option<&[String]>, in impl OwnerCheck
 fn OwnerCheck::covers(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
+fn OwnerCheck::does_not_cover(self, impl IntoIterator<Item = impl Into<String>>) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::fix(&self) -> Option<&CheckFix>, in impl OwnerCheck
 fn OwnerCheck::fixed_by(self, impl Into<CheckFix>) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::for_each_package(self, EachPackage) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::is_asked_for_by(&self, &str) -> bool, in impl OwnerCheck
+fn OwnerCheck::listed_targets(&self) -> Option<&lane::listed_targets::ListedTargets>, in impl OwnerCheck
 fn OwnerCheck::name_to_ask_for(&self) -> String, in impl OwnerCheck
 fn OwnerCheck::on_a_copy(self) -> OwnerCheck, in impl OwnerCheck
+fn OwnerCheck::on_a_listed_target(self, lane::listed_targets::ListedTargets) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::on_a_target(self, CheckTarget) -> OwnerCheck, in impl OwnerCheck
 fn OwnerCheck::only_when_ready(self, Readiness) -> Result<OwnerCheck, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::pass_holds_by_its_packages_files(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::passing_on_exact_files_alone(self) -> OwnerCheck, in impl OwnerCheck
+fn OwnerCheck::patterns_not_covered(&self) -> &[String], in impl OwnerCheck
 fn OwnerCheck::readiness(&self) -> Option<&Readiness>, in impl OwnerCheck
 fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::runs_in(&self, &std::path::Path, &str) -> Result<Vec<OwnerCheck>, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::runs_on_a_copy(&self) -> bool, in impl OwnerCheck
+fn OwnerCheck::runs_whole(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
 fn PermissionMode::name(self) -> &'static str, in impl PermissionMode
@@ -3086,9 +3120,10 @@ fn QuietHours::are_on(&self, jiff::Timestamp, &jiff::tz::TimeZone) -> bool, in i
 fn QuietHours::new(Hours) -> QuietHours, in impl QuietHours
 fn Ran::output_tail(&self) -> Result<String, lane::error::Error>, in impl Ran
 fn Ran::succeeded(&self) -> bool, in impl Ran
-fn Readiness::command(&self) -> &[String], in impl Readiness
+fn Readiness::installed_as_locked(impl Into<String>, impl Into<String>, Remedy) -> Readiness, in impl Readiness
 fn Readiness::limit(&self) -> jiff::SignedDuration, in impl Readiness
 fn Readiness::remedy(&self) -> &Remedy, in impl Readiness
+fn Readiness::tells(&self) -> &TellsReady, in impl Readiness
 fn Readiness::told_by(impl IntoIterator<Item = impl Into<String>>, Remedy) -> Readiness, in impl Readiness
 fn Readiness::within(self, jiff::SignedDuration) -> Readiness, in impl Readiness
 fn ReadyWhen::accepts(&str) -> ReadyWhen, in impl ReadyWhen
@@ -3506,6 +3541,9 @@ fn lane::error::Error::unanswered(&self) -> Option<String>, in impl lane::error:
 fn lane::github::Backoff::file(&self) -> Option<&std::path::Path>, in impl lane::github::Backoff
 fn lane::lander::Desk::land<T>(&mut self, &lane::lander::Entry, impl FnOnce(&mut Cx<'_>) -> Result<T, Stop>) -> Result<T, Stop>, in impl lane::lander::Desk<'_, '_>
 fn lane::lander::Entry::as_candidate(&self) -> Candidate, in impl lane::lander::Entry
+fn lane::listed_targets::ListedTargets::in_words(&self, &std::path::Path) -> String, in impl lane::listed_targets::ListedTargets
+fn lane::listed_targets::ListedTargets::pick(&self, &std::path::Path, &str) -> Result<String, lane::listed_targets::NoTarget>, in impl lane::listed_targets::ListedTargets
+fn lane::listed_targets::ListedTargets::rule_in_words(&self) -> String, in impl lane::listed_targets::ListedTargets
 fn lane::owner_calls::UnitsSpans::copied_until(&self, jiff::Timestamp), in impl lane::owner_calls::UnitsSpans
 fn lane::owner_calls::UnitsSpans::never_copied(&self), in impl lane::owner_calls::UnitsSpans
 fn lane::owner_calls::UnitsSpans::prompted(&self, jiff::Timestamp), in impl lane::owner_calls::UnitsSpans
@@ -3569,6 +3607,7 @@ fn os::Os::lingering(&self) -> os::service::Lingering
 fn os::Os::manager_answers(&self) -> Result<(), os::NoManager>
 fn os::Os::memory_available(&self) -> os::memory::Memory
 fn os::Os::memory_held(&self, &os::name::JobName) -> os::memory::Memory
+fn os::Os::memory_limit(&self) -> Option<u64>
 fn os::Os::memory_total(&self) -> os::memory::Memory
 fn os::Os::names(&self, &str) -> Result<Vec<os::name::JobName>, os::Unreachable>
 fn os::Os::names_other_factories(&self) -> bool
@@ -3744,6 +3783,7 @@ fn store::Store::tell_build(&self, &os::build::Build) -> Result<(), store::error
 fn store::Store::transitions(&self, &str, i64) -> Result<Vec<store::Transition>, store::error::Error>, in impl store::Store
 fn store::Store::undo_an_unfinished_change(&self) -> Result<bool, store::error::Error>, in impl store::Store
 fn store::Unlogged::field(self) -> &'static str, in impl store::Unlogged, const
+fn store::error::Error::is_damage(&self) -> bool, in impl store::error::Error
 fn table::table<R: AsRef<[String]>>(&[R]) -> String
 fn tracker::acting::Acting::is_owner(&self) -> bool, in impl tracker::acting::Acting
 fn tracker::acting::Acting::name(&self) -> &str, in impl tracker::acting::Acting
@@ -3841,6 +3881,7 @@ impl Clone for EndValue
 impl Clone for EndedAttempt
 impl Clone for EndedOnACopy
 impl Clone for Ensured
+impl Clone for ExampleCrate
 impl Clone for FailedAt
 impl Clone for FailedHere
 impl Clone for FailedRun
@@ -3958,6 +3999,7 @@ impl Clone for Started
 impl Clone for Starting
 impl Clone for Submitter
 impl Clone for TakeWait
+impl Clone for TellsReady
 impl Clone for TestFiles
 impl Clone for Tier
 impl Clone for Took
@@ -3984,6 +4026,7 @@ impl Clone for ValueRefused
 impl Clone for Verdict
 impl Clone for VerifiedHere
 impl Clone for Wait
+impl Clone for WfFrom
 impl Clone for WhatToLookAt
 impl Clone for WhenRedAtBase
 impl Clone for Wished
@@ -4063,6 +4106,8 @@ impl Clone for lane::issues::Assignee
 impl Clone for lane::issues::IssueLabel
 impl Clone for lane::issues::Listing
 impl Clone for lane::lander::Entry
+impl Clone for lane::listed_targets::ListedTargets
+impl Clone for lane::listed_targets::NoTarget
 impl Clone for lane::missing_check_program::MissingCheckProgram
 impl Clone for lane::owner_calls::UnitsSpan
 impl Clone for lane::pictures::Download
@@ -4329,6 +4374,7 @@ impl Copy for CheckVerdict
 impl Copy for Checkout
 impl Copy for CommitTree
 impl Copy for Effort
+impl Copy for ExampleCrate
 impl Copy for Got
 impl Copy for Hours
 impl Copy for InParts
@@ -4359,6 +4405,7 @@ impl Copy for Trust
 impl Copy for UnitEvent
 impl Copy for UnitId
 impl Copy for UnitState
+impl Copy for WfFrom
 impl Copy for Wished
 impl Copy for WishedIn
 impl Copy for Wishes
@@ -4640,6 +4687,7 @@ impl Eq for Stands
 impl Eq for Started
 impl Eq for Submitter
 impl Eq for TakeWait
+impl Eq for TellsReady
 impl Eq for Tier
 impl Eq for Took
 impl Eq for ToolAnswer
@@ -4725,6 +4773,8 @@ impl Eq for lane::issues::Assignee
 impl Eq for lane::issues::IssueLabel
 impl Eq for lane::issues::Listing
 impl Eq for lane::lander::Entry
+impl Eq for lane::listed_targets::ListedTargets
+impl Eq for lane::listed_targets::NoTarget
 impl Eq for lane::missing_check_program::MissingCheckProgram
 impl Eq for lane::owner_calls::UnitsSpan
 impl Eq for lane::pictures::Download
@@ -5177,6 +5227,7 @@ impl PartialEq for Stands
 impl PartialEq for Started
 impl PartialEq for Submitter
 impl PartialEq for TakeWait
+impl PartialEq for TellsReady
 impl PartialEq for Tier
 impl PartialEq for Took
 impl PartialEq for ToolAnswer
@@ -5266,6 +5317,8 @@ impl PartialEq for lane::issues::Assignee
 impl PartialEq for lane::issues::IssueLabel
 impl PartialEq for lane::issues::Listing
 impl PartialEq for lane::lander::Entry
+impl PartialEq for lane::listed_targets::ListedTargets
+impl PartialEq for lane::listed_targets::NoTarget
 impl PartialEq for lane::missing_check_program::MissingCheckProgram
 impl PartialEq for lane::owner_calls::UnitsSpan
 impl PartialEq for lane::pictures::Download
@@ -5930,6 +5983,7 @@ impl std::fmt::Debug for EndValue
 impl std::fmt::Debug for EndedAttempt
 impl std::fmt::Debug for EndedOnACopy
 impl std::fmt::Debug for Ensured
+impl std::fmt::Debug for ExampleCrate
 impl std::fmt::Debug for FailedAt
 impl std::fmt::Debug for FailedHere
 impl std::fmt::Debug for FailedRun
@@ -5987,6 +6041,7 @@ impl std::fmt::Debug for Message
 impl std::fmt::Debug for MessageKind
 impl std::fmt::Debug for MessageOption
 impl std::fmt::Debug for MustRunTests
+impl std::fmt::Debug for NewCrate
 impl std::fmt::Debug for NewUnit
 impl std::fmt::Debug for NewsKind
 impl std::fmt::Debug for NoVerdictRun
@@ -6049,6 +6104,7 @@ impl std::fmt::Debug for Stop
 impl std::fmt::Debug for Submitter
 impl std::fmt::Debug for TakeFailed
 impl std::fmt::Debug for TakeWait
+impl std::fmt::Debug for TellsReady
 impl std::fmt::Debug for TestFiles
 impl std::fmt::Debug for Tier
 impl std::fmt::Debug for Took
@@ -6076,6 +6132,7 @@ impl std::fmt::Debug for ValueRefused
 impl std::fmt::Debug for Verdict
 impl std::fmt::Debug for VerifiedHere
 impl std::fmt::Debug for Wait
+impl std::fmt::Debug for WfFrom
 impl std::fmt::Debug for WhatToLookAt
 impl std::fmt::Debug for WhenRedAtBase
 impl std::fmt::Debug for Wished
@@ -6157,6 +6214,8 @@ impl std::fmt::Debug for lane::issues::Assignee
 impl std::fmt::Debug for lane::issues::IssueLabel
 impl std::fmt::Debug for lane::issues::Listing
 impl std::fmt::Debug for lane::lander::Entry
+impl std::fmt::Debug for lane::listed_targets::ListedTargets
+impl std::fmt::Debug for lane::listed_targets::NoTarget
 impl std::fmt::Debug for lane::missing_check_program::MissingCheckProgram
 impl std::fmt::Debug for lane::owner_calls::UnitsSpan
 impl std::fmt::Debug for lane::owner_calls::UnitsSpans
@@ -6656,6 +6715,7 @@ struct EarlierText, open
 struct EndValue
 struct EndedAttempt, open
 struct EndedOnACopy, open
+struct ExampleCrate, open
 struct Factory
 struct FailedAt, open
 struct FailedHere, open
@@ -6682,7 +6742,7 @@ struct IssueQueue, open
 struct IssueRef, open
 struct Issues
 struct JobId, open
-struct JobTarget, open
+struct JobTarget<Args = fn(&std::path::Path, &str) -> Result<Vec<String>, String>> where Args: Fn(&std::path::Path, &str) -> Result<Vec<String>, String>, open
 struct JobVariables
 struct Keeps
 struct KeepsCurrent, open
@@ -6705,6 +6765,7 @@ struct MayChange
 struct Measured, open
 struct Message, open
 struct MessageOption, open
+struct NewCrate
 struct NewUnit<'a>, open
 struct NoVerdictRun, open
 struct OnACopy
@@ -6832,6 +6893,7 @@ struct lane::issues::IssueLabel, unnamed
 struct lane::issues::Listing, unnamed
 struct lane::lander::Desk<'s, 'a>, unnamed
 struct lane::lander::Entry, unnamed
+struct lane::listed_targets::ListedTargets, unnamed
 struct lane::missing_check_program::MissingCheckProgram, unnamed
 struct lane::owner_calls::UnitsSpan, unnamed
 struct lane::owner_calls::UnitsSpans, unnamed
@@ -7331,6 +7393,8 @@ variant TakeWait::QueueFullOnTheOwner {}, open
 variant TakeWait::RunMoves {}, open
 variant TakeWait::UnderTheirLevel {}, open
 variant TakeWait::Waiting {}, open
+variant TellsReady::Command(), open
+variant TellsReady::InstalledAsLocked {}, open
 variant Tier::Summary, open
 variant Tier::Wake, open
 variant Took::Claimed(), open
@@ -7394,6 +7458,8 @@ variant ValueRefused::TooLarge {}, open
 variant Verdict::Fail(), open
 variant Verdict::NoVerdict {}, open
 variant Verdict::Pass(), open
+variant WfFrom::Commit {}, open
+variant WfFrom::CrateHere(), open
 variant WhenRedAtBase::NoNewFailures(), open
 variant WhenRedAtBase::SameExit, open
 variant WordsFrom::Everyone, open
@@ -7511,6 +7577,7 @@ variant lane::error::Error::BadReadiness {}
 variant lane::error::Error::BadResolverPattern {}
 variant lane::error::Error::BadScopeName {}
 variant lane::error::Error::BadSeenPath {}
+variant lane::error::Error::BadTargetPattern {}
 variant lane::error::Error::BadTouchesEverythingPattern {}
 variant lane::error::Error::BegunMeanwhile
 variant lane::error::Error::BlankFinding
@@ -7523,9 +7590,11 @@ variant lane::error::Error::Cache()
 variant lane::error::Error::CannotFence {}
 variant lane::error::Error::CheckByEyeLacks {}
 variant lane::error::Error::CheckByEyeNotCalledFor {}
+variant lane::error::Error::CheckNeedsATarget {}
 variant lane::error::Error::CheckTakesNoTarget {}
 variant lane::error::Error::CheckTargetIsTheWhole {}
 variant lane::error::Error::CheckTargetRefused {}
+variant lane::error::Error::CheckTargetsUnread {}
 variant lane::error::Error::ClaimHoldIllegal()
 variant lane::error::Error::ClaimsAlreadyHeld
 variant lane::error::Error::Corrupt {}
@@ -7589,6 +7658,7 @@ variant lane::error::Error::NotALogin {}
 variant lane::error::Error::NotAPictureToAttach {}
 variant lane::error::Error::NotATreeToCheck {}
 variant lane::error::Error::NotAWorkTreeOfThisRepository {}
+variant lane::error::Error::NotComparedOnATarget {}
 variant lane::error::Error::NotHeldByHand
 variant lane::error::Error::NotLandable {}
 variant lane::error::Error::NotMayRun {}
@@ -7642,6 +7712,8 @@ variant lane::error::Error::WritesOutsideTree {}
 variant lane::forge::Forge::Another
 variant lane::forge::Forge::NoHostNamed
 variant lane::forge::Forge::ServedByGh
+variant lane::listed_targets::NoTarget::Refused()
+variant lane::listed_targets::NoTarget::Unread()
 variant lane::session::ProviderLink::Reconnecting()
 variant lane::session::ProviderLink::Working
 variant lane::sign_in::HeldSignIn::Missing
@@ -7737,6 +7809,7 @@ variant os::How::OutOfMemory
 variant os::How::Signaled {}
 variant os::NoManager::Missing {}
 variant os::NoManager::NoAnswer()
+variant os::NoManager::Refused()
 variant os::Observed::Absent
 variant os::Observed::Ended()
 variant os::Observed::Lost {}
@@ -7802,6 +7875,7 @@ variant report::shell::Place::OtherMachine(), open
 variant report::shell::Place::ThisMachine, open
 variant report::shell::WhyUnread::AnotherCommandMayReadItFirst, open
 variant report::shell::WhyUnread::ItsProgramIsKnownOnlyWhenItRuns, open
+variant report::shell::WhyUnread::ScriptComesFromAPipe, open
 variant report::shell::WhyUnread::ScriptsAreNestedTooDeep, open
 variant report::shell::WhyUnread::SomethingIsLeftOpen, open
 variant report::shell::git::Act::Commits {}, open

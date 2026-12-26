@@ -374,6 +374,14 @@ const TAKE_FILE_NAMES: &[&str] = &[
     "touch", "ls", "diff", "for", "jq",
 ];
 
+#[cfg(test)]
+pub fn of(kind: Kind) -> impl Iterator<Item = &'static str> {
+    TOOLS
+        .iter()
+        .filter(move |(meaning, _)| *meaning == Meaning::Is(kind))
+        .flat_map(|(_, tools)| tools.iter().copied())
+}
+
 pub fn is_harmless(program: &str) -> bool {
     HARMLESS.contains(&program)
 }

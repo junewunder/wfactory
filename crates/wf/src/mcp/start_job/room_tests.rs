@@ -186,7 +186,7 @@ fn a_job_that_waits_is_asked_for_again_inside_a_hold_and_starts_or_is_refused_as
 fn jobs_of_one_name_on_two_targets_wait_apart_and_both_start() {
     let state = tempfile::tempdir().unwrap();
     let os = full_machine();
-    let targets = [test_takes_a_word()];
+    let targets = [test_takes_a_word().into()];
     let mut server = session(state.path(), &os, minutes(30));
     server.job_targets = &targets;
     for target in ["one", "two"] {
@@ -269,7 +269,7 @@ fn the_server_that_takes_over_goes_on_with_a_wait_from_when_it_was_asked_for() {
 fn the_server_that_takes_over_finds_by_name_what_a_taken_unit_started_after_a_wait() {
     let state = tempfile::tempdir().unwrap();
     let os = full_machine();
-    let targets = [test_takes_a_word()];
+    let targets = [test_takes_a_word().into()];
     takes_a_unit(state.path());
     let mut before = session(state.path(), &os, minutes(30));
     frees_memory(&os);

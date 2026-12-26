@@ -3,22 +3,26 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use harness_file::{HarnessFile, Runs};
-use lane::shell_join;
+use harness_file::{Command, Glob, HarnessFile, Ready, Runs, Targets, ToldBy};
+use lane::{ListedTargets, OwnerCheck, Readiness, Remedy, TargetsOf, shell_join};
 
 pub(super) use harness_file::FILE;
 
 use super::file_guards::{GivesGuides, GuardsOfAFile};
 use super::{Built, Factory};
-use crate::cli::{FactoryCli, FactoryCommand, Global, McpArgs, SetupAsked, TRUST};
+use crate::cli::{FactoryCli, FactoryCommand, Global, McpArgs, SetupAsked, TRUST, WriteCrateAsked};
 use crate::declared_names::ReadFromFiles;
-use crate::file_trust::{FileTrust, Stands, WhyHeldBack};
+use crate::file_trust::{FileTrust, Stands, WhyHeldBack, command_in_words};
+use crate::mcp::TakesATarget;
+use crate::output::Output;
 use crate::own_harness::{
     PrivateEntries, ServedBy, in_the_file, is_the_same_name, named_in_both, tools_in_both,
 };
-use crate::script_tools::{Sources, ToolsOfAFile};
+use crate::script_tools::{LeftOut, Sources, ToolsOfAFile};
+use crate::status::GlobOfNoFile;
 
 const PLAIN_WF: &str = "wf";
+const HOW_IT_IS_ACCEPTED: &str = "A person has to look at what the file holds and accept it, by running this in a terminal of their own";
 
 pub(super) enum Loaded {
     Whole(Box<OfTheFile>),
@@ -35,9 +39,30 @@ pub(super) struct HeldBack {
 pub(super) struct OfTheFile {
     file: PathBuf,
     checks: Range<usize>,
+    lines_of_checks: Vec<usize>,
     jobs: Range<usize>,
+    globs: Vec<Glob>,
+    job_targets: Range<usize>,
     tools: ToolsOfAFile,
     guards: GuardsOfAFile,
+}
+
+impl HeldBack {
+    pub(super) fn what(&self) -> String {
+        format!(
+            "The checks, jobs, tools and guards of this repository's {FILE} are held back: {}",
+            self.why
+        )
+    }
+
+    pub(super) fn how_it_is_accepted(&self) -> Option<String> {
+        match self.why {
+            WhyHeldBack::NeverAccepted | WhyHeldBack::RemoteChanged | WhyHeldBack::OtherVersion => {
+                Some(format!("{HOW_IT_IS_ACCEPTED}: {}", line_to_type(&self.top)))
+            }
+            WhyHeldBack::Unreadable(_) => None,
+        }
+    }
 }
 
 impl Factory {
@@ -107,21 +132,29 @@ impl Factory {
             Ok(read) => read,
             Err(why) => return self.refusing_the_private_file(why),
         };
+        let checks = match owner_checks_of(&read, &self.runs_ended_with_the_session) {
+            Ok(checks) => checks,
+            Err(why) => return self.refusing_the_private_file(why),
+        };
         let fitted = self.fits_with_its_files().is_ok();
         let tools = ToolsOfAFile::of(file, &read);
-        let (mut factory, of_the_file) = self.with_the_checks_and_jobs_of(read, file, tools);
+        let (factory, of_the_file) = self.with_the_checks_and_jobs_of(checks, read, file, tools);
+        let (checks, jobs) = (of_the_file.checks.clone(), of_the_file.jobs.clone());
+        let job_targets = of_the_file.job_targets.clone();
+        let mut factory = Factory {
+            private_file: Some(Loaded::Whole(Box::new(of_the_file))),
+            ..factory
+        };
         if fitted && let Err(why) = factory.fits_with_its_files() {
-            factory.owner_checks.drain(of_the_file.checks);
-            factory.owner_jobs.drain(of_the_file.jobs);
+            factory.owner_checks.drain(checks);
+            factory.owner_jobs.drain(jobs);
+            factory.job_targets.drain(job_targets);
             return factory.refusing_the_private_file(format!(
                 "the checks of {} do not fit those of this repository: {why}",
                 file.display()
             ));
         }
-        Factory {
-            private_file: Some(Loaded::Whole(Box::new(of_the_file))),
-            ..factory
-        }
+        factory
     }
 
     fn refusing_the_private_file(self, why: String) -> Factory {
@@ -135,6 +168,13 @@ impl Factory {
         Factory {
             harness_file: Some(Loaded::HeldBack(Box::new(held_back))),
             ..self
+        }
+    }
+
+    pub(super) fn held_back(&self) -> Option<&HeldBack> {
+        match &self.harness_file {
+            Some(Loaded::HeldBack(held_back)) => Some(held_back),
+            Some(Loaded::Whole(_) | Loaded::Refused(_)) | None => None,
         }
     }
 
@@ -217,29 +257,29 @@ impl Factory {
     }
 
     pub(super) fn held_back_file(&self) -> Option<String> {
-        let Some(Loaded::HeldBack(held_back)) = &self.harness_file else {
-            return None;
-        };
+        let held_back = self.held_back()?;
         Some(format!(
-            "The checks, jobs, tools and guards of this repository's {FILE} are held back: {}. A person has to look at what the file holds and accept it, by running this in a terminal of their own:\n\n{}\n\nA session cannot do it for them: show them that line as it is. A session started after that has them.",
-            held_back.why,
+            "{}. {HOW_IT_IS_ACCEPTED}:\n\n{}\n\nA session cannot do it for them: show them that line as it is. A session started after that has them.",
+            held_back.what(),
             line_to_type(&held_back.top)
         ))
     }
 
     pub(super) fn held_back_commands(&self) -> Vec<(&str, Vec<String>)> {
-        let Some(Loaded::HeldBack(held_back)) = &self.harness_file else {
+        let Some(held_back) = self.held_back() else {
             return Vec::new();
         };
         let HarnessFile {
             checks,
             jobs,
+            globs: _,
             tool_folder: _,
             tools: _,
             tool_mistakes: _,
             guards: _,
             guard_mistakes: _,
             guides_switched_on_line: _,
+            declined: _,
         } = &held_back.file;
         let checks = checks.iter().map(|check| (&check.name, &check.runs));
         let jobs = jobs.iter().map(|job| (&job.name, &job.runs));
@@ -261,8 +301,13 @@ impl Factory {
     }
 
     fn with_the_file_read(self, read: HarnessFile, top: &Path) -> Factory {
+        let checks = match owner_checks_of(&read, &self.runs_ended_with_the_session) {
+            Ok(checks) => checks,
+            Err(why) => return self.refusing_the_file(why),
+        };
         let tools = ToolsOfAFile::of(Path::new(FILE), &read);
-        let (factory, of_the_file) = self.with_the_checks_and_jobs_of(read, &top.join(FILE), tools);
+        let (factory, of_the_file) =
+            self.with_the_checks_and_jobs_of(checks, read, &top.join(FILE), tools);
         Factory {
             harness_file: Some(Loaded::Whole(Box::new(of_the_file))),
             ..factory
@@ -277,46 +322,62 @@ impl Factory {
     }
 
     fn with_the_checks_and_jobs_of(
-        self,
+        mut self,
+        checks: Vec<OwnerCheck>,
         read: HarnessFile,
         file: &Path,
         tools: ToolsOfAFile,
     ) -> (Factory, OfTheFile) {
         let guards = GuardsOfAFile::of(&tools.file, &read);
         let (first_check, first_job) = (self.owner_checks.len(), self.owner_jobs.len());
-        let with_checks = read.checks.into_iter().fold(self, |factory, check| {
-            let command = command_with_its_env(&check.runs);
-            factory.owner_check(lane::RunCheck {
-                name: check.name,
-                command,
-                time_limit: check.runs.time_limit,
-                memory_max: check.runs.memory_max,
-                memory_needed: None,
-                slots: check.runs.slots,
-                keyed: None,
-                red_at_base: None,
-                must_run_tests: lane::MustRunTests::OnATarget,
-            })
-        });
-        let with_both = read.jobs.into_iter().fold(with_checks, |factory, job| {
+        let first_target = self.job_targets.len();
+        let runs_ended = self.runs_ended_with_the_session.clone();
+        let lines_of_checks = read.checks.iter().map(|check| check.line).collect();
+        self.owner_checks.extend(checks);
+        let with_both = read.jobs.into_iter().fold(self, |factory, job| {
             let command = command_with_its_env(&job.runs);
-            factory.owner_job(lane::Run {
+            let of = TargetsOf::Job(job.name.clone());
+            let targets = listed_targets(of, &job.runs, &runs_ended);
+            let takes = targets.map(|targets| TakesATarget::listed(&job.name, targets));
+            let mut factory = factory.owner_job(lane::Run {
                 name: job.name,
                 command,
                 time_limit: job.runs.time_limit,
                 memory_max: job.runs.memory_max,
                 memory_needed: None,
                 slots: job.runs.slots,
-            })
+            });
+            factory.job_targets.extend(takes);
+            factory
         });
         let of_the_file = OfTheFile {
             file: file.to_owned(),
             checks: first_check..with_both.owner_checks.len(),
+            lines_of_checks,
             jobs: first_job..with_both.owner_jobs.len(),
+            globs: read.globs,
+            job_targets: first_target..with_both.job_targets.len(),
             tools,
             guards,
         };
         (with_both, of_the_file)
+    }
+
+    pub(super) fn globs_that_match_no_file(&self) -> anyhow::Result<Vec<GlobOfNoFile>> {
+        let shared = [(&self.harness_file, true), (&self.private_file, false)];
+        let whole = shared
+            .into_iter()
+            .filter_map(|(file, is_shared)| match file {
+                Some(Loaded::Whole(of_the_file)) if !of_the_file.globs.is_empty() => {
+                    let file = match is_shared {
+                        true => PathBuf::from(FILE),
+                        false => of_the_file.file.clone(),
+                    };
+                    Some((file, of_the_file.globs.as_slice()))
+                }
+                _ => None,
+            });
+        crate::status::globs_that_match_no_file(&whole.collect::<Vec<_>>())
     }
 
     fn fits_with_its_files(&self) -> Result<(), String> {
@@ -326,10 +387,7 @@ impl Factory {
 
     fn whole_files(&self) -> impl Iterator<Item = &OfTheFile> {
         let files = [&self.harness_file, &self.private_file];
-        files.into_iter().filter_map(|file| match file {
-            Some(Loaded::Whole(of_the_file)) => Some(&**of_the_file),
-            Some(Loaded::Refused(_) | Loaded::HeldBack(_)) | None => None,
-        })
+        files.into_iter().filter_map(|file| whole(file.as_ref()))
     }
 
     pub(super) fn read_from_files(&self) -> ReadFromFiles {
@@ -353,6 +411,40 @@ impl Factory {
                 .map(str::to_owned)
                 .collect(),
         }
+    }
+
+    pub(super) fn places_that_name_the_check(&self, name: &str) -> Vec<String> {
+        let shared = whole(self.harness_file.as_ref()).map(|file| (String::from(FILE), file));
+        let private = whole(self.private_file.as_ref());
+        let private = private.map(|file| (file.file.display().to_string(), file));
+        let files = shared.into_iter().chain(private);
+        let in_the_files = files.flat_map(|(shown, of_the_file)| {
+            let checks = self.owner_checks.get(of_the_file.checks.clone());
+            checks
+                .unwrap_or_default()
+                .iter()
+                .zip(&of_the_file.lines_of_checks)
+                .filter(|(check, _)| check.run.name == name)
+                .map(move |(_, line)| format!("{shown}:{line}"))
+        });
+        let in_rust = self.checks_named_in_rust.iter();
+        let in_rust = in_rust
+            .filter(|(named, _)| named == name)
+            .map(|(_, at)| format!("{}:{}", at.file(), at.line()));
+        in_the_files.chain(in_rust).collect()
+    }
+
+    pub(super) fn write_crate(&self, asked: &WriteCrateAsked, out: Output) -> anyhow::Result<()> {
+        if !self.is_plain_wf() {
+            anyhow::bail!(
+                "{} is a factory in a Rust crate already: call .reads_wf_toml() in it to have the checks, jobs and tools of a {FILE}",
+                self.name
+            );
+        }
+        if let Some(Loaded::Refused(why)) = &self.harness_file {
+            anyhow::bail!("{why}");
+        }
+        out.show(&crate::install::write_crate_for_the_file(asked)?)
     }
 
     pub(super) fn tools_of_the_files(&self) -> impl Iterator<Item = &ToolsOfAFile> {
@@ -385,8 +477,10 @@ impl Factory {
             return self;
         };
         let (checks, jobs) = (of_the_file.checks.clone(), of_the_file.jobs.clone());
+        let job_targets = of_the_file.job_targets.clone();
         self.owner_checks.drain(checks);
         self.owner_jobs.drain(jobs);
+        self.job_targets.drain(job_targets);
         self.refusing_the_file(format!(
             "the checks of {FILE} do not fit those of the factory: {why}"
         ))
@@ -406,7 +500,8 @@ impl Factory {
 
     pub(super) fn refuse_what_needs_the_file(&self, cli: &FactoryCli) -> anyhow::Result<()> {
         let lists_every_factory = cli.machine.as_deref() == Some("");
-        if goes_on_without_the_file(&cli.command) || lists_every_factory {
+        let moves_the_pin = self.is_plain_wf() && matches!(cli.command, FactoryCommand::Update(_));
+        if goes_on_without_the_file(&cli.command) || lists_every_factory || moves_the_pin {
             return Ok(());
         }
         self.refused_file().map_err(anyhow::Error::msg)?;
@@ -426,10 +521,17 @@ impl Factory {
     pub(super) fn refuse_what_needs_a_crate(&self, command: &FactoryCommand) -> anyhow::Result<()> {
         match command.works_units_as() {
             Some(name) if self.is_plain_wf() => anyhow::bail!(
-                "{name} needs a program that works units, and a {FILE} holds only checks, jobs, tools and guards: a Rust crate is needed for it, with a factory that can keep this file through Factory::reads_wf_toml"
+                "{name} needs a program that works units, and a {FILE} holds only checks, jobs, tools and guards: a Rust crate is needed for it, and `wf write-crate NAME` writes one that keeps this file"
             ),
             _ => Ok(()),
         }
+    }
+}
+
+fn whole(file: Option<&Loaded>) -> Option<&OfTheFile> {
+    match file {
+        Some(Loaded::Whole(of_the_file)) => Some(of_the_file),
+        Some(Loaded::Refused(_) | Loaded::HeldBack(_)) | None => None,
     }
 }
 
@@ -443,6 +545,17 @@ fn takes_no_word_of_wfs(read: HarnessFile, file: &Path) -> Result<HarnessFile, S
         )),
         None => Ok(read),
     }
+}
+
+pub(crate) fn tools_left_out_of_the_file(text: &str, file: &Path) -> Result<Vec<LeftOut>, String> {
+    let read = HarnessFile::parse(text).map_err(|mistakes| mistakes.to_string())?;
+    let read = takes_no_word_of_wfs(read, file)?;
+    let top = file.parent().unwrap_or(Path::new(""));
+    let factory = Factory::plain_wf().with_the_file_read(read, top);
+    factory.refused_file()?;
+    factory.fits_with_its_files()?;
+    let found = factory.script_tools_in(top, &os::RunsWithInput::default());
+    Ok(found.left_out)
 }
 
 pub(super) fn line_to_type(top: &Path) -> String {
@@ -477,6 +590,7 @@ fn goes_on_without_the_file(command: &FactoryCommand) -> bool {
         FactoryCommand::Wf(_)
         | FactoryCommand::Hook(_)
         | FactoryCommand::GitHook(_)
+        | FactoryCommand::Doctor
         | FactoryCommand::Guards(_)
         | FactoryCommand::Down(_)
         | FactoryCommand::RunByPerson { .. }
@@ -495,8 +609,79 @@ fn serves_a_session_wf_started(args: &McpArgs) -> bool {
     !args.install && (args.unit.is_some() || args.review.is_some())
 }
 
+fn owner_checks_of(
+    file: &HarnessFile,
+    ended_with_the_session: &os::RunsWithInput,
+) -> Result<Vec<OwnerCheck>, String> {
+    let checks = file.checks.iter();
+    let checks = checks.map(|check| owner_check_of(check, ended_with_the_session));
+    let checks: Result<_, _> = checks.collect();
+    checks.map_err(|why| why.to_string())
+}
+
+fn owner_check_of(
+    check: &harness_file::Check,
+    ended_with_the_session: &os::RunsWithInput,
+) -> Result<OwnerCheck, lane::Error> {
+    let runs = &check.runs;
+    let owners = OwnerCheck::from(lane::RunCheck {
+        name: check.name.clone(),
+        command: command_with_its_env(runs),
+        time_limit: runs.time_limit,
+        memory_max: runs.memory_max,
+        memory_needed: None,
+        slots: runs.slots.clone(),
+        keyed: None,
+        red_at_base: None,
+        must_run_tests: lane::MustRunTests::OnATarget,
+    })
+    .covers(&check.only_for)?
+    .does_not_cover(&check.not_for)?;
+    let of = TargetsOf::Check(check.name.clone());
+    let owners = match listed_targets(of, runs, ended_with_the_session) {
+        Some(targets) => owners.on_a_listed_target(targets),
+        None => owners,
+    };
+    match &check.ready {
+        Some(ready) => owners.only_when_ready(readiness_of(ready)),
+        None => Ok(owners),
+    }
+}
+
+fn readiness_of(ready: &Ready) -> Readiness {
+    let remedy = match &ready.remedy {
+        harness_file::Remedy::Job(job) => Remedy::job(job),
+        harness_file::Remedy::Command(command) => {
+            Remedy::words(&format!("Run `{}`", command_in_words(command)))
+        }
+    };
+    match &ready.told_by {
+        ToldBy::Command(command) => Readiness::told_by(command.words(), remedy),
+        ToldBy::SameAsLocked { lock, installed } => {
+            Readiness::installed_as_locked(lock, installed, remedy)
+        }
+    }
+}
+
+fn listed_targets(
+    of: TargetsOf,
+    runs: &Runs,
+    ended_with_the_session: &os::RunsWithInput,
+) -> Option<ListedTargets> {
+    Some(match runs.targets.as_ref()? {
+        Targets::Matching(pattern) => ListedTargets::matching(of, pattern),
+        Targets::PrintedBy(command) => {
+            ListedTargets::printed_by(of, with_the_env_of(runs, command), ended_with_the_session)
+        }
+    })
+}
+
 fn command_with_its_env(runs: &Runs) -> Vec<String> {
-    let command = runs.command.words();
+    with_the_env_of(runs, &runs.command)
+}
+
+fn with_the_env_of(runs: &Runs, command: &Command) -> Vec<String> {
+    let command = command.words();
     if runs.env.is_empty() {
         return command;
     }
@@ -513,6 +698,8 @@ fn command_with_its_env(runs: &Runs) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use lane::{OwnerCheck, Readiness, Remedy};
 
     use super::{FILE, Factory};
 
@@ -543,6 +730,14 @@ mod tests {
         }
     }
 
+    fn by_eye(name: &str) -> lane::CheckByEye {
+        let look = lane::WhatToLookAt {
+            do_this: String::from("Open the page."),
+            should_see: String::from("The title is centred."),
+        };
+        lane::CheckByEye::new(name, look, ["pages/**"]).unwrap()
+    }
+
     fn refused(factory: Factory) -> String {
         factory.rehearsed().err().unwrap_or_default()
     }
@@ -558,7 +753,10 @@ mod tests {
         assert_eq!(check_names(&more), ["lint", "tests"]);
         assert_eq!(refused(more), "");
         let twice = refused(loaded().owner_check(lint_of_its_own()));
-        assert!(twice.contains("two of the owner's checks"), "{twice}");
+        let named_at = "two of the owner's checks are named \"lint\", at wf.toml:3 and ";
+        assert!(twice.contains(named_at), "{twice}");
+        let in_rust = twice.split_once(named_at).unwrap().1;
+        assert!(in_rust.contains("harness_file.rs:"), "{twice}");
         let clashes = loaded().owner_check(lint_of_its_own()).checked().unwrap();
         assert_eq!(check_names(&clashes), ["lint"]);
         assert!(clashes.refused_file().is_err());
@@ -569,6 +767,65 @@ mod tests {
         assert!(twice_in_rust.checked().is_err());
         let no_crate = loaded().install().unwrap_err().to_string();
         assert!(no_crate.contains("add .built_from("), "{no_crate}");
+    }
+
+    #[test]
+    fn paths_and_readiness_in_the_file_are_those_a_rust_factory_declares() {
+        let top = holding(
+            "format = 1\n\n[ready]\nlock = \"a.lock\"\ninstalled = \"b/a.lock\"\nremedy = \"install\"\n\n[check.lint]\ncommand = \"true\"\ntime = \"1m\"\nfor = [\"web/**\"]\nnot_for = [\"**/*.md\"]\n\n[check.types]\ncommand = \"true\"\ntime = \"1m\"\nready = { command = \"looks | well\", remedy = [\"npm\", \"ci\"] }\n\n[check.links]\ncommand = \"true\"\ntime = \"1m\"\nready = false\n\n[job.install]\ncommand = \"true\"\ntime = \"1m\"\n",
+        );
+        let read = Factory::new("x").with_the_file_of(top.path());
+        assert_eq!(read.refused_file(), Ok(()));
+        let named = |name: &str| {
+            let command = ["sh", "-c", "true"].map(String::from).to_vec();
+            OwnerCheck::from(lane::RunCheck {
+                name: name.to_owned(),
+                command,
+                ..lint_of_its_own()
+            })
+        };
+        let lint = named("lint")
+            .covers(["web/**"])
+            .and_then(|lint| lint.does_not_cover(["**/*.md"]))
+            .and_then(|lint| {
+                lint.only_when_ready(Readiness::installed_as_locked(
+                    "a.lock",
+                    "b/a.lock",
+                    Remedy::job("install"),
+                ))
+            });
+        let types = named("types").only_when_ready(Readiness::told_by(
+            ["sh", "-c", "looks | well"],
+            Remedy::words("Run `npm ci`"),
+        ));
+        assert_eq!(
+            read.owner_checks,
+            [lint.unwrap(), types.unwrap(), named("links")]
+        );
+    }
+
+    #[test]
+    fn a_check_by_eye_with_the_name_of_a_check_of_the_file_is_refused_with_both_places() {
+        let top = holding(ONE_CHECK);
+        let loaded = || Factory::new("x").with_the_file_of(top.path());
+        assert_eq!(refused(loaded().check_by_eye(by_eye("look"))), "");
+        let line = line!() + 1;
+        let clashes = || loaded().check_by_eye(by_eye("lint"));
+        let both = format!("at wf.toml:3 and {}:{line}: rename one", file!());
+        let twice = refused(clashes());
+        assert!(twice.contains(&both), "{twice}");
+        let without_the_file = clashes().checked().unwrap();
+        assert!(check_names(&without_the_file).is_empty());
+        let why = without_the_file.refused_file().unwrap_err();
+        assert!(why.contains(&both), "{why}");
+        let private = top.path().join(FILE);
+        let beside_a_private_file = Factory::new("x")
+            .check_by_eye(by_eye("lint"))
+            .with_the_private_file(&private);
+        assert!(check_names(&beside_a_private_file).is_empty());
+        let why = beside_a_private_file.refused_file().unwrap_err();
+        let both = format!("at {}:3 and {}:", private.display(), file!());
+        assert!(why.contains(&both), "{why}");
     }
 
     #[test]

@@ -11,7 +11,9 @@ use super::news::attend;
 use super::run_changes::{go_on, grant, hold, resize};
 use super::status::shows_every_factory;
 use crate::branch_fetch::FETCH_BRANCH;
-use crate::cli::{Command, FactoryCli, FactoryCommand, Global, ReportCommand};
+use crate::cli::{
+    Command, FactoryCli, FactoryCommand, Global, ReportCommand, UPDATE, of_a_pinned_release,
+};
 use crate::hand::Hand;
 use crate::output::{self, Output};
 use crate::report::heavy_commands::Offered;
@@ -20,6 +22,7 @@ use crate::schedule::OwnCommand;
 impl Factory {
     pub fn main(mut self, revision: store::Revision) -> ExitCode {
         revision.names_this_program();
+        crate::pinned_version::names_this_program();
         self = self.with_planned_variables(|name| std::env::var(name).ok());
         self = self.with_this_persons_private_file();
         self = match self.checked() {
@@ -38,6 +41,7 @@ impl Factory {
             FactoryCli::command()
                 .name(self.name.clone())
                 .about(about.clone())
+                .mut_subcommand(UPDATE, |update| self.says_what_it_updates(update))
         };
         let command = named();
         let words: Vec<OsString> = std::env::args_os().collect();
@@ -115,6 +119,9 @@ impl Factory {
                 crate::now(),
                 Output::of(cli.global.json),
             ),
+            FactoryCommand::Wf(Command::WriteCrate(asked)) => self
+                .write_crate(asked, Output::of(cli.global.json))
+                .map(|()| ExitCode::SUCCESS),
             FactoryCommand::Wf(Command::Setup(asked)) => self.setup(asked, &cli.global),
             FactoryCommand::Wf(command) if self.is_plain_wf() => {
                 crate::run_as_plain_wf(&cli.global, command, &acting)
@@ -173,6 +180,7 @@ impl Factory {
             FactoryCommand::Describe { group } => Output::of(cli.global.json)
                 .show(&self.describe(*group))
                 .map(|()| ExitCode::SUCCESS),
+            FactoryCommand::Doctor => self.doctor(&cli.global),
             FactoryCommand::TryTools(args) => crate::run(&cli.global, "try-tools", |_, _, out| {
                 self.try_tools(args, out)
             }),
@@ -344,6 +352,9 @@ impl Factory {
                     self.usage(state_dir, clock, out)
                 })
             }
+            FactoryCommand::Update(args) if self.is_plain_wf() => {
+                crate::update::moves_the_pin(args, &cli.global)
+            }
             FactoryCommand::Update(args) => {
                 crate::run(&cli.global, "update", |state_dir, clock, out| {
                     if args.check {
@@ -459,8 +470,9 @@ impl Factory {
     pub(super) fn offers_as_a_job_or_check(&self) -> Offered {
         let mut offered = Offered::by(&self.name);
         for run in &self.owner_jobs {
-            let takes_a_target = self.job_targets.iter().any(|target| target.job == run.name);
-            offered.add(&run.name, &run.command, takes_a_target);
+            let takes = crate::mcp::TakesATarget::of(&self.job_targets, &run.name, &run.command);
+            let adds_words = takes.is_some_and(|takes| !takes.fills_a_place());
+            offered.add(&run.name, &run.command, adds_words);
         }
         for check in &self.owner_checks {
             offered.add(
@@ -515,6 +527,14 @@ impl Factory {
             self.name,
             kinds.join(", ")
         )
+    }
+
+    fn says_what_it_updates(&self, update: clap::Command) -> clap::Command {
+        if self.is_plain_wf() {
+            of_a_pinned_release(update)
+        } else {
+            update
+        }
     }
 
     pub(super) fn checked(mut self) -> Result<Factory, String> {

@@ -51,7 +51,7 @@ pub fn behind_the_job_line(
         if !can_wait {
             return None;
         }
-        script.push_str("\nwait");
+        script.push_str("\nwf_code=$?; wait; exit \"$wf_code\"");
     }
     let shell = if SHELLS_OF_A_SESSION.contains(&program_named(shell).as_str()) {
         shell

@@ -13,6 +13,7 @@ macro_rules! on_every_runner {
     ($($case:ident,)+) => {
         mod systemd {
             $(#[test]
+            #[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
             fn $case() {
                 super::$case::<os::Systemd>();
             })+

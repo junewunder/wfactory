@@ -136,6 +136,8 @@ fn every_entry_an_earlier_wf_wrote_is_updated_where_it_stands() {
         json!({"command": "sh", "args": ["harness/mcp.sh"]}),
         json!({"command": "sh", "args": ["old/mcp.sh"]}),
         before_a_move.mcp_entry(),
+        json!({"command": "wf", "args": ["mcp"]}),
+        json!({"command": "sh", "args": ["wf.sh", "mcp"]}),
     ] {
         let file = |entry: &Value| {
             let entry = serde_json::to_string_pretty(entry)

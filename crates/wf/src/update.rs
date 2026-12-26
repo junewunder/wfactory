@@ -2,6 +2,7 @@ mod earlier;
 mod moving;
 mod pins;
 mod queued;
+mod release;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ pub use earlier::Earlier;
 pub(crate) use moving::{BRANCHES, TREE, UPDATES_DIR};
 pub use moving::{Interrupted, Moving};
 pub use queued::Queue;
+pub(crate) use release::{ReleaseAnswer, moves_the_pin};
 
 const KEPT_FILE: &str = "wf-behind.json";
 const ASKING_LIMIT: Duration = Duration::from_secs(300);

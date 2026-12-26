@@ -5,13 +5,14 @@ use toml::de::DeValue;
 
 use crate::mistake::Found;
 use crate::table::{Entry, Table};
+use crate::targets::{self, Targets};
 
 pub(crate) const COMMAND: &str = "command";
 const TIME: &str = "time";
 const MEMORY: &str = "memory";
 const SLOTS: &str = "slots";
 const ENV: &str = "env";
-pub(crate) const KEYS: &[&str] = &[COMMAND, TIME, MEMORY, SLOTS, ENV];
+pub(crate) const KEYS: &[&str] = &[COMMAND, TIME, MEMORY, SLOTS, ENV, targets::KEY];
 
 const WRITE_COMMAND: &str = "write command = [\"make\", \"test\"], or one text for sh -c such as command = \"make lint && make test\"";
 const WRITE_TIME: &str =
@@ -29,6 +30,7 @@ pub struct Runs {
     pub memory_max: Option<u64>,
     pub slots: Vec<String>,
     pub env: BTreeMap<String, String>,
+    pub targets: Option<Targets>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,27 +50,28 @@ impl Command {
 
 impl Runs {
     pub(crate) fn read(table: &Table<'_>, found: &mut Found<'_>) -> Option<Runs> {
-        table.allow_only(KEYS, found);
-        let command = needed(table, COMMAND, WRITE_COMMAND, found, command);
+        let command = needed(table, COMMAND, WRITE_COMMAND, found, command_to_run);
         let time_limit = needed(table, TIME, WRITE_TIME, found, time_limit);
         let memory_max = table
             .entry(MEMORY)
             .and_then(|entry| memory_max(entry, found));
         let slots = table.entry(SLOTS).map(|entry| slots(entry, found));
         let env = table.entry(ENV).map(|entry| env(entry, found));
+        let targets = targets::read(table, command.as_ref(), found);
         Some(Runs {
             command: command?,
             time_limit: time_limit?,
             memory_max,
             slots: slots.unwrap_or_default(),
             env: env.unwrap_or_default(),
+            targets,
         })
     }
 }
 
 pub(crate) fn read_command(table: &Table<'_>, found: &mut Found<'_>) -> Option<Command> {
     table.is_misspelt(COMMAND, found);
-    needed(table, COMMAND, WRITE_COMMAND, found, command)
+    needed(table, COMMAND, WRITE_COMMAND, found, command_to_run)
 }
 
 pub(crate) fn needed<T>(
@@ -85,10 +88,14 @@ pub(crate) fn needed<T>(
     read(entry, found)
 }
 
-fn command(entry: &Entry<'_>, found: &mut Found<'_>) -> Option<Command> {
+pub(crate) fn command_to_run(entry: &Entry<'_>, found: &mut Found<'_>) -> Option<Command> {
+    command(entry, WRITE_COMMAND, found)
+}
+
+pub(crate) fn command(entry: &Entry<'_>, fix: &str, found: &mut Found<'_>) -> Option<Command> {
     let command = match entry.value {
         DeValue::String(line) => Command::Shell(line.to_string()),
-        _ => Command::Words(texts(entry, WRITE_COMMAND, found)?),
+        _ => Command::Words(texts(entry, fix, found)?),
     };
     let is_empty = match &command {
         Command::Shell(line) => line.trim().is_empty(),
@@ -97,12 +104,7 @@ fn command(entry: &Entry<'_>, found: &mut Found<'_>) -> Option<Command> {
             .is_none_or(|program| program.trim().is_empty()),
     };
     if is_empty {
-        found.add(
-            entry.at,
-            &entry.path,
-            "this names no program to run",
-            WRITE_COMMAND,
-        );
+        found.add(entry.at, &entry.path, "this names no program to run", fix);
         return None;
     }
     Some(command)
@@ -208,14 +210,23 @@ fn is_variable_name(name: &str) -> bool {
 }
 
 pub(crate) fn texts(entry: &Entry<'_>, fix: &str, found: &mut Found<'_>) -> Option<Vec<String>> {
+    let items = items(entry, fix, found)?;
+    Some(items.into_iter().map(|(_, text)| text).collect())
+}
+
+pub(crate) fn items(
+    entry: &Entry<'_>,
+    fix: &str,
+    found: &mut Found<'_>,
+) -> Option<Vec<(usize, String)>> {
     let Some(list) = entry.value.as_array() else {
         found.add(entry.at, &entry.path, "this is not a list of texts", fix);
         return None;
     };
-    let mut texts = Vec::new();
+    let mut items = Vec::new();
     for item in list.iter() {
         match item.get_ref().as_str() {
-            Some(text) => texts.push(text.to_owned()),
+            Some(text) => items.push((item.span().start, text.to_owned())),
             None => found.add(
                 item.span().start,
                 &entry.path,
@@ -224,5 +235,5 @@ pub(crate) fn texts(entry: &Entry<'_>, fix: &str, found: &mut Found<'_>) -> Opti
             ),
         }
     }
-    (texts.len() == list.len()).then_some(texts)
+    (items.len() == list.len()).then_some(items)
 }

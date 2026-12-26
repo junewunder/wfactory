@@ -402,10 +402,7 @@ impl Bench {
             .scratch_in
             .canonicalize()
             .map_err(|error| format!("{}: {error}", self.scratch_in.display()))?;
-        if let Some(tree) = within
-            .ancestors()
-            .find(|parent| parent.join(".git").exists())
-        {
+        if let Some(tree) = within.ancestors().find(|parent| is_work_tree(parent)) {
             return Err(format!(
                 "{} is inside the work tree {}, where a worker could change what is compared: point TMPDIR outside it",
                 within.display(),
@@ -542,6 +539,14 @@ impl Heard {
     fn every_input_answered(&self) -> Result<(), String> {
         self.silence.clone().map_or(Ok(()), Err)
     }
+}
+
+fn is_work_tree(folder: &Path) -> bool {
+    let git = folder.join(".git");
+    let is_empty_folder = git
+        .read_dir()
+        .is_ok_and(|mut entries| entries.next().is_none());
+    git.exists() && !is_empty_folder
 }
 
 fn arguments_of_each<'a>(inputs: impl Iterator<Item = &'a [Exchanged]>) -> Result<usize, String> {

@@ -454,6 +454,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "file-factory"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "same-features",
+ "serde_json",
+ "store",
+ "tempfile",
+ "test-services",
+ "toml",
+ "wf",
+]
+
+[[package]]
 name = "filetime"
 version = "0.2.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -590,6 +604,7 @@ dependencies = [
  "serde_path_to_error",
  "store",
  "tempfile",
+ "test-github",
  "test-log",
  "thiserror",
  "tracing",
@@ -663,11 +678,13 @@ dependencies = [
 name = "harness-file"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "jiff",
  "same-features",
  "strsim",
  "thiserror",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -912,6 +929,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "store",
+ "strsim",
  "strum",
  "synthetic",
  "tempfile",
@@ -1451,6 +1469,7 @@ dependencies = [
  "globset",
  "proof",
  "regex",
+ "rustix",
  "same-features",
  "serde",
  "serde_json",
@@ -1551,6 +1570,12 @@ dependencies = [
  "same-features",
  "serde_json",
 ]
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
@@ -2363,6 +2388,7 @@ dependencies = [
  "rustix",
  "same-features",
  "secrets",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

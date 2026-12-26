@@ -181,7 +181,7 @@ impl Factory {
                 Served::Owner(owner) => owner.ids.holder(),
             },
         };
-        let script_runs = os::RunsWithInput::default();
+        let script_runs = self.runs_ended_with_the_session.clone();
         let scripts = self.script_tools_in(checkout, &script_runs);
         self.tell_servers_of_gone_checkouts_to_stop(
             checkout,
@@ -1026,7 +1026,8 @@ impl Factory {
                     } else {
                         install.other_code_than(&checkout, revision, &exe)
                     }
-                }),
+                })
+                .or_else(crate::pinned_version::told_to_a_session),
         };
         let mut ids = lane::SessionIds::of(|name| std::env::var(name).ok());
         ids.codex_thread = codex_thread.filter(|_| !ids.are_in_the_environment());

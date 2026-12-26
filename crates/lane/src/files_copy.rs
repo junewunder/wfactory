@@ -388,7 +388,7 @@ impl CopiedFor {
             CopiedFor::Owner(owner) => owner
                 .may_run
                 .iter()
-                .filter(|check| !check.runs_for_each_package())
+                .filter(|check| !check.runs_for_each_package() && check.runs_whole())
                 .map(|check| Run::from(&check.run))
                 .collect(),
             CopiedFor::Unit(session) => session.ask.may_prove.clone(),

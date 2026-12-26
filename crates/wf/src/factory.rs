@@ -8,6 +8,7 @@ mod clock;
 mod describe;
 mod dev;
 mod dispatch;
+mod doctor;
 mod file_guards;
 mod fork;
 mod git_hook;
@@ -59,7 +60,7 @@ use lane::{
     ClaudeCode, DEFAULT_LEASE_TTL, Lander, Prepare, Program, Programs, Repo, Settings, Worker,
 };
 
-use crate::mcp::{ExplainsFailures, JobTarget, SessionTool};
+use crate::mcp::{ExplainsFailures, JobTarget, SessionTool, TakesATarget};
 use crate::schedule::{
     CommandFn, EveryFn, ExitCodeFn, Handler, OwnCommand, OwnRun, Runs, Scheduled,
 };
@@ -71,6 +72,7 @@ pub use file_guards::GivesGuides;
 pub(crate) use file_guards::WrongInAFile;
 pub(crate) use git_hook::REFUSES_EXIT as GIT_HOOK_REFUSES_EXIT;
 pub use git_hook::{SET_BY_AN_AGENT_APP, set_by_an_agent_app};
+pub(crate) use harness_file::tools_left_out_of_the_file;
 pub use rehearsed::{Rehearsed, Stage};
 pub(crate) use run_answers::ANSWERS_ITSELF_ENV;
 pub(crate) use run_check::{NO_VERDICT_EXIT, checked_to_the_end};
@@ -115,6 +117,7 @@ pub struct Factory {
     checkout_jobs: BTreeSet<String>,
     dev_servers: Vec<lane::DevServer>,
     owner_checks: Vec<lane::OwnerCheck>,
+    checks_named_in_rust: Vec<(String, &'static std::panic::Location<'static>)>,
     checks_by_eye: Vec<lane::CheckByEye>,
     left_to_ci: Vec<lane::LeftToCi>,
     deciding_files: Option<lane::DecidingFiles>,
@@ -123,7 +126,8 @@ pub struct Factory {
     test_files: Option<proof::TestFiles>,
     refuses_commits_left_unchecked: bool,
     fresh_reviewer: Option<crate::FreshReviewer>,
-    job_targets: Vec<JobTarget>,
+    job_targets: Vec<TakesATarget>,
+    runs_ended_with_the_session: os::RunsWithInput,
     job_variables: Vec<crate::JobVariables>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
@@ -217,6 +221,7 @@ impl Factory {
             checkout_jobs: BTreeSet::new(),
             dev_servers: Vec::new(),
             owner_checks: Vec::new(),
+            checks_named_in_rust: Vec::new(),
             checks_by_eye: Vec::new(),
             left_to_ci: Vec::new(),
             deciding_files: None,
@@ -226,6 +231,7 @@ impl Factory {
             refuses_commits_left_unchecked: false,
             fresh_reviewer: None,
             job_targets: Vec::new(),
+            runs_ended_with_the_session: os::RunsWithInput::default(),
             job_variables: Vec::new(),
             env: Vec::new(),
             prepare: None,
@@ -912,8 +918,12 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
+    #[track_caller]
     pub fn owner_check(mut self, check: impl Into<lane::OwnerCheck>) -> Factory {
-        self.owner_checks.push(check.into());
+        let check = check.into();
+        let named_at = (check.run.name.clone(), std::panic::Location::caller());
+        self.checks_named_in_rust.push(named_at);
+        self.owner_checks.push(check);
         self
     }
 
@@ -922,7 +932,10 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
+    #[track_caller]
     pub fn check_by_eye(mut self, check: lane::CheckByEye) -> Factory {
+        let named_at = (check.name().to_owned(), std::panic::Location::caller());
+        self.checks_named_in_rust.push(named_at);
         self.checks_by_eye.push(check);
         self
     }
@@ -959,9 +972,17 @@ A declaration that cannot be used is named as the server starts, and the other t
                     "the check by eye {name:?} is named as the owner's check {each:?} is on one package, {each}:PACKAGE: rename one"
                 ));
             }
-            if name == lane::ALL_NEEDED || is_a_commands || is_another {
+            let places = || self.places_that_name_the_check(name).join(" and ");
+            if name == lane::ALL_NEEDED {
                 return Err(format!(
-                    "the check by eye {name:?} has a name that is taken, by another check or as the word for all of them: rename it where it is given to check_by_eye"
+                    "the check by eye {name:?}, at {}, has the word for all of the checks as its name: rename it",
+                    places()
+                ));
+            }
+            if is_a_commands || is_another {
+                return Err(format!(
+                    "the check by eye {name:?} has the name of another check, at {}: rename one",
+                    places()
                 ));
             }
         }
@@ -1026,10 +1047,10 @@ A declaration that cannot be used is named as the server starts, and the other t
             && self
                 .owner_checks
                 .iter()
-                .all(lane::OwnerCheck::runs_for_each_package)
+                .all(|check| check.runs_for_each_package() || !check.runs_whole())
         {
             return Err(String::from(
-                "the factory sets proves_new_tests and names no check to run the tests with, one for each package not counted: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
+                "the factory sets proves_new_tests and names no check to run the tests with, one for each package or with targets of a wf.toml not counted: add .owner_check(check) with the command that runs them, or drop proves_new_tests",
             ));
         }
         for (n, check) in self.owner_checks.iter().map(|check| &check.run).enumerate() {
@@ -1054,7 +1075,8 @@ A declaration that cannot be used is named as the server starts, and the other t
                 .any(|earlier| earlier.run.name == *name)
             {
                 return Err(format!(
-                    "two of the owner's checks are named {name:?}: rename one"
+                    "two of the owner's checks are named {name:?}, at {}: rename one",
+                    self.places_that_name_the_check(name).join(" and ")
                 ));
             }
             if let Some(each) = self.check_whose_packages_take(name) {
@@ -1097,8 +1119,11 @@ A declaration that cannot be used is named as the server starts, and the other t
         Ok(())
     }
 
-    pub fn job_target(mut self, target: JobTarget) -> Factory {
-        self.job_targets.push(target);
+    pub fn job_target<Args>(mut self, target: JobTarget<Args>) -> Factory
+    where
+        Args: Fn(&std::path::Path, &str) -> Result<Vec<String>, String> + Send + Sync + 'static,
+    {
+        self.job_targets.push(target.into());
         self
     }
 
@@ -1614,9 +1639,10 @@ mod tests {
         let one = Factory::new("f").check_by_eye(by_eye("look"));
         assert_eq!(one.refused_checks_by_eye(), Ok(()));
         let as_the_word = Factory::new("f").check_by_eye(by_eye(lane::ALL_NEEDED));
-        for taken in [one.check_by_eye(by_eye("look")), as_the_word] {
+        for (taken, places) in [(one.check_by_eye(by_eye("look")), 2), (as_the_word, 1)] {
             let why = taken.refused_checks_by_eye().err().unwrap_or_default();
-            assert!(why.contains("rename it"), "{why}");
+            assert!(why.contains(": rename "), "{why}");
+            assert_eq!(why.matches("factory.rs:").count(), places, "{why}");
         }
     }
 

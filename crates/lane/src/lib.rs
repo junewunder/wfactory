@@ -105,6 +105,7 @@ mod latest_checks;
 mod left_behind;
 mod left_out;
 mod left_to_ci;
+mod listed_targets;
 mod look_outside;
 mod looks;
 mod lost_tools;
@@ -428,6 +429,9 @@ pub use crate::left_out::{
     LineLeftOut, LinesLeftOut, MergeSide, MergeToRead, SettledBefore, settled_by_resolvers,
 };
 pub use crate::left_to_ci::{LeftToCi, OfCi};
+pub use crate::listed_targets::{
+    ListedTargets, NoTarget, TARGET_PLACE, TargetsOf, has_a_place_for_a_target,
+};
 pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
 pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};
@@ -493,7 +497,7 @@ pub use crate::pull_requests_of_commits::{
     MadeFrom, PullRequestOfCommit, pull_requests_of_commits,
 };
 pub use crate::ready_first::{
-    NotReady, READY_LIMIT, READY_LIMIT_AT_MOST, Readiness, Remedy, WhatToDo,
+    NotReady, READY_LIMIT, READY_LIMIT_AT_MOST, Readiness, Remedy, TellsReady, WhatToDo,
 };
 pub use crate::recorded::{NotSure, WhyNotSure};
 pub use crate::references::{Reference, Repository, without_scheme};

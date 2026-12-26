@@ -1379,3 +1379,93 @@ fn a_run_that_ends_leaves_its_summary_without_a_gh_call() {
         .unwrap();
     assert_eq!(logged, 1);
 }
+
+const GH_WITH_COMMENTS: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$1 $2 $*" in
+"issue list"*) cat "$here/issues" ;;
+"api graphql"*"query Writers("*) cat "$here/writers" ;;
+*) exec "$here/api-gh" "$@" ;;
+esac
+"#;
+const POST: [&str; 3] = ["goals", "digest", "--post"];
+
+impl Checkout {
+    fn with_comments() -> Checkout {
+        let checkout = Checkout::new();
+        checkout.says(&["goals", "refresh"]);
+        let bin = checkout.at().join("bin");
+        std::fs::create_dir(checkout.at().join("api")).unwrap();
+        test_github::install_issue_api(&bin.join("api-gh"), &checkout.at().join("api")).unwrap();
+        os::write_program(bin.join("gh"), GH_WITH_COMMENTS).unwrap();
+        checkout
+    }
+
+    fn held_by_gh(&self, name: &str) -> Vec<Value> {
+        std::fs::read(self.at().join("api").join(name))
+            .map(|held| serde_json::from_slice(&held).unwrap())
+            .unwrap_or_default()
+    }
+
+    fn writes(&self) -> Vec<String> {
+        self.held_by_gh("calls")
+            .iter()
+            .map(|call| {
+                let words = call.as_array().unwrap().iter();
+                words.map(|word| word.as_str().unwrap()).collect()
+            })
+            .filter(|call: &Vec<&str>| !call.contains(&"graphql"))
+            .map(|call| {
+                assert_eq!(call[..3], ["api", "--silent", "-X"], "{call:?}");
+                format!("{} {}", call[3], call[4])
+            })
+            .collect()
+    }
+}
+
+const CREATES: &str = "POST repos/o/r/issues/4/comments";
+
+#[test]
+fn the_digest_is_posted_where_told_and_nothing_is_asked_until_then_nor_written_by_a_dry_run() {
+    let checkout = Checkout::with_comments();
+    let calls = || checkout.held_by_gh("calls").len();
+    checkout.says(&["schedule", "run", "goals-digest"]);
+    let untold = checkout.refuses(&POST);
+    assert!(untold.contains("goals digest --to ISSUE"), "{untold}");
+    checkout.says(&["goals", "digest", "--to", "4", "--notify-decisions"]);
+    assert_eq!(calls(), 0);
+
+    let shown = checkout.says(&[&POST[..], &["--dry-run"]].concat());
+    assert!(shown.contains("Release on Fridays (#1)"), "{shown}");
+    assert_eq!((calls(), checkout.writes().len()), (1, 0));
+    checkout.says(&["schedule", "run", "goals-digest"]);
+    let again = checkout.says(&POST);
+    assert!(again.contains("Nothing to write"), "{again}");
+    assert_eq!(checkout.writes(), [CREATES]);
+
+    checkout.says(&["goals", "digest", "--off"]);
+    let before = calls();
+    checkout.says(&["schedule", "run", "goals-digest"]);
+    assert_eq!(calls(), before);
+}
+
+#[test]
+fn a_run_that_ends_posts_the_digest_once_more() {
+    let checkout = Checkout::with_comments();
+    checkout.commits("built");
+    checkout.says(&["goals", "digest", "--to", "4"]);
+    let up = Up {
+        lanes: Some(1),
+        until: StopTime::At(Timestamp::from_second(200).unwrap()),
+        ..Up::default()
+    };
+    Runs::new(&mut checkout.store())
+        .up(&up, Timestamp::from_second(100).unwrap())
+        .unwrap();
+    let kept = checkout.runs(&["keep"]);
+    let closed = Some(i32::from(os::LOOK_AGAIN_EXIT));
+    assert_eq!(kept.status.code(), closed, "{kept:?}");
+    assert_eq!(checkout.writes(), [CREATES]);
+    let summary = checkout.says(&["goals", "run-summary"]);
+    assert!(summary.starts_with("Run "), "{summary}");
+}

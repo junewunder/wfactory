@@ -127,7 +127,7 @@ impl Doing {
     }
 
     fn of(
-        Untouched { store, schema }: &mut Untouched,
+        Untouched { store, schema, .. }: &mut Untouched,
         state_dir: &Path,
         now: Timestamp,
     ) -> anyhow::Result<Doing> {

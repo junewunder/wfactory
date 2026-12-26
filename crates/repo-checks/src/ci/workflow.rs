@@ -27,6 +27,7 @@ pub fn is_there(files: &Files) -> bool {
     files
         .names()
         .chain(files.unreadable_names().iter().map(String::as_str))
+        .chain(files.marked().map(|(name, _)| name))
         .any(is_a_workflow)
 }
 
@@ -112,6 +113,11 @@ pub fn read(files: &Files, scripts: &Index<'_>, here: System) -> Found {
             });
         }
     }
+    let marked = files.marked().filter(|(name, _)| is_a_workflow(name));
+    not_read.extend(marked.map(|(name, why)| NotRead {
+        file: name.to_owned(),
+        error: format!("it is left out, since it is {why}"),
+    }));
     let mut workflows = BTreeMap::new();
     for file in files.names().filter(|file| is_a_workflow(file)) {
         match files

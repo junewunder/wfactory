@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use toml::de::{DeTable, DeValue, Error};
 
 use crate::open_value::{self, Entries};
-use crate::{check, guard, job, runs, tool};
+use crate::{check, guard, job, ready, runs, setup, tool};
 
 const ENDS_THE_FILE_FOR_TOML: &[&str] = &[
     "key with no value",
@@ -178,13 +178,11 @@ impl Mended {
         let entry = self.entries.line_of(line);
         let mut below = entry + 1..=self.text.lines().count();
         below.any(|below| {
-            let written = self.line(below).trim_start_matches('[');
+            let written = format!("[{}", self.line(below).trim_start_matches('['));
             self.entries.line_of(below) == entry
                 && self.line(below).starts_with('[')
                 && (self.line(below).starts_with(GUARD_HEADER)
-                    || NAMED_TABLES
-                        .iter()
-                        .any(|kind| written.starts_with(&format!("{kind}."))))
+                    || header_starts().any(|start| written.starts_with(&start)))
         })
     }
 
@@ -256,10 +254,16 @@ pub(crate) fn nth_line(text: &str, line: usize) -> &str {
         .trim()
 }
 
+fn header_starts() -> impl Iterator<Item = String> {
+    let named = NAMED_TABLES.map(|kind| format!("[{kind}."));
+    let of_all_checks = [format!("[{}]", ready::KEY), format!("[{}=", ready::KEY)];
+    named.into_iter().chain(of_all_checks)
+}
+
 fn header_start(written: &str) -> Option<usize> {
     let written = open_value::without_comment(written);
-    let starts = NAMED_TABLES.map(|kind| written.find(&format!("[{kind}.")));
-    let start = starts.into_iter().flatten().min();
+    let starts = header_starts().filter_map(|start| written.find(&start));
+    let start = starts.min();
     start.filter(|start| !written[..*start].trim_start_matches('=').contains('='))
 }
 
@@ -292,11 +296,11 @@ fn header(written: &str, line: usize) -> Option<String> {
         Some(format!("[{first_word}]")),
     ];
     let mut read_as = read_as.into_iter().flatten();
-    let named = read_as.find(|header| has_a_name(header));
+    let named = read_as.find(|header| names_a_table_of_the_file(header));
     Some(named.unwrap_or_else(|| format!("[unnamed-{line}]")))
 }
 
-fn has_a_name(header: &str) -> bool {
+fn names_a_table_of_the_file(header: &str) -> bool {
     let (root, errors) = DeTable::parse_recoverable(header);
     let is_named = |kind: &str| {
         let tables = root.get_ref().get(kind).map(|table| table.get_ref());
@@ -305,7 +309,11 @@ fn has_a_name(header: &str) -> bool {
             .is_some_and(|tables| tables.keys().any(|name| !name.get_ref().is_empty()))
     };
     let is_whole = !errors.iter().any(|error| ends_the_file(error.message()));
-    is_whole && NAMED_TABLES.into_iter().any(is_named)
+    let is_of_all_checks = || {
+        let ready = root.get_ref().get(ready::KEY);
+        ready.is_some_and(|ready| ready.get_ref().as_table().is_some())
+    };
+    is_whole && (NAMED_TABLES.into_iter().any(is_named) || is_of_all_checks())
 }
 
 fn entry(written: &str) -> Option<String> {
@@ -335,10 +343,14 @@ fn starts_anew(written: &str, is_in_a_list: bool) -> bool {
     let starts_a_table = written.strip_prefix('[').is_some_and(|name| {
         let kind = split_key(name.trim_start_matches(['[', ' '])).map(|(name, _)| name);
         let kind = kind.and_then(|name| name.split('.').next());
-        is_in_a_list || kind.is_some_and(|kind| kind == guard::KEY || NAMED_TABLES.contains(&kind))
+        let is_known = |kind| {
+            [guard::KEY, ready::KEY, setup::KEY].contains(&kind) || NAMED_TABLES.contains(&kind)
+        };
+        is_in_a_list || kind.is_some_and(is_known)
     });
     let starts_an_entry = split_key(written).is_some_and(|(key, rest)| {
-        let is_known = runs::KEYS.contains(&key);
+        let mut known = [runs::KEYS, check::OWN_KEYS, ready::KEYS].into_iter();
+        let is_known = known.any(|keys| keys.contains(&key));
         (rest.starts_with('=') && (is_in_a_list || is_known)) || (rest.starts_with(':') && is_known)
     });
     starts_a_table || starts_an_entry

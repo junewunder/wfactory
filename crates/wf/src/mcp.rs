@@ -55,7 +55,7 @@ pub(crate) use self::instructions::holds_line;
 pub use self::instructions::{
     Fitted, OwnerRules, OwnerText, Takes, owner_text, some_variables_missing, unheard,
 };
-pub use self::job_target::JobTarget;
+pub use self::job_target::{JobTarget, TakesATarget};
 pub(crate) use self::job_target::{TargetOf, target_args};
 use self::moved::newer_build_failed_answer;
 pub use self::moved::{CallAfterTheMove, CallForTheNewerBuild, Ended, unanswered};
@@ -110,7 +110,7 @@ pub struct Server<'a> {
     pub clock: &'a (dyn Clock + Sync),
     pub harness_tools: &'a [HarnessTool],
     pub tools: &'a [SessionTool],
-    pub job_targets: &'a [JobTarget],
+    pub job_targets: &'a [TakesATarget],
     pub job_variables: &'a [crate::JobVariables],
     pub dev_servers: &'a [lane::DevServer],
     pub passed_env: BTreeMap<String, String>,
@@ -773,6 +773,7 @@ mod tests {
             let described = wf_tools(&OwnersSession {
                 takes_units: kind == "an owner's session that can take",
                 has_checks: true,
+                has_whole_checks: true,
                 has_checks_by_eye: false,
                 has_jobs: true,
                 has_dev_servers: true,
@@ -832,6 +833,7 @@ mod tests {
         for tool in wf_tools(&OwnersSession {
             takes_units: true,
             has_checks: true,
+            has_whole_checks: true,
             has_checks_by_eye: false,
             has_jobs: true,
             has_dev_servers: true,

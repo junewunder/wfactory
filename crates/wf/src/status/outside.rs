@@ -226,6 +226,10 @@ impl Os for AsksBriefly<'_> {
         self.os.admits()
     }
 
+    fn memory_limit(&self) -> Option<u64> {
+        self.os.memory_limit()
+    }
+
     fn memory_total(&self) -> Memory {
         self.os.memory_total()
     }
@@ -340,9 +344,11 @@ impl Os for AsksBriefly<'_> {
             || self.os.manager_answers(),
             |answer| match answer {
                 Ok(()) => None,
-                Err(NoManager::Missing { why } | NoManager::NoAnswer(Unreachable { why, .. })) => {
-                    Some(why.clone())
-                }
+                Err(
+                    NoManager::Missing { why }
+                    | NoManager::Refused(Unreachable { why, .. })
+                    | NoManager::NoAnswer(Unreachable { why, .. }),
+                ) => Some(why.clone()),
             },
             |why| Err(NoManager::NoAnswer(Unreachable { runner, why })),
         )

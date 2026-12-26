@@ -107,6 +107,7 @@ impl FactoryCommand {
             | FactoryCommand::Install
             | FactoryCommand::Describe { .. }
             | FactoryCommand::DescribeForUp
+            | FactoryCommand::Doctor
             | FactoryCommand::TryTools(_)
             | FactoryCommand::Unused { .. }
             | FactoryCommand::Up(_)
@@ -162,10 +163,12 @@ impl Command {
             Command::Submit { .. }
             | Command::Changes { .. }
             | Command::Machines
+            | Command::Setup(_)
             | Command::TryChecks(_)
             | Command::WriteLauncher(_)
-            | Command::Setup(_)
+            | Command::WriteCrate(_)
             | Command::Remove(_)
+            | Command::AnswerUpdate(_)
             | Command::SuperviseJob { .. }
             | Command::HoldForProcess { .. } => false,
         }

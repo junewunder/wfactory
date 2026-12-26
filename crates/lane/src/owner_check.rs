@@ -41,7 +41,7 @@ use crate::tools::{
 use crate::tree_asked::tree_mark;
 use crate::unsteady::unsteady_among;
 use earlier_files::FILES_CHANGED;
-use target::{ONLY_THE_TARGET, ToRun};
+use target::{NotYetListed, ONLY_THE_TARGET, ToRun};
 
 pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunNotCounted};
 pub use began_here::{BeganHere, RunsHere};
@@ -413,7 +413,7 @@ pub enum OwnerCheckRun {
         target: Option<String>,
         not_ready: NotReady,
     },
-    NotCopied {
+    DidNotRun {
         check: String,
         target: Option<String>,
         why: String,
@@ -519,7 +519,7 @@ impl OwnerCheckRun {
                 check_and_target(check, target.as_deref()),
                 not_ready.in_words()
             ),
-            OwnerCheckRun::NotCopied { check, target, why } => format!(
+            OwnerCheckRun::DidNotRun { check, target, why } => format!(
                 "the check {} gave no verdict and did not run: {why}.",
                 check_and_target(check, target.as_deref())
             ),
@@ -532,7 +532,7 @@ impl OwnerCheckRun {
             OwnerCheckRun::Ended(finished) => finished.judged.name(),
             OwnerCheckRun::Running { .. } => "running",
             OwnerCheckRun::WaitingForRoom { .. } => "waiting_for_room",
-            OwnerCheckRun::NotReady { .. } | OwnerCheckRun::NotCopied { .. } => "no_verdict",
+            OwnerCheckRun::NotReady { .. } | OwnerCheckRun::DidNotRun { .. } => "no_verdict",
         }
     }
 
@@ -550,7 +550,7 @@ impl OwnerCheckRun {
             OwnerCheckRun::Running { job, .. } => Some(*job),
             OwnerCheckRun::WaitingForRoom { .. }
             | OwnerCheckRun::NotReady { .. }
-            | OwnerCheckRun::NotCopied { .. } => None,
+            | OwnerCheckRun::DidNotRun { .. } => None,
         }
     }
 }
@@ -568,6 +568,7 @@ impl RunsSoFar {
 
 struct Asked<'a> {
     to_run: ToRun,
+    not_yet_listed: NotYetListed<'a>,
     pass_holds_for: Option<&'a OnePackage>,
     fix: Option<&'a CheckFix>,
     readiness: Option<&'a Readiness>,
@@ -693,23 +694,37 @@ impl OwnerScope {
             target
         );
         let _entered = span.enter();
-        let asked = Asked {
-            to_run: ToRun::of(check, target, &self.checkout)?,
-            pass_holds_for: check.pass_holds_for(),
-            fix: check.fix(),
-            readiness: check.readiness(),
-            copied_as: self
-                .may_run
-                .get(index)
-                .filter(|_| check.runs_on_a_copy())
-                .map(|declared| declared.run.name.as_str()),
-            offered: self.offer_of_check(index),
-            budget: Budget::start(runner.clock, ask.wait),
-            started,
+        let answered = ToRun::of(check, target, &self.checkout).and_then(|to_run| {
+            let asked = Asked {
+                to_run,
+                not_yet_listed: NotYetListed::of(check),
+                pass_holds_for: check.pass_holds_for(),
+                fix: check.fix(),
+                readiness: check.readiness(),
+                copied_as: self
+                    .may_run
+                    .get(index)
+                    .filter(|_| check.runs_on_a_copy())
+                    .map(|declared| declared.run.name.as_str()),
+                offered: self.offer_of_check(index),
+                budget: Budget::start(runner.clock, ask.wait),
+                started,
+            };
+            unless_begun_meanwhile(|| {
+                self.answer_check(runner, &asked, ask.restart, checks, unanswered)
+            })
+        });
+        let answer = match answered {
+            Err(Error::CheckTargetsUnread { name, why }) => OwnerCheckAnswer {
+                run: OwnerCheckRun::DidNotRun {
+                    check: name,
+                    target: target.map(String::from),
+                    why,
+                },
+                on_earlier_files: None,
+            },
+            answered => answered?,
         };
-        let answer = unless_begun_meanwhile(|| {
-            self.answer_check(runner, &asked, ask.restart, checks, unanswered)
-        })?;
         tracing::info!(
             name: "check.tried_by_owner_session",
             owner_session = self.server,
@@ -758,6 +773,7 @@ impl OwnerScope {
             self.runs_so_far((runner.store, runner.os), now, asked.offered, check, checks)?;
         let mut on_earlier_files = None;
         if restart == Restart::Always {
+            self.lists_the_target(asked, so_far.to_hear())?;
             if let Some(job) = so_far.earlier.live {
                 self.lets_go_of(runner, job, RESTARTED)?;
             }
@@ -795,6 +811,7 @@ impl OwnerScope {
                     on_earlier_files,
                 });
             };
+            self.lists_the_target(asked, Some(job))?;
             let became = self.lets_go_of(runner, job, FILES_CHANGED)?;
             checks.hears_no_more_of(job, &tree_mark(&self.checkout));
             unanswered.times_no_more(job);
@@ -806,6 +823,16 @@ impl OwnerScope {
             run: self.start_check(runner, asked, (restart, nth), checks, unanswered)?,
             on_earlier_files,
         })
+    }
+
+    fn lists_the_target(
+        &self,
+        asked: &Asked<'_>,
+        run_that_stands: Option<JobId>,
+    ) -> Result<bool, Error> {
+        asked
+            .not_yet_listed
+            .lists_it_before_a_start(&asked.to_run, &self.checkout, run_that_stands)
     }
 
     fn lets_go_of(
@@ -869,6 +896,10 @@ impl OwnerScope {
                 });
             }
         }
+        let files_may_have_changed_meanwhile = self.lists_the_target(asked, None)?;
+        if files_may_have_changed_meanwhile {
+            return self.start_check(runner, asked, (restart, nth), checks, unanswered);
+        }
         let to_join = started_on.as_deref().filter(|_| !restart);
         let given_up = to_join.map(|files| checks.given_up_on(check, files));
         let mut copy = None;
@@ -885,7 +916,7 @@ impl OwnerScope {
             match self.copy_for_a_check(runner, name, here)? {
                 Ok(held) => copy = Some(held),
                 Err(why) => {
-                    return Ok(OwnerCheckRun::NotCopied {
+                    return Ok(OwnerCheckRun::DidNotRun {
                         check: check.name.clone(),
                         target: asked.to_run.target(),
                         why,

@@ -431,11 +431,11 @@ fn a_branch_that_merged_the_default_branch_before_its_squash_is_not_listed() {
     );
     sh(
         &world.at("linked"),
-        "git merge -q main; sed -i s/1/side/ one; git commit -qam mine",
+        "git merge -q main; sed s/1/side/ one > new; mv new one; git commit -qam mine",
     );
     sh(
         &world.at("repo"),
-        "sed -i s/9/main/ one; git commit -qam theirs; git push -q origin main",
+        "sed s/9/main/ one > new; mv new one; git commit -qam theirs; git push -q origin main",
     );
     sh(&world.at("linked"), "git merge -q --no-edit main");
     assert_eq!(
@@ -475,7 +475,7 @@ fn a_rebased_commit_keeps_the_session_that_made_it_whoever_rebased_it() {
     );
     sh(
         &world.at("upstream"),
-        "sed -i s/1/upstream/ one; git commit -qam upstream; git push -q origin main",
+        "sed s/1/upstream/ one > new; mv new one; git commit -qam upstream; git push -q origin main",
     );
     world.runs(ONE, "repo", "git fetch -q; git rebase -q origin/main");
     world.ends(ONE);

@@ -606,6 +606,10 @@ fn a_verdict_handed_in_while_no_server_ran_is_told_by_the_next_and_a_changed_tre
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs a job that has ended by the time its stop returns, as under systemd"
+)]
 fn a_session_that_ends_ends_its_review_and_removes_the_copy() {
     let checkout = Checkout::with_a_change(PASSES);
     checkout.holds_the_reviewer();

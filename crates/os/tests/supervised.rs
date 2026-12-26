@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use os::{
@@ -196,8 +197,11 @@ fn on_a_mac_a_tool_in_the_homes_cargo_folder_runs_unless_the_given_path_has_one(
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "tells what a job is given only on Linux"
+)]
 fn on_linux_no_folder_is_added_to_the_path_of_a_job() {
     let unit = Unit::new("linuxtools");
     let home = unit.dir.path().join("home");
@@ -269,8 +273,8 @@ fn assert_no_fence(unit: &Unit, os: &Supervised, spec: &JobSpec, says: &str) {
     assert!(!unit.output().exists());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "a Mac has a fence of its own")]
 fn on_linux_the_supervisor_refuses_a_fenced_job_and_starts_nothing() {
     let unit = Unit::new("nofence");
     assert_no_fence(&unit, &unit.os, &fenced(&unit, &["true"]), "behind a fence");
@@ -554,7 +558,7 @@ fn record_of(unit: &Unit) -> PathBuf {
 }
 
 fn killed_supervisor_of(unit: &Unit) -> Pid {
-    let job = pid_of(&unit.observe());
+    let job = pid_of(&unit.until(|seen| !matches!(seen, Observed::Starting)));
     let supervisor = os::Processes::process(&os::Ps::default(), raw(job))
         .unwrap()
         .unwrap()
@@ -685,6 +689,10 @@ fn a_start_clears_the_records_of_an_earlier_boot_and_may_take_the_name_of_one() 
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads from /proc when a process started"
+)]
 fn a_process_that_got_the_pid_of_a_command_is_of_no_job_wherever_the_clock_was_set() {
     let unit = Unit::new("reused");
     unit.start(&["sleep", "60"]);
@@ -786,13 +794,17 @@ fn log_of(unit: &Unit) -> String {
     std::fs::read_to_string(jobs.join(unit.name.as_str()).join("supervisor.log")).unwrap()
 }
 
-const LEAVES_TWO_IN_A_SESSION_OF_THEIR_OWN: &str =
-    "(setsid sh -c 'sleep 300 & echo left-$!; echo left-$$; exec sleep 300' &)";
+const IN_A_NEW_SESSION: &str = if cfg!(target_os = "linux") {
+    "setsid"
+} else {
+    "perl -MPOSIX -e 'setsid; exec @ARGV'"
+};
+const LEAVES_TWO: &str = "sh -c 'sleep 300 & echo left-$!; echo left-$$; exec sleep 300'";
 const WAITS_FOR_BOTH: &str =
     test_services::wait_in_sh!(until "[ $(grep -c left- job.out) = 2 ]", "both to say their pids");
 
 fn started_leaving_two(unit: &Unit, then: &str) -> Vec<u32> {
-    let script = format!("{LEAVES_TWO_IN_A_SESSION_OF_THEIR_OWN}; {WAITS_FOR_BOTH}; {then}");
+    let script = format!("({IN_A_NEW_SESSION} {LEAVES_TWO} &); {WAITS_FOR_BOTH}; {then}");
     unit.start(&["sh", "-c", &script]);
     pids_said(unit, 2)
 }
@@ -819,7 +831,7 @@ fn what_left_the_process_group_and_lost_its_parent_is_gone_once_a_job_ended_by_i
 fn a_child_that_ignores_its_stop_is_killed_at_the_timeout_and_the_job_reads_as_stopped() {
     let unit = Unit::new("escapedignores");
     let ignores = "trap \"\" TERM; echo left-$$; while :; do sleep 0.1; done";
-    let script = format!("(setsid sh -c '{ignores}' &); exec sleep 300");
+    let script = format!("({IN_A_NEW_SESSION} sh -c '{ignores}' &); exec sleep 300");
     let spec = JobSpec {
         stop_timeout: Duration::from_secs(2),
         ..unit.spec(&["sh", "-c", &script])
@@ -848,13 +860,14 @@ fn started_one_inside_another(then: &str) -> (Unit, Unit, Vec<u32>) {
     );
     let program = std::env::args().next().unwrap();
     let mut spec = outer.spec(&["sh", "-c", &script, &program]);
-    let leaves_one =
-        "(setsid sh -c 'echo left-$$; exec sleep 300' &); echo left-$$; exec sleep 300";
+    let leaves_one = format!(
+        "({IN_A_NEW_SESSION} sh -c 'echo left-$$; exec sleep 300' &); echo left-$$; exec sleep 300"
+    );
     for (name, value) in [
         (STARTS_A_JOB_IN, outer.dir.path().to_str().unwrap()),
         (STARTS_IT_NAMED, inner.name.as_str()),
         (STARTS_IT_BY, SUPERVISOR),
-        (STARTS_THE_SCRIPT, leaves_one),
+        (STARTS_THE_SCRIPT, leaves_one.as_str()),
     ] {
         spec.env.insert(name.to_owned(), value.to_owned());
     }
@@ -935,6 +948,10 @@ fn a_job_started_from_inside_a_job_goes_on_after_that_job_ended_by_itself() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads the files a process holds open from /proc"
+)]
 fn what_closed_the_jobs_file_and_lost_its_parent_after_a_look_saw_it_is_gone_too() {
     let unit = Unit::new("escapedseen");
     let closes_the_file = "for file in /proc/$$/fd/*; do case $(readlink $file) in *given-to-the-job) eval \"exec ${file##*/}<&-\";; esac; done";
@@ -957,8 +974,9 @@ fn what_closed_the_jobs_file_and_lost_its_parent_after_a_look_saw_it_is_gone_too
 fn what_a_daemon_leaves_by_forking_while_the_job_ends_is_gone_too() {
     let units = [10, 20, 30, 40].map(|after_ms| {
         let unit = Unit::new(&format!("forksat{after_ms}"));
-        let script =
-            format!("setsid sh -c 'sleep 0.0{after_ms}; sleep 300 & echo left-$!; exit' &");
+        let script = format!(
+            "{IN_A_NEW_SESSION} sh -c 'sleep 0.0{after_ms}; sleep 300 & echo left-$!; exit' &"
+        );
         unit.start(&["sh", "-c", &script]);
         unit
     });
@@ -1059,4 +1077,218 @@ fn on_a_mac_memory_and_cores_come_from_its_programs_unless_the_folder_holds_a_me
     let given = dir.path().join(os::MEMINFO_IN_ITS_FOLDER);
     std::fs::write(given, "MemAvailable: 7 kB\n").unwrap();
     assert_eq!(mac.memory_available(), Memory::Known { bytes: 7 * 1024 });
+}
+
+const WATCHES_THE_PID_IT_IS_GIVEN: &str = concat!(
+    "[ \"$3\" = -w ] || exec sleep 60\n",
+    test_services::wait_in_sh!(until "! kill -0 \"$4\" 2>/dev/null", "the watched process to end")
+);
+
+fn a_mac_whose_caffeinate(unit: &Unit, does: &str) -> (Supervised, PathBuf) {
+    let caffeinate = unit.dir.path().join("caffeinate");
+    os::write_program(&caffeinate, format!("#!/bin/sh\n{does}\n")).unwrap();
+    let mac = unit.os.clone().on_a_mac_with(MacPrograms {
+        caffeinate: caffeinate.clone(),
+        ..MacPrograms::default()
+    });
+    (mac, caffeinate)
+}
+
+fn arguments_of_each_that_runs(program: &Path) -> Vec<String> {
+    let listed = os::Processes::list(&os::Ps::default()).unwrap();
+    listed
+        .iter()
+        .filter(|listed| !listed.ended)
+        .filter_map(|listed| listed.command.split_once(program.to_str().unwrap()))
+        .map(|(_, arguments)| arguments.trim().to_owned())
+        .collect()
+}
+
+fn parent_of(pid: Pid) -> u32 {
+    let listed = os::Processes::process(&os::Ps::default(), raw(pid));
+    listed.unwrap().unwrap().parent
+}
+
+#[test]
+fn on_a_mac_a_job_with_a_limit_or_the_flag_keeps_it_awake_while_its_supervisor_runs_and_no_other_does()
+ {
+    for (time_limit, keeps_awake) in [
+        (Some(Duration::from_secs(300)), false),
+        (None, true),
+        (None, false),
+    ] {
+        let unit = Unit::new("awake");
+        let (mac, caffeinate) = a_mac_whose_caffeinate(&unit, WATCHES_THE_PID_IT_IS_GIVEN);
+        let spec = JobSpec {
+            time_limit,
+            keeps_awake,
+            ..unit.spec(&["sleep", "300"])
+        };
+        mac.start(&spec).unwrap();
+        let supervisor = parent_of(pid_of(&unit.observe()));
+        let running = arguments_of_each_that_runs(&caffeinate);
+        if time_limit.is_none() && !keeps_awake {
+            assert!(running.is_empty(), "{running:?}");
+            continue;
+        }
+        assert_eq!(running, [format!("-i -s -w {supervisor}")]);
+        unit.os.stop(&unit.name).unwrap();
+        assert_eq!(unit.ended().how, How::Signaled { signal: 15 });
+        test_services::until("caffeinate to end with the job", || {
+            arguments_of_each_that_runs(&caffeinate).is_empty()
+        });
+    }
+}
+
+#[test]
+fn a_supervisor_that_is_killed_leaves_nothing_that_keeps_the_mac_awake() {
+    let unit = Unit::new("awakekilled");
+    let (mac, caffeinate) = a_mac_whose_caffeinate(&unit, WATCHES_THE_PID_IT_IS_GIVEN);
+    let spec = JobSpec {
+        time_limit: Some(Duration::from_secs(300)),
+        ..unit.spec(&["sleep", "300"])
+    };
+    mac.start(&spec).unwrap();
+    assert_eq!(arguments_of_each_that_runs(&caffeinate).len(), 1);
+    let job = killed_supervisor_of(&unit);
+    test_services::until("caffeinate to end with the supervisor", || {
+        arguments_of_each_that_runs(&caffeinate).is_empty()
+    });
+    assert_eq!(pid_of(&unit.observe()), job);
+}
+
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<String>>>);
+
+struct Said<'a>(&'a mut String);
+
+impl tracing::field::Visit for Said<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push_str(&format!(" {field}={value:?}"));
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logged {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = event.metadata().name().to_owned();
+        event.record(&mut Said(&mut line));
+        self.0.lock().unwrap().push(line);
+    }
+}
+
+impl Logged {
+    fn not_awake(&self) -> Vec<String> {
+        let lines = self.0.lock().unwrap().clone();
+        lines
+            .into_iter()
+            .filter(|line| line.starts_with(os::AWAKE_NOT_HELD_EVENT))
+            .collect()
+    }
+}
+
+fn starts_logged(os: &Supervised, spec: &JobSpec) -> Vec<String> {
+    let logged = Logged::default();
+    test_log::captured_by(logged.clone(), || os.start(spec)).unwrap();
+    logged.not_awake()
+}
+
+fn ends_on_the_word(unit: &Unit) -> JobSpec {
+    let script = format!(
+        "{}; exit 3",
+        test_services::wait_in_sh!(until "[ -e go ]", "the word to end")
+    );
+    JobSpec {
+        time_limit: Some(Duration::from_secs(300)),
+        ..unit.spec(&["sh", "-c", &script])
+    }
+}
+
+fn say(unit: &Unit, word: &str) {
+    std::fs::write(unit.dir.path().join(word), "").unwrap();
+}
+
+fn assert_said_once(unit: &Unit, logged: &Logged, why: &str) {
+    let lines = logged.not_awake();
+    let [line] = lines.as_slice() else {
+        panic!("{lines:?}");
+    };
+    assert!(
+        line.contains(unit.name.as_str()) && line.contains(why),
+        "{line}"
+    );
+}
+
+fn a_mac_whose_caffeinate_fails_on_the_word(unit: &Unit) -> Supervised {
+    let word = unit.dir.path().join("fail");
+    let waits = test_services::wait_in_sh!(until "[ -e \"$word\" ]", "the word to fail");
+    let does = format!(
+        "word='{}'\n{waits}\necho 'no assertion today' >&2; exit 1",
+        word.display()
+    );
+    a_mac_whose_caffeinate(unit, &does).0
+}
+
+#[test]
+fn a_job_whose_caffeinate_is_missing_or_fails_runs_to_its_end_and_the_log_says_why_once() {
+    let missing = Unit::new("nocaffeinate");
+    let (without, caffeinate) = a_mac_whose_caffeinate(&missing, "exit 0");
+    std::fs::remove_file(caffeinate).unwrap();
+    let at_once = Unit::new("badcaffeinate");
+    let (fails, _) = a_mac_whose_caffeinate(&at_once, "echo 'no assertion today' >&2; exit 1");
+    let late = Unit::new("latecaffeinate");
+    let fails_late = a_mac_whose_caffeinate_fails_on_the_word(&late);
+    for (unit, mac, why, said_by_start) in [
+        (&missing, without, "cannot start", Some(1)),
+        (&at_once, fails, "no assertion today", None),
+        (&late, fails_late, "no assertion today", Some(0)),
+    ] {
+        let logged = Logged::default();
+        test_log::captured_by(logged.clone(), || {
+            mac.start(&ends_on_the_word(unit)).unwrap();
+            if let Some(lines) = said_by_start {
+                assert_eq!(logged.not_awake().len(), lines, "{:?}", logged.not_awake());
+            }
+            say(unit, "fail");
+            test_services::until("the log to say why", || {
+                assert!(matches!(mac.observe(&unit.name), Observed::Running { .. }));
+                !logged.not_awake().is_empty()
+            });
+            say(unit, "go");
+            assert_eq!(unit.ended().how, How::Exited { code: 3 });
+            mac.forget(&unit.name, None).unwrap();
+        });
+        assert_said_once(unit, &logged, why);
+    }
+}
+
+#[test]
+fn a_caffeinate_that_failed_after_the_last_look_at_its_job_is_logged_when_the_job_is_forgotten() {
+    let unit = Unit::new("unseencaffeinate");
+    let mac = a_mac_whose_caffeinate_fails_on_the_word(&unit);
+    mac.start(&ends_on_the_word(&unit)).unwrap();
+    let kept = folder_in(unit.dir.path(), &unit).join("why-the-machine-may-sleep");
+    say(&unit, "fail");
+    test_services::until("the supervisor to see it fail", || kept.exists());
+    let logged = Logged::default();
+    test_log::captured_by(logged.clone(), || mac.forget(&unit.name, None)).unwrap();
+    assert_said_once(&unit, &logged, "no assertion today");
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "a Mac keeps itself awake for a job"
+)]
+fn on_linux_only_a_job_with_the_flag_logs_that_it_does_not_keep_the_machine_awake() {
+    for (keeps_awake, lines) in [(true, 1), (false, 0)] {
+        let unit = Unit::new("linuxawake");
+        let spec = JobSpec {
+            time_limit: Some(Duration::from_secs(300)),
+            keeps_awake,
+            ..unit.spec(&["true"])
+        };
+        let logged = starts_logged(&unit.os, &spec);
+        assert_eq!(logged.len(), lines, "{logged:?}");
+        assert_eq!(unit.ended().how, How::Exited { code: 0 });
+    }
 }

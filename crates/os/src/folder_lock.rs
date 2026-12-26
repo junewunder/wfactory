@@ -152,6 +152,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "reads who holds a lock from /proc")]
     fn the_locks_of_the_machine_are_read_only_for_a_job_that_may_wait_for_a_build_folder() {
         const LOOKS: usize = 50;
         let job = JobName::new("wf-a-1").unwrap();
