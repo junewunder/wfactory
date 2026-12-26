@@ -1,0 +1,7 @@
+stateDiagram-v2
+    [*] --> unsent
+    unsent --> waiting: leave
+    waiting --> read: bring
+    waiting --> dropped: expire
+    read --> [*]
+    dropped --> [*]
