@@ -1886,6 +1886,9 @@ field report::shell::Ran::code: Option<report::shell::InlineScript>
 field report::shell::Ran::paths_named: Vec<String>
 field report::shell::Ran::program: String
 field report::shell::Ran::read_from: Vec<String>
+field report::shell::RanAndWrote::ran: Option<report::shell::RanIn>
+field report::shell::RanAndWrote::shows: Vec<std::path::PathBuf>
+field report::shell::RanAndWrote::wrote: report::shell::FilesWritten
 field report::shell::RanIn::filled_in_later: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::given_on_its_input: Option<String>
@@ -3667,6 +3670,7 @@ fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::she
 fn report::shell::everything_ran_in_the_past_through_scripts_the_call_wrote(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_in_the_past_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
+fn report::shell::everything_ran_with_the_files_it_wrote(&str, &std::path::Path) -> Vec<report::shell::RanAndWrote>
 fn report::shell::files_written(&str, &std::path::Path) -> report::shell::FilesWritten
 fn report::shell::files_written_around(&str, &std::path::Path, impl Fn(&report::shell::Ran) -> bool) -> report::shell::WrittenAround
 fn report::shell::git::GitWords::folder_acted_in(&self, &std::path::Path) -> std::path::PathBuf, in impl report::shell::git::GitWords<'_>
@@ -4172,6 +4176,7 @@ impl Clone for report::shell::Placed
 impl Clone for report::shell::PublicCommand
 impl Clone for report::shell::PublicShell
 impl Clone for report::shell::Ran
+impl Clone for report::shell::RanAndWrote
 impl Clone for report::shell::RanIn
 impl Clone for report::shell::Reading
 impl Clone for report::shell::Scope
@@ -4814,6 +4819,7 @@ impl Eq for report::shell::Place
 impl Eq for report::shell::Placed
 impl Eq for report::shell::PublicCommand
 impl Eq for report::shell::Ran
+impl Eq for report::shell::RanAndWrote
 impl Eq for report::shell::RanIn
 impl Eq for report::shell::Reading
 impl Eq for report::shell::Set
@@ -5362,6 +5368,7 @@ impl PartialEq for report::shell::Place
 impl PartialEq for report::shell::Placed
 impl PartialEq for report::shell::PublicCommand
 impl PartialEq for report::shell::Ran
+impl PartialEq for report::shell::RanAndWrote
 impl PartialEq for report::shell::RanIn
 impl PartialEq for report::shell::Reading
 impl PartialEq for report::shell::Set
@@ -6262,6 +6269,7 @@ impl std::fmt::Debug for report::shell::Placed
 impl std::fmt::Debug for report::shell::PublicCommand
 impl std::fmt::Debug for report::shell::PublicShell
 impl std::fmt::Debug for report::shell::Ran
+impl std::fmt::Debug for report::shell::RanAndWrote
 impl std::fmt::Debug for report::shell::RanIn
 impl std::fmt::Debug for report::shell::Reading
 impl std::fmt::Debug for report::shell::Scope
@@ -6894,6 +6902,7 @@ struct report::shell::Placed, open
 struct report::shell::PublicCommand, open
 struct report::shell::PublicShell
 struct report::shell::Ran, open
+struct report::shell::RanAndWrote
 struct report::shell::RanIn
 struct report::shell::Reading
 struct report::shell::Scope

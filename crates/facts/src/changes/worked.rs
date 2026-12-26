@@ -16,6 +16,7 @@ use super::acts::{
     Act, Does, Left, acts_in, branch_named, folder_of, left_by, opens_a_pull_request,
     switches_branch, what_ran,
 };
+use crate::checkouts::without_dots;
 use crate::codex;
 use crate::event::{Event, What};
 use crate::read::read_seeing_each_line;
@@ -109,20 +110,6 @@ struct Pending {
 enum Opens {
     InTheShell,
     ByATool,
-}
-
-fn without_dots(path: &Path) -> PathBuf {
-    let mut found = PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                found.pop();
-            }
-            part => found.push(part),
-        }
-    }
-    found
 }
 
 impl Checkouts {

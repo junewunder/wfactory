@@ -223,10 +223,19 @@ struct ShellRan {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct System {
     #[serde(flatten)]
     pub head: Head,
     subtype: Option<String>,
+    compact_metadata: Option<AboutCompaction>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AboutCompaction {
+    pre_tokens: Option<u64>,
+    post_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -572,6 +581,14 @@ pub enum Sender {
 impl System {
     pub fn compacts(&self) -> bool {
         self.subtype.as_deref() == Some(COMPACTED)
+    }
+
+    pub fn tokens_before_it_compacted(&self) -> Option<u64> {
+        self.compact_metadata.as_ref()?.pre_tokens
+    }
+
+    pub fn tokens_after_it_compacted(&self) -> Option<u64> {
+        self.compact_metadata.as_ref()?.post_tokens
     }
 
     pub fn tells_of_a_provider_error(&self) -> bool {

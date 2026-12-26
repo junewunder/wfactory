@@ -61,7 +61,7 @@ impl From<What> for Did {
             } => Did::Failed,
             What::Tokens { reply: None, .. }
             | What::HookAnswered { .. }
-            | What::Compaction
+            | What::Compaction { .. }
             | What::ProviderError {
                 ends_the_turn: false,
             } => Did::NothingOfItsOwn,

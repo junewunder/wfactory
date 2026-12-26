@@ -13,12 +13,15 @@ use serde::Serialize;
 use serde_json::Value;
 use wf::Hand;
 use wf::guard::CheckoutsThen;
+use wf::hook::App;
 use wf::report::checkout::{CheckoutFolders, folders_of};
 
 use self::worktrees::Worktrees;
 use crate::by_session::Folder;
 use crate::check::NamedChecks;
+use crate::checkouts::Checkouts;
 use crate::codex;
+use crate::compactions::{self, Compactions};
 use crate::facts::{DerivedAs, Facts};
 use crate::harness::{Around, Checkout, Harness, History, Parts};
 use crate::kept::Keeping;
@@ -459,24 +462,42 @@ impl Sessions {
         )
     }
 
-    pub fn opened_in_codex(
-        &self,
-        since: Option<Timestamp>,
-    ) -> anyhow::Result<Vec<OpenedTranscripts>> {
+    fn found_in_codex(&self, of: impl Fn(&str) -> bool) -> Vec<OpenedTranscripts> {
         let mut of_subagents = self.files_of_codex_subagents();
-        let found = self
-            .codex_histories
+        self.codex_histories
             .iter()
-            .filter(|(session, _)| {
-                !self.forgotten.has(session) && !self.log.has_a_lane_session(session)
-            })
+            .filter(|(session, _)| !self.forgotten.has(session) && of(session))
             .map(|(session, history)| OpenedTranscripts {
                 session: session.clone(),
                 own: history.path.clone(),
                 of_its_subagents: of_subagents.remove(session.as_str()).unwrap_or_default(),
             })
-            .collect();
-        written_since(found, since)
+            .collect()
+    }
+
+    pub fn opened_in_codex(
+        &self,
+        since: Option<Timestamp>,
+    ) -> anyhow::Result<Vec<OpenedTranscripts>> {
+        written_since(
+            self.found_in_codex(|session| !self.log.has_a_lane_session(session)),
+            since,
+        )
+    }
+
+    pub(crate) fn compactions_since(&self, since: Timestamp) -> anyhow::Result<Compactions> {
+        let of_claude_code = written_since(self.found(|_| true)?, Some(since))?;
+        let of_codex = self.found_in_codex(|session| !self.transcripts.contains_key(session));
+        let of_codex = written_since(of_codex, Some(since))?;
+        let checkouts = Checkouts::new(self.work_trees());
+        let mut compactions = Compactions::default();
+        for (app, found) in [(App::ClaudeCode, of_claude_code), (App::Codex, of_codex)] {
+            for session in &found {
+                let read = compactions::read(app, session, since, &self.named, &checkouts)?;
+                compactions.add(read);
+            }
+        }
+        Ok(compactions.in_order())
     }
 
     pub(crate) fn written_since(&self, since: Timestamp) -> anyhow::Result<Vec<Written>> {

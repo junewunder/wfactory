@@ -159,7 +159,7 @@ impl ReadSoFar {
             What::Message { .. }
             | What::Answer { .. }
             | What::HookAnswered { .. }
-            | What::Compaction
+            | What::Compaction { .. }
             | What::Interruption
             | What::ProviderError { .. } => {}
         }
@@ -185,7 +185,7 @@ impl ReadSoFar {
                 from: Sender::App, ..
             }
             | What::HookAnswered { .. }
-            | What::Compaction
+            | What::Compaction { .. }
             | What::Tokens { reply: None, .. } => {
                 return self.ended.is_none().then_some(Ended::StillOpen);
             }

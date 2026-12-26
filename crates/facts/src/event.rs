@@ -54,7 +54,10 @@ pub enum What {
         command: String,
         took: SignedDuration,
     },
-    Compaction,
+    Compaction {
+        tokens_before: Option<u64>,
+        tokens_after: Option<u64>,
+    },
     Interruption,
     ProviderError {
         ends_the_turn: bool,
@@ -98,7 +101,10 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
         }
         Line::System(system) => {
             let what = if system.compacts() {
-                Some(What::Compaction)
+                Some(What::Compaction {
+                    tokens_before: system.tokens_before_it_compacted(),
+                    tokens_after: system.tokens_after_it_compacted(),
+                })
             } else {
                 system
                     .tells_of_a_provider_error()

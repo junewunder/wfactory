@@ -84,11 +84,21 @@ pub fn in_the_checkout_around(folder: &Path, word: &str) -> Option<PathBuf> {
     Some(there)
 }
 
-pub(super) fn is_named_plainly(folder: &Path) -> bool {
+const THE_FOLDER_BEFORE: &str = "-";
+
+fn each_name(folder: &Path, is_fine: impl Fn(&str) -> bool) -> bool {
     folder.components().all(|part| {
         let name = part.as_os_str().to_string_lossy();
-        !name.starts_with('-') && !name.contains(['$', '`', '*', '?'])
+        is_fine(&name) && !name.contains(['$', '`', '*', '?'])
     })
+}
+
+pub(super) fn is_named_plainly(folder: &Path) -> bool {
+    each_name(folder, |name| !name.starts_with('-'))
+}
+
+pub(super) fn is_named_in_full(folder: &Path) -> bool {
+    each_name(folder, |name| name != THE_FOLDER_BEFORE)
 }
 
 pub(super) struct Found {
