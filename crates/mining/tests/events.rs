@@ -150,6 +150,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "company_wait.not_kept",
     "conflict.goes_to_its_lane",
     "conflict.illegal",
+    "conflict.left_out_unread",
     "conflict.solution_not_forgotten",
     "conflict.solution_not_kept",
     "copy.files_unread",
@@ -296,6 +297,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "mcp.take_over_failed",
     "mcp.wanted_call_not_noted",
     "mcp.waits_not_taken_over",
+    "merge.left_out_unread",
     "messages.failed",
     "missing_program.not_kept",
     "news.wait_unread",
@@ -598,6 +600,10 @@ const WRITERS: &[(&str, Words)] = &[
     (
         "crates/lane/src/kept_texts.rs",
         Words::NotKept("texts of GitHub's issues, for a trial"),
+    ),
+    (
+        "crates/lane/src/left_out.rs",
+        Words::NotKept("a copy of git's index, removed once a merge is read"),
     ),
     (
         "crates/lane/src/pictures.rs",

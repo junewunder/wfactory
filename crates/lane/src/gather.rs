@@ -58,8 +58,8 @@ impl Gathered {
 }
 
 #[derive(Serialize)]
-struct GatherInput<'a> {
-    name: &'a str,
+pub(crate) struct GatherInput<'a> {
+    pub(crate) name: &'a str,
 }
 
 pub(crate) const GATHER_STEP: &str = "gather";
@@ -278,7 +278,7 @@ impl Cx<'_> {
         self.gather_with(workspace, name, |_, tree| gather(tree))
     }
 
-    fn gather_with<E: Display>(
+    pub(crate) fn gather_with<E: Display>(
         &mut self,
         workspace: &Workspace,
         name: &str,

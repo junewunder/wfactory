@@ -370,7 +370,7 @@ const NOT_MERGING: &str = "it left no merge in progress";
 const UNMERGED: &str = "it left the file unmerged: stage it with git add, or git rm to delete it";
 const CHANGED_ON_BOTH_SIDES: &str = "a file the base branch already has was changed, renamed or deleted on one side and changed on the other";
 const MARKERS: &str = "it staged the file with conflict markers";
-const MARKER_SIZE: usize = 7;
+pub(crate) const MARKER_SIZE: usize = 7;
 const SUBMODULE_MODE: &str = "160000";
 
 impl Cx<'_> {
@@ -694,7 +694,7 @@ impl Merge<'_> {
     }
 }
 
-fn holds_markers(content: &[u8], size: usize) -> bool {
+pub(crate) fn holds_markers(content: &[u8], size: usize) -> bool {
     content.split(|byte| *byte == b'\n').any(|line| {
         line.first().is_some_and(|first| {
             b"<|=>".contains(first)

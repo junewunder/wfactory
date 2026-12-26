@@ -1830,7 +1830,8 @@ impl Cx<'_> {
         Ok(self
             .next_step_kind()?
             .is_some_and(|kind| kind != REVIEW_STEP)
-            && !self.a_later_input_is_next()?)
+            && !self.a_later_input_is_next()?
+            && !self.is_next_what_merges_left_out()?)
     }
 
     fn gate_fix(

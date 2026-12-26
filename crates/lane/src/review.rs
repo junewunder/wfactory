@@ -291,6 +291,7 @@ impl Cx<'_> {
         };
         let worker = self.resolve(&step.choice())?;
         self.add_later_input(workspace, &mut step.ask.read_first)?;
+        self.add_what_merges_left_out(workspace, candidate.commit(), &mut step.ask.read_first)?;
         let selected = self.selected(step, worker)?;
         let selected = self.as_begun_by_another_build(REVIEW_STEP, selected)?;
         let mut record: ReviewRecord = self.step(REVIEW_STEP, &selected, |cx, in_flight| {

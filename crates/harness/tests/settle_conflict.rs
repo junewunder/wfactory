@@ -315,6 +315,45 @@ fn a_conflict_the_review_goes_on_refusing_fails_with_what_it_found() {
     assert_eq!(mends.iter().filter(|role| *role == "mend").count(), 2);
 }
 
+const KEEPS_ONE: &str = "printf 'first\\none\\n' > list.txt; git add list.txt";
+
+#[test]
+fn the_review_of_a_settled_conflict_is_given_what_it_left_out_and_nothing_when_all_is_kept() {
+    let merging = Merging::begun();
+    merging.is_settled();
+    let kept_both = merging.call_of("review");
+    assert!(!kept_both.contains("Read this list first"), "{kept_both}");
+    let merging = Merging::begun();
+    merging.when_it("settles", KEEPS_ONE);
+    merging.is_settled();
+    let review = merging.call_of("review");
+    let (_, list) = review.split_once("Read this list first").unwrap();
+    assert!(list.contains("2: two"), "{list}");
+    assert!(!list.contains("Not read"), "{list}");
+}
+
+#[test]
+fn a_session_lists_what_its_merge_left_out_before_and_after_it_commits() {
+    let merging = Merging::begun();
+    let (code, printed) = merging.ended_with(&["left-out"]);
+    assert_ne!(code, Some(0));
+    assert!(printed.contains("still unmerged: list.txt"), "{printed}");
+    std::fs::write(merging.world.repo().join(LIST), SIDES[1]).unwrap();
+    let lists = |args: &[&str]| {
+        let (code, printed) = merging.ended_with(args);
+        assert_eq!(code, Some(0), "{printed}");
+        let found: serde_json::Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(found["lines"][0]["file"], LIST, "{found:#}");
+        let line = &found["lines"][0]["lines"][0];
+        assert_eq!(line["text"], "two", "{found:#}");
+        assert_eq!(line["added_by"]["subject"], "side", "{found:#}");
+    };
+    lists(&["left-out", "--json"]);
+    git(&merging.world, &["commit", "-q", "-a", "-m", "merge"]);
+    lists(&["left-out", "--json"]);
+    lists(&["left-out", "HEAD", "--json"]);
+}
+
 #[test]
 fn two_sides_that_contradict_each_other_fail_with_why_and_cost_no_review() {
     let merging = Merging::begun();
