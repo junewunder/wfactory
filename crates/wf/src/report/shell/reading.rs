@@ -29,8 +29,10 @@ pub struct RanIn {
     pub folder: Option<PathBuf>,
     pub place: Place,
     pub redirected_into: Vec<String>,
+    pub opened_for_writing: Vec<OutputFile>,
     pub filled_in_later: Vec<String>,
-    pub(crate) fed_by: Vec<RanIn>,
+    pub fed_by: Vec<RanIn>,
+    pub has_unresolved_expansions: bool,
     pub given_on_its_input: Option<String>,
     pub is_fed_by_a_pipe: bool,
     pub substitutes: Vec<String>,
@@ -38,6 +40,14 @@ pub struct RanIn {
     pub runs_output_of: Vec<Ran>,
     pub variables: Variables,
     pub shell_script_is_read_whole: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OutputFile {
+    pub file: PathBuf,
+    pub appends: bool,
+    pub takes_this_commands_output: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +133,7 @@ pub(super) struct Opened {
     pub(super) is_only_sometimes: bool,
     pub(super) is_sure: bool,
     pub(super) by_no_command: bool,
+    takes_this_commands_output: bool,
 }
 
 struct Opening {
@@ -379,7 +390,24 @@ impl InputLeft {
 
 impl Walked {
     fn reading(self) -> Reading {
-        let ran: Vec<RanIn> = self.found.into_iter().map(|found| found.ran_in).collect();
+        let mut ran: Vec<RanIn> = self.found.into_iter().map(|found| found.ran_in).collect();
+        for opened in self.opened {
+            let Some(command) = ran.get_mut(opened.before_the_command) else {
+                continue;
+            };
+            if opened.place != command.place {
+                continue;
+            }
+            if let Some(folder) = opened.folder {
+                for target in opened.targets {
+                    command.opened_for_writing.push(OutputFile {
+                        file: folder.join(target.word),
+                        appends: target.keeps_what_was_there,
+                        takes_this_commands_output: opened.takes_this_commands_output,
+                    });
+                }
+            }
+        }
         Reading {
             loops: self
                 .loops
@@ -645,6 +673,7 @@ impl<'s> Walk<'s> {
             is_only_sometimes: stand.is_only_sometimes,
             is_sure: sure.is_sure_of(simple),
             by_no_command,
+            takes_this_commands_output: !by_no_command && stand.closes_what_opened_at.is_none(),
         });
     }
 
@@ -679,6 +708,7 @@ impl<'s> Walk<'s> {
                     folder: its_folder.clone(),
                     place: self.around.place.clone(),
                     redirected_into: scope.redirected_into(simple),
+                    opened_for_writing: Vec::new(),
                     filled_in_later: scope
                         .filled_in_later
                         .iter()
@@ -686,6 +716,7 @@ impl<'s> Walk<'s> {
                         .chain(read.filled_in_later)
                         .collect(),
                     fed_by: Vec::new(),
+                    has_unresolved_expansions: scope.has_unresolved_expansions(simple),
                     given_on_its_input: read.input.text().map(str::to_owned),
                     is_fed_by_a_pipe: read.input == Input::FromAPipe,
                     substitutes: scope.substitutes(simple),
@@ -1434,6 +1465,35 @@ mod tests {
     }
 
     #[test]
+    fn redirects_keep_their_order_and_say_whose_output_they_take() {
+        let ran = everything_ran_from(
+            "echo x >> a; { echo y; echo z; } > b; > c && git add .",
+            Path::new("/"),
+        );
+        let opened: Vec<_> = ran
+            .iter()
+            .flat_map(|command| {
+                command.opened_for_writing.iter().map(|output| {
+                    (
+                        command.ran.program.as_str(),
+                        output.file.as_path(),
+                        output.appends,
+                        output.takes_this_commands_output,
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(
+            opened,
+            [
+                ("echo", Path::new("/a"), true, true),
+                ("echo", Path::new("/b"), false, false),
+                ("git", Path::new("/c"), false, false),
+            ]
+        );
+    }
+
+    #[test]
     fn a_command_is_told_with_the_substitutions_its_words_hold_and_those_it_runs_within() {
         for (command, substitutes, within) in [
             ("tool \"$(a b)\" `c`", vec!["a b", "c"], vec![]),
@@ -1465,6 +1525,40 @@ mod tests {
             let ran = everything_ran_from(command, Path::new("/"));
             let tool = ran.iter().find(|found| found.ran.program == "tool");
             assert_eq!(tool.unwrap().is_fed_by_a_pipe, is_fed, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_pipe_from_a_group_does_not_take_just_the_last_echo() {
+        for (command, from_echo) in [
+            ("echo a | tool", true),
+            ("{ echo a; echo b; } | tool", false),
+            ("(echo a; echo b) | tool", false),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/"));
+            let tool = ran.last().unwrap();
+            assert!(tool.is_fed_by_a_pipe, "{command}");
+            let echo = tool
+                .fed_by
+                .last()
+                .is_some_and(|found| found.ran.program == "echo");
+            assert_eq!(echo, from_echo, "{command}");
+        }
+    }
+
+    #[test]
+    fn words_and_input_distinguish_shell_expansions_from_literals() {
+        for (command, unresolved) in [
+            ("echo '$x'", false),
+            ("x=target; echo \"$x\"", false),
+            ("echo \"$x\"", true),
+            ("echo \"$(cat patterns)\"", true),
+            ("cat <<EOF\n$x\nEOF", true),
+            ("cat <<'EOF'\n$x\nEOF", false),
+            ("cat <<< \"$x\"", true),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/"));
+            assert_eq!(ran[0].has_unresolved_expansions, unresolved, "{command}");
         }
     }
 

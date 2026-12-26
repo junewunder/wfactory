@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use wf::report::shell::RanIn;
 use wf::report::shell::git::{Does, with_home};
 
 use super::added_lines::{AS_THIS_READS_IT, AddedLines};
@@ -70,10 +69,11 @@ const FIRST_LINE: &str = "--format=%s";
 impl Sending<'_> {
     pub(super) fn git(
         &mut self,
-        found: &RanIn,
+        nth: usize,
         folder: &Path,
         trees: &mut BTreeMap<PathBuf, Tree>,
     ) -> anyhow::Result<()> {
+        let found = &self.call.ran[nth];
         let words = with_home(&found.ran.args, std::env::home_dir().as_deref());
         let Some((name, args)) = subcommand(&words) else {
             return Ok(());
@@ -99,6 +99,7 @@ impl Sending<'_> {
             return Ok(());
         };
         let at = At {
+            nth,
             found,
             folder: &folder,
             name,
@@ -128,6 +129,9 @@ impl Sending<'_> {
         }
         for why in &tree.now.unread {
             self.leaves_out(why);
+        }
+        if tree.restores_a_stash {
+            self.leaves_out("the changes restored from the stash were not read. Run git commit in a separate call to check them");
         }
         self.tells_the_branch(tree);
         let amends = read.has(&["--amend"]);

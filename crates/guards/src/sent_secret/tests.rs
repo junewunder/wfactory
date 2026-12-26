@@ -504,6 +504,226 @@ fn a_file_taken_out_in_the_same_call_is_not_read() {
 }
 
 #[test]
+fn changes_restored_from_a_stash_before_a_commit_are_reported_as_unread() {
+    let world = World::new();
+    world.write("tracked", &format!("{}\n", token()));
+    world.git(&["stash", "push", "-q"]);
+    for command in [
+        "git stash pop && git commit -am x",
+        "git stash apply && git add -A && git commit -m x",
+        "git stash apply --index stash@{0} && git commit -am x",
+    ] {
+        let told = world.is_not_fully_read(command);
+        assert!(told.contains("stash"), "{told}");
+        shows_nothing_of(&token(), &told);
+    }
+    world.passes("git stash list && git commit -am x");
+    world.passes("git stash show -p && git commit -am x");
+    world.passes("git stash pop && git push");
+}
+
+#[test]
+fn files_an_add_may_pick_up_after_a_gitignore_changes_are_reported_as_unread() {
+    let world = World::new();
+    world.write(".gitignore", ".env\n");
+    world.commits("ignore the environment");
+    world.write(".env", &format!("TOKEN={}\n", token()));
+    for change in [
+        "echo target > .gitignore",
+        "cat > .gitignore <<'EOF'\ntarget\nEOF\ntrue",
+        "rm .gitignore",
+        "sed -i /env/d .gitignore",
+        "echo target | tee .gitignore",
+        "echo '!.env' >> .gitignore",
+        "cat patterns | tee -a .gitignore",
+        "> .gitignore",
+        "echo .env >> .gitignore && echo target > .gitignore",
+    ] {
+        let told = world.is_not_fully_read(&format!("{change} && git add -A && git commit -m x"));
+        assert!(told.contains(".gitignore"), "{change}: {told}");
+        shows_nothing_of(&token(), &told);
+    }
+    world.passes("echo target >> .gitignore && git add -A && git commit -m x");
+    world.passes("echo .env > .gitignore && git add -A && git commit -m x");
+    world.passes("git add -A && rm .gitignore && git commit -m x");
+    world.passes("rm .gitignore && git add -u && git commit -m x");
+    world.passes("rm .gitignore && git add tracked && git commit -m x");
+    world.refuses("rm .gitignore && git add -f .env && git commit -m x");
+}
+
+#[test]
+fn a_pipeline_can_expose_a_file_before_the_last_command_of_a_group() {
+    let world = World::new();
+    world.write(".gitignore", ".env\n");
+    world.write(".env", "local\n");
+    for pipe in [
+        "{ echo '!.env'; echo target; } | tee -a .gitignore",
+        "(echo '!.env'; echo target) | tee -a .gitignore",
+        "{ echo '!.env'; echo target; } | cat >> .gitignore",
+    ] {
+        let told = world.is_not_fully_read(&format!("{pipe} && git add -A && git commit -m x"));
+        assert!(told.contains(".gitignore"), "{pipe}: {told}");
+    }
+}
+
+#[test]
+fn an_edit_can_leave_an_earlier_pattern_in_place() {
+    let world = World::new();
+    world.write(".env", "local\n");
+    world.commits("holds it");
+    world.write("patterns", ".env\n");
+    for change in [
+        "echo .env >> .gitignore && sed -i /foo/d .gitignore",
+        "echo .env >> .gitignore && perl -i -pe 's/foo/bar/' .gitignore",
+        "cp patterns .gitignore",
+        "mv patterns .gitignore",
+    ] {
+        let told = world.is_not_fully_read(&format!(
+            "git rm --cached .env && {change} && git add -A && git commit --amend --no-edit"
+        ));
+        assert!(
+            told.contains("whether git ignores .env"),
+            "{change}: {told}"
+        );
+    }
+    world.refuses("git rm --cached .env && echo .env >> .gitignore && rm .gitignore && git add -A && git commit --amend --no-edit");
+}
+
+#[test]
+fn touching_an_ignore_file_leaves_the_rules_alone() {
+    let world = World::new();
+    world.write("ignored", "local\n");
+    world.passes("touch .gitignore && echo target >> .gitignore && git add -A && git commit -m x");
+}
+
+#[test]
+fn git_can_restore_an_ignore_file_before_staging() {
+    let world = World::new();
+    world.write(".gitignore", ".env\n");
+    world.write(".env", "local\n");
+    for change in [
+        "git checkout -- .gitignore",
+        "git restore .gitignore",
+        "git reset --hard",
+        "git stash",
+        "git stash push -- .gitignore",
+    ] {
+        let told = world.is_not_fully_read(&format!("{change} && git add -A && git commit -m x"));
+        assert!(told.contains(".gitignore"), "{change}: {told}");
+    }
+    world.passes("git restore tracked && git add -A && git commit -m x");
+    world.passes("git restore --staged .gitignore && git add -A && git commit -m x");
+    world.passes("git restore .gitignore && git add tracked && git commit -m x");
+    world.passes(
+        "git restore .gitignore && echo .env > .gitignore && git add -A && git commit -m x",
+    );
+    world.is_not_fully_read(
+        "echo .env > .gitignore && git restore .gitignore && git add -A && git commit -m x",
+    );
+    world.commits("ignore the environment");
+    for change in [
+        "git checkout HEAD~1 -- .gitignore",
+        "git reset --hard HEAD~1",
+    ] {
+        let told = world.is_not_fully_read(&format!("{change} && git add -A && git commit -m x"));
+        assert!(told.contains(".gitignore"), "{change}: {told}");
+    }
+    world.passes("git reset --hard && git add -A && git commit -m x");
+}
+
+#[test]
+fn unchanged_ignore_files_above_and_below_a_replacement_still_apply() {
+    let world = World::new();
+    world.write(".gitignore", ".env\n");
+    world.write("sub/.env", "local\n");
+    world.passes("echo '*.log' > sub/.gitignore && git add -A && git commit -m x");
+    world.write(".gitignore", "target\n");
+    world.write("sub/.gitignore", ".env\n");
+    world.passes("echo '*.log' > .gitignore && git add -A && git commit -m x");
+    world.is_not_fully_read("echo '!.env' > sub/.gitignore && git add -A && git commit -m x");
+}
+
+#[test]
+fn an_append_starts_on_a_new_line_after_a_heredoc_or_here_string() {
+    let world = World::new();
+    world.write(".gitignore", ".env\n");
+    world.write(".env", "local\n");
+    for first in [
+        "cat >> .gitignore <<'EOF'\ntarget\nEOF\n",
+        "tee -a .gitignore <<< target && ",
+    ] {
+        world.is_not_fully_read(&format!(
+            "{first}echo '!.env' >> .gitignore && git add -A && git commit -m x"
+        ));
+    }
+    for first in [
+        "cat > .gitignore <<'EOF'\n.env\nEOF\n",
+        "tee .gitignore <<< .env && ",
+    ] {
+        world.passes(&format!(
+            "{first}echo target >> .gitignore && git add -A && git commit -m x"
+        ));
+    }
+}
+
+#[test]
+fn only_the_shell_knows_what_an_expansion_appends_to_an_ignore_file() {
+    let world = World::new();
+    world.write(".gitignore", ".env\n");
+    world.write(".env", "local\n");
+    world.write("patterns", "!.env\n");
+    for change in [
+        "echo \"$(cat patterns)\" >> .gitignore",
+        "printf '%s\\n' \"$PATTERN\" >> .gitignore",
+        "echo `cat patterns` | tee -a .gitignore",
+        "cat >> .gitignore <<EOF\n$(cat patterns)\nEOF\ntrue",
+        "tee -a .gitignore <<< \"$PATTERN\"",
+    ] {
+        let told = world.is_not_fully_read(&format!("{change} && git add -A && git commit -m x"));
+        assert!(told.contains(".gitignore"), "{change}: {told}");
+    }
+    world.passes("echo '$PATTERN' >> .gitignore && git add -A && git commit -m x");
+    world.passes("cat >> .gitignore <<'EOF'\n$(cat patterns)\nEOF\ngit add -A && git commit -m x");
+}
+
+#[test]
+fn an_edited_gitignore_matters_only_below_its_folder_and_within_the_add() {
+    let world = World::new();
+    world.write("sub/.gitignore", ".env\n");
+    world.commits("ignore the environment in sub");
+    world.write("sub/.env", &format!("TOKEN={}\n", token()));
+    world.is_not_fully_read("cd sub && rm .gitignore && git add . && git commit -m x");
+    world.is_not_fully_read("rm sub/.gitignore && git add sub && git commit -m x");
+    world.passes("rm sub/.gitignore && git add tracked && git commit -m x");
+    world.passes("echo .env | tee -a sub/.gitignore && git add -A && git commit -m x");
+}
+
+#[test]
+fn an_ignore_pattern_can_come_from_a_pipe_or_a_redirected_group() {
+    let world = World::new();
+    world.write(".env", &format!("TOKEN={}\n", token()));
+    world.commits("holds it");
+    world.write("patterns", ".env\n");
+    for change in [
+        "echo .env | tee -a .gitignore",
+        "printf '%s\\n' target .env | cat >> .gitignore",
+        "{ echo target; echo .env; } >> .gitignore",
+        "cat patterns | tee -a .gitignore",
+        "{ echo .env; echo target; } | tee -a .gitignore",
+        "(echo .env; echo target) | tee -a .gitignore",
+        "{ echo .env; echo target; } | cat >> .gitignore",
+        "echo \"$(cat patterns)\" >> .gitignore",
+        "printf '%s\\n' \"$PATTERN\" | tee -a .gitignore",
+    ] {
+        let told = world.is_not_fully_read(&format!(
+            "git rm --cached .env && {change} && git add -A && git commit --amend --no-edit"
+        ));
+        assert!(told.contains("whether git ignores .env"), "{told}");
+    }
+    world.refuses("git rm --cached .env && echo target | tee -a .gitignore && git add -A && git commit --amend --no-edit");
+}
+
+#[test]
 fn a_new_file_is_read_unless_what_the_call_writes_into_a_gitignore_matches_it() {
     let world = World::new();
     let reads = [

@@ -117,6 +117,8 @@ pub struct Tree {
     pub merging: Option<String>,
     pub bases: Vec<String>,
     pub brings: Vec<Change>,
+    pub restores_a_stash: bool,
+    pub restored_ignores: BTreeMap<usize, Vec<PathBuf>>,
     index: BTreeMap<PathBuf, Content>,
     disk: BTreeMap<PathBuf, Content>,
     rest_of_the_index: Content,
@@ -147,6 +149,8 @@ impl Tree {
             moved: BTreeMap::new(),
             bases,
             brings: Vec::new(),
+            restores_a_stash: false,
+            restored_ignores: BTreeMap::new(),
             index: BTreeMap::new(),
             disk: BTreeMap::new(),
             rest_of_the_index: Content::Index,
@@ -253,7 +257,24 @@ impl Tree {
         Ok(())
     }
 
-    pub fn everything_is(&mut self, base: String) {
+    pub fn restores_ignores<'a>(
+        &mut self,
+        nth: usize,
+        files: impl IntoIterator<Item = &'a PathBuf>,
+    ) {
+        for file in files {
+            if file.ends_with(super::ignored::IGNORES) {
+                self.restored_ignores
+                    .entry(nth)
+                    .or_default()
+                    .push(self.top.join(file));
+            }
+        }
+    }
+
+    pub fn everything_is(&mut self, nth: usize, base: String) -> anyhow::Result<()> {
+        let paths = [format!(":(glob)**/{}", super::ignored::IGNORES)];
+        self.restores_ignores(nth, &changed_names(&self.top, &[&base], &paths)?);
         self.index.clear();
         self.disk.clear();
         self.let_go.clear();
@@ -263,6 +284,7 @@ impl Tree {
         self.rest_of_the_index = Content::Commit(base.clone());
         self.rest_of_the_disk = Content::Commit(base.clone());
         self.bases = vec![base];
+        Ok(())
     }
 
     pub fn base(&self) -> &str {
