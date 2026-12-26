@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use lane::{Submitter, TOOLS_SERVER, ToolAnswer};
 use serde_json::{Value, json};
@@ -9,13 +10,36 @@ use crate::tool_answer::Answer;
 
 pub const MAX_TOOL_NAME: usize = 64 - "mcp____".len() - TOOLS_SERVER.len();
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum ToolFn {
     OnUnit(fn(&ToolScope<'_>, &Value) -> Result<String, String>),
     OnWork(fn(&ToolScope<'_>, &Value) -> Result<String, String>),
     Anywhere(fn(&Checkout<'_>, &Value) -> Result<String, String>),
     InOpenedSessions(fn(&Checkout<'_>, &Value) -> Result<String, String>),
     InParts(InParts),
+    WithData(WithData),
+}
+
+type CallWithData =
+    dyn Fn(&Checkout<'_>, &Value) -> Result<ToolAnswer, String> + Send + Sync + 'static;
+
+#[derive(Clone)]
+pub struct WithData(Arc<CallWithData>);
+
+impl WithData {
+    pub(crate) fn call(
+        &self,
+        checkout: &Checkout<'_>,
+        arguments: &Value,
+    ) -> Result<ToolAnswer, String> {
+        (self.0)(checkout, arguments)
+    }
+}
+
+impl std::fmt::Debug for WithData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WithData")
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -35,26 +59,34 @@ enum OfferedOn {
 }
 
 impl ToolFn {
-    fn offered_on(self) -> OfferedOn {
+    pub fn with_data(
+        call: impl Fn(&Checkout<'_>, &Value) -> Result<ToolAnswer, String> + Send + Sync + 'static,
+    ) -> ToolFn {
+        ToolFn::WithData(WithData(Arc::new(call)))
+    }
+
+    fn offered_on(&self) -> OfferedOn {
         match self {
             ToolFn::OnUnit(_) | ToolFn::InParts(InParts::OnUnit(_)) => OfferedOn::Units,
             ToolFn::OnWork(_) | ToolFn::InParts(InParts::OnWork(_)) => OfferedOn::Work,
-            ToolFn::Anywhere(_) | ToolFn::InParts(InParts::Anywhere(_)) => OfferedOn::Everything,
+            ToolFn::Anywhere(_) | ToolFn::InParts(InParts::Anywhere(_)) | ToolFn::WithData(_) => {
+                OfferedOn::Everything
+            }
             ToolFn::InOpenedSessions(_) | ToolFn::InParts(InParts::InOpenedSessions(_)) => {
                 OfferedOn::OpenedSessions
             }
         }
     }
 
-    pub fn needs_a_unit(self) -> bool {
+    pub fn needs_a_unit(&self) -> bool {
         matches!(self.offered_on(), OfferedOn::Units | OfferedOn::Work)
     }
 
-    pub fn is_for_lanes(self) -> bool {
+    pub fn is_for_lanes(&self) -> bool {
         self.offered_on() != OfferedOn::OpenedSessions
     }
 
-    fn is_offered_to(self, session: &Served) -> bool {
+    fn is_offered_to(&self, session: &Served) -> bool {
         match session {
             Served::Lane(scope) => {
                 self.is_for_lanes()
@@ -93,38 +125,39 @@ pub struct ToolScope<'a> {
 
 pub fn check_tools(tools: &[SessionTool]) -> Result<(), String> {
     for (n, tool) in tools.iter().enumerate() {
-        let plain = !tool.name.is_empty()
-            && tool.name.len() <= MAX_TOOL_NAME
-            && tool
-                .name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !plain {
-            return Err(format!(
-                "the factory tool {:?} needs a name of 1 to {MAX_TOOL_NAME} ASCII letters, digits and underscores",
-                tool.name
-            ));
-        }
-        if harness_tools().any(|taken| taken == tool.name) {
-            return Err(format!(
-                "the factory tool {:?} has the name of a harness tool: rename it",
-                tool.name
-            ));
-        }
-        if tools[..n].iter().any(|earlier| earlier.name == tool.name) {
-            return Err(format!(
-                "two factory tools are named {:?}: rename one",
-                tool.name
-            ));
-        }
-        if tool.description.trim().is_empty() {
-            return Err(format!(
-                "the factory tool {:?} has no description: say in it when to use the tool, which is all a session has to find it by",
-                tool.name
-            ));
+        if let Some(refused) = tool_refused_beside(tool, &tools[..n]) {
+            return Err(refused);
         }
     }
     Ok(())
+}
+
+pub(crate) fn tool_refused_beside<'t>(
+    tool: &SessionTool,
+    earlier: impl IntoIterator<Item = &'t SessionTool>,
+) -> Option<String> {
+    let name = &tool.name;
+    let plain = !name.is_empty()
+        && name.len() <= MAX_TOOL_NAME
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !plain {
+        return Some(format!(
+            "the factory tool {name:?} needs a name of 1 to {MAX_TOOL_NAME} ASCII letters, digits and underscores"
+        ));
+    }
+    if harness_tools().any(|taken| taken == name) {
+        return Some(format!(
+            "the factory tool {name:?} has the name of a harness tool: rename it"
+        ));
+    }
+    if earlier.into_iter().any(|earlier| earlier.name == *name) {
+        return Some(format!("two factory tools are named {name:?}: rename one"));
+    }
+    tool.description.trim().is_empty().then(|| {
+        format!(
+            "the factory tool {name:?} has no description: say in it when to use the tool, which is all a session has to find it by"
+        )
+    })
 }
 
 impl Server<'_> {
@@ -142,21 +175,24 @@ impl Server<'_> {
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
             return Answer::refused(format!("no tool named {name:?}"));
         };
-        let answered = match tool.call {
-            ToolFn::OnUnit(call) | ToolFn::OnWork(call) => {
-                self.called_on_the_unit(name, |scope| call(scope, arguments).map(ToolAnswer::from))
-            }
-            ToolFn::InParts(InParts::OnUnit(call) | InParts::OnWork(call)) => {
-                self.called_on_the_unit(name, |scope| call(scope, arguments))
-            }
-            ToolFn::Anywhere(call) | ToolFn::InOpenedSessions(call) => self
-                .called_on_the_checkout(tool.call, |checkout| {
-                    call(checkout, arguments).map(ToolAnswer::from)
-                }),
-            ToolFn::InParts(InParts::Anywhere(call) | InParts::InOpenedSessions(call)) => {
-                self.called_on_the_checkout(tool.call, |checkout| call(checkout, arguments))
-            }
-        };
+        let call = tool.call.clone();
+        let answered =
+            match call {
+                ToolFn::OnUnit(call) | ToolFn::OnWork(call) => self
+                    .called_on_the_unit(name, |scope| call(scope, arguments).map(ToolAnswer::from)),
+                ToolFn::InParts(InParts::OnUnit(call) | InParts::OnWork(call)) => {
+                    self.called_on_the_unit(name, |scope| call(scope, arguments))
+                }
+                ToolFn::Anywhere(call) | ToolFn::InOpenedSessions(call) => self
+                    .called_on_the_checkout(&tool.call, |checkout| {
+                        call(checkout, arguments).map(ToolAnswer::from)
+                    }),
+                ToolFn::InParts(InParts::Anywhere(call) | InParts::InOpenedSessions(call)) => {
+                    self.called_on_the_checkout(&tool.call, |checkout| call(checkout, arguments))
+                }
+                ToolFn::WithData(held) => self
+                    .called_on_the_checkout(&tool.call, |checkout| held.call(checkout, arguments)),
+            };
         answered.map_or_else(Answer::refused, Answer::in_parts)
     }
 
@@ -181,7 +217,7 @@ impl Server<'_> {
 
     fn called_on_the_checkout(
         &mut self,
-        tool: ToolFn,
+        tool: &ToolFn,
         call: impl FnOnce(&Checkout<'_>) -> Result<ToolAnswer, String>,
     ) -> Result<ToolAnswer, String> {
         let held = match tool.offered_on() {
@@ -287,8 +323,15 @@ mod tests {
             (owner_session(true), [true; 4]),
             (owner_session(false), [false, false, true, true]),
         ] {
-            assert_eq!(kinds.map(|kind| kind.is_offered_to(&session)), offered);
-            assert_eq!(in_parts.map(|kind| kind.is_offered_to(&session)), offered);
+            assert_eq!(
+                kinds.each_ref().map(|kind| kind.is_offered_to(&session)),
+                offered
+            );
+            assert_eq!(
+                in_parts.each_ref().map(|kind| kind.is_offered_to(&session)),
+                offered
+            );
+            assert!(ToolFn::with_data(on_checkout).is_offered_to(&session));
         }
     }
 

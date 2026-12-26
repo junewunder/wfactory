@@ -188,6 +188,8 @@ pub struct Tools {
     pub served_to_lanes: bool,
     pub served_to_lanes_chosen_by: ChosenBy,
     pub list: Vec<ToolShown>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out_scripts: Vec<Printable>,
 }
 
 #[derive(Debug, Serialize)]
@@ -624,8 +626,13 @@ impl Tools {
         } else {
             "Lanes' sessions get no tools, so they end by running submit"
         };
+        let left_out: String = self
+            .left_out_scripts
+            .iter()
+            .map(|script| format!("  Left out: {script}\n"))
+            .collect();
         format!(
-            "{}{}  {served}{}.\n",
+            "{}{left_out}{}  {served}{}.\n",
             group("Tools of the factory", &of(ChosenBy::Factory)),
             group(
                 "Tools of wf, each where the session has a use for it",

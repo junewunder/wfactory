@@ -13,14 +13,15 @@ use crate::cli::McpArgs;
 use crate::commands::open_store;
 use crate::guard::ways::Ways;
 use crate::mcp::{
-    Ended, Explainers, GuardsHere, OwnerSession, OwnerText, Served, Server, check_tools, send,
-    unanswered,
+    Ended, Explainers, GuardsHere, OwnerSession, OwnerText, Served, Server, SessionTool,
+    check_tools, send, unanswered,
 };
 use crate::new_tests::Proving;
 use crate::opened::Opened;
 use crate::output::Render;
 use crate::own_build::{FailedBuild, Keeps, Moves};
 use crate::room_waits::RoomWaits;
+use crate::script_tools::{LeftOut, ScriptTools};
 use crate::session_end::{CallsLeft, EndsAs, EndsOnce, SessionEnd};
 use crate::session_input::{Closed, Lines, SessionInput, UntilClosed};
 use crate::session_server;
@@ -123,7 +124,7 @@ impl Factory {
         let clock = SystemClock;
         let mut store = open_store(state_dir, clock.now())?.reporting_moves();
         let os = jobs::job_runner_picked_at_each_use()?;
-        let session = match (args.unit, args.attempt, args.effect) {
+        let mut session = match (args.unit, args.attempt, args.effect) {
             (Some(unit), Some(attempt), Some(effect)) => Served::Lane(Box::new(
                 lane::session_scope(&store, state_dir, tracker::UnitId(unit), attempt, effect)?,
             )),
@@ -170,12 +171,26 @@ impl Factory {
             Served::Lane(scope) => &scope.workspace,
             Served::Owner(owner) => &owner.scope.checkout,
         };
+        let script_runs = os::RunsWithInput::default();
+        let scripts = self.script_tools_in(checkout, &script_runs);
         self.tell_servers_of_gone_checkouts_to_stop(
             checkout,
             state_dir,
             (&mut store, &*os),
             settings.stop_timeout,
         );
+        for LeftOut { file, why } in &scripts.left_out {
+            tracing::warn!(
+                name: "mcp.script_tool_left_out",
+                file = %file.display(),
+                why,
+                "mcp.script_tool_left_out"
+            );
+        }
+        if let Served::Owner(owner) = &mut session {
+            owner.instructions.without_script_tools(&scripts.left_out);
+        }
+        let tools: Vec<SessionTool> = self.tools.iter().cloned().chain(scripts.tools).collect();
         crate::scratch::begin_to_remove_unused(
             state_dir.to_path_buf(),
             clock.now(),
@@ -204,7 +219,7 @@ impl Factory {
             os: &*os,
             clock: &until_closed,
             harness_tools: crate::mcp::HARNESS_TOOLS,
-            tools: &self.tools,
+            tools: &tools,
             job_targets: &self.job_targets,
             dev_servers: &self.dev_servers,
             passed_env: self.passed_env(),
@@ -267,6 +282,7 @@ impl Factory {
             handover: owner.taking.as_ref().map(|taking| taking.handover.clone()),
             serves_from,
             room_waits,
+            script_runs,
         });
         let opened_session = server.opened_session_was(match handed {
             None => ServerWas::Started,
@@ -635,6 +651,19 @@ impl Factory {
         }
         send(&mut std::io::stdout(), &call.refusal)?;
         Ok(ended_for_a_moved_store(call.moved))
+    }
+
+    pub(super) fn script_tools_in(&self, checkout: &Path, runs: &os::RunsWithInput) -> ScriptTools {
+        ScriptTools::of(&self.script_folders, checkout, &self.tools, runs)
+    }
+
+    pub(super) fn script_tool_names(&self) -> Vec<String> {
+        if self.script_folders.is_empty() {
+            return Vec::new();
+        }
+        crate::logging::toplevel_by_files_or_git()
+            .map(|top| ScriptTools::names_in(&self.script_folders, &top))
+            .unwrap_or_default()
     }
 
     fn moves_to_its_own_build(&self) -> Option<Moves> {

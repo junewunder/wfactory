@@ -787,6 +787,7 @@ field ToolFn::InOpenedSessions::0: fn(&Checkout<'_>, &serde_json::Value) -> Resu
 field ToolFn::InParts::0: InParts
 field ToolFn::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
+field ToolFn::WithData::0: WithData
 field ToolScope::answers: &'a [Answer]
 field ToolScope::attempt: u32
 field ToolScope::session: &'a str
@@ -2730,6 +2731,7 @@ fn Factory::remote(self, &str, &str) -> Factory, in impl Factory
 fn Factory::requires(self, &str) -> Factory, in impl Factory
 fn Factory::scope(self, Scope) -> Factory, in impl Factory
 fn Factory::scope_of(self, ScopeOf) -> Factory, in impl Factory
+fn Factory::script_tools(self, impl Into<std::path::PathBuf>) -> Factory, in impl Factory
 fn Factory::sends_messages_with(self, impl Fn(&Message) -> Result<(), String> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::session_tools(self, bool) -> Factory, in impl Factory
 fn Factory::softens_guard(self, &str) -> Factory, in impl Factory
@@ -3041,8 +3043,9 @@ fn ToolCall::input_shown(&self) -> String, in impl ToolCall
 fn ToolCall::made(String, &serde_json::Value) -> ToolCall, in impl ToolCall
 fn ToolError::says_nothing_about_the_work(&self) -> bool, in impl ToolError
 fn ToolError::unanswered(&self) -> Option<String>, in impl ToolError
-fn ToolFn::is_for_lanes(self) -> bool, in impl ToolFn
-fn ToolFn::needs_a_unit(self) -> bool, in impl ToolFn
+fn ToolFn::is_for_lanes(&self) -> bool, in impl ToolFn
+fn ToolFn::needs_a_unit(&self) -> bool, in impl ToolFn
+fn ToolFn::with_data(impl Fn(&Checkout<'_>, &serde_json::Value) -> Result<ToolAnswer, String> + Send + Sync + 'static) -> ToolFn, in impl ToolFn
 fn Tracker::acting(self, &tracker::acting::Acting) -> Tracker<'store>, in impl<'store> Tracker<'store>
 fn Tracker::add(&mut self, &str, &str, &str, jiff::Timestamp) -> Result<UnitId, tracker::error::Error>, in impl<'store> Tracker<'store>
 fn Tracker::add_like(&mut self, UnitId, Option<&str>, &NewUnit<'_>, jiff::Timestamp) -> Result<Ensured, tracker::error::Error>, in impl Tracker<'_>
@@ -3806,6 +3809,7 @@ impl Clone for Verdict
 impl Clone for Wait
 impl Clone for WhatToLookAt
 impl Clone for WhenRedAtBase
+impl Clone for WithData
 impl Clone for Woke
 impl Clone for WordsFrom
 impl Clone for WorkerChoice
@@ -4159,7 +4163,6 @@ impl Copy for Revision
 impl Copy for SessionOnACopy
 impl Copy for Submitter
 impl Copy for Tier
-impl Copy for ToolFn
 impl Copy for ToolScope
 impl Copy for Trust
 impl Copy for UnitEvent
@@ -5820,6 +5823,7 @@ impl std::fmt::Debug for Verdict
 impl std::fmt::Debug for Wait
 impl std::fmt::Debug for WhatToLookAt
 impl std::fmt::Debug for WhenRedAtBase
+impl std::fmt::Debug for WithData
 impl std::fmt::Debug for Woke
 impl std::fmt::Debug for WordsFrom
 impl std::fmt::Debug for WorkerChoice
@@ -6475,6 +6479,7 @@ struct UnitName
 struct ValueMisfit, open
 struct Wait, open
 struct WhatToLookAt, open
+struct WithData
 struct Woke, open
 struct WorkerChoice, open
 struct Workspace, open
@@ -7034,6 +7039,7 @@ variant ToolFn::InOpenedSessions(), open
 variant ToolFn::InParts(), open
 variant ToolFn::OnUnit(), open
 variant ToolFn::OnWork(), open
+variant ToolFn::WithData(), open
 variant Trust::Fenced, open
 variant Trust::HashedByWf, open
 variant Trust::PartlyStated, open

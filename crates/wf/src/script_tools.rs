@@ -1,0 +1,257 @@
+mod declaration;
+mod given;
+
+use std::ffi::OsStr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use lane::ToolAnswer;
+use os::{EndWithInput, How, KeptOutput, RunsWithInput, WithInput};
+use serde_json::Value;
+
+use self::declaration::Declaration;
+use crate::mcp::{Checkout, SessionTool, ToolFn, tool_refused_beside};
+
+const DECLARATION: &str = "toml";
+const STDERR_KEPT_BYTES: usize = 4 * 1024;
+const MAY_BE_RUN: u32 = 0o111;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LeftOut {
+    pub(crate) file: PathBuf,
+    pub(crate) why: String,
+}
+
+impl std::fmt::Display for LeftOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.file.display(), self.why)
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ScriptTools {
+    pub(crate) tools: Vec<SessionTool>,
+    pub(crate) left_out: Vec<LeftOut>,
+}
+
+impl ScriptTools {
+    pub(crate) fn of(
+        folders: &[PathBuf],
+        checkout: &Path,
+        beside: &[SessionTool],
+        runs: &RunsWithInput,
+    ) -> ScriptTools {
+        let mut found = ScriptTools::default();
+        for folder in folders {
+            let files = match files_in(&checkout.join(folder)) {
+                Ok(files) => files,
+                Err(error) => {
+                    found.left_out.push(LeftOut {
+                        file: folder.clone(),
+                        why: format!("the folder given to script_tools cannot be read: {error}"),
+                    });
+                    continue;
+                }
+            };
+            for declared_in in files.iter().filter(|file| is_a_declaration(file)) {
+                let earlier: Vec<&SessionTool> = beside.iter().chain(&found.tools).collect();
+                match tool_of(declared_in, &files, &earlier, runs) {
+                    Ok(tool) => found.tools.push(tool),
+                    Err(why) => found.left_out.push(LeftOut {
+                        file: folder.join(declared_in.file_name().unwrap_or_default()),
+                        why,
+                    }),
+                }
+            }
+        }
+        found
+    }
+
+    pub(crate) fn names_in(folders: &[PathBuf], checkout: &Path) -> Vec<String> {
+        folders
+            .iter()
+            .filter_map(|folder| files_in(&checkout.join(folder)).ok())
+            .flatten()
+            .filter(|file| is_a_declaration(file))
+            .map(|file| name_of(&file))
+            .collect()
+    }
+}
+
+impl SessionTool {
+    pub(crate) fn of_a_script(
+        name: String,
+        declared: Declaration,
+        script: PathBuf,
+        runs: RunsWithInput,
+    ) -> SessionTool {
+        SessionTool {
+            name: name.clone(),
+            description: declared.description.clone(),
+            input_schema: declared.schema(),
+            call: ToolFn::with_data(move |checkout, arguments| {
+                answer((&name, &declared, &script), &runs, checkout, arguments)
+            }),
+        }
+    }
+}
+
+fn files_in(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = std::fs::read_dir(folder)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<Vec<PathBuf>>>()?;
+    files.sort();
+    Ok(files)
+}
+
+fn is_a_declaration(file: &Path) -> bool {
+    file.extension() == Some(OsStr::new(DECLARATION))
+}
+
+fn name_of(declared_in: &Path) -> String {
+    let stem = declared_in.file_stem().unwrap_or_default();
+    stem.to_string_lossy().into_owned()
+}
+
+fn tool_of(
+    declared_in: &Path,
+    files: &[PathBuf],
+    earlier: &[&SessionTool],
+    runs: &RunsWithInput,
+) -> Result<SessionTool, String> {
+    let text = std::fs::read_to_string(declared_in)
+        .map_err(|error| format!("it cannot be read: {error}"))?;
+    let declared = Declaration::parse(&text)?;
+    let script = script_beside(declared_in, files)?;
+    let tool = SessionTool::of_a_script(name_of(declared_in), declared, script, runs.clone());
+    match tool_refused_beside(&tool, earlier.iter().copied()) {
+        Some(refused) => Err(refused),
+        None => Ok(tool),
+    }
+}
+
+fn script_beside(declared_in: &Path, files: &[PathBuf]) -> Result<PathBuf, String> {
+    let beside: Vec<&PathBuf> = files
+        .iter()
+        .filter(|file| file.file_stem() == declared_in.file_stem() && !is_a_declaration(file))
+        .filter(|file| file.is_file())
+        .collect();
+    let may_run: Vec<&PathBuf> = beside
+        .iter()
+        .copied()
+        .filter(|file| may_be_run(file))
+        .collect();
+    match (may_run.as_slice(), beside.as_slice()) {
+        ([script], _) => Ok((*script).clone()),
+        ([], []) => {
+            let name = name_of(declared_in);
+            Err(format!(
+                "its script is missing: put one beside it named {name}, or {name} with an ending, such as {name}.sh"
+            ))
+        }
+        ([], [script, ..]) => Err(format!(
+            "its script {0} may not be run: chmod +x {0}",
+            file_name(script)
+        )),
+        (several, _) => Err(format!(
+            "more than one script is beside it, {}: keep one of that name",
+            several
+                .iter()
+                .map(|script| file_name(script))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        )),
+    }
+}
+
+fn may_be_run(file: &Path) -> bool {
+    file.metadata()
+        .is_ok_and(|metadata| metadata.permissions().mode() & MAY_BE_RUN != 0)
+}
+
+fn file_name(file: &Path) -> String {
+    let name = file.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+fn answer(
+    (name, declared, script): (&str, &Declaration, &Path),
+    runs: &RunsWithInput,
+    checkout: &Checkout<'_>,
+    arguments: &Value,
+) -> Result<ToolAnswer, String> {
+    let given = declared
+        .given(arguments)
+        .map_err(|wrong| format!("{name} was not run: {wrong}"))?;
+    let ran = runs
+        .run(&WithInput {
+            program: script,
+            dir: checkout.root,
+            env: &given.env,
+            input: given.json.as_bytes(),
+            limit: declared.time_limit,
+            stdout_kept_from_its_start: declared.answer_bytes(),
+            stderr_kept_from_its_end: STDERR_KEPT_BYTES,
+        })
+        .map_err(|error| {
+            format!(
+                "{name} did not start: {}. A script names what runs it in its first line, such as #!/bin/sh",
+                error.why()
+            )
+        })?;
+    let how = match ran.end {
+        EndWithInput::ByItself(How::Exited { code: 0 }) => {
+            return Ok(ToolAnswer::from(answered(name, declared, ran.stdout)));
+        }
+        EndWithInput::ByItself(How::Exited { code }) => {
+            format!("{name} failed with exit code {code}")
+        }
+        EndWithInput::ByItself(How::Signaled { signal }) => {
+            format!("{name} was ended by signal {signal}")
+        }
+        EndWithInput::ByItself(How::OutOfMemory) => format!("{name} ran out of memory"),
+        EndWithInput::AtItsLimit => format!(
+            "{name} did not end within its time limit of {:?}, so it was ended with all it had started",
+            declared.time_limit
+        ),
+    };
+    Err(refusal(&how, &ran.stderr))
+}
+
+fn answered(name: &str, declared: &Declaration, stdout: KeptOutput) -> String {
+    let KeptOutput {
+        mut bytes,
+        left_out,
+    } = stdout;
+    if left_out == 0 {
+        return String::from_utf8_lossy(&bytes).into_owned();
+    }
+    let cut_inside_a_character = std::str::from_utf8(&bytes)
+        .err()
+        .filter(|error| error.error_len().is_none())
+        .map(|error| error.valid_up_to());
+    let whole = bytes.len();
+    bytes.truncate(cut_inside_a_character.unwrap_or(whole));
+    let left_out = left_out + whole - bytes.len();
+    format!(
+        "{}\n\nwf left out the last {left_out} bytes of this answer, since {name} answers with at most {}K.",
+        String::from_utf8_lossy(&bytes),
+        declared.answer_kib
+    )
+}
+
+fn refusal(how: &str, stderr: &KeptOutput) -> String {
+    let said = String::from_utf8_lossy(&stderr.bytes);
+    let said = said.trim_end();
+    if said.is_empty() {
+        return format!("{how}. It wrote nothing to stderr.");
+    }
+    let which = match stderr.left_out {
+        0 => "Its stderr",
+        _ => "The end of its stderr",
+    };
+    format!("{how}. {which}:\n{said}")
+}
+
+#[cfg(test)]
+mod tests;
