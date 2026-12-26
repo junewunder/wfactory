@@ -168,5 +168,13 @@ fn main() -> ExitCode {
             memory_needed: Some(1 << 30),
             slots: Vec::new(),
         })
+        .checkout_job(Run {
+            name: String::from("load"),
+            command: vec![String::from("asked-for-the-checkout")],
+            time_limit: SignedDuration::from_mins(30),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+        })
         .main(wf::revision!())
 }

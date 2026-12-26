@@ -307,7 +307,7 @@ fn a_job_on_a_target_is_known_by_the_server_that_takes_it_over_and_another_targe
     let replaced = server(&harness, true);
     let again = start_on(&replaced, "docs");
     assert!(
-        matches!(&again, JobStart::Started { name, job, began: Began::Before { .. } } if name == "serve docs" && *job == docs),
+        matches!(&again, JobStart::Started { name, job, began: Began::Before { .. }, .. } if name == "serve docs" && *job == docs),
         "{again:?}"
     );
     assert_ne!(start_on(&replaced, "site").job(), Some(docs));
@@ -612,4 +612,202 @@ fn a_sessions_job_started_inside_its_hold_takes_the_held_slot_and_one_started_wi
     assert!(!matches!(alone, JobStart::Started { .. }), "{alone:?}");
     let inside = starts(Some(hold));
     assert!(matches!(inside, JobStart::Started { .. }), "{inside:?}");
+}
+
+const LOAD: &str = "load";
+const PLAIN: &str = "serve";
+
+fn load() -> Run {
+    Run {
+        name: String::from(LOAD),
+        command: vec![String::from(LOAD)],
+        ..serve()
+    }
+}
+
+fn session_in(checkout: &std::path::Path, session: &str, runs: Vec<Run>) -> OwnerScope {
+    OwnerScope::new(checkout.to_path_buf(), runs, Some(session.to_owned()))
+        .with_jobs_of_the_checkout([String::from(LOAD)].into())
+}
+
+fn session_here(harness: &Harness, session: &str) -> OwnerScope {
+    session_in(&harness.root, session, vec![serve(), load()])
+}
+
+fn starts(harness: &Harness, scope: &OwnerScope, name: &str, more: &[&str]) -> JobStart {
+    let more: Vec<String> = more.iter().map(|arg| String::from(*arg)).collect();
+    with_runner(harness, |runner| {
+        scope
+            .start_job_with(
+                runner,
+                name,
+                &more,
+                SignedDuration::ZERO,
+                &mut lane::Unanswered::new(),
+            )
+            .unwrap()
+    })
+}
+
+fn found(harness: &Harness, scope: &OwnerScope, name: &str) -> Vec<(String, jobs::JobId)> {
+    let found = scope.latest_of_the_checkout_as(&harness.store(), name);
+    found.unwrap().into_iter().collect()
+}
+
+fn told(harness: &Harness, scope: &OwnerScope, job: jobs::JobId) -> String {
+    with_runner(harness, |runner| {
+        let unanswered = &mut lane::Unanswered::new();
+        scope
+            .job(runner, job, SignedDuration::ZERO, unanswered)
+            .unwrap()
+            .in_owner_words()
+    })
+}
+
+fn that_runs_both() -> Harness {
+    let harness = Harness::new();
+    for command in [PLAIN, LOAD, "load one", "load two"] {
+        harness.check_ends(command, vec![support::owner_session::RUNNING]);
+    }
+    harness.os.on_stop(absent);
+    harness
+}
+
+#[test]
+fn a_job_of_the_checkout_outlives_its_session_and_another_finds_it_while_a_plain_one_is_stopped() {
+    let harness = that_runs_both();
+    let first = session_here(&harness, "claude-session-1");
+    let plain = starts(&harness, &first, PLAIN, &[]).job().unwrap();
+    let started = starts(&harness, &first, LOAD, &[]);
+    let kept = started.job().unwrap();
+    let said = started.in_owner_words("wait");
+    assert!(
+        said.contains("runs on after this session ends") && !said.contains("is stopped when"),
+        "{said}"
+    );
+    let stopped = with_runner(&harness, |runner| {
+        let stopped = first.stop_started(runner).unwrap();
+        first
+            .stop_what_the_ended_server_still_started(runner)
+            .unwrap();
+        stopped
+    });
+    assert_eq!(stopped, [plain]);
+
+    let second = session_here(&harness, "claude-session-2");
+    assert_eq!(found(&harness, &second, LOAD), [(String::from(LOAD), kept)]);
+    assert_eq!(found(&harness, &second, PLAIN), []);
+    let now = told(&harness, &second, kept);
+    assert!(
+        now.starts_with("the job load (job ") && now.contains("runs on after this session ends"),
+        "{now}"
+    );
+    let running = with_runner(&harness, |runner| second.running(runner).unwrap());
+    assert_eq!(running, [], "a job another session started wakes this one");
+    let again = starts(&harness, &second, LOAD, &[]);
+    assert_eq!(again.job(), Some(kept));
+    assert!(
+        again
+            .in_owner_words("wait")
+            .starts_with("not started again"),
+        "{again:?}"
+    );
+    assert_eq!(harness.os.starts().len(), 2);
+}
+
+#[test]
+fn a_job_of_the_checkout_is_found_by_its_name_after_its_command_changed_or_it_is_offered_no_more() {
+    let harness = that_runs_both();
+    let first = session_here(&harness, "claude-session-1");
+    let kept = starts(&harness, &first, LOAD, &[]).job().unwrap();
+    let changed = Run {
+        command: vec![String::from("load"), String::from("--faster")],
+        ..load()
+    };
+    let second = session_in(&harness.root, "claude-session-2", vec![changed, serve()]);
+    assert_eq!(starts(&harness, &second, LOAD, &[]).job(), Some(kept));
+    let without = session_in(&harness.root, "claude-session-3", vec![serve()]);
+    assert_eq!(found(&harness, &without, LOAD).len(), 1);
+    assert!(told(&harness, &without, kept).starts_with("the job load (job "));
+}
+
+#[test]
+fn a_session_in_another_work_tree_has_a_job_of_the_checkout_of_its_own() {
+    let harness = that_runs_both();
+    let tree = tempfile::tempdir().unwrap();
+    let here = session_here(&harness, "claude-session-1");
+    let job = starts(&harness, &here, LOAD, &[]).job().unwrap();
+    for session in ["claude-session-1", "claude-session-2"] {
+        let there = session_in(tree.path(), session, vec![serve(), load()]);
+        assert_eq!(found(&harness, &there, LOAD), []);
+        assert!(!reaches(&harness, &there, job));
+    }
+    let there = session_in(tree.path(), "claude-session-2", vec![serve(), load()]);
+    let own = starts(&harness, &there, LOAD, &[]).job().unwrap();
+    assert_ne!(own, job);
+    assert_eq!(found(&harness, &there, LOAD)[0].1, own);
+    assert_eq!(found(&harness, &here, LOAD)[0].1, job);
+}
+
+#[test]
+fn a_job_of_the_checkout_past_its_limit_with_no_session_is_stopped_by_the_next_server_and_says_so()
+{
+    let harness = that_runs_both();
+    let first = session_here(&harness, "claude-session-1");
+    let job = starts(&harness, &first, LOAD, &[]).job().unwrap();
+    with_runner(&harness, |runner| first.stop_started(runner).unwrap());
+    let overrun = || with_runner(&harness, |runner| OwnerScope::stop_overrun(runner).unwrap());
+    assert_eq!(overrun(), []);
+    harness.clock.advance(SignedDuration::from_mins(31));
+    assert_eq!(overrun(), [job]);
+    let second = session_here(&harness, "claude-session-2");
+    assert_eq!(found(&harness, &second, LOAD)[0].1, job);
+    let said = told(&harness, &second, job);
+    assert!(said.contains("limit of 30m"), "{said}");
+    assert!(!said.contains("still running"), "{said}");
+}
+
+#[test]
+fn a_job_of_the_checkout_that_ended_with_nobody_there_is_told_with_its_ending_and_since_when() {
+    let harness = that_runs_both();
+    let first = session_here(&harness, "claude-session-1");
+    let job = starts(&harness, &first, LOAD, &[]).job().unwrap();
+    with_runner(&harness, |runner| first.stop_started(runner).unwrap());
+    let name = harness.os.starts()[0].name.clone();
+    harness.os.set(&name, exited(3));
+    let second = session_here(&harness, "claude-session-2");
+    assert_eq!(found(&harness, &second, LOAD)[0].1, job);
+    let said = told(&harness, &second, job);
+    let ended_at = jobs::load_job(harness.store().sql().unwrap(), job)
+        .unwrap()
+        .ended_at
+        .unwrap();
+    assert!(said.contains("failed (exit 3), after "), "{said}");
+    assert!(
+        said.contains(&format!(" It ended at {ended_at:.0}.")),
+        "{said}"
+    );
+    let next = starts(&harness, &second, LOAD, &[]).job().unwrap();
+    assert_ne!(next, job, "one that ended keeps no other from starting");
+    assert_eq!(found(&harness, &first, LOAD)[0].1, next);
+}
+
+#[test]
+fn a_job_of_the_checkout_on_two_targets_is_found_by_each_name() {
+    let harness = that_runs_both();
+    let first = session_here(&harness, "claude-session-1");
+    let [one, two] =
+        ["one", "two"].map(|target| starts(&harness, &first, LOAD, &[target]).job().unwrap());
+    assert_ne!(one, two);
+    let second = session_here(&harness, "claude-session-2");
+    let named = |run: &str, job| (String::from(run), job);
+    assert_eq!(
+        found(&harness, &second, LOAD),
+        [named("load one", one), named("load two", two)]
+    );
+    assert_eq!(
+        found(&harness, &second, "load one"),
+        [named("load one", one)]
+    );
+    assert_eq!(starts(&harness, &second, LOAD, &["two"]).job(), Some(two));
 }

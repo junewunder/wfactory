@@ -502,7 +502,7 @@ fn one_offered_job_runs_on_two_targets_at_once_and_on_the_same_target_once() {
     assert_ne!(one, two);
     let again = start("one");
     assert!(
-        matches!(&again, lane::JobStart::Started { name, job, began: lane::Began::Before { .. } } if name == "build one" && *job == one),
+        matches!(&again, lane::JobStart::Started { name, job, began: lane::Began::Before { .. }, .. } if name == "build one" && *job == one),
         "{again:?}"
     );
     let now = scope

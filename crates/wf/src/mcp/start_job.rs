@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use jiff::SignedDuration;
@@ -478,6 +478,11 @@ impl Server<'_> {
         }
         if called.is_empty() {
             called = waits.called(name, None);
+            if called.iter().all(|asked| asked.has_started().is_some())
+                && let Some(job) = self.of_the_checkout_as(name)?
+            {
+                return Ok((job, wait));
+            }
         }
         let asked = match called.as_slice() {
             [] => {
@@ -486,7 +491,7 @@ impl Server<'_> {
                     .map(|job| (job, wait))
                     .ok_or_else(|| {
                         Answer::refused(format!(
-                            "this session asked for no job named {name:?}. Call job with the id start_job answered, or start the job with start_job"
+                            "this session asked for no job named {name:?}, and none of that name that belongs to this checkout has run here. Call job with the id start_job answered, or start the job with start_job"
                         ))
                     });
             }
@@ -516,6 +521,17 @@ impl Server<'_> {
         }))
     }
 
+    fn of_the_checkout_as(&self, name: &str) -> Result<Option<jobs::JobId>, Answer> {
+        let Served::Owner(owner) = &self.session else {
+            return Ok(None);
+        };
+        let ran = owner
+            .scope
+            .latest_of_the_checkout_as(&self.store, name)
+            .map_err(|error| Answer::refused(error.to_string()))?;
+        the_one_run_as(name, ran)
+    }
+
     fn started_in_the_held_step_as(
         &self,
         held: &SessionScope,
@@ -524,11 +540,7 @@ impl Server<'_> {
         let started = held
             .latest_started_as(&self.store, name)
             .map_err(|error| Answer::refused(error.to_string()))?;
-        if started.len() > 1 {
-            let runs = started.keys().map(String::as_str);
-            return Err(asked_for_on_several_targets(name, runs));
-        }
-        Ok(started.into_values().next())
+        the_one_run_as(name, started)
     }
 
     fn started_before_as(&self, name: &str) -> Option<jobs::JobId> {
@@ -594,10 +606,21 @@ impl Server<'_> {
     }
 }
 
+fn the_one_run_as(
+    name: &str,
+    runs: BTreeMap<String, jobs::JobId>,
+) -> Result<Option<jobs::JobId>, Answer> {
+    if runs.len() > 1 {
+        let runs = runs.keys().map(String::as_str);
+        return Err(asked_for_on_several_targets(name, runs));
+    }
+    Ok(runs.into_values().next())
+}
+
 fn asked_for_on_several_targets<'r>(name: &str, runs: impl Iterator<Item = &'r str>) -> Answer {
     let names: Vec<String> = runs.map(|run| format!("{run:?}")).collect();
     Answer::refused(format!(
-        "this session asked for {name} on several targets. Call job with one of these names: {}",
+        "{name} was asked for on several targets. Call job with one of these names: {}",
         names.join(", ")
     ))
 }
@@ -703,7 +726,8 @@ fn taking_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
     let own_jobs = format!("{own_jobs}{}", fixes_words(scope));
     let tool = named_job_tool(
         format!(
-            "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started. If there is no room, it answers after a few seconds with what the job waits for, and wf starts the job by itself once there is room: call job with its name to see how it stands. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, unless submit says waits on it, and this session's own when the session ends.{own_jobs}"
+            "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started. If there is no room, it answers after a few seconds with what the job waits for, and wf starts the job by itself once there is room: call job with its name to see how it stands. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, unless submit says waits on it, and this session's own when the session ends.{}{own_jobs}",
+            checkouts_words(scope)
         ),
         json!({ "type": "string", "description": "Which job to start" }),
         targets,
@@ -721,13 +745,29 @@ fn owners_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
     let runs: Vec<&lane::Run> = scope.may_start.iter().chain(fixes).collect();
     let tool = start_job_tool(
         format!(
-            "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started. If there is no room, it answers after a few seconds with what the job waits for, and wf starts the job by itself once there is room: call job with its name to see how it stands. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends.{jobs}{}",
+            "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started. If there is no room, it answers after a few seconds with what the job waits for, and wf starts the job by itself once there is room: call job with its name to see how it stands. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends.{}{jobs}{}",
+            checkouts_words(scope),
             fixes_words(scope)
         ),
         &runs,
         targets,
     );
     with_a_directory_for_fixes(tool, scope)
+}
+
+fn checkouts_words(scope: &OwnerScope) -> String {
+    let names: Vec<&str> = scope
+        .job_names()
+        .into_iter()
+        .filter(|name| scope.jobs_of_the_checkout.contains(*name))
+        .collect();
+    match names.as_slice() {
+        [] => String::new(),
+        names => format!(
+            " These belong to the checkout and are not stopped with a session, only at their time limit: {}. Any session in this checkout finds one with `job` by its name, also once it has ended.",
+            names.join(", ")
+        ),
+    }
 }
 
 fn fixes_words(scope: &OwnerScope) -> String {
@@ -780,7 +820,7 @@ fn lanes_job_tool() -> Value {
 
 fn owners_job_tool() -> Value {
     let mut tool = job_tool(
-        "See how a job this session started is going. Give its id, or its name if it had no room yet when start_job answered. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, that it is still running, or since when it waits for room and what it lacks. Never poll a job with sleep in Bash.",
+        "See how a job this session started is going. Give its id, or its name if it had no room yet when start_job answered or if it belongs to the checkout, whichever session started it. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, that it is still running, or since when it waits for room and what it lacks. Never poll a job with sleep in Bash.",
     );
     tool["inputSchema"]["properties"]["name"] = json!({
         "type": "string",

@@ -836,6 +836,7 @@ impl OwnerScope {
                     judged,
                     what_failed,
                     output_tail,
+                    ..
                 } => (ran, judged, what_failed, output_tail),
                 JobNow::Running {
                     name,
@@ -846,6 +847,7 @@ impl OwnerScope {
                     output,
                     output_tail,
                     goes,
+                    ..
                 } => {
                     checks
                         .unreported

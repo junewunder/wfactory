@@ -1288,6 +1288,8 @@ field lane::error::Error::PullRequestBranchKeptMoving::branch: String
 field lane::error::Error::PullRequestBranchKeptMoving::rounds: u32
 field lane::error::Error::ReviewIsOver::review: i64
 field lane::error::Error::ReviewIsOver::state: &'static str
+field lane::error::Error::RunsInTheCheckout::job: i64
+field lane::error::Error::RunsInTheCheckout::name: String
 field lane::error::Error::ScopeLanderTaken::branch: String
 field lane::error::Error::ScopeLanderTaken::scope: String
 field lane::error::Error::ScopeNamedTwice::name: String
@@ -2587,6 +2589,7 @@ fn Factory::backs_up_every(self, jiff::SignedDuration, impl Into<std::path::Path
 fn Factory::builds_kept_unused(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::built_from(self, &str, &str) -> Factory, in impl Factory
 fn Factory::check_by_eye(self, CheckByEye) -> Factory, in impl Factory
+fn Factory::checkout_job(self, Run) -> Factory, in impl Factory
 fn Factory::checks_run_again(self, u32) -> Factory, in impl Factory
 fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
@@ -7110,6 +7113,7 @@ variant lane::error::Error::PrepareFailed {}
 variant lane::error::Error::PullRequestBranchKeptMoving {}
 variant lane::error::Error::ReviewDoesNotAsk
 variant lane::error::Error::ReviewIsOver {}
+variant lane::error::Error::RunsInTheCheckout {}
 variant lane::error::Error::ScopeLanderTaken {}
 variant lane::error::Error::ScopeNamedTwice {}
 variant lane::error::Error::SeatWithoutScope {}

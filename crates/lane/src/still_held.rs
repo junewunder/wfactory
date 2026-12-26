@@ -172,7 +172,10 @@ impl OwnerScope {
                 time_limit: tag.time_limit(),
                 ..run
             };
-            let is_shown_by_job_tool = self.is_ours(&tag.server) || waits.began_by(self, job.id);
+            let is_shown_by_job_tool = match tag.of_checkout_as {
+                Some(_) => self.has_as_the_checkouts(&tag, &job),
+                None => self.is_ours(&tag.server) || waits.began_by(self, job.id),
+            };
             started.extend(waits.places(&tag, &job).into_iter().map(|placed| Started {
                 run: run.clone(),
                 job: job.clone(),

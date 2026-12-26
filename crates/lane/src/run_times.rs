@@ -45,7 +45,7 @@ mod tests {
     use crate::command::{HowItRan, Ran};
     use crate::finished_check::FinishedCheck;
     use crate::how_it_goes::of_a_first_run;
-    use crate::session_jobs::JobNow;
+    use crate::session_jobs::{JobNow, JobOf};
     use crate::tests_ran::TestsRan;
     use crate::tools::CheckRun;
 
@@ -56,13 +56,16 @@ mod tests {
     #[test]
     fn what_wf_says_of_a_run_that_ended_says_how_long_it_ran() {
         let mut said: Vec<String> = [
-            HowItRan::Exited { code: 0 },
-            HowItRan::Exited { code: 101 },
-            HowItRan::TimedOut { limit: RAN },
+            (HowItRan::Exited { code: 0 }, JobOf::Session),
+            (HowItRan::Exited { code: 0 }, JobOf::Checkout),
+            (HowItRan::Exited { code: 101 }, JobOf::Checkout),
+            (HowItRan::TimedOut { limit: RAN }, JobOf::Session),
         ]
         .into_iter()
-        .map(|how| {
+        .map(|(how, of)| {
             JobNow::Ended {
+                of,
+                ended_at: Some(AT),
                 ran: Ran {
                     name: String::from("test"),
                     how,
@@ -118,6 +121,7 @@ mod tests {
         let job = JobNow::Running {
             name: String::from("test"),
             job: JobId(7),
+            of: JobOf::Checkout,
             since: AT,
             ran: RAN,
             time_limit: RAN,

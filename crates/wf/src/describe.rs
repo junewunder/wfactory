@@ -163,6 +163,7 @@ pub struct JobShown {
     pub command: Option<Printable>,
     pub time_limit: Option<Time>,
     pub target: Option<Printable>,
+    pub belongs_to_the_checkout: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -554,10 +555,14 @@ fn jobs_human(jobs: &[JobShown]) -> String {
                 .target
                 .as_ref()
                 .map(|target| format!("; target: {target}"));
+            let runs_on = match job.belongs_to_the_checkout {
+                true => "; belongs to the checkout, so it runs on after its session ends",
+                false => "",
+            };
             vec![
                 job.job.to_string(),
                 limit.unwrap_or_default(),
-                format!("{command}{}", target.unwrap_or_default()),
+                format!("{command}{}{runs_on}", target.unwrap_or_default()),
             ]
         })
         .collect();

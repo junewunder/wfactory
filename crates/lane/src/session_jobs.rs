@@ -12,6 +12,7 @@ use crate::check::{Judged, output_tail, verdict_of};
 use crate::clock::Stopwatch;
 use crate::command::{HowItRan, Ran, Run};
 use crate::how_it_goes::{HowItGoes, earlier_as_a_sentence};
+use crate::owner::OwnerJobTag;
 use crate::session::shell_join;
 use crate::tools::{
     Budget, CheckRunner, RoomWithin, RunIn, SESSION_ACTOR, SessionScope, StartsLater, Unanswered,
@@ -53,6 +54,22 @@ fn background_wait_with(wf: &[String], jobs: &BTreeSet<JobId>, more: Vec<String>
     shell_join(&words)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobOf {
+    Session,
+    Checkout,
+}
+
+impl JobOf {
+    fn read(job: &Job) -> JobOf {
+        let tag = job.tag.as_deref().and_then(OwnerJobTag::parse);
+        match tag.and_then(|tag| tag.of_checkout_as) {
+            Some(_) => JobOf::Checkout,
+            None => JobOf::Session,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Began {
     Now {
@@ -83,6 +100,7 @@ pub enum JobStart {
     Started {
         name: String,
         job: JobId,
+        of: JobOf,
         began: Began,
     },
     WaitingForRoom {
@@ -121,6 +139,7 @@ impl JobStart {
         Ok(JobStart::Started {
             name,
             job: job.id,
+            of: JobOf::read(job),
             began: Began::Before {
                 since: job.launched_at,
                 ran: job.ran_so_far(runner.os, runner.clock.now()),
@@ -146,6 +165,7 @@ impl JobStart {
             None => JobStart::Started {
                 name,
                 job: job.id,
+                of: JobOf::read(&job),
                 began: Began::Now {
                     earlier: runner.jobs().earlier_good_runs(&job)?,
                 },
@@ -159,6 +179,7 @@ impl JobStart {
                 name,
                 job,
                 began: began @ Began::Now { .. },
+                ..
             } => format!(
                 "started the job {name} as job {job}. It runs on its own, under its time limit. {} Call `job` with id {job} to see how it is going, or, when there is nothing else to do until it ends, submit waits with job {job}: the session ends and the next one continues it with how the job ended.",
                 began.in_words()
@@ -167,6 +188,7 @@ impl JobStart {
                 name,
                 job,
                 began: began @ Began::Before { .. },
+                ..
             } => format!(
                 "not started again: the job {name} is still running as job {job}. {} Call `job` with id {job} to see how it is going, or submit waits with job {job}.",
                 began.in_words()
@@ -198,7 +220,12 @@ impl JobStart {
 
     fn owner_words(&self, stop: &str, background_wait: &str) -> String {
         match self {
-            JobStart::Started { name, job, began } => {
+            JobStart::Started {
+                name,
+                job,
+                of,
+                began,
+            } => {
                 let started = match began {
                     Began::Now { .. } => format!("started the job {name} as job {job}"),
                     Began::Before { .. } => {
@@ -206,8 +233,16 @@ impl JobStart {
                     }
                 };
                 let goes = began.in_words();
+                let runs = match of {
+                    JobOf::Session => {
+                        format!("It runs on its own, under its time limit, and is stopped {stop}.")
+                    }
+                    JobOf::Checkout => format!(
+                        "It belongs to this checkout: it runs on after this session ends, until it is done or at its time limit, and any session here finds it by calling `job` with name {name:?}. To stop it before that, run the factory's command `job stop {job}`."
+                    ),
+                };
                 format!(
-                    "{started}. It runs on its own, under its time limit, and is stopped {stop}. {goes} To be woken when the first of this session's running jobs ends, run this command in the background, in place of any earlier one: `{background_wait}`. It says which job ended, how, and which still run: run it again without the ids that ended. After {BACKGROUND_WAIT:#} with none ended it exits 2 and the jobs keep running: run it again. Call `job` with id {job} to see how it is going; do not poll it with sleep in Bash."
+                    "{started}. {runs} {goes} To be woken when the first of this session's running jobs ends, run this command in the background, in place of any earlier one: `{background_wait}`. It says which job ended, how, and which still run: run it again without the ids that ended. After {BACKGROUND_WAIT:#} with none ended it exits 2 and the jobs keep running: run it again. Call `job` with id {job} to see how it is going; do not poll it with sleep in Bash."
                 )
             }
             JobStart::WaitingForRoom { .. }
@@ -229,6 +264,8 @@ impl JobStart {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobNow {
     Ended {
+        of: JobOf,
+        ended_at: Option<Timestamp>,
         ran: Ran,
         judged: Judged,
         what_failed: Option<Box<ReadForASession>>,
@@ -237,6 +274,7 @@ pub enum JobNow {
     Running {
         name: String,
         job: JobId,
+        of: JobOf,
         since: Timestamp,
         ran: SignedDuration,
         time_limit: SignedDuration,
@@ -254,11 +292,19 @@ impl JobNow {
     pub fn in_words(&self) -> String {
         match self {
             JobNow::Ended {
+                of,
+                ended_at,
                 ran,
                 what_failed,
                 output_tail,
                 ..
-            } => ended_in_words(ran, what_failed.as_deref(), output_tail),
+            } => {
+                let mut how = ran_in_words(ran);
+                if let (JobOf::Checkout, Some(at)) = (of, ended_at) {
+                    how.push_str(&format!(" It ended at {at:.0}."));
+                }
+                ended_in_words(&how, ran, what_failed.as_deref(), output_tail)
+            }
             JobNow::Running {
                 name,
                 job,
@@ -268,6 +314,7 @@ impl JobNow {
                 output,
                 output_tail,
                 goes,
+                ..
             } => format!(
                 "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Its output is in {}. Call `job` again to keep waiting, or submit waits with job {job} to end this session and continue when it ends; do not poll it with sleep in Bash. {} Its output so far ends:\n{output_tail}",
                 whole_seconds(*ran),
@@ -291,18 +338,27 @@ impl JobNow {
             JobNow::Running {
                 name,
                 job,
+                of,
                 since,
                 ran,
                 time_limit,
                 output,
                 output_tail,
                 goes,
-            } => format!(
-                "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}, or {stop}. Its output is in {}. Call `job` again to keep waiting; do not poll it with sleep in Bash. {} Its output so far ends:\n{output_tail}",
-                whole_seconds(*ran),
-                output.display(),
-                goes.in_words()
-            ),
+            } => {
+                let or_when = match of {
+                    JobOf::Session => format!(", or {stop}"),
+                    JobOf::Checkout => String::from(
+                        ". It belongs to this checkout and runs on after this session ends",
+                    ),
+                };
+                format!(
+                    "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}{or_when}. Its output is in {}. Call `job` again to keep waiting; do not poll it with sleep in Bash. {} Its output so far ends:\n{output_tail}",
+                    whole_seconds(*ran),
+                    output.display(),
+                    goes.in_words()
+                )
+            }
         }
     }
 
@@ -314,8 +370,12 @@ impl JobNow {
     }
 }
 
-fn ended_in_words(ran: &Ran, what_failed: Option<&ReadForASession>, output_tail: &str) -> String {
-    let how = ran_in_words(ran);
+fn ended_in_words(
+    how: &str,
+    ran: &Ran,
+    what_failed: Option<&ReadForASession>,
+    output_tail: &str,
+) -> String {
     if ran.succeeded() {
         let shown = shown_though_it_passed(what_failed)
             .map_or_else(String::new, |shown| format!(" {shown}"));
@@ -818,6 +878,7 @@ pub(crate) fn follow_job(
             return Ok(JobNow::Running {
                 name: run.name.clone(),
                 job: id,
+                of: JobOf::read(&job),
                 since: job.launched_at,
                 ran,
                 time_limit: run.time_limit,
@@ -844,6 +905,8 @@ fn ended(store: &Store, run: &Run, job: &Job) -> Result<JobNow, Error> {
         job: job.id.0,
     };
     Ok(JobNow::Ended {
+        of: JobOf::read(job),
+        ended_at: job.ended_at,
         output_tail: output_tail(&ran.output)?,
         what_failed: shown_to_a_session(ran.succeeded(), &ran.output)?,
         judged: verdict_of(&ending, stopped_past_limit, run.time_limit),

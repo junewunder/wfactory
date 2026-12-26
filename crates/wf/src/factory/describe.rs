@@ -222,6 +222,7 @@ impl Factory {
             command: Some(unprinted.command(&run.command)),
             time_limit: Some(Time::from(run.time_limit)),
             target: self.target_shown(&run.name, unprinted),
+            belongs_to_the_checkout: self.checkout_jobs.contains(&run.name),
         });
         let only_in_programs = self
             .job_targets
@@ -233,6 +234,7 @@ impl Factory {
                 command: None,
                 time_limit: None,
                 target: self.target_shown(&target.job, unprinted),
+                belongs_to_the_checkout: false,
             });
         owners.chain(only_in_programs).collect()
     }
