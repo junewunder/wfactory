@@ -5,9 +5,10 @@ use tempfile::TempDir;
 use wf::guard::where_it_is_or_would_be;
 use wf::report::shell::{RanIn, with_escapes_undone};
 
+use super::tree::Tree;
 use crate::git::{Git, fields, path_of};
 
-const IGNORES: &str = ".gitignore";
+pub(super) const IGNORES: &str = ".gitignore";
 const A_VALUE: &str = "%s";
 const FLAGS_OF_ECHO: [char; 3] = ['n', 'e', 'E'];
 
@@ -16,54 +17,89 @@ pub struct IgnoredByThen {
     work_tree: TempDir,
     may_expose: BTreeSet<PathBuf>,
     unknown_output: BTreeSet<PathBuf>,
+    edited: BTreeSet<PathBuf>,
 }
 
-fn each_write_before(
-    top: &Path,
-    ran: &[RanIn],
-    add: &RanIn,
-    mut write: impl FnMut(&Path, bool, Option<&str>),
-) {
-    let mut passed_on = None;
-    for found in ran {
-        let program = found.ran.program.as_str();
-        let tee = program == "tee";
-        let passes_input = tee || (program == "cat" && found.ran.paths_named.is_empty());
-        let text = if passes_input && found.is_fed_by_a_pipe {
-            passed_on.take()
-        } else {
-            text_it_writes(found)
+enum Write<'a> {
+    Replace(Option<&'a str>),
+    Append(Option<&'a str>),
+    Edit,
+}
+
+fn patterns_written(found: &RanIn) -> Option<String> {
+    let mut command = found;
+    let mut feeding = found.fed_by.iter().rev();
+    loop {
+        if command.has_unresolved_expansions {
+            return None;
+        }
+        match command.ran.program.as_str() {
+            "cat" if !command.ran.paths_named.is_empty() => return None,
+            "cat" | "tee" if command.is_fed_by_a_pipe => {
+                command = feeding
+                    .next()
+                    .filter(|next| next.redirected_into.is_empty())?;
+            }
+            "cat" | "tee" => return Some(format!("{}\n", command.given_on_its_input.as_ref()?)),
+            _ => return text_it_writes(command),
+        }
+    }
+}
+
+fn each_write_before(tree: &Tree, ran: &[RanIn], mut write: impl FnMut(&Path, Write<'_>)) {
+    for (nth, found) in ran.iter().enumerate() {
+        let text = patterns_written(found);
+        let output = |appends, takes_output| {
+            let text = text.as_deref().filter(|_| takes_output);
+            if appends {
+                Write::Append(text)
+            } else {
+                Write::Replace(text)
+            }
         };
-        for output in &found.opened_for_writing {
+        for target in &found.opened_for_writing {
             write(
-                &output.file,
-                output.appends,
-                text.as_deref()
-                    .filter(|_| output.takes_this_commands_output),
+                &target.file,
+                output(target.appends, target.takes_this_commands_output),
             );
         }
-        if std::ptr::eq(found, add) {
+        if nth + 1 == ran.len() {
             break;
         }
-        let appends = tee
-            && found
-                .ran
-                .args
-                .iter()
-                .any(|arg| matches!(arg.as_str(), "-a" | "--append"));
-        for file in found.files_written_by_program(top).named {
-            write(&file, appends, if tee { text.as_deref() } else { Some("") });
+        if let Some(files) = tree.restored_ignores.get(&nth) {
+            for file in files {
+                write(file, Write::Edit);
+            }
         }
-        passed_on = text.filter(|_| found.redirected_into.is_empty());
+        let files = found.files_written_by_program(&tree.top);
+        for file in files.named {
+            let change = match found.ran.program.as_str() {
+                "touch" => continue,
+                "tee" => {
+                    let appends = found
+                        .ran
+                        .args
+                        .iter()
+                        .any(|arg| matches!(arg.as_str(), "-a" | "--append"));
+                    output(appends, true)
+                }
+                _ if files.only_removed.contains(&file) => Write::Replace(Some("")),
+                "cp" | "mv" | "install" => Write::Replace(None),
+                _ => Write::Edit,
+            };
+            write(&file, change);
+        }
     }
 }
 
 impl IgnoredByThen {
-    pub fn before(top: &Path, ran: &[RanIn], add: &RanIn) -> anyhow::Result<Option<IgnoredByThen>> {
+    pub fn before(tree: &Tree, ran: &[RanIn]) -> anyhow::Result<Option<IgnoredByThen>> {
         let mut patterns: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
         let mut may_expose = BTreeSet::new();
         let mut unknown_output = BTreeSet::new();
-        each_write_before(top, ran, add, |file, appends, output| {
+        let mut edited = BTreeSet::new();
+        let top = &tree.top;
+        each_write_before(tree, ran, |file, change| {
             if !file.ends_with(IGNORES) {
                 return;
             }
@@ -75,22 +111,34 @@ impl IgnoredByThen {
                 return;
             };
             let rules = patterns.entry(inside.to_owned()).or_insert_with(|| {
-                if appends {
-                    std::fs::read(&file).unwrap_or_default()
-                } else {
+                if matches!(change, Write::Replace(_)) {
                     Vec::new()
+                } else {
+                    std::fs::read(&file).unwrap_or_default()
                 }
             });
-            if !appends {
-                rules.clear();
-                unknown_output.remove(folder);
-            }
-            if !appends
-                || !rules.ends_with(b"\n")
-                || output.is_none_or(|text| text.lines().any(|line| line.starts_with('!')))
-            {
-                may_expose.insert(folder.to_owned());
-            }
+            let output = match change {
+                Write::Replace(output) => {
+                    rules.clear();
+                    unknown_output.remove(folder);
+                    edited.remove(folder);
+                    may_expose.insert(folder.to_owned());
+                    output
+                }
+                Write::Append(output) => {
+                    if !rules.ends_with(b"\n")
+                        || output.is_none_or(|text| text.lines().any(|line| line.starts_with('!')))
+                    {
+                        may_expose.insert(folder.to_owned());
+                    }
+                    output
+                }
+                Write::Edit => {
+                    edited.insert(folder.to_owned());
+                    may_expose.insert(folder.to_owned());
+                    return;
+                }
+            };
             if let Some(output) = output {
                 rules.extend(output.as_bytes());
             } else {
@@ -113,6 +161,7 @@ impl IgnoredByThen {
             work_tree,
             may_expose,
             unknown_output,
+            edited,
         }))
     }
 
@@ -136,7 +185,12 @@ impl IgnoredByThen {
         file.ancestors().any(|dir| self.may_expose.contains(dir))
     }
 
-    pub fn may_expose_ignored(&self, folder: &Path, paths: &[String]) -> anyhow::Result<bool> {
+    pub fn may_expose_ignored(
+        &self,
+        top: &Path,
+        folder: &Path,
+        paths: &[String],
+    ) -> anyhow::Result<bool> {
         if self.may_expose.is_empty() {
             return Ok(false);
         }
@@ -152,18 +206,31 @@ impl IgnoredByThen {
         args.extend(paths.iter().map(String::as_str));
         let ignored = Git::new(folder, &args).bytes()?;
         let mut affected = Vec::new();
+        let mut folders = BTreeSet::new();
         for path in fields(&ignored) {
             let file = path_of(path);
-            if self.output_is_unknown(&file) {
+            if self.output_is_unknown(&file)
+                || file.ancestors().any(|dir| self.edited.contains(dir))
+            {
                 return Ok(true);
             }
             if self.may_expose(&file) {
+                folders.extend(file.ancestors().skip(1).map(Path::to_owned));
                 affected.extend_from_slice(path);
                 affected.push(0);
             }
         }
         if affected.is_empty() {
             return Ok(false);
+        }
+        for dir in folders {
+            let original = top.join(&dir).join(IGNORES);
+            let folder = self.work_tree.path().join(dir);
+            let copy = folder.join(IGNORES);
+            if !copy.exists() && !original.is_symlink() && original.is_file() {
+                std::fs::create_dir_all(folder)?;
+                std::fs::copy(original, copy)?;
+            }
         }
         let still_ignored = self
             .check_ignore()

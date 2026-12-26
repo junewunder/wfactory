@@ -1899,9 +1899,11 @@ field report::shell::Ran::read_from: Vec<String>
 field report::shell::RanAndWrote::ran: Option<report::shell::RanIn>
 field report::shell::RanAndWrote::shows: Vec<std::path::PathBuf>
 field report::shell::RanAndWrote::wrote: report::shell::FilesWritten
+field report::shell::RanIn::fed_by: Vec<report::shell::RanIn>
 field report::shell::RanIn::filled_in_later: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::given_on_its_input: Option<String>
+field report::shell::RanIn::has_unresolved_expansions: bool
 field report::shell::RanIn::is_fed_by_a_pipe: bool
 field report::shell::RanIn::is_run_by_sudo: bool
 field report::shell::RanIn::opened_for_writing: Vec<report::shell::OutputFile>

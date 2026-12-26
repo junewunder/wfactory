@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use wf::guard::where_it_is_or_would_be;
 use wf::report::shell::RanIn;
-use wf::report::shell::git::{Act, Does};
+use wf::report::shell::git::{Act, Does, Stash};
 
 use super::flags::{Flags, Read};
 use super::ignored::IgnoredByThen;
@@ -111,6 +111,7 @@ const BRANCH: Flags = Flags {
 };
 
 pub struct At<'a> {
+    pub nth: usize,
     pub found: &'a RanIn,
     pub folder: &'a Path,
     pub name: &'a str,
@@ -172,6 +173,13 @@ impl Sending<'_> {
         match at.name {
             "add" | "stage" => self.adds(at, does, tree),
             "stash" => {
+                if let Does::Acts(acts) = does {
+                    for act in acts {
+                        if let Act::Stashes(Stash::Puts { files, .. }) = act {
+                            tree.restores_ignores(at.nth, &files);
+                        }
+                    }
+                }
                 tree.restores_a_stash |= matches!(
                     at.args.first().map(String::as_str),
                     Some("pop" | "apply" | "branch")
@@ -255,10 +263,10 @@ impl Sending<'_> {
         let by_then = if only_tracked || forced {
             None
         } else {
-            IgnoredByThen::before(&tree.top, &self.call.ran, at.found)?
+            IgnoredByThen::before(tree, &self.call.ran[..=at.nth])?
         };
         if let Some(rules) = &by_then
-            && rules.may_expose_ignored(&folder, &read.operands)?
+            && rules.may_expose_ignored(&tree.top, &folder, &read.operands)?
         {
             self.leaves_out(IGNORED_NOW);
         }
@@ -351,7 +359,7 @@ impl Sending<'_> {
         if read.has(&["--hard"]) {
             tree.merging = None;
             let base = target.on.first().cloned();
-            tree.everything_is(base.map_or_else(|| empty_tree(&tree.top), Ok)?);
+            tree.everything_is(at.nth, base.map_or_else(|| empty_tree(&tree.top), Ok)?)?;
             tree.now = target;
             return Ok(());
         }
@@ -443,7 +451,7 @@ impl Sending<'_> {
             return takes(at, does, tree, &taken);
         }
         if forced {
-            tree.everything_is(tree.base().to_owned());
+            tree.everything_is(at.nth, tree.base().to_owned())?;
         }
         Ok(())
     }
@@ -460,7 +468,7 @@ impl Sending<'_> {
             if *flag == "--orphan" {
                 let empty = empty_tree(&tree.top)?;
                 if at.name == "switch" {
-                    tree.everything_is(empty);
+                    tree.everything_is(at.nth, empty)?;
                 } else {
                     tree.bases = vec![empty];
                 }
@@ -575,6 +583,9 @@ fn takes(at: &At<'_>, does: Does, tree: &mut Tree, taken: &Taken<'_>) -> anyhow:
             let new = changed_names(at.folder, &not_in_it, taken.paths)?;
             tree.let_go.extend(new);
         }
+    }
+    if taken.disk {
+        tree.restores_ignores(at.nth, &files);
     }
     for file in files {
         tree.becomes(file, &taken.content, taken.index, taken.disk);

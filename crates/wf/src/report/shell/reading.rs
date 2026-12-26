@@ -31,7 +31,8 @@ pub struct RanIn {
     pub redirected_into: Vec<String>,
     pub opened_for_writing: Vec<OutputFile>,
     pub filled_in_later: Vec<String>,
-    pub(crate) fed_by: Vec<RanIn>,
+    pub fed_by: Vec<RanIn>,
+    pub has_unresolved_expansions: bool,
     pub given_on_its_input: Option<String>,
     pub is_fed_by_a_pipe: bool,
     pub substitutes: Vec<String>,
@@ -655,6 +656,7 @@ impl<'s> Walk<'s> {
                         .chain(read.filled_in_later)
                         .collect(),
                     fed_by: Vec::new(),
+                    has_unresolved_expansions: scope.has_unresolved_expansions(simple),
                     given_on_its_input: read.input.text().map(str::to_owned),
                     is_fed_by_a_pipe: read.input == Input::FromAPipe,
                     substitutes: scope.substitutes(simple),
@@ -1365,6 +1367,40 @@ mod tests {
             let ran = everything_ran_from(command, Path::new("/"));
             let tool = ran.iter().find(|found| found.ran.program == "tool");
             assert_eq!(tool.unwrap().is_fed_by_a_pipe, is_fed, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_pipe_from_a_group_does_not_take_just_the_last_echo() {
+        for (command, from_echo) in [
+            ("echo a | tool", true),
+            ("{ echo a; echo b; } | tool", false),
+            ("(echo a; echo b) | tool", false),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/"));
+            let tool = ran.last().unwrap();
+            assert!(tool.is_fed_by_a_pipe, "{command}");
+            let echo = tool
+                .fed_by
+                .last()
+                .is_some_and(|found| found.ran.program == "echo");
+            assert_eq!(echo, from_echo, "{command}");
+        }
+    }
+
+    #[test]
+    fn words_and_input_distinguish_shell_expansions_from_literals() {
+        for (command, unresolved) in [
+            ("echo '$x'", false),
+            ("x=target; echo \"$x\"", false),
+            ("echo \"$x\"", true),
+            ("echo \"$(cat patterns)\"", true),
+            ("cat <<EOF\n$x\nEOF", true),
+            ("cat <<'EOF'\n$x\nEOF", false),
+            ("cat <<< \"$x\"", true),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/"));
+            assert_eq!(ran[0].has_unresolved_expansions, unresolved, "{command}");
         }
     }
 

@@ -342,6 +342,28 @@ impl Scope {
         script_held_by(ran, input.text()).filter(|_| !self.is_too_deep())
     }
 
+    pub(super) fn has_unresolved_expansions(&self, simple: &Simple) -> bool {
+        simple
+            .command_words()
+            .iter()
+            .chain(&simple.heredoc)
+            .chain(&simple.here_string)
+            .any(|word| {
+                !word.substitutions.is_empty()
+                    || !word.live.is_empty()
+                    || word.variables.iter().any(|used| {
+                        let Some(values) = self.held.get(&used.name) else {
+                            return true;
+                        };
+                        let unresolved = |value: &Value| value.text.contains(['$', '`']);
+                        match used.item {
+                            Item::Nth(nth) => values.get(nth).is_none_or(unresolved),
+                            Item::Each | Item::AllAsOne => values.iter().any(unresolved),
+                        }
+                    })
+            })
+    }
+
     fn input_of(&self, simple: &Simple) -> Input {
         if let Some(word) = simple.heredoc.as_ref().or(simple.here_string.as_ref()) {
             let given = word.given(&self.held, Unquoted::Whole);

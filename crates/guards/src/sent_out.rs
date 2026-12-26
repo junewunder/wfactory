@@ -228,7 +228,7 @@ pub fn each_text_sent_out<'c>(
         if found.ran.program == "gh" {
             sending.github(found, folder);
         } else {
-            sending.git(found, folder, &mut trees)?;
+            sending.git(nth, folder, &mut trees)?;
         }
     }
     Ok(not_read)
