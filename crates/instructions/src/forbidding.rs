@@ -39,6 +39,10 @@ const TURNS_AWAY: [&str; 28] = [
     "so", "except", "outside", "but", "besides", "than", "instead", "rather", "once", "where",
     "then", "only", "just", "that", "which", "what", "by", "whether",
 ];
+const SEPARATES_CLAUSES: [&str; 15] = [
+    "unless", "until", "before", "after", "when", "if", "while", "because", "since", "so", "but",
+    "once", "where", "then", "whether",
+];
 const ASKS_FOR_IT: [&str; 15] = [
     "skip", "skipping", "forget", "omit", "miss", "hesitate", "ignore", "bypass", "need", "fail",
     "worry", "assume", "neglect", "leave", "leaving",
@@ -647,7 +651,7 @@ impl Sentence<'_> {
     }
 
     fn tells_which_things(&self, span: usize) -> bool {
-        let thing = self.thing_before(span);
+        let thing = self.word_before(self.name_begins(span));
         let is_a_thing = SAYS_WHAT_IT_IS.contains(&thing)
             || NAMES_ANYTHING.contains(&thing)
             || (describes(thing) && !is_no_verb(thing));
@@ -661,15 +665,28 @@ impl Sentence<'_> {
     }
 
     fn tells_who_makes_them(&self, span: usize) -> bool {
-        let thing = self.thing_before(span);
-        let is_no_command = NAMES_A_FILE.contains(&thing)
-            || NAMES_A_VARIABLE.contains(&thing)
-            || NAMES_ANYTHING.contains(&thing);
         let is_a_command = |at: usize| {
             self.span(at)
                 .is_some_and(|it| self.kinds[it] == Some(NameKind::Command))
         };
-        if !is_no_command || !is_a_command(span) {
+        if !is_a_command(span) {
+            return false;
+        }
+        let command = self.name_begins(span);
+        let before = self.word_before(command);
+        if before == "by" {
+            return matches!(
+                self.word_before(command - 1),
+                "written" | "generated" | "created" | "produced" | "built" | "made" | "set"
+            );
+        }
+        let describes_a_name =
+            matches!(before, "that" | "which") && self.is_said_of_a_name(command - 1);
+        let is_no_command = NAMES_A_FILE.contains(&before)
+            || NAMES_A_VARIABLE.contains(&before)
+            || NAMES_ANYTHING.contains(&before)
+            || describes_a_name;
+        if !is_no_command {
             return false;
         }
         let mut last = span;
@@ -689,13 +706,8 @@ impl Sentence<'_> {
             || self.ban_at(at).is_some())
     }
 
-    fn thing_before(&self, span: usize) -> &str {
-        let before = self.word_before(span);
-        if ["the", "a"].contains(&before) {
-            self.word_before(span - 1)
-        } else {
-            before
-        }
+    fn name_begins(&self, span: usize) -> usize {
+        span - usize::from(["the", "a"].contains(&self.word_before(span)))
     }
 
     fn verb_after(&self, span: usize) -> (usize, &str) {
@@ -801,7 +813,7 @@ impl Sentence<'_> {
         let mut nearest = until;
         let mut joined = false;
         for at in (0..until).rev() {
-            if nearest < until && TURNS_AWAY.contains(&self.word(at)) {
+            if nearest < until && SEPARATES_CLAUSES.contains(&self.word(at)) {
                 break;
             }
             let Some(span) = self.span(at) else {
@@ -946,6 +958,30 @@ mod tests {
                 &["npm", "yarn"],
             ),
             ("We use `pnpm` so `npm` is forbidden.", &["npm"]),
+            ("Use `pnpm` but `npm` isn't allowed.", &["npm"]),
+            ("Use `pnpm` when `npm` is forbidden.", &["npm"]),
+            ("Use `pnpm` if `npm` is banned.", &["npm"]),
+            (
+                "`gen/` is written by `make gen` and must never be edited.",
+                &["gen/"],
+            ),
+            (
+                "The `gen/` folder that `make gen` writes must not be edited.",
+                &["gen/"],
+            ),
+            (
+                "Files in `gen/` written by `make gen` must never be edited.",
+                &["gen/"],
+            ),
+            (
+                "The `gen/` folder which `make gen` writes must not be edited.",
+                &["gen/"],
+            ),
+            (
+                "Files in `gen/` that `make gen` writes must not be edited.",
+                &["gen/"],
+            ),
+            ("`npm` followed by `yarn` is not allowed.", &["npm", "yarn"]),
             (
                 "`A_B`, `C_D` and `E_F` should not be set.",
                 &["A_B", "C_D", "E_F"],

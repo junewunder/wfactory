@@ -639,6 +639,22 @@ fn two_files_can_agree_on_which_command_to_use_and_disagree_on_a_setting() {
 }
 
 #[test]
+fn editing_a_generated_folder_conflicts_with_the_ban_but_running_its_generator_does_not() {
+    let (_, json) = conflicts(&[
+        (
+            "AGENTS.md",
+            "`gen/` is written by `make gen` and must never be edited.",
+        ),
+        (".cursor/rules/web.mdc", "Edit `gen/`. Run `make gen`."),
+        ("gen/routes.ts", ""),
+    ]);
+    assert_eq!(
+        pairs(&json["conflicts"]),
+        [["gen/", "AGENTS.md", ".cursor/rules/web.mdc"]]
+    );
+}
+
+#[test]
 fn a_ban_on_a_folder_forbids_the_folder_and_not_the_command_that_writes_it() {
     let (_, json) = conflicts(&[
         (
