@@ -284,22 +284,33 @@ pub fn everything_ran_from(command: &str, folder: &Path) -> Vec<RanIn> {
 }
 
 pub fn everything_ran_with_folders_as_named(command: &str, folder: &Path) -> Vec<RanIn> {
-    with_folders_as_named(command, folder, Path::is_dir)
+    with_folders_as_named(command, folder, Scope::default(), Path::is_dir)
 }
 
 pub fn everything_ran_in_the_past_with_folders_as_named(
     command: &str,
     folder: &Path,
 ) -> Vec<RanIn> {
-    with_folders_as_named(command, folder, was_there)
+    Scope::default().ran_in_the_past_with_folders_as_named(command, folder)
 }
 
-fn with_folders_as_named(command: &str, folder: &Path, is_there: IsThere) -> Vec<RanIn> {
+impl Scope {
+    pub fn ran_in_the_past_with_folders_as_named(self, command: &str, folder: &Path) -> Vec<RanIn> {
+        with_folders_as_named(command, folder, self, was_there)
+    }
+}
+
+fn with_folders_as_named(
+    command: &str,
+    folder: &Path,
+    scope: Scope,
+    is_there: IsThere,
+) -> Vec<RanIn> {
     let sight = Sight {
         keeps_variables_in_folders: true,
         ..Sight::with(is_there)
     };
-    ran_here(read_through(command, folder, sight).reading)
+    ran_here(walk_with(command, scope, folder, sight).reading())
 }
 
 fn in_the_past_through_what_the_call_wrote() -> Sight<'static> {
