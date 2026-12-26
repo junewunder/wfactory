@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::files_run::{
     DEEPEST_FILE_READ, FileNamed, FileRun, FilesRun, MOST_FILES_IN_A_CALL, NotRead, ScriptRun,
@@ -27,6 +28,7 @@ pub struct RanIn {
     pub program_as_typed: String,
     pub is_run_by_sudo: bool,
     pub folder: Option<PathBuf>,
+    before_cd: Option<Arc<Folder>>,
     pub place: Place,
     pub redirected_into: Vec<String>,
     pub opened_for_writing: Vec<OutputFile>,
@@ -40,6 +42,43 @@ pub struct RanIn {
     pub runs_output_of: Vec<Ran>,
     pub variables: Variables,
     pub shell_script_is_read_whole: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Folder {
+    named: PathBuf,
+    before_cd: Option<Arc<Folder>>,
+}
+
+impl Folder {
+    fn at(named: PathBuf) -> Self {
+        Self {
+            named,
+            before_cd: None,
+        }
+    }
+}
+
+impl std::ops::Deref for Folder {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.named
+    }
+}
+
+impl RanIn {
+    pub fn folders_as_named(&self) -> Vec<&Path> {
+        let mut folders = Vec::new();
+        let mut before = self.before_cd.as_deref();
+        while let Some(folder) = before {
+            folders.push(folder.named.as_path());
+            before = folder.before_cd.as_deref();
+        }
+        folders.reverse();
+        folders.extend(self.folder.as_deref());
+        folders
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,7 +361,7 @@ pub(super) fn walk_telling_its_folder(command: &str, folder: &Path, sight: Sight
 
 pub(super) fn walk_with(command: &str, scope: Scope, folder: &Path, sight: Sight<'_>) -> Walked {
     let mut walked = Walked::default();
-    let folder = Some(folder.to_path_buf());
+    let folder = Some(Folder::at(folder.to_path_buf()));
     Walk::of_a_shell_given(command, sight).text(command, scope, folder, &mut walked);
     walked
 }
@@ -338,7 +377,7 @@ pub(super) fn read_body(
         parts.iter().map(Step::of),
         OpenLoops::in_parts(parts),
         scope,
-        folder,
+        folder.map(Folder::at),
         &mut walked,
     );
     let written = super::written::in_the_body(&mut walked);
@@ -356,7 +395,7 @@ pub(super) fn ran_in_steps<'a>(
         steps,
         OpenLoops::default(),
         scope,
-        folder,
+        folder.map(Folder::at),
         &mut walked,
     );
     walked
@@ -376,7 +415,7 @@ pub(super) struct Walked {
     texts_written: BTreeMap<FileNamed, TextWritten>,
 }
 
-struct LeftIn(Option<PathBuf>);
+struct LeftIn(Option<Folder>);
 
 #[derive(Clone, Copy)]
 struct Runs<'a> {
@@ -521,9 +560,9 @@ impl<'s> Walk<'s> {
         &self,
         text: &str,
         scope: Scope,
-        folder: Option<PathBuf>,
+        folder: Option<Folder>,
         walked: &mut Walked,
-    ) -> Option<PathBuf> {
+    ) -> Option<Folder> {
         let read = parts(text);
         if read.is_cut_off {
             walked.cannot_read(text, WhyUnread::SomethingIsLeftOpen);
@@ -547,21 +586,21 @@ impl<'s> Walk<'s> {
         steps: impl Iterator<Item = Step<'a>>,
         mut open_loops: OpenLoops<'_>,
         mut scope: Scope,
-        mut folder: Option<PathBuf>,
+        mut folder: Option<Folder>,
         walked: &mut Walked,
-    ) -> Option<PathBuf> {
+    ) -> Option<Folder> {
         let steps: Vec<Step<'a>> = steps.collect();
         let sure = Sure::of(&steps, &scope);
         scope.doubtful.clone_from(sure.not_of());
         let mut openings: BTreeMap<Spot, Opening> = BTreeMap::new();
         let mut group_inputs = BTreeMap::new();
-        let opening = |scope: Scope, folder: Option<PathBuf>, walked: &Walked| Opening {
+        let opening = |scope: Scope, folder: Option<&Path>, walked: &Walked| Opening {
             scope,
-            folder,
+            folder: folder.map(Path::to_path_buf),
             before_the_command: walked.found.len(),
         };
         let mut open: &[usize] = &[];
-        let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
+        let mut folders_outside: Vec<Option<Folder>> = Vec::new();
         let mut steps_began: Vec<usize> = Vec::new();
         for (nth, step) in steps.iter().copied().enumerate() {
             let still_open = open
@@ -578,7 +617,7 @@ impl<'s> Walk<'s> {
                 scope.enter(simple);
                 let stand = sure.of_redirects_alone(nth);
                 scope.stands_in(folder.as_deref(), stand.folder_is_in_doubt);
-                let opened = opening(scope.clone(), folder.clone(), walked);
+                let opened = opening(scope.clone(), folder.as_deref(), walked);
                 self.opens(simple, &opened, stand, &sure, walked);
             }
             steps_began.push(walked.found.len());
@@ -592,13 +631,13 @@ impl<'s> Walk<'s> {
                 if sure.opens_a_group_that_redirects(spot) {
                     let mut around_it = scope.clone();
                     around_it.stands_in(folder.as_deref(), stand.folder_is_in_doubt_around_it);
-                    openings.insert(spot, opening(around_it, folder.clone(), walked));
+                    openings.insert(spot, opening(around_it, folder.as_deref(), walked));
                 }
                 if !simple.redirects.is_empty() {
                     let opened = stand
                         .closes_what_opened_at
                         .and_then(|opened| openings.remove(&opened))
-                        .unwrap_or_else(|| opening(scope.clone(), folder.clone(), walked));
+                        .unwrap_or_else(|| opening(scope.clone(), folder.as_deref(), walked));
                     self.opens(simple, &opened, stand, &sure, walked);
                 }
                 let begins_a_pipeline = (at == 0).then_some(step.follows);
@@ -626,7 +665,7 @@ impl<'s> Walk<'s> {
                     nth,
                     stand.piped_group == Some(spot),
                     &scope,
-                    folder.as_deref(),
+                    folder.as_ref(),
                     walked,
                 );
                 if let Some(input) = group_input {
@@ -713,13 +752,12 @@ impl<'s> Walk<'s> {
         nth: usize,
         opens_piped_group: bool,
         scope: &Scope,
-        folder: Option<&Path>,
+        folder: Option<&Folder>,
         walked: &mut Walked,
-    ) -> Option<PathBuf> {
-        let folder_before = || folder.map(Path::to_path_buf);
+    ) -> Option<Folder> {
         let read = scope.read(simple);
         let nth_found = walked.found.len();
-        let its_folder = folder_before().filter(|_| !read.runs_in_another_folder);
+        let its_folder = folder.filter(|_| !read.runs_in_another_folder).cloned();
         let home = read.home_the_call_sets().map(str::to_owned);
         if let Some(ran) = &read.ran {
             let variables = read.variables();
@@ -735,7 +773,10 @@ impl<'s> Walk<'s> {
                     ran: ran.clone(),
                     program_as_typed: read.typed.clone(),
                     is_run_by_sudo: read.is_run_by_sudo,
-                    folder: its_folder.clone(),
+                    folder: its_folder.as_ref().map(|folder| folder.named.clone()),
+                    before_cd: its_folder
+                        .as_ref()
+                        .and_then(|folder| folder.before_cd.clone()),
                     place: self.around.place.clone(),
                     redirected_into: scope.redirected_into(simple),
                     opened_for_writing: Vec::new(),
@@ -766,14 +807,14 @@ impl<'s> Walk<'s> {
         for substitution in simple.substitutions_it_runs() {
             if !self.substituted_before.contains(substitution) {
                 let before = walked.found.len();
-                self.text(substitution, scope.inside(), folder_before(), walked);
+                self.text(substitution, scope.inside(), folder.cloned(), walked);
                 for found in &mut walked.found[before..] {
                     found.ran_in.within_substitutions.push(substitution.clone());
                 }
             }
         }
         let Some(ran) = read.ran else {
-            return folder_before();
+            return folder.cloned();
         };
         let (found_before, unread_before) = (walked.found.len(), walked.unread.len());
         if ran.program == WRITES_ITS_INPUT {
@@ -812,7 +853,7 @@ impl<'s> Walk<'s> {
                 || walked.found[found_before..]
                     .iter()
                     .any(|found| MOVES_THE_SHELL.contains(&found.ran_in.ran.program.as_str()));
-            return folder_before().filter(|_| !may_have_moved);
+            return folder.filter(|_| !may_have_moved).cloned();
         }
         self.leaves_the_shell_in(&ran, folder, home.as_deref())
     }
@@ -821,7 +862,7 @@ impl<'s> Walk<'s> {
         &self,
         runs: Runs<'_>,
         scope: &Scope,
-        folder: Option<PathBuf>,
+        folder: Option<Folder>,
         input: Input,
         walked: &mut Walked,
     ) -> Option<LeftIn> {
@@ -845,7 +886,7 @@ impl<'s> Walk<'s> {
         &self,
         runs: Runs<'_>,
         scope: &Scope,
-        folder: Option<PathBuf>,
+        folder: Option<Folder>,
         walked: &mut Walked,
     ) -> Option<LeftIn> {
         let Runs { simple, ran, .. } = runs;
@@ -884,7 +925,7 @@ impl<'s> Walk<'s> {
         &self,
         runs: Runs<'_>,
         scope: &Scope,
-        folder: Option<PathBuf>,
+        folder: Option<Folder>,
         walked: &mut Walked,
     ) -> Option<LeftIn> {
         let is_opened = !matches!(self.sight.files_run, FilesRun::NotOpened)
@@ -1041,7 +1082,12 @@ impl<'s> Walk<'s> {
             },
             ..self
         };
-        there.text(&script, scope.elsewhere(), elsewhere.folder, walked);
+        there.text(
+            &script,
+            scope.elsewhere(),
+            elsewhere.folder.map(Folder::at),
+            walked,
+        );
     }
 
     fn home(&self) -> Option<PathBuf> {
@@ -1062,39 +1108,47 @@ impl<'s> Walk<'s> {
     fn leaves_the_shell_in(
         &self,
         ran: &Ran,
-        folder: Option<&Path>,
+        folder: Option<&Folder>,
         home_the_call_sets: Option<&str>,
-    ) -> Option<PathBuf> {
+    ) -> Option<Folder> {
         if !MOVES_THE_SHELL.contains(&ran.program.as_str()) {
-            return folder.map(Path::to_path_buf);
+            return folder.cloned();
         }
         let named = ran.directory_named().map(String::as_str);
         let target = match ran.program.as_str() {
-            "cd" => named.or(home_the_call_sets).or(Some("~")),
-            _ => named,
+            "cd" => named.or(home_the_call_sets).unwrap_or("~"),
+            "popd" => return None,
+            _ => named?,
         };
-        let there = match (ran.program.as_str(), target) {
-            (_, None) | ("popd", _) => return None,
-            (_, Some(target)) => match (self.in_its_checkout(target, folder), target) {
-                (Some(there), _) => there,
-                (None, "~") => self.home()?,
-                (None, home) if HOME.contains(&home) && !self.sight.keeps_variables_in_folders => {
-                    self.home()?
-                }
-                (None, target) => match target.strip_prefix('~') {
-                    Some(rest) => self.home()?.join(rest.strip_prefix('/')?),
-                    None if Path::new(target).is_absolute()
-                        || (self.sight.keeps_variables_in_folders && target.starts_with('$')) =>
-                    {
-                        PathBuf::from(target)
-                    }
-                    None => folder?.join(target),
-                },
+        let from = folder.map(|folder| folder.named.as_path());
+        let there = match (self.in_its_checkout(target, from), target) {
+            (Some(there), _) => there,
+            (None, "~") => self.home()?,
+            (None, home) if HOME.contains(&home) && !self.sight.keeps_variables_in_folders => {
+                self.home()?
+            }
+            (None, target) if self.sight.keeps_variables_in_folders && target.starts_with('$') => {
+                return Some(Folder {
+                    named: PathBuf::from(target),
+                    before_cd: folder.cloned().map(Arc::new),
+                });
+            }
+            (None, target) => match target.strip_prefix('~') {
+                Some(rest) => self.home()?.join(rest.strip_prefix('/')?),
+                None if Path::new(target).is_absolute() => PathBuf::from(target),
+                None => folder?.join(target),
             },
         };
-        let is_named_by_a_variable =
-            self.sight.keeps_variables_in_folders && names_a_variable(&there);
-        (is_named_by_a_variable || (self.sight.is_there)(&there)).then_some(there)
+        if self.sight.keeps_variables_in_folders && names_a_variable(&there) {
+            let before_cd = folder
+                .filter(|_| !target.starts_with(['/', '~']))
+                .and_then(|folder| folder.before_cd.clone());
+            return Some(Folder {
+                named: there,
+                before_cd,
+            });
+        }
+        (self.sight.is_there)(&there).then(|| Folder::at(there))
     }
 }
 
@@ -1478,6 +1532,26 @@ mod tests {
             assert_eq!(told.as_deref(), known.map(Path::new), "{command}");
             let told = folder(everything_ran_with_folders_as_named(command, top));
             assert_eq!(told.as_deref(), as_named.map(Path::new), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_cd_that_starts_with_a_variable_keeps_the_folder_it_was_named_from() {
+        for (command, folders) in [
+            ("cd sub; cd \"$PWD/..\"; here", vec!["/w/sub", "$PWD/.."]),
+            ("cd $A; cd b; cd $C; here", vec!["/w", "$A/b", "$C"]),
+            ("cd $A; (cd /tmp); here", vec!["/w", "$A"]),
+            ("cd $A; cd /tmp; here", vec!["/tmp"]),
+            ("cd $A | cat; here", vec!["/w"]),
+        ] {
+            let ran =
+                super::everything_ran_in_the_past_with_folders_as_named(command, Path::new("/w"));
+            let here = ran
+                .iter()
+                .find(|found| found.ran.program == "here")
+                .unwrap();
+            let expected: Vec<&Path> = folders.into_iter().map(Path::new).collect();
+            assert_eq!(here.folders_as_named(), expected, "{command}");
         }
     }
 

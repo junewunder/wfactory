@@ -10,6 +10,7 @@ fn led_to(command: &str) -> Vec<String> {
         let value = match name {
             "HOME" => "/home/someone",
             "CACHE" => "/cache",
+            "RELATIVE" => "build",
             "EMPTY" => "",
             _ => return None,
         };
@@ -168,6 +169,35 @@ fn braces_and_the_folder_a_cd_leads_to_are_worked_out_before_the_path() {
     ] {
         assert_eq!(led_to(command), expected, "{command}");
     }
+}
+
+#[test]
+fn each_cd_expands_variables_from_where_the_shell_stands() {
+    for (command, expected) in [
+        ("cd /usr; cd $RELATIVE; rm -rf a", vec!["/usr/build/a"]),
+        (
+            "cd $HOME; cd \"$PWD/src\"; rm -rf a",
+            vec!["/home/someone/src/a"],
+        ),
+        ("cd $RELATIVE; cd src; rm -rf a", vec!["/build/src/a"]),
+        (
+            "cd $RELATIVE; (cd /usr); sh -c 'rm -rf a'",
+            vec!["/build/a"],
+        ),
+        ("cd $(mktemp -d); cd ${S:-..}; rm -rf a", vec![]),
+        (
+            "cd $(mktemp -d); cd $HOME; rm -rf a",
+            vec!["/home/someone/a"],
+        ),
+    ] {
+        assert_eq!(led_to(command), expected, "{command}");
+    }
+}
+
+#[test]
+fn repeated_cds_cannot_double_the_size_of_pwd_without_limit() {
+    let command = "cd /usr; ".to_owned() + &"cd $PWD$PWD; ".repeat(16) + "rm -rf a";
+    assert!(led_to(&command).is_empty());
 }
 
 #[test]
