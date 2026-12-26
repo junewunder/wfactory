@@ -789,6 +789,37 @@ fn local_commits_on_the_branch_are_never_thrown_away() {
 }
 
 #[test]
+fn deleting_the_remote_branch_after_closing_a_draft_leaves_the_local_work_safe() {
+    let world = World::new();
+    let clone = world.clone_of("one", Some(FIRST));
+    let issue = world.issue();
+    world.starts(&clone, issue).unwrap();
+    clone.commits("work.txt");
+    git(&clone.root, &["push", "-q", "origin", "HEAD"]);
+    let branch = clone.branch();
+    let before = clone.branches();
+    world.fake.run(&["pr", "close", "1"]);
+    git(&world.fake.origin, &["branch", "-D", &branch]);
+    assert_eq!(
+        git(&clone.root, &["rev-parse", "@{upstream}"]),
+        clone.head()
+    );
+
+    for tree in [false, true] {
+        if tree {
+            git(&clone.root, &["switch", "-q", "main"]);
+        }
+        let refused = world
+            .called(&clone, json!({"issue": issue, "tree": tree}))
+            .unwrap_err();
+        assert!(refused.contains("no remote has"), "{refused}");
+        assert_eq!(clone.branches(), before);
+        assert!(world.on_the_remote().is_empty());
+        assert_eq!(world.fake.pull_requests(), [1]);
+    }
+}
+
+#[test]
 fn a_session_in_a_units_work_tree_keeps_its_own_branch() {
     let world = World::new();
     let clone = world.clone_of("one", Some(FIRST));

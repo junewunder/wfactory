@@ -402,9 +402,9 @@ impl Start<'_> {
         if !pushes_to_a_fork && self.site.gh.may_push(self.root())? == Some(false) {
             return self.begin_only_here();
         }
-        let local_was = self.can_be_placed()?;
         let mut refused = String::new();
         for _ in 0..FENCE_ROUNDS {
+            let local_was = self.can_be_placed(lapsed.as_deref())?;
             let base = self.site.base()?;
             let claim = self.claim_on(&base)?;
             self.remember(&claim)?;
@@ -617,7 +617,15 @@ impl Start<'_> {
         Ok(checked_out_in(self.root(), &self.local())?)
     }
 
-    fn can_be_placed(&self) -> Result<Option<String>, StartRefused> {
+    fn has_local_work(&self, local: &str, remote_tip: Option<&str>) -> Result<bool, ToolError> {
+        let remote = self.site.repo.pushes_to();
+        let exclude = format!("--exclude={remote}/{}", self.subject.branch);
+        let mut revisions = vec![local, "--not", &exclude, "--remotes"];
+        revisions.extend(remote_tip);
+        holds_what_no_other_has(self.root(), &revisions)
+    }
+
+    fn can_be_placed(&self, remote_tip: Option<&str>) -> Result<Option<String>, StartRefused> {
         let branch = &self.subject.branch;
         if let Some(tree) = self.checked_out_in()?
             && (self.asked.in_a_new_tree || !is_same(&tree, self.root()))
@@ -629,8 +637,7 @@ impl Start<'_> {
         }
         let local = self.local();
         let there = commit_of(self.root(), &local)?;
-        if there.is_some() && holds_what_no_other_has(self.root(), &[&local, "--not", "--remotes"])?
-        {
+        if there.is_some() && self.has_local_work(&local, remote_tip)? {
             return Err(StartRefused::LocalWork(branch.clone()));
         }
         self.has_a_place()?;
@@ -743,12 +750,7 @@ impl Start<'_> {
                 let local = self.local();
                 let at = match commit_of(self.root(), &local)? {
                     Some(at) if is_ancestor(&GIT, self.root(), &claim.commit, &at)? => at,
-                    Some(_)
-                        if holds_what_no_other_has(
-                            self.root(),
-                            &[&local, "--not", "--remotes"],
-                        )? =>
-                    {
+                    Some(_) if self.has_local_work(&local, Some(tip))? => {
                         return Err(StartRefused::LocalWork(self.subject.branch.clone()));
                     }
                     _ => tip.to_owned(),
