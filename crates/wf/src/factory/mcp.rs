@@ -773,7 +773,7 @@ impl Factory {
                     };
                     let next = match &settled.settle {
                         lane::Settle::Suspended { .. } => format!(
-                            "Its work tree is kept, and this session holds no unit now. Once what it waits on has ended, call take with unit {} to go on with it, unless a lane took it first.",
+                            "Its work tree is kept, and this session holds no unit now. Once what it waits on has ended, call take with unit {} to go on with it, unless a lane took it first. Called sooner, take waits along for up to wait_seconds.",
                             settled.unit
                         ),
                         _ => String::from(
@@ -891,6 +891,7 @@ impl Factory {
             repo: self.repo(main_checkout),
             git_limit: lane::DEFAULT_GIT_LIMIT,
             gh: self.gh.clone(),
+            probes: self.probes.clone(),
         });
         Ok(OwnerSession {
             ids,

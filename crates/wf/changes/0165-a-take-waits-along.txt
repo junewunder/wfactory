@@ -1,0 +1,2 @@
+What changed: The take tool waits along on a unit whose program waits, for up to wait_seconds, and goes on with it once the wait is over. It asks the factory's own probes, at their usual pace, and first of all when the last answer is over five seconds old. LaneKind::issue_to_claim no longer takes a Gh: a waiting unit's issue is not read again, since a merged pull request closes it.
+What to do: Where you call LaneKind::issue_to_claim, leave out its last argument. A script that called take on a waiting unit to hear at once how it stands passes wait_seconds 0.

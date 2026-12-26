@@ -3815,7 +3815,7 @@ fn retry_and_owner_take_require_fresh_approval_and_completed_blockers() {
         let unit = Machine::first(&harness).unit_under(55).unwrap();
         assert_eq!(unit.id, claim.unit.id);
         let key = kind
-            .issue_to_claim(&unit, &harness.root, &fake.gh())
+            .issue_to_claim(&unit, &harness.root)
             .unwrap()
             .expect("a queued issue needs a GitHub claim even when named by local id");
         let error = lane::take_by_key(
