@@ -124,7 +124,6 @@ Leave it out where no command can judge the work, or where there are too few ses
    - a small lookup that sessions keep writing as a script → that script in a folder given to `Factory::script_tools`, with an example and [the check that runs it](#a-check-that-runs-the-examples-of-script-tools);
    - a slow lookup whose answer depends only on files → `reads` in its declaration, or `SessionTool::reads`;
    - several `gh` calls to learn why a pull request is not merged, or what the repo asks of one → `pulls::register` of `crates/pulls`;
-   - steps of a plan ticked and since broken, or done and never ticked → `plans::register` of `crates/plans`;
    - a command that judges work → a `RunCheck` in the program's gate and in `Ask::may_run`, and `Factory::owner_check` for an owner's session (a formatter: `OwnerCheck::fixed_by`);
    - a heavy command → a `Run` in `Ask::may_start`, and `Factory::owner_job` for an owner's session (one that must outlive the session: `Factory::checkout_job`; one that needs a token, a display or a virtual environment: `Factory::job_variables`);
    - one test file run in the shell → `Factory::job_target` with the function of `crates/test-targets` for Cargo, pytest, Vitest, Jest or a `go test` with no flag of its own;
