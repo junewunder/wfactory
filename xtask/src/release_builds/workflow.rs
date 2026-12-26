@@ -6,6 +6,8 @@ use yaml_serde::Value;
 
 const WORKFLOW: &str = include_str!("../../../.github/workflows/release.yml");
 const MATRIX: &str = "include: ${{ fromJSON(needs.tag.outputs.builds) }}";
+const LISTS: &str = "cargo xtask release-builds \"$GITHUB_REF_NAME\" --on \"origin/$DEFAULT_BRANCH\" >> \"$GITHUB_OUTPUT\"";
+const DEFAULT_BRANCH: &str = "${{ github.event.repository.default_branch }}";
 const PACKS: &str = "cargo xtask pack --target \"$TARGET\"";
 const STARTS: &str = "docker run";
 const HANDS_ON: &str = "actions/upload-artifact@";
@@ -60,6 +62,31 @@ fn faults_of_a_job(name: &str, job: &Value) -> Vec<String> {
     faults
 }
 
+fn checks_the_tag_and_lists_the_builds(step: &Value) -> bool {
+    let only_these_keys = step.as_mapping().is_some_and(|step| {
+        step.keys()
+            .all(|key| matches!(key.as_str(), Some("name" | "id" | "env" | "run")))
+    });
+    let only_the_default_branch: Value =
+        yaml_serde::from_str(&format!("DEFAULT_BRANCH: {DEFAULT_BRANCH}")).unwrap();
+    only_these_keys
+        && text(step, "run").trim() == LISTS
+        && step.get("env") == Some(&only_the_default_branch)
+}
+
+fn faults_of_the_tag(jobs: &Value) -> Vec<String> {
+    let checked = steps(&jobs["tag"])
+        .into_iter()
+        .find(|step| text(step, "id") == "tag")
+        .is_some_and(checks_the_tag_and_lists_the_builds);
+    if checked {
+        return Vec::new();
+    }
+    vec![format!(
+        "a release may lack a target, or be of another version or of a commit outside the default branch: give job tag a step with id tag that has only a name, the env DEFAULT_BRANCH: {DEFAULT_BRANCH} and run: {LISTS}"
+    )]
+}
+
 fn faults_of_the_build(jobs: &Value) -> Vec<String> {
     let mut faults = Vec::new();
     let build = &jobs["build"];
@@ -112,6 +139,7 @@ fn faults(workflow: &str) -> Vec<String> {
     for (name, job) in jobs.as_mapping().unwrap() {
         faults.extend(faults_of_a_job(name.as_str().unwrap(), job));
     }
+    faults.extend(faults_of_the_tag(jobs));
     faults.extend(faults_of_the_build(jobs));
     if text(&jobs["draft"], "needs") != "build" {
         faults.push(String::from(
@@ -137,7 +165,21 @@ fn a_workflow_that_breaks_a_promise_is_refused_and_told_which() {
     let by_tag = pinned.replace(WORKFLOW, "upload-artifact@v7");
     assert_told(&by_tag, "uses actions/upload-artifact@v7");
     let only_one = "include: [{ target: x86_64-unknown-linux-musl, runner: ubuntu-24.04 }]";
+    let fixed_list = r#"echo 'builds=[{"target":"x86_64-unknown-linux-musl","runner":"ubuntu-24.04"}]' >> "$GITHUB_OUTPUT""#;
     for (from, to, told) in [
+        (LISTS, fixed_list, "give job tag a step"),
+        (
+            "origin/$DEFAULT_BRANCH",
+            "origin/$GITHUB_REF_NAME",
+            "give job tag a step",
+        ),
+        (DEFAULT_BRANCH, "side", "give job tag a step"),
+        (
+            "        id: tag\n",
+            "        id: tag\n        if: github.actor != 'someone'\n",
+            "give job tag a step",
+        ),
+        ("        id: tag\n", "", "give job tag a step"),
         (MATRIX, only_one, "may lack a build"),
         (
             MATRIX,
