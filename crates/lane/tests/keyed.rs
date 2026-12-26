@@ -994,6 +994,47 @@ fn a_fenced_job_that_systemd_could_not_set_up_gives_no_verdict_where_an_unfenced
 }
 
 #[test]
+fn a_fence_that_sandbox_exec_could_not_set_up_gives_no_verdict_with_its_words() {
+    for (code, said, told) in [
+        (
+            65,
+            "sandbox-exec: syntax error: expecting ')'\n\nBacktrace:\n",
+            "syntax error: expecting ')'",
+        ),
+        (
+            71,
+            "sandbox-exec: sandbox_apply: Operation not permitted\n",
+            "sandbox_apply: Operation not permitted",
+        ),
+        (65, "bad input\n", "itself exits 65 or 71"),
+    ] {
+        let harness = Harness::under(os::JOB_SUPERVISOR);
+        harness.check_does("greeting-tests", move |spec: &JobSpec| {
+            std::fs::write(&spec.output, said).unwrap();
+            vec![exited(code)]
+        });
+        let verdict = checked(&harness, &[("notes.txt", "one")], &greeting_keyed());
+        let why = no_verdict_why(&verdict);
+        assert!(why.contains("fence outside its tree"), "{why}");
+        assert!(why.contains(&format!("exit {code}")), "{why}");
+        assert!(why.contains("macOS's sandbox-exec"), "{why}");
+        assert!(!why.contains("systemd"), "{why}");
+        assert!(why.contains(told), "{why}");
+        assert!(!why.contains("bad input"), "{why}");
+    }
+}
+
+#[test]
+fn an_exit_that_only_the_other_systems_fence_gives_is_a_failure_of_the_fenced_command() {
+    for (runner, code) in [(os::JOB_SUPERVISOR, 226), (os::SERVICE_MANAGER, 65)] {
+        let harness = Harness::under(runner);
+        harness.check_ends("greeting-tests", vec![exited(code)]);
+        let verdict = checked(&harness, &[("notes.txt", "one")], &greeting_keyed());
+        assert!(matches!(verdict, Verdict::Fail(_)), "{runner}: {verdict:?}");
+    }
+}
+
+#[test]
 fn a_fenced_command_that_itself_exits_in_the_setup_range_gets_no_verdict_and_is_told_why() {
     let harness = Harness::new();
     harness.check_ends("greeting-tests", vec![exited(240)]);

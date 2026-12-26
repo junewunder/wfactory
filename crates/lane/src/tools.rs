@@ -1376,7 +1376,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
     }
     let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
     let judged = match check.keyed {
-        Some(_) => fenced_verdict(&ending.ended, judged),
+        Some(_) => fenced_verdict(&job.spec, &ending.ended, judged)?,
         None => judged,
     };
     let (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;

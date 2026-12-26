@@ -10,17 +10,20 @@ use machines::supervised_job::{Event, State};
 
 use crate::boot::this_boot;
 use crate::cores::{LOADAVG, ONLINE, read_cores};
+use crate::fence::{given_only, hidden_by_every_fence, refused_by_env};
 use crate::held::WithFiles;
 use crate::launch::{ANSWERED, log_launch};
 use crate::line::{line_beside, read_line};
-use crate::mac::MacPrograms;
-use crate::machine_folder::System;
+use crate::mac::{ENV, MacPrograms};
+use crate::machine_folder::{System, create_for_owner_alone};
 use crate::memory::{read_meminfo, read_total};
 use crate::promised::{ADMISSION_WAIT, PROMISE_ENV};
 use crate::reservation::{read_reservations, reservations_beside};
 use crate::run::{call_began, call_ended};
+use crate::seatbelt::{OwnPlaces, RealSandbox, real_path};
 use crate::supervised_record::{
-    JobFolder, Record, alone_with_the_records, clear_what_is_over, folder_beside, names_in,
+    JobFolder, Record, TEMPORARY, alone_with_the_records, clear_what_is_over, folder_beside,
+    names_in,
 };
 use crate::supervisor::{Answer, Order, SUPERVISE_JOB, folder_supervised_by, own_program};
 use crate::surroundings::{from_the_caller, home_in};
@@ -28,10 +31,12 @@ use crate::{
     ADMISSION_DIR_ENV, Admission, Admits, Cores, DEFAULT_LIMIT, ForgetError, HeldFolder, HeldPeak,
     InLine, JobName, JobPath, JobSpec, LAUNCH_LIMITS, ListedProcess, Memory, NotAdmitted,
     OTHER_FACTORIES_ENV, Observed, Os, PATH, Processes, ProcessesUnread, Promised, Ps, Reserved,
-    StartError, Unreachable,
+    Sandbox, StartError, Unreachable,
 };
 
 pub const JOB_SUPERVISOR: &str = "the job supervisor";
+
+const TMPDIR: &str = "TMPDIR";
 
 const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(50);
 const UNREAD_NOW: &str = "the last look at its processes did not say what they hold";
@@ -219,6 +224,55 @@ impl Supervised {
         }
     }
 
+    fn order_behind_a_fence(
+        &self,
+        spec: &JobSpec,
+        sandbox: &Sandbox,
+        folder: &JobFolder,
+    ) -> Result<Order, String> {
+        let mac = self
+            .mac
+            .as_ref()
+            .ok_or("it cannot run a job behind a fence")?;
+        if let Some(why) = refused_by_env(spec) {
+            return Err(why);
+        }
+        let mut sandbox = sandbox.clone();
+        sandbox.hidden.extend(hidden_by_every_fence());
+        let all = folder.all().map_err(|error| error.to_string())?;
+        create_for_owner_alone(all)
+            .map_err(|error| format!("cannot make {}: {error}", all.display()))?;
+        let output = std::path::absolute(&spec.output).map_err(|error| error.to_string())?;
+        let own = OwnPlaces {
+            temporary: real_path(all)?.join(spec.name.as_str()).join(TEMPORARY),
+            output: real_path(output.parent().unwrap_or(&output))?
+                .join(output.file_name().unwrap_or_default()),
+        };
+        let temporary = own.temporary.to_string_lossy().into_owned();
+        let profile = RealSandbox::of(&sandbox)?.of_a_job(own).profile()?;
+        let mut env = spec.env.clone();
+        env.extend(
+            self.path_for_a_job(&spec.env)
+                .path
+                .map(|path| (PATH.to_owned(), path)),
+        );
+        env.entry(String::from(TMPDIR)).or_insert(temporary);
+        let fenced = [
+            mac.sandbox_exec.clone().into_os_string(),
+            "-p".into(),
+            profile.into(),
+        ];
+        let command = fenced
+            .into_iter()
+            .chain(given_only(ENV, &env, spec))
+            .map(|word| {
+                word.into_string()
+                    .map_err(|word| format!("{} is not UTF-8", word.display()))
+            })
+            .collect::<Result<Vec<String>, String>>()?;
+        Order::of(spec, command, BTreeMap::new()).map_err(|error| error.to_string())
+    }
+
     fn started(&self, spec: &JobSpec, folder: &JobFolder, order: Vec<u8>) -> Launch {
         let boot = match self.boot() {
             Ok(boot) => boot,
@@ -228,7 +282,11 @@ impl Supervised {
         let mut record = Record::of_a_starting_job(spec.stop_timeout, boot, promise);
         let made = folder.all().and_then(|all| {
             let _alone = self.cleared_of_what_is_over(all, &record.boot)?;
-            folder.make(&record)
+            folder.make(&record)?;
+            match spec.sandbox {
+                Some(_) => folder.make_a_temporary_folder(),
+                None => Ok(()),
+            }
         });
         if let Err(error) = made {
             return Launch::CannotRun(match error.kind() {
@@ -336,20 +394,27 @@ fn environment_of_every_job() -> BTreeMap<String, String> {
 }
 
 impl Order {
-    fn of(spec: &JobSpec, path: JobPath) -> std::io::Result<Vec<u8>> {
+    fn unfenced(spec: &JobSpec, path: JobPath) -> std::io::Result<Order> {
         let mut env = environment_of_every_job();
         env.extend(spec.env.clone());
         env.extend(path.path.map(|path| (PATH.to_owned(), path)));
         env.retain(|name, _| !PROMISE_ENV.contains(&name.as_str()));
-        let order = Order {
-            command: spec.command.clone(),
+        Order::of(spec, spec.command.clone(), env)
+    }
+
+    fn of(
+        spec: &JobSpec,
+        command: Vec<String>,
+        env: BTreeMap<String, String>,
+    ) -> std::io::Result<Order> {
+        Ok(Order {
+            command,
             dir: std::path::absolute(&spec.dir)?,
             env,
             output: std::path::absolute(&spec.output)?,
             time_limit: spec.time_limit,
             memory_max: spec.memory_max,
-        };
-        Ok(serde_json::to_vec(&order)?)
+        })
     }
 }
 
@@ -363,17 +428,17 @@ impl Os for Supervised {
         if spec.command.is_empty() {
             return Err(StartError::EmptyCommand(name.clone()));
         }
-        if spec.sandbox.is_some() {
-            return Err(StartError::SandboxRefused {
+        let refused = |message: String| match spec.sandbox {
+            Some(_) => StartError::SandboxRefused {
                 runner: JOB_SUPERVISOR,
                 name: name.clone(),
-                message: String::from("it cannot run a job behind a fence"),
-            });
-        }
-        let refused = |message: String| StartError::Refused {
-            runner: JOB_SUPERVISOR,
-            name: name.clone(),
-            message,
+                message,
+            },
+            None => StartError::Refused {
+                runner: JOB_SUPERVISOR,
+                name: name.clone(),
+                message,
+            },
         };
         let folder = self.folder_of(name)?;
         let not_asked = |message: String| StartError::NotAsked {
@@ -381,7 +446,14 @@ impl Os for Supervised {
             name: name.clone(),
             message,
         };
-        let order = Order::of(spec, self.path_for_a_job(&spec.env))
+        let order = match &spec.sandbox {
+            Some(sandbox) => self
+                .order_behind_a_fence(spec, sandbox, &folder)
+                .map_err(refused)?,
+            None => Order::unfenced(spec, self.path_for_a_job(&spec.env))
+                .map_err(|error| not_asked(format!("its command cannot be handed on: {error}")))?,
+        };
+        let order = serde_json::to_vec(&order)
             .map_err(|error| not_asked(format!("its command cannot be handed on: {error}")))?;
         let began = call_began();
         let launched = self.started(spec, &folder, order);

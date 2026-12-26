@@ -14,7 +14,10 @@ use crate::asleep::Asleep;
 use crate::job_memory::{JobMemory, MemoryRead};
 use crate::machine_folder::create_for_owner_alone;
 use crate::run::call_ended;
-use crate::{End, JobName, ListedProcess, Process, Processes, ProcessesUnread, Ps, StartedProcess};
+use crate::{
+    End, JobName, ListedProcess, Process, Processes, ProcessesUnread, Ps, StartedProcess,
+    remove_tree,
+};
 
 const FOLDER: &str = "supervised-jobs";
 const LOCK: &str = "lock";
@@ -25,6 +28,7 @@ const BEING_WRITTEN: &str = ".new-";
 const BEING_REMOVED: &str = ".gone-";
 const INSIDE: &str = "job";
 const GIVEN_TO_THE_JOB: &str = "given-to-the-job";
+pub(crate) const TEMPORARY: &str = "tmp";
 const KEPT_AFTER_THE_END: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,10 +348,13 @@ impl JobFolder {
         let apart = tempfile::Builder::new()
             .prefix(BEING_REMOVED)
             .tempdir_in(self.all()?)?;
-        match std::fs::rename(&self.path, apart.path().join(INSIDE)) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            renamed => renamed,
+        let removed = apart.path().join(INSIDE);
+        match std::fs::rename(&self.path, &removed) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            renamed => renamed?,
         }
+        let _ = remove_tree(&removed);
+        Ok(())
     }
 
     pub(crate) fn step(
@@ -388,6 +395,10 @@ impl JobFolder {
 
     pub(crate) fn path_for_the_job(&self) -> Result<PathBuf> {
         Ok(self.path.canonicalize()?.join(GIVEN_TO_THE_JOB))
+    }
+
+    pub(crate) fn make_a_temporary_folder(&self) -> Result<()> {
+        std::fs::create_dir(self.path.join(TEMPORARY))
     }
 
     pub(crate) fn file_for_the_job(&self) -> Result<(PathBuf, File)> {
