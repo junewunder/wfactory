@@ -272,6 +272,10 @@ fn a_codex_thread_is_told_only_when_no_tool_event_of_its_own_was_heard() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_session_of_an_app_that_gives_no_id_is_told_once_unless_an_app_like_it_was_heard() {
     let world = World::new();
     let mut server = world.server_with(&[]);

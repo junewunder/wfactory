@@ -288,6 +288,10 @@ fn status_outside_the_factorys_repo_says_nothing_of_mcp_json() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "starts the factory through GNU timeout"
+)]
 fn a_lane_in_the_factorys_repo_says_once_at_its_start_that_mcp_json_lacks_wf() {
     let home = tempfile::tempdir().unwrap();
     let seeded = toy::seed(&home.path().join("world"), &[]).unwrap();

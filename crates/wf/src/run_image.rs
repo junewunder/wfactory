@@ -218,15 +218,23 @@ mod tests {
     use super::{copy_of, tidy};
 
     #[test]
-    fn up_copies_the_running_image_even_if_the_checkout_changed_and_reuses_it() {
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "copies the running image from /proc/self/exe"
+    )]
+    fn up_copies_the_running_image_even_if_the_checkout_changed() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("factory");
         fs::write(&exe, b"another build").unwrap();
         let build = Build::running().unwrap();
         let mut copied = copy_of(dir.path(), &build, &exe, Path::new(os::RUNNING_IMAGE)).unwrap();
         assert_eq!(Build::of_file(copied.publish().unwrap()).unwrap(), build);
-        drop(copied);
+    }
 
+    #[test]
+    fn a_copy_is_used_again_until_it_is_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("factory");
         let image = dir.path().join("image");
         fs::write(&image, b"a small build").unwrap();
         let build = Build::of(b"a small build");

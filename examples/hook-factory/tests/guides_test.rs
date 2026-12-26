@@ -329,6 +329,7 @@ fn the_check_finds_its_case_and_no_trace_of_the_guide() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "needs setsid, which macOS lacks")]
 fn a_worker_that_hangs_ends_at_the_limit_and_leaves_no_process() {
     let world = World::on_real_services_whose_worker(HANGS);
     world.put("guides/lines/adds/case.toml", &case("time_limit = \"3s\""));

@@ -238,11 +238,11 @@ fn a_line_reformatted_later_leads_to_the_session_that_wrote_it_and_what_was_aske
     world.types(TWO, "format everything");
     world.runs(
         TWO,
-        "sed -i 's/^fold(sheet, twice)$/fold( sheet, twice, )/' file; git commit -qam format; git rev-parse HEAD > .git-blame-ignore-revs; git add .; git commit -qm ignore",
+        "sed 's/^fold(sheet, twice)$/fold( sheet, twice, )/' file > new; mv new file; git commit -qam format; git rev-parse HEAD > .git-blame-ignore-revs; git add .; git commit -qm ignore",
     );
     world.runs(
         TWO,
-        "sed -i 's/^fold/    fold/' file; git commit -qam indent",
+        "sed 's/^fold/    fold/' file > new; mv new file; git commit -qam indent",
     );
     let plain = world.sh("git blame --porcelain -L4,4 file | head -n 1");
     assert!(!plain.starts_with(&wrote), "{plain}");

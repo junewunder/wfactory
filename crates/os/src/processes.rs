@@ -11,7 +11,10 @@ use crate::run::{Ran, run};
 const ENV: &str = "env";
 const PS: &str = "ps";
 const IN_ONE_LANGUAGE_AND_ZONE: [&str; 2] = ["LC_ALL=C", "TZ=UTC0"];
-const EVERY_PROCESS_WITH_ITS_WHOLE_COMMAND: [&str; 2] = ["-A", "-ww"];
+const WITH_ITS_WHOLE_COMMAND: &str = "-ww";
+const EVERY_PROCESS: &str = "-A";
+const ONE_PROCESS: &str = "-p";
+const NONE_SUCH: i32 = 1;
 const COLUMNS: [&str; 7] = [
     "pid=", "ppid=", "pgid=", "rss=", "stat=", "lstart=", "args=",
 ];
@@ -86,14 +89,20 @@ impl Ps {
         }
     }
 
-    fn args(&self) -> Vec<OsString> {
+    fn asked_for(&self, which: &[&str]) -> Result<Ran, ProcessesUnread> {
+        run(Path::new(ENV), &self.args(which), PS_ANSWERS_WITHIN)
+            .map_err(|error| ProcessesUnread { why: error.why() })
+    }
+
+    fn args(&self, which: &[&str]) -> Vec<OsString> {
         IN_ONE_LANGUAGE_AND_ZONE
             .iter()
             .map(OsString::from)
             .chain([self.program.clone().into_os_string()])
             .chain(
-                EVERY_PROCESS_WITH_ITS_WHOLE_COMMAND
+                [WITH_ITS_WHOLE_COMMAND]
                     .iter()
+                    .chain(which)
                     .map(OsString::from),
             )
             .chain(
@@ -108,13 +117,31 @@ impl Ps {
 
 impl Processes for Ps {
     fn list(&self) -> Result<Vec<ListedProcess>, ProcessesUnread> {
-        let ran = run(Path::new(ENV), &self.args(), PS_ANSWERS_WITHIN)
-            .map_err(|error| ProcessesUnread { why: error.why() })?;
-        if !ran.succeeded() {
-            return Err(ProcessesUnread { why: failed(&ran) });
-        }
-        parse_ps(&ran.stdout)
+        listed_by(&self.asked_for(&[EVERY_PROCESS])?)
     }
+
+    fn process(&self, pid: u32) -> Result<Option<ListedProcess>, ProcessesUnread> {
+        if pid == 0 || i32::try_from(pid).is_err() {
+            return Ok(None);
+        }
+        let ran = self.asked_for(&[ONE_PROCESS, &pid.to_string()])?;
+        if says_there_is_none(&ran) {
+            return Ok(None);
+        }
+        let listed = listed_by(&ran)?;
+        Ok(listed.into_iter().find(|listed| listed.process.pid == pid))
+    }
+}
+
+fn listed_by(ran: &Ran) -> Result<Vec<ListedProcess>, ProcessesUnread> {
+    if !ran.succeeded() {
+        return Err(ProcessesUnread { why: failed(ran) });
+    }
+    parse_ps(&ran.stdout)
+}
+
+fn says_there_is_none(ran: &Ran) -> bool {
+    ran.code == Some(NONE_SUCH) && ran.stdout.trim().is_empty() && ran.stderr.trim().is_empty()
 }
 
 fn failed(ran: &Ran) -> String {
@@ -303,6 +330,23 @@ mod tests {
     }
 
     #[test]
+    fn a_look_at_one_process_asks_ps_for_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("ps");
+        let asked = dir.path().join("asked");
+        let script = format!("#!/bin/sh\necho \"$*\" >> {}\nexit 1\n", asked.display());
+        crate::write_program(&program, script).unwrap();
+        let ps = Ps::at(&program);
+        assert_eq!(ps.process(612).unwrap(), None);
+        assert_eq!(ps.process(u32::MAX).unwrap(), None);
+        assert_eq!(ps.process(0).unwrap(), None);
+        let asked = std::fs::read_to_string(&asked).unwrap();
+        assert!(asked.starts_with("-ww -p 612 -o pid= "), "{asked}");
+        assert_eq!(asked.lines().count(), 1, "{asked}");
+        assert_eq!(ps.list().unwrap_err().why, "ps exited with 1");
+    }
+
+    #[test]
     fn a_ps_that_fails_says_why_and_never_that_a_process_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("ps");
@@ -311,6 +355,9 @@ mod tests {
         crate::write_program(&program, script).unwrap();
         let unread = Ps::at(&program).process(1).unwrap_err();
         assert_eq!(unread.why, "ps exited with 3: no access");
+        crate::write_program(&program, "#!/bin/sh\necho 'no access' >&2\nexit 1\n").unwrap();
+        let unread = Ps::at(&program).process(1).unwrap_err();
+        assert_eq!(unread.why, "ps exited with 1: no access");
 
         let nowhere = Ps::at(&dir.path().join("nowhere"));
         let why = nowhere.process(1).unwrap_err().why;

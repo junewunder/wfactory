@@ -190,6 +190,10 @@ fn only_status_takes_machine_without_a_name_and_then_with_nothing_of_one_factory
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn a_keeper_with_no_open_run_disables_its_own_service_and_one_that_cannot_open_its_store_does_not()
 {
     let world = World::new();

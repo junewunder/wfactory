@@ -212,6 +212,10 @@ fn an_example_that_waits_for_input_fails_with_that_reason_whatever_its_mark() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc what a hook left running"
+)]
 fn an_example_past_its_limit_fails_and_leaves_no_process_behind() {
     let world = World::with("");
     let pids = ["alone", "in-a-session-of-its-own"].map(|name| world.0.path().join(name));

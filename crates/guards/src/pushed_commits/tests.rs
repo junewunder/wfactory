@@ -242,7 +242,7 @@ fn a_rebase_under_way_can_be_finished_and_its_stops_worked_on() {
     for how in ["--continue", "--abort", "--skip", "--quit"] {
         clone.passes(&format!("git rebase {how}"));
     }
-    let edits = "sequence.editor=sed -i s/^pick/edit/";
+    let edits = "sequence.editor=sed -i.old s/^pick/edit/";
     clone.git(&["-c", edits, "rebase", "-q", "-i", "HEAD~2"]);
     for command in [
         "git commit --amend --no-edit",

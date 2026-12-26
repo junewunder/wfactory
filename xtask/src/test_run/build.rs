@@ -59,7 +59,10 @@ impl Executable {
     }
 
     pub fn command(&self, threads: usize) -> Command {
-        self.command_from(std::env::vars_os().map(|(variable, _)| variable), threads)
+        let inherited = std::env::vars_os().map(|(variable, _)| variable);
+        let mut command = self.command_from(inherited, threads);
+        names_the_temporary_folder_as_git_does(&mut command, &std::env::temp_dir());
+        command
     }
 
     pub fn tests_listed(&self, args: &[&str]) -> anyhow::Result<Vec<String>> {
@@ -102,6 +105,14 @@ impl Executable {
                     .map(|(name, path)| (format!("CARGO_BIN_EXE_{name}"), path)),
             );
         command
+    }
+}
+
+fn names_the_temporary_folder_as_git_does(command: &mut Command, folder: &Path) {
+    if let Ok(real) = folder.canonicalize()
+        && real != folder
+    {
+        command.env("TMPDIR", real);
     }
 }
 
@@ -445,6 +456,21 @@ mod tests {
             written,
             [(PathBuf::from("/w/a/Cargo.toml"), folders)].into()
         );
+    }
+
+    #[test]
+    fn a_temporary_folder_behind_a_link_as_on_a_mac_is_given_to_the_tests_by_its_real_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("real");
+        let link = real.with_file_name("link");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        for (folder, given) in [(&link, Some(&real)), (&real, None)] {
+            let mut command = Command::new("a-test");
+            names_the_temporary_folder_as_git_does(&mut command, folder);
+            let told: Vec<_> = command.get_envs().filter_map(|(_, value)| value).collect();
+            assert_eq!(told, Vec::from_iter(given.map(|real| real.as_os_str())));
+        }
     }
 
     #[test]

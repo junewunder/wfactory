@@ -111,6 +111,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "asks systemctl through GNU timeout"
+    )]
     fn services_that_cannot_be_listed_are_not_taken_for_gone() {
         let (clean, said) = cleaned_where_listing_units("exit 1");
         assert!(!clean);
@@ -119,12 +123,20 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "asks systemctl through GNU timeout"
+    )]
     fn a_listing_that_fails_once_is_asked_for_again() {
         let once = "[ -e asked ] || { touch asked; exit 1; }";
         assert_eq!(cleaned_where_listing_units(once), (true, String::new()));
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "asks systemctl through GNU timeout"
+    )]
     fn a_keeper_or_lane_that_does_not_stop_is_named() {
         for left in [KEEPER, "wf-x-lane-1.service"] {
             let runs = format!("echo '{left} loaded active running a service'");
@@ -138,6 +150,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "asks systemctl through GNU timeout"
+    )]
     fn a_stopped_keeper_that_systemd_still_knows_is_not_left() {
         let stopped = format!("echo '{KEEPER} loaded inactive dead a service'");
         assert_eq!(cleaned_where_listing_units(&stopped), (true, String::new()));

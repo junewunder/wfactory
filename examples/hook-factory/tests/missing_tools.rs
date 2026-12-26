@@ -201,6 +201,10 @@ impl Drop for Server {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_server_that_never_started_is_told_once_and_one_that_came_later_and_died_once_more() {
     let world = World::new();
     world.starts(SESSION, "startup");
@@ -219,6 +223,10 @@ fn a_server_that_never_started_is_told_once_and_one_that_came_later_and_died_onc
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn an_approval_that_was_refused_and_one_never_asked_for_are_said_to_look_the_same() {
     let world = World::new();
     world.starts(SESSION, "startup");
@@ -235,6 +243,10 @@ fn an_approval_that_was_refused_and_one_never_asked_for_are_said_to_look_the_sam
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_resumed_session_waits_for_its_server_again() {
     let world = World::new();
     world.starts(SESSION, "startup");
@@ -244,6 +256,10 @@ fn a_resumed_session_waits_for_its_server_again() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_healthy_session_and_the_one_after_a_clear_hear_nothing_until_their_server_dies() {
     let world = World::new();
     world.starts(SESSION, "startup");
@@ -269,6 +285,10 @@ fn a_healthy_session_and_the_one_after_a_clear_hear_nothing_until_their_server_d
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_server_that_ended_for_a_newer_build_is_told_as_that() {
     let world = World::new();
     world.starts(SESSION, "startup");
@@ -287,6 +307,10 @@ fn a_server_that_ended_for_a_newer_build_is_told_as_that() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_repository_that_serves_no_tools_never_gets_the_line() {
     let world = World::with_no_tools();
     world.starts(SESSION, "startup");
@@ -298,6 +322,10 @@ fn a_repository_that_serves_no_tools_never_gets_the_line() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_harness_that_is_being_built_is_not_missing_yet() {
     let world = World::new();
     world.starts(SESSION, "startup");
@@ -312,6 +340,10 @@ fn a_harness_that_is_being_built_is_not_missing_yet() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn neither_a_lanes_session_nor_a_programs_prompt_is_told() {
     let world = World::new();
     world.starts(SESSION, "startup");
@@ -329,6 +361,10 @@ fn neither_a_lanes_session_nor_a_programs_prompt_is_told() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn status_counts_a_session_without_tools_and_gives_the_last_reason_it_was_told() {
     let world = World::new();
     world.starts(SESSION, "startup");

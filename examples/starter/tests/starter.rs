@@ -260,6 +260,10 @@ fn github_read_is_named_only_with_a_remote_that_gh_can_serve() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn a_factory_that_works_no_unit_serves_its_tools_and_starts_without_claude() {
     let world = World::new();
     let bin = world.dir.path().join("no-claude");

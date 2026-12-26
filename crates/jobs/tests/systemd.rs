@@ -8,6 +8,7 @@ use os::Systemd;
 use support::{GIB, Machine};
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn only_a_program_that_was_never_found_or_executed_is_named_missing() {
     let mut machine = Machine::<Systemd>::with_available(64 * GIB);
     let mut store = machine.store("missing");

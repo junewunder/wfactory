@@ -184,6 +184,10 @@ fn a_factorys_own_command_runs_beside_the_built_ins_with_the_tracker_in_hand() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn a_failing_function_leaves_its_error_in_the_list_and_the_lane_goes_on_to_its_unit() {
     let checkout = Checkout::new();
     let added = checkout.run(&["tracker", "add", "a unit"]);
@@ -221,6 +225,10 @@ fn a_failing_function_leaves_its_error_in_the_list_and_the_lane_goes_on_to_its_u
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn a_free_lane_asks_every_due_function_and_resumes_a_finished_wait_before_it_takes_a_new_unit() {
     let checkout = Checkout::new();
     let once = || {
@@ -273,6 +281,10 @@ fn hook_missing() -> &'static str {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn lanes_started_together_never_run_one_function_at_once() {
     let checkout = Checkout::holding_traced();
     let mut lanes = ["a", "b", "c"].map(|name| checkout.lane(name, 0));
@@ -312,6 +324,10 @@ fn lanes_started_together_never_run_one_function_at_once() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn a_function_whose_lane_died_mid_run_is_taken_again_after_its_interval() {
     let checkout = Checkout::holding_traced();
     let mut died = checkout.lane("a", 0);
@@ -385,6 +401,10 @@ fn a_function_whose_lane_died_mid_run_is_taken_again_after_its_interval() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn a_function_running_past_its_interval_is_stopped_and_its_error_says_so() {
     let mut checkout = Checkout::new();
     checkout.interval_secs = 2;
@@ -402,6 +422,10 @@ fn a_function_running_past_its_interval_is_stopped_and_its_error_says_so() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn a_lane_given_a_relative_state_dir_from_a_subdirectory_runs_its_functions_in_that_state() {
     let checkout = Checkout::new();
     let sub = checkout.root.join("sub");

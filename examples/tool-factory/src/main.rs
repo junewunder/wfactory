@@ -265,7 +265,11 @@ fn shell_check(name: &str, script: &str) -> RunCheck {
 
 fn write_notes_naming_the_build(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
     let named = std::env::var_os(BUILDS_ITSELF_ENV)
-        .and_then(|_| std::fs::metadata("/proc/self/exe").ok())
+        .and_then(|_| {
+            std::fs::metadata("/proc/self/exe")
+                .or_else(|_| std::fs::metadata(wf::executable().map_err(std::io::Error::other)?))
+                .ok()
+        })
         .map(|build| format!("\n\nAsked by a build of {} bytes.", build.len()))
         .unwrap_or_default();
     let unit = Unit {

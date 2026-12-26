@@ -130,6 +130,10 @@ impl Drop for World {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_kill_is_refused_only_when_it_would_hit_the_session_itself_or_someone_elses_process() {
     let mut world = World::new();
     let shell = "the shell that will run this call";

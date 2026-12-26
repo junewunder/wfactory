@@ -575,6 +575,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "reads from /proc when a process started"
+    )]
     fn a_session_whose_process_is_gone_or_that_went_silent_with_none_known_is_not_open() {
         let now = Timestamp::from_second(1_000_000).unwrap();
         let seen = |process, minutes_ago| OpenedSession {

@@ -243,6 +243,10 @@ fn result_of<'v>(shown: &'v Value, name: &str) -> &'v Value {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs the memory peak systemd keeps of a job however short"
+)]
 fn each_command_gets_its_own_result_from_the_commit_alone_and_only_the_good_one_is_declared() {
     let world = World::new();
     let shown = world.tries(&["--kind", "tests", "--time-limit", "8s"]);

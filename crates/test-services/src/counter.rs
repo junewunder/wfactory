@@ -45,13 +45,16 @@ impl Counter {
 }
 
 #[cfg(test)]
-#[cfg(target_os = "linux")]
 mod tests {
     use std::process::Command;
 
     use super::*;
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "runs a counter of the calls to systemd, which is built only for Linux"
+    )]
     fn a_failed_start_and_a_second_try_count_once_for_each_call_and_a_question_counts_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("the real one's");

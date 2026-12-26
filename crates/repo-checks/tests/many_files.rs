@@ -1,14 +1,11 @@
-#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Write;
-use std::mem::MaybeUninit;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use repo_checks::list;
-use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 const TEXT: &str = r#"{"scripts": {"lint": "eslint ."}}"#;
 const FILES: usize = 40_000;
@@ -60,7 +57,61 @@ fn names() -> Vec<String> {
     names
 }
 
+#[cfg(target_os = "linux")]
+fn with_the_files_it_opens<T>(
+    top: &Path,
+    folders: &BTreeSet<&Path>,
+    run: impl FnOnce() -> T,
+) -> (T, BTreeSet<String>) {
+    use std::collections::BTreeMap;
+    use std::mem::MaybeUninit;
+
+    use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+
+    let watch = inotify::init(CreateFlags::NONBLOCK).unwrap();
+    let watched: BTreeMap<i32, &Path> = folders
+        .iter()
+        .map(|folder| {
+            let at = inotify::add_watch(&watch, top.join(folder), WatchFlags::OPEN).unwrap();
+            (at, *folder)
+        })
+        .collect();
+    let ran = run();
+
+    let mut opened: BTreeSet<String> = BTreeSet::new();
+    let mut room = [MaybeUninit::uninit(); 1 << 16];
+    let mut events = inotify::Reader::new(&watch, &mut room);
+    loop {
+        let event = match events.next() {
+            Ok(event) => event,
+            Err(rustix::io::Errno::AGAIN) => break,
+            Err(error) => panic!("{error}"),
+        };
+        assert!(!event.events().contains(ReadFlags::QUEUE_OVERFLOW));
+        if event.events().contains(ReadFlags::ISDIR) {
+            continue;
+        }
+        let file = event.file_name().unwrap().to_str().unwrap();
+        let folder = watched[&event.wd()];
+        opened.insert(folder.join(file).to_str().unwrap().to_owned());
+    }
+    (ran, opened)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn with_the_files_it_opens<T>(
+    _top: &Path,
+    _folders: &BTreeSet<&Path>,
+    _run: impl FnOnce() -> T,
+) -> (T, BTreeSet<String>) {
+    panic!("only Linux tells through inotify which files were opened")
+}
+
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "sees through inotify which files are opened"
+)]
 fn of_forty_thousand_files_only_the_repositorys_own_package_files_are_opened() {
     let temp = tempfile::tempdir().unwrap();
     let top = temp.path().canonicalize().unwrap();
@@ -84,33 +135,7 @@ fn of_forty_thousand_files_only_the_repositorys_own_package_files_are_opened() {
         .collect();
     git(&top, &["update-index", "--index-info"], &index);
 
-    let watch = inotify::init(CreateFlags::NONBLOCK).unwrap();
-    let watched: BTreeMap<i32, &Path> = folders
-        .iter()
-        .map(|folder| {
-            let at = inotify::add_watch(&watch, top.join(folder), WatchFlags::OPEN).unwrap();
-            (at, *folder)
-        })
-        .collect();
-    let listing = list(&top).unwrap();
-
-    let mut opened: BTreeSet<String> = BTreeSet::new();
-    let mut room = [MaybeUninit::uninit(); 1 << 16];
-    let mut events = inotify::Reader::new(&watch, &mut room);
-    loop {
-        let event = match events.next() {
-            Ok(event) => event,
-            Err(rustix::io::Errno::AGAIN) => break,
-            Err(error) => panic!("{error}"),
-        };
-        assert!(!event.events().contains(ReadFlags::QUEUE_OVERFLOW));
-        if event.events().contains(ReadFlags::ISDIR) {
-            continue;
-        }
-        let file = event.file_name().unwrap().to_str().unwrap();
-        let folder = watched[&event.wd()];
-        opened.insert(folder.join(file).to_str().unwrap().to_owned());
-    }
+    let (listing, opened) = with_the_files_it_opens(&top, &folders, || list(&top).unwrap());
     let own: BTreeSet<String> = names[..OWN_PACKAGES].iter().cloned().collect();
     assert_eq!(own.difference(&opened).count(), 0, "{opened:?}");
     let others: Vec<&String> = opened.difference(&own).collect();
