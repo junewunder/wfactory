@@ -38,7 +38,7 @@ impl Github {
         os::write_program(
             &program,
             format!(
-                "#!/bin/sh\ncd '{}'\nprintf '%s\\n' \"$*\" >> calls\ncase \"$*\" in\n*'nodes(ids'*) cat writers;;\n*ListedOnGithub*) cat list;;\n'pr view'*) cat pr;;\n*/files*) cat files;;\n*) echo \"no such call: $*\" >&2; exit 1;;\nesac\n",
+                "#!/bin/sh\ncd '{}'\nprintf '%s\\n' \"$*\" >> calls\ncase \"$*\" in\n*'nodes(ids'*) cat writers;;\n*ListedOnGithub*) cat list;;\n'pr view'*) cat pr;;\n*/files*) cat files;;\n'api repos/{{owner}}/{{repo}} --jq .full_name') cat repository;;\n*) echo \"no such call: $*\" >&2; exit 1;;\nesac\n",
                 dir.path().display()
             ),
         )
@@ -51,6 +51,7 @@ impl Github {
         };
         gh.backoff.file = Some(dir.path().join("github.json"));
         let github = Github { dir, gh };
+        github.gives("repository", "o/r\n");
         github.written(&[("I_1", "keeper"), ("I_2", "stranger"), ("PR_5", "keeper")]);
         github
     }
@@ -182,16 +183,38 @@ fn a_list_searches_this_repository_alone_by_state_label_author_and_words() {
         ),
         (
             json!({"kind": "issues", "state": "all", "label": "good first", "author": "helper[bot]", "words": "slow repo:other/one \"{branch}"}),
-            "is:issue label:\"good first\" author:helper[bot] \"slow\" \"repo:other/one\" \"branch\"",
+            "is:issue label:\"good first\" author:helper[bot] \"slow\" \"repo:other/one\" \"{branch}\"",
+        ),
+        (
+            json!({"kind": "issues", "label": "area:repo", "author": "repo-bot", "words": "git:branch :owner {repo}"}),
+            "is:issue is:open label:\"area:repo\" author:repo-bot \"git:branch\" \":owner\" \"{repo}\"",
+        ),
+        (
+            json!({"kind": "prs", "author": "owner"}),
+            "is:pr is:open author:owner",
         ),
     ] {
         let github = Github::new(SignedInAccount);
         github.lists(0, &[]);
         let (own, outside) = github.asked(ask).unwrap();
         assert!(own.starts_with("No ") && outside.is_empty(), "{own}");
-        let search = format!("-F search=repo:{{owner}}/{{repo}} {searched} sort:created-desc\n");
+        let search = format!(" -f search=repo:o/r {searched} sort:created-desc\n");
         let calls = github.calls();
-        assert!(calls.ends_with(&search), "{calls}\nlacks\n{search}");
+        assert!(
+            calls.ends_with(&search) && !calls.contains(" -F "),
+            "gh fills placeholders such as :repo in what -F sends, so send the search with -f\n{calls}\nlacks\n{search}"
+        );
+    }
+}
+
+#[test]
+fn a_list_is_refused_when_github_names_no_repository_to_search() {
+    for name in ["", "o", "o/r is:public"] {
+        let github = Github::new(SignedInAccount);
+        github.gives("repository", name);
+        let refused = github.asked(json!({"kind": "issues"})).unwrap_err();
+        assert!(refused.contains("named as owner/name"), "{refused}");
+        assert!(!github.calls().contains("graphql"), "{}", github.calls());
     }
 }
 

@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 
 use crate::latest_checks::latest_of;
 use crate::pull_request::{CheckState, Standing, job_of_link};
+use crate::references::is_repository_name;
 use crate::words::{GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, WordsFrom, github_read};
 use crate::{Error, Gh, ToolAnswer};
 
@@ -124,12 +125,12 @@ fn given(text: Option<&String>) -> Option<&str> {
 }
 
 impl ListedBy {
-    fn search(&self, listed: Listed) -> Result<String, Error> {
+    fn qualifiers(&self, listed: Listed) -> Result<String, Error> {
         let state = self.state.unwrap_or_default();
         if (listed, state) == (Listed::Issues, WhichListed::Merged) {
             return Err(Error::IssuesDoNotMerge);
         }
-        let mut search = format!("repo:{{owner}}/{{repo}} is:{}", listed.noun());
+        let mut search = format!("is:{}", listed.noun());
         search.push_str(state.qualifier());
         if let Some(label) = given(self.label.as_ref()) {
             search.push_str(&format!(" label:{}", quoted(label)));
@@ -154,7 +155,7 @@ impl ListedBy {
 }
 
 fn quoted(text: &str) -> String {
-    format!("\"{}\"", text.replace(['"', '\\', '{', '}'], " ").trim())
+    format!("\"{}\"", text.replace(['"', '\\'], " ").trim())
 }
 
 #[derive(Deserialize)]
@@ -248,12 +249,28 @@ fn not_as_asked(gh: &Gh, asked: &str, answer: &str, error: &serde_json::Error) -
     }
 }
 
+fn repository_asked(gh: &Gh, dir: &Path) -> Result<String, Error> {
+    let path = "repos/{owner}/{repo}";
+    let answer = gh.run(dir, &["api", path, "--jq", ".full_name"])?;
+    let name = answer.trim();
+    if !is_repository_name(name) || name.contains(char::is_whitespace) {
+        return Err(Error::GhAnswer {
+            asked: format!("api {path}"),
+            answer: gh.answer_in_an_error(&answer),
+            why: String::from("the repository to list must be named as owner/name"),
+        });
+    }
+    Ok(name.to_owned())
+}
+
 fn list(gh: &Gh, dir: &Path, listed: Listed, by: &ListedBy) -> Result<ToolAnswer, Error> {
-    let search = format!("search={}", by.search(listed)?);
+    let qualifiers = by.qualifiers(listed)?;
+    let repository = repository_asked(gh, dir)?;
+    let search = format!("search=repo:{repository} {qualifiers}");
     let query = format!(
         "query=query ListedOnGithub($search:String!){{search(query:$search,type:ISSUE,first:{LISTED_AT_ONCE}){{issueCount nodes{{... on Issue{{{FOUND_FIELDS}}} ... on PullRequest{{{FOUND_FIELDS}}}}}}}}}"
     );
-    let answer = gh.run(dir, &["api", "graphql", "-f", &query, "-F", &search])?;
+    let answer = gh.run(dir, &["api", "graphql", "-f", &query, "-f", &search])?;
     let asked = format!("a list of {}", listed.plural());
     let SearchAnswer {
         data: SearchData { search: found },
