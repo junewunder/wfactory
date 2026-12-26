@@ -73,6 +73,10 @@ const JUDGED_ELSEWHERE: &[Judged] = &[
         ],
     },
     Judged {
+        files: &[".github/workflows/mac-night.yml"],
+        by: &[whole("-p xtask --test mac_night")],
+    },
+    Judged {
         files: &[".github/workflows/release.yml"],
         by: &[only("-p xtask --bin xtask", "release_builds::")],
     },
