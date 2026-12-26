@@ -20,6 +20,7 @@ mod every_machine;
 mod factories_here;
 mod factory;
 mod failed_before;
+mod file_trust;
 pub mod first_look;
 pub mod guard;
 mod hand;

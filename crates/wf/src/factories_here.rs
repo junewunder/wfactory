@@ -47,9 +47,14 @@ pub struct FactoriesHere {
     of_a_test: bool,
 }
 
-impl FactoriesHere {
-    pub fn of_this_process() -> Option<FactoriesHere> {
-        let (above, of_a_test) = match os::Admits::asked(std::env::var_os(os::ADMISSION_DIR_ENV)) {
+pub(crate) struct KeptHere {
+    pub(crate) dir: PathBuf,
+    pub(crate) of_a_test: bool,
+}
+
+impl KeptHere {
+    pub(crate) fn of_this_process() -> Option<KeptHere> {
+        let (dir, of_a_test) = match os::Admits::asked(std::env::var_os(os::ADMISSION_DIR_ENV)) {
             os::Admits::ApartIn(world) => (PathBuf::from(world), true),
             os::Admits::Nothing { .. } => return None,
             os::Admits::WithTheMachine => {
@@ -59,9 +64,16 @@ impl FactoriesHere {
                 (home.join(IN_THE_HOME), false)
             }
         };
+        Some(KeptHere { dir, of_a_test })
+    }
+}
+
+impl FactoriesHere {
+    pub fn of_this_process() -> Option<FactoriesHere> {
+        let kept = KeptHere::of_this_process()?;
         Some(FactoriesHere {
-            dir: above.join(LIST),
-            of_a_test,
+            dir: kept.dir.join(LIST),
+            of_a_test: kept.of_a_test,
         })
     }
 

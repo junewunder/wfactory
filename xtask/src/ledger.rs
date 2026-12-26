@@ -153,6 +153,10 @@ pub const PROMISES: &[Promise] = &[
         opening: "Every state change is logged by the one function that makes it",
     },
     Promise {
+        name: "a-person-accepts-the-commands-of-a-clone",
+        opening: "Plain `wf` runs and offers no command of a clone's `wf.toml` before a person has accepted it",
+    },
+    Promise {
         name: "a-cache-entry-never-changes",
         opening: "A cache entry is what one writer committed under a key",
     },

@@ -21,6 +21,7 @@ pub(super) enum Kind {
     BuildFolder,
     Program,
     MachineList,
+    FileTrust,
     State,
 }
 
@@ -38,6 +39,7 @@ impl Kind {
             Kind::BuildFolder => "output of builds, in the git directory",
             Kind::Program => "program on the PATH",
             Kind::MachineList => "entry in this machine's list of factories",
+            Kind::FileTrust => "acceptance of the commands in wf.toml",
             Kind::State => "state directory",
         }
     }

@@ -21,6 +21,8 @@ use crate::tool_answer::Answer;
 
 const SHELL: &str = "/bin/sh";
 const TERMINAL_CLOSED: &str = "its terminal was closed before it ended";
+const REQUEST_STILL_WAITS: &str =
+    "nothing was answered, so the request still waits: run this again";
 const AT_ONCE: Timespec = Timespec {
     tv_sec: 0,
     tv_nsec: 0,
@@ -160,6 +162,12 @@ pub(crate) fn program_from_any_folder(program: PathBuf) -> PathBuf {
     }
 }
 
+pub(crate) fn this_program_from_any_folder() -> Option<String> {
+    let started_as = std::env::args_os().next().map(PathBuf::from)?;
+    let program = program_from_any_folder(started_as);
+    Some(shell_join(&[program.to_string_lossy().into_owned()]))
+}
+
 fn line_to_type(owner: &OwnerSession, state_dir: &Path, request: i64) -> String {
     let state_dir = from_any_folder(state_dir);
     let checkout = shell_join(&[owner.scope.checkout.to_string_lossy().into_owned()]);
@@ -243,12 +251,12 @@ fn yes_or_no(typed: &str) -> Option<bool> {
     }
 }
 
-fn person_says_yes(out: Output) -> anyhow::Result<bool> {
+pub(crate) fn person_says_yes(out: Output, unanswered: &'static str) -> anyhow::Result<bool> {
     loop {
         std::io::stdout().flush()?;
         let mut typed = String::new();
         if std::io::stdin().lock().read_line(&mut typed)? == 0 {
-            anyhow::bail!("nothing was answered, so the request still waits: run this again");
+            anyhow::bail!(unanswered);
         }
         if let Some(said) = yes_or_no(&typed) {
             return Ok(said);
@@ -295,7 +303,7 @@ pub fn run_by_person(
         asked.stands
     );
     out.show(&Shown(&asked))?;
-    if !person_says_yes(out)? {
+    if !person_says_yes(out, REQUEST_STILL_WAITS)? {
         lane::person_said_no(&mut opened()?, request, clock())?;
         out.show(&Said(String::from(
             "It did not run, and the session hears that you said no.",

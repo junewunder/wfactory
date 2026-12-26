@@ -39,7 +39,7 @@ const FOR_A_PERSON: &[(&str, &str)] = &[
     ),
 ];
 
-fn refuse_an_agent(command: &str, instead: &str) -> anyhow::Result<()> {
+pub(super) fn refuse_an_agent(command: &str, instead: &str) -> anyhow::Result<()> {
     match set_by_an_agent_app(|name| std::env::var_os(name)) {
         None => Ok(()),
         Some(name) => anyhow::bail!(

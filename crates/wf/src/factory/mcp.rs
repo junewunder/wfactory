@@ -201,6 +201,10 @@ impl Factory {
             || self.reads_github_from(checkout);
         if let Served::Owner(owner) = &mut session {
             owner.instructions.without_script_tools(&scripts.left_out);
+            if let Some(held_back) = self.held_back_file() {
+                tracing::warn!(name: "mcp.harness_file_held_back", why = held_back, "mcp.harness_file_held_back");
+                owner.instructions.without_the_file(held_back);
+            }
             if !reads_github {
                 owner.instructions.without_github_read();
             }

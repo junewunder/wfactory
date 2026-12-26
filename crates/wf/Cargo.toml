@@ -51,6 +51,7 @@ change-notes.workspace = true
 pulldown-cmark.workspace = true
 public-api.workspace = true
 rusqlite.workspace = true
+rustix = { workspace = true, features = ["pty"] }
 same-features.workspace = true
 shell-cases.workspace = true
 store = { workspace = true, features = ["older-stores"] }
