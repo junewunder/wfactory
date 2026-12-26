@@ -25,8 +25,8 @@ pub fn register_with<K: Keeping>(factory: Factory, added: &[View]) -> Factory {
     let views = views::<K>();
     let factory = factory.subcommands(
         Command::new("facts")
-            .about("What each session did, what it checked and how it ended, whoever started it, and what is kept of it")
-            .after_help("Reads Claude Code's transcripts of this checkout and its worktrees, and the log. Each fact is worked out when asked for and kept nowhere, and none holds a prompt, a command, its output or the content of a file. Only facts find shows words of a session, and keeps an index of them. facts kept lists what else holds something of a session, and facts forget removes it."),
+            .about("What each session did, what it checked and how it ended, whoever started it, what is kept of it, and how much of each merged change was rewritten soon after")
+            .after_help("Reads Claude Code's transcripts of this checkout and its worktrees, and the log. Each fact is worked out when asked for and kept nowhere, and none holds a prompt, a command, its output or the content of a file. Only facts find shows words of a session, and keeps an index of them. facts rework reads git's history and no session. facts kept lists what else holds something of a session, and facts forget removes it."),
         FAILED,
         views
             .iter()

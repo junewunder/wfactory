@@ -1,0 +1,2 @@
+What changed: facts rework shows how much of each change on the default branch was written over again within a period, two weeks if --within names no other, and by which later changes. It lists the most reworked first, the share over all changes and the parts of the repository where it is highest. A line that moved or was only indented anew does not count, and a change younger than the period is listed as too early to say. It reads git alone and keeps nothing.
+What to do: Nothing. A factory that registers facts has the new command. Name generated files with --leave-out GLOB.
