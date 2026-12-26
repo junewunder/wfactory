@@ -10,6 +10,7 @@ use crate::friction::Kind;
 use crate::sample::{paths_given, public_call_by_itself, words};
 
 const JOIN_NAMES: [char; 7] = ['/', '=', ':', '@', ',', '\'', '"'];
+const IN_NAMES: [char; 4] = ['-', '_', '.', '/'];
 const SAY_NOTHING_OF_A_SESSION: [&str; 34] = [
     "all", "an", "and", "as", "at", "be", "bin", "by", "dev", "docs", "etc", "for", "home", "if",
     "in", "is", "it", "no", "not", "null", "of", "on", "or", "own", "so", "src", "test", "tests",
@@ -88,21 +89,118 @@ fn phrases_of(calls: &Calls, call: &Call) -> BTreeSet<String> {
 
 fn names_in(given: &str, public: &BTreeSet<&str>) -> Vec<String> {
     let whole = one_line(given);
-    let parts: Vec<&str> = if whole.contains(char::is_whitespace) {
-        Vec::new()
-    } else {
-        whole.split(JOIN_NAMES).collect()
-    };
+    let mut parts = vec![whole.as_str()];
+    if !given.contains(char::is_whitespace) {
+        parts.extend(given.split(JOIN_NAMES));
+    }
     parts
         .into_iter()
-        .chain([whole.as_str()])
+        .chain(names_in_text(given))
         .filter(|name| is_a_name(name) && !public.contains(name))
         .map(String::from)
         .collect()
+}
+
+fn names_in_text(text: &str) -> impl Iterator<Item = &str> {
+    let separator = |c: char| !c.is_alphanumeric() && !IN_NAMES.contains(&c);
+    let after_escapes = text.split('\\').skip(1).filter_map(move |rest| {
+        rest.strip_prefix(char::is_alphabetic)?
+            .split(separator)
+            .next()
+    });
+    text.split(separator)
+        .chain(after_escapes)
+        .map(|word| word.trim_end_matches('.'))
+        .flat_map(|word| with_parts(word, "--"))
+        .flat_map(|word| {
+            word.split('/')
+                .flat_map(|part| with_parts(part, "."))
+                .chain(word.contains('/').then_some(word))
+        })
+        .flat_map(|word| {
+            let bare = word.trim_matches(['-', '_']);
+            std::iter::once(word).chain((bare != word).then_some(bare))
+        })
+        .filter(|word| {
+            word.contains(char::is_uppercase)
+                || word.contains(char::is_numeric)
+                || word.contains(IN_NAMES)
+        })
+}
+
+fn with_parts<'a>(word: &'a str, separator: &'static str) -> impl Iterator<Item = &'a str> {
+    std::iter::once(word).chain(word.split(separator).filter(move |&part| part != word))
 }
 
 fn is_a_name(word: &str) -> bool {
     word.chars().count() > 1
         && word.contains(char::is_alphabetic)
         && !SAY_NOTHING_OF_A_SESSION.contains(&word.to_lowercase().as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::names_in;
+
+    #[test]
+    fn names_stand_out_in_searches_messages_and_scripts() {
+        let public = BTreeSet::from(["public-tool"]);
+        for (given, names) in [
+            ("Brightwell ledger", &["Brightwell"][..]),
+            ("find (northGate|quill7)", &["northGate", "quill7"]),
+            ("Brightwell|Quillon", &["Brightwell", "Quillon"]),
+            ("print(Brightwell)", &["Brightwell"]),
+            (r"\bBrightwell\b ledger", &["bBrightwell", "Brightwell"]),
+            (
+                r"print('\nBrightwell is up')",
+                &["nBrightwell", "Brightwell"],
+            ),
+            (r"see dir\Name", &["Name"]),
+            ("fix notes/ledger.md now", &["notes/ledger.md", "ledger.md"]),
+            (
+                "see https://quillon.example/x now",
+                &["//quillon.example/x", "quillon.example"],
+            ),
+            (
+                "rename _Brightwell_ ledger",
+                &["_Brightwell_", "Brightwell"],
+            ),
+            ("ledger -Brightwell", &["-Brightwell", "Brightwell"]),
+            ("Brightwell--the ledger", &["Brightwell--the", "Brightwell"]),
+            ("use --word here", &["--word"]),
+            (
+                "fix ink-pot, pen_tip and notes.md.",
+                &["ink-pot", "pen_tip", "notes.md"],
+            ),
+            (
+                "The public-tool reads notes/plan with care.",
+                &["notes/plan"],
+            ),
+            (
+                r#"print("using Brightwell"); Quillon.run()"#,
+                &["Brightwell", "Quillon", "Quillon.run"],
+            ),
+        ] {
+            let found: BTreeSet<_> = names_in(given, &public).into_iter().collect();
+            let expected = names
+                .iter()
+                .copied()
+                .chain([given])
+                .map(String::from)
+                .collect();
+            assert_eq!(found, expected, "{given}");
+        }
+    }
+
+    #[test]
+    fn a_name_beyond_the_displayed_part_of_a_script_is_still_private() {
+        let script = format!("{}\nprint(Brightwell)", "run(); ".repeat(20));
+        assert!(
+            names_in(&script, &BTreeSet::new())
+                .iter()
+                .any(|name| name == "Brightwell")
+        );
+    }
 }
