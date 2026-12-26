@@ -448,6 +448,56 @@ fn an_untracked_file_that_a_clean_or_stash_only_the_shell_knows_may_take_is_refu
 }
 
 #[test]
+fn a_staged_stash_takes_tracked_changes_added_earlier_in_the_call() {
+    let world = World::with_a_file_of_each();
+    for command in [
+        "git add -A && git stash push --staged",
+        "git add -A && git stash -S",
+        "git add -u && git stash push -S -- theirs",
+    ] {
+        let why = world.refusal(command);
+        assert!(why.contains("would stash away"), "{command}: {why}");
+        assert!(
+            why.contains(&format!("theirs of session {OTHER}")),
+            "{command}: {why}"
+        );
+    }
+    world.passes("git stash push --staged");
+    world.passes("git add own && git stash -S");
+    world.passes("git add -A && git stash push --staged -- own");
+    let why = world.refusal("git add -A && git stash push --staged");
+    assert_eq!(
+        offered(&why),
+        "git add -- own && git stash push --staged -- own"
+    );
+    in_shell(&world.repo(), offered(&why));
+    assert_eq!(
+        in_shell(&world.repo(), "git status --porcelain"),
+        " M theirs\n"
+    );
+}
+
+#[test]
+fn a_merge_reset_discards_tracked_changes_added_earlier_in_the_call() {
+    let world = World::with_a_file_of_each();
+    world.passes("git reset --merge");
+    world.passes("git add own && git reset --merge");
+    world.passes("git add -An && git reset --merge");
+    let uncertain = "git add \"$FILE\" && git reset --merge";
+    assert!(world.refusal(uncertain).contains("may discard"));
+    world.passes(uncertain);
+    world.refusal("git stage theirs && git reset --mer");
+    let why = world.refusal("git add -A && git reset --merge");
+    assert!(why.contains("would discard"), "{why}");
+    assert!(why.contains(&format!("theirs of session {OTHER}")), "{why}");
+    in_shell(&world.repo(), offered(&why));
+    assert_eq!(
+        in_shell(&world.repo(), "git status --porcelain"),
+        " M theirs\n"
+    );
+}
+
+#[test]
 fn a_new_file_the_same_call_stages_first_is_among_what_it_takes() {
     let world = World::new();
     world.runs(OTHER, "echo new > theirs-new");
