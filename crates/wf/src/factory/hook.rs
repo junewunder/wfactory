@@ -592,6 +592,7 @@ impl Factory {
     pub(super) fn surroundings(&self) -> impl Fn(PathBuf) -> Surroundings + Clone + Send + use<> {
         let (gh, scopes) = (self.gh.clone(), self.scoped.clone());
         let (owner_checks, owner_jobs) = (self.owner_checks.clone(), self.owner_jobs.clone());
+        let checks_by_eye = self.checks_by_eye.clone();
         let default_branch = self.default_branch();
         let issue_queues = self.issue_queues();
         let memory_reserve = *self.memory_reserve;
@@ -603,6 +604,7 @@ impl Factory {
             gh: gh.clone(),
             scopes: scopes.clone(),
             owner_checks: owner_checks.clone(),
+            checks_by_eye: checks_by_eye.clone(),
             default_branch: default_branch.clone(),
             memory_reserve,
             offers: offers.clone(),

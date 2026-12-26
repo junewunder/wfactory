@@ -28,6 +28,7 @@ mod restore;
 mod run_answers;
 mod run_changes;
 mod run_check;
+mod saw;
 mod schedule;
 mod session;
 mod session_settings;
@@ -92,6 +93,7 @@ pub struct Factory {
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
     owner_checks: Vec<lane::OwnerCheck>,
+    checks_by_eye: Vec<lane::CheckByEye>,
     proves_new_tests: bool,
     refuses_commits_left_unchecked: bool,
     fresh_reviewer: Option<crate::FreshReviewer>,
@@ -176,6 +178,7 @@ impl Factory {
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
             owner_checks: Vec::new(),
+            checks_by_eye: Vec::new(),
             proves_new_tests: false,
             refuses_commits_left_unchecked: false,
             fresh_reviewer: None,
@@ -715,9 +718,30 @@ impl Factory {
         self
     }
 
+    pub fn check_by_eye(mut self, check: lane::CheckByEye) -> Factory {
+        self.checks_by_eye.push(check);
+        self
+    }
+
     pub fn proves_new_tests(mut self) -> Factory {
         self.proves_new_tests = true;
         self
+    }
+
+    fn refused_checks_by_eye(&self) -> Result<(), String> {
+        for (n, check) in self.checks_by_eye.iter().enumerate() {
+            let name = check.name();
+            let is_a_commands = self.owner_checks.iter().any(|other| other.run.name == name);
+            let is_another = self.checks_by_eye[..n]
+                .iter()
+                .any(|other| other.name() == name);
+            if name == lane::ALL_NEEDED || is_a_commands || is_another {
+                return Err(format!(
+                    "the check by eye {name:?} has a name that is taken, by another check or as the word for all of them: rename it where it is given to check_by_eye"
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn offers_reviews(mut self, reviewer: crate::FreshReviewer) -> Factory {
@@ -1251,6 +1275,24 @@ mod tests {
             .find(|pair| pair[0] == "--model")
             .map(|pair| pair[1].as_str());
         assert_eq!(model, Some("opus"), "{command:?}");
+    }
+
+    #[test]
+    fn a_check_by_eye_under_a_taken_name_is_refused() {
+        let by_eye = |name: &str| {
+            let look = lane::WhatToLookAt {
+                do_this: String::from("Open the page."),
+                should_see: String::from("The title is centred."),
+            };
+            lane::CheckByEye::new(name, look, ["pages/**"]).unwrap()
+        };
+        let one = Factory::new("f").check_by_eye(by_eye("look"));
+        assert_eq!(one.refused_checks_by_eye(), Ok(()));
+        let as_the_word = Factory::new("f").check_by_eye(by_eye(lane::ALL_NEEDED));
+        for taken in [one.check_by_eye(by_eye("look")), as_the_word] {
+            let why = taken.refused_checks_by_eye().err().unwrap_or_default();
+            assert!(why.contains("rename it"), "{why}");
+        }
     }
 
     #[test]

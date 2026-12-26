@@ -109,8 +109,10 @@ pub struct LaneShown {
 #[derive(Debug, Serialize)]
 pub struct CheckShown {
     pub check: Printable,
-    pub command: Printable,
-    pub time_limit: Time,
+    pub command: Option<Printable>,
+    pub time_limit: Option<Time>,
+    pub do_this: Option<Printable>,
+    pub should_see: Option<Printable>,
     pub run_by: Printable,
     pub covers: Option<Vec<Printable>>,
     pub target: Option<Printable>,
@@ -274,6 +276,7 @@ pub struct WfTool {
 pub struct OwnersSession {
     pub takes_units: bool,
     pub has_checks: bool,
+    pub has_checks_by_eye: bool,
     pub has_jobs: bool,
     pub proves_new_tests: bool,
     pub offers_reviews: bool,
@@ -411,13 +414,24 @@ fn checks_human(checks: &[CheckShown]) -> String {
                 .covers
                 .as_ref()
                 .map(|paths| format!("; covers {}", listed(paths)));
+            let limit = check
+                .time_limit
+                .as_ref()
+                .map(|limit| format!("limit {limit}"));
+            let judged_by = match (&check.command, &check.do_this, &check.should_see) {
+                (Some(command), _, _) => command.to_string(),
+                (None, Some(do_this), Some(should_see)) => {
+                    format!("to do: {do_this} To be seen: {should_see}")
+                }
+                _ => String::new(),
+            };
             vec![
                 check.check.to_string(),
-                format!("limit {}", check.time_limit),
+                limit.unwrap_or_default(),
                 check.run_by.to_string(),
                 format!(
                     "{}{}{}{}",
-                    check.command,
+                    judged_by,
                     covers.unwrap_or_default(),
                     may_take.unwrap_or_default(),
                     target.unwrap_or_default()

@@ -18,6 +18,7 @@ impl NotCheckedSince {
             NotCheckedSince::NoVerdict { .. } => "gave no verdict",
             NotCheckedSince::PassSetAside { .. } => "its pass was set aside by a restart",
             NotCheckedSince::NotHeardYet { .. } => "started, no verdict read yet",
+            NotCheckedSince::WaitsForAPerson { .. } => "waits for a person",
             NotCheckedSince::NoCheckCovers { .. } => "no check covers them",
         }
     }

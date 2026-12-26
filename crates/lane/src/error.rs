@@ -106,6 +106,24 @@ pub enum Error {
         pattern: String,
         why: String,
     },
+    #[error("the check by eye {check:?} lacks {needs}: give it to CheckByEye::new")]
+    CheckByEyeLacks { check: String, needs: &'static str },
+    #[error(
+        "{name:?} is not a check of this factory that a person does by eye: it has {}. Name one with Factory::check_by_eye",
+        if names.is_empty() { "none" } else { names }
+    )]
+    NoSuchCheckByEye { name: String, names: String },
+    #[error("say in a sentence what you saw: the next session reads it")]
+    NothingSaidOfWhatWasSeen,
+    #[error(
+        "nothing was kept: no change in {} calls for the check {check:?}, which covers {covers}. An answer counts for the files as they stand, so give it in the checkout or work tree that holds the change you looked at",
+        checkout.display()
+    )]
+    CheckByEyeNotCalledFor {
+        check: String,
+        covers: String,
+        checkout: PathBuf,
+    },
     #[error(
         "the pattern {pattern:?} that names a check's failures does not parse: {why}. Give a regular expression matched against each line of the check's output, whose first group, or else whole match, names one failure"
     )]

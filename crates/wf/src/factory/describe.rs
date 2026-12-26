@@ -105,8 +105,10 @@ impl Factory {
     fn checks_shown(&self, unprinted: &Unprinted) -> Vec<CheckShown> {
         let shown = |check: &lane::RunCheck, run_by: &str| CheckShown {
             check: unprinted.prose(&check.name),
-            command: unprinted.command(&check.command),
-            time_limit: Time::from(check.time_limit),
+            command: Some(unprinted.command(&check.command)),
+            time_limit: Some(Time::from(check.time_limit)),
+            do_this: None,
+            should_see: None,
             run_by: unprinted.prose(run_by),
             covers: None,
             target: None,
@@ -124,6 +126,23 @@ impl Factory {
                 .then(|| self.target_shown(&check.run.name, unprinted))
                 .flatten(),
             ..shown(&check.run, "an owner's session")
+        });
+        let by_eye = self.checks_by_eye.iter().map(|check| CheckShown {
+            check: unprinted.prose(check.name()),
+            command: None,
+            time_limit: None,
+            do_this: Some(unprinted.prose(&check.look().do_this)),
+            should_see: Some(unprinted.prose(&check.look().should_see)),
+            run_by: unprinted.prose("a person, who answers with saw"),
+            covers: Some(
+                check
+                    .covered_patterns()
+                    .iter()
+                    .map(|path| unprinted.setting(path))
+                    .collect(),
+            ),
+            target: None,
+            new_tests_target: None,
         });
         let of_scopes = self.scopes.iter().flat_map(|scope| {
             scope
@@ -148,6 +167,7 @@ impl Factory {
             .iter()
             .map(|check| shown(check, "units, and a pass counts for the stack lander"));
         owners
+            .chain(by_eye)
             .chain(of_scopes)
             .chain(quick_for_stacks)
             .chain(of_stacks)
@@ -191,6 +211,7 @@ impl Factory {
         OwnersSession {
             takes_units: self.programs.kinds().next().is_some(),
             has_checks: !self.owner_checks.is_empty(),
+            has_checks_by_eye: !self.checks_by_eye.is_empty(),
             has_jobs: !self.owner_jobs.is_empty(),
             proves_new_tests: self.proves_new_tests,
             offers_reviews: self.fresh_reviewer.is_some(),

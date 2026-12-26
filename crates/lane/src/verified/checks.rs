@@ -81,6 +81,7 @@ impl AskedAbout<'_> {
             at: run.at,
             took: Some(SignedDuration::from_millis(run_ms(&job))),
             run: Some(kept(run)),
+            seen: None,
         }))
     }
 
@@ -114,6 +115,7 @@ impl AskedAbout<'_> {
                     at,
                     took: None,
                     run,
+                    seen: None,
                 }));
             }
             (RanOnFiles::These, RanTo::Failed { why }) => {

@@ -41,6 +41,7 @@ pub struct OwnerRules<'a> {
     pub command: &'a str,
     pub jobs: &'a [lane::Run],
     pub checks: &'a [lane::OwnerCheck],
+    pub by_eye: &'a [lane::CheckByEye],
     pub ground_rules: &'a [String],
     pub takes: Takes,
     pub other_code: Option<String>,
@@ -219,6 +220,12 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
             )
         ));
     }
+    if !rules.by_eye.is_empty() {
+        standing.push(format!(
+            "Checks only a person can do: {}. When needed_checks lists one as waiting, tell the person what to do and what should be seen. They answer it themselves with `{command} saw`, and a session never does.",
+            listed(rules.by_eye.iter().map(lane::CheckByEye::name), "needed_checks")
+        ));
+    }
     OwnerText {
         opening: format!(
             "This is the repo of the wfactory factory {}, in a session its owner started.",
@@ -288,6 +295,7 @@ mod tests {
             command: "plain",
             jobs: &[],
             checks: &[],
+            by_eye: &[],
             ground_rules: &[],
             takes: Takes::NoPrograms,
             other_code: None,

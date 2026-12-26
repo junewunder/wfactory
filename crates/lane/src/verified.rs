@@ -1,4 +1,5 @@
 mod at_a_stop;
+mod by_eye;
 mod checks;
 mod in_words;
 mod runs;
@@ -18,7 +19,7 @@ use crate::owner::OwnerScope;
 use crate::owner_check::OwnerChecks;
 use crate::{Error, Repo};
 
-pub const VERIFIED_PARTS: [VerifiedPart; 2] = [checks::lines, uncovered::lines];
+pub const VERIFIED_PARTS: &[VerifiedPart] = &[checks::lines, by_eye::lines, uncovered::lines];
 
 pub type VerifiedPart = fn(&mut AskedAbout<'_>) -> Result<Vec<VerifiedLine>, Error>;
 
@@ -51,6 +52,7 @@ pub struct CheckedLine {
     pub at: Timestamp,
     pub took: Option<SignedDuration>,
     pub run: Option<KeptRun>,
+    pub seen: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -123,6 +125,10 @@ pub enum NotCheckedSince {
     NotHeardYet {
         job: JobId,
         started_on: FilesOfRun,
+    },
+    WaitsForAPerson {
+        do_this: String,
+        should_see: String,
     },
     NoCheckCovers {
         files: Vec<String>,

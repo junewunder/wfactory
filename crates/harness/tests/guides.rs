@@ -280,6 +280,23 @@ fn this_repos_guides_are_listed_and_checked() {
     assert_eq!(checked["guides"], listed.len(), "{checked}");
 }
 
+#[test]
+fn this_repos_guides_leave_through_the_list_its_gate_already_asks_for() {
+    let state = tempfile::tempdir().unwrap();
+    let mut retire = wfactory(state.path());
+    retire
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("WF_STATE_DIR", state.path())
+        .args(["guides", "retire", "no-such-guide", "--because", "Tried."]);
+    let refused = retire.output().unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        said.contains("RETIRED in crates/harness/src/retired.rs"),
+        "{said}"
+    );
+}
+
 const WRITTEN: &str = "greet";
 const REMOVED: &str = "part";
 const BEGAN_HOURS_AGO: i64 = 48;

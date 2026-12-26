@@ -1,0 +1,3 @@
+What it gives: A check no command can judge is listed with what to do and see, and waits until a person answers with saw. An edit under its paths reopens it.
+Worth it for: work judged by looking, such as a page's layout or a board's light.
+Shortest call: .check_by_eye(CheckByEye::new("look", WhatToLookAt { do_this, should_see }, ["pages/**"])?)

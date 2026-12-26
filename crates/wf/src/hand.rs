@@ -18,6 +18,7 @@ pub struct Hand<'a, S = &'a mut Store> {
     pub(crate) gh: lane::Gh,
     pub(crate) scopes: Option<lane::Scopes>,
     pub(crate) owner_checks: Vec<lane::OwnerCheck>,
+    pub(crate) checks_by_eye: Vec<lane::CheckByEye>,
     pub(crate) issue_queues: Vec<lane::IssueQueue>,
     pub(crate) owner_jobs: Vec<lane::Run>,
     pub(crate) default_branch: DefaultBranch,
@@ -68,6 +69,10 @@ impl<S> Hand<'_, S> {
                 "this needs the factory's git checkout, and the directory it runs in is not in one"
             )
         })
+    }
+
+    pub fn default_branch(&self) -> anyhow::Result<lane::Repo> {
+        Ok(self.default_branch.of(self.root()?))
     }
 
     pub fn gh(&self) -> &lane::Gh {
@@ -202,6 +207,7 @@ impl Hand<'_, ()> {
             gh: self.gh,
             scopes: self.scopes,
             owner_checks: self.owner_checks,
+            checks_by_eye: self.checks_by_eye,
             issue_queues: self.issue_queues,
             owner_jobs: self.owner_jobs,
             default_branch: self.default_branch,

@@ -14,7 +14,7 @@ use crate::given::ForUnits;
 use crate::guide::{Guide, Read};
 use crate::limits::never_given_together;
 use crate::tried::{self, Tried};
-use crate::{NAME, names, notes, personal, private, used};
+use crate::{NAME, idle, names, notes, personal, private, retired, used};
 
 const HISTORY_NOT_CHECKED: &str = "History was not checked, since this clone does not have all of it: a path that a commit moved or removed is listed as unsure. Get the rest with git fetch --unshallow, or in a workflow check out with fetch-depth: 0";
 
@@ -32,10 +32,18 @@ enum GuideCommand {
             help = "Show your own guides also with --json, and name the folders they are read from"
         )]
         personal: bool,
+        #[arg(
+            long,
+            value_name = "DURATION",
+            value_parser = wf::parse_report_window,
+            conflicts_with = "personal",
+            help = "List only the repository's guides that no session got in the last DURATION, such as 60d, and those whose paths match no file git tracks, each with why it is listed. A guide added in that time is listed only for its paths. One a session was offered or told to read counts as got. With no log here of any session, only the paths are judged"
+        )]
+        idle: Option<SignedDuration>,
     },
     #[command(
         about = "Say what is wrong with this checkout's guides, also what they name that is gone, and fail if anything is",
-        after_help = "Run it in the gate: a session is given the other guides and hears nothing of one that is wrong. It warns, and does not fail, when the guides that apply to one file by their paths are too long to be given together.\n\nOf what a guide names, its code spans and links are checked, and no code block. Where from names a document, the whole of it is checked, or the whole section, also where a session is given only its first paragraph. A path fails when git's history held it and it is gone now, and the message gives the new path where git saw it move. A link to a file that is not here fails too, as does a quote whose words left their file. A path is looked for from the guide's folder and from each folder above it. A path that is not here and was never committed, or that git ignores now, is listed as unsure and fails nothing: it may be an output, an example or a placeholder. A clone without its whole history says so, and lists what it cannot tell as unsure. In a workflow, check out with fetch-depth: 0.\n\nOf commands, just RECIPE, cargo xtask VERB and a script run through npm, pnpm or yarn are checked, by reading the justfiles, the package.json files and the sources of xtask, and none is run. Every justfile and package.json of the repository counts. A verb counts as there while a source of xtask has it as a text or as the name of a variant. A recipe, a script or a verb whose whole file was removed, in any folder, fails when some commit had it there. Without run, a word after pnpm or yarn may be a program a package brings, so it fails only when it once was a script. In an instruction file, which may be copied from elsewhere, a recipe or a script fails only when this repository once had it. Other commands are not checked.\n\nA guide is for everyone who has the repository, so one fails when a line holds a path in a person's home directory or an email address, except stand-ins such as /home/user and a@example.com. While no commit has the guide, it also fails when it holds this machine's own name or home directory, which no other machine could tell. A line that guides from-notes marked fails until the mark is gone.\n\nA person's own guides are not looked at, so they never fail a gate: guides list says what is wrong with them."
+        after_help = "Run it in the gate: a session is given the other guides and hears nothing of one that is wrong. It warns, and does not fail, when the guides that apply to one file by their paths are too long to be given together.\n\nOf what a guide names, its code spans and links are checked, and no code block. Where from names a document, the whole of it is checked, or the whole section, also where a session is given only its first paragraph. A path fails when git's history held it and it is gone now, and the message gives the new path where git saw it move. A link to a file that is not here fails too, as does a quote whose words left their file. A path is looked for from the guide's folder and from each folder above it. A path that is not here and was never committed, or that git ignores now, is listed as unsure and fails nothing: it may be an output, an example or a placeholder. A clone without its whole history says so, and lists what it cannot tell as unsure. In a workflow, check out with fetch-depth: 0.\n\nOf commands, just RECIPE, cargo xtask VERB and a script run through npm, pnpm or yarn are checked, by reading the justfiles, the package.json files and the sources of xtask, and none is run. Every justfile and package.json of the repository counts. A verb counts as there while a source of xtask has it as a text or as the name of a variant. A recipe, a script or a verb whose whole file was removed, in any folder, fails when some commit had it there. Without run, a word after pnpm or yarn may be a program a package brings, so it fails only when it once was a script. In an instruction file, which may be copied from elsewhere, a recipe or a script fails only when this repository once had it. Other commands are not checked.\n\nA guide is for everyone who has the repository, so one fails when a line holds a path in a person's home directory or an email address, except stand-ins such as /home/user and a@example.com. While no commit has the guide, it also fails when it holds this machine's own name or home directory, which no other machine could tell. A line that guides from-notes marked fails until the mark is gone.\n\nA guide leaves with guides retire. One the checkout started with, at its last commit in common with the default branch, and that is gone now fails without an entry in guides/retired.toml, unless its text is unchanged in a new file of guides. A guide with a name that has an entry fails too, with the reason it went. Where the clone cannot tell what the default branch has, it says so and compares nothing. A factory that keeps such a list elsewhere names it in RETIRED_ONES_ARE_KEPT_IN of its guides::ForUnits, and neither is judged here.\n\nA person's own guides are not looked at, so they never fail a gate: guides list says what is wrong with them."
     )]
     Check {
         #[arg(
@@ -55,6 +63,26 @@ enum GuideCommand {
             help = "Write this note, named by its file as the list shows it, to guides/NAME.md for a person to edit"
         )]
         draft: Option<String>,
+    },
+    #[command(
+        about = "Take a guide away and keep in guides/retired.toml why, and how many sessions got it",
+        after_help = "It deletes the guide's file and adds an entry with its name, the day, the reason, to how many sessions the log here shows it was given, when last, and the day that log begins. With no log here of any session, the entry says unknown. Both changes are left uncommitted: commit them together. For a guide whose file was already deleted it adds the entry.\n\nguides check then refuses a guide of that name and prints the reason. To have the guide back, take its entry out."
+    )]
+    Retire {
+        #[arg(value_name = "NAME", help = "The guide, named as guides list shows it")]
+        name: String,
+        #[arg(
+            long,
+            value_name = "TEXT",
+            help = "Why nobody needs it any more, for whoever would write it again"
+        )]
+        because: String,
+        #[arg(
+            long,
+            value_name = "TEXT",
+            help = "The check, guard or guide that took over"
+        )]
+        replaced_by: Option<String>,
     },
     #[command(
         about = "Show which sessions got each guide, which were only told of it and opened it, and which attempts were offered it",
@@ -122,8 +150,24 @@ pub fn register<U: ForUnits>(factory: Factory) -> Factory {
 
 fn run<U: ForUnits>(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
     match GuideCommand::from_arg_matches(matches)? {
-        GuideCommand::List { personal } => list::<U>(personal, hand),
+        GuideCommand::List {
+            idle: Some(within), ..
+        } => idle::list(within, U::MAY_STOP_EDITS, hand),
+        GuideCommand::List {
+            personal,
+            idle: None,
+        } => list::<U>(personal, hand),
         GuideCommand::Check { instructions } => check::<U>(instructions, hand),
+        GuideCommand::Retire {
+            name,
+            because,
+            replaced_by,
+        } => match U::RETIRED_ONES_ARE_KEPT_IN {
+            Some(list) => bail!(
+                "this factory keeps the guides it took away in {list}: take the guide out and add it there"
+            ),
+            None => retired::retire(&name, &because, replaced_by.as_deref(), hand),
+        },
         GuideCommand::FromNotes { draft: None } => notes::list(hand),
         GuideCommand::FromNotes { draft: Some(note) } => notes::draft(&note, hand),
         GuideCommand::Used { since } => used::show(since, U::GIVES_INSTRUCTIONS, hand),
@@ -244,7 +288,7 @@ fn stops_edits_unasked(guide: &Guide, may_stop_edits: &[&str]) -> bool {
     guide.is_before_edits_alone() && !guide.stops_a_call(may_stop_edits)
 }
 
-fn in_words(guide: &Guide, may_stop_edits: &[&str]) -> String {
+pub fn in_words(guide: &Guide, may_stop_edits: &[&str]) -> String {
     let mut lines = vec![format!(
         "{} ({})\n  {}",
         guide.cue,
@@ -322,6 +366,13 @@ fn check<U: ForUnits>(with_instructions: bool, hand: &Hand<'_>) -> anyhow::Resul
     faults.extend(found.stale);
     faults.extend(private::faults(&tree, &files_here)?);
     let mut besides = Vec::new();
+    let mut removals_checked = None;
+    if U::RETIRED_ONES_ARE_KEPT_IN.is_none() {
+        let judged = retired::judge(&tree, &files_here, &hand.default_branch()?)?;
+        faults.extend(judged.faults);
+        removals_checked = Some(judged.not_compared.is_none());
+        besides.extend(judged.not_compared);
+    }
     if !found.history_is_whole {
         besides.push(String::from(HISTORY_NOT_CHECKED));
     }
@@ -347,6 +398,7 @@ fn check<U: ForUnits>(with_instructions: bool, hand: &Hand<'_>) -> anyhow::Resul
         "warnings": warnings,
         "unsure": found.unsure,
         "history_checked": found.history_is_whole,
+        "removals_checked": removals_checked,
     });
     if with_instructions {
         human.push_str(&format!(

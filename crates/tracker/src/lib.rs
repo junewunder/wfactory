@@ -11,6 +11,7 @@ mod blocked;
 mod branch_turns;
 mod branches;
 mod carried;
+mod check_by_eye;
 mod checks;
 mod children;
 mod come_to;
@@ -130,6 +131,7 @@ pub use crate::carried::{
     last_pull_request, live_job_tags, log_moved_back, recorded_pull_requests, settle_carried,
     state_in_the_kept_store,
 };
+pub use crate::check_by_eye::{AnsweredByEye, AskedByEye};
 pub use crate::checks::{
     CheckVerdict, CommitTree, LatestCheck, NoVerdictRun, OnTree, RunOnTree, VerdictRun,
     verdict_at_commit,

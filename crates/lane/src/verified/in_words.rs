@@ -5,6 +5,7 @@ use super::{
     CheckedLine, FailedLine, KeptRun, NotCheckedLine, NotCheckedSince, RanTo, SettledNothing,
     Verified,
 };
+use crate::check_by_eye::what_to_look_at;
 use crate::needed_checks::{FilesOfRun, PATHS_NAMED_PER_CHECK};
 use crate::places::{Places, without_climbing_paths};
 
@@ -97,6 +98,14 @@ impl RanTo {
 
 impl CheckedLine {
     fn said(&self, reader: &Reader<'_>) -> String {
+        if let Some(seen) = &self.seen {
+            return format!(
+                "{}: a person saw at {} that it is as it should be: {}",
+                reader.free(&self.what),
+                time(self.at),
+                reader.free(seen)
+            );
+        }
         format!(
             "{}: passed at {}{}{}",
             reader.free(&self.what),
@@ -230,6 +239,13 @@ impl NotCheckedSince {
                 };
                 format!("started{named}{on}, and no verdict has been read yet")
             }
+            NotCheckedSince::WaitsForAPerson {
+                do_this,
+                should_see,
+            } => format!(
+                "waits for a person. {}",
+                reader.free(&what_to_look_at(do_this, should_see))
+            ),
             NotCheckedSince::NoCheckCovers { files } => some_of(files, |path| reader.file(path)),
         }
     }

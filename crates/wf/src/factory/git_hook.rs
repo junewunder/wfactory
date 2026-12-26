@@ -39,6 +39,15 @@ const SET_BY_AN_AGENT_APP: &[&str] = &[
 ];
 const ENDING_DESCENDANTS: Duration = Duration::from_millis(250);
 
+pub(super) fn set_by_an_agent_app(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<&'static str> {
+    SET_BY_AN_AGENT_APP
+        .iter()
+        .copied()
+        .find(|name| var(name).is_some_and(|value| !value.to_string_lossy().trim().is_empty()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Who {
     Person,
@@ -49,7 +58,7 @@ impl Who {
     fn of(vars: impl Fn(&str) -> Option<String>) -> Who {
         let set = |name: &str| vars(name).filter(|value| !value.trim().is_empty());
         let is_an_agent = set(lane::WFS_OWN_GIT).is_none()
-            && SET_BY_AN_AGENT_APP.iter().any(|name| set(name).is_some());
+            && set_by_an_agent_app(|name| vars(name).map(Into::into)).is_some();
         if !is_an_agent {
             return Who::Person;
         }
