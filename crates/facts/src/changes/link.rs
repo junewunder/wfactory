@@ -113,12 +113,13 @@ impl<'a> Seen<'a> {
     fn linked_by(&self, change: &Change, landed_before: Option<Timestamp>) -> Option<LinkedBy> {
         let on_its_branch = self.worked_on_its_branch(change, landed_before);
         let made_a_commit = self.was_told_of_a_commit(change);
-        let is_named = |numbers: &std::collections::BTreeSet<u64>| {
-            (change.pull_request).is_some_and(|number| numbers.contains(&number))
-        };
+        let is_named =
+            (change.pull_request).is_some_and(|number| self.worked.named.contains(&number));
+        let opened_it =
+            (self.worked.opened.iter()).any(|opened| change.pull_request == Some(opened.number));
         let had_a_hand_in_it =
             || on_its_branch || made_a_commit || self.edited_most_of(&change.files, change.landed);
-        if is_named(&self.worked.opened) || (is_named(&self.worked.named) && had_a_hand_in_it()) {
+        if opened_it || (is_named && had_a_hand_in_it()) {
             Some(LinkedBy::PullRequest)
         } else if on_its_branch {
             Some(LinkedBy::Branch)
@@ -190,6 +191,7 @@ mod tests {
                     at: at(hour),
                     file: (*file).to_owned(),
                     branch: branch.map(str::to_owned),
+                    in_reply: None,
                 })
                 .collect(),
             ..Worked::default()

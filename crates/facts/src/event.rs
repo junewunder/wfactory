@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use jiff::{SignedDuration, Timestamp};
@@ -62,6 +63,49 @@ pub enum What {
     ProviderError {
         ends_the_turn: bool,
     },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepliesMade {
+    began: Option<Timestamp>,
+    last: Option<Timestamp>,
+    ids: HashSet<String>,
+    without_an_id: usize,
+}
+
+impl RepliesMade {
+    pub fn see(&mut self, event: &Event) {
+        self.began = Some(self.began.map_or(event.at, |began| began.min(event.at)));
+        if event.is_copied_from_another_session {
+            return;
+        }
+        if let What::Tokens { reply, .. } = &event.what {
+            self.last = self.last.max(Some(event.at));
+            match reply {
+                Some(id) => {
+                    self.ids.insert(id.clone());
+                }
+                None => self.without_an_id += 1,
+            }
+        }
+    }
+
+    pub fn sorts_the_maker_before_its_copies(
+        &self,
+    ) -> (Option<Timestamp>, Option<Timestamp>, usize) {
+        let replies = self.ids.len() + self.without_an_id;
+        (self.began, self.last, replies)
+    }
+
+    pub(crate) fn that_no_earlier_session_made(
+        self,
+        made_before: &mut HashSet<String>,
+    ) -> HashSet<String> {
+        self.ids
+            .into_iter()
+            .filter(|id| made_before.insert(id.clone()))
+            .collect()
+    }
 }
 
 pub(crate) fn events_of(line: Line) -> Vec<Event> {
