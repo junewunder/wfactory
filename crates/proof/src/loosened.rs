@@ -5,10 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::file_versions::{FileVersions, changed_versions};
 use crate::loose_lines::{LineAt, LooseLines, Loosens, may_hold_loose_lines};
-use crate::new_tests::is_rust;
-use crate::tests_seen::{
-    FileSeen, SwitchedOff, TestAt, TestsCompared, line_that_ignores, may_hold_tests,
-};
+use crate::tests_seen::{FileSeen, SwitchedOff, TestAt, TestsCompared, may_hold_tests};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Loosened {
@@ -35,7 +32,7 @@ pub fn loosened(dir: &Path, base: &str, candidate: &str) -> anyhow::Result<Loose
     let is_wanted = |path: &Path| may_hold_tests(path) || may_hold_loose_lines(path);
     let (mut old, mut new) = (Vec::new(), Vec::new());
     let mut lines = LooseLines::default();
-    let mut rust = BTreeMap::new();
+    let mut sources = BTreeMap::new();
     let mut gone: Vec<(String, usize)> = Vec::new();
     let mut not_read: Vec<(String, u64)> = Vec::new();
     let mut still_held = HashSet::new();
@@ -61,8 +58,8 @@ pub fn loosened(dir: &Path, base: &str, candidate: &str) -> anyhow::Result<Loose
         old.extend(was.tests);
         let after = after.unwrap_or_default();
         lines.extend(LooseLines::between(&file, &before, &after));
-        if is_rust(Path::new(&file)) {
-            rust.insert(file, after);
+        if may_hold_tests(Path::new(&file)) {
+            sources.insert(file, after);
         }
     }
     let compared = TestsCompared::between(old, new);
@@ -70,10 +67,14 @@ pub fn loosened(dir: &Path, base: &str, candidate: &str) -> anyhow::Result<Loose
         skipped: compared
             .switched_off
             .iter()
-            .filter_map(|switched_off| where_ignored(switched_off, &rust))
+            .filter_map(|switched_off| where_marked(switched_off, &sources, &lines))
             .collect(),
         ..Loosened::default()
     };
+    lines.added.retain(|line| {
+        line.loosens != Loosens::SkipsATest
+            || !found.skipped.iter().any(|at| at.is_the_line_of(&line.at))
+    });
     for (file, tests) in gone {
         let lost = compared.removed.iter().filter(|at| at.file == file).count();
         if lost > 0 {
@@ -105,16 +106,31 @@ pub fn loosened(dir: &Path, base: &str, candidate: &str) -> anyhow::Result<Loose
         }
         .push(line.at);
     }
+    found
+        .skipped
+        .sort_by(|one, other| (&one.file, one.line).cmp(&(&other.file, other.line)));
+    found
+        .skipped
+        .dedup_by(|line, before| line.is_the_line_of(before));
     Ok(found)
 }
 
-fn where_ignored(switched_off: &SwitchedOff, rust: &BTreeMap<String, String>) -> Option<LineAt> {
-    let TestAt { file, name } = &switched_off.at;
-    let source = rust.get(file)?;
-    let line = line_that_ignores(source, name, &switched_off.by)?;
-    Some(LineAt {
-        file: file.clone(),
-        line,
-        text: source.lines().nth(line - 1)?.trim().to_owned(),
-    })
+fn where_marked(
+    switched_off: &SwitchedOff,
+    sources: &BTreeMap<String, String>,
+    lines: &LooseLines,
+) -> Option<LineAt> {
+    let file = &switched_off.at.file;
+    let source = sources.get(file)?;
+    let mut marked: Vec<LineAt> = switched_off
+        .marked_at
+        .iter()
+        .map(|at| LineAt::holding(file, source, *at))
+        .collect();
+    let is_added = |at: &LineAt| lines.added.iter().any(|line| line.at.is_the_line_of(at));
+    let which = marked.iter().rposition(is_added);
+    match which {
+        Some(at) => Some(marked.swap_remove(at)),
+        None => marked.pop(),
+    }
 }

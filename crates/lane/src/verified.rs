@@ -145,10 +145,18 @@ pub struct LoosenedLine {
 pub enum LoosenedBy {
     TestFileRemoved { held: Option<TestsHeld> },
     TestRemoved { test: String },
-    TestSkipped { line: usize, text: String },
-    OtherTestsSkipped { line: usize, text: String },
-    LintAllowed { line: usize, text: String },
+    TestSkipped(QuotedLine),
+    OtherTestsSkipped(QuotedLine),
+    LintAllowed(QuotedLine),
     DecidesTheChecks,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuotedLine {
+    pub line: usize,
+    pub text: String,
+    #[serde(skip)]
+    pub seen_at: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

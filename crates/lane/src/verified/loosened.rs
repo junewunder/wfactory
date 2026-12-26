@@ -1,11 +1,11 @@
 use proof::LineAt;
 
-use super::{AskedAbout, LoosenedBy, LoosenedLine, VerifiedLine};
+use super::{AskedAbout, LoosenedBy, LoosenedLine, QuotedLine, VerifiedLine};
 use crate::git::Git;
 use crate::needed_checks::changed_files;
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
-type SaysHow = fn(usize, String) -> LoosenedBy;
+type SaysHow = fn(QuotedLine) -> LoosenedBy;
 
 pub(super) fn lines(about: &mut AskedAbout<'_>) -> Result<Vec<VerifiedLine>, Error> {
     let since = &about.needed.since;
@@ -16,9 +16,14 @@ pub(super) fn lines(about: &mut AskedAbout<'_>) -> Result<Vec<VerifiedLine>, Err
         }
     })?;
     let on_lines = |lines: Vec<LineAt>, how: SaysHow| {
-        lines
-            .into_iter()
-            .map(move |at| (at.file, how(at.line, at.text)))
+        lines.into_iter().map(move |at| {
+            let quoted = QuotedLine {
+                line: at.line,
+                text: at.text,
+                seen_at: at.seen_at,
+            };
+            (at.file, how(quoted))
+        })
     };
     let mut loosened: Vec<(String, LoosenedBy)> = found
         .removed_files
@@ -31,15 +36,9 @@ pub(super) fn lines(about: &mut AskedAbout<'_>) -> Result<Vec<VerifiedLine>, Err
             .into_iter()
             .map(|at| (at.file, LoosenedBy::TestRemoved { test: at.name })),
     );
-    loosened.extend(on_lines(found.skipped, |line, text| {
-        LoosenedBy::TestSkipped { line, text }
-    }));
-    loosened.extend(on_lines(found.runs_alone, |line, text| {
-        LoosenedBy::OtherTestsSkipped { line, text }
-    }));
-    loosened.extend(on_lines(found.lints_allowed, |line, text| {
-        LoosenedBy::LintAllowed { line, text }
-    }));
+    loosened.extend(on_lines(found.skipped, LoosenedBy::TestSkipped));
+    loosened.extend(on_lines(found.runs_alone, LoosenedBy::OtherTestsSkipped));
+    loosened.extend(on_lines(found.lints_allowed, LoosenedBy::LintAllowed));
     let git = Git::limited_to(DEFAULT_GIT_LIMIT);
     let changed = changed_files(&git, about.checkout, since, about.tree)?;
     loosened.extend(

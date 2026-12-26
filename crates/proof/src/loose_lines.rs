@@ -5,7 +5,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::changed_lines::ChangedLines;
+use crate::new_tests::is_rust;
 use crate::other_tests::Language;
+use crate::rust_source::allowed_lints;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Loosens {
@@ -19,13 +21,15 @@ pub struct LineAt {
     pub file: String,
     pub line: usize,
     pub text: String,
+    pub seen_at: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LooseLine {
     pub loosens: Loosens,
     pub at: LineAt,
-    next: String,
+    says: String,
+    before: String,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -45,7 +49,7 @@ enum Files {
     EndingIn(&'static [&'static str]),
 }
 
-const SPELLINGS: [Spelling; 13] = [
+const SPELLINGS: [Spelling; 12] = [
     Spelling {
         loosens: Loosens::SkipsATest,
         files: Files::TestsIn(Language::Script),
@@ -75,11 +79,6 @@ const SPELLINGS: [Spelling; 13] = [
         loosens: Loosens::SkipsATest,
         files: Files::TestsIn(Language::Annotated),
         pattern: r"@(?:[\w.]+\.)?(?:Disabled\w*|Ignore)\b|\benabled\s*=\s*false\b",
-    },
-    Spelling {
-        loosens: Loosens::AllowsALint,
-        files: Files::EndingIn(&["rs"]),
-        pattern: r"#!?\[\s*(?:cfg_attr\s*\(.*,\s*)?(?:allow|expect)\s*\(",
     },
     Spelling {
         loosens: Loosens::AllowsALint,
@@ -141,30 +140,79 @@ fn read_in(path: &Path) -> Vec<&'static (&'static Spelling, Regex)> {
 }
 
 pub fn may_hold_loose_lines(path: &Path) -> bool {
-    SPELLINGS.iter().any(|spelling| spelling.files.hold(path))
+    is_rust(path) || SPELLINGS.iter().any(|spelling| spelling.files.hold(path))
+}
+
+impl LineAt {
+    pub fn holding(file: &str, source: &str, at: usize) -> LineAt {
+        let begins = source[..at].rfind('\n').map_or(0, |before| before + 1);
+        LineAt {
+            file: file.to_owned(),
+            line: 1 + source[..begins].matches('\n').count(),
+            text: source[begins..]
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
+            seen_at: source[begins..at].trim_start().chars().count(),
+        }
+    }
+
+    pub fn is_the_line_of(&self, other: &LineAt) -> bool {
+        (&self.file, self.line) == (&other.file, other.line)
+    }
+}
+
+fn lints_allowed_on(changed: &[usize], file: &str, source: &str) -> Vec<LooseLine> {
+    let line_of = |at: usize| source[..at].matches('\n').count();
+    let is_changed = |line: &usize| changed.binary_search(line).is_ok();
+    allowed_lints(source)
+        .into_iter()
+        .filter(|lint| {
+            is_changed(&line_of(lint.at.start))
+                || (line_of(lint.attribute.start)..=line_of(lint.attribute.end))
+                    .any(|line| is_changed(&line))
+        })
+        .map(|lint| LooseLine {
+            loosens: Loosens::AllowsALint,
+            at: LineAt::holding(file, source, lint.at.end),
+            says: format!("{}{}", lint.only_if, lint.name),
+            before: lint.on,
+        })
+        .collect()
 }
 
 impl LooseLines {
     pub fn between(file: &str, before: &str, after: &str) -> LooseLines {
-        let spellings = read_in(Path::new(file));
-        if spellings.is_empty() {
+        let path = Path::new(file);
+        if !may_hold_loose_lines(path) {
             return LooseLines::default();
         }
+        let spellings = read_in(path);
         let (old, new) = (lines_of(before), lines_of(after));
         let changed = ChangedLines::between(&old, &new);
+        if is_rust(path) {
+            return LooseLines {
+                removed: lints_allowed_on(&changed.removed, file, before),
+                added: lints_allowed_on(&changed.added, file, after),
+            };
+        }
         let loose = |lines: &[&str], changed: &[usize]| {
             let mut found = Vec::new();
             for at in changed {
                 for (spelling, pattern) in &spellings {
-                    if pattern.is_match(lines[*at]) {
+                    if let Some(seen) = pattern.find(lines[*at]) {
                         found.push(LooseLine {
                             loosens: spelling.loosens,
                             at: LineAt {
                                 file: file.to_owned(),
                                 line: at + 1,
                                 text: lines[*at].to_owned(),
+                                seen_at: lines[*at][..seen.end()].chars().count(),
                             },
-                            next: lines.get(at + 1).copied().unwrap_or_default().to_owned(),
+                            says: lines[*at].to_owned(),
+                            before: lines.get(at + 1).copied().unwrap_or_default().to_owned(),
                         });
                     }
                 }
@@ -189,9 +237,12 @@ impl LooseLines {
         } = self;
         added.retain(|line| {
             let was = removed.iter().position(|was| {
-                (was.loosens, &was.at.text, &was.next) == (line.loosens, &line.at.text, &line.next)
+                (was.loosens, &was.says, &was.before) == (line.loosens, &line.says, &line.before)
             });
             was.map(|at| removed.swap_remove(at)).is_none()
+        });
+        added.dedup_by(|line, before| {
+            line.loosens == before.loosens && line.at.is_the_line_of(&before.at)
         });
         added
     }
@@ -334,6 +385,69 @@ mod tests {
             ("notes.md", "#[allow(dead_code)] it.skip("),
         ] {
             assert_eq!(added(file, "", line), [], "{file}: {line}");
+        }
+    }
+
+    #[test]
+    fn a_lint_added_to_a_list_that_spans_lines_is_named_by_its_own_line() {
+        let list = "#![allow(\n    a,\n    clippy::b,\n    reason = \"x, y\"\n)]\nfn c() {}\n";
+        for (before, after, lines) in [
+            (
+                list,
+                list.replace("    a,\n", "    a,\n    clippy::unwrap_used,\n"),
+                &[(3, "clippy::unwrap_used,")][..],
+            ),
+            (
+                list,
+                list.replace("    a,\n", "    clippy::unwrap_used,\n    a,\n"),
+                &[(2, "clippy::unwrap_used,")],
+            ),
+            (list, list.replace("x, y", "z, w"), &[]),
+            (list, list.replace("    a,\n", ""), &[]),
+            (
+                list,
+                String::from("#![allow(a, clippy::b)]\nfn c() {}\n"),
+                &[],
+            ),
+            (
+                "#![allow(a, b)]\nfn c() {}\n",
+                String::from("#![allow(\n    a,\n    b,\n    d\n)]\nfn c() {}\n"),
+                &[(4, "d")],
+            ),
+            (
+                "#![deny(\n    a,\n    b\n)]\n",
+                String::from("#![allow(\n    a,\n    b\n)]\n"),
+                &[(2, "a,"), (3, "b")],
+            ),
+            (
+                "#![cfg_attr(\n    test,\n    allow(a)\n)]\n",
+                String::from("#![cfg_attr(\n    all(),\n    allow(a)\n)]\n"),
+                &[(3, "allow(a)")],
+            ),
+            (
+                "fn c() {}\n",
+                String::from("#[allow(a, b)]\n#[inline]\nfn c() {}\n"),
+                &[(1, "#[allow(a, b)]")],
+            ),
+            (
+                "#[allow(a)]\n#[allow(b)]\nfn c() {}\n",
+                String::from("#[allow(a, b)]\nfn c() {}\n"),
+                &[],
+            ),
+            ("fn c() {}\n", String::from("fn c() {}\n#![allow("), &[]),
+        ] {
+            let wanted: Vec<_> = lines
+                .iter()
+                .map(|(line, text)| (Loosens::AllowsALint, *line, (*text).to_owned()))
+                .collect();
+            assert_eq!(added("a.rs", before, &after), wanted, "{after}");
+        }
+    }
+
+    #[test]
+    fn a_rust_comment_or_string_that_holds_an_attribute_allows_no_lint() {
+        for line in ["// #[allow(a)]", "say(\"#[allow(a)]\");", "#[deny(a)]"] {
+            assert_eq!(added("a.rs", "", line), [], "{line}");
         }
     }
 

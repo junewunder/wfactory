@@ -36,7 +36,7 @@ pub struct TestFunction {
     pub code: String,
     pub body: Option<String>,
     pub ignored: Vec<Stops>,
-    pub ignored_on_lines: Vec<usize>,
+    pub ignored_at: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +45,15 @@ pub struct DeclaredModule {
     pub name: String,
     pub path: Option<String>,
     pub only_for_tests: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowedLint {
+    pub name: String,
+    pub only_if: String,
+    pub on: String,
+    pub attribute: Range<usize>,
+    pub at: Range<usize>,
 }
 
 struct Block<'a> {
@@ -375,11 +384,7 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
                     code: joined(&words[at..after]),
                     body: (body.len() > WORDS_OF_AN_EMPTY_BLOCK).then(|| joined(body)),
                     ignored: marks.ignored,
-                    ignored_on_lines: marks
-                        .ignored_at
-                        .into_iter()
-                        .map(|at| 1 + source[..at].matches('\n').count())
-                        .collect(),
+                    ignored_at: marks.ignored_at,
                 });
                 at = after;
                 continue;
@@ -401,6 +406,70 @@ pub fn test_functions(source: &str) -> Vec<TestFunction> {
             _ => marks = Marks::default(),
         }
         at += 1;
+    }
+    found
+}
+
+fn opens_an_attribute(words: &[Word<'_>], at: usize) -> Option<usize> {
+    let opening = at + 1 + usize::from(text(words, at + 1) == "!");
+    (text(words, at) == "#" && text(words, opening) == "[").then_some(opening)
+}
+
+fn texts(words: &[Word<'_>]) -> String {
+    words.iter().map(|word| word.text).collect()
+}
+
+pub fn allowed_lints(source: &str) -> Vec<AllowedLint> {
+    let words: Vec<Word<'_>> = words(source)
+        .into_iter()
+        .filter(|word| !word.is_doc)
+        .collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < words.len() {
+        let Some(opening) = opens_an_attribute(&words, at) else {
+            at += 1;
+            continue;
+        };
+        let after = after_group(&words, opening);
+        let mut item = after;
+        while let Some(opening) = opens_an_attribute(&words, item) {
+            item = after_group(&words, opening);
+        }
+        let on = words
+            .get(item)
+            .and_then(|word| source[word.at..].lines().next())
+            .unwrap_or_default()
+            .trim_end();
+        for allows in opening + 1..after {
+            let follows = text(&words, allows - 1);
+            let is_the_attribute =
+                allows == opening + 1 || follows == "," && text(&words, opening + 1) == "cfg_attr";
+            if !is_the_attribute
+                || !["allow", "expect"].contains(&text(&words, allows))
+                || text(&words, allows + 1) != "("
+            {
+                continue;
+            }
+            let end = after_group(&words, allows + 1);
+            let listed = words.get(allows + 2..end - 1).unwrap_or_default();
+            for lint in listed.split(|word| word.text == ",") {
+                let (Some(first), Some(last)) = (lint.first(), lint.last()) else {
+                    continue;
+                };
+                if text(lint, 1) == "=" {
+                    continue;
+                }
+                found.push(AllowedLint {
+                    name: texts(lint),
+                    only_if: texts(&words[opening + 1..allows]),
+                    on: on.to_owned(),
+                    attribute: words[at].at..words[allows + 1].at,
+                    at: first.at..last.at + last.text.len(),
+                });
+            }
+        }
+        at = after;
     }
     found
 }

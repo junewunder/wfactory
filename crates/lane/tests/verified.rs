@@ -662,6 +662,112 @@ fn a_skipped_test_and_an_ignored_one_are_listed_with_file_line_and_the_line_itse
 }
 
 #[test]
+fn a_skip_taken_from_one_test_and_put_on_another_is_listed_on_the_other() {
+    const SKIP: &str = "@pytest.mark.skip\n";
+    const PYTHON: &str = "@pytest.mark.asyncio\nasync def test_a():\n    assert a()\n\n\n@pytest.mark.asyncio\nasync def test_b():\n    assert b()\n";
+    const GO: &str =
+        "func TestA(t *testing.T) {\n\tcheck(t)\n}\n\nfunc TestB(t *testing.T) {\n\tcheck(t)\n}\n";
+    let harness = Harness::new();
+    let session = begins_with(
+        &harness,
+        &[
+            ("test_a.py", &format!("{SKIP}{PYTHON}")),
+            (
+                "a_test.go",
+                &GO.replacen("\tcheck", "\tt.Skip()\n\tcheck", 1),
+            ),
+        ],
+    );
+    let (test_a, test_b) = PYTHON.split_once("\n\n\n").unwrap();
+    writes_at(
+        &harness,
+        "test_a.py",
+        &format!("{test_a}\n\n\n{SKIP}{test_b}"),
+    );
+    let (go_a, go_b) = GO.split_once("\n\n").unwrap();
+    writes_at(
+        &harness,
+        "a_test.go",
+        &format!(
+            "{go_a}\n\n{}",
+            go_b.replace("\tcheck", "\tt.Skip()\n\tcheck")
+        ),
+    );
+    assert_eq!(
+        loosened_in_words(&session),
+        [
+            "a_test.go:6: a test newly skipped: t.Skip()",
+            "test_a.py:6: a test newly skipped: @pytest.mark.skip",
+        ]
+    );
+
+    writes_at(&harness, "test_a.py", "");
+    writes_at(&harness, "test_c.py", &format!("{SKIP}{PYTHON}"));
+    assert_eq!(
+        loosened_in_words(&session),
+        ["a_test.go:6: a test newly skipped: t.Skip()"],
+        "a skipped test that only moved is not newly skipped"
+    );
+}
+
+#[test]
+fn of_two_skips_alike_on_one_test_the_added_one_is_listed() {
+    const SKIPS_ON_OLD: &str = "@pytest.mark.skipif(old, reason='x')\ndef test_a():\n    a()\n";
+    let harness = Harness::new();
+    let session = begins_with(&harness, &[("test_a.py", SKIPS_ON_OLD)]);
+    writes_at(
+        &harness,
+        "test_a.py",
+        &format!("@pytest.mark.skipif(slow, reason='y')\n{SKIPS_ON_OLD}"),
+    );
+    assert_eq!(
+        loosened_in_words(&session),
+        ["test_a.py:1: a test newly skipped: @pytest.mark.skipif(slow, reason='y')"]
+    );
+}
+
+#[test]
+fn a_long_line_is_quoted_around_what_it_was_listed_for() {
+    let harness = Harness::new();
+    let session = begins_with(&harness, &[("a.py", "a()\n"), ("web/a.test.ts", "a();\n")]);
+    let long = "letters, ".repeat(30);
+    let outside = format!("/srv/{}/of-someone", "deep/".repeat(40));
+    writes_at(
+        &harness,
+        "a.py",
+        &format!("a('{long}')  # noqa: E501\nb('{outside}')  # type: ignore\n"),
+    );
+    writes_at(
+        &harness,
+        "web/a.test.ts",
+        &format!("it.skip('{long}', a);\n"),
+    );
+    let said = loosened_in_words(&session);
+    assert!(
+        said[0].starts_with("web/a.test.ts:1: a test newly skipped: it.skip('letters")
+            && said[0].ends_with('\u{2026}'),
+        "{said:?}"
+    );
+    assert!(
+        said[1].starts_with("a.py:1: a lint newly allowed: \u{2026}")
+            && said[1].ends_with("letters, ')  # noqa: E501"),
+        "{said:?}"
+    );
+    assert!(said[2].ends_with("')  # type: ignore"), "{said:?}");
+    assert!(said.iter().all(|line| line.chars().count() < 220));
+
+    let form = for_a_pull_request(&session);
+    assert!(form.contains("') # noqa: E501`"), "{form}");
+    assert!(
+        form.contains(&format!(
+            "`b('{PATH_OUTSIDE_THE_CHECKOUT}') # type: ignore`"
+        )),
+        "{form}"
+    );
+    assert!(!form.contains("of-someone"), "{form}");
+}
+
+#[test]
 fn a_test_file_deleted_and_never_committed_is_listed_with_how_many_tests_it_held() {
     let harness = Harness::new();
     let session = begins_with(

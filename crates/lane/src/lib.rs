@@ -475,7 +475,7 @@ pub use crate::usage::{
 };
 pub use crate::verified::{
     AskedAbout, CheckedLine, FailedLine, KeptRun, LoosenedBy, LoosenedLine, NotCheckedLine,
-    NotCheckedSince, PARTS_AT_A_STOP, RanTo, SettledNothing, VERIFIED_PARTS, Verified,
+    NotCheckedSince, PARTS_AT_A_STOP, QuotedLine, RanTo, SettledNothing, VERIFIED_PARTS, Verified,
     VerifiedLine, VerifiedPart,
 };
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
