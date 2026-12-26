@@ -840,6 +840,7 @@ fn a_lane_waiting_for_another_steps_build_is_shown_with_its_unit_and_why() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads who holds a lock from /proc")]
 fn status_shows_a_key_a_process_writes_the_processes_waiting_on_it_and_a_key_whose_writer_is_gone()
 {
     let db = Db::new();

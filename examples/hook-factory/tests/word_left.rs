@@ -248,6 +248,10 @@ fn has(text: &str, parts: &[&str]) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn word_is_brought_once_at_the_next_call_also_when_many_run_at_once() {
     let world = World::new();
     world.starts("two");
@@ -440,6 +444,10 @@ fn word_waits_for_a_step_that_can_carry_it_and_a_subagent_does_not_take_it() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn an_ended_session_is_refused_with_its_end_and_an_unknown_one_with_where_to_look() {
     let world = World::new();
     world.starts("two");

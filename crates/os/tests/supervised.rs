@@ -196,8 +196,11 @@ fn on_a_mac_a_tool_in_the_homes_cargo_folder_runs_unless_the_given_path_has_one(
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "tells what a job is given only on Linux"
+)]
 fn on_linux_no_folder_is_added_to_the_path_of_a_job() {
     let unit = Unit::new("linuxtools");
     let home = unit.dir.path().join("home");
@@ -453,7 +456,7 @@ fn record_of(unit: &Unit) -> PathBuf {
 }
 
 fn killed_supervisor_of(unit: &Unit) -> Pid {
-    let job = pid_of(&unit.observe());
+    let job = pid_of(&unit.until(|seen| !matches!(seen, Observed::Starting)));
     let supervisor = os::Processes::process(&os::Ps::default(), raw(job))
         .unwrap()
         .unwrap()
@@ -584,6 +587,10 @@ fn a_start_clears_the_records_of_an_earlier_boot_and_may_take_the_name_of_one() 
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads from /proc when a process started"
+)]
 fn a_process_that_got_the_pid_of_a_command_is_of_no_job_wherever_the_clock_was_set() {
     let unit = Unit::new("reused");
     unit.start(&["sleep", "60"]);

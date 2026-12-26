@@ -497,6 +497,10 @@ fn one_fails_beside_one_that_stays() {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "finds in /proc what a copy started"
+    )]
     fn no_copy_and_nothing_a_copy_started_outlives_the_command() {
         let fixture = Fixture::new();
         let hangup = (!this_ignores_a_hangup()).then_some("-HUP");

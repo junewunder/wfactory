@@ -77,8 +77,4 @@
     "examples/hook-factory/tests/recaps.rs",
     "examples/tool-factory/tests/pull_request_news.rs",
 ]
-"reads /proc" = [
-    "crates/facts/tests/memory.rs",
-    "examples/tool-factory/tests/own_build.rs",
-]
-"opens a terminal with setsid" = ["examples/tool-factory/tests/person_command.rs"]
+"reads /proc" = ["crates/facts/tests/memory.rs"]

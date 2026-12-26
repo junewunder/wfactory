@@ -69,7 +69,6 @@ impl StandIn {
 }
 
 #[cfg(test)]
-#[cfg(target_os = "linux")]
 mod tests {
     use std::process::Command;
 
@@ -90,6 +89,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "runs a stand-in for systemd, which is built only for Linux"
+    )]
     fn stand_ins_first_called_at_the_same_moment_all_answer_and_all_are_the_one_program_the_build_compiled()
      {
         let dir = tempfile::tempdir().unwrap();

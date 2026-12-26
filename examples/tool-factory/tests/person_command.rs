@@ -18,6 +18,15 @@ use test_services::{command_in_world, until};
 const KEPT_FROM_CHILDREN: OpenptFlags = OpenptFlags::CLOEXEC;
 #[cfg(not(target_os = "linux"))]
 const KEPT_FROM_CHILDREN: OpenptFlags = OpenptFlags::empty();
+#[cfg(target_os = "linux")]
+const IN_THE_TERMINAL: &[&str] = &["setsid", "--ctty", "--wait"];
+#[cfg(not(target_os = "linux"))]
+const IN_THE_TERMINAL: &[&str] = &[
+    "perl",
+    "-MPOSIX",
+    "-e",
+    "my $tiocsctty = 0x20007461; POSIX::setsid() > 0 && ioctl(STDIN, $tiocsctty, 0) && exec(@ARGV); die $!",
+];
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 const SET_BY_SESSIONS: &[&str] = &[
     "WF_STATE_DIR",
@@ -126,8 +135,9 @@ impl Checkout {
                 .unwrap()
         };
         let child = self
-            .command("setsid")
-            .args(["--ctty", "--wait", "sh", "-c", line])
+            .command(IN_THE_TERMINAL[0])
+            .args(&IN_THE_TERMINAL[1..])
+            .args(["sh", "-c", line])
             .stdin(screen())
             .stdout(screen())
             .stderr(screen())
@@ -337,6 +347,10 @@ fn two_terminals_that_both_get_a_yes_run_the_command_once() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads from /proc whether the command still runs"
+)]
 fn a_terminal_closed_in_the_middle_is_heard_as_an_end_without_a_result() {
     let checkout = Checkout::new();
     let mut session = checkout.session();

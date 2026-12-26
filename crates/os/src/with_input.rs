@@ -324,8 +324,11 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "needs GNU timeout to put a child in a group of its own"
+    )]
     fn at_the_limit_a_child_in_a_group_of_its_own_ends_too() {
         let dir = tempfile::tempdir().unwrap();
         let runs = RunsWithInput::default();

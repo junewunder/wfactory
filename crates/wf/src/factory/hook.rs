@@ -399,7 +399,9 @@ impl Factory {
         crate::run_in(&state_dir, &told_in_the_log, "hook", |state_dir, clock, _| {
             let span = span_of(&event, mark);
             let _entered = span.enter();
-            if let Err(error) = adopted {
+            if let Err(error) = adopted
+                && error.kind() != std::io::ErrorKind::Unsupported
+            {
                 tracing::warn!(name: "hook.orphans_not_adopted", %error, "hook.orphans_not_adopted");
             }
             if let Some(error) = not_noted {

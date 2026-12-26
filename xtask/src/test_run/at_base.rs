@@ -188,7 +188,6 @@ fn check_out(root: &Path, commit: &str, tree: &Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::files::tests::Checkout;
-    #[cfg(target_os = "linux")]
     use crate::test_run::Named;
     use crate::test_run::managers::Managers;
     use crate::test_run::pool::{self, Shape};
@@ -267,14 +266,12 @@ mod tests {
         assert!(!tree.exists());
     }
 
-    #[cfg(target_os = "linux")]
     fn costing(milliseconds: u32) -> String {
         format!(
             "#[test]\nfn costs() {{ let used = || std::fs::read_to_string(\"/proc/thread-self/schedstat\").unwrap().split(' ').next().unwrap().parse::<u64>().unwrap(); while used() < {milliseconds}_000_000 {{ for n in 0..100_000 {{ std::hint::black_box(n); }} }} }}\n"
         )
     }
 
-    #[cfg(target_os = "linux")]
     fn checked_as_a_unit(checkout: &Checkout) -> (Result<(), String>, String) {
         let refused_in = || {
             Ok(RefusedIn::PackagesOf {
@@ -297,7 +294,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "its made-up test reads its processor time from /proc"
+    )]
     fn a_unit_passes_a_file_its_base_has_over_the_budget_until_it_makes_the_file_dearer() {
         let checkout = checkout();
         checkout.git(&["switch", "-q", "-C", "main"]);

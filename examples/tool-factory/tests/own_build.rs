@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
@@ -36,6 +37,12 @@ fi
 chmod 755 "$target/release/tool-factory"
 "#
 );
+
+type Inode = u64;
+
+fn inode_of(file: &Path) -> Inode {
+    std::fs::metadata(file).unwrap().ino()
+}
 
 struct World {
     dir: tempfile::TempDir,
@@ -90,11 +97,11 @@ impl World {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    fn has_an_old_build(&self) -> Vec<u8> {
+    fn has_an_old_build(&self) -> Inode {
         self.has_a_build_in(&self.main(), "an old build")
     }
 
-    fn has_a_build_in(&self, checkout: &Path, which: &str) -> Vec<u8> {
+    fn has_a_build_in(&self, checkout: &Path, which: &str) -> Inode {
         let mut old = std::fs::read(FACTORY).unwrap();
         old.extend(which.as_bytes());
         let release = checkout.join(RELEASE);
@@ -103,7 +110,7 @@ impl World {
             .unwrap()
             .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
             .unwrap();
-        old
+        inode_of(&release)
     }
 
     fn command(&self, program: &Path, checkout: &Path, args: &[&str]) -> Command {
@@ -282,8 +289,22 @@ impl Session {
         assert!(self.hears_the_answer().starts_with("notes.txt has 3 words"));
     }
 
-    fn runs(&self) -> Vec<u8> {
-        std::fs::read(format!("/proc/{}/exe", self.child.id())).unwrap()
+    #[cfg(target_os = "linux")]
+    fn runs(&self, build: Inode) -> bool {
+        inode_of(Path::new(&format!("/proc/{}/exe", self.child.id()))) == build
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn runs(&self, build: Inode) -> bool {
+        let pid = self.child.id().to_string();
+        let told = Command::new("lsof")
+            .args(["-w", "-a", "-p", &pid, "-d", "txt", "-Fi"])
+            .output()
+            .unwrap();
+        String::from_utf8(told.stdout)
+            .unwrap()
+            .lines()
+            .any(|field| field == format!("i{build}"))
     }
 }
 
@@ -299,6 +320,7 @@ fn five_servers_on_old_code_cause_one_build_and_each_moves_at_a_call_once_no_che
  {
     let world = World::new();
     let old = world.has_an_old_build();
+    let old_size = std::fs::metadata(world.release()).unwrap().len();
     let unit = world.adds_a_unit();
     let commit = world.commits("second slow");
     let worktree = world.dir.path().join("worktree");
@@ -326,21 +348,23 @@ fn five_servers_on_old_code_cause_one_build_and_each_moves_at_a_call_once_no_che
     world.lets_slow_code_build();
     world.until_its_build_is("in_place", &commit);
 
-    let new = std::fs::read(world.release()).unwrap();
     assert!(
-        new.ends_with(b"second slow\n"),
+        std::fs::read(world.release())
+            .unwrap()
+            .ends_with(b"second slow\n"),
         "the committed code is built"
     );
+    let new = inode_of(&world.release());
     for session in &mut sessions {
-        assert!(session.runs() == old, "a server moves only at a call");
+        assert!(session.runs(old), "a server moves only at a call");
         session.answers_from_a_newer_server();
-        assert!(session.runs() == new);
+        assert!(session.runs(new));
         session.answers_from_the_same_server();
     }
 
     working.calls("take", json!({"wait_seconds": 60}));
     let still_asked = working.hears_the_answer();
-    let old_prompt = format!("Asked by a build of {} bytes", old.len());
+    let old_prompt = format!("Asked by a build of {old_size} bytes");
     assert!(still_asked.contains(&old_prompt), "{still_asked}");
     working.calls(
         "submit",
@@ -348,7 +372,7 @@ fn five_servers_on_old_code_cause_one_build_and_each_moves_at_a_call_once_no_che
     );
     let ended = working.hears_the_answer();
     assert!(ended.contains("This session holds no unit now"), "{ended}");
-    assert!(working.runs() == old, "a unit in hand holds the move off");
+    assert!(working.runs(old), "a unit in hand holds the move off");
     working.answers_from_a_newer_server();
 
     checking.answers_from_the_same_server();
@@ -356,13 +380,13 @@ fn five_servers_on_old_code_cause_one_build_and_each_moves_at_a_call_once_no_che
     checking.calls("run_check", check(60));
     let verdict = checking.hears_the_answer();
     assert!(verdict.contains("passed"), "{verdict}");
-    assert!(checking.runs() == old, "a waiting check holds the move off");
+    assert!(checking.runs(old), "a waiting check holds the move off");
     checking.answers_from_a_newer_server();
 
     let command = world.command(&worktree.join(RELEASE), &worktree, &["mcp"]);
     let mut in_the_worktree = Session::of(command);
     in_the_worktree.answers_from_the_same_server();
-    assert!(in_the_worktree.runs() == own);
+    assert!(in_the_worktree.runs(own));
 
     assert_eq!(world.built(), ["second slow"]);
     let job = world.own_build()["attempt"]["job"].to_string();
@@ -438,8 +462,8 @@ fn edits_and_a_build_of_older_code_put_the_next_off_and_one_that_fails_leaves_th
     assert!(!shown.contains("build of its own code"), "{shown}");
 
     session.answers_from_the_same_server();
-    assert!(session.runs() == old);
-    assert!(std::fs::read(world.release()).unwrap() == old);
+    assert!(session.runs(old));
+    assert_eq!(inode_of(&world.release()), old);
     let beside = std::fs::read_dir(world.release().parent().unwrap()).unwrap();
     assert_eq!(beside.count(), 1, "the refused build is removed");
 }
@@ -458,7 +482,7 @@ fn a_build_that_no_longer_starts_when_a_server_would_move_leaves_the_server_answ
     std::fs::write(&gone, "").unwrap();
     session.answers_from_the_same_server();
     session.answers_from_the_same_server();
-    assert!(session.runs() == old);
+    assert!(session.runs(old));
 }
 
 #[test]
@@ -470,6 +494,6 @@ fn a_factory_that_does_not_ask_for_it_builds_nothing() {
     command.env_remove(BUILDS_ITSELF_ENV);
     let mut session = Session::of(command);
     session.answers_from_the_same_server();
-    assert!(session.runs() == old);
+    assert!(session.runs(old));
     assert!(!world.main().join(".wf/own-build").exists());
 }

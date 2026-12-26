@@ -75,7 +75,6 @@
 "examples/tool-factory/src/main.rs" = "reads the size of its own running build"
 "examples/tool-factory/tests/own_build.rs" = "reads the file a running factory was started from"
 "examples/tool-factory/tests/owner.rs" = "tests jobs under the systemd runner and starts commands in a session of their own"
-"examples/tool-factory/tests/person_command.rs" = "starts a command in a session of its own"
 "examples/tool-factory/tests/take.rs" = "lists the systemd services a take started"
 "examples/tool-factory/tests/without_systemd.rs" = "puts programs that stand for systemd's on the path"
 "examples/toy/tests/every_factory.rs" = "tests up"

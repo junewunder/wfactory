@@ -56,7 +56,7 @@ pub fn words(source: &str) -> Vec<Word<'_>> {
     words
 }
 
-fn attribute_end(words: &[Word], start: usize) -> Option<usize> {
+pub fn attribute_end(words: &[Word], start: usize) -> Option<usize> {
     let is = |at: usize, text: &str| words.get(at).is_some_and(|word| word.text == text);
     if !is(start, "#") {
         return None;
@@ -92,7 +92,7 @@ fn starts_an_item(words: &[Word]) -> bool {
         .is_some_and(|word| STARTS_AN_ITEM.contains(&word.text))
 }
 
-fn end_of_configured(words: &[Word], start: usize, before: &str) -> usize {
+pub fn end_of_configured(words: &[Word], start: usize, before: &str) -> usize {
     let ends_at_comma =
         COMES_BEFORE_A_LIST_ENTRY.contains(&before) || !starts_an_item(&words[start..]);
     let mut depth = 0usize;

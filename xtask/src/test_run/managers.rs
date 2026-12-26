@@ -343,7 +343,6 @@ fn folders_in(group: &Path) -> std::io::Result<Vec<OsString>> {
 }
 
 #[cfg(test)]
-#[cfg(target_os = "linux")]
 mod tests {
     use std::io::{BufRead, BufReader};
 
@@ -376,6 +375,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "starts a systemd user manager")]
     fn a_manager_in_which_a_job_ran_or_a_service_was_installed_is_not_used_again() {
         let managers = Managers::here();
         assert_eq!(managers.told(), "");
@@ -393,6 +393,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "starts a systemd user manager")]
     fn a_manager_knows_no_unit_of_the_person_and_no_bus_of_their_session() {
         let manager = Manager::started().unwrap();
         sh(
@@ -402,6 +403,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "starts a systemd user manager")]
     fn the_manager_a_test_program_was_given_is_the_one_asked_for_an_answer() {
         let managers = Managers::here().asked(Questions {
             answers_within: Duration::from_secs(1),
@@ -430,6 +432,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "starts a systemd user manager")]
     fn nothing_is_left_of_a_check_that_was_killed() {
         let mut check = Command::new(std::env::args_os().next().unwrap())
             .args(["--ignored", "--nocapture", "--exact", HOLDS_ONE])

@@ -252,6 +252,10 @@ fn a_server_that_replaces_another_keeps_the_record_also_when_the_first_ended_cle
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_compacted_or_resumed_conversation_is_the_same_session_and_a_cleared_one_another_in_its_thread()
 {
     let world = World::new();
@@ -499,6 +503,10 @@ fn neither_a_prompt_nor_what_a_tool_was_given_is_kept() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_session_started_from_anothers_shell_is_recorded_as_its_child_by_the_hooks_alone() {
     let world = World::new();
     world.starts("the-parent", "startup");

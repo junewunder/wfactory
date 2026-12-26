@@ -53,21 +53,31 @@ fn read_folders(fields: &str) -> BTreeMap<u32, PathBuf> {
 mod tests {
     use super::*;
 
+    fn own_folder_told_on(system: System) -> Option<PathBuf> {
+        let own = BTreeSet::from([std::process::id()]);
+        let folders = working_folders(system, &own, Duration::from_secs(60)).unwrap();
+        folders.into_values().next()
+    }
+
     #[test]
-    fn a_process_has_the_same_folder_by_lsof_as_by_the_kernel() {
+    fn a_process_has_the_folder_lsof_tells() {
         assert_eq!(
             read_folders("p12\nfcwd\nn/a b\np13\nfcwd\nn/\n"),
             BTreeMap::from([(12, PathBuf::from("/a b")), (13, PathBuf::from("/"))])
         );
-        let own = BTreeSet::from([std::process::id()]);
-        let told = |system| {
-            let folders = working_folders(system, &own, Duration::from_secs(60)).unwrap();
-            folders.into_values().next()
-        };
-        let here = std::env::current_dir().unwrap();
-        assert_eq!(told(System::Linux), Some(here.clone()));
-        if crate::version_on_path(LSOF).is_some() {
-            assert_eq!(told(System::MacOs), Some(here));
+        if System::HERE == System::MacOs || crate::version_on_path(LSOF).is_some() {
+            let here = std::env::current_dir().unwrap();
+            assert_eq!(own_folder_told_on(System::MacOs), Some(here));
         }
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "reads the folder of a process from /proc"
+    )]
+    fn a_process_has_the_folder_the_kernel_tells() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(own_folder_told_on(System::Linux), Some(here));
     }
 }

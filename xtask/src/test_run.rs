@@ -119,7 +119,6 @@ struct Named<'a> {
 }
 
 #[cfg(test)]
-#[cfg(target_os = "linux")]
 impl Named<'_> {
     fn on_no_base(words: &[String]) -> Named<'_> {
         Named {
@@ -1753,7 +1752,6 @@ mod tests {
     }
 
     const LESS_THAN_50_MILLISECONDS: &str = "0m0?0[0-4]*";
-    #[cfg(target_os = "linux")]
     const LESS_THAN_100_MILLISECONDS: &str = "0m0?0*";
 
     fn burning_while_it_has_used(less: &str) -> String {
@@ -1870,7 +1868,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts the services started under systemd"
+    )]
     fn the_work_of_a_job_and_of_a_process_that_detached_counts_and_a_new_file_is_held_to_it() {
         const BURNS_ELSEWHERE: &str = "burn='BURN; touch \"$0\"'\nHOW sh -c \"$burn\" \"$0.done\" > /dev/null 2>&1\nfor _ in $(seq 600); do [ -e \"$0.done\" ] && break; sleep 0.1; done\nrm \"$0.done\"\n";
         let burns = |how: &str| {
@@ -1905,7 +1906,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts the services started under systemd"
+    )]
     fn a_file_that_starts_three_services_is_refused_at_the_number_two_and_passes_at_three() {
         let starts = |times: usize| "systemd-run --user --quiet true\n".repeat(times);
         let three_one_of_them_by_a_job = format!(
@@ -1953,7 +1957,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts the services started under systemd"
+    )]
     fn a_file_that_starts_too_many_services_only_beside_others_passes_and_both_counts_are_told() {
         let mut programs = Programs::new().with(
             "varies",
@@ -1971,7 +1978,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "counts the services started under systemd"
+    )]
     fn a_file_named_for_its_services_is_judged_by_that_file_alone_and_passes_where_it_starts_few() {
         const TEST: &str = "alone/tests/services.rs";
         let checkout = Checkout::of_packages_that_depend_on_each_other(&["alone"]);

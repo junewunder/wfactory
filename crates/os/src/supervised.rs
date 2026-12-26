@@ -822,6 +822,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "reads from /proc when a process started"
+    )]
     fn a_pid_taken_by_another_program_after_the_clock_was_set_back_is_neither_job_nor_supervisor() {
         let now = Process::running(std::process::id()).unwrap();
         let taken = SeenRunning {

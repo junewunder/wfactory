@@ -7,22 +7,29 @@ use os::System;
 use super::build::{Executable, Workspace};
 use super::in_the_workspace;
 
+mod hidden;
+
 pub const LISTED_IN: &str = "xtask/needs_linux.toml";
 const LEFT_OUT: &str = "     Left out ";
 const LEAVE_OUT_ONE_TEST: &str = "leave out only the tests that need Linux, each with #[cfg_attr(not(target_os = \"linux\"), ignore = \"why it needs Linux\")]";
 
-const A_MAC_RUNS: [(&str, &str); 9] = [
+const A_MAC_RUNS: [(&str, &str); 7] = [
     ("crates/os/", STARTS_JOBS_THERE),
     ("crates/jobs/", STARTS_JOBS_THERE),
     ("crates/store/", KEEPS_FILES_THERE),
     ("crates/cache/", KEEPS_FILES_THERE),
     ("crates/logdb/", KEEPS_FILES_THERE),
     ("crates/mining/", KEEPS_FILES_THERE),
-    ("examples/tool-factory/tests/mcp.rs", SERVES_TOOLS_THERE),
-    ("examples/tool-factory/tests/owner.rs", SERVES_TOOLS_THERE),
+    ("examples/tool-factory/tests/", SERVES_TOOLS_THERE),
+];
+const MAY_STILL_BE_ENTERED: [(&str, &str); 2] = [
     (
-        "examples/tool-factory/tests/without_systemd.rs",
-        SERVES_TOOLS_THERE,
+        "examples/tool-factory/tests/pull_request_news.rs",
+        "each of its tests waits for the look at GitHub that only systemd-run starts",
+    ),
+    (
+        "examples/tool-factory/tests/take.rs",
+        "its sessions take units beside lanes that run under systemd",
     ),
 ];
 const STARTS_JOBS_THERE: &str = "wf starts and follows jobs on a Mac with this code";
@@ -105,7 +112,8 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
         .filter_map(|source| source.strip_prefix(&workspace.root).ok())
         .map(|source| source.display().to_string())
         .collect();
-    check_against(&workspace.root, &there)
+    check_against(&workspace.root, &there)?;
+    hidden::check(&workspace.root)
 }
 
 fn check_against(root: &Path, there: &BTreeSet<String>) -> anyhow::Result<()> {
@@ -123,10 +131,18 @@ fn check_against(root: &Path, there: &BTreeSet<String>) -> anyhow::Result<()> {
                     "{LISTED_IN} lists {file}, which is the source of no test executable: rename its line with the file, or take the line out"
                 ));
             }
-            if let Some((place, why)) = A_MAC_RUNS.iter().find(|(place, _)| file.starts_with(place))
+            let must_run = A_MAC_RUNS.iter().find(|(place, _)| file.starts_with(place));
+            let may_be_entered = MAY_STILL_BE_ENTERED.iter().any(|(named, _)| *named == file);
+            if let Some((place, why)) = must_run
+                && !may_be_entered
             {
+                let but_for: String = MAY_STILL_BE_ENTERED
+                    .iter()
+                    .filter(|(named, _)| named.starts_with(place))
+                    .map(|(named, why)| format!(", all but {named}, since {why}"))
+                    .collect();
                 wrong.push(format!(
-                    "{LISTED_IN} lists {file}, but a Mac must run the tests of {place}: {why}. Take the line out and {LEAVE_OUT_ONE_TEST}"
+                    "{LISTED_IN} lists {file}, but a Mac must run the tests of {place}{but_for}: {why}. Take the line out and {LEAVE_OUT_ONE_TEST}"
                 ));
             }
             if !seen.insert(file.clone()) {
@@ -153,7 +169,8 @@ mod tests {
         let there = [
             "a/tests/lanes.rs",
             "crates/os/tests/new.rs",
-            "examples/tool-factory/tests/without_systemd.rs",
+            "examples/tool-factory/tests/script_tools.rs",
+            "examples/tool-factory/tests/take.rs",
         ];
         check_against(root.path(), &there.map(String::from).into())
             .err()
@@ -189,7 +206,7 @@ mod tests {
         for (file, why) in [
             ("crates/os/tests/new.rs", STARTS_JOBS_THERE),
             (
-                "examples/tool-factory/tests/without_systemd.rs",
+                "examples/tool-factory/tests/script_tools.rs",
                 SERVES_TOOLS_THERE,
             ),
         ] {
@@ -198,15 +215,19 @@ mod tests {
                 assert!(told.contains(part), "{part}: {told}");
             }
         }
+        assert_eq!(
+            refused("\"runs lanes\" = [\"examples/tool-factory/tests/take.rs\"]"),
+            None
+        );
     }
 
     #[test]
     fn each_place_a_mac_must_run_is_there() {
         let root = crate::workspace_root().unwrap();
-        for (place, _) in A_MAC_RUNS {
+        for (place, _) in A_MAC_RUNS.iter().chain(&MAY_STILL_BE_ENTERED) {
             assert!(
                 root.join(place).exists(),
-                "{place} is gone: name in A_MAC_RUNS where it lives now"
+                "{place} is gone: name in A_MAC_RUNS or MAY_STILL_BE_ENTERED where it lives now"
             );
         }
     }

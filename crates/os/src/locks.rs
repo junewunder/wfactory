@@ -165,6 +165,7 @@ mod tests {
     };
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "reads who holds a lock from /proc")]
     fn a_holder_the_kernel_skipped_in_every_reading_is_found_by_its_open_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("main.lock");

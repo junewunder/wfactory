@@ -183,6 +183,10 @@ fn a_run_outlives_the_session_that_started_it_while_another_waits_and_stops_with
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads from /proc whether the process of a session still runs"
+)]
 fn a_server_that_was_killed_counts_as_gone_and_one_that_replaces_it_as_waiting() {
     let harness = that_runs();
     let (mut first, mut second) = (session(&harness, FIRST), session(&harness, SECOND));

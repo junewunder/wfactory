@@ -87,13 +87,20 @@ mod tests {
     use std::path::Path;
 
     use super::{Admits, LOCK_IN_ITS_FOLDER, MEMINFO_IN_ITS_FOLDER};
+    use crate::machine_folder::{System, machine_folder};
     use crate::{ADMISSION_LOCK, MEMINFO, runtime_dir};
 
     #[test]
     fn a_factory_told_nothing_shares_the_machines_lock_and_one_told_a_folder_has_its_own() {
         let machine = Admits::asked(None);
         assert_eq!(machine.apart_in(), None);
-        assert_eq!(machine.lock().unwrap(), runtime_dir().join(ADMISSION_LOCK));
+        let of_the_machine = match System::HERE {
+            System::Linux => runtime_dir().join(ADMISSION_LOCK),
+            System::MacOs => machine_folder(System::MacOs, |name| std::env::var_os(name))
+                .unwrap()
+                .join(LOCK_IN_ITS_FOLDER),
+        };
+        assert_eq!(machine.lock().unwrap(), of_the_machine);
 
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().canonicalize().unwrap();

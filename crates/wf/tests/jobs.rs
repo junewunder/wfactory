@@ -993,6 +993,10 @@ fn poll_is_refused_without_wait_past_a_minute_and_under_a_tenth_of_a_second() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads from /proc which signals a process ignores"
+)]
 fn a_start_that_waits_under_nohup_outlives_a_hangup_and_is_still_ended_by_a_sigterm() {
     let factory = Factory::new();
     let mut waiting = command_in_world("nohup", factory.state_dir())
@@ -1565,6 +1569,10 @@ fn a_slot_without_a_limit_cannot_be_held_and_the_refusal_names_the_line_to_add()
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the agent app that runs a shell"
+)]
 fn a_release_without_an_id_ends_the_one_hold_of_the_agent_app_that_runs_the_shell() {
     let holder = Holder::of_a_slot_of_one();
     let factory = Factory::new();

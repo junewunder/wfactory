@@ -2266,6 +2266,10 @@ fn of_codex(checkout: &Checkout, hooks_say: Option<&str>) -> Mcp {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads from /proc which process started a session"
+)]
 fn a_codex_session_its_hook_recorded_below_the_parents_app_is_its_child_on_record_too() {
     let checkout = Checkout::new();
     drop(of_this_process(&checkout, PARENT));
@@ -2296,6 +2300,10 @@ fn a_codex_session_with_no_recorded_one_above_it_holds_as_its_thread() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads from /proc which process started a session"
+)]
 fn children_that_start_while_their_parents_server_is_down_leave_its_job_to_the_next_one() {
     let checkout = Checkout::new();
     let mut first = of_this_process(&checkout, PARENT);

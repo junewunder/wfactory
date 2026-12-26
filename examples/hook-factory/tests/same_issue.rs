@@ -145,6 +145,10 @@ impl World {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_second_session_asked_to_work_an_issue_hears_of_the_first_which_changed_two_files() {
     let world = World::where_one_works_on_12();
     let told = world.asked(TWO, "Work on #12, please").unwrap();
@@ -218,6 +222,10 @@ fn a_session_is_told_only_the_issues_the_other_worked_after_they_were_named() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_session_that_ended_is_told_of_for_a_day_and_an_open_one_for_as_long_as_it_runs() {
     let world = World::where_one_works_on_12();
     world.was_last_heard(ONE, 50);

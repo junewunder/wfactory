@@ -136,6 +136,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "reads from /proc in which control group a process runs"
+    )]
     fn the_processes_of_a_unit_include_those_of_the_groups_below_it() {
         let own = Process::running(std::process::id()).unwrap();
         let cgroups = std::fs::read_to_string("/proc/self/cgroup").unwrap();
@@ -160,6 +164,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "reads from /proc in which control group a process runs"
+    )]
     fn a_later_process_with_the_main_processs_number_is_not_taken_for_it() {
         let own = Process::running(std::process::id()).unwrap();
         let cgroups = std::fs::read_to_string("/proc/self/cgroup").unwrap();
@@ -177,6 +185,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "reads from /proc in which control group a process runs"
+    )]
     fn a_followed_job_is_told_with_what_it_holds_and_without_it_only_where_that_cannot_be_read() {
         let own = Process::running(std::process::id()).unwrap();
         let cgroups = std::fs::read_to_string("/proc/self/cgroup").unwrap();
@@ -207,6 +219,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "reads from /proc in which control group a process runs"
+    )]
     fn a_running_process_outside_the_jobs_unit_is_not_taken_for_the_job() {
         let name = JobName::new("wf-followed-never-started").unwrap();
         let own = Process::running(std::process::id()).unwrap();

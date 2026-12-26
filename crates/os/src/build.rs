@@ -165,6 +165,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "reads the running image at /proc/self/exe"
+    )]
     fn only_the_very_file_that_runs_is_taken_for_the_running_image() {
         let running = crate::executable().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -180,6 +184,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "reads the running image at /proc/self/exe"
+    )]
     fn the_running_build_is_worked_out_once_from_the_running_image() {
         let first = Build::running().unwrap();
         assert_eq!(Build::running().unwrap(), first);
@@ -190,7 +198,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "reads the running image at /proc/self/exe"
+    )]
     fn a_program_to_start_is_read_again_only_when_it_is_not_the_running_image() {
         let running = std::fs::read_link(super::RUNNING_IMAGE).unwrap();
         assert!(is_the_running_image(std::fs::metadata(&running)));

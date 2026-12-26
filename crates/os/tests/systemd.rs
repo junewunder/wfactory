@@ -1,4 +1,3 @@
-#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
@@ -41,6 +40,7 @@ impl Unit {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_job_that_ended_tells_the_processor_time_it_used() {
     let unit = Unit::new("cpu");
     unit.start(&["true"]);
@@ -49,6 +49,7 @@ fn a_job_that_ended_tells_the_processor_time_it_used() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_job_past_its_time_limit_is_stopped_by_systemd_and_reads_as_timed_out() {
     let unit = Unit::new("limit");
     let mut spec = unit.spec(&["sleep", "30"]);
@@ -74,6 +75,7 @@ fn counts_calls(unit: &mut Unit) -> std::path::PathBuf {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn however_often_a_running_job_is_looked_at_systemd_is_asked_no_more_until_it_ends() {
     let mut unit = Unit::new("followed");
     let calls = counts_calls(&mut unit);
@@ -100,6 +102,7 @@ fn however_often_a_running_job_is_looked_at_systemd_is_asked_no_more_until_it_en
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_followed_job_ends_as_one_who_never_followed_it_sees_it_end() {
     let kill = |unit: &Unit, pid: u32| {
         let pid = pid.to_string();
@@ -154,6 +157,7 @@ fn a_followed_job_ends_as_one_who_never_followed_it_sees_it_end() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_followed_job_someone_else_stops_is_seen_gone() {
     let unit = Unit::new("elsewhere");
     unit.start(&["sleep", "60"]);
@@ -165,6 +169,7 @@ fn a_followed_job_someone_else_stops_is_seen_gone() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_running_job_holds_memory_and_one_never_started_holds_an_unknown_amount() {
     let unit = Unit::new("held");
     unit.start(&["sleep", "30"]);
@@ -196,6 +201,10 @@ fn a_running_job_holds_memory_and_one_never_started_holds_an_unknown_amount() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads the memory available from /proc"
+)]
 fn the_machine_has_some_memory_available() {
     let available = Systemd::new().memory_available();
     assert!(
@@ -209,6 +218,10 @@ fn the_machine_has_some_memory_available() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads the load from /proc and the control groups"
+)]
 fn the_machine_has_cores_and_a_one_minute_load_and_an_unreadable_load_is_unknown() {
     let cores = Systemd::new().cores();
     assert!(
@@ -230,6 +243,7 @@ fn the_machine_has_cores_and_a_one_minute_load_and_an_unreadable_load_is_unknown
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_running_job_has_an_oom_score_adjust_of_500_so_the_kernel_kills_it_first() {
     let unit = Unit::new("oomscore");
     unit.start(&["sh", "-c", "echo ready-$$; exec sleep 30"]);
@@ -286,6 +300,7 @@ impl Drop for SliceWithoutTheProcessorController {
 const LEAVES_OUT_THE_SLICE: &str = "case $word in --slice=*) continue;; esac";
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_job_runs_in_the_slice_all_jobs_share_and_the_slice_has_the_low_weight() {
     let unit = Unit::new("inslice");
     unit.start(&["sleep", "30"]);
@@ -301,6 +316,7 @@ fn a_job_runs_in_the_slice_all_jobs_share_and_the_slice_has_the_low_weight() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_job_in_the_slice_and_one_begun_outside_it_are_found_again_after_a_restart_and_stopped() {
     let inside = Unit::new("inside");
     let mut outside = Unit::new("outside");
@@ -323,6 +339,7 @@ fn a_job_in_the_slice_and_one_begun_outside_it_are_found_again_after_a_restart_a
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_job_starts_outside_the_slice_where_the_system_refuses_it() {
     let mut unit = Unit::new("noslice");
     unit.starts_through(
@@ -358,6 +375,7 @@ fn shown_of_unit(unit: &str, property: &str) -> String {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_weight_is_a_property_of_the_service_and_a_job_without_one_has_none() {
     for (what, weight, shown) in [("heavy", Some(400), "400"), ("usual", None, "[not set]")] {
         let unit = Unit::new(what);
@@ -371,6 +389,7 @@ fn a_weight_is_a_property_of_the_service_and_a_job_without_one_has_none() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_job_with_a_weight_starts_where_the_processor_has_no_cgroup_controller() {
     let slice = SliceWithoutTheProcessorController::new();
     let mut unit = Unit::new("nocpu");
@@ -407,6 +426,7 @@ fn still_running(pid: &str) -> bool {
     reason = "a test waiting on a real process measures its deadline on the clock"
 )]
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_stop_ends_every_process_the_job_started() {
     let unit = Unit::new("group");
     let pid_file = unit.dir.path().join("child.pid");
@@ -458,6 +478,7 @@ fn systemd_run_no_block(unit: &Unit, properties: &[&str], command: &[&str]) {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_job_whose_start_waits_behind_another_unit_is_not_started_and_already_holds_what_it_promised() {
     let ahead = Unit::new("ahead");
     let queued = Unit::new("queued");
@@ -512,6 +533,7 @@ fn until_shown(unit: &Unit, property: &str, wanted: impl Fn(&str) -> bool) {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_service_that_runs_waits_as_long_as_its_failed_starts_made_it_until_they_are_forgotten() {
     let unit = Unit::new("failedstarts");
     systemd_run_no_block(
@@ -738,22 +760,26 @@ fn assert_fenced(layout: &Layout, what: &str) {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_fenced_job_sees_its_tree_kept_folder_and_seen_paths_and_nothing_of_home_checkout_or_state_with_the_state_in_the_checkout_under_home()
  {
     assert_fenced(&laid_out(true, true), "fence-in-home");
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_fenced_job_sees_nothing_of_a_checkout_and_a_state_folder_apart_under_tmp() {
     assert_fenced(&laid_out(false, false), "fence-in-tmp");
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_fenced_job_sees_nothing_of_a_checkout_under_tmp_whose_state_folder_is_inside_it() {
     assert_fenced(&laid_out(false, true), "fence-tmp-inside");
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn the_same_probe_unfenced_reads_and_writes_all_a_fenced_one_cannot() {
     let answers = probed_in(&laid_out(true, true), "fence-off", false);
     for probe in [
@@ -776,6 +802,7 @@ fn the_same_probe_unfenced_reads_and_writes_all_a_fenced_one_cannot() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_fenced_job_systemd_cannot_set_up_ends_with_a_setup_exit_code() {
     let unit = Unit::new("fence-missing");
     let spec = JobSpec {
@@ -824,6 +851,7 @@ fn environment_of(fenced: bool, what: &str) -> BTreeMap<String, String> {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_fenced_job_gets_exactly_the_passed_environment_and_nothing_the_user_manager_or_the_promise_sets()
  {
     let unfenced = environment_of(false, "env-open");
@@ -844,6 +872,10 @@ fn a_fenced_job_gets_exactly_the_passed_environment_and_nothing_the_user_manager
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads the network interfaces from /proc"
+)]
 fn the_network_guard_refuses_to_run_a_command_that_can_list_an_interface_besides_the_loopback() {
     let listed = std::fs::read_to_string("/proc/net/dev").unwrap();
     let reachable: Vec<&str> = listed
@@ -878,6 +910,10 @@ fn the_network_guard_refuses_to_run_a_command_that_can_list_an_interface_besides
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "looks at the network namespace a command runs in"
+)]
 fn the_network_guard_refuses_to_run_a_command_in_the_network_namespace_wf_runs_in() {
     let dir = tempfile::tempdir().unwrap();
     let ran = dir.path().join("ran");
@@ -900,6 +936,7 @@ fn the_network_guard_refuses_to_run_a_command_in_the_network_namespace_wf_runs_i
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_fenced_job_named_by_a_relative_path_runs_the_script_in_its_own_tree() {
     let layout = laid_out(false, false);
     let unit = Unit::new("fence-relative");
@@ -975,6 +1012,7 @@ impl Drop for FailingService {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts jobs under systemd")]
 fn a_service_the_manager_gave_up_on_is_listed_with_its_folder_command_and_output() {
     let dir = tempfile::tempdir().unwrap();
     let failing = FailingService::started(dir.path());

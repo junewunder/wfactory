@@ -177,6 +177,10 @@ fn has(line: &str, parts: &[&str]) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn each_open_session_is_one_line_beside_those_of_its_work_tree() {
     let world = World::new();
     for (session, tree, asked) in [

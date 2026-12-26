@@ -679,6 +679,10 @@ fn a_refusal_given_in_time_is_given_though_a_later_handler_hangs() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc what a hook left running"
+)]
 fn a_start_is_told_its_lines_and_the_answers_in_time_though_a_line_and_a_handler_hang() {
     let input = at("SessionStart", json!({"source": "startup"}));
     for (limit_ms, limit) in [
@@ -711,6 +715,10 @@ fn a_start_is_told_its_lines_and_the_answers_in_time_though_a_line_and_a_handler
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc what a hook left running"
+)]
 fn at_the_limit_nothing_a_handler_started_is_left_even_in_a_session_of_its_own() {
     let world = World::new();
     let (reply, took) = timed(|| told(world.hook_of("starts,greets"), &before("true")));
@@ -720,6 +728,10 @@ fn at_the_limit_nothing_a_handler_started_is_left_even_in_a_session_of_its_own()
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc what a hook left running"
+)]
 fn a_process_left_by_a_handler_that_answers_or_panics_in_time_ends_with_the_hook() {
     for (handler, logged) in [
         ("leaves", "hook.answered"),

@@ -340,6 +340,10 @@ fn a_conversation_gets_it_once_across_its_servers_and_again_after_a_compaction()
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc the app that runs a session"
+)]
 fn a_conversation_begun_by_a_clear_gets_it_too_from_the_server_that_outlived_the_one_before() {
     let world = World::new();
     world.put(

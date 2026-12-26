@@ -1,9 +1,9 @@
-#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs::File;
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads who holds a lock from /proc")]
 fn a_flock_on_a_disk_folder_names_its_holder_and_the_process_blocked_on_it() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let path = dir.path().join("key.writing");

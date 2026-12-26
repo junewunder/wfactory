@@ -1,4 +1,3 @@
-#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::Write;
@@ -66,6 +65,10 @@ fn check_refusal(why: &str, error: std::io::Error) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "asks systemd to keep the machine awake"
+)]
 fn staying_awake_holds_off_sleep_and_the_lid_until_it_is_dropped() {
     let why = format!("wf test {} awake", std::process::id());
     let masked = os::sleep_is_masked().unwrap();
