@@ -252,14 +252,10 @@ fn conflicts_settled_while_a_stack_is_checked_land_together_in_the_next_round() 
 
 impl Queue {
     fn one_that_missed_a_stack(&self, settler: &mut ConflictSettler) -> u64 {
-        let (missed, _) = self.adds("missed");
-        self.main_adds("moved");
-        let settled = Turn::Settled {
-            pull_request: missed,
-        };
-        assert_eq!(turn(settler, keeps_both), settled);
+        let missed = Turn::Settled { pull_request: 1 };
+        assert_eq!(turn(settler, keeps_both), missed);
         support::push_elsewhere(&self.harness.origin, LIST, "all else\n");
-        missed
+        1
     }
 
     fn finishes_beside(&self, name: &str) -> u64 {
@@ -294,7 +290,7 @@ fn settles_when_told(
 #[test]
 fn one_that_missed_a_stack_is_waited_for_and_goes_first_though_its_settling_ends_after_the_landing()
 {
-    let queue = Queue::new();
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
     let missed = queue.one_that_missed_a_stack(&mut queue.settler());
     let under = queue.finishes_beside("under");
     let mut lander = queue.lander();
@@ -341,7 +337,7 @@ fn one_that_missed_a_stack_is_waited_for_and_goes_first_though_its_settling_ends
 
 #[test]
 fn a_settling_that_never_ends_holds_the_lander_for_the_bound_once_and_one_that_failed_no_more() {
-    let queue = Queue::new();
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
     let clock = &queue.harness.clock;
     let mut settler = queue.settler();
     queue.one_that_missed_a_stack(&mut settler);
@@ -374,9 +370,7 @@ fn a_settling_that_never_ends_holds_the_lander_for_the_bound_once_and_one_that_f
 
 #[test]
 fn a_settling_of_one_that_never_missed_holds_no_stack_back() {
-    let queue = Queue::new();
-    queue.adds("new");
-    queue.main_adds("moved");
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
     let beside = queue.finishes_beside("beside");
     queue.while_it_settles(&mut queue.settler(), &mut || {
         let round = queue.one_round();
@@ -387,7 +381,7 @@ fn a_settling_of_one_that_never_missed_holds_no_stack_back() {
 #[test]
 fn the_waits_for_company_and_for_a_settling_last_no_longer_together_than_the_longer_one() {
     let company = A_SETTLING_IS_WAITED_FOR * 2;
-    let queue = Queue::new();
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
     let clock = &queue.harness.clock;
     let mut settler = queue.settler();
     queue.one_that_missed_a_stack(&mut settler);
@@ -1659,7 +1653,7 @@ fn a_conflict_only_in_files_a_resolver_settles_keeps_nothing_still() {
 #[test]
 fn one_that_shares_no_commit_with_the_branch_stops_no_other_from_landing() {
     for settles in [true, false] {
-        let queue = Queue::new();
+        let (queue, _) = Queue::where_two_conflicts_with_the_branch();
         let mut settler = queue.settler();
         let mut lander = if settles {
             queue.lander()
@@ -1667,10 +1661,8 @@ fn one_that_shares_no_commit_with_the_branch_stops_no_other_from_landing() {
             queue.plain_lander()
         };
         let mut round = || captured(|| queue.round(&mut lander, &mut || {}));
-        let (repaired, _) = queue.adds("repaired");
-        queue.main_adds("moved");
         round();
-        queue.repairs_adding(repaired, "repaired");
+        queue.repairs_adding(1, "repaired");
         queue.main_adds("moved again");
         let (_, log) = round();
         assert_eq!(log.named("kept_still.moved")[0]["to"], "kept_still");
@@ -1860,11 +1852,10 @@ impl Queue {
         self.gh.has_status(&self.gh.head_of(number), GATE, gate);
     }
 
-    fn one_not_ready_that_conflicts_with_the_branch(&self) -> u64 {
-        let (number, _) = self.adds("settled");
-        self.turns_ready(number, "pending");
-        self.main_adds("moved");
-        number
+    fn where_one_not_ready_conflicts_with_the_branch() -> (Queue, u64) {
+        let (queue, _) = Queue::where_two_conflicts_with_the_branch();
+        queue.turns_ready(1, "pending");
+        (queue, 1)
     }
 
     fn conflicts_with_what_is_settled(&self, name: &str) -> u64 {
@@ -1875,8 +1866,7 @@ impl Queue {
 
 #[test]
 fn a_settled_conflict_outlasts_the_check_of_one_alone_and_is_in_the_next_stack() {
-    let queue = Queue::new();
-    let settled = queue.one_not_ready_that_conflicts_with_the_branch();
+    let (queue, settled) = Queue::where_one_not_ready_conflicts_with_the_branch();
     let alone = queue.conflicts_with_what_is_settled("alone");
     let [third, fourth] = ["third", "fourth"].map(|name| queue.finishes_beside(name));
     let mut lander = queue.lander().sorts_by_named_tests(true);
@@ -1919,9 +1909,8 @@ fn a_settled_conflict_outlasts_the_check_of_one_alone_and_is_in_the_next_stack()
 
 #[test]
 fn the_halves_of_a_stack_that_failed_start_no_settlement_and_the_stack_after_them_does() {
-    let queue = Queue::new();
-    let late = queue.one_not_ready_that_conflicts_with_the_branch();
-    let halves = ["one", "two"].map(|name| queue.finishes_beside(name));
+    let (queue, late) = Queue::where_one_not_ready_conflicts_with_the_branch();
+    let halves = ["left", "right"].map(|name| queue.finishes_beside(name));
     let mut lander = queue.lander();
     let mut settler = queue.settler();
     let mut looked_during = Vec::new();
@@ -1946,8 +1935,7 @@ fn the_halves_of_a_stack_that_failed_start_no_settlement_and_the_stack_after_the
 
 #[test]
 fn a_newer_settlement_stands_beside_the_one_onto_the_branch_also_while_its_checks_run_again() {
-    let queue = Queue::new();
-    let twice = queue.one_not_ready_that_conflicts_with_the_branch();
+    let (queue, twice) = Queue::where_one_not_ready_conflicts_with_the_branch();
     queue.turns_ready(twice, "success");
     let (mut lander, mut settler) = (queue.lander(), queue.settler());
     let settled = Turn::Settled {
@@ -1980,8 +1968,12 @@ fn a_newer_settlement_stands_beside_the_one_onto_the_branch_also_while_its_check
 #[test]
 fn a_settlement_is_kept_when_the_branch_moves_and_forgotten_once_it_conflicts_with_the_branch() {
     let (queue, _) = Queue::where_two_conflicts_with_the_branch();
+    let above = queue.conflicts_with_what_is_settled("above");
     let mut settler = queue.settler();
-    turn(&mut settler, keeps_both);
+    for pull_request in [1, above] {
+        let settled = Turn::Settled { pull_request };
+        assert_eq!(turn(&mut settler, keeps_both), settled);
+    }
     let before = support::remote_head(&queue.harness);
     support::push_elsewhere(&queue.harness.origin, "other.txt", "other");
     assert_eq!(turn(&mut settler, never_asked), Turn::NothingToSettle);
@@ -1989,18 +1981,17 @@ fn a_settlement_is_kept_when_the_branch_moves_and_forgotten_once_it_conflicts_wi
     let interrupted = |_: &ToSettle<'_>| Settling::Interrupted { why: String::new() };
     let (_, log) = captured(|| turn(&mut settler, interrupted));
     let forgotten = log.named("stack_lander.settled_conflict_no_longer_fits");
-    assert_eq!(forgotten.len(), 1, "{forgotten:?}");
-    assert_eq!(forgotten[0]["settled_onto"], before);
-    assert_eq!(
-        forgotten[0]["why"],
-        "the branch holds what conflicts with it"
-    );
+    let numbers: Vec<_> = forgotten.iter().map(|one| &one["pull_request"]).collect();
+    assert_eq!(numbers, [&above.to_string(), "1"], "{forgotten:?}");
+    assert_eq!(forgotten[1]["settled_onto"], before);
+    for one in &forgotten {
+        assert_eq!(one["why"], "the branch holds what conflicts with it");
+    }
 }
 
 #[test]
 fn one_lands_as_it_was_settled_before_while_it_is_settled_onto_another_stack() {
-    let queue = Queue::new();
-    let twice = queue.one_not_ready_that_conflicts_with_the_branch();
+    let (queue, twice) = Queue::where_one_not_ready_conflicts_with_the_branch();
     queue.turns_ready(twice, "success");
     let (mut lander, mut settler) = (queue.lander(), queue.settler());
     turn(&mut settler, keeps_both);
@@ -2020,4 +2011,42 @@ fn one_lands_as_it_was_settled_before_while_it_is_settled_onto_another_stack() {
     let pull_request = twice;
     assert_eq!(settled.unwrap(), Turn::Settled { pull_request });
     assert!(log.named("conflict.illegal").is_empty());
+}
+
+#[test]
+fn one_settled_onto_a_stack_lands_as_settled_after_the_members_landed_one_by_one() {
+    let (queue, _) = Queue::where_two_conflicts_with_the_branch();
+    let second = queue.conflicts_with_what_is_settled("second");
+    let pull_request = queue.conflicts_with_what_is_settled("both");
+    queue.turns_ready(pull_request, "pending");
+    let (mut lander, mut settler) = (queue.lander(), queue.settler());
+    for pull_request in [1, second] {
+        let settled = Turn::Settled { pull_request };
+        assert_eq!(turn(&mut settler, keeps_both), settled);
+    }
+    let mut looked = false;
+    let (_, log) = captured(|| {
+        lander
+            .round(&mut |asked: &ToGate<'_>| {
+                if asked.pull_requests == [1, second] {
+                    queue.turns_ready(pull_request, "success");
+                    let settled = Turn::Settled { pull_request };
+                    assert_eq!(turn(&mut settler, keeps_both), settled);
+                    return Ok::<_, Error>(fails_by(&[]));
+                }
+                if asked.pull_requests == [second] {
+                    assert_eq!(queue.landed(), [1]);
+                    assert_eq!(turn(&mut settler, never_asked), Turn::NothingToSettle);
+                    looked = true;
+                }
+                Ok(passed())
+            })
+            .unwrap();
+    });
+    assert!(looked);
+    let lost = log.named("stack_lander.settled_conflict_no_longer_fits");
+    assert!(lost.is_empty(), "{lost:?}");
+    assert_eq!(queue.landed(), [1, second]);
+    queue.round(&mut lander, &mut || {});
+    assert_eq!(queue.landed(), [1, second, pull_request]);
 }

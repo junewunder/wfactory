@@ -993,28 +993,56 @@ impl StackLander {
         Ok(None)
     }
 
-    fn carried(
+    fn merged_files(
         &self,
         tree: &Path,
-        (from, onto): (&str, &str),
-        made: &Made,
-    ) -> Result<Option<String>, ToolError> {
-        let from = format!("--merge-base={from}");
-        let args = ["merge-tree", "--write-tree", &from, onto, &made.commit];
+        base: &str,
+        sides: [&str; 2],
+    ) -> Result<(bool, String), ToolError> {
+        let base = format!("--merge-base={base}");
+        let args = ["merge-tree", "--write-tree", &base, sides[0], sides[1]];
         let ran = self.git.ran(tree, &args)?;
-        match ran.code {
-            Some(0) => Ok(ran.stdout.lines().next().map(str::to_owned)),
-            Some(1) => Ok(None),
+        match (ran.code, ran.stdout.lines().next()) {
+            (Some(code @ (0 | 1)), Some(files)) => Ok((code == 0, files.to_owned())),
             _ => Err(crate::git::failed(tree, &args, &ran)),
         }
     }
 
-    fn may_fit_again(&self, tree: &Path, tip: &str, made: &Made) -> Result<bool, ToolError> {
-        if self.carried(tree, (&made.onto, tip), made)?.is_some() {
-            return Ok(true);
+    fn carried(&self, tree: &Path, onto: &str, made: &Made) -> Result<Option<String>, ToolError> {
+        let (clean, files) = self.merged_files(tree, &made.onto, [onto, &made.commit])?;
+        Ok(clean.then_some(files))
+    }
+
+    fn landed_part_of_its_stack(
+        &self,
+        tree: &Path,
+        tip: &str,
+        made: &Made,
+    ) -> Result<String, ToolError> {
+        let above_the_branch = format!("{}..{}", made.branch, made.onto);
+        let args = ["rev-list", "--first-parent", "--parents", "--reverse"];
+        let merges = self
+            .git
+            .run(tree, &[&args[..], &[&above_the_branch]].concat())?;
+        let mut landed = made.branch.as_str();
+        for merge in merges.lines() {
+            let mut commits = merge.split(' ');
+            let (Some(commit), Some(merged_in)) = (commits.next(), commits.nth(1)) else {
+                break;
+            };
+            if !is_ancestor(&self.git, tree, merged_in, tip)? {
+                break;
+            }
+            landed = commit;
         }
-        Ok(self.first_not_under(tree, tip, made)?.is_some()
-            && self.carried(tree, (&made.branch, tip), made)?.is_some())
+        Ok(landed.to_owned())
+    }
+
+    fn may_fit_again(&self, tree: &Path, tip: &str, made: &Made) -> Result<bool, ToolError> {
+        let landed = self.landed_part_of_its_stack(tree, tip, made)?;
+        let (clean, stack_on_tip) = self.merged_files(tree, &landed, [tip, &made.onto])?;
+        let onto = if clean { &stack_on_tip } else { tip };
+        Ok(self.carried(tree, onto, made)?.is_some())
     }
 
     pub(super) fn merged_as_settled(
@@ -1048,7 +1076,7 @@ impl StackLander {
                 misfit.get_or_insert((made, format!("{held} was under it and is not now")));
                 continue;
             }
-            let Some(files) = self.carried(tree, (&made.onto, &before), made)? else {
+            let Some(files) = self.carried(tree, &before, made)? else {
                 let why = String::from("what landed since conflicts with it");
                 misfit.get_or_insert((made, why));
                 continue;
