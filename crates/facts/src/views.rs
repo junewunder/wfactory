@@ -72,7 +72,7 @@ fn refuse_the_forgotten(sessions: &Sessions, session: &str) -> anyhow::Result<()
 
 const LIMIT: &str = "limit";
 
-fn limit_arg(help: &'static str) -> Arg {
+pub fn limit_arg(help: &'static str) -> Arg {
     Arg::new(LIMIT)
         .long(LIMIT)
         .value_name("COUNT")
@@ -81,7 +81,12 @@ fn limit_arg(help: &'static str) -> Arg {
         .help(help)
 }
 
-fn and_more(all: usize, limit: usize) -> String {
+pub fn limit(asked: &ArgMatches) -> anyhow::Result<usize> {
+    let limit = asked.get_one::<u32>(LIMIT).copied().unwrap_or_default();
+    Ok(usize::try_from(limit)?)
+}
+
+pub fn and_more(all: usize, limit: usize) -> String {
     match all.saturating_sub(limit) {
         0 => String::new(),
         more => format!("\nand {more} more: --limit {all} prints them"),

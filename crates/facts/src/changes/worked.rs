@@ -511,13 +511,17 @@ impl Worked {
             .filter_map(|(branch, at)| Some((branch.as_deref()?, at)))
     }
 
-    pub fn last_branch(&self) -> Option<&str> {
+    pub fn last_work(&self) -> Option<(Timestamp, Option<&str>)> {
         let edited = self.edits.iter().map(|edit| (edit.at, &edit.branch));
         let made = (self.made.iter())
             .filter(|made| !made.is_of_another_repository)
             .map(|made| (made.at, &made.branch));
-        let (_, branch) = edited.chain(made).max_by_key(|(at, _)| *at)?;
-        branch.as_deref()
+        let (at, branch) = edited.chain(made).max_by_key(|(at, _)| *at)?;
+        Some((at, branch.as_deref()))
+    }
+
+    pub fn last_branch(&self) -> Option<&str> {
+        self.last_work()?.1
     }
 }
 

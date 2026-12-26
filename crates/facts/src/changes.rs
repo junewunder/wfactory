@@ -4,7 +4,7 @@ mod ignored;
 mod link;
 mod worked;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use anyhow::Context;
 use jiff::Timestamp;
@@ -18,11 +18,10 @@ use self::ignored::ignored_by_git;
 use self::link::{Change, Own, link};
 pub use self::link::{Link, LinkedBy};
 use self::worked::{Checkouts, Worked};
+use crate::read::read_side_by_side;
 use crate::rework::patches::PULL_REQUEST_MERGED;
 use crate::sessions::{Sessions, Written};
 use crate::tip::tip_of_the_default_branch;
-
-const MOST_READERS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Landed {
@@ -50,6 +49,8 @@ pub struct Changes {
     pub changes: Vec<Landed>,
     pub sessions_linked_to_nothing: Vec<LedToNothing>,
     pub sessions_without_a_transcript: usize,
+    #[serde(skip)]
+    pub last_work_of_sessions: BTreeMap<String, Timestamp>,
 }
 
 fn own(commit: &Commit) -> Own {
@@ -184,28 +185,7 @@ fn read_each(
     checkouts: &Checkouts,
     ours: &[String],
 ) -> anyhow::Result<Vec<Worked>> {
-    let readers = std::thread::available_parallelism().map_or(1, usize::from);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let read_some = || {
-        let mut read = Vec::new();
-        while let Some(one) = written.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-            read.push(Worked::read(one, checkouts, ours)?);
-        }
-        anyhow::Ok(read)
-    };
-    let mut worked = Vec::new();
-    std::thread::scope(|scope| {
-        let reading: Vec<_> = (0..readers.min(MOST_READERS))
-            .map(|_| scope.spawn(read_some))
-            .collect();
-        for read in reading {
-            let read = read
-                .join()
-                .map_err(|_| anyhow::anyhow!("a reader of transcripts panicked"))?;
-            worked.extend(read?);
-        }
-        anyhow::Ok(())
-    })?;
+    let mut worked = read_side_by_side(written, |one| Worked::read(one, checkouts, ours))?;
     worked.sort_by(|one, other| (one.first, &one.session).cmp(&(other.first, &other.session)));
     Ok(worked)
 }
@@ -255,8 +235,8 @@ fn led_to_nothing(
     })
 }
 
-pub fn changes(
-    hand: &Hand<'_, ()>,
+pub fn changes<S>(
+    hand: &Hand<'_, S>,
     sessions: &Sessions,
     since: Timestamp,
 ) -> anyhow::Result<Changes> {
@@ -333,6 +313,10 @@ pub fn changes(
             .collect(),
         sessions_linked_to_nothing: nothing,
         sessions_without_a_transcript: sessions.that_edited_and_are_gone(since)?,
+        last_work_of_sessions: worked
+            .iter()
+            .filter_map(|worked| Some((worked.session.clone(), worked.last_work()?.0)))
+            .collect(),
     })
 }
 

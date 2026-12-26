@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io::{BufRead, Read as _, Seek, SeekFrom};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
@@ -9,6 +10,7 @@ use crate::event::{Event, events_of};
 use crate::formats::NotUnderstood;
 use crate::line::{Line, Usage};
 
+const MOST_READERS: usize = 4;
 pub const LINE_LIMIT_BYTES: usize = 64 << 20;
 const TIMESTAMP: &str = "timestamp";
 const NO_TIME: Timestamp = Timestamp::MIN;
@@ -217,6 +219,34 @@ pub(crate) fn next_line(
             });
         }
     }
+}
+
+pub fn read_side_by_side<T: Sync, R: Send>(
+    each: &[T],
+    read: impl Fn(&T) -> anyhow::Result<R> + Sync,
+) -> anyhow::Result<Vec<R>> {
+    let readers = std::thread::available_parallelism().map_or(1, usize::from);
+    let next = AtomicUsize::new(0);
+    let read_some = || {
+        let mut found = Vec::new();
+        while let Some(one) = each.get(next.fetch_add(1, Ordering::Relaxed)) {
+            found.push(read(one)?);
+        }
+        anyhow::Ok(found)
+    };
+    std::thread::scope(|scope| {
+        let reading: Vec<_> = (0..readers.min(MOST_READERS))
+            .map(|_| scope.spawn(read_some))
+            .collect();
+        let mut found = Vec::new();
+        for read in reading {
+            let read = read
+                .join()
+                .map_err(|_| anyhow::anyhow!("a reader of transcripts panicked"))?;
+            found.extend(read?);
+        }
+        Ok(found)
+    })
 }
 
 #[cfg(test)]

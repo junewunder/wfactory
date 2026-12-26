@@ -1,7 +1,9 @@
 use anyhow::Context;
+use strum::VariantNames;
 use wf::clap::{Arg, ArgMatches, Command};
 use wf::{Factory, Hand, SignedDuration};
 
+use crate::changes::{Whose, merged_changes};
 use crate::figures::Figures;
 use crate::forecast::forecast;
 use crate::opened::opened_sessions;
@@ -12,8 +14,11 @@ const UNITS: &str = "units";
 const SUMMARY: &str = "summary";
 const FORECAST: &str = "forecast";
 const SESSIONS: &str = "sessions";
+const CHANGES: &str = "changes";
+const BY: &str = "by";
 const SINCE: &str = "since";
 const SESSIONS_SINCE: &str = "28d";
+const CHANGES_SINCE: &str = "7d";
 
 pub fn register(factory: Factory) -> Factory {
     factory.command(command(), run)
@@ -47,6 +52,24 @@ fn command() -> Command {
                 .arg(since_arg(
                     "Whole weeks from the one this long ago on, such as 7d or 90d, and the sessions with a reply in them",
                 ).default_value(SESSIONS_SINCE))
+                .arg(facts::transcripts_arg()),
+        )
+        .subcommand(
+            Command::new(CHANGES)
+                .about("Show what each merged change cost in tokens and time, and everything spent, on sessions that led to nothing too, divided by the changes merged")
+                .after_help("Which session made which change is what facts changes shows: its --help says what a change is and when a session belongs to one. Tokens count as in cost sessions, and those of lanes are read the same way, from their transcripts and not from the log, so they can differ from cost summary. Each session counts once, whoever ran it, and a reply copied into a fork counts only for the session that made it.\n\nEverything spent is every session whose last event is in the period, whole, also what it used before. So a session that ended before the period counts in the line of the change it led to, and not in everything spent. A session with no reply of its own is left out.\n\nTOKENS is IN, CACHED and OUT added up: input not read from the provider's cache, input read from it, and output. TIME is that of facts time without gaps over an hour: from the first event of a session to its last, waiting for a person included. Two sessions open at once count twice, a session and its subagents once.\n\nA session that led to several changes is split evenly between them. How much went to which is not known, so those lines say \"about\". A change made before the period by the same session gets no share.\n\nA change with no session that can be found counts as merged, and the figure per change then says \"at least\". So it does when a session of the period could not be read, or only in part. It says \"around\" when changes may be missing.\n\nA session that edited and led to no merged change was dropped, or its work is not merged yet: facts changes lists each with its branch. One that edited nothing changed no file of this repository, as far as its transcript shows, other than files git ignores.\n\nWith --json it prints one object with the fields of, since, by, changes, changes_only_others_made, per_merged_change, spent, by_outcome (led_to_a_change, edited_and_led_to_none, edited_only_before_the_period and edited_nothing), sessions_that_ended_before_the_period, sessions_not_read, github_not_read and history_is_cut_short. per_merged_change is left out when nothing merged, and its bound is exact, at_least or unsure. A change has pull_request, commit, title, landed, sessions, used (null when no session is known) and is_an_estimate. used, spent and each outcome have sessions, tokens, input_tokens, cached_input_tokens, output_tokens, at_least and seconds_without_long_gaps.")
+                .arg(since_arg(
+                    "Only changes merged, and sessions with their last event, this recently, such as 12h or 30d",
+                ).default_value(CHANGES_SINCE))
+                .arg(
+                    Arg::new(BY)
+                        .long(BY)
+                        .value_name("WHOSE")
+                        .default_value(<&str>::from(Whose::Both))
+                        .value_parser(Whose::VARIANTS.to_vec())
+                        .help("Count the sessions people opened, those of lanes, or both. A change only the others made is left out, and one with no known session is always counted"),
+                )
+                .arg(facts::limit_arg("How many changes to print. --json always has them all"))
                 .arg(facts::transcripts_arg()),
         )
         .subcommand(
@@ -88,6 +111,15 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
         let since = since.context("cost sessions looks back over a period: give --since AGO")?;
         let opened = opened_sessions(hand, since, &facts::folders(matches))?;
         return hand.show(&opened.human(), &serde_json::to_value(&opened)?);
+    }
+    if report == CHANGES {
+        let since = since.context("cost changes looks back over a period: give --since AGO")?;
+        let by: &String = matches
+            .get_one(BY)
+            .context("cost changes needs to know whose sessions to count: give --by")?;
+        let changes = merged_changes(hand, since, &facts::folders(matches), by.parse()?)?;
+        let words = changes.human(facts::limit(matches)?);
+        return hand.show(&words, &serde_json::to_value(&changes)?);
     }
     let units = units(hand.state_dir(), since)?;
     hand.show(&units.human(), &serde_json::to_value(&units)?)

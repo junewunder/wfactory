@@ -4,7 +4,7 @@ use clap::{ArgMatches, Command};
 use wf::Hand;
 
 use super::{
-    LIMIT, and_more, counted, day, folders, how_many_changes, limit_arg, since, since_arg,
+    and_more, counted, day, folders, how_many_changes, limit, limit_arg, since, since_arg,
     transcripts_arg,
 };
 use crate::changes::{Changes, Landed, LedToNothing, LinkedBy, changes};
@@ -136,10 +136,7 @@ fn in_words(shown: &Changes, limit: usize) -> String {
 fn run(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
     let sessions = Sessions::find(hand, &folders(asked))?;
     let shown = changes(hand, &sessions, since(asked, hand)?)?;
-    let limit = asked.get_one::<u32>(LIMIT).copied().unwrap_or_default();
-    hand.show(
-        &in_words(&shown, usize::try_from(limit)?),
-        &serde_json::to_value(&shown)?,
-    )?;
+    let limit = limit(asked)?;
+    hand.show(&in_words(&shown, limit), &serde_json::to_value(&shown)?)?;
     Ok(ExitCode::SUCCESS)
 }

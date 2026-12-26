@@ -125,6 +125,20 @@ pub(crate) struct Log {
     builds: HashMap<String, String>,
     pub(crate) checks_offered: Vec<Vec<String>>,
     pub(crate) lane_sessions_without_an_id: usize,
+    last_of_those_without_an_id: Vec<Option<Timestamp>>,
+}
+
+impl Run {
+    fn last_known(&self) -> Option<Timestamp> {
+        match self.job_still_runs {
+            true => None,
+            false => self.ended_at.or(self.started_at),
+        }
+    }
+
+    fn may_have_run_since(last_known: Option<Timestamp>, since: Timestamp) -> bool {
+        last_known.is_none_or(|last| last >= since)
+    }
 }
 
 fn count(counted: &mut Option<Counted>, name: &str) {
@@ -254,7 +268,10 @@ impl Log {
                 Some(session) => {
                     self.lanes.entry(session).or_default().insert(job, run);
                 }
-                None => self.lane_sessions_without_an_id += 1,
+                None => {
+                    self.lane_sessions_without_an_id += 1;
+                    self.last_of_those_without_an_id.push(run.last_known());
+                }
             }
         }
         Ok(())
@@ -454,6 +471,21 @@ impl Log {
             let workspaces = runs.values().filter_map(|run| run.workspace.clone());
             (session.as_str(), workspaces.collect())
         })
+    }
+
+    pub(crate) fn lane_sessions_since(&self, since: Timestamp) -> impl Iterator<Item = &str> {
+        let ran_since = move |run: &Run| Run::may_have_run_since(run.last_known(), since);
+        self.lanes
+            .iter()
+            .filter(move |(_, runs)| runs.values().any(ran_since))
+            .map(|(session, _)| session.as_str())
+    }
+
+    pub(crate) fn lane_sessions_without_an_id_since(&self, since: Timestamp) -> usize {
+        self.last_of_those_without_an_id
+            .iter()
+            .filter(|last| Run::may_have_run_since(**last, since))
+            .count()
     }
 
     pub(crate) fn work_trees(&self) -> impl Iterator<Item = PathBuf> {
