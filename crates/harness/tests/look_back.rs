@@ -195,7 +195,7 @@ fn the_twentieth_session_after_gives_a_comparison_that_is_recorded_once() {
     let said = fixture.says();
     for part in [
         "before 15 of 25 judged sessions had it (60%, 25 started)",
-        "after 5 of 20 judged sessions had it (25%, 20 started); recorded ",
+        "after 5 of 20 judged sessions had it (25%, 20 started); still there, but clearly rarer: 60% of judged sessions before, 25% after (chance of so few after if nothing had changed: ",
     ] {
         assert!(said.contains(part), "{part}: {said}");
     }
@@ -228,8 +228,26 @@ fn a_merged_adoption_is_not_active_until_a_session_starts_under_its_later_finger
     fixture.looks_back();
     let compared = fixture.answer();
     assert_eq!(compared["answer"], "compared", "{compared}");
+    assert_eq!(compared["change"]["verdict"], "gone");
     assert_eq!(compared["before"]["matching"], 45);
     assert_eq!(compared["after"]["matching"], 0);
+}
+
+#[test]
+fn a_rare_friction_not_seen_after_an_adoption_is_not_called_gone() {
+    let mut fixture = Fixture::with_an_adoption_after_an_experiment_on(&friction_name());
+    fixture.ran(OLD, 2, FRICTION);
+    fixture.ran(OLD, 38, OTHER);
+    fixture.ran(NEW, 20, OTHER);
+    fixture.looks_back();
+    let change = &fixture.answer()["change"];
+    assert_eq!(change["verdict"], "not_seen_since_but_could_be_chance");
+    assert_eq!(change["clean_sessions_still_needed"], 118);
+    let said = fixture.says();
+    assert!(
+        said.contains("could be chance: 118 more clean sessions would settle it"),
+        "{said}"
+    );
 }
 
 #[test]

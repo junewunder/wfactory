@@ -158,7 +158,7 @@ Bash cat src/lib.rs src/main.rs
 
 **Done when**
 
-- `friction compare {name} --before {period} --after FROM..TO --min-sessions 5 --sessions lanes`, with the period since the change as FROM..TO, gives the verdict \"gone\": no session had it, over at least as many judged sessions as the 5 here.
+- `friction compare {name} --before {period} --after FROM..TO --min-sessions 5 --sessions lanes`, with the period since the change as FROM..TO, gives the verdict \"gone\": no session had it, over at least 5 judged sessions, so many that it would be unlikely had nothing changed.
 - **REPLACE THIS LINE:** say what someone can see or run that shows the work is done, and what fails without it.
 "
         )
@@ -253,6 +253,44 @@ fn the_comparison_a_draft_asks_for_judges_as_many_sessions_before_the_change() {
         .unwrap();
     assert_eq!(compared.before.coverage.sessions_judged, min_sessions);
     assert_eq!(compared.before.sessions, 4);
+}
+
+#[test]
+fn the_clean_sessions_a_draft_asks_for_are_just_enough_for_the_comparison_to_say_gone() {
+    let before = || {
+        (0..8).map(|n| {
+            let command = if n < 2 { "just check" } else { "git status" };
+            ran(1, vec![bash(command)])
+        })
+    };
+    let (_state, log) = logged(&TITLES, &before().collect::<Vec<_>>());
+    let name = name_of(&log, "just check");
+    let text = log.draft(&name, 1).unwrap().text();
+    assert!(text.contains("over at least 26 judged sessions"), "{text}");
+    let verdict_after = |clean: usize| {
+        let after = (0..clean).map(|_| ran(1, vec![bash("git status")]));
+        let (_state, log) = logged(&TITLES, &before().chain(after).collect::<Vec<_>>());
+        let sides = mining::Sides::Periods {
+            before: "1970-01-01T00:01:00Z..1970-01-01T00:08:01Z"
+                .parse()
+                .unwrap(),
+            after: "1970-01-01T00:08:01Z..2000-01-02".parse().unwrap(),
+        };
+        let asked = mining::Asked {
+            friction: name.clone(),
+            sides,
+            tool: None,
+            min_sessions: 8,
+        };
+        log.compare(&asked, &[]).unwrap().change.verdict
+    };
+    assert_eq!(
+        (verdict_after(25), verdict_after(26)),
+        (
+            mining::Verdict::NotSeenSinceButCouldBeChance,
+            mining::Verdict::Gone
+        )
+    );
 }
 
 #[test]
