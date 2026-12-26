@@ -313,6 +313,14 @@ fn program_run_by(command: &Simple) -> Option<(String, Vec<String>)> {
     Some(ran.map_or_else(as_written, |ran| (ran.program, ran.args)))
 }
 
+pub(crate) fn commands_that_failed(command: &str) -> Vec<(String, Vec<String>)> {
+    may_have_given_the_failure(command)
+        .iter()
+        .filter(|command| !gives_no_failure(command))
+        .filter_map(program_run_by)
+        .collect()
+}
+
 fn gives_no_failure(command: &Simple) -> bool {
     program_run_by(command)
         .is_none_or(|(program, _)| GIVE_NO_FAILURE_OF_THEIR_OWN.contains(&program.as_str()))

@@ -51,8 +51,12 @@ pub fn tracked(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
     listed(root, &["--cached"])
 }
 
+pub fn tracked_and_new(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    listed(root, &["--cached", "--others", "--exclude-standard"])
+}
+
 pub fn with_extension(root: &Path, extension: &str) -> anyhow::Result<Vec<PathBuf>> {
-    let mut files = listed(root, &["--cached", "--others", "--exclude-standard"])?;
+    let mut files = tracked_and_new(root)?;
     files.retain(|path| path.extension().is_some_and(|found| found == extension));
     Ok(files)
 }

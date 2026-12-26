@@ -1,5 +1,6 @@
 pub mod compare;
 pub mod draft;
+pub mod fix;
 pub mod list;
 pub mod news;
 pub mod offered;
@@ -19,5 +20,6 @@ pub const SUBCOMMANDS: &[Subcommand] = &[
     show::SUBCOMMAND,
     sample::SUBCOMMAND,
     draft::SUBCOMMAND,
+    fix::SUBCOMMAND,
     compare::SUBCOMMAND,
 ];

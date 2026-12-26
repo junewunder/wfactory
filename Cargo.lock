@@ -976,6 +976,8 @@ dependencies = [
  "facts",
  "failures",
  "follow-ups",
+ "globset",
+ "guides",
  "jiff",
  "jobs",
  "lane",

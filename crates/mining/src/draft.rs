@@ -40,9 +40,9 @@ pub struct Draft {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Failure {
-    says: String,
-    worked_next: Option<WorkedNext>,
+pub(crate) struct Failure {
+    pub(crate) says: String,
+    pub(crate) worked_next: Option<WorkedNext>,
 }
 
 impl StateLog {
@@ -118,6 +118,14 @@ impl Draft {
         self.units.len()
     }
 
+    pub(crate) fn examples(&self) -> &[String] {
+        &self.examples
+    }
+
+    pub(crate) fn failure(&self) -> Option<&Failure> {
+        self.failure.as_ref()
+    }
+
     pub fn text(&self) -> String {
         format!("# {}\n\n{}", self.title(), self.body())
     }
@@ -153,7 +161,7 @@ impl Draft {
         format!("{}\n", paragraphs.join("\n\n"))
     }
 
-    fn situation(&self) -> String {
+    pub(crate) fn situation(&self) -> String {
         let not_judged = self.coverage.sessions_examined - self.coverage.sessions_judged;
         let not_judged = if not_judged == 0 {
             String::new()

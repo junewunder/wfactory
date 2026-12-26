@@ -313,6 +313,66 @@ fn the_factory_drafts_an_issue_to_a_new_file_without_gh_or_a_new_unit() {
 }
 
 #[test]
+fn the_factory_drafts_a_fix_and_its_evidence_in_the_named_directory_alone() {
+    let state = state_with_friction();
+    let listed = said(friction(state.path(), &["list", "--json"]));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let name = listed["friction"][0]["name"].as_str().unwrap();
+    let files = || {
+        let mut files: Vec<_> = state
+            .path()
+            .read_dir()
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        files.sort();
+        files
+    };
+    let before = files();
+    let fix = |name: &str, more: &[&str]| {
+        friction(
+            state.path(),
+            &[&["fix", name, "--to", "drafts", "--json"], more].concat(),
+        )
+    };
+    for (name, why) in [
+        (name, "was seen in 3 sessions, below the minimum of 5"),
+        ("command:00000000", "no session has the friction"),
+        ("empty-input:issue.json", "friction list shows the names"),
+        (
+            "review-finding:1a2b3c4d",
+            "friction sent-back shows the names",
+        ),
+        (
+            "gate-failure:1a2b3c4d",
+            "friction sent-back shows the names",
+        ),
+        ("detour:check-rerun-unchanged", "was seen in 0 units"),
+        ("nothing", "is no friction's name"),
+    ] {
+        let refused = fix(name, &[]);
+        assert!(!refused.status.success(), "{name}");
+        let said = String::from_utf8(refused.stderr).unwrap();
+        assert!(said.contains(why), "{said}");
+    }
+    assert_eq!(files(), before, "a refused fix writes nothing");
+
+    let drafted: Value = serde_json::from_str(&said(fix(name, &["--min-sessions", "3"]))).unwrap();
+    assert_eq!(
+        (&drafted["fix"], &drafted["otherwise"]),
+        (&json!("job"), &json!("tool"))
+    );
+    let mut after = files();
+    after.retain(|file| !before.contains(file));
+    assert_eq!(after, ["drafts"]);
+    let read = |key: &str| {
+        std::fs::read_to_string(state.path().join(drafted[key].as_str().unwrap())).unwrap()
+    };
+    assert!(read("piece").contains("The command: `just check`"));
+    assert!(read("evidence").contains("3 of 3 judged sessions"));
+}
+
+#[test]
 fn the_factory_compares_a_friction_across_two_periods() {
     let state = state_with_friction();
     let listed = said(friction(state.path(), &["list", "--json"]));

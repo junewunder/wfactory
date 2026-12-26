@@ -570,6 +570,10 @@ const WRITERS: &[(&str, Words)] = &[
     ),
     ("crates/lane/src/session.rs", Words::KeptIn("prompts")),
     (
+        "crates/mining/src/fix.rs",
+        Words::NotKept("a drafted fix and its evidence, in two files someone asks for"),
+    ),
+    (
         "crates/os/src/supervisor.rs",
         Words::NotKept("the output file of a job, which its command writes"),
     ),

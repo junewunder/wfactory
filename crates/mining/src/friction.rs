@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use strum::EnumIter;
 use wf::report::{nearest_rank, one_line};
 
 use crate::call_failures::{WorkedNext, worked_next};
@@ -26,7 +27,7 @@ const EXAMPLE_CHARS: usize = lane::BASH_COMMAND_CHARS;
 const HASH_BYTES: usize = 4;
 pub(crate) const HASH_DIGITS: usize = 2 * HASH_BYTES;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, EnumIter)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     Command,
