@@ -8,6 +8,7 @@ use lane::shell_join;
 
 pub(super) use harness_file::FILE;
 
+use super::file_guards::{GivesGuides, GuardsOfAFile};
 use super::{Built, Factory};
 use crate::cli::{FactoryCli, FactoryCommand, Global, McpArgs, SetupAsked, TRUST};
 use crate::declared_names::ReadFromFiles;
@@ -20,7 +21,7 @@ use crate::script_tools::{Sources, ToolsOfAFile};
 const PLAIN_WF: &str = "wf";
 
 pub(super) enum Loaded {
-    Whole(OfTheFile),
+    Whole(Box<OfTheFile>),
     Refused(String),
     HeldBack(Box<HeldBack>),
 }
@@ -36,6 +37,7 @@ pub(super) struct OfTheFile {
     checks: Range<usize>,
     jobs: Range<usize>,
     tools: ToolsOfAFile,
+    guards: GuardsOfAFile,
 }
 
 impl Factory {
@@ -52,6 +54,13 @@ impl Factory {
         let top = crate::logging::toplevel_by_files_or_git()?;
         Factory::of_the_file_in(&top)
             .or_else(|| crate::own_harness::file_here().map(|_| Factory::plain_wf()))
+    }
+
+    pub(crate) fn giving_guides_with(self, gives_guides: Option<GivesGuides>) -> Factory {
+        Factory {
+            gives_guides,
+            ..self
+        }
     }
 
     fn plain_wf() -> Factory {
@@ -110,7 +119,7 @@ impl Factory {
             ));
         }
         Factory {
-            private_file: Some(Loaded::Whole(of_the_file)),
+            private_file: Some(Loaded::Whole(Box::new(of_the_file))),
             ..factory
         }
     }
@@ -182,6 +191,11 @@ impl Factory {
                 .collect::<Vec<_>>(),
             &jobs.map(|job| job.name.clone()).collect::<Vec<_>>(),
             &top.map(|top| tools.names(&top)).unwrap_or_default(),
+            &private
+                .guards
+                .names()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
         ))
     }
 
@@ -207,7 +221,7 @@ impl Factory {
             return None;
         };
         Some(format!(
-            "The checks, jobs and tools of this repository's {FILE} are held back: {}. A person has to look at its commands and accept them, by running this in a terminal of their own:\n\n{}\n\nA session cannot do it for them: show them that line as it is. A session started after that has them.",
+            "The checks, jobs, tools and guards of this repository's {FILE} are held back: {}. A person has to look at its commands and accept them, by running this in a terminal of their own:\n\n{}\n\nA session cannot do it for them: show them that line as it is. A session started after that has them.",
             held_back.why,
             line_to_type(&held_back.top)
         ))
@@ -223,6 +237,9 @@ impl Factory {
             tool_folder: _,
             tools: _,
             tool_mistakes: _,
+            guards: _,
+            guard_mistakes: _,
+            guides_switched_on_line: _,
         } = &held_back.file;
         let checks = checks.iter().map(|check| (&check.name, &check.runs));
         let jobs = jobs.iter().map(|job| (&job.name, &job.runs));
@@ -247,7 +264,7 @@ impl Factory {
         let tools = ToolsOfAFile::of(Path::new(FILE), &read);
         let (factory, of_the_file) = self.with_the_checks_and_jobs_of(read, &top.join(FILE), tools);
         Factory {
-            harness_file: Some(Loaded::Whole(of_the_file)),
+            harness_file: Some(Loaded::Whole(Box::new(of_the_file))),
             ..factory
         }
     }
@@ -265,6 +282,7 @@ impl Factory {
         file: &Path,
         tools: ToolsOfAFile,
     ) -> (Factory, OfTheFile) {
+        let guards = GuardsOfAFile::of(&tools.file, &read);
         let (first_check, first_job) = (self.owner_checks.len(), self.owner_jobs.len());
         let with_checks = read.checks.into_iter().fold(self, |factory, check| {
             let command = command_with_its_env(&check.runs);
@@ -296,6 +314,7 @@ impl Factory {
             checks: first_check..with_both.owner_checks.len(),
             jobs: first_job..with_both.owner_jobs.len(),
             tools,
+            guards,
         };
         (with_both, of_the_file)
     }
@@ -308,7 +327,7 @@ impl Factory {
     fn whole_files(&self) -> impl Iterator<Item = &OfTheFile> {
         let files = [&self.harness_file, &self.private_file];
         files.into_iter().filter_map(|file| match file {
-            Some(Loaded::Whole(of_the_file)) => Some(of_the_file),
+            Some(Loaded::Whole(of_the_file)) => Some(&**of_the_file),
             Some(Loaded::Refused(_) | Loaded::HeldBack(_)) | None => None,
         })
     }
@@ -328,11 +347,20 @@ impl Factory {
             reads_a_harness_file: self.harness_file.is_some(),
             checks: checks.map(|check| check.run.name.clone()).collect(),
             jobs: jobs.map(|job| job.name.clone()).collect(),
+            guards: whole
+                .iter()
+                .flat_map(|file| file.guards.names())
+                .map(str::to_owned)
+                .collect(),
         }
     }
 
     pub(super) fn tools_of_the_files(&self) -> impl Iterator<Item = &ToolsOfAFile> {
         self.whole_files().map(|of_the_file| &of_the_file.tools)
+    }
+
+    pub(super) fn guards_in_files(&self) -> impl Iterator<Item = &GuardsOfAFile> {
+        self.whole_files().map(|of_the_file| &of_the_file.guards)
     }
 
     pub(super) fn refused_file(&self) -> Result<(), String> {
@@ -371,7 +399,7 @@ impl Factory {
             _ => "this person's private",
         };
         Some(format!(
-            "The checks, jobs and tools of {whose} {FILE} are left out of its harness, {}, because the file cannot be used. The rest of the harness, its guards included, works without the file. Mend it to have them back.\n{why}",
+            "The checks, jobs, tools and guards of {whose} {FILE} are left out of its harness, {}, because the file cannot be used. The rest of the harness, the guards in its code included, works without the file. Mend it to have them back.\n{why}",
             self.name
         ))
     }
@@ -398,7 +426,7 @@ impl Factory {
     pub(super) fn refuse_what_needs_a_crate(&self, command: &FactoryCommand) -> anyhow::Result<()> {
         match command.works_units_as() {
             Some(name) if self.is_plain_wf() => anyhow::bail!(
-                "{name} needs a program that works units, and a {FILE} holds only checks, jobs and tools: a Rust crate is needed for it, with a factory that can keep this file through Factory::reads_wf_toml"
+                "{name} needs a program that works units, and a {FILE} holds only checks, jobs, tools and guards: a Rust crate is needed for it, with a factory that can keep this file through Factory::reads_wf_toml"
             ),
             _ => Ok(()),
         }

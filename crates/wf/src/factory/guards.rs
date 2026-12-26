@@ -20,6 +20,7 @@ use crate::guard::ways::{self, MainsCode, Ways};
 use crate::guard::{ALLOWS_ITSELF, Answer, FIRED_EVENT, Guard};
 use crate::hook::App;
 use crate::log_path;
+use crate::mcp::how_a_person_adds_the_hook;
 use crate::output::{Output, Render};
 use crate::up::local_time;
 
@@ -119,6 +120,8 @@ struct GuardsShown {
     in_no_app: Vec<String>,
     #[serde(skip)]
     has_no_guard: bool,
+    #[serde(skip)]
+    how_to_add_the_hook: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -135,6 +138,8 @@ struct GuardShown {
     new_until: Option<Timestamp>,
     fired_in_30_days: usize,
     apps: Vec<String>,
+    #[serde(skip)]
+    is_in_a_file: bool,
 }
 
 impl GuardShown {
@@ -179,6 +184,7 @@ impl GuardShown {
     fn comes_from(&self) -> String {
         match self.packs.as_slice() {
             _ if self.by_wf => String::from("wf, beside any other guard"),
+            [] if self.is_in_a_file => String::from(harness_file::FILE),
             [] => String::from("the factory's own"),
             [pack] => format!("the pack {pack}"),
             packs => format!("the packs {}", packs.join(", ")),
@@ -245,11 +251,15 @@ impl Render for GuardsShown {
     fn human(&self) -> String {
         if self.has_no_guard {
             return String::from(
-                "This factory has no guard: name a pack with Factory::guard_pack, or declare one with Factory::guard.",
+                "This factory has no guard: name a pack with Factory::guard_pack, or declare one with Factory::guard or as [[guard]] in a wf.toml it reads.",
             );
         }
         let mut parts: Vec<String> = self.guards.iter().map(GuardShown::lines).collect();
-        if !self.in_no_app.is_empty() {
+        if let Some(how) = &self.how_to_add_the_hook {
+            parts.push(format!(
+                "Whether an app asks these guards is not known here: {how}."
+            ));
+        } else if !self.in_no_app.is_empty() {
             parts.push(format!(
                 "No guard holds in {}: this checkout has no hook of this factory for it, which mcp --install writes.",
                 self.in_no_app.join(" or ")
@@ -379,6 +389,7 @@ impl Factory {
             .zip(self.install().ok())
             .map(|(top, install)| install.apps_asked_before_a_tool(&top))
             .unwrap_or_default();
+        let in_files = self.read_from_files().guards;
         let shown = |guard: &Guard, answer: Answer, from: Option<&DeclaredGuard>| {
             let dropped = from.is_some_and(|declared| self.guards.is_dropped(declared));
             let way = from.map_or(Way::Strict, |declared| {
@@ -394,6 +405,7 @@ impl Factory {
                 set_on_this_machine: !dropped && from.is_some() && self.is_set_here(guard, &here),
                 packs: from.map_or_else(Vec::new, |declared| declared.packs.clone()),
                 by_wf: from.is_none_or(DeclaredGuard::is_of_wf),
+                is_in_a_file: in_files.contains(&guard.name),
                 new_until: from.and_then(|declared| seen.new_until(declared, now)),
                 fired_in_30_days: fired.get(&guard.name).copied().unwrap_or_default(),
                 apps: if dropped {
@@ -430,6 +442,9 @@ impl Factory {
             listed_words: lists.words.len(),
             lists,
             has_no_guard: guards.is_empty(),
+            how_to_add_the_hook: self
+                .is_plain_wf()
+                .then(|| how_a_person_adds_the_hook(&self.name)),
             in_no_app: App::value_variants()
                 .iter()
                 .filter(|app| !hooked.contains(app))

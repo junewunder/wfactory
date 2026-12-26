@@ -334,6 +334,7 @@ field Codex::sessions: Option<std::path::PathBuf>
 field CommitTree::commit: &'c str
 field CommitTree::tree: &'c str
 field DeclaredNames::checks: std::collections::BTreeSet<String>
+field DeclaredNames::guards: std::collections::BTreeSet<String>
 field DeclaredNames::jobs: std::collections::BTreeSet<String>
 field DeclaredNames::tools: std::collections::BTreeSet<String>
 field DefaultBranch::fork: Option<String>
@@ -3611,7 +3612,7 @@ fn os::promised::Curve::peak(&self) -> u64, in impl os::promised::Curve
 fn os::surroundings::JobPath::ending_in(self, impl IntoIterator<Item = std::path::PathBuf>) -> os::surroundings::JobPath, in impl os::surroundings::JobPath
 fn parse_issue(&str, &str) -> Result<Issue, lane::error::Error>
 fn parse_report_window(&str) -> Result<jiff::SignedDuration, String>
-fn plain_main(Revision) -> std::process::ExitCode
+fn plain_main(Revision, Option<GivesGuides>) -> std::process::ExitCode
 fn private_guides(&std::path::Path) -> Option<std::path::PathBuf>
 fn report::LoggedCall::directory<'a>(&'a self, &'a std::collections::HashMap<report::SessionKey, std::path::PathBuf>) -> Option<&'a std::path::Path>, in impl report::LoggedCall
 fn report::LoggedCall::edits(&self, &std::collections::HashMap<report::SessionKey, std::path::PathBuf>) -> bool, in impl report::LoggedCall
@@ -7055,6 +7056,7 @@ type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
 type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<std::process::ExitCode>
 type ExplainsFailures = fn(&FailedHere, &Hand<'_, ()>) -> anyhow::Result<Option<String>>
 type GateOrWhyNone = Result<FixGate, String>
+type GivesGuides = fn(Factory) -> Factory
 type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, IssueHold>, String>
 type Lander = fn(&mut lane::lander::Desk<'_, '_>, &[lane::lander::Entry]) -> Vec<lane::lander::Landing>
 type Prepare = fn(&PrepareTree<'_>) -> Result<(), String>

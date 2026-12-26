@@ -15,7 +15,7 @@ pub const MOST_CHARACTERS: usize = 4096;
 const BETWEEN_PARTS: &str = "\n\n";
 const MOST_TITLE_CHARACTERS: usize = 60;
 const MOST_NAMES_CHARACTERS: usize = 160;
-const LEFT_OUT_SCRIPTS_SAID_AT_MOST: usize = 3;
+const LEFT_OUT_SAID_AT_MOST: usize = 3;
 const MOST_WHY_CHARACTERS: usize = 200;
 const LONGEST_UNIT_ID: &str = "9999999";
 const LONGEST_ATTEMPT: u32 = 999;
@@ -102,6 +102,7 @@ pub struct OwnerText {
     used_first: Vec<String>,
     other_code: Option<String>,
     left_out_scripts: Option<String>,
+    left_out_guards: Option<String>,
     takes: Option<String>,
     standing: Vec<String>,
     tools: Vec<ToolLine>,
@@ -116,6 +117,22 @@ pub struct Fitted {
     pub factory_tools_bytes: usize,
     pub advice_left_out: usize,
     pub still_over: usize,
+}
+
+fn said_of(left_out: &[LeftOut], opening: &str, event: &str) -> Option<String> {
+    let said: Vec<String> = left_out
+        .iter()
+        .take(LEFT_OUT_SAID_AT_MOST)
+        .map(|left| {
+            let why = left.why.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!("{}: {}", left.place(), cut(&why, MOST_WHY_CHARACTERS))
+        })
+        .collect();
+    let more = match left_out.len() - said.len() {
+        0 => String::new(),
+        more => format!("\nand {more} more, in the log as {event}"),
+    };
+    (!said.is_empty()).then(|| format!("{opening}\n{}{more}", said.join("\n")))
 }
 
 impl OwnerText {
@@ -149,24 +166,19 @@ impl OwnerText {
     }
 
     pub fn without_script_tools(&mut self, left_out: &[LeftOut]) {
-        let said: Vec<String> = left_out
-            .iter()
-            .take(LEFT_OUT_SCRIPTS_SAID_AT_MOST)
-            .map(|left| {
-                let why = left.why.split_whitespace().collect::<Vec<_>>().join(" ");
-                format!("{}: {}", left.place(), cut(&why, MOST_WHY_CHARACTERS))
-            })
-            .collect();
-        let more = match left_out.len() - said.len() {
-            0 => String::new(),
-            more => format!("\nand {more} more, in the log as mcp.script_tool_left_out"),
-        };
-        self.left_out_scripts = (!said.is_empty()).then(|| {
-            format!(
-                "These script tools are left out until they are mended and a new session starts:\n{}{more}",
-                said.join("\n")
-            )
-        });
+        self.left_out_scripts = said_of(
+            left_out,
+            "These script tools are left out until they are mended and a new session starts:",
+            "mcp.script_tool_left_out",
+        );
+    }
+
+    pub fn without_guards(&mut self, left_out: &[LeftOut]) {
+        self.left_out_guards = said_of(
+            left_out,
+            "These guards and guides do not work until they are mended:",
+            "mcp.guard_left_out",
+        );
     }
 
     pub fn over(&self) -> usize {
@@ -232,6 +244,7 @@ impl OwnerText {
             .chain(&self.used_first)
             .chain(&self.other_code)
             .chain(&self.left_out_scripts)
+            .chain(&self.left_out_guards)
             .chain(&self.takes)
             .chain(&self.standing)
             .map(String::as_str)
@@ -364,6 +377,7 @@ pub fn owner_text(rules: &OwnerRules<'_>) -> OwnerText {
         used_first,
         other_code: rules.other_code.clone(),
         left_out_scripts: None,
+        left_out_guards: None,
         takes: match rules.takes {
             Takes::NoPrograms => None,
             Takes::NoSessionId => Some(String::from(TAKES_UNITS_ONLY_IN_CODEX)),

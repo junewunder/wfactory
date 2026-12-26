@@ -97,7 +97,7 @@ fn list(state: &Path, args: &[&str]) -> String {
 }
 
 fn tracker(state: &Path, command: &str, args: &[&str]) -> String {
-    let output = command_in_world(env!("CARGO_BIN_EXE_wf"), state)
+    let output = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), state)
         .args(["tracker", command])
         .args(args)
         .env("WF_STATE_DIR", state)

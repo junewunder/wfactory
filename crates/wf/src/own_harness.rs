@@ -99,6 +99,7 @@ pub struct PrivateEntries {
     pub checks: Vec<String>,
     pub jobs: Vec<String>,
     pub tools: Vec<String>,
+    pub guards: Vec<String>,
     pub guides: Vec<String>,
 }
 
@@ -108,6 +109,7 @@ impl PrivateEntries {
         checks: &[String],
         jobs: &[String],
         tools: &[String],
+        guards: &[String],
     ) -> PrivateEntries {
         let guides = file
             .parent()
@@ -118,6 +120,7 @@ impl PrivateEntries {
             checks: checks.to_vec(),
             jobs: jobs.to_vec(),
             tools: tools.to_vec(),
+            guards: guards.to_vec(),
             guides: guides
                 .iter()
                 .filter_map(|guide| Some(guide.file_stem()?.to_string_lossy().into_owned()))
@@ -133,6 +136,7 @@ impl PrivateEntries {
             of("checks", &self.checks),
             of("jobs", &self.jobs),
             of("tools", &self.tools),
+            of("guards", &self.guards),
             of("guides", &self.guides),
         ]
         .into_iter()
@@ -330,7 +334,7 @@ impl Render for PrivateSetup {
     fn human(&self) -> String {
         let file = self.file.display();
         let mut text = if self.file_is_new {
-            format!("wrote {file}: put your checks, jobs and tools there\n")
+            format!("wrote {file}: put your checks, jobs, tools and guards there\n")
         } else {
             format!("{file} stays as it is\n")
         };

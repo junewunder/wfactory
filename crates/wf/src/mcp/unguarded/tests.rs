@@ -1,12 +1,12 @@
 use std::path::Path;
 
-use super::{GuardsHere, LIST_STAYS_UNDER_BYTES, Rule};
+use super::{GuardsHere, HooksWrittenBy, LIST_STAYS_UNDER_BYTES, Rule};
 use crate::hook::App;
 
 fn with_rules(rules: impl IntoIterator<Item = (String, String)>) -> GuardsHere {
     GuardsHere {
         factory: String::from("folds"),
-        install: None,
+        hooks: HooksWrittenBy::NotSaid,
         declares_any: true,
         serves_since: jiff::Timestamp::UNIX_EPOCH,
         refusing: rules

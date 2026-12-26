@@ -14,6 +14,7 @@ use archive::Archive;
 use asks_for::{AsksFor, NEWEST_GLIBC_ALLOWED, System};
 
 const PROGRAM: &str = "wf";
+const PACKAGE: &str = "plain-wf";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PACKED_IN: &str = "target/pack";
 const BUILT_IN: &str = "target/pack/build";
@@ -160,7 +161,7 @@ fn build(root: &Path, target: Target, machine: &PathsOfThisMachine) -> Command {
             "--locked",
             "--release",
             "--package",
-            PROGRAM,
+            PACKAGE,
             "--bin",
             PROGRAM,
             "--target",

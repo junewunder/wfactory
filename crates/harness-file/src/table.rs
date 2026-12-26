@@ -78,6 +78,32 @@ impl<'t> Table<'t> {
         }
     }
 
+    pub(crate) fn listed_tables(
+        &self,
+        kind: &str,
+        fix: &str,
+        found: &mut Found<'_>,
+    ) -> Vec<Table<'t>> {
+        let Some(entry) = self.entry(kind) else {
+            return Vec::new();
+        };
+        let tables: Option<Vec<Table<'t>>> = entry.value.as_array().and_then(|list| {
+            let tables = list.iter().map(|item| {
+                Some(Table {
+                    name: entry.name,
+                    path: entry.path.clone(),
+                    at: item.span().start,
+                    entries: entries(&entry.path, item.get_ref().as_table()?),
+                })
+            });
+            tables.collect()
+        });
+        tables.unwrap_or_else(|| {
+            found.add(entry.at, &entry.path, "this is not a list of tables", fix);
+            Vec::new()
+        })
+    }
+
     pub(crate) fn named_tables(&self, kind: &str, found: &mut Found<'_>) -> Vec<Table<'t>> {
         let Some(entry) = self.entry(kind) else {
             return Vec::new();
@@ -147,7 +173,7 @@ fn below(path: &str, name: &str) -> String {
     }
 }
 
-fn is_one_word(name: &str) -> bool {
+pub(crate) fn is_one_word(name: &str) -> bool {
     !name.is_empty() && !name.contains(|it: char| it.is_whitespace() || it.is_control())
 }
 

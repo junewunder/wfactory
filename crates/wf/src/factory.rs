@@ -8,6 +8,7 @@ mod clock;
 mod describe;
 mod dev;
 mod dispatch;
+mod file_guards;
 mod fork;
 mod git_hook;
 mod goal_lane;
@@ -66,6 +67,8 @@ use crate::start::{DEFAULT_START_TEXT_BYTES, StartLine};
 
 pub use chosen::{Chosen, ChosenBy};
 pub use clock::SystemClock;
+pub use file_guards::GivesGuides;
+pub(crate) use file_guards::WrongInAFile;
 pub(crate) use git_hook::REFUSES_EXIT as GIT_HOOK_REFUSES_EXIT;
 pub use git_hook::{SET_BY_AN_AGENT_APP, set_by_an_agent_app};
 pub use rehearsed::{Rehearsed, Stage};
@@ -152,6 +155,8 @@ pub struct Factory {
     built: Built,
     harness_file: Option<harness_file::Loaded>,
     private_file: Option<harness_file::Loaded>,
+    gives_guides: Option<GivesGuides>,
+    from_files: file_guards::FromFiles,
     keeps_its_build_current: Chosen<Option<crate::own_build::KeepsCurrent>>,
     requires: Vec<String>,
     refuses_up_when: Vec<fn() -> Option<String>>,
@@ -255,6 +260,8 @@ impl Factory {
             built: Built::NotSaid,
             harness_file: None,
             private_file: None,
+            gives_guides: None,
+            from_files: file_guards::FromFiles::default(),
             keeps_its_build_current: Chosen::by_wf(None),
             requires: Vec::new(),
             refuses_up_when: Vec::new(),

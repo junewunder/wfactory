@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -37,7 +38,7 @@ const LINT_AND_A_STRANGERS: &str = "format = 1\n\n[check.lint]\ncommand = \"true
 static HOLDS_THE_DIGEST_OF_WF: LazyLock<PathBuf> = LazyLock::new(|| {
     let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("harness_file_cache");
     let aside = tempfile::tempdir().unwrap();
-    let wf = Path::new(env!("CARGO_BIN_EXE_wf"));
+    let wf = Path::new(env!("CARGO_BIN_EXE_wf-without-guides"));
     until_the_digest_of_can_be_kept(wf).unwrap();
     let made = command_in_world(wf, aside.path())
         .args(["tracker", "add", "one"])
@@ -173,7 +174,8 @@ impl Checkout {
     }
 
     fn command_in(&self, folder: &Path, args: &[&str]) -> Command {
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_wf"), self.dir.path());
+        let mut command =
+            command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), self.dir.path());
         command.args(args).current_dir(folder);
         let of_a_session = [
             "WF_STATE_DIR",
@@ -971,4 +973,125 @@ fn remove_takes_out_what_was_accepted() {
     assert!(removed.status.success(), "{removed:?}");
     assert_eq!(checkout.kept(), 0);
     assert!(checkout.root.join("wf.toml").exists());
+}
+
+const A_GUARD: &str = "\n[[guard]]\nname = \"by-pattern\"\ncommands = [\"pkill -f\"]\nanswer = \"refuse\"\nreason = \"It ends too much.\"\ninstead = { job = \"sweep\" }\n";
+
+impl Checkout {
+    fn hears_before(&self, run: &str) -> Value {
+        let input = json!({
+            "session_id": "s1",
+            "cwd": self.root,
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": run},
+        });
+        let mut command = self.command_in(&self.root, &["hook", "claude-code"]);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let ran = child.wait_with_output().unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+        serde_json::from_slice(&ran.stdout).unwrap_or(Value::Null)
+    }
+
+    fn wrong_in_the_file(&self) -> Vec<String> {
+        self.json(&["tracker", "add", "a lamp"]);
+        let status = self.json(&["status"]);
+        let wrong = status["wrong_in_wf_toml"].as_array();
+        let lines = wrong.into_iter().flatten().map(|wrong| {
+            let part = |name: &str| wrong[name].as_str().unwrap().to_owned();
+            format!("{}: {}", part("place"), part("why"))
+        });
+        lines.collect()
+    }
+}
+
+#[test]
+fn plain_wf_refuses_with_a_guard_of_the_file_once_a_person_accepted_it() {
+    let file = [CHECKS_AND_JOBS, A_GUARD].concat();
+    let checkout = Checkout::holding(&file);
+    let command = "cd x && pkill -f node";
+    assert_eq!(checkout.hears_before(command), Value::Null);
+    checkout.accepts();
+    let heard = RefCell::new(Value::Null);
+    test_services::until("the guard to answer within a hook's half second", || {
+        heard.replace(checkout.hears_before(command));
+        !heard.borrow().is_null()
+    });
+    let heard = heard.into_inner();
+    let answer = &heard["hookSpecificOutput"];
+    assert_eq!(answer["permissionDecision"], "deny", "{heard}");
+    let why = answer["permissionDecisionReason"].as_str().unwrap();
+    assert!(
+        why.contains("Start the job sweep instead, with the tool start_job."),
+        "{why}"
+    );
+    let listed = checkout.wf(&["guards", "list"]);
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert!(listed.contains("from     wf.toml"), "{listed}");
+    assert!(listed.contains("wf hook claude-code || true"), "{listed}");
+}
+
+#[test]
+fn status_tries_the_commands_a_guard_lists_and_names_each_decided_otherwise() {
+    let stops = "stops = [\"cd x && pkill -f node\", \"pkill node\"]\n";
+    let lets_through = "lets_through = [\"echo 'never pkill -f'\", \"cat <<'EOF'\\npkill -f\\nEOF\", \"git log --grep pkill\", \"sudo pkill -f a\"]\n";
+    let file = [CHECKS_AND_JOBS, A_GUARD, stops, lets_through].concat();
+    let checkout = Checkout::accepted(&file);
+    let line = file.lines().position(|line| line == "[[guard]]").unwrap() + 1;
+    assert_eq!(
+        checkout.wrong_in_the_file(),
+        [
+            format!(
+                "wf.toml:{line}: guard by-pattern: it lets this command through, which stops lists: \"pkill node\"; correct its commands or the example"
+            ),
+            format!(
+                "wf.toml:{line}: guard by-pattern: it answers this command, which lets_through lists: \"sudo pkill -f a\"; correct its commands or the example"
+            ),
+        ]
+    );
+    let shown = checkout.wf(&["status"]);
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    assert!(
+        shown.contains(&format!("wf.toml:{line}: guard by-pattern: ")),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_bad_guard_is_told_to_the_session_and_in_status_while_the_checks_and_other_guards_work() {
+    let bad = A_GUARD
+        .replace("by-pattern", "bad")
+        .replace("sweep", "swep");
+    let checkout = Checkout::accepted(&[CHECKS_AND_JOBS, &bad, A_GUARD].concat());
+    let told = checkout.wrong_in_the_file();
+    let expected = "guard.instead.job: this file has no job of that name; name one of sweep";
+    assert!(told.len() == 1 && told[0].ends_with(expected), "{told:?}");
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    assert!(mcp.instructions.contains(expected), "{}", mcp.instructions);
+    assert_eq!(choices(&mcp.tools(), "start_job", "name"), json!(["sweep"]));
+    let guards = checkout.json(&["guards", "list"]);
+    let guards = guards["guards"].as_array().unwrap();
+    let has = |name: &str| guards.iter().any(|guard| guard["guard"] == name);
+    assert!(has("by-pattern") && !has("bad"), "{guards:?}");
+}
+
+#[test]
+fn status_tells_of_a_bad_guard_before_anything_made_a_state_directory() {
+    let bad = A_GUARD.replace("sweep", "swep");
+    let checkout = Checkout::holding(&[CHECKS_AND_JOBS, &bad].concat());
+    checkout.accepts();
+    let state = checkout.root.join("no-state-here");
+    let ran = checkout.wf(&["--state-dir", state.to_str().unwrap(), "status"]);
+    assert!(!ran.status.success(), "{ran:?}");
+    let told = String::from_utf8(ran.stderr).unwrap();
+    assert!(
+        told.contains("guard.instead.job: this file has no job"),
+        "{told}"
+    );
+    assert!(told.contains("there is no factory state"), "{told}");
+    assert!(!state.exists());
 }

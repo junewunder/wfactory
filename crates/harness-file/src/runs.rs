@@ -71,12 +71,12 @@ pub(crate) fn read_command(table: &Table<'_>, found: &mut Found<'_>) -> Option<C
     needed(table, COMMAND, WRITE_COMMAND, found, command)
 }
 
-fn needed<T>(
+pub(crate) fn needed<T>(
     table: &Table<'_>,
     key: &str,
     fix: &str,
     found: &mut Found<'_>,
-    read: fn(&Entry<'_>, &mut Found<'_>) -> Option<T>,
+    read: impl FnOnce(&Entry<'_>, &mut Found<'_>) -> Option<T>,
 ) -> Option<T> {
     let Some(entry) = table.entry(key) else {
         table.is_missing(key, fix, found);
@@ -207,7 +207,7 @@ fn is_variable_name(name: &str) -> bool {
             .all(|it| it.is_ascii_alphanumeric() || it == '_')
 }
 
-fn texts(entry: &Entry<'_>, fix: &str, found: &mut Found<'_>) -> Option<Vec<String>> {
+pub(crate) fn texts(entry: &Entry<'_>, fix: &str, found: &mut Found<'_>) -> Option<Vec<String>> {
     let Some(list) = entry.value.as_array() else {
         found.add(entry.at, &entry.path, "this is not a list of texts", fix);
         return None;

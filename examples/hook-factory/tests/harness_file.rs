@@ -14,6 +14,32 @@ const A_MISTAKE: &str = "format = 1\n\n[check.lint]\ncommand = \"true\"\ntime = 
 const ITS_LINE: &str = "wf.toml:5: check.lint.time: ";
 const TAKES_A_NAME_OF_THE_FACTORY: &str =
     "format = 1\n\n[check.types]\ncommand = \"true\"\ntime = \"1m\"\n";
+const GUARDS: &str = r#"format = 1
+
+[check.lint]
+command = "true"
+time = "1m"
+
+[[guard]]
+name = "no-pkill-by-pattern"
+commands = ["pkill -f"]
+answer = "refuse"
+reason = "It ends processes of other people too"
+instead = { check = "lint" }
+
+[[guard]]
+name = "no-reason"
+commands = ["mothball"]
+answer = "refuse"
+instead = "Fold by hand."
+
+[[guard]]
+name = "slow-build"
+commands = ["make all"]
+answer = "warn"
+reason = "It takes an hour."
+instead = "Build one part."
+"#;
 const COMMIT: [&str; 2] = ["git-hook", "pre-commit"];
 const REFUSED_BY_A_GIT_HOOK: i32 = 77;
 const OF_THE_UNITS_SESSION: [(&str, &str); 3] =
@@ -251,4 +277,86 @@ fn a_private_file_adds_to_a_factory_in_rust_whether_or_not_it_reads_the_reposito
         why.contains("the code of the factory hook-factory and in") && why.contains("check.types"),
         "{why}"
     );
+}
+
+#[test]
+fn a_guard_of_the_file_judges_what_a_call_runs_and_never_the_words_in_it() {
+    let world = World::holding(GUARDS);
+    for stopped in [
+        "cd x && pkill -f node",
+        "pkill -9 -f node",
+        "sudo /usr/bin/pkill -f node",
+        "sh -c 'pkill -f node'",
+    ] {
+        let heard = world.hears(&[], stopped);
+        let answer = &heard["hookSpecificOutput"];
+        assert_eq!(answer["permissionDecision"], "deny", "{stopped}: {heard}");
+        let why = answer["permissionDecisionReason"].as_str().unwrap();
+        for said in [
+            "It ends processes of other people too.",
+            "Run the check lint instead, with the tool run_check.",
+        ] {
+            assert!(why.contains(said), "{why}");
+        }
+    }
+    for passes in [
+        "echo \"never pkill -f\"",
+        "cat > rules.md <<'EOF'\nnever pkill -f\npkill -f node\nEOF",
+        "git log --grep pkill",
+        "git commit -m 'Say why not to pkill -f node'",
+        "pkill node",
+        "mothball",
+    ] {
+        assert_eq!(world.hears(&[], passes), Value::Null, "{passes}");
+    }
+    let warned = world.hears(&[], "make -j4 all");
+    let answer = &warned["hookSpecificOutput"];
+    assert_eq!(answer["permissionDecision"], Value::Null, "{warned}");
+    let told = answer["additionalContext"].as_str().unwrap();
+    assert!(told.contains("It takes an hour. Build one part."), "{told}");
+}
+
+#[test]
+fn a_file_without_a_guard_puts_none_in_force() {
+    let world = World::holding(ONE_CHECK);
+    let listed = |set: &[(&str, &str)]| {
+        let mut command = world.command(FACTORY, &["--json", "guards", "list"]);
+        let ran = command.env_remove("HOOK_GUARDS").envs(set.iter().copied());
+        let ran = ran.output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        let shown: Value = serde_json::from_slice(&ran.stdout).unwrap();
+        shown["guards"].as_array().unwrap().len()
+    };
+    assert_eq!(listed(&[]), 0);
+    world.put("wf.toml", GUARDS);
+    assert!(listed(&[]) > 0);
+}
+
+#[test]
+fn a_guard_with_a_name_of_the_factorys_own_and_guides_its_code_does_not_give_are_told() {
+    let taken = GUARDS
+        .replace("no-pkill-by-pattern", "Sent-Secret")
+        .replace("format = 1", "format = 1\nguides = true");
+    let world = World::holding(&taken);
+    let wrong = |set: &[(&str, &str)]| {
+        let added = world.factory(&["tracker", "add", "a lamp"], set, "");
+        assert!(added.status.success(), "{added:?}");
+        let ran = world.factory(&["--json", "status"], set, "");
+        assert!(ran.status.success(), "{ran:?}");
+        let shown: Value = serde_json::from_slice(&ran.stdout).unwrap();
+        shown["wrong_in_wf_toml"].to_string()
+    };
+    let own = ("HOOK_PACKS", "guards=sent-secret");
+    let told = wrong(&[own]);
+    for said in [
+        "guard Sent-Secret: another guard",
+        "call guides::register in its code",
+        "guard.reason: this is missing",
+    ] {
+        assert!(told.contains(said), "{told}");
+    }
+    let told = wrong(&[("HOOK_GUIDES", "every")]);
+    assert!(told.contains("guard.reason"), "{told}");
+    assert!(!told.contains("guides::register"), "{told}");
+    assert!(!told.contains("Sent-Secret"), "{told}");
 }

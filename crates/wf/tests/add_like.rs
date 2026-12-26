@@ -10,7 +10,7 @@ use test_services::command_in_world;
 use tracker::{Tracker, UnitId};
 
 fn run(state_dir: &Path, args: &[&str]) -> Output {
-    command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
+    command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .output()
@@ -236,7 +236,7 @@ fn a_unit_made_from_an_issue_is_refused_with_a_command_that_queues_the_issue_aga
     let (_, command) = told.trim_end().split_once("run: ").unwrap();
     let ran = command_in_world("sh", state)
         .args(["-c", &format!("\"$WF\" {command}")])
-        .env("WF", env!("CARGO_BIN_EXE_wf"))
+        .env("WF", env!("CARGO_BIN_EXE_wf-without-guides"))
         .env("WF_STATE_DIR", state)
         .output()
         .unwrap();

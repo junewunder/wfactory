@@ -15,7 +15,7 @@ use test_services::command_in_world;
 use uuid::Uuid;
 
 fn wf(state_dir: &Path, args: &[&str]) -> Output {
-    command_in_world(env!("CARGO_BIN_EXE_wf"), state_dir)
+    command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), state_dir)
         .args(args)
         .env("WF_STATE_DIR", state_dir)
         .output()
@@ -547,7 +547,7 @@ fn a_start_that_waits_is_listed_while_it_waits_and_a_sigterm_ends_it_leaving_not
     let factory = Factory::new();
     let elsewhere = tempfile::tempdir().unwrap();
     let waiting_in = |dir: &Path| {
-        command_in_world(env!("CARGO_BIN_EXE_wf"), factory.state_dir())
+        command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), factory.state_dir())
             .args(["job", "start", "--wait", "5m", "--poll", "200ms", "--dir"])
             .arg(dir)
             .args(TOO_MUCH)
@@ -643,7 +643,7 @@ fn a_start_that_waits_for_a_full_slot_starts_when_the_slot_frees_and_logs_how_lo
     .unwrap();
     let state_dir = factory.state_dir().to_path_buf();
     let command = |args: &[&str]| {
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_wf"), &state_dir);
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), &state_dir);
         command
             .args(args)
             .env("WF_STATE_DIR", &state_dir)
@@ -749,7 +749,7 @@ impl StandInMachine {
     }
 
     fn command(&self, world: &Path, factory: &Factory, args: &[&str]) -> Command {
-        let mut command = command_in_world(env!("CARGO_BIN_EXE_wf"), world);
+        let mut command = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), world);
         command
             .args(args)
             .env("WF_STATE_DIR", factory.state_dir())
@@ -993,7 +993,7 @@ fn poll_is_refused_without_wait_past_a_minute_and_under_a_tenth_of_a_second() {
 fn a_start_that_waits_under_nohup_outlives_a_hangup_and_is_still_ended_by_a_sigterm() {
     let factory = Factory::new();
     let mut waiting = command_in_world("nohup", factory.state_dir())
-        .arg(env!("CARGO_BIN_EXE_wf"))
+        .arg(env!("CARGO_BIN_EXE_wf-without-guides"))
         .args(["job", "start", "--wait", "5m", "--poll", "200ms"])
         .args(TOO_MUCH)
         .args(["--", "sleep", "30"])
@@ -1055,15 +1055,16 @@ fn a_command_named_by_a_relative_path_runs_the_work_trees_copy_not_the_launch_di
             "work tree's copy --all\n",
         ),
     ] {
-        let started = command_in_world(env!("CARGO_BIN_EXE_wf"), factory.state_dir())
-            .args(["--json", "job", "start", "--dir"])
-            .arg(tree.path())
-            .arg("--")
-            .args(&command)
-            .env("WF_STATE_DIR", factory.state_dir())
-            .current_dir(launch.path())
-            .output()
-            .unwrap();
+        let started =
+            command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), factory.state_dir())
+                .args(["--json", "job", "start", "--dir"])
+                .arg(tree.path())
+                .arg("--")
+                .args(&command)
+                .env("WF_STATE_DIR", factory.state_dir())
+                .current_dir(launch.path())
+                .output()
+                .unwrap();
         assert!(started.status.success(), "{started:?}");
         let id = json(&started)["id"].as_i64().unwrap().to_string();
         factory.started.push(id.clone());
@@ -1085,7 +1086,7 @@ fn run_in(factory: &Factory, dir: &Path, command: &[&str]) -> Command {
         format!("MemTotal: {kib} kB\nMemAvailable: {kib} kB\n"),
     )
     .unwrap();
-    let mut run = command_in_world(env!("CARGO_BIN_EXE_wf"), factory.state_dir());
+    let mut run = command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), factory.state_dir());
     run.args(["job", "run", "--"])
         .args(command)
         .current_dir(dir)
@@ -1305,7 +1306,7 @@ fn a_run_outlives_its_killed_shell_and_is_joined_there_and_started_anew_elsewher
 fn the_wf_program_supervises_a_job_on_a_machine_without_systemd() {
     let dir = tempfile::tempdir().unwrap();
     let os = os::Supervised::new()
-        .by_the_program(env!("CARGO_BIN_EXE_wf"))
+        .by_the_program(env!("CARGO_BIN_EXE_wf-without-guides"))
         .admitting_apart_in(dir.path());
     let spec = os::JobSpec {
         slot_use: Default::default(),
@@ -1353,7 +1354,7 @@ fn a_command_run_without_systemd_is_next_admitted_by_the_peak_its_supervisor_rea
     const MIB: u64 = 1 << 20;
     let dir = tempfile::tempdir().unwrap();
     let os = os::Supervised::new()
-        .by_the_program(env!("CARGO_BIN_EXE_wf"))
+        .by_the_program(env!("CARGO_BIN_EXE_wf-without-guides"))
         .admitting_apart_in(dir.path());
     let available = |bytes: u64| {
         let kib = bytes / 1024;
@@ -1618,7 +1619,7 @@ fn starts_through_a_recorder(dir: &Path) -> SeenByTheManager {
 
 fn started_in_a_shell_with_a_token(factory: &Factory, path: &str, args: &[&str]) -> Output {
     let asked = [&["--json", "job", "start"], args].concat();
-    command_in_world(env!("CARGO_BIN_EXE_wf"), factory.state_dir())
+    command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), factory.state_dir())
         .args(asked)
         .env("WF_STATE_DIR", factory.state_dir())
         .env("PATH", path)

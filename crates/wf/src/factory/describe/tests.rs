@@ -242,11 +242,19 @@ const NOT_SHOWN: &[(&str, &str)] = &[
     ),
     (
         "harness_file",
-        "the checks, jobs and tools read from it are listed with the factory's own, and without it describe ends with what is wrong with the file",
+        "the checks, jobs, tools and guards read from it are listed with the factory's own, and without it describe ends with what is wrong with the file",
     ),
     (
         "private_file",
-        "its checks, jobs and tools are listed with the factory's own, and status says which they are",
+        "its checks, jobs, tools and guards are listed with the factory's own, and status says which they are",
+    ),
+    (
+        "gives_guides",
+        "the plain wf program sets it for guides = true in a wf.toml, and the guides it gives are listed as hooks and commands",
+    ),
+    (
+        "from_files",
+        "status says what is wrong with the guards of a wf.toml, and those in force are listed with the factory's own",
     ),
 ];
 

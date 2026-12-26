@@ -112,7 +112,8 @@ pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};
 pub use crate::declared_names::DeclaredNames;
 pub use crate::factory::{
-    DEFAULT_MODEL, Factory, Rehearsed, SET_BY_AN_AGENT_APP, Stage, SystemClock, set_by_an_agent_app,
+    DEFAULT_MODEL, Factory, GivesGuides, Rehearsed, SET_BY_AN_AGENT_APP, Stage, SystemClock,
+    set_by_an_agent_app,
 };
 pub use crate::hand::{DefaultBranch, Hand};
 pub use crate::install::{Install, MCP_SERVER, without_a_sign_in};
@@ -191,10 +192,10 @@ macro_rules! revision {
 #[cfg(test)]
 const REVISION_IN_TESTS: &str = "0123456789abcdef0123456789abcdef01234567";
 
-pub fn plain_main(revision: Revision) -> ExitCode {
+pub fn plain_main(revision: Revision, gives_guides: Option<GivesGuides>) -> ExitCode {
     revision.names_this_program();
     if let Some(factory) = Factory::of_this_checkouts_file() {
-        return factory.main(revision);
+        return factory.giving_guides_with(gives_guides).main(revision);
     }
     let cli = match meant::matches(Cli::command(), Cli::command, std::env::args_os())
         .and_then(|matches| Cli::from_arg_matches(&matches))

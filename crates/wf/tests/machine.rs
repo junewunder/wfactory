@@ -37,7 +37,7 @@ impl Machine {
 
     fn wf(&self, factory: &str, args: &[&str]) -> Output {
         let state_dir: &Path = &self.dir.path().join(factory);
-        command_in_world(env!("CARGO_BIN_EXE_wf"), self.dir.path())
+        command_in_world(env!("CARGO_BIN_EXE_wf-without-guides"), self.dir.path())
             .args(args)
             .env("WF_STATE_DIR", state_dir)
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))

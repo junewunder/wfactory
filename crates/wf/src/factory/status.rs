@@ -27,6 +27,11 @@ impl Factory {
         let began = os::call_began();
         let found = crate::logging::find_state_dir_in_time(global.state_dir.as_deref())?;
         let found_in = began.elapsed();
+        if found.refuse_without_state(WhereNoStateIs::Fails).is_err() {
+            for wrong in self.wrong_in_its_files() {
+                crate::output::step(wrong.line().trim_end());
+            }
+        }
         crate::run_at(
             &found,
             WhereNoStateIs::Fails,
@@ -158,6 +163,7 @@ impl Factory {
             ),
         }
         shown.private = part("private", || self.private_entries());
+        shown.wrong_in_wf_toml = part("wrong_in_wf_toml", || self.wrong_in_its_files());
         shown.mcp_json = part("mcp_json", || self.mcp_json_drift(look.checkout()));
         shown.codex_config = part("codex_config", || self.codex_drift(look.checkout()));
         shown.opened_sessions = part("opened_sessions", || {

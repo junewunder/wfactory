@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, bail, ensure};
-use harness_file::{FILE, HarnessFile};
+use harness_file::{FILE, Guard, HarnessFile};
 use serde::Serialize;
 
 use super::{GUIDES, ServedBy, guides_in};
@@ -73,11 +73,24 @@ fn clashes(theirs: &HarnessFile, file: &Path, ours: &HarnessFile, private: &Path
         let mut named = theirs.jobs.iter();
         named.any(|other| is_the_same_name(&other.name, &job.name))
     });
+    let guards = ours.guards.iter().filter(|guard| {
+        let mut named = theirs.guards.iter();
+        named.any(|other| is_the_same_name(&other.name, &guard.name))
+    });
     checks
         .map(|check| named_in_both("check", &check.name, &file, private))
         .chain(jobs.map(|job| named_in_both("job", &job.name, &file, private)))
+        .chain(guards.map(|guard| named_in_both("guard", &guard.name, &file, private)))
         .chain(tools)
         .collect()
+}
+
+fn is_the_guard(one: &Guard, other: &Guard) -> bool {
+    let on_the_line_of_the_other = Guard {
+        line: other.line,
+        ..one.clone()
+    };
+    on_the_line_of_the_other == *other
 }
 
 fn without_its_format(text: &str) -> anyhow::Result<String> {
@@ -110,13 +123,22 @@ fn holds_all_of(whole: &HarnessFile, parts: [&HarnessFile; 2]) -> bool {
     let checks: Vec<_> = parts.iter().flat_map(|part| &part.checks).collect();
     let jobs: Vec<_> = parts.iter().flat_map(|part| &part.jobs).collect();
     let tools: Vec<_> = parts.iter().flat_map(|part| &part.tools).collect();
+    let guards: Vec<_> = parts.iter().flat_map(|part| &part.guards).collect();
     let mistaken: usize = parts.iter().map(|part| part.tool_mistakes.len()).sum();
+    let mistaken_guards: usize = parts.iter().map(|part| part.guard_mistakes.len()).sum();
+    let gives_guides = |part: &HarnessFile| part.guides_switched_on_line.is_some();
     let folder = parts.iter().find_map(|part| part.tool_folder.as_ref());
     whole.checks.len() == checks.len()
         && whole.jobs.len() == jobs.len()
         && whole.tools.len() == tools.len()
         && whole.tool_mistakes.len() == mistaken
         && whole.tool_folder.as_ref() == folder
+        && whole.guards.len() == guards.len()
+        && whole.guard_mistakes.len() == mistaken_guards
+        && gives_guides(whole) == parts.iter().any(|part| gives_guides(part))
+        && guards
+            .iter()
+            .all(|guard| whole.guards.iter().any(|now| is_the_guard(now, guard)))
         && checks.iter().all(|check| whole.checks.contains(check))
         && jobs.iter().all(|job| whole.jobs.contains(job))
         && tools
@@ -167,6 +189,12 @@ impl Share {
                 ensure!(
                     read_ours.tool_folder.is_none(),
                     "nothing was moved: {} gives a folder in tools, and that line stands above every table: move it into {} by hand first",
+                    private_file.display(),
+                    shared_file.display()
+                );
+                ensure!(
+                    read_ours.guides_switched_on_line.is_none(),
+                    "nothing was moved: {} has the line guides = true, and that line stands above every table: move it into {} by hand first",
                     private_file.display(),
                     shared_file.display()
                 );
@@ -262,7 +290,7 @@ impl Render for Shared {
             .iter()
             .map(|file| format!("  {}\n", file.display()));
         let held_back = if self.waits_for_a_yes {
-            "The checks, jobs and tools of its wf.toml are held back until you accept the file as it is now: run `wf trust` here, in a terminal\n"
+            "The checks, jobs, tools and guards of its wf.toml are held back until you accept the file as it is now: run `wf trust` here, in a terminal\n"
         } else {
             ""
         };
@@ -275,9 +303,11 @@ impl Render for Shared {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use harness_file::HarnessFile;
 
-    use super::{added, holds_all_of};
+    use super::{added, clashes, holds_all_of};
 
     const OURS: &str = "# mine\nformat = 1 # first\n\n# why\n[check.mine]\ncommand = \"true\"\ntime = \"1m\"\n\n[tool.say]\ncommand = \"true\"\ndescription = \"Say it\"\ntime = \"1s\"\n";
 
@@ -298,5 +328,31 @@ mod tests {
             let read = |text: &str| HarnessFile::parse(text).unwrap();
             assert!(holds_all_of(&read(&whole), [&read(theirs), &read(OURS)]));
         }
+    }
+
+    #[test]
+    fn guards_are_moved_whole_and_one_named_in_both_is_told() {
+        let guard = |name: &str| {
+            format!(
+                "[[guard]]\nname = \"{name}\"\ncommands = [\"shred\"]\nanswer = \"warn\"\nreason = \"It is gone.\"\ninstead = \"Fold it.\"\n"
+            )
+        };
+        let theirs = format!("format = 1\n\n{}", guard("theirs"));
+        let ours = format!("format = 1\n\n{}", guard("ours"));
+        let read = |text: &str| HarnessFile::parse(text).unwrap();
+        let whole = added(&theirs, &ours).unwrap();
+        assert!(holds_all_of(&read(&whole), [&read(&theirs), &read(&ours)]));
+        assert!(!holds_all_of(
+            &read(&theirs),
+            [&read(&theirs), &read(&ours)]
+        ));
+        let file = Path::new("wf.toml");
+        let told = clashes(&read(&theirs), file, &read(&guard_named_as(&theirs)), file);
+        assert!(told.concat().contains("guard.Theirs"), "{told:?}");
+        assert_eq!(clashes(&read(&theirs), file, &read(&ours), file), [""; 0]);
+    }
+
+    fn guard_named_as(theirs: &str) -> String {
+        theirs.replace("theirs", "Theirs")
     }
 }

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use toml::de::{DeTable, DeValue, Error};
 
 use crate::open_value::{self, Entries};
-use crate::{check, job, runs, tool};
+use crate::{check, guard, job, runs, tool};
 
 const ENDS_THE_FILE_FOR_TOML: &[&str] = &[
     "key with no value",
@@ -19,7 +19,13 @@ const OF_AN_OPEN_VALUE: &[&str] = &[
 const OF_AN_EMPTY_NAME: &str = "unquoted keys cannot be empty";
 const OF_A_KEY_IN_LONG_TEXT: &str = "keys cannot be multi-line";
 const NAMED_TABLES: [&str; 3] = [check::KEY, job::KEY, tool::KEY];
+const GUARD_HEADER: &str = "[[guard]]";
 const LIST_END: &str = "]";
+
+pub(crate) enum Part {
+    Tool(String),
+    GuardOn(usize),
+}
 
 pub(crate) struct Unreadable {
     pub(crate) line: usize,
@@ -145,7 +151,17 @@ impl Mended {
         line_at(&self.text, at)
     }
 
-    pub(crate) fn tool_on(&self, line: usize) -> Option<String> {
+    pub(crate) fn part_on(&self, line: usize) -> Option<Part> {
+        let header = self.header_above(self.entries.line_of(line));
+        if guard_header(self.line(header)).is_some() {
+            let mut above = self.entries.headers.range(..=header).rev();
+            let starts = |line: &&usize| guard_header(self.line(**line)) == Some(StartsOne(true));
+            return above.find(starts).copied().map(Part::GuardOn);
+        }
+        self.tool_on(line).map(Part::Tool)
+    }
+
+    fn tool_on(&self, line: usize) -> Option<String> {
         let entry = self.entries.line_of(line);
         let header = self.header_above(entry);
         let mut path = self.line(header).to_owned();
@@ -165,9 +181,10 @@ impl Mended {
             let written = self.line(below).trim_start_matches('[');
             self.entries.line_of(below) == entry
                 && self.line(below).starts_with('[')
-                && NAMED_TABLES
-                    .iter()
-                    .any(|kind| written.starts_with(&format!("{kind}.")))
+                && (self.line(below).starts_with(GUARD_HEADER)
+                    || NAMED_TABLES
+                        .iter()
+                        .any(|kind| written.starts_with(&format!("{kind}."))))
         })
     }
 
@@ -203,6 +220,21 @@ impl Mended {
         let above = self.entries.headers.range(..=line).next_back();
         above.copied().unwrap_or(0)
     }
+}
+
+#[derive(PartialEq, Eq)]
+struct StartsOne(bool);
+
+fn guard_header(written: &str) -> Option<StartsOne> {
+    if !written.starts_with('[') {
+        return None;
+    }
+    let (root, _) = DeTable::parse_recoverable(written);
+    let starts_one = match root.get_ref().get(guard::KEY)?.get_ref() {
+        DeValue::Table(of_one) => of_one.is_empty(),
+        guards => guards.is_array(),
+    };
+    Some(StartsOne(starts_one))
 }
 
 fn ends_the_file(wrong: &str) -> bool {
@@ -246,6 +278,9 @@ fn header(written: &str, line: usize) -> Option<String> {
         return None;
     }
     let name = written.trim_matches(['[', ']', ' ', '\t']);
+    if name == guard::KEY {
+        return Some(GUARD_HEADER.to_owned());
+    }
     let in_quotes = name
         .split_once('.')
         .filter(|(_, name)| name.chars().all(|it| is_in_a_bare_key(it) || it == ' '))
@@ -300,7 +335,7 @@ fn starts_anew(written: &str, is_in_a_list: bool) -> bool {
     let starts_a_table = written.strip_prefix('[').is_some_and(|name| {
         let kind = split_key(name.trim_start_matches(['[', ' '])).map(|(name, _)| name);
         let kind = kind.and_then(|name| name.split('.').next());
-        is_in_a_list || kind.is_some_and(|kind| NAMED_TABLES.contains(&kind))
+        is_in_a_list || kind.is_some_and(|kind| kind == guard::KEY || NAMED_TABLES.contains(&kind))
     });
     let starts_an_entry = split_key(written).is_some_and(|(key, rest)| {
         let is_known = runs::KEYS.contains(&key);
