@@ -22,9 +22,19 @@ pub struct StartedBefore {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitedBefore {
+    pub job: String,
+    pub target: Option<String>,
+    pub of_step: Option<i64>,
+    pub since: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandedOver {
     pub servers: Vec<String>,
     pub started: Vec<StartedBefore>,
+    #[serde(default)]
+    pub waited: Vec<WaitedBefore>,
     pub served_until: Timestamp,
     pub refusal_if_not_served: Value,
     #[serde(default)]
@@ -93,6 +103,7 @@ pub fn answers(
     let nothing = HandedOver {
         servers: Vec::new(),
         started: Vec::new(),
+        waited: Vec::new(),
         served_until: now,
         refusal_if_not_served: Value::Null,
         instructions_unheard: false,
@@ -169,7 +180,7 @@ mod tests {
     use jiff::Timestamp;
     use serde_json::json;
 
-    use super::{HandedOver, StartedBefore};
+    use super::{HandedOver, StartedBefore, WaitedBefore};
 
     #[test]
     fn what_is_handed_over_is_read_back_whole_with_its_input_byte_for_byte() {
@@ -179,6 +190,12 @@ mod tests {
             started: vec![StartedBefore {
                 run: String::from("build"),
                 job: 7,
+            }],
+            waited: vec![WaitedBefore {
+                job: String::from("test"),
+                target: Some(String::from("-p small --lib")),
+                of_step: Some(3),
+                since: Timestamp::UNIX_EPOCH,
             }],
             served_until: Timestamp::UNIX_EPOCH,
             refusal_if_not_served: json!({"id": "x\ny"}),

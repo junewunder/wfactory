@@ -113,6 +113,7 @@ pub struct Server<'a> {
     pub panics: ToolPanics,
     pub guards: GuardsHere,
     pub explainers: Explainers,
+    pub room_waits: Option<crate::room_waits::RoomWaits>,
 }
 
 struct RpcError {
@@ -168,6 +169,7 @@ impl Server<'_> {
             if line.trim().is_empty() {
                 continue;
             }
+            self.remember_what_started_after_a_wait();
             let reply = match serde_json::from_str::<Value>(&line) {
                 Ok(message) if is_tool_call(&message) => match self.store.moved() {
                     Ok(Some(moved)) => {

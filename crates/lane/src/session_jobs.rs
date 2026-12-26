@@ -13,8 +13,8 @@ use crate::clock::Stopwatch;
 use crate::command::{HowItRan, Ran, Run};
 use crate::session::shell_join;
 use crate::tools::{
-    Budget, CheckRunner, RunIn, SESSION_ACTOR, SessionScope, Unanswered, ended_job,
-    live_check_runs, past_its_limit,
+    Budget, CheckRunner, RoomWithin, RunIn, SESSION_ACTOR, SessionScope, StartsLater, Unanswered,
+    ended_job, live_check_runs, past_its_limit,
 };
 use crate::wait::run_ms;
 use crate::work::SessionJobTag;
@@ -58,6 +58,12 @@ pub enum JobStart {
     WaitingForRoom {
         name: String,
         no_room: Box<NoRoom>,
+    },
+    StartsLater {
+        name: String,
+        no_room: String,
+        since: Timestamp,
+        time_limit: SignedDuration,
     },
     NotStarted {
         name: String,
@@ -113,6 +119,14 @@ impl JobStart {
             JobStart::WaitingForRoom { name, no_room } => format!(
                 "the job {name} has not started: {no_room}. Make the same start_job call to try again."
             ),
+            JobStart::StartsLater {
+                name,
+                no_room,
+                since,
+                time_limit,
+            } => format!(
+                "the job {name} waits for room since {since:.0}: {no_room}. wf starts it once there is room, with no further call. The wait ends without a start when this session ends, or {time_limit:#} after it began, the job's own time limit. Call `job` with name {name:?} to see how it stands, and with its id once it runs. The same start_job call begins no second wait."
+            ),
             JobStart::NotStarted { name, why } => format!(
                 "the job {name} did not start: {why}. There is no job to follow or wait on. Make the same start_job call to try again."
             ),
@@ -144,14 +158,18 @@ impl JobStart {
                     "{started}. It runs on its own, under its time limit, and is stopped {stop}. To be woken when the first of this session's running jobs ends, run this command in the background, in place of any earlier one: `{background_wait}`. It says which job ended, how, and which still run: run it again without the ids that ended. After {BACKGROUND_WAIT:#} with none ended it exits 2 and the jobs keep running: run it again. Call `job` with id {job} to see how it is going; do not poll it with sleep in Bash."
                 )
             }
-            JobStart::WaitingForRoom { .. } | JobStart::NotStarted { .. } => self.in_words(),
+            JobStart::WaitingForRoom { .. }
+            | JobStart::StartsLater { .. }
+            | JobStart::NotStarted { .. } => self.in_words(),
         }
     }
 
     pub fn job(&self) -> Option<JobId> {
         match self {
             JobStart::Started { job, .. } => Some(*job),
-            JobStart::WaitingForRoom { .. } | JobStart::NotStarted { .. } => None,
+            JobStart::WaitingForRoom { .. }
+            | JobStart::StartsLater { .. }
+            | JobStart::NotStarted { .. } => None,
         }
     }
 }
@@ -525,6 +543,39 @@ impl SessionScope {
         more_args: &[String],
         wait_for_room: SignedDuration,
     ) -> Result<JobStart, Error> {
+        self.start_with_room(runner, name, more_args, RoomWithin::TheCall(wait_for_room))
+    }
+
+    pub fn start_job_later(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        name: &str,
+        more_args: &[String],
+        later: &StartsLater<'_>,
+    ) -> Result<JobStart, Error> {
+        let started =
+            self.start_with_room(runner, name, more_args, RoomWithin::TheJobsLimit(later))?;
+        if let JobStart::Started {
+            job,
+            already_running: false,
+            ..
+        } = &started
+            && let Err(over) = self.still_open_and_not_submitted(runner.store)
+        {
+            let now = runner.clock.now();
+            Jobs::new(runner.store, runner.os).stop(*job, SESSION_ACTOR, &over.to_string(), now)?;
+            return Err(over);
+        }
+        Ok(started)
+    }
+
+    fn start_with_room(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        name: &str,
+        more_args: &[String],
+        within: RoomWithin<'_>,
+    ) -> Result<JobStart, Error> {
         let Some((offered, run)) = self
             .ask
             .may_start
@@ -573,10 +624,10 @@ impl SessionScope {
             attempt: self.attempt,
             effect: self.effect,
             offered,
-            run: last_run + 1,
+            run: within.numbered_after(last_run),
         };
-        let budget = Budget::start(runner.clock, wait_for_room);
-        let launched = self.start_run(runner, &run, tag.to_string(), budget, RunIn::WorkTree)?;
+        let patience = within.patience(runner.clock, &run);
+        let launched = self.start_run(runner, &run, tag.to_string(), patience, RunIn::WorkTree)?;
         self.log_if_started(name, &launched);
         Ok(JobStart::of_launch(run.name, launched))
     }

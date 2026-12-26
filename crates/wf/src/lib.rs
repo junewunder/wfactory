@@ -56,6 +56,7 @@ mod repo_checks_view;
 pub mod report;
 mod restore;
 mod room;
+mod room_waits;
 mod run_copy;
 mod run_image;
 mod said_once;

@@ -345,6 +345,8 @@ pub enum Error {
     LandingWorksInItsCandidate { asked: &'static str },
     #[error("this session's unit has moved on: nothing was recorded")]
     MovedOn,
+    #[error("the unit was submitted, and a job starts for it only before that")]
+    SubmittedMeanwhile,
     #[error("a review does not ask the owner: its verdict is pass or fix")]
     ReviewDoesNotAsk,
     #[error("{name:?} is not a check this session may run: run_check's check is one of: {names}")]

@@ -9,8 +9,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::harness_tool::{HarnessTool, Place};
-use super::{FailedRun, JobTarget, Served, Server, TargetOf, target_args};
+use super::{FailedRun, JobTarget, Served, Server, StartedHere, TargetOf, target_args};
+use crate::room_waits::{Asked, RoomWaits, RunnerParts, StartsIn, ToStart};
+use crate::takeover::WaitedBefore;
 use crate::tool_answer::Answer;
+
+const ANSWERS_THAT_IT_WAITS_AFTER: SignedDuration = SignedDuration::from_secs(3);
 
 pub(super) const START_JOB: HarnessTool = HarnessTool {
     name: START_JOB_TOOL,
@@ -57,7 +61,10 @@ struct StartJobArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct JobArgs {
-    id: i64,
+    #[serde(default)]
+    id: Option<i64>,
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     wait_seconds: Option<u64>,
 }
@@ -99,6 +106,26 @@ impl Server<'_> {
             Err(why) => return Answer::refused(why),
         };
         let (name, wait) = (&args.name, DEFAULT_CHECK_WAIT);
+        if let Served::Owner(owner) = &self.session
+            && let Some(waits) = self.room_waits.clone()
+        {
+            let starts_in = match held {
+                Some(held) => StartsIn::TheTakenUnit(Box::new(held)),
+                None => StartsIn::TheCheckout(Box::new(owner.scope.clone())),
+            };
+            let Some(run) = starts_in.run(name, &more) else {
+                return Answer::refused(shape);
+            };
+            let asks = ToStart {
+                starts_in,
+                job: args.name,
+                target: args.target,
+                more,
+                run,
+                since: self.clock.now(),
+            };
+            return self.start_once_there_is_room(&waits, asks, holding.as_ref());
+        }
         if let Some(held) = held {
             return match held.start_job_with(&mut self.runner(), name, &more, wait) {
                 Ok(started) => Answer::ok(
@@ -129,6 +156,128 @@ impl Server<'_> {
             Ok(text) => Answer::ok(text),
             Err(error) => Answer::refused(error.to_string()),
         }
+    }
+
+    fn start_once_there_is_room(
+        &mut self,
+        waits: &RoomWaits,
+        asks: ToStart,
+        holding: Option<&SessionScope>,
+    ) -> Answer {
+        let named = asks.named();
+        let is_answered = |asked: &Asked| asked.answer.is_some();
+        let waits_already = waits.of(&named).filter(|asked| !is_answered(asked));
+        let asked = match waits_already {
+            Some(asked) => Some(asked),
+            None => {
+                if let Err(why) = waits.begin(asks, self.runner_parts()) {
+                    return Answer::refused(why);
+                }
+                waits.wait_until(&named, ANSWERS_THAT_IT_WAITS_AFTER, is_answered);
+                waits.wait_until(&named, DEFAULT_CHECK_WAIT, Asked::has_been_heard_of)
+            }
+        };
+        self.remember_what_started_after_a_wait();
+        let Some(asked) = asked else {
+            return Answer::refused(format!("the job {} was not asked for", named.run));
+        };
+        match asked.stands() {
+            Ok(started) => {
+                let background_wait = self.background_wait(&started, holding);
+                Answer::ok(match named.of_step {
+                    Some(_) => started.in_taken_unit_words(&background_wait),
+                    None => started.in_owner_words(&background_wait),
+                })
+            }
+            Err(why) => Answer::refused(why),
+        }
+    }
+
+    fn runner_parts(&self) -> RunnerParts {
+        RunnerParts {
+            state_dir: self.state_dir.clone(),
+            passed_env: self.passed_env.clone(),
+            memory_reserve: self.memory_reserve,
+            machine_file: self.machine_file.clone(),
+            stop_timeout: self.stop_timeout,
+            poll: self.poll,
+            room_poll: self.room_poll,
+            prepare: self.prepare,
+            max_attempts: self.max_attempts,
+        }
+    }
+
+    pub(super) fn remember_what_started_after_a_wait(&mut self) {
+        let started = self
+            .room_waits
+            .as_ref()
+            .map(RoomWaits::started_unremembered)
+            .unwrap_or_default();
+        if let Served::Owner(owner) = &mut self.session {
+            for (run, job, unit) in started {
+                if !owner.started.iter().any(|started| started.job == job) {
+                    owner.started.push(StartedHere { run, job, unit });
+                }
+            }
+        }
+    }
+
+    pub(super) fn has_a_job_that_waits_for_room(&self) -> bool {
+        self.room_waits
+            .as_ref()
+            .is_some_and(|waits| !waits.waiting().is_empty())
+    }
+
+    pub(crate) fn goes_on_waiting_for_room(&mut self, before: &WaitedBefore) {
+        if let Err(why) = self.waits_anew(before) {
+            tracing::warn!(
+                name: "mcp.room_wait_not_taken_over",
+                why,
+                "mcp.room_wait_not_taken_over"
+            );
+        }
+    }
+
+    fn waits_anew(&mut self, before: &WaitedBefore) -> Result<(), String> {
+        let held = self.held_scope();
+        let (Served::Owner(owner), Some(waits)) = (&self.session, &self.room_waits) else {
+            return Err(String::from("a lane's session keeps no wait"));
+        };
+        let starts_in = match (before.of_step, held) {
+            (None, _) => StartsIn::TheCheckout(Box::new(owner.scope.clone())),
+            (Some(step), Some(held)) if held.effect == step => {
+                StartsIn::TheTakenUnit(Box::new(held))
+            }
+            (Some(_), _) => {
+                return Err(String::from(
+                    "the session no longer holds the unit it was for",
+                ));
+            }
+        };
+        let dir = match &starts_in {
+            StartsIn::TheTakenUnit(scope) => &scope.workspace,
+            StartsIn::TheCheckout(scope) => &scope.checkout,
+        };
+        let asked = TargetOf {
+            tool: START_JOB_TOOL,
+            what: "job",
+            name: &before.job,
+            target: before.target.as_deref(),
+        };
+        let more = target_args(self.job_targets, &asked, dir)
+            .map_err(|_| "this build does not take the target it was asked for on")?;
+        let run = starts_in
+            .run(&before.job, &more)
+            .ok_or("this build offers no job of that name")?;
+        let asks = ToStart {
+            starts_in,
+            job: before.job.clone(),
+            target: before.target.clone(),
+            more,
+            run,
+            since: before.since,
+        };
+        waits.begin(asks, self.runner_parts())
     }
 
     pub(crate) fn command_for_the_background(&self) -> [String; 4] {
@@ -173,8 +322,12 @@ impl Server<'_> {
     }
 
     fn job(&mut self, arguments: Value) -> Answer {
+        let takes = match &self.room_waits {
+            Some(_) => "either id, the id start_job answered, or name, the job's name,",
+            None => "id, the id start_job answered,",
+        };
         let shape = format!(
-            "job takes id, the id start_job answered, and wait_seconds, from 0 to {}",
+            "job takes {takes} and wait_seconds, from 0 to {}",
             MAX_CHECK_WAIT.as_secs()
         );
         let args: JobArgs = match serde_json::from_value(arguments) {
@@ -185,12 +338,86 @@ impl Server<'_> {
             Ok(wait) => wait,
             Err(text) => return Answer::refused(text),
         };
-        let id = jobs::JobId(args.id);
         let held = self.held_scope();
+        let waits = self.room_waits.clone();
+        let (id, wait) = match (args.id, args.name, waits) {
+            (Some(id), None, _) => (jobs::JobId(id), wait),
+            (None, Some(name), Some(waits)) => {
+                match self.started_by_name(&waits, &name, held.as_ref(), wait) {
+                    Ok(started) => started,
+                    Err(answer) => return answer,
+                }
+            }
+            _ => return Answer::refused(shape),
+        };
         self.lending_what_it_follows(|server, followed| {
             server.job_stands(held, id, wait, &mut followed.unanswered)
         })
         .unwrap_or_else(|error| Answer::refused(error.to_string()))
+    }
+
+    fn started_by_name(
+        &mut self,
+        waits: &RoomWaits,
+        name: &str,
+        held: Option<&SessionScope>,
+        wait: SignedDuration,
+    ) -> Result<(jobs::JobId, SignedDuration), Answer> {
+        let called = waits.called(name, held.map(|held| held.effect));
+        let asked = match called.as_slice() {
+            [] => {
+                return self
+                    .started_before_as(name)
+                    .map(|job| (job, wait))
+                    .ok_or_else(|| {
+                        Answer::refused(format!(
+                            "this session asked for no job named {name:?}. Call job with the id start_job answered, or start the job with start_job"
+                        ))
+                    });
+            }
+            [asked] => asked,
+            several => {
+                let names: Vec<String> = several
+                    .iter()
+                    .map(|asked| format!("{:?}", asked.named.run))
+                    .collect();
+                return Err(Answer::refused(format!(
+                    "this session asked for {name} on several targets. Call job with one of these names: {}",
+                    names.join(", ")
+                )));
+            }
+        };
+        let began = self.clock.awake();
+        let asked = waits
+            .wait_until(&asked.named, wait, |asked| asked.answer.is_some())
+            .unwrap_or_else(|| asked.clone());
+        self.remember_what_started_after_a_wait();
+        if let Some(job) = asked.has_started() {
+            let waited = self.clock.awake().saturating_sub(began);
+            let left = wait.saturating_sub(waited).max(SignedDuration::ZERO);
+            return Ok((job, left));
+        }
+        Err(Answer::ok(match asked.stands() {
+            Ok(stands) => stands.in_words(),
+            Err(why) => lane::JobStart::NotStarted {
+                name: asked.named.run.clone(),
+                why,
+            }
+            .in_words(),
+        }))
+    }
+
+    fn started_before_as(&self, name: &str) -> Option<jobs::JobId> {
+        let Served::Owner(owner) = &self.session else {
+            return None;
+        };
+        let on_a_target = format!("{name} ");
+        owner
+            .started
+            .iter()
+            .rev()
+            .find(|started| started.run == name || started.run.starts_with(&on_a_target))
+            .map(|started| started.job)
     }
 
     fn job_stands(
@@ -318,7 +545,7 @@ fn taking_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
     };
     named_job_tool(
         format!(
-            "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, unless submit says waits on it, and this session's own when the session ends.{own_jobs}"
+            "Start a job by name, as a job of its own under its time limit. Names listed in the taken unit's prompt run in its work tree, even if also listed here. Other names run in the owner's checkout. Answers with its id once it has started. If there is no room, it answers after a few seconds with what the job waits for, and wf starts the job by itself once there is room: call job with its name to see how it stands. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. A unit's job is stopped when submit is called, unless submit says waits on it, and this session's own when the session ends.{own_jobs}"
         ),
         json!({ "type": "string", "description": "Which job to start" }),
         targets,
@@ -328,7 +555,7 @@ fn taking_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
 fn owners_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
     start_job_tool(
         format!(
-            "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends. Jobs: {}.",
+            "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started. If there is no room, it answers after a few seconds with what the job waits for, and wf starts the job by itself once there is room: call job with its name to see how it stands. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends. Jobs: {}.",
             listed_runs(&scope.may_start)
         ),
         scope.job_names(),
@@ -354,10 +581,21 @@ fn lanes_job_tool() -> Value {
 }
 
 fn owners_job_tool() -> Value {
-    job_tool(
-        "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
-    )
+    let mut tool = job_tool(
+        "See how a job this session started is going. Give its id, or its name if it had no room yet when start_job answered. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, that it is still running, or since when it waits for room and what it lacks. Never poll a job with sleep in Bash.",
+    );
+    tool["inputSchema"]["properties"]["name"] = json!({
+        "type": "string",
+        "description": "The job's name instead of its id, as start_job answered it, with its target if it has one"
+    });
+    if let Some(schema) = tool["inputSchema"].as_object_mut() {
+        schema.remove("required");
+    }
+    tool
 }
+
+#[cfg(test)]
+mod room_tests;
 
 #[cfg(test)]
 mod tests {
