@@ -6,6 +6,7 @@ mod frames;
 mod jest;
 mod packages;
 mod pytest;
+mod reader;
 mod results;
 mod ruff;
 mod runs;
@@ -19,7 +20,8 @@ use std::ops::RangeInclusive;
 
 pub use crate::clean::{lines_in, without_escapes};
 pub use crate::excerpt::{MESSAGE_LINE_CHARS, MESSAGE_LINES};
-use crate::packages::Packages;
+use crate::reader::Reader;
+pub use crate::reader::SoFar;
 pub use crate::results::{Before, FoundIn, Named, Results, Told};
 pub use crate::verdict::{Verdict, read_with_verdict, verdict};
 
@@ -67,6 +69,7 @@ pub struct WhatFailed {
     pub tests_skipped: u64,
 }
 
+#[derive(Clone)]
 struct Shown {
     on: Vec<RangeInclusive<usize>>,
     found_in: FoundIn,
@@ -93,6 +96,7 @@ impl Shown {
     }
 }
 
+#[derive(Clone)]
 struct Counted {
     on: Option<usize>,
     ran: u64,
@@ -137,10 +141,28 @@ struct Found {
     ran_every_test: Vec<String>,
 }
 
-trait Format {
+trait Format: CloneFormat + Send + Sync {
     fn line(&mut self, number: usize, line: &str);
 
+    fn is_reading_a_failure(&self) -> bool;
+
     fn found_if_recognised(self: Box<Self>) -> Option<Found>;
+}
+
+trait CloneFormat {
+    fn cloned(&self) -> Box<dyn Format>;
+}
+
+impl<F: Format + Clone + 'static> CloneFormat for F {
+    fn cloned(&self) -> Box<dyn Format> {
+        Box::new(self.clone())
+    }
+}
+
+impl Clone for Box<dyn Format> {
+    fn clone(&self) -> Self {
+        (**self).cloned()
+    }
 }
 
 fn formats() -> Vec<Box<dyn Format>> {
@@ -193,34 +215,11 @@ fn read_whole_and_see(
     output: impl BufRead,
     mut sees: impl FnMut(&str),
 ) -> std::io::Result<Option<Whole>> {
-    let mut unprefixed = formats();
-    let mut packages = Packages::default();
-    let mut of_packages: Vec<Vec<Box<dyn Format>>> = Vec::new();
-    let mut number = 0;
+    let mut reader = Reader::default();
     for raw in output.split(b'\n') {
-        for line in clean::lines_in(&raw?) {
-            sees(&line);
-            let (formats, line) = match packages.split(&line) {
-                Some((package, line)) => {
-                    if package == of_packages.len() {
-                        of_packages.push(formats());
-                    }
-                    (&mut of_packages[package], line)
-                }
-                None => (&mut unprefixed, line.as_str()),
-            };
-            for format in formats {
-                format.line(number, line);
-            }
-            number += 1;
-        }
+        reader.raw_line(&raw?, &mut sees);
     }
-    let mut all = Together::default();
-    let printed_by_all = all.add(None, found_in(unprefixed), &[]);
-    for (package, formats) in packages.names().zip(of_packages) {
-        all.add(Some(&package), found_in(formats), &printed_by_all);
-    }
-    Ok(all.into_whole())
+    Ok(reader.into_whole())
 }
 
 pub fn first_error(output: impl BufRead) -> std::io::Result<Option<String>> {

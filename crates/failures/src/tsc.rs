@@ -1,12 +1,13 @@
 use crate::excerpt::Excerpt;
 use crate::{Failure, Format, Found, Place, Shown};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Tsc {
     reading: Option<Reading>,
     failures: Vec<Shown>,
 }
 
+#[derive(Clone)]
 struct Reading {
     first_line: usize,
     last_line: usize,
@@ -87,6 +88,10 @@ impl Format for Tsc {
         } else {
             self.end_of_error();
         }
+    }
+
+    fn is_reading_a_failure(&self) -> bool {
+        self.reading.is_some()
     }
 
     fn found_if_recognised(mut self: Box<Self>) -> Option<Found> {

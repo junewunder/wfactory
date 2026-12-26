@@ -25,6 +25,7 @@ use crate::command::Run;
 use crate::each_package::{
     OnePackage, PackageFiles, package_asked_for, package_files_in, packages_in,
 };
+use crate::early_failure::{AnswersAt, output_so_far};
 use crate::files_copy::FilesCopy;
 use crate::files_here::{a_commit_can_hold, files_as_they_stand, files_here, git_tree_of};
 use crate::finished_check::{FinishedCheck, Reuse};
@@ -378,6 +379,7 @@ pub enum OwnerCheckRun {
         ran: SignedDuration,
         time_limit: SignedDuration,
         output: PathBuf,
+        failed_so_far: Option<String>,
         output_tail: String,
         goes: Box<HowItGoes>,
         shared: Option<Box<SharedRun>>,
@@ -459,12 +461,13 @@ impl OwnerCheckRun {
                 ran,
                 time_limit,
                 output,
+                failed_so_far,
                 output_tail,
                 goes,
                 shared,
                 on_a_copy,
             } => format!(
-                "the check {} is still running: {}. Call run_check with {} to keep waiting for this run{}; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} Its output so far ends:\n{output_tail}",
+                "the check {} is still running: {}. Call run_check with {} to keep waiting for this run{}; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} {}",
                 check_and_target(check, target.as_deref()),
                 how_long_it_goes_on(*since, *ran, *time_limit, shared.as_deref()),
                 the_same(target.as_deref()),
@@ -477,7 +480,8 @@ impl OwnerCheckRun {
                     }
                 },
                 output.display(),
-                goes.in_words()
+                goes.in_words(),
+                output_so_far(failed_so_far.as_deref(), output_tail)
             ),
             OwnerCheckRun::WaitingForRoom {
                 check,
@@ -511,6 +515,13 @@ impl OwnerCheckRun {
             OwnerCheckRun::Running { .. } => "running",
             OwnerCheckRun::WaitingForRoom { .. } => "waiting_for_room",
             OwnerCheckRun::NotReady { .. } | OwnerCheckRun::NotCopied { .. } => "no_verdict",
+        }
+    }
+
+    pub fn failed_so_far(&self) -> Option<&str> {
+        match self {
+            OwnerCheckRun::Running { failed_so_far, .. } => failed_so_far.as_deref(),
+            _ => None,
         }
     }
 
@@ -959,44 +970,51 @@ impl OwnerScope {
                 .map_or(check.time_limit, |tag| tag.time_limit()),
             ..Run::from(check)
         };
-        let (ran, judged, what_failed, output_tail) =
-            match follow_job(runner, &run, id, asked.budget, unanswered)? {
-                JobNow::Ended {
-                    ran,
-                    judged,
-                    what_failed,
-                    output_tail,
-                    ..
-                } => (ran, judged, what_failed, output_tail),
-                JobNow::Running {
-                    name,
+        let (ran, judged, what_failed, output_tail) = match follow_job(
+            runner,
+            &run,
+            id,
+            (asked.budget, AnswersAt::TheFirstFailure),
+            unanswered,
+        )? {
+            JobNow::Ended {
+                ran,
+                judged,
+                what_failed,
+                output_tail,
+                ..
+            } => (ran, judged, what_failed, output_tail),
+            JobNow::Running {
+                name,
+                job,
+                since,
+                ran,
+                time_limit,
+                output,
+                failed_so_far,
+                output_tail,
+                goes,
+                ..
+            } => {
+                checks
+                    .unreported
+                    .insert((id, self.offered_here(asked.offered, check)));
+                return Ok(OwnerCheckRun::Running {
+                    check: name,
+                    target: asked.to_run.target(),
                     job,
                     since,
                     ran,
                     time_limit,
                     output,
+                    failed_so_far,
                     output_tail,
                     goes,
-                    ..
-                } => {
-                    checks
-                        .unreported
-                        .insert((id, self.offered_here(asked.offered, check)));
-                    return Ok(OwnerCheckRun::Running {
-                        check: name,
-                        target: asked.to_run.target(),
-                        job,
-                        since,
-                        ran,
-                        time_limit,
-                        output,
-                        output_tail,
-                        goes,
-                        shared,
-                        on_a_copy,
-                    });
-                }
-            };
+                    shared,
+                    on_a_copy,
+                });
+            }
+        };
         let job = load_job(runner.store.sql()?, id)?;
         let (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
         let kept = self.keep_end(runner, check, &job, &judged)?;

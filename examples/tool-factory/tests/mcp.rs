@@ -413,6 +413,7 @@ fn each_list_of_tools_answered_is_logged_with_its_names_and_its_size_as_sent() {
             "tools": json!(names).to_string(),
             "tool_bytes": sent.len(),
             "instruction_bytes": mcp.instructions.len(),
+            "factory_tools_bytes": mcp.instructions.split_once("\n\n").unwrap().1.len(),
             "build": build.hex(),
         }));
         mcp.end_session();

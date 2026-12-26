@@ -15,6 +15,7 @@ use together::{Notes, Session};
 
 use crate::evidence::Evidence;
 use crate::kept::{keep, kept_of};
+use crate::left::print_left;
 use crate::listed;
 use crate::make::{Asked, checks_to_know, recap_of};
 use crate::recap::{Made, Recap};
@@ -22,6 +23,7 @@ use crate::recap::{Made, Recap};
 pub const SESSIONS: &str = "sessions";
 pub const WRITE: &str = "write";
 pub const SHOW: &str = "show";
+const LEFT: &str = "left";
 const ID: &str = "id";
 const FAILED: u8 = 1;
 
@@ -34,6 +36,9 @@ pub fn register(factory: Factory) -> Factory {
         .about("Print the recap of one session: what was asked, changed, checked and left open")
         .after_help("Prints the recap written after the session's last stop, or makes one from its transcript when none was written. It comes from the messages a person typed, the tool calls and their results, git and the files seen to change, never from what the agent said. What was not seen is left out or called not known. Passwords and tokens wf knows by their shape, their name or an ignored .env file are written as (hidden); others stay, so read it before you share it. facts forget removes the recap of a session.")
         .arg(id().help("The session's id, as facts list shows it"));
+    let left = Command::new(LEFT)
+        .about("List the unfinished work in this repository by the session that left it")
+        .after_help("For each session that is no longer open: what a person asked of it, when it ended, and what it left in any work tree of the repository: uncommitted files, stashes, and commits on no remote. Lines are those added and those removed. A stash or a commit belongs to the session whose call made it, as noted when the call ended. When no call running then is seen to ask git for one, a script or a person may have made it, and it is listed as perhaps the session's. A commit that was rebased keeps its maker. A commit that no noted call made belongs to the sessions that wrote a file just as it holds it. An uncommitted file belongs to each session noted to have changed it since it was last committed, and a commit that was taken back does not count while a line it changed is still so in the file. No session is ever guessed from the time: work from before such notes existed comes last, as session not known. A file whose content is now in the default branch is left out, and so is the work of sessions still open and of units under way, which are counted. Nothing is changed.");
     let write = Command::new(WRITE)
         .about("Write the recap of a session that has just stopped")
         .hide(true)
@@ -44,6 +49,7 @@ pub fn register(factory: Factory) -> Factory {
         WithoutStore(listed::list),
         [
             (show, WithoutStore(print_recap)),
+            (left, WithoutStore(print_left)),
             (write, WithoutStore(write_recap)),
             together::move_out_command(),
         ],
@@ -91,7 +97,7 @@ impl Maker {
     }
 }
 
-fn made(hand: &Hand<'_, ()>, session: &Session, made: Made) -> anyhow::Result<Option<Recap>> {
+pub fn made(hand: &Hand<'_, ()>, session: &Session, made: Made) -> anyhow::Result<Option<Recap>> {
     let Some(projects) = lane::default_projects_dir() else {
         return Ok(None);
     };

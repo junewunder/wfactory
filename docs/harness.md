@@ -121,6 +121,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    Create the crate with `cargo run -p starter --bin write-factory -- REPO NAME --git URL --rev REV` in a checkout of wfactory, run the `install` and `mcp --install` it prints, keep its everyday guards, and replace its other samples with the repo's own:
    - an assignment spread across a tracker and its discussion → `cx.gather`, given to sessions through `Ask::read_first`;
    - a lookup of something the agent cannot get locally → `Factory::tool`;
+   - a small lookup that sessions keep writing as a script → that script in a folder given to `Factory::script_tools`;
    - several `gh` calls to learn why a pull request is not merged, or what the repo asks of one → `pulls::register` of `crates/pulls`;
    - a command that judges work → a `RunCheck` in the program's gate and in `Ask::may_run`, and `Factory::owner_check` for an owner's session (a formatter: `OwnerCheck::fixed_by`);
    - a heavy command → a `Run` in `Ask::may_start`, and `Factory::owner_job` for an owner's session (one that must outlive the session: `Factory::checkout_job`; one that needs a token, a display or a virtual environment: `Factory::job_variables`);
@@ -134,6 +135,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    - a session that reasons from a file someone else has changed since → `together::tells_of_changes_elsewhere`;
    - two sessions asked to work the same issue → `together::register_same_issue`;
    - two sessions changing one uncommitted file of one checkout → `together::tells_of_shared_files`;
+   - a session that stops with its own work uncommitted, stashed or unpushed → `recaps::tells_a_session_what_it_leaves`;
    - what units cost and what sessions stumble over → `crates/cost` and `crates/mining`, as in `examples/toy`;
    - a rule no check can hold → a line of `Factory::ground_rules`.
      Every session pays for those, so keep them few.

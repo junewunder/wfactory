@@ -194,6 +194,8 @@ fn note(tree: &Path, changed: &[(&str, usize)]) -> Note {
         read: Vec::new(),
         looked_after: Vec::new(),
         committed: Vec::new(),
+        stashes: Vec::new(),
+        commits: Vec::new(),
     }
 }
 
@@ -465,6 +467,7 @@ fn answered_by_a_stop() -> [String; 3] {
         ran: SignedDuration::from_secs(1),
         time_limit: SignedDuration::from_mins(30),
         output: "/out".into(),
+        failed_so_far: None,
         output_tail: String::new(),
         goes: Box::new(lane::HowItGoes {
             earlier: jobs::EarlierGoodRuns::of(&[]),

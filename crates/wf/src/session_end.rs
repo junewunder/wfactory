@@ -108,6 +108,7 @@ pub struct SessionEnd {
     pub handover: Option<Arc<Handover>>,
     pub serves_from: Timestamp,
     pub room_waits: Option<RoomWaits>,
+    pub script_runs: os::RunsWithInput,
 }
 
 impl SessionEnd {
@@ -141,6 +142,7 @@ impl SessionEnd {
         if let Some(waits) = &self.room_waits {
             waits.end(SESSION_ENDED);
         }
+        self.script_runs.end_all_and_start_no_more();
         let (stopped, store) = match store {
             Ok(store) => (
                 os.and_then(|os| {

@@ -66,6 +66,7 @@ mod run_image;
 mod said_once;
 mod schedule;
 mod scratch;
+mod script_tools;
 mod session_end;
 mod session_input;
 mod session_server;
@@ -108,7 +109,7 @@ pub use crate::job_variables::JobVariables;
 pub use crate::logging::{log_path, wait_until_logged};
 pub use crate::mcp::{
     Checkout, ExplainsFailures, FailedHere, FailedRun, InParts, JobTarget, SessionTool, ToolFn,
-    ToolScope, harness_tools,
+    ToolScope, WithData, harness_tools,
 };
 pub use crate::on_a_copy::{CheckOnACopy, EndedOnACopy, OnACopy, SessionOnACopy};
 pub use crate::own_build::KeepsCurrent;

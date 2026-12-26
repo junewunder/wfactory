@@ -5,13 +5,14 @@ use crate::excerpt::Excerpt;
 use crate::ruff::is_a_finding_of_ruff;
 use crate::{Failure, Format, Found, Place, Shown};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Rustc {
     reading: Option<Diagnostic>,
     failures: Vec<Shown>,
     seen: HashMap<Failure, usize>,
 }
 
+#[derive(Clone)]
 struct Diagnostic {
     first_line: usize,
     last_line: usize,
@@ -91,6 +92,12 @@ impl Format for Rustc {
         } else if let Some(reading) = &mut self.reading {
             reading.goes_on(number, line);
         }
+    }
+
+    fn is_reading_a_failure(&self) -> bool {
+        self.reading
+            .as_ref()
+            .is_some_and(|read| read.drawn_as_rustc_draws)
     }
 
     fn found_if_recognised(mut self: Box<Self>) -> Option<Found> {

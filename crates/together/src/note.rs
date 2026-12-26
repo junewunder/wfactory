@@ -90,6 +90,15 @@ pub struct LookedAfter {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Made {
+    pub id: String,
+    pub at: Timestamp,
+    pub whose: Whose,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Committed {
     pub work_tree: PathBuf,
     pub id: String,
@@ -105,6 +114,10 @@ pub struct Note {
     #[serde(default)]
     pub looked_after: Vec<LookedAfter>,
     #[serde(default)]
+    pub stashes: Vec<Made>,
+    #[serde(default)]
+    pub commits: Vec<Made>,
+    #[serde(default)]
     pub committed: Vec<Committed>,
 }
 
@@ -113,6 +126,8 @@ pub struct Found {
     pub changed: Vec<Changed>,
     pub committed: Vec<Committed>,
     pub looked_after: Vec<LookedAfter>,
+    pub stashes: Vec<Made>,
+    pub commits: Vec<Made>,
 }
 
 pub struct Notes {
@@ -147,6 +162,10 @@ impl Session {
 impl Changed {
     pub fn may_be_another_sessions(&self) -> bool {
         matches!(self.whose, Whose::OneOf(_)) && !self.named_by_its_call
+    }
+
+    pub fn is_surely_its(&self) -> bool {
+        self.whose == Whose::Its || self.likely == Likely::Most
     }
 
     pub fn file(&self) -> PathBuf {
@@ -190,6 +209,8 @@ impl Note {
             changed: Vec::new(),
             read: Vec::new(),
             looked_after: Vec::new(),
+            stashes: Vec::new(),
+            commits: Vec::new(),
             committed: Vec::new(),
         }
     }
@@ -273,6 +294,10 @@ impl Notes {
         self.written_since(i64::MIN)
     }
 
+    pub fn all_that_may_follow(&self, change: Timestamp) -> anyhow::Result<Vec<Note>> {
+        self.written_since(i64::try_from(change.as_nanosecond()).unwrap_or(i64::MIN))
+    }
+
     pub(crate) fn written_since(&self, since: i64) -> anyhow::Result<Vec<Note>> {
         let mut notes: Vec<Note> = self.folder.read_all_written_since(NOTES, since)?;
         notes.sort_by(|one: &Note, other: &Note| one.session.cmp(&other.session));
@@ -298,6 +323,14 @@ pub fn read_or_empty(locked: &Locked<'_>, session: &Session) -> anyhow::Result<N
         .unwrap_or_else(|| Note::empty(session)))
 }
 
+fn add_those_not_known(known: &mut Vec<Made>, found: Vec<Made>) {
+    for made in found {
+        if !known.iter().any(|known| known.id == made.id) {
+            known.push(made);
+        }
+    }
+}
+
 pub fn add_what_a_look_found(
     locked: &Locked<'_>,
     session: &Session,
@@ -309,6 +342,8 @@ pub fn add_what_a_look_found(
     let mut note = read_or_empty(locked, session)?;
     note.add_changes(found.changed);
     note.add_looks(found.looked_after);
+    add_those_not_known(&mut note.stashes, found.stashes);
+    add_those_not_known(&mut note.commits, found.commits);
     note.add_commits(found.committed);
     locked.write(&session.file(), &note)
 }

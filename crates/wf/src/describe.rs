@@ -191,6 +191,8 @@ pub struct Tools {
     pub served_to_lanes: bool,
     pub served_to_lanes_chosen_by: ChosenBy,
     pub list: Vec<ToolShown>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out_scripts: Vec<Printable>,
 }
 
 #[derive(Debug, Serialize)]
@@ -368,6 +370,8 @@ pub fn wf_tools(owners: &OwnersSession) -> Vec<WfTool> {
         .collect()
 }
 
+const ENDS_NO_SENTENCE: [&str; 2] = ["e.g.", "i.e."];
+
 pub fn first_sentence(text: &str) -> String {
     let text = text.trim();
     let line = text.lines().next().unwrap_or_default();
@@ -376,7 +380,11 @@ pub fn first_sentence(text: &str) -> String {
         let next = after.trim_start().chars().next();
         let starts_another =
             after.starts_with(char::is_whitespace) && next.is_some_and(|next| !next.is_lowercase());
-        (matches!(c, '.' | '?' | '!') && starts_another).then_some(at + c.len_utf8())
+        let end = at + c.len_utf8();
+        let shortens = ENDS_NO_SENTENCE
+            .iter()
+            .any(|short| line[..end].ends_with(short));
+        (matches!(c, '.' | '?' | '!') && starts_another && !shortens).then_some(end)
     });
     line[..ends.unwrap_or(line.len())].to_owned()
 }
@@ -643,8 +651,13 @@ impl Tools {
         } else {
             "Lanes' sessions get no tools, so they end by running submit"
         };
+        let left_out: String = self
+            .left_out_scripts
+            .iter()
+            .map(|script| format!("  Left out: {script}\n"))
+            .collect();
         format!(
-            "{}{}  {served}{}.\n",
+            "{}{left_out}{}  {served}{}.\n",
             group("Tools of the factory", &of(ChosenBy::Factory)),
             group(
                 "Tools of wf, each where the session has a use for it",
@@ -1055,6 +1068,14 @@ mod tests {
             (
                 "Read a file, e.g. notes. `b` is next.",
                 "Read a file, e.g. notes.",
+            ),
+            (
+                "Reads e.g. a lock file. Use it for versions.",
+                "Reads e.g. a lock file.",
+            ),
+            (
+                "Reads e.g. `Cargo.lock`. Use it for versions.",
+                "Reads e.g. `Cargo.lock`.",
             ),
             ("  Which one? This one.", "Which one?"),
             ("A line\nand another. More.", "A line"),

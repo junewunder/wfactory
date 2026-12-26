@@ -19,6 +19,7 @@ use crate::check::{
 };
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
+use crate::early_failure::{AnswersAt, EarlyFailure, output_so_far};
 use crate::entries::take_entries;
 use crate::files_here::{a_commit_can_hold, files_as_they_stand};
 use crate::finished_check::{FinishedCheck, Reuse};
@@ -364,6 +365,7 @@ pub struct Unanswered {
     open: BTreeSet<JobId>,
     pub(crate) ran: BTreeMap<JobId, Stopwatch>,
     pub(crate) looks: BTreeMap<JobId, LastLook>,
+    early_failures: BTreeMap<JobId, EarlyFailure>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -450,6 +452,26 @@ impl Unanswered {
         self.open.remove(&job);
         self.ran.remove(&job);
         self.looks.remove(&job);
+        self.early_failures.remove(&job);
+    }
+
+    pub(crate) fn early_failure_of(
+        &mut self,
+        job: &Job,
+        clock: &dyn Clock,
+        (answers_at, left): (AnswersAt, SignedDuration),
+    ) -> Result<Option<String>, Error> {
+        if answers_at == AnswersAt::TheEnd || job.state == State::Stopping {
+            return Ok(None);
+        }
+        self.early_failures
+            .entry(job.id)
+            .or_insert_with(|| EarlyFailure::start(clock))
+            .find_to_tell(&job.spec.output, clock, left.is_zero())
+    }
+
+    pub(crate) fn looks_for_no_early_failure_of(&mut self, job: JobId) {
+        self.early_failures.remove(&job);
     }
 
     pub fn has_a_check_under_way(&self) -> bool {
@@ -496,6 +518,7 @@ pub enum CheckRun {
         ran: SignedDuration,
         time_limit: SignedDuration,
         output: PathBuf,
+        failed_so_far: Option<String>,
         output_tail: String,
         goes: Box<HowItGoes>,
     },
@@ -549,13 +572,15 @@ impl CheckRun {
                 time_limit,
                 job,
                 output,
+                failed_so_far,
                 output_tail,
                 goes,
             } => format!(
-                "the check {check} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} Its output so far ends:\n{output_tail}",
+                "the check {check} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Call run_check with the same check to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} {}",
                 whole_seconds(*ran),
                 output.display(),
-                goes.in_words()
+                goes.in_words(),
+                output_so_far(failed_so_far.as_deref(), output_tail)
             ),
             CheckRun::WaitingForRoom { check, no_room } => format!(
                 "the check {check} has not started: {no_room}. Call run_check with the same check to keep waiting. A check that is also in the gate is run there after you submit, where waiting costs this session nothing."
@@ -751,7 +776,7 @@ impl SessionScope {
                                 .as_deref()
                                 .is_some_and(|tag| tag.starts_with(&prefix));
                             let answer = if ours {
-                                running(runner, check, &still, unanswered)?
+                                running(runner, check, &still, None, unanswered)?
                             } else {
                                 CheckRun::WaitingForKept {
                                     check: check.name.clone(),
@@ -1132,6 +1157,7 @@ fn follow(
         let now = runner.clock.now();
         let job = runner.jobs().observe(id, now)?;
         if job.state.is_final() {
+            unanswered.looks_for_no_early_failure_of(id);
             return ended(runner, check, &job);
         }
         runner.jobs().refuse_one_under_another_runner(&job)?;
@@ -1151,8 +1177,10 @@ fn follow(
             )?;
         }
         let left = budget.left(clock);
-        if left.is_zero() {
-            return running(runner, check, &job, unanswered);
+        let asked = (AnswersAt::TheFirstFailure, left);
+        let failed_so_far = unanswered.early_failure_of(&job, clock, asked)?;
+        if left.is_zero() || failed_so_far.is_some() {
+            return running(runner, check, &job, failed_so_far, unanswered);
         }
         runner.clock.sleep(runner.poll.min(left));
     }
@@ -1162,6 +1190,7 @@ fn running(
     runner: &mut CheckRunner<'_>,
     check: &RunCheck,
     job: &Job,
+    failed_so_far: Option<String>,
     unanswered: &mut Unanswered,
 ) -> Result<CheckRun, Error> {
     let (clock, os) = (runner.clock, runner.os);
@@ -1177,6 +1206,7 @@ fn running(
         ran,
         time_limit: check.time_limit,
         output: job.spec.output.clone(),
+        failed_so_far,
         output_tail: output_tail(&job.spec.output)?,
         goes: Box::new(HowItGoes::look(runner, job, unanswered)?),
     })

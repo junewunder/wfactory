@@ -6,7 +6,6 @@ use machines::agent_call::State;
 use crate::calls::NotedCall;
 use crate::git::Commit;
 use crate::note::{Likely, Session, Whose};
-use crate::on_disk::NANOS_IN_A_SECOND;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
@@ -87,26 +86,36 @@ impl NotedCall {
     }
 }
 
-fn made_within(call: &NotedCall, commit: &Commit) -> bool {
-    let second = commit.at.as_second();
-    call.only_files.is_none()
-        && second >= call.began.div_euclid(NANOS_IN_A_SECOND)
-        && call
-            .ended
-            .is_none_or(|ended| second <= ended.div_euclid(NANOS_IN_A_SECOND))
-}
-
 pub fn whose_commit(calls: &[&NotedCall], commit: &Commit) -> Vec<(Session, Whose)> {
     let mut could = Could::default();
-    for call in calls.iter().filter(|call| made_within(call, commit)) {
-        let how = if call.state.surely_ran() {
+    for call in calls {
+        if call.only_files.is_none() && call.ran_in_the_second_of(commit.at) {
+            could.add(&call.session, How::by_a_call(call.state.surely_ran()));
+        }
+    }
+    could.whose()
+}
+
+pub fn makers(calls: &[&NotedCall], asks_for_it: fn(&NotedCall) -> bool) -> Vec<(Session, Whose)> {
+    let some_ask_for_it = calls.iter().any(|call| asks_for_it(call));
+    let mut could = Could::default();
+    for call in calls {
+        if asks_for_it(call) || !some_ask_for_it {
+            let surely = some_ask_for_it && call.state.surely_ran();
+            could.add(&call.session, How::by_a_call(surely));
+        }
+    }
+    could.whose()
+}
+
+impl How {
+    fn by_a_call(surely: bool) -> How {
+        if surely {
             How::ByACallThatRan
         } else {
             How::InDoubt
-        };
-        could.add(&call.session, how);
+        }
     }
-    could.whose()
 }
 
 impl Could {

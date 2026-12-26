@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{DirBuilder, File};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -15,12 +15,13 @@ use crate::recap::Recap;
 const FOLDER: &str = "recaps";
 const KEPT: &str = "json";
 const TOLD: &str = "told";
+const LEAVES: &str = "leaves";
 const OWNER_ONLY_FOLDER: u32 = 0o700;
 
 pub const RECAPS: Place = Place {
     name: "recaps",
     path: FOLDER,
-    holds: "a short recap of each session: what a person typed, shortened, the files and commits it made, its checks and what it left open; and of which sessions each session was already told, with a SHA-256 of what it was told",
+    holds: "a short recap of each session: what a person typed, shortened, the files and commits it made, its checks and what it left open; and of which sessions each session was already told, with a SHA-256 of what it was told; and which uncommitted files, stashes and unpushed commits of its own it was told that it leaves",
     typed_by_a_person: true,
     count,
     remove,
@@ -65,6 +66,43 @@ impl Told {
         }
         write(&folder, &told_path(&folder, &self.session), self)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToldItLeaves {
+    session: Session,
+    left: BTreeSet<String>,
+}
+
+impl ToldItLeaves {
+    pub fn to(state_dir: &Path, session: Session) -> anyhow::Result<ToldItLeaves> {
+        let path = leaves_path(&state_dir.join(FOLDER), &session);
+        Ok(read(&path)?.unwrap_or_else(|| ToldItLeaves {
+            session,
+            left: BTreeSet::new(),
+        }))
+    }
+
+    pub fn has(&self, left: &str) -> bool {
+        self.left.contains(left)
+    }
+
+    pub fn is_now(&mut self, left: BTreeSet<String>, state_dir: &Path) -> anyhow::Result<()> {
+        if self.left == left {
+            return Ok(());
+        }
+        self.left = left;
+        let folder = folder_in(state_dir)?;
+        let _locked_folder = lock(&folder)?;
+        if lane::forgotten_on_request(state_dir, &self.session.id).is_some() {
+            return Ok(());
+        }
+        write(&folder, &leaves_path(&folder, &self.session), self)
+    }
+}
+
+fn leaves_path(folder: &Path, session: &Session) -> PathBuf {
+    path_of(folder, &session.app, &session.id).with_extension(LEAVES)
 }
 
 fn told_path(folder: &Path, session: &Session) -> PathBuf {
@@ -160,6 +198,10 @@ fn count(state_dir: &Path) -> anyhow::Result<Vec<Held>> {
             if let Some(told) = read::<Told>(&path)? {
                 held.extend(Held::of_file(&path, vec![told.session.id], None)?);
             }
+        } else if is_a(LEAVES, &path) {
+            if let Some(told) = read::<ToldItLeaves>(&path)? {
+                held.extend(Held::of_file(&path, vec![told.session.id], None)?);
+            }
         } else if is_a(KEPT, &path)
             && let Some(recap) = read::<Recap>(&path)?
         {
@@ -182,10 +224,35 @@ fn remove(state_dir: &Path, goes: &Goes<'_>) -> anyhow::Result<()> {
     let _locked_folder = lock(&folder)?;
     let left_by_a_killed_writer = files_in(&folder)?
         .into_iter()
-        .filter(|path| !is_a(KEPT, path) && !is_a(TOLD, path));
+        .filter(|path| ![KEPT, TOLD, LEAVES].iter().any(|kind| is_a(kind, path)));
     let going = count(state_dir)?.into_iter().filter(goes);
     for path in left_by_a_killed_writer.chain(going.filter_map(|held| held.whole_file)) {
         std::fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use together::Session;
+    use wf::hook::App;
+
+    use super::{RECAPS, ToldItLeaves};
+
+    #[test]
+    fn what_a_session_was_told_that_it_leaves_is_counted_and_goes_with_that_session() {
+        let state = tempfile::tempdir().unwrap();
+        let told = |id: &str| {
+            let session = Session::new(App::ClaudeCode, id);
+            ToldItLeaves::to(state.path(), session).unwrap()
+        };
+        for id in ["one", "two"] {
+            let left = [String::from("stash 1")].into();
+            told(id).is_now(left, state.path()).unwrap();
+        }
+        assert_eq!((RECAPS.count)(state.path()).unwrap().len(), 2);
+        (RECAPS.remove)(state.path(), &|held| held.sessions == ["one"]).unwrap();
+        assert!(!told("one").has("stash 1"));
+        assert!(told("two").has("stash 1"));
+    }
 }

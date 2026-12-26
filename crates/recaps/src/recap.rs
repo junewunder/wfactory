@@ -181,7 +181,7 @@ pub(crate) fn counted(count: u64, one: &str) -> String {
     }
 }
 
-fn minute(at: Timestamp) -> String {
+pub(crate) fn minute(at: Timestamp) -> String {
     at.strftime("%Y-%m-%d %H:%M UTC").to_string()
 }
 

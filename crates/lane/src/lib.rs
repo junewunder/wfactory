@@ -45,6 +45,7 @@ mod dev_server;
 mod divergence;
 mod draft_close;
 mod each_package;
+mod early_failure;
 mod ending;
 mod entries;
 mod env_files;
