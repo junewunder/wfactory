@@ -21,6 +21,7 @@ mod reading;
 mod rework;
 mod search;
 mod sessions;
+mod start;
 mod time;
 mod tip;
 mod view;
@@ -50,7 +51,7 @@ pub use crate::reading::{Reading, facts_of};
 pub use crate::search::{SEARCH_INDEX, find_tool};
 pub use crate::sessions::{Listed, OpenedTranscripts, Sessions, TranscriptsRead};
 pub use crate::view::{View, register, register_with};
-pub use crate::views::{folders, since, since_arg, transcripts_arg};
+pub use crate::views::{folders, grouped, since, since_arg, transcripts_arg};
 pub use crate::week::{
     Counted, Figure, Group, MOST_LINES_OF_A_SECTION, Section, SectionTold, Standing, Weeks,
     week_page,

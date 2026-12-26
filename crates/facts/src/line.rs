@@ -13,7 +13,7 @@ use crate::event::What;
 const PERSON: &str = "human";
 const HEADLESS: &str = "sdk-cli";
 const PROMPT: &str = "prompt";
-const WRITTEN_BY_CLAUDE_CODE: &str = "<synthetic>";
+pub(crate) const WRITTEN_BY_CLAUDE_CODE: &str = "<synthetic>";
 pub const INTERRUPTED: [&str; 2] = [
     "[Request interrupted by user]",
     "[Request interrupted by user for tool use]",
