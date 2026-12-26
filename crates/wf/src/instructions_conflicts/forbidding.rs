@@ -120,6 +120,37 @@ const SAYS_WHAT_IT_IS: [&str; 44] = [
     "package",
     "packages",
 ];
+const NAMES_A_FILE: [&str; 10] = [
+    "file",
+    "files",
+    "lockfile",
+    "lockfiles",
+    "folder",
+    "folders",
+    "directory",
+    "directories",
+    "path",
+    "paths",
+];
+const NAMES_A_VARIABLE: [&str; 6] = [
+    "variable",
+    "variables",
+    "var",
+    "vars",
+    "setting",
+    "settings",
+];
+const NAMES_ANYTHING: [&str; 7] = [
+    "anything",
+    "everything",
+    "something",
+    "code",
+    "output",
+    "outputs",
+    "artifacts",
+];
+const NAMES_OR_DOES: [&str; 3] = ["calls", "targets", "packages"];
+const SAYS_WHERE_OR_WHEN: [&str; 6] = ["here", "there", "anywhere", "ever", "again", "anymore"];
 const CAREFUL: [&str; 6] = ["care", "careful", "sure", "certain", "cautious", "mindful"];
 const ADVISES: [&str; 8] = [
     "try",
@@ -376,10 +407,15 @@ impl Sentence<'_> {
     }
 
     fn leads_to(&self, from: usize, first: usize) -> bool {
+        if self.tells_which_things(first) {
+            return false;
+        }
         let is_an_aside = self.tokens.get(from) == Some(&Token::Mark(','));
         (from..first).all(|at| match &self.tokens[at] {
             Token::Word(word) if JOINS.contains(&word.as_str()) => {
-                self.still_forbids(at, first, self.has_its_object(from, at))
+                let is_a_list = self.parts(from, at).len() > 1;
+                let is_set_off = self.is_set_off(at) && !is_a_list;
+                self.still_forbids(at, first, is_set_off, self.has_its_object(from, at))
             }
             Token::Word(word) => {
                 let is_no_duty = word == "have" && self.word(at + 1) == "to";
@@ -399,25 +435,111 @@ impl Sentence<'_> {
         })
     }
 
-    fn has_its_object(&self, from: usize, join: usize) -> bool {
-        let is_a_comma = |at: &usize| self.tokens[*at] == Token::Mark(',');
+    fn is_a_comma(&self, at: usize) -> bool {
+        self.tokens.get(at) == Some(&Token::Mark(','))
+    }
+
+    fn is_set_off(&self, join: usize) -> bool {
+        join.checked_sub(1).is_some_and(|at| self.is_a_comma(at))
+    }
+
+    fn parts(&self, from: usize, join: usize) -> Vec<usize> {
         let words = |between: &[usize]| {
             let said = between.iter().map(|at| self.word(*at));
             said.filter(|word| !word.is_empty() && *word != "ever" && !says_how(word))
                 .count()
         };
         let before: Vec<usize> = (from..join).collect();
-        let parts: Vec<usize> = before
-            .split(|at| is_a_comma(at) || JOINS.contains(&self.word(*at)))
+        before
+            .split(|at| self.is_a_comma(*at) || JOINS.contains(&self.word(*at)))
             .map(words)
             .filter(|words| *words > 0)
-            .collect();
-        let is_set_off = join > from && is_a_comma(&(join - 1));
+            .collect()
+    }
+
+    fn has_its_object(&self, from: usize, join: usize) -> bool {
+        let parts = self.parts(from, join);
+        let is_set_off = join > from && self.is_set_off(join);
         parts.iter().any(|words| *words > 1) || (is_set_off && parts.len() == 1)
     }
 
-    fn still_forbids(&self, join: usize, span: usize, has_an_object: bool) -> bool {
-        let is_set_off = join > 0 && self.tokens[join - 1] == Token::Mark(',');
+    fn follows_a_comma_in_a_list(&self, at: usize) -> bool {
+        let Some(earlier) = (0..at).rev().find(|it| self.span(*it).is_some()) else {
+            return false;
+        };
+        let mut between = earlier + 1..at;
+        self.is_glue(between.clone())
+            && between.clone().any(|it| self.is_a_comma(it))
+            && !between.any(|it| JOINS.contains(&self.word(it)))
+    }
+
+    fn tells_which_things(&self, span: usize) -> bool {
+        let thing = self.thing_before(span);
+        let is_a_thing = SAYS_WHAT_IT_IS.contains(&thing)
+            || NAMES_ANYTHING.contains(&thing)
+            || (describes(thing) && !is_no_verb(thing));
+        let next = self.word(span + 1);
+        let verb = if NAMES_OR_DOES.contains(&next) {
+            next
+        } else {
+            self.verb_after(span).1
+        };
+        (is_a_thing && describes(verb) && !is_no_verb(verb)) || self.tells_who_makes_them(span)
+    }
+
+    fn tells_who_makes_them(&self, span: usize) -> bool {
+        let thing = self.thing_before(span);
+        let is_no_command = NAMES_A_FILE.contains(&thing)
+            || NAMES_A_VARIABLE.contains(&thing)
+            || NAMES_ANYTHING.contains(&thing);
+        let is_a_command = |at: usize| {
+            self.span(at)
+                .is_some_and(|it| self.kinds[it] == Some(Kind::Command))
+        };
+        if !is_no_command || !is_a_command(span) {
+            return false;
+        }
+        let mut last = span;
+        while let Some(next) = (last + 1..self.tokens.len())
+            .find(|at| self.span(*at).is_some())
+            .filter(|next| is_a_command(*next) && self.is_glue(last + 1..*next))
+        {
+            last = next;
+        }
+        let (at, verb) = self.verb_after(last);
+        let has_made_them = ["has", "have"].contains(&verb);
+        !(verb.is_empty()
+            || goes_on(verb)
+            || (is_no_verb(verb) && !has_made_them)
+            || SAYS_WHERE_OR_WHEN.contains(&verb)
+            || verb == "shall"
+            || self.ban_at(at).is_some())
+    }
+
+    fn thing_before(&self, span: usize) -> &str {
+        let before = self.word_before(span);
+        if ["the", "a"].contains(&before) {
+            self.word_before(span - 1)
+        } else {
+            before
+        }
+    }
+
+    fn verb_after(&self, span: usize) -> (usize, &str) {
+        let mut verb = self.past_what_it_is(span);
+        while says_how(self.word(verb)) {
+            verb += 1;
+        }
+        (verb, self.word(verb))
+    }
+
+    fn still_forbids(
+        &self,
+        join: usize,
+        span: usize,
+        is_set_off: bool,
+        has_an_object: bool,
+    ) -> bool {
         if self.begins_a_clause(span, is_set_off) {
             return false;
         }
@@ -446,35 +568,38 @@ impl Sentence<'_> {
     }
 
     fn begins_a_clause(&self, span: usize, is_set_off: bool) -> bool {
-        let mut verb = self.past_what_it_is(span);
-        while says_how(self.word(verb)) {
-            verb += 1;
-        }
-        let (word, object) = (self.word(verb), self.word(verb + 1));
+        let (verb, word) = self.verb_after(span);
+        let object = self.word(verb + 1);
         if BEGINS_ANOTHER_CLAUSE.contains(&word) || HAPPENS.contains(&word) {
             return true;
         }
-        if word.is_empty() || goes_on(word) || ["as", "this", "across"].contains(&word) {
+        if word.is_empty() || goes_on(word) || is_no_verb(word) {
             return false;
         }
-        let has_an_object =
-            self.span(verb + 1).is_some() || !(object.is_empty() || goes_on(object));
+        let says_no_object = object.is_empty()
+            || goes_on(object)
+            || says_how(object)
+            || SAYS_WHERE_OR_WHEN.contains(&object);
+        let has_an_object = self.span(verb + 1).is_some() || !says_no_object;
         ["it", "them"].contains(&object) || (describes(word) && (is_set_off || has_an_object))
     }
 
     fn next_in_the_list(&self, at: usize) -> Option<usize> {
         let next = (at + 1..self.tokens.len()).find(|later| self.span(*later).is_some())?;
+        if self.tells_which_things(next) {
+            return None;
+        }
         let join = (at + 1..next).find(|between| JOINS.contains(&self.word(*between)));
+        let forbids_on = |join| {
+            let is_set_off = self.is_set_off(join) && !self.follows_a_comma_in_a_list(at);
+            self.still_forbids(join, next, is_set_off, true)
+        };
         if self.is_glue(at + 1..next) {
             let goes_on = if let Some(join) = join {
-                self.still_forbids(join, next, true)
+                forbids_on(join)
             } else {
                 let is_an_aside = (at + 1..next).any(|it| self.tokens[it] == Token::Mark('('));
-                let mut after = self.past_what_it_is(next);
-                while says_how(self.word(after)) {
-                    after += 1;
-                }
-                let after = self.word(after);
+                let (_, after) = self.verb_after(next);
                 !is_an_aside && (after.is_empty() || goes_on(after))
             };
             return goes_on.then_some(next);
@@ -484,7 +609,7 @@ impl Sentence<'_> {
         let is_another_deed = join == Some(opens)
             && next - opens <= 4
             && (opens + 1..next).all(|between| !self.word(between).is_empty())
-            && self.still_forbids(opens, next, true);
+            && forbids_on(opens);
         is_another_deed.then_some(next)
     }
 
@@ -513,7 +638,9 @@ impl Sentence<'_> {
             if has_a_mark && !is_a_list {
                 break;
             }
-            governed.push(span);
+            if !self.tells_who_makes_them(at) {
+                governed.push(span);
+            }
             nearest = at;
         }
         governed
@@ -570,6 +697,10 @@ fn goes_on(word: &str) -> bool {
 
 fn describes(verb: &str) -> bool {
     verb.ends_with('s') && !verb.ends_with("ss")
+}
+
+fn is_no_verb(word: &str) -> bool {
+    ["as", "this", "across"].contains(&word) || BEGINS_ANOTHER_CLAUSE.contains(&word)
 }
 
 #[cfg(test)]
@@ -666,6 +797,44 @@ mod tests {
             ("Never set `A_B` and/or `C_D`.", &["A_B", "C_D"]),
             ("`A_B`/`C_D` must not be set.", &["A_B", "C_D"]),
             ("Never use `npm` or `yarn` workspaces.", &["npm", "yarn"]),
+            (
+                "Never use `npm`, `pnpm`, or `yarn` workspaces.",
+                &["npm", "pnpm", "yarn"],
+            ),
+            (
+                "Never use `npm`, `pnpm`, or `yarn` workspaces here.",
+                &["npm", "pnpm", "yarn"],
+            ),
+            (
+                "Never edit `gen/`, `dist/`, or `make gen` overwrites your change.",
+                &["gen/", "dist/"],
+            ),
+            (
+                "Never use lockfiles, snapshots, or `yarn` workspaces.",
+                &["yarn"],
+            ),
+            (
+                "Never edit `gen/` and the files `make gen` writes.",
+                &["gen/"],
+            ),
+            (
+                "Never edit `gen/`, or the files the `make gen` command writes.",
+                &["gen/"],
+            ),
+            (
+                "Never edit `gen/` or anything `make gen` writes.",
+                &["gen/"],
+            ),
+            (
+                "`gen/` and the files `make gen` writes must not be edited.",
+                &["gen/"],
+            ),
+            ("Never run the command `make gen` as root.", &["make gen"]),
+            ("The command `npm` is not allowed.", &["npm"]),
+            (
+                "The script `make gen` writes `gen/` and must not be run.",
+                &["make gen", "gen/"],
+            ),
             ("Never edit lockfiles, snapshots or `gen/`.", &["gen/"]),
             ("Never edit lockfiles or commit `gen/`.", &["gen/"]),
             ("Never edit and commit `gen/`.", &["gen/"]),
@@ -700,6 +869,12 @@ mod tests {
             "Never unset `A_B`.",
             "Do not just run `make test`.",
             "Never edit what `make gen` writes.",
+            "Never edit the files `make gen` writes.",
+            "Never edit the files `make gen` has written.",
+            "Never edit the files `make gen` and `make docs` write.",
+            "Never edit snapshots `make gen` writes.",
+            "Never run the scripts `make gen` calls.",
+            "The files `make gen` writes must not be edited.",
             "Do not guess, run `make test`.",
             "If you do not set `A_B`, the server fails.",
             "`make dev` never sets `A_B`.",
