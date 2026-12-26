@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::git::what_git_would_do;
 use globset::GlobSet;
 use wf::guard::Advice;
-use wf::report::shell::git::{Act, Checkout, Does, GitCall, what_git_would_do};
+use wf::report::shell::git::{Act, Checkout, Does, GitCall};
 use wf::report::shell::{Ran, RanIn};
 use wf::shell_join;
 

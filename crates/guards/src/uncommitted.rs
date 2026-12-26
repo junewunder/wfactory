@@ -14,14 +14,14 @@ use wf::Hand;
 use wf::guard::{
     Advice, AfterTheCall, Answer, Asked, Example, Examples, Found, Guard, Pattern, WhatRan,
 };
-use wf::report::shell::git::{Act, Does, what_git_would_do};
+use wf::report::shell::git::{Act, Does};
 use wf::report::shell::{Ran, RanIn, WHERE_THE_CHECKOUT_BEGINS, in_the_checkout_around, pipelines};
 
 use self::after::says_what_it_may_have_deleted;
 use self::committed::{Commit, CommittedFirst};
 use self::counted::Counted;
 use self::deleted::{Deleted, LostCommits, LostTree, deletes, deletes_a_tag};
-use crate::git::{Git, fields, path_of};
+use crate::git::{Git, fields, path_of, what_git_would_do};
 use crate::git_words::{NAMED_AT_MOST, subcommand};
 use crate::in_time::in_time;
 use crate::kept::{self, Before};
@@ -404,6 +404,19 @@ struct Lost {
     a_commit_it_makes: bool,
 }
 
+enum Judged {
+    TooLarge(Found),
+    Loses(Losses),
+}
+
+struct Losses {
+    in_checkouts: BTreeMap<PathBuf, LostHere>,
+    deleted: Vec<deleted::LostHere>,
+    not_judged: Vec<Found>,
+    somewhere_unknown: bool,
+    a_commit_it_makes: bool,
+}
+
 #[derive(Default)]
 struct LostHere {
     discarded: BTreeSet<PathBuf>,
@@ -420,10 +433,18 @@ struct LostHere {
 
 impl Call {
     fn answer(&self) -> anyhow::Result<Option<Found>> {
+        match self.judged()? {
+            Judged::TooLarge(refused) => Ok(Some(refused)),
+            Judged::Loses(_) if self.only_judges => Ok(None),
+            Judged::Loses(losses) => Ok(self.keeps(losses)),
+        }
+    }
+
+    fn judged(&self) -> anyhow::Result<Judged> {
         let mut lost = self.lost()?;
         lost.in_checkouts.retain(|_, here| here.is_acted_on);
         let order_is_unknown = self.may_run_out_of_order();
-        let mut told = Vec::new();
+        let mut not_judged = Vec::new();
         let mut deleted = Vec::new();
         let copied_anyway: BTreeSet<PathBuf> = lost
             .in_checkouts
@@ -435,7 +456,7 @@ impl Call {
             let mut found = match found {
                 Ok(found) => found,
                 Err(error) => {
-                    told.push(no_copy(&format!("{error:#}")));
+                    not_judged.push(no_copy(&format!("{error:#}")));
                     continue;
                 }
             };
@@ -455,13 +476,21 @@ impl Call {
             here.leave_out_ignored(top)?;
             here.copy_what_may_be_overwritten_within(self.most_untracked, top)?;
             if let Some(refused) = here.larger_than(self.most_untracked, top)? {
-                return Ok(Some(refused));
+                return Ok(Judged::TooLarge(refused));
             }
         }
-        if self.only_judges {
-            return Ok(None);
-        }
-        for found in deleted {
+        Ok(Judged::Loses(Losses {
+            in_checkouts: lost.in_checkouts,
+            deleted,
+            not_judged,
+            somewhere_unknown: lost.somewhere_unknown,
+            a_commit_it_makes: lost.a_commit_it_makes,
+        }))
+    }
+
+    fn keeps(&self, lost: Losses) -> Option<Found> {
+        let mut told = lost.not_judged;
+        for found in lost.deleted {
             if let Some(commits) = &found.commits {
                 let kept = self.keep_commits(commits).map(|mut kept| {
                     let on_the_default = found.told_of_changes_on_the_default(commits);
@@ -487,12 +516,11 @@ impl Call {
         if lost.a_commit_it_makes {
             told.push(no_copy(A_COMMIT_IT_MAKES));
         }
-        Ok(joined(told))
+        joined(told)
     }
 
     fn keep(&self, top: &Path, here: LostHere) -> anyhow::Result<Option<Found>> {
-        let mut files = here.discarded;
-        files.extend(here.untracked);
+        let files = here.files_to_copy();
         let uncopied = here.may_overwrite_uncopied;
         let mut not_kept = uncopied.clone();
         let mut lost_with_its_tree = Vec::new();
@@ -809,6 +837,10 @@ impl Lost {
 }
 
 impl LostHere {
+    fn files_to_copy(&self) -> BTreeSet<PathBuf> {
+        self.discarded.union(&self.untracked).cloned().collect()
+    }
+
     fn act_on(&mut self) {
         self.is_acted_on = true;
         self.discarded.append(&mut self.staged_or_unstaged_first);

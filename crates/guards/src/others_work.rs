@@ -12,7 +12,7 @@ use together::{Left, Others, Session, Worked};
 use wf::first_look::WorkTree;
 use wf::guard::{Advice, Answer, Asked, Example, Examples, Followed, Found, Guard, Pattern, ToLog};
 use wf::hook::{App, Event, KeptForSession, Moment};
-use wf::report::shell::git::{Act, Does, Stash, what_git_would_do};
+use wf::report::shell::git::{Act, Does, Stash};
 use wf::report::shell::{Ran, RanIn};
 use wf::{DATABASE_FILE, Hand, shell_join};
 
@@ -20,6 +20,7 @@ use self::narrower::{
     OwnFiles, Switching, for_files, is_a_hard_reset, paths_whose_staged_files_it_takes,
     takes_ignored, takes_untracked,
 };
+use crate::git::what_git_would_do;
 use crate::git_words::{named, subcommand};
 use crate::shared_stash::puts_away;
 use crate::uncommitted::always_discards;
