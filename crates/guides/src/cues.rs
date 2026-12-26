@@ -1,6 +1,9 @@
+pub mod commands;
 pub mod failed;
 pub mod finished;
 pub mod paths;
+mod ran;
+pub mod reads;
 pub mod words;
 
 use std::path::PathBuf;
@@ -25,11 +28,13 @@ pub struct Called {
 pub enum By {
     Path(PathBuf),
     Words(String),
+    Command(String),
+    Read(PathBuf),
     Question,
     Failure(String),
 }
 
-pub const KINDS: &[Kind] = &[paths::KIND, words::KIND];
+pub const KINDS: &[Kind] = &[paths::KIND, words::KIND, commands::KIND, reads::KIND];
 
 pub fn may_call(event: &Event) -> bool {
     KINDS.iter().any(|kind| (kind.may_call)(event))

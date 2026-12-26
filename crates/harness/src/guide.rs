@@ -13,7 +13,7 @@ use crate::{offered, second_arm};
 
 pub const OBSERVED: &str = "guides-and-their-text-called-for";
 pub const OWN_CUE: &str =
-    "at its own cue: the first edit under its paths, or its words in the issue";
+    "at its own cue: the first edit, read or command it is about, or its words in the issue";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

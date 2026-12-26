@@ -67,6 +67,7 @@ impl Given {
 
 pub fn is_called_for<U: ForUnits>(event: &Event, state_dir: &StateDir) -> bool {
     !event.session.is_empty()
+        && !may_be_called_for_by_a_shell_call(event, state_dir)
         && (is_after_a_compaction(event)
             || cues::may_call(event)
             || (U::GIVES_INSTRUCTIONS && nested::may_call(event))
@@ -100,8 +101,9 @@ pub fn give_after_a_shell_call<U: ForUnits>(
     event: &Event,
     hand: &Hand<'_, ()>,
 ) -> anyhow::Result<Answer> {
+    let mut called = cues::called_for(event)?;
     let changed = together::changed_by_this_call(event, hand)?;
-    let mut called = cues::called_for_by_changes(&changed);
+    called.extend(cues::called_for_by_changes(&changed));
     if U::GIVES_INSTRUCTIONS {
         called.extend(nested::called_for_by_changes(event, &changed)?);
     }
@@ -199,6 +201,15 @@ fn note_until_the_hook_ends(
     Ok(bodies)
 }
 
+#[derive(Default)]
+struct CueLogged {
+    path: Option<String>,
+    words: Option<String>,
+    command: Option<String>,
+    read: Option<String>,
+    failed: Option<String>,
+}
+
 fn note_new_ones(
     to: Reader<'_>,
     hand: &Hand<'_, ()>,
@@ -213,12 +224,15 @@ fn note_new_ones(
         if !had.insert((guide.name.clone(), guide.from.clone())) {
             continue;
         }
-        let (path, words, failed) = match by {
-            By::Path(path) => (Some(path.display().to_string()), None, None),
-            By::Words(words) => (None, Some(words), None),
-            By::Failure(name) => (None, None, Some(name)),
-            By::Question => (None, None, None),
-        };
+        let mut cue = CueLogged::default();
+        match by {
+            By::Path(path) => cue.path = Some(path.display().to_string()),
+            By::Words(words) => cue.words = Some(words),
+            By::Command(command) => cue.command = Some(command),
+            By::Read(read) => cue.read = Some(read.display().to_string()),
+            By::Failure(name) => cue.failed = Some(name),
+            By::Question => {}
+        }
         tracing::info!(
             name: DELIVERED,
             unit = step.map(|step| step.unit.0),
@@ -229,9 +243,11 @@ fn note_new_ones(
             compactions = (context.compactions > 0).then_some(context.compactions),
             guide = guide.name,
             from = guide.from,
-            path = path.filter(|_| keeps_words),
-            words = words.filter(|_| keeps_words),
-            failed,
+            path = cue.path.filter(|_| keeps_words),
+            words = cue.words.filter(|_| keeps_words),
+            command = cue.command.filter(|_| keeps_words),
+            read = cue.read.filter(|_| keeps_words),
+            failed = cue.failed,
             "guide.delivered"
         );
         bodies.push(guide.body);

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use wf::{SessionTool, ToolFn};
 
 use crate::checkout::{self, InCheckout, in_checkout};
-use crate::cues::{paths, words};
+use crate::cues::{commands, paths, words};
 use crate::guide::{BODY_MAX_WORDS, FENCE, Guide, is_name};
 use crate::quotes::on_one_line;
 
@@ -55,7 +55,7 @@ pub fn tool() -> SessionTool {
             "properties": {
                 "correction": text(&format!("What to do or not to do, in your own words, for a session that knows nothing of this one. A guide's text is this, so at most {BODY_MAX_WORDS} words")),
                 "paths": texts("The files it applies to, as globs from the top of the checkout, such as src/parser/** or Cargo.toml. A guide is given when one of them is changed"),
-                "commands": texts("The commands it applies to. No guide is given at a command, but a guard can refuse one, which counts as a check"),
+                "commands": texts("The commands it applies to, each a program with its first arguments, such as git worktree add. A guide is given after one of them ran. A guard can refuse one before it runs, which counts as a check"),
                 "words": texts("Words a request says when it applies. A session someone opened gets a guide beside the first message the person types that says one of them, and a lane only when its factory looks for them, so give paths too where there are any"),
                 "check": text("Which check, lint, type, test or guard will refuse the mistake"),
                 "why_no_check": text("Why no check, lint, type, test or guard can refuse the mistake"),
@@ -106,11 +106,6 @@ fn said(answer: &Option<String>) -> Option<String> {
 }
 
 fn write_guide(root: &Path, given: &Correction, reason: String) -> Result<String, String> {
-    if given.paths.is_empty() && given.words.is_empty() {
-        return Err(String::from(
-            "no guide is given at a command, so nothing would call for this one: name as check a guard that refuses the command, or give the paths the correction is about",
-        ));
-    }
     let name = given
         .name
         .clone()
@@ -169,6 +164,7 @@ fn text_of(given: &Correction, reason: String) -> Result<String, String> {
     let called_for_by = [
         (paths::KIND.key, given.paths.as_slice()),
         (words::KIND.key, given.words.as_slice()),
+        (commands::KIND.key, given.commands.as_slice()),
     ];
     let front = Front {
         cue: cue(given),
@@ -186,11 +182,15 @@ fn text_of(given: &Correction, reason: String) -> Result<String, String> {
 }
 
 fn cue(given: &Correction) -> String {
-    let applies: Vec<String> = [("change", &given.paths), ("be about", &given.words)]
-        .into_iter()
-        .filter(|(_, written)| !written.is_empty())
-        .map(|(may, written)| format!("{may} {}", written.join(", ")))
-        .collect();
+    let applies: Vec<String> = [
+        ("change", &given.paths),
+        ("run", &given.commands),
+        ("be about", &given.words),
+    ]
+    .into_iter()
+    .filter(|(_, written)| !written.is_empty())
+    .map(|(may, written)| format!("{may} {}", written.join(", ")))
+    .collect();
     on_one_line(&format!("This work may {}.", applies.join(" or ")))
 }
 
@@ -204,6 +204,7 @@ fn apply_together(new: &Guide, other: &Guide, files: &[PathBuf]) -> bool {
     files
         .iter()
         .any(|file| new_is_about(file) && other_is_about(file))
+        || commands::share_a_command(new, other)
         || says_words_of(new, other)
         || says_words_of(other, new)
 }
@@ -266,22 +267,24 @@ fn written(path: &Path, given: &Correction, before: &InCheckout) -> String {
         "Wrote {}, uncommitted. Show the person that path, and let the guide go in with this change.",
         path.display()
     )];
-    lines.push(if given.paths.is_empty() {
+    let first: Vec<String> = [
+        ("changes a file under", &given.paths),
+        ("runs", &given.commands),
+    ]
+    .into_iter()
+    .filter(|(_, written)| !written.is_empty())
+    .map(|(does, written)| format!("{does} {}", written.join(", ")))
+    .collect();
+    lines.push(if first.is_empty() {
         String::from(
-            "Only its words call for it: a session someone opened gets it beside the first message the person types that says one of them, and a lane only when its factory looks for them. If it is about certain files, add paths to it.",
+            "Only its words call for it: a session someone opened gets it beside the first message the person types that says one of them, and a lane only when its factory looks for them. If it is about certain files or commands, add paths or commands to it.",
         )
     } else {
         format!(
-            "A session gets it after it first changes a file under {}.",
-            given.paths.join(", ")
+            "A session gets it after it first {}.",
+            first.join(" or ")
         )
     });
-    if !given.commands.is_empty() {
-        lines.push(format!(
-            "No guide is given at a command, so {} does not call for it.",
-            given.commands.join(", ")
-        ));
-    }
     if !before.faults.is_empty() {
         lines.push(format!(
             "guides check fails on what was here before:\n{}",
