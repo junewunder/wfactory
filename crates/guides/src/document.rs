@@ -11,6 +11,10 @@ const FIRST_PARAGRAPH_MAX_WORDS: usize = 60;
 const THE_HEADINGS: &str = "Its headings:";
 const FRONT_MATTER_FENCES: [&str; 2] = ["---", "+++"];
 
+pub fn without_its_anchor(from: &str) -> &str {
+    from.split_once('#').map_or(from, |(document, _)| document)
+}
+
 pub struct Named<'a> {
     path: PathBuf,
     anchor: Option<&'a str>,

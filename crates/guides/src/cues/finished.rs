@@ -93,7 +93,7 @@ fn called_for_by_what_was_changed(by_tree: &BTreeMap<&Path, Vec<&Changed>>) -> V
             };
             if !touched_it {
                 called.push(Called {
-                    by: By::Path(path.to_path_buf()),
+                    by: By::Finish(path.to_path_buf()),
                     distance,
                     told: Told::ClosestFirst,
                     guide,

@@ -264,10 +264,10 @@ fn a_lanes_session_and_one_with_no_unit_get_the_same_text_once_each() {
     assert_eq!(
         world.logged("guide.delivered"),
         [
-            json!({"session": "opened", "guide": "of-a", "path": "apps/a/src/x.rs", "body_words": 2}),
+            json!({"session": "opened", "guide": "of-a", "cue": "paths", "path": "apps/a/src/x.rs", "body_words": 2}),
             json!({
                 "unit": 1, "attempt": 2, "effect": 7,
-                "session": "lane", "guide": "of-a", "path": "apps/a/src/x.rs", "body_words": 2,
+                "session": "lane", "guide": "of-a", "cue": "paths", "path": "apps/a/src/x.rs", "body_words": 2,
             }),
         ]
     );
@@ -565,7 +565,7 @@ fn one_guide_gives_each_of_its_areas_its_own_document_once() {
     }
     let given = &world.logged("guide.delivered")[0];
     let limits = json!({
-        "session": "s", "guide": "top", "from": "docs/providers.md#limits", "path": "shared/x.rs", "body_words": 3,
+        "session": "s", "guide": "top", "from": "docs/providers.md#limits", "cue": "paths", "path": "shared/x.rs", "body_words": 3,
     });
     assert_eq!(given, &limits);
     let checked: Value = serde_json::from_slice(&world.asks("check").stdout).unwrap();
@@ -608,8 +608,8 @@ fn a_script_that_names_no_path_brings_the_guides_of_what_it_changed_once() {
     assert_eq!(
         world.logged("guide.delivered"),
         [
-            json!({"session": "s", "guide": "of-a", "path": "apps/a/src/x.rs", "body_words": 2}),
-            json!({"session": "s", "guide": "top", "path": "shared/x.rs", "body_words": 1}),
+            json!({"session": "s", "guide": "of-a", "cue": "paths", "path": "apps/a/src/x.rs", "body_words": 2}),
+            json!({"session": "s", "guide": "top", "cue": "paths", "path": "shared/x.rs", "body_words": 1}),
         ]
     );
 }
@@ -668,8 +668,9 @@ fn a_file_two_sessions_could_have_changed_brings_the_guide_to_the_one_whose_call
     let changes = || world.put("shared/x.rs", "changed");
     let told = world.runs("ended", NAMES_NO_PATH, changes);
     assert_eq!(context(&told), "Share.");
-    let given =
-        [json!({"session": "ended", "guide": "top", "path": "shared/x.rs", "body_words": 1})];
+    let given = [
+        json!({"session": "ended", "guide": "top", "cue": "paths", "path": "shared/x.rs", "body_words": 1}),
+    ];
     assert_eq!(world.logged("guide.delivered"), given);
 }
 
@@ -796,7 +797,9 @@ fn a_session_that_left_the_counterpart_alone_is_held_at_its_stop_once() {
     assert_eq!(world.stops(world.hook(), "s", false), "");
     assert_eq!(
         world.logged("guide.delivered"),
-        [json!({"session": "s", "guide": "counterpart", "path": WEB, "body_words": 5})]
+        [
+            json!({"session": "s", "guide": "counterpart", "cue": "finished", "path": WEB, "body_words": 5})
+        ]
     );
 }
 
@@ -1114,7 +1117,9 @@ fn a_prompt_with_a_guides_words_brings_its_body_once_and_the_log_keeps_only_thos
     assert_eq!(world.edits("s", "apps/a/dist/x"), "");
     assert_eq!(
         world.logged("guide.delivered"),
-        [json!({"session": "s", "guide": "releases", "words": "ship it", "body_words": 2})]
+        [
+            json!({"session": "s", "guide": "releases", "cue": "words", "words": "ship it", "body_words": 2})
+        ]
     );
     let log = logdb::Reader::open(&world.log(), None).unwrap();
     let rows = log
@@ -1302,7 +1307,9 @@ fn a_guide_an_answer_holds_counts_as_given_to_the_one_that_asked() {
     assert_eq!(world.hears_the_answer(SUBAGENT, &answer), "");
     assert_eq!(
         world.logged("guide.delivered"),
-        [json!({"session": "s", "subagent": "a1", "guide": "top", "body_words": 1})]
+        [
+            json!({"session": "s", "subagent": "a1", "guide": "top", "cue": "question", "body_words": 1})
+        ]
     );
     assert_eq!(world.edits_as(SUBAGENT, "shared/x.rs"), "");
     assert_eq!(context(&world.edits_as(PARENT, "shared/x.rs")), "Share.");
@@ -1373,8 +1380,8 @@ fn of_three_guides_the_two_closest_come_whole_and_the_third_as_one_line_until_it
     assert_eq!(
         world.logged("guide.held_back"),
         [json!({
-            "session": "s", "guide": "around", "path": DEEP,
-            "body_words": 180, "at_the_finish": false,
+            "session": "s", "guide": "around", "cue": "paths", "path": DEEP,
+            "file": "guides/around.md", "body_words": 180, "at_the_finish": false,
         })]
     );
     assert_eq!(context(&world.edits("other", DEEP)), told, "two runs");
@@ -1576,10 +1583,10 @@ fn a_command_brings_the_guide_about_it_once_and_the_log_names_the_cue() {
     assert_eq!(
         world.logged("guide.delivered"),
         [
-            json!({"session": "s", "guide": "trees", "command": "git worktree add", "body_words": 3}),
+            json!({"session": "s", "guide": "trees", "cue": "commands", "command": "git worktree add", "body_words": 3}),
             json!({
                 "unit": 1, "attempt": 2, "effect": 7,
-                "session": "lane", "guide": "trees", "command": "git worktree add", "body_words": 3,
+                "session": "lane", "guide": "trees", "cue": "commands", "command": "git worktree add", "body_words": 3,
             }),
         ]
     );
@@ -1692,8 +1699,8 @@ fn a_guide_with_several_cues_comes_once_at_the_first_that_matches() {
     assert_eq!(
         world.logged("guide.delivered"),
         [
-            json!({"session": "all", "guide": "both", "command": NAMES_NO_PATH, "body_words": 2}),
-            json!({"session": "reads", "guide": "both", "read": "c/a.c", "body_words": 2}),
+            json!({"session": "all", "guide": "both", "cue": "commands", "command": NAMES_NO_PATH, "body_words": 2}),
+            json!({"session": "reads", "guide": "both", "cue": "reads", "read": "c/a.c", "body_words": 2}),
         ]
     );
 }

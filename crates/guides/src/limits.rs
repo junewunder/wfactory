@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::cues::paths;
-use crate::document::words;
+use crate::document::{without_its_anchor, words};
 use crate::guide::Guide;
 
 const CHARACTERS_AT_ONCE: usize = 9_000;
@@ -77,6 +77,13 @@ fn place_of(guide: &Guide) -> String {
     }
 }
 
+pub(crate) fn file_to_read(guide: &Guide) -> PathBuf {
+    match guide.from.as_deref().map(without_its_anchor) {
+        Some(document) => guide.folder().join(document),
+        None => guide.file().to_path_buf(),
+    }
+}
+
 pub(crate) fn never_given_together(
     guides: &[Guide],
     files: &[PathBuf],
@@ -138,6 +145,22 @@ mod tests {
         assert!(limits.room_for([], 8).takes("one two"));
         assert!(!limits.room_for([], 8).takes("one two three"));
         assert!(!limits.room_for([], 11).takes("one"));
+    }
+
+    #[test]
+    fn the_file_to_read_is_the_document_a_guide_names_without_its_heading() {
+        let text = "+++\ncue = \"When.\"\npaths = [\"src/**\"]\nfrom = \"docs/a.md#limits\"\n+++\n";
+        let of_a_document = Guide::every_in(Path::new("web/guides/a.md"), text, |_| {
+            Ok(String::from("# Limits\n\nFew."))
+        });
+        assert_eq!(
+            file_to_read(&of_a_document.guides[0]),
+            Path::new("web/docs/a.md")
+        );
+        assert_eq!(
+            file_to_read(&guide("b", "src/**", "Mind.")),
+            Path::new("guides/b.md")
+        );
     }
 
     #[test]
