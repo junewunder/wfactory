@@ -6,15 +6,19 @@ use jiff::tz::TimeZone;
 use tracker::{Cursor, RunId};
 use wf::anyhow::Context;
 use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches, Subcommand};
-use wf::{Factory, Hand, SignedDuration, Timestamp, anyhow, json};
+use wf::{Factory, Gh, Hand, SignedDuration, Timestamp, anyhow, json};
 
 use goals::{
-    Fact, GatePasses, Goals, Listing, MistakeName, OnRecord, Places, Remark, Report, Seen, Sources,
-    Work,
+    CommentWrite, DigestTarget, Fact, GatePasses, Goals, Listing, MistakeName, OnRecord, Places,
+    Posting, Remark, Report, Seen, Sources, Work, Wrote,
 };
 
 const EVERY: SignedDuration = SignedDuration::from_mins(30);
+const DIGEST_FUNCTION: &str = "goals-digest";
+const POSTS_EVERY: SignedDuration = SignedDuration::from_hours(1);
 const MOST_ISSUES: usize = 5000;
+const NO_DIGEST_TARGET: &str =
+    "no issue is kept to post the digest to: name one with goals digest --to ISSUE";
 const NEVER_READ: &str = "the issue list was never read: run goals refresh";
 
 #[derive(Subcommand)]
@@ -40,10 +44,10 @@ enum GoalCommand {
         since: Option<Cursor>,
     },
     #[command(
-        about = "Print the report as a digest of at most 4,000 characters: what needs the owner, then one line for each goal",
-        after_help = "Each open question has its title, the key and label of each option, and the command that answers it. Put the key you choose where the command says OPTION, or your answer between its quotes when the question has no options: it is refused until you do. Each stuck unit has its reason and the command that requeues it.\n\nThe goals stand in the order of the report: those the owner corrected, those not seen since they last changed, then those seen. Each has one line: how many of its issues landed, how many of those are active, how many of those may be active because nothing here can tell, and the first uncertain point the report has for it. A point about the goal's own issue comes last, and is given without its name.\n\nWhen the text would pass 4,000 characters, whole goals are left out from the end, then stuck units, then the options of every question, and the last line says what was left out and which command shows it. Experiments that name no goal in the list are only in the report. No question is ever left out: only when the titles and commands of the questions pass 4,000 characters by themselves is the digest longer. A long reason is cut at 240 characters, as in the report. Quoted text keeps one line and no path of this machine, as there.\n\nWith --json it prints one object with the fields text, options_left_out, stuck_left_out and goals_left_out."
+        about = "Print the report as a digest of at most 4,000 characters: what needs the owner, then one line for each goal. Or keep one GitHub issue comment current with it",
+        after_help = "Each open question has its title, the key and label of each option, and the command that answers it. Put the key you choose where the command says OPTION, or your answer between its quotes when the question has no options: it is refused until you do. Each stuck unit has its reason and the command that requeues it.\n\nThe goals stand in the order of the report: those the owner corrected, those not seen since they last changed, then those seen. Each has one line: how many of its issues landed, how many of those are active, how many of those may be active because nothing here can tell, and the first uncertain point the report has for it. A point about the goal's own issue comes last, and is given without its name.\n\nWhen the text would pass 4,000 characters, whole goals are left out from the end, then stuck units, then the options of every question, and the last line says what was left out and which command shows it. Experiments that name no goal in the list are only in the report. No question is ever left out: only when the titles and commands of the questions pass 4,000 characters by themselves is the digest longer. A long reason is cut at 240 characters, as in the report. Quoted text keeps one line and no path of this machine, as there.\n\nWith --json it prints one object with the fields text, options_left_out, stuck_left_out and goals_left_out.\n\nNothing is posted until --to names an issue of this repo. From then on the digest is posted every hour, when a run ends, and by --post, always to the same comment: a hidden marker finds it again, it is edited in place, and it is left alone when the text is the same. Only a comment the signed-in account wrote is taken for it. An @ or < in the text is followed by a character of no width, so that quoted text notifies nobody and hides nothing. Naming another issue leaves the comment on the first one as it stands, and so does --off. The text comes from the list the last goals refresh kept.\n\nGitHub notifies on a new comment, not on an edit. With --notify-decisions, the open questions that the last posted digest lacked are named together in one new comment, once. The first digest on an issue is itself a new comment, so nothing is added to it.\n\nWith --json, --to and --off print one object with the field target (repo, issue and notify_decisions, or null once off), and --post one with target, dry_run and writes. writes is empty when nothing changed. Each has what (new_digest, edited_digest or new_decisions), comment (the id of the comment edited, or null for a new one) and body."
     )]
-    Digest,
+    Digest(DigestArgs),
     #[command(
         about = "Print what a run left when it ended: what waits on the owner, what landed during it, and how many units were still queued or waiting",
         after_help = "The factory writes the summary once the run's stop time has passed and nothing of it is alive, just before the run closes, to run-summaries in the state directory. It shows things as they stood then: goals report shows them now. Before any run has ended it says so.\n\nWhat waited on the owner comes first, as in goals report: each open question with its options and commands, then each stuck unit with the first line of its reason. What landed between the run's start and its end follows, grouped by goal, by the issue list the last goals refresh kept. Active means the build the run was using held the landed commit, landed that it did not. Where that cannot be told, the reason stands there. A unit that is no issue's own is under the goal of the unit that filed it, or under no goal. Quoted text is cut, and paths of this machine in it are replaced, as in goals report.\n\nWith --json it prints one object with the fields run, started_at, written_at, needs_the_owner (as in goals report), landed, goals_unknown and still_open, or null before any run has ended. landed is a list with goal (title and id, or null for no goal) and issues, each with title, id, state (landed, active or unknown), cannot_tell (what and why when the state is unknown, else null), commit and landed_at. goals_unknown says why nothing is grouped by goal, or is null. still_open has queued and waiting."
@@ -84,6 +88,37 @@ enum GoalCommand {
         )]
         since: Option<Since>,
     },
+}
+
+#[derive(Args)]
+struct DigestArgs {
+    #[arg(
+        long,
+        value_name = "ISSUE",
+        conflicts_with_all = ["off", "post"],
+        help = "Keep this issue number of this repo as the one the digest is posted to, from the next hourly post on"
+    )]
+    to: Option<NonZeroU64>,
+    #[arg(
+        long,
+        requires = "to",
+        help = "Also add a new comment, which GitHub notifies on, for decisions the last posted digest lacked. Give --to again without it to stop that"
+    )]
+    notify_decisions: bool,
+    #[arg(
+        long,
+        conflicts_with = "post",
+        help = "Forget the issue, so that nothing is posted any more"
+    )]
+    off: bool,
+    #[arg(long, help = "Post the digest to the kept issue now")]
+    post: bool,
+    #[arg(
+        long,
+        requires = "post",
+        help = "Print what --post would write, and write nothing. It still reads the issue's comments"
+    )]
+    dry_run: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +210,24 @@ pub fn register(factory: Factory) -> Factory {
         .every("goals", EVERY, |hand| {
             refresh(hand).map(drop).map_err(|error| format!("{error:#}"))
         })
-        .on_down(|hand| summarize_run(hand).map_err(|error| format!("{error:#}")))
+        .every(DIGEST_FUNCTION, POSTS_EVERY, |hand| {
+            post_where_told(hand, &crate::github()).map_err(|error| format!("{error:#}"))
+        })
+        .on_down(|hand| {
+            let summarized = summarize_run(hand);
+            let posted = post_where_told(hand, &crate::github().impatient())
+                .context("cannot post the digest");
+            let failed: Vec<String> = [summarized, posted]
+                .into_iter()
+                .filter_map(Result::err)
+                .map(|error| format!("{error:#}"))
+                .collect();
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(failed.join("; "))
+            }
+        })
 }
 
 fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
@@ -198,14 +250,101 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result<()> {
             let report = report(hand, since)?;
             hand.show(&report.human(), &serde_json::to_value(&report)?)
         }
-        GoalCommand::Digest => {
-            let digest = report(hand, None)?.digest(crate::BINARY);
-            hand.show(&digest.text, &serde_json::to_value(&digest)?)
-        }
+        GoalCommand::Digest(asked) => asked.run(hand),
         GoalCommand::RunSummary { run } => run_summary(hand, run.map(RunId)),
         GoalCommand::Seen { goals } => seen(hand, &goals),
         GoalCommand::Correct(correct) => correct.run(hand),
         GoalCommand::Measures { since } => measures(hand, since),
+    }
+}
+
+impl DigestArgs {
+    fn run(self, hand: &mut Hand<'_>) -> anyhow::Result<()> {
+        if let Some(issue) = self.to {
+            let target = DigestTarget {
+                repo: (crate::QUEUE.repository)(hand.root()?).map_err(anyhow::Error::msg)?,
+                issue: issue.get(),
+                notify_decisions: self.notify_decisions,
+            };
+            target.keep(hand.state_dir())?;
+            let decisions = if target.notify_decisions {
+                "A new decision adds a comment"
+            } else {
+                "A new decision adds no comment"
+            };
+            return hand.show(
+                &format!(
+                    "The digest goes to one comment on {} every hour. {decisions}. See it first with goals digest --post --dry-run",
+                    target.url()
+                ),
+                &json!({"target": target}),
+            );
+        }
+        if self.off {
+            let said = if DigestTarget::forget(hand.state_dir())? {
+                "The digest is posted nowhere any more. Its comment stays as it is"
+            } else {
+                "The digest was posted nowhere already"
+            };
+            return hand.show(said, &json!({"target": null}));
+        }
+        if self.post {
+            let target = DigestTarget::kept(hand.state_dir())?.context(NO_DIGEST_TARGET)?;
+            let posting = if self.dry_run {
+                Posting::OnlyShows
+            } else {
+                Posting::Writes
+            };
+            let writes = post(hand, &crate::github(), &target, posting)?;
+            return hand.show(
+                &told_of(&writes, &target, posting),
+                &json!({"target": target, "dry_run": self.dry_run, "writes": writes}),
+            );
+        }
+        let digest = report(hand, None)?.digest(crate::BINARY);
+        hand.show(&digest.text, &serde_json::to_value(&digest)?)
+    }
+}
+
+fn told_of(writes: &[CommentWrite], target: &DigestTarget, posting: Posting) -> String {
+    let url = target.url();
+    if writes.is_empty() {
+        return format!("Nothing to write: the digest on {url} is current");
+    }
+    let told = writes.iter().map(|write| {
+        let what = match write.what {
+            Wrote::NewDigest => "a new comment with the digest",
+            Wrote::EditedDigest => "the digest's comment, edited",
+            Wrote::NewDecisions => "a new comment on what needs a decision",
+        };
+        match posting {
+            Posting::Writes => format!("Wrote to {url}: {what}"),
+            Posting::OnlyShows => format!("Would write to {url}: {what}\n\n{}", write.body),
+        }
+    });
+    told.collect::<Vec<_>>().join("\n\n")
+}
+
+fn post(
+    hand: &mut Hand<'_>,
+    gh: &Gh,
+    target: &DigestTarget,
+    posting: Posting,
+) -> anyhow::Result<Vec<CommentWrite>> {
+    let report = report(hand, None)?;
+    target.post(
+        gh,
+        hand.root()?,
+        hand.state_dir(),
+        (&report, crate::BINARY),
+        posting,
+    )
+}
+
+fn post_where_told(hand: &mut Hand<'_>, gh: &Gh) -> anyhow::Result<()> {
+    match DigestTarget::kept(hand.state_dir())? {
+        Some(target) => post(hand, gh, &target, Posting::Writes).map(drop),
+        None => Ok(()),
     }
 }
 

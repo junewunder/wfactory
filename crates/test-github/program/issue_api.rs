@@ -7,6 +7,7 @@ const OF_THE_REPOSITORY: &str = "repos/o/r/";
 const VIEWER: &str = "keeper";
 const FIRST_FILED: usize = 100;
 const IDS_START_AT: usize = 9000;
+const COMMENTS_TO_FIND_THE_DIGEST: &str = "DigestComments";
 const NOTHING: Json = Json::Object(Vec::new());
 
 pub fn answers(state: &State, words: &Words) -> Answer {
@@ -16,6 +17,9 @@ pub fn answers(state: &State, words: &Words) -> Answer {
     save(state, "calls", &Json::List(calls))?;
     let issues = list(state, "issues")?;
     match (words.get(0), words.get(1)) {
+        ("api", "graphql") if words.joined().contains(COMMENTS_TO_FIND_THE_DIGEST) => {
+            comments_on(state, words)
+        }
         ("api", "graphql") => authors(state, words, issues),
         ("issue", "list") => shows_open(&issues),
         ("issue", "view") => view(state, words, &issues),
@@ -24,7 +28,7 @@ pub fn answers(state: &State, words: &Words) -> Answer {
                 .iter()
                 .filter_map(|word| word.strip_prefix(OF_THE_REPOSITORY));
             let asked = paths.next().unwrap_or_default();
-            if words.iter().any(|word| word == "POST") {
+            if words.iter().any(|word| word == "POST" || word == "PATCH") {
                 writes(state, asked, words, issues)
             } else {
                 reads(state, asked, words, issues)
@@ -96,6 +100,38 @@ fn authors(state: &State, words: &Words, mut issues: Vec<Json>) -> Answer {
     }
     let data = object([("viewer", account(VIEWER)), ("nodes", Json::List(nodes))]);
     says(object([("data", data)]).to_string())
+}
+
+fn comments_on(state: &State, words: &Words) -> Answer {
+    if !words.iter().any(|word| word == "--paginate") {
+        return Err(refused("a list was read without all its pages"));
+    }
+    let on = text(format!("issues/{}/comments", words.field("number")));
+    let by_others = held(state, "comments_by_others")?.unwrap_or(Json::List(Vec::new()));
+    let page = |nodes| {
+        let comments = object([("nodes", Json::List(nodes))]);
+        let issue = object([("comments", comments)]);
+        let repository = object([("issue", issue)]);
+        object([("data", object([("repository", repository)]))]).to_string()
+    };
+    let mut pages = page(Vec::new());
+    for (at, comment) in list(state, "comments")?.into_iter().enumerate() {
+        let id = at + 1;
+        let Json::List(held) = comment else { continue };
+        let [path, body] = held.as_slice() else {
+            continue;
+        };
+        if *path != on {
+            continue;
+        }
+        let own = !matches!(&by_others, Json::List(ids) if ids.contains(&number(id as u64)));
+        pages.push_str(&page(vec![object([
+            ("fullDatabaseId", text(id.to_string())),
+            ("body", body.clone()),
+            ("viewerDidAuthor", Json::Word(own.to_string())),
+        ])]));
+    }
+    says(pages)
 }
 
 fn shows_open(issues: &[Json]) -> Answer {
@@ -228,6 +264,17 @@ fn writes(state: &State, path: &str, words: &Words, issues: Vec<Json>) -> Answer
         ["issues", _, "comments"] => {
             let mut comments = list(state, "comments")?;
             comments.push(Json::List(vec![text(path), text(words.field("body"))]));
+            save(state, "comments", &Json::List(comments))?;
+        }
+        ["issues", "comments", id] if words.asks_to("PATCH") => {
+            let mut comments = list(state, "comments")?;
+            let held = id.parse::<usize>().ok().and_then(|id| id.checked_sub(1));
+            let held = held.and_then(|at| comments.get_mut(at));
+            let Some(Json::List(held)) = held else {
+                return Err(refused("HTTP 404: Not Found"));
+            };
+            held.truncate(1);
+            held.push(text(words.field("body")));
             save(state, "comments", &Json::List(comments))?;
         }
         ["issues", number, "labels"] => labels(state, number, words.field("labels[]"), issues)?,
