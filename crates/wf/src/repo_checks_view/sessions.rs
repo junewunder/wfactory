@@ -40,6 +40,16 @@ impl Seen {
         *last = (*last).max(at);
     }
 
+    fn merge(&mut self, other: Self) {
+        for (session, at) in other.sessions {
+            self.record(session, at);
+        }
+    }
+
+    fn frequent(&self) -> bool {
+        self.sessions.len() >= FREQUENT
+    }
+
     fn usage(&self) -> Usage {
         Usage {
             sessions: self.sessions.len(),
@@ -57,26 +67,31 @@ struct Places {
 
 #[derive(Default)]
 struct Other {
-    placed: BTreeMap<String, Seen>,
-    unplaced: Seen,
+    by_form: BTreeMap<String, Seen>,
 }
 
 impl Other {
-    fn commands(mut self, ran: &Ran) -> BTreeMap<String, Seen> {
-        if !self.unplaced.sessions.is_empty() {
-            let found = if self.placed.len() == 1
-                && let Some(seen) = self.placed.values_mut().next()
-            {
-                seen
-            } else {
-                let command = public(ran, PublicShell::starting_anywhere(None));
-                self.placed.entry(command).or_default()
-            };
-            for (session, at) in self.unplaced.sessions {
-                found.record(session, at);
-            }
+    fn commands(self, ran: &Ran) -> BTreeMap<String, Seen> {
+        let mut forms = self.by_form;
+        if forms.len() <= 1 {
+            return forms;
         }
-        self.placed
+        let masked = public(ran, PublicShell::starting_anywhere(None));
+        if forms.len() == 2
+            && let Some(unplaced) = forms.remove(&masked)
+            && let Some(known) = forms.values_mut().next()
+        {
+            known.merge(unplaced);
+            return forms;
+        }
+        if forms.values().any(Seen::frequent) {
+            return forms;
+        }
+        let mut all = Seen::default();
+        for seen in forms.into_values() {
+            all.merge(seen);
+        }
+        BTreeMap::from([(masked, all)])
     }
 }
 
@@ -92,23 +107,38 @@ fn resolved(path: PathBuf) -> PathBuf {
     path.canonicalize().unwrap_or(path)
 }
 
+#[derive(Default)]
 struct Repository {
+    top: PathBuf,
     worktrees: Vec<PathBuf>,
     files: Arc<BTreeSet<String>>,
 }
 
 impl Repository {
-    fn worktree(&self, folder: &Path) -> Option<&Path> {
-        self.worktrees
-            .iter()
-            .find(|top| folder.starts_with(top))
-            .map(PathBuf::as_path)
+    fn place<'a>(&self, folder: &'a Path) -> Option<(&Path, &'a Path)> {
+        self.worktrees.iter().find_map(|top| {
+            let directory = folder.strip_prefix(top).ok()?;
+            Some((top.as_path(), directory))
+        })
+    }
+
+    fn listed(&self, script: &Script) -> impl Iterator<Item = (Ran, PathBuf)> {
+        let directory = shell::normal(Path::new(&script.directory));
+        commands(&script.command, &self.top.join(&directory)).map(move |(ran, folder)| {
+            let folder = folder.map(resolved);
+            let relative = folder
+                .as_deref()
+                .and_then(|path| self.place(path))
+                .map_or(directory.as_path(), |(_, dir)| dir);
+            (ran, relative.to_owned())
+        })
     }
 }
 
 #[derive(Default)]
 pub(super) struct History {
     pub sessions: usize,
+    repository: Repository,
     listed: BTreeMap<Ran, Places>,
     others: BTreeMap<Ran, Other>,
 }
@@ -128,12 +158,6 @@ fn commands(text: &str, start: &Path) -> impl Iterator<Item = (Ran, Option<PathB
             }
             Some((Ran::of(program, words.collect()), placed.folder))
         })
-}
-
-fn listed(script: &Script) -> impl Iterator<Item = (Ran, PathBuf)> {
-    let start = Path::new("/").join(&script.directory);
-    commands(&script.command, &start)
-        .map(move |(ran, folder)| (ran, folder.unwrap_or_else(|| start.clone())))
 }
 
 impl History {
@@ -161,7 +185,8 @@ impl History {
             .map(resolved)
             .collect();
         worktrees.sort_by_key(|tree| Reverse(tree.components().count()));
-        let repository = Repository {
+        history.repository = Repository {
+            top: PathBuf::from(&listing.top),
             worktrees,
             files: Arc::new(files),
         };
@@ -173,7 +198,7 @@ impl History {
                 let next = sessions.len();
                 let session = *sessions.entry(file.session()).or_insert(next);
                 for call in file.kept.calls {
-                    history.observe(&call, top, session, &repository);
+                    history.observe(&call, top, session);
                 }
             }
         }
@@ -191,7 +216,7 @@ impl History {
             .map(|check| &check.script)
             .chain(listing.not_checks.iter().map(|other| &other.script));
         for script in scripts {
-            for (ran, directory) in listed(script) {
+            for (ran, directory) in self.repository.listed(script) {
                 self.listed
                     .entry(ran)
                     .or_default()
@@ -214,13 +239,7 @@ impl History {
         }
     }
 
-    fn observe(
-        &mut self,
-        call: &lane::KeptCall,
-        top: &Path,
-        session: usize,
-        repository: &Repository,
-    ) {
+    fn observe(&mut self, call: &lane::KeptCall, top: &Path, session: usize) {
         if call.call.name != BASH_TOOL || !call.call.refusals.is_empty() {
             return;
         }
@@ -229,28 +248,32 @@ impl History {
             let folder = folder.map(resolved);
             let place = match folder.as_deref() {
                 Some(folder) => {
-                    let Some(top) = repository.worktree(folder) else {
+                    let Some(place) = self.repository.place(folder) else {
                         continue;
                     };
-                    Some((top, folder))
+                    Some(place)
                 }
                 None => None,
             };
             if let Some(places) = self.listed.get_mut(&ran) {
-                let directory = place.and_then(|(top, folder)| folder.strip_prefix(top).ok());
+                let directory = place.map(|(_, directory)| directory);
                 places.record(directory, session, call.at);
             } else {
-                let command = place.map(|(top, folder)| {
-                    let shell =
-                        PublicShell::showing_only_files(top, folder, Arc::clone(&repository.files));
-                    public(&ran, shell)
-                });
-                let other = self.others.entry(ran).or_default();
-                let seen = match command {
-                    Some(command) => other.placed.entry(command).or_default(),
-                    None => &mut other.unplaced,
+                let shell = match place {
+                    Some((top, directory)) => PublicShell::showing_only_files(
+                        top,
+                        &top.join(directory),
+                        Arc::clone(&self.repository.files),
+                    ),
+                    None => PublicShell::starting_anywhere(None),
                 };
-                seen.record(session, call.at);
+                let command = public(&ran, shell);
+                let other = self.others.entry(ran).or_default();
+                other
+                    .by_form
+                    .entry(command)
+                    .or_default()
+                    .record(session, call.at);
             }
         }
     }
@@ -265,7 +288,9 @@ impl History {
         if self.sessions == 0 {
             return None;
         }
-        let parts = listed(script)
+        let parts = self
+            .repository
+            .listed(script)
             .map(|(ran, directory)| {
                 let places = self.listed.get(&ran)?;
                 Some((places.by_directory.get(&directory)?, &places.unplaced))
@@ -300,7 +325,7 @@ impl History {
             .others
             .into_iter()
             .flat_map(|(ran, other)| other.commands(&ran))
-            .filter(|(_, seen)| seen.sessions.len() >= FREQUENT)
+            .filter(|(_, seen)| seen.frequent())
             .map(|(command, seen)| Undocumented {
                 command,
                 usage: seen.usage(),
@@ -316,7 +341,7 @@ impl Places {
         let found = if self.by_directory.len() == 1 {
             self.by_directory.values_mut().next()
         } else {
-            directory.and_then(|dir| self.by_directory.get_mut(&Path::new("/").join(dir)))
+            directory.and_then(|dir| self.by_directory.get_mut(dir))
         };
         if let Some(found) = found {
             found.record(session, at);
