@@ -279,6 +279,7 @@ fn a_quote_in_a_comment_or_here_document_leaves_the_next_command_outside_the_sub
     for check in [
         "out=\"$(\n  # don't cache\n  npm run gen\n)\"\nnpm run lint",
         "body=\"$(cat <<EOF\nDon't edit\nEOF\n)\"\nnpm run lint",
+        "body=\"$(cat <<EOF\nhello\nEOF)\"\nnpm run lint",
     ] {
         assert_eq!(
             beside(&[], "npm run lint", check),

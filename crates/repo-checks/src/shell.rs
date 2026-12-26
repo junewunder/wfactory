@@ -394,29 +394,36 @@ fn separates_words(c: char) -> bool {
 }
 
 fn through_delimiter(
-    chars: &mut impl Iterator<Item = char>,
+    chars: &mut Peekable<impl Iterator<Item = char> + Clone>,
     text: &mut String,
     delimiter: &str,
     strip_tabs: bool,
 ) {
     let mut start = text.len();
-    for c in chars {
+    let mut first_close = None;
+    while let Some(&c) = chars.peek() {
+        if matches!(c, '\n' | ')') && &text[start..] == delimiter {
+            if chars.next_if_eq(&'\n').is_some() {
+                text.push('\n');
+            }
+            return;
+        }
+        if c == ')' {
+            first_close.get_or_insert_with(|| (chars.clone(), text.len()));
+        }
+        if c == '\n' || (strip_tabs && c == '\t' && start == text.len()) {
+            start = text.len() + 1;
+        }
+        chars.next();
         text.push(c);
-        if c != '\n' {
-            continue;
-        }
-        let mut line = &text[start..text.len() - 1];
-        if strip_tabs {
-            line = line.trim_start_matches('\t');
-        }
-        if line == delimiter {
-            break;
-        }
-        start = text.len();
+    }
+    if let Some((close, end)) = first_close {
+        *chars = close;
+        text.truncate(end);
     }
 }
 
-fn until_closed(chars: &mut Peekable<impl Iterator<Item = char>>) -> String {
+fn until_closed(chars: &mut Peekable<impl Iterator<Item = char> + Clone>) -> String {
     let mut text = String::new();
     let mut outer = Vec::new();
     let mut quote = None;
@@ -513,6 +520,11 @@ mod tests {
             "\n# don't cache )\nnpm run gen\n",
             "echo done;# don't cache\nnpm run gen",
             "cat <<EOF\nDon't edit\nEOF\n",
+            "cat <<EOF\nhello\nEOF",
+            "cat <<- 'END'\n\tDon't edit )\n\tEND",
+            "cat <<EOF\nEOFextra)\n\tEOF)\nEOF",
+            "echo \"$(cat <<EOF\nhello\nEOF)\" done",
+            "cat <<EOF\nhello\n",
             "cat <<- 'END' # read input\n\t)\n\tEND\n",
             "cat <<ONE <<\"TWO\"\n)\nONE\n'\nTWO\n",
             "cat <<EOF $(echo name\n)\nDon't edit\nEOF\n",
