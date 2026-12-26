@@ -6,7 +6,7 @@ use crate::ci::{self, Job, Reason, RunsHere, Step, System, What};
 use crate::files::Files;
 use crate::followed::{Followed, Follower};
 use crate::judge::Index;
-use crate::{NotFollowedBecause, NotRead, paths, sources};
+use crate::{Named, NotFollowedBecause, NotRead, paths, sources};
 
 const RUN_NOTHING_OF_THE_REPOSITORY: &[&str] = &[
     "git", "diff", "grep", "rg", "sed", "awk", "jq", "curl", "wget", "sort", "uniq", "wc", "cut",
@@ -136,7 +136,7 @@ pub fn not_run_by(folder: &Path, asked: &Asked<'_>) -> anyhow::Result<NotRun> {
 }
 
 pub fn not_run_by_as_on(folder: &Path, asked: &Asked<'_>, here: System) -> anyhow::Result<NotRun> {
-    let files = Files::of(folder)?;
+    let files = Files::of(folder, &Named::default())?;
     if !ci::has_workflows(&files) {
         return Ok(NotRun::default());
     }

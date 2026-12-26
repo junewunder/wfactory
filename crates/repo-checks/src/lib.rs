@@ -4,6 +4,7 @@ mod commands;
 mod covered;
 mod files;
 mod followed;
+mod git;
 mod judge;
 mod lints;
 mod names;
@@ -11,6 +12,7 @@ mod paths;
 mod shell;
 mod sources;
 mod tools;
+mod whose;
 mod wrappers;
 
 use std::path::Path;
@@ -27,6 +29,7 @@ pub use crate::covered::{
 };
 pub use crate::lints::Lints;
 pub use crate::names::says_it_checks;
+pub use crate::whose::{LeftOut, Named, Why};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
 #[serde(rename_all = "snake_case")]
@@ -112,14 +115,24 @@ pub struct Listing {
     pub not_checks: Vec<NotACheck>,
     pub ci: Vec<Job>,
     pub not_read: Vec<NotRead>,
+    pub left_out: Vec<LeftOut>,
+    pub not_on_disk: usize,
 }
 
 pub fn list(folder: &Path) -> anyhow::Result<Listing> {
-    list_as_on(folder, System::HERE)
+    list_named(folder, &Named::default())
+}
+
+pub fn list_named(folder: &Path, named: &Named) -> anyhow::Result<Listing> {
+    listed(folder, named, System::HERE)
 }
 
 pub fn list_as_on(folder: &Path, here: System) -> anyhow::Result<Listing> {
-    let tracked = files::Files::of(folder)?;
+    listed(folder, &Named::default(), here)
+}
+
+fn listed(folder: &Path, named: &Named, here: System) -> anyhow::Result<Listing> {
+    let tracked = files::Files::of(folder, named)?;
     let found = sources::read(&tracked);
     let index = judge::Index::of(&found.entries);
     let (checks, not_checks) = judge::sorted(&index);
@@ -134,5 +147,7 @@ pub fn list_as_on(folder: &Path, here: System) -> anyhow::Result<Listing> {
         not_checks,
         ci: ci.jobs,
         not_read,
+        left_out: tracked.left_out().to_vec(),
+        not_on_disk: tracked.not_on_disk(),
     })
 }

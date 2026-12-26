@@ -1,30 +1,33 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 
-const NEVER_ENTERED: &[&str] = &["node_modules", "target"];
+use crate::git;
+use crate::whose::{self, LeftOut, Named, Why};
 
 pub struct Files {
     top: PathBuf,
     names: BTreeSet<String>,
+    not_on_disk: BTreeSet<String>,
+    others: BTreeMap<String, Why>,
+    left_out: Vec<LeftOut>,
     unreadable_names: Vec<String>,
 }
 
 impl Files {
-    pub fn of(folder: &Path) -> anyhow::Result<Files> {
-        let answer = git(folder, &["rev-parse", "--show-toplevel"])?;
+    pub fn of(folder: &Path, named: &Named) -> anyhow::Result<Files> {
+        let answer = git::answer(folder, &["rev-parse", "--show-toplevel"])?;
         let top = PathBuf::from(OsStr::from_bytes(
             answer.strip_suffix(b"\n").unwrap_or(&answer),
         ));
         let top = top
             .canonicalize()
             .with_context(|| format!("cannot open {}", top.display()))?;
-        let listed = git(
+        let listed = git::answer(
             &top,
             &[
                 "ls-files",
@@ -34,28 +37,42 @@ impl Files {
                 "--exclude-standard",
             ],
         )?;
+        let listed: BTreeSet<&[u8]> = listed
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .collect();
+        let listed: Vec<(&[u8], String)> = listed
+            .into_iter()
+            .map(|name| (name, String::from_utf8_lossy(name).into_owned()))
+            .collect();
+        let judged = whose::judge(&top, &listed, named)?;
         let mut files = Files {
             top,
             names: BTreeSet::new(),
+            not_on_disk: BTreeSet::new(),
+            others: BTreeMap::new(),
+            left_out: judged.left_out,
             unreadable_names: Vec::new(),
         };
-        for name in listed.split(|byte| *byte == 0) {
-            let entered = !name
-                .split(|byte| *byte == b'/')
-                .any(|part| NEVER_ENTERED.iter().any(|never| never.as_bytes() == part));
-            if name.is_empty() || !entered {
-                continue;
-            }
-            match std::str::from_utf8(name) {
-                Ok(name) => {
-                    files.names.insert(name.to_owned());
-                }
-                Err(_) => files
-                    .unreadable_names
-                    .push(String::from_utf8_lossy(name).into_owned()),
+        for ((bytes, name), why) in listed.into_iter().zip(judged.others) {
+            if let Some(why) = why {
+                files.others.insert(name, why);
+            } else if files.is_gone(bytes) {
+                files.not_on_disk.insert(name);
+            } else if std::str::from_utf8(bytes).is_ok() {
+                files.names.insert(name);
+            } else {
+                files.unreadable_names.push(name);
             }
         }
         Ok(files)
+    }
+
+    fn is_gone(&self, name: &[u8]) -> bool {
+        let path = self.top.join(OsStr::from_bytes(name));
+        path.symlink_metadata().is_err_and(|error| {
+            matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+        })
     }
 
     pub fn top(&self) -> &Path {
@@ -70,8 +87,28 @@ impl Files {
         &self.unreadable_names
     }
 
+    pub fn not_on_disk(&self) -> usize {
+        self.not_on_disk.len()
+    }
+
+    pub fn left_out(&self) -> &[LeftOut] {
+        &self.left_out
+    }
+
+    pub fn marked(&self) -> impl Iterator<Item = (&str, &Why)> {
+        self.others
+            .iter()
+            .filter(|(_, why)| matches!(why, Why::MarkedVendored | Why::MarkedGenerated))
+            .map(|(name, why)| (name.as_str(), why))
+    }
+
     pub fn has(&self, name: &str) -> bool {
         self.names.contains(name)
+            || self.not_on_disk.contains(name)
+            || self
+                .others
+                .get(name)
+                .is_some_and(|why| *why != Why::InstalledOrBuilt)
     }
 
     pub fn is_there(&self, name: &str) -> bool {
@@ -109,33 +146,4 @@ impl Files {
             None => text,
         }))
     }
-}
-
-fn git(folder: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
-    let mut command = Command::new("git");
-    for variable in proof::POINTS_GIT_ELSEWHERE {
-        command.env_remove(variable);
-    }
-    let output = command
-        .args([
-            "--no-pager",
-            "--no-optional-locks",
-            "-c",
-            "core.fsmonitor=false",
-        ])
-        .args(args)
-        .current_dir(folder)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("cannot run git in {}", folder.display()))?;
-    if !output.status.success() {
-        bail!(
-            "git {} failed in {}: {}",
-            args.join(" "),
-            folder.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(output.stdout)
 }

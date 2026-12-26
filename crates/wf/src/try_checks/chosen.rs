@@ -184,6 +184,8 @@ mod tests {
             }],
             ci: Vec::new(),
             not_read: Vec::new(),
+            left_out: Vec::new(),
+            not_on_disk: 0,
         }
     }
 
