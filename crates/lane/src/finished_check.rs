@@ -12,16 +12,28 @@ use crate::check_wait::SharedRun;
 use crate::owner_check::target;
 use crate::tests_ran::{self, TestsRan};
 use crate::unsteady::UnsteadyTest;
-use crate::what_failed::failures_then_tail;
+use crate::what_failed::{failures_then_tail, last_lines_of_a_pass, shown_though_it_passed};
 
 pub use reuse::{GATE_TAKES_THIS_PASS, Reuse};
 
 type Note = fn(&FinishedCheck) -> Option<String>;
 
-const NOTES: &[Note] = &[target::note, whose_run, tests_ran::note, reuse::note];
+const NOTES: &[Note] = &[
+    target::note,
+    whose_run,
+    failures_in_a_pass,
+    tests_ran::note,
+    reuse::note,
+];
 
 fn whose_run(finished: &FinishedCheck) -> Option<String> {
     finished.shared.as_deref().map(SharedRun::note)
+}
+
+fn failures_in_a_pass(finished: &FinishedCheck) -> Option<String> {
+    (finished.judged == Judged::Pass)
+        .then(|| shown_though_it_passed(finished.what_failed.as_deref()))
+        .flatten()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +58,12 @@ impl FinishedCheck {
     }
 
     pub(crate) fn output_in_words(&self) -> String {
+        if self.judged == Judged::Pass {
+            return format!(
+                "The output ends:\n{}",
+                last_lines_of_a_pass(&self.output_tail)
+            );
+        }
         failures_then_tail(
             self.what_failed.as_deref(),
             &self.unsteady,

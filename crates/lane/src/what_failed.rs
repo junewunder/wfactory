@@ -12,6 +12,13 @@ const TAIL_KEEPS_BYTES: usize = 1000;
 const HEADLINE_BYTES: usize = 200;
 const NAME_BYTES: usize = 200;
 const NOT_FINISHED_BYTES: usize = 600;
+const LINES_OF_A_PASS: usize = 5;
+const TAIL_OF_A_PASS_BYTES: usize = 400;
+const LINE_OF_A_PASS_BYTES: [usize; 4] = [300, 200, 120, 79];
+const _: () = assert!(
+    LINES_OF_A_PASS * (LINE_OF_A_PASS_BYTES[3] + 1) <= TAIL_OF_A_PASS_BYTES,
+    "the last lines of a pass must fit once each is cut to the shortest length: lower the last of LINE_OF_A_PASS_BYTES"
+);
 const CUT_SHORT: char = '…';
 const FAILURES_BYTES: usize = ANSWER_BYTES - TAIL_KEEPS_BYTES - HEADLINE_BYTES - NOT_FINISHED_BYTES;
 
@@ -48,11 +55,34 @@ pub(crate) fn what_failed(judged: &Judged, output: &Path) -> Result<Option<WhatF
     read_from(output)
 }
 
+pub(crate) fn shown_to_a_session(
+    passed: bool,
+    output: &Path,
+) -> Result<Option<Box<WhatFailed>>, Error> {
+    let read = read_from(output)?;
+    let names_a_failure = read.as_ref().is_some_and(|read| !read.failures.is_empty());
+    if passed || names_a_failure {
+        return Ok(read.map(Box::new));
+    }
+    let Some(panic) = read_with(output, failures::first_panic)? else {
+        return Ok(read.map(Box::new));
+    };
+    Ok(Some(Box::new(WhatFailed {
+        failures: vec![panic],
+        ..read.unwrap_or_default()
+    })))
+}
+
 fn read_from(output: &Path) -> Result<Option<WhatFailed>, Error> {
-    let read =
-        std::fs::File::open(output).and_then(|file| failures::read(std::io::BufReader::new(file)));
-    match read {
-        Ok(what_failed) => Ok(what_failed),
+    read_with(output, failures::read)
+}
+
+fn read_with<T>(
+    output: &Path,
+    reads: impl FnOnce(BufReader<std::fs::File>) -> std::io::Result<Option<T>>,
+) -> Result<Option<T>, Error> {
+    match std::fs::File::open(output).and_then(|file| reads(BufReader::new(file))) {
+        Ok(read) => Ok(read),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(Error::Io {
             what: "read",
@@ -159,6 +189,36 @@ pub fn output_of_a_failure_with_each_line(
     output_of_a_failure(copy.path())
 }
 
+pub(crate) fn shown_though_it_passed(what_failed: Option<&WhatFailed>) -> Option<String> {
+    let read = what_failed.filter(|read| !read.failures.is_empty())?;
+    Some(format!(
+        "Its output shows {}, though it ended with code 0.",
+        counted(read)
+    ))
+}
+
+pub(crate) fn last_lines_of_a_pass(output_tail: &str) -> String {
+    let mut lines: Vec<&str> = output_tail
+        .lines()
+        .rev()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .take(LINES_OF_A_PASS)
+        .collect();
+    lines.reverse();
+    let mut said = String::new();
+    for line_bytes in LINE_OF_A_PASS_BYTES {
+        said = lines
+            .iter()
+            .map(|line| format!("{}\n", cut_to_its_end(line, line_bytes)))
+            .collect();
+        if said.len() <= TAIL_OF_A_PASS_BYTES {
+            break;
+        }
+    }
+    said
+}
+
 pub(crate) fn failures_then_tail(
     what_failed: Option<&WhatFailed>,
     unsteady: &[UnsteadyTest],
@@ -177,13 +237,13 @@ pub(crate) fn shown_then_tail(shown: Option<&str>, output_tail: &str) -> String 
     if output_tail.len() <= left {
         said.push_str(output_tail);
     } else {
-        said.push(CUT_SHORT);
-        said.push_str(end_of(
-            output_tail,
-            left.saturating_sub(CUT_SHORT.len_utf8()),
-        ));
+        said.push_str(&cut_to_its_end(output_tail, left));
     }
     said
+}
+
+pub(crate) fn failures_in_short(what_failed: Option<&WhatFailed>) -> Option<String> {
+    what_failed.and_then(|read| in_short(read, &[]))
 }
 
 fn in_short(read: &WhatFailed, unsteady: &[UnsteadyTest]) -> Option<String> {
@@ -203,6 +263,10 @@ fn in_short(read: &WhatFailed, unsteady: &[UnsteadyTest]) -> Option<String> {
 }
 
 fn headline(read: &WhatFailed) -> String {
+    format!("The output shows {}:\n", counted(read))
+}
+
+fn counted(read: &WhatFailed) -> String {
     let failures = match read.failures.len() {
         1 => String::from("1 failure"),
         several => format!("{several} failures"),
@@ -214,7 +278,7 @@ fn headline(read: &WhatFailed) -> String {
         };
         format!(" (the test results in it count {ran} run{skipped})")
     });
-    format!("The output shows {failures}{ran}:\n")
+    format!("{failures}{ran}")
 }
 
 fn as_many_as_fit(failures: &[Failure], bytes: usize) -> String {
@@ -284,8 +348,13 @@ pub(crate) fn start_of(text: &str, bytes: usize) -> String {
     format!("{}{CUT_SHORT}", &text[..kept])
 }
 
-fn end_of(text: &str, bytes: usize) -> &str {
-    &text[text.ceil_char_boundary(text.len().saturating_sub(bytes))..]
+fn cut_to_its_end(text: &str, bytes: usize) -> String {
+    if text.len() <= bytes {
+        return text.to_owned();
+    }
+    let kept = bytes.saturating_sub(CUT_SHORT.len_utf8());
+    let from = text.ceil_char_boundary(text.len().saturating_sub(kept));
+    format!("{CUT_SHORT}{}", &text[from..])
 }
 
 #[cfg(test)]
@@ -293,7 +362,10 @@ mod tests {
     use failures::{Failure, Place, WhatFailed};
     use jiff::Timestamp;
 
-    use super::{ANSWER_BYTES, CUT_SHORT, TAIL_KEEPS_BYTES, failures_then_tail, names_of_failures};
+    use super::{
+        ANSWER_BYTES, CUT_SHORT, TAIL_KEEPS_BYTES, TAIL_OF_A_PASS_BYTES, failures_then_tail,
+        last_lines_of_a_pass, names_of_failures,
+    };
     use crate::unsteady::{HowOften, NOTE_BYTES, UnsteadyTest, note};
 
     fn unsteady(name: String, binary: Option<String>) -> UnsteadyTest {
@@ -330,6 +402,23 @@ mod tests {
         };
         assert_eq!(failures_then_tail(None, &[], &tail), tail);
         assert_eq!(failures_then_tail(Some(&nothing_failed), &[], &tail), tail);
+    }
+
+    #[test]
+    fn a_pass_keeps_its_last_five_lines_and_only_the_end_of_a_long_one() {
+        assert_eq!(
+            last_lines_of_a_pass("1\n2\n3\n\n4\n5\n6\n\n"),
+            "2\n3\n4\n5\n6\n"
+        );
+        assert_eq!(last_lines_of_a_pass(""), "");
+        let long = format!("{}END", "é".repeat(5_000));
+        let said = last_lines_of_a_pass(&format!("a\nb\n{long}\nc\nd\n"));
+        assert!(said.starts_with(&format!("a\nb\n{CUT_SHORT}é")), "{said}");
+        assert!(said.ends_with("éEND\nc\nd\n"), "{said}");
+        assert!(said.len() <= TAIL_OF_A_PASS_BYTES, "{}", said.len());
+        let all_long = last_lines_of_a_pass(&format!("{long}\n").repeat(7));
+        assert_eq!(all_long.lines().count(), 5);
+        assert!(all_long.len() <= TAIL_OF_A_PASS_BYTES, "{}", all_long.len());
     }
 
     #[test]

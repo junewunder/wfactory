@@ -227,6 +227,16 @@ pub fn first_error(output: impl BufRead) -> std::io::Result<Option<String>> {
     Ok(None)
 }
 
+pub fn first_panic(output: impl BufRead) -> std::io::Result<Option<Failure>> {
+    let mut first = cargo_test::FirstPanic::default();
+    for raw in output.split(b'\n') {
+        for line in clean::lines_in(&raw?) {
+            first.line(&line);
+        }
+    }
+    Ok(first.into_failure())
+}
+
 #[derive(Default)]
 struct Together {
     recognised: bool,

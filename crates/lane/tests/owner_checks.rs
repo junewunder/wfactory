@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    Check, CheckRun, Clock, Cx, FilesOfRun, OnTheseFiles, Reuse, RunAsk, RunCheck, Said, Verdict,
+    Check, CheckRun, Clock, Cx, FilesOfRun, OnTheseFiles, OwnerCheckRun, Reuse, RunAsk, RunCheck,
+    Said, Verdict,
 };
 use os::{End, How, Observed};
 use support::owner_session::{GATE, NOTES, OwnerSession, RUNNING, passed, reused, unit_judged};
@@ -819,6 +820,24 @@ fn a_units_verdict_on_these_files_answers_a_session_that_ran_nothing() {
     assert_ne!(passed(&session.runs()).0, job);
 }
 
+#[test]
+fn a_passing_check_with_a_long_output_answers_in_under_1000_bytes_and_names_the_file() {
+    let harness = Harness::new();
+    harness.check_does(GATE, |spec| {
+        std::fs::write(&spec.output, "test holds ... ok\n".repeat(6_000)).unwrap();
+        vec![exited(0)]
+    });
+    let run = session(&harness).runs();
+    let words = run.in_words();
+    assert!(words.len() < 1000, "{}: {words}", words.len());
+    let output = &harness.os.starts()[0].output;
+    assert!(words.contains(output.to_str().unwrap()), "{words}");
+    let OwnerCheckRun::Ended(finished) = run else {
+        panic!("{run:?}");
+    };
+    assert_eq!(finished.output_tail.len(), 4000);
+}
+
 const FAILS_AND_GOES_ON: &str = "running 2 tests
 test holds ... ok
 test tests::adds_up ... FAILED
@@ -863,7 +882,14 @@ fn a_failed_check_is_answered_with_the_failure_however_much_was_printed_after_it
     assert!(answer.len() <= 4000, "{}", answer.len());
     let passed = owner_told_of(output.clone(), 0);
     assert!(passed.starts_with("the check gate passed."), "{passed}");
-    assert!(passed.ends_with(&output[output.len() - 4000..]), "{passed}");
+    assert!(
+        passed.contains("Its output shows 1 failure (the test results in it count 2 run), though it ended with code 0."),
+        "{passed}"
+    );
+    assert!(
+        passed.ends_with(&format!("\nThe output ends:\n{}", "and more\n".repeat(5))),
+        "{passed}"
+    );
     assert!(!passed.contains("tests::adds_up"), "{passed}");
 }
 

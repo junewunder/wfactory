@@ -349,13 +349,13 @@ fn lanes_start_job_tool(scope: &SessionScope, targets: &[JobTarget]) -> Value {
 
 fn lanes_job_tool() -> Value {
     job_tool(
-        "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
+        "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
     )
 }
 
 fn owners_job_tool() -> Value {
     job_tool(
-        "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is and how that output ends, or that it is still running. Never poll a job with sleep in Bash.",
+        "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, or that it is still running. Never poll a job with sleep in Bash.",
     )
 }
 
