@@ -299,9 +299,7 @@ fn an_edit_in_a_worktree_removed_since_is_judged_there_or_counted_as_not_known()
     );
 }
 
-#[test]
-fn a_session_that_took_two_units_is_judged_in_the_work_tree_of_each() {
-    let world = World::new();
+fn logged_edits(world: &World, edits: impl IntoIterator<Item = (i64, Value)>) {
     let state = world.dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     let (layer, guard) = logdb::open(&wf::log_path(&state), String::from("fixture"), |error| {
@@ -309,11 +307,8 @@ fn a_session_that_took_two_units_is_judged_in_the_work_tree_of_each() {
     })
     .unwrap();
     test_log::captured_by(layer, || {
-        for unit in [3, 4] {
-            let file = world
-                .root()
-                .join(format!(".wf/work/unit-{unit}-a1/generated/a.rs"));
-            let input = json!({ "file_path": file }).to_string();
+        for (unit, edit) in edits {
+            let input = edit.to_string();
             tracing::debug!(
                 name: "session.tool",
                 unit, attempt = 1, session = "took-two", n = 0, tool = "Edit", input,
@@ -322,6 +317,46 @@ fn a_session_that_took_two_units_is_judged_in_the_work_tree_of_each() {
         }
     });
     drop(guard);
+}
+
+#[test]
+fn a_certain_stop_outweighs_an_unknown_checkout_in_either_file_order() {
+    let unknown = "crates/new/generated/a.rs";
+    let stopped = "generated/b.rs";
+    for files in [[unknown, stopped], [stopped, unknown]] {
+        let world = World::new();
+        let tree = world.root().join(".wf/work/unit-3-a1");
+        let changes = files.map(|path| json!({ "path": tree.join(path) }));
+        logged_edits(&world, [(3, json!(changes))]);
+        let case = world.dir.path().join("case");
+        let output = world.tries(&["generated", "--json", "--case", case.to_str().unwrap()]);
+        let tried: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            tried["would_have_stopped"]["calls"], 1,
+            "judge every file in {files:?}: {tried}"
+        );
+        assert_eq!(tried["depends_on_which_folders_were_checkouts"]["calls"], 0);
+        assert_eq!(tried["examples"][0]["call"], json!(tree.join(stopped)));
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            std::fs::read_to_string(case).unwrap(),
+            "Example::edits(\"generated/b.rs\")\n"
+        );
+    }
+}
+
+#[test]
+fn a_session_that_took_two_units_is_judged_in_the_work_tree_of_each() {
+    let world = World::new();
+    logged_edits(
+        &world,
+        [3, 4].map(|unit| {
+            let file = world
+                .root()
+                .join(format!(".wf/work/unit-{unit}-a1/generated/a.rs"));
+            (unit, json!({ "file_path": file }))
+        }),
+    );
     let tried = world.tried("generated");
     let stopped = &tried["would_have_stopped"];
     assert_eq!(

@@ -133,29 +133,42 @@ impl<'g> Tried<'g> {
             asked_as, end, at, ..
         } in session.calls
         {
-            for event in asked_as {
-                let matched = match self.guard.on_a_past_call(&event, self.checkouts) {
-                    Ok(InThePast::LetsItThrough) => continue,
-                    Ok(InThePast::Stops) => &mut self.stopped,
-                    Ok(InThePast::DependsOnTheStateThen) => &mut self.depends,
-                    Ok(InThePast::DependsOnWhichFoldersWereCheckouts) => {
-                        self.checkout_not_known.count(&session.id, end);
-                        break;
-                    }
-                    Err(error) => {
-                        self.failed_on += 1;
-                        self.first_failure.get_or_insert(format!("{error:#}"));
-                        break;
-                    }
-                };
-                matched.count(&session.id, end);
-                self.examples
-                    .entry(session.id.clone())
-                    .or_insert(Example { event, end, at });
-                break;
-            }
+            let Some((answer, event)) = self.strongest_answer(asked_as) else {
+                continue;
+            };
+            let matched = match answer {
+                Ok(InThePast::LetsItThrough) => continue,
+                Ok(InThePast::Stops) => &mut self.stopped,
+                Ok(InThePast::DependsOnTheStateThen) => &mut self.depends,
+                Ok(InThePast::DependsOnWhichFoldersWereCheckouts) => {
+                    self.checkout_not_known.count(&session.id, end);
+                    continue;
+                }
+                Err(error) => {
+                    self.failed_on += 1;
+                    self.first_failure.get_or_insert(format!("{error:#}"));
+                    continue;
+                }
+            };
+            matched.count(&session.id, end);
+            self.examples
+                .entry(session.id.clone())
+                .or_insert(Example { event, end, at });
         }
         Ok(())
+    }
+
+    fn strongest_answer(&self, events: Vec<Event>) -> Option<(anyhow::Result<InThePast>, Event)> {
+        events
+            .into_iter()
+            .map(|event| (self.guard.on_a_past_call(&event, self.checkouts), event))
+            .min_by_key(|(answer, _)| match answer {
+                Ok(InThePast::Stops) => 0,
+                Ok(InThePast::DependsOnTheStateThen) => 1,
+                Err(_) => 2,
+                Ok(InThePast::DependsOnWhichFoldersWereCheckouts) => 3,
+                Ok(InThePast::LetsItThrough) => 4,
+            })
     }
 
     fn examples(&self) -> Vec<(&str, &Example)> {
