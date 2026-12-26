@@ -60,6 +60,7 @@ impl Factory {
                     scopes,
                     owner_checks,
                     checks_by_eye,
+                    deciding_files,
                     default_branch,
                     memory_reserve,
                     offers,
@@ -76,6 +77,7 @@ impl Factory {
                     self.scoped.clone(),
                     self.owner_checks.clone(),
                     self.checks_by_eye.clone(),
+                    self.deciding_files.clone(),
                     self.default_branch(),
                     *self.memory_reserve,
                     self.tools_offered(),
@@ -85,6 +87,7 @@ impl Factory {
                     self.guards.in_force().to_vec(),
                     self.default_worker(),
                 );
+                let starts = self.starts_by();
                 let factory = self.name.clone();
                 let run = by_hand.taken.clone();
                 let span = tracing::info_span!("schedule", function = run.name, run = run.run);
@@ -100,7 +103,9 @@ impl Factory {
                             scopes,
                             owner_checks,
                             checks_by_eye,
+                            deciding_files,
                             default_branch,
+                            starts,
                             memory_reserve,
                             offers,
                             answer_by: None,

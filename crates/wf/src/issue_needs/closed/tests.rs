@@ -218,11 +218,13 @@ impl World {
             scopes: None,
             owner_checks: Vec::new(),
             checks_by_eye: Vec::new(),
+            deciding_files: None,
             issue_queues: Vec::new(),
+            starts: Default::default(),
             default_branch: crate::hand::DefaultBranch {
                 remote: "origin".into(),
                 name: "main".into(),
-                fork: None,
+                ..crate::hand::DefaultBranch::default()
             },
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             offers: crate::mcp::ToolsOffered::default(),

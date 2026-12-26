@@ -39,6 +39,7 @@ use tracker::ServerWas;
 
 use self::calls::{Calls, UntilTold};
 use self::factory_tool::factory_tool_json;
+use crate::hand::DefaultBranch;
 use crate::new_tests::Proving;
 use crate::tool_answer::{Answer, Sent};
 
@@ -100,6 +101,7 @@ pub const INVALID_PARAMS: i64 = -32602;
 
 pub struct Server<'a> {
     pub gh: lane::Gh,
+    pub default_branch: DefaultBranch,
     pub factory: &'a str,
     pub session: Served,
     pub state_dir: PathBuf,
@@ -121,6 +123,7 @@ pub struct Server<'a> {
     pub questions_take_defaults_after: Option<SignedDuration>,
     pub unanswered: Unanswered,
     pub prepare: Option<Prepare>,
+    pub starting: lane::Starting,
     pub instructions_unheard: bool,
     pub copies: FilesCopies,
     pub moves: Option<crate::own_build::Moves>,
@@ -332,7 +335,9 @@ impl Server<'_> {
         let answer = another
             .as_ref()
             .and_then(|another| another.refusal_of(&name))
-            .unwrap_or_else(|| self.answer_of(&name, arguments));
+            .unwrap_or_else(|| {
+                self.answer_of(&name, arguments, conversation::codex_thread_of(params))
+            });
         let explained = answer
             .failed()
             .and_then(|failed| self.explained(params, failed));
@@ -648,6 +653,7 @@ impl<'a> Server<'a> {
     fn for_a_call(&mut self, store: Store, this_call: ThisCall) -> Server<'a> {
         Server {
             gh: self.gh.clone(),
+            default_branch: self.default_branch.clone(),
             factory: self.factory,
             session: self.session.clone(),
             state_dir: self.state_dir.clone(),
@@ -669,6 +675,7 @@ impl<'a> Server<'a> {
             questions_take_defaults_after: self.questions_take_defaults_after,
             unanswered: self.unanswered.clone(),
             prepare: self.prepare,
+            starting: self.starting.clone(),
             instructions_unheard: std::mem::take(&mut self.instructions_unheard),
             copies: self.copies.clone(),
             moves: None,

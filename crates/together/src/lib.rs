@@ -40,7 +40,7 @@ use crate::calls::{Calls, Which};
 use crate::kept::Folder;
 use crate::look::{Looker, SeenAfterACall};
 
-pub use crate::asked::{first_asked, transcript_of};
+pub use crate::asked::{first_asked, transcript_of, typed_in_codex_session};
 pub use crate::beside::{Beside, Claim, Compared};
 pub use crate::git::{
     AUTHOR_AND_SUBJECT, Commit, Moved, branch, commits_made, kept_when_rewritten, last_commit_of,

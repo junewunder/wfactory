@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use wf::{Gh, IssueRef, Trusted, UnitId, Value, json};
 
-use super::assignment::Reason;
 use super::voice::{Named, Voice, marked, marked_as, marked_by, named_in_mark};
 use super::{ASSOCIATION_QUERY, Assignment, ParentAnswer};
 use crate::chosen_tests::CheckedBy;
 use crate::red_base::RedBase;
+use issue_reading::Reason;
 
 const GH_PRINTS_THE_ASKED_FIELDS: &str = r#"#!/bin/sh
 set -e
@@ -274,6 +274,16 @@ fn a_sub_issue_is_gathered_with_its_parents_words_unchanged_as_the_reason() {
     );
     let read = Assignment::from_gathered(&gathered).unwrap();
     assert_eq!(read.to_json().unwrap(), gathered);
+}
+
+#[test]
+fn an_assignment_is_written_byte_for_byte_as_sessions_have_always_read_it() {
+    let fake = FakeGh::new(&raw_answer(&["wf-ready"]));
+    fake.holds("o/r/40", &parent_answer());
+    assert_eq!(
+        fake.gathers().unwrap(),
+        include_str!("tests/assignment.json").trim_end()
+    );
 }
 
 #[test]

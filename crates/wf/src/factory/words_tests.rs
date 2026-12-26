@@ -112,6 +112,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
     let os = test_services::Scripted::new();
     let mut server = Server {
         gh: factory.gh.impatient(),
+        default_branch: factory.default_branch(),
         factory: &factory.name,
         session: Served::Owner(Box::new(OwnerSession {
             ids: lane::SessionIds::of(|_| None),
@@ -145,6 +146,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         questions_take_defaults_after: None,
         unanswered: lane::Unanswered::new(),
         prepare: None,
+        starting: lane::Starting::of(lane::Repo::new("/repo")),
         instructions_unheard: false,
         copies: lane::FilesCopies::new(),
         moves: None,
@@ -175,10 +177,12 @@ fn imports(factory: &Factory, dir: &Path, store: &mut store::Store) {
         scopes: None,
         owner_checks: Vec::new(),
         checks_by_eye: Vec::new(),
+        deciding_files: None,
         issue_queues: Vec::new(),
         owner_jobs: Vec::new(),
         default_worker: None,
         stack_gates: Vec::new(),
+        starts: Default::default(),
         default_branch: crate::hand::DefaultBranch::default(),
         memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
         offers: crate::mcp::ToolsOffered::default(),

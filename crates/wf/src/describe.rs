@@ -315,8 +315,10 @@ pub struct Setup {
     pub explains_failures: bool,
     pub tells_of_named_issues: bool,
     pub searches_sessions: bool,
+    pub tells_of_lines: bool,
     pub fetches_the_branch_every: Option<Time>,
     pub refuses_commits_left_unchecked: bool,
+    pub starts_without_a_draft: bool,
     pub news_moved: Vec<NewsMoved>,
     pub sends_messages: bool,
     pub holds_messages: bool,
@@ -850,7 +852,7 @@ impl Landing {
             rows.push(fact(
                 "sorts by tests",
                 format!(
-                    "a stack whose gate names failed tests is sorted by running only those: {check}"
+                    "a stack whose gate names failed tests is sorted by running only those, and the part that passes goes to the gate at once: {check}"
                 ),
             ));
         }
@@ -1012,6 +1014,12 @@ impl Setup {
                 "past_answers also finds, for a session a person opened, what was answered and refused in such sessions",
             ));
         }
+        if self.tells_of_lines {
+            rows.push(fact(
+                "lines of files",
+                "why FILE:LINE tells which session wrote a line and what the person had asked for",
+            ));
+        }
         if let Some(every) = &self.fetches_the_branch_every {
             rows.push(fact(
                 "default branch",
@@ -1022,6 +1030,12 @@ impl Setup {
             rows.push(fact(
                 "commits",
                 "refused by git's pre-commit hook, once guards install-git-hooks wrote it, while a check the staged files call for has no pass that counts for them",
+            ));
+        }
+        if self.starts_without_a_draft {
+            rows.push(fact(
+                "work a session starts",
+                "gets a branch and no draft pull request",
             ));
         }
         rows.extend(self.news_moved.iter().map(|moved| {

@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 
 use pulls::{Done, Every, Fate, Part, done, every_merged};
 use serde_json::{Value, json};
-use wf::{Checkout, Gh, Timestamp, ToolFn};
+use wf::{AnswerPart, CheckRecord, Checkout, DefaultBranch, Gh, Starting, Timestamp, ToolFn};
 
 const URL: &str = "https://github.com/o/r.git";
 const MERGED_AT: &str = "2026-01-02T03:00:00Z";
@@ -193,6 +193,10 @@ impl World {
             root,
             gh: &self.gh,
             state_dir: &state_dir,
+            default_branch: &DefaultBranch::default(),
+            session: None,
+            record: CheckRecord::none(),
+            starting: &Starting::of(lane::Repo::new(root)),
         })
     }
 
@@ -677,10 +681,11 @@ fn a_branch_checked_out_in_the_main_checkout_stays_with_a_command_that_ends_it()
 fn the_tool_says_what_failed_as_an_error_and_yes_needs_every() {
     let world = World::new();
     let (tree, _) = world.merged(7, "fix-lamp", &[]);
-    let ToolFn::Anywhere(call) = pulls::tool().call else {
+    let ToolFn::WithData(tool) = pulls::tool().call else {
         panic!("the tool needs no unit");
     };
-    let asked = |arguments: Value| world.from(&world.root(), |checkout| call(checkout, &arguments));
+    let asked =
+        |arguments: Value| world.from(&world.root(), |checkout| tool.call(checkout, &arguments));
     let refused = asked(json!({"verb": "done", "number": 7, "yes": true}));
     assert!(refused.unwrap_err().contains("yes goes with every"));
     let refused = asked(json!({"verb": "done", "number": 7, "every": true}));
@@ -696,6 +701,9 @@ fn the_tool_says_what_failed_as_an_error_and_yes_needs_every() {
         "{failed}"
     );
     std::fs::remove_file(&hook).unwrap();
-    let said = asked(json!({"verb": "done", "number": 7})).unwrap();
+    let answer = asked(json!({"verb": "done", "number": 7})).unwrap();
+    let [AnswerPart::Own(said)] = answer.parts() else {
+        panic!("done gives its own words alone: {answer:?}");
+    };
     assert!(said.contains("deleted branch fix-lamp on origin"), "{said}");
 }

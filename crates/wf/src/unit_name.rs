@@ -7,6 +7,8 @@ use lane::{IssueQueue, IssueRef};
 use machines::unit::State;
 use tracker::{On, Tracker, UnitId};
 
+use crate::lines_named::LinesNamed;
+
 pub const SPELLINGS: &str = "its id, its key, OWNER/REPO#N or issue:N";
 pub const HERE_PREFIX: &str = "issue:";
 pub const VALUE_NAME: &str = "UNIT";
@@ -186,6 +188,13 @@ impl UnitName {
 
     pub(crate) fn is_any_key(&self) -> bool {
         matches!(self.0, Spelled::Key(_))
+    }
+
+    pub(crate) fn as_lines(&self) -> Option<LinesNamed> {
+        match &self.0 {
+            Spelled::Key(key) => LinesNamed::by(key),
+            Spelled::Id(_) | Spelled::Issue(_) | Spelled::IssueHere(_) => None,
+        }
     }
 
     pub(crate) fn unit(

@@ -296,8 +296,12 @@ field CheckOnACopy::env: &'a [(String, String)]
 field CheckOnACopy::time_limit: jiff::SignedDuration
 field CheckTarget::args: fn(&std::path::Path, &str) -> Result<Vec<String>, String>
 field CheckTarget::description: String
+field Checkout::default_branch: &'a DefaultBranch
 field Checkout::gh: &'a Gh
+field Checkout::record: CheckRecord<'a>
 field Checkout::root: &'a std::path::Path
+field Checkout::session: Option<&'a str>
+field Checkout::starting: &'a Starting
 field Checkout::state_dir: &'a std::path::Path
 field ChecksAt::asked: String
 field ChecksAt::checks: Vec<LatestCheck>
@@ -320,6 +324,10 @@ field Codex::runs_hooks: bool
 field Codex::sessions: Option<std::path::PathBuf>
 field CommitTree::commit: &'c str
 field CommitTree::tree: &'c str
+field DefaultBranch::fork: Option<String>
+field DefaultBranch::name: String
+field DefaultBranch::remote: String
+field DefaultBranch::resolvers: Vec<Resolver>
 field EarlierText::body: Option<String>
 field EarlierText::title: Option<String>
 field EndedAttempt::at: jiff::Timestamp
@@ -373,6 +381,7 @@ field Gh::words_from: WordsFrom
 field HandedValue::json: serde_json::Value
 field HandedValue::title: String
 field HandedValue::unit: UnitId
+field Handler::WithData::0: Box<wf::schedule::CallWithData>
 field Handler::WithStore::0: ExitCodeFn
 field Handler::WithoutStore::0: fn(&clap::ArgMatches, &Hand<'_, ()>) -> anyhow::Result<std::process::ExitCode>
 field Holds::CannotTell::why: String
@@ -451,7 +460,11 @@ field LatestStackGate::commit: String
 field LatestStackGate::commits_back: u32
 field LatestStackGate::holds_at: String
 field LatestStackGate::job: JobId
+field LatestStackGate::stands_for: Vec<String>
 field LatestStackGate::verdict: CheckVerdict
+field LinesNamed::file: std::path::PathBuf
+field LinesNamed::first: usize
+field LinesNamed::last: usize
 field ListedIssues::checkout: &'a std::path::Path
 field ListedIssues::open: &'a [Issue]
 field ListedIssues::pull_requests: &'a [OpenPullRequest]
@@ -700,6 +713,11 @@ field Started::job: JobId
 field Started::name: String
 field Started::output: std::path::PathBuf
 field Started::time_limit: jiff::SignedDuration
+field Starting::holder: Option<String>
+field Starting::issue_queues: Vec<IssueQueue>
+field Starting::opens_drafts: bool
+field Starting::prepare: Option<Prepare>
+field Starting::repo: lane::Repo
 field Stop::AllowanceUsedUp::0: lane::allowance::AllowanceUsedUp
 field Stop::Broken::0: lane::error::Error
 field Stop::CalledOff::why: String
@@ -866,6 +884,9 @@ field Verdict::Fail::0: Findings
 field Verdict::NoVerdict::check: String
 field Verdict::NoVerdict::why: String
 field Verdict::Pass::0: Checked
+field VerifiedHere::for_a_pull_request: String
+field VerifiedHere::headline: String
+field VerifiedHere::tree: String
 field Wait::give_up_after: Option<jiff::SignedDuration>
 field Wait::on: Vec<On>
 field Wait::wake_on_stalled: bool
@@ -2579,6 +2600,9 @@ fn CheckByEye::new(&str, WhatToLookAt, impl IntoIterator<Item = impl Into<String
 fn CheckFix::on_changed_files(self, impl IntoIterator<Item = impl Into<String>>) -> Result<CheckFix, lane::error::Error>, in impl CheckFix
 fn CheckFix::runs_in_words(&self) -> String, in impl CheckFix
 fn CheckFix::takes_files(&self) -> bool, in impl CheckFix
+fn CheckRecord::answered_by(&'a dyn Fn() -> Result<VerifiedHere, String>) -> CheckRecord<'a>, in impl<'a> CheckRecord<'a>
+fn CheckRecord::none() -> CheckRecord<'static>, in impl CheckRecord<'static>
+fn CheckRecord::verified(self) -> Result<VerifiedHere, String>, in impl<'a> CheckRecord<'a>
 fn CheckVerdict::name(self) -> &'static str, in impl CheckVerdict
 fn Checked::checks(&self) -> &[String], in impl Checked
 fn Checked::commit(&self) -> &str, in impl Checked
@@ -2653,6 +2677,8 @@ fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn DecidingFiles::new(impl IntoIterator<Item = impl Into<String>>) -> Result<DecidingFiles, lane::error::Error>, in impl DecidingFiles
 fn DecidingFiles::patterns(&self) -> &[String], in impl DecidingFiles
+fn DefaultBranch::of(&self, &std::path::Path) -> lane::Repo, in impl DefaultBranch
+fn DefaultBranch::tracking(&self) -> String, in impl DefaultBranch
 fn DevServer::command(&self) -> &[String], in impl DevServer
 fn DevServer::memory_max(&self) -> u64, in impl DevServer
 fn DevServer::name(&self) -> &str, in impl DevServer
@@ -2768,6 +2794,7 @@ fn Factory::stack_lander_toolchain(self, &[&str]) -> Factory, in impl Factory
 fn Factory::stack_lander_waits_for_company(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::start_line(self, start::StartLine) -> Factory, in impl Factory
 fn Factory::start_text_bytes(self, usize) -> Factory, in impl Factory
+fn Factory::starts_without_a_draft(self) -> Factory, in impl Factory
 fn Factory::subcommands(self, clap::Command, u8, impl IntoIterator<Item = (clap::Command, Handler)>) -> Factory, in impl Factory
 fn Factory::tells_a_session_of_a_failure_a_pipe_hid(self) -> Factory, in impl Factory
 fn Factory::tells_a_session_what_it_left_unchecked(self) -> Factory, in impl Factory
@@ -2781,6 +2808,7 @@ fn Factory::tool(self, SessionTool) -> Factory, in impl Factory
 fn Factory::undoes_with(self, &str) -> Factory, in impl Factory
 fn Factory::updates_with(self, &str) -> Factory, in impl Factory
 fn Factory::watches_guard(self, &str) -> Factory, in impl Factory
+fn Factory::why_tells_of_lines(self, TellsOfLines) -> Factory, in impl Factory
 fn Factory::worker(self, impl Worker + Send + Sync + 'static) -> Factory, in impl Factory
 fn FailureNames::named_in(&self, impl std::io::BufRead) -> std::io::Result<Vec<String>>, in impl FailureNames
 fn FailureNames::new(&str) -> Result<FailureNames, lane::error::Error>, in impl FailureNames
@@ -2806,6 +2834,7 @@ fn Gh::text_as_of(&self, &std::path::Path, &IssueRef, jiff::Timestamp) -> Result
 fn Gh::trusted(&self, &std::path::Path, &[&str]) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::trusted_among<'t>(&self, &std::path::Path, &str, impl IntoIterator<Item = (u64, &'t str)>) -> Result<Trusted, lane::error::Error>, in impl Gh
 fn Gh::view(&self, &std::path::Path, u64) -> Result<lane::pull_request::Viewed, lane::error::Error>, in impl Gh
+fn Hand::checkout<'c>(&'c self, Option<&'c str>, CheckRecord<'c>, &'c Starting) -> anyhow::Result<Checkout<'c>>, in impl<S> Hand<'_, S>
 fn Hand::checks_at(&mut self, &str) -> anyhow::Result<ChecksAt>, in impl Hand<'_>
 fn Hand::default_branch(&self) -> anyhow::Result<lane::Repo>, in impl<S> Hand<'_, S>
 fn Hand::failed_at(&mut self, &str, &RunCheck) -> anyhow::Result<Option<FailedAt>>, in impl Hand<'_>
@@ -2825,13 +2854,16 @@ fn Hand::say(&self, &str) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
 fn Hand::scopes(&self) -> Option<&Scopes>, in impl<S> Hand<'_, S>
 fn Hand::show(&self, &str, &serde_json::Value) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
 fn Hand::show_rows<T: serde::Serialize>(&self, &[T], fn(&T) -> String) -> anyhow::Result<()>, in impl<S> Hand<'_, S>
+fn Hand::starting(&self) -> anyhow::Result<Starting>, in impl<S> Hand<'_, S>
 fn Hand::state_dir(&self) -> &std::path::Path, in impl<S> Hand<'_, S>
 fn Hand::time_left_to_answer(&self) -> Option<std::time::Duration>, in impl<S> Hand<'_, S>
 fn Hand::tracker(&mut self) -> Tracker<'_>, in impl Hand<'_>
 fn Hand::unit_named(&self, &UnitName) -> anyhow::Result<UnitId>, in impl<S> Hand<'_, S>
+fn Hand::verified(&self) -> anyhow::Result<VerifiedHere>, in impl Hand<'_, ()>
 fn HandedOff::candidate(&self) -> CandidateId, in impl HandedOff
 fn HandedOff::commit(&self) -> &str, in impl HandedOff
 fn HandedValue::read<T: serde::de::DeserializeOwned>(&self) -> Result<T, ValueMisfit>, in impl HandedValue
+fn Handler::with_data(impl Fn(&clap::ArgMatches, &Hand<'_, ()>) -> anyhow::Result<std::process::ExitCode> + Send + Sync + 'static) -> Handler, in impl Handler
 fn Hit::copy_to(&self, &std::path::Path) -> Result<Vec<String>, CacheError>, in impl Hit<'_>
 fn Hit::key(&self) -> &str, in impl Hit<'_>
 fn Hours::closed(self, jiff::Timestamp, &jiff::tz::TimeZone, i64) -> Vec<tracker::hours::Closed>, in impl Hours
@@ -2933,6 +2965,7 @@ fn MayChange::allows(&self, &str) -> bool, in impl MayChange
 fn MayChange::new(impl IntoIterator<Item = impl Into<String>>) -> Result<MayChange, lane::error::Error>, in impl MayChange
 fn MayChange::outside<'p>(&self, &'p [String]) -> Vec<&'p str>, in impl MayChange
 fn MayChange::patterns(&self) -> &[String], in impl MayChange
+fn MergeMethod::flag(self) -> &'static str, in impl MergeMethod
 fn MergedFiles::name(self) -> &'static str, in impl MergedFiles
 fn Merges::probe(self) -> &'static str, in impl Merges
 fn MessageKind::name(self) -> &'static str, in impl MessageKind
@@ -2959,6 +2992,7 @@ fn OwnerCheck::only_when_ready(self, Readiness) -> Result<OwnerCheck, lane::erro
 fn OwnerCheck::pass_holds_by_its_packages_files(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::readiness(&self) -> Option<&Readiness>, in impl OwnerCheck
 fn OwnerCheck::runs_for_each_package(&self) -> bool, in impl OwnerCheck
+fn OwnerCheck::runs_in(&self, &std::path::Path, &str) -> Result<Vec<OwnerCheck>, lane::error::Error>, in impl OwnerCheck
 fn OwnerCheck::runs_on_a_copy(&self) -> bool, in impl OwnerCheck
 fn OwnerCheck::target(&self) -> Option<&CheckTarget>, in impl OwnerCheck
 fn PermissionMode::flag(self) -> &'static str, in impl PermissionMode
@@ -3047,6 +3081,7 @@ fn Stands::stalled(&self) -> bool, in impl Stands
 fn Started::has_ended(&self, &Woke) -> bool, in impl Started
 fn Started::on(&self) -> On, in impl Started
 fn Started::ran(&self, &Woke) -> Option<Ran>, in impl Started
+fn Starting::of(lane::Repo) -> Starting, in impl Starting
 fn Submitter::kind(self) -> &'static str, in impl Submitter
 fn Submitter::of_kind(&str) -> Option<Submitter>, in impl Submitter
 fn Submitter::offered(self) -> String, in impl Submitter
@@ -3242,6 +3277,7 @@ fn Unit::payload<T: serde::de::DeserializeOwned>(&self) -> Result<T, PayloadMisf
 fn Unit::queue_place(&self) -> tracker::types::QueuePlace, in impl Unit
 fn UnitName::id(&self) -> Option<UnitId>, in impl UnitName
 fn Wait::on(impl IntoIterator<Item = On>) -> Wait, in impl Wait
+fn WithData::call(&self, &Checkout<'_>, &serde_json::Value) -> Result<ToolAnswer, String>, in impl WithData
 fn Woke::ended(&self) -> impl Iterator<Item = &Standing>, in impl Woke
 fn Woke::going(&self) -> impl Iterator<Item = &Standing>, in impl Woke
 fn Woke::of(&self, &On) -> Option<&Stands>, in impl Woke
@@ -3402,6 +3438,7 @@ fn lane::taken_by::Handover::waits_on_a_job_out_of_reach(&self, (UnitId, u32), O
 fn lane::taken_by::OutOfReach::is_still_out_of_reach_of(&self, &dyn os::Os) -> bool, in impl lane::taken_by::OutOfReach
 fn lane::taken_by::SessionIds::are_in_the_environment(&self) -> bool, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::holder(&self) -> Option<String>, in impl lane::taken_by::SessionIds
+fn lane::taken_by::SessionIds::name_both_its_commands_and_its_tools_give(&self) -> Option<String>, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::of_a_session_in(self, &str, &str) -> lane::taken_by::SessionIds, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::thread_it_speaks_for(&self) -> Option<&str>, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::wait_for_a_call_to_name_them(&self) -> bool, in impl lane::taken_by::SessionIds
@@ -3688,6 +3725,7 @@ impl Clone for Check
 impl Clone for CheckByEye
 impl Clone for CheckFix
 impl Clone for CheckOnACopy
+impl Clone for CheckRecord
 impl Clone for CheckTarget
 impl Clone for CheckVerdict
 impl Clone for Checked
@@ -3698,6 +3736,7 @@ impl Clone for ClaudeCode
 impl Clone for Codex
 impl Clone for CommitTree
 impl Clone for DecidingFiles
+impl Clone for DefaultBranch
 impl Clone for DevServer
 impl Clone for EachPackage
 impl Clone for EarlierText
@@ -3751,6 +3790,7 @@ impl Clone for LatestCheck
 impl Clone for LatestOwnerCheck
 impl Clone for LatestStackGate
 impl Clone for LeftToCi
+impl Clone for LinesNamed
 impl Clone for MadeAgain
 impl Clone for MayChange
 impl Clone for Measured
@@ -3818,6 +3858,7 @@ impl Clone for Sought
 impl Clone for Standing
 impl Clone for Stands
 impl Clone for Started
+impl Clone for Starting
 impl Clone for Submitter
 impl Clone for TakeWait
 impl Clone for TestFiles
@@ -3841,6 +3882,7 @@ impl Clone for UnitState
 impl Clone for ValueMisfit
 impl Clone for ValueRefused
 impl Clone for Verdict
+impl Clone for VerifiedHere
 impl Clone for Wait
 impl Clone for WhatToLookAt
 impl Clone for WhenRedAtBase
@@ -4170,6 +4212,7 @@ impl Copy for CachedInput
 impl Copy for CallRefused
 impl Copy for CandidateId
 impl Copy for CheckOnACopy
+impl Copy for CheckRecord
 impl Copy for CheckVerdict
 impl Copy for Checkout
 impl Copy for CommitTree
@@ -4280,6 +4323,7 @@ impl Copy for wf::install::asks::Asks
 impl Copy for wf::install::asks::ShownBy
 impl Default for BaseMoved
 impl Default for Cause
+impl Default for DefaultBranch
 impl Default for EarlierText
 impl Default for LabelFilter
 impl Default for LabelsFrom
@@ -4405,6 +4449,7 @@ impl Eq for LatestCheck
 impl Eq for LatestOwnerCheck
 impl Eq for LatestStackGate
 impl Eq for LeftToCi
+impl Eq for LinesNamed
 impl Eq for MadeAgain
 impl Eq for MayChange
 impl Eq for Measured
@@ -4488,6 +4533,7 @@ impl Eq for UnitState
 impl Eq for ValueMisfit
 impl Eq for ValueRefused
 impl Eq for Verdict
+impl Eq for VerifiedHere
 impl Eq for Wait
 impl Eq for WhatToLookAt
 impl Eq for WhenRedAtBase
@@ -4925,6 +4971,7 @@ impl PartialEq for LatestCheck
 impl PartialEq for LatestOwnerCheck
 impl PartialEq for LatestStackGate
 impl PartialEq for LeftToCi
+impl PartialEq for LinesNamed
 impl PartialEq for MadeAgain
 impl PartialEq for MayChange
 impl PartialEq for Measured
@@ -5009,6 +5056,7 @@ impl PartialEq for UnitState
 impl PartialEq for ValueMisfit
 impl PartialEq for ValueRefused
 impl PartialEq for Verdict
+impl PartialEq for VerifiedHere
 impl PartialEq for Wait
 impl PartialEq for WhatToLookAt
 impl PartialEq for WhenRedAtBase
@@ -5706,6 +5754,7 @@ impl std::fmt::Debug for Check
 impl std::fmt::Debug for CheckByEye
 impl std::fmt::Debug for CheckFix
 impl std::fmt::Debug for CheckOnACopy
+impl std::fmt::Debug for CheckRecord
 impl std::fmt::Debug for CheckTarget
 impl std::fmt::Debug for CheckVerdict
 impl std::fmt::Debug for Checked
@@ -5716,6 +5765,7 @@ impl std::fmt::Debug for ClaudeCode
 impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
 impl std::fmt::Debug for DecidingFiles
+impl std::fmt::Debug for DefaultBranch
 impl std::fmt::Debug for DevServer
 impl std::fmt::Debug for EachPackage
 impl std::fmt::Debug for EarlierText
@@ -5769,6 +5819,7 @@ impl std::fmt::Debug for LatestCheck
 impl std::fmt::Debug for LatestOwnerCheck
 impl std::fmt::Debug for LatestStackGate
 impl std::fmt::Debug for LeftToCi
+impl std::fmt::Debug for LinesNamed
 impl std::fmt::Debug for MadeAgain
 impl std::fmt::Debug for MayChange
 impl std::fmt::Debug for Measured
@@ -5836,6 +5887,7 @@ impl std::fmt::Debug for Sought
 impl std::fmt::Debug for Standing
 impl std::fmt::Debug for Stands
 impl std::fmt::Debug for Started
+impl std::fmt::Debug for Starting
 impl std::fmt::Debug for Stop
 impl std::fmt::Debug for Submitter
 impl std::fmt::Debug for TakeFailed
@@ -5862,6 +5914,7 @@ impl std::fmt::Debug for UnitState
 impl std::fmt::Debug for ValueMisfit
 impl std::fmt::Debug for ValueRefused
 impl std::fmt::Debug for Verdict
+impl std::fmt::Debug for VerifiedHere
 impl std::fmt::Debug for Wait
 impl std::fmt::Debug for WhatToLookAt
 impl std::fmt::Debug for WhenRedAtBase
@@ -6401,6 +6454,7 @@ struct CandidateId, open
 struct CheckByEye
 struct CheckFix
 struct CheckOnACopy<'a>, open
+struct CheckRecord<'a>
 struct CheckTarget, open
 struct Checked
 struct Checkout<'a>, open
@@ -6411,6 +6465,7 @@ struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
 struct DecidingFiles
+struct DefaultBranch, open
 struct DevServer
 struct EachPackage
 struct EarlierText, open
@@ -6458,6 +6513,7 @@ struct LatestCheck, open
 struct LatestOwnerCheck, open
 struct LatestStackGate, open
 struct LeftToCi
+struct LinesNamed, open
 struct ListedIssues<'a>, open
 struct MadeAgain
 struct MayChange
@@ -6506,6 +6562,7 @@ struct Sought
 struct Stage<'a>, open
 struct Standing, open
 struct Started, open
+struct Starting, open
 struct SystemClock, open
 struct Take<'a>
 struct TestFiles
@@ -6522,6 +6579,7 @@ struct Unit, open
 struct UnitId, open
 struct UnitName
 struct ValueMisfit, open
+struct VerifiedHere, open
 struct Wait, open
 struct WhatToLookAt, open
 struct WithData
@@ -6810,6 +6868,7 @@ type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
 type SearchesSessions = fn(&std::path::Path, &Sought) -> anyhow::Result<Vec<String>>
+type TellsOfLines = fn(&LinesNamed, &Hand<'_, ()>) -> anyhow::Result<()>
 type guard::Compares = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Advice>>
 type guard::FollowsCommands = fn(&guard::Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<guard::ToLog>>
 type guard::LooksAfter = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::WhatRan>>
@@ -6822,6 +6881,7 @@ type lane::lander::Landing = Result<Result<Landed, Refusal>, Stop>, unnamed
 type machines::Machine::Event: 'static + Copy + Eq + std::fmt::Debug + std::fmt::Display + strum::IntoEnumIterator
 type report::shell::Variables = std::collections::BTreeMap<String, String>
 type report::shell::git::AsksGit = fn(&mut std::process::Command) -> std::io::Result<std::process::Output>
+type wf::schedule::CallWithData = dyn Fn(&clap::ArgMatches, &Hand<'_, ()>) -> anyhow::Result<std::process::ExitCode> + Send + Sync + 'static, unnamed
 use SignedDuration from jiff::SignedDuration
 use Timestamp from jiff::Timestamp
 use Value from serde_json::Value
@@ -6892,6 +6952,7 @@ variant Entry::Hit(), open
 variant Entry::Miss(), open
 variant Got::Built, open
 variant Got::Hit, open
+variant Handler::WithData(), open
 variant Handler::WithStore(), open
 variant Handler::WithoutStore(), open
 variant Holds::CannotTell {}, open

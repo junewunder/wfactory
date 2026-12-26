@@ -189,11 +189,12 @@ impl Stacks {
             self.gated.borrow_mut().push(asked.commit.to_owned());
             self.flaky_gates.get().contains(&self.gates())
         };
-        if flaked || self.fails.get()(asked.tree) {
+        let breaks_a_test = flaked || self.fails.get()(asked.tree);
+        if breaks_a_test || self.fails_quickly.get()(asked.tree) {
             Gated::Failed {
                 why: String::from("exit code 101"),
                 output: format!("compiling {}\n{GATE_SAYS}\n", asked.tree.display()),
-                failed_tests: if self.names_the_failed_test.get() {
+                failed_tests: if breaks_a_test && self.names_the_failed_test.get() {
                     vec![String::from(FAILED_TEST)]
                 } else {
                     Vec::new()
@@ -329,6 +330,35 @@ impl Stacks {
         self.lander().a_lone_change_waits(Some(COMPANY))
     }
 
+    fn a_session_starts(&self, title: &str) -> (u64, String) {
+        let root = &self.harness.root;
+        let started = lane::WorkStart {
+            starting: &lane::Starting {
+                holder: Some(String::from("claude-session-a")),
+                ..lane::Starting::of(Repo::new(root))
+            },
+            root,
+            state_dir: &self.harness.state_dir,
+            gh: &self.gh.shared(),
+            on: lane::StartOn::Title(String::from(title)),
+            in_a_new_tree: false,
+        }
+        .begin()
+        .unwrap();
+        assert!(started.branch.starts_with("wf/"), "{started:?}");
+        (self.gh.on_branch(&started.branch)[0], started.branch)
+    }
+
+    fn round_beside_this_store(&self) -> StackRound {
+        let mut store = self.harness.store();
+        self.lander_that_waits()
+            .round_in_company(
+                &mut |gate: &ToGate<'_>| Ok::<_, lane::Error>(self.gate(gate)),
+                &mut |alone| lane::company_may_come(&mut store, alone, self.harness.clock.now()),
+            )
+            .unwrap()
+    }
+
     fn waits(&self, round: &StackRound) -> Option<u64> {
         let alone = round.waits_for_company.as_ref();
         let now = self.harness.clock.now();
@@ -391,6 +421,20 @@ fn a_lone_change_waits_for_nothing_unless_told_to_and_when_no_company_may_come()
         .unwrap();
     assert_eq!(landings(&round), [[second]]);
     assert_eq!(*asked.borrow(), [[second]]);
+}
+
+#[test]
+fn a_draft_a_session_started_is_no_company_and_an_unfinished_change_of_a_lane_elsewhere_is() {
+    let stacks = Stacks::new();
+    stacks.a_session_starts("Take days over it");
+    let first = stacks.finishes("first.txt");
+    let round = stacks.round_beside_this_store();
+    assert_eq!(stacks.waits(&round), None);
+    assert_eq!(landings(&round), [[first]]);
+    stacks.opens("wf/of-a-lane-elsewhere", "elsewhere.txt", "text");
+    let second = stacks.finishes("second.txt");
+    let round = stacks.round_beside_this_store();
+    assert_eq!(stacks.waits(&round), Some(second));
 }
 
 #[test]
@@ -3668,6 +3712,37 @@ fn what_no_stack_lander_may_land_is_refused_and_gets_no_status() {
 }
 
 #[test]
+fn work_a_session_started_is_handed_over_and_lands_though_its_branch_is_named_like_a_units() {
+    let stacks = Stacks::new();
+    let root = &stacks.harness.root;
+    let (number, branch) = stacks.a_session_starts("Say it in a chat");
+    std::fs::write(root.join("chat.txt"), "text").unwrap();
+    support::git(root, &["add", "chat.txt"]);
+    support::git(root, &["commit", "-q", "-m", "work"]);
+    support::git(root, &["push", "-q", "origin", &branch]);
+    assert!(stacks.hands_over(number).unwrap_err().contains("a draft"));
+    stacks.gh.run(&["pr", "ready", &number.to_string()]);
+    stacks.hands_over(number).unwrap();
+    assert_eq!(landings(&stacks.round()), [[number]]);
+    assert_eq!(stacks.landed_file("chat.txt"), "text");
+}
+
+#[test]
+fn a_note_for_the_repair_of_work_a_session_started_is_refused_and_nothing_is_sent_back() {
+    let stacks = Stacks::new();
+    let (number, _) = stacks.a_session_starts("Say it in a chat");
+    let repo = Repo::new(&stacks.harness.root);
+    let acting = tracker::Acting::default();
+    let gh = stacks.gh.shared();
+    let refused = lane::note_for_repair(&gh, &repo, number, "Say it twice.", true, &acting)
+        .unwrap()
+        .unwrap_err();
+    assert!(refused.contains("is no unit's"), "{refused}");
+    assert_eq!(stacks.comments(), [""; 0]);
+    assert_eq!(stacks.failures_posted(), 0);
+}
+
+#[test]
 fn a_draft_and_another_pull_request_of_the_same_commit_do_not_land_on_an_earlier_handing_over() {
     let stacks = Stacks::new();
     let handed = stacks.opens_outside_any_unit("chat.txt", "text");
@@ -3924,6 +3999,76 @@ fn a_group_whose_named_tests_give_no_verdict_is_halved() {
 }
 
 #[test]
+fn the_part_that_passes_the_named_test_gets_its_full_check_before_the_rest_is_judged_alone() {
+    for bad in 1..=4 {
+        let stacks = Stacks::that_name_the_failed_test();
+        stacks.finishes_parts(4, Some(bad));
+        let mut checked = Vec::new();
+        let round = stacks
+            .lander_that_sorts_by_tests()
+            .round(&mut |asked: &ToGate<'_>| {
+                checked.push((asked.check, asked.pull_requests.to_vec()));
+                Ok::<_, lane::Error>(stacks.gate(asked))
+            })
+            .unwrap();
+        assert_eq!(round.sent_back, [bad], "{round:?}");
+        let others: Vec<u64> = (1..=4).filter(|number| *number != bad).collect();
+        assert_eq!(landings(&round), [others.as_slice()], "{bad} is bad");
+        let all = vec![1, 2, 3, 4];
+        assert_eq!(
+            checked[..2],
+            [(StackGate::Quick, all.clone()), (StackGate::Full, all)]
+        );
+        let after = checked.split_off(2);
+        let full = (StackGate::Full, others);
+        let at = after.iter().position(|one| *one == full).unwrap();
+        let (sorting, judging) = (&after[..at], &after[at + 1..]);
+        let by_the_test = |(check, _): &(StackGate, _)| *check == StackGate::NamedTests;
+        assert!(sorting.iter().all(by_the_test), "{after:?}");
+        let alone = (StackGate::NamedTests, vec![bad]);
+        assert_eq!(judging, [alone.clone(), alone], "{after:?}");
+    }
+}
+
+fn holds_two_without_one(tree: &Path) -> bool {
+    tree.join("two.txt").exists() && !tree.join(BAD).exists()
+}
+
+#[test]
+fn a_part_that_does_not_build_lands_nothing_whether_or_not_the_named_test_needs_what_is_broken() {
+    for the_test_needs_it in [true, false] {
+        let stacks = Stacks::that_name_the_failed_test();
+        stacks.fails_quickly.set(holds_two_without_one);
+        let files = [BAD, "two.txt", "three.txt", "four.txt"];
+        let [bad, broken, three, four] = files.map(|file| stacks.finishes(file));
+        let mut fully_checked = Vec::new();
+        let round = stacks
+            .lander_that_sorts_by_tests()
+            .round(&mut |asked: &ToGate<'_>| {
+                if asked.check == StackGate::Full {
+                    fully_checked.push(asked.pull_requests.to_vec());
+                }
+                let gated = stacks.gate(asked);
+                let builds = !the_test_needs_it && !holds_bad(asked.tree);
+                Ok::<_, lane::Error>(if asked.check == StackGate::NamedTests && builds {
+                    Gated::Passed { job: JobId(1) }
+                } else {
+                    gated
+                })
+            })
+            .unwrap();
+        let mut sent_back = round.sent_back.clone();
+        sent_back.sort_unstable();
+        assert_eq!(sent_back, [bad, broken], "{round:?}");
+        assert_eq!(landings(&round).concat(), [three, four], "{round:?}");
+        if the_test_needs_it {
+            assert_eq!(fully_checked, [vec![1, 2, 3, 4], vec![three, four]]);
+        }
+        assert_eq!(stacks.gated.borrow().last(), Some(&stacks.tip()));
+    }
+}
+
+#[test]
 fn one_left_out_by_a_test_before_the_branch_moved_is_judged_by_that_test_in_the_next_round() {
     let stacks = Stacks::that_name_the_failed_test();
     stacks.finishes_parts(3, Some(3));
@@ -3931,25 +4076,33 @@ fn one_left_out_by_a_test_before_the_branch_moved_is_judged_by_that_test_in_the_
     let mut lander = stacks
         .lander_that_reads_the_toolchain()
         .sorts_by_named_tests(true);
-    let interrupted = Cell::new(false);
     let round = lander
         .round(&mut |asked: &ToGate<'_>| {
-            let alone = asked.check == StackGate::NamedTests && asked.pull_requests == [3];
-            if alone && !interrupted.replace(true) {
-                return Ok(Gated::Stopped {
-                    why: String::from("interrupted"),
-                });
+            if asked.check == StackGate::Full && asked.pull_requests == [1, 2] {
+                support::push_elsewhere(&stacks.harness.origin, "pushed.txt", "by hand");
             }
             Ok::<_, lane::Error>(stacks.gate(asked))
         })
         .unwrap();
-    assert_eq!(round.no_verdict.as_deref(), Some("interrupted"));
-    assert_eq!((stacks.gates(), stacks.failures_posted()), (1, 0));
-    support::push_elsewhere(&stacks.harness.origin, "pushed.txt", "by hand");
-    let round = stacks.round_of(&mut lander);
-    assert_eq!(round.sent_back, [3], "{round:?}");
+    assert!(
+        round.started_over && round.landed.is_empty() && round.sent_back.is_empty(),
+        "{round:?}"
+    );
+    assert_eq!((stacks.gates(), stacks.failures_posted()), (2, 0));
+    let sent_back_before_a_full_check = RefCell::new(Vec::new());
+    let round = lander
+        .round(&mut |asked: &ToGate<'_>| {
+            if asked.check == StackGate::Full {
+                let sent_back = stacks.failures_posted();
+                sent_back_before_a_full_check.borrow_mut().push(sent_back);
+            }
+            Ok::<_, lane::Error>(stacks.gate(asked))
+        })
+        .unwrap();
     assert_eq!(landings(&round), [[1, 2]], "{round:?}");
-    assert_eq!(stacks.gates(), 2, "no full check ran on the one left out");
+    assert_eq!(round.sent_back, [3], "{round:?}");
+    assert_eq!(*sent_back_before_a_full_check.borrow(), [0]);
+    assert_eq!(stacks.gates(), 3, "no full check ran on the one left out");
 }
 
 impl Stacks {
@@ -3966,34 +4119,21 @@ impl Stacks {
     }
 }
 
+fn holds_one_or_two(tree: &Path) -> bool {
+    tree.join("one.txt").exists() || tree.join("two.txt").exists()
+}
+
 #[test]
 fn a_failure_the_sort_saw_on_one_alone_is_the_first_of_the_two_that_send_it_back() {
-    for (bad, tried_alone_by_the_sort) in [(1, true), (2, false), (3, false), (4, false)] {
-        let stacks = Stacks::that_name_the_failed_test();
-        stacks.finishes_parts(4, Some(bad));
-        let mut lander = stacks.lander_that_sorts_by_tests();
-        let runs_when_sorted = Cell::new(None);
-        let round = lander
-            .round(&mut |asked: &ToGate<'_>| {
-                if asked.check == StackGate::Quick && asked.pull_requests.len() == 3 {
-                    let runs = stacks.runs_of_the_named_test_alone_on(bad);
-                    runs_when_sorted.set(runs_when_sorted.get().or(Some(runs)));
-                }
-                Ok::<_, lane::Error>(stacks.gate(asked))
-            })
-            .unwrap();
-        assert_eq!(round.sent_back, [bad], "{round:?}");
-        assert_eq!(
-            runs_when_sorted.get(),
-            Some(usize::from(tried_alone_by_the_sort)),
-            "{bad} is bad"
-        );
-        assert_eq!(
-            stacks.runs_of_the_named_test_alone_on(bad),
-            2,
-            "{bad} is bad"
-        );
+    let stacks = Stacks::that_name_the_failed_test();
+    stacks.fails.set(holds_one_or_two);
+    let both = ["one.txt", "two.txt"].map(|file| stacks.finishes(file));
+    let round = stacks.round_of(&mut stacks.lander_that_sorts_by_tests());
+    assert_eq!(round.sent_back, both, "{round:?}");
+    for number in both {
+        assert_eq!(stacks.runs_of_the_named_test_alone_on(number), 2);
     }
+    assert_eq!(stacks.gates(), 1, "no part passed");
 }
 
 #[test]
@@ -4016,7 +4156,8 @@ fn a_failure_the_sort_saw_before_the_branch_or_the_toolchain_changed_is_not_coun
     }];
     for changes in changes {
         let stacks = Stacks::that_name_the_failed_test();
-        stacks.finishes_parts(2, Some(1));
+        stacks.fails.set(holds_one_or_two);
+        let both = ["one.txt", "two.txt"].map(|file| stacks.finishes(file));
         stacks.the_toolchain_is("1.0");
         let mut lander = stacks
             .lander_that_reads_the_toolchain()
@@ -4032,7 +4173,7 @@ fn a_failure_the_sort_saw_before_the_branch_or_the_toolchain_changed_is_not_coun
                 Ok::<_, lane::Error>(gated)
             })
             .unwrap();
-        assert_eq!(round.sent_back, [1], "{round:?}");
+        assert_eq!(round.sent_back, both, "{round:?}");
         assert_eq!(stacks.runs_of_the_named_test_alone_on(1), 3);
     }
 }
@@ -4058,9 +4199,8 @@ fn those_that_passed_a_sort_land_before_one_handed_in_during_it_which_the_next_r
         assert_eq!(late.get(), Some(5), "{checked:?}");
         assert_eq!(round.sent_back, [1], "{round:?}");
         assert_eq!(landings(&round), [[2, 3, 4]], "{round:?}");
-        assert_eq!(
-            checked.last(),
-            Some(&(StackGate::Full, vec![2, 3, 4])),
+        assert!(
+            checked.contains(&(StackGate::Full, vec![2, 3, 4])),
             "{checked:?}"
         );
         assert!(

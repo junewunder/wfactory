@@ -854,7 +854,7 @@ impl Issues {
             closing: own_closing,
         };
         if takes_over.is_none()
-            && let Some(why) = site.branch_held_elsewhere(take.store, key, &branch, &ours)?
+            && let Some(why) = site.branch_held_elsewhere(Some(take.store), key, &branch, &ours)?
         {
             let relook = take.passed_over_as_held_elsewhere(key, shared.as_ref());
             tracing::info!(

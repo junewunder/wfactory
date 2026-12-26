@@ -18,7 +18,7 @@ use crate::text::one_line;
 
 const FEWEST_TO_TELL: usize = 5;
 const HABIT_PERCENT: usize = 80;
-const SHORT_COMMIT: usize = 9;
+pub const SHORT_COMMIT: usize = 9;
 
 const REPOSITORY: &str = "query=query RepositoryAsks($owner:String!,$name:String!,$ref:String!){\
     repository(owner:$owner,name:$name){nameWithOwner url mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed webCommitSignoffRequired \
@@ -74,9 +74,10 @@ pub enum MergeMethod {
 }
 
 impl MergeMethod {
-    const ALL: [MergeMethod; 3] = [MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
+    pub(crate) const ALL: [MergeMethod; 3] =
+        [MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
 
-    fn human(self) -> &'static str {
+    pub(crate) fn human(self) -> &'static str {
         match self {
             MergeMethod::Merge => "merge commit",
             MergeMethod::Squash => "squash",
@@ -142,6 +143,7 @@ pub struct Rules {
     pub repository: String,
     pub url: String,
     pub base: String,
+    pub default_branch: Option<String>,
     pub commit: String,
     pub templates: Known<Vec<Template>>,
     pub contributing: Known<Option<Contributing>>,
@@ -410,6 +412,12 @@ struct Repository {
 }
 
 impl Repository {
+    fn at(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Repository> {
+        let named = format!("ref=refs/heads/{}", base.unwrap_or_default());
+        let answer: OfRepository<Repository> = asked(gh, root, REPOSITORY, &["-f", &named], &[])?;
+        Ok(answer.repository)
+    }
+
     fn allows(&self, method: MergeMethod) -> bool {
         match method {
             MergeMethod::Merge => self.merge_commit_allowed,
@@ -419,11 +427,41 @@ impl Repository {
     }
 }
 
+pub fn asks_for_rebased_branches(gh: &Gh, root: &Path, base: &str) -> anyhow::Result<bool> {
+    let repository = Repository::at(gh, root, Some(base))?;
+    let only_rebases = |methods: &[MergeMethod]| {
+        methods
+            .iter()
+            .filter(|method| repository.allows(**method))
+            .eq([&MergeMethod::Rebase])
+    };
+    Ok(only_rebases(&MergeMethod::ALL) || only_rebases(&branch::read(gh, root, base)?.methods))
+}
+
+fn allowed(
+    repository: &Repository,
+    of_the_branch: &anyhow::Result<branch::OfTheBranch>,
+) -> Vec<MergeMethod> {
+    of_the_branch
+        .as_ref()
+        .map_or(MergeMethod::ALL.to_vec(), |of| of.methods.clone())
+        .into_iter()
+        .filter(|method| repository.allows(*method))
+        .collect()
+}
+
+pub fn merge_methods(gh: &Gh, root: &Path, base: &str) -> anyhow::Result<Vec<MergeMethod>> {
+    let repository = Repository::at(gh, root, Some(base))?;
+    Ok(allowed(&repository, &branch::read(gh, root, base)))
+}
+
 pub fn read(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Rules> {
-    let named = format!("ref=refs/heads/{}", base.unwrap_or_default());
-    let answer: OfRepository<Repository> = asked(gh, root, REPOSITORY, &["-f", &named], &[])?;
-    let mut repository = answer.repository;
+    let mut repository = Repository::at(gh, root, base)?;
     let name = &repository.name_with_owner;
+    let default_branch = repository
+        .default_branch_ref
+        .as_ref()
+        .map(|branch| branch.name.clone());
     let base = match base {
         Some(base) => repository
             .named
@@ -459,14 +497,8 @@ pub fn read(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Rules> {
         ),
         Err(why) => (Known::NotRead(why.clone()), Known::NotRead(why)),
     };
-    let allowed_by_branch = of_the_branch
-        .as_ref()
-        .map_or(MergeMethod::ALL.to_vec(), |of| of.methods.clone());
     Ok(Rules {
-        merge_methods: allowed_by_branch
-            .into_iter()
-            .filter(|method| repository.allows(*method))
-            .collect(),
+        merge_methods: allowed(&repository, &of_the_branch),
         sign_off: SignOff {
             required_on_the_web: repository.web_commit_signoff_required,
             merged: signed_off,
@@ -474,6 +506,7 @@ pub fn read(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Rules> {
         repository: repository.name_with_owner,
         url: repository.url,
         base: base.name,
+        default_branch,
         commit,
         templates: asks.templates,
         contributing: asks.contributing,

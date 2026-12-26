@@ -36,6 +36,7 @@ mod jobs_heard;
 mod kept_answers;
 pub mod last_look;
 mod like;
+mod lines_named;
 mod logging;
 mod machine_limits;
 mod mcp;
@@ -106,10 +107,11 @@ pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, 
 pub use crate::factory::{
     DEFAULT_MODEL, Factory, Rehearsed, SET_BY_AN_AGENT_APP, Stage, SystemClock, set_by_an_agent_app,
 };
-pub use crate::hand::Hand;
+pub use crate::hand::{DefaultBranch, Hand};
 pub use crate::install::Install;
 pub use crate::job_variables::JobVariables;
 pub use crate::kept_answers::KeptAnswers;
+pub use crate::lines_named::{LinesNamed, TellsOfLines};
 pub use crate::logging::{log_path, wait_until_logged};
 pub use crate::mcp::{
     Checkout, ExplainsFailures, FailedHere, FailedRun, InParts, JobTarget, SearchesSessions,
@@ -121,6 +123,7 @@ pub use crate::run_copy::{Holds, RunCopy};
 pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};
 pub use crate::tool_answer::ANSWER_LIMIT_BYTES;
 pub use crate::unit_name::UnitName;
+pub use crate::verified::{CheckRecord, VerifiedHere};
 pub use anyhow;
 pub use cache::{
     COPIED_KEY_FILE, Cache, Entry, Error as CacheError, Got, Hit, Input, InputKind, Key,
@@ -144,9 +147,9 @@ pub use lane::{
     PreviousRefusal, Program, PullRequest, QUEUE_KIND, Ran, Readiness, ReadyWhen, Rebase,
     RedAtBase, Refusal, RefusedTry, Remedy, ResolveFn, Resolver, ReviewAsk, Reviewed, Run,
     RunCheck, SHARED_SCOPE, Said, SaidOrDid, Scope, ScopeOf, Scopes, Script, SessionEntry,
-    SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Stop, Submitter,
-    Take, TakeFailed, Took, ToolAnswer, ToolCall, ToolError, Transcript, Trusted, Try, Verdict,
-    Wait, WhatToLookAt, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
+    SessionEnv, SessionRef, SessionStart, SincePass, Standing, Stands, Started, Starting, Stop,
+    Submitter, Take, TakeFailed, Took, ToolAnswer, ToolCall, ToolError, Transcript, Trusted, Try,
+    Verdict, Wait, WhatToLookAt, WhenRedAtBase, Woke, WordsFrom, Worker, WorkerChoice, Workspace,
     as_one_list, fence_around, github_repository, issue_in_output, issue_key, parse_issue,
     sent_prompt_path, shell_join,
 };

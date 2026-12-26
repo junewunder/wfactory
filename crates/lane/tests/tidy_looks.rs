@@ -272,3 +272,26 @@ fn a_dropped_units_tree_still_in_use_goes_with_its_branch_once_its_job_ends() {
     assert!(!tree.exists());
     assert_eq!(ref_of(&harness, &branch_ref(&harness, unit)), None);
 }
+
+#[test]
+fn a_branch_a_session_started_after_its_unit_was_dropped_is_not_tidied_away() {
+    for (by, is_kept) in [("\nWf-Started-By: someone", true), ("", false)] {
+        let harness = Harness::new();
+        let claim = harness.claim("dropped");
+        release_and_drop(&harness, &claim);
+        let branch = harness.branch(claim.unit.id.0);
+        let message = format!("Start it\n\nWf-Claim: a-key{by}");
+        for args in [
+            &["switch", "-q", "-c", &branch][..],
+            &["commit", "-q", "--allow-empty", "-m", &message],
+            &["commit", "-q", "--allow-empty", "-m", "work not pushed"],
+            &["switch", "-q", "main"],
+        ] {
+            git(&harness.root, args);
+        }
+        let mut store = harness.store();
+        lane_looks(&harness, &mut harness.setup(&mut store, &harness.worker));
+        let left = git(&harness.root, &["branch", "--list", &branch]);
+        assert_eq!(!left.is_empty(), is_kept, "{left}");
+    }
+}

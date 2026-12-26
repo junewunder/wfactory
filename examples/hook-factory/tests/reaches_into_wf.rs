@@ -121,7 +121,9 @@ impl World {
         drop(stdin);
         let output = hook.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
-        let log = self.command(who, settings, &["log", "--json"]).output();
+        let log = self
+            .command(who, settings, &["log", "--json", "--limit", "10000"])
+            .output();
         let log = String::from_utf8(log.unwrap().stdout).unwrap();
         let mut broke: Vec<Value> = serde_json::from_str(&log).unwrap();
         broke.retain(|event| event["name"] == "guard.broke");

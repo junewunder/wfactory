@@ -774,6 +774,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
+name = "issue-reading"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "lane",
+ "same-features",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "store",
+ "tracker",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1159,6 +1173,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "plans"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "jiff",
+ "lane",
+ "same-features",
+ "serde",
+ "serde_json",
+ "store",
+ "toml",
+ "wf",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1233,14 +1263,20 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "issue-reading",
+ "jiff",
  "lane",
+ "machines",
  "os",
  "pulldown-cmark",
+ "regex",
  "same-features",
  "serde",
  "serde_json",
+ "sha2",
  "store",
  "tempfile",
+ "test-github",
  "tracing",
  "tracker",
  "wf",
@@ -1986,6 +2022,7 @@ dependencies = [
  "jiff",
  "lane",
  "os",
+ "plans",
  "pulls",
  "recaps",
  "rusqlite",
@@ -2336,6 +2373,7 @@ dependencies = [
  "guards",
  "guides",
  "improve",
+ "issue-reading",
  "jiff",
  "jobs",
  "lane",
@@ -2343,6 +2381,7 @@ dependencies = [
  "machines",
  "mining",
  "os",
+ "plans",
  "proof",
  "pulldown-cmark",
  "ra-ap-rustc_lexer",

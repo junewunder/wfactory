@@ -1,9 +1,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use wf::UnitId;
-
-use crate::propose::source_keys;
+use tracker::UnitId;
 
 const MARK_OPENS: &str = "<!-- written by wfactory unit ";
 const MARK_NAMES: &str = ", ";
@@ -11,6 +9,7 @@ const PIECE: &str = "piece ";
 const DEFECT: &str = "defect ";
 const FURTHER: &str = "further findings ";
 const MARK_CLOSES: &str = " -->";
+pub const SOURCE_LINE: &str = "Proposed by wfactory from the source key: ";
 const OWNER: &str = "OWNER";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +56,11 @@ impl Voice {
             Voice::SomeoneElse
         }
     }
+}
+
+pub fn source_keys(body: &str) -> impl Iterator<Item = &str> {
+    body.lines()
+        .filter_map(|line| line.strip_prefix(SOURCE_LINE).map(str::trim))
 }
 
 pub fn marked(text: &str, unit: UnitId) -> String {

@@ -77,7 +77,10 @@ impl World {
         drop(stdin);
         let output = hook.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
-        let log = self.command(&["log", "--json"]).output().unwrap();
+        let log = self
+            .command(&["log", "--json", "--limit", "10000"])
+            .output()
+            .unwrap();
         let log = String::from_utf8(log.stdout).unwrap();
         assert!(!log.contains("guard.failed"), "{log}");
         if output.stdout.is_empty() {
@@ -148,7 +151,10 @@ fn a_forced_push_inside_a_script_is_refused_with_its_line_unless_the_script_is_c
     assert!(world.refusal("sh release.sh").is_some());
 
     assert_eq!(world.refusal("sh missing.sh"), None);
-    let log = world.command(&["log", "--json"]).output().unwrap();
+    let log = world
+        .command(&["log", "--json", "--limit", "10000"])
+        .output()
+        .unwrap();
     let log = String::from_utf8(log.stdout).unwrap();
     let not_read: Vec<&str> = log
         .lines()

@@ -10,12 +10,18 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+issue-reading.workspace = true
+jiff.workspace = true
 lane.workspace = true
+machines.workspace = true
 pulldown-cmark.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 store.workspace = true
 tracing.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 tracker.workspace = true
 wf.workspace = true
 
@@ -23,4 +29,4 @@ wf.workspace = true
 os.workspace = true
 same-features.workspace = true
 store = { workspace = true, features = ["older-stores"] }
-tempfile.workspace = true
+test-github.workspace = true

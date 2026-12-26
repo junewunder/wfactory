@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use logdb::{Filter, Reader, Row};
 use rusqlite::Connection;
@@ -64,6 +65,40 @@ fn what_is_to_be_hidden_is_not_written_where_an_event_quotes_a_call() {
             r#"{"args":"push HEAD:[hidden]","dir":"/[hidden]"}"#,
             r#"{"error":"no [hidden in a reason]","why":"[hidden in a reason] failed","dir":"/marzipan"}"#,
         ]
+    );
+}
+
+#[test]
+fn what_is_logged_before_the_log_opens_is_written_once_it_does_and_its_words_are_hidden_only_then()
+{
+    static HIDDEN: AtomicUsize = AtomicUsize::new(0);
+    let log = Log::new();
+    let (layer, held) = logdb::hold();
+    let layer = layer.hiding(logdb::Hides {
+        in_a_call: |text| {
+            HIDDEN.fetch_add(1, Ordering::SeqCst);
+            text.replace("marzipan", "[hidden]")
+        },
+        in_a_reason: str::to_owned,
+    });
+    test_log::captured_by(layer, || {
+        tracing::info_span!("early").in_scope(|| {
+            tracing::debug!(args = "log marzipan", "git.run");
+        });
+        assert_eq!(HIDDEN.load(Ordering::SeqCst), 0);
+        let guard = held
+            .open(&log.path, String::from("one"), |error| panic!("{error}"))
+            .unwrap();
+        tracing::info!("late");
+        drop(guard);
+    });
+    assert_eq!(HIDDEN.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        log.strings(
+            "SELECT event.name || ' ' || coalesce(span.name, '-') || ' ' || event.fields
+             FROM event LEFT JOIN span ON span.id = event.span ORDER BY event.id"
+        ),
+        [r#"git.run early {"args":"log [hidden]"}"#, "late - {}"]
     );
 }
 

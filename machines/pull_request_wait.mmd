@@ -1,0 +1,19 @@
+stateDiagram-v2
+    [*] --> watching
+    watching --> watching: looked
+    watching --> held_off: refused
+    watching --> failing: failed
+    watching --> woken: wake
+    watching --> time_over: time_ran_out
+    held_off --> watching: looked
+    held_off --> held_off: refused
+    held_off --> failing: failed
+    held_off --> time_over: time_ran_out
+    failing --> watching: looked
+    failing --> held_off: refused
+    failing --> failing: failed
+    failing --> given_up: give_up
+    failing --> time_over: time_ran_out
+    woken --> [*]
+    time_over --> [*]
+    given_up --> [*]

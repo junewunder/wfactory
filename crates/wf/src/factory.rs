@@ -105,6 +105,7 @@ pub struct Factory {
     script_folders: Vec<std::path::PathBuf>,
     explains_failures: Vec<ExplainsFailures>,
     searches_sessions: Option<crate::mcp::SearchesSessions>,
+    tells_of_lines: Option<crate::TellsOfLines>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
     checkout_jobs: BTreeSet<String>,
@@ -122,6 +123,7 @@ pub struct Factory {
     job_variables: Vec<crate::JobVariables>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
+    starts_without_a_draft: bool,
     memory_reserve: Chosen<u64>,
     poll: Chosen<SignedDuration>,
     idle: Chosen<SignedDuration>,
@@ -201,6 +203,7 @@ impl Factory {
             script_folders: Vec::new(),
             explains_failures: Vec::new(),
             searches_sessions: None,
+            tells_of_lines: None,
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
             checkout_jobs: BTreeSet::new(),
@@ -218,6 +221,7 @@ impl Factory {
             job_variables: Vec::new(),
             env: Vec::new(),
             prepare: None,
+            starts_without_a_draft: false,
             memory_reserve: Chosen::by_wf(jobs::DEFAULT_MEMORY_RESERVE),
             poll: Chosen::by_wf(lane::DEFAULT_POLL),
             idle: Chosen::by_wf(DEFAULT_IDLE),
@@ -662,10 +666,13 @@ impl Factory {
         &self.stack_lander_same_check
     }
 
-    pub(crate) fn stack_gates(&self) -> Vec<lane::RunCheck> {
-        let gate = self.stack_lander.iter().map(|(gate, _)| gate);
-        gate.chain(&self.stack_lander_quick_check)
-            .cloned()
+    pub(crate) fn stack_gates(&self) -> Vec<crate::checks::GateOfStacks> {
+        let full = self
+            .stack_lander
+            .iter()
+            .map(|(gate, _)| crate::checks::GateOfStacks::of(gate, &self.stack_lander_same_check));
+        let quick = self.stack_lander_quick_check.iter();
+        full.chain(quick.map(|gate| crate::checks::GateOfStacks::of(gate, &[])))
             .collect()
     }
 
@@ -812,6 +819,11 @@ A declaration that cannot be used is named as the server starts, and the other t
         searches: crate::mcp::SearchesSessions,
     ) -> Factory {
         self.searches_sessions = Some(searches);
+        self
+    }
+
+    pub fn why_tells_of_lines(mut self, tells: crate::TellsOfLines) -> Factory {
+        self.tells_of_lines = Some(tells);
         self
     }
 
@@ -1081,6 +1093,11 @@ A declaration that cannot be used is named as the server starts, and the other t
         self
     }
 
+    pub fn starts_without_a_draft(mut self) -> Factory {
+        self.starts_without_a_draft = true;
+        self
+    }
+
     pub fn program(mut self, kind: &str, program: Program) -> Factory {
         self.programs.insert(kind, program);
         self
@@ -1248,6 +1265,14 @@ A declaration that cannot be used is named as the server starts, and the other t
             remote: self.remote.clone(),
             name: self.branch.clone(),
             fork: self.fork.clone(),
+            resolvers: self.stack_lander_resolvers.clone(),
+        }
+    }
+
+    fn starts_by(&self) -> crate::hand::StartsBy {
+        crate::hand::StartsBy {
+            prepare: self.prepare,
+            without_a_draft: self.starts_without_a_draft,
         }
     }
 

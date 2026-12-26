@@ -7,14 +7,14 @@ use serde_json::{Value, json};
 use store::Store;
 use wf::Checkout;
 
-use crate::branch::{Which, pull_request_of_the_branch};
+use crate::branch::merged_one_meant;
 use crate::done::here::Here;
 use crate::done::{Done, Every, Finishing, asked, found};
-use crate::verb::{Said, Verb};
+use crate::verb::{Chosen, Said, Verb};
+use crate::verbs::number_property;
 
-const NUMBER: &str =
+pub const NUMBER: &str =
     "The pull request's number. Without it, the merged one of the branch checked out here";
-const NUMBER_OF_ANY_VERB: &str = "The pull request's number. Without it, the one of the branch checked out here: for show the open one, for done the merged one";
 const EVERY: &str =
     "Look at every merged pull request that has a branch here, and only list what would be done";
 const YES: &str = "Do what every lists. Each thing is looked at again first";
@@ -39,13 +39,13 @@ impl Verb for Finish {
 
     fn properties() -> Value {
         json!({
-            "number": {"type": "integer", "minimum": 1, "description": NUMBER_OF_ANY_VERB},
+            "number": number_property(),
             "every": {"type": "boolean", "description": EVERY},
             "yes": {"type": "boolean", "description": YES},
         })
     }
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, _: &Chosen) -> anyhow::Result<Said> {
         let (human, json, failed) = match (self.every, self.number) {
             (true, Some(_)) => bail!("give either number or every, not both"),
             (false, _) if self.yes => {
@@ -63,7 +63,11 @@ impl Verb for Finish {
         if failed {
             bail!("not all of it could be done:\n{human}");
         }
-        Ok(Said { human, json })
+        Ok(Said {
+            answer: human.into(),
+            json,
+            exit: 0,
+        })
     }
 }
 
@@ -78,10 +82,7 @@ fn store_of(checkout: &Checkout<'_>) -> anyhow::Result<Option<Store>> {
 }
 
 pub fn done(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<Done> {
-    let number = match number {
-        Some(number) => number,
-        None => pull_request_of_the_branch(checkout, Which::Merged)?,
-    };
+    let number = merged_one_meant(checkout, number)?;
     let gh = checkout.gh.asking_about(crate::NAME, [number]);
     let merged = asked::pull_request(&gh, checkout.root, number)?;
     if merged.state != "MERGED" {

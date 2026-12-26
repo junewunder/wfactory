@@ -152,12 +152,14 @@ machines! {
     pub mod review_finding;
     pub mod look;
     pub mod planned_command;
+    pub mod pull_request_wait;
     pub mod told_message;
     pub mod session_word;
     pub mod wanted_call;
     pub mod message;
     pub mod question;
     pub mod person_command;
+    pub mod base_merge;
 }
 
 #[cfg(test)]

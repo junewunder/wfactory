@@ -47,7 +47,7 @@ fn harness_over_limit(page: &str) -> Option<String> {
     let count = words(page);
     (count > HARNESS_MAX_WORDS).then(|| {
         format!(
-            "{HARNESS_PAGE} is {count} words, over the {HARNESS_MAX_WORDS} it may hold: it says only what code cannot. Put what this change adds at its source instead: a command's --help, the name of a type, a function or a test, an error message, or a note in crates/wf/calls. In a merge, drop an added paragraph whose source says the same. If no source can say it, take out at least {} words here. No unit may raise the number.",
+            "{HARNESS_PAGE} is {count} words, over the {HARNESS_MAX_WORDS} it may hold: it says only what code cannot. Put what this change adds at its source instead: a command's --help, the name of a type, a function or a test, an error message, a note in crates/wf/calls, or, for what to use in place of work sessions do by hand, a line of crates/wf/by-hand.txt. In a merge, drop an added paragraph whose source says the same. If no source can say it, take out at least {} words here. No unit may raise the number.",
             count - HARNESS_MAX_WORDS
         )
     })

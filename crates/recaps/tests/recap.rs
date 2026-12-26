@@ -235,6 +235,7 @@ fn note(tree: &Path, changed: &[(&str, usize)]) -> Note {
                 whose: Whose::Its,
                 likely: Likely::Most,
                 earlier: Vec::new(),
+                first_at: None,
                 named_by_its_call: false,
                 most_likely: None,
             })

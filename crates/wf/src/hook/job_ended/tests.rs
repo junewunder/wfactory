@@ -146,7 +146,9 @@ impl World {
             scopes: None,
             owner_checks: Vec::new(),
             checks_by_eye: Vec::new(),
+            deciding_files: None,
             issue_queues: Vec::new(),
+            starts: Default::default(),
             default_branch: DefaultBranch::default(),
             memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
             offers: ToolsOffered {

@@ -1,0 +1,12 @@
+stateDiagram-v2
+    [*] --> merging
+    merging --> left_to_the_session: leave
+    merging --> merged: commit
+    merging --> undone: undo
+    merging --> ended_elsewhere: end_elsewhere
+    left_to_the_session --> merged: commit
+    left_to_the_session --> undone: undo
+    left_to_the_session --> ended_elsewhere: end_elsewhere
+    merged --> undone: undo
+    undone --> [*]
+    ended_elsewhere --> [*]

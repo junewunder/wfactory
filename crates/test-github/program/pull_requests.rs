@@ -65,13 +65,14 @@ fn on(github: &GitHub, branch: &str, wanted: &str) -> Answer<Vec<String>> {
             continue;
         }
         listed.push(format!(
-            r#"{{"number":{},"url":"{}","isDraft":{},"isCrossRepository":{},"headRepositoryOwner":{{"login":"{}"}},"state":"{}","baseRefName":"main","mergeCommit":{},"createdAt":"{}","closedAt":{}}}"#,
+            r#"{{"number":{},"url":"{}","isDraft":{},"isCrossRepository":{},"headRepositoryOwner":{{"login":"{}"}},"state":"{}","baseRefName":"main","headRefOid":"{}","mergeCommit":{},"createdAt":"{}","closedAt":{}}}"#,
             pull_request.number,
             pull_request.url()?,
             pull_request.has("draft"),
             pull_request.is_from_a_fork(),
             pull_request.head_owner()?,
             pull_request.text("state")?,
+            pull_request.head_once_merged()?,
             pull_request.merge()?,
             pull_request.created()?,
             pull_request.closed()?,

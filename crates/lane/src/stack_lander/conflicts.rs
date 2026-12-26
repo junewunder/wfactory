@@ -728,6 +728,7 @@ impl ConflictSettler {
             path: tree,
             head: one.head(),
             base: onto,
+            waits_to_be_committed: false,
         };
         let begun = self.begins(&merge).map_err(Error::from)?;
         let solved_before = self.solved_before.as_ref();

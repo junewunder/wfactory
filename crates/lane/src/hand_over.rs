@@ -2,9 +2,12 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::being_checked::stack_lander_runs;
+use crate::fence::Site;
+use crate::git::Git;
 use crate::latest_checks::latest_of;
 use crate::pull_request::{Author, MERGED_WITHOUT_COMMIT, PrSaid, Standing, Viewed, said_of_open};
-use crate::{Error, Gh, Merges, Repo};
+use crate::work_start::began_in_a_session;
+use crate::{DEFAULT_GIT_LIMIT, Error, Gh, Merges, Repo};
 
 pub const HANDED_OVER_STATUS: &str = "wf/handed-over";
 const ASKED_FIELDS: &str = "number,url,state,mergeCommit,headRefName,headRefOid,statusCheckRollup,reviews,isDraft,isCrossRepository,baseRefName,author";
@@ -39,9 +42,8 @@ pub(crate) struct Asked {
     pub(crate) viewed: Viewed,
 }
 
-pub(crate) fn is_handed_over(branch: &str, viewed: &Viewed) -> bool {
-    !branch.starts_with(tracker::BRANCH_PREFIX)
-        && !viewed.url.is_empty()
+pub(crate) fn is_handed_over(viewed: &Viewed) -> bool {
+    !viewed.url.is_empty()
         && viewed.status_check_rollup.iter().any(|check| {
             check.context.as_deref() == Some(HANDED_OVER_STATUS)
                 && check.target_url.as_deref() == Some(&viewed.url)
@@ -112,6 +114,19 @@ pub(crate) fn view(gh: &Gh, repo: &Repo, number: u64) -> Result<Asked, Error> {
     Ok(asked)
 }
 
+pub(crate) fn is_a_units(gh: &Gh, repo: &Repo, branch: &str) -> Result<bool, Error> {
+    if !branch.starts_with(tracker::BRANCH_PREFIX) {
+        return Ok(false);
+    }
+    let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+    let now = gh.clock.now();
+    let site = Site { git, gh, repo, now };
+    Ok(match site.remote_tip_fetched(branch)? {
+        Some(tip) => !began_in_a_session(&git, repo, &tip)?,
+        None => true,
+    })
+}
+
 fn refusal(gh: &Gh, repo: &Repo, asked: &Asked) -> Result<Option<String>, Error> {
     let viewed = &asked.viewed;
     let branch = &viewed.head_ref_name;
@@ -141,7 +156,7 @@ fn refusal(gh: &Gh, repo: &Repo, asked: &Asked) -> Result<Option<String>, Error>
             "it is a draft. Mark it ready for review first",
         )));
     }
-    if branch.starts_with(tracker::BRANCH_PREFIX) {
+    if is_a_units(gh, repo, branch)? {
         return Ok(Some(format!(
             "its branch {branch} is a unit's, and that unit hands it over once its own checks passed. To land other work, open a pull request from a branch that does not start with {}",
             tracker::BRANCH_PREFIX

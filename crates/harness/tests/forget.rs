@@ -1468,6 +1468,7 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
         tracing::warn!(name: "mcp.message_not_given", unit, attempt, effect = 3, why = format!("message 1 to a session: its record holds {MARK}"), "mcp.message_not_given");
         tracing::info_span!("tool", unit, attempt, effect = 3, tool = "run_check").in_scope(|| {
             tracing::warn!(name: "mcp.failure_not_explained", why = format!("no guide for a check that said {MARK}"), "mcp.failure_not_explained");
+            tracing::info!(name: "work.not_started", branch = "wf/greet", why = format!("git commit-tree -m Take title:{MARK} failed"), "work.not_started");
         });
         tracing::warn!(name: "pull_request.repair_asked_again", unit, attempt, tries = 1, why = format!("submitted waits naming no job: {MARK}"), "pull_request.repair_asked_again");
         tracing::info!(name: "plans.made", unit, attempt, plans = 2, died = format!("planner 2: {MARK}"), "plans.made");
@@ -1510,6 +1511,7 @@ fn words_an_earlier_build_logged_are_cut_and_the_rest_of_each_row_stays() {
         [json!({"unit": unit, "attempt": attempt, "effect": 3})]
     );
     assert_eq!(of("mcp.failure_not_explained"), [json!({})]);
+    assert_eq!(of("work.not_started"), [json!({"branch": "wf/greet"})]);
     assert_eq!(
         of("pull_request.repair_asked_again"),
         [json!({"unit": unit, "attempt": attempt, "tries": 1})]

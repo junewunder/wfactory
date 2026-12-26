@@ -454,6 +454,8 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "usage.not_kept",
     "usage.unreadable",
     "wait.unread_from_another_build",
+    "work.login_unknown",
+    "work.no_upstream",
 ];
 const SPANS_WITH_NO_WORDS_OF_A_SESSION: &[&str] = &["cmd", "soak.kill"];
 
@@ -627,6 +629,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("tests put into a tree of the base commit"),
     ),
     (
+        "crates/pulls/src/verbs/answer.rs",
+        Words::NotKept("an empty lock file, held while a remark is answered"),
+    ),
+    (
         "crates/soak/src/rig.rs",
         Words::NotKept("the soak test's own files"),
     ),
@@ -688,6 +694,8 @@ const READS_THROUGH_FACTS: &[&str] = &[
 const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/facts/src/lib.rs", None),
     ("crates/facts/src/past.rs", None),
+    ("crates/facts/src/picked_up.rs", None),
+    ("crates/facts/src/picked_up/known.rs", None),
     (
         "crates/facts/src/search/found.rs",
         Some(&facts::SEARCH_INDEX),
@@ -699,6 +707,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/facts/src/views/forget.rs", None),
     ("crates/facts/src/views/harness.rs", None),
     ("crates/facts/src/views/list.rs", None),
+    ("crates/facts/src/views/picked_up.rs", None),
     ("crates/facts/src/views/show.rs", None),
     (
         "crates/follow-ups/src/collect.rs",

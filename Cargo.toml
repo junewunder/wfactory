@@ -39,6 +39,7 @@ guides = { path = "crates/guides" }
 harness-file = { path = "crates/harness-file" }
 improve = { path = "crates/improve" }
 instructions = { path = "crates/instructions" }
+issue-reading = { path = "crates/issue-reading" }
 jiff = { version = "1.1.0", features = ["serde"] }
 libproc = "0.15.0"
 logdb = { path = "crates/logdb" }
@@ -49,6 +50,7 @@ os = { path = "crates/os" }
 packages = { path = "crates/packages" }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 proof = { path = "crates/proof" }
+plans = { path = "crates/plans" }
 pulls = { path = "crates/pulls" }
 public-api = { path = "crates/public-api" }
 pulldown-cmark = { version = "0.13.6", default-features = false }

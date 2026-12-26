@@ -1,4 +1,4 @@
-use super::{Answer, Base, Finished, Gated, Stack, StackGate, StackLander, numbers};
+use super::{Answer, Base, Finished, Gated, Stack, StackGate, StackLander, numbers, pass_by};
 use crate::{EarlierPasses, Error, ToGate};
 
 pub(super) struct FailedTests {
@@ -115,19 +115,14 @@ impl StackLander {
         tests: &[String],
         gate: &mut dyn FnMut(&ToGate<'_>) -> Result<Gated, E>,
     ) -> Result<Answer, E> {
-        if self.quick_check_first {
+        Ok(if tests.is_empty() {
             let by = StackGate::Quick;
             let gated = self.gated(stack, by, gate)?;
-            if tests.is_empty() || gated.passed_by(by).is_none() {
-                return Ok(Answer { by, gated });
-            }
-            self.git
-                .restore(&self.tree(), &stack.commit)
-                .map_err(Error::from)?;
-        }
-        Ok(Answer {
-            by: StackGate::NamedTests,
-            gated: self.tests_gated(stack, tests, gate)?,
+            Answer { by, gated }
+        } else {
+            let by = StackGate::NamedTests;
+            let gated = self.tests_gated(stack, tests, gate)?;
+            Answer { by, gated }
         })
     }
 
@@ -154,7 +149,7 @@ impl StackLander {
         let known = self.branch_passed_tests.as_ref().is_some_and(|passed| {
             passed.commit == base && tests.iter().all(|test| passed.names.contains(test))
         });
-        if known {
+        if known || pass_by(&self.passed_this_round, base, StackGate::Full).is_some() {
             return Ok(Base::Passes);
         }
         let alone = self.branch_alone()?;
@@ -193,6 +188,10 @@ impl StackLander {
         };
         let failed = self.failed_alone_in_the_sort.get(&one.key())?;
         failed.is_of(stack, tests).then_some(failed.by)
+    }
+
+    pub(super) fn is_left_out_and_not_judged(&self, one: &Finished) -> bool {
+        self.left_out_and_not_judged.contains_key(&one.key())
     }
 
     pub(super) fn tests_that_left_out(&self, one: &Finished) -> Vec<String> {

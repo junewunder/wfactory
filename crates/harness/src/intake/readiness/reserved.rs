@@ -4,8 +4,8 @@ use super::markdown::{BlockQuotes, passages, without_html_comments};
 use super::phrases::{PHRASES, says_any};
 use super::{Answer, Quote, Reading};
 use crate::intake::Assignment;
-use crate::intake::assignment::Comment;
 use crate::intake::voice::Voice;
+use issue_reading::Comment;
 
 const WORDS_IN_A_KEY: usize = 8;
 

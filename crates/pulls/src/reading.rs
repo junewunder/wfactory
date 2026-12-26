@@ -6,20 +6,24 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 pub const MOST_PAGES: usize = 20;
+const APP_ENDING: &str = "[bot]";
 
 const PULL_REQUEST: &str = "query=query PullRequestShown($owner:String!,$name:String!,$number:Int!,$checks:String,$threads:String,$reviews:String,$asked:String){\
-    repository(owner:$owner,name:$name){pullRequest(number:$number){\
-    id number url title state isDraft mergeable mergeStateStatus reviewDecision headRefOid baseRefName author{__typename login} \
+    viewer{login} repository(owner:$owner,name:$name){pullRequest(number:$number){\
+    id number url title state isDraft mergeable mergeStateStatus reviewDecision headRefOid headRefName baseRefName author{__typename login} \
     reviewRequests(first:100,after:$asked){totalCount pageInfo{hasNextPage endCursor} nodes{requestedReviewer{__typename ...on User{login} ...on Bot{login} ...on Mannequin{login} ...on Team{combinedSlug}}}} \
     latestOpinionatedReviews(first:100,after:$reviews,writersOnly:true){totalCount pageInfo{hasNextPage endCursor} nodes{state url author{__typename login} commit{oid}}} \
     reviewThreads(first:100,after:$threads){totalCount pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated path line opening:comments(first:1){nodes{id url body author{__typename login}}} latest:comments(last:1){nodes{author{__typename login}}}}} \
     commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$checks){totalCount pageInfo{hasNextPage endCursor} nodes{__typename \
-    ...on CheckRun{name status conclusion startedAt detailsUrl isRequired(pullRequestNumber:$number) checkSuite{app{slug} workflowRun{event workflow{name}}}} \
-    ...on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}";
+    ...on CheckRun{id name status conclusion startedAt detailsUrl isRequired(pullRequestNumber:$number) checkSuite{app{slug} workflowRun{event workflow{name}}}} \
+    ...on StatusContext{id context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}";
 
 const REQUIRED_CHECKS: &str = "query=query RequiredChecks($owner:String!,$name:String!,$number:Int!,$rules:String){\
     repository(owner:$owner,name:$name){pullRequest(number:$number){baseRef{refUpdateRule{requiredStatusCheckContexts} \
     rules(first:100,after:$rules){totalCount pageInfo{hasNextPage endCursor} nodes{parameters{__typename ...on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}}}}";
+
+const DESCRIBED: &str = "query=query PullRequestDescribed($owner:String!,$name:String!,$number:Int!){\
+    repository(owner:$owner,name:$name){pullRequest(number:$number){number url title body isDraft baseRefName}}}";
 
 #[derive(Deserialize)]
 struct Answered<T> {
@@ -33,11 +37,22 @@ pub struct OfRepository<T> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OfPullRequest<T> {
-    pull_request: T,
+pub struct OfPullRequest<T> {
+    pub pull_request: T,
 }
 
-type About<T> = OfRepository<OfPullRequest<T>>;
+pub type About<T> = OfRepository<OfPullRequest<T>>;
+
+#[derive(Deserialize)]
+struct Viewer {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct Shown {
+    viewer: Viewer,
+    repository: OfPullRequest<Answer>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,6 +126,11 @@ impl<T> List<T> {
         self.after
             .as_ref()
             .map(|after| format!("{variable}={after}"))
+    }
+
+    pub fn missing(&self) -> Option<String> {
+        (self.more || self.entries < self.total)
+            .then(|| format!("only {} of {} were read", self.entries, self.total))
     }
 
     pub fn cut(&self, what: &str) -> Option<String> {
@@ -224,6 +244,7 @@ pub struct Suite {
 pub enum Check {
     #[serde(rename_all = "camelCase")]
     CheckRun {
+        id: String,
         name: String,
         status: String,
         conclusion: Option<String>,
@@ -234,6 +255,7 @@ pub enum Check {
     },
     #[serde(rename_all = "camelCase")]
     StatusContext {
+        id: String,
         context: String,
         state: String,
         target_url: Option<String>,
@@ -250,6 +272,12 @@ struct SameCheck<'a> {
 }
 
 impl Check {
+    pub fn id(&self) -> &str {
+        match self {
+            Check::CheckRun { id, .. } | Check::StatusContext { id, .. } => id,
+        }
+    }
+
     pub fn name(&self) -> &str {
         match self {
             Check::CheckRun { name, .. } => name,
@@ -326,6 +354,7 @@ pub struct Facts {
     pub merge_state_status: String,
     pub review_decision: Option<String>,
     pub head_ref_oid: String,
+    pub head_ref_name: String,
     pub base_ref_name: String,
     pub author: Option<Account>,
 }
@@ -342,6 +371,7 @@ struct Answer {
 }
 
 pub struct Read {
+    pub signed_in: String,
     pub facts: Facts,
     pub asked: List<Requested>,
     pub reviews: List<Review>,
@@ -350,6 +380,10 @@ pub struct Read {
 }
 
 impl Read {
+    pub fn tells_whether_it_conflicts(&self) -> bool {
+        matches!(self.facts.mergeable.as_str(), "MERGEABLE" | "CONFLICTING")
+    }
+
     pub fn is_open(&self) -> bool {
         self.facts.state == "OPEN"
     }
@@ -405,6 +439,8 @@ fn naming_the_query(mut error: ToolError, query: &str) -> ToolError {
     error
 }
 
+pub const OF_THIS_CHECKOUT: [&str; 4] = ["-F", "owner={owner}", "-F", "name={repo}"];
+
 pub fn asked<T: DeserializeOwned>(
     gh: &Gh,
     root: &Path,
@@ -412,16 +448,19 @@ pub fn asked<T: DeserializeOwned>(
     variables: &[&str],
     cursors: &[Option<String>],
 ) -> anyhow::Result<T> {
-    let mut args = vec![
-        "api",
-        "graphql",
-        "-f",
-        query,
-        "-F",
-        "owner={owner}",
-        "-F",
-        "name={repo}",
-    ];
+    asked_of(gh, root, query, &OF_THIS_CHECKOUT, variables, cursors)
+}
+
+pub fn asked_of<T: DeserializeOwned>(
+    gh: &Gh,
+    root: &Path,
+    query: &str,
+    repository: &[&str],
+    variables: &[&str],
+    cursors: &[Option<String>],
+) -> anyhow::Result<T> {
+    let mut args = vec!["api", "graphql", "-f", query];
+    args.extend(repository);
     args.extend(variables);
     args.extend(
         cursors
@@ -443,6 +482,31 @@ pub fn asked<T: DeserializeOwned>(
     Ok(answered.data)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Described {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub body: String,
+    pub is_draft: bool,
+    pub base_ref_name: String,
+}
+
+pub fn described(gh: &Gh, root: &Path, number: u64) -> anyhow::Result<Described> {
+    let of = format!("number={number}");
+    let answer: About<Described> = asked(gh, root, DESCRIBED, &["-F", &of], &[])?;
+    Ok(answer.repository.pull_request)
+}
+
+pub fn changed(gh: &Gh, root: &Path, mutation: &str, fields: &[&str]) -> anyhow::Result<()> {
+    let mut args = vec!["api", "graphql", "-f", mutation];
+    args.extend(fields.iter().flat_map(|field| ["-f", field]));
+    gh.run(root, &args)
+        .map_err(|error| naming_the_query(error, mutation))?;
+    Ok(())
+}
+
 pub fn read(gh: &Gh, root: &Path, number: u64) -> anyhow::Result<Read> {
     let of = format!("number={number}");
     let mut read: Option<Read> = None;
@@ -456,9 +520,10 @@ pub fn read(gh: &Gh, root: &Path, number: u64) -> anyhow::Result<Read> {
                 read.asked.cursor("asked"),
             ],
         };
-        let answer: About<Answer> = asked(gh, root, PULL_REQUEST, &["-F", &of], &cursors)?;
-        let answer = answer.repository.pull_request;
+        let shown: Shown = asked(gh, root, PULL_REQUEST, &["-F", &of], &cursors)?;
+        let answer = shown.repository.pull_request;
         let so_far = read.get_or_insert_with(|| Read {
+            signed_in: shown.viewer.login.trim_end_matches(APP_ENDING).to_owned(),
             facts: answer.facts.clone(),
             asked: List::unread(),
             reviews: List::unread(),

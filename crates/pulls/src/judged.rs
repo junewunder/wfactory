@@ -1,10 +1,10 @@
 use lane::Trusted;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::reading::{Account, Check, Read, Review, Thread};
 use crate::text::one_line;
 
-const SOMEONE: &str = "someone";
+pub const SOMEONE: &str = "someone";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "who", rename_all = "snake_case")]
@@ -44,6 +44,8 @@ pub enum Way {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Line {
+    #[serde(skip)]
+    pub(crate) id: String,
     pub way: Way,
     pub turn: Turn,
     pub what: String,
@@ -51,7 +53,7 @@ pub struct Line {
 }
 
 impl Line {
-    fn human(&self) -> String {
+    pub(crate) fn human(&self) -> String {
         let url = self.url.as_ref().map(|url| format!(" {url}"));
         format!(
             "- {}: {}{}",
@@ -62,7 +64,7 @@ impl Line {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {
     pub titles: usize,
     pub check_and_file_names: usize,
@@ -70,7 +72,7 @@ pub struct LeftOut {
 }
 
 impl LeftOut {
-    fn human(&self) -> Option<String> {
+    pub(crate) fn human(&self) -> Option<String> {
         let counted: Vec<String> = [
             (self.titles, "title"),
             (self.check_and_file_names, "name of a check or file"),
@@ -95,6 +97,7 @@ pub struct Shown {
     pub url: String,
     pub title: Option<String>,
     pub state: String,
+    pub head: String,
     pub in_the_way: Vec<Line>,
     pub not_in_the_way: Vec<Line>,
     pub not_known: Vec<String>,
@@ -102,6 +105,20 @@ pub struct Shown {
 }
 
 impl Shown {
+    pub fn is_open(&self) -> bool {
+        self.state == "OPEN"
+    }
+
+    pub fn is_clear(&self) -> bool {
+        self.in_the_way.is_empty() && self.not_known.is_empty()
+    }
+
+    pub fn failed_required_checks(&self) -> impl Iterator<Item = &Line> {
+        self.in_the_way
+            .iter()
+            .filter(|line| line.way == Way::Check && matches!(line.turn, Turn::Author { .. }))
+    }
+
     pub fn human(&self) -> String {
         let title = self.title.as_ref().map(|title| format!(" ({title})"));
         let heading = format!("#{}{}", self.number, title.unwrap_or_default());
@@ -188,6 +205,7 @@ impl Judging<'_> {
 
     fn in_the_way(&mut self, way: Way, turn: Turn, what: impl Into<String>, url: Option<&str>) {
         self.shown.in_the_way.push(Line {
+            id: url.unwrap_or(&self.read.facts.head_ref_oid).to_owned(),
             way,
             turn,
             what: what.into(),
@@ -248,6 +266,7 @@ impl Judging<'_> {
             Went::Well => return,
         };
         let line = Line {
+            id: check.id().to_owned(),
             way: Way::Check,
             turn,
             what,
@@ -438,6 +457,7 @@ pub fn judge(read: &Read, required: &anyhow::Result<Vec<String>>, trusted: &Trus
             url: facts.url.clone(),
             title: names_are_read.then(|| one_line(&facts.title)),
             state: facts.state.clone(),
+            head: facts.head_ref_oid.clone(),
             in_the_way: Vec::new(),
             not_in_the_way: Vec::new(),
             not_known: Vec::new(),

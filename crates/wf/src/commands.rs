@@ -55,7 +55,7 @@ pub struct FactoryKnows<'a> {
     pub machine_file: Option<&'a Path>,
     pub scopes: Option<&'a lane::Scopes>,
     pub levels: Option<&'a crate::usage::Levels>,
-    pub stack_gates: &'a [lane::RunCheck],
+    pub stack_gates: &'a [crate::checks::GateOfStacks],
 }
 
 pub fn execute(

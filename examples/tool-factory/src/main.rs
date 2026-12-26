@@ -1,6 +1,7 @@
 mod crashing_tool;
 mod fixed_check;
 mod fresh_reviewer;
+mod judged_plans;
 mod needs_installing;
 mod opened_tool;
 mod wrapped_tool;
@@ -18,6 +19,8 @@ pub const SERVES_TOOLS_ONLY: &str =
 pub const GROUND_RULES: &str = "Count with the factory's tools rather than by hand.";
 pub const COUNT_IN: &str = "count_in";
 pub const HAS_NOTES: &str = "has_notes";
+pub const TESTS: &str = "tests";
+pub const STACK_GATE: &str = "exec grep -q two notes.txt";
 pub const NOTES: &str = "notes";
 pub const NOTES_WITHOUT_JOBS: &str = "notes-without-jobs";
 pub const SAYS_DONE: &str = "says_done";
@@ -25,6 +28,7 @@ pub const HOLDS_TAKES_ENV: &str = "TOOL_FACTORY_HOLDS_TAKES";
 pub const WORKER_ENV: &str = "TOOL_FACTORY_WORKER";
 pub const PROVES_NEW_TESTS_ENV: &str = "TOOL_FACTORY_PROVES_NEW_TESTS";
 pub const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
+pub const MERGES_ENV: &str = "TOOL_FACTORY_MERGES";
 pub const WRAPPED_TOOL_ENV: &str = "TOOL_FACTORY_WRAPPED_TOOL";
 pub const CHECKS_RUN_AGAIN_ENV: &str = "TOOL_FACTORY_CHECKS_RUN_AGAIN";
 pub const BUILDS_ITSELF_ENV: &str = "TOOL_FACTORY_BUILDS_ITSELF";
@@ -148,10 +152,18 @@ fn main() -> ExitCode {
         None => factory,
     };
     let factory = needs_installing::register(factory);
-    let factory = match std::env::var_os(PULLS_ENV) {
-        Some(_) => pulls::register(factory),
-        None => factory,
+    let factory = match (std::env::var_os(PULLS_ENV), std::env::var_os(MERGES_ENV)) {
+        (Some(_), Some(_)) => pulls::register_merging(
+            factory,
+            pulls::Merging::BySessions {
+                which: pulls::Which::WithNothingInTheWay,
+                if_several_methods: pulls::MergeMethod::Squash,
+            },
+        ),
+        (Some(_), None) => pulls::register(factory),
+        (None, _) => factory,
     };
+    let factory = judged_plans::register(factory);
     if std::env::var_os("TOOL_NO_DESCRIPTION").is_some() {
         factory
             .tool(SessionTool {

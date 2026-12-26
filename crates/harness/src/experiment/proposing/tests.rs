@@ -148,7 +148,7 @@ impl Fixture {
         self.proposed()
             .iter()
             .flat_map(|issue| {
-                crate::propose::source_keys(issue["body"].as_str().unwrap())
+                issue_reading::voice::source_keys(issue["body"].as_str().unwrap())
                     .map(String::from)
                     .collect::<Vec<_>>()
             })

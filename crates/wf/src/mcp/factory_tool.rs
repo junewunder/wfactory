@@ -1,13 +1,16 @@
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 
-use lane::{Submitter, TOOLS_SERVER, ToolAnswer};
+use lane::{Submitter, TOOLS_SERVER, ToolAnswer, VERIFIED_PARTS};
 use serde_json::{Value, json};
 use tracker::{Unit, UnitId};
 
 use super::{Served, Server, harness_tools};
+use crate::hand::DefaultBranch;
 use crate::kept_answers::{ANSWERED_FROM_THE_CACHE, Answered, KeptAnswers};
 use crate::tool_answer::Answer;
+use crate::verified::{CheckRecord, OF_A_UNIT, VerifiedHere};
 
 pub const MAX_TOOL_NAME: usize = 64 - "mcp____".len() - TOOLS_SERVER.len();
 
@@ -29,11 +32,7 @@ type CallWithData =
 pub struct WithData(Arc<CallWithData>);
 
 impl WithData {
-    pub(crate) fn call(
-        &self,
-        checkout: &Checkout<'_>,
-        arguments: &Value,
-    ) -> Result<ToolAnswer, String> {
+    pub fn call(&self, checkout: &Checkout<'_>, arguments: &Value) -> Result<ToolAnswer, String> {
         (self.0)(checkout, arguments)
     }
 }
@@ -134,6 +133,10 @@ pub struct Checkout<'a> {
     pub root: &'a Path,
     pub gh: &'a lane::Gh,
     pub state_dir: &'a Path,
+    pub default_branch: &'a DefaultBranch,
+    pub session: Option<&'a str>,
+    pub record: CheckRecord<'a>,
+    pub starting: &'a lane::Starting,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -199,7 +202,12 @@ impl Server<'_> {
         tracker::answers(self.store.sql()?, unit)
     }
 
-    pub(super) fn factory_tool(&mut self, name: &str, arguments: &Value) -> Answer {
+    pub(super) fn factory_tool(
+        &mut self,
+        name: &str,
+        arguments: &Value,
+        codex_thread: Option<&str>,
+    ) -> Answer {
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
             return Answer::refused(format!("no tool named {name:?}"));
         };
@@ -211,7 +219,7 @@ impl Server<'_> {
                 self.called_on_the_unit(name, |scope| call(scope, arguments))
             }
             ToolFn::Kept(kept) => {
-                let answered = self.called_on_the_checkout(&tool.call, |checkout| {
+                let answered = self.called_on_the_checkout(&tool.call, codex_thread, |checkout| {
                     kept.call(tool, checkout, arguments)
                 });
                 return match answered {
@@ -223,7 +231,9 @@ impl Server<'_> {
                     Err(refused) => Answer::refused(refused),
                 };
             }
-            call => self.called_on_the_checkout(call, |checkout| call.call_on(checkout, arguments)),
+            call => self.called_on_the_checkout(call, codex_thread, |checkout| {
+                call.call_on(checkout, arguments)
+            }),
         };
         answered.map_or_else(Answer::refused, Answer::in_parts)
     }
@@ -250,20 +260,59 @@ impl Server<'_> {
     fn called_on_the_checkout<T>(
         &mut self,
         tool: &ToolFn,
+        codex_thread: Option<&str>,
         call: impl FnOnce(&Checkout<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
         let held = match tool.offered_on() {
             OfferedOn::OpenedSessions => self.held_scope(),
             OfferedOn::Units | OfferedOn::Work | OfferedOn::Everything => None,
         };
+        let asking = self.session_that_calls(codex_thread);
+        let store = RefCell::new(&mut self.store);
+        let (session, os, clock) = (&self.session, self.os, self.clock);
+        let state_dir = &self.state_dir;
+        let asks_the_record = || {
+            let Served::Owner(owner) = session else {
+                return Err(OF_A_UNIT.to_owned());
+            };
+            let mut store = store.borrow_mut();
+            if let Some(taking) = &owner.taking {
+                match taking.hold(&mut store, state_dir, clock.now()) {
+                    Ok(None) => {}
+                    Ok(Some(_)) => return Err(OF_A_UNIT.to_owned()),
+                    Err(why) => {
+                        return Err(format!(
+                            "whether this session works a unit could not be read ({why}): try again"
+                        ));
+                    }
+                }
+            }
+            owner
+                .scope
+                .verified(
+                    &mut store,
+                    os,
+                    clock.now(),
+                    &owner.repo,
+                    &owner.checks,
+                    VERIFIED_PARTS,
+                )
+                .map_err(anyhow::Error::from)
+                .and_then(|verified| VerifiedHere::of(verified, state_dir, &owner.scope.checkout))
+                .map_err(|error| format!("{error:#}"))
+        };
         call(&Checkout {
-            root: match (&held, &self.session) {
+            root: match (&held, session) {
                 (Some(scope), _) => &scope.workspace,
                 (None, Served::Lane(scope)) => &scope.workspace,
                 (None, Served::Owner(owner)) => &owner.scope.checkout,
             },
             gh: &self.gh,
-            state_dir: &self.state_dir,
+            state_dir,
+            session: asking.as_deref(),
+            starting: &self.starting,
+            record: CheckRecord::answered_by(&asks_the_record),
+            default_branch: &self.default_branch,
         })
     }
 }
@@ -278,12 +327,17 @@ pub(super) fn factory_tool_json(tool: &SessionTool) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
     use lane::{Submitter, ToolAnswer};
     use serde_json::{Value, json};
+    use tracker::Tracker;
 
     use super::super::for_tests::{lane_session, owner_session, serving};
     use super::super::made_up::asked;
-    use super::{Checkout, InParts, MAX_TOOL_NAME, SessionTool, ToolFn, ToolScope, check_tools};
+    use super::{
+        Checkout, InParts, MAX_TOOL_NAME, OF_A_UNIT, Served, Server, SessionTool, ToolFn,
+        ToolScope, check_tools,
+    };
 
     fn nothing(_: &ToolScope<'_>, _: &Value) -> Result<String, String> {
         Ok(String::new())
@@ -414,5 +468,57 @@ mod tests {
             (true, String::from("say something"))
         );
         assert_eq!(call("plain", json!({})), (false, String::from("a\u{1b}b")));
+    }
+
+    #[test]
+    fn the_record_is_refused_to_an_opened_session_that_holds_a_unit_whatever_the_tools_kind() {
+        let record = |checkout: &Checkout<'_>, _: &Value| {
+            checkout.record.verified().map(|verified| verified.headline)
+        };
+        let tools = [
+            ("anywhere", ToolFn::Anywhere(record)),
+            ("opened", ToolFn::InOpenedSessions(record)),
+        ]
+        .map(|(name, call)| SessionTool {
+            call,
+            ..named(name)
+        });
+        let state = tempfile::tempdir().unwrap();
+        let os = test_services::Scripted::new();
+        let mut session = owner_session(true);
+        if let Served::Owner(owner) = &mut session
+            && let Some(taking) = &mut owner.taking
+        {
+            taking.holder = Some(String::from("a-session"));
+        }
+        let mut server = serving(session, state.path(), &os);
+        server.tools = &tools;
+        let every = |server: &mut Server<'_>| {
+            ["anywhere", "opened"].map(|name| {
+                let call = json!({ "name": name, "arguments": {} });
+                let result = asked(server, "tools/call", call)["result"].take();
+                assert_eq!(result["isError"], true, "{result}");
+                result["content"][0]["text"].as_str().unwrap().to_owned()
+            })
+        };
+        for why in every(&mut server) {
+            assert!(!why.contains("works a unit"), "{why}");
+        }
+
+        let now = server.clock.now();
+        let mut tracker = Tracker::new(&mut server.store);
+        let id = tracker.add("mend it", "", "unit", now).unwrap();
+        tracker
+            .take_unit(id, "a-session", SignedDuration::from_hours(1), now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(every(&mut server), [OF_A_UNIT; 2]);
+
+        let sql = server.store.sql().unwrap();
+        sql.execute_batch("ALTER TABLE unit RENAME TO unread")
+            .unwrap();
+        for why in every(&mut server) {
+            assert!(why.contains("works a unit could not be read"), "{why}");
+        }
     }
 }

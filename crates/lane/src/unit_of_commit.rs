@@ -14,6 +14,7 @@ use crate::session::SESSION_STEP;
 use crate::workspace::{KEPT_WHEN_TAKEN, REBASE_START_STEP, REBASE_STEP, TIP_STEP, WORKSPACE_STEP};
 
 const COMMITS_ASKED_AT_ONCE: usize = 500;
+const NOT_IN_THE_REPOSITORY: i32 = 1;
 const BEFORE_THE_FIRST_ATTEMPT: u32 = 0;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -51,6 +52,13 @@ pub fn units_of_commit(
         "SELECT unit FROM fence WHERE claim = ?1",
         commit,
     )?);
+    let named = format!("{commit}^{{commit}}");
+    let here = git.ran(root, &["rev-parse", "--verify", "--quiet", &named])?;
+    if here.code == Some(NOT_IN_THE_REPOSITORY) {
+        let handed_in = "SELECT unit FROM candidate WHERE commit_sha = ?1";
+        found.units.extend(units_that(conn, handed_in, commit)?);
+        return Ok(found);
+    }
     let trailer = format!("--format=%(trailers:key={CLAIM_TRAILER},valueonly)");
     let claims = git.run(
         root,
