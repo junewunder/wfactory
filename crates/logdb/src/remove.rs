@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use crate::{Error, schema};
 
@@ -73,6 +73,10 @@ fn write_anew_if_marked(conn: &Connection) -> Result<(), Error> {
         conn.pragma_update(None, MARK, WRITTEN_ANEW)?;
     }
     Ok(())
+}
+
+pub fn write_back(log: &Path) -> Result<(), Error> {
+    empty_the_write_ahead_file(&schema::writer(log, OpenFlags::SQLITE_OPEN_READ_WRITE)?)
 }
 
 fn empty_the_write_ahead_file(conn: &Connection) -> Result<(), Error> {

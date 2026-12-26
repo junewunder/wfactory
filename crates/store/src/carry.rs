@@ -7,7 +7,7 @@ use rusqlite::{
 };
 use uuid::Uuid;
 
-use crate::schema::{self, OpenRun};
+use crate::schema::{self, OpenRun, open_to_write};
 use crate::{Change, Error, Store, open_read_only, version_of};
 
 const TABLES_THAT_MUST_CARRY: [&str; 7] = [
@@ -58,12 +58,6 @@ pub fn find(live: &Path) -> Result<Found, Error> {
             moves: run.moves,
         }),
     })
-}
-
-pub(crate) fn open_to_write(path: &Path) -> Result<Connection, Error> {
-    let mut conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.busy_handler(Some(os::retry_while_busy))?;
-    Ok(conn)
 }
 
 fn turn_version(path: &Path, turned: impl FnOnce(i64) -> i64) -> Result<Connection, Error> {

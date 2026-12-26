@@ -507,10 +507,10 @@ impl Restore<'_> {
                 opened_since.is_none(),
                 "restored nothing: a run was opened here meanwhile: run down, then this again"
             );
-            for database in [&live, &self.state_dir.join(LOG_FILE)] {
-                if database.exists() {
-                    let _ = store::write_back(database);
-                }
+            let _ = store::write_back(&live);
+            let log = self.state_dir.join(LOG_FILE);
+            if log.exists() {
+                let _ = logdb::write_back(&log);
             }
         }
         let set_aside = self.set_aside_what_is_here(settled.at)?;

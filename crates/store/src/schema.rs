@@ -1,8 +1,9 @@
 use std::path::Path;
 use std::time::Duration;
 
+use os::System;
 use rusqlite::{
-    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use uuid::Uuid;
 
@@ -900,7 +901,7 @@ pub fn newest_migration_but_one() -> &'static str {
 
 #[cfg(any(test, feature = "older-stores"))]
 pub fn create_as_of(path: &Path, id: Uuid, last: &str) -> Result<(), Error> {
-    let mut conn = Connection::open(path)?;
+    let mut conn = writer(path, OpenFlags::default(), System::HERE)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     apply_after(&tx, 0, up_to(last)?, id)?;
     tx.commit()?;
@@ -911,7 +912,7 @@ pub fn create_as_of(path: &Path, id: Uuid, last: &str) -> Result<(), Error> {
 pub fn rewrite_as_of(path: &Path, last: &str) -> Result<(), Error> {
     let migrations = up_to(last)?;
     let copies = path.with_extension(format!("before-{last}-{}", Uuid::now_v7()));
-    let mut conn = Connection::open(path)?;
+    let mut conn = writer(path, OpenFlags::default(), System::HERE)?;
     conn.pragma_update(None, "foreign_keys", false)?;
     conn.execute("VACUUM INTO ?1", [copies.to_string_lossy()])?;
     conn.execute("ATTACH ?1 AS newer", [copies.to_string_lossy()])?;
@@ -1071,7 +1072,7 @@ pub fn open_after(
     let tries = OPEN_RETRIED_FOR.as_millis() / OPEN_RETRY.as_millis();
     let mut tried = 0;
     loop {
-        match open_once(path, id_if_new, open_run, before) {
+        match open_once(path, id_if_new, open_run, before, System::HERE) {
             Err(Error::Sqlite(error))
                 if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
                     && tried < tries
@@ -1087,20 +1088,32 @@ pub fn open_after(
 
 pub const RUNNING_BUILD: &str = "CREATE TEMP TABLE running_build (hex TEXT NOT NULL)";
 
+fn writer(path: &Path, flags: OpenFlags, system: System) -> Result<Connection, Error> {
+    let mut conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_handler(Some(os::retry_while_busy))?;
+    if system == System::MacOs {
+        conn.pragma_update(None, "fullfsync", true)?;
+    }
+    Ok(conn)
+}
+
+pub fn open_to_write(path: &Path) -> Result<Connection, Error> {
+    writer(path, OpenFlags::SQLITE_OPEN_READ_WRITE, System::HERE)
+}
+
 fn open_once(
     path: &Path,
     id_if_new: Uuid,
     open_run: OpenRun,
     before: BeforeTheMove<'_>,
+    system: System,
 ) -> Result<(Connection, Uuid, bool), Error> {
-    let mut conn = Connection::open(path)?;
-    conn.busy_handler(Some(os::retry_while_busy))?;
+    let mut conn = writer(path, OpenFlags::default(), system)?;
     set_up(&mut conn, id_if_new, open_run, before).map(|(id, migrated)| (conn, id, migrated))
 }
 
 pub fn open_with_no_shared_index(path: &Path) -> Result<(Connection, Uuid, bool), Error> {
-    let mut conn = Connection::open(path)?;
-    conn.busy_handler(Some(os::retry_while_busy))?;
+    let mut conn = writer(path, OpenFlags::default(), System::HERE)?;
     conn.pragma_update_and_check(None, "locking_mode", "EXCLUSIVE", |_| Ok(()))?;
     set_up(
         &mut conn,
@@ -2294,6 +2307,7 @@ fn migrate_after(
 
 #[cfg(test)]
 mod tests {
+    use os::System;
     use rusqlite::{Connection, params};
     use uuid::Uuid;
 
@@ -2316,6 +2330,63 @@ mod tests {
     fn user_version(conn: &Connection) -> i64 {
         conn.pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap()
+    }
+
+    fn fullfsync(conn: &Connection) -> bool {
+        conn.pragma_query_value(None, "fullfsync", |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn fullfsync_is_on_for_every_store_writer_on_macos_only() {
+        for (system, expected) in [(System::MacOs, true), (System::Linux, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("state.db");
+            let older = dir.path().join("older.db");
+            let id = Uuid::from_u128(7);
+            create_as_of(&older, id, super::newest_migration_but_one()).unwrap();
+            for (file, stage, was) in [
+                (&path, "new", 0),
+                (&path, "reopened", VERSION),
+                (&older, "migrated", VERSION - 1),
+            ] {
+                let (conn, _, migrated) = super::open_once(
+                    file,
+                    id,
+                    OpenRun::KeepsItsSchema,
+                    &mut |tx, found| {
+                        assert_eq!(found, was);
+                        assert_eq!(
+                            fullfsync(tx),
+                            expected,
+                            "{system:?} {stage}: configure fullfsync before migrations"
+                        );
+                        Ok(())
+                    },
+                    system,
+                )
+                .unwrap();
+                assert_eq!(migrated, file == &older);
+                assert_eq!(
+                    fullfsync(&conn),
+                    expected,
+                    "{system:?} {stage}: set fullfsync on every macOS store connection"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fullfsync_also_applies_to_checkpoints_and_opens_without_a_shared_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let expected = System::HERE == System::MacOs;
+        let (conn, _) = open(&path, Uuid::from_u128(7)).unwrap();
+        assert_eq!(fullfsync(&conn), expected);
+        drop(conn);
+        assert_eq!(fullfsync(&super::open_to_write(&path).unwrap()), expected);
+        let (conn, ..) = super::open_with_no_shared_index(&path).unwrap();
+        assert_eq!(fullfsync(&conn), expected);
     }
 
     fn schema(conn: &Connection) -> Vec<(String, String, String, Option<String>)> {
