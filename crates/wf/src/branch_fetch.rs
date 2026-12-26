@@ -157,6 +157,7 @@ fn fetches_apart(state_dir: &Path, checkout: &Path, now: Timestamp) -> anyhow::R
             .into_iter()
             .filter_map(|key| Some((key.to_owned(), std::env::var(key).ok()?)))
             .collect(),
+        passed_by_name: Vec::new(),
         time_limit: LONGEST_FETCH + LEFT_TO_SAY_WHY,
     })
 }

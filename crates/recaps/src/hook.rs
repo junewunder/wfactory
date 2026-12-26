@@ -65,6 +65,7 @@ fn writer(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Apart> {
             .into_iter()
             .filter_map(|key| Some((key.to_owned(), std::env::var(key).ok()?)))
             .collect(),
+        passed_by_name: Vec::new(),
         time_limit: LONGEST_WRITING,
     })
 }
