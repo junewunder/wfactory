@@ -283,7 +283,7 @@ fn one_that_missed_a_stack_is_waited_for_and_goes_first_though_its_settling_ends
 }
 
 #[test]
-fn a_settling_that_never_ends_holds_the_lander_for_the_bound_once_and_no_longer() {
+fn a_settling_that_never_ends_holds_the_lander_for_the_bound_once_and_one_that_failed_no_more() {
     let queue = Queue::new();
     let clock = &queue.harness.clock;
     let mut settler = queue.settler();
@@ -306,43 +306,37 @@ fn a_settling_that_never_ends_holds_the_lander_for_the_bound_once_and_no_longer(
         let round = queue.round(&mut lander, &mut || {});
         assert_eq!(round.landed[0].pull_requests, [beside], "it waits again");
     });
+    let next = queue.finishes_beside("next");
+    queue.while_it_settles(&mut settler, &mut || {
+        let round = queue.round(&mut lander, &mut || {});
+        assert!(round.waits_for_settling.is_some(), "a new one: {round:?}");
+    });
+    let round = queue.round(&mut lander, &mut || {});
+    assert_eq!(round.landed[0].pull_requests, [next], "it failed");
 }
 
 #[test]
-fn a_settling_of_one_that_never_missed_or_that_failed_holds_no_stack_back() {
-    for missed in [false, true] {
-        let queue = Queue::new();
-        let mut settler = queue.settler();
-        if missed {
-            queue.one_that_missed_a_stack(&mut settler);
-        } else {
-            queue.adds("new");
-            queue.main_adds("moved");
-        }
-        let beside = queue.finishes_beside("beside");
-        let mut lander = queue.lander();
-        queue.while_it_settles(&mut settler, &mut || {
-            let round = queue.round(&mut lander, &mut || {});
-            assert_eq!(round.waits_for_settling.is_some(), missed, "{round:?}");
-            assert_eq!(round.landed.is_empty(), missed, "{round:?}");
-        });
-        if missed {
-            let round = queue.round(&mut lander, &mut || {});
-            assert_eq!(round.landed[0].pull_requests, [beside]);
-        }
-    }
+fn a_settling_of_one_that_never_missed_holds_no_stack_back() {
+    let queue = Queue::new();
+    queue.adds("new");
+    queue.main_adds("moved");
+    let beside = queue.finishes_beside("beside");
+    queue.while_it_settles(&mut queue.settler(), &mut || {
+        let round = queue.one_round();
+        assert_eq!(round.landed[0].pull_requests, [beside], "{round:?}");
+    });
 }
 
 #[test]
 fn the_waits_for_company_and_for_a_settling_last_no_longer_together_than_the_longer_one() {
     let company = A_SETTLING_IS_WAITED_FOR * 2;
+    let queue = Queue::new();
+    let clock = &queue.harness.clock;
+    let mut settler = queue.settler();
+    queue.one_that_missed_a_stack(&mut settler);
+    let mut lander = queue.lander().a_lone_change_waits(Some(company));
     for company_first in [true, false] {
-        let queue = Queue::new();
-        let clock = &queue.harness.clock;
-        let mut settler = queue.settler();
-        queue.one_that_missed_a_stack(&mut settler);
-        let beside = queue.finishes_beside("beside");
-        let mut lander = queue.lander().a_lone_change_waits(Some(company));
+        let beside = queue.finishes_beside(&format!("beside-{company_first}"));
         let began = clock.now();
         if company_first {
             let round = queue.round(&mut lander, &mut || {});
