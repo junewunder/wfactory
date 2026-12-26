@@ -1,4 +1,6 @@
+use std::fmt::Display;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use machines::Machine;
 use machines::agent_call::{Event as Change, State};
@@ -56,11 +58,15 @@ impl Which {
     }
 }
 
-fn as_word<S: Serializer>(state: &State, serializer: S) -> Result<S::Ok, S::Error> {
+pub fn as_word<S: Serializer>(state: &impl Display, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_str(state)
 }
 
-fn from_word<'de, D: Deserializer<'de>>(deserializer: D) -> Result<State, D::Error> {
+pub fn from_word<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: FromStr<Err: Display>,
+{
     String::deserialize(deserializer)?
         .parse()
         .map_err(serde::de::Error::custom)

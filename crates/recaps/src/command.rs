@@ -38,11 +38,12 @@ pub fn register(factory: Factory) -> Factory {
         .hide(true)
         .arg(id().help("The session's id"));
     factory.subcommands(
-        Command::new(SESSIONS).about("A short recap of each session, taken from what happened"),
+        Command::new(SESSIONS).about("Show a short recap of a session, taken from what happened, or move its uncommitted changes out of a shared checkout"),
         FAILED,
         [
             (show, WithoutStore(print_recap)),
             (write, WithoutStore(write_recap)),
+            together::move_out_command(),
         ],
     )
 }

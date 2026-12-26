@@ -1897,6 +1897,7 @@ dependencies = [
  "lane",
  "machines",
  "os",
+ "proof",
  "same-features",
  "serde",
  "serde_json",

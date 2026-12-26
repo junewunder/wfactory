@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -9,6 +9,7 @@ use wf::hook::{App, Event};
 
 use crate::calls::Calls;
 use crate::kept::{Folder, Locked, as_file_name};
+use crate::move_out::Move;
 use crate::path_text;
 
 const NOTES: &str = "notes";
@@ -93,8 +94,12 @@ impl Session {
     }
 
     pub(crate) fn file(&self) -> String {
+        self.file_in(NOTES)
+    }
+
+    pub(crate) fn file_in(&self, folder: &str) -> String {
         format!(
-            "{NOTES}/{}.{}.json",
+            "{folder}/{}.{}.json",
             as_file_name(&self.app),
             as_file_name(&self.id)
         )
@@ -185,6 +190,7 @@ impl Notes {
         }
         let locked = self.folder.lock()?;
         Calls::forget_those_of(&locked, session)?;
+        Move::forget_that_of(&locked, session)?;
         locked.remove(&session.file())
     }
 }
@@ -206,6 +212,24 @@ pub fn add_what_a_look_found(
     let mut note = read_or_empty(locked, session)?;
     note.add_changes(found.changed);
     note.add_looks(found.looked_after);
+    locked.write(&session.file(), &note)
+}
+
+pub fn changes_are_now_in(
+    locked: &Locked<'_>,
+    session: &Session,
+    (from, to): (&Path, &Path),
+    files: &HashSet<&Path>,
+) -> anyhow::Result<()> {
+    let mut note = read_or_empty(locked, session)?;
+    for changed in &mut note.changed {
+        if changed.work_tree == from && files.contains(changed.path.as_path()) {
+            changed.work_tree = to.to_path_buf();
+        }
+    }
+    if locked.keeps_nothing_of(&session.id) {
+        return Ok(());
+    }
     locked.write(&session.file(), &note)
 }
 
