@@ -1,0 +1,262 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+use serde_json::Value;
+
+use super::named::inside;
+use super::package_scripts::with_the_script_run_in_full;
+use crate::report::shell::git::{GitWords, with_home};
+use crate::report::shell::{self, RanIn};
+use crate::report::{BASH_TOOL, EDIT_TOOLS, GREP_TOOL, KeptFile, READ_TOOL};
+
+const SKILL_TOOL: &str = "Skill";
+const SUBAGENTS_FOLDER: &str = "subagents";
+const MOST_READERS: usize = 4;
+const ONLY_NAMES_FILES: [&str; 20] = [
+    "[", "[[", "basename", "cd", "dirname", "du", "echo", "exa", "eza", "fd", "fdfind", "file",
+    "find", "ls", "printf", "readlink", "realpath", "stat", "test", "tree",
+];
+const SEARCHES_THAT_ONLY_LIST_FILES: [(&str, &str); 2] = [("rg", "--files"), ("ag", "-g")];
+const NAMES_BRANCHES_TOO: [&str; 2] = ["gh", "glab"];
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Touched {
+    Inside(String),
+    Outside(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Ran {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+impl Ran {
+    pub fn of(program: String, args: Vec<String>) -> Ran {
+        Ran {
+            args: with_the_script_run_in_full(&program, args),
+            program,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Session {
+    pub touched: BTreeSet<Touched>,
+    pub ran: BTreeSet<Ran>,
+    pub skills: BTreeSet<String>,
+}
+
+pub struct Places {
+    pub checkouts: Vec<PathBuf>,
+    pub home: Option<PathBuf>,
+}
+
+pub fn sessions(files: &[KeptFile], places: &Places) -> Vec<Session> {
+    let mut by_session: BTreeMap<PathBuf, Vec<&KeptFile>> = BTreeMap::new();
+    for file in files {
+        by_session.entry(session_of(file)).or_default().push(file);
+    }
+    let of_each: Vec<Vec<&KeptFile>> = by_session.into_values().collect();
+    let next = AtomicUsize::new(0);
+    let read_some = || {
+        let mut some = Vec::new();
+        while let Some(files) = of_each.get(next.fetch_add(1, Ordering::Relaxed)) {
+            some.push(places.what_was_done_in(files));
+        }
+        some
+    };
+    let readers = thread::available_parallelism().map_or(1, usize::from);
+    thread::scope(|scope| {
+        let others: Vec<_> = (1..readers.min(MOST_READERS))
+            .map(|_| scope.spawn(read_some))
+            .collect();
+        let mut sessions = read_some();
+        for other in others {
+            match other.join() {
+                Ok(some) => sessions.extend(some),
+                Err(panicked) => std::panic::resume_unwind(panicked),
+            }
+        }
+        sessions
+    })
+}
+
+fn session_of(file: &KeptFile) -> PathBuf {
+    let of_its_folder = file
+        .path
+        .ancestors()
+        .find(|above| {
+            above
+                .file_name()
+                .is_some_and(|name| name == SUBAGENTS_FOLDER)
+        })
+        .and_then(Path::parent);
+    match (of_its_folder, &file.started_by) {
+        (Some(session), _) => session.to_path_buf(),
+        (None, Some(session)) if file.kept.by_subagent => file.path.with_file_name(session),
+        _ => file.path.with_extension(""),
+    }
+}
+
+fn only_names_files(program: &str, args: &[String]) -> bool {
+    ONLY_NAMES_FILES.contains(&program)
+        || SEARCHES_THAT_ONLY_LIST_FILES
+            .iter()
+            .any(|(search, flag)| *search == program && args.iter().any(|arg| arg == flag))
+}
+
+struct Seen<'a> {
+    places: &'a Places,
+    checkouts: Vec<&'a Path>,
+    session: Session,
+}
+
+impl Places {
+    fn what_was_done_in(&self, files: &[&KeptFile]) -> Session {
+        let started_in = files
+            .iter()
+            .flat_map(|file| &file.kept.calls)
+            .find_map(|call| call.cwd.as_deref());
+        let mut checkouts: Vec<&Path> = self.checkouts.iter().map(PathBuf::as_path).collect();
+        checkouts.extend(started_in.filter(|started_in| {
+            let is_known = checkouts.iter().any(|top| started_in.starts_with(top));
+            !is_known || !started_in.exists()
+        }));
+        checkouts.sort_by_key(|top| std::cmp::Reverse(top.components().count()));
+        let mut seen = Seen {
+            places: self,
+            checkouts,
+            session: Session::default(),
+        };
+        for kept in files.iter().flat_map(|file| &file.kept.calls) {
+            if kept.call.refusals.is_empty() {
+                let cwd = kept.cwd.as_deref().unwrap_or(Path::new("/"));
+                seen.call(&kept.call.name, &kept.call.input, cwd);
+            }
+        }
+        seen.session
+    }
+}
+
+impl Seen<'_> {
+    fn call(&mut self, tool: &str, input: &str, cwd: &Path) {
+        if tool == BASH_TOOL {
+            return self.command(input, cwd);
+        }
+        let input: Value = serde_json::from_str(input).unwrap_or_default();
+        let given = |field: &str| input[field].as_str();
+        if tool == READ_TOOL || EDIT_TOOLS.contains(&tool) {
+            if let Some(path) = given("file_path").or_else(|| given("notebook_path")) {
+                self.touch(cwd, path);
+            }
+        } else if tool == GREP_TOOL {
+            let searched = given("path").unwrap_or(".");
+            match given("glob").filter(|glob| glob.contains('/')) {
+                Some(glob) => self.touch(cwd, &format!("{searched}/{glob}")),
+                None => self.touch(cwd, searched),
+            }
+        } else if tool == SKILL_TOOL
+            && let Some(skill) = given("skill")
+        {
+            let skill = skill.trim_start_matches('/').to_owned();
+            self.session.skills.insert(skill);
+        }
+    }
+
+    fn command(&mut self, command: &str, cwd: &Path) {
+        let pipelines = shell::pipelines(command);
+        let programs_typed: Vec<&str> = pipelines
+            .iter()
+            .flat_map(|pipeline| &pipeline.commands)
+            .filter_map(|simple| {
+                let typed = simple.program_and_arguments_after_keywords_and_assignments();
+                typed.first().copied().filter(|word| word.contains('/'))
+            })
+            .collect();
+        for found in shell::everything_ran_in_the_past_with_folders_as_named(command, cwd) {
+            self.command_ran(found, &programs_typed);
+        }
+        let written = shell::files_written(command, cwd);
+        for path in written.named.iter().chain(&written.only_removed) {
+            self.touch(cwd, &path.to_string_lossy());
+        }
+    }
+
+    fn command_ran(&mut self, found: RanIn, programs_typed: &[&str]) {
+        let RanIn {
+            ran, mut folder, ..
+        } = found;
+        let program = ran.program.as_str();
+        let only_names_files = only_names_files(program, &ran.args);
+        let mut paths = Vec::new();
+        if program == "git" {
+            let args = with_home(&ran.args, self.places.home.as_deref());
+            let words = GitWords::of(&args);
+            folder = words.folder_from(folder.as_deref());
+            let is_there = |path: &str| self.is_there(folder.as_deref(), path);
+            paths.extend(words.files_opened_or_changed(is_there));
+            paths.extend(ran.read_from.iter().cloned());
+        } else if !only_names_files {
+            paths.extend(ran.reads());
+            paths.extend(ran.searches_in());
+            if paths.is_empty() {
+                let named = ran.paths_named.iter().filter(|path| {
+                    path.contains(['/', '.'])
+                        && (!NAMES_BRANCHES_TOO.contains(&program)
+                            || self.is_there(folder.as_deref(), path))
+                });
+                paths.extend(named.chain(&ran.read_from).cloned());
+            }
+        }
+        let is_it = |typed: &&&str| shell::program_named(typed) == program;
+        paths.extend(
+            programs_typed
+                .iter()
+                .filter(is_it)
+                .map(|it| (*it).to_owned()),
+        );
+        for path in paths {
+            if path.contains(char::is_whitespace) {
+                continue;
+            }
+            match &folder {
+                Some(folder) => self.touch(folder, &path),
+                None if path.starts_with(['/', '~']) => self.touch(Path::new("/"), &path),
+                None => {}
+            }
+        }
+        let args: Vec<&str> = ran.args.iter().map(String::as_str).collect();
+        if !only_names_files
+            && !shell::only_reads(program, &args)
+            && let Some(folder) = &folder
+        {
+            self.touch(folder, ".");
+        }
+        self.session.ran.insert(Ran::of(ran.program, ran.args));
+    }
+
+    fn is_there(&self, folder: Option<&Path>, path: &str) -> bool {
+        let path = folder.unwrap_or(Path::new("/")).join(path);
+        let within = || self.checkouts.iter().find_map(|top| inside(top, &path));
+        path.exists()
+            || within().is_some_and(|path| {
+                let mut tops = self.places.checkouts.iter();
+                tops.any(|top| top.join(&path).exists())
+            })
+    }
+
+    fn touch(&mut self, folder: &Path, path: &str) {
+        let path = match (path.strip_prefix("~/"), &self.places.home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => folder.join(path),
+        };
+        let within = self.checkouts.iter().find_map(|top| inside(top, &path));
+        self.session.touched.insert(match within {
+            Some(path) => Touched::Inside(path),
+            None => Touched::Outside(shell::normal(&path)),
+        });
+    }
+}

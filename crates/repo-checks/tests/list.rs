@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use repo_checks::{Check, Does, Kind, Listing, NotACheck, SaidBy, list};
+use repo_checks::{Check, Does, Kind, Lints, Listing, NotACheck, SaidBy, list};
 
 struct Repo(tempfile::TempDir);
 
@@ -725,4 +725,89 @@ fn a_folder_outside_any_repository_is_refused() {
     let folder = tempfile::tempdir().unwrap();
     let refused = list(folder.path()).unwrap_err().to_string();
     assert!(refused.contains("not a git repository"), "{refused}");
+}
+
+#[test]
+fn a_lint_is_configured_only_where_a_linters_settings_switch_it_on() {
+    let repo = Repo::of(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"not-a-lint\"\n[workspace.lints.clippy]\nunwrap_used = \"deny\"\ntodo_done = \"allow\"\n",
+        ),
+        (
+            "tools/pyproject.toml",
+            "[tool.ruff]\nsrc = [\"src/app\"]\nline-length = 100\n[tool.ruff.lint]\nselect = [\"E501\", \"F401\"]\nignore = [\"F401\"]\n[tool.mypy]\nfiles = [\"src/app\"]\ndisallow_untyped_defs = true\nignore_missing_imports = true\nenable_error_code = [\"redundant-expr\"]\n[tool.pylint.\"messages control\"]\nenable = \"bad-name,bad-format\"\n",
+        ),
+        (
+            "web/eslint.config.js",
+            "export default [{ files: [\"src/app\", 'src/web'], rules: {\n  \"no-console\": \"error\",\n  'no-alert': ['off'],\n  // \"no-eval\": \"error\",\n  \"no-var-requires\": 2,\n} }];\n",
+        ),
+        (
+            "web/biome.json",
+            "{\"files\": {\"includes\": [\"src/app\"]}, \"linter\": {\"rules\": {\"suspicious\": {\"noFocusedTests\": \"warn\", \"noSkippedTests\": \"off\", \"noVar\": {\"level\": \"off\"}}}}}",
+        ),
+        (
+            "old/.eslintrc.json",
+            "{\n  // \"no-with\": 2,\n  \"extends\": [\"plugin:react/recommended\"],\n  \"overrides\": [{\"files\": [\"src/app\"], \"rules\": {\"no-undef\": [\"error\", {\"some-option\": true}],}}],\n}",
+        ),
+        (
+            "older/.eslintrc.yml",
+            "ignorePatterns:\n  - src/app\nrules:\n  no-empty:\n    - error\n  no-debugger: off\n",
+        ),
+        (
+            "css/.stylelintrc.json",
+            "{\"rules\": {\"selector-max-id\": 0, \"color-named\": null}}",
+        ),
+        (
+            "docs/.markdownlint.json",
+            "{\"extends\": \"a/base.json\", \"no-hard-tabs\": true, \"MD013\": false}",
+        ),
+        (
+            "clippy.toml",
+            "too-many-lines-threshold = 9\ndisallowed-methods = [{ path = \"std::env::var\", reason = \"not-this\" }]\n",
+        ),
+        ("README.md", "no-tabs"),
+    ]);
+    let lints = Lints::of(repo.0.path()).unwrap();
+    for (lint, file) in [
+        ("clippy::unwrap_used", Some("Cargo.toml")),
+        ("unwrap_used", Some("Cargo.toml")),
+        ("clippy::todo_done", None),
+        ("not-a-lint", None),
+        ("E501", Some("tools/pyproject.toml")),
+        ("F401", None),
+        ("no-console", Some("web/eslint.config.js")),
+        ("no-alert", None),
+        ("no-eval", None),
+        ("no-var", None),
+        ("noFocusedTests", Some("web/biome.json")),
+        ("suspicious/noFocusedTests", Some("web/biome.json")),
+        ("noSkippedTests", None),
+        ("noVar", None),
+        ("src/app", None),
+        ("src/web", None),
+        ("line-length", None),
+        ("disallow_untyped_defs", Some("tools/pyproject.toml")),
+        ("ignore_missing_imports", None),
+        ("redundant-expr", Some("tools/pyproject.toml")),
+        ("bad-format", Some("tools/pyproject.toml")),
+        ("no-with", None),
+        ("plugin:react/recommended", None),
+        ("no-undef", Some("old/.eslintrc.json")),
+        ("some-option", None),
+        ("no-empty", Some("older/.eslintrc.yml")),
+        ("no-debugger", None),
+        ("selector-max-id", Some("css/.stylelintrc.json")),
+        ("color-named", None),
+        ("no-hard-tabs", Some("docs/.markdownlint.json")),
+        ("MD013", None),
+        ("a/base.json", None),
+        ("std::env::var", Some("clippy.toml")),
+        ("too-many-lines-threshold", None),
+        ("not-this", None),
+        ("no-tabs", None),
+        ("rules", None),
+    ] {
+        assert_eq!(lints.configured_in(lint), file, "{lint}");
+    }
 }

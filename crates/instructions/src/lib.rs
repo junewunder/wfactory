@@ -1,5 +1,6 @@
 mod apps;
 mod beside;
+mod carried;
 mod files;
 mod front;
 mod markdown;
@@ -12,6 +13,7 @@ use std::path::Path;
 use serde::Serialize;
 
 pub use crate::beside::{BesideCode, Session, beside_code, not_loaded};
+pub use crate::carried::{Carried, CarriedPart, Opens, carried_by_every_session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
 #[serde(rename_all = "snake_case")]

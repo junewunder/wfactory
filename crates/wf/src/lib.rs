@@ -21,6 +21,7 @@ mod hand;
 pub mod hook;
 mod hosts;
 mod install;
+mod instructions_needed;
 mod instructions_view;
 mod issue_needs;
 mod job;
@@ -245,7 +246,8 @@ fn run_command(
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::Report(ReportCommand::Instructions(asked)) = command {
-        Output::of(global.json).show(&instructions::list(&asked.checkout)?)?;
+        let out = Output::of(global.json);
+        commands::show_instructions(global.state_dir.as_deref(), asked, now(), out)?;
         return Ok(ExitCode::SUCCESS);
     }
     run_where(command.where_no_state_is(), global, command.name(), execute)

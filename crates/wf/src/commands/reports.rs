@@ -4,9 +4,10 @@ use anyhow::Context;
 use jiff::Timestamp;
 
 use super::{DATABASE_FILE, open_store, since_micros};
-use crate::cli::{DecisionsAsked, ToolsAsked};
+use crate::cli::{DecisionsAsked, InstructionsAsked, ToolsAsked};
 use crate::logging::log_path;
 use crate::output::Output;
+use crate::report::checkout::{CheckoutFolders, folders_of};
 
 pub(super) fn show_decisions(
     asked: &DecisionsAsked,
@@ -23,41 +24,57 @@ pub(super) fn show_decisions(
     )?)
 }
 
+pub(crate) fn read_checkout(
+    state_dir: Option<&Path>,
+    checkout: &Path,
+    more_folders: &[PathBuf],
+) -> anyhow::Result<(CheckoutFolders, Vec<PathBuf>)> {
+    let projects = lane::default_projects_dir().with_context(|| {
+        format!(
+            "cannot find Claude Code's projects directory, since neither {} nor HOME is set: set one, or give only --transcripts DIR in place of --checkout",
+            lane::CONFIG_DIR_VAR
+        )
+    })?;
+    let found = folders_of(checkout, state_dir, &projects)?;
+    if more_folders.is_empty() {
+        found.refuse_none_read(checkout, &projects)?;
+    }
+    let read = found.read.iter().map(|read| PathBuf::from(&read.folder));
+    let folders = more_folders.iter().cloned().chain(read).collect();
+    Ok((found, folders))
+}
+
 pub fn tools_in_transcripts(
     state_dir: Option<&Path>,
     asked: &ToolsAsked,
     now: Timestamp,
 ) -> anyhow::Result<crate::report::ToolsReport> {
     let since_micros = since_micros(now, asked.since)?;
-    let mut folders = asked.transcripts.clone();
-    let checkout = asked
-        .checkout
-        .as_deref()
-        .map(|checkout| {
-            let projects = lane::default_projects_dir().with_context(|| {
-                format!(
-                    "cannot find Claude Code's projects directory, since neither {} nor HOME is set: set one, or give only --transcripts DIR in place of --checkout",
-                    lane::CONFIG_DIR_VAR
-                )
-            })?;
-            let found = crate::report::checkout::folders_of(checkout, state_dir, &projects)?;
-            if asked.transcripts.is_empty() {
-                found.refuse_none_read(checkout, &projects)?;
-            }
-            anyhow::Ok(found)
-        })
-        .transpose()?;
-    folders.extend(
-        checkout
-            .iter()
-            .flat_map(|found| &found.read)
-            .map(|read| PathBuf::from(&read.folder)),
-    );
+    let (checkout, folders) = match &asked.checkout {
+        Some(checkout) => {
+            let (found, folders) = read_checkout(state_dir, checkout, &asked.transcripts)?;
+            (Some(found), folders)
+        }
+        None => (None, asked.transcripts.clone()),
+    };
     let sources = crate::report::load_transcripts(&folders, since_micros)?;
     Ok(crate::report::ToolsReport {
         checkout,
         ..crate::report::tools_report(&sources, asked.kind.as_deref(), asked.top)
     })
+}
+
+pub(crate) fn show_instructions(
+    state_dir: Option<&Path>,
+    asked: &InstructionsAsked,
+    now: Timestamp,
+    out: Output,
+) -> anyhow::Result<()> {
+    if asked.needed {
+        out.show(&crate::instructions_needed::needed(state_dir, asked, now)?)
+    } else {
+        out.show(&instructions::list(&asked.checkout)?)
+    }
 }
 
 pub(super) fn tools_in_log(

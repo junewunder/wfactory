@@ -2,6 +2,7 @@ mod arguments;
 mod commands;
 mod files;
 mod judge;
+mod lints;
 mod names;
 mod paths;
 mod shell;
@@ -12,6 +13,9 @@ mod wrappers;
 use std::path::Path;
 
 use serde::Serialize;
+
+pub use crate::lints::Lints;
+pub use crate::names::says_it_checks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, strum::Display)]
 #[serde(rename_all = "snake_case")]
