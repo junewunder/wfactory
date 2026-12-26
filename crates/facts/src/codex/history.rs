@@ -28,6 +28,12 @@ pub(super) struct Line {
     payload: Value,
 }
 
+impl Line {
+    pub(super) fn is_an_event(&self) -> bool {
+        self.kind == EVENT
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Meta {
     pub(crate) id: String,

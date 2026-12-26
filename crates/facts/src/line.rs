@@ -302,9 +302,7 @@ impl Content {
 
     fn typed(&self) -> Option<String> {
         let message = self.message();
-        if message.trim().is_empty()
-            || sent_by_a_program(&message)
-            || starts_with_any(&message, &KEPT_BY_THE_APP)
+        if message.trim().is_empty() || sent_by_a_program(&message) || was_kept_by_the_app(&message)
         {
             return None;
         }
@@ -452,7 +450,7 @@ impl User {
         let message = self.message.content.message();
         if message.trim().is_empty() {
             None
-        } else if self.head.is_meta || starts_with_any(&message, &KEPT_BY_THE_APP) {
+        } else if self.head.is_meta || was_kept_by_the_app(&message) {
             Some(Sender::App)
         } else {
             Some(Sender::Program)
@@ -595,6 +593,10 @@ fn from_a_person(origin: Option<&Origin>) -> bool {
     origin.is_none_or(|origin| origin.kind == PERSON)
 }
 
+pub(crate) fn was_kept_by_the_app(message: &str) -> bool {
+    starts_with_any(message, &KEPT_BY_THE_APP)
+}
+
 fn starts_with_any(text: &str, prefixes: &[&str]) -> bool {
     let text = text.trim_start();
     prefixes.iter().any(|prefix| text.starts_with(prefix))
@@ -622,7 +624,7 @@ fn skill_as_typed(message: &str) -> Option<String> {
     Some(format!("{name} {args}").trim_end().to_owned())
 }
 
-fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+pub(crate) fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let (_, after) = text.split_once(open)?;
     after.rsplit_once(close).map(|(inside, _)| inside)
 }

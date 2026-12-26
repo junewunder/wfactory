@@ -16,6 +16,7 @@ mod reading;
 mod rework;
 mod search;
 mod sessions;
+mod time;
 mod tip;
 mod view;
 mod views;

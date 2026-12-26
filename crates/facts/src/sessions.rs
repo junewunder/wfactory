@@ -22,8 +22,9 @@ use crate::harness::{Checkout, Harness, History, Parts};
 use crate::kept::Keeping;
 use crate::logged::Log;
 use crate::past::Of;
-use crate::read::read;
+use crate::read::{self, read};
 use crate::reading::Reading;
+use crate::time::{SessionTime, Timing};
 use crate::tip::tip_of_the_default_branch;
 
 const SUBAGENTS_DIR: &str = "subagents";
@@ -395,6 +396,60 @@ impl Sessions {
         });
         every.sort_by_key(|facts| std::cmp::Reverse(seen_last(facts)));
         Ok(every)
+    }
+
+    pub(crate) fn time_of(&self, session: &str) -> anyhow::Result<Option<SessionTime>> {
+        if self.forgotten.has(session) {
+            return Ok(None);
+        }
+        if let Some(found) = self.found(|id| id == session)?.first() {
+            return self.time_in(found).map(Some);
+        }
+        let history = self.codex_histories.get(session);
+        history
+            .map(|history| self.time_in_codex(session, &history.path))
+            .transpose()
+    }
+
+    pub(crate) fn times_of_opened(&self, since: Timestamp) -> anyhow::Result<Vec<SessionTime>> {
+        let mut times = Vec::new();
+        for found in self.opened(Some(since))? {
+            times.push(self.time_in(&found)?);
+        }
+        for (session, history) in &self.codex_histories {
+            let is_asked_for = history.written >= since
+                && !self.forgotten.has(session)
+                && !self.log.has_a_lane_session(session)
+                && !self.transcripts.contains_key(session);
+            if is_asked_for {
+                times.push(self.time_in_codex(session, &history.path)?);
+            }
+        }
+        times.retain(|time| time.last_event.is_none_or(|last| last >= since));
+        times.sort_by_key(|time| std::cmp::Reverse(time.last_event));
+        Ok(times)
+    }
+
+    fn time_in(&self, found: &OpenedTranscripts) -> anyhow::Result<SessionTime> {
+        let mut timing = Timing::new(&self.named);
+        for path in found.files() {
+            let cannot_read = || format!("cannot read the transcript {}", path.display());
+            let lines = BufReader::new(File::open(path).with_context(cannot_read)?);
+            let lacks = read::read_also_without_a_time(lines, |at, event| timing.take(at, event))
+                .with_context(cannot_read)?;
+            timing.has_read_a_file(lacks);
+        }
+        Ok(timing.divided(&found.session))
+    }
+
+    fn time_in_codex(&self, session: &str, path: &Path) -> anyhow::Result<SessionTime> {
+        let cannot_read = || format!("cannot read the transcript {}", path.display());
+        let lines = BufReader::new(File::open(path).with_context(cannot_read)?);
+        let mut timing = Timing::new(&self.named);
+        let lacks = codex::read_also_without_a_time(lines, |at, event| timing.take(at, event))
+            .with_context(cannot_read)?;
+        timing.has_read_a_file(lacks);
+        Ok(timing.divided(session))
     }
 
     fn read(&self, session: &str, path: &Path) -> anyhow::Result<Facts> {

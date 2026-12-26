@@ -1,18 +1,17 @@
 use std::process::ExitCode;
 
-use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use clap::{Arg, ArgAction, ArgMatches, Command};
 use globset::{Glob, GlobBuilder, GlobSetBuilder};
 use jiff::{SignedDuration, Timestamp};
 use wf::Hand;
 
-use super::{since, since_arg};
+use super::{LIMIT, and_more, limit_arg, since, since_arg};
 use crate::harness::short;
 use crate::rework::{Asked, Counted, Judged, Rework, rework};
 use crate::view::View;
 
 const WITHIN: &str = "within";
 const LEAVE_OUT: &str = "leave-out";
-const LIMIT: &str = "limit";
 const REWRITING_CHANGES_SHOWN: usize = 3;
 const HOURS_IN_A_DAY: i64 = 24;
 
@@ -51,12 +50,7 @@ fn command() -> Command {
                 .help("Leave out files that are planned to go or are generated, such as Cargo.lock or generated/**. The path is counted from the top of the repository, and * stops at a /. Give it again for more"),
         )
         .arg(
-            Arg::new(LIMIT)
-                .long(LIMIT)
-                .value_name("COUNT")
-                .default_value("20")
-                .value_parser(value_parser!(u32).range(1..))
-                .help("How many rows to print of each list. --json always has them all"),
+            limit_arg("How many rows to print of each list. --json always has them all"),
         )
         .after_help("It says that lines were rewritten, not that anyone was at fault. It reads only git, in a few runs however long the history is, and no session.\n\nA change is one step of the default branch as this checkout last fetched it: a merge with all its branch brought, or a commit made on it directly. What a branch rewrote of its own before the merge is not seen. A branch that landed as several commits without a merge is counted commit by commit, since git does not say they belong together. The date is when the commit was made.\n\nA line counts as added unless the same change removed the same line elsewhere: a line that moved, or only changed the space around it, still belongs to the change that wrote it. Lines without a letter or digit, such as a lone bracket, are not counted. Where a change removes several equal lines and keeps some, the older ones are taken as kept.\n\nA line counts as rewritten when a later change removes or replaces it within the period, also when a third one brings it back. A line joined or split by a formatter is a new line.\n\nA change younger than the period is too early to say, and is in no share. A part is the first two folders of the path a line was added at.")
 }
@@ -93,13 +87,6 @@ fn changes(count: usize) -> String {
     match count {
         1 => String::from("1 change"),
         count => format!("{count} changes"),
-    }
-}
-
-fn and_more(all: usize, limit: usize) -> String {
-    match all.saturating_sub(limit) {
-        0 => String::new(),
-        more => format!("\nand {more} more: --limit {all} prints them"),
     }
 }
 
