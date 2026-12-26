@@ -226,7 +226,7 @@ time = "1m"
             bin.join(program),
             r#"#!/bin/sh
 echo "${0##*/} $*" >>"${0%/*}/calls"
-echo offline >&2
+echo 'network is unreachable' >&2
 exit 1
 "#,
         )
@@ -284,9 +284,20 @@ exit 1
         std::fs::read_to_string(&calls)
     );
 
+    let invalid = call(
+        "github_read",
+        json!({"kind": "issues", "state": "merged"}),
+        true,
+    );
+    assert!(
+        invalid.starts_with("an issue is never merged"),
+        "keep the original refusal when no GitHub request was made: {invalid}"
+    );
     let refused = call("github_read", json!({"kind": "issue", "number": 7}), true);
     assert!(
-        refused.contains("GitHub") && refused.contains("gh issue view 7"),
+        refused.contains("GitHub")
+            && refused.contains("gh issue view 7")
+            && refused.contains("network is unreachable"),
         "{refused}"
     );
     let passed = call(

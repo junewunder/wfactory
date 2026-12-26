@@ -48,7 +48,10 @@ impl Server<'_> {
                 Answer::in_parts(log).keeping_its_end()
             }
             Ok(read) => Answer::in_parts(read),
-            Err(error) => Answer::refused(format!("could not read from GitHub: {error}")),
+            Err(error) if error.unanswered().is_some() => {
+                Answer::refused(format!("could not read from GitHub: {error}"))
+            }
+            Err(error) => Answer::refused(error.to_string()),
         }
     }
 }
