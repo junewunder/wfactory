@@ -1,20 +1,30 @@
 use std::os::linux::fs::MetadataExt; // uses std::os::linux
 use std::os::{fd::OwnedFd, linux::net::SocketAddrExt}; // uses std::os::linux
 const STATUS: &str = "/proc/self/status"; // uses /proc
-const STARTER: &str = "systemd-run";
+const STARTER: &str = "systemd-run"; // uses systemd-run
 const ADVICE: &str = "systemctl --user reset-failed 'made-up-*'"; // uses systemctl
 #[arg(help = "Needs lingering: loginctl enable-linger")] // uses loginctl
 struct Asked;
+const TCP_TABLES: [&str; 2] = ["/proc/net/tcp", "/proc/net/tcp6"]; // uses /proc/net
+const NEVER_KEPT: [&str; 2] = ["/dev", "/sys"]; // uses /sys
+fn stdout_of(program: &str, args: &[&str], dir: &Path) -> String {
+    command_in_world(program, dir).args(args).output()
+}
 fn uses(pid: u32) {
     std::fs::read(format!("/proc/{pid}/stat")); // uses /proc
     Path::new("/sys").join("devices"); // uses /sys
     let shared = "/dev/shm"; // uses /dev/shm
     std::env::var_os("XDG_RUNTIME_DIR"); // uses XDG_RUNTIME_DIR
-    Command::new(STARTER); // uses systemd-run
+    Command::new(STARTER);
     Command::new("/usr/bin/systemctl"); // uses systemctl
     Command::new("systemd-inhibit"); // uses systemd-inhibit
     Command::new("env").args(["setsid", "sleep", "60"]); // uses setsid
     Command::new("sh").args(["-c", "cd a; exec flock \"$0\" true"]); // uses flock
     folder.join("journalctl"); // uses journalctl
     message.push_str("\nlook with journalctl --user -u made-up"); // uses journalctl
+    for table in TCP_TABLES { std::fs::read_to_string(table); }
+    for path in ["/proc/self/status"] { std::fs::read_to_string(path); } // uses /proc
+    stdout_of("systemctl", &["--user", "list-units"], folder); // uses systemctl
+    let program = "systemctl"; // uses systemctl
+    Command::new(program);
 }

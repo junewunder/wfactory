@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -7,8 +8,12 @@ use crate::endless_wait_lint::is_only_for_tests;
 use crate::files;
 use crate::test_items::{Word, regions, words};
 
+use handed::{Source, Used};
+
+mod handed;
+
 const LIST: &str = "xtask/linux_only.toml";
-const WHY: &str = "macOS has nothing by these names, and code that uses them compiles there and then answers wrongly. Call what the named module of crates/os offers, or add it there. Text that only describes commands goes in a list of strings, which this lint does not refuse. Only a file that is itself for Linux has an entry with its reason in xtask/linux_only.toml";
+const WHY: &str = "macOS has nothing by these names, and code that uses them compiles there and then answers wrongly. Call what the named module of crates/os offers, or add it there. The name of a program that code only describes goes in a list of strings that nothing starts, which this lint does not refuse. A path or a variable is refused in a list too. Only a file that is itself for Linux, or that must name such a path to describe it, has an entry with its reason in xtask/linux_only.toml";
 
 const LINUX: &str = "linux";
 
@@ -43,88 +48,13 @@ const NAMES: &[(&str, Kind, &str)] = &[
     ("std::os::linux", Kind::Module, "process"),
 ];
 
-const TAKES_A_PROGRAM: [&str; 9] = [
-    "arg",
-    "args",
-    "command",
-    "command_in_world",
-    "from",
-    "join",
-    "new",
-    "run",
-    "spawn",
-];
-const NO_CALL: [&str; 8] = ["as", "else", "if", "in", "let", "match", "return", "while"];
 const RUNS_THE_NEXT_WORD: [&str; 6] = ["do", "else", "exec", "nohup", "sudo", "then"];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Within {
-    Call { takes_a_program: bool },
-    List,
-    Neither,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Used {
-    Program,
-    Entry,
-    Value,
-}
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NamedAt {
     pub line: usize,
     pub name: &'static str,
     pub module: &'static str,
-}
-
-fn opens(words: &[Word<'_>], at: usize, constant_functions: &BTreeSet<&str>) -> Within {
-    let before = |back: usize| at.checked_sub(back).map_or("", |at| words[at].text);
-    if words[at].text == "[" {
-        let is_an_attribute = before(1) == "#" || (before(1) == "!" && before(2) == "#");
-        return if is_an_attribute {
-            Within::Neither
-        } else {
-            Within::List
-        };
-    }
-    let called = before(1);
-    if constant_functions.contains(called) {
-        return Within::List;
-    }
-    let starts_as_a_function = called.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
-    let is_a_call = matches!(called, "!" | ">") || starts_as_a_function;
-    if words[at].text != "(" || !is_a_call || NO_CALL.contains(&called) {
-        return Within::Neither;
-    }
-    Within::Call {
-        takes_a_program: TAKES_A_PROGRAM.contains(&called) && before(4) != "String",
-    }
-}
-
-fn used(within: &[Within]) -> Used {
-    let mut around = within
-        .iter()
-        .rev()
-        .filter(|within| **within != Within::Neither);
-    let nearest = around.next();
-    let holds_the_list = around.next();
-    match (nearest, holds_the_list) {
-        (
-            Some(Within::Call {
-                takes_a_program: true,
-            }),
-            _,
-        )
-        | (
-            Some(Within::List),
-            Some(Within::Call {
-                takes_a_program: true,
-            }),
-        ) => Used::Program,
-        (Some(Within::List), _) => Used::Entry,
-        _ => Used::Value,
-    }
 }
 
 fn text_of(literal: &str) -> Option<(usize, &str)> {
@@ -166,15 +96,21 @@ fn has_an_argument(after: &str) -> bool {
 }
 
 fn uses(kind: Kind, before: &str, after: &str, used: Used, is_test: bool) -> bool {
+    let only_repeats = is_test && used != Used::Started;
     match (kind, used) {
-        (Kind::Module, _) | (_, Used::Entry) => false,
+        (Kind::Module, _) => false,
         (Kind::Path, _) => {
-            !is_test || before.is_empty() || before.trim_end().ends_with(['<', '"', '\''])
+            let is_only_a_path = before.is_empty() && !after.contains(char::is_whitespace);
+            !only_repeats || is_only_a_path || before.trim_end().ends_with(['<', '"', '\''])
         }
+        (Kind::Variable, Used::Entry) => !is_test,
         (Kind::Variable, _) => {
-            !is_test || before.is_empty() && after.is_empty() || before.ends_with(['$', '{'])
+            !only_repeats || before.is_empty() && after.is_empty() || before.ends_with(['$', '{'])
         }
-        (_, Used::Program) if after.is_empty() => before.is_empty() || before.ends_with('/'),
+        (_, Used::Entry) => false,
+        (_, Used::Started | Used::NamesAFile) if after.is_empty() => {
+            before.is_empty() || before.ends_with('/')
+        }
         (_, Used::Value) if is_test => false,
         (Kind::SystemdsProgram, _) => has_an_argument(after),
         (Kind::Program, _) => has_an_argument(after) && is_where_a_command_starts(before),
@@ -197,26 +133,6 @@ fn names_in(text: &str, used: Used, is_test: bool) -> Vec<(usize, usize)> {
     found
 }
 
-fn constants<'a>(words: &[Word<'a>]) -> BTreeMap<&'a str, &'a str> {
-    let mut constants = BTreeMap::new();
-    for (at, word) in words.iter().enumerate() {
-        if !matches!(word.text, "const" | "static") {
-            continue;
-        }
-        let ends = words[at..].iter().take(12).position(|end| end.text == ";");
-        let Some(ends) = ends.filter(|ends| *ends > 3) else {
-            continue;
-        };
-        if let [equals, value] = &words[at + ends - 2..at + ends]
-            && equals.text == "="
-            && let Some((_, text)) = text_of(value.text)
-        {
-            constants.insert(words[at + 1].text, text);
-        }
-    }
-    constants
-}
-
 fn names_the_linux_module(words: &[Word<'_>], at: usize) -> bool {
     let is = |at: Option<usize>, text: &str| {
         at.and_then(|at| words.get(at))
@@ -230,13 +146,7 @@ fn names_the_linux_module(words: &[Word<'_>], at: usize) -> bool {
 pub fn names_only_linux_has(source: &str, whole_file_is_tests: bool) -> Vec<NamedAt> {
     let words = words(source);
     let tests = regions(source).tests;
-    let constants = constants(&words);
-    let constant_functions: BTreeSet<&str> = words
-        .windows(3)
-        .filter(|three| three[0].text == "const" && three[1].text == "fn")
-        .map(|three| three[2].text)
-        .collect();
-    let mut within = Vec::new();
+    let handed = OnceCell::new();
     let mut found = BTreeSet::new();
     let mut find = |offset: usize, which: usize| {
         let (name, _, module) = NAMES[which];
@@ -247,27 +157,15 @@ pub fn names_only_linux_has(source: &str, whole_file_is_tests: bool) -> Vec<Name
         });
     };
     for (at, word) in words.iter().enumerate() {
-        match word.text {
-            "(" | "[" | "{" => within.push(opens(&words, at, &constant_functions)),
-            ")" | "]" | "}" => {
-                within.pop();
-            }
-            _ => {}
-        }
         let is_test = whole_file_is_tests || tests.iter().any(|region| word.starts_in(region));
         if names_the_linux_module(&words, at) {
             find(word.start(), NAMES.len() - 1);
-        } else if let Some((opening, text)) = text_of(word.text) {
-            for (inside, which) in names_in(text, used(&within), is_test) {
-                find(word.start() + opening + inside, which);
-            }
-        } else if let Some(text) = constants.get(word.text)
-            && used(&within) == Used::Program
+        } else if let Some((opening, text)) = text_of(word.text)
+            && NAMES.iter().any(|(name, ..)| text.contains(name))
         {
-            for (_, which) in names_in(text, Used::Program, is_test) {
-                if matches!(NAMES[which].1, Kind::Program | Kind::SystemdsProgram) {
-                    find(word.start(), which);
-                }
+            let used = handed.get_or_init(|| Source::new(&words)).used(at);
+            for (inside, which) in names_in(text, used, is_test) {
+                find(word.start() + opening + inside, which);
             }
         }
     }
@@ -426,6 +324,120 @@ mod tests {
         assert_eq!(lines(starts, true), [(1, "loginctl")]);
         let in_a_module = format!("#[cfg(test)]\nmod tests {{ {repeats} }}\n");
         assert_eq!(lines(&in_a_module, false), []);
+    }
+
+    #[test]
+    fn a_test_may_not_read_such_a_path_through_a_shell_a_list_or_a_helper() {
+        for (reads, name) in [
+            (
+                "Command::new(\"sh\").args([\"-c\", \"cat /proc/self/status\"]);",
+                "/proc",
+            ),
+            (
+                "Command::new(\"sh\").args([\"-c\", \"ls -A /dev/shm\"]);",
+                "/dev/shm",
+            ),
+            (
+                "Command::new(\"sh\").args([\"-c\", \"readlink /proc/$$/exe\"]);",
+                "/proc",
+            ),
+            (
+                "let script = \"test -e /sys/fs/cgroup\"; sh.arg(script);",
+                "/sys/fs/cgroup",
+            ),
+            (
+                "Command::new(\"sh\").args([\"-c\", \"env | grep XDG_RUNTIME_DIR\"]);",
+                "XDG_RUNTIME_DIR",
+            ),
+            (
+                "for path in [\"/proc/self/status\"] { std::fs::read(path); }",
+                "/proc",
+            ),
+            (
+                "let said = |script: &str| Command::new(\"sh\").args([\"-c\", script]); said(\"cat /proc/stat\");",
+                "/proc",
+            ),
+        ] {
+            assert_eq!(
+                lines(&format!("fn a() {{ {reads} }}"), true),
+                [(1, name)],
+                "{reads}"
+            );
+        }
+        for repeats in [
+            "assert!(said.contains(\"cannot read /proc/loadavg\"));",
+            "for command in [\"cat /proc/loadavg\", \"/proc/self/exe a\"] { assert!(reads(command)); }",
+            "for part in [\"XDG_RUNTIME_DIR\"] { assert!(said.contains(part)); }",
+        ] {
+            assert_eq!(
+                lines(&format!("fn a() {{ {repeats} }}"), true),
+                [],
+                "{repeats}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_program_handed_to_a_helper_that_starts_it_is_found_and_one_handed_to_another_is_not() {
+        let helpers = "
+            fn sh(script: &str) { let line = format!(\"cd a; {script}\"); Command::new(\"sh\").args([\"-c\", &line]); }
+            fn started<A: Fn(&str) -> u8>(dir: &Path, program: &str) { command_in_world(program, dir); }
+            fn again(program: &str, kept: Map<u8, u8>, dir: &Path) { started(dir, program); }
+            impl World { fn ran(&self, program: &str) { Command::new(program); } }
+            fn told(said: &str, program: &str) { Command::new(program); assert!(said.is_empty()); }
+        ";
+        for (call, name) in [
+            ("sh(\"setsid sleep 30 & echo said\")", "setsid"),
+            ("sh(\"echo said; setsid yes &\")", "setsid"),
+            ("started(dir, \"systemctl\")", "systemctl"),
+            ("again(\"systemctl\", kept, dir)", "systemctl"),
+            ("world.ran(\"flock\")", "flock"),
+            (
+                "for program in [\"git\", \"flock\"] { started(dir, program) }",
+                "flock",
+            ),
+        ] {
+            for is_test in [true, false] {
+                let source = format!("{helpers}fn a() {{ {call}; }}");
+                let last = source.lines().count();
+                assert_eq!(lines(&source, is_test), [(last, name)], "{call}");
+            }
+        }
+        for call in ["told(\"flock\", \"git\")", "kept(\"setsid sleep 30\")"] {
+            assert_eq!(
+                lines(&format!("{helpers}fn a() {{ {call}; }}"), true),
+                [],
+                "{call}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_counts_as_started_only_where_it_is_the_one_that_is_started() {
+        let other =
+            "fn a() { let program = \"flock\"; { let program = \"git\"; Command::new(program); } }";
+        assert_eq!(lines(other, false), []);
+        let same =
+            "fn a() { { let program = \"git\"; } let program = \"flock\"; Command::new(program); }";
+        assert_eq!(lines(same, false), [(1, "flock")]);
+    }
+
+    #[test]
+    fn a_constant_function_hides_no_other_function_of_its_name() {
+        for name in ["new", "from", "run", "read"] {
+            let source = format!(
+                "struct A; impl A {{ const fn {name}() -> A {{ A }} }}
+                fn a() {{ Command::new(\"systemctl\"); }}
+                fn b() {{ Path::new(\"/proc/self/status\"); }}
+                fn c() {{ PathBuf::from(\"/usr/bin/flock\"); }}
+                fn d() {{ world.run(\"setsid\"); }}"
+            );
+            assert_eq!(
+                lines(&source, false),
+                [(2, "systemctl"), (3, "/proc"), (4, "flock"), (5, "setsid")],
+                "{name}"
+            );
+        }
     }
 
     #[test]

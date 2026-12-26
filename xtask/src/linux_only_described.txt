@@ -1,6 +1,5 @@
 const KNOWN: &[&str] = &["flock", "journalctl", "loginctl", "setsid", "systemctl", "systemd-run"];
 const WITH_VERBS: &[(&str, &[&str])] = &[("systemctl", &["start", "stop"])];
-const NEVER_KEPT: [&str; 3] = ["/dev", "/proc", "/sys"];
 const WRAPPERS: &[Wrapper] = &[told("setsid", 0), told("systemd-run", 1)];
 const CASES: &[Case] = &[Case { command: "systemctl --user stop a", runs: &["flock 9"] }];
 const FLOCK: &str = "flock";
