@@ -65,6 +65,7 @@ mod give_back;
 mod hand_hold;
 mod hand_off;
 mod hand_over;
+mod how_it_goes;
 mod idle_log;
 mod ignored_files;
 mod in_flight_sessions;
@@ -308,6 +309,7 @@ pub use crate::give_back::{give_back_builds, give_back_builds_for_room};
 pub use crate::hand_hold::{HeldByHand, go_on, hold_by_hand};
 pub use crate::hand_off::HandedOff;
 pub use crate::hand_over::{HANDED_OVER_STATUS, HandedOver, StackLanderSeen, hand_over};
+pub use crate::how_it_goes::{HowItGoes, LastPrinted, ProcessorTime};
 pub use crate::in_flight_sessions::{RunsAt, SessionInFlight, sessions_in_flight};
 pub use crate::issue_queue::{
     HoldsFn, IssueHold, IssueListing, IssueQueue, ListedIssues, OpenPullRequest, TITLE_LEFT_OUT,
@@ -430,8 +432,8 @@ pub use crate::session::{
 pub use crate::session_build::WrittenBy;
 pub use crate::session_entries::{CANNOT_READ_ITS_SESSIONS, SaidOrDid, SessionEntry};
 pub use crate::session_jobs::{
-    BACKGROUND_WAIT, JobNow, JobStart, background_wait, background_wait_then_take, how_it_ended,
-    ran_in_words,
+    BACKGROUND_WAIT, Began, JobNow, JobStart, background_wait, background_wait_then_take,
+    how_it_ended, ran_in_words,
 };
 pub use crate::session_time::{session_past_its_limit, whole_session_limit};
 pub use crate::sessions_ran::{Ending, PastSession, sessions_ran};

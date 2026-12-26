@@ -21,6 +21,7 @@ use crate::command::Run;
 use crate::each_package::{on_package, package_asked_for, packages_in};
 use crate::files_here::{a_commit_can_hold, files_as_they_stand, git_tree_of};
 use crate::finished_check::{FinishedCheck, Reuse};
+use crate::how_it_goes::HowItGoes;
 use crate::needed_checks::{FilesOfRun, OnTheseFiles, OwnerCheck};
 use crate::owner::{EarlierRuns, OwnerJobTag, OwnerScope};
 use crate::session_jobs::{JobNow, follow_job};
@@ -243,6 +244,7 @@ pub enum OwnerCheckRun {
         time_limit: SignedDuration,
         output: PathBuf,
         output_tail: String,
+        goes: Box<HowItGoes>,
         shared: Option<Box<SharedRun>>,
     },
     WaitingForRoom {
@@ -312,13 +314,15 @@ impl OwnerCheckRun {
                 time_limit,
                 output,
                 output_tail,
+                goes,
                 shared,
             } => format!(
-                "the check {} is still running: {}. Call run_check with {} to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. Its output so far ends:\n{output_tail}",
+                "the check {} is still running: {}. Call run_check with {} to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. {} Its output so far ends:\n{output_tail}",
                 check_and_target(check, target.as_deref()),
                 how_long_it_goes_on(*since, *ran, *time_limit, shared.as_deref()),
                 the_same(target.as_deref()),
-                output.display()
+                output.display(),
+                goes.in_words()
             ),
             OwnerCheckRun::WaitingForRoom {
                 check,
@@ -666,6 +670,7 @@ impl OwnerScope {
                     time_limit,
                     output,
                     output_tail,
+                    goes,
                 } => {
                     checks
                         .unreported
@@ -679,6 +684,7 @@ impl OwnerScope {
                         time_limit,
                         output,
                         output_tail,
+                        goes,
                         shared,
                     });
                 }

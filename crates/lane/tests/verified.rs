@@ -205,7 +205,13 @@ fn a_pass_for_one_target_of_a_check_is_no_run_of_the_check() {
     session.with_runner(|scope, runner, _, unanswered| {
         let target = [String::from("--test"), String::from("one")];
         let job = scope
-            .start_job_with(runner, "gate as a job", &target, SignedDuration::ZERO)
+            .start_job_with(
+                runner,
+                "gate as a job",
+                &target,
+                SignedDuration::ZERO,
+                &mut lane::Unanswered::new(),
+            )
             .unwrap()
             .job()
             .unwrap();
@@ -512,7 +518,13 @@ fn a_units_pass_on_files_from_elsewhere_is_told_as_that_and_never_as_no_run() {
     let ran_here = session.with_runner(|scope, runner, _, _| {
         let target = [String::from("--test"), String::from("one")];
         scope
-            .start_job_with(runner, "gate as a job", &target, SignedDuration::ZERO)
+            .start_job_with(
+                runner,
+                "gate as a job",
+                &target,
+                SignedDuration::ZERO,
+                &mut lane::Unanswered::new(),
+            )
             .unwrap()
             .job()
             .unwrap()

@@ -98,36 +98,41 @@ impl Server<'_> {
             Ok(more) => more,
             Err(why) => return Answer::refused(why),
         };
-        let (name, wait) = (&args.name, DEFAULT_CHECK_WAIT);
+        self.lending_what_it_follows(|server, followed| {
+            let started = (args.name.as_str(), more.as_slice());
+            server.begin_job(started, held, holding.as_ref(), &mut followed.unanswered)
+        })
+        .map_or_else(|error| Answer::refused(error.to_string()), Answer::ok)
+    }
+
+    fn begin_job(
+        &mut self,
+        (name, more): (&str, &[String]),
+        held: Option<SessionScope>,
+        holding: Option<&SessionScope>,
+        unanswered: &mut Unanswered,
+    ) -> Result<String, lane::Error> {
+        let wait = DEFAULT_CHECK_WAIT;
         if let Some(held) = held {
-            return match held.start_job_with(&mut self.runner(), name, &more, wait) {
-                Ok(started) => Answer::ok(
-                    started.in_taken_unit_words(&self.background_wait(&started, holding.as_ref())),
-                ),
-                Err(error) => Answer::refused(error.to_string()),
-            };
+            let started = held.start_job_with(&mut self.runner(), name, more, wait, unanswered)?;
+            return Ok(started.in_taken_unit_words(&self.background_wait(&started, holding)));
         }
-        let answer = match &self.session {
+        match &self.session {
             Served::Lane(scope) => {
                 let scope = scope.clone();
-                scope
-                    .start_job_with(&mut self.runner(), name, &more, wait)
-                    .map(|started| started.in_words())
+                let started =
+                    scope.start_job_with(&mut self.runner(), name, more, wait, unanswered)?;
+                Ok(started.in_words())
             }
             Served::Owner(owner) => {
                 let scope = owner.scope.clone();
-                let started = scope.start_job_with(&mut self.runner(), name, &more, wait);
-                if let Ok(lane::JobStart::Started { name, job, .. }) = &started {
+                let started =
+                    scope.start_job_with(&mut self.runner(), name, more, wait, unanswered)?;
+                if let lane::JobStart::Started { name, job, .. } = &started {
                     self.remember_started(name, *job);
                 }
-                started.map(|started| {
-                    started.in_owner_words(&self.background_wait(&started, holding.as_ref()))
-                })
+                Ok(started.in_owner_words(&self.background_wait(&started, holding)))
             }
-        };
-        match answer {
-            Ok(text) => Answer::ok(text),
-            Err(error) => Answer::refused(error.to_string()),
         }
     }
 
@@ -438,7 +443,7 @@ mod tests {
         let answer = server.start_job(json!({"name": "build"})).within_limit();
         assert_eq!(
             answer.text,
-            "started the job build as job 1. It runs on its own, under its time limit. Call `job` with id 1 to see how it is going, or, when there is nothing else to do until it ends, submit waits with job 1: the session ends and the next one continues it with how the job ended."
+            "started the job build as job 1. It runs on its own, under its time limit. Its command has no earlier good run. Call `job` with id 1 to see how it is going, or, when there is nothing else to do until it ends, submit waits with job 1: the session ends and the next one continues it with how the job ended."
         );
     }
 }

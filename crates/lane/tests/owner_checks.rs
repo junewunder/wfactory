@@ -586,7 +586,12 @@ fn a_job_of_the_same_command_is_never_taken_for_the_checks_run() {
     let job = session
         .with_runner(|scope, runner, _, _| {
             scope
-                .start_job(runner, "gate as a job", SignedDuration::ZERO)
+                .start_job(
+                    runner,
+                    "gate as a job",
+                    SignedDuration::ZERO,
+                    &mut lane::Unanswered::new(),
+                )
                 .unwrap()
         })
         .job()
