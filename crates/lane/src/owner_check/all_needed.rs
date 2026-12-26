@@ -16,6 +16,7 @@ use crate::check_answer::NOT_COUNTED_STARTED_ON;
 use crate::check_by_eye::NeededByEye;
 use crate::check_wait::Leaves;
 use crate::each_package::PackagesUnread;
+use crate::early_failure::output_so_far;
 use crate::files_copy::FilesCopy;
 use crate::finished_check::FinishedCheck;
 use crate::needed_checks::{FilesOfRun, NeededCheck, NeededChecks, OnTheseFiles};
@@ -236,6 +237,18 @@ impl AllNeededRun {
                 "\nFrom the output of {}:\n{}",
                 run.check,
                 run.output_in_words()
+            ));
+        }
+        if let Some(NeededWait::For(
+            run @ OwnerCheckRun::Running {
+                check, output_tail, ..
+            },
+        )) = &self.waits
+            && let Some(failed) = run.failed_so_far()
+        {
+            told.push(format!(
+                "\nFrom the output of {check}: {}",
+                output_so_far(Some(failed), output_tail)
             ));
         }
         told.join("\n")

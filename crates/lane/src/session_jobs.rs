@@ -11,6 +11,7 @@ use tracker::UnitId;
 use crate::check::{Judged, output_tail, verdict_of};
 use crate::clock::Stopwatch;
 use crate::command::{HowItRan, Ran, Run};
+use crate::early_failure::{AnswersAt, output_so_far};
 use crate::how_it_goes::{HowItGoes, earlier_as_a_sentence};
 use crate::own_jobs::OwnJob;
 use crate::owner::OwnerJobTag;
@@ -281,6 +282,7 @@ pub enum JobNow {
         ran: SignedDuration,
         time_limit: SignedDuration,
         output: std::path::PathBuf,
+        failed_so_far: Option<String>,
         output_tail: String,
         goes: Box<HowItGoes>,
         may_be_waited_on: bool,
@@ -316,6 +318,7 @@ impl JobNow {
                 ran,
                 time_limit,
                 output,
+                failed_so_far,
                 output_tail,
                 goes,
                 may_be_waited_on,
@@ -330,10 +333,11 @@ impl JobNow {
                     ),
                 };
                 format!(
-                    "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Its output is in {}. {go_on}; do not poll it with sleep in Bash. {} Its output so far ends:\n{output_tail}",
+                    "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Its output is in {}. {go_on}; do not poll it with sleep in Bash. {} {}",
                     whole_seconds(*ran),
                     output.display(),
-                    goes.in_words()
+                    goes.in_words(),
+                    output_so_far(failed_so_far.as_deref(), output_tail)
                 )
             }
         }
@@ -364,6 +368,7 @@ impl JobNow {
                 ran,
                 time_limit,
                 output,
+                failed_so_far,
                 output_tail,
                 goes,
                 may_be_waited_on: _,
@@ -375,10 +380,11 @@ impl JobNow {
                     ),
                 };
                 format!(
-                    "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}{or_when}. Its output is in {}. Call `job` again to keep waiting; do not poll it with sleep in Bash. {} Its output so far ends:\n{output_tail}",
+                    "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}{or_when}. Its output is in {}. Call `job` again to keep waiting; do not poll it with sleep in Bash. {} {}",
                     whole_seconds(*ran),
                     output.display(),
-                    goes.in_words()
+                    goes.in_words(),
+                    output_so_far(failed_so_far.as_deref(), output_tail)
                 )
             }
         }
@@ -708,7 +714,10 @@ impl SessionScope {
             runner,
             &run,
             id,
-            Budget::start(runner.clock, SignedDuration::ZERO),
+            (
+                Budget::start(runner.clock, SignedDuration::ZERO),
+                AnswersAt::TheEnd,
+            ),
             unanswered,
         )?;
         let job = jobs::load_job(runner.store.sql()?, id)?;
@@ -846,7 +855,10 @@ impl SessionScope {
             runner,
             run,
             id,
-            Budget::start(runner.clock, wait),
+            (
+                Budget::start(runner.clock, wait),
+                AnswersAt::TheFirstFailure,
+            ),
             unanswered,
         )?;
         tracing::info!(
@@ -866,13 +878,14 @@ pub(crate) fn follow_job(
     runner: &mut CheckRunner<'_>,
     run: &Run,
     id: JobId,
-    budget: Budget,
+    (budget, answers_at): (Budget, AnswersAt),
     unanswered: &mut Unanswered,
 ) -> Result<JobNow, Error> {
     loop {
         let now = runner.clock.now();
         let job = Jobs::new(runner.store, runner.os).observe(id, now)?;
         if job.state.is_final() {
+            unanswered.looks_for_no_early_failure_of(id);
             return ended(runner.store, run, &job);
         }
         runner.jobs().refuse_one_under_another_runner(&job)?;
@@ -892,7 +905,8 @@ pub(crate) fn follow_job(
             )?;
         }
         let left = budget.left(clock);
-        if left.is_zero() {
+        let failed_so_far = unanswered.early_failure_of(&job, clock, (answers_at, left))?;
+        if left.is_zero() || failed_so_far.is_some() {
             return Ok(JobNow::Running {
                 name: run.name.clone(),
                 job: id,
@@ -901,6 +915,7 @@ pub(crate) fn follow_job(
                 ran,
                 time_limit: run.time_limit,
                 output: job.spec.output.clone(),
+                failed_so_far,
                 output_tail: output_tail(&job.spec.output)?,
                 goes: Box::new(HowItGoes::look(runner, &job, unanswered)?),
                 may_be_waited_on: job.tag.as_deref().and_then(SessionJobTag::parse).is_some(),

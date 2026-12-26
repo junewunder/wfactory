@@ -277,7 +277,7 @@ pub(crate) fn failures_in_short(read: Option<&ReadForASession>) -> Option<String
     read.and_then(|read| in_short(&read.what_failed, &[]))
 }
 
-fn in_short(read: &WhatFailed, unsteady: &[UnsteadyTest]) -> Option<String> {
+pub(crate) fn in_short(read: &WhatFailed, unsteady: &[UnsteadyTest]) -> Option<String> {
     let note = unsteady::note(unsteady).unwrap_or_default();
     let mut said = String::new();
     if !read.failures.is_empty() {

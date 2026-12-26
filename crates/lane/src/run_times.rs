@@ -128,6 +128,7 @@ mod tests {
             ran: RAN,
             time_limit: RAN,
             output: "/out".into(),
+            failed_so_far: None,
             output_tail: String::new(),
             goes: of_a_first_run(),
             may_be_waited_on: true,
@@ -139,6 +140,7 @@ mod tests {
             ran: RAN,
             time_limit: RAN,
             output: "/out".into(),
+            failed_so_far: None,
             output_tail: String::new(),
             goes: of_a_first_run(),
         };

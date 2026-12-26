@@ -55,8 +55,26 @@ pub struct RunOnEarlierFiles {
 
 impl RunOnEarlierFiles {
     pub fn in_words(&self) -> String {
+        match &self.failures {
+            Some(failures) => format!(
+                "{} It already shows a failure, which may still hold for the files as they stand. Its output is in {}.\n{failures}",
+                self.became_in_words(),
+                self.output.display()
+            ),
+            None => self.became_in_words(),
+        }
+    }
+
+    fn after_its_failure_was_told(&self) -> String {
+        format!(
+            "{} The failure it shows may still hold for the files as they stand.",
+            self.became_in_words()
+        )
+    }
+
+    fn became_in_words(&self) -> String {
         let (job, changed) = (self.job, self.changed.in_words());
-        let became = match self.became {
+        match self.became {
             Became::Stopped => format!(
                 "Job {job}, the run of this check that was still going, was stopped and the check asked for on the files as they stand, since these changed after it started: {changed}."
             ),
@@ -69,13 +87,6 @@ impl RunOnEarlierFiles {
             Became::GoesOnOnItsCopy => format!(
                 "Job {job} runs on a copy of the files as they were when the check was asked for, and its verdict will be about those. These changed since: {changed}. Call run_check again to hear it, or with restart true to stop it and run the check on the files as they stand."
             ),
-        };
-        match &self.failures {
-            Some(failures) => format!(
-                "{became} It already shows a failure, which may still hold for the files as they stand. Its output is in {}.\n{failures}",
-                self.output.display()
-            ),
-            None => became,
         }
     }
 }
@@ -90,7 +101,13 @@ impl OwnerCheckAnswer {
     pub fn in_words(&self) -> String {
         let run = self.run.in_words();
         match &self.on_earlier_files {
-            Some(earlier) => format!("{}\n\n{}", run.trim_end(), earlier.in_words()),
+            Some(earlier) => {
+                let earlier = match self.run.failed_so_far() {
+                    Some(_) => earlier.after_its_failure_was_told(),
+                    None => earlier.in_words(),
+                };
+                format!("{}\n\n{earlier}", run.trim_end())
+            }
             None => run,
         }
     }
