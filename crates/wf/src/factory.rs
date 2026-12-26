@@ -774,9 +774,13 @@ description = \"The word to look for\"
 type = \"integer\"
 description = \"How many folders deep to look\"
 optional = true
+
+[[example]]
+input = { word = \"lamp\" }
+contains = \"a lamp\"
 ```
 
-A type is string, integer, number or boolean, and `size`, the most the answer may hold, may be left out. The script runs at the top of the checkout. It gets the inputs as one JSON object on stdin and each as a variable, here `$INPUT_WORD` and `$INPUT_DEPTH`; one left out is unset. Its stdout is the answer, and a non-zero exit refuses the call with the end of its stderr. A declaration that cannot be used is named as the server starts, and the other tools are served."]
+A type is string, integer, number or boolean, and `size`, the most the answer may hold, may be left out. The script runs at the top of the checkout. It gets the inputs as one JSON object on stdin and each as a variable, here `$INPUT_WORD` and `$INPUT_DEPTH`; one left out is unset. Its stdout is the answer, and a non-zero exit refuses the call with the end of its stderr. A declaration that cannot be used is named as the server starts, and the other tools are served. The command `try-tools` runs the examples; its `--help` says what one may hold."]
     pub fn script_tools(mut self, folder: impl Into<std::path::PathBuf>) -> Factory {
         self.script_folders.push(folder.into());
         self

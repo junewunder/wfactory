@@ -9,7 +9,7 @@ use tracker::ServerWas;
 use super::work_lane::SettledLine;
 use super::{Factory, SystemClock};
 use crate::asked_review::Reviewing;
-use crate::cli::McpArgs;
+use crate::cli::{McpArgs, TryToolsArgs};
 use crate::commands::open_store;
 use crate::guard::ways::Ways;
 use crate::mcp::{
@@ -18,7 +18,7 @@ use crate::mcp::{
 };
 use crate::new_tests::Proving;
 use crate::opened::Opened;
-use crate::output::Render;
+use crate::output::{Output, Render};
 use crate::own_build::{FailedBuild, Keeps, Moves};
 use crate::room_waits::RoomWaits;
 use crate::script_tools::{LeftOut, ScriptTools};
@@ -655,6 +655,20 @@ impl Factory {
 
     pub(super) fn script_tools_in(&self, checkout: &Path, runs: &os::RunsWithInput) -> ScriptTools {
         ScriptTools::of(&self.script_folders, checkout, &self.tools, runs)
+    }
+
+    pub(super) fn try_tools(&self, args: &TryToolsArgs, out: Output) -> anyhow::Result<ExitCode> {
+        anyhow::ensure!(
+            !self.script_folders.is_empty(),
+            "{} has no script tools: a factory names their folder with Factory::script_tools",
+            self.name
+        );
+        let checkout = crate::logging::toplevel_by_files_or_git()
+            .context("try-tools runs the script tools of a checkout, so run it inside one")?;
+        let ended_by = crate::job::ending_signals()?;
+        let runs = os::RunsWithInput::default();
+        let found = self.script_tools_in(&checkout, &runs);
+        crate::script_tools::try_tools(args, &found, &checkout, (&runs, &ended_by), out)
     }
 
     pub(super) fn script_tool_names(&self) -> Vec<String> {
