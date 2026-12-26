@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use wf::first_look::WorkTree;
 
 use super::name_of;
-use crate::checkout::is_a_guides_file;
+use crate::checkout::{blob_text, guides_files_at, is_a_guides_file};
+use crate::default_branch::{Shared, commit_shared_with};
 use crate::guide::Guide;
 
 pub enum Compared<'a> {
@@ -22,36 +21,16 @@ pub struct OnTheDefaultBranch<'a> {
 
 impl<'a> OnTheDefaultBranch<'a> {
     pub fn seen_from(tree: &'a WorkTree, repo: &lane::Repo) -> anyhow::Result<Compared<'a>> {
-        if commit_at(tree, "HEAD").is_none() {
-            return Ok(Compared::NothingIsCommitted);
-        }
-        let lane::Repo { remote, branch, .. } = repo;
-        let places = [
-            format!("refs/remotes/{remote}/{branch}"),
-            format!("refs/heads/{branch}"),
-        ];
-        let tip = places.iter().find_map(|place| commit_at(tree, place));
-        let Some(tip) = tip else {
-            return Ok(Compared::CannotTell(format!(
-                "Which guides are gone was not checked, since this clone does not have the branch {branch}. Get it with git fetch {remote} {branch}:refs/remotes/{remote}/{branch}, or in a workflow check out with fetch-depth: 0"
-            )));
+        let shared = match commit_shared_with(tree, repo) {
+            Shared::NothingIsCommitted => return Ok(Compared::NothingIsCommitted),
+            Shared::CannotTell(why) => {
+                return Ok(Compared::CannotTell(format!(
+                    "Which guides are gone was not checked, since {why}"
+                )));
+            }
+            Shared::At(shared) => shared,
         };
-        let Ok(shared) = tree.git(&["merge-base", "HEAD", &tip], None, None) else {
-            return Ok(Compared::CannotTell(format!(
-                "Which guides are gone was not checked, since this clone holds no commit that HEAD and {branch} share. Get the rest with git fetch --unshallow, or in a workflow check out with fetch-depth: 0"
-            )));
-        };
-        let shared = String::from_utf8_lossy(&shared).trim().to_owned();
-        let listed = tree.git(&["ls-tree", "-r", "-z", "--full-tree", &shared], None, None)?;
-        let blobs = listed
-            .split(|byte| *byte == 0)
-            .filter_map(|line| {
-                let tab = line.iter().position(|byte| *byte == b'\t')?;
-                let file = PathBuf::from(OsStr::from_bytes(&line[tab + 1..]));
-                let blob = std::str::from_utf8(&line[..tab]).ok()?.rsplit(' ').next()?;
-                is_a_guides_file(&file).then(|| (file, blob.to_owned()))
-            })
-            .collect();
+        let blobs = guides_files_at(tree, &shared)?;
         Ok(Compared::With(OnTheDefaultBranch { tree, blobs }))
     }
 
@@ -78,21 +57,11 @@ impl<'a> OnTheDefaultBranch<'a> {
     }
 
     fn was_a_guide(&self, file: &Path, blob: &str) -> bool {
-        self.tree
-            .git(&["cat-file", "blob", blob], None, None)
-            .map_or(true, |text| {
-                Guide::is_one(file, &String::from_utf8_lossy(&text))
-            })
+        blob_text(self.tree, blob).map_or(true, |text| Guide::is_one(file, &text))
     }
 
     fn blob_of(&self, file: &Path) -> anyhow::Result<String> {
         let blob = self.tree.git(&["hash-object"], Some(file), None)?;
         Ok(String::from_utf8_lossy(&blob).trim().to_owned())
     }
-}
-
-fn commit_at(tree: &WorkTree, revision: &str) -> Option<String> {
-    let commit = format!("{revision}^{{commit}}");
-    let answer = tree.git(&["rev-parse", "--verify", "--quiet", &commit], None, None);
-    Some(String::from_utf8_lossy(&answer.ok()?).trim().to_owned())
 }

@@ -79,6 +79,24 @@ pub fn files_and_links_in(tree: &WorkTree) -> anyhow::Result<Vec<PathBuf>> {
     Ok(files.into_iter().collect())
 }
 
+pub fn guides_files_at(tree: &WorkTree, commit: &str) -> anyhow::Result<BTreeMap<PathBuf, String>> {
+    let listed = tree.git(&["ls-tree", "-r", "-z", "--full-tree", commit], None, None)?;
+    Ok(listed
+        .split(|byte| *byte == 0)
+        .filter_map(|line| {
+            let tab = line.iter().position(|byte| *byte == b'\t')?;
+            let file = PathBuf::from(OsStr::from_bytes(&line[tab + 1..]));
+            let blob = std::str::from_utf8(&line[..tab]).ok()?.rsplit(' ').next()?;
+            is_a_guides_file(&file).then(|| (file, blob.to_owned()))
+        })
+        .collect())
+}
+
+pub fn blob_text(tree: &WorkTree, blob: &str) -> anyhow::Result<String> {
+    let text = tree.git(&["cat-file", "blob", blob], None, None)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
 pub fn file_of(name: &str) -> PathBuf {
     Path::new(FOLDER).join(format!("{name}.{EXTENSION}"))
 }

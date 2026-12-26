@@ -17,7 +17,7 @@ use crate::guide::{Guide, Read};
 use crate::limits::never_given_together;
 use crate::names::Unsure;
 use crate::tried::{self, Tried};
-use crate::{NAME, idle, names, notes, personal, private, retired, tested, used};
+use crate::{NAME, covering, idle, names, notes, personal, private, retired, tested, used};
 
 const HISTORY_NOT_CHECKED: &str = "History was not checked, since this clone does not have all of it: a path that a commit moved or removed is listed as unsure. Get the rest with git fetch --unshallow, or in a workflow check out with fetch-depth: 0";
 
@@ -153,6 +153,23 @@ enum GuideCommand {
         since: Option<SignedDuration>,
     },
     #[command(
+        about = "Name the guides whose paths cover some files, or everything this branch changed, each with the files it covers",
+        after_help = "Files are judged by the paths of the repository's guides alone, and need not exist. A folder stands for every file git sees below it. Guides of your own and instructions kept beside the code are not named.\n\n--changed takes what differs from the last commit in common with the default branch, also what is staged, unstaged or in new files git does not ignore. A renamed file counts under both its names. A guide that changed itself is judged as it is and as it was, so one that was removed, or whose paths no longer cover a file, is still named. It is shown as changed, and so is one whose document under from changed.\n\nA program gets the same from guides::for_files and guides::for_changed, and for one commit from guides::for_commit.",
+        group(ArgGroup::new("which").required(true).args(["paths", "changed"]))
+    )]
+    For {
+        #[arg(
+            value_name = "PATH",
+            help = "A file or folder, relative to the folder you are in"
+        )]
+        paths: Vec<PathBuf>,
+        #[arg(
+            long,
+            help = "Take what differs from the merge base with the default branch, uncommitted work included"
+        )]
+        changed: bool,
+    },
+    #[command(
         about = "Give a guide's small tasks to sessions with it and without it, and fail unless those with it did better",
         after_help = "This starts real sessions of the factory's default worker, one after another, and they count towards the plan's usage. Without --yes it says how many it would start, starts none and fails. No gate should run it.\n\nA case of guides/NAME.md is a folder guides/NAME/CASE/ that git sees. Its case.toml has prompt = \"the task\" and check = [\"sh\", \"-c\", \"grep -q word out.txt\"], the command that judges what the session left: exit 0 passes, 75, 126 and 127 give no verdict, and any other exit fails. It may have time_limit = \"15m\", the usual one, for each session and each check, and control = true. Its folder files/ holds the small tree the session starts from, which stands for the folder that holds guides, so the guide's paths are relative to its top. Write a task that sessions get wrong without the guide. A control is one they get right either way, and shows that the guide does no harm: it must pass every time, both ways.\n\nEach run gets a new copy of files/ outside the checkout, a git repository with no commit and none of the checkout's other files. With the guide, the copy also holds its file and the document its from names. Both are taken out again before the check runs, unless files/ has the document itself. The check runs at the top of the copy and finds the case's folder in $GUIDE_CASE, so what the session should not see can be kept there. In both kinds of run .claude/settings.json asks this factory's hooks. A worker whose sessions do not ask them never gets the guide.\n\nA run has no verdict when the guide never reached its session, when the session did not end by itself within the limit or ended with an error, and when the check could not run. A case with such a run is not compared, unless sessions without the guide all passed, which already shows that it proves nothing. Sessions and checks run as jobs, and each line names the file with what the session printed. Ctrl-C stops the one that runs. The copies are removed."
     )]
@@ -210,6 +227,7 @@ fn run<U: ForUnits>(matches: &ArgMatches, hand: &mut Hand<'_>) -> anyhow::Result
         GuideCommand::FromNotes { draft: None } => notes::list(hand),
         GuideCommand::FromNotes { draft: Some(note) } => notes::draft(&note, hand),
         GuideCommand::Used { since } => used::show(since, U::GIVES_INSTRUCTIONS, hand),
+        GuideCommand::For { paths, .. } => covering::show(&paths, hand),
         GuideCommand::Test { name, runs, yes } => tested::run(&name, runs, yes, hand),
         GuideCommand::Try {
             name,
