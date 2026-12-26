@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use jiff::Timestamp;
-use jobs::{JobId, Jobs};
+use jobs::JobId;
 use os::Os;
 use serde::Serialize;
 use store::Store;
@@ -409,7 +409,7 @@ impl OwnerScope {
         let mut checks = Vec::new();
         for called in calls.checks {
             let so_far = self.runs_so_far(
-                &mut Jobs::new(store, os),
+                (store, os),
                 now,
                 self.offer_of_check(called.offered),
                 &called.check,
