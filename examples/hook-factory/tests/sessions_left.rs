@@ -323,6 +323,30 @@ fn committing_only_part_of_a_change_keeps_its_session_after_later_edits() {
 }
 
 #[test]
+fn a_possible_partial_commit_by_an_open_session_does_not_hide_a_later_edit() {
+    let world = World::new();
+    world.starts(ONE, "write");
+    world.runs(ONE, "repo", "echo mine >> one");
+    let before = world.left();
+    assert_eq!(before["open_sessions_left_out"], 1);
+    assert!(holds_nothing(&before["session_not_known"]), "{before:#}");
+
+    a_second_later();
+    sh(
+        &world.at("repo"),
+        "echo hand >> one; git commit -qam both; echo later >> one",
+    );
+
+    let left = world.left();
+    assert_eq!(left["open_sessions_left_out"], 0, "{left:#}");
+    assert_eq!(
+        trees_with_uncommitted_work(&left["session_not_known"]),
+        [(world.at("repo"), vec!["one"])],
+        "{left:#}"
+    );
+}
+
+#[test]
 fn work_from_before_the_notes_names_no_session_however_near_one_ran() {
     let world = World::new();
     sh(

@@ -9,6 +9,7 @@ use wf::first_look::WorkTree;
 
 use super::in_a_file::is_still_in;
 use super::reading::{Blob, Commit, blobs_at, contents_of, fits_a_line, sha256_of};
+use super::sessions::Sessions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,10 +35,20 @@ pub struct Its<'a> {
 
 type ByOneSession<'a, T> = Vec<(&'a Session, &'a T)>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum PossiblePartialCommits {
+pub enum PossiblePartialCommits<'s, 'a> {
     Include,
+    OfClosedSessions(&'s mut Sessions<'a>),
     Omit,
+}
+
+impl PossiblePartialCommits<'_, '_> {
+    fn includes(&mut self, session: &Session) -> anyhow::Result<bool> {
+        Ok(match self {
+            Self::Include => true,
+            Self::OfClosedSessions(sessions) => !sessions.is_open(session)?,
+            Self::Omit => false,
+        })
+    }
 }
 
 pub struct Noted<'a> {
@@ -289,7 +300,7 @@ impl<'a> Noted<'a> {
         &self,
         tree: &WorkTree,
         paths: &[&Path],
-        partial: PossiblePartialCommits,
+        mut partial: PossiblePartialCommits<'_, '_>,
     ) -> anyhow::Result<Vec<Vec<Its<'a>>>> {
         let here = |path: &&Path| -> ByOneSession<'a, Changed> {
             self.changed
@@ -312,7 +323,7 @@ impl<'a> Noted<'a> {
             .iter()
             .zip(noted)
             .map(|(path, noted)| match at_head.get(*path) {
-                Some(at_head) => still_there(tree, path, at_head, noted, partial),
+                Some(at_head) => still_there(tree, path, at_head, noted, &mut partial),
                 None => Ok(Vec::new()),
             })
             .collect()
@@ -439,7 +450,7 @@ fn still_there<'a>(
     path: &Path,
     at_head: &AtHead,
     noted: ByOneSession<'a, Changed>,
-    partial: PossiblePartialCommits,
+    partial: &mut PossiblePartialCommits<'_, '_>,
 ) -> anyhow::Result<Vec<Its<'a>>> {
     if noted.is_empty() {
         return Ok(Vec::new());
@@ -485,9 +496,8 @@ fn still_there<'a>(
         entry.insert(is_in_it);
         Ok(is_in_it)
     };
-    let could_be_partial = partial == PossiblePartialCommits::Include
-        && matches!(at_head.content, Some(Content::Sha256(_)))
-        && matches!(now, Content::Sha256(_));
+    let could_be_partial =
+        matches!(at_head.content, Some(Content::Sha256(_))) && matches!(now, Content::Sha256(_));
     let mut last: Vec<(&Session, &Changed, bool)> = Vec::new();
     for &(session, changed) in &noted {
         if back_at.is_some_and(|back| changed.at <= back) {
@@ -496,7 +506,12 @@ fn still_there<'a>(
         let possibly_partial = if head_moved(changed) {
             match at_head.taken_back_since(changed.at.as_second()) {
                 Some(taken_back) if still_in_file(taken_back)? => false,
-                None if could_be_partial && matches!(changed.content, Content::Sha256(_)) => true,
+                None if could_be_partial
+                    && matches!(changed.content, Content::Sha256(_))
+                    && partial.includes(session)? =>
+                {
+                    true
+                }
                 _ => continue,
             }
         } else {

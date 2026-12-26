@@ -145,7 +145,11 @@ fn left(hand: &Hand<'_, ()>) -> anyhow::Result<Left> {
             .filter(|file| !landed.holds(&file.file, file.at))
             .collect();
         let paths: Vec<&Path> = files.iter().map(|file| file.file.path.as_path()).collect();
-        let makers = noted.who_left(&tree.tree, &paths, PossiblePartialCommits::Include)?;
+        let makers = noted.who_left(
+            &tree.tree,
+            &paths,
+            PossiblePartialCommits::OfClosedSessions(&mut sessions),
+        )?;
         for (file, makers) in files.iter().zip(makers) {
             found.add(&mut sessions, makers, |left, its| {
                 InATree::among(&mut left.uncommitted, tree)
