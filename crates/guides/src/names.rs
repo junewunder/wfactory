@@ -3,6 +3,7 @@ mod history;
 mod spans;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -11,7 +12,7 @@ use wf::first_look::WorkTree;
 
 use crate::document::Named;
 use crate::guide::Guide;
-use commands::{Judged, Repo};
+use commands::{Judged, Past, Repo};
 use history::{Gone, History};
 use spans::{PathNamed, Written};
 
@@ -21,6 +22,8 @@ pub struct Text {
     links_from: Vec<String>,
     may_be_about_another_repository: bool,
     text: String,
+    judged_from: usize,
+    judged_to: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -52,30 +55,38 @@ struct Asked<'t> {
     missing: Missing,
 }
 
-pub fn of_guides(guides: &[Guide]) -> Vec<Text> {
-    let texts: BTreeSet<Text> = guides
-        .iter()
-        .filter_map(|guide| {
-            let document = guide
-                .from
-                .as_deref()
-                .and_then(|from| Named::read(from, guide.folder()).ok());
-            let file = document
-                .as_ref()
-                .map_or(guide.file(), |document| document.path());
-            let mut links_from = vec![folder_of(file.to_str()?).to_owned()];
-            if document.is_none() {
-                links_from.push(guide.folder().to_str()?.to_owned());
+pub fn of_guides(tree: &WorkTree, guides: &[Guide]) -> anyhow::Result<Vec<Text>> {
+    let mut texts = BTreeSet::new();
+    for guide in guides {
+        let document = guide
+            .from
+            .as_deref()
+            .and_then(|from| Named::read(from, guide.folder()).ok());
+        let file = document.as_ref().map_or(guide.file(), Named::path);
+        let (text, part) = match &document {
+            None => (guide.body.clone(), 0..guide.body.len()),
+            Some(document) => {
+                let text = std::fs::read_to_string(tree.folder().join(file))
+                    .with_context(|| format!("cannot read {}", file.display()))?;
+                let part = document.part_of(&text).unwrap_or(0..text.len());
+                (text, part)
             }
-            Some(Text {
-                file: file.to_str()?.to_owned(),
-                links_from,
-                may_be_about_another_repository: false,
-                text: guide.body.clone(),
-            })
-        })
-        .collect();
-    texts.into_iter().collect()
+        };
+        let file = file.to_string_lossy().into_owned();
+        let mut links_from = vec![folder_of(&file).to_owned()];
+        if document.is_none() {
+            links_from.push(guide.folder().to_string_lossy().into_owned());
+        }
+        texts.insert(Text {
+            file,
+            links_from,
+            may_be_about_another_repository: false,
+            text,
+            judged_from: part.start,
+            judged_to: part.end,
+        });
+    }
+    Ok(texts.into_iter().collect())
 }
 
 pub fn of_instructions(tree: &WorkTree) -> anyhow::Result<Vec<Text>> {
@@ -83,10 +94,13 @@ pub fn of_instructions(tree: &WorkTree) -> anyhow::Result<Vec<Text>> {
     for file in instructions::list(tree.folder())?.files {
         let bytes = std::fs::read(tree.folder().join(&file.path))
             .with_context(|| format!("cannot read {}", file.path))?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         texts.push(Text {
             links_from: vec![folder_of(&file.path).to_owned()],
             may_be_about_another_repository: true,
-            text: String::from_utf8_lossy(&bytes).into_owned(),
+            judged_from: 0,
+            judged_to: text.len(),
+            text,
             file: file.path,
         });
     }
@@ -109,13 +123,15 @@ pub fn judge(
         .filter_map(|file| file.extension()?.to_str())
         .collect();
     let mut asked = Vec::new();
+    let past = Past::default();
     for text in texts {
         let repo = Repo {
             files,
             history: &history,
+            past: &past,
             only_what_it_once_had_is_stale: text.may_be_about_another_repository,
         };
-        for written in spans::written_in(&text.text) {
+        for written in spans::written_in(&text.text, &text.judged()) {
             match written {
                 Written::Link(target) => asked.extend(text.links_to(&target)),
                 Written::Code(span) => {
@@ -161,6 +177,10 @@ impl Names {
 }
 
 impl Text {
+    fn judged(&self) -> Range<usize> {
+        self.judged_from..self.judged_to
+    }
+
     fn names(&self, named: PathNamed, extensions: &BTreeSet<&str>) -> Asked<'_> {
         let PathNamed {
             path,

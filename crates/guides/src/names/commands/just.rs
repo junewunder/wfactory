@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::{Judged, Repo, is_a_placeholder};
+use super::{Judged, Repo, file_name, is_a_dependencys, is_a_placeholder, nothing_defines};
 use crate::names::joined;
 
 const NAMES: [&str; 3] = ["justfile", "Justfile", ".justfile"];
@@ -22,16 +22,11 @@ pub fn judge(args: &[&str], repo: &Repo<'_>) -> anyhow::Result<Option<Judged>> {
     }
     let recipe = asked.rsplit("::").next().unwrap_or(asked);
     let mut files: Vec<String> = repo
-        .named(|name| {
-            NAMES.iter().any(|it| name.eq_ignore_ascii_case(it)) || name.ends_with(EXTENSION)
-        })
+        .named(is_a_justfile)
         .into_iter()
         .map(str::to_owned)
         .collect();
     let what = format!("the recipe {recipe}");
-    if files.is_empty() {
-        return repo.nothing_defines(&what, &NAMES).map(Some);
-    }
     let mut next = 0;
     let mut one_is_not_here = false;
     while let Some(file) = files.get(next) {
@@ -64,29 +59,37 @@ pub fn judge(args: &[&str], repo: &Repo<'_>) -> anyhow::Result<Option<Judged>> {
             "no justfile here has {what}, and one brings in a file that is not here"
         ))));
     }
-    let is_stale = !repo.only_what_it_once_had_is_stale || was_a_recipe(recipe, &files, repo)?;
+    let once = repo.once_defined_in(
+        recipe,
+        &repo.past.recipes,
+        |file| {
+            !is_a_dependencys(file)
+                && (is_a_justfile(file_name(file)) || files.iter().any(|it| it == file))
+        },
+        |text| recipes_in(text).names,
+    )?;
+    let is_missed_here = once.iter().any(|file| repo.has(file));
+    if !is_missed_here && let Some(removed) = repo.removed_with(&what, &once)? {
+        return Ok(Some(removed));
+    }
+    if files.is_empty() {
+        return Ok(Some(nothing_defines(&what)));
+    }
+    let is_stale = is_missed_here || !repo.only_what_it_once_had_is_stale;
     Ok(Some(if is_stale {
         Judged::Stale(format!(
             "no justfile here has {what}: name one that is there, or restore it"
         ))
     } else {
         Judged::Unsure(format!(
-            "no justfile here has {what}, and no commit removed one: it may be about another repository"
+            "no justfile here has {what}, and {}: it may be about another repository",
+            repo.nothing_removed_it()
         ))
     }))
 }
 
-fn was_a_recipe(recipe: &str, files: &[String], repo: &Repo<'_>) -> anyhow::Result<bool> {
-    let pattern = format!("^@?{recipe}( .*)?:");
-    for file in files {
-        let changed = repo
-            .history
-            .commits_that_changed_how_often(&pattern, true, file)?;
-        if !changed.is_empty() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+fn is_a_justfile(name: &str) -> bool {
+    NAMES.iter().any(|it| name.eq_ignore_ascii_case(it)) || name.ends_with(EXTENSION)
 }
 
 fn recipes_in(text: &str) -> Recipes {

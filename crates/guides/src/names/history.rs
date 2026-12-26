@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Seek, Write};
 use std::process::{Command, Stdio};
 
 use anyhow::Context;
@@ -169,32 +170,108 @@ impl<'a> History<'a> {
         Ok(most.map(|(place, _)| place))
     }
 
-    pub fn commits_that_changed_how_often(
-        &self,
-        words: &str,
-        is_a_pattern: bool,
-        place: &str,
-    ) -> anyhow::Result<Vec<String>> {
-        if !self.has_a_commit || !self.is_whole {
-            return Ok(Vec::new());
+    pub fn ever_had(&self, pattern: &str, folder: &str) -> anyhow::Result<bool> {
+        if !self.has_a_commit {
+            return Ok(false);
         }
-        let words = format!("-S{words}");
-        let mut args = vec![
+        let answer = self.answer(&[
             "log",
+            "-1",
+            "--root",
             "--full-history",
             "--no-show-signature",
             "--no-renames",
             "--format=%H",
-            &words,
-        ];
-        args.extend(is_a_pattern.then_some("--pickaxe-regex"));
-        args.extend(["HEAD", "--", place]);
-        Ok(self.answer(&args)?.lines().map(str::to_owned).collect())
+            &format!("-S{pattern}"),
+            "--pickaxe-regex",
+            "HEAD",
+            "--",
+            folder,
+        ])?;
+        Ok(!answer.is_empty())
     }
 
-    pub fn text_at(&self, commit: &str, file: &str) -> Option<String> {
-        self.answer(&["cat-file", "blob", &format!("{commit}:{file}")])
-            .ok()
+    pub fn every_text_of(
+        &self,
+        is_one: impl Fn(&str) -> bool,
+    ) -> anyhow::Result<Vec<(String, String)>> {
+        if !self.has_a_commit {
+            return Ok(Vec::new());
+        }
+        let changes = self.tree.git(
+            &[
+                "log",
+                "-m",
+                "--root",
+                "--full-history",
+                "--no-show-signature",
+                "--raw",
+                "-z",
+                "--no-renames",
+                "--no-abbrev",
+                "--format=",
+                "HEAD",
+            ],
+            None,
+            None,
+        )?;
+        let mut seen = BTreeSet::new();
+        let mut versions: Vec<(&str, &str)> = Vec::new();
+        let mut parts = changes
+            .split(|byte| *byte == 0)
+            .map(|part| std::str::from_utf8(part).unwrap_or_default());
+        while let Some(part) = parts.next() {
+            let Some(change) = part.trim_start().strip_prefix(':') else {
+                continue;
+            };
+            let file = parts.next().unwrap_or_default();
+            if !is_one(file) {
+                continue;
+            }
+            let mut fields = change.split(' ').skip(2);
+            let (before, after) = (fields.next(), fields.next());
+            for blob in [after, before].into_iter().flatten() {
+                if blob.contains(|digit| digit != '0') && seen.insert((file, blob)) {
+                    versions.push((file, blob));
+                }
+            }
+        }
+        let texts = self.blobs(versions.iter().map(|(_, blob)| *blob))?;
+        Ok(versions
+            .iter()
+            .filter_map(|(file, blob)| Some(((*file).to_owned(), texts.get(*blob)?.clone())))
+            .collect())
+    }
+
+    fn blobs<'b>(
+        &self,
+        blobs: impl Iterator<Item = &'b str>,
+    ) -> anyhow::Result<BTreeMap<String, String>> {
+        let mut input = tempfile::tempfile().context("cannot make a file of blobs for git")?;
+        let lines: String = blobs.map(|blob| format!("{blob}\n")).collect();
+        input
+            .write_all(lines.as_bytes())
+            .and_then(|()| input.rewind())
+            .context("cannot write the blobs for git")?;
+        let answer = self.tree.git(&["cat-file", "--batch"], None, Some(input))?;
+        let mut texts = BTreeMap::new();
+        let mut rest = answer.as_slice();
+        while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+            let head = String::from_utf8_lossy(&rest[..end]);
+            rest = &rest[end + 1..];
+            let [blob, _, size] = head.split(' ').collect::<Vec<_>>()[..] else {
+                continue;
+            };
+            let size: usize = size
+                .parse()
+                .with_context(|| format!("cannot read git's line about a blob {head:?}"))?;
+            let text = rest
+                .get(..size)
+                .with_context(|| format!("git gave less of the blob {blob} than it said"))?;
+            texts.insert(blob.to_owned(), String::from_utf8_lossy(text).into_owned());
+            rest = rest.get(size + 1..).unwrap_or_default();
+        }
+        Ok(texts)
     }
 
     fn answer(&self, args: &[&str]) -> anyhow::Result<String> {

@@ -227,6 +227,101 @@ fn a_removed_recipe_script_or_verb_fails_and_an_unknown_tools_command_passes() {
 }
 
 #[test]
+fn a_recipe_script_or_verb_whose_whole_file_was_removed_in_any_folder_fails() {
+    let named = "Run `just build`, `npm run lint`, `pnpm lint` and `cargo xtask mend`.";
+    let world = World::of(&[
+        ("guides/top.md", &guide("", named)),
+        ("AGENTS.md", named),
+        ("web/justfile", "[private]\nbuild target:\n    true\n"),
+        ("web/package.json", r#"{"scripts": {"lint": "true"}}"#),
+        ("crates/xtask/Cargo.toml", "[package]\nname = \"xtask\"\n"),
+        ("crates/xtask/src/main.rs", "enum Verb { Mend }"),
+    ]);
+    assert!(world.unsure().is_empty());
+    world.git(&["rm", "-q", "-r", "web", "crates"]);
+    let fail = || {
+        let said = world.fails_with(&["--instructions"]);
+        for file in ["guides/top.md", "AGENTS.md"] {
+            for says in [
+                "`just build`: the recipe build was defined in web/justfile, and it was removed",
+                "`npm run lint`: the script lint was defined in web/package.json, and it was removed",
+                "`pnpm lint`: the script lint was defined in web/package.json, and it was removed",
+                "`cargo xtask mend`: the xtask verb mend was defined in crates/xtask/Cargo.toml, and it was removed",
+            ] {
+                let says = format!("{file}: {says}");
+                assert!(said.contains(&says), "{says}: {said}");
+            }
+        }
+    };
+    fail();
+    world.commit();
+    fail();
+    world.put("justfile", "test:\n    true\n");
+    world.put("package.json", "{}");
+    world.commit();
+    fail();
+
+    let never = "Run `just serve`, `pnpm serve` and `cargo xtask fly`.";
+    world.put("AGENTS.md", never);
+    world.says(&never.replace("just serve", "just test"));
+    let passed = world.passes_with(&["--instructions"]);
+    assert_eq!(passed["unsure"].as_array().unwrap().len(), 5, "{passed}");
+}
+
+#[test]
+fn a_removed_justfile_that_agents_md_leans_on_fails_and_one_that_never_had_the_recipe_does_not() {
+    let world = World::of(&[
+        ("AGENTS.md", "Run `just build`."),
+        ("justfile", "build:\n    true\n"),
+    ]);
+    world.git(&["rm", "-q", "justfile"]);
+    world.commit();
+    let said = world.fails_with(&["--instructions"]);
+    assert!(
+        said.contains("AGENTS.md: `just build`: the recipe build was defined in justfile, and it was removed in commit "),
+        "{said}"
+    );
+    world.says("Run `just serve`.");
+    assert_eq!(world.unsure(), ["`just serve`"]);
+}
+
+#[test]
+fn a_long_document_a_guide_names_is_judged_whole_or_in_the_section_it_names() {
+    let long = vec!["word"; 201].join(" ");
+    let document = format!(
+        "# A\n\nOf a.\n\n## Kept\n\n{long}\n\nSee `src/old.rs` and [b][gone].\n\n## Other\n\nSee `src/other.rs`.\n\n[gone]: gone.md\n"
+    );
+    let world = World::of(&[
+        ("docs/a.md", &document),
+        ("docs/gone.md", "B."),
+        ("src/old.rs", "one\ntwo\nthree\n"),
+        ("src/other.rs", "four\nfive\nsix\n"),
+    ]);
+    let from = |from: &str| world.put("guides/top.md", &guide(&format!("from = {from:?}"), ""));
+    from("docs/a.md");
+    assert!(world.unsure().is_empty());
+    world.git(&["mv", "src/old.rs", "src/new.rs"]);
+    world.git(&["mv", "src/other.rs", "src/another.rs"]);
+    world.git(&["rm", "-q", "docs/gone.md"]);
+    let old = "docs/a.md: `src/old.rs`: it was moved to src/new.rs";
+    let link = "docs/a.md: the link to gone.md: it was removed";
+    let other = "docs/a.md: `src/other.rs`: it was moved to src/another.rs";
+    for (named, says, does_not_say) in [
+        ("docs/a.md", vec![old, link, other], vec![]),
+        ("docs/a.md#kept", vec![old, link], vec![other]),
+        ("docs/a.md#other", vec![other], vec![old, link]),
+    ] {
+        from(named);
+        let said = world.fails_with(&[]);
+        assert!(says.iter().all(|it| said.contains(it)), "{named}: {said}");
+        assert!(
+            !does_not_say.iter().any(|it| said.contains(it)),
+            "{named}: {said}"
+        );
+    }
+}
+
+#[test]
 fn a_shallow_clone_says_that_history_was_not_checked() {
     let world = World::of(&[
         ("guides/top.md", &guide("", "See `src/old.rs`.")),

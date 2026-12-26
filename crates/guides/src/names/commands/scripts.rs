@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use super::{Judged, Repo, is_a_placeholder, leads_outside};
+use super::{
+    Judged, Repo, file_name, is_a_dependencys, is_a_placeholder, leads_outside, nothing_defines,
+};
 
 const FILE: &str = "package.json";
 const YARN: &str = "yarn";
@@ -80,9 +82,6 @@ pub fn judge(manager: &str, args: &[&str], repo: &Repo<'_>) -> anyhow::Result<Op
     let name = script.name;
     let what = format!("the script {name}");
     let files = repo.named(|file| file == FILE);
-    if files.is_empty() {
-        return repo.nothing_defines(&what, &[FILE]).map(Some);
-    }
     let mut unread = None;
     for file in &files {
         match scripts_in(&repo.text(file)?) {
@@ -96,15 +95,30 @@ pub fn judge(manager: &str, args: &[&str], repo: &Repo<'_>) -> anyhow::Result<Op
             "{file} cannot be read, and no other {FILE} here has {what}"
         ))));
     }
-    let must_be_here = script.can_only_be_a_script && !repo.only_what_it_once_had_is_stale;
-    if must_be_here || was_a_script(name, &files, repo)? {
-        return Ok(Some(Judged::Stale(format!(
-            "no {FILE} here has {what}: name one that is there, or restore it"
-        ))));
+    let once = repo.once_defined_in(
+        name,
+        &repo.past.scripts,
+        |file| file_name(file) == FILE && !is_a_dependencys(file),
+        |text| scripts_in(text).unwrap_or_default(),
+    )?;
+    let is_missed_here = once.iter().any(|file| repo.has(file));
+    if !is_missed_here && let Some(removed) = repo.removed_with(&what, &once)? {
+        return Ok(Some(removed));
     }
-    Ok(Some(Judged::Unsure(format!(
-        "no {FILE} here has {what}, and no commit removed one: it may be a program that a package brings, or be about another repository"
-    ))))
+    if files.is_empty() {
+        return Ok(Some(nothing_defines(&what)));
+    }
+    let must_be_here = script.can_only_be_a_script && !repo.only_what_it_once_had_is_stale;
+    Ok(Some(if is_missed_here || must_be_here {
+        Judged::Stale(format!(
+            "no {FILE} here has {what}: name one that is there, or restore it"
+        ))
+    } else {
+        Judged::Unsure(format!(
+            "no {FILE} here has {what}, and {}: it may be a program that a package brings, or be about another repository",
+            repo.nothing_removed_it()
+        ))
+    }))
 }
 
 fn script_run<'a>(manager: &str, args: &[&'a str]) -> Option<Script<'a>> {
@@ -151,24 +165,6 @@ fn scripts_in(text: &str) -> Option<BTreeSet<String>> {
     let package: Value = serde_json::from_str(text).ok()?;
     let scripts = package["scripts"].as_object();
     Some(scripts.map_or_else(BTreeSet::new, |it| it.keys().cloned().collect()))
-}
-
-fn was_a_script(name: &str, files: &[&str], repo: &Repo<'_>) -> anyhow::Result<bool> {
-    for file in files {
-        let commits =
-            repo.history
-                .commits_that_changed_how_often(&format!("\"{name}\""), false, file)?;
-        let held = commits
-            .iter()
-            .flat_map(|commit| [commit.clone(), format!("{commit}^")])
-            .filter_map(|commit| repo.history.text_at(&commit, file))
-            .filter_map(|text| scripts_in(&text))
-            .any(|scripts| scripts.contains(name));
-        if held {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 #[cfg(test)]

@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 
 const CUT_A_PATH_SHORT: [char; 6] = ['*', '?', '<', '{', '$', '\u{2026}'];
@@ -16,9 +18,11 @@ pub struct PathNamed {
     pub surely_a_path: bool,
 }
 
-pub fn written_in(text: &str) -> Vec<Written> {
+pub fn written_in(text: &str, part: &Range<usize>) -> Vec<Written> {
     Parser::new_ext(text, Options::ENABLE_TABLES)
-        .filter_map(|event| match event {
+        .into_offset_iter()
+        .filter(|(_, at)| part.contains(&at.start))
+        .filter_map(|(event, _)| match event {
             Event::Code(code) => Some(Written::Code(code.into_string())),
             Event::Start(
                 Tag::Link {
@@ -123,7 +127,7 @@ mod tests {
     fn only_inline_code_and_links_are_read_and_not_blocks() {
         let text = "Read [`a.md`](docs/a%20b.md#part), `just\nbuild`.\n\n```sh\ncat gone.md\n```\n\n![](x.png) <a@example.com> plain.md\n";
         assert_eq!(
-            written_in(text),
+            written_in(text, &(0..text.len())),
             [
                 Written::Link(String::from("docs/a%20b.md#part")),
                 Written::Code(String::from("a.md")),
@@ -135,6 +139,15 @@ mod tests {
         for outside in ["https://a.example/b", "mailto:a", "#part", "//a.example/b"] {
             assert_eq!(file_linked(outside), None, "{outside}");
         }
+    }
+
+    #[test]
+    fn a_link_in_a_part_is_read_with_its_target_from_below_the_part() {
+        let text = "`a.md`\n\n[b][it]\n\n`c.md`\n\n[it]: d.md\n";
+        assert_eq!(
+            written_in(text, &(8..16)),
+            [Written::Link(String::from("d.md"))]
+        );
     }
 
     #[test]
