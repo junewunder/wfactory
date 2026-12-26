@@ -230,6 +230,10 @@ pub(crate) fn name_of(kind: Kind, shape: &str) -> String {
     if matches!(kind, Kind::Detour | Kind::EmptyInput) {
         return format!("{}:{shape}", kind.as_str());
     }
+    hashed_name_of(kind, shape)
+}
+
+pub(crate) fn hashed_name_of(kind: Kind, shape: &str) -> String {
     let hash: String = Sha256::digest(shape.as_bytes())
         .iter()
         .take(HASH_BYTES)

@@ -1,0 +1,12 @@
+stateDiagram-v2
+    [*] --> open
+    open --> accepted: accept
+    open --> declined: decline
+    open --> later: put_off
+    later --> open: time_is_up
+    later --> accepted: accept
+    later --> declined: decline
+    later --> later: put_off
+    declined --> open: cost_doubled
+    declined --> accepted: accept
+    accepted --> declined: decline

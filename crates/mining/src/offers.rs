@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Context;
+use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wf::report::{SessionKey, Step};
@@ -41,6 +42,8 @@ pub struct NamedCommand {
 struct InputName {
     name: String,
 }
+
+const STILL_OFFERED_WITHIN: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 const STEPS_WITHOUT_THEIR_PROMPTS: &str = "
 SELECT id, unit, attempt, kind, build, started_at,
@@ -89,7 +92,38 @@ pub(crate) fn once_each(sessions: &[SessionCalls]) -> impl Iterator<Item = &Sess
     })
 }
 
+impl Offered {
+    pub fn and(mut self, other: Offered) -> Offered {
+        fn add<T: PartialEq>(to: &mut Vec<T>, more: Vec<T>) {
+            for one in more {
+                if !to.contains(&one) {
+                    to.push(one);
+                }
+            }
+        }
+        add(&mut self.checks, other.checks);
+        add(&mut self.jobs, other.jobs);
+        add(&mut self.inputs, other.inputs);
+        self
+    }
+}
+
 impl Calls {
+    pub fn offered_lately(&self) -> Offered {
+        let offers = || {
+            self.sessions.iter().filter_map(|session| {
+                Some((session.last_at_micros, self.offers.get(&session.session)?))
+            })
+        };
+        let newest = offers().map(|(at, _)| at).max().unwrap_or_default();
+        let lately = i64::try_from(STILL_OFFERED_WITHIN.as_micros()).unwrap_or(i64::MAX);
+        offers()
+            .filter(|(at, _)| newest.saturating_sub(*at) <= lately)
+            .fold(Offered::default(), |all, (_, offered)| {
+                all.and(offered.clone())
+            })
+    }
+
     pub fn each_session_once(mut self) -> Calls {
         self.sessions = once_each(&self.sessions).cloned().collect();
         self

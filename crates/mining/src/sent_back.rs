@@ -6,6 +6,7 @@ use serde::Serialize;
 use wf::report::one_line;
 use wf::{Timestamp, UnitId};
 
+use crate::cost::OnceInUnit;
 use crate::friction::{Kind, MAX_EXAMPLES, name_of};
 use crate::judged::session_in_words;
 use crate::telling::{Rules, Telling};
@@ -32,6 +33,8 @@ pub struct GateFailure {
     pub units: usize,
     pub failures: usize,
     pub examples: Vec<SentBackExample>,
+    #[serde(skip)]
+    pub(crate) times: Vec<OnceInUnit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -154,6 +157,14 @@ impl GateFailure {
                 .collect(),
             units: units.len(),
             failures: behind.len(),
+            times: behind
+                .iter()
+                .map(|behind| OnceInUnit {
+                    unit: behind.step.unit.0,
+                    at_micros: behind.step.ended_at.as_microsecond(),
+                    waited_ms: None,
+                })
+                .collect(),
         }
     }
 
