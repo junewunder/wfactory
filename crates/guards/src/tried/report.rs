@@ -2,14 +2,13 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
+use facts::past::{End, Known, Of, PastCall, PastSession, known};
 use jiff::Timestamp;
 use secrets::Secrets;
 use serde_json::{Value, json};
 use wf::guard::{Answer, CheckoutsThen, Guard, InThePast};
 use wf::hook::Event;
 use wf::report::one_line;
-
-use super::past_calls::{End, Known, NotRead, Of, PastCall, PastSession, known};
 
 const MOST_EXAMPLES: usize = 10;
 
@@ -38,13 +37,14 @@ pub struct Tried<'g> {
     sessions_opened: usize,
     sessions_of_lanes: usize,
     cut_short: usize,
+    broken_lines: u64,
     failed_on: usize,
     first_failure: Option<String>,
     examples: BTreeMap<String, Example>,
 }
 
 pub struct Around<'a> {
-    pub not_read: &'a NotRead,
+    pub forgotten_sessions: usize,
     pub secrets: &'a Secrets,
     pub case: Option<&'a Path>,
 }
@@ -111,20 +111,28 @@ impl<'g> Tried<'g> {
             sessions_opened: 0,
             sessions_of_lanes: 0,
             cut_short: 0,
+            broken_lines: 0,
             failed_on: 0,
             first_failure: None,
             examples: BTreeMap::new(),
         }
     }
 
-    pub fn judge(&mut self, session: PastSession) {
+    pub fn judge(&mut self, session: PastSession) -> anyhow::Result<()> {
+        if let Some(error) = session.not_read {
+            return Err(error);
+        }
         match session.of {
             Of::SomeoneOpened => self.sessions_opened += 1,
-            Of::ALane => self.sessions_of_lanes += 1,
+            Of::ALane | Of::AReviewer => self.sessions_of_lanes += 1,
         }
         self.cut_short += session.cut_short;
+        self.broken_lines += session.broken_lines;
         self.calls += session.calls.len();
-        for PastCall { asked_as, end, at } in session.calls {
+        for PastCall {
+            asked_as, end, at, ..
+        } in session.calls
+        {
             for event in asked_as {
                 let matched = match self.guard.on_a_past_call(&event, self.checkouts) {
                     Ok(InThePast::LetsItThrough) => continue,
@@ -147,6 +155,7 @@ impl<'g> Tried<'g> {
                 break;
             }
         }
+        Ok(())
     }
 
     fn examples(&self) -> Vec<(&str, &Example)> {
@@ -202,7 +211,7 @@ impl<'g> Tried<'g> {
                 "calls are not judged: the log kept only their start",
             ),
             (
-                around.not_read.forgotten_sessions,
+                around.forgotten_sessions,
                 "sessions are left out: they were forgotten on request",
             ),
         ];
@@ -212,10 +221,10 @@ impl<'g> Tried<'g> {
                 .filter(|(count, _)| *count > 0)
                 .map(|(count, what)| format!("{count} {what}")),
         );
-        if around.not_read.broken_lines > 0 {
+        if self.broken_lines > 0 {
             lines.push(format!(
                 "{} lines of transcripts could not be read",
-                around.not_read.broken_lines
+                self.broken_lines
             ));
         }
         if let Some(failure) = &self.first_failure {
@@ -280,8 +289,8 @@ impl<'g> Tried<'g> {
             "depends_on_the_state_then": self.depends.json(),
             "depends_on_which_folders_were_checkouts": self.checkout_not_known.json(),
             "calls_cut_short": self.cut_short,
-            "sessions_forgotten_on_request": around.not_read.forgotten_sessions,
-            "broken_lines": around.not_read.broken_lines,
+            "sessions_forgotten_on_request": around.forgotten_sessions,
+            "broken_lines": self.broken_lines,
             "guard_failed_on": self.failed_on,
             "first_failure": self.first_failure,
             "examples": examples,

@@ -13,6 +13,7 @@ mod nested;
 mod passages;
 mod quotes;
 mod ranking;
+mod tried;
 mod used;
 
 use wf::Factory;

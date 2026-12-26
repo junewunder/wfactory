@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lane::{SUBMIT_TOOL, Submitted, served_name};
 use serde::{Deserialize, Serialize};
@@ -7,8 +7,9 @@ use together::{Changed, Notes, Session, Whose};
 use wf::first_look::WorkTree;
 use wf::hook::{Event, Moment};
 
-use super::{By, Called, paths};
+use super::{By, Called, Heard, Judged, paths, those_called_for};
 use crate::checkout;
+use crate::guide::Guide;
 
 pub const KEY: &str = "finished";
 const FORM: &str = "finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }";
@@ -71,33 +72,49 @@ pub fn called_for(event: &Event, state_dir: &Path) -> anyhow::Result<Vec<Called>
 }
 
 fn called_for_by_what_was_changed(by_tree: &BTreeMap<&Path, Vec<&Changed>>) -> Vec<Called> {
+    let everywhere: Vec<PathBuf> = by_tree
+        .values()
+        .flatten()
+        .map(|changed| changed.path.clone())
+        .collect();
     let mut called = Vec::new();
     for (top, changed) in by_tree {
-        let its: Vec<&Path> = changed
+        let its: Vec<PathBuf> = changed
             .iter()
             .filter(|changed| !matches!(changed.whose, Whose::OneOf(_)))
-            .map(|changed| changed.path.as_path())
+            .map(|changed| changed.path.clone())
             .collect();
-        for guide in checkout::above(top, its.iter().copied()) {
-            let Some(finished) = &guide.finished else {
-                continue;
-            };
-            let is_changed = paths::matching(guide.folder(), &finished.changed);
-            let is_counterpart = paths::matching(guide.folder(), &finished.untouched);
-            let touched_it = by_tree
-                .values()
-                .flatten()
-                .any(|changed| is_counterpart(&changed.path));
-            let Some(path) = its.iter().find(|path| is_changed(path)) else {
-                continue;
-            };
-            if !touched_it {
-                called.push(Called {
-                    by: By::Path(path.to_path_buf()),
-                    guide,
-                });
-            }
-        }
+        let guides = checkout::above(top, its.iter().map(PathBuf::as_path));
+        let heard = Heard::Finish {
+            changed: its,
+            everywhere: everywhere.clone(),
+        };
+        called.extend(those_called_for(guides, |guide| judge(guide, &heard)));
     }
     called
+}
+
+pub fn judge(guide: &Guide, heard: &Heard) -> Judged {
+    let (
+        Some(finished),
+        Heard::Finish {
+            changed,
+            everywhere,
+        },
+    ) = (&guide.finished, heard)
+    else {
+        return Judged::HasNoSuchCue;
+    };
+    let is_changed = paths::matching(guide.folder(), &finished.changed);
+    let is_counterpart = paths::matching(guide.folder(), &finished.untouched);
+    let Some(path) = changed.iter().find(|path| is_changed(path)) else {
+        return Judged::DoesNot(format!(
+            "no file under {} was changed",
+            finished.changed.join(", ")
+        ));
+    };
+    match everywhere.iter().find(|path| is_counterpart(path)) {
+        Some(touched) => Judged::DoesNot(format!("{} was changed too", touched.display())),
+        None => Judged::Calls(By::Path(path.clone())),
+    }
 }

@@ -1,0 +1,214 @@
+mod past;
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use wf::Hand;
+use wf::hook::{App, Call, Ended, Event, Moment};
+use wf::report::shell::files_written;
+use wf::report::{BASH_TOOL, EDIT_TOOLS};
+
+use crate::checkout::{InCheckout, in_checkout};
+use crate::cues::paths::in_our_trees;
+use crate::cues::{self, By, Called, Heard, Judged, Typed};
+use crate::given::{self, ForUnits, Had};
+use crate::guide::Guide;
+
+pub use self::past::show as over_past_sessions;
+
+pub const SOMETHING_IS_WRONG: &str =
+    "Something is wrong with the guides here: guides check says what";
+const GETS_NOTHING: &str = "A new session would get nothing.";
+const SAME_NAME: &str = "a guide of the same name was given, and a session gets one of a name";
+
+pub enum Tried {
+    Edit(PathBuf),
+    Command(String),
+    Request(String),
+}
+
+struct Would {
+    called: Vec<Called>,
+    heard: Heard,
+    top: PathBuf,
+    not_here: Option<String>,
+}
+
+pub fn show<U: ForUnits>(tried: Tried, hand: &Hand<'_>) -> anyhow::Result<()> {
+    let folder = std::env::current_dir()?;
+    let root = hand.root()?;
+    let Would {
+        called,
+        heard,
+        top,
+        not_here,
+    } = match tried {
+        Tried::Edit(path) => edits::<U>(&folder.join(path), &folder, root),
+        Tried::Command(command) => runs::<U>(command, &folder, root),
+        Tried::Request(prompt) => types::<U>(prompt, &folder, root),
+    }?;
+    let mut had = Had::default();
+    let given: Vec<Called> = called
+        .into_iter()
+        .filter(|called| had.gets(&called.guide))
+        .collect();
+    let InCheckout { guides, faults } = in_checkout(&top)?;
+    let not_given: Vec<(&Guide, String)> = guides
+        .iter()
+        .filter(|guide| !given.iter().any(|called| called.guide == **guide))
+        .filter_map(|guide| match cues::judge(guide, &heard) {
+            Judged::HasNoSuchCue => None,
+            Judged::DoesNot(why) => Some((guide, why)),
+            Judged::Calls(_) => Some((
+                guide,
+                not_here.clone().unwrap_or_else(|| SAME_NAME.to_owned()),
+            )),
+        })
+        .collect();
+    let bodies: Vec<String> = given.iter().map(|it| it.guide.body.clone()).collect();
+    let text = given::in_one_text(&bodies);
+    let mut human = vec![if given.is_empty() {
+        GETS_NOTHING.to_owned()
+    } else {
+        text.clone()
+    }];
+    if !not_given.is_empty() {
+        human.push(String::from("\nNot given:"));
+        human.extend(
+            not_given
+                .iter()
+                .map(|(guide, why)| format!("  {}: {why}", named(guide))),
+        );
+    }
+    if !faults.is_empty() {
+        human.push(format!("\n{SOMETHING_IS_WRONG}"));
+    }
+    let given: Vec<Value> = given
+        .iter()
+        .map(|Called { guide, by }| with(guide, json!({ "by": shown(by) })))
+        .collect();
+    let not_given: Vec<Value> = not_given
+        .iter()
+        .map(|(guide, why)| with(guide, json!({ "why": why })))
+        .collect();
+    hand.show(
+        &human.join("\n"),
+        &json!({ "text": text, "given": given, "not_given": not_given, "faults": faults }),
+    )
+}
+
+fn edits<U: ForUnits>(file: &Path, folder: &Path, root: &Path) -> anyhow::Result<Would> {
+    let call = call(EDIT_TOOLS[0], json!({ "file_path": file }));
+    let called = given::called_for_in_an_opened_session::<U>(&ended(call, folder))?;
+    let mut here = in_our_trees(folder, vec![file]);
+    Ok(match here.pop() {
+        Some((tree, path)) => Would {
+            called,
+            heard: Heard::Edit(path),
+            top: tree.folder().to_path_buf(),
+            not_here: None,
+        },
+        None => Would {
+            called,
+            heard: Heard::Edit(file.to_path_buf()),
+            top: root.to_path_buf(),
+            not_here: Some(format!(
+                "{} is in no checkout of this repository",
+                file.display()
+            )),
+        },
+    })
+}
+
+fn runs<U: ForUnits>(command: String, folder: &Path, root: &Path) -> anyhow::Result<Would> {
+    let call = call(BASH_TOOL, json!({ "command": command }));
+    let before = event(folder, Moment::BeforeTool(call.clone()));
+    let after = ended(call, folder);
+    let mut called = given::called_for_in_an_opened_session::<U>(&before)?;
+    called.extend(given::called_for_in_an_opened_session::<U>(&after)?);
+    let written = files_written(&command, folder);
+    let files = written.named.iter().chain(&written.only_removed);
+    let here = in_our_trees(folder, files.map(PathBuf::as_path).collect());
+    let top = here
+        .first()
+        .map_or(root, |(tree, _)| tree.folder())
+        .to_path_buf();
+    let changes: Vec<PathBuf> = here
+        .into_iter()
+        .filter(|(tree, _)| tree.folder() == top)
+        .map(|(_, path)| path)
+        .collect();
+    if !changes.is_empty() {
+        let changed: Vec<&Path> = changes.iter().map(PathBuf::as_path).collect();
+        called.extend(given::called_for_by_changes::<U>(&after, &top, &changed)?);
+    }
+    Ok(Would {
+        called,
+        heard: Heard::Command {
+            text: command,
+            changes,
+        },
+        top,
+        not_here: None,
+    })
+}
+
+fn types<U: ForUnits>(prompt: String, folder: &Path, root: &Path) -> anyhow::Result<Would> {
+    let heard = Heard::Request(Typed::read(&prompt));
+    let sent = event(folder, Moment::PromptSent { prompt });
+    Ok(Would {
+        called: given::called_for_in_an_opened_session::<U>(&sent)?,
+        heard,
+        top: root.to_path_buf(),
+        not_here: None,
+    })
+}
+
+fn call(tool: &str, input: Value) -> Call {
+    Call {
+        id: None,
+        tool: tool.to_owned(),
+        input,
+    }
+}
+
+fn ended(call: Call, folder: &Path) -> Event {
+    let ended = Ended::Answered(Value::Null);
+    event(folder, Moment::AfterTool { call, ended })
+}
+
+fn event(folder: &Path, moment: Moment) -> Event {
+    Event {
+        app: App::ClaudeCode,
+        session: String::new(),
+        subagent: None,
+        folder: folder.to_path_buf(),
+        step: None,
+        permission_mode: None,
+        moment,
+    }
+}
+
+fn named(guide: &Guide) -> String {
+    match &guide.from {
+        Some(from) => format!("{} (from {from})", guide.name),
+        None => guide.name.clone(),
+    }
+}
+
+fn with(guide: &Guide, mut more: Value) -> Value {
+    more["guide"] = json!(guide.name);
+    more["file"] = json!(guide.file());
+    if let Some(from) = &guide.from {
+        more["from"] = json!(from);
+    }
+    more
+}
+
+fn shown(by: &By) -> Option<String> {
+    match by {
+        By::Path(path) => Some(path.display().to_string()),
+        By::Words(words) | By::Failure(words) => Some(words.clone()),
+        By::Question => None,
+    }
+}

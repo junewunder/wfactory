@@ -1,5 +1,4 @@
 mod case;
-mod past_calls;
 mod report;
 
 use std::path::{Path, PathBuf};
@@ -7,11 +6,11 @@ use std::process::ExitCode;
 
 use anyhow::{Context, bail};
 use clap::{Arg, ArgMatches, Command, value_parser};
+use facts::past::{Logged, checkouts_then, each_session};
 use wf::Handler::WithoutStore;
 use wf::guard::Guard;
 use wf::{Factory, Hand};
 
-use self::past_calls::{Logged, checkouts_then, each_session};
 use self::report::{Around, Tried};
 
 const COMMAND: &str = "guard";
@@ -55,14 +54,14 @@ fn run(asked: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
     let logged = Logged::read(hand.state_dir())?;
     let checkouts = checkouts_then(hand, &logged)?;
     let mut tried = Tried::of(guard, &checkouts);
-    let not_read = each_session(hand, &logged, |session| tried.judge(session))?;
+    let forgotten_sessions = each_session(hand, &logged, None, |session| tried.judge(session))?;
     let written = case
         .map(|file| {
             case::write(file, guard, &checkouts, &tried.in_order()).map(|()| file.as_path())
         })
         .transpose();
     let around = Around {
-        not_read: &not_read,
+        forgotten_sessions,
         secrets: &lane::secrets_near([hand.root()?]),
         case: written.as_ref().ok().copied().flatten(),
     };

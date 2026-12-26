@@ -13,6 +13,7 @@ use wf::{FailedHere, Hand};
 use crate::ask;
 use crate::checkout;
 use crate::cues::{self, By, Called, failed, finished};
+use crate::guide::Guide;
 use crate::nested;
 
 pub const DELIVERED: &str = "guide.delivered";
@@ -101,11 +102,44 @@ pub fn give_after_a_shell_call<U: ForUnits>(
     hand: &Hand<'_, ()>,
 ) -> anyhow::Result<Answer> {
     let changed = together::changed_by_this_call(event, hand)?;
-    let mut called = cues::called_for_by_changes(&changed);
+    let Some(top) = changed.first().map(|changed| &changed.work_tree) else {
+        return Ok(Answer::Nothing);
+    };
+    let paths: Vec<&Path> = changed.iter().map(|it| it.path.as_path()).collect();
+    deliver(event, hand, called_for_by_changes::<U>(event, top, &paths)?)
+}
+
+pub fn called_for_by_changes<U: ForUnits>(
+    event: &Event,
+    top: &Path,
+    changed: &[&Path],
+) -> anyhow::Result<Vec<Called>> {
+    let mut called = cues::called_for_by_changes(top, changed);
     if U::GIVES_INSTRUCTIONS {
-        called.extend(nested::called_for_by_changes(event, &changed)?);
+        called.extend(nested::called_for_by_changes(event, top, changed)?);
     }
-    deliver(event, hand, called)
+    Ok(called)
+}
+
+pub fn called_for_in_an_opened_session<U: ForUnits>(event: &Event) -> anyhow::Result<Vec<Called>> {
+    let mut called = cues::called_for_in_an_opened_session(event)?;
+    if U::GIVES_INSTRUCTIONS {
+        called.extend(nested::called_for(event)?);
+    }
+    Ok(called)
+}
+
+#[derive(Default)]
+pub struct Had(BTreeSet<(String, Option<String>)>);
+
+impl Had {
+    pub fn gets(&mut self, guide: &Guide) -> bool {
+        self.0.insert((guide.name.clone(), guide.from.clone()))
+    }
+}
+
+pub fn in_one_text(bodies: &[String]) -> String {
+    bodies.join("\n\n")
 }
 
 pub fn give<U: ForUnits>(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
@@ -153,7 +187,7 @@ pub fn explain<U: ForUnits>(
     }
     wf::wait_until_logged(THE_LOG_IS_WRITTEN_WITHIN);
     drop(lock);
-    Ok(Some(bodies.join("\n\n")))
+    Ok(Some(in_one_text(&bodies)))
 }
 
 pub fn were_perhaps_asked_for(event: &Event, _: &StateDir) -> bool {
@@ -175,7 +209,7 @@ fn deliver(event: &Event, hand: &Hand<'_, ()>, called: Vec<Called>) -> anyhow::R
     if bodies.is_empty() {
         return Ok(Answer::Nothing);
     }
-    Ok(Answer::ForAgent(bodies.join("\n\n")))
+    Ok(Answer::ForAgent(in_one_text(&bodies)))
 }
 
 fn note_until_the_hook_ends(
@@ -210,7 +244,7 @@ fn note_new_ones(
     let keeps_words = lane::forgotten_on_request(hand.state_dir(), context.session).is_none();
     let mut bodies = Vec::new();
     for Called { guide, by } in called {
-        if !had.insert((guide.name.clone(), guide.from.clone())) {
+        if !had.gets(&guide) {
             continue;
         }
         let (path, words, failed) = match by {
@@ -304,14 +338,15 @@ impl<'e> Context<'e> {
         row.fields["session"] == self.session && row.fields["subagent"].as_str() == self.subagent
     }
 
-    fn delivered(&self, state_dir: &Path) -> anyhow::Result<BTreeSet<(String, Option<String>)>> {
+    fn delivered(&self, state_dir: &Path) -> anyhow::Result<Had> {
         let text = |row: &EventRow, name: &str| row.fields[name].as_str().map(str::to_owned);
-        Ok(logged(state_dir, DELIVERED)?
+        let delivered = logged(state_dir, DELIVERED)?
             .iter()
             .filter(|row| self.is_of_the_same_agent(row))
             .filter(|row| row.fields["compactions"].as_u64().unwrap_or(0) == self.compactions)
             .filter_map(|row| Some((text(row, "guide")?, text(row, "from"))))
-            .collect())
+            .collect();
+        Ok(Had(delivered))
     }
 }
 
