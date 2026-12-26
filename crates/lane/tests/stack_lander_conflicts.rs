@@ -1965,6 +1965,19 @@ fn a_newer_settlement_stands_beside_the_one_onto_the_branch_also_while_its_check
     assert_eq!(round.landed[0].pull_requests, [twice], "{round:?}");
 }
 
+fn merges_with_a_base_get_only_commits_as_git_before_2_45_needs(log: &support::Capture) {
+    let mut merges = log.named("git.run");
+    merges.retain(|run| run["args"].starts_with("merge-tree --write-tree --merge-base="));
+    assert!(!merges.is_empty());
+    for merge in &merges {
+        let (_, given) = merge["args"].split_once("--merge-base=").unwrap();
+        for given in given.split(' ') {
+            let kind = support::git(Path::new(&merge["dir"]), &["cat-file", "-t", given]);
+            assert_eq!(kind, "commit", "{given} in {merge:?}: make a commit of it");
+        }
+    }
+}
+
 #[test]
 fn a_settlement_is_kept_when_the_branch_moves_and_forgotten_once_it_conflicts_with_the_branch() {
     let (queue, _) = Queue::where_two_conflicts_with_the_branch();
@@ -1976,7 +1989,9 @@ fn a_settlement_is_kept_when_the_branch_moves_and_forgotten_once_it_conflicts_wi
     }
     let before = support::remote_head(&queue.harness);
     support::push_elsewhere(&queue.harness.origin, "other.txt", "other");
-    assert_eq!(turn(&mut settler, never_asked), Turn::NothingToSettle);
+    let (kept, log) = captured(|| turn(&mut settler, never_asked));
+    assert_eq!(kept, Turn::NothingToSettle);
+    merges_with_a_base_get_only_commits_as_git_before_2_45_needs(&log);
     support::push_elsewhere(&queue.harness.origin, LIST, "all else\n");
     let interrupted = |_: &ToSettle<'_>| Settling::Interrupted { why: String::new() };
     let (_, log) = captured(|| turn(&mut settler, interrupted));

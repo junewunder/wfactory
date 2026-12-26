@@ -996,11 +996,12 @@ impl StackLander {
     fn merged_files(
         &self,
         tree: &Path,
-        base: &str,
-        sides: [&str; 2],
+        base_commit: &str,
+        side_commits: [&str; 2],
     ) -> Result<(bool, String), ToolError> {
-        let base = format!("--merge-base={base}");
-        let args = ["merge-tree", "--write-tree", &base, sides[0], sides[1]];
+        let base = format!("--merge-base={base_commit}");
+        let [ours, theirs] = side_commits;
+        let args = ["merge-tree", "--write-tree", &base, ours, theirs];
         let ran = self.git.ran(tree, &args)?;
         match (ran.code, ran.stdout.lines().next()) {
             (Some(code @ (0 | 1)), Some(files)) => Ok((code == 0, files.to_owned())),
@@ -1040,9 +1041,13 @@ impl StackLander {
 
     fn may_fit_again(&self, tree: &Path, tip: &str, made: &Made) -> Result<bool, ToolError> {
         let landed = self.landed_part_of_its_stack(tree, tip, made)?;
-        let (clean, stack_on_tip) = self.merged_files(tree, &landed, [tip, &made.onto])?;
-        let onto = if clean { &stack_on_tip } else { tip };
-        Ok(self.carried(tree, onto, made)?.is_some())
+        let (clean, files) = self.merged_files(tree, &landed, [tip, &made.onto])?;
+        if !clean {
+            return Ok(self.carried(tree, tip, made)?.is_some());
+        }
+        let message = "Merge the stack a conflict was settled onto into what landed since";
+        let stack_on_tip = self.merge_commit(tree, &files, [tip, &made.onto], message)?;
+        Ok(self.carried(tree, &stack_on_tip, made)?.is_some())
     }
 
     pub(super) fn merged_as_settled(
