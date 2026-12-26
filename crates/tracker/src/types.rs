@@ -323,6 +323,8 @@ impl Display for Cause {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Transition {
+    #[serde(flatten)]
+    pub issue_people: Option<crate::IssuePeople>,
     pub cause: Cause,
     pub id: i64,
     pub unit: UnitId,

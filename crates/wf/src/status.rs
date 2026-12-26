@@ -12,9 +12,9 @@ use serde::Serialize;
 use store::Store;
 use strum::IntoEnumIterator;
 use tracker::{
-    Above, Blocker, BrokenAt, Cursor, LandedUnit, NewsItem, NewsKind, NotAsOf, OverseerWait,
-    PlannedCommand, Run, RunId, Runs, TakesDefault, Tier, Tracker, Tried, UnitId, WaitGraph,
-    WaitsOn,
+    Above, Blocker, BrokenAt, Cursor, IssuePeople, LandedUnit, NewsItem, NewsKind, NotAsOf,
+    OverseerWait, PlannedCommand, Run, RunId, Runs, TakesDefault, Tier, Tracker, Tried, UnitId,
+    WaitGraph, WaitsOn,
 };
 
 use crate::awake::MaySleep;
@@ -89,6 +89,8 @@ pub struct StuckLine {
     pub incident: Option<i64>,
     pub cause: tracker::Cause,
     pub unit: UnitId,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: String,
     pub why: String,
     pub since: Timestamp,
@@ -156,6 +158,8 @@ pub struct LaneLine {
     pub running: bool,
     pub job: Option<String>,
     pub unit: Option<i64>,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub attempt: Option<u32>,
     pub step: Option<String>,
     pub since: Option<Timestamp>,
@@ -212,6 +216,8 @@ pub struct GoalLaneLine {
 pub struct TurnLine {
     pub lander: String,
     pub unit: UnitId,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: String,
     pub alone: bool,
     pub holds: bool,
@@ -262,6 +268,8 @@ impl FetchedBase<'_> {
 pub struct OwnersLine {
     pub session: String,
     pub unit: i64,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: String,
     pub attempt: u32,
     pub step: Option<String>,
@@ -272,6 +280,8 @@ pub struct OwnersLine {
 #[derive(Debug, Serialize)]
 pub struct NeedsLine {
     pub unit: UnitId,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: String,
     pub on: Vec<String>,
 }
@@ -279,6 +289,8 @@ pub struct NeedsLine {
 #[derive(Debug, Serialize)]
 pub struct WaitingLine {
     pub unit: UnitId,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: String,
     pub since: Timestamp,
     pub ready: bool,
@@ -305,6 +317,8 @@ impl WaitingLine {
 pub struct RoomLine {
     pub lane: String,
     pub unit: UnitId,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: String,
     pub attempt: u32,
     pub memory: Option<u64>,
@@ -332,6 +346,8 @@ impl RoomLine {
 pub struct BuildLine {
     pub lane: String,
     pub unit: UnitId,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: String,
     pub attempt: u32,
     pub why: String,
@@ -344,6 +360,8 @@ pub struct FolderLine {
     pub wait: jobs::FolderWait,
     pub command: Vec<String>,
     pub unit: Option<UnitId>,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: Option<String>,
 }
 
@@ -384,11 +402,8 @@ fn folder_waits(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Resul
     waiting
         .into_iter()
         .map(|(wait, job)| {
-            let unit = job
-                .tag
-                .as_deref()
-                .and_then(lane::attempt_of_job)
-                .map(|(unit, _)| unit);
+            let attempt = job.tag.as_deref().and_then(lane::attempt_of_job);
+            let unit = attempt.map(|(unit, _)| unit);
             let title = unit
                 .map(|unit| Tracker::new(store).show(unit))
                 .transpose()?
@@ -396,6 +411,12 @@ fn folder_waits(store: &mut Store, os: &dyn Os, now: Timestamp) -> anyhow::Resul
             Ok(FolderLine {
                 wait,
                 command: job.spec.command,
+                issue_people: match attempt {
+                    Some((id, attempt)) => {
+                        tracker::issue_people_at(store.sql()?, id, Some(attempt))?
+                    }
+                    None => None,
+                },
                 unit,
                 title,
             })
@@ -460,6 +481,8 @@ pub struct PausedLane {
     pub lane: String,
     pub provider: Option<lane::Plan>,
     pub unit: Option<UnitId>,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
     pub title: Option<String>,
     pub until: Timestamp,
     pub why: String,
@@ -632,7 +655,15 @@ pub struct Waits {
 #[derive(Debug, Serialize)]
 pub struct LandedSince {
     pub since: Timestamp,
-    pub units: Vec<LandedUnit>,
+    pub units: Vec<LandedLine>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LandedLine {
+    #[serde(flatten)]
+    pub landed: LandedUnit,
+    #[serde(flatten)]
+    pub issue_people: Option<IssuePeople>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1671,7 +1702,7 @@ impl Render for Status {
                     .strftime("%Y-%m-%d %H:%M"),
                 landed.units.len()
             ));
-            for unit in &landed.units {
+            for LandedLine { landed: unit, .. } in &landed.units {
                 text.push_str(&format!(
                     "  unit {} {:?} at {}",
                     unit.unit,
@@ -1740,6 +1771,7 @@ fn needs_the_owner(
                 failed_check: lane::last_failed_check(store.sql()?, stuck.unit)?,
                 incident: stuck.incident,
                 unit: stuck.unit,
+                issue_people: tracker::issue_people_at(store.sql()?, stuck.unit, None)?,
                 title: stuck.title,
                 why: stuck.why,
                 cause: stuck.cause,
@@ -1760,6 +1792,20 @@ fn needs_the_owner(
         no_lander,
         planned_commands: Vec::new(),
     })
+}
+
+fn held_issue_people(
+    store: &Store,
+    held: Option<&tracker::Unit>,
+) -> anyhow::Result<Option<IssuePeople>> {
+    let Some(unit) = held else {
+        return Ok(None);
+    };
+    Ok(tracker::issue_people_at(
+        store.sql()?,
+        unit.id,
+        Some(unit.attempt),
+    )?)
 }
 
 fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
@@ -1798,17 +1844,22 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
                     .map(ToString::to_string)
                     .collect(),
             };
-            WaitingLine {
+            Ok(WaitingLine {
                 unit: waiting.unit,
+                issue_people: tracker::issue_people_at(
+                    store.sql()?,
+                    waiting.unit,
+                    Some(waiting.attempt),
+                )?,
                 title: title(waiting.unit),
                 since: waiting.since,
                 ready: waiting.over,
                 only_the_owner_moves: owner.is_some(),
                 kept_for_session: kept_for.remove(&waiting.unit),
                 on,
-            }
+            })
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     let mut room = Vec::new();
     let mut builds = Vec::new();
     let mut paused = Vec::new();
@@ -1817,6 +1868,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
             (WaitsOn::Room, Some(unit), Some(attempt), _) => room.push(RoomLine {
                 lane: wait.holder,
                 unit,
+                issue_people: tracker::issue_people_at(store.sql()?, unit, Some(attempt))?,
                 title: title(unit),
                 attempt,
                 memory: wait.memory,
@@ -1827,6 +1879,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
             (WaitsOn::Build, Some(unit), Some(attempt), _) => builds.push(BuildLine {
                 lane: wait.holder,
                 unit,
+                issue_people: tracker::issue_people_at(store.sql()?, unit, Some(attempt))?,
                 title: title(unit),
                 attempt,
                 why: wait.why,
@@ -1841,6 +1894,7 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
                     lane: wait.holder,
                     provider: lane::Plan::named_in(&wait.why).map(|(plan, _)| plan),
                     unit: held.map(|unit| unit.id),
+                    issue_people: held_issue_people(store, held)?,
                     title: held.map(|unit| unit.title.clone()),
                     until,
                     why: wait.why,
@@ -1857,12 +1911,15 @@ fn waits(store: &mut Store, now: Timestamp) -> anyhow::Result<Waits> {
         issues,
         needs: needs
             .into_iter()
-            .map(|(unit, on)| NeedsLine {
-                unit,
-                title: title(unit),
-                on,
+            .map(|(unit, on)| {
+                Ok(NeedsLine {
+                    unit,
+                    issue_people: tracker::issue_people_at(store.sql()?, unit, None)?,
+                    title: title(unit),
+                    on,
+                })
             })
-            .collect(),
+            .collect::<anyhow::Result<_>>()?,
         waiting,
         usage,
         room,
@@ -2038,7 +2095,19 @@ pub fn status(
             .map(|since| -> anyhow::Result<LandedSince> {
                 Ok(LandedSince {
                     since,
-                    units: tracker::landed_since(store.sql()?, since)?,
+                    units: tracker::landed_since(store.sql()?, since)?
+                        .into_iter()
+                        .map(|landed| {
+                            Ok(LandedLine {
+                                issue_people: tracker::issue_people_at(
+                                    store.sql()?,
+                                    landed.unit,
+                                    None,
+                                )?,
+                                landed,
+                            })
+                        })
+                        .collect::<anyhow::Result<_>>()?,
                 })
             })
             .transpose()
@@ -2061,6 +2130,7 @@ pub fn status(
         owner_sessions.push(OwnersLine {
             session: holder,
             unit: unit.id.0,
+            issue_people: tracker::issue_people_at(store.sql()?, unit.id, Some(unit.attempt))?,
             title: unit.title.clone(),
             attempt: unit.attempt,
             since: step.as_ref().map(|step| step.since),
@@ -2092,19 +2162,22 @@ pub fn status(
     let turns = tracker::BranchTurns::new(store)
         .on_branch(landers.branch)?
         .into_iter()
-        .map(|turn| TurnLine {
-            lander: tracker::lander_holder(turn.lander.as_deref()),
-            unit: turn.unit,
-            title: titles
-                .iter()
-                .find(|unit| unit.id == turn.unit)
-                .map(|unit| unit.title.clone())
-                .unwrap_or_default(),
-            alone: turn.alone,
-            holds: turn.may_go,
-            since: turn.asked_at,
+        .map(|turn| {
+            Ok(TurnLine {
+                lander: tracker::lander_holder(turn.lander.as_deref()),
+                unit: turn.unit,
+                issue_people: tracker::issue_people_at(store.sql()?, turn.unit, None)?,
+                title: titles
+                    .iter()
+                    .find(|unit| unit.id == turn.unit)
+                    .map(|unit| unit.title.clone())
+                    .unwrap_or_default(),
+                alone: turn.alone,
+                holds: turn.may_go,
+                since: turn.asked_at,
+            })
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     let queue = queue(store, now, &QueueSeen::default())?;
     let evidence = part("faults", || {
         faults::Evidence::read(
@@ -2362,6 +2435,7 @@ fn running(
             running: job.is_some_and(|job| !job.state.is_final()),
             job: job.map(|job| job.name.to_string()),
             unit: held.map(|unit| unit.id.0),
+            issue_people: held_issue_people(store, held)?,
             attempt: held.map(|unit| unit.attempt),
             step_job,
             since: step.as_ref().map(|step| step.since),

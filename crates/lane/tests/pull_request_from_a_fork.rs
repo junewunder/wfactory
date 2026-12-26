@@ -135,6 +135,57 @@ fn take_issue(
 }
 
 #[test]
+fn a_reader_records_who_applied_the_label_without_needing_permission_to_check_their_role() {
+    let maintainer = serde_json::json!({"login": "mai", "__typename": "User"});
+    for (current_label, actor, expected) in [
+        ("approved", maintainer.clone(), "mai"),
+        ("approved", serde_json::Value::Null, "unknown"),
+        ("other", maintainer, "keeper"),
+    ] {
+        let world = World::new();
+        let fake = &world.gh;
+        fake.viewer_has("READ");
+        fake.refuses_permissions("gh: Resource not accessible (HTTP 403)\n");
+        let record = serde_json::json!({"data": {"repository": {"i61": {
+            "number": 61, "title": "issue 61", "state": "OPEN",
+            "author": {"login": "reporter", "__typename": "User"},
+            "labels": {"nodes": [{"name": current_label}]},
+            "labelings": {
+                "pageInfo": {"hasPreviousPage": false, "startCursor": null},
+                "nodes": [{
+                    "createdAt": "2026-02-03T04:05:06Z",
+                    "actor": actor, "label": {"name": "approved"}
+                }]
+            },
+            "blockedBy": {"totalCount": 0, "nodes": []}
+        }}}});
+        std::fs::write(fake.state.join("fresh"), record.to_string()).unwrap();
+        let gh = lane::Gh {
+            labels_from: lane::LabelsFrom::WhoMayApprove,
+            ..pull_requests::gh_for(fake, &world.repo())
+        };
+        let (lane::Took::Claimed(claim), _) = take_issue(&world, 61, &gh).unwrap() else {
+            panic!("a reader can take a labeled issue from a fork")
+        };
+        let people =
+            tracker::issue_people_at(&world.harness.sql(), claim.unit.id, Some(claim.attempt))
+                .unwrap()
+                .unwrap();
+        assert_eq!(people.asked_by, "reporter");
+        assert_eq!(
+            people.approved_by, expected,
+            "use the last actor only while the approval label is present"
+        );
+        assert!(
+            fake.calls()
+                .iter()
+                .any(|call| call.contains("LABELED_EVENT"))
+        );
+        assert_eq!(fake.called("api repos/o/r/collaborators/mai/permission"), 0);
+    }
+}
+
+#[test]
 fn a_reader_takes_an_unapproved_issue_locally_beside_open_pulls_then_publishes_only_from_the_fork()
 {
     let world = World::new();
@@ -177,6 +228,13 @@ fn a_reader_takes_an_unapproved_issue_locally_beside_open_pulls_then_publishes_o
             .unwrap()
             .is_none()
     );
+    let people = tracker::issue_people_at(&world.harness.sql(), claim.unit.id, Some(claim.attempt))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        people.approved_by, "keeper",
+        "the signed-in reader took the unlabeled issue"
+    );
     assert!(
         claim.unit.labels.is_empty(),
         "a reader cannot approve the issue"
@@ -204,7 +262,12 @@ fn a_reader_takes_an_unapproved_issue_locally_beside_open_pulls_then_publishes_o
                 || call.starts_with("pr view "),
             "{call}"
         );
-        assert!(!call.contains("LABELED_EVENT"), "{call}");
+        if call.contains("LABELED_EVENT") {
+            assert!(
+                call.contains("query IssueRecords"),
+                "read label history only with the fresh issue when the label is absent: {call}"
+            );
+        }
         if call.starts_with("pr view ") {
             assert!(
                 call.ends_with("--json number,state,createdAt,statusCheckRollup"),

@@ -109,6 +109,56 @@ fn ask(store: &mut Store, asked_by: Option<AskedBy>, detail: &str, changes: &str
         .unwrap();
 }
 
+fn question_from_first_attempt(approver: &str) -> String {
+    let world = World::new();
+    let mut store = world.store("state");
+    let outside = Outside::new("github:o/r#4", "Choose a format", "work");
+    let take = |store: &mut Store, login: &str| {
+        Tracker::new(store)
+            .with_issue_people(Some(tracker::IssuePeople {
+                asked_by: "reporter".into(),
+                approved_by: login.into(),
+            }))
+            .claim_outside(
+                "lane",
+                SignedDuration::from_mins(5),
+                now(),
+                std::slice::from_ref(&outside),
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let first = take(&mut store, approver);
+    let by = AskedBy {
+        unit: first.unit.id,
+        attempt: first.attempt,
+    };
+    Tracker::new(&mut store)
+        .let_go(by.unit, by.attempt, "retry", now())
+        .unwrap();
+    let _next = take(&mut store, "second");
+    ask(&mut store, Some(by), "Read @team's proposal", "Migrate");
+    world.sync(&mut store).unwrap();
+    world.held("comments")[0][1].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_question_mentions_only_the_approver_of_the_attempt_that_asked_it() {
+    let body = question_from_first_attempt("first");
+    assert!(body.contains("@first"), "{body}");
+    for absent in ["@reporter", "@second", "@team"] {
+        assert!(!body.contains(absent), "{body}");
+    }
+}
+
+#[test]
+fn a_question_with_a_known_opener_but_no_known_approver_mentions_nobody() {
+    let body = question_from_first_attempt("unknown");
+    for absent in ["@unknown", "@reporter", "@second", "@team"] {
+        assert!(!body.contains(absent), "{body}");
+    }
+}
+
 fn ask_on_issue(store: &mut Store) {
     let by = claim(store, "github:o/r#4");
     ask(store, Some(by), "Read @team's proposal", "Migrate the data");

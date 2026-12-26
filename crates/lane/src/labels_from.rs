@@ -53,6 +53,11 @@ enum Latest {
     Unknown(&'static str),
 }
 
+pub(crate) enum Approval {
+    By(String),
+    Held(String),
+}
+
 pub(crate) struct Approvers<'a> {
     issues: &'a Issues,
     label: &'a str,
@@ -61,41 +66,33 @@ pub(crate) struct Approvers<'a> {
     known: BTreeMap<String, AccountRole>,
 }
 
-impl LabelsFrom {
-    pub(crate) fn asked_with_each_issue(self) -> String {
-        match self {
-            LabelsFrom::Anyone => String::new(),
-            LabelsFrom::WhoMayApprove | LabelsFrom::WhoMayApproveAnd(_) => format!(
-                "labelings:timelineItems(itemTypes:[LABELED_EVENT],last:20){{{LABELING_FIELDS}}} "
-            ),
-        }
-    }
+pub(crate) fn labelings_query() -> String {
+    format!("labelings:timelineItems(itemTypes:[LABELED_EVENT],last:20){{{LABELING_FIELDS}}} ")
 }
 
 impl<'a> Approvers<'a> {
-    pub(crate) fn of(issues: &'a Issues, label: &'a str, fresh: bool) -> Option<Approvers<'a>> {
+    pub(crate) fn of(issues: &'a Issues, label: &'a str, fresh: bool) -> Approvers<'a> {
         let apps: &[&str] = match issues.gh.labels_from {
-            LabelsFrom::Anyone => return None,
-            LabelsFrom::WhoMayApprove => &[],
+            LabelsFrom::Anyone | LabelsFrom::WhoMayApprove => &[],
             LabelsFrom::WhoMayApproveAnd(apps) => apps,
         };
-        Some(Approvers {
+        Approvers {
             issues,
             label,
             fresh,
             roles: Roles::new(&issues.gh, &issues.dir, issues.repo()).with_apps_that_approve(apps),
             known: BTreeMap::new(),
-        })
+        }
     }
 
-    pub(crate) fn hold(
+    pub(crate) fn approval(
         &mut self,
         issue: u64,
         latest: Option<Labelings>,
-    ) -> Result<Option<String>, TakeFailed> {
+    ) -> Result<Approval, TakeFailed> {
         let why = match self.judged(issue, latest) {
-            Ok(None) => return Ok(None),
-            Ok(Some(why)) => why,
+            Ok(Approval::By(login)) => return Ok(Approval::By(login)),
+            Ok(Approval::Held(why)) => why,
             Err(TakeFailed::Tracker(why) | TakeFailed::GithubCall(why)) if !self.fresh => {
                 crate::unread::some_left_unread();
                 tracing::warn!(name: "issue.label_unverified", issue, why, "issue.label_unverified");
@@ -103,28 +100,46 @@ impl<'a> Approvers<'a> {
             }
             Err(error) => return Err(error),
         };
-        Ok(Some(format!(
+        Ok(Approval::Held(format!(
             "{WAITS_FOR_AN_APPROVER}{}: {why}",
             self.label
         )))
     }
 
-    fn judged(
-        &mut self,
+    pub(crate) fn applied_by(
+        &self,
         issue: u64,
         latest: Option<Labelings>,
     ) -> Result<Option<String>, TakeFailed> {
+        Ok(match self.latest(issue, latest)? {
+            Latest::Applied(applied) => applied.actor.map(Account::login_to_ask_about),
+            Latest::Unknown(_) => None,
+        })
+    }
+
+    fn judged(&mut self, issue: u64, latest: Option<Labelings>) -> Result<Approval, TakeFailed> {
+        if self.issues.gh.labels_from == LabelsFrom::Anyone {
+            return Ok(Approval::By(
+                self.applied_by(issue, latest)?.unwrap_or_default(),
+            ));
+        }
         let applied = match self.latest(issue, latest)? {
             Latest::Applied(applied) => applied,
-            Latest::Unknown(why) => return Ok(Some(unknown(why))),
+            Latest::Unknown(why) => return Ok(Approval::Held(unknown(why))),
         };
         let login = applied
             .actor
             .map(Account::login_to_ask_about)
             .unwrap_or_default();
         let role = self.role(login)?;
-        Ok((!role.may_approve())
-            .then(|| format!("it was applied at {}, and {}", applied.at, role.why)))
+        Ok(if role.may_approve() {
+            Approval::By(role.login)
+        } else {
+            Approval::Held(format!(
+                "it was applied at {}, and {}",
+                applied.at, role.why
+            ))
+        })
     }
 
     fn role(&mut self, login: String) -> Result<AccountRole, TakeFailed> {

@@ -50,6 +50,12 @@ pub(super) fn history(transitions: &[Transition], mut times: LocalTimes) -> Stri
 }
 
 fn note_of(moved: &Transition) -> String {
+    if let Some(people) = &moved.issue_people {
+        return format!(
+            "asked by {}, approved by {}",
+            people.asked_by, people.approved_by
+        );
+    }
     let Some(attempts) = moved.attempts else {
         return moved.note.clone();
     };
@@ -129,6 +135,7 @@ mod tests {
 
     fn step(second: i64, (from, event, to): (State, Event, State), attempt: u32) -> Transition {
         Transition {
+            issue_people: None,
             cause: Cause::default(),
             id: second,
             unit: UnitId(1),

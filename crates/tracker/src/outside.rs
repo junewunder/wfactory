@@ -70,6 +70,11 @@ enum Found {
 }
 
 impl Tracker<'_> {
+    pub fn with_issue_people(mut self, people: Option<crate::IssuePeople>) -> Self {
+        self.issue_people = people;
+        self
+    }
+
     pub fn claim_outside(
         &mut self,
         holder: &str,
@@ -106,6 +111,7 @@ impl Tracker<'_> {
         let works_on = self.works_on.clone();
         let takes_parked_issues = self.takes_parked_issues;
         let brings = self.brings.clone();
+        let people = self.issue_people.clone();
         let mut change = self.begin()?;
         if let Some(moves) = held_for_a_move(change.sql(), works_on.as_ref())? {
             return Ok(Err(moves));
@@ -185,18 +191,15 @@ impl Tracker<'_> {
             }
         };
         opens_once_a_listing_offers_it(&mut change, &candidate.key, holder, now)?;
-        let unit = apply(
-            &mut change,
-            id,
-            Event::Claim,
-            holder,
-            "",
-            now,
-            Keeps::Lease(Hold {
-                holder: holder.to_owned(),
-                until,
-            }),
-        )?;
+        let lease = Hold {
+            holder: holder.to_owned(),
+            until,
+        };
+        let keeps = match people {
+            Some(people) => Keeps::Issue(lease, people),
+            None => Keeps::Lease(lease),
+        };
+        let unit = apply(&mut change, id, Event::Claim, holder, "", now, keeps)?;
         if let Some(fence) = fence {
             record_fence(change.sql(), id, fence, now)?;
         }

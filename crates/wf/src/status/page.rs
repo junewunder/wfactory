@@ -565,7 +565,7 @@ impl<'a> Page<'a> {
         html.markup(": ")
             .text(&landed.units.len().to_string())
             .markup("</h2>\n<ul class=\"items\">\n");
-        for unit in landed.units.iter().rev() {
+        for super::LandedLine { landed: unit, .. } in landed.units.iter().rev() {
             html.markup("<li>");
             self.unit(html, unit.unit, &unit.title);
             html.quiet(&match &unit.commit {

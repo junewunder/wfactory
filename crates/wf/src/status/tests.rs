@@ -359,6 +359,52 @@ fn snapshot(name: &str, value: &serde_json::Value) {
 }
 
 #[test]
+fn status_json_shows_the_people_recorded_for_the_attempt_under_a_lane_or_session() {
+    let db = Db::new();
+    let mut store = db.store();
+    up(&mut store, 0);
+    let issue = tracker::Outside::new("github:o/r#42", "fix the parser", "issue");
+    let take = |store: &mut Store, holder: &str, approver: &str, second| {
+        Tracker::new(store)
+            .with_issue_people(Some(tracker::IssuePeople {
+                asked_by: String::from("reporter"),
+                approved_by: approver.to_owned(),
+            }))
+            .claim_outside(holder, TTL, at(second), std::slice::from_ref(&issue))
+            .unwrap()
+            .unwrap()
+    };
+    let os = test_services::Scripted::new();
+    let shown = |store: &mut Store, second| {
+        let status = status(store, &os, at(second), None, &NO_SCOPES, None).unwrap();
+        serde_json::to_value(status).unwrap()
+    };
+    let first = take(&mut store, "lane-1", "first", 1);
+    let lane = &shown(&mut store, 2)["lanes"][0];
+    assert_eq!(lane["asked_by"], "reporter");
+    assert_eq!(lane["approved_by"], "first");
+
+    Tracker::new(&mut store)
+        .let_go(first.unit.id, first.attempt, "retry", at(3))
+        .unwrap();
+    let queued = &shown(&mut store, 4)["queue"]["takeable"][0];
+    assert_eq!(queued["asked_by"], "reporter");
+    assert_eq!(queued["approved_by"], "first");
+
+    let next = take(&mut store, "codex-thread-2", "second", 5);
+    let session = &shown(&mut store, 6)["owner_sessions"][0];
+    assert_eq!(session["attempt"], next.attempt);
+    assert_eq!(session["asked_by"], "reporter");
+    assert_eq!(session["approved_by"], "second");
+    Tracker::new(&mut store)
+        .escalate(next.unit.id, next.attempt, "needs advice", at(7))
+        .unwrap();
+    let stuck = &shown(&mut store, 8)["needs_the_owner"]["stuck"][0];
+    assert_eq!(stuck["asked_by"], "reporter");
+    assert_eq!(stuck["approved_by"], "second");
+}
+
+#[test]
 fn status_json_keeps_its_documented_shape() {
     let db = Db::new();
     let mut store = db.store();
@@ -2040,6 +2086,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
     );
     shown.lanes = vec![
         super::LaneLine {
+            issue_people: None,
             lane: String::from("lane-1"),
             running: true,
             job: None,
@@ -2053,6 +2100,7 @@ fn status_tells_takeable_waiting_held_and_stale_queued_units_apart_and_why_a_lan
             idle: None,
         },
         super::LaneLine {
+            issue_people: None,
             lane: String::from("lane-2"),
             running: true,
             job: None,
