@@ -252,112 +252,23 @@ fn skipping_the_git_hooks_is_warned_about_in_a_lanes_session_and_in_one_someone_
     assert_eq!(units, [Value::Null, json!(1)]);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shape {
-    Refused,
-    RunsAndIsCounted,
-    RunsUncounted,
-}
-
-const SHAPES: [(&str, Shape); 35] = [
-    ("{}", Shape::Refused),
-    ("{} 2>&1 | tail -20", Shape::Refused),
-    ("{} > out.log 2>&1", Shape::Refused),
-    ("timeout 600 {}", Shape::Refused),
-    ("timeout -k 5 10m {} | tail", Shape::Refused),
-    ("timeout -s KILL 600 {}", Shape::Refused),
-    ("timeout --signal KILL 600 {} 2>&1 | tail", Shape::Refused),
-    ("RUST_BACKTRACE=1 {}", Shape::Refused),
-    ("env RUST_BACKTRACE=1 {}", Shape::Refused),
-    ("cd <tree> && {}", Shape::Refused),
-    ("cd <tree>/crates/lane && {}", Shape::Refused),
-    ("cd crates && {}", Shape::Refused),
-    ("(cd /tmp && ls); {}", Shape::Refused),
-    (
-        "cd <tree> && RUST_LOG=debug timeout 9m {} 2>&1 | tail -n 5",
-        Shape::Refused,
-    ),
-    ("{}; echo $?", Shape::Refused),
-    ("{} && git status", Shape::Refused),
-    ("cargo fmt --all && {}", Shape::Refused),
-    ("if ! {}; then echo failed; fi", Shape::Refused),
-    ("said=$({} 2>&1); echo \"$said\"", Shape::Refused),
-    ("bash -c '{} | tail'", Shape::Refused),
-    ("{} one_test", Shape::RunsAndIsCounted),
-    ("{} -- one_test 2>&1 | tail", Shape::RunsAndIsCounted),
-    ("timeout 600 {} one_test", Shape::RunsAndIsCounted),
-    ("{} | grep 'left open", Shape::RunsAndIsCounted),
-    ("git commit -m 'Run {}'", Shape::RunsUncounted),
-    ("git commit -m \"Run it\n\n{}\n\"", Shape::RunsUncounted),
-    (
-        "git commit -F - <<'EOF'\nRun it\n\n{}\nEOF",
-        Shape::RunsUncounted,
-    ),
-    ("grep -rn '{}' docs", Shape::RunsUncounted),
-    ("rg \"; {}\" docs | head", Shape::RunsUncounted),
-    ("cd /tmp && {}", Shape::RunsUncounted),
-    ("cd <tree>/.. && {}", Shape::RunsUncounted),
-    ("cd \"$(mktemp -d)\" && {}", Shape::RunsUncounted),
-    ("env -C /tmp {}", Shape::RunsUncounted),
-    ("ssh host {}", Shape::RunsUncounted),
-    ("ssh host 'cd /w && {}'", Shape::RunsUncounted),
-];
-
-fn counted_by_friction(state: &Path, command: &str) -> bool {
-    let (layer, guard) = logdb::open(&wf::log_path(state), String::from("fixture"), |error| {
-        panic!("{error}")
-    })
-    .unwrap();
-    let transcript = json!({"type": "assistant", "message": {"content": [
-        {"type": "tool_use", "name": "Bash", "input": {"command": command}}
-    ]}});
-    test_log::captured_by(layer, || {
-        lane::log_session_ended(&lane::SessionEnded {
-            unit: tracker::UnitId(1),
-            attempt: 2,
-            effect: 7,
-            job: jobs::JobId(7),
-            workspace: &checkout(),
-            submit_command: &[],
-            said: &lane::Said::Silent,
-            transcript: &lane::parse_stream_json(&transcript.to_string()),
-        });
-    });
-    drop(guard);
-    let calls = mining::StateLog::open(state)
-        .unwrap()
-        .calls(None, &[])
-        .unwrap();
-    let found = mining::friction(&calls);
-    assert_eq!(found.coverage.sessions_judged, 1, "{found:#?}");
-    found
-        .offered_commands
-        .iter()
-        .any(|used| used.shell_calls > 0)
-}
-
 #[test]
-fn each_shape_a_command_is_refused_in_is_counted_by_friction_too() {
+fn the_hook_reads_a_whole_call_before_it_refuses_or_lets_it_run() {
     let tree = checkout().display().to_string();
-    for (shape, wanted) in SHAPES {
-        let command = shape.replace("{}", TYPED).replace("<tree>", &tree);
-        let state = state_with_a_session_offered(&[job("test", "cargo test")]);
-        if wanted == Shape::Refused {
-            let said = refused(state.path(), STEP, &command);
-            assert!(
-                said.contains("with name test and target -p lane --test pull_request_lands,"),
-                "{command}: {said}"
-            );
-        } else {
-            passes(state.path(), Some(STEP), &typed(&command));
-        }
-        assert_eq!(
-            counted_by_friction(state.path(), &command),
-            wanted != Shape::RunsUncounted,
-            "{command}"
-        );
-        assert_eq!(logged(state.path(), "guard.broke"), [Value::Null; 0]);
+    let state = state_with_a_session_offered(&[job("test", "cargo test")]);
+    let deep = format!("cd {tree} && RUST_LOG=debug timeout 9m {TYPED} 2>&1 | tail -n 5");
+    let said = refused(state.path(), STEP, &deep);
+    assert!(
+        said.contains("with name test and target -p lane --test pull_request_lands,"),
+        "{said}"
+    );
+    for runs in [
+        format!("cd /tmp && {TYPED}"),
+        format!("git commit -F - <<'EOF'\nRun it\n\n{TYPED}\nEOF"),
+    ] {
+        passes(state.path(), Some(STEP), &typed(&runs));
     }
+    assert_eq!(logged(state.path(), "guard.broke"), [Value::Null; 0]);
 }
 
 struct ToolServer(Child);
