@@ -1371,6 +1371,8 @@ field lane::error::Error::NoSharedScope::names: String
 field lane::error::Error::NoSuchCheckByEye::name: String
 field lane::error::Error::NoSuchCheckByEye::names: String
 field lane::error::Error::NoSuchFinding::number: i64
+field lane::error::Error::NoSuchIssue::issue: u64
+field lane::error::Error::NoSuchIssue::repo: String
 field lane::error::Error::NoSuchPackage::name: String
 field lane::error::Error::NoSuchPackage::names: String
 field lane::error::Error::NoSuchPersonCommand::request: i64
@@ -2855,6 +2857,7 @@ fn Factory::owner_job(self, Run) -> Factory, in impl Factory
 fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::past_answers_search_sessions(self, SearchesSessions) -> Factory, in impl Factory
 fn Factory::pause_below(self, u32) -> Factory, in impl Factory
+fn Factory::posts_questions_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::prepare(self, Prepare) -> Factory, in impl Factory
 fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuration, fn(&str) -> Result<Said, String>) -> Factory, in impl Factory
 fn Factory::program(self, &str, Program) -> Factory, in impl Factory
@@ -7659,6 +7662,7 @@ variant lane::error::Error::NoScopeNamed {}
 variant lane::error::Error::NoSharedScope {}
 variant lane::error::Error::NoSuchCheckByEye {}
 variant lane::error::Error::NoSuchFinding {}
+variant lane::error::Error::NoSuchIssue {}
 variant lane::error::Error::NoSuchPackage {}
 variant lane::error::Error::NoSuchPersonCommand {}
 variant lane::error::Error::NoSuchReview {}

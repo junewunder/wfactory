@@ -38,12 +38,6 @@ const END_NO_DOMAIN: [&str; 9] = [
     "gif", "jpg", "mount", "png", "service", "slice", "socket", "svg", "timer",
 ];
 
-static HOME: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(
-        r"(?:^|[^\w./~-]|://|(?:^|[^\w./~-])-[A-Za-z])(?:/var)?(?:/home|/Users|(?i:[a-z]:[\\/]+Users))[\\/]+([\w.-]*\w)",
-    )
-    .ok()
-});
 static ADDRESS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"([A-Za-z0-9._%+-]+)@((?:[A-Za-z0-9-]+\.)+([A-Za-z]{2,}))\b").ok()
 });
@@ -66,10 +60,9 @@ impl ThisMachine {
     }
 
     fn of(home: Option<&str>, name: &str) -> ThisMachine {
-        let home = home.map(|home| home.trim_end_matches('/'));
         let first = name.split('.').next().unwrap_or_default();
         ThisMachine {
-            home: home.filter(|home| !home.is_empty()).map(str::to_owned),
+            home: home.map(str::to_owned),
             names: [name, first]
                 .into_iter()
                 .filter(|name| !name.is_empty())
@@ -88,18 +81,6 @@ impl ThisMachine {
             .any(|name| holds_whole(&line, name))
     }
 
-    fn has_its_home_in(&self, line: &str) -> bool {
-        self.home.as_ref().is_some_and(|home| {
-            let as_claude_code_names_its_folder = lane::project_dir_name(Path::new(home));
-            holds(line, home, may_come_before_a_path)
-                || holds(
-                    line,
-                    &as_claude_code_names_its_folder,
-                    may_come_before_a_folder_name,
-                )
-        })
-    }
-
     pub fn marked(&self, line: &str, comment: impl Fn(&str) -> String) -> Option<String> {
         let found = held_in(line, Some(self), StandIns::Count);
         (!found.is_empty()).then(|| {
@@ -112,42 +93,18 @@ impl ThisMachine {
 }
 
 fn holds_whole(text: &str, word: &str) -> bool {
-    holds(text, word, |before| {
-        !before.ends_with(char::is_alphanumeric)
-    })
-}
-
-fn holds(text: &str, word: &str, may_come_before: impl Fn(&str) -> bool) -> bool {
     text.match_indices(word).any(|(at, _)| {
-        may_come_before(&text[..at]) && !text[at + word.len()..].starts_with(char::is_alphanumeric)
+        !text[..at].ends_with(char::is_alphanumeric)
+            && !text[at + word.len()..].starts_with(char::is_alphanumeric)
     })
-}
-
-fn may_come_before_a_path(before: &str) -> bool {
-    !before.ends_with(char::is_alphanumeric) || ends_with_a_flag_of_one_letter(before)
-}
-
-fn ends_with_a_flag_of_one_letter(text: &str) -> bool {
-    text.strip_suffix(|letter: char| letter.is_ascii_alphabetic())
-        .and_then(|text| text.strip_suffix('-'))
-        .is_some_and(|before| {
-            !before.ends_with(|it: char| it.is_alphanumeric() || "_./~-".contains(it))
-        })
-}
-
-fn may_come_before_a_folder_name(before: &str) -> bool {
-    before.is_empty()
-        || before.ends_with(|it: char| it.is_whitespace() || matches!(it, '/' | '"' | '\'' | '`'))
 }
 
 fn held_in(line: &str, here: Option<&ThisMachine>, stand_ins: StandIns) -> Vec<&'static str> {
     let is_ones_home = |name: &str| {
         stand_ins == StandIns::Count || !NOBODYS_HOME.contains(&name.to_lowercase().as_str())
     };
-    let holds_a_home = HOME.iter().any(|home| {
-        home.captures_iter(line)
-            .any(|found| is_ones_home(&found[1]))
-    });
+    let home = here.and_then(|here| here.home.as_deref());
+    let holds_a_home = lane::holds_home_path(line, home, is_ones_home);
     let holds_an_address = ADDRESS.iter().any(|address| {
         address.captures_iter(line).any(|found| {
             &found[1] != SIGNS_IN_AS_EVERYONE
@@ -156,10 +113,7 @@ fn held_in(line: &str, here: Option<&ThisMachine>, stand_ins: StandIns) -> Vec<&
         })
     });
     let holds = [
-        (
-            holds_a_home || here.is_some_and(|here| here.has_its_home_in(line)),
-            IN_A_HOME,
-        ),
+        (holds_a_home, IN_A_HOME),
         (holds_an_address, EMAIL),
         (
             here.is_some_and(|here| here.is_named_in(line, stand_ins)),
@@ -250,6 +204,7 @@ mod tests {
             (r"C:\Users\ann\x", vec![IN_A_HOME]),
             ("in /data/people/ann/x", vec![IN_A_HOME]),
             ("projects/-data-people-ann-repo", vec![IN_A_HOME]),
+            ("web/root/page.tsx", vec![]),
             ("cc -L/home/ann/lib", vec![IN_A_HOME]),
             ("`-I/Users/ann/include`", vec![IN_A_HOME]),
             (r"cl -Ic:\users\ann\include", vec![IN_A_HOME]),
@@ -288,6 +243,24 @@ mod tests {
             ("web/root/x", vec![]),
         ] {
             assert_eq!(held_in(line, Some(&root), StandIns::Count), found, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_guide_may_show_a_container_path_and_a_project_folder_with_a_stand_in() {
+        let file = Path::new("guides/build.md");
+        let machine = here();
+        for line in [
+            "docker run -v ~/.cache:/root/.cache",
+            "~/.claude/projects/-home-user-repo",
+        ] {
+            for here in [None, Some(&machine)] {
+                assert_eq!(
+                    in_a_guide(file, line, here),
+                    [""; 0],
+                    "keep the extra home path checks for issue questions out of guides: {line}"
+                );
+            }
         }
     }
 

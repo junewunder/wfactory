@@ -70,7 +70,9 @@ pub struct AskedLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub takes_default: Option<TakesDefault>,
     #[serde(skip)]
-    full: tracker::Question,
+    pub(crate) full: tracker::Question,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kept_local: Option<&'static str>,
 }
 
 impl AskedLine {
@@ -1307,6 +1309,9 @@ impl Render for Status {
                 asked.takes_default_in_words(),
                 units(asked.waiting)
             ));
+            if let Some(why) = asked.kept_local {
+                text.push_str(&format!("    kept local because it {why}\n"));
+            }
             above_lines(&mut text, &asked.above, 2);
         }
         stuck_lines(&mut text, &owner.stuck);
@@ -1710,6 +1715,7 @@ fn needs_the_owner(
                     .collect(),
                 takes_default: question.takes_default.clone(),
                 full: question,
+                kept_local: None,
             }
         })
         .collect();

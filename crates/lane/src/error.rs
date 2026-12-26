@@ -325,6 +325,8 @@ pub enum Error {
         "{asked} got no answer from GitHub ({why}): nothing is wrong with the work, so the attempt does not count and the lanes wait before they claim again"
     )]
     Unanswered { asked: String, why: String },
+    #[error("GitHub could not find issue {repo}#{issue}")]
+    NoSuchIssue { repo: String, issue: u64 },
     #[error("{why}")]
     FenceLost { why: String },
     #[error("{why}")]

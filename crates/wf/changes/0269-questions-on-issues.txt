@@ -1,0 +1,2 @@
+What changed: Factory::posts_questions_every schedules question-comments to post open questions on the issues of the units that asked them. The same comment shows who answered or withdrew the question. Questions with a home path or a secret stay local and status says why.
+What to do: To share questions and their answers on GitHub, call .posts_questions_every(SignedDuration::from_mins(5)). Without the call questions stay local.

@@ -265,6 +265,9 @@ impl<'a> Page<'a> {
                 self.since(asked.asked_at),
                 asked.takes_default_in_words()
             ));
+        if let Some(why) = asked.kept_local {
+            html.quiet(&format!("kept local because it {why}"));
+        }
         self.said(html, &question.detail);
         match self.shows {
             Shows::Everything if !question.options.is_empty() => {

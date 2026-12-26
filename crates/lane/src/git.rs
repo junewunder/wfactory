@@ -115,12 +115,15 @@ impl ToolError {
         | ToolError::TimedOut { program, args, .. }
         | ToolError::RateLimited { program, args, .. }
         | ToolError::Failed { program, args, .. }) = self;
-        let no_such_issue = matches!(
+        (program != "git" || crate::outage::asks_a_remote(args)) && !self.no_such_issue()
+    }
+
+    pub(crate) fn no_such_issue(&self) -> bool {
+        matches!(
             self,
             ToolError::Failed { stderr, .. }
                 if stderr.to_ascii_lowercase().contains(NO_SUCH_ISSUE)
-        );
-        (program != "git" || crate::outage::asks_a_remote(args)) && !no_such_issue
+        )
     }
 
     pub fn says_nothing_about_the_work(&self) -> bool {

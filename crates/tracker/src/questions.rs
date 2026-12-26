@@ -5,14 +5,14 @@ use machines::Machine;
 use machines::question::{Event, State};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde::Serialize;
-use store::Change;
+use store::{Change, Store};
 
 use crate::acting::{Stood, log_owner_action};
 use crate::needs::{CLAIMABLE, insert_need, resolved};
 use crate::question_defaults::keep_the_most_careful_time;
 use crate::types::question_ref;
 use crate::{
-    Answer, AskedBy, Asking, Error, NewQuestion, On, OwnerAction, Question, QuestionId,
+    Answer, AskedBy, Asking, Cursor, Error, NewQuestion, On, OwnerAction, Question, QuestionId,
     QuestionOption, QuestionRef, Reply, Resolution, Resolved, Settled, TAKEN, TakesDefault,
     Tracker, Unit, UnitId, is_option_key, is_question_name, load,
 };
@@ -22,6 +22,93 @@ const QUESTION_COLUMNS: &str = "question.id, question.name, question.title, ques
     SELECT count(*) FROM need JOIN unit ON unit.id = need.unit
     WHERE need.on_question = question.id AND unit.state NOT IN ('done', 'dropped')
   ) ELSE 0 END";
+
+const COMMENTS_CURSOR: &str = "question_comments_cursor";
+const COMMENTS_RETRY: &str = "question_comments_retry";
+
+pub struct QuestionChange {
+    pub question: Question,
+    pub settled_by: Option<String>,
+}
+
+pub fn question_changes(
+    store: &mut Store,
+    now: Timestamp,
+) -> Result<(Cursor, Vec<QuestionChange>), Error> {
+    let conn = store.sql()?;
+    let through = Cursor::now(conn, Cursor::START, now)?;
+    let kept: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [COMMENTS_CURSOR],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let after = match kept {
+        Some(kept) => kept.parse()?,
+        None => {
+            let first = Cursor {
+                question: 0,
+                ..through
+            };
+            record_question_comments(store, first, &[])?;
+            first
+        }
+    };
+    let conn = store.sql()?;
+    let mut statement = conn.prepare_cached(
+        "WITH changed(id) AS (
+           SELECT id FROM question WHERE resolved_at IS NULL AND id > ?2 AND id <= ?3
+           UNION
+           SELECT subject FROM transition WHERE machine = ?1 AND id > ?4 AND id <= ?5
+           UNION
+           SELECT value FROM json_each((SELECT value FROM meta WHERE key = ?6))
+         )
+         SELECT question.id, transition.actor FROM changed
+         JOIN question ON question.id = changed.id
+         LEFT JOIN transition ON transition.machine = ?1 AND transition.subject = question.id
+         WHERE question.asked_by_unit IS NOT NULL
+           AND (question.resolved_at IS NULL OR transition.id <= ?5)
+         ORDER BY question.id",
+    )?;
+    let mut rows = statement.query(params![
+        State::NAME,
+        after.question,
+        through.question,
+        after.transition,
+        through.transition,
+        COMMENTS_RETRY
+    ])?;
+    let mut changes = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = QuestionId(row.get(0)?);
+        changes.push(QuestionChange {
+            question: load_question(conn, &QuestionRef::Id(id))?,
+            settled_by: row.get(1)?,
+        });
+    }
+    Ok((through, changes))
+}
+
+pub fn record_question_comments(
+    store: &mut Store,
+    through: Cursor,
+    retry: &[QuestionId],
+) -> Result<(), Error> {
+    let change = store.change()?;
+    change.sql().execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2), (?3, ?4)",
+        params![
+            COMMENTS_CURSOR,
+            through.to_string(),
+            COMMENTS_RETRY,
+            serde_json::to_string(retry)?
+        ],
+    )?;
+    change.commit()?;
+    tracing::info!(name: "question.comments_recorded", %through, ?retry, "question.comments_recorded");
+    Ok(())
+}
 
 impl Tracker<'_> {
     pub fn add_question(

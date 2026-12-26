@@ -26,6 +26,7 @@ mod merging;
 mod needed_checks;
 mod news;
 mod planned_checks;
+mod question_comments;
 mod rehearsed;
 mod remote_branches;
 mod restart;
@@ -630,6 +631,10 @@ impl Factory {
             },
         });
         self
+    }
+
+    pub fn posts_questions_every(self, interval: SignedDuration) -> Factory {
+        self.every(question_comments::NAME, interval, question_comments::post)
     }
 
     pub fn deletes_landed_remote_branches_every(mut self, interval: SignedDuration) -> Factory {
