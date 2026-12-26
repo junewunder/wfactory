@@ -17,7 +17,7 @@ use crate::workspace::{hold_trees, holders};
 use crate::{DEFAULT_GIT_LIMIT, Error, Gh, IssueQueue, IssueRef, Issues, Prepare, Repo, ToolError};
 
 const GIT: Git<'static> = Git::limited_to(DEFAULT_GIT_LIMIT);
-const STARTED_BY_TRAILER: &str = "Wf-Started-By";
+pub(crate) const STARTED_BY_TRAILER: &str = "Wf-Started-By";
 const STARTED_REFS: &str = "refs/wf/started/";
 const A_SHELL: &str = "a-shell";
 const ACCOUNT_NOT_KNOWN: &str = "unknown";

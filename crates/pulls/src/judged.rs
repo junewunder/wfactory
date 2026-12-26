@@ -16,7 +16,7 @@ pub enum Turn {
 }
 
 impl Turn {
-    fn human(&self) -> String {
+    pub(crate) fn human(&self) -> String {
         match self {
             Turn::Author { name: Some(name) } => format!("the author, {name}"),
             Turn::Author { name: None } => String::from("the author"),

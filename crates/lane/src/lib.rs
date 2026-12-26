@@ -199,6 +199,7 @@ mod unfinished_checks;
 mod unit_of_commit;
 mod unit_refs;
 mod unit_time;
+mod units_branches;
 mod unlanded;
 mod unread;
 mod unsteady;
@@ -591,8 +592,8 @@ pub use crate::tools::{
 pub use crate::touches_everything::TouchesEverything;
 pub use crate::tree_asked::TreeAsked;
 pub use crate::trees::{
-    BUILDS_GO_AFTER, BranchTree, BranchTrees, Cleaned, IgnoredPath, MadeAgain, SessionInTree, Tree,
-    TreeFate, TreeKept, Trees, TreesOnBranch,
+    BUILDS_GO_AFTER, BranchTree, BranchTrees, Cleaned, IgnoredPath, ListedTree, MadeAgain,
+    SessionInTree, Tree, TreeFate, TreeKept, Trees, TreesOnBranch, listed_trees,
 };
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};
@@ -602,6 +603,7 @@ pub use crate::unit_of_commit::{UnitsOfCommit, units_of_commit};
 pub use crate::unit_time::{
     Piece, Stretch, TimedStep, UnitTime, WaitedFor, covers, is_over, timed_steps,
 };
+pub use crate::units_branches::UnitsBranches;
 pub use crate::unlanded::{LANDING_LIMIT, NoCheck, NotOver, Unlanded, not_over, unlanded};
 pub use crate::unsteady::{HowOften, UnsteadyTest};
 pub use crate::usage::{

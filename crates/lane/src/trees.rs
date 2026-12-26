@@ -22,7 +22,7 @@ use crate::ignored_files::{IgnoredFiles, Removed};
 use crate::pull_request::is_ancestor;
 use crate::tree_asked::real;
 use crate::workspace::hold_trees;
-use crate::{Error, Repo, TREES_LOCK};
+use crate::{DEFAULT_GIT_LIMIT, Error, Repo, TREES_LOCK};
 
 pub use self::of_branch::{BranchTree, BranchTrees, TreeKept, TreesOnBranch};
 
@@ -679,6 +679,36 @@ fn is_of_wf(state_dir: &Path, tree: &Path) -> bool {
             .ancestors()
             .skip(1)
             .any(|above| above.join(TREES_LOCK).is_file())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedTree {
+    pub path: PathBuf,
+    pub commit: Option<String>,
+    pub branch: Option<String>,
+    pub is_main: bool,
+    pub is_bare: bool,
+    pub is_gone: bool,
+    pub is_of_wf: bool,
+}
+
+pub fn listed_trees(root: &Path, state_dir: &Path) -> Result<Vec<ListedTree>, Error> {
+    let held = hold_trees(state_dir)?;
+    let git = Git::limited_to(DEFAULT_GIT_LIMIT);
+    let listed = git.bytes(root, &["worktree", "list", "--porcelain", "-z"], None)?;
+    drop(held);
+    Ok(entries(&listed)
+        .into_iter()
+        .map(|entry| ListedTree {
+            is_gone: is_gone(&entry.path),
+            is_of_wf: !entry.is_main && is_of_wf(state_dir, &entry.path),
+            path: entry.path,
+            commit: entry.head,
+            branch: entry.branch,
+            is_main: entry.is_main,
+            is_bare: entry.is_bare,
+        })
+        .collect())
 }
 
 fn entries(listed: &[u8]) -> Vec<Entry> {

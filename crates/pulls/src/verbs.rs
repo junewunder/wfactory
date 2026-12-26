@@ -5,6 +5,7 @@ pub mod change;
 pub mod done;
 pub mod issue;
 pub mod later;
+pub mod left;
 pub mod merge;
 pub mod open;
 pub mod remarks;
@@ -32,6 +33,7 @@ pub const VERBS: &[Entry] = &[
     Entry::of::<base::Base>(),
     Entry::of::<remarks::List>(),
     Entry::of::<answer::Settle>(),
+    Entry::of::<left::Halfway>(),
     Entry::of::<wait::UntilItNeedsYou>(),
     Entry::of::<merge::Merge>(),
     Entry::of::<done::Finish>(),

@@ -21,6 +21,10 @@ const MIRRORS: &[Mirror] = &[
         name: "PullState",
     },
     Mirror {
+        path: "crates/pulls/src/halfway/on_github.rs",
+        name: "PullRequestState",
+    },
+    Mirror {
         path: "crates/os/src/services.rs",
         name: "ServiceState",
     },
