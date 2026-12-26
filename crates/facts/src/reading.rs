@@ -129,7 +129,8 @@ impl<'a> Reading<'a> {
             What::Message {
                 from: Sender::App, ..
             }
-            | What::Compaction => {
+            | What::Compaction
+            | What::Tokens { reply: None, .. } => {
                 return self.ended.is_none().then_some(Ended::StillOpen);
             }
             What::Message { .. }
@@ -237,6 +238,7 @@ impl<'a> Reading<'a> {
             ended: self.ended,
             read_from: Source::Transcript,
             broken_lines: Some(broken_lines),
+            unknown_items: Some(0),
         }
     }
 }

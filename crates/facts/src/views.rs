@@ -60,7 +60,7 @@ fn transcripts_arg() -> Arg {
         .value_name("DIR")
         .action(ArgAction::Append)
         .value_parser(value_parser!(PathBuf))
-        .help("Also read the .jsonl transcripts in this folder and every folder below it, such as those of a removed worktree under ~/.claude/projects. Give it again for more folders")
+        .help("Also read the .jsonl transcripts in this folder and every folder below it, such as those of a removed worktree under ~/.claude/projects, or Codex histories. Give it again for more folders")
 }
 
 fn size_in_words(bytes: u64) -> String {
@@ -78,8 +78,12 @@ fn where_the_apps_keep_theirs() -> String {
         || String::from("its projects folder"),
         |projects| projects.display().to_string(),
     );
+    let codexs = lane::Codex::new("").sessions.map_or_else(
+        || String::from("its sessions folder"),
+        |sessions| sessions.display().to_string(),
+    );
     format!(
-        "Claude Code keeps its own transcripts in {claudes}, and T3 Code its threads in {} under its home. wf deletes none of those",
+        "Claude Code keeps its own transcripts in {claudes}, Codex its histories in {codexs}, and T3 Code its threads in {} under its home. wf deletes none of those",
         lane::T3_STORE
     )
 }

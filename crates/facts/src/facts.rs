@@ -48,6 +48,7 @@ pub struct Facts {
     pub ended: Option<Ended>,
     pub read_from: Source,
     pub broken_lines: Option<u64>,
+    pub unknown_items: Option<u64>,
 }
 
 const UNKNOWN: &str = "unknown";
@@ -161,6 +162,12 @@ impl Facts {
             (Source::Transcript, None | Some(0)) => String::from("its transcript"),
             (Source::Transcript, Some(broken)) => {
                 format!("its transcript, without {broken} lines that could not be read")
+            }
+        };
+        let read_from = match self.unknown_items {
+            None | Some(0) => read_from,
+            Some(unknown) => {
+                format!("{read_from}, with {unknown} items of a kind wf does not know")
             }
         };
         [
