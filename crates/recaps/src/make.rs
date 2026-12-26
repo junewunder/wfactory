@@ -19,6 +19,7 @@ use crate::recap::{
 use crate::work::{Changes, Commits, commits, settled, trees, uncommitted};
 
 const LONGEST_MESSAGE: usize = 240;
+const CUT_HERE: &str = "… (+";
 const LONGEST_NAME: usize = 160;
 const LETTERS_OF_A_COMMIT: usize = 10;
 const KNOWN_TO_CHECK: [&str; 16] = [
@@ -49,6 +50,10 @@ pub struct Asked<'a> {
 
 pub struct Text(Secrets);
 
+pub fn is_cut(text: &str) -> bool {
+    text.contains(CUT_HERE)
+}
+
 pub fn checks_to_know<S>(hand: &Hand<'_, S>) -> NamedChecks {
     let known = KNOWN_TO_CHECK
         .iter()
@@ -78,6 +83,10 @@ impl Text {
         text.map(|text| self.whole(text))
     }
 
+    pub fn without_secrets(&self, text: &str) -> String {
+        self.0.hide(text)
+    }
+
     pub fn on_one_line(&self, text: &str) -> String {
         on_one_line(&self.0.hide(text))
     }
@@ -90,7 +99,7 @@ impl Text {
         }
         let start: String = line.chars().take(longest).collect();
         let more = counted((letters - longest) as u64, "more letter");
-        format!("{start}… (+{more})")
+        format!("{start}{CUT_HERE}{more})")
     }
 
     fn name(&self, text: &str) -> String {
@@ -179,12 +188,7 @@ fn changed_while_it_ran(
     }
 }
 
-fn checks(
-    evidence: &Evidence,
-    changes: &Changes,
-    folder: Option<&Path>,
-    text: &Text,
-) -> Vec<Check> {
+pub fn last_runs(evidence: &Evidence, folder: Option<&Path>) -> Vec<(CheckRun, u64)> {
     let every: Vec<CheckRun> = evidence
         .checks
         .iter()
@@ -193,20 +197,34 @@ fn checks(
             ..run.clone()
         })
         .collect();
-    let mut of_each: BTreeMap<(&str, &RanIn), Vec<&CheckRun>> = BTreeMap::new();
-    for run in &every {
+    let mut of_each: BTreeMap<(String, RanIn), Vec<CheckRun>> = BTreeMap::new();
+    for run in every {
         of_each
-            .entry((&run.name, &run.ran_in))
+            .entry((run.name.clone(), run.ran_in.clone()))
             .or_default()
             .push(run);
     }
-    let mut last: Vec<(&CheckRun, u64)> = of_each
+    let mut last: Vec<(CheckRun, u64)> = of_each
         .into_values()
-        .filter_map(|runs| Some((*runs.last()?, runs.len() as u64)))
+        .filter_map(|mut runs| {
+            let count = runs.len() as u64;
+            Some((runs.pop()?, count))
+        })
         .collect();
     last.sort_by_key(|(run, _)| (run.verdict != Verdict::Failed, std::cmp::Reverse(run.asked)));
-    last.into_iter()
+    last
+}
+
+fn checks(
+    evidence: &Evidence,
+    changes: &Changes,
+    folder: Option<&Path>,
+    text: &Text,
+) -> Vec<Check> {
+    last_runs(evidence, folder)
+        .into_iter()
         .map(|(run, runs)| {
+            let run = &run;
             let changed_since = changed_since(run, evidence, changes, folder);
             Check {
                 name: named(&run.name, &run.ran_in, folder, text),

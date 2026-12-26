@@ -138,6 +138,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    - two sessions asked to work the same issue → `together::register_same_issue`;
    - two sessions changing one uncommitted file of one checkout → `together::tells_of_shared_files`;
    - a session that stops with its own work uncommitted, stashed or unpushed → `recaps::tells_a_session_what_it_leaves`;
+   - work that must go on in another session or another app → `recaps::register`, whose `sessions hand-over` prints what the next session needs;
    - what units cost and what sessions stumble over → `crates/cost` and `crates/mining`, as in `examples/toy`;
    - a rule no check can hold → a line of `Factory::ground_rules`.
      Every session pays for those, so keep them few.
