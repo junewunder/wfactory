@@ -590,6 +590,7 @@ dependencies = [
  "serde_path_to_error",
  "store",
  "tempfile",
+ "test-github",
  "test-log",
  "thiserror",
  "tracing",
