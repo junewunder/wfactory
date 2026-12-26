@@ -306,8 +306,84 @@ fn a_reply_copied_into_a_fork_counts_only_for_the_session_that_made_it() {
         checkout.session("a-fork")["total"],
         tokens([5, 0, 1], false)
     );
+    assert_eq!(
+        checkout.session("z-parent")["total"],
+        tokens([10, 0, 1], false)
+    );
+    assert_eq!(
+        checkout.session("goes-on-in-a-new-file")["total"],
+        tokens([3, 0, 1], false)
+    );
     let all = checkout.sessions();
     assert_eq!(all["weeks"][0]["total"], tokens([18, 0, 3], false));
+    assert_eq!(all["sessions_with_only_replies_of_others"], 0);
+}
+
+#[test]
+fn a_copy_that_goes_on_at_the_same_moment_does_not_take_the_replies_of_its_maker() {
+    let checkout = Checkout::new();
+    let made = reply("r1", MONDAY, "a-model", [10, 0, 1]);
+    checkout.writes("z-parent", std::slice::from_ref(&made));
+    checkout.writes("a-copy", &[made, reply("r2", MONDAY, "a-model", [3, 0, 1])]);
+    assert_eq!(
+        checkout.session("z-parent")["total"],
+        tokens([10, 0, 1], false)
+    );
+    assert_eq!(
+        checkout.session("a-copy")["total"],
+        tokens([3, 0, 1], false)
+    );
+}
+
+#[test]
+fn a_session_whose_replies_all_count_for_another_is_said_to_be_left_out() {
+    let checkout = Checkout::new();
+    let made = reply("r1", MONDAY, "a-model", [10, 0, 1]);
+    checkout.writes("one", std::slice::from_ref(&made));
+    checkout.writes("the-same", &[made]);
+    let all = checkout.sessions();
+    assert_eq!(all["sessions"].as_array().unwrap().len(), 1, "{all:#}");
+    assert_eq!(all["weeks"][0]["total"], tokens([10, 0, 1], false));
+    assert_eq!(all["sessions_with_only_replies_of_others"], 1);
+    let human = checkout.human();
+    assert!(human.contains("sessions left out: 1, every"), "{human}");
+}
+
+#[test]
+fn only_a_forgotten_session_someone_opened_counts_as_left_out_on_request() {
+    let checkout = Checkout::new();
+    let state = checkout.root().join(".wf");
+    support::make_an_empty_state(&state);
+    let (layer, guard) = logdb::open(&wf::log_path(&state), String::from("fixture"), |error| {
+        panic!("{error}")
+    })
+    .unwrap();
+    test_log::captured_by(layer, || {
+        tracing::info!(
+            name: "session.ended",
+            unit = 3, attempt = 1, effect = 1, job = 70, session = "of-a-lane",
+            "session.ended"
+        );
+    });
+    drop(guard);
+    for session in ["of-a-lane", "opened"] {
+        checkout.writes(session, &[reply(session, MONDAY, "a-model", [1, 0, 1])]);
+    }
+    assert_eq!(checkout.sessions()["sessions"].as_array().unwrap().len(), 1);
+    lane::Forgetting::begin(&state)
+        .unwrap()
+        .forget(["of-a-lane", "opened"], jiff::Timestamp::UNIX_EPOCH)
+        .unwrap();
+    let all = checkout.sessions();
+    assert_eq!(all["sessions"], json!([]));
+    assert_eq!(all["left_out_on_request"], 1);
+    let mut listed = wfactory(&checkout.root());
+    listed
+        .args(["facts", "list", "--since", "36500d", "--json"])
+        .current_dir(checkout.root())
+        .env("CODEX_HOME", checkout.codex.path())
+        .env(lane::CONFIG_DIR_VAR, checkout.config.path());
+    assert_eq!(answers(listed)["left_out_on_request"], 2);
 }
 
 #[test]

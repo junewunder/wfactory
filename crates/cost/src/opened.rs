@@ -180,6 +180,7 @@ pub struct OpenedSessions {
     pub sessions: Vec<OpenedSession>,
     pub weeks: Vec<Week>,
     pub sessions_that_could_not_be_read: usize,
+    pub sessions_with_only_replies_of_others: usize,
     pub left_out_on_request: usize,
 }
 
@@ -266,6 +267,16 @@ impl Reading {
         Ok(())
     }
 
+    fn last_reply(&self) -> Option<Timestamp> {
+        self.replies.iter().map(|reply| reply.at).max()
+    }
+
+    fn sorts_the_maker_of_a_reply_before_its_copies(
+        &self,
+    ) -> (Option<Timestamp>, Option<Timestamp>, usize) {
+        (self.began, self.last_reply(), self.replies.len())
+    }
+
     fn misses_some(&mut self, by_subagent: bool) {
         match by_subagent {
             true => self.subagents_miss_some = true,
@@ -338,19 +349,28 @@ struct Counting<'a> {
     weeks: BTreeMap<Date, Week>,
     sessions: Vec<OpenedSession>,
     unread: usize,
+    only_replies_of_others: usize,
 }
 
 impl Counting<'_> {
     fn add(&mut self, mut reading: Reading) -> anyhow::Result<()> {
-        let was_empty = reading.replies.is_empty();
+        let Some(last_of_all) = reading.last_reply() else {
+            self.unread += usize::from(reading.own_misses_some);
+            return Ok(());
+        };
+        if monday_of(last_of_all)? < self.since {
+            self.counted
+                .extend(reading.replies.into_iter().filter_map(|reply| reply.id));
+            return Ok(());
+        }
         reading.replies.retain(|reply| {
             reply
                 .id
                 .as_ref()
                 .is_none_or(|id| self.counted.insert(id.clone()))
         });
-        let Some(last_reply) = reading.replies.iter().map(|reply| reply.at).max() else {
-            self.unread += usize::from(was_empty && reading.own_misses_some);
+        let Some(last_reply) = reading.last_reply() else {
+            self.only_replies_of_others += 1;
             return Ok(());
         };
         if monday_of(last_reply)? < self.since {
@@ -427,7 +447,7 @@ pub fn opened_sessions<S>(
             read.push(Reading::of(found, app)?);
         }
     }
-    read.sort_by_key(|reading| reading.began);
+    read.sort_by_key(Reading::sorts_the_maker_of_a_reply_before_its_copies);
     let took = facts::units_sessions_took(hand.state_dir())?;
     let mut counting = Counting {
         since,
@@ -436,6 +456,7 @@ pub fn opened_sessions<S>(
         weeks: BTreeMap::new(),
         sessions: Vec::new(),
         unread: 0,
+        only_replies_of_others: 0,
     };
     for reading in read {
         counting.add(reading)?;
@@ -448,7 +469,8 @@ pub fn opened_sessions<S>(
         sessions: counting.sessions,
         weeks: counting.weeks.into_values().rev().collect(),
         sessions_that_could_not_be_read: counting.unread,
-        left_out_on_request: sessions.left_out_on_request(),
+        sessions_with_only_replies_of_others: counting.only_replies_of_others,
+        left_out_on_request: sessions.opened_left_out_on_request(),
     })
 }
 
@@ -531,6 +553,10 @@ impl OpenedSessions {
             (
                 self.sessions_that_could_not_be_read,
                 "no line with a reply in them could be read",
+            ),
+            (
+                self.sessions_with_only_replies_of_others,
+                "every reply in them is in another session too and counts there",
             ),
             (
                 self.left_out_on_request,

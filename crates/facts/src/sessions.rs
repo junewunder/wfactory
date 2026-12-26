@@ -411,6 +411,15 @@ impl Sessions {
             .count()
     }
 
+    pub fn opened_left_out_on_request(&self) -> usize {
+        self.forgotten
+            .sessions()
+            .filter(|session| {
+                self.transcript_of(session).is_some() && !self.log.has_a_lane_session(session)
+            })
+            .count()
+    }
+
     pub(crate) fn knows(&self, session: &str) -> bool {
         self.transcript_of(session).is_some() || self.log.has_a_lane_session(session)
     }
