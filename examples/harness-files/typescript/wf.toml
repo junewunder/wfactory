@@ -1,5 +1,9 @@
 format = 1
 
+[ready]
+command = ["test", "-d", "node_modules"]
+remedy = "npm install"
+
 [check.types]
 command = ["npm", "run", "typecheck"]
 time = "1m"

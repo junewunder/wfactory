@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use harness_file::{FILE, HarnessFile, NEWEST_FORMAT};
+use harness_file::{Command as Run, FILE, HarnessFile, NEWEST_FORMAT, Ready, Remedy, ToldBy};
 use serde::Deserialize;
 use test_services::command_in_world;
 
@@ -135,7 +135,7 @@ fn compare(example: &Path, world: &Path, listing: &str) {
     }
 }
 
-fn check_file(repo: &Path, proposed: &HarnessFile) {
+fn check_file(repo: &Path, proposed: &HarnessFile) -> HarnessFile {
     let text = fs::read_to_string(repo.join(FILE)).unwrap();
     let file = HarnessFile::parse(&text).unwrap();
     assert!(!file.checks.is_empty(), "keep a check in {FILE}");
@@ -143,7 +143,7 @@ fn check_file(repo: &Path, proposed: &HarnessFile) {
         !proposed.checks.is_empty(),
         "keep an example that proposes a check"
     );
-    for check in file.checks {
+    for check in &file.checks {
         let offered = proposed
             .checks
             .iter()
@@ -161,7 +161,7 @@ fn check_file(repo: &Path, proposed: &HarnessFile) {
             check.name
         );
     }
-    for job in file.jobs {
+    for job in &file.jobs {
         assert!(
             proposed
                 .jobs
@@ -172,7 +172,7 @@ fn check_file(repo: &Path, proposed: &HarnessFile) {
         );
     }
     let tracked = git(repo, &["ls-files", "-z"]);
-    for glob in file.globs {
+    for glob in &file.globs {
         let matcher = lane::MayChange::new([&glob.pattern]).unwrap();
         assert!(
             tracked
@@ -183,9 +183,10 @@ fn check_file(repo: &Path, proposed: &HarnessFile) {
             glob.pattern
         );
     }
+    file
 }
 
-fn check_example(name: &str) {
+fn check_example(name: &str) -> HarnessFile {
     let example = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/harness-files")
         .join(name);
@@ -219,12 +220,27 @@ fn check_example(name: &str) {
     }
     let tables = HarnessFile::parse(&format!("format = {NEWEST_FORMAT}\n{listing}")).unwrap();
     fs::copy(example.join(FILE), repo.join(FILE)).unwrap();
-    check_file(&repo, &tables);
+    check_file(&repo, &tables)
+}
+
+fn npm_ready(modules: &str, remedy: &str) -> Ready {
+    Ready {
+        told_by: ToldBy::Command(Run::Words(vec!["test".into(), "-d".into(), modules.into()])),
+        remedy: Remedy::Command(Run::Shell(remedy.into())),
+    }
 }
 
 #[test]
 fn typescript_workspace_with_ci() {
-    check_example("typescript");
+    let ready = npm_ready("node_modules", "npm install");
+    for check in check_example("typescript").checks {
+        assert_eq!(
+            check.ready.as_ref(),
+            Some(&ready),
+            "use the workspace [ready] table for check.{} so a fresh checkout asks for npm install",
+            check.name
+        );
+    }
 }
 
 #[test]
@@ -244,5 +260,13 @@ fn cpp_with_cmake_presets() {
 
 #[test]
 fn mixed_with_submodule_and_vendored_code() {
-    check_example("mixed");
+    let web = npm_ready("web/node_modules", "cd ./web && npm install");
+    for check in check_example("mixed").checks {
+        assert_eq!(
+            check.ready.as_ref(),
+            (check.name == "web").then_some(&web),
+            "put the npm install remedy in [check.web.ready] so only web waits for web/node_modules (checking {})",
+            check.name
+        );
+    }
 }

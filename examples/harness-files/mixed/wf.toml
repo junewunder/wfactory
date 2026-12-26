@@ -15,6 +15,10 @@ command = "cd ./web && npm run typecheck"
 time = "1m"
 for = ["web/**"]
 
+[check.web.ready]
+command = ["test", "-d", "web/node_modules"]
+remedy = "cd ./web && npm install"
+
 [check.api-tests]
 command = "cd ./api && go test ./..."
 time = "2m"
