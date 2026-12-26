@@ -194,6 +194,7 @@ fn the_tool_the_import_and_status_all_follow_the_factorys_one_setting() {
             gh: factory.gh.clone(),
             scopes: None,
             owner_checks: Vec::new(),
+            checks_by_eye: Vec::new(),
             issue_queues: Vec::new(),
             owner_jobs: Vec::new(),
             default_branch: crate::hand::DefaultBranch::default(),

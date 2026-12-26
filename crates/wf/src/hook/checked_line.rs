@@ -94,7 +94,9 @@ fn note_the_files(kept: &KeptForSession, hand: &Hand<'_, ()>) -> anyhow::Result<
 }
 
 fn scope_of(checkout: PathBuf, hand: &Hand<'_, ()>) -> OwnerScope {
-    OwnerScope::new(checkout, Vec::new(), None).with_checks(hand.owner_checks().to_vec())
+    OwnerScope::new(checkout, Vec::new(), None)
+        .with_checks(hand.owner_checks().to_vec())
+        .with_checks_by_eye(hand.checks_by_eye.clone())
 }
 
 fn line_at_a_stop(kept: &KeptForSession, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
@@ -116,7 +118,7 @@ fn line_at_a_stop(kept: &KeptForSession, hand: &Hand<'_, ()>) -> anyhow::Result<
         hand.now(),
         &hand.default_branch.of(&scope.checkout),
         &OwnerChecks::new(),
-        &VERIFIED_PARTS,
+        VERIFIED_PARTS,
     )?;
     let shown = Shown {
         line: verified.at_a_stop(),

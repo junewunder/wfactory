@@ -59,6 +59,7 @@ impl Factory {
                 gh: self.gh.clone(),
                 scopes: self.scoped.clone(),
                 owner_checks: self.owner_checks.clone(),
+                checks_by_eye: self.checks_by_eye.clone(),
                 default_branch: self.default_branch(),
                 memory_reserve: *self.memory_reserve,
                 offers: self.tools_offered(),

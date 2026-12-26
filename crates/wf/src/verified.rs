@@ -10,11 +10,11 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     name: VERIFIED_TOOL,
     says: "Say what was and was not verified about this checkout's change, from the harness's record.",
     lanes_sessions: false,
-    owners_sessions: |owners| owners.has_checks,
+    owners_sessions: |owners| owners.has_checks || owners.has_checks_by_eye,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(_) => None,
-        Served::Owner(owner) => (!owner.scope.may_run.is_empty()).then(tool),
+        Served::Owner(owner) => owner.scope.names_a_check().then(tool),
     },
     call: |server, arguments| server.verified(arguments),
 };
@@ -46,7 +46,7 @@ struct VerifiedArgs {
 fn tool() -> Value {
     json!({
         "name": VERIFIED_TOOL,
-        "description": "Say what was and was not verified about this checkout's change, from the harness's record. Call it before you tell anyone that the work is checked. It lists the checks that passed on exactly these files, those that failed, and what was not checked: checks that never ran, ran on earlier files or gave no verdict, and changed files no check covers. It runs nothing.",
+        "description": "Say what was and was not verified about this checkout's change, from the harness's record. Call it before you tell anyone that the work is checked. It lists the checks that passed on exactly these files, those that failed, and what was not checked: checks that never ran, ran on earlier files or gave no verdict, those that wait for a person, and changed files no check covers. It runs nothing.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -79,7 +79,7 @@ impl Server<'_> {
             self.clock.now(),
             &owner.repo,
             &owner.checks,
-            &VERIFIED_PARTS,
+            VERIFIED_PARTS,
         ) {
             Ok(verified) => verified,
             Err(error) => return Answer::refused(error.to_string()),

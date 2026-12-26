@@ -8,6 +8,7 @@ use store::Store;
 
 use crate::already_passed::OnFiles;
 use crate::check::{Globs, RunCheck};
+use crate::check_by_eye::NeededByEye;
 use crate::files_here::{files_as_they_stand, git_tree_of};
 use crate::git::Git;
 use crate::owner::OwnerScope;
@@ -146,21 +147,41 @@ pub struct NeededCheck {
 
 impl NeededCheck {
     fn in_words(&self) -> String {
-        let named = self.called_for_by.len().min(PATHS_NAMED_PER_CHECK);
-        let more = match self.called_for_by.len() - named {
-            0 => String::new(),
-            more => format!(" and {more} more"),
-        };
         let every = match self.covers {
             Some(_) => "",
             None => "every change, here ",
         };
         format!(
-            "- {}, called for by {every}{}{more}: {}",
+            "- {}, called for by {every}{}: {}",
             self.check,
-            self.called_for_by[..named].join(", "),
+            called_for_in_words(&self.called_for_by),
             self.on_these_files.in_words()
         )
+    }
+}
+
+pub(crate) fn called_for_in_words(by: &[String]) -> String {
+    let named = by.len().min(PATHS_NAMED_PER_CHECK);
+    let more = match by.len() - named {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!("{}{more}", by[..named].join(", "))
+}
+
+pub(crate) struct ChangeHere {
+    since: String,
+    pub(crate) files: String,
+    changed: Vec<String>,
+}
+
+impl ChangeHere {
+    pub(crate) fn calling_for(&self, is_called_for_by: impl Fn(&str) -> bool) -> Vec<String> {
+        self.changed
+            .iter()
+            .filter(|path| is_called_for_by(path))
+            .cloned()
+            .collect()
     }
 }
 
@@ -169,6 +190,7 @@ pub struct NeededChecks {
     pub since: String,
     pub changed: usize,
     pub checks: Vec<NeededCheck>,
+    pub by_eye: Vec<NeededByEye>,
     pub covered_by_no_check: Vec<String>,
 }
 
@@ -185,11 +207,12 @@ impl NeededChecks {
             "Files that differ from {left}, counting what is uncommitted and untracked: {}.",
             self.changed
         )];
-        if self.checks.is_empty() {
+        if self.checks.is_empty() && self.by_eye.is_empty() {
             lines.push(String::from("They call for no check."));
         } else {
             lines.push(String::from("They call for these checks:"));
             lines.extend(self.checks.iter().map(NeededCheck::in_words));
+            lines.extend(self.by_eye.iter().map(NeededByEye::in_words));
         }
         if !self.covered_by_no_check.is_empty() {
             lines.push(format!(
@@ -272,14 +295,7 @@ impl OwnerScope {
         Ok((needed, git_tree_of(&files).to_owned()))
     }
 
-    pub(crate) fn needed_on_files(
-        &self,
-        store: &mut Store,
-        os: &dyn Os,
-        now: Timestamp,
-        repo: &Repo,
-        known: &OwnerChecks,
-    ) -> Result<(NeededChecks, String), Error> {
+    pub(crate) fn change_here(&self, repo: &Repo) -> Result<ChangeHere, Error> {
         let git = Git::limited_to(DEFAULT_GIT_LIMIT);
         let here = Repo {
             root: self.checkout.clone(),
@@ -288,9 +304,26 @@ impl OwnerScope {
         let since = here.own_changes_start_with(&git, &here.branch, "HEAD")?;
         let files = files_as_they_stand(&self.checkout, &format!("{}-needed", self.server))?;
         let changed = changed_files(&git, &self.checkout, &since, git_tree_of(&files))?;
+        Ok(ChangeHere {
+            since,
+            files,
+            changed,
+        })
+    }
+
+    pub(crate) fn needed_on_files(
+        &self,
+        store: &mut Store,
+        os: &dyn Os,
+        now: Timestamp,
+        repo: &Repo,
+        known: &OwnerChecks,
+    ) -> Result<(NeededChecks, String), Error> {
+        let change = self.change_here(repo)?;
+        let by_eye = self.needed_by_eye(store, &change)?;
         let mut checks = Vec::new();
         for (index, check) in self.may_run.iter().enumerate() {
-            let called_for_by = check.called_for_by(&changed);
+            let called_for_by = check.called_for_by(&change.changed);
             if called_for_by.is_empty() {
                 continue;
             }
@@ -304,9 +337,9 @@ impl OwnerScope {
             let on_these_files = match so_far.to_hear() {
                 Some(job) => OnTheseFiles::NotHeardYet {
                     job,
-                    started_on: files_of(store, job, &files)?,
+                    started_on: files_of(store, job, &change.files)?,
                 },
-                None => known.verdict_on(store, &check.run, &files)?,
+                None => known.verdict_on(store, &check.run, &change.files)?,
             };
             checks.push(NeededCheck {
                 check: check.run.name.clone(),
@@ -315,23 +348,21 @@ impl OwnerScope {
                 on_these_files,
             });
         }
-        let covered_by_no_check = changed
-            .iter()
-            .filter(|path| {
-                !self
-                    .may_run
-                    .iter()
-                    .any(|check| check.is_called_for_by(path))
-            })
-            .cloned()
-            .collect();
+        let covered_by_no_check = change.calling_for(|path| {
+            !self
+                .may_run
+                .iter()
+                .any(|check| check.is_called_for_by(path))
+                && !self.by_eye.iter().any(|check| check.is_called_for_by(path))
+        });
         let needed = NeededChecks {
-            since,
-            changed: changed.len(),
+            since: change.since,
+            changed: change.changed.len(),
             checks,
+            by_eye,
             covered_by_no_check,
         };
-        Ok((needed, files))
+        Ok((needed, change.files))
     }
 }
 

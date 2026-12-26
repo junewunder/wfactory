@@ -104,6 +104,7 @@ impl Factory {
 
     fn makes_the_call(&self, method: &str) -> Option<bool> {
         Some(match method {
+            "check_by_eye" => !self.checks_by_eye.is_empty(),
             "deletes_landed_remote_branches_every" => self
                 .scheduled
                 .iter()
@@ -243,6 +244,7 @@ mod tests {
     type Makes = fn(Factory) -> Factory;
 
     const CALLS: &[(&str, Makes)] = &[
+        ("check_by_eye", |f| f.check_by_eye(by_eye())),
         ("deletes_landed_remote_branches_every", |f| {
             f.deletes_landed_remote_branches_every(SignedDuration::from_hours(1))
         }),
@@ -358,6 +360,14 @@ mod tests {
             Factory::tells_the_person_what_was_checked,
         ),
     ];
+
+    fn by_eye() -> lane::CheckByEye {
+        let look = lane::WhatToLookAt {
+            do_this: String::from("Switch the lamp on."),
+            should_see: String::from("It glows."),
+        };
+        lane::CheckByEye::new("glow", look, ["lamp/**"]).unwrap()
+    }
 
     fn check() -> lane::RunCheck {
         lane::RunCheck {

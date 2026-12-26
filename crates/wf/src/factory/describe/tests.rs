@@ -67,6 +67,7 @@ const EXAMPLES: &[(&str, Sets)] = &[
         f.owner_job(lane::Run::from(&check("fold")))
     }),
     ("owner_checks", |f| f.owner_check(check("folded"))),
+    ("checks_by_eye", |f| f.check_by_eye(by_eye("unfolded"))),
     ("proves_new_tests", Factory::proves_new_tests),
     (
         "refuses_commits_left_unchecked",
@@ -229,6 +230,14 @@ fn guard(name: &str) -> Guard {
         after_the_call: None,
         at_git: None,
     }
+}
+
+fn by_eye(name: &str) -> lane::CheckByEye {
+    let look = lane::WhatToLookAt {
+        do_this: String::from("Unfold the map."),
+        should_see: String::from("No crease shows."),
+    };
+    lane::CheckByEye::new(name, look, ["maps/**"]).unwrap()
 }
 
 fn check(name: &str) -> lane::RunCheck {
@@ -515,6 +524,8 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "check": "folded",
             "command": "run-folded",
             "time_limit": "7m",
+            "do_this": null,
+            "should_see": null,
             "run_by": "an owner's session",
             "covers": null,
             "target": null,
@@ -575,6 +586,17 @@ fn the_paths_a_check_covers_are_shown_with_it() {
     );
     let human = human_of(&factory);
     let line = "run-folded; covers maps/**, *.fold\n";
+    assert!(human.contains(line), "{human}");
+}
+
+#[test]
+fn a_check_by_eye_is_shown_with_what_to_do_and_no_command() {
+    let factory = Factory::new("f").check_by_eye(by_eye("unfolded"));
+    let said = json_of(&factory);
+    assert_eq!(said["checks"][0]["command"], Value::Null);
+    assert_eq!(said["checks"][0]["covers"], json!(["maps/**"]));
+    let human = human_of(&factory);
+    let line = "to do: Unfold the map. To be seen: No crease shows.; covers maps/**\n";
     assert!(human.contains(line), "{human}");
 }
 

@@ -23,7 +23,7 @@ impl Factory {
             clock(),
             &repo,
             &OwnerChecks::new(),
-            &VERIFIED_PARTS,
+            VERIFIED_PARTS,
         )?;
         if pull_request {
             let places = Places::of(state_dir, Some(&scope.checkout))?;

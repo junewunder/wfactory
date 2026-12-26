@@ -161,6 +161,7 @@ fn lanes_delete_landed_branches_only_in_a_factory_that_asks_for_it() {
         gh: world.gh(),
         scopes: None,
         owner_checks: Vec::new(),
+        checks_by_eye: Vec::new(),
         issue_queues: Vec::new(),
         default_branch: asks.default_branch(),
         memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,

@@ -471,6 +471,7 @@ mod tests {
             let described = wf_tools(&OwnersSession {
                 takes_units: kind == "an owner's session that can take",
                 has_checks: true,
+                has_checks_by_eye: false,
                 has_jobs: true,
                 proves_new_tests: true,
                 hands_over: kind == "an owner's session that can take",
@@ -519,6 +520,7 @@ mod tests {
         for tool in wf_tools(&OwnersSession {
             takes_units: true,
             has_checks: true,
+            has_checks_by_eye: false,
             has_jobs: true,
             proves_new_tests: true,
             hands_over: true,
