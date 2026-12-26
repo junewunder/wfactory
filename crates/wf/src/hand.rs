@@ -71,6 +71,10 @@ impl<S> Hand<'_, S> {
         })
     }
 
+    pub fn default_branch(&self) -> anyhow::Result<lane::Repo> {
+        Ok(self.default_branch.of(self.root()?))
+    }
+
     pub fn gh(&self) -> &lane::Gh {
         &self.gh
     }

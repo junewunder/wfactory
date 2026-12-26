@@ -15,6 +15,8 @@ pub struct Retired {
     pub record: &'static str,
 }
 
+pub const LIST: &str = "RETIRED in crates/harness/src/retired.rs";
+
 pub const RETIRED: &[Retired] = &[];
 
 impl Display for Kind {

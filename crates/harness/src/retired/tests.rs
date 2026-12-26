@@ -14,7 +14,6 @@ use crate::check;
 use crate::guide::{Guides, Moment};
 use crate::rules::{HeldBy, Rule, Rules};
 
-const LIST: &str = "RETIRED in crates/harness/src/retired.rs";
 const PINNED: &str = "OFFERED_SO_FAR in crates/harness/src/retired/tests.rs";
 
 const OFFERED_SO_FAR: &[(Kind, &[&str])] = &[

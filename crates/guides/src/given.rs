@@ -44,6 +44,7 @@ pub trait ForUnits {
     const GIVES_INSTRUCTIONS: bool = false;
     const LIMITS: Limits = Limits::USUAL;
     const MAY_STOP_EDITS: &'static [&'static str] = &[];
+    const RETIRED_ONES_ARE_KEPT_IN: Option<&'static str> = None;
 
     fn given_in(step: &Step, hand: &Hand<'_, ()>) -> anyhow::Result<Given>;
 }
@@ -62,6 +63,7 @@ impl<U: ForUnits> ForUnits for WithInstructions<U> {
     const GIVES_INSTRUCTIONS: bool = true;
     const LIMITS: Limits = U::LIMITS;
     const MAY_STOP_EDITS: &'static [&'static str] = U::MAY_STOP_EDITS;
+    const RETIRED_ONES_ARE_KEPT_IN: Option<&'static str> = U::RETIRED_ONES_ARE_KEPT_IN;
 
     fn given_in(step: &Step, hand: &Hand<'_, ()>) -> anyhow::Result<Given> {
         U::given_in(step, hand)

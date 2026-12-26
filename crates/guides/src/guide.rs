@@ -158,6 +158,10 @@ impl Guide {
         read
     }
 
+    pub(crate) fn is_one(file: &Path, text: &str) -> bool {
+        Guide::as_written(file, text, Keeper::Repo).is_ok()
+    }
+
     fn as_written(
         file: &Path,
         text: &str,
