@@ -1069,6 +1069,7 @@ field jobs::error::Error::Sqlite::0: rusqlite::Error
 field jobs::error::Error::Store::0: store::error::Error
 field jobs::error::Error::TagTaken::job: JobId
 field jobs::error::Error::TagTaken::tag: String
+field jobs::error::Error::TemporaryFolder::0: std::io::Error
 field jobs::error::Error::UnderAnotherRunner::id: JobId
 field jobs::error::Error::UnderAnotherRunner::under: jobs::runner::UnderAnotherRunner
 field jobs::error::Error::Unreachable::0: os::Unreachable
@@ -7547,6 +7548,7 @@ variant jobs::error::Error::NotReserved()
 variant jobs::error::Error::Sqlite()
 variant jobs::error::Error::Store()
 variant jobs::error::Error::TagTaken {}
+variant jobs::error::Error::TemporaryFolder()
 variant jobs::error::Error::UnderAnotherRunner {}
 variant jobs::error::Error::Unreachable()
 variant jobs::error::Error::Withdrawn()

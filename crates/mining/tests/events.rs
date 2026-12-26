@@ -75,6 +75,7 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "job.looked_in_on",
     "job.stopped_left_by_owner_session",
     "job.taken_over_by_owner_session",
+    "job.tmpdir_left",
     "lane.passed_over_for_level",
     "mcp.handed_over",
     "mcp.instructions_too_long",

@@ -230,7 +230,7 @@ impl Edited {
         let top = file
             .ancestors()
             .skip(1)
-            .find(|above| above.join(".git").exists())
+            .find(|above| os::has_checkout(above))
             .map_or_else(|| where_it_is_or_would_be(folder), Path::to_path_buf);
         Edited {
             in_checkout: os::place_in(&top, &file),

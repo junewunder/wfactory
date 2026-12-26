@@ -81,7 +81,7 @@ fn a_program_with_arguments_is_found_wherever_the_shell_runs_it_and_nowhere_it_i
 fn a_glob_is_read_from_the_top_of_the_checkout_and_an_absolute_one_from_the_root() {
     let checkout = tempfile::tempdir().unwrap();
     let top = checkout.path().canonicalize().unwrap();
-    std::fs::create_dir_all(top.join(".git")).unwrap();
+    std::fs::create_dir_all(top.join(".git/refs")).unwrap();
     std::fs::create_dir_all(top.join("deep/er")).unwrap();
     let edits = |glob: &str, file: &Path| {
         let mut event = Example::Edits(file.to_path_buf()).event();
@@ -145,8 +145,8 @@ fn a_file_about_to_be_made_is_seen_in_the_checkout_however_the_call_spells_it() 
 fn a_file_is_written_by_an_edit_or_a_shell_call_and_found_through_a_link() {
     let checkout = tempfile::tempdir().unwrap();
     let top = checkout.path().canonicalize().unwrap();
-    for folder in [".git", "made", "deep"] {
-        std::fs::create_dir(top.join(folder)).unwrap();
+    for folder in [".git/refs", "made", "deep"] {
+        std::fs::create_dir_all(top.join(folder)).unwrap();
     }
     std::os::unix::fs::symlink("made", top.join("linked")).unwrap();
     let writes = Pattern::Writes(vec![String::from("made/**")]);
@@ -440,7 +440,7 @@ fn a_guard_with_a_blank_no_example_or_a_wrong_one_is_named_with_what_to_correct(
 fn a_past_call_is_judged_by_its_words_and_not_by_what_is_on_the_disk_today() {
     let today = tempfile::tempdir().unwrap();
     let checkout = today.path().canonicalize().unwrap();
-    std::fs::create_dir_all(checkout.join("made/.git")).unwrap();
+    std::fs::create_dir_all(checkout.join("made/.git/refs")).unwrap();
     std::os::unix::fs::symlink("elsewhere", checkout.join("made/linked")).unwrap();
     let at_the_time = |guard: &Guard, moment| {
         let event = Event {

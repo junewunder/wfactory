@@ -30,6 +30,22 @@ pub fn place_in(checkout: &Path, path: &Path) -> Option<PathBuf> {
     LetterCase::around(checkout).place_in(checkout, path)
 }
 
+pub fn has_checkout(folder: &Path) -> bool {
+    try_has_checkout(folder).unwrap_or(false)
+}
+
+pub fn try_has_checkout(folder: &Path) -> std::io::Result<bool> {
+    let git = folder.join(IN_EVERY_CHECKOUT);
+    match git.metadata() {
+        Ok(entry) if entry.is_dir() => Ok(!git
+            .read_dir()
+            .is_ok_and(|mut entries| entries.next().is_none())),
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn is_same_folder(one: &Path, other: &Path) -> bool {
     place_in(one, other).is_some_and(|place| place.as_os_str().is_empty())
 }

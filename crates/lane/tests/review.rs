@@ -1023,6 +1023,11 @@ fn a_named_codex_review_cannot_write_or_resume_and_a_missing_worker_never_launch
     let starts = starts_of(&h, "codex");
     assert_eq!(starts.len(), 1);
     assert_eq!(arg_after(&starts[0], "--sandbox"), Some("read-only"));
+    let dir = std::path::Path::new(&starts[0].env["TMPDIR"]);
+    assert!(
+        !dir.starts_with("/tmp") && !dir.exists(),
+        "give the reviewer a temporary folder outside /tmp and remove it afterwards"
+    );
     assert_eq!(arg_after(&starts[0], "--model"), Some("other"));
     assert!(!starts[0].command.iter().any(|s| s == "resume"));
 }

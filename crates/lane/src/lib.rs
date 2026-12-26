@@ -317,7 +317,7 @@ pub use crate::claude_calls::{
 pub use crate::clean::{Clean, Cleared, InTheWay, Left, Stays, WouldGo};
 pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
 pub use crate::closed_issues::{ClosedBy, FoundClosed};
-pub use crate::codex::{CODEX_SERVER_ENV, Codex};
+pub use crate::codex::{CODEX_SERVER_ENV, Codex, needs_own_tmpdir, prompt_for_worker};
 pub use crate::codex_hooks::CODEX_HOOK_EVENTS;
 pub use crate::command::{HowItRan, Ran, Run};
 pub use crate::company::{

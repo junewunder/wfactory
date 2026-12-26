@@ -27,6 +27,18 @@ impl Asks<'_> {
     }
 
     fn asks(&mut self, wait: SignedDuration, restart: bool) -> ReviewNow {
+        let worker = Script {
+            command: vec![String::from("reads")],
+        };
+        self.asks_with(&worker, wait, restart)
+    }
+
+    fn asks_with(
+        &mut self,
+        worker: &dyn lane::Worker,
+        wait: SignedDuration,
+        restart: bool,
+    ) -> ReviewNow {
         let Asks { session, copies } = self;
         let repo = Repo::new(&session.harness.root);
         let settings = Settings {
@@ -38,9 +50,7 @@ impl Asks<'_> {
                 lane::Gh::on(lane::VirtualClock::new(support::start())),
             )
         };
-        let worker = Script {
-            command: vec![String::from("reads")],
-        };
+        let tools = [String::from("wf"), String::from("mcp")];
         session.with_runner(|scope, runner, _, unanswered| {
             scope
                 .ask_review(
@@ -48,11 +58,11 @@ impl Asks<'_> {
                     (&repo, &settings),
                     &ReviewerOffer {
                         prompt: "Look.",
-                        worker: &worker,
+                        worker,
                         choice: &WorkerChoice::default(),
                         time_limit: SignedDuration::from_mins(30),
                         submit_command: &[String::from("submit-review")],
-                        tools_command: None,
+                        tools_command: worker.speaks_mcp().then_some(&tools),
                     },
                     &ReviewAsked {
                         change_is_for: Some("A greeting."),
@@ -84,6 +94,31 @@ fn begun(harness: &Harness) -> Asks<'_> {
     let now = asks.waits(SignedDuration::ZERO);
     assert!(matches!(now, ReviewNow::Running { .. }), "{now:?}");
     asks
+}
+
+#[test]
+fn a_codex_review_keeps_its_temporary_folder_between_calls_until_the_job_ends() {
+    let harness = Harness::new();
+    harness.os.on_start(|_| vec![RUNNING]);
+    let mut asks = asks_about_a_change(&harness);
+    let worker = lane::Codex::new("test");
+    let now = asks.asks_with(&worker, SignedDuration::ZERO, false);
+    assert!(matches!(now, ReviewNow::Running { .. }), "{now:?}");
+    let started = harness.os.starts().pop().unwrap();
+    let dir = Path::new(&started.env["TMPDIR"]);
+    assert!(
+        dir.is_dir() && !dir.starts_with("/tmp"),
+        "keep a private TMPDIR while Codex reviews"
+    );
+    harness
+        .os
+        .set(&started.name, support::ended(os::How::Exited { code: 1 }));
+    let now = asks.asks_with(&worker, GRACE, false);
+    assert!(matches!(now, ReviewNow::Ended { .. }), "{now:?}");
+    assert!(
+        !dir.exists(),
+        "remove the reviewer's TMPDIR when its job ends"
+    );
 }
 
 #[test]

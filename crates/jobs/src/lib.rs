@@ -19,6 +19,7 @@ mod types;
 mod wait;
 
 use std::cell::Cell;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
@@ -87,6 +88,33 @@ pub fn output_in(folder: &Path, job: JobId) -> PathBuf {
     folder.join(format!("{}.out", job.0))
 }
 
+const TEMPORARY_ROOT: &str = "/var/tmp";
+const TEMPORARY_PREFIX: &str = "wf-job-";
+
+fn own_tmpdir() -> Result<tempfile::TempDir, Error> {
+    tempfile::Builder::new()
+        .prefix(TEMPORARY_PREFIX)
+        .rand_bytes(16)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(TEMPORARY_ROOT)
+        .map_err(Error::TemporaryFolder)
+}
+
+fn remove_tmpdir(job: &Job) {
+    let Some(name) = &job.spec.own_tmpdir else {
+        return;
+    };
+    if !name.starts_with(TEMPORARY_PREFIX) || name.contains('/') {
+        return;
+    }
+    let path = Path::new(TEMPORARY_ROOT).join(name);
+    if let Err(error) = std::fs::remove_dir_all(&path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(name: "job.tmpdir_left", id = job.id.0, path = %path.display(), why = %error, "job.tmpdir_left");
+    }
+}
+
 pub struct Jobs<'a> {
     store: &'a mut Store,
     os: &'a dyn Os,
@@ -94,6 +122,7 @@ pub struct Jobs<'a> {
     prefix: String,
     takes_slots: TakesSlots,
     keeps_awake: bool,
+    own_tmpdir: bool,
     room_read: Cell<Option<Duration>>,
 }
 
@@ -187,6 +216,7 @@ impl<'a> Jobs<'a> {
             prefix,
             takes_slots: TakesSlots::default(),
             keeps_awake: false,
+            own_tmpdir: false,
             room_read: Cell::new(None),
         }
     }
@@ -198,6 +228,11 @@ impl<'a> Jobs<'a> {
 
     pub fn keeping_the_machine_awake(mut self, keeps_awake: bool) -> Jobs<'a> {
         self.keeps_awake = keeps_awake;
+        self
+    }
+
+    pub fn with_own_tmpdir(mut self, own_tmpdir: bool) -> Jobs<'a> {
+        self.own_tmpdir = own_tmpdir;
         self
     }
 
@@ -628,6 +663,14 @@ impl<'a> Jobs<'a> {
         actor: &str,
         now: Timestamp,
     ) -> Result<Recorded, Error> {
+        let temporary = self.own_tmpdir.then(own_tmpdir).transpose()?;
+        let mut env = request.env.clone();
+        if let Some(dir) = &temporary {
+            env.insert(
+                String::from("TMPDIR"),
+                dir.path().to_string_lossy().into_owned(),
+            );
+        }
         let change = self.store.change()?;
         refuse_a_taken_tag(change.sql(), request)?;
         change.sql().execute(
@@ -662,10 +705,14 @@ impl<'a> Jobs<'a> {
             stop_timeout: SignedDuration::try_from(request.stop_timeout)
                 .unwrap_or(SignedDuration::MAX),
             time_limit: request.time_limit,
-            env_names: request.env.keys().cloned().collect(),
-            added_to_path: self.os.path_for_a_job(&request.env).added,
+            env_names: env.keys().cloned().collect(),
+            own_tmpdir: temporary
+                .as_ref()
+                .and_then(|dir| dir.path().file_name())
+                .map(|name| name.to_string_lossy().into_owned()),
+            added_to_path: self.os.path_for_a_job(&env).added,
             sandbox: request.sandbox.clone(),
-            env_sha256: request.sandbox.as_ref().map(|_| env_sha256(&request.env)),
+            env_sha256: request.sandbox.as_ref().map(|_| env_sha256(&env)),
         };
         change.sql().execute(
             "UPDATE job SET name = ?1, spec = ?2 WHERE id = ?3",
@@ -676,7 +723,7 @@ impl<'a> Jobs<'a> {
             name: name.clone(),
             command: request.command.clone(),
             dir: request.dir.clone(),
-            env: request.env.clone(),
+            env,
             output,
             memory_max: request.memory_max,
             memory_needed: request
@@ -704,6 +751,9 @@ impl<'a> Jobs<'a> {
             .map_err(|unreachable| Error::NotReserved(unreachable.why))?;
         let job = load_job(change.sql(), id)?;
         change.commit()?;
+        if let Some(dir) = temporary {
+            let _kept_until_the_job_ends = dir.keep();
+        }
         tracing::info!(
             name: "job.launched",
             machine = State::NAME,
@@ -1285,6 +1335,9 @@ impl<'a> Jobs<'a> {
         )?;
         let after = load_job(change.sql(), job.id)?;
         change.commit()?;
+        if to.is_final() {
+            remove_tmpdir(&after);
+        }
         Ok((after, outcome))
     }
 }

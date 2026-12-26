@@ -64,7 +64,7 @@ impl Fixture {
     fn new() -> Fixture {
         let folder = tempfile::tempdir().unwrap();
         for checkout in ["mine", "theirs"] {
-            std::fs::create_dir_all(folder.path().join(checkout).join(".git")).unwrap();
+            std::fs::create_dir_all(folder.path().join(checkout).join(".git/refs")).unwrap();
         }
         std::fs::create_dir(folder.path().join("nowhere")).unwrap();
         let name = folder.path().file_name().unwrap().to_string_lossy();
@@ -242,6 +242,7 @@ fn a_call_whose_own_shell_does_not_match_and_that_hits_nothing_else_passes() {
 #[test]
 fn only_the_match_in_this_checkout_is_offered_to_be_killed_by_id() {
     let mut fixture = Fixture::new();
+    std::fs::create_dir(fixture.at(".git")).unwrap();
     let mine = fixture.starts_in("mine");
     let theirs = fixture.starts_in("theirs");
     let stray = fixture.starts_in("nowhere");

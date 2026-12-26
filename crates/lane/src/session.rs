@@ -1490,6 +1490,7 @@ impl<'a> Cx<'a> {
             .clone()
             .filter(|_| ask.worker.speaks_mcp());
         let prompt = self.with_messages_told((ask.prompt)(tools_command.is_some()), in_flight)?;
+        let prompt = crate::prompt_for_worker(ask.worker, &ask.choice, prompt);
         let env = SessionEnv {
             submit_command: self.settings.submit_command.clone(),
             may_run: ask.may_run.to_vec(),

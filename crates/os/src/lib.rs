@@ -160,7 +160,8 @@ pub use crate::show::{
 };
 pub use crate::slot_use::{HOLDS_ENV, HeldFor, INSIDE_HOLD_ENV, SlotUse};
 pub use crate::spelled_path::{
-    LetterCase, is_same_folder, place_in, where_it_is_even_if_a_link, where_it_is_or_would_be,
+    LetterCase, has_checkout, is_same_folder, place_in, try_has_checkout,
+    where_it_is_even_if_a_link, where_it_is_or_would_be,
 };
 pub use crate::supervised::{JOB_SUPERVISOR, Supervised};
 pub use crate::supervisor::{DETACHED, SUPERVISE_JOB, supervise_job};

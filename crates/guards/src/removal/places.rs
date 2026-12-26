@@ -151,7 +151,7 @@ fn looks_like_scratch(place: &Path, temporary: &[PathBuf]) -> bool {
         if temporary.iter().any(|dir| dir == folder) {
             return folder != place && folder.parent().is_some();
         }
-        if folder.ends_with(GIT_FOLDER) || folder.join(GIT_FOLDER).exists() {
+        if folder.ends_with(GIT_FOLDER) || os::has_checkout(folder) {
             return false;
         }
     }
@@ -227,7 +227,7 @@ impl Search {
             return Some(found);
         }
         let folder = &found.folder;
-        let is_a_checkout = folder.join(GIT_FOLDER).symlink_metadata().is_ok();
+        let is_a_checkout = os::has_checkout(folder) || folder.join(GIT_FOLDER).is_symlink();
         let is_bare = HELD_BY_A_BARE_REPOSITORY
             .iter()
             .all(|name| folder.join(name).exists());

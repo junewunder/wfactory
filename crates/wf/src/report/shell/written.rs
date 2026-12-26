@@ -1100,7 +1100,7 @@ impl<'a> Writes<'a> {
         let folder = self.whole_path_of(folder);
         folder
             .ancestors()
-            .find(|above| above.join(".git").exists())
+            .find(|above| os::has_checkout(above))
             .unwrap_or(&folder)
             .to_path_buf()
     }

@@ -145,7 +145,7 @@ pub fn has_a_name_that_may_hold(file: &Path) -> bool {
 
 pub fn checkout_around(path: &Path) -> Option<PathBuf> {
     path.ancestors()
-        .find(|above| above.join(".git").exists())
+        .find(|above| os::has_checkout(above))
         .map(Path::to_path_buf)
 }
 

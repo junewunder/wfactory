@@ -98,24 +98,26 @@ impl OnACopy {
         std::fs::create_dir_all(asked.state_dir)
             .with_context(|| format!("cannot create {}", asked.state_dir.display()))?;
         let prompt_file = asked.state_dir.join(PROMPT_FILE);
-        std::fs::write(&prompt_file, asked.prompt)
+        let worker = &*self.worker.worker;
+        let choice = WorkerChoice::default();
+        let prompt = lane::prompt_for_worker(worker, &choice, asked.prompt.to_owned());
+        std::fs::write(&prompt_file, &prompt)
             .with_context(|| format!("cannot write {}", prompt_file.display()))?;
         let submit = vec![program.clone(), String::from("submit")];
-        let worker = &*self.worker.worker;
         let told = SessionEnv {
             submit_command: submit.clone(),
             may_run: Vec::new(),
             workspace: asked.copy.to_path_buf(),
             tools_command: (self.worker.gets_tools && worker.speaks_mcp())
                 .then(|| vec![program, String::from("mcp")]),
-            choice: WorkerChoice::default(),
+            choice,
             session: SessionStart::Fresh {
                 id: crate::uuid_v7(hand.now()).to_string(),
             },
         };
         let cannot = |why: String| anyhow::anyhow!("the worker cannot start here: {why}");
         worker.validate(&told).map_err(cannot)?;
-        let command = worker.command(asked.prompt, &told).map_err(cannot)?;
+        let command = worker.command(&prompt, &told).map_err(cannot)?;
         let mut env = self.worker.env.clone();
         env.extend(
             [
@@ -193,11 +195,13 @@ impl OnACopy {
             before_each_try: &|| {},
         };
         let clock = hand.clock;
-        let mut jobs = Jobs::new(hand.store, &*self.os).with_policy(Policy {
-            memory_reserve: hand.memory_reserve,
-            machine_file: Some(jobs::machine_file()),
-            ..Policy::default()
-        });
+        let mut jobs = Jobs::new(hand.store, &*self.os)
+            .with_own_tmpdir(lane::needs_own_tmpdir(&request))
+            .with_policy(Policy {
+                memory_reserve: hand.memory_reserve,
+                machine_file: Some(jobs::machine_file()),
+                ..Policy::default()
+            });
         let job = match start_when_room(&mut jobs, &request, &asking, clock(), clock)? {
             Ok(job) => job,
             Err(signal) => bail!(interrupted_by(signal)),

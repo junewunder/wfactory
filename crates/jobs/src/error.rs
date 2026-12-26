@@ -6,6 +6,8 @@ use crate::{Ended, JobId, NoRoom, SLOT_NAME_RULE, UnderAnotherRunner};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("cannot make a temporary folder for the job in /var/tmp: {0}")]
+    TemporaryFolder(std::io::Error),
     #[error("job {0}: no such job")]
     NoSuchJob(JobId),
     #[error("tag {tag} already names job {job}: a tag starts one job, never a second")]

@@ -207,7 +207,7 @@ fn looking_for_repositories_stops_at_a_number_of_entries() {
     for number in 0..50 {
         std::fs::create_dir_all(top.join(format!("{number}/a"))).unwrap();
     }
-    std::fs::create_dir_all(top.join("0/a/repository/.git")).unwrap();
+    std::fs::create_dir_all(top.join("0/a/repository/.git/refs")).unwrap();
     let looked = |most: usize| {
         let mut search = Search::through(vec![top.clone()], most);
         let found: Vec<PathBuf> = search.by_ref().map(|found| found.folder).collect();
@@ -223,7 +223,7 @@ fn looking_for_repositories_stops_at_a_number_of_entries() {
 fn every_place_is_looked_at_itself_before_any_is_read_deeper() {
     let made = tempfile::tempdir().unwrap();
     let top = made.path().canonicalize().unwrap();
-    for name in ["many/1", "many/2", "many/3", "last/.git"] {
+    for name in ["many/1", "many/2", "many/3", "last/.git/refs"] {
         std::fs::create_dir_all(top.join(name)).unwrap();
     }
     let places = ["many", "last"].map(|name| top.join(name)).to_vec();
