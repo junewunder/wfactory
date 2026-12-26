@@ -270,6 +270,68 @@ fn remove_takes_out_one_repositorys_entries_and_with_the_last_everything() {
 }
 
 #[test]
+fn remove_with_another_state_directory_refuses_and_leaves_the_private_harness_whole() {
+    let world = World::new();
+    world.set_up_with(MINE);
+    let elsewhere = world.at("state");
+    let given = |args: &[&str]| {
+        let mut command = world.command(env!("CARGO_BIN_EXE_wf"), &world.repo());
+        command.env("WF_STATE_DIR", &elsewhere).args(args);
+        command.output().unwrap()
+    };
+    let ran = given(&["run-check", "mine"]);
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(elsewhere.is_dir());
+    let (claude, codex) = (
+        world.read("home/.claude.json"),
+        world.read("home/.codex/config.toml"),
+    );
+    let listed: Value = serde_json::from_slice(&given(&["--json", "remove"]).stdout).unwrap();
+    let in_the_way = listed["in_the_way"].to_string();
+    assert!(in_the_way.contains("unset WF_STATE_DIR"), "{listed}");
+    let refused = given(&["remove", "--yes"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let why = said(&refused);
+    assert!(why.contains("unset WF_STATE_DIR"), "{why}");
+    assert!(world.private("wf.toml").exists());
+    assert_eq!(world.read("home/.claude.json"), claude);
+    assert_eq!(world.read("home/.codex/config.toml"), codex);
+
+    world.answers(&["remove", "--yes"]);
+    assert!(!world.repo().join(".wf").exists());
+    let removed = given(&["remove", "--yes"]);
+    assert!(removed.status.success(), "{removed:?}");
+}
+
+#[test]
+fn a_setup_after_the_repository_got_a_factory_takes_out_the_server_that_would_hide_it() {
+    let world = World::new();
+    world.set_up_with(MINE);
+    let factory = wf::Install::new("theirs", "tools/theirs/Cargo.toml", "theirs").unwrap();
+    let project = json!({"mcpServers": {"wf": factory.mcp_entry()}});
+    std::fs::write(world.repo().join(".mcp.json"), project.to_string()).unwrap();
+
+    let ran = world.wf_in(&world.repo(), &["setup", "--private"]);
+    assert!(ran.status.success(), "{ran:?}");
+    let shown = String::from_utf8(ran.stdout).unwrap();
+    for file in [".claude.json", ".codex/config.toml"] {
+        let line = format!("took it out of {}", world.at("home").join(file).display());
+        assert!(shown.contains(&line), "{shown}");
+    }
+    assert!(!shown.contains("no settings of yours changed"), "{shown}");
+    assert_eq!(world.read("home/.claude.json"), CLAUDE_HELD);
+    assert_eq!(world.read("home/.codex/config.toml"), CODEX_HELD);
+    assert_eq!(
+        std::fs::read_to_string(world.private("wf.toml")).unwrap(),
+        MINE
+    );
+
+    let ran = world.wf_in(&world.repo(), &["setup", "--private"]);
+    let shown = String::from_utf8(ran.stdout).unwrap();
+    assert!(shown.contains("no settings of yours changed"), "{shown}");
+}
+
+#[test]
 fn a_private_check_runs_beside_the_repositorys_and_a_name_in_both_is_reported_with_both_files() {
     let world = World::new();
     let shared = world.repo().join("wf.toml");

@@ -4,14 +4,20 @@ use os::DiskWalk;
 
 use super::shown::{Item, Kind, Removal};
 use crate::install::{Edit, OwnSettings};
-use crate::own_harness::folder_of;
+use crate::own_harness::{folder_of, state_is_kept_elsewhere};
 
 pub(super) fn look(
     main: &Path,
+    state: &Path,
     shown: &mut Removal,
     disk: &mut DiskWalk,
 ) -> anyhow::Result<Vec<Edit>> {
     let folder = folder_of(main);
+    if folder.symlink_metadata().is_ok() {
+        shown
+            .in_the_way
+            .extend(state_is_kept_elsewhere(state, main));
+    }
     let edits = OwnSettings::of_this_person().without_the_server(main, &folder)?;
     for edit in &edits {
         let path = edit.path.display();

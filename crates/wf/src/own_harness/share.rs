@@ -59,9 +59,21 @@ fn clashes(theirs: &HarnessFile, file: &Path, ours: &HarnessFile, private: &Path
 }
 
 fn without_its_format(text: &str) -> anyhow::Result<String> {
-    let mut document: toml_edit::DocumentMut = text.parse()?;
-    document.remove("format");
-    Ok(document.to_string())
+    let document = toml_edit::Document::parse(text)?;
+    let Some((key, value)) = document.get_key_value("format") else {
+        return Ok(text.to_owned());
+    };
+    let (key, value) = key
+        .span()
+        .zip(value.span())
+        .context("the place of format in it is not known")?;
+    let (above, after) = (&text[..key.start], &text[value.end..]);
+    let (beside, below) = after.split_once('\n').unwrap_or((after, ""));
+    let beside = match beside.trim() {
+        "" => String::new(),
+        comment => format!("{comment}\n"),
+    };
+    Ok(format!("{above}{beside}{below}"))
 }
 
 fn added(theirs: &str, ours: &str) -> anyhow::Result<String> {
@@ -221,7 +233,7 @@ mod tests {
     use super::{added, holds_all_of};
 
     const OURS: &str =
-        "# mine\nformat = 1\n\n# why\n[check.mine]\ncommand = \"true\"\ntime = \"1m\"\n";
+        "# mine\nformat = 1 # first\n\n# why\n[check.mine]\ncommand = \"true\"\ntime = \"1m\"\n";
 
     #[test]
     fn a_private_file_is_added_below_every_byte_of_the_repositorys() {
@@ -232,7 +244,10 @@ mod tests {
         ] {
             let whole = added(theirs, OURS).unwrap();
             assert!(whole.starts_with(theirs), "{whole}");
-            assert!(whole.contains("# why\n[check.mine]"), "{whole}");
+            assert!(
+                whole.contains("# mine\n# first\n\n# why\n[check.mine]"),
+                "{whole}"
+            );
             assert_eq!(whole.matches("format =").count(), 1, "{whole}");
             let read = |text: &str| HarnessFile::parse(text).unwrap();
             assert!(holds_all_of(&read(&whole), [&read(theirs), &read(OURS)]));

@@ -115,7 +115,7 @@ impl Plan {
             )?);
         }
         let private = match &main {
-            Some(main) => private::look(main, &mut shown, &mut disk)?,
+            Some(main) => private::look(main, &state.dir, &mut shown, &mut disk)?,
             None => Vec::new(),
         };
         let git = Git::limited_to(GIT_LIMIT);

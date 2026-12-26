@@ -3,7 +3,7 @@ mod share;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
 use serde::Serialize;
 
 use crate::checkout_files::SurelyFound;
@@ -31,6 +31,18 @@ const FIRST_FILE: &str = "format = 1
 
 pub(crate) fn folder_of(main: &Path) -> PathBuf {
     main.join(STATE_DIR_NAME).join(FOLDER)
+}
+
+pub(crate) fn state_is_kept_elsewhere(state: &Path, main: &Path) -> Option<String> {
+    let its_own = main.join(STATE_DIR_NAME);
+    let is_there = os::where_it_is_or_would_be(state) == os::where_it_is_or_would_be(&its_own);
+    (!is_there).then(|| {
+        format!(
+            "a private harness is kept in {}, where every worktree finds it, and the state directory given is {}: leave out --state-dir and unset WF_STATE_DIR",
+            its_own.display(),
+            state.display()
+        )
+    })
 }
 
 fn folder_for(
@@ -137,13 +149,9 @@ pub(crate) fn setup(
         .canonicalize()?;
     let folder = folder_of(&main);
     let state = std::path::absolute(find_state_dir(global.state_dir.as_deref())?.dir)?;
-    ensure!(
-        os::where_it_is_or_would_be(&state)
-            == os::where_it_is_or_would_be(&main.join(STATE_DIR_NAME)),
-        "a private harness is kept in {}, where every worktree finds it, and the state directory given is {}: leave out --state-dir and unset WF_STATE_DIR",
-        main.join(STATE_DIR_NAME).display(),
-        state.display()
-    );
+    if let Some(why) = state_is_kept_elsewhere(&state, &main) {
+        bail!(why);
+    }
     let top = git_toplevel()
         .context("setup works in a git checkout")?
         .canonicalize()?;
@@ -162,7 +170,10 @@ struct Plan {
 }
 
 enum Serves {
-    ByTheRepositorysFactory(String),
+    ByTheRepositorysFactory {
+        name: String,
+        written_before: Vec<Edit>,
+    },
     FromSettings {
         launcher: PrivateLauncher,
         edits: Vec<Edit>,
@@ -190,7 +201,11 @@ impl Plan {
                     asked.checksums.is_none() && asked.apps.is_empty(),
                     "nothing was set up: this repository's own factory {name} serves its sessions and reads your private file itself, so leave out --app and --checksums"
                 );
-                Serves::ByTheRepositorysFactory(name)
+                Serves::ByTheRepositorysFactory {
+                    name,
+                    written_before: OwnSettings::of_this_person()
+                        .without_the_server(main, &folder)?,
+                }
             }
             None => Serves::FromSettings {
                 launcher: chosen_launcher(asked, &folder)?,
@@ -222,9 +237,22 @@ impl Plan {
             factory: None,
             fetch_first: false,
             settings: Vec::new(),
+            taken_out: Vec::new(),
         };
         match self.serves {
-            Serves::ByTheRepositorysFactory(name) => shown.factory = Some(name),
+            Serves::ByTheRepositorysFactory {
+                name,
+                written_before,
+            } => {
+                shown.factory = Some(name);
+                for edit in written_before {
+                    edit.make()?;
+                    shown.taken_out.push(TakenOutOfSettings {
+                        app: edit.app,
+                        path: edit.path,
+                    });
+                }
+            }
             Serves::FromSettings { launcher, edits } => {
                 launcher.write_in(&self.folder)?;
                 shown.launcher = Some(self.folder.join(PINNED_LAUNCHER));
@@ -243,6 +271,7 @@ impl Plan {
             name: "setup.private",
             file_is_new = shown.file_is_new,
             settings = shown.settings.len(),
+            taken_out = shown.taken_out.len(),
             "setup.private"
         );
         out.show(&shown)?;
@@ -269,6 +298,12 @@ struct SettingsWritten {
 }
 
 #[derive(Debug, Serialize)]
+struct TakenOutOfSettings {
+    app: OwnApp,
+    path: PathBuf,
+}
+
+#[derive(Debug, Serialize)]
 struct PrivateSetup {
     file: PathBuf,
     file_is_new: bool,
@@ -279,6 +314,8 @@ struct PrivateSetup {
     factory: Option<String>,
     fetch_first: bool,
     settings: Vec<SettingsWritten>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    taken_out: Vec<TakenOutOfSettings>,
 }
 
 impl Render for PrivateSetup {
@@ -290,8 +327,20 @@ impl Render for PrivateSetup {
             format!("{file} stays as it is\n")
         };
         if let Some(name) = &self.factory {
+            let settings = if self.taken_out.is_empty() {
+                "no settings of yours changed"
+            } else {
+                "the server an earlier setup --private put in your settings for this repository was taken out"
+            };
             text.push_str(&format!(
-                "this repository's own factory {name} adds that file to what it offers, so no settings of yours changed. It needs a build with this command in it\n"
+                "this repository's own factory {name} adds that file to what it offers, so {settings}. It needs a build with this command in it\n"
+            ));
+        }
+        for taken in &self.taken_out {
+            text.push_str(&format!(
+                "took it out of {}, for {}\n",
+                taken.path.display(),
+                taken.app.name()
             ));
         }
         for written in &self.settings {
