@@ -5,7 +5,8 @@ use serde::Serialize;
 use wf::Hand;
 
 use crate::changes::{
-    Change, LinkedChanges, Rivals, Worked, held_by_a_commit, linked_changes, on_one_line, rivals,
+    Change, Held, LinkedChanges, Rivals, Worked, held_by_commits, linked_changes, on_one_line,
+    rivals,
 };
 use crate::facts::{Facts, Source};
 use crate::harness::short;
@@ -40,6 +41,7 @@ pub enum Why {
     EditedLaterByAnother { session: String, before: Named },
     InNoCommitAWeekLater,
     InACommitThatIsLinkedToNoChange,
+    ItsLinesAreNotKnown,
     EditedNothing,
     TranscriptNotRead,
     ChangesNotRead { why: String },
@@ -79,7 +81,7 @@ struct Known<'a> {
     changes: &'a [Change],
     rivals: BTreeMap<&'a str, Rivals<'a>>,
     worked: HashMap<&'a str, &'a Worked>,
-    held: BTreeSet<&'a str>,
+    held: BTreeMap<&'a str, Held>,
 }
 
 impl std::fmt::Display for Answer {
@@ -149,6 +151,9 @@ impl std::fmt::Display for Why {
             Why::InACommitThatIsLinkedToNoChange => {
                 f.write_str("a commit holds its edits, but no change that landed is linked to it")
             }
+            Why::ItsLinesAreNotKnown => f.write_str(
+                "its transcript does not show the lines it wrote, and later commits changed the same files, so whether they hold its edits cannot be told",
+            ),
             Why::EditedNothing => f.write_str("it edited no file of this checkout"),
             Why::TranscriptNotRead => f.write_str("its transcript could not be read now"),
             Why::ChangesNotRead { why } => write!(f, "the changes could not be read: {why}"),
@@ -282,15 +287,16 @@ impl Known<'_> {
             let changes = rivals.landed.iter().copied().map(before).collect();
             return (Answer::Accepted, Why::Landed { changes });
         }
-        let Some(last_edit) = worked.own_edits().map(|edit| edit.at).max() else {
+        let Some(last_edit) = worked.edits.iter().map(|edit| edit.at).max() else {
             return (Answer::NotKnown, Why::EditedNothing);
         };
         if is_within(self.now, last_edit, WEEK) {
-            (Answer::TooEarlyToSay, Why::EditedWithinAWeek)
-        } else if self.held.contains(facts.session.as_str()) {
-            (Answer::NotKnown, Why::InACommitThatIsLinkedToNoChange)
-        } else {
-            (Answer::LeftUnfinished, Why::InNoCommitAWeekLater)
+            return (Answer::TooEarlyToSay, Why::EditedWithinAWeek);
+        }
+        match self.held.get(facts.session.as_str()) {
+            Some(Held::ByACommit) => (Answer::NotKnown, Why::InACommitThatIsLinkedToNoChange),
+            Some(Held::CannotBeTold) => (Answer::NotKnown, Why::ItsLinesAreNotKnown),
+            Some(Held::ByNone) | None => (Answer::LeftUnfinished, Why::InNoCommitAWeekLater),
         }
     }
 }
@@ -313,7 +319,7 @@ fn answers_from(
     let known = Known {
         now,
         changes: &read.landed,
-        held: held_by_a_commit(&read.tree, &linked_to_nothing)?,
+        held: held_by_commits(&read.tree, &read.tip.reference, &linked_to_nothing)?,
         rivals,
         worked: read
             .worked

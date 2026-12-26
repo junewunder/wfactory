@@ -16,7 +16,7 @@ use serde::Serialize;
 use wf::Hand;
 use wf::first_look::WorkTree;
 
-pub use self::held::held_by_a_commit;
+pub use self::held::{Held, held_by_commits};
 use self::history::{Commit, History, Step};
 use self::ignored::ignored_by_git;
 pub use self::link::{Change, Link, LinkedBy};
@@ -26,7 +26,7 @@ use self::worked::Checkouts;
 pub use self::worked::Worked;
 use crate::rework::patches::PULL_REQUEST_MERGED;
 use crate::sessions::{Sessions, Written};
-use crate::tip::tip_of_the_default_branch;
+use crate::tip::{Tip, tip_of_the_default_branch};
 
 const MOST_READERS: usize = 4;
 
@@ -263,7 +263,7 @@ fn led_to_nothing(
 
 pub struct LinkedChanges {
     pub tree: WorkTree,
-    pub of: String,
+    pub tip: Tip,
     pub default: lane::Repo,
     pub github_not_read: Option<String>,
     pub history_is_cut_short: bool,
@@ -321,7 +321,7 @@ pub fn linked_changes(
     let links = link(&landed, &worked);
     Ok(LinkedChanges {
         tree,
-        of: tip.shown_as,
+        tip,
         default,
         github_not_read,
         history_is_cut_short: history.is_cut_short,
@@ -338,7 +338,7 @@ pub fn changes(
 ) -> anyhow::Result<Changes> {
     let LinkedChanges {
         tree,
-        of,
+        tip,
         default,
         github_not_read,
         history_is_cut_short,
@@ -359,7 +359,7 @@ pub fn changes(
         .collect();
     nothing.sort_by_key(|one| std::cmp::Reverse(one.last_edit));
     Ok(Changes {
-        of,
+        of: tip.shown_as,
         since,
         github_not_read,
         history_is_cut_short,

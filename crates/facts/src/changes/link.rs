@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
-use super::worked::Worked;
+use super::worked::{Made, Worked};
 
 const A_COMMIT_MAY_COME_LATER_BY: SignedDuration = SignedDuration::from_hours(24);
 
@@ -41,6 +41,13 @@ pub struct Change {
 }
 
 impl Change {
+    pub fn is_made_of(&self, made: &Made) -> bool {
+        let of_the_change = self.own.iter().map(|own| &own.id);
+        of_the_change
+            .chain(&self.commit)
+            .any(|id| id.starts_with(&made.id))
+    }
+
     pub fn began(&self) -> Timestamp {
         let first = self.own.iter().map(|own| own.authored).min();
         let first = first.map_or(self.landed, |first| first.min(self.landed));
@@ -82,10 +89,7 @@ impl<'a> Seen<'a> {
     }
 
     fn was_told_of_a_commit(&self, change: &Change) -> bool {
-        let of_the_change = change.own.iter().map(|own| &own.id);
-        of_the_change
-            .chain(&change.commit)
-            .any(|id| (self.worked.made.iter()).any(|made| id.starts_with(&made.id)))
+        (self.worked.made.iter()).any(|made| change.is_made_of(made))
     }
 
     fn edited_most_of(&self, files: &[String], until: Timestamp) -> bool {
@@ -170,6 +174,8 @@ pub fn link(changes: &[Change], sessions: &[Worked]) -> Vec<Vec<Link>> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use jiff::Timestamp;
 
     use super::super::lines::Lines;
@@ -190,9 +196,9 @@ mod tests {
                 .map(|file| Edit {
                     at: at(hour),
                     file: (*file).to_owned(),
+                    checkout: PathBuf::from("/w/r"),
                     branch: branch.map(str::to_owned),
                     lines: Lines::Unknown,
-                    is_copied_from_another_session: false,
                 })
                 .collect(),
             ..Worked::default()

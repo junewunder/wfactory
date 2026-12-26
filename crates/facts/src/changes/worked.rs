@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use jiff::Timestamp;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use wf::guard::CheckoutsThen;
 use wf::hook::{App, Call};
 use wf::report::BASH_TOOL;
@@ -34,15 +35,16 @@ const EDITED_BY_CODEX: &str = "changes";
 pub struct Edit {
     pub at: Timestamp,
     pub file: String,
+    pub checkout: PathBuf,
     pub branch: Option<String>,
     pub lines: Lines,
-    pub is_copied_from_another_session: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Made {
     pub at: Timestamp,
     pub id: String,
+    pub checkout: Option<PathBuf>,
     pub branch: Option<String>,
     pub is_of_another_repository: bool,
 }
@@ -72,6 +74,7 @@ struct PullRequestLine {
     kind: String,
     pr_number: Option<u64>,
     pr_repository: Option<String>,
+    forked_from: Option<IgnoredAny>,
 }
 
 struct Writing {
@@ -130,6 +133,10 @@ fn without_dots(path: &Path) -> PathBuf {
         }
     }
     found
+}
+
+fn without_links(top: &Path) -> PathBuf {
+    top.canonicalize().unwrap_or_else(|_| top.to_path_buf())
 }
 
 impl Checkouts {
@@ -224,6 +231,7 @@ impl Reader<'_> {
             kind,
             pr_number: Some(number),
             pr_repository: Some(repository),
+            forked_from: None,
         }) = serde_json::from_slice(line)
             && kind == PULL_REQUEST_LINE
             && self
@@ -236,9 +244,12 @@ impl Reader<'_> {
     }
 
     fn take(&mut self, event: Event) {
-        let found = &mut self.found;
-        found.first = Some(found.first.map_or(event.at, |first| first.min(event.at)));
-        found.last = Some(found.last.map_or(event.at, |last| last.max(event.at)));
+        let is_copied = event.is_copied_from_another_session;
+        if !is_copied {
+            let found = &mut self.found;
+            found.first = Some(found.first.map_or(event.at, |first| first.min(event.at)));
+            found.last = Some(found.last.map_or(event.at, |last| last.max(event.at)));
+        }
         if self.started_in.is_none() {
             let folder = event.folder.as_deref();
             self.started_in = folder.map(Path::to_path_buf);
@@ -246,7 +257,6 @@ impl Reader<'_> {
         if let Some(said) = event.folder.clone().zip(event.branch) {
             self.said_to_be_on = Some(said);
         }
-        let is_copied = event.is_copied_from_another_session;
         match event.what {
             What::Interruption if !event.by_subagent && !is_copied => {
                 self.found.interruptions += 1;
@@ -281,10 +291,10 @@ impl Reader<'_> {
                 }
                 if let Some(pending) = self.pending.remove(&call).filter(|_| !refused) {
                     let patch = self.patch.take();
-                    let edits_before = self.found.edits.len();
+                    let own = is_copied.then(|| std::mem::take(&mut self.found));
                     self.answered(pending, event.at, failed, &said, patch);
-                    for edit in &mut self.found.edits[edits_before..] {
-                        edit.is_copied_from_another_session = is_copied;
+                    if let Some(own) = own {
+                        self.found = own;
                     }
                 }
             }
@@ -394,15 +404,26 @@ impl Reader<'_> {
         let places: Vec<&Place> = commits.map(|act| &act.place).collect();
         let each_is_told = places.len() == told.len();
         let all_are = |is_so: fn(&Place) -> bool| places.iter().all(|place| is_so(place));
+        let first = places.first().copied();
+        let the_only_one = first.filter(|first| places.iter().all(|place| place == first));
         let made = told.into_iter().enumerate().map(|(nth, (branch, commit))| {
             let is_so = |is_so: fn(&Place) -> bool| match each_is_told {
                 true => is_so(places[nth]),
                 false => all_are(is_so),
             };
             let is_here = is_so(|place| matches!(place, Place::Checkout(_)));
+            let place = match each_is_told {
+                true => Some(places[nth]),
+                false => the_only_one,
+            };
+            let checkout = match place {
+                Some(Place::Checkout(top)) => Some(without_links(top)),
+                _ => None,
+            };
             Made {
                 at,
                 id: commit.id,
+                checkout,
                 branch: branch_named(branch).filter(|_| is_here),
                 is_of_another_repository: is_so(|place| *place == Place::AnotherRepository),
             }
@@ -461,9 +482,9 @@ impl Reader<'_> {
             self.found.edits.push(Edit {
                 at,
                 file: write.file,
+                checkout: without_links(&write.top),
                 branch,
                 lines: patch.clone().unwrap_or(write.lines),
-                is_copied_from_another_session: false,
             });
         }
         if failed {
@@ -539,12 +560,6 @@ impl Worked {
             *at = (*at).min(edit.at);
         }
         first
-    }
-
-    pub fn own_edits(&self) -> impl Iterator<Item = &Edit> {
-        self.edits
-            .iter()
-            .filter(|edit| !edit.is_copied_from_another_session)
     }
 
     pub fn on_branches(&self) -> impl Iterator<Item = (&str, Timestamp)> {

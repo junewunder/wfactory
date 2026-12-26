@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 
 use jiff::Timestamp;
 
@@ -19,9 +20,35 @@ pub struct Rivals<'a> {
     pub edited_after_it: Option<Rival<'a>>,
 }
 
-fn is_for(change: &Change, worked: &Worked, edit: &Edit) -> bool {
-    let is_its_branch = |edit: &Edit| edit.branch.is_some() && edit.branch == change.branch;
-    let is_on_another = change.branch.is_some()
+struct Place<'a> {
+    checkout: &'a Path,
+    branch: Option<&'a str>,
+}
+
+impl Place<'_> {
+    fn may_be_that_of(&self, edit: &Edit) -> bool {
+        let branches = self.branch.zip(edit.branch.as_deref());
+        self.checkout == edit.checkout && branches.is_none_or(|(one, other)| one == other)
+    }
+
+    fn is_known_to_be_that_of(&self, edit: &Edit) -> bool {
+        self.may_be_that_of(edit) && self.branch.is_some() && edit.branch.is_some()
+    }
+}
+
+fn branch_of<'a>(change: &'a Change, linked: &[&'a Worked]) -> Option<&'a str> {
+    let told = || {
+        let made = linked.iter().flat_map(|worked| &worked.made);
+        let its = made.filter(|made| change.is_made_of(made));
+        let told: BTreeSet<&str> = its.filter_map(|made| made.branch.as_deref()).collect();
+        told.first().copied().filter(|_| told.len() == 1)
+    };
+    change.branch.as_deref().or_else(told)
+}
+
+fn is_for(change: &Change, branch: Option<&str>, worked: &Worked, edit: &Edit) -> bool {
+    let is_its_branch = |edit: &Edit| edit.branch.is_some() && edit.branch.as_deref() == branch;
+    let is_on_another = branch.is_some()
         && edit.branch.is_some()
         && !is_its_branch(edit)
         && worked.edits.iter().any(is_its_branch);
@@ -30,9 +57,29 @@ fn is_for(change: &Change, worked: &Worked, edit: &Edit) -> bool {
         && (change.files.is_empty() || change.files.contains(&edit.file))
 }
 
-fn may_share_a_checkout(change: &Change, edit: &Edit) -> bool {
-    let is_elsewhere = change.branch.is_some() && edit.branch != change.branch;
-    edit.at <= change.landed && !is_elsewhere && change.files.contains(&edit.file)
+fn places_of<'a>(
+    change: &Change,
+    branch: Option<&'a str>,
+    linked: &[&'a Worked],
+) -> Vec<Place<'a>> {
+    let edited = linked.iter().flat_map(|worked| {
+        let edits = worked.edits.iter();
+        edits.filter(|edit| is_for(change, branch, worked, edit))
+    });
+    let edited = edited.map(|edit| Place {
+        checkout: &edit.checkout,
+        branch: edit.branch.as_deref().or(branch),
+    });
+    let made = linked.iter().flat_map(|worked| &worked.made);
+    let committed = made
+        .filter(|made| change.is_made_of(made))
+        .filter_map(|made| {
+            Some(Place {
+                checkout: made.checkout.as_deref()?,
+                branch: made.branch.as_deref().or(branch),
+            })
+        });
+    edited.chain(committed).collect()
 }
 
 fn last_act(worked: &Worked, edits: &[&Edit], landed: Timestamp) -> Option<Timestamp> {
@@ -68,15 +115,26 @@ pub fn rivals<'a>(
     let mut found: BTreeMap<&str, Rivals<'a>> = BTreeMap::new();
     for (nth, change) in changes.iter().enumerate() {
         let its = &linked[nth];
+        let its_sessions: Vec<&Worked> = its.iter().map(|session| &worked[*session]).collect();
+        let branch = branch_of(change, &its_sessions);
+        let places = places_of(change, branch, &its_sessions);
         let mut edits: Vec<(usize, &Edit)> = Vec::new();
         for (session, one) in worked.iter().enumerate() {
-            let counts =
-                |edit: &&Edit| match (its.contains(&session), linked_to_any.contains(&session)) {
-                    (true, _) => is_for(change, one, edit),
-                    (false, true) => false,
-                    (false, false) => !its.is_empty() && may_share_a_checkout(change, edit),
-                };
-            edits.extend(one.own_edits().filter(counts).map(|edit| (session, edit)));
+            let is_in_one_of = |edit: &Edit| match linked_to_any.contains(&session) {
+                true => places
+                    .iter()
+                    .any(|place| place.is_known_to_be_that_of(edit)),
+                false => places.iter().any(|place| place.may_be_that_of(edit)),
+            };
+            let counts = |edit: &&Edit| match its.contains(&session) {
+                true => is_for(change, branch, one, edit),
+                false => {
+                    edit.at <= change.landed
+                        && change.files.contains(&edit.file)
+                        && is_in_one_of(edit)
+                }
+            };
+            edits.extend(one.edits.iter().filter(counts).map(|edit| (session, edit)));
         }
         edits.sort_by_key(|(_, edit)| edit.at);
 
@@ -88,9 +146,9 @@ pub fn rivals<'a>(
                 .map(|(_, edit)| *edit)
                 .collect();
             let last = last_act(one, &own, change.landed);
-            let after = edits.iter().find(|(by, edit)| {
-                by != session && its.contains(by) && last.is_none_or(|last| edit.at > last)
-            });
+            let after = edits
+                .iter()
+                .find(|(by, edit)| by != session && last.is_none_or(|last| edit.at > last));
             let rivals = found.entry(&one.session).or_default();
             rivals.landed.push(nth);
             if let Some((by, _)) = after {
