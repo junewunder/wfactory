@@ -3,12 +3,13 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::line::{Line, Said, Sender, Usage};
+use crate::line::{Line, PersonsAnswers, RefusedByAPerson, Said, Sender, Usage};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
     pub at: Timestamp,
     pub by_subagent: bool,
+    pub subagent: Option<String>,
     pub headless: Option<bool>,
     pub folder: Option<PathBuf>,
     pub what: What,
@@ -33,6 +34,8 @@ pub enum What {
         call: Option<String>,
         failed: bool,
         refused: bool,
+        refused_by_a_person: Option<RefusedByAPerson>,
+        answers: Option<PersonsAnswers>,
         exit: Option<i32>,
         left_running: Option<String>,
         said: String,
@@ -56,6 +59,8 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
                     call: answered.call,
                     failed: answered.failed,
                     refused: answered.refused,
+                    refused_by_a_person: answered.refused_by_a_person,
+                    answers: answered.answers,
                     exit: answered.exit,
                     left_running: answered.left_running,
                     said: answered.said,
@@ -116,6 +121,7 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
         .map(|what| Event {
             at: head.timestamp,
             by_subagent: head.is_sidechain,
+            subagent: head.agent_id.clone(),
             headless: head.headless(),
             folder: head.cwd.clone(),
             what,
