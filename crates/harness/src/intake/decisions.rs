@@ -2,8 +2,8 @@ use serde::Serialize;
 use wf::Timestamp;
 
 use super::Assignment;
-use super::assignment::Comment;
 use super::readiness::reserved::{ReservedDecision, SinceThen, StandsIn, reserved_decisions};
+use issue_reading::Comment;
 
 pub const NOT_THE_WORKERS: &str =
     "no later comment is known to be the owner's, and the choice is not the worker's to make";

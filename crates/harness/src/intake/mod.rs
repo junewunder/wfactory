@@ -7,14 +7,11 @@ pub mod plan;
 pub mod readiness;
 pub mod reading;
 pub mod split;
-pub mod voice;
 
-pub use assignment::{
-    ASSOCIATION_QUERY, Assignment, LinkedIssue, PARENT_FIELDS, ParentAnswer, RAW_FIELDS,
-};
-pub use voice::marked;
+pub use assignment::Assignment;
+pub use issue_reading::voice::{self, marked};
 #[cfg(test)]
-pub use voice::marked_by;
+pub use issue_reading::{ASSOCIATION_QUERY, ParentAnswer, voice::marked_by};
 
 #[cfg(test)]
 pub mod tests;

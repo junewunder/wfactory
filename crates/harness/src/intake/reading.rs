@@ -3,12 +3,12 @@ mod grade;
 use serde::{Deserialize, Serialize};
 
 use super::Assignment;
-use super::assignment::{Comment, LinkedIssue, LinkedIssues, Reason, parse};
 use super::voice::Voice;
 use crate::NO_NEW_FAILURES;
 use crate::arm::{Arm, fill};
 use crate::chosen_tests;
 use crate::red_base::RedBase;
+use issue_reading::{Comment, LinkedIssue, LinkedIssues, Reason, parse};
 
 pub use grade::{GRADE_FORMAT, Grade, Verdict};
 

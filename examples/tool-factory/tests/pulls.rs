@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
-const LISTED: &str = "  pr                Ask about a pull request of this repository";
+const LISTED: &str =
+    "  pr                Ask about a pull request of this repository, or the issue behind it";
 
 struct World {
     dir: tempfile::TempDir,
@@ -124,7 +125,7 @@ fn one_call_adds_one_command_and_one_tool_and_without_it_nothing_else_differs() 
     let pr = tools.remove(added);
     assert_eq!(
         pr["inputSchema"]["properties"]["verb"]["enum"],
-        json!(["show", "rules"])
+        json!(["show", "rules", "issue"])
     );
     assert_eq!(tools, world.tools(false));
 }
@@ -152,4 +153,48 @@ fn the_command_and_the_tool_give_one_answer_from_the_factorys_own_gh() {
     .unwrap();
     let refused = world.asked("tools/call", call, true);
     assert_eq!(refused["isError"], true, "{refused}");
+}
+
+#[test]
+fn an_issue_with_a_long_discussion_fits_one_answer_that_wf_does_not_cut() {
+    let world = World::new();
+    let url = "https://github.com/o/r/issues/42";
+    let empty = json!({"nodes": [], "totalCount": 0});
+    let page = json!({"totalCount": 0, "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []});
+    let comments: Vec<Value> = (1..=300)
+        .map(|n| {
+            json!({
+                "id": format!("IC_{n}"), "author": {"login": "ada"}, "authorAssociation": "NONE",
+                "body": format!("comment-{n}-says\r\nhello\u{7}"), "createdAt": "2026-01-01T03:04:05Z",
+                "includesCreatedEdit": false, "url": format!("{url}#issuecomment-{n}"),
+            })
+        })
+        .collect();
+    let answer = json!({
+        "data": {
+            "node": {"authorAssociation": "OWNER"},
+            "repository": {"issueOrPullRequest": {
+                "__typename": "Issue", "url": url, "assignedActors": page, "closedByPullRequestsReferences": page,
+            }},
+        },
+        "id": "I_42", "number": 42, "title": "Say hello", "body": "Greet the reader.", "state": "OPEN", "url": url,
+        "labels": [], "parent": null, "subIssues": empty, "blockedBy": empty, "blocking": empty, "comments": comments,
+    });
+    std::fs::write(world.dir.path().join("answer"), answer.to_string()).unwrap();
+    let call = json!({"name": "pr", "arguments": {"verb": "issue", "issue": "42"}});
+    let answered = world.asked("tools/call", call, true);
+    let text = answered["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("Issue #42 (Say hello): open, with no open blocker"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Greet the reader.") && text.contains("comment-300-says"),
+        "{text}"
+    );
+    assert!(
+        text.contains("older left out for lack of room") && !text.contains("wf left out"),
+        "{text}"
+    );
+    assert!(text.len() > wf::ANSWER_LIMIT_BYTES / 2, "{}", text.len());
 }

@@ -113,6 +113,11 @@ impl<T> List<T> {
             .map(|after| format!("{variable}={after}"))
     }
 
+    pub fn missing(&self) -> Option<String> {
+        (self.more || self.entries < self.total)
+            .then(|| format!("only {} of {} were read", self.entries, self.total))
+    }
+
     pub fn cut(&self, what: &str) -> Option<String> {
         self.more.then(|| {
             format!(
@@ -405,6 +410,8 @@ fn naming_the_query(mut error: ToolError, query: &str) -> ToolError {
     error
 }
 
+pub const OF_THIS_CHECKOUT: [&str; 4] = ["-F", "owner={owner}", "-F", "name={repo}"];
+
 pub fn asked<T: DeserializeOwned>(
     gh: &Gh,
     root: &Path,
@@ -412,16 +419,19 @@ pub fn asked<T: DeserializeOwned>(
     variables: &[&str],
     cursors: &[Option<String>],
 ) -> anyhow::Result<T> {
-    let mut args = vec![
-        "api",
-        "graphql",
-        "-f",
-        query,
-        "-F",
-        "owner={owner}",
-        "-F",
-        "name={repo}",
-    ];
+    asked_of(gh, root, query, &OF_THIS_CHECKOUT, variables, cursors)
+}
+
+pub fn asked_of<T: DeserializeOwned>(
+    gh: &Gh,
+    root: &Path,
+    query: &str,
+    repository: &[&str],
+    variables: &[&str],
+    cursors: &[Option<String>],
+) -> anyhow::Result<T> {
+    let mut args = vec!["api", "graphql", "-f", query];
+    args.extend(repository);
     args.extend(variables);
     args.extend(
         cursors

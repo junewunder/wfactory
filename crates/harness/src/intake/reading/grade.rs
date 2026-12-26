@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::{PARTS, Reading, unfenced};
-use crate::intake::assignment::parse;
+use issue_reading::parse;
 
 pub const GRADE_FORMAT: &str = r#"Answer with one JSON object and nothing else, with every key of this one:
 {

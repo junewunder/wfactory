@@ -5,7 +5,7 @@ use std::process::Command;
 
 use pulls::{LeftOut, Line, MOST_PAGES, Shown, Turn, Way, shown};
 use serde_json::{Value, json};
-use wf::{Checkout, Gh, Timestamp, ToolFn, WordsFrom};
+use wf::{AnswerPart, Checkout, Gh, InParts, Timestamp, ToolFn, WordsFrom};
 
 const PULL_REQUEST: &str = "PullRequestShown";
 const REQUIRED: &str = "RequiredChecks";
@@ -139,18 +139,22 @@ impl World {
     }
 
     fn called(&self, arguments: Value) -> Result<String, String> {
-        let ToolFn::Anywhere(call) = pulls::tool().call else {
+        let ToolFn::InParts(InParts::Anywhere(call)) = pulls::tool().call else {
             panic!("the tool needs no unit");
         };
         let state_dir = self.root().join("state");
-        call(
+        let answer = call(
             &Checkout {
                 root: self.root(),
                 gh: &self.gh,
                 state_dir: &state_dir,
             },
             &arguments,
-        )
+        )?;
+        match answer.parts() {
+            [AnswerPart::Own(words)] => Ok(words.clone()),
+            parts => panic!("show gives its own words alone: {parts:?}"),
+        }
     }
 }
 

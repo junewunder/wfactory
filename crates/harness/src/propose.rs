@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+use issue_reading::voice::{SOURCE_LINE, source_keys};
 use jiff::tz::TimeZone;
 use serde::Deserialize;
 use wf::anyhow::{self, Context, Result, bail, ensure};
@@ -12,7 +13,6 @@ use wf::clap::{self, ArgMatches, Args, Command, FromArgMatches};
 use wf::{Factory, Gh, Hand, Issue, Timestamp, json};
 
 const NAME: &str = "propose";
-const SOURCE_LINE: &str = "Proposed by wfactory from the source key: ";
 const LOCK_FILE: &str = "propose.lock";
 const MOST_ISSUES: usize = 5000;
 const FIELDS: &str = "number,title,body,state,labels,createdAt";
@@ -93,11 +93,6 @@ fn run(matches: &ArgMatches, hand: &mut Hand<'_>) -> Result<()> {
         hand.now(),
     )?;
     hand.show(&format!("proposed {url}"), &json!({ "url": url }))
-}
-
-pub fn source_keys(body: &str) -> impl Iterator<Item = &str> {
-    body.lines()
-        .filter_map(|line| line.strip_prefix(SOURCE_LINE).map(str::trim))
 }
 
 impl Draft {
