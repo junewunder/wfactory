@@ -232,6 +232,7 @@ impl<'a> Reading<'a> {
             checks: Some(self.checks.checks()),
             guards: None,
             guides: None,
+            harness: None,
             ended: self.ended,
             read_from: Source::Transcript,
             broken_lines: Some(broken_lines),

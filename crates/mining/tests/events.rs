@@ -99,7 +99,6 @@ const HOLD_NO_WORDS_OF_A_SESSION: &[&str] = &[
     "together.call",
     "tools.offered",
     "trial.leaks",
-    "worker.selected",
 ];
 
 const HOLD_WORDS_OF_NO_SESSION: &[&str] = &[
@@ -338,6 +337,7 @@ const SAY_WHY_IN_WORDS_OF_WF: &[&str] = &[
     "schedule.end_dropped: the run had already ended or was taken again",
     "schedule.failed",
     "secrets.env_files_not_read",
+    "session.tree_at_start_unread",
     "settle_command.illegal",
     "settle_command.moved",
     "settle_command.not_kept",
@@ -658,6 +658,7 @@ const READERS: &[(&str, Option<&facts::Place>)] = &[
     ("crates/facts/src/sessions.rs", None),
     ("crates/facts/src/views.rs", None),
     ("crates/facts/src/views/forget.rs", None),
+    ("crates/facts/src/views/harness.rs", None),
     ("crates/facts/src/views/list.rs", None),
     ("crates/facts/src/views/show.rs", None),
     (

@@ -14,7 +14,7 @@ use crate::logged::from_micros;
 pub const LOGGED_WORDS: Place = Place {
     name: "logged-words",
     path: "log.db",
-    holds: "what the log quotes of a unit's sessions: the command each was started with, which ends in its prompt, and what each handed in, in commit messages, pull requests, notes and questions, why the factory's sender refused a message about such a question, and why a tool refused a call. Also the questions no guide answered, the command of each other job, and why one could not start",
+    holds: "what the log quotes of a unit's sessions: the command each was started with, which ends in its prompt, the names of the files that were uncommitted when it started, and what each handed in, in commit messages, pull requests, notes and questions, why the factory's sender refused a message about such a question, and why a tool refused a call. Also the questions no guide answered, the command of each other job, and why one could not start",
     typed_by_a_person: true,
     count,
     remove,
@@ -66,10 +66,13 @@ pub const WORDS_IN_EVENTS: &[(&str, &[&str])] = &[
     ("unit.attempt_not_counted", &["why"]),
     ("unlanded.answer_unread", &[DETAIL, "why"]),
     ("wait.suspended", &["on"]),
+    ("worker.selected", &[UNCOMMITTED]),
 ];
 
 pub const WORDS_IN_SPANS: &[(&str, &[&str])] = &[("start_job", &["job_name"])];
 
+const UNCOMMITTED: &str = "uncommitted_files";
+const NO_FILES: &str = "[]";
 const PROBE_MET: &str = "probe.met";
 const STARTED_BY_OWNER_SESSION: &str = "job.started_by_owner_session";
 const STARTED_BY_SESSION: &str = "job.started_by_session";
@@ -219,6 +222,8 @@ fn may_quote(name: &str, field: &str, words: &str) -> bool {
         gives_a_text_after(&GIVES_A_TEXT, words)
     } else if name == "os.run" {
         words.contains(STARTS_A_JOB)
+    } else if field == UNCOMMITTED {
+        words != NO_FILES
     } else {
         !words.is_empty()
     }
