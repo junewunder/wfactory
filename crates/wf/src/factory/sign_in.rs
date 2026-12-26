@@ -185,7 +185,9 @@ impl Factory {
         }
         let mut checked = std::collections::BTreeSet::new();
         for queue in self.issue_queues() {
-            let repo = (queue.repository)(root).map_err(anyhow::Error::msg)?;
+            let Ok(repo) = (queue.repository)(root) else {
+                continue;
+            };
             if checked.insert(repo.clone())
                 && let Ok(role) =
                     lane::Roles::new(&question.gh, root, &repo).signed_in(Some(&question.lanes_env))
@@ -396,6 +398,27 @@ printf '{"data":{"viewer":{"login":"keeper"},"repository":{"viewerPermission":"%
             let calls = lane::read_github(&dir.path().join("github.json"));
             assert_eq!(calls.last.is_some(), token == "limited");
         }
+    }
+
+    #[test]
+    fn up_skips_only_the_issue_queue_that_cannot_name_its_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let unnamed = lane::IssueQueue {
+            repository: |_| Err(String::from("origin names no GitHub repository")),
+            ..QUEUE
+        };
+        let factory = Factory::new("f")
+            .gh(scripted_gh(dir.path()))
+            .issue_lane("local", unnamed)
+            .env("GH_TOKEN", "reader");
+        let args = ["--kind", "local=1", "--dry-run"];
+        let dry_run = |factory: &Factory| up_of(factory, &Scripted::new(), dir.path(), &args);
+        dry_run(&factory).expect("skip the permission check when the repository is unknown");
+        let refused = dry_run(&factory.issue_lane("issues", QUEUE)).unwrap_err();
+        assert!(
+            refused.contains("o/r") && refused.contains("`take`"),
+            "{refused}"
+        );
     }
 
     #[test]
