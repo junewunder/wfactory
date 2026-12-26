@@ -341,15 +341,21 @@ fn a_session_someone_opened_is_told_the_tool_and_target_and_its_refusal_logs_no_
     }
 }
 
+fn full_check_needs_a_job(state: &Path) {
+    let gate = refused_in(state, None, "cargo xtask check");
+    assert!(
+        gate.contains(" job start --wait 8h ")
+            && gate.contains("--slot full-check -- cargo xtask check`"),
+        "{gate}"
+    );
+    assert_eq!(logged(state, "guard.broke"), [Value::Null; 0]);
+}
+
 #[test]
 fn with_no_tool_server_the_answer_is_a_shell_command_that_starts_the_job_and_is_let_through() {
     let world = support::World::new();
     let state = world.at("state");
-    let gate = refused_in(&state, None, "cargo xtask check");
-    assert!(
-        gate.contains("--slot full-check -- cargo xtask check`"),
-        "{gate}"
-    );
+    full_check_needs_a_job(&state);
     let said = refused_in(&state, None, &format!("{TYPED} | tail"));
     assert!(!said.contains("mcp__wf__"), "{said}");
     let start = said.split('`').nth(1).unwrap();
@@ -383,12 +389,22 @@ fn a_command_is_refused_while_another_process_still_makes_the_state_database() {
     making
         .execute_batch("PRAGMA journal_mode = WAL; BEGIN IMMEDIATE; CREATE TABLE unit (id INTEGER)")
         .unwrap();
-    let said = refused_in(&state, None, "cargo xtask check");
-    assert!(
-        said.contains("--slot full-check -- cargo xtask check`"),
-        "{said}"
-    );
-    assert_eq!(logged(&state, "guard.broke"), [Value::Null; 0]);
+    full_check_needs_a_job(&state);
+}
+
+#[test]
+fn a_command_is_refused_while_the_store_is_being_upgraded_to_record_sessions_and_their_parents() {
+    for last in ["run_environment", "opened_session"] {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join(wf::DATABASE_FILE);
+        let id = uuid::Uuid::nil();
+        store::create_as_of(&path, id, last).unwrap();
+        store::Store::open_to_move_the_run(&path, id, &mut |_| {
+            full_check_needs_a_job(state.path());
+            Ok(())
+        })
+        .unwrap();
+    }
 }
 
 #[test]
