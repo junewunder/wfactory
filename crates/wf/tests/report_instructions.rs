@@ -270,7 +270,7 @@ cannot tell: no code span of the part was recognised as a path or a command, so 
 #[test]
 fn a_name_that_only_stood_in_a_search_or_its_result_does_not_count() {
     let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
-    for (name, call) in [
+    let sessions = [
         ("grep", bash("grep -rn infra/ . | head")),
         ("list", bash("ls -la infra && find infra -name '*.tf'")),
         ("tool", ("Grep", json!({"pattern": "infra/"}))),
@@ -281,6 +281,8 @@ fn a_name_that_only_stood_in_a_search_or_its_result_does_not_count() {
         ("git-tree", bash("git ls-tree -r HEAD infra/")),
         ("git-status", bash("git status --short infra/")),
         ("git-names", bash("git diff --name-only main -- infra/")),
+        ("git-message", bash("git show --grep HEAD:infra/main.tf")),
+        ("git-pathspec", bash("git show -- HEAD:infra/main.tf")),
         ("rg-list", bash("rg --files infra/ | head")),
         ("branch", bash("git checkout -b infra/new-vpc")),
         ("switch", bash("git switch -c infra/new-vpc")),
@@ -289,11 +291,12 @@ fn a_name_that_only_stood_in_a_search_or_its_result_does_not_count() {
         ("compare", bash("git diff infra/new-vpc")),
         ("from", bash("git restore -s infra/new-vpc a.rs")),
         ("request", bash("gh pr create --head infra/new-vpc")),
-    ] {
-        past.session(name, &past.repo, &[call]);
+    ];
+    for (name, call) in &sessions {
+        past.session(name, &past.repo, std::slice::from_ref(call));
     }
     let report = past.report();
-    assert_eq!(report["sessions"], 18);
+    assert_eq!(report["sessions"], sessions.len());
     assert_eq!(
         needs(&report),
         [(String::from("Ask about `infra/`."), Some(0))]
@@ -306,6 +309,9 @@ fn a_git_or_search_command_that_opens_or_changes_a_named_file_counts() {
     let commands = [
         "rg vpc infra/",
         "git grep vpc -- infra/",
+        "git show HEAD:infra/main.tf",
+        "git show HEAD~1:infra/gone.tf",
+        "git -C infra show HEAD:./main.tf",
         "git add infra/main.tf",
         "git rm infra/gone.tf",
         "git checkout infra/main.tf",
@@ -323,6 +329,65 @@ fn a_git_or_search_command_that_opens_or_changes_a_named_file_counts() {
         need(&past.report(), "Ask about `infra/`."),
         Some(commands.len() as u64)
     );
+}
+
+#[test]
+fn git_show_reads_a_revision_path_from_the_top_even_in_a_subfolder() {
+    let past = Past::of(&[
+        ("AGENTS.md", "- Read `infra/main.tf`.\n- Check `api/`."),
+        ("infra/main.tf", ""),
+        ("api/index", ""),
+    ]);
+    past.session(
+        "one",
+        &past.repo,
+        &[bash("cd api && git show HEAD:infra/main.tf")],
+    );
+    let report = past.report();
+    assert_eq!(need(&report, "- Read `infra/main.tf`."), Some(1));
+    assert_eq!(need(&report, "- Check `api/`."), Some(0));
+}
+
+#[test]
+fn recursive_searches_without_a_path_use_the_folder_they_ran_in() {
+    let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
+    let searches = [
+        "cd infra && rg vpc",
+        "cd infra && git grep vpc",
+        "git -C infra grep -n -e vpc",
+        "cd infra && rg -g '*.tf' vpc | head",
+        "cd infra && grep -rn vpc",
+    ];
+    for (n, command) in searches.iter().enumerate() {
+        past.session(&format!("s{n}"), &past.repo, &[bash(command)]);
+    }
+    assert_eq!(
+        need(&past.report(), "Ask about `infra/`."),
+        Some(searches.len() as u64)
+    );
+}
+
+#[test]
+fn listing_files_or_searching_input_or_another_path_does_not_search_here() {
+    let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
+    for (n, command) in [
+        "rg --files",
+        "rg --help",
+        "git grep -h",
+        "grep vpc",
+        "echo vpc | rg vpc",
+        "rg vpc < ../AGENTS.md",
+        "rg vpc <<< vpc",
+        "rg vpc ../AGENTS.md",
+        "git grep vpc -- ../AGENTS.md",
+        "git grep vpc -- :/AGENTS.md",
+    ]
+    .iter()
+    .enumerate()
+    {
+        past.session(&format!("s{n}"), &past.repo.join("infra"), &[bash(command)]);
+    }
+    assert_eq!(need(&past.report(), "Ask about `infra/`."), Some(0));
 }
 
 #[test]

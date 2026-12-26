@@ -90,6 +90,26 @@ fn only_names_files(program: &str, args: &[String]) -> bool {
             .any(|(search, flag)| *search == program && args.iter().any(|arg| arg == flag))
 }
 
+fn searches_here(ran: &shell::Ran, has_input: bool) -> bool {
+    let program = ran.program.as_str();
+    if !matches!(program, "rg" | "grep" | "egrep" | "fgrep") {
+        return false;
+    }
+    let args = &ran.args_as_sh_splits_them;
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (flags, operands) = shell::flags("ef", &["regexp", "file"]).read_among_operands(&words);
+    if flags.has(&["help", "version"])
+        || (operands.is_empty() && flags.value(&["e", "f", "regexp", "file"]).is_none())
+    {
+        return false;
+    }
+    if program == "rg" {
+        !has_input
+    } else {
+        flags.has(&["r", "R", "recursive", "dereference-recursive"])
+    }
+}
+
 struct Seen<'a> {
     places: &'a Places,
     checkouts: Vec<&'a Path>,
@@ -168,6 +188,7 @@ impl Seen<'_> {
     }
 
     fn command_ran(&mut self, found: RanIn, programs_typed: &[&str]) {
+        let has_input = found.is_fed_by_a_pipe || found.given_on_its_input.is_some();
         let RanIn {
             ran, mut folder, ..
         } = found;
@@ -179,11 +200,15 @@ impl Seen<'_> {
             let words = GitWords::of(&args);
             folder = words.folder_from(folder.as_deref());
             let is_there = |path: &str| self.is_there(folder.as_deref(), path);
-            paths.extend(words.files_opened_or_changed(is_there));
+            let from_top = |path: &str| self.path_from_top(folder.as_deref(), path);
+            paths.extend(words.files_opened_or_changed(is_there, from_top));
             paths.extend(ran.read_from.iter().cloned());
         } else if !only_names_files {
             paths.extend(ran.reads());
             paths.extend(ran.searches_in());
+            if paths.is_empty() && searches_here(&ran, has_input) {
+                paths.push(".".to_owned());
+            }
             if paths.is_empty() {
                 let named = ran.paths_named.iter().filter(|path| {
                     path.contains(['/', '.'])
@@ -218,6 +243,15 @@ impl Seen<'_> {
             self.touch(folder, ".");
         }
         self.session.ran.insert(Ran::of(ran.program, ran.args));
+    }
+
+    fn path_from_top(&self, folder: Option<&Path>, path: &str) -> String {
+        if let Some(folder) = folder.map(shell::normal)
+            && let Some(top) = self.checkouts.iter().find(|top| folder.starts_with(top))
+        {
+            return top.join(path).to_string_lossy().into_owned();
+        }
+        path.to_owned()
     }
 
     fn is_there(&self, folder: Option<&Path>, path: &str) -> bool {
