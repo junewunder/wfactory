@@ -372,6 +372,11 @@ fn an_arm_that_hides_a_tool_asks_for_the_worker_registered_to_hide_it() {
             assert_eq!(given, Ask { worker, ..from });
         }
     }
+    assert_eq!(
+        arm("minimal+no-tool-job").hidden_tool(),
+        Some(lane::JOB_TOOL),
+        "a session with checks and no jobs is offered job, so an arm may hide it"
+    );
     let another_model = arm("current+model-claude-test-1+no-tool-job");
     assert_eq!(
         another_model.worker,
@@ -555,7 +560,6 @@ fn a_name_that_spells_no_arm_is_refused_with_what_it_could_say() {
             "minimal+no-tool-start_job",
             &["no jobs, so its sessions are not offered start_job"],
         ),
-        ("minimal+no-tool-job", &["no jobs"]),
         (
             "current+no-tool-job+model-claude-test-1",
             &["current+model-claude-test-1+no-tool-job"],

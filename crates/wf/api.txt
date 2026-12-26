@@ -1285,6 +1285,8 @@ field lane::error::Error::NotMayStart::names: String
 field lane::error::Error::NotReadyToRebase::path: std::path::PathBuf
 field lane::error::Error::NotStartedBySession::job: i64
 field lane::error::Error::NotStartedBySession::started: String
+field lane::error::Error::NotThisSessionsToStop::job: i64
+field lane::error::Error::NotThisSessionsToStop::why: String
 field lane::error::Error::NotThisStepsOutcome::offered: String
 field lane::error::Error::NotThisStepsOutcome::outcome: &'static str
 field lane::error::Error::NotThisStepsOutcome::step: &'static str
@@ -7142,6 +7144,7 @@ variant lane::error::Error::NotMayRun {}
 variant lane::error::Error::NotMayStart {}
 variant lane::error::Error::NotReadyToRebase {}
 variant lane::error::Error::NotStartedBySession {}
+variant lane::error::Error::NotThisSessionsToStop {}
 variant lane::error::Error::NotThisStepsOutcome {}
 variant lane::error::Error::NothingSaidOfWhatItShows
 variant lane::error::Error::NothingSaidOfWhatWasSeen

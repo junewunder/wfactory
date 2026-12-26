@@ -340,3 +340,33 @@ fn sessions_that_wait_for_room_for_one_job_of_the_checkout_start_it_once() {
     }
     assert_eq!(commands(&os), ["build"]);
 }
+
+#[test]
+fn a_job_that_waits_for_room_is_listed_after_those_that_run_and_a_units_jobs_beside_the_checkouts()
+{
+    let state = tempfile::tempdir().unwrap();
+    let os = full_machine();
+    takes_a_unit(state.path());
+    let mut server = session_that_holds_the_unit(state.path(), &os);
+    start(&mut server, json!({"name": "light"}));
+    start(&mut server, json!({"name": "build"}));
+    let listed = |server: &mut Server<'_>| server.job(json!({})).within_limit().text;
+    let waits = listed(&mut server);
+    let lines: Vec<&str> = waits.lines().collect();
+    assert!(
+        lines.len() == 3
+            && lines[1].starts_with("- job 1, light: running for ")
+            && lines[2].starts_with("- no id yet, build: waits for room since ")
+            && lines[2].contains("it needs 1.0 GiB free"),
+        "{waits}"
+    );
+    frees_memory(&os);
+    until("the job to start", || os.starts().len() == 2);
+    let waiting = server.room_waits.clone().unwrap();
+    until("the wait to end", || waiting.waiting().is_empty());
+    let started = listed(&mut server);
+    assert!(
+        started.contains("\n- job 2, build: running for "),
+        "{started}"
+    );
+}

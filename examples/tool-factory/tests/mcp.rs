@@ -335,6 +335,7 @@ fn the_tools_listed_are_submit_the_sessions_checks_its_inputs_and_the_factorys_o
             "read_inputs",
             "past_answers",
             "ask_owner",
+            "job",
             "count_lines",
             "count_words",
             "show_file",
@@ -423,7 +424,7 @@ fn each_list_of_tools_answered_is_logged_with_its_names_and_its_size_as_sent() {
         .map(|fields| serde_json::from_str(fields["tools"].as_str().unwrap()).unwrap())
         .collect();
     let has = |row: usize, tool: &str| names[row].iter().any(|name| name == tool);
-    assert!(!has(0, "start_job") && !has(0, "job"), "{names:?}");
+    assert!(!has(0, "start_job") && has(0, "job"), "{names:?}");
     assert!(has(1, "start_job") && has(1, "job"), "{names:?}");
     assert!(has(2, "submit") && !has(2, "ask_owner"), "{names:?}");
 }
@@ -882,7 +883,7 @@ fn an_unknown_tool_or_method_and_a_line_that_is_not_json_are_protocol_errors() {
     assert_eq!(unknown["error"]["code"], -32602);
     assert!(
         unknown["error"]["message"].as_str().unwrap().contains(
-            r#"["submit","run_check","read_inputs","past_answers","ask_owner","count_lines","count_words","show_file","github_read"]"#
+            r#"["submit","run_check","read_inputs","past_answers","ask_owner","job","count_lines","count_words","show_file","github_read"]"#
         ),
         "{unknown}"
     );
@@ -1256,7 +1257,7 @@ fn a_session_starts_a_job_looks_in_on_it_and_submits_waits_on_it_only_if_it_star
     let tools = without.request("tools/list", json!({}))["result"]["tools"].clone();
     assert!(
         !tools.to_string().contains("start_job"),
-        "a session offered no jobs is not offered the tools: {tools}"
+        "a session offered no jobs is told of no tool that starts one: {tools}"
     );
     let unoffered = without.request(
         "tools/call",

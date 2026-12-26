@@ -3,6 +3,8 @@
 use std::path::Path;
 
 use facts::NamedChecks;
+use jiff::SignedDuration;
+use lane::{JobNow, JobStop};
 use recaps::{Asked, Evidence, MOST_LINES, Made, Recap, recap_of};
 use serde_json::{Value, json};
 use test_services::command_in_world;
@@ -431,6 +433,73 @@ fn files_changed_before_the_end_of_a_background_check_was_told_are_not_said_to_f
 
 const JOB_STARTED: &str = "started the job test as job 7. It runs on its own";
 const JOB_PASSED: &str = "the job test (job 7) succeeded (exit 0), after 10s. Its whole output is in /out. Its output ends:\nok";
+
+fn answered_by_a_stop() -> [String; 3] {
+    let (name, job) = (String::from("test"), jobs::JobId(7));
+    let passed = JobNow::Ended {
+        of: lane::JobOf::Session,
+        ended_at: None,
+        ran: lane::Ran {
+            name: name.clone(),
+            how: lane::HowItRan::Exited { code: 0 },
+            output: "/out".into(),
+            ms: 10_000,
+            job: 7,
+        },
+        judged: lane::Judged::Pass,
+        what_failed: None,
+        output_tail: String::from("ok"),
+        why_stopped: None,
+    };
+    let running = JobNow::Running {
+        name: name.clone(),
+        job,
+        of: lane::JobOf::Session,
+        since: at(2).parse().unwrap(),
+        ran: SignedDuration::from_secs(1),
+        time_limit: SignedDuration::from_mins(30),
+        output: "/out".into(),
+        output_tail: String::new(),
+        goes: Box::new(lane::HowItGoes {
+            earlier: jobs::EarlierGoodRuns::of(&[]),
+            processor: lane::ProcessorTime::Unread {
+                why: String::from("a test"),
+            },
+            printed: lane::LastPrinted::Nothing,
+        }),
+        may_be_waited_on: true,
+    };
+    [
+        JobStop::Asked(running),
+        JobStop::LeftToOthers { name, job },
+        JobStop::HadEnded(passed),
+    ]
+    .map(|stop| stop.in_words())
+}
+
+#[test]
+fn only_a_stop_that_finds_the_job_ended_tells_its_end_and_a_later_end_still_counts() {
+    let stop = json!({"id": 7, "stop": true});
+    let started = || Transcript::new().wf("start_job", json!({"name": "test"}), JOB_STARTED);
+    let [told_to_stop, left_to_others, had_ended] = answered_by_a_stop();
+    for goes_on in [told_to_stop, left_to_others] {
+        let asked = || started().wf("job", stop.clone(), &goes_on);
+        let recap = asked().later();
+        has(&recap, "- started, and their end was not seen (1)");
+        let ended = asked().until(20).wf("job", json!({"id": 7}), JOB_PASSED);
+        let recap = ended.later();
+        has(&recap, "- job test: passed, and no change was seen since");
+        assert!(!recap.contains("end was not seen"), "{goes_on}:\n{recap}");
+    }
+    let found = started()
+        .until(20)
+        .edits("a.rs")
+        .until(40)
+        .wf("job", stop, &had_ended);
+    let recap = found.later();
+    has(&recap, "- job test: passed, then 1 file changed");
+    assert!(!recap.contains("end was not seen"), "{recap}");
+}
 
 #[test]
 fn a_job_ended_when_it_ran_out_and_not_when_the_agent_asked_about_it() {

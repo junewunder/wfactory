@@ -188,6 +188,41 @@ fn a_repository_with_only_the_file_serves_its_checks_and_jobs_and_no_units() {
 }
 
 #[test]
+fn a_session_that_lost_the_id_of_its_job_finds_it_and_stops_it_with_its_children() {
+    let checkout = Checkout::holding(
+        "format = 1\n\n[job.sweep]\ncommand = [\"sh\", \"-c\", \"sleep 300 & echo $! > child; wait\"]\ntime = \"5m\"\n",
+    );
+    let mut mcp = checkout.mcp_in(&checkout.root);
+    mcp.call("start_job", &json!({"name": "sweep"}));
+    let listed = mcp.call("job", &json!({}));
+    let id: i64 = listed
+        .split_once("- job ")
+        .and_then(|(_, rest)| rest.split_once(", sweep: "))
+        .unwrap_or_else(|| panic!("{listed}"))
+        .0
+        .parse()
+        .unwrap();
+    let child = checkout.root.join("child");
+    let written = || std::fs::read_to_string(&child).unwrap_or_default();
+    test_services::until("the job to name its child", || written().ends_with('\n'));
+    let child = written().trim().to_owned();
+    let runs = || {
+        let looked = Command::new("ps")
+            .args(["-o", "stat=", "-p", &child])
+            .output();
+        let looked = String::from_utf8(looked.unwrap().stdout).unwrap();
+        !looked.trim().is_empty() && !looked.starts_with('Z')
+    };
+    assert!(runs());
+    let stopped = mcp.call("job", &json!({"id": id, "stop": true}));
+    assert!(
+        stopped.contains("was stopped: the session that started it, "),
+        "{stopped}"
+    );
+    assert!(!runs(), "the child {child} outlived the job: {stopped}");
+}
+
+#[test]
 fn the_exit_of_run_check_tells_a_failed_check_from_a_file_that_cannot_be_read() {
     let checkout = Checkout::holding(CHECKS_AND_JOBS);
     let exit = |check| checkout.wf(&["run-check", check]).status.code();

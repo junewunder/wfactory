@@ -159,8 +159,15 @@ impl DevServer {
     }
 }
 
+const TAG: &str = "dev:";
+
 fn tag_of_every_run(server: &str, checkout: &Path) -> String {
-    format!("dev:{server}.{}.r", tree_mark(checkout))
+    format!("{TAG}{server}.{}.r", tree_mark(checkout))
+}
+
+pub(crate) fn server_of_tag(tag: &str) -> Option<&str> {
+    let (server, _) = tag.strip_prefix(TAG)?.split_once('.')?;
+    Some(server)
 }
 
 pub struct DevServers<'a> {

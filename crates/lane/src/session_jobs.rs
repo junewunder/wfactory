@@ -12,6 +12,7 @@ use crate::check::{Judged, output_tail, verdict_of};
 use crate::clock::Stopwatch;
 use crate::command::{HowItRan, Ran, Run};
 use crate::how_it_goes::{HowItGoes, earlier_as_a_sentence};
+use crate::own_jobs::OwnJob;
 use crate::owner::OwnerJobTag;
 use crate::session::shell_join;
 use crate::tools::{
@@ -270,6 +271,7 @@ pub enum JobNow {
         judged: Judged,
         what_failed: Option<Box<ReadForASession>>,
         output_tail: String,
+        why_stopped: Option<String>,
     },
     Running {
         name: String,
@@ -281,10 +283,11 @@ pub enum JobNow {
         output: std::path::PathBuf,
         output_tail: String,
         goes: Box<HowItGoes>,
+        may_be_waited_on: bool,
     },
 }
 
-fn whole_seconds(duration: SignedDuration) -> SignedDuration {
+pub(crate) fn whole_seconds(duration: SignedDuration) -> SignedDuration {
     SignedDuration::from_secs(duration.as_secs())
 }
 
@@ -297,9 +300,10 @@ impl JobNow {
                 ran,
                 what_failed,
                 output_tail,
+                why_stopped,
                 ..
             } => {
-                let mut how = ran_in_words(ran);
+                let mut how = ran_or_stopped_in_words(ran, why_stopped.as_deref());
                 if let (JobOf::Checkout, Some(at)) = (of, ended_at) {
                     how.push_str(&format!(" It ended at {at:.0}."));
                 }
@@ -314,13 +318,24 @@ impl JobNow {
                 output,
                 output_tail,
                 goes,
+                may_be_waited_on,
                 ..
-            } => format!(
-                "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Its output is in {}. Call `job` again to keep waiting, or submit waits with job {job} to end this session and continue when it ends; do not poll it with sleep in Bash. {} Its output so far ends:\n{output_tail}",
-                whole_seconds(*ran),
-                output.display(),
-                goes.in_words()
-            ),
+            } => {
+                let go_on = match may_be_waited_on {
+                    true => format!(
+                        "Call `job` again to keep waiting, or submit waits with job {job} to end this session and continue when it ends"
+                    ),
+                    false => String::from(
+                        "Call `job` again, or the tool that started it, to keep waiting",
+                    ),
+                };
+                format!(
+                    "the job {name} (job {job}) is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}. Its output is in {}. {go_on}; do not poll it with sleep in Bash. {} Its output so far ends:\n{output_tail}",
+                    whole_seconds(*ran),
+                    output.display(),
+                    goes.in_words()
+                )
+            }
         }
     }
 
@@ -329,7 +344,13 @@ impl JobNow {
     }
 
     pub fn in_taken_unit_words(&self) -> String {
-        self.owner_words(WHEN_THE_UNIT_IS_SUBMITTED)
+        self.owner_words(match self {
+            JobNow::Running {
+                may_be_waited_on: false,
+                ..
+            } => "when you submit the unit",
+            JobNow::Running { .. } | JobNow::Ended { .. } => WHEN_THE_UNIT_IS_SUBMITTED,
+        })
     }
 
     fn owner_words(&self, stop: &str) -> String {
@@ -345,6 +366,7 @@ impl JobNow {
                 output,
                 output_tail,
                 goes,
+                may_be_waited_on: _,
             } => {
                 let or_when = match of {
                     JobOf::Session => format!(", or {stop}"),
@@ -390,12 +412,22 @@ fn ended_in_words(
     }
 }
 
+pub(crate) fn how_in_words(how: &HowItRan, why_stopped: Option<&str>) -> String {
+    match (why_stopped, how) {
+        (Some(""), _) => String::from("was stopped"),
+        (Some(why), _) => format!("was stopped: {why}"),
+        (None, HowItRan::Exited { code: 0 }) => String::from("succeeded (exit 0)"),
+        (None, HowItRan::Exited { code }) => format!("failed (exit {code})"),
+        (None, other) => other.to_string(),
+    }
+}
+
 pub fn ran_in_words(ran: &Ran) -> String {
-    let how = match &ran.how {
-        HowItRan::Exited { code: 0 } => String::from("succeeded (exit 0)"),
-        HowItRan::Exited { code } => format!("failed (exit {code})"),
-        other => other.to_string(),
-    };
+    ran_or_stopped_in_words(ran, None)
+}
+
+fn ran_or_stopped_in_words(ran: &Ran, why_stopped: Option<&str>) -> String {
+    let how = how_in_words(&ran.how, why_stopped);
     format!(
         "the job {} (job {}) {how}, after {:#}. Its whole output is in {}.",
         ran.name,
@@ -803,30 +835,16 @@ impl SessionScope {
         wait: SignedDuration,
         unanswered: &mut Unanswered,
     ) -> Result<JobNow, Error> {
-        let started =
-            started_by_session(runner.store.sql()?, self.unit.id, self.attempt, self.effect)?;
-        if !started.contains(&id) {
+        let own = self.own_jobs(runner.store.sql()?)?;
+        let Some(OwnJob { run, .. }) = own.iter().find(|own| own.job.id == id) else {
             return Err(Error::NotStartedBySession {
                 job: id.0,
-                started: job_list(&started),
-            });
-        }
-        let found = jobs::load_job(runner.store.sql()?, id)?;
-        let Some(tag) = found.tag.as_deref().and_then(SessionJobTag::parse) else {
-            return Err(Error::NotStartedBySession {
-                job: id.0,
-                started: job_list(&started),
-            });
-        };
-        let Some(run) = self.ask.may_start.get(tag.offered) else {
-            return Err(Error::NotStartedBySession {
-                job: id.0,
-                started: job_list(&started),
+                started: job_list(&own.iter().map(|own| own.job.id).collect::<Vec<_>>()),
             });
         };
         let answer = follow_job(
             runner,
-            &run.as_started(&found.spec.command),
+            run,
             id,
             Budget::start(runner.clock, wait),
             unanswered,
@@ -885,6 +903,7 @@ pub(crate) fn follow_job(
                 output: job.spec.output.clone(),
                 output_tail: output_tail(&job.spec.output)?,
                 goes: Box::new(HowItGoes::look(runner, &job, unanswered)?),
+                may_be_waited_on: job.tag.as_deref().and_then(SessionJobTag::parse).is_some(),
             });
         }
         runner.clock.sleep(runner.poll.min(left));
@@ -910,6 +929,7 @@ fn ended(store: &Store, run: &Run, job: &Job) -> Result<JobNow, Error> {
         output_tail: output_tail(&ran.output)?,
         what_failed: shown_to_a_session(ran.succeeded(), &ran.output)?,
         judged: verdict_of(&ending, stopped_past_limit, run.time_limit),
+        why_stopped: why_stopped(store, job)?,
         ran,
     })
 }

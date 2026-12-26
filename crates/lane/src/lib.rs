@@ -112,6 +112,7 @@ mod on_no_branch;
 mod open_failure;
 mod outage;
 mod overload_watch;
+mod own_jobs;
 mod owner;
 mod owner_calls;
 mod owner_check;
@@ -388,6 +389,10 @@ pub use crate::old_outputs::cut_old_outputs;
 pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::open_failure::RUN_AGAIN_STEP;
 pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
+pub use crate::own_jobs::{
+    HAD_ENDED_BEFORE_ITS_STOP, JOB_RUN_TAG, JobStanding, JobStop, LEFT_TO_OTHERS, ListedJob,
+    StartedAs, TOLD_TO_STOP, own_jobs_in_words,
+};
 pub use crate::owner::{OwnerJobTag, OwnerScope, StoppedOrLeft};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{

@@ -39,16 +39,19 @@ pub(super) const START_JOB: HarnessTool = HarnessTool {
 
 pub(super) const JOB: HarnessTool = HarnessTool {
     name: JOB_TOOL,
-    says: "See how a job this session started is going.",
+    says: "See how a job this session started is going, list the jobs it started, or stop one of them.",
     lanes_sessions: true,
-    owners_sessions: |owners| owners.takes_units || owners.has_jobs,
+    owners_sessions: |owners| owners.takes_units || owners.has_jobs || owners.has_checks,
     waits: true,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
-        Served::Lane(scope) => offers_jobs(scope).then(lanes_job_tool),
-        Served::Owner(owner) => (owner.taking.is_some()
-            || !owner.scope.names_to_start().is_empty())
-        .then(owners_job_tool),
+        Served::Lane(scope) => {
+            (offers_jobs(scope) || offers_checks(scope)).then(|| lanes_job_tool(scope))
+        }
+        Served::Owner(owner) => {
+            let starts_jobs = server.starts_jobs();
+            (starts_jobs || !owner.scope.may_run.is_empty()).then(|| owners_job_tool(starts_jobs))
+        }
     },
     call: |server, arguments| server.job(arguments),
 };
@@ -74,9 +77,20 @@ struct JobArgs {
     name: Option<String>,
     #[serde(default)]
     wait_seconds: Option<u64>,
+    #[serde(default)]
+    stop: bool,
 }
 
 impl Server<'_> {
+    fn starts_jobs(&self) -> bool {
+        match &self.session {
+            Served::Lane(scope) => offers_jobs(scope),
+            Served::Owner(owner) => {
+                owner.taking.is_some() || !owner.scope.names_to_start().is_empty()
+            }
+        }
+    }
+
     fn start_job(&mut self, arguments: Value) -> Answer {
         let held = self.held_scope();
         let mut names = match &self.session {
@@ -427,11 +441,14 @@ impl Server<'_> {
 
     fn job(&mut self, arguments: Value) -> Answer {
         let takes = match &self.room_waits {
-            Some(_) => "either id, the id start_job answered, or name, the job's name,",
-            None => "id, the id start_job answered,",
+            _ if !self.starts_jobs() => "id, the id run_check answered,",
+            Some(_) => {
+                "either id, the id start_job or run_check answered, or name, the job's name,"
+            }
+            None => "id, the id start_job or run_check answered,",
         };
         let shape = format!(
-            "job takes {takes} and wait_seconds, from 0 to {}",
+            "job takes {takes} and wait_seconds, from 0 to {}. With an id it also takes stop. Without either it lists the jobs this session started",
             MAX_CHECK_WAIT.as_secs()
         );
         let args: JobArgs = match serde_json::from_value(arguments) {
@@ -445,8 +462,10 @@ impl Server<'_> {
         let held = self.held_scope();
         let waits = self.room_waits.clone();
         let (id, wait) = match (args.id, args.name, waits) {
+            (Some(id), None, _) if args.stop => return self.stop_job(held, jobs::JobId(id), wait),
             (Some(id), None, _) => (jobs::JobId(id), wait),
-            (None, Some(name), Some(waits)) => {
+            (None, None, _) if !args.stop => return self.list_jobs(held.as_ref()),
+            (None, Some(name), Some(waits)) if !args.stop => {
                 match self.started_by_name(&waits, &name, held.as_ref(), wait) {
                     Ok(started) => started,
                     Err(answer) => return answer,
@@ -458,6 +477,83 @@ impl Server<'_> {
             server.job_stands(held, id, wait, &mut followed.unanswered)
         })
         .unwrap_or_else(|error| Answer::refused(error.to_string()))
+    }
+
+    fn list_jobs(&mut self, held: Option<&SessionScope>) -> Answer {
+        let waits = self.room_waits.as_ref();
+        let waiting = waits.map(RoomWaits::still_waiting).unwrap_or_default();
+        self.remember_what_started_after_a_wait();
+        match self.jobs_of(held) {
+            Ok(jobs) => Answer::ok(lane::own_jobs_in_words(jobs, &waiting)),
+            Err(error) => Answer::refused(error.to_string()),
+        }
+    }
+
+    fn jobs_of(
+        &mut self,
+        held: Option<&SessionScope>,
+    ) -> Result<Vec<lane::ListedJob>, lane::Error> {
+        let (step, own) = match &self.session {
+            Served::Lane(scope) => (Some(scope.as_ref().clone()), None),
+            Served::Owner(owner) => (held.cloned(), Some(owner.scope.clone())),
+        };
+        let runner = &mut self.runner();
+        let mut jobs = Vec::new();
+        if let Some(step) = step {
+            jobs.extend(step.listed_jobs(runner)?);
+        }
+        if let Some(own) = own {
+            jobs.extend(own.listed_jobs(runner)?);
+        }
+        Ok(jobs)
+    }
+
+    fn stop_job(
+        &mut self,
+        held: Option<SessionScope>,
+        id: jobs::JobId,
+        wait: SignedDuration,
+    ) -> Answer {
+        let stopped = self.lending_what_it_follows(|server, followed| {
+            if let Some(held) = held {
+                let runner = &mut server.runner();
+                match held.stop_job(runner, id, wait, &mut followed.unanswered) {
+                    Err(lane::Error::NotThisSessionsToStop { .. }) => {}
+                    stopped => return Ok((stopped?, None)),
+                }
+            }
+            match &server.session {
+                Served::Lane(scope) => {
+                    let scope = scope.clone();
+                    let runner = &mut server.runner();
+                    let stopped = scope.stop_job(runner, id, wait, &mut followed.unanswered)?;
+                    Ok((stopped, None))
+                }
+                Served::Owner(owner) => {
+                    let scope = owner.scope.clone();
+                    let following = (&mut followed.checks, &mut followed.unanswered);
+                    let stopped = scope.stop_job(&mut server.runner(), id, wait, following)?;
+                    let at = server.clock.now();
+                    let changed = scope.changed_by_fix(&mut server.store, server.os, id, at)?;
+                    Ok((stopped, changed))
+                }
+            }
+        });
+        let (stopped, changed) = match stopped {
+            Ok(stopped) => stopped,
+            Err(error) => {
+                let error: lane::Error = error;
+                return Answer::refused(error.to_string());
+            }
+        };
+        if let Some(now) = stopped.now() {
+            self.session_heard(id, now);
+        }
+        let said = stopped.in_words();
+        Answer::ok(match changed {
+            Some(changed) => format!("{}\n\n{}", said.trim_end(), changed.in_words()),
+            None => said,
+        })
     }
 
     fn started_by_name(
@@ -629,6 +725,10 @@ pub(super) fn offers_jobs(scope: &SessionScope) -> bool {
     scope.submitter == Submitter::Session && !scope.ask.may_start.is_empty()
 }
 
+fn offers_checks(scope: &SessionScope) -> bool {
+    scope.submitter == Submitter::Session && !scope.ask.may_run.is_empty()
+}
+
 pub(super) fn listed_runs(runs: &[lane::Run]) -> String {
     runs.iter()
         .map(|run| {
@@ -693,7 +793,11 @@ fn named_job_tool(
     tool
 }
 
-fn job_tool(description: &str) -> Value {
+fn job_tool(description: &str, starts_jobs: bool) -> Value {
+    let id = match starts_jobs {
+        true => "The job's id, as start_job answered, or run_check for its run",
+        false => "The id of the run, as run_check answered",
+    };
     json!({
         "name": JOB_TOOL,
         "description": description,
@@ -702,7 +806,12 @@ fn job_tool(description: &str) -> Value {
             "properties": {
                 "id": {
                     "type": "integer",
-                    "description": "The job's id, as start_job answered"
+                    "description": format!("{id}. Without it, the answer lists the jobs this session started")
+                },
+                "stop": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Stop the job of that id and all it started, then wait for its end as above"
                 },
                 "wait_seconds": {
                     "type": "integer",
@@ -712,7 +821,6 @@ fn job_tool(description: &str) -> Value {
                     "description": "How long to wait for the job to end before answering; 0 answers at once"
                 }
             },
-            "required": ["id"],
             "additionalProperties": false
         }
     })
@@ -812,23 +920,35 @@ fn lanes_start_job_tool(scope: &SessionScope, targets: &[JobTarget]) -> Value {
     )
 }
 
-fn lanes_job_tool() -> Value {
-    job_tool(
-        "See how a job this session started is going. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, or that it is still running. Never poll a job with sleep in Bash: when there is nothing left to do until it ends, submit waits with its id.",
+fn lanes_job_tool(scope: &SessionScope) -> Value {
+    let starts_jobs = offers_jobs(scope);
+    let waits = match starts_jobs {
+        true => {
+            ": when there is nothing left to do until a job start_job started ends, submit waits with its id. The run of a check cannot be waited on that way: call run_check or this tool again"
+        }
+        false => "",
+    };
+    job_tool(&job_tool_words(waits), starts_jobs)
+}
+
+fn job_tool_words(waits: &str) -> String {
+    format!(
+        "See how a job this session started is going, list the jobs it started, or stop one of them. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, or that it is still running. Without an id it lists the jobs this session started, runs of checks included, each with its id: those that run or wait first, then the last few that ended. With stop it ends the job of that id, which must be one of them. Never poll a job with sleep in Bash{waits}."
     )
 }
 
-fn owners_job_tool() -> Value {
+fn owners_job_tool(starts_jobs: bool) -> Value {
+    if !starts_jobs {
+        return job_tool(&job_tool_words(""), false);
+    }
     let mut tool = job_tool(
-        "See how a job this session started is going. Give its id, or its name if it had no room yet when start_job answered or if it belongs to the checkout, whichever session started it. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, that it is still running, or since when it waits for room and what it lacks. Never poll a job with sleep in Bash.",
+        "See how a job this session started is going, list the jobs it started, or stop one of them. Give its id, or its name if it had no room yet when start_job answered or if it belongs to the checkout, whichever session started it. Waits for it up to wait_seconds, then answers: how it ended, with where its whole output is, the failures that output shows and its last lines, that it is still running, or since when it waits for room and what it lacks. Without an id or name it lists the jobs this session started, runs of checks included, each with its id: those that run or wait first, then the last few that ended. With stop it ends the job of that id, which must be one of them. Never poll a job with sleep in Bash.",
+        true,
     );
     tool["inputSchema"]["properties"]["name"] = json!({
         "type": "string",
         "description": "The job's name instead of its id, as start_job answered it, with its target if it has one"
     });
-    if let Some(schema) = tool["inputSchema"].as_object_mut() {
-        schema.remove("required");
-    }
     tool
 }
 
@@ -843,8 +963,8 @@ mod tests {
     use lane::{Run, Submitter};
     use serde_json::json;
 
-    use super::super::Served;
     use super::super::for_tests::{every_job_runs, job, lane_session, owner_session, serving};
+    use super::super::{Served, Server};
 
     fn waits_on(answer: &str) -> (Vec<i64>, Option<SignedDuration>) {
         use clap::Parser;
@@ -923,11 +1043,82 @@ mod tests {
     }
 
     #[test]
-    fn a_start_in_a_lanes_session_is_told_of_waits_and_of_no_command_for_the_background() {
+    fn job_without_an_id_lists_and_with_stop_ends_only_a_job_named_by_its_id() {
         let state = tempfile::tempdir().unwrap();
         let os = every_job_runs();
-        let session = lane_session(Submitter::Session, vec![job()]);
-        let mut server = serving(session, state.path(), &os);
+        os.on_stop(|_| Some(os::Observed::Absent));
+        let mut server = serving(owner_session(false), state.path(), &os);
+        let said = |server: &mut Server<'_>, arguments| server.job(arguments).within_limit();
+        assert_eq!(
+            said(&mut server, json!({})).text,
+            "This session has started no job."
+        );
+        server.start_job(json!({"name": "build"})).within_limit();
+        let listed = said(&mut server, json!({})).text;
+        assert!(
+            listed.contains("\n- job 1, build: running for "),
+            "{listed}"
+        );
+        for unnamed in [
+            json!({"stop": true}),
+            json!({"stop": true, "name": "build"}),
+            json!({"stop": true, "id": 1, "name": "build"}),
+            json!({"stop": true, "id": 2}),
+        ] {
+            let refused = said(&mut server, unnamed);
+            assert!(refused.refused, "{}", refused.text);
+        }
+        for ends in ["the job build (job 1) was stopped: ", "Nothing was stopped"] {
+            let stopped = said(&mut server, json!({"stop": true, "id": 1}));
+            assert!(
+                !stopped.refused && stopped.text.starts_with(ends),
+                "{}",
+                stopped.text
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_with_only_checks_is_offered_job_and_told_of_waits_only_beside_start_job() {
+        let only_checks = |mut session| {
+            if let Served::Owner(owner) = &mut session {
+                owner.scope.may_start.clear();
+            }
+            session
+        };
+        let told_of_job = |session| {
+            let state = tempfile::tempdir().unwrap();
+            let os = every_job_runs();
+            let server = serving(session, state.path(), &os);
+            let tools = server.tool_list();
+            let named = |name: &str| tools.iter().find(|tool| tool["name"] == name).cloned();
+            let job = named("job").map(|tool| tool.to_string());
+            (named("start_job").is_some(), job)
+        };
+        for session in [
+            only_checks(owner_session(false)),
+            lane_session(Submitter::Session, Vec::new()),
+        ] {
+            let (starts_jobs, job) = told_of_job(session);
+            let job = job.expect("job is offered where run_check is");
+            assert!(
+                !starts_jobs && !job.contains("submit waits") && !job.contains("start_job"),
+                "{job}"
+            );
+        }
+        let (starts_jobs, job) = told_of_job(lane_session(Submitter::Session, vec![job()]));
+        let job = job.unwrap();
+        assert!(
+            starts_jobs
+                && job.contains("a job start_job started ends, submit waits")
+                && job.contains("The run of a check cannot be waited on that way"),
+            "{job}"
+        );
+        let (_, of_a_review) = told_of_job(lane_session(Submitter::Review, Vec::new()));
+        assert_eq!(of_a_review, None);
+    }
+
+    fn holds_its_unit(server: &Server<'_>) {
         let conn = server.store.sql().unwrap();
         conn.execute(
             "INSERT INTO unit (title, state, attempt, holder, lease_until, created_at) VALUES ('a unit', 'claimed', 1, 'lane-1', 9000000000000, 0)",
@@ -939,6 +1130,70 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_session_with_only_checks_lists_and_stops_a_run_and_is_told_what_job_run_started() {
+        let state = tempfile::tempdir().unwrap();
+        let os = every_job_runs();
+        os.on_stop(|_| Some(os::Observed::Absent));
+        let session = lane_session(Submitter::Session, Vec::new());
+        let mut server = serving(session, state.path(), &os);
+        holds_its_unit(&server);
+        let called = |server: &mut Server<'_>, tool: &str, arguments| {
+            let answer = server.call(&json!({"name": tool, "arguments": arguments}));
+            let answer = answer.unwrap_or_else(|_| panic!("{tool} is not offered"));
+            let said = answer["content"][0]["text"].as_str().unwrap().to_owned();
+            (answer["isError"] == true, said)
+        };
+        let asked = json!({"check": "gate", "wait_seconds": 0});
+        let (_, runs) = called(&mut server, "run_check", asked);
+        assert!(runs.contains("is still running"), "{runs}");
+        let (_, listed) = called(&mut server, "job", json!({}));
+        assert!(
+            listed.contains("\n- job 1, gate (a check): running for "),
+            "{listed}"
+        );
+        let (refused, stopped) = called(&mut server, "job", json!({"id": 1, "stop": true}));
+        assert!(
+            !refused && stopped.starts_with("the job gate (job 1) was stopped: "),
+            "{stopped}"
+        );
+
+        let command = [String::from("make")];
+        let every_run = crate::job_run::tag_of_every_run(&command, state.path());
+        let typed = jobs::Request {
+            command: command.to_vec(),
+            dir: state.path().to_path_buf(),
+            env: std::collections::BTreeMap::new(),
+            output_dir: state.path().to_path_buf(),
+            memory_max: None,
+            memory_needed: None,
+            slots: Vec::new(),
+            merge_check: false,
+            stop_timeout: lane::DEFAULT_STOP_TIMEOUT,
+            time_limit: None,
+            tag: Some(format!("{every_run}1")),
+            sandbox: None,
+        };
+        let typed = jobs::Jobs::new(&mut server.store, &os)
+            .launch(&typed, "a shell", jiff::Timestamp::UNIX_EPOCH)
+            .unwrap();
+        let stop = json!({"id": typed.id.0, "stop": true});
+        let (refused, why) = called(&mut server, "job", stop);
+        assert!(
+            refused && why.contains("it was started with `job run` in a shell"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_start_in_a_lanes_session_is_told_of_waits_and_of_no_command_for_the_background() {
+        let state = tempfile::tempdir().unwrap();
+        let os = every_job_runs();
+        let session = lane_session(Submitter::Session, vec![job()]);
+        let mut server = serving(session, state.path(), &os);
+        holds_its_unit(&server);
         let answer = server.start_job(json!({"name": "build"})).within_limit();
         assert_eq!(
             answer.text,
