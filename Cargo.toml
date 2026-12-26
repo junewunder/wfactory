@@ -80,6 +80,7 @@ test-factory = { path = "crates/test-factory" }
 test-github = { path = "crates/test-github" }
 test-log = { path = "crates/test-log" }
 test-services = { path = "crates/test-services" }
+test-targets = { path = "crates/test-targets" }
 thiserror = "2.0.21"
 tracker = { path = "crates/tracker" }
 together = { path = "crates/together" }
