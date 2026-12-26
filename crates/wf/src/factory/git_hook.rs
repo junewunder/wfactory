@@ -161,11 +161,16 @@ impl Factory {
             answer_by: None,
         });
         let limit = self.hook_limits.before_tool.unsigned_abs();
+        let told_in_the_log = Global {
+            quiet: true,
+            ..global.clone()
+        };
+        crate::logging::hold_until_the_log_opens(told_in_the_log.verbosity(), GIT_HOOK)?;
         let judged = Judging::at_git(&guards, &in_git, *who == Who::Person, limit).judged();
         if judged.has_nothing_to_log() {
             return Ok(Answer::Nothing);
         }
-        let answer = self.settled_and_logged(&judged, &in_git, who, global, state_dir);
+        let answer = self.settled_and_logged(&judged, &in_git, who, &told_in_the_log, state_dir);
         Ok(match answer {
             Answer::Refusal(words) => refusal(words, who, args.hook),
             answer => answer,
@@ -177,20 +182,16 @@ impl Factory {
         judged: &Judged<'_>,
         in_git: &InGit,
         who: &Who,
-        global: &Global,
+        told_in_the_log: &Global,
         state_dir: &Path,
     ) -> Answer {
         let event = Arc::new(event_of(in_git, who));
         crate::guard::hides_what_is_listed_where_it_acts(&event);
-        let told_in_the_log = Global {
-            quiet: true,
-            ..global.clone()
-        };
         let mut answered = None;
         let logged = crate::logging::create_state_dir(state_dir).and_then(|()| {
             crate::run_in(
                 state_dir,
-                &told_in_the_log,
+                told_in_the_log,
                 GIT_HOOK,
                 |state_dir, clock, _| {
                     let settled = if who.session().is_some() {

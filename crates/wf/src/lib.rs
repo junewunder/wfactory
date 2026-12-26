@@ -111,7 +111,7 @@ pub use crate::factory::{
     DEFAULT_MODEL, Factory, Rehearsed, SET_BY_AN_AGENT_APP, Stage, SystemClock, set_by_an_agent_app,
 };
 pub use crate::hand::{DefaultBranch, Hand};
-pub use crate::install::Install;
+pub use crate::install::{Install, without_a_sign_in};
 pub use crate::job_variables::JobVariables;
 pub use crate::kept_answers::KeptAnswers;
 pub use crate::lines_named::{LinesNamed, TellsOfLines};

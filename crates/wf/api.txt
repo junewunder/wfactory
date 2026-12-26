@@ -3775,6 +3775,7 @@ fn uuid_v7(jiff::Timestamp) -> uuid::Uuid
 fn wait_until_logged(std::time::Duration)
 fn wf::install::McpJsonDrift::line(&self) -> String, in impl wf::install::McpJsonDrift
 fn wf::install::codex_entry::CodexDrift::line(&self) -> String, in impl wf::install::codex_entry::CodexDrift
+fn without_a_sign_in(&str) -> String
 impl Clone for AlreadyOpen
 impl Clone for AnotherApproach
 impl Clone for Answer

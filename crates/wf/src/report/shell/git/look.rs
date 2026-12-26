@@ -8,6 +8,7 @@ use anyhow::{Context, bail};
 
 use super::{AsksGit, Checkout, GIT, KnownCommit};
 use crate::first_look::work_tree::is_in_no_repository;
+use crate::install::without_a_sign_in;
 
 const CHANGES_NOTHING_AND_PRINTS_PLAINLY: [&str; 9] = [
     "--no-pager",
@@ -122,7 +123,11 @@ fn ask(asks: AsksGit, folder: &Path, for_git: &[String], args: &[&str], paths: &
     if !paths.is_empty() {
         command.arg("--").args(paths);
     }
-    let asked = args.join(" ");
+    let asked = args
+        .iter()
+        .map(|arg| without_a_sign_in(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
     let output = asks(&mut command)
         .with_context(|| format!("cannot run git {asked} in {}", folder.display()))?;
     let code = output.status.code();

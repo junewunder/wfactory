@@ -220,6 +220,62 @@ fn a_script_that_commits_a_staged_secret_fails_and_no_verify_gets_past() {
 }
 
 #[test]
+fn what_guards_ask_git_is_logged_at_a_refused_commit_and_a_refused_push() {
+    let world = World::installed();
+    let git_runs = || {
+        let log = world.factory(&["log", "--json", "--name", "git.run", "--limit", "10000"]);
+        let runs: Vec<Value> = serde_json::from_str(&log).unwrap();
+        runs.len()
+    };
+    world.stages("settings", TOKEN);
+    refused(&world.git(&["commit", "-q", "-m", "x"]));
+    let at_the_commit = git_runs();
+    assert!(at_the_commit > 0);
+    passed(&world.git(&["commit", "-q", "--no-verify", "-m", "x"]));
+    assert_eq!(git_runs(), at_the_commit);
+    refused(&world.git(&["push", "-q", "origin", "HEAD:refs/heads/new"]));
+    assert!(git_runs() > at_the_commit);
+}
+
+#[test]
+fn a_refused_push_to_an_address_with_a_sign_in_logs_what_git_was_asked_without_the_sign_in() {
+    const PASSWORD: &str = "MADE-UP";
+    let signed_in = format!("https://a:{PASSWORD}@example.invalid/r.git");
+    let world = World::installed();
+    world.has_pushed_topic_and_amended_it();
+    let stays_here = "url.../origin.insteadOf";
+    passed(&world.git(&["config", stays_here, &signed_in]));
+    let log =
+        |only: &[&str]| world.factory(&[&["log", "--json", "--limit", "10000"], only].concat());
+    let asks_about_the_address = |log: &str| {
+        log.matches("ls-remote --get-url https://example.invalid/r.git")
+            .count()
+    };
+
+    let push = ["push", "-q", "--force", &signed_in, "topic"];
+    let said = refused(&world.git_as(&push, &[AS_AN_AGENT]));
+    assert!(said.contains("\"Greet the reader\" by Ada"), "{said}");
+    let at_gits_hook = log(&[]);
+    assert!(asks_about_the_address(&at_gits_hook) > 0, "{at_gits_hook}");
+    assert!(!at_gits_hook.contains(PASSWORD), "{at_gits_hook}");
+
+    assert_ne!(
+        world.app_hears(&push.join(" ").replacen("push", "git push", 1)),
+        ""
+    );
+    let at_both = log(&["--name", "git.run"]);
+    assert!(
+        asks_about_the_address(&at_both) > asks_about_the_address(&at_gits_hook),
+        "{at_both}"
+    );
+    assert!(
+        at_both.contains("remote.https://example.invalid/r.git.mirror"),
+        "{at_both}"
+    );
+    assert!(!at_both.contains(PASSWORD), "{at_both}");
+}
+
+#[test]
 fn only_what_the_commit_takes_is_judged_whatever_index_git_makes_for_it() {
     let world = World::installed();
     world.write("kept", "one\n");
