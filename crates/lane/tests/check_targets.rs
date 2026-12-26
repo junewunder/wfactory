@@ -1,0 +1,224 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use jiff::SignedDuration;
+use lane::{
+    AllNeededAsk, CheckTarget, FollowedWith, Judged, OnTheseFiles, OwnerCheck, OwnerCheckRun, Repo,
+    RunAsk,
+};
+use os::{JobSpec, Observed};
+use support::owner_session::{GATE, NOTES, OwnerSession, RUNNING, passed, reused};
+use support::{Harness, exited, run_check};
+
+const GOOD: &str = "good";
+const BAD: &str = "bad";
+const NONE_SUCH: &str = "none such";
+const WHOLE: &str = "whole";
+const LONG: SignedDuration = SignedDuration::from_mins(5);
+
+fn takes_a_target() -> OwnerCheck {
+    OwnerCheck::from(run_check(GATE, GATE)).on_a_target(CheckTarget {
+        description: String::from("good or bad"),
+        args: |_, target| match target {
+            GOOD | BAD => Ok(vec![String::from("--only"), target.to_owned()]),
+            WHOLE => Ok(Vec::new()),
+            _ => Err(format!("{target:?} is not one of good, bad")),
+        },
+    })
+}
+
+fn session(harness: &Harness) -> OwnerSession<'_> {
+    let mut session = OwnerSession::of(harness);
+    session.scope = session.scope.with_checks([takes_a_target()]);
+    session.writes(NOTES, "changed\n");
+    session
+}
+
+fn is_on(spec: &JobSpec, target: &str) -> bool {
+    spec.command.last().is_some_and(|last| last == target)
+}
+
+fn does(harness: &Harness, behave: fn(&JobSpec) -> Vec<Observed>) {
+    let on = |target| format!("{GATE} --only {target}");
+    for command in [String::from(GATE), on(GOOD), on(BAD)] {
+        harness.check_does(&command, behave);
+    }
+}
+
+fn the_fault_is_in_bad(spec: &JobSpec) -> Vec<Observed> {
+    vec![exited(i32::from(!is_on(spec, GOOD)))]
+}
+
+fn tries(
+    session: &mut OwnerSession<'_>,
+    target: Option<&str>,
+    wait: SignedDuration,
+    restart: bool,
+) -> Result<OwnerCheckRun, String> {
+    let ask = RunAsk {
+        check: String::from(GATE),
+        wait,
+        restart,
+    };
+    session.with_runner(|scope, runner, checks, unanswered| {
+        scope
+            .run_check_on(runner, &ask, target, checks, unanswered)
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn on(session: &mut OwnerSession<'_>, target: &str) -> OwnerCheckRun {
+    tries(session, Some(target), LONG, false).unwrap()
+}
+
+fn on_again(session: &mut OwnerSession<'_>, target: &str) -> OwnerCheckRun {
+    tries(session, Some(target), LONG, true).unwrap()
+}
+
+#[test]
+fn a_pass_of_one_target_never_answers_for_the_check_or_another_target() {
+    let harness = Harness::new();
+    does(&harness, the_fault_is_in_bad);
+    let mut session = session(&harness);
+    let run = on(&mut session, GOOD);
+    let (job, _) = passed(&run);
+    let words = run.in_words();
+    assert!(
+        words.starts_with("the check gate on `good` alone passed.")
+            && words.contains("the rest of the check has not been run")
+            && !words.contains("gate can take it"),
+        "{words}"
+    );
+    assert_eq!(session.needs(), OnTheseFiles::NeverRan);
+
+    let again = on(&mut session, GOOD);
+    assert_eq!(reused(&again), job);
+    let words = again.in_words();
+    assert!(
+        words.contains("the rest of the check has not been run"),
+        "{words}"
+    );
+    assert_eq!(session.started(), 1);
+
+    assert_eq!(on(&mut session, BAD).verdict(), "fail");
+    let whole = session.runs();
+    assert_eq!(whole.verdict(), "fail");
+    assert!(!whole.in_words().contains("alone"), "{}", whole.in_words());
+    assert_eq!(session.started(), 3);
+    assert!(matches!(session.needs(), OnTheseFiles::Failed(_)));
+    assert_eq!(reused(&on(&mut session, GOOD)), job);
+
+    session.writes(NOTES, "changed again\n");
+    assert_ne!(passed(&on(&mut session, GOOD)).0, job);
+}
+
+#[test]
+fn a_pass_of_the_whole_check_answers_for_each_target_and_is_named() {
+    let harness = Harness::new();
+    does(&harness, |_| vec![exited(0)]);
+    let mut session = session(&harness);
+    let (whole, _) = passed(&session.runs());
+    let answer = on(&mut session, GOOD);
+    assert_eq!(reused(&answer), whole);
+    let words = answer.in_words();
+    assert!(
+        words.contains(&format!("as job {whole}. That run was of the whole check."))
+            && !words.contains("has not been run"),
+        "{words}"
+    );
+    assert_eq!(session.started(), 1);
+
+    harness.clock.advance(SignedDuration::from_secs(1));
+    does(&harness, |_| vec![exited(1)]);
+    assert_eq!(on_again(&mut session, GOOD).verdict(), "fail");
+    assert_eq!(on(&mut session, GOOD).verdict(), "fail");
+    assert_eq!(session.started(), 3);
+}
+
+#[test]
+fn a_restart_on_a_target_sets_every_pass_that_answers_for_it_aside_and_no_pass_of_the_check() {
+    let harness = Harness::new();
+    does(&harness, |_| vec![exited(0)]);
+    let mut session = session(&harness);
+    passed(&on(&mut session, GOOD));
+    let (whole, _) = passed(&session.runs());
+    does(&harness, |_| vec![exited(127)]);
+    assert_eq!(on_again(&mut session, GOOD).verdict(), "no_verdict");
+    assert_eq!(on(&mut session, GOOD).verdict(), "no_verdict");
+    assert_eq!(reused(&session.runs()), whole);
+    assert_eq!(reused(&on(&mut session, BAD)), whole);
+
+    assert_eq!(session.restarts().verdict(), "no_verdict");
+    assert_eq!(
+        on(&mut session, BAD).verdict(),
+        "no_verdict",
+        "a pass of the whole check that was set aside answers for no target"
+    );
+}
+
+#[test]
+fn a_target_that_is_refused_or_not_taken_starts_nothing_and_says_why() {
+    let harness = Harness::new();
+    let mut session = session(&harness);
+    let refused = |session: &mut OwnerSession<'_>, target| {
+        tries(session, Some(target), LONG, false).unwrap_err()
+    };
+    let why = refused(&mut session, NONE_SUCH);
+    assert!(
+        why.contains("\"none such\" is not one of good, bad"),
+        "{why}"
+    );
+    let why = refused(&mut session, WHOLE);
+    assert!(why.contains("call run_check with no target"), "{why}");
+    session.scope = session.scope.clone().with_checks([run_check(GATE, GATE)]);
+    let why = refused(&mut session, GOOD);
+    assert!(why.contains("the check gate takes no target"), "{why}");
+    assert_eq!(session.started(), 0);
+}
+
+#[test]
+fn a_run_of_a_target_under_way_is_followed_by_that_target_alone() {
+    let harness = Harness::new();
+    does(&harness, |spec| match is_on(spec, GOOD) {
+        true => vec![RUNNING, RUNNING, RUNNING, RUNNING, RUNNING, exited(0)],
+        false => vec![exited(1)],
+    });
+    let mut session = session(&harness);
+    let looked = tries(&mut session, Some(GOOD), SignedDuration::ZERO, false).unwrap();
+    let words = looked.in_words();
+    assert!(
+        words.starts_with("the check gate on `good` alone is still running")
+            && words.contains("Call run_check with the same check and target"),
+        "{words}"
+    );
+    assert_eq!(session.needs(), OnTheseFiles::NeverRan);
+    let held = session.with_runner(|scope, runner, _, _| {
+        let now = runner.clock.now();
+        scope
+            .jobs_of_session(runner.store, runner.os, None, |_| false, now)
+            .unwrap()
+    });
+    assert_eq!(held.running.len(), 1, "{held:?}");
+    assert_eq!(
+        held.running[0].followed_with,
+        FollowedWith::RunOwnersCheckOnATarget
+    );
+    let ask = AllNeededAsk {
+        wait: LONG,
+        go_on: false,
+    };
+    let repo = Repo::new(&harness.root);
+    let needed = session.with_runner(|scope, runner, checks, unanswered| {
+        scope
+            .run_all_needed(runner, &repo, ask, checks, unanswered)
+            .unwrap()
+    });
+    assert!(needed.not_counted.is_empty(), "{needed:?}");
+    assert!(
+        matches!(&needed.ended[..], [whole] if matches!(whole.judged, Judged::Fail { .. })),
+        "{needed:?}"
+    );
+    assert_eq!(passed(&on(&mut session, GOOD)).0, looked.job().unwrap());
+    assert_eq!(session.started(), 2);
+}

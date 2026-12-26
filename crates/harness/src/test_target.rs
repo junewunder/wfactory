@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
-use wf::JobTarget;
+use wf::{CheckTarget, JobTarget};
 
 use crate::chosen_tests;
 
@@ -80,6 +80,16 @@ pub fn job_target() -> JobTarget {
             "{ONE_TARGET}, or several of these one after another for one job to run"
         ),
         args,
+    }
+}
+
+pub fn check_target() -> CheckTarget {
+    CheckTarget {
+        description: format!("{ONE_TARGET}, or several of these one after another"),
+        args: |root, target| {
+            let targets = as_the_job_takes_them(root, target)?;
+            Ok(vec![String::from("--only"), targets])
+        },
     }
 }
 
@@ -356,6 +366,18 @@ mod tests {
 
     fn here() -> &'static Path {
         Path::new(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    #[test]
+    fn the_check_takes_a_test_target_as_one_word_and_refuses_what_is_none() -> Result<(), String> {
+        let args = check_target().args;
+        assert_eq!(
+            args(here(), "-p lane --lib --test check_runs")?,
+            ["--only", "-p lane --lib -p lane --test check_runs"]
+        );
+        let why = args(here(), "-p lane --test no_such_file").unwrap_err();
+        assert!(why.contains("is not one test target of lane"), "{why}");
+        Ok(())
     }
 
     #[test]

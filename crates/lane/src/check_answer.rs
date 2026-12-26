@@ -1,5 +1,9 @@
 use std::path::Path;
 
+use serde_json::Value;
+
+const ON_A_TARGET: &str = "on `";
+const ALONE: &str = "` alone ";
 const NAMES_ITS_JOB: &str = " Full output for job ";
 pub(crate) const NOT_COUNTED_STARTED_ON: &str = " started on ";
 pub(crate) const ABOUT_THE_TREE: &str = "About the work tree ";
@@ -37,6 +41,10 @@ impl CheckAnswer {
         let (_, after_the_name) = after_the_tree(said)
             .strip_prefix("the check ")?
             .split_once(' ')?;
+        let after_the_name = after_the_name
+            .strip_prefix(ON_A_TARGET)
+            .and_then(|rest| rest.split_once(ALONE))
+            .map_or(after_the_name, |(_, rest)| rest);
         let begins = |words: &str| after_the_name.starts_with(words);
         Some(if begins("passed.") {
             CheckAnswer::Passed
@@ -86,6 +94,18 @@ impl CheckAnswer {
             .filter_map(|line| Some((line.strip_prefix("the check ")?.split_once(' ')?.0, line)))
             .collect()
     }
+}
+
+pub fn check_asked_for(input: &Value) -> String {
+    let named = |key: &str| input[key].as_str();
+    check_and_target(named("check").unwrap_or_default(), named("target"))
+}
+
+pub(crate) fn check_and_target(check: &str, target: Option<&str>) -> String {
+    target.map_or_else(
+        || check.to_owned(),
+        |target| format!("{check} {ON_A_TARGET}{target}{}", ALONE.trim_end()),
+    )
 }
 
 fn after_the_tree(said: &str) -> &str {
@@ -155,6 +175,7 @@ mod tests {
     fn finished(judged: Judged, reuse: Option<Reuse>) -> FinishedCheck {
         FinishedCheck {
             check: String::from("gate"),
+            target: None,
             job: JOB,
             judged,
             ran: RAN,
@@ -252,14 +273,29 @@ mod tests {
     }
 
     fn of_owners() -> Vec<OwnerCheckRun> {
+        [None, Some("-p a --test b")]
+            .into_iter()
+            .flat_map(of_owners_on)
+            .collect()
+    }
+
+    fn of_owners_on(target: Option<&str>) -> Vec<OwnerCheckRun> {
         let check = || String::from("gate");
+        let target = || target.map(String::from);
         let mut runs: Vec<OwnerCheckRun> = judged()
             .into_iter()
-            .map(|judged| OwnerCheckRun::Ended(finished(judged, None)))
+            .map(|judged| {
+                OwnerCheckRun::Ended(FinishedCheck {
+                    target: target(),
+                    ..finished(judged, None)
+                })
+            })
             .collect();
         runs.extend([
             OwnerCheckRun::AlreadyPassed {
                 check: check(),
+                target: target(),
+                by_the_whole: false,
                 earlier: EarlierRun {
                     unit: None,
                     job: JOB,
@@ -269,6 +305,7 @@ mod tests {
             },
             OwnerCheckRun::Running {
                 check: check(),
+                target: target(),
                 job: JOB,
                 since: AT,
                 ran: RAN,
@@ -278,6 +315,7 @@ mod tests {
             },
             OwnerCheckRun::WaitingForRoom {
                 check: check(),
+                target: target(),
                 no_room: no_room(),
             },
         ]);
@@ -333,6 +371,7 @@ mod tests {
             .in_words(),
             OwnerCheckRun::Running {
                 check: String::from("gate"),
+                target: Some(String::from("-p a --test b")),
                 job: JOB,
                 since: AT,
                 ran: RAN,

@@ -96,19 +96,20 @@ fn latest_owner_checks(
     for (back, at) in newest_first.iter().enumerate() {
         first_with.entry(at.tree).or_insert((back, at.commit));
     }
-    let mut latest: BTreeMap<String, LatestOwnerCheck> = BTreeMap::new();
+    let mut latest: BTreeMap<(String, Vec<String>), LatestOwnerCheck> = BTreeMap::new();
     for run in runs {
         let Some((back, holds_at)) = first_with.get(run.tree.as_str()).copied() else {
             continue;
         };
         let commits_back = u32::try_from(back)?;
-        let newer = latest.get(&run.check).is_none_or(|known| {
+        let asked = (run.check.clone(), run.command.clone());
+        let newer = latest.get(&asked).is_none_or(|known| {
             commits_back < known.commits_back
                 || (commits_back == known.commits_back && run.at >= known.at)
         });
         if newer {
             latest.insert(
-                run.check.clone(),
+                asked,
                 LatestOwnerCheck {
                     check: run.check,
                     command: run.command,
@@ -344,8 +345,9 @@ impl Render for ChecksAt {
         }
         for owners in &self.owner_checks {
             text.push_str(&format!(
-                "  {}, run with no unit: {} {} (job {})\n",
+                "  {}, run with no unit as {}: {} {} (job {})\n",
                 owners.check,
+                lane::shell_join(&owners.command),
                 owners.verdict.name(),
                 place(&owners.holds_at, &owners.holds_at, owners.commits_back, ""),
                 owners.job
@@ -703,21 +705,25 @@ mod tests {
         let (second, second_tree) = &commits[1];
         let (oldest, oldest_tree) = &commits[3];
         ran(&mut store, oldest, oldest_tree, "pass", 5);
-        let ran_with_no_unit = |store: &Store, (on, ended_on): (&str, &str), exit, at| {
+        let ran_as = |store: &Store, command: &str, (on, ended_on): (&str, &str), exit, at| {
             stack_gate_ran(store, "unread", oldest, exit, at);
             let sql = store.sql().unwrap();
             sql.execute(
                 "INSERT INTO owner_check_run
                    (job, session, check_name, command, time_limit_ms, started_on, verdict, ended_on)
-                 VALUES (?1, 's', 'suite', '[\"suite\"]', 1000, ?2, ?3, ?4)",
+                 VALUES (?1, 's', 'suite', ?5, 1000, ?2, ?3, ?4)",
                 params![
                     sql.last_insert_rowid(),
                     on,
                     if exit == 0 { "pass" } else { "fail" },
-                    ended_on
+                    ended_on,
+                    command
                 ],
             )
             .unwrap();
+        };
+        let ran_with_no_unit = |store: &Store, files: (&str, &str), exit, at| {
+            ran_as(store, "[\"suite\"]", files, exit, at);
         };
         let elsewhere = "1234567890123456789012345678901234567890";
         let edited = format!("{second_tree}+{{\"edited\":[\"sub\"]}}");
@@ -740,9 +746,23 @@ mod tests {
         assert_eq!(
             at.human().lines().last().unwrap(),
             format!(
-                "  suite, run with no unit: fail on {}, 1 commit before (job 5)",
+                "  suite, run with no unit as suite: fail on {}, 1 commit before (job 5)",
                 short(second)
             )
+        );
+
+        let one_target = "[\"suite\",\"one\"]";
+        ran_as(&store, one_target, (second_tree, second_tree), 0, 12);
+        let at = checks_at(&mut store, &root, "main").unwrap();
+        let verdicts: Vec<_> = at
+            .owner_checks
+            .iter()
+            .map(|latest| (latest.command.len(), latest.verdict))
+            .collect();
+        assert_eq!(
+            verdicts,
+            [(1, CheckVerdict::Fail), (2, CheckVerdict::Pass)],
+            "a target's pass stands beside the check's failure, not in its place"
         );
     }
 }

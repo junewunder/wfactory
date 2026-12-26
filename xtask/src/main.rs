@@ -329,10 +329,24 @@ fn workspace_root() -> anyhow::Result<PathBuf> {
 struct AskedToCheck {
     #[arg(long, help = "Run every test program, also those that passed before")]
     every_test: bool,
+    #[arg(
+        long,
+        value_name = "TARGETS",
+        allow_hyphen_values = true,
+        conflicts_with = "every_test",
+        help = "Run only these test targets, as cargo xtask test takes them in one word, and no other step"
+    )]
+    only: Option<String>,
 }
 
 fn check(root: &Path) -> anyhow::Result<()> {
     let asked = AskedToCheck::parse_from(std::env::args_os().skip(1));
+    if let Some(only) = &asked.only {
+        let words: Vec<String> = only.split_whitespace().map(String::from).collect();
+        test_run::run_targets(root, &words)?;
+        println!("xtask {CHECK}: {only} passed, and no other step of the check ran");
+        return Ok(());
+    }
     let passed_quickly = quick_pass::told_of(root);
     run_steps(
         root,
@@ -606,6 +620,9 @@ mod tests {
         };
         assert!(!asked(&[]).unwrap() && asked(&["--every-test"]).unwrap());
         assert!(asked(&["--every-tests"]).is_err());
+        let only = AskedToCheck::try_parse_from(["check", "--only", "-p lane --lib"]).unwrap();
+        assert_eq!(only.only.as_deref(), Some("-p lane --lib"));
+        assert!(asked(&["--every-test", "--only", "-p lane --lib"]).is_err());
     }
 
     #[test]

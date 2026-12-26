@@ -1,0 +1,83 @@
+use std::path::Path;
+
+use crate::Error;
+use crate::check::RunCheck;
+use crate::finished_check::FinishedCheck;
+use crate::needed_checks::OwnerCheck;
+
+pub(crate) const ONLY_THE_TARGET: &str = "Only the target was run: the rest of the check has not been run, and this never counts for the whole check.";
+
+#[derive(Debug, Clone)]
+pub struct CheckTarget {
+    pub description: String,
+    pub args: fn(&Path, &str) -> Result<Vec<String>, String>,
+}
+
+impl PartialEq for CheckTarget {
+    fn eq(&self, other: &CheckTarget) -> bool {
+        self.description == other.description && std::ptr::fn_addr_eq(self.args, other.args)
+    }
+}
+
+impl Eq for CheckTarget {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Part {
+    pub(super) target: String,
+    pub(super) whole: RunCheck,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ToRun {
+    pub(super) check: RunCheck,
+    pub(super) part: Option<Part>,
+}
+
+impl ToRun {
+    pub(super) fn of(
+        check: &OwnerCheck,
+        target: Option<&str>,
+        checkout: &Path,
+    ) -> Result<ToRun, Error> {
+        let whole = check.run.clone();
+        let Some(target) = target else {
+            return Ok(ToRun {
+                check: whole,
+                part: None,
+            });
+        };
+        let name = || whole.name.clone();
+        let takes = check
+            .target()
+            .ok_or_else(|| Error::CheckTakesNoTarget { name: name() })?;
+        let more = (takes.args)(checkout, target)
+            .map_err(|why| Error::CheckTargetRefused { name: name(), why })?;
+        if more.is_empty() {
+            return Err(Error::CheckTargetIsTheWhole {
+                name: name(),
+                target: target.to_owned(),
+            });
+        }
+        Ok(ToRun {
+            check: RunCheck {
+                command: [whole.command.clone(), more].concat(),
+                ..whole.clone()
+            },
+            part: Some(Part {
+                target: target.to_owned(),
+                whole,
+            }),
+        })
+    }
+
+    pub(super) fn target(&self) -> Option<String> {
+        self.part.as_ref().map(|part| part.target.clone())
+    }
+}
+
+pub(crate) fn note(finished: &FinishedCheck) -> Option<String> {
+    finished
+        .target
+        .as_ref()
+        .map(|_| String::from(ONLY_THE_TARGET))
+}

@@ -23,6 +23,7 @@ use crate::work::{CheckRunTag, SessionJobTag};
 pub enum FollowedWith {
     Job,
     RunOwnersCheck,
+    RunOwnersCheckOnATarget,
     RunUnitsCheck,
 }
 
@@ -133,7 +134,15 @@ impl OwnerScope {
             }
             let (run, followed_with) = match self.offer_of(&tag, &job) {
                 Some((offered, run)) if offered >= self.offer_of_check(0) => {
-                    (run, FollowedWith::RunOwnersCheck)
+                    let is_whole = self
+                        .may_run
+                        .get(offered - self.offer_of_check(0))
+                        .is_none_or(|check| check.run.command == job.spec.command);
+                    let followed_with = match is_whole {
+                        true => FollowedWith::RunOwnersCheck,
+                        false => FollowedWith::RunOwnersCheckOnATarget,
+                    };
+                    (run, followed_with)
                 }
                 Some((_, run)) => (run, FollowedWith::Job),
                 None => (run_as_recorded(store.sql()?, &job)?, FollowedWith::Job),

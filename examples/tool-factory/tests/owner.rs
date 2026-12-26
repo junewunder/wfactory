@@ -1652,7 +1652,7 @@ fn a_check_run_by_name_exits_with_its_verdict_which_checks_and_the_sessions_tool
     );
     assert!(!said.contains("four five six"), "{said}");
     assert!(
-        checks().contains("  has_notes, run with no unit: pass on this commit (job 1)"),
+        checks().contains("  has_notes, run with no unit as sh -c 'cat notes.txt && grep -q two notes.txt': pass on this commit (job 1)"),
         "{}",
         checks()
     );
@@ -1685,7 +1685,7 @@ fn a_check_run_by_name_exits_with_its_verdict_which_checks_and_the_sessions_tool
         "{said}"
     );
     assert!(
-        checks().contains("  has_notes, run with no unit: fail on this commit (job 2)"),
+        checks().contains("  has_notes, run with no unit as sh -c 'cat notes.txt && grep -q two notes.txt': fail on this commit (job 2)"),
         "{}",
         checks()
     );

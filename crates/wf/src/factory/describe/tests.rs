@@ -513,6 +513,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
             "time_limit": "7m",
             "run_by": "an owner's session",
             "covers": null,
+            "target": null,
             "new_tests_target": null,
         }])
     );
@@ -541,6 +542,20 @@ fn a_target_that_new_tests_needs_is_shown_with_its_check_and_not_as_a_job() {
     assert_eq!(said["jobs"], json!([]));
     let human = human_of(&factory);
     let line = "run-folded; new_tests needs a target: a map.\n";
+    assert!(human.contains(line), "{human}");
+}
+
+#[test]
+fn a_target_that_run_check_can_take_is_shown_with_its_check() {
+    let folded = lane::OwnerCheck::from(check("folded")).on_a_target(lane::CheckTarget {
+        description: String::from("a map. Any map does."),
+        args: |_, _| Ok(Vec::new()),
+    });
+    let factory = Factory::new("f").owner_check(folded);
+    let said = json_of(&factory);
+    assert_eq!(said["checks"][0]["target"], "a map.");
+    let human = human_of(&factory);
+    let line = "run-folded; run_check can take a target: a map.\n";
     assert!(human.contains(line), "{human}");
 }
 

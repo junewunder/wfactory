@@ -1066,6 +1066,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
     };
     Ok(CheckRun::Ended(FinishedCheck {
         check: check.name.clone(),
+        target: None,
         job: job.id,
         what_failed: what_failed(&judged, &job.spec.output)?,
         judged,
