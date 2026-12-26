@@ -221,7 +221,8 @@ pub fn no_manager_for(
                 "{did_nothing}: wf runs its work as systemd user services, so it needs Linux with a systemd user session, and this machine has none ({why})"
             ));
         }
-        NoManager::NoAnswer(os::Unreachable { why, .. }) => why,
+        NoManager::Refused(os::Unreachable { why, .. })
+        | NoManager::NoAnswer(os::Unreachable { why, .. }) => why,
     };
     Some(format!(
         "{did_nothing}: the user service manager that would {would} did not answer ({why}). A shell from su or cron has none: log in as this user through ssh or a console and run {command} there, or run loginctl enable-linger for this user and set XDG_RUNTIME_DIR=/run/user/$(id -u)"

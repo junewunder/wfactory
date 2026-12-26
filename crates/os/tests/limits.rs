@@ -278,10 +278,10 @@ fn garbage_or_a_failing_systemctl_is_unknown() {
         let seen = os.observe(&name());
         assert!(matches!(seen, Observed::Unknown { .. }), "{file}: {seen:?}");
         let answered = os.manager_answers();
-        assert!(
-            matches!(answered, Err(NoManager::NoAnswer(_))),
-            "{file}: {answered:?}"
-        );
+        let refused = matches!(answered, Err(NoManager::Refused(_)));
+        let unanswered = matches!(answered, Err(NoManager::NoAnswer(_)));
+        assert!(refused || unanswered, "{file}: {answered:?}");
+        assert_eq!(refused, file == "failing", "{answered:?}");
     }
 }
 

@@ -42,11 +42,14 @@ fn is_a_launchers_path(path: &str) -> bool {
     plain(path) && Path::new(path).file_name().is_some_and(|it| it == LAUNCHER)
 }
 
+pub(super) fn starts_the_pinned_server(text: &str) -> Result<Option<bool>, Unfit> {
+    let held = Form::Json.value_at(text, &ENTRY)?;
+    Ok(held.map(|held| held["command"] == "sh" && held["args"] == json!(PINNED_START)))
+}
+
 pub(super) fn without_the_pinned_server(text: &str) -> Result<String, Unfit> {
-    match Form::Json.value_at(text, &ENTRY)? {
-        Some(held) if held["command"] == "sh" && held["args"] == json!(PINNED_START) => {
-            without_the_server_and_what_it_leaves_empty(Form::Json, text, &ENTRY)
-        }
+    match starts_the_pinned_server(text)? {
+        Some(true) => without_the_server_and_what_it_leaves_empty(Form::Json, text, &ENTRY),
         _ => Ok(text.to_owned()),
     }
 }

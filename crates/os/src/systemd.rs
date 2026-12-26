@@ -942,7 +942,7 @@ impl Os for Systemd {
                 error => NoManager::NoAnswer(unanswered(error)),
             })?;
         if !ran.succeeded() {
-            return Err(NoManager::NoAnswer(Unreachable {
+            return Err(NoManager::Refused(Unreachable {
                 runner: SERVICE_MANAGER,
                 why: refusal("systemctl --user show", &ran),
             }));

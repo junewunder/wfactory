@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use crate::schema::OpenRun;
 use crate::{
-    Error, Store, WhenMoved, WhenRefused, open_read_only, restored, schema, state_dir_of,
-    version_of,
+    Error, OpenedBy, Store, WhenMoved, WhenRefused, open_read_only, opened_by_over, restored,
+    schema, state_dir_of, version_of,
 };
 
 const COPY: &str = "copy.db";
@@ -18,14 +18,24 @@ const SHARED_INDEX: &str = "-shm";
 pub struct Untouched {
     pub store: Store,
     pub schema: i64,
+    pub opened_by: OpenedBy,
 }
 
 impl Untouched {
-    fn copied_to(copy: &Path, schema: i64) -> Result<Untouched, Error> {
+    fn copied_to(copy: &Path, schema: i64, opened_by: OpenedBy) -> Result<Untouched, Error> {
         Ok(Untouched {
             store: Store::open_with(copy, Uuid::nil(), OpenRun::IsMoved)?,
             schema,
+            opened_by,
         })
+    }
+
+    pub fn damage(&self) -> Result<Option<String>, Error> {
+        let said: String = self
+            .store
+            .conn
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        Ok((said != "ok").then_some(said))
     }
 }
 
@@ -45,8 +55,10 @@ impl Store {
                     source,
                 })?;
             }
-            let schema = version_of(&open_read_only(&copy)?)?;
-            return Untouched::copied_to(&copy, schema);
+            let copied = open_read_only(&copy)?;
+            let (schema, opened_by) = (version_of(&copied)?, opened_by_over(&copied)?);
+            drop(copied);
+            return Untouched::copied_to(&copy, schema, opened_by);
         }
         let how = if has_changes {
             "readonly_shm=1"
@@ -59,8 +71,9 @@ impl Store {
             return Err(schema::too_new(&conn, found, schema::VERSION));
         }
         if found < schema::VERSION {
+            let opened_by = opened_by_over(&conn)?;
             conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
-            return Untouched::copied_to(&copy, found);
+            return Untouched::copied_to(&copy, found, opened_by);
         }
         conn.execute_batch(schema::RUNNING_BUILD)?;
         let id = schema::stored_id(&conn)?;
@@ -77,6 +90,7 @@ impl Store {
         Ok(Untouched {
             store,
             schema: found,
+            opened_by: OpenedBy::ThisBuild,
         })
     }
 }
