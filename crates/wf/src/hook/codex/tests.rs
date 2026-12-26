@@ -57,7 +57,11 @@ fn every_moment_is_read_from_the_documented_fields() {
     );
     assert_eq!(read("before_a_patch").subagent.as_deref(), Some("a1"));
     for (moment, held_before) in [("stops", false), ("stops_again", true)] {
-        assert_eq!(read(moment).moment, Moment::Stops { held_before });
+        let stops = Moment::Stops {
+            held_before,
+            still_running: None,
+        };
+        assert_eq!(read(moment).moment, stops);
     }
     assert_eq!(read("session_ends").moment, Moment::SessionEnds);
 }

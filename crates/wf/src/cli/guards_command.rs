@@ -2,6 +2,7 @@ use clap::{Args, Subcommand};
 use jiff::SignedDuration;
 
 use super::parsers::parse_duration;
+use crate::guard::INSTALLS_GIT_HOOKS;
 
 #[derive(Debug, Subcommand)]
 pub enum GuardsCommand {
@@ -30,6 +31,21 @@ pub enum GuardsCommand {
         after_help = "A call counts as failed when the agent app said so or gave an exit code other than 0. How a call ended is not recorded when it was left running in the background, when a person refused it, or when the app does not say. A call that another guard or a hook handler refused never ran, and is counted apart.\n\nA call the guard broke on is not counted as one it would have let pass, since what it would have done is not known.\n\nIt also says, once, which settings made with guards strict or guards watch ended because the main checkout's code changed that guard's setting. Run in a linked worktree, it shows them too, and the main checkout still says them once.\n\nWith --json it prints one object. Its guards is a list of objects: guard, set_on_this_machine, would_have_stopped and would_have_warned_about (each with calls, sessions, succeeded, failed, refused_by_another and end_not_recorded), broke_on and examples (each with session, at, end and call, which is null for a session forgotten on request). Its ended_by_the_code is a list of objects: guard, was, code_said, changed_to (what the code then changed it to, null when it dropped the guard), by, why and at."
     )]
     Watched,
+    #[command(
+        name = INSTALLS_GIT_HOOKS,
+        about = "Write git's pre-commit and pre-push hooks, so that the guards about a commit or a push also hold in apps without hooks, in scripts and for people",
+        after_help = "The hooks are shared by this checkout and its linked work trees. They ask a build of the factory that is there and never build one: without one, git goes on after a line that says so. A commit is judged by the index, a push by the refs git hands over.\n\nAn agent is known by the variables its app sets, and is refused what a guard refuses. A person is refused only for secrets and private words, and is told the rest. A guard that is softened or only watches does so here too. git commit --no-verify and git push --no-verify leave the hooks out, as git promises.\n\nWhere the repository already has hooks (core.hooksPath, a hook manager's file, or a pre-commit or pre-push file wf did not write), nothing is written, and the line to add to each of them is printed instead.\n\nWith --json it prints one object: hooks (each with hook, path and done: added, updated, unchanged or removed), left_alone (why nothing was written or what was not removed, else null) and lines_to_add (each with hook and line)."
+    )]
+    InstallGitHooks(InstallGitHooksArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct InstallGitHooksArgs {
+    #[arg(
+        long,
+        help = "Take the hooks away again: only files wf wrote and nobody has changed since"
+    )]
+    pub remove: bool,
 }
 
 #[derive(Debug, Args)]

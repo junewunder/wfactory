@@ -37,6 +37,7 @@ mod entries;
 mod env_files;
 mod error;
 mod failed_at;
+mod failed_before;
 mod failed_check_steps;
 mod failing_keepers;
 mod fence;
@@ -247,6 +248,9 @@ pub use crate::entries::{
 pub use crate::env_files::secrets_near;
 pub use crate::error::Error;
 pub use crate::failed_at::{FailedAt, failed_at};
+pub use crate::failed_before::{
+    BeforeAsk, BeforeRun, BeforeTheChange, FailedBefore, NotRead, Unread,
+};
 pub use crate::failed_check_steps::{FailedCheckStep, failed_check_steps};
 pub use crate::failing_keepers::{
     FailingKeeper, KEEPER_RESTARTS_THAT_SHOW_A_FAILURE, KEEPER_RUNS_WELL_AFTER, failing_keepers,
@@ -267,7 +271,7 @@ pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
 };
-pub use crate::git::{AUTHOR, GIT_PROTOCOLS_ENV, Git, ToolError, held_by_another_git};
+pub use crate::git::{AUTHOR, GIT_PROTOCOLS_ENV, Git, ToolError, WFS_OWN_GIT, held_by_another_git};
 pub use crate::github::{
     Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
     REFUSALS_FORGOTTEN_AFTER, Refused, github_file, read_github, refused_for_rate_limit,
@@ -437,11 +441,12 @@ pub use crate::taken_by::{
 };
 pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
-    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, HAND_OVER_TOOL,
-    JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL,
-    READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED,
-    SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
-    VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
+    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, FAILED_BEFORE_TOOL,
+    GITHUB_READ_TOOL, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
+    PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR,
+    SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER,
+    Unanswered, VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name,
+    session_scope,
 };
 pub use crate::tree_asked::TreeAsked;
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};

@@ -1,6 +1,7 @@
 mod apps;
 pub(crate) mod asks;
 mod codex_entry;
+mod git_hooks;
 mod hooks;
 mod json_in_place;
 mod mcp_entry;

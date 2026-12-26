@@ -93,6 +93,7 @@ pub fn guard_for<O: OwnHistory>() -> Guard {
                 "Leave pushed commits as they are: put the change in a new commit, and bring in another branch with a merge.",
             ),
         })),
+        at_git: None,
     }
 }
 

@@ -8,6 +8,7 @@ pub enum State {
     Refused,
     AllowedOnce,
     Quiet,
+    WaitsForGit,
     Used,
     Expired,
 }
@@ -17,6 +18,8 @@ pub enum State {
 pub enum Event {
     AllowOnce,
     KeepQuiet,
+    RunGit,
+    PassOneHook,
     Use,
     Expire,
 }
@@ -35,6 +38,10 @@ impl Machine for State {
         (S::AllowedOnce, E::Use, S::Used),
         (S::AllowedOnce, E::KeepQuiet, S::Quiet),
         (S::AllowedOnce, E::Expire, S::Expired),
+        (S::AllowedOnce, E::RunGit, S::WaitsForGit),
+        (S::WaitsForGit, E::PassOneHook, S::WaitsForGit),
+        (S::WaitsForGit, E::Use, S::Used),
+        (S::WaitsForGit, E::Expire, S::Used),
         (S::Quiet, E::KeepQuiet, S::Quiet),
         (S::Quiet, E::Expire, S::Expired),
     ];
@@ -51,6 +58,20 @@ mod tests {
         let allowed = step(State::INITIAL, Event::AllowOnce).unwrap();
         assert_eq!(step(allowed, Event::Use), Ok(State::Used));
         assert!(State::Used.is_final());
+    }
+
+    #[test]
+    fn a_call_waits_for_gits_hooks_only_after_it_was_allowed_and_then_is_used_up() {
+        step(State::INITIAL, Event::RunGit).unwrap_err();
+        let waits = step(State::AllowedOnce, Event::RunGit).unwrap();
+        for allows_anew in [Event::AllowOnce, Event::KeepQuiet, Event::RunGit] {
+            step(waits, allows_anew).unwrap_err();
+        }
+        assert_eq!(step(waits, Event::PassOneHook), Ok(waits));
+        for ends in [Event::Use, Event::Expire] {
+            assert_eq!(step(waits, ends), Ok(State::Used));
+        }
+        step(State::Used, Event::PassOneHook).unwrap_err();
     }
 
     #[test]

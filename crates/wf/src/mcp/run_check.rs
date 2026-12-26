@@ -84,7 +84,7 @@ impl Server<'_> {
         let Served::Owner(owner) = &self.session else {
             return Answer::refused(format!("run_check {NEEDS_A_UNIT}"));
         };
-        let scope = owner.scope.clone();
+        let (scope, repo) = (owner.scope.clone(), owner.repo.clone());
         let takes_units = owner.taking.is_some();
         if arguments["check"] == ALL_NEEDED {
             return self.run_all_needed(arguments);
@@ -115,6 +115,7 @@ impl Server<'_> {
         match ran {
             Ok(run) => {
                 let mut failed = None;
+                let mut said = run.in_words();
                 match &run {
                     OwnerCheckRun::Running { check, job, .. } => {
                         self.remember_started(check, *job);
@@ -122,10 +123,11 @@ impl Server<'_> {
                     OwnerCheckRun::Ended(finished) => {
                         self.session_heard_the_end_of(finished.job);
                         failed = FailedRun::of_check(finished);
+                        said.push_str(&self.failed_before_words(&scope, &repo, &tree, [finished]));
                     }
                     _ => {}
                 }
-                Answer::ok(tree.before(&run.in_words())).with_failed(scope.checkout, failed)
+                Answer::ok(tree.before(&said)).with_failed(scope.checkout, failed)
             }
             Err(error) => Answer::refused(tree.before(&error.to_string())),
         }
@@ -162,7 +164,9 @@ impl Server<'_> {
             self.session_heard_the_end_of(job);
         }
         let failed = ran.ended.iter().filter_map(FailedRun::of_check);
-        Answer::ok(tree.before(&ran.in_words())).with_failed(scope.checkout, failed)
+        let mut said = ran.in_words();
+        said.push_str(&self.failed_before_words(&scope, &repo, &tree, &ran.ended));
+        Answer::ok(tree.before(&said)).with_failed(scope.checkout, failed)
     }
 }
 

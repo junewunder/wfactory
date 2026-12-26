@@ -79,6 +79,7 @@ pub fn guard() -> Guard {
         looks_again: Some(what_a_lanes_session_would_write),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Looks(leaves_a_session_someone_opened_alone)),
+        at_git: None,
     }
 }
 

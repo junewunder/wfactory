@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobMatcher};
@@ -5,7 +6,7 @@ use together::Changed;
 use wf::first_look::{WorkTree, work_tree_holding};
 use wf::hook::{Ended, Event, Moment};
 
-use super::{By, Called, Kind};
+use super::{By, Called, Distance, Kind, Told};
 use crate::checkout;
 use crate::guide::Guide;
 
@@ -92,11 +93,12 @@ pub fn called_for_by_changes(changed: &[Changed]) -> Vec<Called> {
     checkout::above(top, paths())
         .into_iter()
         .filter_map(|guide| {
-            let is_about = what_it_is_about(&guide);
-            let path = paths().find(|path| is_about(path))?.to_path_buf();
+            let (distance, path) = closest(paths(), distance_from(&guide))?;
             Some(Called {
                 guide,
-                by: By::Path(path),
+                by: By::Path(path.to_path_buf()),
+                distance,
+                told: Told::ClosestFirst,
             })
         })
         .collect()
@@ -105,10 +107,13 @@ pub fn called_for_by_changes(changed: &[Changed]) -> Vec<Called> {
 fn called_for_by_an_edit_of(path: &Path, tree: &WorkTree) -> Vec<Called> {
     checkout::above(tree.folder(), [path])
         .into_iter()
-        .filter(|guide| what_it_is_about(guide)(path))
-        .map(|guide| Called {
-            guide,
-            by: By::Path(path.to_path_buf()),
+        .filter_map(|guide| {
+            Some(Called {
+                distance: distance_from(&guide)(path)?,
+                guide,
+                by: By::Path(path.to_path_buf()),
+                told: Told::ClosestFirst,
+            })
         })
         .collect()
 }
@@ -117,12 +122,62 @@ pub fn what_it_is_about(guide: &Guide) -> impl Fn(&Path) -> bool + use<> {
     matching(guide.folder(), guide.called_for_by(KIND.key))
 }
 
+fn distance_from(guide: &Guide) -> impl Fn(&Path) -> Option<Distance> + use<> {
+    distance_to(guide.folder(), guide.called_for_by(KIND.key))
+}
+
 pub fn matching(folder: &Path, globs: &[String]) -> impl Fn(&Path) -> bool + use<> {
+    let distance_to = distance_to(folder, globs);
+    move |path| distance_to(path).is_some()
+}
+
+pub fn closest<'p>(
+    paths: impl Iterator<Item = &'p Path>,
+    distance_to: impl Fn(&Path) -> Option<Distance>,
+) -> Option<(Distance, &'p Path)> {
+    paths
+        .filter_map(|path| Some((distance_to(path)?, path)))
+        .min_by_key(|(distance, _)| *distance)
+}
+
+pub fn distance_to(folder: &Path, globs: &[String]) -> impl Fn(&Path) -> Option<Distance> + use<> {
     let folder = folder.to_path_buf();
-    let matchers: Vec<GlobMatcher> = globs.iter().filter_map(|glob| matcher(glob).ok()).collect();
+    let globs: Vec<(GlobMatcher, Written)> = globs
+        .iter()
+        .filter_map(|glob| Some((matcher(glob).ok()?, Written::of(glob))))
+        .collect();
     move |path| {
-        path.strip_prefix(&folder)
-            .is_ok_and(|below| matchers.iter().any(|matcher| matcher.is_match(below)))
+        let below = path.strip_prefix(&folder).ok()?;
+        let parts = below.components().count();
+        globs
+            .iter()
+            .filter(|(matcher, _)| matcher.is_match(below))
+            .map(|(_, written)| Distance {
+                parts_left_open: parts.saturating_sub(written.parts_named_first),
+                said_of_those: Reverse(written.said_after_them),
+            })
+            .min()
+    }
+}
+
+struct Written {
+    parts_named_first: usize,
+    said_after_them: usize,
+}
+
+impl Written {
+    fn of(glob: &str) -> Written {
+        let parts = || glob.split('/');
+        let is_a_name = |part: &&str| !part.contains(['*', '?', '[', ']', '{', '}', '\\']);
+        let said = |part: &str| match part {
+            name if is_a_name(&name) => 2,
+            partly if partly.contains(char::is_alphanumeric) => 1,
+            _ => 0,
+        };
+        Written {
+            parts_named_first: parts().take_while(is_a_name).count(),
+            said_after_them: parts().skip_while(is_a_name).map(said).sum(),
+        }
     }
 }
 
@@ -148,6 +203,38 @@ pub fn that_match_one_of(globs: &[&str], files: Vec<PathBuf>) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_glob_that_leaves_less_of_the_path_open_is_closer() {
+        let path = Path::new("crates/[id]/src/schema.rs");
+        let distance = |folder: &str, glob: &str| {
+            distance_to(Path::new(folder), &[glob.to_owned()])(path)
+                .unwrap_or_else(|| panic!("{folder} {glob}"))
+        };
+        let closest_first = [
+            distance("crates/[id]", "src/schema.rs"),
+            distance("crates/[id]", "src/*.rs"),
+            distance("crates/[id]/src", "*"),
+            distance("crates/[id]", "**/schema.rs"),
+            distance("crates/[id]", "**/*.rs"),
+            distance("crates/[id]", "**"),
+            distance("", "crates/**"),
+        ];
+        assert!(
+            closest_first.is_sorted_by(|a, b| a < b),
+            "{closest_first:?}"
+        );
+        assert_eq!(
+            distance("crates/[id]", "src/*"),
+            distance("crates/[id]/src", "**")
+        );
+        let globs = ["**", "src/schema.rs"].map(str::to_owned);
+        assert_eq!(
+            distance_to(Path::new("crates/[id]"), &globs)(path),
+            Some(Distance::default()),
+            "the closest of its globs counts"
+        );
+    }
 
     #[test]
     fn a_glob_that_leaves_its_folder_or_can_match_no_file_is_a_fault() {

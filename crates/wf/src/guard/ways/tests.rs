@@ -23,6 +23,7 @@ fn declares(change: impl FnOnce(&mut Declared)) -> Declared {
             looks_again: None,
             follows_commands: None,
             after_the_call: None,
+            at_git: None,
         }],
     });
     change(&mut declared);

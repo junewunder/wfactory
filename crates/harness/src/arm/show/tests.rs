@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::arm::tests::standing::one_candidate_per_kind_of_change;
 use crate::arm::{MINIMAL, Wording};
-use crate::guide::tests::all_called_for;
+use crate::guide::tests::{all_called_for, names as guide_names};
 use crate::rules::Rules;
 use crate::{cargo_jobs, rules};
 
@@ -176,7 +176,10 @@ fn minimal_differs_in_each_rule_and_job_it_lacks_and_in_its_first_inputs() {
         ]
     );
     let human = shown(MINIMAL).human();
-    assert!(human.contains("machine-first  never given\n\n"), "{human}");
+    for guide in guide_names() {
+        let line = format!("\n  {guide}  never given\n");
+        assert!(human.contains(&line), "{line}: {human}");
+    }
 }
 
 #[test]

@@ -6,6 +6,10 @@ stateDiagram-v2
     allowed_once --> used: use
     allowed_once --> quiet: keep_quiet
     allowed_once --> expired: expire
+    allowed_once --> waits_for_git: run_git
+    waits_for_git --> waits_for_git: pass_one_hook
+    waits_for_git --> used: use
+    waits_for_git --> used: expire
     quiet --> quiet: keep_quiet
     quiet --> expired: expire
     used --> [*]

@@ -100,6 +100,7 @@ pub fn guard() -> Guard {
         looks_again: Some(notes_the_tests),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Compares(names_the_lost_tests)),
+        at_git: None,
     }
 }
 

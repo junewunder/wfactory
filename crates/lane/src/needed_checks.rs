@@ -188,6 +188,17 @@ impl OwnerScope {
         Ok(self.needed_on_files(store, os, now, repo, known)?.0)
     }
 
+    pub fn needed_checks_and_tree(
+        &self,
+        store: &mut Store,
+        os: &dyn Os,
+        now: Timestamp,
+        repo: &Repo,
+    ) -> Result<(NeededChecks, String), Error> {
+        let (needed, files) = self.needed_on_files(store, os, now, repo, &OwnerChecks::new())?;
+        Ok((needed, git_tree_of(&files).to_owned()))
+    }
+
     pub(crate) fn needed_on_files(
         &self,
         store: &mut Store,

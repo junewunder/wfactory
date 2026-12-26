@@ -5,7 +5,7 @@ use serde::Serialize;
 use super::remote_branches::REMOTE_BRANCHES_FUNCTION;
 use super::{Chosen, ChosenBy, Factory, OwnRun};
 use crate::checks::short;
-use crate::hook::{checked_line, missing_tools, still_held};
+use crate::hook::{checked_line, left_unchecked, missing_tools, still_held};
 use crate::output::Render;
 use crate::update::Earlier;
 
@@ -121,7 +121,8 @@ impl Factory {
             "max_tokens" => by_factory(&self.max_tokens),
             "on_hook_where" => self.hooks.iter().any(|hooked| {
                 hooked.concerns.is_some()
-                    && ![missing_tools::NAME, still_held::NAME].contains(&hooked.name.as_str())
+                    && ![missing_tools::NAME, still_held::NAME, left_unchecked::NAME]
+                        .contains(&hooked.name.as_str())
             }),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
             "reads_replies_with" => self.reads_replies_with.is_some(),
@@ -131,6 +132,10 @@ impl Factory {
                 .hooks
                 .iter()
                 .any(|hooked| hooked.name == still_held::NAME),
+            "tells_a_session_what_it_left_unchecked" => self
+                .hooks
+                .iter()
+                .any(|hooked| hooked.name == left_unchecked::NAME),
             "tells_the_person_when_tools_are_missing" => self
                 .hooks
                 .iter()
@@ -277,6 +282,10 @@ mod tests {
             Factory::tells_a_session_what_it_still_holds,
         ),
         (
+            "tells_a_session_what_it_left_unchecked",
+            Factory::tells_a_session_what_it_left_unchecked,
+        ),
+        (
             "tells_the_person_when_tools_are_missing",
             Factory::tells_the_person_when_tools_are_missing,
         ),
@@ -300,6 +309,7 @@ mod tests {
                 looks_again: None,
                 follows_commands: None,
                 after_the_call: None,
+                at_git: None,
             })
         }),
         ("hook_limits", |f| {

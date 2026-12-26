@@ -105,6 +105,7 @@ pub(crate) fn guard() -> Guard {
         looks_again: Some(names_the_command_that_does_it),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Looks(tells_what_it_changed)),
+        at_git: None,
     }
 }
 

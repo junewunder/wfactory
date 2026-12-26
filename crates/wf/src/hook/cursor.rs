@@ -119,6 +119,7 @@ pub fn event(input: &[u8], step: Option<Step>) -> Option<Event> {
         },
         At::Stop { status, loop_count } => Moment::Stops {
             held_before: loop_count > 0 || status != COMPLETED,
+            still_running: None,
         },
         At::SessionEnd => Moment::SessionEnds,
     };

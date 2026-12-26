@@ -7,7 +7,7 @@ use together::{Changed, Notes, Session, Whose};
 use wf::first_look::WorkTree;
 use wf::hook::{Event, Moment};
 
-use super::{By, Called, paths};
+use super::{By, Called, Told, paths};
 use crate::checkout;
 
 pub const KEY: &str = "finished";
@@ -41,7 +41,7 @@ pub fn read(written: toml::Value, faults: &mut Vec<String>) -> Option<Finished> 
 
 pub fn is_the_moment(event: &Event) -> bool {
     match &event.moment {
-        Moment::Stops { held_before } => !held_before && event.step.is_none(),
+        Moment::Stops { held_before, .. } => !held_before && event.step.is_none(),
         Moment::BeforeTool(call) => {
             call.tool == served_name(SUBMIT_TOOL)
                 && call.input["outcome"] == Submitted::Done.stored()
@@ -82,18 +82,20 @@ fn called_for_by_what_was_changed(by_tree: &BTreeMap<&Path, Vec<&Changed>>) -> V
             let Some(finished) = &guide.finished else {
                 continue;
             };
-            let is_changed = paths::matching(guide.folder(), &finished.changed);
+            let distance_to = paths::distance_to(guide.folder(), &finished.changed);
             let is_counterpart = paths::matching(guide.folder(), &finished.untouched);
             let touched_it = by_tree
                 .values()
                 .flatten()
                 .any(|changed| is_counterpart(&changed.path));
-            let Some(path) = its.iter().find(|path| is_changed(path)) else {
+            let Some((distance, path)) = paths::closest(its.iter().copied(), distance_to) else {
                 continue;
             };
             if !touched_it {
                 called.push(Called {
                     by: By::Path(path.to_path_buf()),
+                    distance,
+                    told: Told::ClosestFirst,
                     guide,
                 });
             }

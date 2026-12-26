@@ -44,6 +44,7 @@ pub const JOB_TOOL: &str = "job";
 pub const GITHUB_READ_TOOL: &str = "github_read";
 pub const NEW_TESTS_TOOL: &str = "new_tests";
 pub const NEEDED_CHECKS_TOOL: &str = "needed_checks";
+pub const FAILED_BEFORE_TOOL: &str = "failed_before";
 pub const VERIFIED_TOOL: &str = "verified";
 pub const HAND_OVER_TOOL: &str = "hand_over";
 pub const SESSION_ACTOR: &str = "session";

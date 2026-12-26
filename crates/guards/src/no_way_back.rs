@@ -110,6 +110,7 @@ pub fn guard_for<N: NoWayBack>() -> Guard {
                 "Show the person what the call would do, and wait for their yes before it.",
             ),
         })),
+        at_git: None,
     }
 }
 
