@@ -108,6 +108,14 @@ impl World {
         self.git(&["switch", "-q", "main"]);
     }
 
+    fn squashed_on_main(&self, claim: &str) {
+        std::fs::write(self.root().join("landed.txt"), claim).unwrap();
+        self.git(&["add", "landed.txt"]);
+        let message = format!("Mend the lamp (#2)\n\n* {claim}\n\n* Mend it");
+        self.git(&["commit", "-q", "-m", &message]);
+        self.git(&["push", "-q", "origin", "main"]);
+    }
+
     fn tree(&self, name: &str, args: &[&str]) -> PathBuf {
         let path = self.dir.path().canonicalize().unwrap().join(name);
         let shown = path.display().to_string();
@@ -428,6 +436,122 @@ fn what_is_of_units_is_only_counted_and_what_a_session_started_is_listed() {
             .collect::<Vec<_>>(),
         [line]
     );
+}
+
+#[test]
+fn a_lanes_claim_squashed_into_main_does_not_hide_a_persons_branch_that_holds_no_claim() {
+    let world = World::new();
+    world.squashed_on_main(LANE_CLAIM);
+    world.branch("wf/github-o-r-9", &[("mine.txt", TODAY)]);
+    world.branch("wf/github-o-r-3", &[("again.txt", LAST_WEEK)]);
+    world.branch("wf/github-o-r-8", &[]);
+    let left = world.left();
+    assert_eq!(
+        names(&left),
+        listed(&[
+            (Stands::OnlyHere, "wf/github-o-r-9"),
+            (Stands::OnlyHere, "wf/github-o-r-3"),
+            (Stands::Finished, "wf/github-o-r-8"),
+        ])
+    );
+    assert_eq!(left.of_units, OfUnits::default());
+}
+
+#[test]
+fn a_sessions_claim_squashed_into_main_does_not_list_a_units_branch_that_holds_no_claim() {
+    let world = World::new();
+    world.squashed_on_main(SESSION_CLAIM);
+    world.branch("wf/unit-ab12-9", &[("a.txt", LAST_WEEK)]);
+    world.branch("wf/unit-ab12-10", &[]);
+    let left = world.left();
+    assert_eq!(names(&left), []);
+    assert_eq!(left.of_units.branches, 2);
+}
+
+#[test]
+fn a_units_branch_stays_left_out_once_main_holds_its_claim() {
+    let world = World::new();
+    world.claimed("wf/github-o-r-3", LANE_CLAIM);
+    world.git(&["merge", "-q", "--ff-only", "wf/github-o-r-3"]);
+    world.squashed_on_main(SESSION_CLAIM);
+    let left = world.left();
+    assert_eq!(names(&left), []);
+    assert_eq!(left.of_units.branches, 1);
+
+    world.claimed("wf/github-o-r-5", &LANE_CLAIM.replace("#3", "#5"));
+    let merge = ["merge", "-q", "--no-ff", "-m", "Merge", "wf/github-o-r-5"];
+    world.git(&merge);
+    world.git(&["push", "-q", "origin", "main"]);
+    let left = world.left();
+    assert_eq!(names(&left), []);
+    assert_eq!(left.of_units.branches, 2);
+}
+
+#[test]
+fn a_branch_started_from_another_is_offered_a_push_under_its_own_name_only() {
+    let world = World::new();
+    world.branch("lamp", &[("a.txt", LONG_AGO)]);
+    world.git(&["push", "-q", "origin", "lamp"]);
+    for (name, from) in [
+        ("from-remote", "origin/lamp"),
+        ("from-main", "origin/main"),
+        ("from-local", "lamp"),
+    ] {
+        world.git(&["switch", "-q", "-c", name, "--track", from]);
+        world.commit(name, name, TODAY);
+        world.git(&["switch", "-q", "main"]);
+    }
+    let left = world.left();
+    let mut offered: Vec<&str> = left
+        .left
+        .iter()
+        .filter(|one| one.stands == Stands::OnlyHere)
+        .map(|one| one.next.as_str())
+        .collect();
+    offered.sort_unstable();
+    assert_eq!(
+        offered,
+        [
+            "git push -u origin from-local:from-local",
+            "git push -u origin from-main:from-main",
+            "git push -u origin from-remote:from-remote",
+        ]
+    );
+
+    world.git(&["config", "push.default", "upstream"]);
+    let others = || {
+        [
+            world.git(&["rev-parse", "lamp"]),
+            world.git(&["ls-remote", "origin", "lamp", "main"]),
+        ]
+    };
+    let before = others();
+    for push in offered {
+        let words: Vec<&str> = push.split(' ').skip(1).collect();
+        world.git(&words);
+    }
+    assert_eq!(others(), before);
+}
+
+#[test]
+fn a_branch_pushed_under_its_own_name_is_not_taken_for_the_one_it_started_from() {
+    let world = World::new();
+    world.branch("lamp", &[("a.txt", LONG_AGO)]);
+    world.git(&["push", "-q", "origin", "lamp"]);
+    world.git(&["switch", "-q", "-c", "follow-up", "--track", "origin/lamp"]);
+    world.commit("b.txt", "b", TODAY);
+    world.git(&["push", "-q", "origin", "follow-up:follow-up"]);
+    world.git(&["switch", "-q", "main"]);
+    world.own(&[own_one(7, "lamp", false, TODAY, TODAY)]);
+    world.shows(7, json!({}));
+    let left = world.left();
+    let follow_up = left
+        .left
+        .iter()
+        .find(|one| matches!(&one.kind, Kind::Branch { name, .. } if name == "follow-up"))
+        .unwrap();
+    assert_eq!(follow_up.stands, Stands::YourTurn);
+    assert_eq!(follow_up.next, "gh pr create --head follow-up");
 }
 
 #[test]

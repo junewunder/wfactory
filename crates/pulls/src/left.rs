@@ -258,15 +258,15 @@ impl Looking<'_> {
         if let Some(last) = unpushed.last {
             return Ok(Some(self.not_pushed(branch, unpushed.count, last)));
         }
+        let published_as = self.here.published_as(branch)?;
         let mut own = self.own.iter();
         let has_one = in_a(PullRequestState::Open).is_some()
-            || own.any(|own| branch.names().any(|name| name == own.head_ref_name));
+            || own.any(|own| [published_as, &branch.name].contains(&own.head_ref_name.as_str()));
         if branch.is_base || has_one {
             return Ok(None);
         }
-        Ok(Some(
-            self.pushed(branch, in_a(PullRequestState::Closed).copied()),
-        ))
+        let closed = in_a(PullRequestState::Closed).copied();
+        Ok(Some(self.pushed(branch, published_as, closed)))
     }
 
     fn finished(
@@ -332,10 +332,9 @@ impl Looking<'_> {
         } else if branch.is_base || !self.here.has_a_remote {
             command(&["git", "log", "--oneline", name, "--not", "--remotes"])
         } else {
-            let to = branch.pushed_as.as_deref().unwrap_or(name);
-            let what = match to == name {
-                true => name.to_owned(),
-                false => format!("{name}:{to}"),
+            let what = match branch.follows_another_name {
+                true => format!("{name}:{name}"),
+                false => name.to_owned(),
             };
             command(&["git", "push", "-u", &self.here.push_remote(branch), &what])
         };
@@ -351,8 +350,7 @@ impl Looking<'_> {
         }
     }
 
-    fn pushed(&self, branch: &Branch, closed: Option<&OfBranch>) -> LeftOne {
-        let name = branch.pushed_as.as_deref().unwrap_or(&branch.name);
+    fn pushed(&self, branch: &Branch, name: &str, closed: Option<&OfBranch>) -> LeftOne {
         let (summary, next) = match (closed, &self.of_branches) {
             (Some(closed), _) => (
                 format!("#{} from it was closed without merging", closed.number),

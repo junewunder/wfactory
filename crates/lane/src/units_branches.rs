@@ -8,6 +8,8 @@ use crate::git::Git;
 use crate::work_start::STARTED_BY_TRAILER;
 use crate::{DEFAULT_GIT_LIMIT, Error};
 
+const GIT: Git<'static> = Git::limited_to(DEFAULT_GIT_LIMIT);
+
 #[derive(Debug, Clone, Default)]
 pub struct UnitsBranches {
     named_in_the_store: BTreeSet<String>,
@@ -32,6 +34,54 @@ fn claimed_by(message: &str) -> Option<ClaimedBy> {
     })
 }
 
+struct Claim {
+    commit: String,
+    message: String,
+}
+
+fn claims_in(root: &Path, range: &[&str]) -> Result<Vec<Claim>, Error> {
+    let claims = format!("--grep=^{CLAIM_TRAILER}: ");
+    let mut args = vec!["log", "--first-parent", &claims, "--format=%H%x00%B%x1e"];
+    args.extend(range);
+    let shown = GIT.run(root, &args)?;
+    let records = shown.split('\u{1e}');
+    Ok(records
+        .filter_map(|record| record.trim_start().split_once('\0'))
+        .map(|(commit, message)| Claim {
+            commit: commit.to_owned(),
+            message: message.to_owned(),
+        })
+        .collect())
+}
+
+fn has_commits(root: &Path, range: &[&str]) -> Result<bool, Error> {
+    let mut args = vec!["rev-list", "--first-parent", "--max-count=1"];
+    args.extend(range);
+    Ok(!GIT.run(root, &args)?.is_empty())
+}
+
+fn landed_claim_of(root: &Path, branch: &str, tip: &str) -> Result<Option<Claim>, Error> {
+    let names_it = |claim: &Claim| {
+        claim.message.lines().any(|line| {
+            line.strip_prefix(CLAIM_TRAILER)
+                .and_then(|rest| rest.strip_prefix(": "))
+                .is_some_and(|key| tracker::branch_from_key(key) == branch)
+        })
+    };
+    for claim in claims_in(root, &[tip])?.into_iter().filter(names_it) {
+        if changes_nothing(root, &claim.commit)? {
+            return Ok(Some(claim));
+        }
+    }
+    Ok(None)
+}
+
+fn changes_nothing(root: &Path, commit: &str) -> Result<bool, Error> {
+    let parent = format!("{commit}^");
+    let args = ["diff-tree", "--quiet", &parent, commit];
+    Ok(GIT.ran(root, &args)?.code == Some(0))
+}
+
 impl UnitsBranches {
     pub fn in_store(store: &Store) -> Result<UnitsBranches, Error> {
         Ok(UnitsBranches {
@@ -39,13 +89,25 @@ impl UnitsBranches {
         })
     }
 
-    pub fn has(&self, root: &Path, branch: &str, commit: &str) -> Result<bool, Error> {
+    pub fn has(
+        &self,
+        root: &Path,
+        bases: &[String],
+        branch: &str,
+        commit: &str,
+    ) -> Result<bool, Error> {
         if !branch.starts_with(tracker::BRANCH_PREFIX) {
             return Ok(false);
         }
-        let claim = format!("--grep=^{CLAIM_TRAILER}: ");
-        let args = ["log", "-1", "--first-parent", &claim, "--format=%B", commit];
-        let message = Git::limited_to(DEFAULT_GIT_LIMIT).run(root, &args)?;
+        let not_of_a_base: Vec<String> = bases.iter().map(|base| format!("^{base}")).collect();
+        let mut own = vec!["--exclude-first-parent-only", commit];
+        own.extend(not_of_a_base.iter().map(String::as_str));
+        let claim = match claims_in(root, &own)?.into_iter().next() {
+            Some(claim) => Some(claim),
+            None if has_commits(root, &own)? => None,
+            None => landed_claim_of(root, branch, commit)?,
+        };
+        let message = claim.map(|claim| claim.message).unwrap_or_default();
         Ok(self.has_with_claim(branch, &message))
     }
 

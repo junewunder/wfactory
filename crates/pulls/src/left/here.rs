@@ -9,7 +9,8 @@ use wf::{Checkout, DATABASE_FILE, Timestamp};
 
 const GIT: Git<'static> = Git::limited_to(DEFAULT_GIT_LIMIT);
 const HEADS: &str = "refs/heads/";
-const BRANCH_FIELDS: &str = "--format=%(objectname)%09%(committerdate:unix)%09%(upstream:remoteref)%09%(push:remotename)%09%(refname)";
+const BRANCH_FIELDS: &str = "--format=%(objectname)%09%(committerdate:unix)%09%(upstream:remotename)%09%(upstream:remoteref)%09%(push:remotename)%09%(refname)";
+const THIS_REPOSITORY: &str = ".";
 const IS_IGNORED: &str = "!!";
 
 pub struct Tree {
@@ -29,6 +30,7 @@ pub struct Branch {
     pub at: Timestamp,
     pub pushed_as: Option<String>,
     pub push_remote: Option<String>,
+    pub follows_another_name: bool,
     pub is_base: bool,
 }
 
@@ -85,8 +87,10 @@ fn branch(line: &str, base: &str) -> anyhow::Result<Branch> {
             .next()
             .context("git left out a field of a branch it listed")
     };
-    let (commit, at, upstream, push_remote, name) = (next()?, next()?, next()?, next()?, next()?);
-    let name = name.strip_prefix(HEADS).unwrap_or(name);
+    let (commit, at) = (next()?, next()?);
+    let (upstream_remote, upstream) = (next()?, next()?);
+    let (push_remote, full_name) = (next()?, next()?);
+    let name = full_name.strip_prefix(HEADS).unwrap_or(full_name);
     let is_base = name == base;
     Ok(Branch {
         name: name.to_owned(),
@@ -94,9 +98,12 @@ fn branch(line: &str, base: &str) -> anyhow::Result<Branch> {
         at: seconds(at)?,
         pushed_as: upstream
             .strip_prefix(HEADS)
+            .filter(|_| upstream_remote != THIS_REPOSITORY)
             .filter(|upstream| *upstream != base || is_base)
             .map(str::to_owned),
-        push_remote: (!push_remote.is_empty()).then(|| push_remote.to_owned()),
+        push_remote: (!["", THIS_REPOSITORY].contains(&push_remote))
+            .then(|| push_remote.to_owned()),
+        follows_another_name: !["", full_name].contains(&upstream),
         is_base,
     })
 }
@@ -187,12 +194,23 @@ impl<'a> Here<'a> {
         let (root, repo) = (checkout.root, &checkout.starting.repo);
         let mut unread = Vec::new();
         let units = units_branches(checkout.state_dir, &mut unread);
+        let bases = [
+            format!("refs/remotes/{}/{}", repo.remote, repo.branch),
+            format!("{HEADS}{}", repo.branch),
+        ];
+        let mut there = Vec::new();
+        for base in bases {
+            let args = ["rev-parse", "--verify", "--quiet", &base];
+            if GIT.ran(root, &args)?.code == Some(0) {
+                there.push(base);
+            }
+        }
         let listed = GIT.run(root, &["for-each-ref", BRANCH_FIELDS, HEADS])?;
         let mut branches = Vec::new();
         let mut of_units = Vec::new();
         for line in listed.lines() {
             let branch = branch(line, &repo.branch)?;
-            match units.has(root, &branch.name, &branch.commit)? {
+            match units.has(root, &there, &branch.name, &branch.commit)? {
                 true => of_units.push(branch.name),
                 false => branches.push(branch),
             }
@@ -211,17 +229,6 @@ impl<'a> Here<'a> {
             .filter(|listed| !listed.is_bare)
             .map(|listed| tree(listed, &places, &mut unread))
             .collect();
-        let bases = [
-            format!("refs/remotes/{}/{}", repo.remote, repo.branch),
-            format!("{HEADS}{}", repo.branch),
-        ];
-        let mut there = Vec::new();
-        for base in bases {
-            let args = ["rev-parse", "--verify", "--quiet", &base];
-            if GIT.ran(root, &args)?.code == Some(0) {
-                there.push(base);
-            }
-        }
         Ok(Here {
             root,
             repo,
@@ -310,6 +317,19 @@ impl<'a> Here<'a> {
         let args = ["remote", "get-url", "--push", remote];
         let named = GIT.ran(self.root, &args).ok()?;
         (named.code == Some(0)).then(|| named.stdout.trim().to_owned())
+    }
+
+    pub fn published_as<'b>(&self, branch: &'b Branch) -> anyhow::Result<&'b str> {
+        let name = branch.name.as_str();
+        let Some(followed) = branch.pushed_as.as_deref() else {
+            return Ok(name);
+        };
+        let own = format!("refs/remotes/{}/{name}", self.push_remote(branch));
+        let args = ["rev-parse", "--verify", "--quiet", &own];
+        Ok(match GIT.ran(self.root, &args)?.code {
+            Some(0) => name,
+            _ => followed,
+        })
     }
 
     pub fn push_remote(&self, branch: &Branch) -> String {
