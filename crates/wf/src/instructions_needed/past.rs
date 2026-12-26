@@ -118,16 +118,18 @@ fn searched_paths(ran: &shell::Ran, has_input: bool) -> Option<Vec<String>> {
     } else {
         flags.has(shell::GREP_GOES_INTO_FOLDERS)
     };
-    if files.is_empty() && searches_here && !ran.paths_named.iter().any(|path| path == "-") {
+    let implicit =
+        files.is_empty() && searches_here && !ran.paths_named.iter().any(|path| path == "-");
+    if implicit {
         paths.push(".".to_owned());
-        if ripgrep {
-            let globs = flags.values(&["g", "glob", "iglob"]);
-            paths.extend(
-                globs
-                    .filter(|glob| glob.contains('/') && !glob.starts_with('!'))
-                    .map(str::to_owned),
-            );
-        }
+    }
+    if ripgrep && (implicit || files.contains(&".")) {
+        let globs = flags.values(&["g", "glob", "iglob"]);
+        paths.extend(
+            globs
+                .filter(|glob| glob.contains('/') && !glob.starts_with('!'))
+                .map(str::to_owned),
+        );
     }
     let inputs = flags.values(&["f", "file", "ignore-file", "exclude-from", "pre"]);
     paths.extend(

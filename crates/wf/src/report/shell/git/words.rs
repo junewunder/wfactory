@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::report::shell::ENDS_THE_FLAGS;
+use crate::report::shell::{ENDS_THE_FLAGS, flags};
 
 const FLAGS_WITH_A_VALUE: [&str; 6] = [
     "-C",
@@ -21,10 +21,14 @@ const SEARCHES_HISTORY: [&str; 7] = [
     "whatchanged",
 ];
 const GREP: &str = "grep";
+const GREP_PATTERN: TextFlag = TextFlag {
+    letters: &['e'],
+    long: "-e",
+};
 const TAKES_ONLY_FILES: [&str; 8] = [
     "add", "am", "apply", "clean", "mv", "restore", "rm", "stage",
 ];
-const TAKES_REVISIONS_AND_FILES: [&str; 13] = [
+const TAKES_REVISIONS_AND_FILES: &[&str] = &[
     "annotate",
     "blame",
     "checkout",
@@ -37,7 +41,6 @@ const TAKES_REVISIONS_AND_FILES: [&str; 13] = [
     "stash",
     "update-index",
     "whatchanged",
-    GREP,
 ];
 const ONLY_SAYS_WHAT_IT_WOULD_DO: [&str; 2] = ["-n", "--dry-run"];
 const LISTS_CHANGED_FILES: [&str; 7] = [
@@ -140,6 +143,9 @@ impl GitWords<'_> {
         is_there: impl Fn(&str) -> bool,
         from_top: impl Fn(&str) -> String,
     ) -> Vec<String> {
+        if self.searches_files() {
+            return self.files_searched(is_there);
+        }
         let takes_only_files = TAKES_ONLY_FILES.contains(&self.name);
         if !takes_only_files && !TAKES_REVISIONS_AND_FILES.contains(&self.name) {
             return Vec::new();
@@ -147,7 +153,6 @@ impl GitWords<'_> {
         let Kept {
             may_be_flags,
             mut only_operands,
-            has_grep_pattern,
         } = self.kept_without_text();
         let mut words = &may_be_flags[self.before.len()..];
         if let Some(end) = words.iter().position(|word| word == ENDS_THE_FLAGS) {
@@ -162,7 +167,7 @@ impl GitWords<'_> {
         let only_names_them = if takes_only_files {
             has_any(&ONLY_SAYS_WHAT_IT_WOULD_DO)
         } else {
-            self.name != GREP && has_any(&LISTS_CHANGED_FILES) && !has_any(&SHOWS_THE_CHANGES_TOO)
+            has_any(&LISTS_CHANGED_FILES) && !has_any(&SHOWS_THE_CHANGES_TOO)
         };
         let before_no_file = FLAGS_BEFORE_NO_FILE
             .iter()
@@ -170,14 +175,8 @@ impl GitWords<'_> {
             .map_or(&[][..], |(_, flags)| flags);
         let mut previous = "";
         let mut files = Vec::new();
-        let mut searches_here =
-            has_grep_pattern && only_operands.is_empty() && !has_any(&["--help"]);
         for word in words {
             let follows = std::mem::replace(&mut previous, word);
-            if self.name == GREP && follows == "-f" {
-                files.push(word.clone());
-                continue;
-            }
             if word.starts_with('-') || before_no_file.contains(&follows) {
                 continue;
             }
@@ -194,16 +193,60 @@ impl GitWords<'_> {
                 }
             } else if !only_names_them && (takes_only_files || is_there(word)) {
                 files.push(word.clone());
-                searches_here = false;
             }
         }
         if !only_names_them {
             files.extend(only_operands);
         }
-        if searches_here {
+        files.retain(|file| !file.starts_with(':'));
+        files
+    }
+
+    fn files_searched(&self, is_there: impl Fn(&str) -> bool) -> Vec<String> {
+        let (before, after) = GREP_PATTERN.split_where_flags_end(self.args);
+        let words: Vec<&str> = before.iter().map(String::as_str).collect();
+        let options = flags(
+            "ABCefm",
+            &[
+                "after-context",
+                "before-context",
+                "context",
+                "max-count",
+                "max-depth",
+                "threads",
+            ],
+        );
+        let (given, operands) = options.read_among_operands(&words);
+        if given.has(&["help"]) {
+            return Vec::new();
+        }
+        let mut candidates = operands.into_iter();
+        let mut paths = after.iter().map(String::as_str);
+        if given.value(&["e", "f"]).is_none()
+            && candidates.next().is_none()
+            && paths.next().is_none()
+        {
+            return Vec::new();
+        }
+        let mut files: Vec<String> = candidates
+            .filter(|word| is_there(word))
+            .map(str::to_owned)
+            .collect();
+        files.extend(
+            paths
+                .filter(|word| *word != ENDS_THE_FLAGS)
+                .map(str::to_owned),
+        );
+        if files.is_empty() {
             files.push(".".to_owned());
         }
         files.retain(|file| !file.starts_with(':'));
+        files.extend(
+            given
+                .values(&["f"])
+                .filter(|word| *word != "-")
+                .map(str::to_owned),
+        );
         files
     }
 
@@ -211,7 +254,6 @@ impl GitWords<'_> {
         let Kept {
             may_be_flags,
             only_operands,
-            ..
         } = self.kept_without_text();
         may_be_flags
             .into_iter()
@@ -232,7 +274,7 @@ impl GitWords<'_> {
         } else if SEARCHES_HISTORY.contains(&self.name) {
             (&['S', 'G'], "--grep")
         } else if self.name == GREP {
-            (&['e'], "-e")
+            return Some(GREP_PATTERN);
         } else {
             return None;
         };
@@ -243,7 +285,6 @@ impl GitWords<'_> {
         let Kept {
             mut may_be_flags,
             only_operands,
-            ..
         } = self.kept_without_text();
         may_be_flags.extend(only_operands);
         may_be_flags
@@ -254,7 +295,6 @@ impl GitWords<'_> {
             return Kept {
                 may_be_flags: self.before.iter().chain(self.args).cloned().collect(),
                 only_operands: Vec::new(),
-                has_grep_pattern: false,
             };
         };
         let (args, after_the_flags) = text_flag.split_where_flags_end(self.args);
@@ -282,7 +322,6 @@ impl GitWords<'_> {
         let mut only_operands = after_the_flags.to_vec();
         if pattern_is_due && !only_operands.is_empty() {
             only_operands.remove(0);
-            pattern_is_due = false;
             if let Some(paths_follow) = only_operands.iter().position(|arg| arg == ENDS_THE_FLAGS) {
                 only_operands.remove(paths_follow);
             }
@@ -290,7 +329,6 @@ impl GitWords<'_> {
         Kept {
             may_be_flags,
             only_operands,
-            has_grep_pattern: self.name == GREP && !pattern_is_due,
         }
     }
 }
@@ -298,7 +336,6 @@ impl GitWords<'_> {
 struct Kept {
     may_be_flags: Vec<String>,
     only_operands: Vec<String>,
-    has_grep_pattern: bool,
 }
 
 struct TextFlag {
