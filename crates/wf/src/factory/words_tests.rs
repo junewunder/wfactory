@@ -112,6 +112,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
     let os = test_services::Scripted::new();
     let mut server = Server {
         gh: factory.gh.impatient(),
+        default_branch: factory.default_branch(),
         factory: &factory.name,
         session: Served::Owner(Box::new(OwnerSession {
             ids: lane::SessionIds::of(|_| None),

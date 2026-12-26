@@ -33,10 +33,11 @@ pub struct Hand<'a, S = &'a mut Store> {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct DefaultBranch {
+pub struct DefaultBranch {
     pub remote: String,
     pub name: String,
     pub fork: Option<String>,
+    pub resolvers: Vec<lane::Resolver>,
 }
 
 impl DefaultBranch {
@@ -78,6 +79,15 @@ impl<S> Hand<'_, S> {
 
     pub fn default_branch(&self) -> anyhow::Result<lane::Repo> {
         Ok(self.default_branch.of(self.root()?))
+    }
+
+    pub fn checkout(&self) -> anyhow::Result<crate::Checkout<'_>> {
+        Ok(crate::Checkout {
+            root: self.root()?,
+            gh: &self.gh,
+            state_dir: self.state_dir,
+            default_branch: &self.default_branch,
+        })
     }
 
     pub fn gh(&self) -> &lane::Gh {

@@ -166,6 +166,7 @@ impl World {
             root: self.root(),
             gh: &self.gh,
             state_dir: &state_dir,
+            default_branch: &wf::DefaultBranch::default(),
         };
         rules(&checkout, base).map_err(|error| format!("{error:#}"))
     }
@@ -828,6 +829,7 @@ fn the_tool_gives_the_same_answer_and_refuses_an_argument_it_does_not_know() {
         root: world.root(),
         gh: &world.gh,
         state_dir: &state_dir,
+        default_branch: &wf::DefaultBranch::default(),
     };
     let said = call(&checkout, &json!({"verb": "rules"})).unwrap();
     assert_eq!(said, world.rules().human());

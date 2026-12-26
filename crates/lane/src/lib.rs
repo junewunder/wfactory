@@ -10,6 +10,7 @@ mod at_down;
 mod attached_pictures;
 mod attempt_steps;
 mod base_commits;
+mod base_merge;
 mod base_on_remote;
 mod began;
 mod being_checked;
@@ -238,6 +239,11 @@ pub use crate::attempt_steps::{
 };
 pub use crate::base_commits::{
     BASE_COMMIT_BODY_CHARS, BASE_COMMIT_SUBJECT_CHARS, BASE_COMMITS_IN_ALL, BASE_COMMITS_PER_FILE,
+    BaseCommit, BaseCommits,
+};
+pub use crate::base_merge::{
+    BaseBroughtIn, BaseMerge, BaseMergeError, BaseUndone, BroughtIn, GoneName, LeftFile, LookAt,
+    SettledFile, Side,
 };
 pub use crate::base_on_remote::BaseOnRemote;
 pub use crate::being_checked::{

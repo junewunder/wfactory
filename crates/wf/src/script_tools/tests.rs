@@ -45,6 +45,7 @@ impl Here {
             root: self.0.path(),
             gh: &lane::Gh::on(crate::SystemClock),
             state_dir: self.0.path(),
+            default_branch: &crate::DefaultBranch::default(),
         };
         let answer = tool.call.call_on(&checkout, arguments)?;
         let [AnswerPart::Own(said)] = answer.parts() else {

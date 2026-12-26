@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use test_services::command_in_world;
 
 const PULLS_ENV: &str = "TOOL_FACTORY_PULLS";
-const LISTED: &str = "  pr                Ask about a pull request of this repository";
+const LISTED: &str = "  pr                Ask about a pull request of this repository, or bring its base into its branch";
 
 struct World {
     dir: tempfile::TempDir,
@@ -124,7 +124,7 @@ fn one_call_adds_one_command_and_one_tool_and_without_it_nothing_else_differs() 
     let pr = tools.remove(added);
     assert_eq!(
         pr["inputSchema"]["properties"]["verb"]["enum"],
-        json!(["show", "rules"])
+        json!(["show", "rules", "base"])
     );
     assert_eq!(tools, world.tools(false));
 }

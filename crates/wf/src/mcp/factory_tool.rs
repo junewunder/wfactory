@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use tracker::{Unit, UnitId};
 
 use super::{Served, Server, harness_tools};
+use crate::hand::DefaultBranch;
 use crate::kept_answers::{ANSWERED_FROM_THE_CACHE, Answered, KeptAnswers};
 use crate::tool_answer::Answer;
 
@@ -134,6 +135,7 @@ pub struct Checkout<'a> {
     pub root: &'a Path,
     pub gh: &'a lane::Gh,
     pub state_dir: &'a Path,
+    pub default_branch: &'a DefaultBranch,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -264,6 +266,7 @@ impl Server<'_> {
             },
             gh: &self.gh,
             state_dir: &self.state_dir,
+            default_branch: &self.default_branch,
         })
     }
 }

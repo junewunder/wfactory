@@ -10,17 +10,17 @@ pub const BASE_COMMIT_SUBJECT_CHARS: usize = 200;
 pub const BASE_COMMIT_BODY_CHARS: usize = 400;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct BaseCommits {
-    file: String,
-    newest: Vec<BaseCommit>,
-    left_out: usize,
+pub struct BaseCommits {
+    pub file: String,
+    pub newest: Vec<BaseCommit>,
+    pub left_out: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct BaseCommit {
-    commit: String,
-    subject: String,
-    body: String,
+pub struct BaseCommit {
+    pub commit: String,
+    pub subject: String,
+    pub body: String,
 }
 
 pub(crate) fn of_the_merge_under_way(

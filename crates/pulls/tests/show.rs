@@ -130,6 +130,7 @@ impl World {
             root: self.root(),
             gh: &self.gh,
             state_dir: &state_dir,
+            default_branch: &wf::DefaultBranch::default(),
         };
         shown(&checkout, number).map_err(|error| format!("{error:#}"))
     }
@@ -148,6 +149,7 @@ impl World {
                 root: self.root(),
                 gh: &self.gh,
                 state_dir: &state_dir,
+                default_branch: &wf::DefaultBranch::default(),
             },
             &arguments,
         )

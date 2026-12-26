@@ -1248,6 +1248,7 @@ A declaration that cannot be used is named as the server starts, and the other t
             remote: self.remote.clone(),
             name: self.branch.clone(),
             fork: self.fork.clone(),
+            resolvers: self.stack_lander_resolvers.clone(),
         }
     }
 

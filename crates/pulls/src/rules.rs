@@ -410,6 +410,12 @@ struct Repository {
 }
 
 impl Repository {
+    fn at(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Repository> {
+        let named = format!("ref=refs/heads/{}", base.unwrap_or_default());
+        let answer: OfRepository<Repository> = asked(gh, root, REPOSITORY, &["-f", &named], &[])?;
+        Ok(answer.repository)
+    }
+
     fn allows(&self, method: MergeMethod) -> bool {
         match method {
             MergeMethod::Merge => self.merge_commit_allowed,
@@ -419,10 +425,19 @@ impl Repository {
     }
 }
 
+pub fn asks_for_rebased_branches(gh: &Gh, root: &Path, base: &str) -> anyhow::Result<bool> {
+    let repository = Repository::at(gh, root, Some(base))?;
+    let only_rebases = |methods: &[MergeMethod]| {
+        methods
+            .iter()
+            .filter(|method| repository.allows(**method))
+            .eq([&MergeMethod::Rebase])
+    };
+    Ok(only_rebases(&MergeMethod::ALL) || only_rebases(&branch::read(gh, root, base)?.methods))
+}
+
 pub fn read(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Rules> {
-    let named = format!("ref=refs/heads/{}", base.unwrap_or_default());
-    let answer: OfRepository<Repository> = asked(gh, root, REPOSITORY, &["-f", &named], &[])?;
-    let mut repository = answer.repository;
+    let mut repository = Repository::at(gh, root, base)?;
     let name = &repository.name_with_owner;
     let base = match base {
         Some(base) => repository

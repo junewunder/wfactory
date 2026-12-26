@@ -136,6 +136,7 @@ pub(crate) fn serving<'a>(
 ) -> Server<'a> {
     Server {
         gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
+        default_branch: crate::DefaultBranch::default(),
         factory: "f",
         session,
         state_dir: state_dir.to_path_buf(),
