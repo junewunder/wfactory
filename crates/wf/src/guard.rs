@@ -864,6 +864,7 @@ impl<'g> Judging<'g> {
                     found: at_git.tells(found, is_a_person),
                     script_line: None,
                     undo: None,
+                    look_unfinished: None,
                 }))
             })
         })
