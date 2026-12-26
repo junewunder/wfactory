@@ -12,10 +12,11 @@ use crate::calls::{Calls, NotedCall};
 use crate::command::place_of;
 use crate::git::{self, Baseline, Heads, KnownFile, Listed, Since};
 use crate::kept::{Folder, Locked};
-use crate::note::{self, Changed, Content, Found, LookedAfter, Session};
+use crate::note::{self, Changed, Content, Found, LookedAfter, Made, Session};
 use crate::on_disk::{Budget, Seen, changed_at, look_at};
 use crate::path_text::AnyPath;
-use crate::whose::{When, whose};
+use crate::stashes::{StashesBefore, made_since_the_last_look};
+use crate::whose::{When, among, whose};
 
 const OPENS_AT_MOST_FILES: usize = 2_000;
 const OPENS_AT_MOST_BYTES: u64 = 64 << 20;
@@ -79,7 +80,11 @@ impl Looker<'_> {
                 event,
                 (call, how),
                 (tree.top.clone(), only),
-                (after, heads),
+                (
+                    after,
+                    heads,
+                    StashesBefore::at_the_last_look(locked, &tree)?,
+                ),
                 ended,
             )?;
         }
@@ -193,6 +198,12 @@ impl Looker<'_> {
             sessions = found.values().filter(|found| !found.changed.is_empty()).count(),
             "together.looked"
         );
+        for (session, commit) in self.commits_by(&here)? {
+            found.entry(session).or_default().commits.push(commit);
+        }
+        for (session, stash) in made_since_the_last_look(self.locked, &self.tree, &calls.0)? {
+            found.entry(session).or_default().stashes.push(stash);
+        }
         for call in &here {
             if let Some(looked_after) = self.looked_after(call, at)? {
                 let of_session = found.entry(call.session.clone()).or_default();
@@ -236,20 +247,48 @@ impl Looker<'_> {
         here: &[&NotedCall],
         head: Option<&str>,
     ) -> anyhow::Result<Vec<Listed>> {
-        let first = here
-            .iter()
-            .map(|call| call.heads_before.log_bytes.unwrap_or_default())
-            .min();
-        let Some(first) = first else {
+        let Some(from) = self.log_bytes_before(here) else {
             return Ok(Vec::new());
         };
         let known = self.known.as_ref();
-        let last_looked = known.and_then(|known| known.heads.log_bytes);
         let since = Since {
-            log_bytes: Some(last_looked.map_or(first, |last| last.max(first))),
+            log_bytes: Some(from),
             head: known.map_or(head, |known| known.head.as_deref()),
         };
         git::committed_here(&self.tree, &since, head)
+    }
+
+    fn log_bytes_before(&self, here: &[&NotedCall]) -> Option<usize> {
+        let first = here
+            .iter()
+            .map(|call| call.heads_before.log_bytes.unwrap_or_default())
+            .min()?;
+        let last_looked = self.known.as_ref().and_then(|known| known.heads.log_bytes);
+        Some(last_looked.map_or(first, |last| last.max(first)))
+    }
+
+    fn commits_by(&self, here: &[&NotedCall]) -> anyhow::Result<Vec<(Session, Made)>> {
+        let Some(from) = self.log_bytes_before(here) else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for (byte, moved) in git::commits_logged_since(&self.tree, from)? {
+            let could = here
+                .iter()
+                .filter(|call| call.only_files.is_none())
+                .filter(|call| call.heads_before.log_bytes.unwrap_or_default() <= byte)
+                .filter(|call| call.ran_in_the_second_of(moved.at))
+                .map(|call| (&call.session, call.state.surely_ran()));
+            for (session, whose) in among(could) {
+                let made = Made {
+                    id: moved.to.clone(),
+                    at: moved.at,
+                    whose,
+                };
+                found.push((session, made));
+            }
+        }
+        Ok(found)
     }
 
     fn candidates(

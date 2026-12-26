@@ -1,19 +1,22 @@
 use std::path::PathBuf;
 
+use jiff::Timestamp;
 use machines::Machine;
 use machines::agent_call::{Event as Change, State};
 use os::Process;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wf::hook::{App, Call, Ended, Event};
 
-use crate::command::{Edits, place_of};
+use crate::command::{Edits, place_of, puts_a_stash};
 use crate::git::{Heads, baseline_of};
 use crate::index;
 use crate::kept::{Folder, Locked};
 use crate::note::Session;
 use crate::path_text::AnyPath;
+use crate::stashes::StashesBefore;
 
 const CALLS: &str = "calls.json";
+const NANOS_IN_A_SECOND: i64 = 1_000_000_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotedCall {
@@ -31,6 +34,10 @@ pub struct NotedCall {
     pub ended: Option<i64>,
     pub gone_before: Option<Vec<AnyPath>>,
     pub heads_before: Heads,
+    #[serde(default)]
+    pub stashes_before: Option<StashesBefore>,
+    #[serde(default)]
+    pub puts_a_stash: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -91,6 +98,14 @@ impl NotedCall {
         self.session == Session::of(event) && self.subagent == event.subagent
     }
 
+    pub fn ran_in_the_second_of(&self, at: Timestamp) -> bool {
+        let second = at.as_second();
+        self.began.div_euclid(NANOS_IN_A_SECOND) <= second
+            && self
+                .ended
+                .is_none_or(|ended| ended.div_euclid(NANOS_IN_A_SECOND) >= second)
+    }
+
     pub fn beginning_was_missed(&self) -> bool {
         self.ended == Some(self.began)
     }
@@ -143,6 +158,10 @@ impl Calls {
             Some(_) => Some(Vec::new()),
             None => index::gone(&place.tree, baseline_of(&locked, &place.tree)?.as_ref())?,
         };
+        let stashes_before = match &place.only {
+            Some(_) => None,
+            None => Some(StashesBefore::now(&place.tree)?),
+        };
         let (only_files, removes) = as_kept(place.only);
         calls.0.push(NotedCall {
             id: call.id.clone(),
@@ -157,6 +176,8 @@ impl Calls {
             began,
             ended: None,
             gone_before,
+            stashes_before,
+            puts_a_stash: puts_a_stash(event, call),
         });
         calls.write(&locked)
     }
@@ -186,7 +207,7 @@ impl Calls {
         event: &Event,
         (call, ended): (&Call, &Ended),
         (work_tree, only): (String, Option<Edits>),
-        (after, heads_before): (i64, Heads),
+        (after, heads_before, stashes_before): (i64, Heads, Option<StashesBefore>),
         at: i64,
     ) -> anyhow::Result<()> {
         let (only_files, removes) = as_kept(only);
@@ -203,6 +224,8 @@ impl Calls {
             ended: None,
             gone_before: None,
             heads_before,
+            stashes_before,
+            puts_a_stash: puts_a_stash(event, call),
         };
         let in_doubt = if event.app.leaves_its_command_running(call, ended) {
             Change::LeaveRunning

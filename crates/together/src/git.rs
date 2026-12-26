@@ -264,6 +264,41 @@ pub fn uncommitted(tree: &WorkTree) -> anyhow::Result<Vec<PathBuf>> {
         .collect())
 }
 
+pub struct Moved {
+    pub to: String,
+    pub at: Timestamp,
+}
+
+fn moves_in(log: &[u8]) -> impl Iterator<Item = (usize, Moved, String)> {
+    let mut from_byte = 0;
+    log.split_inclusive(|byte| *byte == b'\n')
+        .filter_map(move |line| {
+            let begins = from_byte;
+            from_byte += line.len();
+            let line = String::from_utf8_lossy(line);
+            let (moved, why) = line.trim_end().split_once('\t')?;
+            let second = moved.rsplit(' ').nth(1)?.parse().ok()?;
+            let moved = Moved {
+                to: moved.split(' ').nth(1)?.to_owned(),
+                at: Timestamp::from_second(second).ok()?,
+            };
+            Some((begins, moved, why.to_owned()))
+        })
+}
+
+pub fn moves_of_head(tree: &WorkTree) -> anyhow::Result<Vec<Moved>> {
+    let log = log_of_head(tree)?.unwrap_or_default();
+    Ok(moves_in(&log).map(|(_, moved, _)| moved).collect())
+}
+
+pub fn commits_logged_since(tree: &WorkTree, byte: usize) -> anyhow::Result<Vec<(usize, Moved)>> {
+    let log = log_of_head(tree)?.unwrap_or_default();
+    Ok(moves_in(&log)
+        .filter(|(begins, _, why)| *begins >= byte && makes_a_commit(why))
+        .map(|(begins, moved, _)| (begins, moved))
+        .collect())
+}
+
 fn commits_made_in(log: &[u8]) -> Vec<String> {
     let mut made = Vec::new();
     for line in String::from_utf8_lossy(log).lines() {

@@ -46,11 +46,17 @@ impl NotedCall {
 }
 
 pub fn whose(calls: &[&NotedCall], path: &Path, when: When) -> Vec<(Session, Whose)> {
+    among(
+        calls
+            .iter()
+            .filter_map(|call| Some((&call.session, call.surely_did(path, when)?))),
+    )
+}
+
+pub fn among<'a>(each: impl Iterator<Item = (&'a Session, bool)>) -> Vec<(Session, Whose)> {
     let mut could: BTreeMap<&Session, bool> = BTreeMap::new();
-    for call in calls {
-        if let Some(surely) = call.surely_did(path, when) {
-            *could.entry(&call.session).or_default() |= surely;
-        }
+    for (session, surely) in each {
+        *could.entry(session).or_default() |= surely;
     }
     let all: Vec<Session> = could.keys().map(|session| (*session).clone()).collect();
     could

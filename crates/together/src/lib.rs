@@ -11,6 +11,7 @@ mod note;
 mod on_disk;
 mod path_text;
 mod place;
+mod stashes;
 mod whose;
 
 use std::sync::{Mutex, PoisonError};
@@ -23,9 +24,9 @@ use crate::kept::Folder;
 use crate::look::Looker;
 
 pub use crate::asked::{first_asked, transcript_of};
-pub use crate::git::{Commit, commits_made, uncommitted};
+pub use crate::git::{Commit, Moved, commits_made, moves_of_head, uncommitted};
 pub use crate::kept::as_file_name;
-pub use crate::note::{Changed, Content, LookedAfter, Note, Notes, Read, Session, Whose};
+pub use crate::note::{Changed, Content, LookedAfter, Made, Note, Notes, Read, Session, Whose};
 pub use crate::on_disk::content_of;
 pub use crate::place::CHANGED_FILES;
 

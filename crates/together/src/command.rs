@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use wf::first_look::{WorkTree, work_tree_holding};
 use wf::hook::{Call, Ended, Event};
-use wf::report::shell::{Pipeline, Scope, pipelines};
+use wf::report::shell::{Pipeline, Scope, Variables, everything_ran, pipelines};
 
 const HOME: &str = "~/";
 
@@ -43,6 +43,33 @@ pub fn place_of(event: &Event, call: &Call) -> Option<Place> {
     );
     let tree = WorkTree::around(&begins_in).or_else(|| WorkTree::around(&event.folder))?;
     Some(Place { tree, only: None })
+}
+
+pub fn puts_a_stash(event: &Event, call: &Call) -> bool {
+    event.app.shell_command(call).is_some_and(|command| {
+        everything_ran(&pipelines(command), Variables::default())
+            .iter()
+            .any(|ran| ran.program == "git" && makes_a_stash(&ran.args))
+    })
+}
+
+fn makes_a_stash(args: &[String]) -> bool {
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        match word {
+            "-C" | "-c" => {
+                words.next();
+            }
+            "stash" => {
+                return words
+                    .next()
+                    .is_none_or(|verb| matches!(verb, "push" | "save") || verb.starts_with('-'));
+            }
+            option if option.starts_with('-') => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn begins_in(command: &str, folder: &Path) -> PathBuf {
@@ -126,7 +153,31 @@ mod tests {
 
     use shell_cases::SHELL_CASES;
 
-    use super::files_named;
+    use super::{files_named, makes_a_stash};
+
+    #[test]
+    fn only_a_git_stash_that_puts_work_away_makes_one() {
+        let makes = |command: &str| {
+            let args: Vec<String> = command.split(' ').map(str::to_owned).collect();
+            makes_a_stash(&args)
+        };
+        for command in [
+            "stash",
+            "stash -u",
+            "-C ../b stash push -m wip",
+            "stash save wip",
+        ] {
+            assert!(makes(command), "{command}");
+        }
+        for command in [
+            "stash pop",
+            "stash list",
+            "commit -m stash",
+            "-C stash status",
+        ] {
+            assert!(!makes(command), "{command}");
+        }
+    }
 
     #[test]
     fn each_shell_case_names_the_file_it_reads() {

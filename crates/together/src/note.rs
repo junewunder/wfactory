@@ -62,18 +62,31 @@ pub struct LookedAfter {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Made {
+    pub id: String,
+    pub at: Timestamp,
+    pub whose: Whose,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
     pub session: Session,
     pub changed: Vec<Changed>,
     pub read: Vec<Read>,
     #[serde(default)]
     pub looked_after: Vec<LookedAfter>,
+    #[serde(default)]
+    pub stashes: Vec<Made>,
+    #[serde(default)]
+    pub commits: Vec<Made>,
 }
 
 #[derive(Debug, Default)]
 pub struct Found {
     pub changed: Vec<Changed>,
     pub looked_after: Vec<LookedAfter>,
+    pub stashes: Vec<Made>,
+    pub commits: Vec<Made>,
 }
 
 pub struct Notes {
@@ -114,6 +127,8 @@ impl Note {
             changed: Vec::new(),
             read: Vec::new(),
             looked_after: Vec::new(),
+            stashes: Vec::new(),
+            commits: Vec::new(),
         }
     }
 
@@ -206,6 +221,8 @@ pub fn add_what_a_look_found(
     let mut note = read_or_empty(locked, session)?;
     note.add_changes(found.changed);
     note.add_looks(found.looked_after);
+    note.stashes.extend(found.stashes);
+    note.commits.extend(found.commits);
     locked.write(&session.file(), &note)
 }
 
