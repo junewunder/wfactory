@@ -11,11 +11,14 @@ mod note;
 mod on_disk;
 mod path_text;
 mod place;
+mod same_issue;
 mod whose;
 
 use std::sync::{Mutex, PoisonError};
 
-use wf::hook::{Answer, App, Call, Ended, Event, Handler, Moment, StartedBy, StateDir};
+use wf::hook::{
+    Answer, App, Call, Ended, Event, Handler, Moment, StartedBy, StateDir, sent_by_a_program,
+};
 use wf::{Factory, Hand};
 
 use crate::calls::{Calls, Which};
@@ -28,6 +31,7 @@ pub use crate::kept::as_file_name;
 pub use crate::note::{Changed, Content, LookedAfter, Note, Notes, Read, Session, Whose};
 pub use crate::on_disk::content_of;
 pub use crate::place::CHANGED_FILES;
+pub use crate::same_issue::{SAME_ISSUE, register_same_issue};
 
 pub const NAME: &str = "together";
 pub const HANDLER: Handler = Handler::WithoutStore(note);
@@ -42,6 +46,17 @@ pub fn register(factory: Factory) -> Factory {
 
 pub fn may_change_files(app: App, call: &Call) -> bool {
     app.may_change_files(call)
+}
+
+pub fn typed_in(event: &Event) -> Option<&str> {
+    match &event.moment {
+        Moment::PromptSent { prompt }
+            if event.step.is_none() && !is_of_a_lane(event) && !sent_by_a_program(prompt) =>
+        {
+            Some(prompt)
+        }
+        _ => None,
+    }
 }
 
 pub fn looks_after(event: &Event) -> bool {

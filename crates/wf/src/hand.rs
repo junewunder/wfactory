@@ -161,6 +161,16 @@ impl Hand<'_> {
         Tracker::new(self.store)
     }
 
+    pub fn opened_session(
+        &mut self,
+        event: &crate::hook::Event,
+    ) -> anyhow::Result<Option<tracker::OpenedSessionId>> {
+        let now = self.now();
+        crate::opened::Opened::by_a_hook(event)
+            .map(|opened| opened.recorded_in(self.store, self.root.as_deref(), now))
+            .transpose()
+    }
+
     pub fn checks_at(&mut self, rev: &str) -> anyhow::Result<crate::ChecksAt> {
         let root = self.root()?.to_path_buf();
         crate::checks::checks_at(self.store, &root, rev, &self.stack_gates)
