@@ -80,6 +80,12 @@ fn files_if_any(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     }
 }
 
+pub(crate) struct Written {
+    pub session: String,
+    pub files: Vec<PathBuf>,
+    pub is_of_codex: bool,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct TranscriptsRead {
     pub read: usize,
@@ -102,6 +108,7 @@ pub struct Sessions {
     transcripts: BTreeMap<String, Transcript>,
     of_subagents: Vec<PathBuf>,
     codex_histories: BTreeMap<String, Transcript>,
+    of_codex_subagents: Vec<(String, PathBuf)>,
     log: Log,
     named: NamedChecks,
     forgotten: Forgotten,
@@ -131,6 +138,7 @@ impl Sessions {
             transcripts: BTreeMap::new(),
             of_subagents: Vec::new(),
             codex_histories: BTreeMap::new(),
+            of_codex_subagents: Vec::new(),
             log,
             named,
             forgotten: Forgotten::read(state_dir)?,
@@ -217,7 +225,7 @@ impl Sessions {
         let mut of_claude_code = Vec::new();
         for path in lane::transcript_files(folder)? {
             match codex_meta_of(&path)? {
-                Some(meta) if meta.is_of_a_subagent() => {}
+                Some(meta) if meta.is_of_a_subagent() => self.add_a_codex_subagent(&meta, path),
                 Some(meta) => add_the_newer(&mut self.codex_histories, meta.id, path)?,
                 None => of_claude_code.push(path),
             }
@@ -231,14 +239,22 @@ impl Sessions {
         worktrees: &Worktrees,
     ) -> anyhow::Result<()> {
         for path in files_if_any(histories)? {
-            let Some(meta) = codex_meta_of(&path)?.filter(|meta| !meta.is_of_a_subagent()) else {
+            let Some(meta) = codex_meta_of(&path)? else {
                 continue;
             };
-            if self.log.has_a_lane_session(&meta.id) || worktrees.hold(&meta.cwd) {
+            if meta.is_of_a_subagent() {
+                self.add_a_codex_subagent(&meta, path);
+            } else if self.log.has_a_lane_session(&meta.id) || worktrees.hold(&meta.cwd) {
                 add_the_newer(&mut self.codex_histories, meta.id, path)?;
             }
         }
         Ok(())
+    }
+
+    fn add_a_codex_subagent(&mut self, meta: &codex::Meta, path: PathBuf) {
+        if let Some(session) = meta.started_by() {
+            self.of_codex_subagents.push((session.to_owned(), path));
+        }
     }
 
     fn add_folder(&mut self, folder: &Path) -> anyhow::Result<()> {
@@ -370,6 +386,54 @@ impl Sessions {
             }
         }
         Ok(opened)
+    }
+
+    pub(crate) fn written_since(&self, since: Timestamp) -> anyhow::Result<Vec<Written>> {
+        let of_claude_code = self.found(|_| true)?.into_iter().map(|found| Written {
+            files: found.files().map(Path::to_path_buf).collect(),
+            session: found.session,
+            is_of_codex: false,
+        });
+        let mut of_subagents: BTreeMap<&str, Vec<PathBuf>> = BTreeMap::new();
+        for (session, path) in &self.of_codex_subagents {
+            of_subagents.entry(session).or_default().push(path.clone());
+        }
+        let of_codex = self
+            .codex_histories
+            .iter()
+            .filter(|(session, _)| !self.forgotten.has(session))
+            .map(|(session, own)| {
+                let of_its_subagents = of_subagents.remove(session.as_str()).unwrap_or_default();
+                Written {
+                    session: session.clone(),
+                    files: [vec![own.path.clone()], of_its_subagents].concat(),
+                    is_of_codex: true,
+                }
+            });
+        let mut written = Vec::new();
+        for session in of_claude_code.chain(of_codex) {
+            for path in &session.files {
+                if written_at(path)? >= since {
+                    written.push(session);
+                    break;
+                }
+            }
+        }
+        Ok(written)
+    }
+
+    pub(crate) fn that_edited_and_are_gone(&self, since: Timestamp) -> anyhow::Result<usize> {
+        let folder = Folder::<KeptFacts>::open(&self.state_dir)?;
+        let mut gone = 0;
+        for (session, kept) in folder.every()? {
+            let edited = kept.facts.edits.is_none_or(|edits| edits > 0);
+            let is_in_the_period = kept.facts.last_event.is_none_or(|last| last >= since);
+            let is_asked_for = edited && is_in_the_period && !self.forgotten.has(&session);
+            if is_asked_for && self.transcript_now(&session, Some(&kept))?.is_none() {
+                gone += 1;
+            }
+        }
+        Ok(gone)
     }
 
     pub fn lane_sessions_without_an_id(&self) -> usize {

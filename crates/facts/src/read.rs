@@ -12,7 +12,15 @@ pub(crate) enum Read {
     End,
 }
 
-pub fn read(mut lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Result<u64> {
+pub fn read(lines: impl BufRead, take: impl FnMut(Event)) -> std::io::Result<u64> {
+    read_seeing_each_line(lines, |_| {}, take)
+}
+
+pub(crate) fn read_seeing_each_line(
+    mut lines: impl BufRead,
+    mut see: impl FnMut(&[u8]),
+    mut take: impl FnMut(Event),
+) -> std::io::Result<u64> {
     let mut broken_lines = 0;
     let mut line = Vec::new();
     loop {
@@ -20,10 +28,13 @@ pub fn read(mut lines: impl BufRead, mut take: impl FnMut(Event)) -> std::io::Re
             Read::End => return Ok(broken_lines),
             Read::TooLong => broken_lines += 1,
             Read::Line if line.trim_ascii().is_empty() => {}
-            Read::Line => match serde_json::from_slice(&line) {
-                Ok(line) => events_of(line).into_iter().for_each(&mut take),
-                Err(_) => broken_lines += 1,
-            },
+            Read::Line => {
+                see(&line);
+                match serde_json::from_slice(&line) {
+                    Ok(line) => events_of(line).into_iter().for_each(&mut take),
+                    Err(_) => broken_lines += 1,
+                }
+            }
         }
     }
 }

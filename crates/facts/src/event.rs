@@ -12,6 +12,7 @@ pub struct Event {
     pub subagent: Option<String>,
     pub headless: Option<bool>,
     pub folder: Option<PathBuf>,
+    pub branch: Option<String>,
     pub what: What,
 }
 
@@ -135,6 +136,7 @@ pub(crate) fn events_of(line: Line) -> Vec<Event> {
             subagent: head.agent_id.clone(),
             headless: head.headless(),
             folder: head.cwd.clone(),
+            branch: head.git_branch.clone(),
             what,
         })
         .collect()

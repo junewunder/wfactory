@@ -72,6 +72,7 @@ pub struct Head {
     is_meta: bool,
     entrypoint: Option<String>,
     pub cwd: Option<PathBuf>,
+    pub git_branch: Option<String>,
 }
 
 #[derive(Deserialize)]

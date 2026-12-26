@@ -697,6 +697,8 @@ const READS_THROUGH_FACTS: &[&str] = &[
 ];
 
 const READERS: &[(&str, Option<&facts::Place>)] = &[
+    ("crates/facts/src/changes.rs", None),
+    ("crates/facts/src/views/changes.rs", None),
     ("crates/facts/src/lib.rs", None),
     ("crates/facts/src/past.rs", None),
     ("crates/facts/src/picked_up.rs", None),

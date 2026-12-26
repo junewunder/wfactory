@@ -1,5 +1,5 @@
 mod lines;
-mod patches;
+pub mod patches;
 
 use std::collections::BTreeMap;
 

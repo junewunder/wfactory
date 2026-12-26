@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod by_session;
+mod changes;
 mod check;
 pub mod codex;
 mod event;

@@ -38,6 +38,12 @@ pub(crate) struct Meta {
     source: Value,
     thread_source: Option<String>,
     subagent_history_start_ordinal: Option<u64>,
+    git: Option<Git>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Git {
+    branch: Option<String>,
 }
 
 impl Meta {
@@ -54,6 +60,11 @@ impl Meta {
                 .session_id
                 .as_ref()
                 .is_some_and(|session| *session != self.id)
+    }
+
+    pub(crate) fn started_by(&self) -> Option<&str> {
+        let of_the_session = self.session_id.as_deref().filter(|id| *id != self.id);
+        of_the_session.or(self.parent_thread_id.as_deref())
     }
 
     fn headless(&self) -> Option<bool> {
@@ -233,6 +244,9 @@ impl History {
                 .map(|subagent| subagent.id.clone()),
             headless: meta.and_then(Meta::headless),
             folder: self.folder.clone(),
+            branch: meta
+                .and_then(|meta| meta.git.as_ref())
+                .and_then(|git| git.branch.clone()),
             what,
         }
     }

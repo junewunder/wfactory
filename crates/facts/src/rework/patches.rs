@@ -3,7 +3,7 @@ use jiff::Timestamp;
 
 const COMMIT_BEGINS: u8 = 0;
 const HEADER_FIELDS: usize = 5;
-const PULL_REQUEST_MERGED: &str = "Merge pull request #";
+pub const PULL_REQUEST_MERGED: &str = "Merge pull request #";
 
 pub const FORMAT: &str = "--format=%x00%H%x00%ct%x00%P%x00%s%x00%b%x00";
 
@@ -38,7 +38,7 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn title(subject: &str, body: &str) -> String {
+pub fn title(subject: &str, body: &str) -> String {
     let number = subject
         .strip_prefix(PULL_REQUEST_MERGED)
         .and_then(|rest| rest.split(' ').next());

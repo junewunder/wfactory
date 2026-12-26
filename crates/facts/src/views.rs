@@ -1,3 +1,4 @@
+mod changes;
 mod find;
 mod forget;
 mod harness;
@@ -19,7 +20,7 @@ use crate::view::View;
 
 pub use self::forget::forget_the_old;
 
-pub const fn views<K: Keeping>() -> [View; 8] {
+pub const fn views<K: Keeping>() -> [View; 9] {
     [
         list::view::<K>(),
         show::view::<K>(),
@@ -27,6 +28,7 @@ pub const fn views<K: Keeping>() -> [View; 8] {
         harness::view::<K>(),
         picked_up::view(),
         rework::view(),
+        changes::view(),
         kept::view::<K>(),
         forget::view::<K>(),
     ]
@@ -70,6 +72,24 @@ fn derived_another_way(sessions: usize) -> Option<String> {
             counted(sessions)
         )
     })
+}
+
+fn day(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%d").to_string()
+}
+
+fn how_many_changes(count: usize) -> String {
+    match count {
+        1 => String::from("1 change"),
+        count => format!("{count} changes"),
+    }
+}
+
+fn and_more(all: usize, limit: usize) -> String {
+    match all.saturating_sub(limit) {
+        0 => String::new(),
+        more => format!("\nand {more} more: --limit {all} prints them"),
+    }
 }
 
 fn counted(sessions: usize) -> String {

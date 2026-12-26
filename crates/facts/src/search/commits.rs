@@ -8,6 +8,7 @@ use wf::first_look::WorkTree;
 
 const COMMITS: &str = "commit";
 const FEWEST_LETTERS: usize = 7;
+const OF_THE_FIRST_COMMIT: &str = " (root-commit)";
 const EVERY_COMMIT: [&str; 6] = [
     "log",
     "--all",
@@ -38,17 +39,21 @@ fn is_an_id(word: &str) -> bool {
 }
 
 pub fn told_in(output: &str) -> Vec<Commit> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let (branch_and_id, subject) = line.trim().strip_prefix('[')?.split_once("] ")?;
-            let (_, id) = branch_and_id.rsplit_once(' ')?;
-            is_an_id(id).then(|| Commit {
-                id: id.to_owned(),
-                subject: subject.to_owned(),
-            })
-        })
+    told_with_their_branches(output)
+        .map(|(_, commit)| commit)
         .collect()
+}
+
+pub fn told_with_their_branches(output: &str) -> impl Iterator<Item = (&str, Commit)> {
+    output.lines().filter_map(|line| {
+        let (branch_and_id, subject) = line.trim().strip_prefix('[')?.split_once("] ")?;
+        let (branch, id) = branch_and_id.rsplit_once(' ')?;
+        let commit = Commit {
+            id: id.to_owned(),
+            subject: subject.to_owned(),
+        };
+        is_an_id(id).then(|| (branch.trim_end_matches(OF_THE_FIRST_COMMIT), commit))
+    })
 }
 
 struct InGit {
