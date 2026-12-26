@@ -20,7 +20,14 @@ pub const DEFAULT_OWNER_LEASE: SignedDuration = SignedDuration::from_hours(24 * 
 pub const TAKE_TOOL: &str = "take";
 pub const T3_THREAD_VAR: &str = "T3CODE_THREAD_ID";
 pub const CLAUDE_SESSION_VAR: &str = "CLAUDE_CODE_SESSION_ID";
+pub const CODEX_THREAD_VAR: &str = "CODEX_THREAD_ID";
 pub const LAUNCHED_BY_VAR: &str = "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS";
+pub const VARS_THAT_NAME_A_CONVERSATION: [&str; 4] = [
+    T3_THREAD_VAR,
+    CLAUDE_SESSION_VAR,
+    CODEX_THREAD_VAR,
+    LAUNCHED_BY_VAR,
+];
 pub const T3_HOLDER_PREFIX: &str = "t3-thread-";
 pub const CLAUDE_HOLDER_PREFIX: &str = "claude-session-";
 pub const CODEX_HOLDER_PREFIX: &str = "codex-thread-";

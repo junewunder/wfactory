@@ -383,7 +383,7 @@ fn is_given_after(before: &bool) -> bool {
 }
 
 fn given_and_blocks(named: &Named<'_>, text: &str) -> Result<(String, Vec<Block>), String> {
-    let given = without_marks(&named.given_from(text)?);
+    let given = named.given_from(&without_marks(text))?;
     let part = named.part_of(text).unwrap_or(0..text.len());
     Ok((given, blocks_in(named.path(), text, &part)))
 }
@@ -686,6 +686,26 @@ mod tests {
         }
         let alone = read(FILE, &format!("cue = \"a\"\n{from}"), "").unwrap_err();
         assert!(alone[0].contains("only a checkout has that"), "{alone:?}");
+    }
+
+    #[test]
+    fn marking_a_block_of_a_section_at_the_limit_changes_nothing_of_what_a_session_gets() {
+        let given = |words: usize, fence: &str| {
+            let section = format!("# A\n\n{}\n\n{fence}\nmake\n```", "word ".repeat(words));
+            let text = "+++\ncue = \"a\"\npaths = [\"b\"]\nfrom = \"docs/a.md#a\"\n+++\n";
+            let mut read = Guide::every_in(Path::new(FILE), text, Keeper::Repo, |_| {
+                Ok(format!("{section}\n\n# B\n"))
+            });
+            read.guides.pop().unwrap()
+        };
+        let around_the_section = "# A ```sh make ```".split(' ').count();
+        let at_the_limit = BODY_MAX_WORDS - around_the_section;
+        for (words, is_whole) in [(at_the_limit, true), (at_the_limit + 1, false)] {
+            let marked = given(words, "```sh runs");
+            assert_eq!(marked.body, given(words, "```sh").body);
+            assert_eq!(marked.body.starts_with("# A"), is_whole, "{}", marked.body);
+            assert!(marked.blocks()[0].mark.is_some());
+        }
     }
 
     #[test]

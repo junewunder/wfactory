@@ -442,10 +442,11 @@ pub use crate::t3::{
 };
 pub use crate::take::{ByKey, LaneKind, QUEUE_KIND, Take, TakeFailed, TakeFn, Took, take_by_key};
 pub use crate::taken_by::{
-    CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, CODEX_APP, CODEX_HOLDER_PREFIX, DEFAULT_OWNER_LEASE,
-    Handing, Handover, LAUNCHED_BY_VAR, OWNERS_FOOTER, OutOfReach, Prompted, SessionIds,
-    T3_HOLDER_PREFIX, T3_THREAD_VAR, TAKE_TOOL, TakenBy, held_by_a_session, launched_by,
-    prompt_for_owners_session, step_in_flight, unit_with_key, units_of_issue_number,
+    CLAUDE_HOLDER_PREFIX, CLAUDE_SESSION_VAR, CODEX_APP, CODEX_HOLDER_PREFIX, CODEX_THREAD_VAR,
+    DEFAULT_OWNER_LEASE, Handing, Handover, LAUNCHED_BY_VAR, OWNERS_FOOTER, OutOfReach, Prompted,
+    SessionIds, T3_HOLDER_PREFIX, T3_THREAD_VAR, TAKE_TOOL, TakenBy, VARS_THAT_NAME_A_CONVERSATION,
+    held_by_a_session, launched_by, prompt_for_owners_session, step_in_flight, unit_with_key,
+    units_of_issue_number,
 };
 pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{

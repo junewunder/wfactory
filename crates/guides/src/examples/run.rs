@@ -1,14 +1,13 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use lane::{CLAUDE_SESSION_VAR, T3_THREAD_VAR};
+use lane::VARS_THAT_NAME_A_CONVERSATION;
 use os::Descendants;
 use proof::HeldSignals;
 use wf::first_look::WorkTree;
@@ -18,7 +17,7 @@ use crate::guide::Guide;
 
 const SET_BY_THE_FACTORY: &str = "WF_";
 const NOBODYS_ANSWER: &[u8] = b"\0";
-const SHOWN_OF_THE_OUTPUT: u64 = 4000;
+const SHOWN_OF_THE_OUTPUT: usize = 4000;
 const ENDING_WHAT_IS_LEFT: Duration = Duration::from_secs(5);
 const IN_A_REPOSITORY_OF_ITS_OWN: [&[&str]; 3] = [
     &["init", "-q", "--template=", "--initial-branch=main"],
@@ -33,6 +32,12 @@ const SET_FOR_THE_COPY: [&str; 6] = [
     "user.name=example",
     "user.email=example@localhost",
 ];
+
+#[derive(Default)]
+struct EndOfTheOutput {
+    kept: Vec<u8>,
+    is_cut: bool,
+}
 
 struct Ended {
     status: ExitStatus,
@@ -133,51 +138,62 @@ fn ended_in_a_copy(
     let folder = tempfile::tempdir().context("cannot make a folder for the copy")?;
     let copy = folder.path().join("copy");
     copy_tracked_files(tree, &copy)?;
-    let mut input = tempfile::tempfile()?;
-    input.write_all(NOBODYS_ANSWER)?;
-    input.rewind()?;
-    let output = tempfile::tempfile()?;
+    let (mut input, mut gives) = std::io::pipe()?;
+    gives.write_all(NOBODYS_ANSWER)?;
+    drop(gives);
     let mut asked = Command::new(shell);
     asked
         .args(["-e", "-c", code])
         .current_dir(&copy)
-        .stdout(output.try_clone()?)
-        .stderr(output.try_clone()?)
-        .env_remove(CLAUDE_SESSION_VAR)
-        .env_remove(T3_THREAD_VAR)
         .env_remove("OLDPWD");
+    for name in VARS_THAT_NAME_A_CONVERSATION {
+        asked.env_remove(name);
+    }
     for (name, _) in std::env::vars_os() {
         if name.as_bytes().starts_with(SET_BY_THE_FACTORY.as_bytes()) {
             asked.env_remove(name);
         }
     }
     let adopts = os::adopt_orphans().is_ok();
-    let ran =
-        proof::run_with_input_to_its_end(asked, input.try_clone()?.into(), Some(limit), signals);
-    if adopts && os::end_descendants(ENDING_WHAT_IS_LEFT) == Descendants::SomeLeft {
-        bail!("a process it started is still there after SIGKILL: end it by hand");
-    }
-    let ran = ran?;
+    let given = input.try_clone()?.into();
+    let mut output = EndOfTheOutput::default();
+    let printed = |part: &[u8]| {
+        output.add(part);
+        Ok(())
+    };
+    let ran = proof::relaying_output(asked, printed, |asked| {
+        let ran = proof::run_with_input_to_its_end(asked, given, Some(limit), signals);
+        if adopts && os::end_descendants(ENDING_WHAT_IS_LEFT) == Descendants::SomeLeft {
+            bail!("a process it started is still there after SIGKILL: end it by hand");
+        }
+        ran
+    })?;
+    let mut unread = Vec::new();
+    input.read_to_end(&mut unread)?;
     Ok(Ended {
         status: ran.status,
         timed_out: ran.timed_out,
-        asked_for_input: input.stream_position()? > 0,
-        output: end_of(output)?,
+        asked_for_input: unread.is_empty(),
+        output: output.shown(),
     })
 }
 
-fn end_of(mut output: File) -> anyhow::Result<String> {
-    let length = output.metadata()?.len();
-    let skipped = length.saturating_sub(SHOWN_OF_THE_OUTPUT);
-    output.seek(SeekFrom::Start(skipped))?;
-    let mut end = Vec::new();
-    output.take(SHOWN_OF_THE_OUTPUT).read_to_end(&mut end)?;
-    let end = String::from_utf8_lossy(&end);
-    Ok(if skipped > 0 {
-        format!("…{end}")
-    } else {
-        end.into_owned()
-    })
+impl EndOfTheOutput {
+    fn add(&mut self, part: &[u8]) {
+        self.kept.extend_from_slice(part);
+        let over = self.kept.len().saturating_sub(SHOWN_OF_THE_OUTPUT);
+        self.kept.drain(..over);
+        self.is_cut |= over > 0;
+    }
+
+    fn shown(&self) -> String {
+        let end = String::from_utf8_lossy(&self.kept);
+        if self.is_cut {
+            format!("…{end}")
+        } else {
+            end.into_owned()
+        }
+    }
 }
 
 fn copy_tracked_files(tree: &WorkTree, copy: &Path) -> anyhow::Result<()> {

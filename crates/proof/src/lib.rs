@@ -10,6 +10,7 @@ mod marks;
 mod new_tests;
 mod old_tests;
 mod other_tests;
+mod relay;
 mod result_lines;
 mod results;
 mod rust_source;
@@ -32,6 +33,7 @@ pub use new_tests::{
     verdict,
 };
 pub use old_tests::is_test_file;
+pub use relay::relaying_output;
 pub use rust_source::{builds_only_for_tests, differ_only_in_tests, logs_something_new};
 pub use table::table_file_name;
 pub use test_changes::{RemovedFile, TestChanges, test_changes};

@@ -9,6 +9,13 @@ use test_services::command_in_world;
 const TOOL: &str =
     "case $1 in\n--loud) echo HI;;\n*) echo \"unknown flag $1\" >&2; exit 2;;\nesac\n";
 
+const CONVERSATION: [&str; 4] = [
+    "T3CODE_THREAD_ID",
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS",
+];
+
 struct World(tempfile::TempDir);
 
 impl World {
@@ -55,6 +62,7 @@ impl World {
             .env("HOME", self.0.path())
             .env("WF_STATE_DIR", self.0.path().join("state"))
             .env("WF_UNIT", "1")
+            .envs(CONVERSATION.map(|name| (name, "a-live-one")))
             .env("HOOK_GUIDES", "1")
             .output()
             .unwrap()
@@ -108,6 +116,25 @@ fn an_example_whose_flag_is_gone_fails_with_the_block_and_the_programs_own_words
 }
 
 #[test]
+fn what_a_program_printed_is_shown_also_when_a_later_line_opens_the_output_again() {
+    let code = "sh tool.sh --quiet || true\necho failed >/dev/stderr\necho last\nexit 2";
+    let world = World::with(&block("sh runs", code));
+    world.fails(
+        &[],
+        &["It printed:\n    unknown flag --quiet\n    failed\n    last\n"],
+    );
+    let much = "echo first\nyes | head -c 300000\necho last\nfalse";
+    world.says(&block("sh runs", much));
+    let ran = world.asks(&["check", "--run"]);
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(
+        said.contains("    y\n    last") && said.contains('…'),
+        "{said}"
+    );
+    assert!(!said.contains("    first") && said.len() < 20_000, "{said}");
+}
+
+#[test]
 fn a_mistake_that_works_now_is_refused() {
     let world = World::with(&block("bash fails", "sh tool.sh --quiet"));
     assert_eq!(world.runs(), 1);
@@ -133,8 +160,11 @@ fn an_example_changes_neither_the_checkout_nor_what_the_next_one_finds() {
 
 #[test]
 fn an_example_sees_the_tracked_files_and_nothing_of_the_factory() {
-    let seen = "test ! -e not-tracked\ntest -z \"$WF_UNIT$WF_STATE_DIR\"\ntest \"$(git ls-files | wc -l)\" -eq 2";
-    let world = World::with(&block("sh runs", seen));
+    let ids = CONVERSATION.map(|name| format!("${name}")).concat();
+    let seen = format!(
+        "test ! -e not-tracked\ntest -z \"$WF_UNIT$WF_STATE_DIR{ids}\"\ntest \"$(git ls-files | wc -l)\" -eq 2"
+    );
+    let world = World::with(&block("sh runs", &seen));
     world.put("not-tracked", "");
     assert_eq!(world.runs(), 1);
 }
@@ -171,7 +201,11 @@ fn a_block_with_no_mark_is_listed_and_not_run_and_a_session_never_sees_a_mark() 
 
 #[test]
 fn an_example_that_waits_for_input_fails_with_that_reason_whatever_its_mark() {
-    for (info, code) in [("sh runs", "cat"), ("sh fails", "read answer")] {
+    for (info, code) in [
+        ("sh runs", "cat"),
+        ("sh runs", "cat /dev/stdin"),
+        ("sh fails", "read answer"),
+    ] {
         let world = World::with(&block(info, code));
         world.fails(&[], &["waits for input, and nobody answers"]);
     }
