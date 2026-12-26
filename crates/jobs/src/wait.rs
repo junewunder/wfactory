@@ -5,7 +5,7 @@ use jiff::{SignedDuration, Timestamp};
 use machines::place_in_line;
 use machines::room_wait::{Event, State};
 use machines::{Illegal, Machine, step};
-use os::{Admission, JobName};
+use os::{Admission, JobName, MemoryPressure};
 use serde::Serialize;
 
 use crate::line::{AskedBefore, FIRST_IN_LINE_POLL, PlaceInLine, Refused};
@@ -28,6 +28,8 @@ pub struct Lacks {
     pub disk: bool,
     pub turn: bool,
     pub unseen: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_memory_pressure: Option<MemoryPressure>,
     pub memory: Option<u64>,
     pub memory_goes_to_a_merge_check: bool,
     pub slots: Vec<String>,
@@ -51,8 +53,9 @@ impl NoRoom {
             disk: self.room.disk.refuses(),
             unseen: self.room.unseen.is_some(),
             turn: self.lock_busy.is_some(),
+            high_memory_pressure: self.high_memory_pressure(),
             memory: self
-                .lacks_memory()
+                .lacks_bytes()
                 .or(self
                     .expected
                     .as_ref()
@@ -77,6 +80,9 @@ impl Display for Lacks {
             lacks.push(String::from(
                 "a reading of the jobs running on this machine",
             ));
+        }
+        if self.high_memory_pressure.is_some() {
+            lacks.push(String::from("memory pressure to ease"));
         }
         let whose = if self.memory_goes_to_a_merge_check {
             " beside what is held for a merge check"

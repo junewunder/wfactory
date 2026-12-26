@@ -256,7 +256,7 @@ pub(crate) fn not_as_asked(gh: &Gh, asked: &str, answer: &str, error: &serde_jso
     }
 }
 
-fn repository_asked(gh: &Gh, dir: &Path) -> Result<String, Error> {
+pub(crate) fn repository_asked(gh: &Gh, dir: &Path) -> Result<String, Error> {
     let path = "repos/{owner}/{repo}";
     let answer = gh.run(dir, &["api", path, "--jq", ".full_name"])?;
     let name = answer.trim();

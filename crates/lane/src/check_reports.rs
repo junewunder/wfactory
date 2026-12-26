@@ -21,11 +21,11 @@ pub(crate) struct ReportsAt<'a> {
     gh: &'a Gh,
     dir: &'a Path,
     commit: &'a str,
-    read: Option<Reported>,
+    read: Option<Reported<'a>>,
 }
 
-struct Reported {
-    judge: Judge,
+struct Reported<'a> {
+    judge: Judge<'a>,
     checks: Vec<ReportedCheck>,
 }
 
@@ -91,8 +91,8 @@ fn all_pages<T: DeserializeOwned>(gh: &Gh, asked: &str, answer: &str) -> Result<
         .map_err(|error| not_as_asked(gh, asked, answer, &error))
 }
 
-impl Reported {
-    fn read(gh: &Gh, dir: &Path, commit: &str) -> Result<Reported, Error> {
+impl<'a> Reported<'a> {
+    fn read(gh: &'a Gh, dir: &'a Path, commit: &str) -> Result<Reported<'a>, Error> {
         let commit_asked = format!("commit={commit}");
         let args = [
             "api",
@@ -124,7 +124,7 @@ impl Reported {
             checks.extend(nodes.into_iter().flatten());
         }
         Ok(Reported {
-            judge: gh.words_from.judge(&viewer)?,
+            judge: gh.judge(dir, None, &viewer)?,
             checks,
         })
     }
@@ -166,7 +166,7 @@ impl<'a> ReportsAt<'a> {
         };
         let (run, description) = (check.database_id, check.description.clone());
         let writer = check.writer();
-        let heard = reported.judge.trusts_account(writer.as_ref());
+        let heard = reported.judge.trusts_account(writer.as_ref())?;
         let words = match run {
             Some(run) => {
                 let run = run.to_string();

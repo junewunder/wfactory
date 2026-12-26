@@ -334,11 +334,13 @@ pub fn everything_ran_with_the_files_it_wrote(command: &str, folder: &Path) -> V
         folder,
         Sight {
             is_there: is_named_in_full,
+            substitutions_before_pipeline: true,
             ..Sight::of_the_call_alone()
         },
     );
     let mut all = Vec::new();
     each_with_what_it_wrote(&mut walked, Writes::from(folder), |found, wrote| {
+        let found = found.map(|(_, found)| found);
         all.push(RanAndWrote {
             ran: found.map(|found| found.ran_in.clone()),
             shows: found.map_or_else(Vec::new, |found| Writes::from(folder).shown_by(found)),
@@ -357,9 +359,21 @@ pub(crate) fn written_in_order(
     let mut around = WrittenAround::default();
     let mut now = Now::Before;
     let mut walked = walk_telling_its_folder(command, folder, sight);
+    let matched: Vec<_> = walked
+        .found
+        .iter()
+        .map(|found| is_the_one(&found.ran_in.ran))
+        .collect();
+    for opened in &mut walked.opened {
+        if let Some(end) = opened.subshell_ends_before
+            && let Some(nth) = (opened.before_the_command..end).find(|&nth| matched[nth])
+        {
+            opened.before_the_command = nth;
+        }
+    }
     each_with_what_it_wrote(&mut walked, Writes::from(folder), |found, wrote| {
-        let matches = found.is_some_and(|found| is_the_one(&found.ran_in.ran));
-        let piped = found.is_some_and(|found| matches!(found.input, Input::FromAPipe));
+        let matches = found.is_some_and(|(nth, _)| matched[nth]);
+        let piped = found.is_some_and(|(_, found)| matches!(found.input, Input::FromAPipe));
         if matches && !(now == Now::InItsPipeline && piped) {
             around.unnamed_in_an_earlier_pipeline = around.by_what_it_printed.something_not_named;
             let after = std::mem::take(&mut around.after);
@@ -384,7 +398,7 @@ pub(super) fn in_the_body(walked: &mut Walked) -> FilesWritten {
 fn each_with_what_it_wrote(
     walked: &mut Walked,
     mut here: Writes<'_>,
-    mut take: impl FnMut(Option<&Found>, FilesWritten),
+    mut take: impl FnMut(Option<(usize, &Found)>, FilesWritten),
 ) {
     let Walked { found, opened, .. } = walked;
     opened.sort_by_key(|opened| opened.before_the_command);
@@ -421,7 +435,10 @@ fn each_with_what_it_wrote(
             Place::Container(_) => in_a_container.ran(found, input),
             Place::OtherMachine(_) => {}
         }
-        take(Some(found), written_so_far(&mut here, &mut in_a_container));
+        take(
+            Some((nth, found)),
+            written_so_far(&mut here, &mut in_a_container),
+        );
     }
     for opened in opened {
         open(opened, &mut here, &mut in_a_container);

@@ -1083,20 +1083,29 @@ fn a_job_below_its_cap_ends_by_itself_with_a_peak_near_what_it_held() {
 #[test]
 fn on_a_mac_memory_and_cores_come_from_its_programs_unless_the_folder_holds_a_meminfo() {
     let dir = tempfile::tempdir().unwrap();
-    let program = |name: &str, prints: &str| {
+    let program = |name: &str, script: &str| {
         let path = dir.path().join(name);
-        os::write_program(&path, format!("#!/bin/sh\ncat <<'END'\n{prints}END\n")).unwrap();
+        os::write_program(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         path
     };
     let mac = Supervised::apart_in(dir.path()).on_a_mac_with(MacPrograms {
         vm_stat: program(
             "vm_stat",
-            "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 5.\nPages inactive: 2.\nPages speculative: 1.\n",
+            "echo 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 5.\nPages inactive: 2.\nPages speculative: 1.'",
         ),
-        sysctl: program("sysctl", "10\n{ 2.01 2.19 2.20 }\n"),
+        sysctl: program(
+            "sysctl",
+            r#"case "$*" in
+    "-n kern.memorystatus_vm_pressure_level") echo 2 ;;
+    "-n hw.logicalcpu vm.loadavg") echo '10
+{ 2.01 2.19 2.20 }' ;;
+    *) exit 1 ;;
+esac"#,
+        ),
         ..MacPrograms::default()
     });
     assert_eq!(mac.memory_available(), Memory::Known { bytes: 8 * 16384 });
+    assert_eq!(mac.memory_pressure(), Some(os::MemoryPressure::Warning));
     assert_eq!(
         mac.cores(),
         Cores::Known {
@@ -1107,6 +1116,11 @@ fn on_a_mac_memory_and_cores_come_from_its_programs_unless_the_folder_holds_a_me
     let given = dir.path().join(os::MEMINFO_IN_ITS_FOLDER);
     std::fs::write(given, "MemAvailable: 7 kB\n").unwrap();
     assert_eq!(mac.memory_available(), Memory::Known { bytes: 7 * 1024 });
+    assert_eq!(
+        mac.memory_pressure(),
+        None,
+        "keep the Mac's pressure out of a supplied meminfo"
+    );
 }
 
 const WATCHES_THE_PID_IT_IS_GIVEN: &str = concat!(

@@ -163,6 +163,7 @@ pub(super) struct Found {
 
 pub(super) struct Opened {
     pub(super) before_the_command: usize,
+    pub(super) subshell_ends_before: Option<usize>,
     pub(super) targets: Vec<Target>,
     pub(super) folder: Option<PathBuf>,
     pub(super) place: Place,
@@ -213,6 +214,7 @@ pub fn everything_ran(pipelines: &[Pipeline], variables: Variables) -> Vec<Ran> 
 #[derive(Clone, Copy)]
 pub(crate) struct Sight<'s> {
     pub(crate) is_there: IsThere,
+    pub(crate) substitutions_before_pipeline: bool,
     pub(crate) keeps_variables_in_folders: bool,
     pub(crate) files_run: FilesRun<'s>,
     pub(crate) up_to: Option<UpTo>,
@@ -227,6 +229,7 @@ impl Sight<'_> {
     fn with(is_there: IsThere) -> Self {
         Sight {
             is_there,
+            substitutions_before_pipeline: false,
             keeps_variables_in_folders: false,
             files_run: FilesRun::NotOpened,
             up_to: None,
@@ -466,6 +469,15 @@ impl InputLeft {
 }
 
 impl Walked {
+    fn doubt_since(&mut self, found_before: usize, opened_before: usize) {
+        for found in &mut self.found[found_before..] {
+            found.is_sure = false;
+        }
+        for opened in &mut self.opened[opened_before..] {
+            opened.is_sure = false;
+        }
+    }
+
     fn reading(self) -> Reading {
         let mut ran: Vec<RanIn> = self.found.into_iter().map(|found| found.ran_in).collect();
         for opened in self.opened {
@@ -633,9 +645,17 @@ impl<'s> Walk<'s> {
             }
             for simple in step.redirects_alone {
                 scope.enter(simple);
-                let stand = sure.of_redirects_alone(nth);
+                let mut stand = sure.of_redirects_alone(nth);
                 scope.stands_in(folder.as_deref(), stand.folder_is_in_doubt);
-                let opened = opening(scope.clone(), folder.as_deref(), walked);
+                let mut opened = opening(scope.clone(), folder.as_deref(), walked);
+                if let Some((first, _)) = stand.closes_what_opened_at
+                    && !simple.is_fed_by_a_pipe
+                    && steps_began[first] < walked.found.len()
+                {
+                    opened.before_the_command = steps_began[first];
+                } else {
+                    stand.closes_what_opened_at = None;
+                }
                 self.opens(simple, &opened, stand, &sure, walked);
             }
             steps_began.push(walked.found.len());
@@ -650,6 +670,16 @@ impl<'s> Walk<'s> {
                     let mut around_it = scope.clone();
                     around_it.stands_in(folder.as_deref(), stand.folder_is_in_doubt_around_it);
                     openings.insert(redirect, opening(around_it, folder.as_deref(), walked));
+                }
+                if at == 0 && self.sight.substitutions_before_pipeline {
+                    for command in step.commands {
+                        let (found_before, opened_before) =
+                            (walked.found.len(), walked.opened.len());
+                        self.substitutions(command, &scope, folder.as_ref(), walked);
+                        if !sure.is_sure_of(command) {
+                            walked.doubt_since(found_before, opened_before);
+                        }
+                    }
                 }
                 if !simple.redirects.is_empty() {
                     let opened = openings
@@ -700,12 +730,7 @@ impl<'s> Walk<'s> {
                     fed_by.push(feeds_the_next);
                 }
                 if !sure.is_sure_of(simple) {
-                    for found in &mut walked.found[found_before..] {
-                        found.is_sure = false;
-                    }
-                    for opened in &mut walked.opened[opened_before..] {
-                        opened.is_sure = false;
-                    }
+                    walked.doubt_since(found_before, opened_before);
                 }
                 if step.can_move_the_shell {
                     folder = next;
@@ -757,6 +782,9 @@ impl<'s> Walk<'s> {
         }
         walked.opened.push(Opened {
             before_the_command: opening.before_the_command,
+            subshell_ends_before: (simple.words.is_empty()
+                && stand.closes_what_opened_at.is_some())
+            .then_some(walked.found.len()),
             targets,
             folder: opening.folder.clone(),
             place: self.around.place.clone(),
@@ -768,6 +796,24 @@ impl<'s> Walk<'s> {
             by_no_command,
             takes_this_commands_output: !by_no_command && stand.closes_what_opened_at.is_none(),
         });
+    }
+
+    fn substitutions(
+        &self,
+        simple: &Simple,
+        scope: &Scope,
+        folder: Option<&Folder>,
+        walked: &mut Walked,
+    ) {
+        for substitution in simple.substitutions_it_runs() {
+            if !self.substituted_before.contains(substitution) {
+                let before = walked.found.len();
+                self.text(substitution, scope.inside(), folder.cloned(), walked);
+                for found in &mut walked.found[before..] {
+                    found.ran_in.within_substitutions.push(substitution.clone());
+                }
+            }
+        }
     }
 
     fn simple(
@@ -828,14 +874,8 @@ impl<'s> Walk<'s> {
                 is_sure: true,
             });
         }
-        for substitution in simple.substitutions_it_runs() {
-            if !self.substituted_before.contains(substitution) {
-                let before = walked.found.len();
-                self.text(substitution, scope.inside(), folder.cloned(), walked);
-                for found in &mut walked.found[before..] {
-                    found.ran_in.within_substitutions.push(substitution.clone());
-                }
-            }
+        if !self.sight.substitutions_before_pipeline {
+            self.substitutions(simple, scope, folder, walked);
         }
         let Some(ran) = read.ran else {
             return folder.cloned();
@@ -1595,7 +1635,7 @@ mod tests {
     #[test]
     fn redirects_keep_their_order_and_say_whose_output_they_take() {
         let ran = everything_ran_from(
-            "echo x >> a; { echo y; echo z; } > b; > c && git add .",
+            "echo x >> a; { echo y; echo z; } > b; > c && git add .; (cd /tmp && make) > d",
             Path::new("/"),
         );
         let opened: Vec<_> = ran
@@ -1617,6 +1657,7 @@ mod tests {
                 ("echo", Path::new("/a"), true, true),
                 ("echo", Path::new("/b"), false, false),
                 ("git", Path::new("/c"), false, false),
+                ("cd", Path::new("/d"), false, false),
             ]
         );
     }

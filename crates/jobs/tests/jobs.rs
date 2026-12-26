@@ -20,8 +20,8 @@ use machines::job::State;
 use machines::room_wait;
 use os::{
     Admission, Cores, EarlierPeak, End, ForgetError, HeldPeak, How, InLine, InUse, JobName,
-    JobSpec, LaunchLimits, Memory, NotAdmitted, Observed, Os, Promised, ReadLimits, Reserved,
-    StartError, Supervised, Systemd, Unreachable, WithFiles,
+    JobSpec, LaunchLimits, Memory, MemoryPressure, NotAdmitted, Observed, Os, Promised, ReadLimits,
+    Reserved, StartError, Supervised, Systemd, Unreachable, WithFiles,
 };
 use store::Store;
 use test_services::{AnotherLooksFirst, Call, Scripted, command_in_world};
@@ -1506,6 +1506,66 @@ fn no_room(result: Result<Job, Error>) -> NoRoom {
 }
 
 #[test]
+fn memory_pressure_refuses_a_declared_need_even_when_the_bytes_would_fit() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(9));
+    let mut factory = fixture.factory(&[]);
+    let request = fixture.needing(2);
+    for pressure in [MemoryPressure::Warning, MemoryPressure::Critical] {
+        fixture.os.set_memory_pressure(pressure);
+        let refused = no_room(factory.launches(&request, 0));
+        assert_eq!(refused.room.left(), Some(6 * GIB));
+        assert_eq!(refused.lacks().high_memory_pressure, Some(pressure));
+        assert_eq!(refused.lacks().memory, None, "the bytes fit");
+        let why = refused.to_string();
+        assert!(
+            why.contains("memory pressure") && why.contains(&pressure.to_string()),
+            "{why}"
+        );
+        assert!(fixture.os.starts().is_empty());
+    }
+    fixture.os.set_memory_pressure(MemoryPressure::Unknown);
+    factory.launches(&request, 1).unwrap();
+    fixture.os.set_available(gib(1));
+    no_room(factory.launches(&request, 2));
+}
+
+#[test]
+fn a_job_without_a_declared_need_can_take_a_slot_while_another_waits_for_pressure_to_ease() {
+    let fixture = Fixture::new();
+    fixture.os.set_available(gib(9));
+    let mut factory = fixture.factory(&[("heavy", 1)]);
+    let heavy = fixture.taking(&["heavy"]);
+    let declared = Request {
+        slots: heavy.slots.clone(),
+        merge_check: true,
+        ..fixture.needing(2)
+    };
+    let mut wait = WaitForRoom::new();
+    fixture.os.set_memory_pressure(MemoryPressure::Warning);
+    no_room(factory.asks(&declared, &mut wait, 0));
+    let job = factory.launches(&heavy, 1).unwrap();
+    fixture.ends(&job, 2);
+    fixture.os.set_memory_pressure(MemoryPressure::Normal);
+    factory.asks(&declared, &mut wait, 3).unwrap();
+}
+
+#[test]
+fn a_job_without_a_declared_need_starts_at_every_memory_pressure_level() {
+    let fixture = Fixture::new();
+    let mut factory = fixture.factory(&[]);
+    for pressure in [
+        MemoryPressure::Normal,
+        MemoryPressure::Warning,
+        MemoryPressure::Critical,
+        MemoryPressure::Unknown,
+    ] {
+        fixture.os.set_memory_pressure(pressure);
+        factory.launches(&fixture.request(), 0).unwrap();
+    }
+}
+
+#[test]
 fn a_job_that_names_its_need_starts_only_when_that_much_is_left_and_otherwise_writes_no_row() {
     let fixture = Fixture::new();
     let mut store = fixture.store();
@@ -2279,6 +2339,37 @@ fn a_wait_says_why_again_when_what_it_lacks_changes_and_only_then() {
 }
 
 #[test]
+fn a_wait_logs_when_the_bytes_fit_but_memory_pressure_is_high() {
+    let fixture = Fixture::new();
+    let ((), capture) = captured(|| {
+        let mut factory = fixture.factory(&[]);
+        let request = fixture.needing(2);
+        let mut wait = WaitForRoom::new();
+        fixture.os.set_available(gib(4));
+        no_room(factory.asks(&request, &mut wait, 0));
+        fixture.os.set_available(gib(9));
+        fixture.os.set_memory_pressure(MemoryPressure::Warning);
+        no_room(factory.asks(&request, &mut wait, 15));
+        fixture.os.set_memory_pressure(MemoryPressure::Normal);
+        factory.asks(&request, &mut wait, 30).unwrap();
+    });
+    let waits = capture.named(WAITS_FOR_ROOM_EVENT);
+    assert_eq!(
+        waits.len(),
+        2,
+        "log the change to memory pressure at once: {waits:?}"
+    );
+    assert!(waits[0]["why"].starts_with("no room: it needs 2.0 GiB free"));
+    assert_eq!(waits[1]["waited_ms"], "15000");
+    assert_eq!(
+        waits[1]["why"],
+        "no room: memory pressure is at warning level"
+    );
+    let found = capture.named(FOUND_ROOM_EVENT);
+    assert_eq!(found[0]["waited_for"], "memory pressure to ease");
+}
+
+#[test]
 fn a_wait_whose_lack_comes_and_goes_says_each_lack_once_not_once_a_flap() {
     let fixture = Fixture::new();
     fixture.os.set_available(gib(20));
@@ -2585,6 +2676,7 @@ fn a_unit_with_no_launch_time_holds_its_whole_need() {
         "a job counted at its declared need asks for no margin over it"
     );
     let room = Room {
+        memory_pressure: None,
         memory_limit: None,
         disk: os::Disk {
             free: 40 * GIB,
@@ -2713,6 +2805,7 @@ fn settled(id: u32) -> Promise {
 #[test]
 fn six_settled_jobs_hold_one_margin_and_the_two_largest_returns_between_them_not_one_each() {
     let room = Room {
+        memory_pressure: None,
         memory_limit: None,
         disk: os::Disk {
             free: 40 * GIB,
@@ -2838,6 +2931,7 @@ fn the_returns_held_are_the_two_largest_and_a_job_settling_or_with_a_curve_keeps
     };
     let curve = format!("0:{},90:0", 5 * GIB);
     let room = Room {
+        memory_pressure: None,
         memory_limit: None,
         disk: os::Disk {
             free: 40 * GIB,

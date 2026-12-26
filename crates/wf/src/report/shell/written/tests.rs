@@ -762,6 +762,15 @@ fn what_a_command_writes_is_told_apart_by_the_check_in_it() {
         ("> a; make check > b", &["a"], &["b"], &[]),
         ("> a; make check; touch b", &["a"], &[], &["b"]),
         ("{ make check; } > a", &[], &["a"], &[]),
+        ("(make check) > a", &[], &["a"], &[]),
+        ("(cd sub && make check) > a", &[], &["a"], &[]),
+        ("(cd sub && (make check)) >> a", &[], &["a"], &[]),
+        ("(make check) > a | tee b", &[], &["a", "b"], &[]),
+        ("(make check); > a", &[], &[], &["a"]),
+        ("(> a) > b; make check", &["a", "b"], &[], &[]),
+        ("(make check) > a; > b", &[], &["a"], &["b"]),
+        ("(make check; touch b) > a", &[], &["a"], &["b"]),
+        ("make check; (echo x) > a", &[], &[], &["a"]),
         ("make check > a", &[], &["a"], &[]),
         ("make check 2>&1 | tail -5 | tee a", &[], &["a"], &[]),
         ("make check | tee a; touch b", &[], &["a"], &["b"]),
@@ -829,6 +838,15 @@ fn a_file_removed_and_then_written_on_one_side_of_a_check_is_named_once_and_not_
 fn what_a_command_shows_and_writes_is_told_in_the_order_it_ran() {
     for (command, expected) in [
         ("cat a && echo x >> a", "cat shows a; echo writes a"),
+        (
+            r#"echo "$(tail -n +2 a)" > a"#,
+            "tail shows a; echo writes a",
+        ),
+        (
+            "echo $(echo $(cat a) > b) `cat b` > c",
+            "cat shows a; echo writes b; cat shows b; echo writes c",
+        ),
+        ("cat a $(> a)", "writes a; cat shows a"),
         ("sed -i s/x/y/ a; cat a", "sed writes a; cat shows a"),
         ("> a; cat a", "writes a; cat shows a"),
         ("cat a; > a", "cat shows a; writes a"),

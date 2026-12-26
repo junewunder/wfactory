@@ -136,6 +136,10 @@ impl Os for AnotherLooksFirst<'_> {
         self.os.memory_available()
     }
 
+    fn memory_pressure(&self) -> Option<os::MemoryPressure> {
+        self.os.memory_pressure()
+    }
+
     fn disk(&self, dir: &Path) -> Result<Disk, String> {
         self.os.disk(dir)
     }

@@ -141,19 +141,17 @@ impl Refused<'_> {
     }
 
     fn told_its_memory_hold(&self, expected: &Expected) -> Option<hold::Event> {
-        if self.no_room.room.unseen.is_some() || self.no_room.room.available.known().is_none() {
+        let room = &self.no_room.room;
+        if room.unseen.is_some() || room.available.known().is_none() {
             return None;
         }
-        let waits_for_memory = !self.no_room.room.has_memory_for(expected)
+        let waits_for_memory = !room.has_bytes_for(expected, room.reserve)
             || !self.no_room.standing.memory_held_for.is_empty();
-        let lacks_nothing_else = !self.no_room.room.disk.refuses()
-            && self.no_room.room.full_slots(&self.request.slots).is_empty()
+        let lacks_nothing_else = !room.disk.refuses()
+            && room.full_slots(&self.request.slots).is_empty()
             && self.no_room.standing.goes_first.is_empty();
         Some(
-            if waits_for_memory
-                && lacks_nothing_else
-                && self.no_room.room.has_ever_memory_for(expected)
-            {
+            if waits_for_memory && lacks_nothing_else && room.has_ever_memory_for(expected) {
                 hold::Event::LacksOnlyMemory
             } else {
                 hold::Event::CouldNotUseIt
@@ -286,7 +284,7 @@ impl Size {
         matches!(self, Size::OfAHold)
             || self
                 .expected()
-                .is_some_and(|expected| room.has_memory_for(expected))
+                .is_some_and(|expected| room.has_bytes_for(expected, room.reserve))
     }
 }
 
@@ -477,10 +475,8 @@ impl Room {
     }
 
     fn has_memory_for_ticket(&self, ticket: &Ticket) -> bool {
-        expected_of(ticket).is_none_or(|expected| {
-            self.left_keeping(ticket.memory_reserve, expected.margin)
-                .is_some_and(|left| left >= expected.size)
-        })
+        expected_of(ticket)
+            .is_none_or(|expected| self.admits_memory(&expected, ticket.memory_reserve))
     }
 
     fn would_admit(&self, ticket: &Ticket) -> bool {

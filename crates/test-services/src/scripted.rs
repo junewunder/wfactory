@@ -7,8 +7,8 @@ use std::time::Duration;
 use os::{
     ADMISSION_WAIT, Admission, Admits, Cores, Disk, ForgetError, FoundProgram, Gate, HeldFolder,
     HeldPeak, InLine, InstallError, Installed, JobName, JobPath, JobSpec, Lingering, Memory,
-    NoManager, NotAdmitted, Observed, Os, Promised, Reserved, SERVICE_MANAGER, Service,
-    ServiceSeen, SlowManager, StartError, TimedCommand, UnitsHeld, Unreachable, WithFiles,
+    MemoryPressure, NoManager, NotAdmitted, Observed, Os, Promised, Reserved, SERVICE_MANAGER,
+    Service, ServiceSeen, SlowManager, StartError, TimedCommand, UnitsHeld, Unreachable, WithFiles,
     fence_refusal, systemd_unit_env, systemd_unit_text,
 };
 
@@ -89,6 +89,7 @@ struct Script {
     sandboxes_refused: Option<String>,
     unreachable: Option<String>,
     available: Option<Memory>,
+    memory_pressure: Option<MemoryPressure>,
     admission_wait: Duration,
     disk: Option<Result<Disk, String>>,
     listening: BTreeMap<u16, os::PortHolder>,
@@ -127,6 +128,7 @@ impl Default for Script {
             sandboxes_refused: None,
             unreachable: None,
             available: None,
+            memory_pressure: None,
             admission_wait: ADMISSION_WAIT,
             disk: None,
             listening: BTreeMap::new(),
@@ -301,6 +303,10 @@ impl Scripted {
 
     pub fn set_available(&self, memory: Memory) {
         self.script().available = Some(memory);
+    }
+
+    pub fn set_memory_pressure(&self, pressure: MemoryPressure) {
+        self.script().memory_pressure = Some(pressure);
     }
 
     pub fn set_disk(&self, disk: Result<Disk, String>) {
@@ -590,6 +596,10 @@ impl Os for Scripted {
             })
             .map(|(name, _)| name.clone())
             .collect())
+    }
+
+    fn memory_pressure(&self) -> Option<MemoryPressure> {
+        self.script().memory_pressure
     }
 
     fn memory_available(&self) -> Memory {

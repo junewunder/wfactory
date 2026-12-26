@@ -12,7 +12,7 @@ use tracker::{ClosedIssue, LabelFilter, Outside, QueuePlace, Tracker, UnderKey, 
 use crate::issue_titles::Titles;
 use crate::issues::{KEEP_LISTING, OfferedBy, issue_key, issue_of_key};
 use crate::labels_from::{Approvers, Labelings, LabelsFrom};
-use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WRITTEN_FIELDS, WordsFrom};
+use crate::words::{NOT_THE_FACTORYS_WORDS, VIEWER_FIELD, WordsFrom};
 use crate::{FRESH_ISSUES_ENV, Issue, Issues, Listing, Take, TakeFailed, Took};
 
 pub const TITLE_LEFT_OUT: &str =
@@ -256,13 +256,15 @@ pub(crate) struct Record {
     pub(crate) trusted: bool,
 }
 
-fn parse(raw: &str, numbers: &[u64], from: WordsFrom) -> Result<Vec<Record>, TakeFailed> {
+fn parse(raw: &str, numbers: &[u64], issues: &Issues) -> Result<Vec<Record>, TakeFailed> {
     let mut data: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("GitHub dependencies: {e}"))?;
     if !data["errors"].is_null() {
         return Err(format!("GitHub dependencies: {}", data["errors"]).into());
     }
-    let judge = from.judge(&data["data"]["viewer"])?;
+    let mut judge = issues
+        .gh
+        .judge(&issues.dir, Some(issues.repo()), &data["data"]["viewer"])?;
     numbers
         .iter()
         .map(|&n| {
@@ -295,8 +297,9 @@ pub(crate) fn records(
         .split_once('/')
         .ok_or_else(|| "expected owner/repo".to_owned())?;
     let labelings = labels_from.asked_with_each_issue();
+    let written = issues.gh.words_from.written_fields();
     let fields: String = batch.iter().map(|n| format!(
-        "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {WRITTEN_FIELDS} \
+        "i{n}:issue(number:{n}){{number title body state labels(first:100){{nodes{{name}}}} {written} \
         blockedBy(first:100){{totalCount nodes{{number state stateReason repository{{nameWithOwner}}}}}} \
         timelineItems(itemTypes:[CLOSED_EVENT],last:1){{nodes{{... on ClosedEvent{{createdAt}}}}}} {labelings}\
         closedByPullRequestsReferences(first:20){{nodes{{number state headRefName isCrossRepository repository{{nameWithOwner}}}}}}}} "
@@ -307,7 +310,10 @@ pub(crate) fn records(
     let owner = format!("owner={owner}");
     let name = format!("name={name}");
     let mut args = vec!["api", "graphql", "-f", &query, "-f", &owner, "-f", &name];
-    if !fresh && std::env::var_os(FRESH_ISSUES_ENV).is_none() {
+    if !fresh
+        && issues.gh.words_from != WordsFrom::WhoCanPush
+        && std::env::var_os(FRESH_ISSUES_ENV).is_none()
+    {
         args.extend(["--cache", "30s"]);
     }
     let raw = issues
@@ -316,7 +322,7 @@ pub(crate) fn records(
         .asking_about("issue", batch.iter().copied())
         .run(&issues.dir, &args)
         .map_err(crate::Error::from)?;
-    let read = parse(&raw, batch, issues.gh.words_from)?;
+    let read = parse(&raw, batch, issues)?;
     Titles::of(issues).share(asked_at, &read);
     Ok(read)
 }

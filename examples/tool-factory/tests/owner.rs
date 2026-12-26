@@ -421,7 +421,7 @@ fn an_owners_session_is_told_what_to_use_then_the_factorys_tools_and_ground_rule
                 "The factory's own commands: run `{FACTORY} --help`. One of them, `scratch new NAME`, makes a folder for scripts, downloads and notes."
             ),
             &format!(
-                "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{FACTORY} job room` mean wider or more jobs are yours to start, and a job refused or waiting while memory is available is a fault to fix then, not a status to report. `{FACTORY} job start --wait 8h` waits for room itself: never write a loop around start."
+                "Jobs fill memory, not cores: once a fan-out is past its settle time, idle cores with nothing waiting in `{FACTORY} job room` mean wider or more jobs are yours to start, and a job refused or waiting despite enough available memory and no memory pressure is a fault to fix then. `{FACTORY} job start --wait 8h` waits for room itself: never write a loop around start."
             ),
             &format!(
                 "A slow command whose result depends only on its inputs, run again and again, belongs in the cache: the factory's code keeps it under a key wf hashes, and `{FACTORY} cache --help` says how."
