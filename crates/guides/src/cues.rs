@@ -7,12 +7,15 @@ pub mod reads;
 pub mod words;
 
 use std::cmp::Reverse;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use together::Changed;
+use wf::first_look::WorkTree;
 use wf::hook::Event;
 
+use crate::checkout;
 use crate::guide::Guide;
+use crate::personal::ForSession;
 
 pub struct Kind {
     pub key: &'static str,
@@ -63,6 +66,16 @@ pub fn called_for(event: &Event) -> anyhow::Result<Vec<Called>> {
     Ok(called)
 }
 
-pub fn called_for_by_changes(changed: &[Changed]) -> Vec<Called> {
-    paths::called_for_by_changes(changed)
+pub fn called_for_by_changes(event: &Event, changed: &[Changed]) -> Vec<Called> {
+    paths::called_for_by_changes(event, changed)
+}
+
+fn that_may_apply<'p>(
+    own: &ForSession,
+    tree: &WorkTree,
+    paths: impl IntoIterator<Item = &'p Path>,
+) -> Vec<Guide> {
+    let mut guides = checkout::above(tree.folder(), paths);
+    guides.extend(own.beside(tree));
+    guides
 }

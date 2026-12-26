@@ -28,7 +28,8 @@ pub fn show(
     };
     let given = events("arm.given")?;
     let mut offers = offered_by_guide(&given);
-    let deliveries = events(DELIVERED)?;
+    let mut deliveries = events(DELIVERED)?;
+    deliveries.retain(|row| row.fields["personal"].is_null());
     let sources = if offers.is_empty() {
         Sources::default()
     } else {

@@ -26,7 +26,7 @@ impl Limits {
     ) -> Room {
         let to_name_them_all: usize = guides
             .into_iter()
-            .map(|guide| named(guide).chars().count())
+            .map(|guide| named(guide).chars().count() + guide.introduction().len())
             .sum();
         Room {
             words: self
@@ -62,8 +62,13 @@ impl Room {
 }
 
 pub(crate) fn named(guide: &Guide) -> String {
+    let whose = if guide.keeper().is_a_person() {
+        ", a preference of the person who opened this session,"
+    } else {
+        ""
+    };
     format!(
-        "Read {} if this applies, since there is no room for it here: {}",
+        "Read {}{whose} if this applies, since there is no room for it here: {}",
         place_of(guide),
         guide.cue
     )

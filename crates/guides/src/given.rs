@@ -109,7 +109,7 @@ pub fn give_after_a_shell_call<U: ForUnits>(
 ) -> anyhow::Result<Answer> {
     let mut called = cues::called_for(event)?;
     let changed = together::changed_by_this_call(event, hand)?;
-    called.extend(cues::called_for_by_changes(&changed));
+    called.extend(cues::called_for_by_changes(event, &changed));
     if U::GIVES_INSTRUCTIONS {
         called.extend(nested::called_for_by_changes(event, &changed)?);
     }
@@ -268,20 +268,25 @@ fn tell_new_ones(
         called.into_iter().partition(|(_, Called { guide, .. })| {
             room.as_mut().is_none_or(|room| room.takes(&guide.body))
         });
-    given.sort_by_key(|(place, called)| match called.told {
-        Told::ClosestFirst => (called.told, 0),
-        Told::AfterThoseInTheOrderCalled => (called.told, *place),
+    given.sort_by_key(|(place, called)| {
+        let place = match called.told {
+            Told::ClosestFirst => 0,
+            Told::AfterThoseInTheOrderCalled => *place,
+        };
+        let is_a_persons = called.guide.keeper().is_a_person();
+        (is_a_persons, called.told, place)
     });
     let keeps_words = lane::forgotten_on_request(state_dir, context.session).is_none();
     let mut told = Vec::new();
     for (_, Called { guide, by, .. }) in given {
+        let key = key_of(&guide);
         let Logged {
             path,
             words: said,
             command,
             read,
             failed,
-        } = by.logged(keeps_words);
+        } = by.logged(keeps_words, &guide);
         tracing::info!(
             name: DELIVERED,
             unit = step.map(|step| step.unit.0),
@@ -291,7 +296,9 @@ fn tell_new_ones(
             subagent = context.subagent,
             compactions = (context.compactions > 0).then_some(context.compactions),
             guide = guide.name,
-            from = guide.from,
+            personal = key.personal,
+            area = key.area,
+            from = key.from,
             path,
             words = said,
             command,
@@ -300,10 +307,11 @@ fn tell_new_ones(
             body_words = words(&guide.body),
             "guide.delivered"
         );
-        told.push(guide.body);
+        told.push(guide.as_told());
     }
     for (_, Called { guide, by, .. }) in held_back {
-        if named_before.contains(&key_of(&guide)) {
+        let key = key_of(&guide);
+        if named_before.contains(&key) {
             continue;
         }
         let Logged {
@@ -312,7 +320,7 @@ fn tell_new_ones(
             command,
             read,
             failed,
-        } = by.logged(keeps_words);
+        } = by.logged(keeps_words, &guide);
         tracing::info!(
             name: HELD_BACK,
             unit = step.map(|step| step.unit.0),
@@ -322,7 +330,9 @@ fn tell_new_ones(
             subagent = context.subagent,
             compactions = (context.compactions > 0).then_some(context.compactions),
             guide = guide.name,
-            from = guide.from,
+            personal = key.personal,
+            area = key.area,
+            from = key.from,
             path,
             words = said,
             command,
@@ -337,15 +347,34 @@ fn tell_new_ones(
     Ok(told)
 }
 
-fn how_far(called: &Called) -> (Distance, &Path, Option<&str>) {
+fn how_far(called: &Called) -> (bool, Distance, &Path, Option<&str>) {
     let guide = &called.guide;
-    (called.distance, guide.file(), guide.from.as_deref())
+    (
+        guide.keeper().is_a_person(),
+        called.distance,
+        guide.file(),
+        guide.from.as_deref(),
+    )
 }
 
-type Key = (String, Option<String>);
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    guide: String,
+    from: Option<String>,
+    personal: Option<String>,
+    area: Option<u64>,
+}
 
 fn key_of(guide: &Guide) -> Key {
-    (guide.name.clone(), guide.from.clone())
+    let personal = guide.keeper().logged();
+    Key {
+        guide: guide.name.clone(),
+        from: guide.from.clone().filter(|_| personal.is_none()),
+        area: personal
+            .and(guide.from.as_ref())
+            .and_then(|_| u64::try_from(guide.area()).ok()),
+        personal: personal.map(str::to_owned),
+    }
 }
 
 #[derive(Default)]
@@ -358,7 +387,8 @@ struct Logged {
 }
 
 impl By {
-    fn logged(self, keeps_words: bool) -> Logged {
+    fn logged(self, keeps_words: bool, guide: &Guide) -> Logged {
+        let keeps_the_guides_text = keeps_words && !guide.keeper().is_a_person();
         let mut cue = Logged::default();
         match self {
             By::Path(path) => cue.path = Some(path.display().to_string()),
@@ -370,8 +400,8 @@ impl By {
         }
         Logged {
             path: cue.path.filter(|_| keeps_words),
-            words: cue.words.filter(|_| keeps_words),
-            command: cue.command.filter(|_| keeps_words),
+            words: cue.words.filter(|_| keeps_the_guides_text),
+            command: cue.command.filter(|_| keeps_the_guides_text),
             read: cue.read.filter(|_| keeps_words),
             failed: cue.failed,
         }
@@ -481,7 +511,12 @@ struct Delivered {
 
 fn key_logged_in(row: &EventRow) -> Option<Key> {
     let text = |name: &str| row.fields[name].as_str().map(str::to_owned);
-    Some((text("guide")?, text("from")))
+    Some(Key {
+        guide: text("guide")?,
+        from: text("from"),
+        personal: text("personal"),
+        area: row.fields["area"].as_u64(),
+    })
 }
 
 fn logged(state_dir: &Path, name: &str) -> anyhow::Result<Vec<EventRow>> {

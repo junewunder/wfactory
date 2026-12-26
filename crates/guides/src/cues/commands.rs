@@ -7,9 +7,9 @@ use wf::report::shell::git::GitWords;
 use super::ran::{
     self, Below, FILLED_IN_BY_THE_SHELL, Ran, any_file_in, in_a_tree_of_ours, placed,
 };
-use super::{By, Called, Distance, Kind, Told};
-use crate::checkout;
+use super::{By, Called, Distance, Kind, Told, that_may_apply};
 use crate::guide::Guide;
+use crate::personal::ForSession;
 
 pub const KIND: Kind = Kind {
     key: "commands",
@@ -40,13 +40,14 @@ fn fault(written: &str) -> Option<String> {
 }
 
 fn called_for(event: &Event) -> Vec<Called> {
+    let own = ForSession::at(event.step);
     ran::by_this_call(event)
         .iter()
-        .flat_map(called_for_by)
+        .flat_map(|ran| called_for_by(ran, &own))
         .collect()
 }
 
-fn called_for_by(ran: &Ran) -> Vec<Called> {
+fn called_for_by(ran: &Ran, own: &ForSession) -> Vec<Called> {
     let started = Started::by(ran);
     let folder = in_a_tree_of_ours(started.folder.clone());
     let files = started
@@ -59,7 +60,7 @@ fn called_for_by(ran: &Ran) -> Vec<Called> {
         .map(|Below { tree, place }| (tree, any_file_in(&place)))
         .chain(files.map(|Below { tree, place }| (tree, place)));
     for (tree, place) in places {
-        for guide in checkout::above(tree.folder(), [place.as_path()]) {
+        for guide in that_may_apply(own, &tree, [place.as_path()]) {
             let stands_in = tree.folder().join(guide.folder());
             let calls = |written: &&String| started.is_what_is_meant_by(written, &stands_in);
             let Some(command) = guide.called_for_by(KIND.key).iter().find(calls).cloned() else {

@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use wf::hook::{Ended, Event, Moment};
 
 use super::ran::{self, Below, Ran, any_file_in, in_a_tree_of_ours, placed};
-use super::{By, Called, Kind, Told, paths};
-use crate::checkout;
+use super::{By, Called, Kind, Told, paths, that_may_apply};
+use crate::personal::ForSession;
 
 pub const KIND: Kind = Kind {
     key: "reads",
@@ -21,11 +21,12 @@ enum Read {
 }
 
 fn called_for(event: &Event) -> Vec<Called> {
+    let own = ForSession::at(event.step);
     let with_a_tool = read_with_a_tool(event).into_iter();
     let in_the_shell = ran::by_this_call(event);
     with_a_tool
         .chain(in_the_shell.iter().flat_map(read_by))
-        .flat_map(called_for_by)
+        .flat_map(|read| called_for_by(read, &own))
         .collect()
 }
 
@@ -67,7 +68,7 @@ fn read_by(Ran { it, folder }: &Ran) -> Vec<Read> {
         .collect()
 }
 
-fn called_for_by(read: Read) -> Vec<Called> {
+fn called_for_by(read: Read, own: &ForSession) -> Vec<Called> {
     let (path, is_folder) = match read {
         Read::File(path) => (path, false),
         Read::Folder(path) => (path, true),
@@ -80,7 +81,7 @@ fn called_for_by(read: Read) -> Vec<Called> {
     } else {
         place.clone()
     };
-    checkout::above(tree.folder(), [matched.as_path()])
+    that_may_apply(own, &tree, [matched.as_path()])
         .into_iter()
         .filter_map(|guide| {
             let distance_to = paths::distance_to(guide.folder(), guide.called_for_by(KIND.key));

@@ -6,9 +6,10 @@ use together::Changed;
 use wf::first_look::{WorkTree, work_tree_holding};
 use wf::hook::{Ended, Event, Moment};
 
-use super::{By, Called, Distance, Kind, Told};
+use super::{By, Called, Distance, Kind, Told, that_may_apply};
 use crate::checkout;
 use crate::guide::Guide;
+use crate::personal::ForSession;
 
 pub const KIND: Kind = Kind {
     key: "paths",
@@ -42,9 +43,10 @@ pub fn fault(glob: &str) -> Option<String> {
 }
 
 fn called_for(event: &Event) -> Vec<Called> {
+    let own = ForSession::at(event.step);
     edited_in_our_trees(event)
         .into_iter()
-        .flat_map(|(tree, path)| called_for_by_an_edit_of(&path, &tree))
+        .flat_map(|(tree, path)| called_for_by_an_edit_of(&path, &tree, &own))
         .collect()
 }
 
@@ -82,15 +84,15 @@ pub fn tree_of_ours_around(folder: &Path) -> Option<WorkTree> {
     WorkTree::around(folder).filter(|tree| tree.repository == own.repository)
 }
 
-pub fn called_for_by_changes(changed: &[Changed]) -> Vec<Called> {
-    let Some(top) = changed.first().map(|changed| &changed.work_tree) else {
+pub fn called_for_by_changes(event: &Event, changed: &[Changed]) -> Vec<Called> {
+    let Some(tree) = changed
+        .first()
+        .and_then(|changed| tree_of_ours_around(&changed.work_tree))
+    else {
         return Vec::new();
     };
-    if tree_of_ours_around(top).is_none() {
-        return Vec::new();
-    }
     let paths = || changed.iter().map(|changed| changed.path.as_path());
-    checkout::above(top, paths())
+    that_may_apply(&ForSession::at(event.step), &tree, paths())
         .into_iter()
         .filter_map(|guide| {
             let (distance, path) = closest(paths(), distance_from(&guide))?;
@@ -104,8 +106,8 @@ pub fn called_for_by_changes(changed: &[Changed]) -> Vec<Called> {
         .collect()
 }
 
-fn called_for_by_an_edit_of(path: &Path, tree: &WorkTree) -> Vec<Called> {
-    checkout::above(tree.folder(), [path])
+fn called_for_by_an_edit_of(path: &Path, tree: &WorkTree, own: &ForSession) -> Vec<Called> {
+    that_may_apply(own, tree, [path])
         .into_iter()
         .filter_map(|guide| {
             Some(Called {

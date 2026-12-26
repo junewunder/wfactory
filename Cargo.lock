@@ -626,6 +626,7 @@ dependencies = [
  "globset",
  "instructions",
  "jiff",
+ "jobs",
  "lane",
  "logdb",
  "proof",

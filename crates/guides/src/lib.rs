@@ -12,6 +12,7 @@ mod limits;
 mod names;
 mod nested;
 mod passages;
+mod personal;
 mod quotes;
 mod ranking;
 mod used;

@@ -7,6 +7,7 @@ use super::paths::tree_of_ours_around;
 use super::{By, Called, Distance, Kind, Told};
 use crate::checkout::in_checkout;
 use crate::guide::Guide;
+use crate::personal::ForSession;
 
 pub const KIND: Kind = Kind {
     key: "words",
@@ -112,7 +113,8 @@ fn called_for(event: &Event) -> anyhow::Result<Vec<Called>> {
     let Some((prompt, tree)) = typed_in(event).zip(tree_of_ours_around(&event.folder)) else {
         return Ok(Vec::new());
     };
-    let guides = in_checkout(tree.folder())?.guides;
+    let mut guides = in_checkout(tree.folder())?.guides;
+    guides.extend(ForSession::at(event.step).beside(&tree));
     Ok(called_for_by(prompt, guides))
 }
 
