@@ -1,6 +1,9 @@
 mod declaration;
+mod fixture;
 mod given;
+mod trying;
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -10,6 +13,7 @@ use os::{EndWithInput, How, KeptOutput, RunsWithInput, WithInput};
 use serde_json::Value;
 
 use self::declaration::Declaration;
+pub(crate) use self::trying::try_tools;
 use crate::mcp::{Checkout, SessionTool, ToolFn, tool_refused_beside};
 
 const DECLARATION: &str = "toml";
@@ -28,8 +32,34 @@ impl std::fmt::Display for LeftOut {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ScriptTool {
+    pub(crate) name: String,
+    pub(crate) declared: Declaration,
+    pub(crate) script: PathBuf,
+    pub(crate) runs: RunsWithInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Refused {
+    ByTheDeclaration(String),
+    ByTheScript(String),
+    WithoutAnEndOfItsOwn(String),
+}
+
+impl Refused {
+    fn into_words(self) -> String {
+        match self {
+            Refused::ByTheDeclaration(words)
+            | Refused::ByTheScript(words)
+            | Refused::WithoutAnEndOfItsOwn(words) => words,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ScriptTools {
+    pub(crate) scripts: Vec<ScriptTool>,
     pub(crate) tools: Vec<SessionTool>,
     pub(crate) left_out: Vec<LeftOut>,
 }
@@ -56,7 +86,10 @@ impl ScriptTools {
             for declared_in in files.iter().filter(|file| is_a_declaration(file)) {
                 let earlier: Vec<&SessionTool> = beside.iter().chain(&found.tools).collect();
                 match tool_of(declared_in, &files, &earlier, runs) {
-                    Ok(tool) => found.tools.push(tool),
+                    Ok((script, tool)) => {
+                        found.scripts.push(script);
+                        found.tools.push(tool);
+                    }
                     Err(why) => found.left_out.push(LeftOut {
                         file: folder.join(declared_in.file_name().unwrap_or_default()),
                         why,
@@ -79,18 +112,16 @@ impl ScriptTools {
 }
 
 impl SessionTool {
-    pub(crate) fn of_a_script(
-        name: String,
-        declared: Declaration,
-        script: PathBuf,
-        runs: RunsWithInput,
-    ) -> SessionTool {
+    pub(crate) fn of_a_script(script: ScriptTool) -> SessionTool {
         SessionTool {
-            name: name.clone(),
-            description: declared.description.clone(),
-            input_schema: declared.schema(),
-            call: ToolFn::with_data(move |checkout, arguments| {
-                answer((&name, &declared, &script), &runs, checkout, arguments)
+            name: script.name.clone(),
+            description: script.declared.description.clone(),
+            input_schema: script.declared.schema(),
+            call: ToolFn::with_data(move |checkout: &Checkout<'_>, arguments| {
+                script
+                    .answer(checkout.root, &BTreeMap::new(), arguments)
+                    .map(ToolAnswer::from)
+                    .map_err(Refused::into_words)
             }),
         }
     }
@@ -118,15 +149,20 @@ fn tool_of(
     files: &[PathBuf],
     earlier: &[&SessionTool],
     runs: &RunsWithInput,
-) -> Result<SessionTool, String> {
+) -> Result<(ScriptTool, SessionTool), String> {
     let text = std::fs::read_to_string(declared_in)
         .map_err(|error| format!("it cannot be read: {error}"))?;
     let declared = Declaration::parse(&text)?;
-    let script = script_beside(declared_in, files)?;
-    let tool = SessionTool::of_a_script(name_of(declared_in), declared, script, runs.clone());
+    let script = ScriptTool {
+        name: name_of(declared_in),
+        declared,
+        script: script_beside(declared_in, files)?,
+        runs: runs.clone(),
+    };
+    let tool = SessionTool::of_a_script(script.clone());
     match tool_refused_beside(&tool, earlier.iter().copied()) {
         Some(refused) => Err(refused),
-        None => Ok(tool),
+        None => Ok((script, tool)),
     }
 }
 
@@ -174,48 +210,59 @@ fn file_name(file: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-fn answer(
-    (name, declared, script): (&str, &Declaration, &Path),
-    runs: &RunsWithInput,
-    checkout: &Checkout<'_>,
-    arguments: &Value,
-) -> Result<ToolAnswer, String> {
-    let given = declared
-        .given(arguments)
-        .map_err(|wrong| format!("{name} was not run: {wrong}"))?;
-    let ran = runs
-        .run(&WithInput {
-            program: script,
-            dir: checkout.root,
-            env: &given.env,
-            input: given.json.as_bytes(),
-            limit: declared.time_limit,
-            stdout_kept_from_its_start: declared.answer_bytes(),
-            stderr_kept_from_its_end: STDERR_KEPT_BYTES,
-        })
-        .map_err(|error| {
-            format!(
-                "{name} did not start: {}. A script names what runs it in its first line, such as #!/bin/sh",
-                error.why()
-            )
-        })?;
-    let how = match ran.end {
-        EndWithInput::ByItself(How::Exited { code: 0 }) => {
-            return Ok(ToolAnswer::from(answered(name, declared, ran.stdout)));
-        }
-        EndWithInput::ByItself(How::Exited { code }) => {
-            format!("{name} failed with exit code {code}")
-        }
-        EndWithInput::ByItself(How::Signaled { signal }) => {
-            format!("{name} was ended by signal {signal}")
-        }
-        EndWithInput::ByItself(How::OutOfMemory) => format!("{name} ran out of memory"),
-        EndWithInput::AtItsLimit => format!(
-            "{name} did not end within its time limit of {:?}, so it was ended with all it had started",
-            declared.time_limit
-        ),
-    };
-    Err(refusal(&how, &ran.stderr))
+impl ScriptTool {
+    pub(crate) fn answer(
+        &self,
+        top: &Path,
+        env: &BTreeMap<String, Option<String>>,
+        arguments: &Value,
+    ) -> Result<String, Refused> {
+        let ScriptTool {
+            name,
+            declared,
+            script,
+            runs,
+        } = self;
+        let given = declared
+            .given(arguments)
+            .map_err(|wrong| Refused::ByTheDeclaration(format!("{name} was not run: {wrong}")))?;
+        let mut env = env.clone();
+        env.extend(given.env);
+        let ran = runs
+            .run(&WithInput {
+                program: script,
+                dir: top,
+                env: &env,
+                input: given.json.as_bytes(),
+                limit: declared.time_limit,
+                stdout_kept_from_its_start: declared.answer_bytes(),
+                stderr_kept_from_its_end: STDERR_KEPT_BYTES,
+            })
+            .map_err(|error| {
+                Refused::WithoutAnEndOfItsOwn(format!(
+                    "{name} did not start: {}. A script names what runs it in its first line, such as #!/bin/sh",
+                    error.why()
+                ))
+            })?;
+        let how = match ran.end {
+            EndWithInput::ByItself(How::Exited { code: 0 }) => {
+                return Ok(answered(name, declared, ran.stdout));
+            }
+            EndWithInput::ByItself(How::Exited { code }) => {
+                let how = format!("{name} failed with exit code {code}");
+                return Err(Refused::ByTheScript(refusal(&how, &ran.stderr)));
+            }
+            EndWithInput::ByItself(How::Signaled { signal }) => {
+                format!("{name} was ended by signal {signal}")
+            }
+            EndWithInput::ByItself(How::OutOfMemory) => format!("{name} ran out of memory"),
+            EndWithInput::AtItsLimit => format!(
+                "{name} did not end within its time limit of {:?}, so it was ended with all it had started",
+                declared.time_limit
+            ),
+        };
+        Err(Refused::WithoutAnEndOfItsOwn(refusal(&how, &ran.stderr)))
+    }
 }
 
 fn answered(name: &str, declared: &Declaration, stdout: KeptOutput) -> String {

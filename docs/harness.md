@@ -121,7 +121,7 @@ Leave it out where no command can judge the work, or where there are too few ses
    Create the crate with `cargo run -p starter --bin write-factory -- REPO NAME --git URL --rev REV` in a checkout of wfactory, run the `install` and `mcp --install` it prints, keep its everyday guards, and replace its other samples with the repo's own:
    - an assignment spread across a tracker and its discussion → `cx.gather`, given to sessions through `Ask::read_first`;
    - a lookup of something the agent cannot get locally → `Factory::tool`;
-   - a small lookup that sessions keep writing as a script → that script in a folder given to `Factory::script_tools`;
+   - a small lookup that sessions keep writing as a script → that script in a folder given to `Factory::script_tools`, with an example and [the check that runs it](#a-check-that-runs-the-examples-of-script-tools);
    - several `gh` calls to learn why a pull request is not merged, or what the repo asks of one → `pulls::register` of `crates/pulls`;
    - a command that judges work → a `RunCheck` in the program's gate and in `Ask::may_run`, and `Factory::owner_check` for an owner's session (a formatter: `OwnerCheck::fixed_by`);
    - a heavy command → a `Run` in `Ask::may_start`, and `Factory::owner_job` for an owner's session (one that must outlive the session: `Factory::checkout_job`);
@@ -185,6 +185,32 @@ To move a factory to a newer wf later, run `<factory> update`.
   When both could hold a rule, take the check; one that is also costly at once can have both.
 - **A guide** is for what no command can judge: why a part is built as it is, or what to weigh.
   It stops one call at most: leave no rule that must hold to it alone.
+
+### A check that runs the examples of script tools
+
+A script tool breaks without a sound when a file it reads moves.
+`<factory> try-tools` runs the `[[example]]` tables of the declarations, and its `--help` says what one may hold.
+Declare it with the manifest of your factory's crate:
+
+```rust
+fn script_tools_answer() -> RunCheck {
+    RunCheck {
+        name: String::from("script_tools_answer"),
+        command: ["cargo", "run", "--quiet", "--manifest-path", "harness/Cargo.toml", "--", "try-tools", "--require-examples"]
+            .map(String::from)
+            .to_vec(),
+        time_limit: SignedDuration::from_mins(10),
+        memory_max: None,
+        memory_needed: None,
+        slots: Vec::new(),
+        keyed: None,
+        red_at_base: None,
+        must_run_tests: MustRunTests::OnATarget,
+    }
+}
+```
+
+Put `Check::Run(script_tools_answer())` in the gate of each program that can change a script or what one reads, so that it runs before the change lands, and give it to `Factory::owner_check` for an owner's session.
 
 ## Where an owner's session gets less
 

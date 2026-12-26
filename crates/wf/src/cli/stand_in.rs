@@ -107,6 +107,7 @@ impl FactoryCommand {
             | FactoryCommand::Install
             | FactoryCommand::Describe { .. }
             | FactoryCommand::DescribeForUp
+            | FactoryCommand::TryTools(_)
             | FactoryCommand::Unused { .. }
             | FactoryCommand::Up(_)
             | FactoryCommand::Resize { .. }
