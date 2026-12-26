@@ -134,6 +134,7 @@ machines! {
     pub mod tool_panics;
     pub mod branch_watch;
     pub mod known_branch;
+    pub mod known_content;
     pub mod hold_exemption;
     pub mod kept_priority;
     pub mod parked_issue;
