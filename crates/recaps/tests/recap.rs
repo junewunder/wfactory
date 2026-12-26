@@ -714,6 +714,120 @@ fn a_job_answer_ends_the_check_that_started_it_just_once() {
     }
 }
 
+const GATE_SUCCEEDED: &str =
+    "the job gate (job 7) succeeded (exit 0), after 10s. Its whole output is in /out.";
+const GATE_PASSED: &str = "the check gate passed. It ran 10s. Full output for job 7 is in /out.";
+const NEXT_GATE_PASSED: &str =
+    "the check gate passed. It ran 10s. Full output for job 8 is in /out.";
+
+#[test]
+fn a_checks_verdict_after_its_job_ended_keeps_the_first_times() {
+    let edited = || {
+        asks_in(Transcript::new(), FIRST, "gate", &gate_runs(7, 0))
+            .until(20)
+            .wf("job", json!({"id": 7}), GATE_SUCCEEDED)
+            .edits("a.rs")
+    };
+    let mut first = edited().evidence().checks;
+    let told = asks_in(edited(), FIRST, "gate", GATE_PASSED);
+    assert_eq!(told.evidence().checks, first);
+    has(&told.later(), "- gate: passed, then 1 file changed");
+
+    let next = asks_in(told, FIRST, "gate", NEXT_GATE_PASSED);
+    has(
+        &next.later(),
+        "- gate: passed, and no change was seen since (the last of 2 runs)",
+    );
+
+    let no_tests = format!(
+        "the check gate gave no verdict: {}. It ran 10s. Full output for job 7 is in /out.",
+        lane::NO_TEST_RAN
+    );
+    let judged = asks_in(edited(), FIRST, "gate", &no_tests);
+    first[0].verdict = Verdict::NotKnown;
+    assert_eq!(judged.evidence().checks, first);
+}
+
+#[test]
+fn a_stopped_job_leaves_the_unanswered_call_for_a_new_run_open() {
+    let edited = asks_in(Transcript::new(), FIRST, "gate", &gate_runs(7, 0)).edits("a.rs");
+    let stopped = asks_in(edited, FIRST, "gate", "Connection closed").wf(
+        "job",
+        json!({"id": 7}),
+        "the job gate (job 7) was stopped: the files changed. Its output is in /out.",
+    );
+    let evidence = stopped.evidence();
+    assert_eq!(evidence.left_running.len(), 1);
+    assert_eq!(evidence.left_running[0].what, "check gate");
+    assert_eq!(evidence.checks.len(), 2);
+    assert_eq!(evidence.checks[0].verdict, Verdict::NotKnown);
+    assert_eq!(evidence.checks[1].verdict, Verdict::EndNotSeen);
+    assert_eq!(evidence.checks[1].asked.to_string(), at(4));
+
+    let ended = asks_in(
+        stopped.edits("b.rs").until(20),
+        FIRST,
+        "gate",
+        NEXT_GATE_PASSED,
+    );
+    assert!(ended.evidence().left_running.is_empty());
+    has(
+        &ended.later(),
+        "- gate: passed, and whether files changed since is not known (the last of 2 runs)",
+    );
+}
+
+#[test]
+fn a_job_seen_before_the_check_named_it_is_counted_only_as_the_check() {
+    let running = || {
+        Transcript::new()
+            .wf("run_check", json!({"check": "gate"}), "Connection closed")
+            .wf(
+                "job",
+                json!({}),
+                "Jobs of this session:\n- job 7, gate (a check): running for 3s",
+            )
+            .wf(
+                "job",
+                json!({"id": 7}),
+                &format!(
+                    "the job gate (job 7) is still running: it started at {}, 5s ago.",
+                    at(0)
+                ),
+            )
+    };
+    let named = asks_in(running(), FIRST, "gate", &gate_runs(7, 0));
+    assert_eq!(named.evidence().left_running.len(), 1);
+    for ended in [
+        named.until(20).wf("job", json!({"id": 7}), GATE_SUCCEEDED),
+        asks_in(running().until(20), FIRST, "gate", GATE_PASSED),
+        asks_in(
+            running()
+                .until(20)
+                .wf("job", json!({"id": 7}), GATE_SUCCEEDED)
+                .edits("a.rs"),
+            FIRST,
+            "gate",
+            GATE_PASSED,
+        ),
+    ] {
+        let evidence = ended.evidence();
+        assert!(
+            evidence.left_running.is_empty(),
+            "{:?}",
+            evidence.left_running
+        );
+        assert_eq!(evidence.checks.len(), 1);
+        assert_eq!(evidence.checks[0].name, "gate");
+        assert_eq!(evidence.checks[0].verdict, Verdict::Passed);
+        assert_eq!(evidence.checks[0].asked.to_string(), at(0));
+        assert_eq!(
+            evidence.checks[0].ended.unwrap().earliest.to_string(),
+            at(10)
+        );
+    }
+}
+
 #[test]
 fn asking_to_stop_a_check_leaves_only_that_check_running_until_it_ends() {
     let asked = asks_in(Transcript::new(), SECOND, "gate", &gate_runs(7, 0)).wf(
