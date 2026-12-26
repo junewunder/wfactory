@@ -10,6 +10,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     says: "Return every input the harness gathered for this unit before the session started, in one call.",
     lanes_sessions: true,
     owners_sessions: |owners| owners.takes_units,
+    waits: false,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => {

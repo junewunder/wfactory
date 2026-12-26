@@ -17,6 +17,7 @@ pub(super) const START_JOB: HarnessTool = HarnessTool {
     says: "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for.",
     lanes_sessions: true,
     owners_sessions: |owners| owners.takes_units || owners.has_jobs,
+    waits: true,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => {
@@ -36,6 +37,7 @@ pub(super) const JOB: HarnessTool = HarnessTool {
     says: "See how a job this session started is going.",
     lanes_sessions: true,
     owners_sessions: |owners| owners.takes_units || owners.has_jobs,
+    waits: true,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => offers_jobs(scope).then(lanes_job_tool),

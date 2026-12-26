@@ -115,6 +115,7 @@ mod tests {
             says: "Crash.",
             lanes_sessions: true,
             owners_sessions: |_| true,
+            waits: false,
             place: |_| Place::AfterTheFactorys,
             offer: |_| Some(json!({ "name": "crashing", "inputSchema": { "type": "object" } })),
             call,

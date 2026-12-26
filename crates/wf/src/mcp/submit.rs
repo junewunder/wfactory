@@ -14,6 +14,7 @@ pub(super) const TOOL: HarnessTool = HarnessTool {
     says: "End this session: record how it ended, then stop.",
     lanes_sessions: true,
     owners_sessions: |owners| owners.takes_units,
+    waits: true,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(scope) => Some(server.submit_tool(scope)),

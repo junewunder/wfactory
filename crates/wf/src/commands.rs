@@ -19,7 +19,7 @@ use crate::output::{Output, Render};
 use crate::unit_name::{Needed, Repositories, UnitName, UnitOrIssue};
 use find::find;
 use log::{show_log, show_tables};
-use reports::{show_decisions, tools_in_log};
+use reports::{show_decisions, show_served_tools, tools_in_log};
 use submit::{Submission, submit};
 use tracker_command::execute_tracker;
 
@@ -174,6 +174,9 @@ pub fn execute(
         } else {
             tools_in_log(state_dir, asked, now)?
         }),
+        Command::Report(ReportCommand::ServedTools(asked)) => {
+            show_served_tools(asked, state_dir, now, out)
+        }
         Command::Report(ReportCommand::Decisions(asked)) => {
             show_decisions(asked, state_dir, now, out)
         }

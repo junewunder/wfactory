@@ -362,6 +362,7 @@ impl Server<'_> {
             }
         };
         let _entered = span.enter();
+        let began = self.clock.awake();
         self.opened_session_was(ServerWas::Called);
         let another = self.another_conversation(params);
         let answer = another
@@ -375,6 +376,8 @@ impl Server<'_> {
         if !answer.refused && another.is_none() {
             self.note_a_wanted_call(&name);
         }
+        let took_ms = (self.clock.awake() - began).as_millis() as i64;
+        let why = answer.why_refused();
         match &self.session {
             Served::Lane(scope) => tracing::info!(
                 name: "tool.called",
@@ -385,6 +388,8 @@ impl Server<'_> {
                 refused = answer.refused,
                 bytes = answer.text.len(),
                 left_out_bytes = answer.left_out_bytes,
+                took_ms,
+                why,
                 "tool.called"
             ),
             Served::Owner(owner) => tracing::info!(
@@ -394,6 +399,8 @@ impl Server<'_> {
                 refused = answer.refused,
                 bytes = answer.text.len(),
                 left_out_bytes = answer.left_out_bytes,
+                took_ms,
+                why,
                 "tool.called"
             ),
         }
@@ -452,7 +459,7 @@ mod tests {
     use lane::Submitter;
 
     use super::for_tests::{job, lane_session, owner_session, serving};
-    use super::harness_tools;
+    use super::{HARNESS_TOOLS, harness_tools};
     use crate::describe::{OwnersSession, wf_tools};
 
     #[test]
@@ -508,6 +515,13 @@ mod tests {
                     "{kind} must list {name} exactly when it answers it"
                 );
                 if let Some(tool) = tool {
+                    let waits = HARNESS_TOOLS
+                        .iter()
+                        .any(|known| known.name == name && known.waits);
+                    assert!(
+                        waits || tool["inputSchema"]["properties"]["wait_seconds"].is_null(),
+                        "{name} takes wait_seconds, so report served-tools would call it slow: set waits in its HarnessTool"
+                    );
                     never_offered.retain(|left| *left != name);
                     served.push((
                         name,

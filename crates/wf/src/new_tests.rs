@@ -22,6 +22,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     says: "Show which tests you just wrote fail without the rest of your change, before anything is committed: a test that passes either way does not test the change.",
     lanes_sessions: true,
     owners_sessions: |owners| owners.proves_new_tests,
+    waits: true,
     place: |_| Place::AfterTheFactorys,
     offer: |server| {
         let copied_for = server.proves_new_tests_for()?;
