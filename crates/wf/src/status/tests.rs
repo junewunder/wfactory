@@ -947,6 +947,78 @@ fn status_shows_a_key_a_process_writes_the_processes_waiting_on_it_and_a_key_who
 }
 
 #[test]
+fn a_writer_is_called_ended_only_when_the_locks_were_read_and_do_not_name_it() {
+    let db = Db::new();
+    drop(db.store());
+    let state_dir = db.path.parent().unwrap().to_path_buf();
+    let mut cache = cache::Cache::open(&state_dir).unwrap();
+    let key = cache.key("summary").unwrap().build().unwrap();
+    let cache::Entry::Miss(_writes) = cache.entry(&key).unwrap() else {
+        panic!("a cold key is a miss");
+    };
+    let mut store = db.store();
+    let mut shown = |read: &dyn Fn(&Path) -> std::io::Result<os::FlockHolders>| {
+        let os = test_services::Scripted::new();
+        let mut keys =
+            super::keys_written_as_read_by(read, &mut store, &os, &state_dir, at(2)).unwrap();
+        assert_eq!(keys.len(), 1);
+        keys.remove(0)
+    };
+    let me = std::process::id();
+    let is_writing = |lock: &Path| lock.to_string_lossy().ends_with(".writing");
+
+    let unread = shown(&|_| Err(std::io::ErrorKind::NotFound.into())).line();
+    assert!(
+        unread.contains(&format!("by process {me}; cannot tell whether"))
+            && !unread.contains("ended without committing"),
+        "{unread}"
+    );
+
+    let only_waiters_unread = shown(&|lock| {
+        if is_writing(lock) {
+            os::read_flock_holders(lock)
+        } else {
+            Err(std::io::Error::other("no lsof"))
+        }
+    })
+    .line();
+    assert!(
+        only_waiters_unread.ends_with("; cannot tell who waits on it: no lsof"),
+        "{only_waiters_unread}"
+    );
+
+    let other = u32::MAX;
+    let listing = format!("p{me}\nf7\nn/s/key.writing\np{other}\nf9\nn/s/key.writing\n");
+    let listed = shown(&|lock| {
+        Ok(os::parse_flock_openers(if is_writing(lock) {
+            &listing
+        } else {
+            ""
+        }))
+    });
+    assert_eq!(
+        listed.by,
+        format!("process {me}, outside any job wf started")
+    );
+    assert_eq!(
+        listed.waiting.iter().map(|on| on.pid).collect::<Vec<_>>(),
+        [other]
+    );
+    let told = serde_json::to_value(&listed).unwrap();
+    assert!(
+        told.get("cannot_tell").is_none(),
+        "a reading that worked leaves nothing untold: {told}"
+    );
+
+    let nobody = shown(&|_| Ok(os::parse_flock_openers("")));
+    assert!(
+        nobody.by.contains("ended without committing"),
+        "{}",
+        nobody.by
+    );
+}
+
+#[test]
 fn status_calls_the_binary_a_wf_build_and_names_a_kept_build() {
     let db = Db::new();
     let mut store = db.store();

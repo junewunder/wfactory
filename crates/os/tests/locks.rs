@@ -27,6 +27,7 @@ fn a_flock_on_a_disk_folder_names_its_holder_and_the_process_blocked_on_it() {
         os::FlockHolders {
             holding: vec![me],
             waiting: vec![me],
+            holding_or_waiting: Vec::new(),
         }
     );
     drop(held);

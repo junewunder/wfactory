@@ -1,16 +1,21 @@
 use std::ffi::OsString;
+use std::io::Error;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use serde::Serialize;
 
+use crate::job_processes::{LSOF, LSOF_ANSWERS_WITHIN, LSOF_TELLS_PIDS_AND_NAMES, parse_lsof};
+use crate::machine_folder::System;
 use crate::name::JobName;
+use crate::run::ask;
 
 pub const PROC_LOCKS: &str = "/proc/locks";
 pub(crate) const READINGS_OF_LOCKS: usize = 4;
 pub(crate) const HOLDS_A_LOCK: &str = "lock:";
 const BLOCKED_MARK: &str = "->";
 const SERVICE_SUFFIX: &str = ".service";
+const LSOF_FOUND_NONE: Option<i32> = Some(1);
 
 const _: () = assert!(
     READINGS_OF_LOCKS > 1,
@@ -21,6 +26,7 @@ const _: () = assert!(
 pub struct FlockHolders {
     pub holding: Vec<u32>,
     pub waiting: Vec<u32>,
+    pub holding_or_waiting: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +76,7 @@ impl FlockHolders {
         for (into, from) in [
             (&mut self.holding, other.holding),
             (&mut self.waiting, other.waiting),
+            (&mut self.holding_or_waiting, other.holding_or_waiting),
         ] {
             for pid in from {
                 if !into.contains(&pid) {
@@ -78,6 +85,23 @@ impl FlockHolders {
             }
         }
         self
+    }
+
+    pub fn with_recorded_holder(self, recorded: Option<u32>) -> FlockHolders {
+        let (holding, waiting) = self
+            .holding_or_waiting
+            .into_iter()
+            .partition(|pid| Some(*pid) == recorded);
+        FlockHolders {
+            holding: self.holding,
+            waiting: self.waiting,
+            holding_or_waiting: Vec::new(),
+        }
+        .and(FlockHolders {
+            holding,
+            waiting,
+            holding_or_waiting: Vec::new(),
+        })
     }
 }
 
@@ -91,8 +115,43 @@ fn named_in_any_of(
 }
 
 pub fn read_flock_holders(path: &Path) -> std::io::Result<FlockHolders> {
-    let readings = std::iter::repeat_with(|| std::fs::read_to_string(PROC_LOCKS));
-    flock_holders(path, readings.take(READINGS_OF_LOCKS))
+    if !path.try_exists()? {
+        return Ok(FlockHolders::default());
+    }
+    match System::HERE {
+        System::Linux => {
+            let readings = std::iter::repeat_with(|| std::fs::read_to_string(PROC_LOCKS));
+            flock_holders(path, readings.take(READINGS_OF_LOCKS))
+        }
+        System::MacOs => openers_told_by_lsof(Path::new(LSOF), path),
+    }
+}
+
+fn openers_told_by_lsof(lsof: &Path, path: &Path) -> std::io::Result<FlockHolders> {
+    let args: Vec<OsString> = LSOF_TELLS_PIDS_AND_NAMES
+        .iter()
+        .map(OsString::from)
+        .chain([OsString::from("--"), path.into()])
+        .collect();
+    let ran = ask(lsof, &args, LSOF_ANSWERS_WITHIN).map_err(|error| Error::other(error.why()))?;
+    let said = ran.stderr.trim();
+    if !ran.succeeded() && !(ran.code == LSOF_FOUND_NONE && said.is_empty()) {
+        return Err(Error::other(format!("{} failed: {said}", lsof.display())));
+    }
+    Ok(parse_flock_openers(&ran.stdout))
+}
+
+pub fn parse_flock_openers(told_by_lsof: &str) -> FlockHolders {
+    let mut openers: Vec<u32> = parse_lsof(told_by_lsof)
+        .into_iter()
+        .map(|opened| opened.pid)
+        .collect();
+    openers.sort_unstable();
+    openers.dedup();
+    FlockHolders {
+        holding_or_waiting: openers,
+        ..FlockHolders::default()
+    }
 }
 
 fn flock_holders(
@@ -101,7 +160,10 @@ fn flock_holders(
 ) -> std::io::Result<FlockHolders> {
     let inode = std::fs::metadata(path)?.ino();
     let path = std::fs::canonicalize(path)?;
-    let mut found = named_in_any_of(readings, inode)?;
+    let mut found = named_in_any_of(readings, inode).map_err(|error| {
+        let why = format!("cannot read {PROC_LOCKS}: {error}");
+        Error::new(error.kind(), why)
+    })?;
     found.holding.retain(|pid| has_open(*pid, &path));
     found.waiting.retain(|pid| has_open(*pid, &path));
     if found.holding.is_empty() {
@@ -161,8 +223,72 @@ mod tests {
     use std::fs::File;
 
     use super::{
-        FlockHolders, flock_holders, named_in_any_of, parse_flock_holders, parse_job_of_cgroup,
+        FlockHolders, flock_holders, named_in_any_of, openers_told_by_lsof, parse_flock_holders,
+        parse_flock_openers, parse_job_of_cgroup, read_flock_holders,
     };
+
+    #[test]
+    fn a_lock_file_that_is_missing_has_no_holder_and_a_missing_list_of_locks_is_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.writing");
+        assert_eq!(read_flock_holders(&path).unwrap(), FlockHolders::default());
+        File::create(&path).unwrap();
+        let missing = std::iter::once(Err(std::io::ErrorKind::NotFound.into()));
+        let error = flock_holders(&path, missing).unwrap_err();
+        assert!(
+            error.to_string().starts_with("cannot read /proc/locks: "),
+            "a reading that failed never means that nobody holds the lock: {error}"
+        );
+    }
+
+    #[test]
+    fn of_the_processes_lsof_lists_the_recorded_one_holds_the_lock_and_the_others_wait() {
+        let openers = parse_flock_openers(
+            "p5151\nf9\nn/s/key.writing\np4242\nf7\nn/s/key.writing\nf8\nn/s/key.writing\n",
+        );
+        assert_eq!(openers.holding_or_waiting, [4242, 5151]);
+        assert_eq!(
+            openers.clone().with_recorded_holder(Some(4242)),
+            FlockHolders {
+                holding: vec![4242],
+                waiting: vec![5151],
+                holding_or_waiting: Vec::new(),
+            }
+        );
+        assert_eq!(
+            openers.with_recorded_holder(Some(1)).waiting,
+            [4242, 5151],
+            "a recorded process that lsof does not list has let the lock go"
+        );
+    }
+
+    #[test]
+    fn an_lsof_that_lists_nobody_means_no_holder_and_one_that_fails_or_is_missing_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lsof, lock) = (dir.path().join("lsof"), dir.path().join("key.writing"));
+        let missing = openers_told_by_lsof(&lsof, &lock).unwrap_err();
+        assert!(missing.to_string().contains("lsof"), "{missing}");
+        let told_by = |script: &str| {
+            crate::write_program(&lsof, format!("#!/bin/sh\n{script}\n")).unwrap();
+            openers_told_by_lsof(&lsof, &lock)
+        };
+        assert_eq!(told_by("exit 1").unwrap(), FlockHolders::default());
+        assert_eq!(
+            told_by("echo p42").unwrap(),
+            FlockHolders::default(),
+            "a process is counted by the file it has open"
+        );
+        assert_eq!(
+            told_by("printf 'p42\\nf3\\nn/s/key.writing\\n'")
+                .unwrap()
+                .holding_or_waiting,
+            [42]
+        );
+        for fails in ["echo 'no access' >&2; exit 1", "kill -9 $$"] {
+            let error = told_by(fails).unwrap_err();
+            assert!(error.to_string().contains("failed"), "{fails}: {error}");
+        }
+    }
 
     #[test]
     fn a_holder_the_kernel_skipped_in_every_reading_is_found_by_its_open_file() {
@@ -202,6 +328,7 @@ mod tests {
                 FlockHolders {
                     holding: vec![4242],
                     waiting: vec![5151],
+                    holding_or_waiting: Vec::new(),
                 },
                 "the kernel hands /proc/locks over a page at a time, so a lock let go between two pages hides another one, and never invents one: believe every reading that names a process"
             );
@@ -224,6 +351,7 @@ mod tests {
             FlockHolders {
                 holding: vec![4242, 9595],
                 waiting: vec![5151, 6262],
+                holding_or_waiting: Vec::new(),
             }
         );
     }

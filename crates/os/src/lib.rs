@@ -107,7 +107,9 @@ pub use crate::launch::{LAUNCH_LIMITS, LaunchLimits, Placed, STALL_A_CALL_OUTLAS
 pub use crate::line::{InLine, MemoryHeld, Place, SaidInLine, Ticket};
 pub use crate::listeners::{Listeners, listeners_at};
 pub use crate::listening::PortHolder;
-pub use crate::locks::{FlockHolders, PROC_LOCKS, parse_flock_holders, read_flock_holders};
+pub use crate::locks::{
+    FlockHolders, PROC_LOCKS, parse_flock_holders, parse_flock_openers, read_flock_holders,
+};
 pub use crate::logged::{LOGGED_START_BYTES, LOGGED_WHOLE_BYTES, logged_argv};
 pub use crate::mac::{MacPrograms, parse_sysctl, parse_vm_loadavg, parse_vm_stat};
 pub use crate::machine_folder::{System, machine_folder, runtime_dir};
