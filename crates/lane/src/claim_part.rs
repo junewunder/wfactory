@@ -7,9 +7,9 @@ use machines::unit::State;
 use serde::Deserialize;
 use store::Store;
 use strum::{Display, EnumString};
-use tracker::{On, Unit, UnitId};
+use tracker::{Fence, On, Unit, UnitId};
 
-use crate::fence::Site;
+use crate::fence::{Site, fence_key};
 use crate::{Error, Gh, Outcome, Settle, Settled, Setup};
 
 const BEGINS: &str = "<!-- wf claim: begin -->";
@@ -265,11 +265,23 @@ pub(crate) fn tell_if_stuck(setup: &Setup<'_>, unit: &Unit) {
 }
 
 fn tell(setup: &Setup<'_>, unit: UnitId, stands: ClaimStands) {
-    let Some(number) = pull_request_of(setup.store, unit) else {
+    let Some((fence, number)) = opened_fence_of(setup.store, unit) else {
         return;
     };
-    crate::run::fence_site(&setup.settings, &setup.repo, setup.clock.now())
-        .tell_where_it_stands(unit, number, stands);
+    let site = crate::run::fence_site(&setup.settings, &setup.repo, setup.clock.now());
+    let why = match site.taken_over(&fence_key(&fence), &fence) {
+        Ok(None) => return site.tell_where_it_stands(unit, number, stands),
+        Ok(Some(why)) => why,
+        Err(error) => error.to_string(),
+    };
+    tracing::warn!(
+        name: "fence.standing_not_told",
+        unit = unit.0,
+        number,
+        stands = %stands,
+        why,
+        "fence.standing_not_told"
+    );
 }
 
 fn unread<T>(unit: UnitId, read: Result<T, tracker::Error>) -> Option<T> {
@@ -279,12 +291,14 @@ fn unread<T>(unit: UnitId, read: Result<T, tracker::Error>) -> Option<T> {
     .ok()
 }
 
-fn pull_request_of(store: &Store, unit: UnitId) -> Option<u64> {
+fn opened_fence_of(store: &Store, unit: UnitId) -> Option<(Fence, u64)> {
     let fence = store
         .sql()
         .map_err(tracker::Error::from)
         .and_then(|conn| tracker::fence_of(conn, unit));
-    Some(unread(unit, fence)??.pull_request?.number)
+    let fence = unread(unit, fence)??;
+    let number = fence.pull_request.as_ref()?.number;
+    Some((fence, number))
 }
 
 fn waits_for(setup: &Setup<'_>, unit: UnitId) -> Option<ClaimStands> {

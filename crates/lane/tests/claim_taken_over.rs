@@ -2,12 +2,14 @@
 
 mod support;
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use jiff::{SignedDuration, Timestamp};
 use lane::{
     AskedHolder, ByKey, Clock, Cx, Drafts, Gh, Issue, Issues, LaneKind, Mode, Outcome, Programs,
-    Repo, Settled, Stop, Took,
+    Repo, Settle, Settled, Stop, Took,
 };
 use machines::unit::State;
 use serde_json::json;
@@ -133,10 +135,15 @@ impl World {
         }
     }
 
-    fn held_by_a_waiting_unit(&self) -> Factory {
-        let first = self.first();
-        self.fake.now(self.now());
-        Tracker::new(&mut first.store())
+    fn taken_over_by(&self, factory: &Factory) {
+        self.hours_pass(72);
+        assert!(self.asks(factory).unwrap().now_asked);
+        self.hours_pass(24);
+        self.takes(factory).unwrap();
+    }
+
+    fn asks_which_way(&self, factory: &Factory) {
+        Tracker::new(&mut factory.store())
             .add_question(
                 &NewQuestion {
                     title: "Which way?",
@@ -146,6 +153,12 @@ impl World {
                 self.now(),
             )
             .unwrap();
+    }
+
+    fn held_by_a_waiting_unit(&self) -> Factory {
+        let first = self.first();
+        self.fake.now(self.now());
+        self.asks_which_way(&first);
         self.works(&first, &Programs::new().with(KIND, waits_for_the_answer));
         assert_eq!(first.unit().state, State::Waiting);
         first
@@ -327,6 +340,95 @@ fn a_silent_claim_is_refused_on_day_two_asked_for_on_day_three_and_taken_on_day_
     let moves = Tracker::new(&mut first.store()).show(unit.id).unwrap().1;
     let note = &moves.last().unwrap().note;
     assert!(note.contains("newcomer took it over"), "{note}");
+}
+
+#[test]
+fn a_unit_whose_question_is_never_answered_is_dropped_once_its_claim_was_taken_over() {
+    let world = World::new();
+    let first = world.held_by_a_waiting_unit();
+    let second = world.factory("second");
+    world.signed_in_as("newcomer");
+    world.taken_over_by(&second);
+    let (tip, body) = (world.tip(), world.body());
+
+    world.signed_in_as("keeper");
+    world.hours_pass(24);
+    world.works(&first, &Programs::new().with(KIND, works_never));
+
+    let unit = first.unit();
+    assert_eq!(unit.state, State::Dropped);
+    let moves = Tracker::new(&mut first.store()).show(unit.id).unwrap().1;
+    let note = &moves.last().unwrap().note;
+    assert!(note.contains("newcomer took it over"), "{note}");
+    assert_eq!((world.tip(), world.body()), (tip, body));
+    assert_eq!(world.fake.pr_file(1, "state"), "OPEN");
+}
+
+#[test]
+fn a_waiting_unit_whose_branch_is_gone_is_kept_since_nobody_took_the_issue_over() {
+    let world = World::new();
+    let first = world.held_by_a_waiting_unit();
+    support::git(
+        &world.harness.origin,
+        &["update-ref", "-d", &format!("refs/heads/{}", branch())],
+    );
+    world.hours_pass(24);
+    let (_, log) = support::captured(|| {
+        world.works(&first, &Programs::new().with(KIND, works_never));
+    });
+    assert_eq!(log.named("fence.lost_while_waiting").len(), 1);
+    assert_eq!(first.unit().state, State::Waiting);
+}
+
+struct Overtaken {
+    world: Rc<World>,
+    body: Option<String>,
+}
+
+thread_local! {
+    static OVERTAKEN: RefCell<Option<Overtaken>> = const { RefCell::new(None) };
+}
+
+fn is_overtaken_and_then_waits(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+    OVERTAKEN.with_borrow_mut(|overtaken| {
+        let Overtaken { world, body } = overtaken.as_mut().unwrap();
+        body.get_or_insert_with(|| {
+            let second = world.factory("second");
+            world.signed_in_as("newcomer");
+            world.taken_over_by(&second);
+            world.signed_in_as("keeper");
+            world.body()
+        });
+    });
+    waits_for_the_answer(cx, unit)
+}
+
+#[test]
+fn an_attempt_that_outlives_its_claim_leaves_the_new_holders_draft_as_it_is() {
+    let world = Rc::new(World::new());
+    let first = world.first();
+    world.fake.now(world.now());
+    world.asks_which_way(&first);
+    OVERTAKEN.set(Some(Overtaken {
+        world: Rc::clone(&world),
+        body: None,
+    }));
+    let (settled, log) = support::captured(|| {
+        world.works(
+            &first,
+            &Programs::new().with(KIND, is_overtaken_and_then_waits),
+        )
+    });
+    let taken_over = OVERTAKEN.take().unwrap().body.unwrap();
+    assert!(
+        matches!(settled[0].settle, Settle::Suspended { .. }),
+        "{settled:?}"
+    );
+    assert_eq!(log.named("fence.standing_not_told").len(), 1);
+    assert_eq!(world.body(), taken_over);
+    for told in ["Held by: newcomer", "being worked"] {
+        assert!(taken_over.contains(told), "{told}: {taken_over}");
+    }
 }
 
 fn asked_on_day_three(world: &World) -> Factory {

@@ -792,6 +792,26 @@ impl Site<'_> {
         })
     }
 
+    pub(crate) fn taken_over(&self, key: &str, fence: &Fence) -> Result<Option<String>, Error> {
+        let Some(tip) = self.remote_tip_fetched(&fence.branch)? else {
+            return Ok(None);
+        };
+        let (git, dir) = (&self.git, self.dir());
+        match newest_claim(git, dir, key, &tip)? {
+            Some(seen) if !same_claim(git, dir, &seen.commit, &fence.claim)? => {
+                Ok(Some(not_held(git, dir, key, &fence.branch, Some(&tip))))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn was_merged(&self, number: u64) -> Result<bool, Error> {
+        Ok(matches!(
+            self.pull_state(number)?,
+            PullState::Closed { merged: true }
+        ))
+    }
+
     pub(crate) fn branch_held_elsewhere(
         &self,
         store: &Store,

@@ -3,7 +3,7 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::params;
 use store::Store;
-use tracker::UnitId;
+use tracker::{Fence, Tracker, UnitId};
 
 use crate::claim_part::{ClaimStands, body_of, part, shown_login, told_in, with_part};
 use crate::fence::{Site, fence_key};
@@ -13,7 +13,13 @@ const CONFIRMED_EVERY: SignedDuration = SignedDuration::from_hours(24);
 const TRIED_AGAIN_AFTER: SignedDuration = SignedDuration::from_hours(1);
 const LONGEST_CALL: Duration = Duration::from_secs(15);
 
-pub(crate) fn tidy(setup: &Setup<'_>, now: Timestamp) -> Result<(), Error> {
+enum Confirmation {
+    Written { number: u64 },
+    NothingToWrite,
+    TakenOver { fence: Fence, why: String },
+}
+
+pub(crate) fn tidy(setup: &mut Setup<'_>, now: Timestamp) -> Result<(), Error> {
     let mut gh = setup.settings.gh.impatient();
     gh.limit = gh.limit.min(LONGEST_CALL);
     let site = Site {
@@ -28,8 +34,10 @@ pub(crate) fn tidy(setup: &Setup<'_>, now: Timestamp) -> Result<(), Error> {
         }) {
             return Ok(());
         }
-        if takes_the_turn(setup.store, unit, now)? {
-            confirm(setup.store, &site, unit, None);
+        if takes_the_turn(setup.store, unit, now)?
+            && let Confirmation::TakenOver { fence, why } = confirm(setup.store, &site, unit, None)
+        {
+            Tracker::new(setup.store).lose_at_rest(&fence, &why, now)?;
         }
     }
     Ok(())
@@ -88,22 +96,30 @@ fn after(now: Timestamp, wait: SignedDuration) -> Timestamp {
     now.saturating_add(wait).unwrap_or(now)
 }
 
-fn confirm(store: &Store, site: &Site<'_>, unit: UnitId, stands: Option<ClaimStands>) {
-    match write_the_date(store, site, unit, stands) {
-        Ok(Some(number)) => tracing::info!(
-            name: "fence.confirmed",
-            unit = unit.0,
-            number,
-            "fence.confirmed"
-        ),
-        Ok(None) => {}
-        Err(error) => tracing::warn!(
+fn confirm(
+    store: &Store,
+    site: &Site<'_>,
+    unit: UnitId,
+    stands: Option<ClaimStands>,
+) -> Confirmation {
+    let confirmation = write_the_date(store, site, unit, stands).unwrap_or_else(|error| {
+        tracing::warn!(
             name: "fence.not_confirmed",
             unit = unit.0,
             why = %error,
             "fence.not_confirmed"
-        ),
+        );
+        Confirmation::NothingToWrite
+    });
+    if let Confirmation::Written { number } = confirmation {
+        tracing::info!(
+            name: "fence.confirmed",
+            unit = unit.0,
+            number,
+            "fence.confirmed"
+        );
     }
+    confirmation
 }
 
 fn write_the_date(
@@ -111,14 +127,15 @@ fn write_the_date(
     site: &Site<'_>,
     unit: UnitId,
     stands: Option<ClaimStands>,
-) -> Result<Option<u64>, Error> {
+) -> Result<Confirmation, Error> {
     let Some(fence) = tracker::fence_of(store.sql()?, unit)? else {
-        return Ok(None);
+        return Ok(Confirmation::NothingToWrite);
     };
     let Some(number) = fence.pull_request.as_ref().map(|recorded| recorded.number) else {
-        return Ok(None);
+        return Ok(Confirmation::NothingToWrite);
     };
-    if let Err(why) = site.holds(&fence_key(&fence), &fence)? {
+    let key = fence_key(&fence);
+    if let Err(why) = site.holds(&key, &fence)? {
         tracing::warn!(
             name: "fence.lost_while_waiting",
             unit = unit.0,
@@ -126,15 +143,22 @@ fn write_the_date(
             why,
             "fence.lost_while_waiting"
         );
+        let taken_over = match site.taken_over(&key, &fence)? {
+            Some(why) if !site.was_merged(number)? => Some(why),
+            _ => None,
+        };
         next_due(store, unit, site.now, CONFIRMED_EVERY)?;
-        return Ok(None);
+        return Ok(match taken_over {
+            Some(why) => Confirmation::TakenOver { fence, why },
+            None => Confirmation::NothingToWrite,
+        });
     }
     let dir = &site.repo.root;
     let body = body_of(site.gh, dir, number)?;
     let written = |part: &str| with_part(&body, part);
     if written("").is_none() {
         next_due(store, unit, site.now, CONFIRMED_EVERY)?;
-        return Ok(None);
+        return Ok(Confirmation::NothingToWrite);
     }
     let login = shown_login(&site.gh.signed_in_login(dir)?);
     let stands = stands
@@ -151,5 +175,5 @@ fn write_the_date(
             .run(dir, &["pr", "edit", &number.to_string(), "--body", &body])?;
     }
     next_due(store, unit, site.now, CONFIRMED_EVERY)?;
-    Ok(Some(number))
+    Ok(Confirmation::Written { number })
 }
