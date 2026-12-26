@@ -148,6 +148,7 @@ mod session_time;
 mod sessions_ran;
 mod settle;
 mod settle_command;
+mod shown_output;
 mod sign_in;
 mod since_pass;
 mod slow_manager;

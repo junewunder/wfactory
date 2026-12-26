@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
@@ -21,6 +20,7 @@ use crate::missing_check_program::MissingCheckProgram;
 use crate::name_pattern::{BadNamePattern, NamePattern};
 use crate::needed_checks::changed_files;
 use crate::session::{Candidate, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT};
+use crate::shown_output::shown_at_the_end;
 use crate::tests_ran::{MustRunTests, TestsRan};
 use crate::unsteady::{NotOnRecordYet, unsteady_among};
 use crate::wait::{Launch, Waited, run_ms};
@@ -1147,11 +1147,7 @@ pub fn output_tail(path: &Path) -> Result<String, Error> {
         Err(error) => return Err(io(error)),
     };
     let length = file.metadata().map_err(io)?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(OUTPUT_TAIL_BYTES)))
-        .map_err(io)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(io)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    shown_at_the_end(&mut file, length, OUTPUT_TAIL_BYTES).map_err(io)
 }
 
 #[cfg(test)]

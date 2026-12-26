@@ -217,7 +217,7 @@ fn a_build_whose_output_bytes_differ_between_runs_does_not_change_the_key_of_wha
 fn a_build_that_fails_is_the_failure_of_the_check_that_uses_it_and_names_the_build() {
     let harness = Harness::new();
     harness.check_does(MAKE, |spec: &JobSpec| {
-        let more = "and more\n".repeat(6_000);
+        let more = support::and_more(0..6_000);
         let output = format!("error: the compiler said no\n --> src/lib.rs:3:18\n\n{more}");
         std::fs::write(&spec.output, output).unwrap();
         vec![exited(2)]

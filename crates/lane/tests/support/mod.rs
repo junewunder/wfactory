@@ -1205,11 +1205,15 @@ pub fn journaled_without(harness: &Harness, kind: &str, field: &str) -> usize {
 pub const FAILED_THEN_TALKED: [&str; 2] =
     ["tests::greets", "expected a comma between hello and world"];
 
+pub fn and_more(lines: std::ops::Range<usize>) -> String {
+    lines.map(|line| format!("{line} and more\n")).collect()
+}
+
 pub fn fails_then_talks_for_50_kb(spec: &JobSpec) -> Vec<Observed> {
     let [test, message] = FAILED_THEN_TALKED;
     let output = format!(
         "running 1 test\ntest {test} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\n\nthread '{test}' (7) panicked at src/lib.rs:7:9:\n{message}\n\n\nfailures:\n    {test}\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n{}",
-        "and more\n".repeat(6_000)
+        and_more(0..6_000)
     );
     std::fs::write(&spec.output, output).unwrap();
     vec![exited(1)]
