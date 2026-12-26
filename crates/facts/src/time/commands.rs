@@ -8,7 +8,7 @@ use wf::report::shell::{Simple, only_reads, pipelines};
 
 use super::part::WAITS_FOR_A_TASK;
 use crate::event::What;
-use crate::line::{Sender, between};
+use crate::line::{Sender, between, was_stopped_while_it_ran};
 
 const STOPS_A_TASK: [&str; 3] = ["TaskStop", "KillShell", "KillBash"];
 const NAMES_THE_TASK_TO_STOP: [&str; 2] = ["task_id", "shell_id"];
@@ -83,7 +83,8 @@ impl Commands {
                     let (about, _) = said.split_once("<output>").unwrap_or((said, ""));
                     self.ended(ended_in(about, "<task_id>", "</task_id>"), at);
                 }
-                if *refused || refused_by_a_person.is_some() {
+                let was_refused = *refused || refused_by_a_person.is_some();
+                if was_refused && !was_stopped_while_it_ran(said) {
                     self.ran.remove(call);
                 } else if let Some(ran) = self.ran.get_mut(call) {
                     ran.ends = match left_running {

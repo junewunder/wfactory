@@ -9,6 +9,7 @@ use test_services::command_in_world;
 const HOUR: i64 = 3600;
 const NIGHT: i64 = 9 * HOUR;
 const START: &str = "2026-01-01T09:00:00Z";
+const REFUSED: &str = "The user doesn't want to proceed with this tool use.";
 const EVER: [&str; 2] = ["--since", "36500d"];
 
 struct World {
@@ -322,6 +323,104 @@ fn a_subagent_that_goes_on_after_its_sessions_turn_is_the_model_and_then_the_ses
 }
 
 #[test]
+fn what_a_subagent_waits_for_between_its_turns_says_nothing_about_whom_the_session_waits_for() {
+    let world = World::new();
+    world.subagent(
+        "one",
+        "a1",
+        &[
+            timed(5, typed("look")),
+            timed(15, says("Looked.")),
+            timed(2010, typed("look again")),
+            timed(2030, says("Looked again.")),
+        ],
+    );
+    world.divides(
+        &[
+            timed(0, typed("go on")),
+            timed(20, says("The build runs.")),
+            timed(2000, told_that_ended("b1")),
+            timed(2010, calls("m1", "SendMessage", &json!({"to": "a1"}))),
+            timed(2011, answered("m1")),
+            timed(2015, says("Asked again.")),
+            timed(2040, told_that_ended("a1")),
+            timed(2045, says("Done.")),
+        ],
+        &[("model", 55), ("to_be_woken", 1990)],
+    );
+}
+
+#[test]
+fn before_anything_was_asked_the_session_waits_for_a_person_and_a_subagent_for_nobody() {
+    let world = World::new();
+    for gap in [1200, NIGHT] {
+        world.divides(
+            &[
+                timed(0, typed("<command-name>/clear</command-name>")),
+                timed(1, typed("<local-command-stdout></local-command-stdout>")),
+                timed(gap, typed("go on")),
+                timed(gap + 10, says("Done.")),
+            ],
+            &[("model", 10), ("person", gap)],
+        );
+    }
+
+    let world = World::new();
+    let mut told_by_the_app = typed("Look.");
+    told_by_the_app["isMeta"] = json!(true);
+    world.subagent(
+        "one",
+        "a1",
+        &[
+            timed(20, told_by_the_app.clone()),
+            timed(30, told_by_the_app),
+            timed(50, says("Looked.")),
+        ],
+    );
+    world.divides(
+        &[
+            timed(0, typed("go on")),
+            timed(10, says("It looks.")),
+            timed(60, told_that_ended("a1")),
+            timed(65, says("Done.")),
+        ],
+        &[("model", 45), ("to_be_woken", 20)],
+    );
+}
+
+#[test]
+fn a_command_stopped_while_it_ran_keeps_its_length_and_one_refused_before_is_not_listed() {
+    let world = World::new();
+    let stopped = "Correction to the text above: this call was stopped while running, not refused before it ran.";
+    let reason = "To tell you how to proceed, the user said:\nToo slow.";
+    let ran = (
+        vec![("commands", 2400), ("model", 15)],
+        vec![("cargo test", 2400)],
+    );
+    let never_ran = (vec![("model", 15), ("person", 2400)], vec![]);
+    for (said, (divided, listed)) in [
+        (
+            format!("{REFUSED} STOP what you are doing. {stopped}"),
+            &ran,
+        ),
+        (format!("{REFUSED} {reason}\n\n{stopped}"), &ran),
+        (format!("{REFUSED} STOP what you are doing."), &never_ran),
+        (format!("{REFUSED} {reason}"), &never_ran),
+    ] {
+        let time = world.divides(
+            &[
+                timed(0, typed("go on")),
+                timed(5, runs("c0", "cargo test")),
+                timed(2405, refused("c0", &said)),
+                timed(2415, says("Stopped.")),
+            ],
+            divided,
+        );
+        assert_eq!(shapes(&time), *listed, "{said}");
+    }
+}
+
+#[test]
 fn an_event_without_a_time_is_counted_and_only_the_parts_beside_it_are_unsure() {
     let world = World::new();
     let time = world.divides(
@@ -390,10 +489,10 @@ fn what_ends_a_wait_says_whom_the_session_waited_for() {
 #[test]
 fn a_call_belongs_to_what_it_waits_for() {
     let world = World::new();
-    let by_a_person = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit).";
+    let by_a_person = format!("{REFUSED} The tool use was rejected (eg. if it was a file edit).");
     for (call, result, part) in [
         (runs("c", "ls"), answered("c"), "commands"),
-        (runs("c", "ls"), refused("c", by_a_person), "person"),
+        (runs("c", "ls"), refused("c", &by_a_person), "person"),
         (
             calls("c", "AskUserQuestion", &json!({})),
             answered("c"),
@@ -406,6 +505,11 @@ fn a_call_belongs_to_what_it_waits_for() {
         ),
         (
             calls("c", "mcp__wf__run_check", &json!({"check": "gate"})),
+            answered("c"),
+            "checks_and_jobs",
+        ),
+        (
+            calls("c", "mcp__wf__ask_review", &json!({})),
             answered("c"),
             "checks_and_jobs",
         ),

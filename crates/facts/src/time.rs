@@ -121,13 +121,13 @@ impl<'a> Timing<'a> {
     pub(crate) fn divided(self, session: &str) -> SessionTime {
         let end = self.last.map_or(0, Timestamp::as_second);
         let instants: Vec<i64> = self.threads.values().flat_map(Thread::instants).collect();
-        let stretches = self.threads.into_iter().flat_map(|(thread, did)| {
-            let its_own = did.stretches(end);
-            match thread {
-                None => its_own.of_the_session(),
-                Some(_) => its_own.of_a_subagent(),
-            }
-        });
+        let stretches = self
+            .threads
+            .into_iter()
+            .flat_map(|(thread, did)| match thread {
+                None => did.stretches_of_the_session(end),
+                Some(_) => did.stretches_of_a_subagent(end),
+            });
         let parts = each_moment_once(&instants, stretches);
         SessionTime {
             session: session.to_owned(),

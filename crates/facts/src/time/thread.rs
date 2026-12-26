@@ -4,7 +4,7 @@ use jiff::Timestamp;
 
 use super::{LONG_GAP, Part};
 use crate::event::What;
-use crate::line::{Sender, was_kept_by_the_app};
+use crate::line::{Sender, was_kept_by_the_app, was_stopped_while_it_ran};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Did {
@@ -17,7 +17,7 @@ pub(super) enum Did {
     },
     Answered {
         call: Option<String>,
-        refused_by_a_person: bool,
+        never_ran_as_a_person_refused: bool,
     },
     WasTold(Sender),
     TypedToTheApp,
@@ -40,10 +40,12 @@ impl From<What> for Did {
             What::Result {
                 call,
                 refused_by_a_person,
+                said,
                 ..
             } => Did::Answered {
                 call,
-                refused_by_a_person: refused_by_a_person.is_some(),
+                never_ran_as_a_person_refused: refused_by_a_person.is_some()
+                    && !was_stopped_while_it_ran(&said),
             },
             What::Message {
                 from: Sender::App,
@@ -91,29 +93,16 @@ struct Open {
     is_answered: bool,
 }
 
-#[derive(Default)]
 struct Now {
     open: Vec<Open>,
     turn_is_over: bool,
 }
 
-pub(super) struct Stretches {
-    stretches: Vec<Stretch>,
-    after_the_last_turn: Vec<Stretch>,
+#[derive(Default)]
+struct Stretches {
+    in_turns: Vec<Stretch>,
+    between_turns: Vec<Stretch>,
     tail: Option<Stretch>,
-}
-
-impl Stretches {
-    pub(super) fn of_the_session(self) -> Vec<Stretch> {
-        let mut all = self.stretches;
-        all.extend(as_part(self.after_the_last_turn, Part::Person));
-        all.extend(self.tail);
-        all
-    }
-
-    pub(super) fn of_a_subagent(self) -> Vec<Stretch> {
-        self.stretches
-    }
 }
 
 fn as_part(stretches: Vec<Stretch>, part: Part) -> impl Iterator<Item = Stretch> {
@@ -133,6 +122,20 @@ impl Did {
 }
 
 impl Now {
+    fn before_anything_was_asked() -> Now {
+        Now {
+            open: Vec::new(),
+            turn_is_over: true,
+        }
+    }
+
+    fn at_work() -> Now {
+        Now {
+            open: Vec::new(),
+            turn_is_over: false,
+        }
+    }
+
     fn after(&mut self, did: &Did, refused_by_a_person: &HashMap<&str, bool>) {
         if !matches!(
             did,
@@ -206,9 +209,9 @@ struct Waiting {
 }
 
 impl Waiting {
-    fn ended_by(&mut self, next: &Did) -> Vec<Stretch> {
+    fn ended_by(&mut self, next: &Did, stretches: &mut Stretches) {
         let waited_for = match next {
-            Did::NothingOfItsOwn => return Vec::new(),
+            Did::NothingOfItsOwn => return,
             Did::WasTold(Sender::Person) | Did::TypedToTheApp | Did::WasInterrupted => Part::Person,
             Did::WasTold(_) => Part::ToBeWoken,
             Did::Spoke { .. } | Did::Called { .. } | Did::Answered { .. } | Did::Failed => {
@@ -220,11 +223,12 @@ impl Waiting {
                     },
                     ..last
                 });
-                let woken = std::mem::take(&mut self.stretches);
-                return as_part(woken, Part::ToBeWoken).chain(worked).collect();
+                stretches.in_turns.extend(worked);
+                Part::ToBeWoken
             }
         };
-        as_part(std::mem::take(&mut self.stretches), waited_for).collect()
+        let waited = std::mem::take(&mut self.stretches);
+        stretches.between_turns.extend(as_part(waited, waited_for));
     }
 }
 
@@ -260,29 +264,39 @@ impl Thread {
         moments
     }
 
-    pub(super) fn stretches(self, end: i64) -> Stretches {
+    pub(super) fn stretches_of_the_session(self, end: i64) -> Vec<Stretch> {
+        let mut stretches = self.stretches(end, Now::before_anything_was_asked());
+        let mut all = stretches.in_turns;
+        all.append(&mut stretches.between_turns);
+        all.extend(stretches.tail);
+        all
+    }
+
+    pub(super) fn stretches_of_a_subagent(self, end: i64) -> Vec<Stretch> {
+        self.stretches(end, Now::at_work()).in_turns
+    }
+
+    fn stretches(self, end: i64, mut now: Now) -> Stretches {
         let moments = self.in_order();
         let refused_by_a_person: HashMap<&str, bool> = moments
             .iter()
             .filter_map(|moment| match &moment.did {
                 Did::Answered {
                     call,
-                    refused_by_a_person,
-                } => Some((call.as_deref()?, *refused_by_a_person)),
+                    never_ran_as_a_person_refused,
+                } => Some((call.as_deref()?, *never_ran_as_a_person_refused)),
                 _ => None,
             })
             .collect();
-        let mut now = Now::default();
         let mut waiting = Waiting {
             stretches: Vec::new(),
         };
-        let mut stretches = Vec::new();
-        let mut tail = None;
+        let mut stretches = Stretches::default();
         for (at, moment) in moments.iter().enumerate() {
             now.after(&moment.did, &refused_by_a_person);
             let from = moment.at.as_second();
             let Some(next) = moments.get(at + 1) else {
-                tail = Some(Stretch {
+                stretches.tail = Some(Stretch {
                     from,
                     until: end,
                     part: now.part_to_the_end(),
@@ -298,23 +312,21 @@ impl Thread {
             };
             if now.waits_for_the_next_turn() {
                 waiting.stretches.push(stretch);
-                stretches.extend(waiting.ended_by(&next.did));
+                waiting.ended_by(&next.did, &mut stretches);
                 continue;
             }
             stretch.part = now.part_until(&next.did);
             if stretch.part == Part::Model && is_long(stretch) {
-                stretches.push(Stretch {
+                stretches.in_turns.push(Stretch {
                     until: from,
                     ..stretch
                 });
                 stretch.part = now.part_when_the_model_was_silent_for_long();
             }
-            stretches.push(stretch);
+            stretches.in_turns.push(stretch);
         }
-        Stretches {
-            stretches,
-            after_the_last_turn: waiting.stretches,
-            tail,
-        }
+        let after_the_last_turn = as_part(waiting.stretches, Part::Person);
+        stretches.between_turns.extend(after_the_last_turn);
+        stretches
     }
 }

@@ -3,12 +3,13 @@ use wf::report::BASH_TOOL;
 
 const FOR_A_PERSON_TO_ANSWER: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
 pub(super) const WAITS_FOR_A_TASK: &str = "TaskOutput";
-const CHECKS_AND_JOBS: [&str; 5] = [
+const CHECKS_AND_JOBS: [&str; 6] = [
     lane::RUN_CHECK_TOOL,
     lane::START_JOB_TOOL,
     lane::JOB_TOOL,
     lane::NEW_TESTS_TOOL,
     lane::FAILED_BEFORE_TOOL,
+    lane::REVIEW_TOOL,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
