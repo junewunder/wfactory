@@ -822,47 +822,74 @@ pub fn add_owner_sessions(
     Ok(())
 }
 
-pub fn load_transcripts(
+pub(crate) struct KeptFile {
+    pub path: PathBuf,
+    pub started_by: Option<String>,
+    pub kept: lane::KeptTranscript,
+}
+
+pub(crate) fn kept_transcripts(
     folders: &[PathBuf],
     since_micros: Option<i64>,
-) -> std::io::Result<Sources> {
+) -> std::io::Result<Vec<KeptFile>> {
     let mut files = BTreeSet::new();
     for folder in folders {
         for file in lane::transcript_files(folder)? {
             files.insert(file.canonicalize().unwrap_or(file));
         }
     }
-    let mut calls = Vec::new();
-    for (file, path) in files.iter().enumerate() {
-        let bytes = std::fs::read(path).map_err(|error| {
+    let mut found = Vec::new();
+    for path in files {
+        let bytes = std::fs::read(&path).map_err(|error| {
             std::io::Error::new(
                 error.kind(),
                 format!("cannot read the transcript {}: {error}", path.display()),
             )
         })?;
-        let kept = lane::parse_kept_transcript(&String::from_utf8_lossy(&bytes));
+        let text = String::from_utf8_lossy(&bytes);
+        let mut kept = lane::parse_kept_transcript(&text);
+        kept.calls.retain(|call| {
+            since_micros.is_none_or(|since| call.at.is_some_and(|at| at.as_microsecond() >= since))
+        });
+        if !kept.calls.is_empty() {
+            found.push(KeptFile {
+                path,
+                started_by: session_named_on_the_first_line(&text),
+                kept,
+            });
+        }
+    }
+    Ok(found)
+}
+
+fn session_named_on_the_first_line(text: &str) -> Option<String> {
+    let first: Value = serde_json::from_str(text.lines().next()?).ok()?;
+    Some(first["sessionId"].as_str()?.to_owned())
+}
+
+pub fn load_transcripts(
+    folders: &[PathBuf],
+    since_micros: Option<i64>,
+) -> std::io::Result<Sources> {
+    let mut calls = Vec::new();
+    for (file, KeptFile { kept, .. }) in kept_transcripts(folders, since_micros)?
+        .into_iter()
+        .enumerate()
+    {
         let session = SessionKey::OfTranscript {
             file,
             by_subagent: kept.by_subagent,
         };
-        calls.extend(
-            (1..)
-                .zip(kept.calls)
-                .filter(|(_, kept)| {
-                    since_micros
-                        .is_none_or(|since| kept.at.is_some_and(|at| at.as_microsecond() >= since))
-                })
-                .map(|(n, kept)| LoggedCall {
-                    event: None,
-                    at_micros: kept.at.map(|at| at.as_microsecond()),
-                    session,
-                    step: Step::Session,
-                    n,
-                    input: kept.call.input_shown(),
-                    tool: kept.call.name,
-                    cwd: kept.cwd,
-                }),
-        );
+        calls.extend((1..).zip(kept.calls).map(|(n, kept)| LoggedCall {
+            event: None,
+            at_micros: kept.at.map(|at| at.as_microsecond()),
+            session,
+            step: Step::Session,
+            n,
+            input: kept.call.input_shown(),
+            tool: kept.call.name,
+            cwd: kept.cwd,
+        }));
     }
     Ok(Sources {
         calls,

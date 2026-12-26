@@ -1,0 +1,2 @@
+What changed: `report instructions --needed` splits the files every session reads at their headings and list items and shows, for each part and for each skill's description, its words and how many past Claude Code sessions of the checkout read, changed or ran what the part names in code spans, costliest first. A part that names no path or command is shown as cannot tell, and one that names a lint or a check of the repository is marked as already held. --since and --transcripts choose the sessions. It changes no file.
+What to do: Nothing.

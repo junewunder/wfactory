@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use repo_checks::{Check, Does, Kind, Listing, NotACheck, SaidBy, list};
+use repo_checks::{Check, Does, Kind, Lints, Listing, NotACheck, SaidBy, list};
 
 struct Repo(tempfile::TempDir);
 
@@ -725,4 +725,46 @@ fn a_folder_outside_any_repository_is_refused() {
     let folder = tempfile::tempdir().unwrap();
     let refused = list(folder.path()).unwrap_err().to_string();
     assert!(refused.contains("not a git repository"), "{refused}");
+}
+
+#[test]
+fn a_lint_is_configured_only_where_a_linters_settings_switch_it_on() {
+    let repo = Repo::of(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"not-a-lint\"\n[workspace.lints.clippy]\nunwrap_used = \"deny\"\ntodo_done = \"allow\"\n",
+        ),
+        (
+            "tools/pyproject.toml",
+            "[tool.ruff.lint]\nselect = [\"E501\"]\nignore = [\"F401\"]\n",
+        ),
+        (
+            "web/eslint.config.js",
+            "export default [{ rules: {\n  \"no-console\": \"error\",\n  'no-alert': ['off'],\n  // \"no-eval\": \"error\",\n  \"no-var-requires\": 2,\n} }];\n",
+        ),
+        (
+            "web/biome.json",
+            "{\"linter\": {\"rules\": {\"no-focused-tests\": \"warn\", \"no-skipped-tests\": \"off\"}}}",
+        ),
+        ("README.md", "no-tabs"),
+    ]);
+    let lints = Lints::of(repo.0.path()).unwrap();
+    for (lint, file) in [
+        ("clippy::unwrap_used", Some("Cargo.toml")),
+        ("unwrap_used", Some("Cargo.toml")),
+        ("clippy::todo_done", None),
+        ("not-a-lint", None),
+        ("E501", Some("tools/pyproject.toml")),
+        ("F401", None),
+        ("no-console", Some("web/eslint.config.js")),
+        ("no-alert", None),
+        ("no-eval", None),
+        ("no-var", None),
+        ("no-focused-tests", Some("web/biome.json")),
+        ("no-skipped-tests", None),
+        ("no-tabs", None),
+        ("rules", None),
+    ] {
+        assert_eq!(lints.configured_in(lint), file, "{lint}");
+    }
 }

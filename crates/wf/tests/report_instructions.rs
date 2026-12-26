@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -77,4 +77,346 @@ Copies, the same text at:
         json!({"moment": "not_read", "why": "Claude Code reads CLAUDE.md and so not this"})
     );
     assert!(!repo.join(".wf").exists());
+}
+
+struct Past {
+    _temp: tempfile::TempDir,
+    world: PathBuf,
+    repo: PathBuf,
+}
+
+fn bash(command: &str) -> (&'static str, Value) {
+    ("Bash", json!({"command": command}))
+}
+
+fn read(path: impl AsRef<Path>) -> (&'static str, Value) {
+    ("Read", json!({"file_path": path.as_ref()}))
+}
+
+impl Past {
+    fn of(files: &[(&str, &str)]) -> Past {
+        let temp = tempfile::tempdir().unwrap();
+        let world = temp.path().canonicalize().unwrap();
+        let repo = world.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let past = Past {
+            _temp: temp,
+            world,
+            repo,
+        };
+        past.git(&["init", "-q"]);
+        for (name, text) in files {
+            let path = past.repo.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        past
+    }
+
+    fn git(&self, args: &[&str]) {
+        let ran = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&self.repo)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "git {args:?}: {ran:?}");
+    }
+
+    fn session(&self, name: &str, cwd: &Path, calls: &[(&str, Value)]) {
+        self.transcript(&self.repo, &format!("{name}.jsonl"), false, cwd, calls);
+    }
+
+    fn transcript(
+        &self,
+        started_in: &Path,
+        file: &str,
+        by_subagent: bool,
+        cwd: &Path,
+        calls: &[(&str, Value)],
+    ) {
+        let path = self
+            .world
+            .join("config/projects")
+            .join(lane::project_dir_name(started_in))
+            .join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lines: Vec<String> = calls
+            .iter()
+            .enumerate()
+            .flat_map(|(n, (tool, input))| {
+                let id = format!("toolu_{n}");
+                let made = json!({
+                    "type": "assistant", "sessionId": "s", "cwd": cwd,
+                    "timestamp": "2026-01-02T03:04:05.678Z", "isSidechain": by_subagent,
+                    "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "id": id, "name": tool, "input": input},
+                    ]},
+                });
+                let answered = json!({
+                    "type": "user", "sessionId": "s", "cwd": cwd,
+                    "timestamp": "2026-01-02T03:04:06.678Z", "isSidechain": by_subagent,
+                    "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": id, "content": "infra/main.tf: found it"},
+                    ]},
+                });
+                [made.to_string(), answered.to_string()]
+            })
+            .collect();
+        std::fs::write(path, lines.join("\n")).unwrap();
+    }
+
+    fn needed(&self, args: &[&str]) -> String {
+        let output = command_in_world(env!("CARGO_BIN_EXE_wf"), &self.world)
+            .args(["report", "instructions", "--needed"])
+            .args(args)
+            .current_dir(&self.repo)
+            .env("CLAUDE_CONFIG_DIR", self.world.join("config"))
+            .env_remove("WF_STATE_DIR")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(!self.repo.join(".wf").exists());
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn report(&self) -> Value {
+        serde_json::from_str(&self.needed(&["--json"])).unwrap()
+    }
+}
+
+fn needs(report: &Value) -> Vec<(String, Option<u64>)> {
+    let parts = report["parts"].as_array().unwrap();
+    parts
+        .iter()
+        .map(|part| {
+            let begins = part["begins"].as_str().unwrap().to_owned();
+            (begins, part["need"]["sessions"].as_u64())
+        })
+        .collect()
+}
+
+fn need(report: &Value, begins: &str) -> Option<u64> {
+    let found = needs(report).into_iter().find(|(it, _)| it == begins);
+    found.unwrap_or_else(|| panic!("{begins}: {report}")).1
+}
+
+const THREE_SECTIONS: &str = "\
+# The API
+Rules in `api/`.
+
+# The servers
+Before a change to anything in `infra/`, ask the person who runs it.
+
+# How we write
+Say what you mean, and keep it short enough that a tired reader can follow all of it.
+";
+
+#[test]
+fn the_costliest_part_that_few_sessions_needed_comes_first_and_an_unknown_one_is_not_called_unused()
+{
+    let past = Past::of(&[
+        ("AGENTS.md", THREE_SECTIONS),
+        ("api/a.rs", ""),
+        ("infra/main.tf", ""),
+    ]);
+    for n in 0..10 {
+        let mut calls = vec![
+            bash("grep -rn found . && ls infra"),
+            bash("echo infra/main.tf"),
+        ];
+        if n < 9 {
+            calls.push(read(past.repo.join("api/a.rs")));
+        }
+        if n == 0 {
+            calls.push(read(past.repo.join("infra/main.tf")));
+        }
+        if n == 1 {
+            calls.push(bash("cd infra && sed -i s/a/b/ main.tf"));
+        }
+        past.session(&format!("s{n}"), &past.repo, &calls);
+    }
+    let text = past.needed(&[]);
+    let (_, table) = text.split_once("NEEDED").unwrap();
+    assert_eq!(
+        format!("NEEDED{table}"),
+        "\
+NEEDED       WORDS  WHERE        ALREADY HELD  PART
+2 of 10      16     AGENTS.md:4  -             # The servers
+9 of 10      6      AGENTS.md:1  -             # The API
+cannot tell  22     AGENTS.md:7  -             # How we write
+
+cannot tell: the part names no path or command in a code span, so past sessions do not show whether it was needed.
+"
+    );
+    assert!(text.contains("costliest first"), "{text}");
+    assert!(!text.contains("unused"), "{text}");
+
+    let report = past.report();
+    assert_eq!(report["sessions"], 10);
+    assert_eq!(report["ranked"], true);
+    assert_eq!(report["parts"][0]["words_times_sessions_without_need"], 128);
+    assert_eq!(
+        report["parts"][2]["need"],
+        json!({"told_by": "cannot_tell"})
+    );
+    assert_eq!(
+        report["parts"][2]["words_times_sessions_without_need"],
+        Value::Null
+    );
+}
+
+#[test]
+fn a_name_that_only_stood_in_a_search_or_its_result_does_not_count() {
+    let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
+    for (name, call) in [
+        ("grep", bash("grep -rn infra/ . | head")),
+        ("list", bash("ls -la infra && find infra -name '*.tf'")),
+        ("tool", ("Grep", json!({"pattern": "infra/"}))),
+        ("glob", ("Glob", json!({"pattern": "infra/**"}))),
+        ("said", bash("git commit -m 'infra/ is next'")),
+    ] {
+        past.session(name, &past.repo, &[call]);
+    }
+    let report = past.report();
+    assert_eq!(report["sessions"], 5);
+    assert_eq!(
+        needs(&report),
+        [(String::from("Ask about `infra/`."), Some(0))]
+    );
+}
+
+#[test]
+fn fewer_than_ten_sessions_are_counted_but_ranked_in_no_way() {
+    let past = Past::of(&[
+        ("AGENTS.md", THREE_SECTIONS),
+        ("api/a.rs", ""),
+        ("infra/main.tf", ""),
+    ]);
+    for n in 0..9 {
+        past.session(
+            &format!("s{n}"),
+            &past.repo,
+            &[read(past.repo.join("api/a.rs"))],
+        );
+    }
+    let report = past.report();
+    assert_eq!(report["ranked"], false);
+    assert_eq!(
+        needs(&report),
+        [
+            (String::from("# The API"), Some(9)),
+            (String::from("# The servers"), Some(0)),
+            (String::from("# How we write"), None),
+        ]
+    );
+    let text = past.needed(&[]);
+    assert!(text.contains("fewer than 10 sessions"), "{text}");
+    assert!(!text.contains("costliest"), "{text}");
+}
+
+#[test]
+fn a_session_counts_once_with_its_subagents_from_any_worktree_and_folder() {
+    let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
+    past.git(&["add", "."]);
+    past.git(&["commit", "-q", "-m", "first"]);
+    let linked = past.repo.join(".claude/worktrees/linked");
+    past.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        linked.to_str().unwrap(),
+    ]);
+    let start = [bash("git status")];
+    let edit = [(
+        "Edit",
+        json!({"file_path": past.repo.join("infra/main.tf")}),
+    )];
+    past.session("parent", &past.repo, &start);
+    past.transcript(
+        &past.repo,
+        "parent/subagents/agent-a.jsonl",
+        true,
+        &past.repo,
+        &edit,
+    );
+    past.transcript(
+        &past.repo,
+        "parent/subagents/agent-b.jsonl",
+        true,
+        &past.repo,
+        &edit,
+    );
+    let there = [read(linked.join("infra/main.tf"))];
+    past.transcript(&linked, "linked.jsonl", false, &linked, &there);
+    past.session("below", &past.repo.join("infra"), &[bash("terraform plan")]);
+    past.session(
+        "search",
+        &past.repo,
+        &[("Grep", json!({"pattern": "a", "path": "infra"}))],
+    );
+    past.session("none", &past.repo, &start);
+    let report = past.report();
+    assert_eq!(report["sessions"], 5);
+    assert_eq!(need(&report, "Ask about `infra/`."), Some(4));
+}
+
+#[test]
+fn a_skills_description_is_counted_by_the_sessions_that_opened_the_skill() {
+    let skill = "---\nname: greet\ndescription: Greets a person.\n---\nSay `infra/`.\n";
+    let past = Past::of(&[(".claude/skills/hello/SKILL.md", skill), ("infra/a", "")]);
+    let at = past.repo.join(".claude/skills/hello/SKILL.md");
+    for (name, call) in [
+        ("by-name", ("Skill", json!({"skill": "greet"}))),
+        ("by-folder", ("Skill", json!({"skill": "hello"}))),
+        ("by-file", read(at)),
+        ("another", ("Skill", json!({"skill": "other:greet"}))),
+        ("not", read(past.repo.join("infra/a"))),
+    ] {
+        past.session(name, &past.repo, &[call]);
+    }
+    let report = past.report();
+    assert_eq!(need(&report, "Greets a person."), Some(3));
+    assert_eq!(report["parts"][0]["need"]["told_by"], "opening_the_skill");
+    assert_eq!(report["parts"][0]["words"], 4);
+}
+
+#[test]
+fn a_part_that_names_a_lint_or_a_check_of_the_repository_is_marked_as_held() {
+    let past = Past::of(&[
+        (
+            "AGENTS.md",
+            "- Never `clippy::unwrap_used`.\n- Run `just lint` first.\n- `cargo xtask check` passes.\n- `cargo xtask api` writes.\n- Run `just ship`.\n",
+        ),
+        ("Cargo.toml", "[lints.clippy]\nunwrap_used = \"deny\"\n"),
+        ("justfile", "lint:\n    cargo clippy\nship:\n    ./deploy\n"),
+        (
+            ".cargo/config.toml",
+            "[alias]\nxtask = \"run -p xtask --\"\n",
+        ),
+    ]);
+    past.session("one", &past.repo, &[bash("just lint")]);
+    let report = past.report();
+    let held: Vec<&Value> = report["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| &part["already_held"])
+        .collect();
+    assert_eq!(
+        held,
+        [
+            &json!([{"name": "clippy::unwrap_used", "file": "Cargo.toml"}]),
+            &json!([{"name": "just lint", "file": "justfile"}]),
+            &json!([{"name": "cargo xtask", "file": ".cargo/config.toml"}]),
+            &json!([]),
+            &json!([]),
+        ]
+    );
+    assert_eq!(need(&report, "- Never `clippy::unwrap_used`."), None);
+    assert_eq!(need(&report, "- Run `just lint` first."), Some(1));
+    let text = past.needed(&[]);
+    assert!(text.contains("just lint (justfile)"), "{text}");
 }
