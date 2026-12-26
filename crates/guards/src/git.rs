@@ -12,6 +12,7 @@ use std::time::Instant;
 use anyhow::{Context, bail};
 use wf::report::shell::Ran;
 use wf::report::shell::git::{AsksGit, GitCall, what_git_would_do_asking};
+use wf::without_a_sign_in;
 
 const PLAINLY: [&str; 10] = [
     "--no-pager",
@@ -170,7 +171,7 @@ impl<'a> Git<'a> {
         self.command
             .get_args()
             .skip(PLAINLY.len())
-            .map(OsStr::to_string_lossy)
+            .map(|arg| without_a_sign_in(&arg.to_string_lossy()))
             .collect::<Vec<_>>()
             .join(" ")
     }

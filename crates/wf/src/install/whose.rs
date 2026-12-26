@@ -11,7 +11,7 @@ pub(crate) fn withheld_from_a_session(holds: &str) -> String {
     )
 }
 
-pub(crate) fn without_a_sign_in(address: &str) -> String {
+pub fn without_a_sign_in(address: &str) -> String {
     match address.split_once("://") {
         Some((scheme, rest)) => {
             let host_ends = rest.find('/').unwrap_or(rest.len());
