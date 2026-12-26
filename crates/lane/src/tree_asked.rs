@@ -21,7 +21,7 @@ pub(crate) fn tree_mark(tree: &Path) -> String {
         .collect()
 }
 
-fn real(path: &Path) -> PathBuf {
+pub(crate) fn real(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 

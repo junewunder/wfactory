@@ -49,6 +49,7 @@ pub const FAILED_BEFORE_TOOL: &str = "failed_before";
 pub const VERIFIED_TOOL: &str = "verified";
 pub const REVIEW_TOOL: &str = "ask_review";
 pub const HAND_OVER_TOOL: &str = "hand_over";
+pub const DEV_SERVER_TOOL: &str = "dev_server";
 pub const SESSION_ACTOR: &str = "session";
 pub const DEFAULT_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(540);
 pub const MAX_CHECK_WAIT: SignedDuration = SignedDuration::from_secs(1200);

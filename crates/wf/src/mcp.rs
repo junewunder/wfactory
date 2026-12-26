@@ -1,5 +1,6 @@
 mod ask_owner;
 mod conversation;
+mod dev_server;
 mod factory_tool;
 mod failed_run;
 mod github_read;
@@ -65,6 +66,7 @@ pub const HARNESS_TOOLS: &[HarnessTool] = &[
     ask_owner::TOOL,
     start_job::START_JOB,
     start_job::JOB,
+    dev_server::TOOL,
     crate::new_tests::TOOL,
     crate::asked_review::TOOL,
     crate::needed_checks::TOOL,
@@ -95,6 +97,7 @@ pub struct Server<'a> {
     pub harness_tools: &'a [HarnessTool],
     pub tools: &'a [SessionTool],
     pub job_targets: &'a [JobTarget],
+    pub dev_servers: &'a [lane::DevServer],
     pub passed_env: BTreeMap<String, String>,
     pub memory_reserve: u64,
     pub machine_file: Option<PathBuf>,
@@ -481,6 +484,7 @@ mod tests {
                 has_checks: true,
                 has_checks_by_eye: false,
                 has_jobs: true,
+                has_dev_servers: true,
                 proves_new_tests: true,
                 offers_reviews: true,
                 hands_over: kind == "an owner's session that can take",
@@ -531,6 +535,7 @@ mod tests {
             has_checks: true,
             has_checks_by_eye: false,
             has_jobs: true,
+            has_dev_servers: true,
             proves_new_tests: true,
             offers_reviews: true,
             hands_over: true,

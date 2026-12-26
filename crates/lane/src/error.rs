@@ -370,6 +370,12 @@ pub enum Error {
     NotATreeToCheck { given: PathBuf, trees: String },
     #[error("{name:?} is not a job this session may start: start_job's name is one of: {names}")]
     NotMayStart { name: String, names: String },
+    #[error("{name:?} is not a dev server this factory names: name one of {names}")]
+    NotADevServer { name: String, names: String },
+    #[error(
+        "the dev server {name} was not started: its last run, job {job}, was told to stop and has not ended yet. Ask again in a moment"
+    )]
+    DevServerStillStops { name: String, job: i64 },
     #[error("job {job} was not started by this session: the jobs it started are {started}")]
     NotStartedBySession { job: i64, started: String },
     #[error(

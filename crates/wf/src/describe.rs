@@ -20,7 +20,9 @@ pub enum Group {
     Kinds,
     #[value(help = "The checks, each with its command and time limit")]
     Checks,
-    #[value(help = "The jobs a session may start, each with its command and time limit")]
+    #[value(
+        help = "The jobs a session may start, each with its command and time limit, and the dev servers"
+    )]
     Jobs,
     #[value(help = "The tools sessions get, from the factory and from wf")]
     Tools,
@@ -66,6 +68,8 @@ pub struct Description {
     pub checks: Option<Vec<CheckShown>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jobs: Option<Vec<JobShown>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dev_servers: Option<Vec<DevServerShown>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Tools>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -126,6 +130,13 @@ pub struct JobShown {
     pub command: Option<Printable>,
     pub time_limit: Option<Time>,
     pub target: Option<Printable>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DevServerShown {
+    pub server: Printable,
+    pub command: Printable,
+    pub memory_max: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -281,6 +292,7 @@ pub struct OwnersSession {
     pub has_checks: bool,
     pub has_checks_by_eye: bool,
     pub has_jobs: bool,
+    pub has_dev_servers: bool,
     pub proves_new_tests: bool,
     pub offers_reviews: bool,
     pub hands_over: bool,
@@ -289,6 +301,7 @@ pub struct OwnersSession {
 pub fn wf_tools(owners: &OwnersSession) -> Vec<WfTool> {
     crate::mcp::HARNESS_TOOLS
         .iter()
+        .filter(|tool| tool.name != lane::DEV_SERVER_TOOL || owners.has_dev_servers)
         .map(|tool| WfTool {
             name: tool.name,
             says: tool.says,
@@ -447,6 +460,20 @@ fn checks_human(checks: &[CheckShown]) -> String {
         })
         .collect();
     group("Checks", &rows)
+}
+
+fn dev_servers_human(servers: &[DevServerShown]) -> String {
+    let rows: Vec<_> = servers
+        .iter()
+        .map(|server| {
+            vec![
+                server.server.to_string(),
+                format!("at most {}", jobs::bytes_in_words(server.memory_max)),
+                server.command.to_string(),
+            ]
+        })
+        .collect();
+    group("Dev servers", &rows)
 }
 
 fn jobs_human(jobs: &[JobShown]) -> String {
@@ -875,6 +902,7 @@ impl Render for Description {
             self.kinds.as_ref().map(Kinds::human),
             self.checks.as_deref().map(checks_human),
             self.jobs.as_deref().map(jobs_human),
+            self.dev_servers.as_deref().map(dev_servers_human),
             self.tools.as_ref().map(Tools::human),
             self.functions.as_ref().map(Functions::human),
             self.workers.as_deref().map(workers_human),

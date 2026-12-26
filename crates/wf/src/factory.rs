@@ -6,6 +6,7 @@ mod chosen;
 mod clean;
 mod clock;
 mod describe;
+mod dev;
 mod dispatch;
 mod git_hook;
 mod goal_lane;
@@ -100,6 +101,7 @@ pub struct Factory {
     explains_failures: Vec<ExplainsFailures>,
     ground_rules: Vec<String>,
     owner_jobs: Vec<lane::Run>,
+    dev_servers: Vec<lane::DevServer>,
     owner_checks: Vec<lane::OwnerCheck>,
     checks_by_eye: Vec<lane::CheckByEye>,
     deciding_files: Option<lane::DecidingFiles>,
@@ -188,6 +190,7 @@ impl Factory {
             explains_failures: Vec::new(),
             ground_rules: Vec::new(),
             owner_jobs: Vec::new(),
+            dev_servers: Vec::new(),
             owner_checks: Vec::new(),
             checks_by_eye: Vec::new(),
             deciding_files: None,

@@ -4,10 +4,10 @@ use jiff::SignedDuration;
 
 use super::{Chosen, ChosenBy, Factory};
 use crate::describe::{
-    Amount, BuiltFrom, CheckShown, Description, FunctionShown, Functions, Group, JobShown,
-    KindShown, Kinds, Landing, LaneShown, LimitShown, NewsMoved, OwnersSession, PROGRAMS_CHOOSE,
-    Printable, ResolverShown, ScopeShown, Setup, StackLanderShown, Time, ToolShown, Tools,
-    Unprinted, WorkerShown, names_a_secret, wf_tools,
+    Amount, BuiltFrom, CheckShown, Description, DevServerShown, FunctionShown, Functions, Group,
+    JobShown, KindShown, Kinds, Landing, LaneShown, LimitShown, NewsMoved, OwnersSession,
+    PROGRAMS_CHOOSE, Printable, ResolverShown, ScopeShown, Setup, StackLanderShown, Time,
+    ToolShown, Tools, Unprinted, WorkerShown, names_a_secret, wf_tools,
 };
 use crate::guard::Answer;
 use crate::guard::packs::{InForce, Way};
@@ -25,6 +25,8 @@ impl Factory {
             kinds: wants(Group::Kinds).then(|| self.kinds_shown(&unprinted)),
             checks: wants(Group::Checks).then(|| self.checks_shown(&unprinted)),
             jobs: wants(Group::Jobs).then(|| self.jobs_shown(&unprinted)),
+            dev_servers: (wants(Group::Jobs) && !self.dev_servers.is_empty())
+                .then(|| self.dev_servers_shown(&unprinted)),
             tools: wants(Group::Tools).then(|| self.tools_shown(&unprinted)),
             functions: wants(Group::Functions).then(|| self.functions_shown(&unprinted)),
             workers: wants(Group::Workers).then(|| self.workers_shown(&unprinted)),
@@ -210,12 +212,24 @@ impl Factory {
         owners.chain(only_in_programs).collect()
     }
 
+    fn dev_servers_shown(&self, unprinted: &Unprinted) -> Vec<DevServerShown> {
+        self.dev_servers
+            .iter()
+            .map(|server| DevServerShown {
+                server: unprinted.prose(server.name()),
+                command: unprinted.command(server.command()),
+                memory_max: server.memory_max(),
+            })
+            .collect()
+    }
+
     pub(super) fn of_an_owners_session(&self) -> OwnersSession {
         OwnersSession {
             takes_units: self.programs.kinds().next().is_some(),
             has_checks: !self.owner_checks.is_empty(),
             has_checks_by_eye: !self.checks_by_eye.is_empty(),
             has_jobs: !self.owner_jobs.is_empty(),
+            has_dev_servers: !self.dev_servers.is_empty(),
             proves_new_tests: self.proves_new_tests,
             offers_reviews: self.fresh_reviewer.is_some(),
             hands_over: self.stack_lander.is_some(),
