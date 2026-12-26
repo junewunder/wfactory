@@ -522,7 +522,7 @@ pub use crate::verified::{
 pub use crate::wait_on::{LANDING_DOES_NOT_WAIT, WAIT_ON_NOTHING, Wait};
 pub use crate::what_else::{WhatElse, what_else_prompt};
 pub use crate::what_failed::{
-    names_of_failures, output_of_a_failure, output_of_a_failure_with_each_line,
+    ReadForASession, names_of_failures, output_of_a_failure, output_of_a_failure_with_each_line,
 };
 pub use crate::words::{
     GithubRead, LEFT_OUT, NOT_THE_FACTORYS_WORDS, Trusted, WordsFrom, github_read,

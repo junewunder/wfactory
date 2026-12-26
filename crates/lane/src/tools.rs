@@ -30,7 +30,7 @@ use crate::session_build::Ready;
 use crate::session_time::CheckCall;
 use crate::submit::Submitter;
 use crate::unsteady::unsteady_among;
-use crate::what_failed::what_failed;
+use crate::what_failed::shown_to_a_session;
 use crate::work::CheckRunTag;
 use crate::{DEFAULT_GIT_LIMIT, Error, JOBS_DIR, LANDER_HOLDER, Prepare, Repo, work_tree};
 
@@ -1131,7 +1131,7 @@ fn ended(runner: &mut CheckRunner<'_>, check: &RunCheck, job: &Job) -> Result<Ch
         check: check.name.clone(),
         target: None,
         job: job.id,
-        what_failed: what_failed(&judged, &job.spec.output)?.map(Box::new),
+        what_failed: shown_to_a_session(judged == Judged::Pass, &job.spec.output)?,
         unsteady: Vec::new(),
         judged,
         ran: job.ran().unwrap_or_default(),

@@ -8,7 +8,9 @@ use jiff::SignedDuration;
 use lane::{CheckRunner, JobStart, OwnerScope, Run, StoppedOrLeft};
 use machines::Machine;
 use os::Observed;
-use support::owner_session::{GATE, OwnerSession, RUNNING};
+use support::owner_session::{
+    FAILURES_BEHIND_CODE_0, GATE, OwnerSession, PANICS_OF_A_PASSING_TEST, RUNNING,
+};
 use support::{Harness, exited, run_check};
 
 const THREAD: &str = "t3-thread-mcp:launch:0193b3c4";
@@ -426,4 +428,98 @@ fn a_job_already_being_stopped_or_ended_is_not_said_to_be_left_to_others() {
     let name = harness.os.starts()[0].name.clone();
     harness.os.set(&name, exited(0));
     assert_eq!(stops_or_leaves(&mut second), StoppedOrLeft::default());
+}
+
+fn job_told_of(output: String, code: i32) -> (String, std::path::PathBuf) {
+    let harness = Harness::new();
+    harness.check_does("serve", move |spec| {
+        std::fs::write(&spec.output, &output).unwrap();
+        vec![exited(code)]
+    });
+    let scope = server(&harness, false);
+    let (job, _) = start(&harness, &scope);
+    let now = with_runner(&harness, |runner| {
+        scope
+            .job(
+                runner,
+                job,
+                SignedDuration::from_mins(1),
+                &mut lane::Unanswered::new(),
+            )
+            .unwrap()
+    });
+    assert_eq!(now.in_words(), now.in_owner_words());
+    (now.in_words(), harness.os.starts()[0].output.clone())
+}
+
+const A_FAILED_TEST: &str = "running 1 test
+test tests::adds_up ... FAILED
+
+failures:
+
+---- tests::adds_up stdout ----
+
+thread 'tests::adds_up' (42) panicked at src/lib.rs:7:9:
+one and one made three
+
+
+failures:
+    tests::adds_up
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+";
+
+#[test]
+fn a_failed_job_is_answered_with_its_panic_however_much_was_printed_after_it() {
+    let more = "and more\n".repeat(6_000);
+    for (printed, says) in [
+        (
+            A_FAILED_TEST,
+            "\nThe output shows 1 failure (the test results in it count 1 run):\n- tests::adds_up at src/lib.rs:7\n    one and one made three\nThe output ends:\n",
+        ),
+        (
+            "thread 'main' (42) panicked at src/main.rs:3:5:\nno such port\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+            "\nThe output shows 1 failure:\n- thread 'main' panicked at src/main.rs:3\n    no such port\nThe output ends:\n",
+        ),
+    ] {
+        let (words, output) = job_told_of(format!("{printed}{more}"), 1);
+        assert!(words.contains(" failed (exit 1), after "), "{words}");
+        assert!(words.contains(output.to_str().unwrap()), "{words}");
+        assert!(words.contains(says), "{words}");
+        assert!(words.ends_with("and more\n"), "{words}");
+    }
+    let (words, _) = job_told_of(more.clone(), 1);
+    assert!(
+        words.ends_with(&format!(
+            " Its output ends:\n{}",
+            &more[more.len() - 4000..]
+        )),
+        "{words}"
+    );
+}
+
+#[test]
+fn a_job_that_ended_with_code_0_is_answered_in_a_few_lines_that_say_if_its_output_shows_failures() {
+    let more = "and more\n".repeat(12_000);
+    let last = format!(" Its output ends:\n{}", "and more\n".repeat(5));
+    let (quiet, output) = job_told_of(more.clone(), 0);
+    assert!(quiet.contains(" succeeded (exit 0), after "), "{quiet}");
+    assert!(quiet.contains(output.to_str().unwrap()), "{quiet}");
+    assert!(quiet.ends_with(&last), "{quiet}");
+    assert!(!quiet.contains("failure"), "{quiet}");
+    assert!(quiet.len() < 1000, "{quiet}");
+    let (shows, _) = job_told_of(format!("{A_FAILED_TEST}{more}"), 0);
+    assert!(shows.contains(" succeeded (exit 0), after "), "{shows}");
+    assert!(
+        shows.ends_with(&format!(" Its output shows 1 failure (the test results in it count 1 run), though it ended with code 0.{last}")),
+        "{shows}"
+    );
+    for (printed, said) in FAILURES_BEHIND_CODE_0 {
+        let (words, _) = job_told_of(format!("{printed}{more}"), 0);
+        assert!(words.contains(" succeeded (exit 0), after "), "{words}");
+        assert!(words.ends_with(&format!(" {said}{last}")), "{words}");
+    }
+    let (words, _) = job_told_of(format!("{}{more}", PANICS_OF_A_PASSING_TEST), 0);
+    assert!(!words.contains("shows"), "{words}");
+    assert!(words.ends_with(&last), "{words}");
 }

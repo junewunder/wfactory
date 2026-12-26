@@ -70,6 +70,7 @@ mod tests {
                     job: 7,
                 },
                 judged: Judged::Pass,
+                what_failed: None,
                 output_tail: String::from("done. It ran 1s. , after 2s"),
             }
             .in_words()

@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use failures::{Failure, MESSAGE_LINE_CHARS, MESSAGE_LINES, Place, WhatFailed, read, tests_ran};
+use failures::{
+    Failure, MESSAGE_LINE_CHARS, MESSAGE_LINES, Place, WhatFailed, first_panic, read, tests_ran,
+};
 
 fn known(output: impl AsRef<[u8]>) -> WhatFailed {
     let output = output.as_ref();
@@ -667,5 +669,34 @@ fn the_tests_that_ran_are_counted_over_the_whole_output() {
         (String::from("Finished in 2s\n"), None),
     ] {
         assert_eq!(tests_ran(output.as_bytes()).unwrap(), ran, "{output}");
+    }
+}
+
+#[test]
+fn the_first_panic_of_a_program_is_read_with_its_place_and_message() {
+    for (output, expected) in [
+        (
+            "starting\n\nthread 'main' (7) panicked at src/main.rs:3:5:\nno such port\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\nclosing\nthread 'late' panicked at src/late.rs:9:1:\nanother\n",
+            Some(failure(
+                "thread 'main' panicked",
+                Some(("src/main.rs", 3)),
+                &["no such port"],
+            )),
+        ),
+        (
+            "thread 'a' panicked at src/a.rs:1:1:\none\nthread 'b' panicked at src/b.rs:2:2:\ntwo\n",
+            Some(failure(
+                "thread 'a' panicked",
+                Some(("src/a.rs", 1)),
+                &["one"],
+            )),
+        ),
+        ("all quiet\n", None),
+    ] {
+        assert_eq!(
+            first_panic(output.as_bytes()).unwrap(),
+            expected,
+            "{output}"
+        );
     }
 }

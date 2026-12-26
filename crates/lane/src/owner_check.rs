@@ -29,7 +29,6 @@ use crate::tests_ran::MustRunTests;
 use crate::tools::{Budget, CheckRunner, RESTARTED, RunAsk, Unanswered};
 use crate::tree_asked::tree_mark;
 use crate::unsteady::unsteady_among;
-use crate::what_failed::what_failed;
 use target::{ONLY_THE_TARGET, ToRun};
 
 pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunNotCounted};
@@ -678,13 +677,14 @@ impl OwnerScope {
                 .map_or(check.time_limit, |tag| tag.time_limit()),
             ..Run::from(check)
         };
-        let (ran, judged, output_tail) =
+        let (ran, judged, what_failed, output_tail) =
             match follow_job(runner, &run, id, asked.budget, unanswered)? {
                 JobNow::Ended {
                     ran,
                     judged,
+                    what_failed,
                     output_tail,
-                } => (ran, judged, output_tail),
+                } => (ran, judged, what_failed, output_tail),
                 JobNow::Running {
                     name,
                     job,
@@ -726,7 +726,7 @@ impl OwnerScope {
             check: check.name.clone(),
             target: asked.to_run.target(),
             job: id,
-            what_failed: what_failed(&judged, &ran.output)?.map(Box::new),
+            what_failed,
             unsteady: unsteady_among(runner.store, check, &judged, &ran.output, None),
             reuse: (judged == Judged::Pass)
                 .then(|| kept.reuse_on(self.tree_of(&self.checkout).as_deref())),

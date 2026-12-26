@@ -17,6 +17,10 @@ use crate::tools::{
     live_check_runs, past_its_limit,
 };
 use crate::wait::run_ms;
+use crate::what_failed::{
+    ReadForASession, failures_in_short, last_lines_of_a_pass, shown_then_tail,
+    shown_though_it_passed, shown_to_a_session,
+};
 use crate::work::SessionJobTag;
 use crate::{Error, LANE_ACTOR};
 
@@ -161,6 +165,7 @@ pub enum JobNow {
     Ended {
         ran: Ran,
         judged: Judged,
+        what_failed: Option<Box<ReadForASession>>,
         output_tail: String,
     },
     Running {
@@ -182,10 +187,11 @@ impl JobNow {
     pub fn in_words(&self) -> String {
         match self {
             JobNow::Ended {
-                ran, output_tail, ..
-            } => {
-                format!("{} Its output ends:\n{output_tail}", ran_in_words(ran))
-            }
+                ran,
+                what_failed,
+                output_tail,
+                ..
+            } => ended_in_words(ran, what_failed.as_deref(), output_tail),
             JobNow::Running {
                 name,
                 job,
@@ -234,6 +240,22 @@ impl JobNow {
             JobNow::Ended { .. } => "ended",
             JobNow::Running { .. } => "running",
         }
+    }
+}
+
+fn ended_in_words(ran: &Ran, what_failed: Option<&ReadForASession>, output_tail: &str) -> String {
+    let how = ran_in_words(ran);
+    if ran.succeeded() {
+        let shown = shown_though_it_passed(what_failed)
+            .map_or_else(String::new, |shown| format!(" {shown}"));
+        return format!(
+            "{how}{shown} Its output ends:\n{}",
+            last_lines_of_a_pass(output_tail)
+        );
+    }
+    match failures_in_short(what_failed) {
+        Some(shown) => format!("{how}\n{}", shown_then_tail(Some(&shown), output_tail)),
+        None => format!("{how} Its output ends:\n{output_tail}"),
     }
 }
 
@@ -689,6 +711,7 @@ fn ended(store: &Store, run: &Run, job: &Job) -> Result<JobNow, Error> {
     };
     Ok(JobNow::Ended {
         output_tail: output_tail(&ran.output)?,
+        what_failed: shown_to_a_session(ran.succeeded(), &ran.output)?,
         judged: verdict_of(&ending, stopped_past_limit, run.time_limit),
         ran,
     })

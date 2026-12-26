@@ -22,7 +22,7 @@ use crate::tools::{
     Budget, CheckRun, CheckRunner, OwnTree, RunIn, SESSION_ACTOR, SessionScope, past_its_limit,
     resolve, runs_not_ended,
 };
-use crate::what_failed::what_failed;
+use crate::what_failed::shown_to_a_session;
 use crate::{BUILDER_LOST, DEFAULT_GIT_LIMIT, Error, LANDER_HOLDER, PrepareTree};
 
 pub const SESSION_MOVED_ON: &str =
@@ -642,7 +642,7 @@ fn build_ended(
         tests_ran: TestsRan::NotAsked,
         target: None,
         job: job.id,
-        what_failed: what_failed(&judged, &job.spec.output)?.map(Box::new),
+        what_failed: shown_to_a_session(judged == Judged::Pass, &job.spec.output)?,
         unsteady: Vec::new(),
         judged,
         ran: job.ran().unwrap_or_default(),
