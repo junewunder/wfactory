@@ -4,6 +4,7 @@ mod add_unit;
 mod allowance;
 mod already_passed;
 mod ask_owner;
+mod asked_review;
 mod at_down;
 mod attempt_steps;
 mod base_commits;
@@ -186,6 +187,9 @@ pub use crate::already_passed::{
 pub use crate::ask_owner::{
     ANSWERS_HEARD, NEEDS_WITHOUT_WORDS, OwnerQuestion, SETTLED_WITHOUT_THE_OWNER, answer_in_words,
     ask_owner, past_answers, with_answers,
+};
+pub use crate::asked_review::{
+    AskedReview, HandedIn, ReviewAsked, ReviewNow, ReviewerOffer, hand_in_review,
 };
 pub use crate::at_down::{AtDown, UnitAtDown, units_at_down};
 pub use crate::attempt_steps::{
@@ -386,9 +390,9 @@ pub use crate::sent_back::{SentBack, SentBackFor};
 pub use crate::session::{
     Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, SESSION_STEP, Said,
     SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript,
-    WF_ATTEMPT, WF_EFFECT, WF_PROMPT_FILE, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
-    fresh_session_id, log_session_ended, prompt_with_footer, prompt_with_tools_footer,
-    sent_prompt_path, shell_join, unit_of_sent_prompt,
+    WF_ATTEMPT, WF_EFFECT, WF_PROMPT_FILE, WF_REVIEW, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker,
+    WorkerChoice, fresh_session_id, log_session_ended, prompt_with_footer,
+    prompt_with_tools_footer, sent_prompt_path, shell_join, unit_of_sent_prompt,
 };
 pub use crate::session_build::WrittenBy;
 pub use crate::session_entries::{CANNOT_READ_ITS_SESSIONS, SaidOrDid, SessionEntry};
@@ -439,7 +443,7 @@ pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
     ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, HAND_OVER_TOOL,
     JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL,
-    READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED,
+    READ_INPUTS_TOOL, RESTARTED, REVIEW_TOOL, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED,
     SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
     VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
 };

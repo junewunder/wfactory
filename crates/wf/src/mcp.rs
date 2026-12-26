@@ -10,6 +10,7 @@ mod job_target;
 mod moved;
 mod past_answers;
 mod read_inputs;
+mod reviewer;
 mod run_check;
 mod served;
 mod start_job;
@@ -47,6 +48,7 @@ pub use self::job_target::JobTarget;
 pub(crate) use self::job_target::{TargetOf, target_args};
 use self::moved::newer_build_failed_answer;
 pub use self::moved::{CallAfterTheMove, CallForTheNewerBuild, Ended, unanswered};
+pub use self::reviewer::ReviewerServer;
 pub(crate) use self::served::Followed;
 pub use self::served::{NEEDS_A_UNIT, OwnerSession, Served, StartedHere};
 pub use self::tool_panics::ToolPanics;
@@ -63,6 +65,7 @@ pub const HARNESS_TOOLS: &[HarnessTool] = &[
     start_job::START_JOB,
     start_job::JOB,
     crate::new_tests::TOOL,
+    crate::asked_review::TOOL,
     crate::needed_checks::TOOL,
     crate::verified::TOOL,
     hand_over::TOOL,
@@ -104,6 +107,7 @@ pub struct Server<'a> {
     pub copies: FilesCopies,
     pub moves: Option<crate::own_build::Moves>,
     pub proving: Proving,
+    pub reviewing: Option<crate::asked_review::Reviewing<'a>>,
     pub panics: ToolPanics,
     pub guards: GuardsHere,
     pub explainers: Explainers,
@@ -251,12 +255,8 @@ impl Server<'_> {
     }
 
     fn initialize(&self, params: &Value) -> Value {
-        let asked = params.get("protocolVersion").and_then(Value::as_str);
-        let version = asked
-            .filter(|asked| PROTOCOL_VERSIONS.contains(asked))
-            .unwrap_or(PROTOCOL_VERSIONS[0]);
         json!({
-            "protocolVersion": version,
+            "protocolVersion": protocol_version(params),
             "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": self.factory, "version": env!("CARGO_PKG_VERSION") },
             "instructions": self.instructions(),
@@ -425,6 +425,13 @@ impl Server<'_> {
     }
 }
 
+fn protocol_version(params: &Value) -> &str {
+    let asked = params.get("protocolVersion").and_then(Value::as_str);
+    asked
+        .filter(|asked| PROTOCOL_VERSIONS.contains(asked))
+        .unwrap_or(PROTOCOL_VERSIONS[0])
+}
+
 fn error_reply(id: Value, error: RpcError) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -472,6 +479,7 @@ mod tests {
                 has_checks: true,
                 has_jobs: true,
                 proves_new_tests: true,
+                offers_reviews: true,
                 hands_over: kind == "an owner's session that can take",
             });
             for tool in &described {
@@ -520,6 +528,7 @@ mod tests {
             has_checks: true,
             has_jobs: true,
             proves_new_tests: true,
+            offers_reviews: true,
             hands_over: true,
         }) {
             let opening = tool.says.trim_end_matches('.');

@@ -188,6 +188,10 @@ impl OwnerScope {
         self.may_start.len() + self.may_run.len()
     }
 
+    pub(crate) fn offer_of_reviews(&self) -> usize {
+        self.offer_of_copies() + 1
+    }
+
     fn offers_a_check_at(&self, offered: usize) -> bool {
         (self.offer_of_check(0)..self.offer_of_copies()).contains(&offered)
     }

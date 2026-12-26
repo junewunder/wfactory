@@ -759,7 +759,7 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    fn unserved(&self) -> Option<Unserved> {
+    pub(crate) fn unserved(&self) -> Option<Unserved> {
         let sign_in = self.sign_in_refused.clone().map(Unserved::SignIn);
         sign_in
             .or_else(|| self.limit_ended.clone().map(Unserved::Limit))
@@ -1026,6 +1026,7 @@ pub const WF_UNIT: &str = "WF_UNIT";
 pub const WF_ATTEMPT: &str = "WF_ATTEMPT";
 pub const WF_EFFECT: &str = "WF_EFFECT";
 pub const WF_PROMPT_FILE: &str = "WF_PROMPT_FILE";
+pub const WF_REVIEW: &str = "WF_REVIEW";
 pub const WF_SUBMIT: &str = "WF_SUBMIT";
 pub const PROMPTS_DIR: &str = "prompts";
 

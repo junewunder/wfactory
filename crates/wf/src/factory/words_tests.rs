@@ -146,6 +146,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         copies: lane::FilesCopies::new(),
         moves: None,
         proving: crate::new_tests::Proving::default(),
+        reviewing: None,
         panics: crate::mcp::ToolPanics::default(),
         guards: crate::mcp::GuardsHere::default(),
         explainers: crate::mcp::Explainers::default(),

@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod asked_for;
+mod asked_review;
 mod awake;
 mod backup;
 mod branch_fetch;
@@ -83,6 +84,7 @@ use crate::cli::{Cli, Command, Global, ReportCommand};
 use crate::no_state::{NoState, StateDirFound, WhereNoStateIs};
 use crate::output::Output;
 
+pub use crate::asked_review::FreshReviewer;
 pub use crate::checks::{ChecksAt, LatestOwnerCheck, LatestStackGate};
 pub use crate::cli::parse_report_window;
 pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, table};

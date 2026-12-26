@@ -482,6 +482,13 @@ pub enum FactoryCommand {
     },
     #[command(
         hide = true,
+        name = crate::asked_review::SUBMIT_REVIEW,
+        about = "Hand in the verdict of a review a session asked for",
+        after_help = "Run once by the reviewer that ask_review starts, with the words its prompt gives, not by hand. It reads WF_STATE_DIR, which the harness sets."
+    )]
+    SubmitReview(crate::asked_review::SubmitReviewArgs),
+    #[command(
+        hide = true,
         name = crate::own_build::COMMAND,
         about = "Build the main checkout's committed code in a work tree of its own and put it where that checkout's build lies, once it has opened the state",
         after_help = "Run by the job a tool server starts where the factory asks for it with Factory::keeps_its_build_current, not by hand."

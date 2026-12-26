@@ -1,0 +1,3 @@
+What it gives: The tool ask_review for sessions with no unit: a fresh reviewer that only reads gives a verdict on the change as it stands.
+Worth it for: factories whose owner asks sessions to have their work reviewed. Each review spends the worker's plan.
+Shortest call: .offers_reviews(FreshReviewer::new("Look for bugs."))

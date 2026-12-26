@@ -96,6 +96,7 @@ impl FactoryCommand {
             | FactoryCommand::CopyCalls { .. }
             | FactoryCommand::RunCheck(_)
             | FactoryCommand::NewTestsInACopy { .. }
+            | FactoryCommand::SubmitReview(_)
             | FactoryCommand::BuildItself
             | FactoryCommand::StandIn(_)
             | FactoryCommand::AnswersForItsRun(_) => false,

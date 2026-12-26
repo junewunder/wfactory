@@ -68,6 +68,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     }),
     ("owner_checks", |f| f.owner_check(check("folded"))),
     ("proves_new_tests", Factory::proves_new_tests),
+    ("fresh_reviewer", |f| {
+        f.offers_reviews(crate::FreshReviewer::new("Look for folds."))
+    }),
     ("job_targets", |f| f.job_target(target("fold"))),
     ("env", |f| f.env("FOLD_MODE", "tight")),
     ("prepare", |f| f.prepare(|_| Ok(()))),

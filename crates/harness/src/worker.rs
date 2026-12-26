@@ -52,6 +52,7 @@ const NEVER_HIDDEN: &[&str] = &[
     lane::NEEDED_CHECKS_TOOL,
     lane::VERIFIED_TOOL,
     lane::HAND_OVER_TOOL,
+    lane::REVIEW_TOOL,
 ];
 
 pub fn hideable_tools() -> impl Iterator<Item = &'static str> {

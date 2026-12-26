@@ -525,3 +525,14 @@ fn a_session_started_from_anothers_shell_is_recorded_as_its_child_by_the_hooks_a
             .unwrap();
     assert_eq!(parents, [None, Some(String::from("the-parent"))]);
 }
+
+#[test]
+fn a_reviewer_a_session_asked_for_is_no_session_a_person_opened() {
+    let world = World::new();
+    world.starts("opened", "startup");
+    let mut reviewer = world.command(&["hook", "claude-code"]);
+    reviewer.env("WF_REVIEW", "1");
+    let source = json!({"source": "startup"});
+    assert_quiet(&heard(reviewer, "reviewer", "SessionStart", source));
+    assert_eq!(world.only_record().session, "opened");
+}

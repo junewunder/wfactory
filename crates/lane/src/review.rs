@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::env_files::secrets_near;
 use crate::findings::{KINDS_FOR_COMMANDS, KINDS_FOR_TOOLS};
 use crate::gather::{GATHERED_DIR, Gathered, read_first_section, write_gathered};
+use crate::git::Git;
 use crate::lost_tools::REVIEWER_CHANGED_THE_TREE;
 use crate::reviewed_before::UnderReview;
 use crate::session::{
@@ -228,6 +229,51 @@ pub fn change_section(commit: &str, diffed_from: &str, shown: &str) -> String {
     )
 }
 
+pub(crate) struct WholeChange<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) read_in: &'a Path,
+    pub(crate) diffed_from: &'a str,
+    pub(crate) commit: &'a str,
+    pub(crate) diff: &'a str,
+}
+
+impl WholeChange<'_> {
+    pub(crate) fn section(&self, git: &Git<'_>) -> Result<String, Error> {
+        let WholeChange {
+            diffed_from,
+            commit,
+            diff,
+            ..
+        } = self;
+        let shown = match diff.len() <= DIFF_IN_PROMPT_MAX {
+            true => format!("```diff\n{diff}\n```"),
+            false => {
+                write_gathered(self.read_in, REVIEW_DIFF, diff)?;
+                let stat = git.run(self.root, &["diff", "--stat", diffed_from, commit])?;
+                format!(
+                    "The diff is {} bytes, too long to show here: read it at `{}/{REVIEW_DIFF}`. What it changes:\n\n```\n{stat}\n```",
+                    diff.len(),
+                    GATHERED_DIR
+                )
+            }
+        };
+        Ok(change_section(commit, diffed_from, &shown))
+    }
+}
+
+pub(crate) fn changed_from(
+    git: &Git<'_>,
+    dir: &Path,
+    commit: &str,
+) -> Result<Option<String>, Error> {
+    let mut changed = git.run(dir, &["status", "--porcelain"])?;
+    let head = git.head(dir)?;
+    if head != commit {
+        changed.push_str(&format!("\nHEAD moved from {commit} to {head}"));
+    }
+    Ok((!changed.trim().is_empty()).then_some(changed))
+}
+
 pub const NOT_AT_THE_CANDIDATE: &str =
     "the work tree is not clean at the candidate, so a reviewer would read something else";
 
@@ -313,23 +359,15 @@ impl<'a> Cx<'a> {
             step.ask.prompt,
             read_first_section(&step.ask.read_first)
         );
-        let whole_change = || -> Result<String, Error> {
-            let shown = match diff.len() <= DIFF_IN_PROMPT_MAX {
-                true => format!("```diff\n{diff}\n```"),
-                false => {
-                    write_gathered(dir, REVIEW_DIFF, &diff)?;
-                    let stat = git.run(
-                        &self.repo.root,
-                        &["diff", "--stat", &diffed_from, &step.commit],
-                    )?;
-                    format!(
-                        "The diff is {} bytes, too long to show here: read it at `{}/{REVIEW_DIFF}`. What it changes:\n\n```\n{stat}\n```",
-                        diff.len(),
-                        GATHERED_DIR
-                    )
-                }
-            };
-            Ok(change_section(&step.commit, &diffed_from, &shown))
+        let whole_change = || {
+            WholeChange {
+                root: &self.repo.root,
+                read_in: dir,
+                diffed_from: &diffed_from,
+                commit: &step.commit,
+                diff: &diff,
+            }
+            .section(&git)
         };
         let change = match self.earlier_review(in_flight.seq)? {
             None => whole_change()?,
@@ -475,15 +513,9 @@ impl<'a> Cx<'a> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(source) => return Err(io("read", &marker)(source)),
         }
-        let git = self.git();
-        let mut changed = git.run(dir, &["status", "--porcelain"])?;
-        let head = git.head(dir)?;
-        if head != commit {
-            changed.push_str(&format!("\nHEAD moved from {commit} to {head}"));
-        }
-        if changed.trim().is_empty() {
+        let Some(changed) = changed_from(&self.git(), dir, commit)? else {
             return Ok(None);
-        }
+        };
         if let Some(parent) = marker.parent() {
             std::fs::create_dir_all(parent).map_err(io("create", parent))?;
         }

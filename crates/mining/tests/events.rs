@@ -521,6 +521,10 @@ const WRITERS: &[(&str, Words)] = &[
         Words::NotKept("the git directory of the work tree, which goes with the tree"),
     ),
     (
+        "crates/lane/src/asked_review.rs",
+        Words::NotKept("a reviewer's prompt beside its copy of the files, removed with the copy"),
+    ),
+    (
         "crates/lane/src/files_copy.rs",
         Words::NotKept("a tool's answer beside a copy of the files, removed with the copy"),
     ),

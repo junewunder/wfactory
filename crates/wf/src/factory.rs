@@ -91,6 +91,7 @@ pub struct Factory {
     owner_jobs: Vec<lane::Run>,
     owner_checks: Vec<lane::OwnerCheck>,
     proves_new_tests: bool,
+    fresh_reviewer: Option<crate::FreshReviewer>,
     job_targets: Vec<JobTarget>,
     env: Vec<(String, String)>,
     prepare: Option<Prepare>,
@@ -173,6 +174,7 @@ impl Factory {
             owner_jobs: Vec::new(),
             owner_checks: Vec::new(),
             proves_new_tests: false,
+            fresh_reviewer: None,
             job_targets: Vec::new(),
             env: Vec::new(),
             prepare: None,
@@ -709,6 +711,29 @@ impl Factory {
         self
     }
 
+    pub fn offers_reviews(mut self, reviewer: crate::FreshReviewer) -> Factory {
+        self.fresh_reviewer = Some(reviewer);
+        self
+    }
+
+    fn refused_reviewer(&self) -> Result<(), String> {
+        let Some(reviewer) = &self.fresh_reviewer else {
+            return Ok(());
+        };
+        if let Some(why) = reviewer.refused() {
+            return Err(format!(
+                "the reviewer given to offers_reviews is refused: {why}"
+            ));
+        }
+        match self.worker_for(&reviewer.worker) {
+            Some(_) => Ok(()),
+            None => Err(format!(
+                "the reviewer given to offers_reviews names the worker {:?}, which is not registered: add it with named_worker, or leave the name out for the factory's own worker",
+                reviewer.worker.name.as_deref().unwrap_or_default()
+            )),
+        }
+    }
+
     fn refused_owner_checks(&self) -> Result<(), String> {
         if self.proves_new_tests && self.owner_checks.is_empty() {
             return Err(String::from(
@@ -1217,6 +1242,33 @@ mod tests {
             .find(|pair| pair[0] == "--model")
             .map(|pair| pair[1].as_str());
         assert_eq!(model, Some("opus"), "{command:?}");
+    }
+
+    #[test]
+    fn a_reviewer_with_no_prompt_no_time_or_an_unknown_worker_is_refused_with_its_fix() {
+        let reviewer = crate::FreshReviewer::new("Look for lamps.");
+        let refused = |reviewer: crate::FreshReviewer| {
+            let factory = Factory::new("f").offers_reviews(reviewer);
+            factory.refused_reviewer().err().unwrap_or_default()
+        };
+        assert_eq!(refused(reviewer.clone()), "");
+        for (wrong, fix) in [
+            (
+                crate::FreshReviewer::new(" "),
+                "say what the reviewer looks for",
+            ),
+            (
+                reviewer.clone().time_limit(jiff::SignedDuration::ZERO),
+                "give the reviewer time",
+            ),
+            (
+                reviewer.worker(lane::WorkerChoice::named("keen")),
+                "add it with named_worker",
+            ),
+        ] {
+            let why = refused(wrong);
+            assert!(why.contains(fix), "{why}");
+        }
     }
 
     #[test]

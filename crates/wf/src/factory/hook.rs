@@ -215,6 +215,10 @@ impl Factory {
     }
 
     pub(super) fn answer_hook(&self, args: &HookArgs, global: &Global) -> ExitCode {
+        if std::env::var_os(lane::WF_REVIEW).is_some() {
+            Reply::to(args.app).give_once(&[]);
+            return ExitCode::SUCCESS;
+        }
         let in_a_lane = std::env::var_os(lane::WF_UNIT).is_some();
         let answers_nothing =
             self.hooks.is_empty() && self.guards().is_empty() && self.start_lines.is_empty();

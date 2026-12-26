@@ -346,6 +346,11 @@ impl Factory {
                 crate::new_tests::IN_A_COPY,
                 |state_dir, _, _| crate::new_tests::prove_in_a_copy(state_dir, base, command),
             ),
+            FactoryCommand::SubmitReview(args) => crate::run(
+                &cli.global,
+                crate::asked_review::SUBMIT_REVIEW,
+                |state_dir, clock, _| crate::asked_review::submit_review(state_dir, args, clock()),
+            ),
             FactoryCommand::BuildItself => crate::run(
                 &cli.global,
                 crate::own_build::COMMAND,
@@ -381,6 +386,7 @@ impl Factory {
         crate::schedule::check_own_help(&self.commands)?;
         self.scoped = self.checked_scopes()?;
         self.refused_owner_checks()?;
+        self.refused_reviewer()?;
         self.checked_own_build()?;
         self.guards.checked()?;
         self.probes = self.all_probes();
