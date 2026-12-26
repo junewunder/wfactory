@@ -27,9 +27,9 @@ pub fn open_pull_request(changes: Value) -> Value {
         "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp", "body": "",
         "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
         "reviewDecision": null, "headRefOid": "c1", "headRefName": "fix-lamp", "baseRefName": "main",
-        "baseRef": {"target": {"oid": "b1"}, "refUpdateRule": null, "rules": page(&[])},
+        "baseRef": base_requiring(&[]),
         "author": user("ada"), "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]),
-        "reviewThreads": page(&[]), "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]},
+        "reviewThreads": page(&[]), "commits": head_commit(Value::Null),
     });
     changed(ready, changes)
 }
@@ -38,8 +38,12 @@ pub fn answer_with(pull_request: Value) -> Value {
     json!({"data": {"viewer": user("ada"), "repository": {"pullRequest": pull_request}}})
 }
 
+fn head_commit(rollup: Value) -> Value {
+    json!({"nodes": [{"commit": {"statusCheckRollup": rollup}}]})
+}
+
 pub fn commits_with(checks: Value) -> Value {
-    json!({"nodes": [{"commit": {"statusCheckRollup": {"contexts": checks}}}]})
+    head_commit(json!({"contexts": checks}))
 }
 
 pub fn passed_check(name: &str, changes: Value) -> Value {

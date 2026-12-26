@@ -8,7 +8,7 @@ use pulls::{
     opened, shown,
 };
 use serde_json::{Value, json};
-use test_github::{answer_with, open_pull_request, page};
+use test_github::{answer_with, base_requiring, open_pull_request, page};
 use wf::{
     AnswerPart, CheckRecord, Checkout, Gh, Starting, Timestamp, ToolFn, VerifiedHere, WordsFrom,
 };
@@ -738,11 +738,13 @@ impl World {
     }
 
     fn shown_with(&self, body: &str) -> Shown {
+        let mut base = base_requiring(&[]);
+        base["target"]["oid"] = json!(self.pushed("o", "main"));
         self.answers(
             "PullRequestShown",
             &answer_with(open_pull_request(json!({
                 "title": "Light the lamp", "body": body, "headRefOid": self.head(), "headRefName": BRANCH,
-                "baseRef": {"target": {"oid": self.pushed("o", "main")}},
+                "baseRef": base,
             }))),
         );
         self.answers("RequiredChecks", &answer_with(open_pull_request(json!({}))));
