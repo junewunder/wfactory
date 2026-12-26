@@ -1,0 +1,408 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "support/pull_requests.rs"]
+mod pull_requests;
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use lane::{
+    Between, Clock, Cx, Error, Issues, Mode, OWNER_PR_PROBE, Outcome, PULL_REQUEST_MERGE_STEP,
+    Programs, RemoteBranches, Repo, Settled, Stop,
+};
+use machines::unit::State;
+use pull_requests::{EVERY, Lane, PASSED_TEST, add, effects, unit};
+use support::crash_points::at_no_point_and_then_every_point_in;
+use support::fake_gh::{FakeGh, fork_opens_from};
+use support::{GREETING, Harness, SessionPlan, git, prompt_of, push_elsewhere, starts_of};
+use tracker::{NewFence, Tracker, Unit, UnitId};
+
+const CONTRIBUTOR: &str = "contributor";
+const FORK: &str = "mine";
+const ISSUE: u64 = 7;
+
+struct World {
+    harness: Harness,
+    gh: FakeGh,
+    fork: PathBuf,
+}
+
+impl World {
+    fn new() -> World {
+        let harness = Harness::new();
+        let gh = FakeGh::new(&harness);
+        let fork = harness.dir.path().join("fork.git");
+        git(
+            harness.dir.path(),
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                harness.origin.to_str().unwrap(),
+                fork.to_str().unwrap(),
+            ],
+        );
+        gh.takes_from_fork(CONTRIBUTOR, &fork);
+        git(&harness.root, &["remote", "add", FORK, "to be set"]);
+        for (remote, address, repository) in [
+            ("origin", "https://github.com/o/r.git", &harness.origin),
+            (FORK, "git@github.com:contributor/r.git", &fork),
+        ] {
+            let stands_for = format!("url.{}.insteadOf", repository.display());
+            git(&harness.root, &["config", &stands_for, address]);
+            git(&harness.root, &["remote", "set-url", remote, address]);
+        }
+        World { harness, gh, fork }
+    }
+
+    fn repo(&self) -> Repo {
+        Repo {
+            fork: Some(FORK.to_owned()),
+            ..Repo::new(&self.harness.root)
+        }
+    }
+
+    fn lane(&self) -> Lane<'_> {
+        Lane::on(&self.harness, &self.gh, self.repo())
+    }
+
+    fn work(&self, clock: &dyn Clock) {
+        self.lane()
+            .work_with(Mode::UntilEmpty, clock, &|_| Between::NothingDue)
+            .unwrap();
+    }
+
+    fn with_a(kind: &str) -> World {
+        let world = World::new();
+        add(&world.harness, kind);
+        world.harness.plan(SessionPlan::done("hello, world"));
+        world
+    }
+
+    fn branch(&self) -> String {
+        self.harness.branch(1)
+    }
+
+    fn state(&self) -> State {
+        unit(&self.harness, UnitId(1)).state
+    }
+
+    fn is_asked_for_changes(&self, number: u64) {
+        let review = serde_json::json!([{
+            "author": {"login": "maintainer"}, "body": "add notes", "state": "CHANGES_REQUESTED",
+            "commit": {"oid": self.gh.head_of(number)},
+        }]);
+        std::fs::write(self.gh.pr(number).join("reviews"), review.to_string()).unwrap();
+        self.harness.clock.advance(EVERY);
+    }
+
+    fn lands(&self, number: u64) {
+        self.gh.owner_merges(number, "--squash");
+        self.harness.clock.advance(EVERY);
+        self.lane().work(Mode::UntilEmpty);
+        assert_eq!(self.state(), State::Done);
+    }
+}
+
+fn branches_in(repository: &Path) -> Vec<String> {
+    let format = "--format=%(refname:short)";
+    git(repository, &["for-each-ref", format, "refs/heads"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn holds(repository: &Path, commit: &str, tip: &str) -> bool {
+    git(repository, &["rev-list", tip])
+        .lines()
+        .any(|held| held == commit)
+}
+
+#[test]
+fn the_branch_is_only_on_the_fork_the_pull_request_on_the_project_and_a_fix_goes_to_the_same_one() {
+    let world = World::with_a("factory");
+    world.lane().work(Mode::UntilEmpty);
+    let branch = world.branch();
+    let on_the_fork_alone = || {
+        assert_eq!(branches_in(&world.harness.origin), ["main"]);
+        assert_eq!(branches_in(&world.fork), ["main", &branch]);
+        assert_eq!(world.gh.pull_requests(), [1]);
+    };
+    on_the_fork_alone();
+    let head = format!("pr create --head {CONTRIBUTOR}:{branch} --base main ");
+    assert_eq!(world.gh.called(&head), 1, "{:?}", world.gh.calls());
+
+    let opened_at = world.gh.head_of(1);
+    world.is_asked_for_changes(1);
+    world
+        .harness
+        .plan(SessionPlan::writes("notes.txt", "fixed"));
+    world.lane().work(Mode::UntilEmpty);
+    let sessions = starts_of(&world.harness, "claude");
+    assert!(prompt_of(&sessions[1]).contains("maintainer: add notes"));
+    on_the_fork_alone();
+    let fixed = world.gh.head_of(1);
+    assert!(fixed != opened_at && holds(&world.fork, &opened_at, &fixed));
+    assert_eq!(world.gh.called("pr create"), 1);
+
+    world.gh.checks_on_head(1, PASSED_TEST);
+    world.harness.clock.advance(EVERY);
+    world.lane().work(Mode::UntilEmpty);
+    assert_eq!(world.state(), State::Waiting);
+    assert_eq!(world.gh.called("pr merge"), 0, "wf merges nothing here");
+    assert_eq!(effects(&world.harness, PULL_REQUEST_MERGE_STEP), 0);
+    let waits_on: String = world
+        .harness
+        .sql()
+        .query_row(
+            "SELECT input FROM effect WHERE kind = 'wait' ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(waits_on.contains(OWNER_PR_PROBE), "{waits_on}");
+    world.lands(1);
+}
+
+#[test]
+fn a_crash_around_the_opening_finds_the_pull_request_again_and_opens_no_second() {
+    let killed_after_it_was_opened = at_no_point_and_then_every_point_in(
+        &["pull_request 1"],
+        || World::with_a("owner"),
+        World::work,
+        |world, at| {
+            let opened = world.gh.pull_requests() == [1];
+            let recorded: bool = world
+                .harness
+                .sql()
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM effect WHERE kind = 'pull_request' AND result IS NOT NULL)",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            world.work(&*world.harness.clock);
+            assert_eq!(world.gh.pull_requests(), [1], "killed at clock call {at:?}");
+            assert_eq!(world.state(), State::Waiting, "killed at {at:?}");
+            assert_eq!(branches_in(&world.harness.origin), ["main"]);
+            opened && !recorded
+        },
+    );
+    assert!(killed_after_it_was_opened.contains(&true));
+}
+
+#[test]
+fn a_strangers_pull_request_from_a_branch_of_the_same_name_is_not_the_units_own() {
+    let world = World::with_a("owner");
+    let branch = world.harness.store_branch(1);
+    let strangers = fork_opens_from(&world.gh.state, &branch, "", "[]");
+    std::fs::write(world.gh.pr(strangers).join("head_owner"), "stranger").unwrap();
+    world.lane().work(Mode::UntilEmpty);
+    assert_eq!(world.gh.on_branch(&branch), [strangers, 2]);
+    assert_eq!(world.gh.pr_file(2, "head_owner"), CONTRIBUTOR);
+
+    world.is_asked_for_changes(2);
+    world
+        .harness
+        .plan(SessionPlan::writes("notes.txt", "fixed"));
+    world.lane().work(Mode::UntilEmpty);
+    assert_eq!(world.gh.called("pr create"), 1);
+    assert_eq!(world.gh.pr_file(strangers, "body"), "");
+    world.lands(2);
+}
+
+#[test]
+fn a_moved_base_is_merged_in_from_the_project_while_the_forks_is_far_behind() {
+    let world = World::with_a("owner");
+    let project = &world.harness.origin;
+    push_elsewhere(project, "before.txt", "landed before the unit began");
+    let forks_main = git(&world.fork, &["rev-parse", "main"]);
+    world.lane().work(Mode::UntilEmpty);
+    push_elsewhere(project, GREETING, "hi");
+    let moved = git(project, &["rev-parse", "main"]);
+    world.harness.plan(SessionPlan::done("hello, world"));
+    world.harness.clock.advance(EVERY);
+    world.lane().work(Mode::UntilEmpty);
+    let head = world.gh.head_of(1);
+    assert!(holds(&world.fork, &moved, &head), "{head} lacks {moved}");
+    assert_eq!(git(&world.fork, &["rev-parse", "main"]), forks_main);
+    assert_eq!(git(project, &["rev-parse", "main"]), moved);
+    world.lands(1);
+}
+
+#[test]
+fn with_one_remote_each_gh_call_is_as_it_was_and_names_no_repository() {
+    let harness = Harness::new();
+    let gh = FakeGh::new(&harness);
+    let seen = harness.dir.path().join("gh-repo");
+    gh.hook_before(
+        "pr-create",
+        &format!("echo \"${{GH_REPO-unset}}\" > '{}'", seen.display()),
+    );
+    add(&harness, "owner");
+    harness.plan(SessionPlan::done("hello, world"));
+    Lane::new(&harness, &gh).work(Mode::UntilEmpty);
+    let branch = harness.branch(1);
+    let list = format!(
+        "pr list --head {branch} --state open --limit 100 --json number,url,isDraft,isCrossRepository"
+    );
+    let calls = gh.calls();
+    let opening: Vec<&str> = calls.iter().take(3).map(String::as_str).collect();
+    assert_eq!(opening[0], list);
+    assert!(
+        opening[1].starts_with(&format!("pr create --head {branch} --base main --title ")),
+        "{opening:?}"
+    );
+    assert_eq!(calls.iter().filter(|call| **call == list).count(), 2);
+    assert_eq!(std::fs::read_to_string(seen).unwrap(), "unset\n");
+}
+
+#[test]
+fn a_landing_that_would_push_to_the_project_is_refused_and_a_fork_of_the_same_account_too() {
+    fn lands_by_itself(cx: &mut Cx<'_>, unit: &Unit) -> Result<Outcome, Stop> {
+        let (workspace, checked) = support::fix_and_gate(cx, unit)?.unwrap();
+        cx.land(&workspace, checked, &[])?.unwrap();
+        unreachable!("a landing past the refusal")
+    }
+    let world = World::with_a("owner");
+    let mut lane = world.lane();
+    lane.owner_program = lands_by_itself;
+    let settled = lane.work(Mode::Once);
+    assert!(
+        matches!(&settled[0].ended, Err(Stop::Broken(Error::LandsOnlyByPullRequest { fork })) if fork == FORK),
+        "{settled:?}"
+    );
+    assert_eq!(world.state(), State::Stuck);
+
+    assert!(world.repo().fork_can_be_named().is_ok());
+    let of_the_project = "https://github.com/O/another.git";
+    let root = &world.harness.root;
+    git(root, &["remote", "set-url", FORK, of_the_project]);
+    assert!(matches!(
+        world.repo().fork_can_be_named(),
+        Err(Error::ForkOfItsOwnAccount { .. })
+    ));
+    git(root, &["remote", "set-url", FORK, "../fork.git"]);
+    let unnamed = world.repo().fork_can_be_named().unwrap_err().to_string();
+    assert!(unnamed.contains("the remote mine names no GitHub repository"));
+}
+
+fn works(cx: &mut Cx<'_>, _: &Unit) -> Result<Outcome, Stop> {
+    cx.workspace()?;
+    Ok(Outcome::finished("worked"))
+}
+
+fn works_the_claimed(world: &World) -> Vec<Settled> {
+    let mut store = world.harness.store();
+    let mut setup = world.harness.setup(&mut store, &world.harness.worker);
+    setup.repo = world.repo();
+    setup.settings.gh = pull_requests::gh_for(&world.gh, &setup.repo);
+    lane::work(
+        &mut setup,
+        &Programs::new().with("issue", works),
+        Mode::Once,
+    )
+    .unwrap()
+}
+
+fn claims_the_issue(world: &World) -> (String, String) {
+    let harness = &world.harness;
+    let key = lane::issue_key("o/r", ISSUE);
+    let message = format!("Take it\n\n{}: {key}", lane::CLAIM_TRAILER);
+    let main = "origin/main";
+    let tree = format!("{main}^{{tree}}");
+    let claim = git(
+        &harness.root,
+        &["commit-tree", &tree, "-p", main, "-m", &message],
+    );
+    let issue = lane::Issue {
+        number: ISSUE,
+        title: String::from("an issue"),
+        body: String::new(),
+        state: String::from("OPEN"),
+        url: format!("https://github.test/o/r/issues/{ISSUE}"),
+        labels: Vec::new(),
+        assignees: Vec::new(),
+    };
+    let gh = world.gh.gh();
+    let outside = Issues::new(&gh, &harness.root, "o/r").outside(&issue, "issue");
+    let fence = NewFence {
+        repo: String::from("o/r"),
+        issue: ISSUE,
+        claim: claim.clone(),
+    };
+    Tracker::new(&mut harness.store())
+        .claim_outside_fenced("lane", EVERY, harness.clock.now(), &outside, &fence)
+        .unwrap()
+        .unwrap();
+    (tracker::branch_from_key(&key), claim)
+}
+
+fn opens_what_closes_the_issue(world: &World, remote: &str, head: &str, pushed: &str) {
+    git(&world.harness.root, &["push", "-q", remote, pushed]);
+    let closes = format!("Closes o/r#{ISSUE}");
+    world.gh.run(&[
+        "pr", "create", "--draft", "--head", head, "--title", "an issue", "--body", &closes,
+    ]);
+}
+
+#[test]
+fn a_claimed_issues_draft_comes_from_the_fork_and_is_found_again_after_a_crash() {
+    for crashed_after_opening in [false, true] {
+        let world = World::new();
+        let (branch, claim) = claims_the_issue(&world);
+        if crashed_after_opening {
+            let head = format!("{CONTRIBUTOR}:{branch}");
+            let pushed = format!("{claim}:refs/heads/{branch}");
+            opens_what_closes_the_issue(&world, FORK, &head, &pushed);
+        }
+        let settled = works_the_claimed(&world);
+        assert!(
+            matches!(settled[0].ended, Ok(Outcome::Finished { .. })),
+            "the unit's own draft is not another holder's: {settled:?}"
+        );
+        assert_eq!(world.gh.pull_requests(), [1]);
+        assert_eq!(world.gh.pr_file(1, "head_owner"), CONTRIBUTOR);
+        assert_eq!(branches_in(&world.harness.origin), ["main"]);
+        assert_eq!(git(&world.fork, &["rev-parse", &branch]), claim);
+    }
+}
+
+#[test]
+fn a_pull_request_from_the_projects_branch_of_the_same_name_holds_the_issue_for_another() {
+    let world = World::new();
+    let (branch, _) = claims_the_issue(&world);
+    let pushed = format!("origin/main:refs/heads/{branch}");
+    opens_what_closes_the_issue(&world, "origin", &branch, &pushed);
+    let settled = works_the_claimed(&world);
+    assert_eq!(settled[0].outcome_name(), "fence_lost", "{settled:?}");
+    let said = format!("{:?}", settled[0].settle);
+    assert!(said.contains(&format!("ago from {branch}")), "{said}");
+    assert_eq!(branches_in(&world.fork), ["main"]);
+}
+
+#[test]
+fn a_landed_units_branch_is_deleted_from_the_fork_once_its_pull_request_is_closed() {
+    let world = World::with_a("owner");
+    world.lane().work(Mode::UntilEmpty);
+    world.lands(1);
+    let repo = world.repo();
+    let gh = pull_requests::gh_for(&world.gh, &repo);
+    let branches = RemoteBranches {
+        gh: &gh,
+        repo: &repo,
+        git_limit: lane::DEFAULT_GIT_LIMIT,
+    };
+    let kept = |state: &str| {
+        std::fs::write(world.gh.pr(1).join("state"), state).unwrap();
+        branches.leftovers(&world.harness.store()).unwrap()
+    };
+    let open = kept("OPEN");
+    assert_eq!(
+        open.of_done_units[0].kept,
+        Some(lane::BranchKept::HeadOfPullRequest(1))
+    );
+    let ended = branches.delete(kept("MERGED").of_done_units);
+    assert_eq!(ended.deleted.len(), 1, "{ended:?}");
+    assert_eq!(branches_in(&world.fork), ["main"]);
+}

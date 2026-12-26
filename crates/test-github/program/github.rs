@@ -86,6 +86,31 @@ impl GitHub {
         Ok(output.status.success().then(|| said.trim().to_owned()))
     }
 
+    pub fn refuses_to_guess_the_repository(&self) -> Answer {
+        let Some(project) = self.text("project")? else {
+            return Ok(());
+        };
+        let named = std::env::var("GH_REPO").unwrap_or_default();
+        if named == project.trim() {
+            return Ok(());
+        }
+        Err(Refused::because(format!(
+            "the checkout has remotes of several repositories, and GH_REPO names {named:?}, not {project:?}"
+        )))
+    }
+
+    pub fn fetched_from_fork(&self, owner: &str, branch: &str) -> Answer<Option<String>> {
+        let Some(fork) = self.text(&format!("forks/{owner}"))? else {
+            return Ok(None);
+        };
+        let kept = format!("refs/forks/{owner}/{branch}");
+        let refspec = format!("+refs/heads/{branch}:{kept}");
+        if !self.git_agrees(&["fetch", "-q", fork.trim(), &refspec])? {
+            return Ok(None);
+        }
+        self.commit_at(&kept)
+    }
+
     pub fn main(&self) -> Answer<String> {
         self.commit_at(MAIN)?
             .ok_or_else(|| Refused::because("the fake gh finds no main branch in the origin"))

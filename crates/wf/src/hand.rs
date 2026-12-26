@@ -36,6 +36,7 @@ pub struct Hand<'a, S = &'a mut Store> {
 pub(crate) struct DefaultBranch {
     pub remote: String,
     pub name: String,
+    pub fork: Option<String>,
 }
 
 impl DefaultBranch {
@@ -48,6 +49,7 @@ impl DefaultBranch {
             root: checkout.to_path_buf(),
             remote: self.remote.clone(),
             branch: self.name.clone(),
+            fork: self.fork.clone(),
         }
     }
 }

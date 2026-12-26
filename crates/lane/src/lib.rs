@@ -60,6 +60,7 @@ mod findings;
 mod finished_check;
 mod fixes_asked;
 mod forgotten;
+mod fork;
 mod from_the_checkout;
 mod further_findings;
 mod gather;
@@ -608,6 +609,7 @@ pub struct Repo {
     pub root: PathBuf,
     pub remote: String,
     pub branch: String,
+    pub fork: Option<String>,
 }
 
 impl Repo {
@@ -616,6 +618,7 @@ impl Repo {
             root: root.into(),
             remote: String::from("origin"),
             branch: String::from("main"),
+            fork: None,
         }
     }
 

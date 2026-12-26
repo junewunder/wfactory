@@ -17,6 +17,7 @@ use crate::check::{Check, Checked, Findings, RedAtBase, Verdict};
 use crate::clock::{Clock, SharedClock};
 use crate::ending::EndedBy;
 use crate::fence::closes_line;
+use crate::fork::Head;
 use crate::git::{AUTHOR, Ran, Tool, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
 use crate::labels_from::LabelsFrom;
@@ -58,6 +59,7 @@ pub struct Gh {
     pub labels_from: LabelsFrom,
     pub about: Option<String>,
     pub factory: Option<String>,
+    pub project: Option<String>,
     pub clock: SharedClock,
 }
 
@@ -71,6 +73,7 @@ impl Gh {
             labels_from: LabelsFrom::default(),
             about: None,
             factory: None,
+            project: None,
             clock: SharedClock::new(clock),
         }
     }
@@ -104,13 +107,10 @@ impl Gh {
     }
 
     pub(crate) fn ran_once(&self, dir: &Path, args: &[&str]) -> Result<Ran, ToolError> {
-        let ran = ran_with_limit(
-            Tool::gh(&self.program),
-            dir,
-            args,
-            self.limit,
-            &[("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1")],
-        )?;
+        let project = self.project_named(dir)?;
+        let mut env = vec![("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1")];
+        env.extend(project.as_deref().map(|project| ("GH_REPO", project)));
+        let ran = ran_with_limit(Tool::gh(&self.program), dir, args, self.limit, &env)?;
         crate::gh_log::ran(dir, args, self.about.as_deref(), ran.code);
         Ok(ran)
     }
@@ -1229,6 +1229,11 @@ impl Cx<'_> {
             }
             .into());
         }
+        let left_to_the_project = self.repo.fork.is_some().then(|| PullRequest {
+            merges: Merges::Owner,
+            ..pull_request.clone()
+        });
+        let pull_request = left_to_the_project.as_ref().unwrap_or(pull_request);
         let branch = self.pull_request_branch()?;
         let input = OpenInput {
             commit: checked.commit(),
@@ -2152,7 +2157,7 @@ impl Cx<'_> {
         resuming: bool,
     ) -> Result<Opened, Stop> {
         let branch = self.pull_request_branch()?;
-        let already = open_for(&self.settings.gh, &workspace.path, &branch)?;
+        let already = open_for(&self.settings.gh, self.repo, &workspace.path, &branch)?;
         let fence = tracker::fence_of(self.store.sql()?, self.unit.id).map_err(Error::from)?;
         if already.is_none()
             && let Some(fence) = &fence
@@ -2184,13 +2189,14 @@ impl Cx<'_> {
                 open
             }
             None => {
+                let head_named = self.repo.unit_heads()?.named(&branch);
                 gh.run(
                     dir,
                     &[
                         "pr",
                         "create",
                         "--head",
-                        &branch,
+                        &head_named,
                         "--base",
                         &self.repo.branch,
                         "--title",
@@ -2200,13 +2206,13 @@ impl Cx<'_> {
                     ],
                 )
                 .map_err(Error::from)?;
-                let mut listed = open_for(gh, dir, &branch)?;
+                let mut listed = open_for(gh, self.repo, dir, &branch)?;
                 for _ in 0..2 {
                     if listed.is_some() {
                         break;
                     }
                     self.clock.sleep(SignedDuration::from_secs(1));
-                    listed = open_for(gh, dir, &branch)?;
+                    listed = open_for(gh, self.repo, dir, &branch)?;
                 }
                 let open = listed.ok_or_else(|| Error::GhAnswer {
                     asked: format!("pr list --head {branch}"),
@@ -2245,7 +2251,7 @@ impl Cx<'_> {
         let fence = tracker::fence_of(self.store.sql()?, self.unit.id)?;
         for _ in 0..PUSH_ROUNDS {
             let ours = git.head(path)?;
-            let theirs = fetch_branch(&git, path, remote, &branch, &mirror)?;
+            let theirs = fetch_branch(&git, path, self.repo.pushes_to(), &branch, &mirror)?;
             if let Some(fence) = &fence {
                 still_held(&git, path, fence, theirs.as_deref())?;
             }
@@ -2278,7 +2284,7 @@ impl Cx<'_> {
             if !shared || fence.is_some() {
                 push.push(&lease);
             }
-            push.extend([remote, refspec.as_str()]);
+            push.extend([self.repo.pushes_to(), refspec.as_str()]);
             let ran = git.ran(path, &push)?;
             if ran.code == Some(0) {
                 return Ok(Pushed::To { head });
@@ -2329,7 +2335,13 @@ impl Cx<'_> {
         let path = &workspace.path;
         let remote = self.repo.remote.as_str();
         let branch = self.pull_request_branch()?;
-        let theirs = fetch_branch(&git, path, remote, &branch, &pr_ref(self.unit.id))?;
+        let theirs = fetch_branch(
+            &git,
+            path,
+            self.repo.pushes_to(),
+            &branch,
+            &pr_ref(self.unit.id),
+        )?;
         git.run(path, &["fetch", "-q", remote])?;
         let pushed = theirs.as_deref().unwrap_or(head);
         let unpushed_fix = match unpushed_fix {
@@ -2353,7 +2365,7 @@ impl Cx<'_> {
             git.run(path, &["merge", "--abort"])?;
         }
         let mirror = pr_ref(self.unit.id);
-        let theirs = fetch_branch(&git, path, remote, &branch, &mirror)?;
+        let theirs = fetch_branch(&git, path, self.repo.pushes_to(), &branch, &mirror)?;
         if let Some(fence) = tracker::fence_of(self.store.sql()?, self.unit.id)? {
             still_held(&git, path, &fence, theirs.as_deref())?;
         }
@@ -2425,7 +2437,7 @@ impl Cx<'_> {
                 .map_err(Error::from)?;
             let (branch, mirror) = (cx.pull_request_branch()?, pr_ref(cx.unit.id));
             let git = cx.git();
-            let theirs = fetch_branch(&git, &root, &cx.repo.remote, &branch, &mirror)
+            let theirs = fetch_branch(&git, &root, cx.repo.pushes_to(), &branch, &mirror)
                 .map_err(Error::from)?;
             let newest = match &theirs {
                 Some(theirs) if is_ancestor(&git, &root, head, theirs).map_err(Error::from)? => {
@@ -2798,12 +2810,20 @@ pub(crate) struct Listed {
     pub(crate) url: String,
     #[serde(default)]
     pub(crate) is_draft: bool,
-    is_cross_repository: bool,
+    #[serde(flatten)]
+    head: Head,
 }
 
 pub(crate) const LISTED_FOR_A_BRANCH: &str = "100";
 
-pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Listed>, Error> {
+pub(crate) fn open_for(
+    gh: &Gh,
+    repo: &Repo,
+    dir: &Path,
+    branch: &str,
+) -> Result<Option<Listed>, Error> {
+    let heads = repo.unit_heads()?;
+    let fields = heads.fields("number,url,isDraft,isCrossRepository");
     let listed = gh.run(
         dir,
         &[
@@ -2816,7 +2836,7 @@ pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Liste
             "--limit",
             LISTED_FOR_A_BRANCH,
             "--json",
-            "number,url,isDraft,isCrossRepository",
+            &fields,
         ],
     )?;
     let found: Vec<Listed> = serde_json::from_str(&listed).map_err(|error| Error::GhAnswer {
@@ -2824,7 +2844,7 @@ pub(crate) fn open_for(gh: &Gh, dir: &Path, branch: &str) -> Result<Option<Liste
         answer: listed.clone(),
         why: error.to_string(),
     })?;
-    Ok(found.into_iter().find(|listed| !listed.is_cross_repository))
+    Ok(found.into_iter().find(|listed| heads.hold(&listed.head)))
 }
 
 pub const PR_REFS: &str = "refs/wf/pr/";
@@ -2837,7 +2857,13 @@ impl Cx<'_> {
         fence: &tracker::Fence,
     ) -> Result<(), Error> {
         let git = self.git();
-        let tip = fetch_branch(&git, dir, &self.repo.remote, branch, &pr_ref(self.unit.id))?;
+        let tip = fetch_branch(
+            &git,
+            dir,
+            self.repo.pushes_to(),
+            branch,
+            &pr_ref(self.unit.id),
+        )?;
         still_held(&git, dir, fence, tip.as_deref())
     }
 

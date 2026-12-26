@@ -367,6 +367,7 @@ field Gh::factory: Option<String>
 field Gh::labels_from: LabelsFrom
 field Gh::limit: std::time::Duration
 field Gh::program: std::path::PathBuf
+field Gh::project: Option<String>
 field Gh::words_from: WordsFrom
 field HandedValue::json: serde_json::Value
 field HandedValue::title: String
@@ -1094,6 +1095,7 @@ field jobs::wait::Lacks::turn: bool
 field jobs::wait::Lacks::unseen: bool
 field lane::Between::Ran::0: String
 field lane::Repo::branch: String
+field lane::Repo::fork: Option<String>
 field lane::Repo::remote: String
 field lane::Repo::root: std::path::PathBuf
 field lane::Settings::build: os::build::ThisBuild
@@ -1226,6 +1228,9 @@ field lane::error::Error::FindingNotGiven::given: String
 field lane::error::Error::FindingNotGiven::number: i64
 field lane::error::Error::FindingWithoutReason::number: i64
 field lane::error::Error::FindingsNotAnswered::left: String
+field lane::error::Error::ForkOfItsOwnAccount::fork: String
+field lane::error::Error::ForkOfItsOwnAccount::login: String
+field lane::error::Error::ForkOfItsOwnAccount::project: String
 field lane::error::Error::GhAnswer::answer: String
 field lane::error::Error::GhAnswer::asked: String
 field lane::error::Error::GhAnswer::why: String
@@ -1243,6 +1248,7 @@ field lane::error::Error::LanderScopeWithoutScopes::scope: String
 field lane::error::Error::LanderTaken::branch: String
 field lane::error::Error::LandingIllegal::0: machines::Illegal
 field lane::error::Error::LandingWorksInItsCandidate::asked: &'static str
+field lane::error::Error::LandsOnlyByPullRequest::fork: String
 field lane::error::Error::LandsThroughItsScope::called: &'static str
 field lane::error::Error::LeftToCiLacks::needs: &'static str
 field lane::error::Error::LeftToCiLacks::step: String
@@ -2718,6 +2724,7 @@ fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuratio
 fn Factory::program(self, &str, Program) -> Factory, in impl Factory
 fn Factory::proves_new_tests(self) -> Factory, in impl Factory
 fn Factory::pull_requests(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::pushes_to_fork(self, &str) -> Factory, in impl Factory
 fn Factory::questions_take_defaults_after(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::queue_cap(self, u32) -> Factory, in impl Factory
 fn Factory::queued_lane(self, &str, &[&str]) -> Factory, in impl Factory
@@ -3340,7 +3347,9 @@ fn jobs::types::Room::refuses(&self, Option<&jobs::types::Expected>, &[String]) 
 fn jobs::types::Room::slot(&self, &str) -> jobs::types::Slot, in impl jobs::types::Room
 fn jobs::types::Room::waiting_for(&self, &str) -> Vec<&os::line::Ticket>, in impl jobs::types::Room
 fn jobs::types::Slot::has_room(&self) -> bool, in impl jobs::types::Slot
+fn lane::Repo::fork_can_be_named(&self) -> Result<(), lane::error::Error>, in impl lane::Repo
 fn lane::Repo::own_changes_start(&self, &str, &str) -> Result<String, ToolError>, in impl lane::Repo
+fn lane::Repo::pushes_to(&self) -> &str, in impl lane::Repo
 fn lane::allowance::AllowanceUsedUp::outcome_name(&self) -> &'static str, in impl lane::allowance::AllowanceUsedUp
 fn lane::clock::Clock::awake(&self) -> jiff::SignedDuration
 fn lane::clock::Clock::is_called_off(&self) -> bool
@@ -7221,6 +7230,7 @@ variant lane::error::Error::FindingWithoutReason {}
 variant lane::error::Error::FindingsNotAnswered {}
 variant lane::error::Error::FixAsksForNothing
 variant lane::error::Error::FixWithoutFindings
+variant lane::error::Error::ForkOfItsOwnAccount {}
 variant lane::error::Error::GhAnswer {}
 variant lane::error::Error::HolderNotAsked {}
 variant lane::error::Error::InUse {}
@@ -7237,6 +7247,7 @@ variant lane::error::Error::LanderTaken {}
 variant lane::error::Error::LandingIllegal()
 variant lane::error::Error::LandingStartsNoJob
 variant lane::error::Error::LandingWorksInItsCandidate {}
+variant lane::error::Error::LandsOnlyByPullRequest {}
 variant lane::error::Error::LandsThroughItsScope {}
 variant lane::error::Error::LeftToCiLacks {}
 variant lane::error::Error::LogLeftOut {}

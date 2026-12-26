@@ -3,6 +3,7 @@ use crate::held_issues;
 use crate::words::quoted;
 use crate::{Answer, Refused};
 
+const PROJECT_OWNER: &str = "o";
 const PASSED: &str = r#""state":"SUCCESS""#;
 
 pub struct PullRequest<'a> {
@@ -67,8 +68,21 @@ impl PullRequest<'_> {
         self.text("branch")
     }
 
+    pub fn head_owner(&self) -> Answer<String> {
+        self.github
+            .text_or(&self.file("head_owner"), PROJECT_OWNER)
+            .map(|owner| owner.trim().to_owned())
+    }
+
+    pub fn is_from_a_fork(&self) -> bool {
+        self.has("fork") || self.has("head_owner")
+    }
+
     pub fn commit(&self) -> Answer<Option<String>> {
         let branch = self.branch()?;
+        if self.has("head_owner") {
+            return self.github.fetched_from_fork(&self.head_owner()?, &branch);
+        }
         self.github.commit_at(&format!("refs/heads/{branch}"))
     }
 

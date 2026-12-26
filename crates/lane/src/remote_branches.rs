@@ -7,6 +7,7 @@ use serde::Deserialize;
 use store::Store;
 use tracker::{BRANCH_PREFIX, PULL_REQUEST_STEP, UnitId};
 
+use crate::fork::Head;
 use crate::git::{Git, Ran};
 use crate::issues::IssueRef;
 use crate::pull_request::{PULL_REQUEST_PUSH_STEP, is_ancestor};
@@ -97,7 +98,8 @@ struct OpenPullRequest {
     number: u64,
     head_ref_name: String,
     base_ref_name: String,
-    is_cross_repository: bool,
+    #[serde(flatten)]
+    head: Head,
 }
 
 impl RemoteBranches<'_> {
@@ -126,7 +128,7 @@ impl RemoteBranches<'_> {
             root,
             &[
                 "ls-remote",
-                &self.repo.remote,
+                self.repo.pushes_to(),
                 &format!("{HEADS}{BRANCH_PREFIX}*"),
             ],
         )?;
@@ -191,6 +193,7 @@ impl RemoteBranches<'_> {
             root,
             remote,
             branch,
+            ..
         } = self.repo;
         let tracking = format!("refs/remotes/{remote}/{branch}");
         let refspec = format!("+{HEADS}{branch}:{tracking}");
@@ -199,16 +202,11 @@ impl RemoteBranches<'_> {
     }
 
     fn keep_those_of_open_pull_requests(&self, leftovers: &mut [Leftover]) -> Result<(), Error> {
+        let heads = self.repo.unit_heads()?;
+        let fields = heads.fields("number,headRefName,baseRefName,isCrossRepository");
         let limit = OPEN_PULL_REQUESTS_READ.to_string();
         let args = [
-            "pr",
-            "list",
-            "--state",
-            "open",
-            "--limit",
-            &limit,
-            "--json",
-            "number,headRefName,baseRefName,isCrossRepository",
+            "pr", "list", "--state", "open", "--limit", &limit, "--json", &fields,
         ];
         let listed = self.gh.impatient().run(&self.repo.root, &args)?;
         let not_read = |why: String| Error::GhAnswer {
@@ -231,7 +229,7 @@ impl RemoteBranches<'_> {
                 if pull_request.base_ref_name == leftover.branch {
                     Some(BranchKept::BaseOfPullRequest(pull_request.number))
                 } else if pull_request.head_ref_name == leftover.branch
-                    && !pull_request.is_cross_repository
+                    && heads.hold(&pull_request.head)
                 {
                     Some(BranchKept::HeadOfPullRequest(pull_request.number))
                 } else {
@@ -328,7 +326,7 @@ impl RemoteBranches<'_> {
             .map(String::from)
             .into_iter()
             .chain(only_at)
-            .chain([self.repo.remote.clone()])
+            .chain([self.repo.pushes_to().to_owned()])
             .chain(deletions)
             .collect();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();

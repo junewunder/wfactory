@@ -227,6 +227,9 @@ impl Cx<'_> {
         if self.scopes.is_some() && self.fence == crate::Fence::Claim {
             return Err(Error::LandsThroughItsScope { called: "cx.land" }.into());
         }
+        if let Some(fork) = &self.repo.fork {
+            return Err(Error::LandsOnlyByPullRequest { fork: fork.clone() }.into());
+        }
         let started = self.clock.now();
         let mut rounds = Rounds {
             from: checked.commit().to_owned(),
