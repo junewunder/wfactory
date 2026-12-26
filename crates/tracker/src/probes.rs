@@ -9,7 +9,7 @@ use store::Store;
 
 use crate::ahead::ahead_of;
 use crate::wait_input::{WaitRow, open_waits};
-use crate::{Error, On, Probed};
+use crate::{Error, On, Probed, UnitId};
 
 pub type ProbeFn = fn(&str) -> Result<Option<String>, String>;
 
@@ -431,24 +431,7 @@ impl<'store> Probes<'store> {
             let now = clock();
             let said = match registered {
                 Some(probe) if due(&before, probe.every, now) => {
-                    let change = self.store.change()?;
-                    mark_asking(change.sql(), &name, &arg, now)?;
-                    change.commit()?;
-                    if let Some(dated) = last_asked(&before).filter(|at| ahead_of(*at, now)) {
-                        tracing::warn!(
-                            name: "probe.dated_ahead",
-                            probe = name,
-                            arg,
-                            %dated,
-                            %now,
-                            "probe.dated_ahead: the last check was dated ahead of the clock, so the probe counted as due"
-                        );
-                    }
-                    let span = tracing::info_span!("probe", probe = name, arg);
-                    span.in_scope(|| {
-                        catch_unwind(AssertUnwindSafe(|| (probe.check)(&arg)))
-                            .unwrap_or_else(|_| Err(String::from("it panicked")))
-                    })
+                    self.ask(probe, &arg, &before, now)?
                 }
                 Some(_) => continue,
                 None => {
@@ -472,12 +455,80 @@ impl<'store> Probes<'store> {
                     Err(refused)
                 }
             };
-            let change = self.store.change()?;
-            let probed = record(change.sql(), &name, &arg, said, clock())?;
-            change.commit()?;
-            ran.push(ProbeRan { name, arg, probed });
+            ran.push(self.keep(name, arg, said, clock())?);
         }
         Ok(ran)
+    }
+
+    pub fn run_for_the_wait_of(
+        &mut self,
+        id: UnitId,
+        probes: &[Probe],
+        no_older_than: SignedDuration,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<Vec<ProbeRan>, Error> {
+        let waits_on: Vec<On> = open_waits(self.store.sql()?, "'waiting'")?
+            .into_iter()
+            .filter(|row| row.unit == id)
+            .flat_map(|WaitRow { input, .. }| input.on)
+            .collect();
+        let mut ran = Vec::new();
+        for thing in waits_on {
+            let On::Probe { name, arg } = thing else {
+                continue;
+            };
+            let Some(probe) = probes.iter().find(|probe| probe.name == name) else {
+                continue;
+            };
+            let before = probed(self.store.sql()?, &name, &arg)?;
+            let now = clock();
+            if due(&before, probe.every.min(no_older_than), now) {
+                let said = self.ask(probe, &arg, &before, now)?;
+                ran.push(self.keep(name, arg, said, clock())?);
+            }
+        }
+        Ok(ran)
+    }
+
+    fn ask(
+        &mut self,
+        probe: &Probe,
+        arg: &str,
+        before: &Probed,
+        now: Timestamp,
+    ) -> Result<Result<Probing, String>, Error> {
+        let name = &probe.name;
+        let change = self.store.change()?;
+        mark_asking(change.sql(), name, arg, now)?;
+        change.commit()?;
+        if let Some(dated) = last_asked(before).filter(|at| ahead_of(*at, now)) {
+            tracing::warn!(
+                name: "probe.dated_ahead",
+                probe = name,
+                arg,
+                %dated,
+                %now,
+                "probe.dated_ahead: the last check was dated ahead of the clock, so the probe counted as due"
+            );
+        }
+        let span = tracing::info_span!("probe", probe = name, arg);
+        Ok(span.in_scope(|| {
+            catch_unwind(AssertUnwindSafe(|| (probe.check)(arg)))
+                .unwrap_or_else(|_| Err(String::from("it panicked")))
+        }))
+    }
+
+    fn keep(
+        &mut self,
+        name: String,
+        arg: String,
+        said: Result<Probing, String>,
+        now: Timestamp,
+    ) -> Result<ProbeRan, Error> {
+        let change = self.store.change()?;
+        let probed = record(change.sql(), &name, &arg, said, now)?;
+        change.commit()?;
+        Ok(ProbeRan { name, arg, probed })
     }
 }
 

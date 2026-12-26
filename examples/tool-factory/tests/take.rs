@@ -828,7 +828,7 @@ fn an_owners_session_waits_on_a_job_holding_nothing_then_takes_the_unit_again_an
     let unit = factory.unit(id);
     assert_eq!(unit["state"], "waiting");
     assert_eq!(unit["holder"], Value::Null);
-    let (refused, text) = mcp.call("take", json!({"unit": id}));
+    let (refused, text) = mcp.call("take", json!({"unit": id, "wait_seconds": 0}));
     assert!(refused, "{text}");
     assert!(
         text.contains("the wait is not over") && text.contains("once it is, take it"),

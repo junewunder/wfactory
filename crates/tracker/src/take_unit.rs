@@ -7,7 +7,9 @@ use rusqlite::named_params;
 
 use crate::needs::CLAIMABLE;
 use crate::waits::wait_of;
-use crate::{Claim, Error, Hold, Keeps, OWNER_ACTOR, Tracker, UnitId, apply, lease_until, load};
+use crate::{
+    Claim, Error, Hold, Keeps, OWNER_ACTOR, On, Tracker, UnitId, apply, lease_until, load,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotTaken {
@@ -22,7 +24,9 @@ pub enum NotTaken {
         unmet: Vec<String>,
     },
     WaitNotOver {
+        since: Timestamp,
         on: Vec<String>,
+        only_an_answer_ends_it: bool,
     },
     PastTheWork {
         state: State,
@@ -52,9 +56,9 @@ impl Display for NotTaken {
                 "it needs what is not met yet: {}; take it once that is met",
                 unmet.join("; ")
             ),
-            NotTaken::WaitNotOver { on } => write!(
+            NotTaken::WaitNotOver { since, on, .. } => write!(
                 f,
-                "its program waits, and the wait is not over: {}; once it is, take it, unless a lane resumed it first",
+                "its program waits since {since}, and the wait is not over: {}; once it is, take it, unless a lane resumed it first",
                 on.join("; ")
             ),
             NotTaken::LeftRunning { job, attempt } => write!(
@@ -105,6 +109,11 @@ impl Tracker<'_> {
                 match waiting {
                     Some(waiting) if !waiting.over => {
                         return Ok(Err(NotTaken::WaitNotOver {
+                            since: waiting.since,
+                            only_an_answer_ends_it: waiting
+                                .things
+                                .iter()
+                                .all(|thing| matches!(thing.on, On::Question(_))),
                             on: waiting
                                 .things
                                 .iter()
