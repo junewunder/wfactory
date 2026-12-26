@@ -1,5 +1,6 @@
 pub mod answer;
 pub mod issue;
+pub mod merge;
 pub mod open;
 pub mod remarks;
 pub mod rules;
@@ -20,6 +21,7 @@ pub const VERBS: &[Entry] = &[
     Entry::of::<remarks::List>(),
     Entry::of::<answer::Settle>(),
     Entry::of::<wait::UntilItNeedsYou>(),
+    Entry::of::<merge::Merge>(),
 ];
 
 pub fn issue_property() -> Value {

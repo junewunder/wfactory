@@ -74,9 +74,10 @@ pub enum MergeMethod {
 }
 
 impl MergeMethod {
-    const ALL: [MergeMethod; 3] = [MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
+    pub(crate) const ALL: [MergeMethod; 3] =
+        [MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase];
 
-    fn human(self) -> &'static str {
+    pub(crate) fn human(self) -> &'static str {
         match self {
             MergeMethod::Merge => "merge commit",
             MergeMethod::Squash => "squash",
@@ -420,10 +421,31 @@ impl Repository {
     }
 }
 
-pub fn read(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Rules> {
+fn repository(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Repository> {
     let named = format!("ref=refs/heads/{}", base.unwrap_or_default());
     let answer: OfRepository<Repository> = asked(gh, root, REPOSITORY, &["-f", &named], &[])?;
-    let mut repository = answer.repository;
+    Ok(answer.repository)
+}
+
+fn allowed(
+    repository: &Repository,
+    of_the_branch: &anyhow::Result<branch::OfTheBranch>,
+) -> Vec<MergeMethod> {
+    of_the_branch
+        .as_ref()
+        .map_or(MergeMethod::ALL.to_vec(), |of| of.methods.clone())
+        .into_iter()
+        .filter(|method| repository.allows(*method))
+        .collect()
+}
+
+pub fn merge_methods(gh: &Gh, root: &Path, base: &str) -> anyhow::Result<Vec<MergeMethod>> {
+    let repository = repository(gh, root, Some(base))?;
+    Ok(allowed(&repository, &branch::read(gh, root, base)))
+}
+
+pub fn read(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Rules> {
+    let mut repository = repository(gh, root, base)?;
     let name = &repository.name_with_owner;
     let default_branch = repository
         .default_branch_ref
@@ -464,14 +486,8 @@ pub fn read(gh: &Gh, root: &Path, base: Option<&str>) -> anyhow::Result<Rules> {
         ),
         Err(why) => (Known::NotRead(why.clone()), Known::NotRead(why)),
     };
-    let allowed_by_branch = of_the_branch
-        .as_ref()
-        .map_or(MergeMethod::ALL.to_vec(), |of| of.methods.clone());
     Ok(Rules {
-        merge_methods: allowed_by_branch
-            .into_iter()
-            .filter(|method| repository.allows(*method))
-            .collect(),
+        merge_methods: allowed(&repository, &of_the_branch),
         sign_off: SignOff {
             required_on_the_web: repository.web_commit_signoff_required,
             merged: signed_off,

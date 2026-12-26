@@ -56,6 +56,13 @@ impl SessionIds {
         }
     }
 
+    pub fn of_a_command(vars: impl Fn(&str) -> Option<String>) -> SessionIds {
+        SessionIds {
+            codex_thread: vars(CODEX_THREAD_VAR).filter(|id| !id.trim().is_empty()),
+            ..SessionIds::of(vars)
+        }
+    }
+
     pub fn on_record(
         state: &rusqlite::Connection,
         app: &str,
@@ -94,6 +101,16 @@ impl SessionIds {
             Some(_) => None,
             None => self.thread.as_deref(),
         }
+    }
+
+    pub fn name_both_its_commands_and_its_tools_give(&self) -> Option<String> {
+        let named = |prefix: &str, id: &Option<String>| {
+            let id = id.as_deref()?;
+            Some(format!("{prefix}{id}"))
+        };
+        named(CODEX_HOLDER_PREFIX, &self.codex_thread)
+            .or_else(|| named(CLAUDE_HOLDER_PREFIX, &self.session))
+            .or_else(|| named(T3_HOLDER_PREFIX, &self.thread))
     }
 
     pub fn holder(&self) -> Option<String> {

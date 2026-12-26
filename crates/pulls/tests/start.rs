@@ -8,7 +8,7 @@ use jiff::SignedDuration;
 use lane::{Clock, IssueQueue, PrepareTree, Repo, VirtualClock, YOUNG_CLAIM};
 use serde_json::{Value, json};
 use test_github::{FakeGh, Place};
-use wf::{AnswerPart, CheckRecord, Checkout, Gh, InParts, Starting, ToolFn, WordsFrom};
+use wf::{AnswerPart, CheckRecord, Checkout, Gh, Starting, ToolFn, WordsFrom};
 
 const READY: &str = "ready";
 const TITLE: &str = "Mend the lamp";
@@ -128,19 +128,20 @@ impl World {
         root: &Path,
         arguments: Value,
     ) -> Result<String, String> {
-        let ToolFn::InParts(InParts::Anywhere(call)) = pulls::tool().call else {
+        let ToolFn::WithData(tool) = pulls::tool().call else {
             panic!("the tool needs no unit");
         };
         let mut asked = json!({"verb": "start"});
         for (name, value) in arguments.as_object().unwrap() {
             asked[name] = value.clone();
         }
-        let answer = call(
+        let answer = tool.call(
             &Checkout {
                 root,
                 gh,
                 state_dir: &clone.state_dir,
                 starting: &clone.starting,
+                session: None,
                 record: CheckRecord::none(),
             },
             &asked,

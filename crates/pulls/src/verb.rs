@@ -1,14 +1,14 @@
 use std::process::ExitCode;
 
 use clap::{ArgMatches, Args, Command};
-use lane::KeptTexts;
+use lane::{KeptTexts, SessionIds};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use wf::Handler::WithoutStore;
 use wf::{
-    AnswerPart, CheckRecord, Checkout, Factory, Hand, InParts, SessionTool, ToolAnswer, ToolFn,
+    AnswerPart, CheckRecord, Checkout, Factory, Hand, Handler, SessionTool, ToolAnswer, ToolFn,
 };
 
+use crate::merging::Merging;
 use crate::verbs::VERBS;
 
 pub const NAME: &str = "pr";
@@ -76,7 +76,7 @@ pub trait Verb: Args + DeserializeOwned {
 
     fn properties() -> Value;
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said>;
+    fn answer(&self, checkout: &Checkout<'_>, merging: &Merging) -> anyhow::Result<Said>;
 }
 
 pub struct Entry {
@@ -85,8 +85,8 @@ pub struct Entry {
     only_by_command: bool,
     properties: fn() -> Value,
     declare: fn() -> Command,
-    by_hand: fn(&ArgMatches, &Hand<'_, ()>) -> anyhow::Result<ExitCode>,
-    by_tool: fn(&Checkout<'_>, Value) -> anyhow::Result<Said>,
+    by_hand: fn(&ArgMatches, &Hand<'_, ()>, &Merging) -> anyhow::Result<ExitCode>,
+    by_tool: fn(&Checkout<'_>, Value, &Merging) -> anyhow::Result<Said>,
 }
 
 impl Entry {
@@ -107,48 +107,70 @@ fn declare<V: Verb>() -> Command {
     V::augment_args(Command::new(V::NAME).about(V::ABOUT).after_help(V::MORE))
 }
 
-fn by_hand<V: Verb>(matches: &ArgMatches, hand: &Hand<'_, ()>) -> anyhow::Result<ExitCode> {
+fn by_hand<V: Verb>(
+    matches: &ArgMatches,
+    hand: &Hand<'_, ()>,
+    merging: &Merging,
+) -> anyhow::Result<ExitCode> {
+    let session = SessionIds::of_a_command(|name| std::env::var(name).ok())
+        .name_both_its_commands_and_its_tools_give();
     let record = || hand.verified().map_err(|error| format!("{error:#}"));
     let starting = hand.starting()?;
     let checkout = Checkout {
         root: hand.root()?,
         gh: hand.gh(),
         state_dir: hand.state_dir(),
+        session: session.as_deref(),
         record: CheckRecord::answered_by(&record),
         starting: &starting,
     };
-    let said = answered(&V::from_arg_matches(matches)?, &checkout)?;
+    let said = answered(&V::from_arg_matches(matches)?, &checkout, merging)?;
     hand.show(&said.human(), &said.json)?;
     Ok(ExitCode::from(said.exit))
 }
 
-fn by_tool<V: Verb>(checkout: &Checkout<'_>, arguments: Value) -> anyhow::Result<Said> {
+fn by_tool<V: Verb>(
+    checkout: &Checkout<'_>,
+    arguments: Value,
+    merging: &Merging,
+) -> anyhow::Result<Said> {
     let verb: V = serde_json::from_value(arguments)
         .map_err(|error| anyhow::anyhow!("{NAME} {}: {error}", V::NAME))?;
-    answered(&verb, checkout)
+    answered(&verb, checkout, merging)
 }
 
-fn answered<V: Verb>(verb: &V, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
+fn answered<V: Verb>(verb: &V, checkout: &Checkout<'_>, merging: &Merging) -> anyhow::Result<Said> {
     match KeptTexts::in_state_dir(checkout.state_dir) {
-        Ok(None) => verb.answer(checkout),
+        Ok(None) => verb.answer(checkout, merging),
         Ok(Some(_)) => anyhow::bail!(NEVER_IN_A_TRIAL),
         Err(why) => anyhow::bail!(why),
     }
 }
 
 pub fn register(factory: Factory) -> Factory {
+    register_merging(factory, Merging::ByThePerson)
+}
+
+pub fn register_merging(factory: Factory, merging: Merging) -> Factory {
     factory
         .subcommands(
             Command::new(NAME).about(ABOUT),
             FAILED,
-            VERBS
-                .iter()
-                .map(|verb| ((verb.declare)(), WithoutStore(verb.by_hand))),
+            VERBS.iter().map(|verb| {
+                let by_hand = move |matches: &ArgMatches, hand: &Hand<'_, ()>| {
+                    (verb.by_hand)(matches, hand, &merging)
+                };
+                ((verb.declare)(), Handler::with_data(by_hand))
+            }),
         )
-        .tool(tool())
+        .tool(tool_merging(merging))
 }
 
 pub fn tool() -> SessionTool {
+    tool_merging(Merging::ByThePerson)
+}
+
+pub fn tool_merging(merging: Merging) -> SessionTool {
     let told: Vec<String> = VERBS
         .iter()
         .map(|verb| match verb.only_by_command {
@@ -178,7 +200,9 @@ pub fn tool() -> SessionTool {
             "required": [VERB],
             "additionalProperties": false,
         }),
-        call: ToolFn::InParts(InParts::Anywhere(call)),
+        call: ToolFn::with_data(move |checkout: &Checkout<'_>, arguments| {
+            call(checkout, arguments, &merging)
+        }),
     }
 }
 
@@ -190,7 +214,11 @@ fn names() -> Vec<&'static str> {
     by_tool_too().map(|verb| verb.name).collect()
 }
 
-fn call(checkout: &Checkout<'_>, arguments: &Value) -> Result<ToolAnswer, String> {
+fn call(
+    checkout: &Checkout<'_>,
+    arguments: &Value,
+    merging: &Merging,
+) -> Result<ToolAnswer, String> {
     let mut arguments = arguments.clone();
     let asked = arguments
         .as_object_mut()
@@ -198,7 +226,7 @@ fn call(checkout: &Checkout<'_>, arguments: &Value) -> Result<ToolAnswer, String
     let verb = by_tool_too()
         .find(|verb| asked.as_ref().and_then(Value::as_str) == Some(verb.name))
         .ok_or_else(|| format!("{NAME} takes {VERB}, one of: {}", names().join(", ")))?;
-    (verb.by_tool)(checkout, arguments)
+    (verb.by_tool)(checkout, arguments, merging)
         .map(|said| said.answer)
         .map_err(|error| format!("{error:#}"))
 }

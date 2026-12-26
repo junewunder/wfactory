@@ -6,6 +6,7 @@ use wf::Checkout;
 use crate::issue::link::Asked;
 use crate::issue::read;
 use crate::issue::shown::IssueShown;
+use crate::merging::Merging;
 use crate::verb::{Said, Verb};
 use crate::verbs::issue_property;
 
@@ -33,7 +34,7 @@ impl Verb for BehindIssue {
         })
     }
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, _: &Merging) -> anyhow::Result<Said> {
         let shown = issue(checkout, &self.issue, self.before)?;
         Ok(Said {
             answer: shown.answer(),

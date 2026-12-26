@@ -31,11 +31,7 @@ type CallWithData =
 pub struct WithData(Arc<CallWithData>);
 
 impl WithData {
-    pub(crate) fn call(
-        &self,
-        checkout: &Checkout<'_>,
-        arguments: &Value,
-    ) -> Result<ToolAnswer, String> {
+    pub fn call(&self, checkout: &Checkout<'_>, arguments: &Value) -> Result<ToolAnswer, String> {
         (self.0)(checkout, arguments)
     }
 }
@@ -136,6 +132,7 @@ pub struct Checkout<'a> {
     pub root: &'a Path,
     pub gh: &'a lane::Gh,
     pub state_dir: &'a Path,
+    pub session: Option<&'a str>,
     pub record: CheckRecord<'a>,
     pub starting: &'a lane::Starting,
 }
@@ -203,7 +200,12 @@ impl Server<'_> {
         tracker::answers(self.store.sql()?, unit)
     }
 
-    pub(super) fn factory_tool(&mut self, name: &str, arguments: &Value) -> Answer {
+    pub(super) fn factory_tool(
+        &mut self,
+        name: &str,
+        arguments: &Value,
+        codex_thread: Option<&str>,
+    ) -> Answer {
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
             return Answer::refused(format!("no tool named {name:?}"));
         };
@@ -215,7 +217,7 @@ impl Server<'_> {
                 self.called_on_the_unit(name, |scope| call(scope, arguments))
             }
             ToolFn::Kept(kept) => {
-                let answered = self.called_on_the_checkout(&tool.call, |checkout| {
+                let answered = self.called_on_the_checkout(&tool.call, codex_thread, |checkout| {
                     kept.call(tool, checkout, arguments)
                 });
                 return match answered {
@@ -227,7 +229,9 @@ impl Server<'_> {
                     Err(refused) => Answer::refused(refused),
                 };
             }
-            call => self.called_on_the_checkout(call, |checkout| call.call_on(checkout, arguments)),
+            call => self.called_on_the_checkout(call, codex_thread, |checkout| {
+                call.call_on(checkout, arguments)
+            }),
         };
         answered.map_or_else(Answer::refused, Answer::in_parts)
     }
@@ -254,12 +258,14 @@ impl Server<'_> {
     fn called_on_the_checkout<T>(
         &mut self,
         tool: &ToolFn,
+        codex_thread: Option<&str>,
         call: impl FnOnce(&Checkout<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
         let held = match tool.offered_on() {
             OfferedOn::OpenedSessions => self.held_scope(),
             OfferedOn::Units | OfferedOn::Work | OfferedOn::Everything => None,
         };
+        let asking = self.session_that_calls(codex_thread);
         let store = RefCell::new(&mut self.store);
         let (session, os, clock) = (&self.session, self.os, self.clock);
         let state_dir = &self.state_dir;
@@ -301,6 +307,7 @@ impl Server<'_> {
             },
             gh: &self.gh,
             state_dir,
+            session: asking.as_deref(),
             starting: &self.starting,
             record: CheckRecord::answered_by(&asks_the_record),
         })

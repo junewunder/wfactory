@@ -299,6 +299,7 @@ field CheckTarget::description: String
 field Checkout::gh: &'a Gh
 field Checkout::record: CheckRecord<'a>
 field Checkout::root: &'a std::path::Path
+field Checkout::session: Option<&'a str>
 field Checkout::starting: &'a Starting
 field Checkout::state_dir: &'a std::path::Path
 field ChecksAt::asked: String
@@ -375,6 +376,7 @@ field Gh::words_from: WordsFrom
 field HandedValue::json: serde_json::Value
 field HandedValue::title: String
 field HandedValue::unit: UnitId
+field Handler::WithData::0: Box<wf::schedule::CallWithData>
 field Handler::WithStore::0: ExitCodeFn
 field Handler::WithoutStore::0: fn(&clap::ArgMatches, &Hand<'_, ()>) -> anyhow::Result<std::process::ExitCode>
 field Holds::CannotTell::why: String
@@ -2851,6 +2853,7 @@ fn Hand::verified(&self) -> anyhow::Result<VerifiedHere>, in impl Hand<'_, ()>
 fn HandedOff::candidate(&self) -> CandidateId, in impl HandedOff
 fn HandedOff::commit(&self) -> &str, in impl HandedOff
 fn HandedValue::read<T: serde::de::DeserializeOwned>(&self) -> Result<T, ValueMisfit>, in impl HandedValue
+fn Handler::with_data(impl Fn(&clap::ArgMatches, &Hand<'_, ()>) -> anyhow::Result<std::process::ExitCode> + Send + Sync + 'static) -> Handler, in impl Handler
 fn Hit::copy_to(&self, &std::path::Path) -> Result<Vec<String>, CacheError>, in impl Hit<'_>
 fn Hit::key(&self) -> &str, in impl Hit<'_>
 fn Hours::closed(self, jiff::Timestamp, &jiff::tz::TimeZone, i64) -> Vec<tracker::hours::Closed>, in impl Hours
@@ -2952,6 +2955,7 @@ fn MayChange::allows(&self, &str) -> bool, in impl MayChange
 fn MayChange::new(impl IntoIterator<Item = impl Into<String>>) -> Result<MayChange, lane::error::Error>, in impl MayChange
 fn MayChange::outside<'p>(&self, &'p [String]) -> Vec<&'p str>, in impl MayChange
 fn MayChange::patterns(&self) -> &[String], in impl MayChange
+fn MergeMethod::flag(self) -> &'static str, in impl MergeMethod
 fn MergedFiles::name(self) -> &'static str, in impl MergedFiles
 fn Merges::probe(self) -> &'static str, in impl Merges
 fn MessageKind::name(self) -> &'static str, in impl MessageKind
@@ -3263,6 +3267,7 @@ fn Unit::payload<T: serde::de::DeserializeOwned>(&self) -> Result<T, PayloadMisf
 fn Unit::queue_place(&self) -> tracker::types::QueuePlace, in impl Unit
 fn UnitName::id(&self) -> Option<UnitId>, in impl UnitName
 fn Wait::on(impl IntoIterator<Item = On>) -> Wait, in impl Wait
+fn WithData::call(&self, &Checkout<'_>, &serde_json::Value) -> Result<ToolAnswer, String>, in impl WithData
 fn Woke::ended(&self) -> impl Iterator<Item = &Standing>, in impl Woke
 fn Woke::going(&self) -> impl Iterator<Item = &Standing>, in impl Woke
 fn Woke::of(&self, &On) -> Option<&Stands>, in impl Woke
@@ -3423,6 +3428,7 @@ fn lane::taken_by::Handover::waits_on_a_job_out_of_reach(&self, (UnitId, u32), O
 fn lane::taken_by::OutOfReach::is_still_out_of_reach_of(&self, &dyn os::Os) -> bool, in impl lane::taken_by::OutOfReach
 fn lane::taken_by::SessionIds::are_in_the_environment(&self) -> bool, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::holder(&self) -> Option<String>, in impl lane::taken_by::SessionIds
+fn lane::taken_by::SessionIds::name_both_its_commands_and_its_tools_give(&self) -> Option<String>, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::of_a_session_in(self, &str, &str) -> lane::taken_by::SessionIds, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::thread_it_speaks_for(&self) -> Option<&str>, in impl lane::taken_by::SessionIds
 fn lane::taken_by::SessionIds::wait_for_a_call_to_name_them(&self) -> bool, in impl lane::taken_by::SessionIds
@@ -6861,6 +6867,7 @@ type lane::lander::Landing = Result<Result<Landed, Refusal>, Stop>, unnamed
 type machines::Machine::Event: 'static + Copy + Eq + std::fmt::Debug + std::fmt::Display + strum::IntoEnumIterator
 type report::shell::Variables = std::collections::BTreeMap<String, String>
 type report::shell::git::AsksGit = fn(&mut std::process::Command) -> std::io::Result<std::process::Output>
+type wf::schedule::CallWithData = dyn Fn(&clap::ArgMatches, &Hand<'_, ()>) -> anyhow::Result<std::process::ExitCode> + Send + Sync + 'static, unnamed
 use SignedDuration from jiff::SignedDuration
 use Timestamp from jiff::Timestamp
 use Value from serde_json::Value
@@ -6931,6 +6938,7 @@ variant Entry::Hit(), open
 variant Entry::Miss(), open
 variant Got::Built, open
 variant Got::Hit, open
+variant Handler::WithData(), open
 variant Handler::WithStore(), open
 variant Handler::WithoutStore(), open
 variant Holds::CannotTell {}, open

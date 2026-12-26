@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use wf::{Checkout, SignedDuration, shell_join};
 
 use crate::branch::NUMBER;
+use crate::merging::Merging;
 use crate::verb::{Said, Verb};
 use crate::waiting::{Ended, Wait, Waited, waited};
 
@@ -56,7 +57,7 @@ impl Verb for UntilItNeedsYou {
         json!({})
     }
 
-    fn answer(&self, checkout: &Checkout<'_>) -> anyhow::Result<Said> {
+    fn answer(&self, checkout: &Checkout<'_>, _: &Merging) -> anyhow::Result<Said> {
         let mut waited = waited(
             checkout,
             Wait {

@@ -36,14 +36,19 @@ impl ToolPanics {
 }
 
 impl Server<'_> {
-    pub(super) fn answer_of(&mut self, tool: &str, arguments: Value) -> Answer {
+    pub(super) fn answer_of(
+        &mut self,
+        tool: &str,
+        arguments: Value,
+        codex_thread: Option<&str>,
+    ) -> Answer {
         if let Some(refusal) = self.panics.out_of_use(tool) {
             return refusal;
         }
         let harness_tool = self.harness_tools.iter().find(|known| known.name == tool);
         caught(|| match harness_tool {
             Some(known) => (known.call)(self, arguments),
-            None => self.factory_tool(tool, &arguments),
+            None => self.factory_tool(tool, &arguments, codex_thread),
         })
         .unwrap_or_else(|panicked| self.answer_to_a_panic(tool, panicked))
     }

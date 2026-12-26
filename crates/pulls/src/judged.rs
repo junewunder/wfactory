@@ -97,6 +97,7 @@ pub struct Shown {
     pub url: String,
     pub title: Option<String>,
     pub state: String,
+    pub head: String,
     pub in_the_way: Vec<Line>,
     pub not_in_the_way: Vec<Line>,
     pub not_known: Vec<String>,
@@ -104,6 +105,20 @@ pub struct Shown {
 }
 
 impl Shown {
+    pub fn is_open(&self) -> bool {
+        self.state == "OPEN"
+    }
+
+    pub fn is_clear(&self) -> bool {
+        self.in_the_way.is_empty() && self.not_known.is_empty()
+    }
+
+    pub fn failed_required_checks(&self) -> impl Iterator<Item = &Line> {
+        self.in_the_way
+            .iter()
+            .filter(|line| line.way == Way::Check && matches!(line.turn, Turn::Author { .. }))
+    }
+
     pub fn human(&self) -> String {
         let title = self.title.as_ref().map(|title| format!(" ({title})"));
         let heading = format!("#{}{}", self.number, title.unwrap_or_default());
@@ -442,6 +457,7 @@ pub fn judge(read: &Read, required: &anyhow::Result<Vec<String>>, trusted: &Trus
             url: facts.url.clone(),
             title: names_are_read.then(|| one_line(&facts.title)),
             state: facts.state.clone(),
+            head: facts.head_ref_oid.clone(),
             in_the_way: Vec::new(),
             not_in_the_way: Vec::new(),
             not_known: Vec::new(),

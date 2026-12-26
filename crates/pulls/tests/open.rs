@@ -5,9 +5,7 @@ use std::process::Command;
 
 use pulls::{CHECKED_ENDS, CHECKED_STARTS, Draft, Opened, Section, opened};
 use serde_json::{Value, json};
-use wf::{
-    AnswerPart, CheckRecord, Checkout, Gh, InParts, Starting, Timestamp, ToolFn, VerifiedHere,
-};
+use wf::{AnswerPart, CheckRecord, Checkout, Gh, Starting, Timestamp, ToolFn, VerifiedHere};
 
 const BRANCH: &str = "fix-lamp";
 const TEMPLATE: &str = "<!-- Read the guide first -->\n\n## What\n\n<!-- Say what changed -->\n\n## Why\n\n## Checklist\n\n- [ ] I read the guide\n";
@@ -248,6 +246,7 @@ impl World {
             gh: &self.gh,
             state_dir: &self.dir.path().join("state"),
             starting: &Starting::of(lane::Repo::new(self.root())),
+            session: None,
             record: CheckRecord::answered_by(&record),
         };
         opened(&checkout, draft).map_err(|error| format!("{error:#}"))
@@ -541,7 +540,7 @@ fn a_push_the_remote_refuses_changes_no_pull_request() {
 #[test]
 fn the_tool_takes_the_same_arguments_and_opens_nothing_without_a_record() {
     let world = World::new();
-    let ToolFn::InParts(InParts::Anywhere(call)) = pulls::tool().call else {
+    let ToolFn::WithData(tool) = pulls::tool().call else {
         panic!("the tool needs no unit");
     };
     let sections: Vec<Value> = plain()
@@ -557,10 +556,11 @@ fn the_tool_takes_the_same_arguments_and_opens_nothing_without_a_record() {
         gh: &world.gh,
         state_dir: &world.dir.path().join("state"),
         starting: &Starting::of(lane::Repo::new(world.root())),
+        session: None,
         record: CheckRecord::none(),
     };
     assert!(
-        call(&checkout, &arguments)
+        tool.call(&checkout, &arguments)
             .unwrap_err()
             .contains("no record")
     );
@@ -569,7 +569,7 @@ fn the_tool_takes_the_same_arguments_and_opens_nothing_without_a_record() {
         record: CheckRecord::answered_by(&record),
         ..checkout
     };
-    let answer = call(&checkout, &arguments).unwrap();
+    let answer = tool.call(&checkout, &arguments).unwrap();
     let [AnswerPart::Own(said)] = answer.parts() else {
         panic!("open gives its own words alone: {answer:?}")
     };

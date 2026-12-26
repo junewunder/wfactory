@@ -102,6 +102,7 @@ mod look_outside;
 mod looks;
 mod lost_tools;
 mod measure;
+mod merge_ended;
 mod merged_outside;
 mod missing_check_program;
 mod missing_program;
@@ -399,6 +400,7 @@ pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
 pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};
 pub use crate::measure::Measured;
+pub use crate::merge_ended::{MergeAsk, MergeEnded};
 pub use crate::merged_outside::{LOOKS_FOR_MERGES_EVERY, settle_merged};
 pub use crate::missing_check_program::{CHECK_PROGRAMS_STEP, MissingCheckProgram};
 pub use crate::missing_program::MISSING_PROGRAMS_FILE;
@@ -443,13 +445,13 @@ pub use crate::preview::{
 pub use crate::pull_request::{
     AFTER_REVIEW_PAUSE, AFTER_REVIEW_TRIES, BASE_SYNC_STEP, BaseMoved, CONFLICT_FINDINGS,
     CONFLICT_ROUNDS, DEFAULT_GH_LIMIT, DEFAULT_GH_PROGRAM, FAILED_BEFORE_FINDINGS, FIX_HEADING,
-    FailedCheck, FixGate, GateOrWhyNone, Gh, MOVED_BASE_ROUNDS, MergeMethod, MergedFiles, Merges,
-    OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS, PULL_REQUEST_COMMENT_STEP,
-    PULL_REQUEST_FINDINGS_STEP, PULL_REQUEST_PUSH_STEP, PUSH_CONFLICT_FINDINGS, PrSaid,
-    PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS, STACK_FINDINGS, STACK_LANDER_PR_PROBE,
-    STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed, ask_github, base_kept_moving,
-    failed_on_each_moved_base, parse_pr_arg, pr_arg, pr_asker, pr_ref, pr_said,
-    pull_request_probes, still_reports_earlier_head, unit_of_pr_arg,
+    FailedCheck, FixGate, GateOrWhyNone, Gh, MERGED_WITHOUT_COMMIT, MOVED_BASE_ROUNDS, MergeMethod,
+    MergedFiles, Merges, OWNER_PR_PROBE, Opened, PR_ARG_SHAPE, PR_FIELDS, PR_PROBE, PR_REFS,
+    PULL_REQUEST_COMMENT_STEP, PULL_REQUEST_FINDINGS_STEP, PULL_REQUEST_PUSH_STEP,
+    PUSH_CONFLICT_FINDINGS, PrSaid, PullRequest, RED_AT_BASE_COMMENT, REFUSED_FIX_FINDINGS,
+    STACK_FINDINGS, STACK_LANDER_PR_PROBE, STALE_HEAD_PAUSE, UNDECIDED_MERGE_TRIES, Viewed,
+    ask_github, base_kept_moving, failed_on_each_moved_base, parse_pr_arg, pr_arg, pr_asker,
+    pr_ref, pr_said, pull_request_probes, still_reports_earlier_head, unit_of_pr_arg,
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
 pub use crate::pull_requests_of_commits::{
