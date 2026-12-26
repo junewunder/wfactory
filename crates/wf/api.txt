@@ -787,6 +787,7 @@ field ToolError::TimedOut::program: String
 field ToolFn::Anywhere::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::InOpenedSessions::0: fn(&Checkout<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::InParts::0: InParts
+field ToolFn::Kept::0: KeptAnswers
 field ToolFn::OnUnit::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::OnWork::0: fn(&ToolScope<'_>, &serde_json::Value) -> Result<String, String>
 field ToolFn::WithData::0: WithData
@@ -3030,6 +3031,7 @@ fn Scopes::of_unit(&self, &Unit) -> Result<&Scope, lane::error::Error>, in impl 
 fn Scopes::unit_scope_names(&self) -> Vec<String>, in impl Scopes
 fn SessionRef::id(&self) -> &str, in impl SessionRef
 fn SessionStart::id(&self) -> &str, in impl SessionStart
+fn SessionTool::reads(self, impl IntoIterator<Item = impl Into<String>>) -> SessionTool, in impl SessionTool
 fn Standing::for_the_owner(&self) -> String, in impl Standing
 fn Standing::waits_on_the_owner(&self) -> bool, in impl Standing
 fn Stands::ended(&self) -> bool, in impl Stands
@@ -3726,6 +3728,7 @@ impl Clone for JobVariables
 impl Clone for Judged
 impl Clone for Keeps
 impl Clone for KeepsCurrent
+impl Clone for KeptAnswers
 impl Clone for Key
 impl Clone for Keyed
 impl Clone for LabelFilter
@@ -5740,6 +5743,7 @@ impl std::fmt::Debug for JobVariables
 impl std::fmt::Debug for Judged
 impl std::fmt::Debug for Keeps
 impl std::fmt::Debug for KeepsCurrent
+impl std::fmt::Debug for KeptAnswers
 impl std::fmt::Debug for Key
 impl std::fmt::Debug for Keyed
 impl std::fmt::Debug for LabelFilter
@@ -6428,6 +6432,7 @@ struct JobTarget, open
 struct JobVariables
 struct Keeps
 struct KeepsCurrent, open
+struct KeptAnswers
 struct Key
 struct KeyBuilder<'c>
 struct Keyed
@@ -7063,6 +7068,7 @@ variant ToolError::TimedOut {}, open
 variant ToolFn::Anywhere(), open
 variant ToolFn::InOpenedSessions(), open
 variant ToolFn::InParts(), open
+variant ToolFn::Kept(), open
 variant ToolFn::OnUnit(), open
 variant ToolFn::OnWork(), open
 variant ToolFn::WithData(), open

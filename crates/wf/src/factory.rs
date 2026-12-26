@@ -770,6 +770,7 @@ impl Factory {
 description = \"Find the files that hold a word\"
 time = \"10s\"
 size = \"8K\"
+reads = [\"notes/**/*.md\"]
 
 [input.word]
 type = \"string\"
@@ -785,7 +786,11 @@ input = { word = \"lamp\" }
 contains = \"a lamp\"
 ```
 
-A type is string, integer, number or boolean, and `size`, the most the answer may hold, may be left out. The script runs at the top of the checkout. It gets the inputs as one JSON object on stdin and each as a variable, here `$INPUT_WORD` and `$INPUT_DEPTH`; one left out is unset. Its stdout is the answer, and a non-zero exit refuses the call with the end of its stderr. A declaration that cannot be used is named as the server starts, and the other tools are served. The command `try-tools` runs the examples; its `--help` says what one may hold."]
+A type is string, integer, number or boolean, and `size`, the most the answer may hold, may be left out. The script runs at the top of the checkout. It gets the inputs as one JSON object on stdin and each as a variable, here `$INPUT_WORD` and `$INPUT_DEPTH`; one left out is unset. Its stdout is the answer, and a non-zero exit refuses the call with the end of its stderr.
+
+`reads` names every file the answer depends on, helper scripts included, and wf then keeps the answer until one of them, the script or its declaration changes, by the rules of `SessionTool::reads`. A session that is open when the declaration changes goes on with the old one, and until its server starts again it runs the script at every call and keeps nothing. Leave it out and nothing is kept, as for a script that reads the network, a database or the clock: wf cannot see those change, and would go on giving the old answer.
+
+A declaration that cannot be used is named as the server starts, and the other tools are served. The command `try-tools` runs the examples; its `--help` says what one may hold."]
     pub fn script_tools(mut self, folder: impl Into<std::path::PathBuf>) -> Factory {
         self.script_folders.push(folder.into());
         self

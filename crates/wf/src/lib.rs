@@ -33,6 +33,7 @@ mod job;
 mod job_run;
 mod job_variables;
 mod jobs_heard;
+mod kept_answers;
 pub mod last_look;
 mod like;
 mod logging;
@@ -106,6 +107,7 @@ pub use crate::factory::{DEFAULT_MODEL, Factory, Rehearsed, Stage, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::install::Install;
 pub use crate::job_variables::JobVariables;
+pub use crate::kept_answers::KeptAnswers;
 pub use crate::logging::{log_path, wait_until_logged};
 pub use crate::mcp::{
     Checkout, ExplainsFailures, FailedHere, FailedRun, InParts, JobTarget, SessionTool, ToolFn,

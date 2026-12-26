@@ -12,8 +12,9 @@ use lane::ToolAnswer;
 use os::{EndWithInput, How, KeptOutput, RunsWithInput, WithInput};
 use serde_json::Value;
 
-use self::declaration::Declaration;
+pub(crate) use self::declaration::Declaration;
 pub(crate) use self::trying::try_tools;
+use crate::kept_answers::DeclaredScript;
 use crate::mcp::{Checkout, SessionTool, ToolFn, tool_refused_beside};
 
 const DECLARATION: &str = "toml";
@@ -112,8 +113,13 @@ impl ScriptTools {
 }
 
 impl SessionTool {
-    pub(crate) fn of_a_script(script: ScriptTool) -> SessionTool {
-        SessionTool {
+    pub(crate) fn of_a_script(script: ScriptTool, declared_in: PathBuf) -> SessionTool {
+        let kept_for = DeclaredScript {
+            file: script.script.clone(),
+            declared_in,
+            declared: script.declared.clone(),
+        };
+        let tool = SessionTool {
             name: script.name.clone(),
             description: script.declared.description.clone(),
             input_schema: script.declared.schema(),
@@ -123,7 +129,8 @@ impl SessionTool {
                     .map(ToolAnswer::from)
                     .map_err(Refused::into_words)
             }),
-        }
+        };
+        tool.script_reads(kept_for)
     }
 }
 
@@ -159,7 +166,7 @@ fn tool_of(
         script: script_beside(declared_in, files)?,
         runs: runs.clone(),
     };
-    let tool = SessionTool::of_a_script(script.clone());
+    let tool = SessionTool::of_a_script(script.clone(), declared_in.to_owned());
     match tool_refused_beside(&tool, earlier.iter().copied()) {
         Some(refused) => Err(refused),
         None => Ok((script, tool)),
