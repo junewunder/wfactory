@@ -316,3 +316,67 @@ fn a_thread_uses_its_claude_session_and_lists_times_for_each_unit_separately() {
         })
     );
 }
+
+#[test]
+fn collecting_from_a_checkout_reads_its_removed_worktree_and_says_what_may_belong_here() {
+    let checkout = Checkout::with_transcript(&[]);
+    let top = checkout.dir.path().canonicalize().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let gone = config.path().join("gone");
+    let unmarked = config.path().join("unmarked");
+    let mark = json!({"type": "worktree-state", "worktreeSession": {"originalCwd": top}});
+    let write = |directory: &Path, text: &str, mark: Option<&Value>| {
+        let [asked, answered] = call("ls");
+        let folder = config
+            .path()
+            .join("projects")
+            .join(lane::project_dir_name(directory));
+        std::fs::create_dir_all(&folder).unwrap();
+        let lines: String = [typed(REQUEST), asked, answered, typed(text)]
+            .iter()
+            .chain(mark)
+            .enumerate()
+            .map(|(n, line)| {
+                let mut line = line.clone();
+                line["uuid"] = json!(format!("{text}-{n}"));
+                line["sessionId"] = json!(text);
+                line["cwd"] = json!(directory);
+                line["timestamp"] = json!(format!("2026-01-01T00:00:{n:02}Z"));
+                format!("{line}\n")
+            })
+            .collect();
+        std::fs::write(folder.join("one.jsonl"), lines).unwrap();
+        folder
+    };
+    write(&gone, REDIRECTION, Some(&mark));
+    let unread = write(&unmarked, AFTER_THE_STOP, None);
+    let collect = |more: &[&Path]| {
+        let mut command = wfactory(&top);
+        command
+            .args(["follow-ups", "collect", "--json", "--checkout", "."])
+            .env("CLAUDE_CONFIG_DIR", config.path())
+            .current_dir(&top);
+        for folder in more {
+            command.arg("--transcripts").arg(folder);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let texts = || -> Vec<Value> {
+        let records = checkout.records();
+        records.iter().map(|kept| kept["text"].clone()).collect()
+    };
+    let collected = collect(&[]);
+    assert_eq!(texts(), [REDIRECTION]);
+    assert_eq!(
+        collected["checkout"]["read"][0]["removed_and_found_by"],
+        json!({"original_checkout": top})
+    );
+    assert_eq!(
+        collected["checkout"]["may_belong_here"][0]["folder"],
+        json!(unread)
+    );
+    assert_eq!(collect(&[&unread])["added"], 1);
+    assert_eq!(texts().len(), 2);
+}

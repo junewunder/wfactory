@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use lane::Forgotten;
 use serde::Serialize;
+use wf::report::checkout::CheckoutFolders;
 
 use crate::held::Holds;
 use crate::kept::Kept;
@@ -13,6 +14,8 @@ use crate::transcript;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Collected {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<CheckoutFolders>,
     pub transcripts: usize,
     pub added: usize,
     pub kept: usize,
@@ -31,8 +34,12 @@ impl Collected {
             0 => String::new(),
             sessions => format!("\nleft out {sessions} sessions forgotten on request"),
         };
+        let checkout = match &self.checkout {
+            None => String::new(),
+            Some(checkout) => format!("{}\n", checkout.human()),
+        };
         format!(
-            "read {} transcripts and added {} follow-ups: {} now holds {}{unreadable}{left_out}",
+            "{checkout}read {} transcripts and added {} follow-ups: {} now holds {}{unreadable}{left_out}",
             self.transcripts,
             self.added,
             self.records.display(),
@@ -41,8 +48,13 @@ impl Collected {
     }
 }
 
-pub fn collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected> {
-    let files = lane::transcript_files(transcripts)?;
+pub fn collect(folders: &[PathBuf], state_dir: &Path) -> anyhow::Result<Collected> {
+    let mut files = BTreeSet::new();
+    for folder in folders {
+        for file in lane::transcript_files(folder)? {
+            files.insert(file.canonicalize().unwrap_or(file));
+        }
+    }
     let holds = Holds::read(state_dir)?;
     let mut kept = Kept::open(state_dir, &holds)?;
     let forgotten = Forgotten::read(state_dir)?;
@@ -84,6 +96,7 @@ pub fn collect(transcripts: &Path, state_dir: &Path) -> anyhow::Result<Collected
     }
     kept.write_if_changed()?;
     let collected = Collected {
+        checkout: None,
         transcripts: files.len(),
         added,
         kept: kept.len(),

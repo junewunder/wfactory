@@ -183,6 +183,7 @@ enum os::services::ServiceState, unnamed
 enum os::slot_use::SlotUse, unnamed
 enum report::SessionKey, open
 enum report::Step, open
+enum report::checkout::FoundBy, open
 enum report::shell::GoesOn
 enum report::shell::Joint, open
 enum report::shell::Place
@@ -1809,10 +1810,16 @@ field report::ToolShare::tool: String
 field report::ToolsReport::checkout: Option<report::checkout::CheckoutFolders>
 field report::ToolsReport::kinds: Vec<report::KindReport>
 field report::checkout::CheckoutFolders::main_checkout_not_recorded_in: Option<String>
+field report::checkout::CheckoutFolders::may_belong_here: Vec<report::checkout::WorktreeFolder>
 field report::checkout::CheckoutFolders::read: Vec<report::checkout::WorktreeFolder>
+field report::checkout::CheckoutFolders::removed_in_a_state_dir: usize
+field report::checkout::CheckoutFolders::removed_of_another_repository: Vec<report::checkout::WorktreeFolder>
 field report::checkout::CheckoutFolders::worktrees_in_the_state_dir: Vec<String>
 field report::checkout::CheckoutFolders::worktrees_without_transcripts: Vec<String>
+field report::checkout::FoundBy::OriginalCheckout::0: String
+field report::checkout::FoundBy::PullRequest::0: String
 field report::checkout::WorktreeFolder::folder: String
+field report::checkout::WorktreeFolder::removed_and_found_by: Option<report::checkout::FoundBy>
 field report::checkout::WorktreeFolder::worktree: String
 field report::served_tools::Refusals::calls: usize
 field report::served_tools::Refusals::why: Option<String>
@@ -3571,6 +3578,7 @@ fn report::add_owner_sessions(&mut report::Sources, &logdb::read::Reader, Option
 fn report::checkout::CheckoutFolders::human(&self) -> String, in impl report::checkout::CheckoutFolders
 fn report::checkout::CheckoutFolders::refuse_none_read(&self, &std::path::Path, &std::path::Path) -> anyhow::Result<()>, in impl report::checkout::CheckoutFolders
 fn report::checkout::folders_of(&std::path::Path, Option<&std::path::Path>, &std::path::Path) -> anyhow::Result<report::checkout::CheckoutFolders>
+fn report::checkout::read_checkout(Option<&std::path::Path>, &std::path::Path, &[std::path::PathBuf]) -> anyhow::Result<(report::checkout::CheckoutFolders, Vec<std::path::PathBuf>)>
 fn report::decisions::decisions(&mut store::Store, &logdb::read::Reader, &wf::cli::report_command::DecisionsAsked) -> anyhow::Result<report::decisions::Decisions>
 fn report::grep_path(&str) -> Option<String>
 fn report::load(&logdb::read::Reader, bool, &std::path::Path, Option<i64>) -> Result<report::Sources, logdb::error::Error>
@@ -4099,6 +4107,7 @@ impl Clone for report::TheirSubagents
 impl Clone for report::ToolShare
 impl Clone for report::ToolsReport
 impl Clone for report::checkout::CheckoutFolders
+impl Clone for report::checkout::FoundBy
 impl Clone for report::checkout::WorktreeFolder
 impl Clone for report::decisions::Decisions
 impl Clone for report::served_tools::Refusals
@@ -4735,6 +4744,7 @@ impl Eq for report::SessionKey
 impl Eq for report::Step
 impl Eq for report::TheirSubagents
 impl Eq for report::checkout::CheckoutFolders
+impl Eq for report::checkout::FoundBy
 impl Eq for report::checkout::WorktreeFolder
 impl Eq for report::served_tools::Refusals
 impl Eq for report::served_tools::ServedTool
@@ -5276,6 +5286,7 @@ impl PartialEq for report::TheirSubagents
 impl PartialEq for report::ToolShare
 impl PartialEq for report::ToolsReport
 impl PartialEq for report::checkout::CheckoutFolders
+impl PartialEq for report::checkout::FoundBy
 impl PartialEq for report::checkout::WorktreeFolder
 impl PartialEq for report::decisions::Decisions
 impl PartialEq for report::served_tools::Refusals
@@ -5692,6 +5703,7 @@ impl serde::Serialize for report::TheirSubagents
 impl serde::Serialize for report::ToolShare
 impl serde::Serialize for report::ToolsReport
 impl serde::Serialize for report::checkout::CheckoutFolders
+impl serde::Serialize for report::checkout::FoundBy
 impl serde::Serialize for report::checkout::WorktreeFolder
 impl serde::Serialize for report::decisions::Decisions
 impl serde::Serialize for report::served_tools::Refusals
@@ -6167,6 +6179,7 @@ impl std::fmt::Debug for report::TheirSubagents
 impl std::fmt::Debug for report::ToolShare
 impl std::fmt::Debug for report::ToolsReport
 impl std::fmt::Debug for report::checkout::CheckoutFolders
+impl std::fmt::Debug for report::checkout::FoundBy
 impl std::fmt::Debug for report::checkout::WorktreeFolder
 impl std::fmt::Debug for report::decisions::Decisions
 impl std::fmt::Debug for report::served_tools::Refusals
@@ -7661,6 +7674,8 @@ variant report::SessionKey::OfTranscript {}, open
 variant report::SessionKey::OfUnit {}, open
 variant report::Step::Review, open
 variant report::Step::Session, open
+variant report::checkout::FoundBy::OriginalCheckout(), open
+variant report::checkout::FoundBy::PullRequest(), open
 variant report::shell::GoesOn::ThroughAList, open
 variant report::shell::GoesOn::UntilItsConditionHolds, open
 variant report::shell::GoesOn::WhileItsConditionHolds, open
