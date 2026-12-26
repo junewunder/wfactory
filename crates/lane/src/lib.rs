@@ -83,6 +83,7 @@ mod how_it_goes;
 mod idle_log;
 mod ignored_files;
 mod in_flight_sessions;
+pub mod issue_comments;
 mod issue_queue;
 mod issue_titles;
 mod issues;

@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use lane::issue_comments::{Comment, own_comments};
 use serde::{Deserialize, Serialize};
 use wf::Gh;
 use wf::anyhow::{self, Context};
@@ -18,7 +19,6 @@ const DIGEST_OPENS: &str = "<!-- wf goals digest:";
 const DECISIONS_OPEN: &str = "<!-- wf goals decisions:";
 const MARK_CLOSES: &str = " -->";
 const NO_WIDTH: char = '\u{200b}';
-const COMMENTS: &str = "query=query DigestComments($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){issue(number:$number){comments(first:100,after:$endCursor){nodes{fullDatabaseId body viewerDidAuthor} pageInfo{hasNextPage endCursor}}}}}";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DigestTarget {
@@ -46,39 +46,6 @@ pub struct CommentWrite {
     pub what: Wrote,
     pub comment: Option<String>,
     pub body: String,
-}
-
-#[derive(Deserialize)]
-struct Page {
-    data: Data,
-}
-
-#[derive(Deserialize)]
-struct Data {
-    repository: Repository,
-}
-
-#[derive(Deserialize)]
-struct Repository {
-    issue: Issue,
-}
-
-#[derive(Deserialize)]
-struct Issue {
-    comments: Comments,
-}
-
-#[derive(Deserialize)]
-struct Comments {
-    nodes: Vec<Comment>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Comment {
-    full_database_id: String,
-    body: String,
-    viewer_did_author: bool,
 }
 
 impl DigestTarget {
@@ -139,47 +106,14 @@ impl DigestTarget {
         let _one_at_a_time = File::create(&lock)
             .and_then(|file| file.lock().map(|()| file))
             .with_context(|| format!("cannot lock {}", lock.display()))?;
-        let writes = self.writes(&self.own_comments(gh, root)?, report, factory);
+        let own = own_comments(gh, root, &self.repo, self.issue)?;
+        let writes = self.writes(&own, report, factory);
         if posting == Posting::Writes {
             for write in &writes {
                 self.write(gh, root, write)?;
             }
         }
         Ok(writes)
-    }
-
-    fn own_comments(&self, gh: &Gh, root: &Path) -> anyhow::Result<Vec<Comment>> {
-        let (owner, name) = self
-            .repo
-            .split_once('/')
-            .with_context(|| format!("{:?} is not owner/name", self.repo))?;
-        let answer = gh.run(
-            root,
-            &[
-                "api",
-                "graphql",
-                "--paginate",
-                "-f",
-                COMMENTS,
-                "-f",
-                &format!("owner={owner}"),
-                "-f",
-                &format!("name={name}"),
-                "-F",
-                &format!("number={}", self.issue),
-            ],
-        )?;
-        let pages: Vec<Page> = serde_json::Deserializer::from_str(&answer)
-            .into_iter()
-            .collect::<Result<_, _>>()
-            .with_context(|| {
-                format!("gh's answer is not the pages of comments on {}", self.url())
-            })?;
-        Ok(pages
-            .into_iter()
-            .flat_map(|page| page.data.repository.issue.comments.nodes)
-            .filter(|comment| comment.viewer_did_author)
-            .collect())
     }
 
     fn writes(&self, own: &[Comment], report: &Report, factory: &str) -> Vec<CommentWrite> {

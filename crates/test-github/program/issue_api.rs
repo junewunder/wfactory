@@ -7,7 +7,7 @@ const OF_THE_REPOSITORY: &str = "repos/o/r/";
 const VIEWER: &str = "keeper";
 const FIRST_FILED: usize = 100;
 const IDS_START_AT: usize = 9000;
-const COMMENTS_TO_FIND_THE_DIGEST: &str = "DigestComments";
+const OWN_COMMENTS: &str = "OwnIssueComments";
 const NOTHING: Json = Json::Object(Vec::new());
 
 pub fn answers(state: &State, words: &Words) -> Answer {
@@ -17,9 +17,7 @@ pub fn answers(state: &State, words: &Words) -> Answer {
     save(state, "calls", &Json::List(calls))?;
     let issues = list(state, "issues")?;
     match (words.get(0), words.get(1)) {
-        ("api", "graphql") if words.joined().contains(COMMENTS_TO_FIND_THE_DIGEST) => {
-            comments_on(state, words)
-        }
+        ("api", "graphql") if words.joined().contains(OWN_COMMENTS) => comments_on(state, words),
         ("api", "graphql") => authors(state, words, issues),
         ("issue", "list") => shows_open(&issues),
         ("issue", "view") => view(state, words, &issues),
@@ -109,7 +107,8 @@ fn comments_on(state: &State, words: &Words) -> Answer {
     let on = text(format!("issues/{}/comments", words.field("number")));
     let by_others = held(state, "comments_by_others")?.unwrap_or(Json::List(Vec::new()));
     let page = |nodes| {
-        let comments = object([("nodes", Json::List(nodes))]);
+        let info = object([("hasNextPage", Json::Word(String::from("false")))]);
+        let comments = object([("nodes", Json::List(nodes)), ("pageInfo", info)]);
         let issue = object([("comments", comments)]);
         let repository = object([("issue", issue)]);
         object([("data", object([("repository", repository)]))]).to_string()

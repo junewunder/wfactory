@@ -2849,6 +2849,7 @@ fn Factory::owner_job(self, Run) -> Factory, in impl Factory
 fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::past_answers_search_sessions(self, SearchesSessions) -> Factory, in impl Factory
 fn Factory::pause_below(self, u32) -> Factory, in impl Factory
+fn Factory::posts_questions_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::prepare(self, Prepare) -> Factory, in impl Factory
 fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuration, fn(&str) -> Result<Said, String>) -> Factory, in impl Factory
 fn Factory::program(self, &str, Program) -> Factory, in impl Factory

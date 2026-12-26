@@ -1,0 +1,3 @@
+What it gives: Lanes post questions on their GitHub issues and edit the same comments when the questions are settled.
+Worth it for: factories whose maintainers watch issues for decisions and can share questions and answers publicly.
+Shortest call: .posts_questions_every(SignedDuration::from_mins(5))

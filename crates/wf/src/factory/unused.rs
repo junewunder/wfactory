@@ -142,6 +142,7 @@ impl Factory {
                     .contains(&hooked.name.as_str())
             }),
             "pushes_to_fork" => self.fork.is_some(),
+            "posts_questions_every" => self.posts_questions(),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
             "reads_replies_with" => self.reads_replies_with.is_some(),
             "reads_wf_toml" => self.harness_file.is_some(),
@@ -336,6 +337,9 @@ mod tests {
         ("on_hook_where", |f| {
             let handler = Handler::WithoutStore(|_, _| Ok(Answer::Nothing));
             f.on_hook_where("lamp", |_, _| false, handler)
+        }),
+        ("posts_questions_every", |f| {
+            f.posts_questions_every(SignedDuration::from_mins(5))
         }),
         ("questions_take_defaults_after", |f| {
             f.questions_take_defaults_after(SignedDuration::from_hours(1))
