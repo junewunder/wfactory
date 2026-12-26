@@ -1,9 +1,10 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
 
 use wf::guard::where_it_is_or_would_be;
 
+use super::words::Target;
 use crate::git::{Git, fields, path_of};
 use crate::git_words::named;
 use crate::switch_off::checkout_around;
@@ -86,15 +87,76 @@ impl Protected {
     }
 }
 
-pub fn place_removed(path: &Path, follows_a_link: bool) -> Option<PathBuf> {
-    let is_a_name = path.file_name().is_some();
-    let place = if is_a_name && !follows_a_link {
+fn place_named(path: &Path, follows_a_link: bool) -> PathBuf {
+    if path.file_name().is_some() && !follows_a_link {
         os::where_it_is_even_if_a_link(path)
     } else {
         where_it_is_or_would_be(path)
-    };
+    }
+}
+
+pub fn place_removed(path: &Path, follows_a_link: bool) -> Option<PathBuf> {
+    let place = place_named(path, follows_a_link);
     let about = place.symlink_metadata().ok()?;
     (!about.is_symlink()).then_some(place)
+}
+
+pub fn may_have_removed_what_is_held(
+    targets: Vec<Target>,
+    folder: &Path,
+    root: Option<&Path>,
+) -> bool {
+    let folder = where_it_is_or_would_be(folder);
+    let home = std::env::home_dir().map(|home| where_it_is_or_would_be(&home));
+    let temporary =
+        [std::env::temp_dir(), PathBuf::from("/tmp")].map(|dir| where_it_is_or_would_be(&dir));
+    let mut scratch = BTreeSet::new();
+    for target in targets.into_iter().flat_map(Target::filled_in) {
+        let Target::Path {
+            path,
+            follows_a_link,
+        } = target
+        else {
+            return true;
+        };
+        let place = place_named(&path, follows_a_link);
+        if folder.starts_with(&place)
+            || home.as_ref().is_some_and(|home| home.starts_with(&place))
+            || place.ends_with(GIT_FOLDER)
+        {
+            return true;
+        }
+        if place.starts_with(&folder) {
+            continue;
+        }
+        if temporary.contains(&place)
+            || !temporary
+                .iter()
+                .any(|dir| dir.parent().is_some() && place.starts_with(dir))
+            || place.iter().any(|part| part == GIT_FOLDER)
+            || place.join(GIT_FOLDER).exists()
+        {
+            return true;
+        }
+        scratch.insert(place);
+    }
+    if scratch.is_empty() {
+        return false;
+    }
+    let checkouts = std::iter::once(folder.as_path())
+        .chain(root)
+        .filter_map(checkout_around)
+        .collect::<BTreeSet<_>>();
+    checkouts.iter().any(|checkout| {
+        let Ok(listed) = Git::new(checkout, &["worktree", "list", "--porcelain", "-z"]).bytes()
+        else {
+            return true;
+        };
+        fields(&listed)
+            .filter_map(|field| field.strip_prefix(b"worktree "))
+            .map(path_of)
+            .any(|tree| tree.ancestors().any(|place| scratch.contains(place)))
+    })
 }
 
 pub fn what_is_in(place: &Path) -> String {

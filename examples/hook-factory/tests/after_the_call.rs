@@ -176,6 +176,38 @@ fn has(said: Option<&String>, words: &[&str]) {
 }
 
 #[test]
+fn removing_scratch_outside_the_checkout_is_quiet_even_with_a_missing_work_tree() {
+    let world = World::guarded_by("removal").with_another_tree();
+    std::fs::remove_dir_all(world.at("theirs")).unwrap();
+    let scratch = world.at("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let command = wf::shell_join(&[
+        String::from("rm"),
+        String::from("-rf"),
+        scratch.display().to_string(),
+    ]);
+    assert_eq!(
+        world.runs(&command),
+        None,
+        "only warn for a missing work tree if the command targeted it"
+    );
+    assert!(!scratch.exists());
+}
+
+#[test]
+fn a_temporary_location_does_not_hide_removal_of_home_the_checkout_or_its_git_folder() {
+    let world = World::guarded_by("removal");
+    for command in ["rm -rf ~/*", "rm -rf .", "rm -rf ../scratch .git"] {
+        let said = world.told(&json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "tool_response": {"stdout": "", "stderr": ""},
+        }));
+        has(said.as_ref(), &["may have removed", "Tell the person"]);
+    }
+}
+
+#[test]
 fn a_removed_checkout_with_work_found_nowhere_else_is_told_of() {
     let world = World::guarded_by("removal").with_another_tree();
     world.write("theirs", "only-here", "work\n");
