@@ -390,6 +390,7 @@ fn a_lanes_session_with_no_transcript_has_the_facts_of_the_log_and_the_rest_is_u
         assert!(facts[time].take().is_string(), "{time}");
     }
     assert!(facts["derived_as"].take().is_object());
+    assert!(facts["github_not_read"].take().is_string());
     assert_eq!(
         facts,
         json!({
@@ -419,6 +420,12 @@ fn a_lanes_session_with_no_transcript_has_the_facts_of_the_log_and_the_rest_is_u
             "formats": null,
             "unknown_items": null,
             "derived_as": null,
+            "for_the_person": {
+                "answer": "too_early_to_say",
+                "reason": "ran_within_a_day",
+                "interruptions": null,
+            },
+            "github_not_read": null,
             "derived_another_way": false,
         })
     );

@@ -12,7 +12,10 @@ use super::{Built, Factory};
 use crate::cli::{FactoryCli, FactoryCommand, Global, McpArgs, SetupAsked, TRUST};
 use crate::declared_names::ReadFromFiles;
 use crate::file_trust::{FileTrust, Stands, WhyHeldBack};
-use crate::own_harness::{PrivateEntries, ServedBy, in_the_file, is_the_same_name, named_in_both};
+use crate::own_harness::{
+    PrivateEntries, ServedBy, in_the_file, is_the_same_name, named_in_both, tools_in_both,
+};
+use crate::script_tools::{Sources, ToolsOfAFile};
 
 const PLAIN_WF: &str = "wf";
 
@@ -32,6 +35,7 @@ pub(super) struct OfTheFile {
     file: PathBuf,
     checks: Range<usize>,
     jobs: Range<usize>,
+    tools: ToolsOfAFile,
 }
 
 impl Factory {
@@ -95,7 +99,8 @@ impl Factory {
             Err(why) => return self.refusing_the_private_file(why),
         };
         let fitted = self.fits_with_its_files().is_ok();
-        let (mut factory, of_the_file) = self.with_the_checks_and_jobs_of(read, file);
+        let tools = ToolsOfAFile::of(file, &read);
+        let (mut factory, of_the_file) = self.with_the_checks_and_jobs_of(read, file, tools);
         if fitted && let Err(why) = factory.fits_with_its_files() {
             factory.owner_checks.drain(of_the_file.checks);
             factory.owner_jobs.drain(of_the_file.jobs);
@@ -143,7 +148,15 @@ impl Factory {
             let place = place_of(at, |shared| &shared.jobs);
             Some(named_in_both("job", &job.name, &place, private))
         });
-        let twice: Vec<String> = checks.chain(jobs).collect();
+        let tools = match &self.harness_file {
+            Some(Loaded::Whole(shared)) => tools_in_both(
+                &shared.tools,
+                &shared.file,
+                &ToolsOfAFile::of(private, read),
+            ),
+            _ => Vec::new(),
+        };
+        let twice: Vec<String> = checks.chain(jobs).chain(tools).collect();
         if twice.is_empty() {
             Ok(())
         } else {
@@ -157,12 +170,18 @@ impl Factory {
         };
         let checks = self.owner_checks.get(private.checks.clone())?.iter();
         let jobs = self.owner_jobs.get(private.jobs.clone())?.iter();
+        let tools = Sources {
+            folders: private.tools.folder.iter().cloned().collect(),
+            files: vec![private.tools.clone()],
+        };
+        let top = crate::logging::toplevel_by_files_or_git();
         Some(PrivateEntries::of(
             &private.file,
             &checks
                 .map(|check| check.run.name.clone())
                 .collect::<Vec<_>>(),
             &jobs.map(|job| job.name.clone()).collect::<Vec<_>>(),
+            &top.map(|top| tools.names(&top)).unwrap_or_default(),
         ))
     }
 
@@ -188,7 +207,7 @@ impl Factory {
             return None;
         };
         Some(format!(
-            "The checks and jobs of this repository's {FILE} are held back: {}. A person has to look at its commands and accept them, by running this in a terminal of their own:\n\n{}\n\nA session cannot do it for them: show them that line as it is. A session started after that has the checks and jobs.",
+            "The checks, jobs and tools of this repository's {FILE} are held back: {}. A person has to look at its commands and accept them, by running this in a terminal of their own:\n\n{}\n\nA session cannot do it for them: show them that line as it is. A session started after that has them.",
             held_back.why,
             line_to_type(&held_back.top)
         ))
@@ -198,7 +217,13 @@ impl Factory {
         let Some(Loaded::HeldBack(held_back)) = &self.harness_file else {
             return Vec::new();
         };
-        let HarnessFile { checks, jobs } = &held_back.file;
+        let HarnessFile {
+            checks,
+            jobs,
+            tool_folder: _,
+            tools: _,
+            tool_mistakes: _,
+        } = &held_back.file;
         let checks = checks.iter().map(|check| (&check.name, &check.runs));
         let jobs = jobs.iter().map(|job| (&job.name, &job.runs));
         checks
@@ -219,7 +244,8 @@ impl Factory {
     }
 
     fn with_the_file_read(self, read: HarnessFile, top: &Path) -> Factory {
-        let (factory, of_the_file) = self.with_the_checks_and_jobs_of(read, &top.join(FILE));
+        let tools = ToolsOfAFile::of(Path::new(FILE), &read);
+        let (factory, of_the_file) = self.with_the_checks_and_jobs_of(read, &top.join(FILE), tools);
         Factory {
             harness_file: Some(Loaded::Whole(of_the_file)),
             ..factory
@@ -233,7 +259,12 @@ impl Factory {
         }
     }
 
-    fn with_the_checks_and_jobs_of(self, read: HarnessFile, file: &Path) -> (Factory, OfTheFile) {
+    fn with_the_checks_and_jobs_of(
+        self,
+        read: HarnessFile,
+        file: &Path,
+        tools: ToolsOfAFile,
+    ) -> (Factory, OfTheFile) {
         let (first_check, first_job) = (self.owner_checks.len(), self.owner_jobs.len());
         let with_checks = read.checks.into_iter().fold(self, |factory, check| {
             let command = command_with_its_env(&check.runs);
@@ -264,6 +295,7 @@ impl Factory {
             file: file.to_owned(),
             checks: first_check..with_both.owner_checks.len(),
             jobs: first_job..with_both.owner_jobs.len(),
+            tools,
         };
         (with_both, of_the_file)
     }
@@ -273,13 +305,16 @@ impl Factory {
             .and_then(|()| self.refused_checks_by_eye())
     }
 
-    pub(super) fn read_from_files(&self) -> ReadFromFiles {
+    fn whole_files(&self) -> impl Iterator<Item = &OfTheFile> {
         let files = [&self.harness_file, &self.private_file];
-        let whole = files.into_iter().filter_map(|file| match file {
+        files.into_iter().filter_map(|file| match file {
             Some(Loaded::Whole(of_the_file)) => Some(of_the_file),
             Some(Loaded::Refused(_) | Loaded::HeldBack(_)) | None => None,
-        });
-        let whole: Vec<&OfTheFile> = whole.collect();
+        })
+    }
+
+    pub(super) fn read_from_files(&self) -> ReadFromFiles {
+        let whole: Vec<&OfTheFile> = self.whole_files().collect();
         let checks = whole
             .iter()
             .filter_map(|file| self.owner_checks.get(file.checks.clone()))
@@ -294,6 +329,10 @@ impl Factory {
             checks: checks.map(|check| check.run.name.clone()).collect(),
             jobs: jobs.map(|job| job.name.clone()).collect(),
         }
+    }
+
+    pub(super) fn tools_of_the_files(&self) -> impl Iterator<Item = &ToolsOfAFile> {
+        self.whole_files().map(|of_the_file| &of_the_file.tools)
     }
 
     pub(super) fn refused_file(&self) -> Result<(), String> {
@@ -332,7 +371,7 @@ impl Factory {
             _ => "this person's private",
         };
         Some(format!(
-            "The checks and jobs of {whose} {FILE} are left out of its harness, {}, because the file cannot be used. The rest of the harness, its guards included, works without the file. Mend it to have them back.\n{why}",
+            "The checks, jobs and tools of {whose} {FILE} are left out of its harness, {}, because the file cannot be used. The rest of the harness, its guards included, works without the file. Mend it to have them back.\n{why}",
             self.name
         ))
     }
@@ -360,7 +399,7 @@ impl Factory {
     pub(super) fn refuse_what_needs_a_crate(&self, command: &FactoryCommand) -> anyhow::Result<()> {
         match command.works_units_as() {
             Some(name) if self.is_plain_wf() => anyhow::bail!(
-                "{name} needs a program that works units, and a {FILE} holds only checks and jobs: a Rust crate is needed for it, with a factory that can keep this file through Factory::reads_wf_toml"
+                "{name} needs a program that works units, and a {FILE} holds only checks, jobs and tools: a Rust crate is needed for it, with a factory that can keep this file through Factory::reads_wf_toml"
             ),
             _ => Ok(()),
         }

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use jiff::Timestamp;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use wf::guard::CheckoutsThen;
 use wf::hook::{App, Call};
 use wf::report::BASH_TOOL;
@@ -16,9 +17,11 @@ use super::acts::{
     Act, Does, Left, acts_in, branch_named, folder_of, left_by, opens_a_pull_request,
     switches_branch, what_ran,
 };
+use super::lines::{Lines, patch_told_in};
 use crate::checkouts::without_dots;
 use crate::codex;
 use crate::event::{Event, RepliesMade, What};
+use crate::line::was_written_by_the_app;
 use crate::read::read_seeing_each_line;
 use crate::search::{may_commit, told_with_their_branches};
 use crate::sessions::Written;
@@ -33,7 +36,9 @@ const EDITED_BY_CODEX: &str = "changes";
 pub struct Edit {
     pub at: Timestamp,
     pub file: String,
+    pub checkout: PathBuf,
     pub branch: Option<String>,
+    pub lines: Lines,
     pub in_reply: Option<String>,
 }
 
@@ -41,6 +46,7 @@ pub struct Edit {
 pub struct Made {
     pub at: Timestamp,
     pub id: String,
+    pub checkout: Option<PathBuf>,
     pub branch: Option<String>,
     pub is_of_another_repository: bool,
     pub in_reply: Option<String>,
@@ -62,6 +68,8 @@ pub struct Worked {
     pub named: BTreeSet<u64>,
     pub opened: Vec<Opened>,
     pub replies: RepliesMade,
+    pub interruptions: u64,
+    pub refusals_with_a_reason: u64,
 }
 
 pub struct Checkouts {
@@ -76,6 +84,7 @@ struct PullRequestLine {
     kind: String,
     pr_number: Option<u64>,
     pr_repository: Option<String>,
+    forked_from: Option<IgnoredAny>,
 }
 
 struct Writing {
@@ -84,6 +93,7 @@ struct Writing {
     top: PathBuf,
     branch: Option<String>,
     follows_a_switch: bool,
+    lines: Lines,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +131,10 @@ struct Pending {
 enum Opens {
     InTheShell,
     ByATool,
+}
+
+fn without_links(top: &Path) -> PathBuf {
+    top.canonicalize().unwrap_or_else(|_| top.to_path_buf())
 }
 
 impl Checkouts {
@@ -197,12 +211,14 @@ struct Reader<'a> {
     said_to_be_on: Option<(PathBuf, String)>,
     on: HashMap<PathBuf, Option<String>>,
     pending: HashMap<String, Pending>,
+    patch: Option<Lines>,
     reply: Option<String>,
     found: Worked,
 }
 
 impl Reader<'_> {
     fn see(&mut self, line: &[u8]) {
+        self.patch = patch_told_in(line);
         let is_one = line
             .windows(PULL_REQUEST_LINE.len())
             .take(64)
@@ -214,6 +230,7 @@ impl Reader<'_> {
             kind,
             pr_number: Some(number),
             pr_repository: Some(repository),
+            forked_from: None,
         }) = serde_json::from_slice(line)
             && kind == PULL_REQUEST_LINE
             && self
@@ -241,6 +258,9 @@ impl Reader<'_> {
             self.said_to_be_on = Some(said);
         }
         match event.what {
+            What::Interruption if !event.by_subagent && !is_copied_from_another_session => {
+                self.found.interruptions += 1;
+            }
             What::Tokens { reply, .. } => self.reply = reply,
             What::Call {
                 id: Some(id),
@@ -266,11 +286,19 @@ impl Reader<'_> {
                 call: Some(call),
                 failed,
                 refused,
+                refused_by_a_person,
                 said,
                 ..
             } => {
+                let reason = refused_by_a_person.and_then(|refused| refused.reason);
+                if !is_copied_from_another_session
+                    && reason.is_some_and(|reason| !was_written_by_the_app(&reason))
+                {
+                    self.found.refusals_with_a_reason += 1;
+                }
                 if let Some(pending) = self.pending.remove(&call).filter(|_| !refused) {
-                    self.answered(pending, event.at, failed, &said);
+                    let patch = self.patch.take();
+                    self.answered(pending, event.at, failed, &said, patch);
                 }
             }
             _ => {}
@@ -347,6 +375,10 @@ impl Reader<'_> {
                 file: inside.to_string_lossy().into_owned(),
                 branch: self.on.get(&top).cloned().flatten(),
                 follows_a_switch: comes_after_a_switch && acts.iter().any(switches_there),
+                lines: match command {
+                    Some(_) => Lines::Unknown,
+                    None => Lines::asked_for(&call.input, &named),
+                },
                 named,
                 top,
             })
@@ -377,15 +409,26 @@ impl Reader<'_> {
         let places: Vec<&Place> = commits.map(|act| &act.place).collect();
         let each_is_told = places.len() == told.len();
         let all_are = |is_so: fn(&Place) -> bool| places.iter().all(|place| is_so(place));
+        let first = places.first().copied();
+        let the_only_one = first.filter(|first| places.iter().all(|place| place == first));
         let made = told.into_iter().enumerate().map(|(nth, (branch, commit))| {
             let is_so = |is_so: fn(&Place) -> bool| match each_is_told {
                 true => is_so(places[nth]),
                 false => all_are(is_so),
             };
             let is_here = is_so(|place| matches!(place, Place::Checkout(_)));
+            let place = match each_is_told {
+                true => Some(places[nth]),
+                false => the_only_one,
+            };
+            let checkout = match place {
+                Some(Place::Checkout(top)) => Some(without_links(top)),
+                _ => None,
+            };
             Made {
                 at,
                 id: commit.id,
+                checkout,
                 branch: branch_named(branch).filter(|_| is_here),
                 is_of_another_repository: is_so(|place| *place == Place::AnotherRepository),
                 in_reply: pending.in_reply.clone(),
@@ -416,11 +459,19 @@ impl Reader<'_> {
         }
     }
 
-    fn answered(&mut self, mut pending: Pending, at: Timestamp, failed: bool, said: &str) {
+    fn answered(
+        &mut self,
+        mut pending: Pending,
+        at: Timestamp,
+        failed: bool,
+        said: &str,
+        patch: Option<Lines>,
+    ) {
         if pending.is_copied_from_another_session {
             self.is_left_on(&pending.acts, said);
             return;
         }
+        let patch = patch.filter(|_| pending.in_the_shell.is_none());
         if pending.may_commit {
             self.told_of_commits(&pending, at, said);
         }
@@ -441,7 +492,9 @@ impl Reader<'_> {
             self.found.edits.push(Edit {
                 at,
                 file: write.file,
+                checkout: without_links(&write.top),
                 branch,
+                lines: patch.clone().unwrap_or(write.lines),
                 in_reply: pending.in_reply.clone(),
             });
         }
@@ -483,6 +536,7 @@ impl Worked {
             said_to_be_on: None,
             on: HashMap::new(),
             pending: HashMap::new(),
+            patch: None,
             reply: None,
             found: Worked {
                 session: written.session.clone(),

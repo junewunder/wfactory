@@ -1,6 +1,6 @@
 mod files;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Context;
 use cache::{Cache, Entry, Hit, Key, Writer};
@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 pub(crate) use self::files::Patterns;
 use self::files::{Files, Seen};
 use crate::mcp::{Checkout, SessionTool, ToolFn};
-use crate::script_tools::Declaration;
+use crate::script_tools::{Declaration, DeclaredIn, StartedBy};
 
 const ANSWER_FILE: &str = "answer.json";
 pub(crate) const ANSWERED_FROM_THE_CACHE: &str =
@@ -35,8 +35,8 @@ enum MadeBy {
 
 #[derive(Debug, Clone)]
 pub(crate) struct DeclaredScript {
-    pub(crate) file: PathBuf,
-    pub(crate) declared_in: PathBuf,
+    pub(crate) started_by: StartedBy,
+    pub(crate) declared_in: DeclaredIn,
     pub(crate) declared: Declaration,
 }
 
@@ -48,21 +48,24 @@ struct AsItStands {
 
 #[derive(Debug, PartialEq, Eq)]
 struct SeenScript {
-    itself: Seen,
+    started: Vec<Seen>,
     declaration: Seen,
 }
 
 impl DeclaredScript {
-    fn as_it_stands(&self) -> anyhow::Result<SeenScript> {
+    fn as_it_stands(&self, top: &Path) -> anyhow::Result<SeenScript> {
+        let files = self.started_by.files(top);
         let seen = SeenScript {
-            itself: Seen::of(&self.file)?,
-            declaration: Seen::of(&self.declared_in)?,
+            started: files
+                .iter()
+                .map(|file| Seen::of(file))
+                .collect::<anyhow::Result<_>>()?,
+            declaration: Seen::of(self.declared_in.file())?,
         };
-        let declared_in = self.declared_in.display();
-        let text = std::fs::read_to_string(&self.declared_in)
-            .with_context(|| format!("cannot read {declared_in}"))?;
+        let declared_in = self.declared_in.file().display();
         anyhow::ensure!(
-            Declaration::parse(&text).as_ref() == Ok(&self.declared),
+            self.declared_in
+                .still_declares(&self.declared, &self.started_by),
             "{declared_in} has changed since this server started, which still runs the tool as it was declared then"
         );
         Ok(seen)
@@ -210,7 +213,13 @@ impl KeptAnswers {
         );
         let (declared, code) = match (&self.made_by, &before.script) {
             (MadeBy::Script(script), Some(seen)) => {
-                (format!("{:?}", script.declared), seen.itself.digest.clone())
+                let started: Vec<&str> = seen
+                    .started
+                    .iter()
+                    .map(|seen| seen.digest.as_str())
+                    .collect();
+                let declared = (&script.declared, script.started_by.command());
+                (format!("{declared:?}"), started.join(" "))
             }
             _ => (String::new(), os::Build::running()?.hex().to_owned()),
         };
@@ -236,7 +245,7 @@ impl KeptAnswers {
         Ok(AsItStands {
             files: patterns.files_in(checkout.root, checkout.state_dir)?,
             script: match &self.made_by {
-                MadeBy::Script(script) => Some(script.as_it_stands()?),
+                MadeBy::Script(script) => Some(script.as_it_stands(checkout.root)?),
                 MadeBy::ThisBuild => None,
             },
         })

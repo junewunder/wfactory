@@ -11,7 +11,7 @@ use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::{Value, json};
 use test_services::command_in_world;
 
-const MINE: &str = "format = 1\n\n[check.mine]\ncommand = \"true\"\ntime = \"1m\"\n\n[job.sweep]\ncommand = \"true\"\ntime = \"1m\"\n";
+const MINE: &str = "format = 1\n\n[check.mine]\ncommand = \"true\"\ntime = \"1m\"\n\n[job.sweep]\ncommand = \"true\"\ntime = \"1m\"\n\n[tool.say]\ncommand = \"true\"\ndescription = \"Say it\"\ntime = \"1m\"\n";
 const THEIRS: &str = "format = 1 # ours\n\n[check.theirs]\ncommand = \"true\"\ntime = \"1m\"\n";
 const CLAUDE_HELD: &str = "{\n  \"userID\": \"x\",\n  \"projects\": {\n    \"/elsewhere\": {\n      \"allowedTools\": []\n    }\n  }\n}\n";
 const CODEX_HELD: &str = "model = 'x' # why\n\n[mcp_servers.zed]\ncommand = 'z'\n";
@@ -373,6 +373,7 @@ fn a_private_check_runs_beside_the_repositorys_and_a_name_in_both_is_reported_wi
     assert_eq!(private["file"], json!(world.private("wf.toml")));
     assert_eq!(private["checks"], json!(["mine"]));
     assert_eq!(private["jobs"], json!(["sweep"]));
+    assert_eq!(private["tools"], json!(["say"]));
     let shown = String::from_utf8(world.wf_in(&world.repo(), &["status"]).stdout).unwrap();
     assert!(shown.contains("checks mine; jobs sweep"), "{shown}");
 
@@ -405,6 +406,9 @@ fn a_share_moves_the_private_file_into_the_repository_and_offers_the_same_tools(
         world.set_up_with(MINE);
         std::fs::write(world.private("guides/brief.md"), "text\n").unwrap();
         let before = world.offered_in_each_app(&world.repo());
+        for tools in &before {
+            assert!(tools.iter().any(|tool| tool["name"] == "say"), "{tools:?}");
+        }
         assert_eq!(
             world.answers(&["status"])["private"]["guides"],
             json!(["brief"])

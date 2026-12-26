@@ -814,6 +814,8 @@ A type is string, integer, number or boolean, and `size`, the most the answer ma
 
 `reads` names every file the answer depends on, helper scripts included, and wf then keeps the answer until one of them, the script or its declaration changes, by the rules of `SessionTool::reads`. A session that is open when the declaration changes goes on with the old one, and until its server starts again it runs the script at every call and keeps nothing. Leave it out and nothing is kept, as for a script that reads the network, a database or the clock: wf cannot see those change, and would go on giving the old answer.
 
+A `wf.toml` read through `Factory::reads_wf_toml` can do the same with `tools = \"FOLDER\"`, and declare one tool in place as `[tool.NAME]`, with these keys and `command`. For such a tool, wf finds the scripts whose paths the command spells out, from the top of the checkout or in full, also inside a shell line; `reads` also names any other, such as one behind a pattern or an input. A name used in both is served from neither.
+
 A declaration that cannot be used is named as the server starts, and the other tools are served. The command `try-tools` runs the examples; its `--help` says what one may hold."]
     pub fn script_tools(mut self, folder: impl Into<std::path::PathBuf>) -> Factory {
         self.script_folders.push(folder.into());

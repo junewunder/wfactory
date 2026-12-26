@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::ScriptTool;
+use super::{ScriptTool, StartedBy};
 
 const GIT_FOLDER: &str = ".git";
 const PROGRAMS_ARE_FOUND_BY: &str = "PATH";
@@ -57,8 +57,7 @@ impl Fixture {
             ));
         }
         copy_all(&from, &top)?;
-        let script = script_in(&top, &checkout, &tool.script)
-            .map_err(|error| cannot("copy", &tool.script, error))?;
+        let started_by = started_in(&top, &checkout, &tool.started_by)?;
         for args in INTO_THE_INDEX {
             git(&top, args)?;
         }
@@ -66,7 +65,7 @@ impl Fixture {
             _removed_at_the_end: made,
             top,
             tool: ScriptTool {
-                script,
+                started_by,
                 ..tool.clone()
             },
             env: without_ways_back_to(&checkout),
@@ -106,6 +105,23 @@ fn copy_all(from: &Path, to: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn started_in(top: &Path, checkout: &Path, by: &StartedBy) -> Result<StartedBy, String> {
+    let copied = |script: &Path| {
+        script_in(top, checkout, script)
+            .map_err(|error| format!("cannot copy {}: {error}", script.display()))
+    };
+    if let StartedBy::Script(script) = by {
+        return copied(script).map(StartedBy::Script);
+    }
+    if let Some(script) = by.files(checkout).first() {
+        let within = script.strip_prefix(checkout).unwrap_or(script);
+        if !top.join(within).exists() {
+            copied(script)?;
+        }
+    }
+    Ok(by.clone())
 }
 
 fn script_in(top: &Path, checkout: &Path, script: &Path) -> std::io::Result<PathBuf> {

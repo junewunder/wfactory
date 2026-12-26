@@ -28,6 +28,7 @@ mod pinned_texts;
 mod program_lint;
 mod query_lint;
 mod quick_pass;
+mod release_builds;
 mod revision_lint;
 mod sentence_lines;
 mod shared_switch_lint;
@@ -68,6 +69,7 @@ const VERBS: &[Verb] = &[
     Verb::new("worth", worth::run),
     Verb::new("repeat", test_run::repeat::run),
     Verb::new("pack", pack::run),
+    Verb::new("release-builds", release_builds::run),
     Verb::new("named-tests", test_run::named::run),
     Verb::new("mac-check", mac_check::run),
 ];

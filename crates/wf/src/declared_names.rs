@@ -31,11 +31,14 @@ impl ReadFromFiles {
     fn script_tools_among<'f>(
         &self,
         files: &'f BTreeSet<String>,
+        folder_there: Option<&Path>,
     ) -> impl Iterator<Item = String> + 'f {
         let folders: BTreeSet<PathBuf> = self
             .script_folders
             .iter()
-            .map(|folder| from_the_top(folder))
+            .map(PathBuf::as_path)
+            .chain(folder_there)
+            .map(from_the_top)
             .collect();
         files
             .iter()
@@ -73,7 +76,8 @@ impl<S> Hand<'_, S> {
                 .collect(),
             tools: compiled
                 .chain(crate::harness_tools().map(str::to_owned))
-                .chain(from_files.script_tools_among(files))
+                .chain(from_files.script_tools_among(files, there.tool_folder.as_deref()))
+                .chain(there.tools.into_iter().map(|tool| tool.name))
                 .collect(),
         })
     }

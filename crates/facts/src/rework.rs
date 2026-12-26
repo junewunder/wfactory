@@ -10,8 +10,8 @@ use serde::Serialize;
 use wf::Hand;
 use wf::first_look::WorkTree;
 
-pub use self::lines::Tally;
 use self::lines::{Change, Replay};
+pub use self::lines::{Tally, Text};
 use self::patches::{FORMAT, Patches};
 use crate::tip::tip_of_the_default_branch;
 

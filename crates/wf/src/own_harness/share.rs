@@ -9,6 +9,7 @@ use serde::Serialize;
 use super::{GUIDES, ServedBy, guides_in};
 use crate::install::{Install, PINNED_LAUNCHER, PrivateLauncher, write_launcher};
 use crate::output::{Output, Render};
+use crate::script_tools::{ToolsOfAFile, is_declared_as};
 
 pub(super) struct Share {
     top: PathBuf,
@@ -43,7 +44,26 @@ pub(crate) fn is_the_same_name(one: &str, other: &str) -> bool {
     one.to_lowercase() == other.to_lowercase()
 }
 
+pub(crate) fn tools_in_both(
+    theirs: &ToolsOfAFile,
+    file: &Path,
+    ours: &ToolsOfAFile,
+) -> Vec<String> {
+    let known = theirs.names();
+    let is_known = |name: &str| known.iter().any(|other| is_the_same_name(other, name));
+    let file = file.display().to_string();
+    let twice = ours.names().into_iter().filter(|name| is_known(name));
+    twice
+        .map(|name| named_in_both("tool", name, &file, &ours.file))
+        .collect()
+}
+
 fn clashes(theirs: &HarnessFile, file: &Path, ours: &HarnessFile, private: &Path) -> Vec<String> {
+    let tools = tools_in_both(
+        &ToolsOfAFile::of(file, theirs),
+        file,
+        &ToolsOfAFile::of(private, ours),
+    );
     let file = file.display().to_string();
     let checks = ours.checks.iter().filter(|check| {
         let mut named = theirs.checks.iter();
@@ -56,6 +76,7 @@ fn clashes(theirs: &HarnessFile, file: &Path, ours: &HarnessFile, private: &Path
     checks
         .map(|check| named_in_both("check", &check.name, &file, private))
         .chain(jobs.map(|job| named_in_both("job", &job.name, &file, private)))
+        .chain(tools)
         .collect()
 }
 
@@ -88,10 +109,19 @@ fn added(theirs: &str, ours: &str) -> anyhow::Result<String> {
 fn holds_all_of(whole: &HarnessFile, parts: [&HarnessFile; 2]) -> bool {
     let checks: Vec<_> = parts.iter().flat_map(|part| &part.checks).collect();
     let jobs: Vec<_> = parts.iter().flat_map(|part| &part.jobs).collect();
+    let tools: Vec<_> = parts.iter().flat_map(|part| &part.tools).collect();
+    let mistaken: usize = parts.iter().map(|part| part.tool_mistakes.len()).sum();
+    let folder = parts.iter().find_map(|part| part.tool_folder.as_ref());
     whole.checks.len() == checks.len()
         && whole.jobs.len() == jobs.len()
+        && whole.tools.len() == tools.len()
+        && whole.tool_mistakes.len() == mistaken
+        && whole.tool_folder.as_ref() == folder
         && checks.iter().all(|check| whole.checks.contains(check))
         && jobs.iter().all(|job| whole.jobs.contains(job))
+        && tools
+            .iter()
+            .all(|tool| whole.tools.iter().any(|now| is_declared_as(now, tool)))
 }
 
 impl Share {
@@ -134,6 +164,12 @@ impl Share {
                 let read_theirs = read(&shared_file, &theirs)?;
                 let twice = clashes(&read_theirs, &shared_file, &read_ours, &private_file);
                 ensure!(twice.is_empty(), "nothing was moved: {}", twice.join("\n"));
+                ensure!(
+                    read_ours.tool_folder.is_none(),
+                    "nothing was moved: {} gives a folder in tools, and that line stands above every table: move it into {} by hand first",
+                    private_file.display(),
+                    shared_file.display()
+                );
                 let text = added(&theirs, &ours)?;
                 let is_whole = HarnessFile::parse(&text)
                     .is_ok_and(|whole| holds_all_of(&whole, [&read_theirs, &read_ours]));
@@ -226,7 +262,7 @@ impl Render for Shared {
             .iter()
             .map(|file| format!("  {}\n", file.display()));
         let held_back = if self.waits_for_a_yes {
-            "The checks and jobs of its wf.toml are held back until you accept the file as it is now: run `wf trust` here, in a terminal\n"
+            "The checks, jobs and tools of its wf.toml are held back until you accept the file as it is now: run `wf trust` here, in a terminal\n"
         } else {
             ""
         };
@@ -243,8 +279,7 @@ mod tests {
 
     use super::{added, holds_all_of};
 
-    const OURS: &str =
-        "# mine\nformat = 1 # first\n\n# why\n[check.mine]\ncommand = \"true\"\ntime = \"1m\"\n";
+    const OURS: &str = "# mine\nformat = 1 # first\n\n# why\n[check.mine]\ncommand = \"true\"\ntime = \"1m\"\n\n[tool.say]\ncommand = \"true\"\ndescription = \"Say it\"\ntime = \"1s\"\n";
 
     #[test]
     fn a_private_file_is_added_below_every_byte_of_the_repositorys() {
