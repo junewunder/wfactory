@@ -64,22 +64,14 @@ Everything it promises nothing about is the factory's own Rust.
   So a merged change is not yet in use.
 - A factory can keep the main checkout's build current by itself, and a new build takes over only once it opens the state and answers.
 - A crash loses nothing: programs replay from the journal, and a work tree is committed to its unit's branch before it is removed.
-- `hold` keeps lanes from claiming a unit none has started, and everything started goes on and lands.
-- `up --hours 22:00-08:00` has the run's lanes start new units only between those times, and finish what they started outside them.
-- `up --until-empty` has the run end as after `down` once it is out of work.
-- `down --once-landed` ends the run by itself, without a grace period, once nothing is in flight.
 - An attempt has one title and body from its claim to its end.
-- `tracker wait UNIT...` ends when one of the units ends in any way or needs somebody, and tells which.
-- `tracker tell UNIT TEXT` reaches the session or review running on a unit, or else its next one, once.
 - An attempt that ends without landing keeps a cause beside its note, and `status` lists units stuck for the same one together.
 - A command started as a job waits for the machine's memory and slots, counted across every factory on the machine.
   wf counts one machine.
 - A branch on the remote is deleted only where the factory asked for it or the owner did, and only while it holds nothing but what wf landed.
-- `status --machine`, with no name after it, changes no file of any factory it shows.
 - A command that answers from the state, such as `status`, `news` or `job list`, makes nothing where there is none, and says where it looked.
 - Git ignores the state directory, wherever in the repository it is, but `git clean -x` still removes it.
-- A backup has its name only once it is whole.
-  Uncommitted work is in no backup.
+- Uncommitted work is in no backup.
 - A restored factory goes on from its backup.
   wf stops no factory on another machine, and two that go on from one backup work the same units.
 - Text on GitHub reaches a session only from the accounts `Gh::words_from` names, by default everyone.
