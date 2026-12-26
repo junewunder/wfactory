@@ -158,6 +158,7 @@ machines! {
     pub mod message;
     pub mod question;
     pub mod person_command;
+    pub mod base_merge;
 }
 
 #[cfg(test)]
