@@ -10,13 +10,18 @@ const VERSION: &str = "version";
 const LINK: &str = "link";
 const INTEGRITY: &str = "integrity";
 const RESOLVED: &str = "resolved";
-const MAY_BE_LEFT_OUT: [&str; 2] = ["optional", "devOptional"];
+const MAY_BE_LEFT_OUT: [&str; 2] = [OPTIONAL, "devOptional"];
 const PUT_THERE_BY_HAND: &str = "extraneous";
 const LEFT_OUT_HERE: &str = "ideallyInert";
 const FOLDER: &str = "node_modules/";
-const OTHERS_IT_ASKS_FOR: [&str; 3] = ["dependencies", "devDependencies", "optionalDependencies"];
+const OTHERS_IT_ASKS_FOR: [&str; 3] = [NEEDS, "devDependencies", CAN_DO_WITHOUT];
 const MADE_FOR: [(&str, &str); 2] = [("os", SYSTEM), ("cpu", PROCESSOR)];
-const C_LIBRARY: &str = "libc";
+const MAY_KEEP_IT_OUT: [&str; 3] = ["libc", "engines", "hasInstallScript"];
+const NEEDS: &str = "dependencies";
+const NEEDS_BESIDE_IT: &str = "peerDependencies";
+const ABOUT_THOSE_BESIDE_IT: &str = "peerDependenciesMeta";
+const CAN_DO_WITHOUT: &str = "optionalDependencies";
+const OPTIONAL: &str = "optional";
 const SYSTEM: &str = match std::env::consts::OS.as_bytes() {
     b"macos" => "darwin",
     _ => std::env::consts::OS,
@@ -71,9 +76,15 @@ fn first_package_apart(locked: &Packages, there: &Packages) -> Option<String> {
         .filter(|(name, _)| *name == PROJECT_ITSELF || is_there(name).is_some())
         .flat_map(|(name, package)| asked_for_by(locked, name, package))
         .collect();
+    let was_left_out = |name: &str, asked: &Value| {
+        let found = there.get(name).filter(|it| says(it, LEFT_OUT_HERE));
+        found.is_some_and(|found| is_same_package(asked, found))
+    };
     let may_be_left_out = |name: &str, asked: &Value| {
-        MAY_BE_LEFT_OUT.iter().any(|key| says(asked, key))
-            && (!wanted.contains(name) || !is_surely_made_for_this_machine(asked))
+        is_optional(asked)
+            && (!wanted.contains(name)
+                || was_left_out(name, asked)
+                || !is_surely_installed_here(locked, name))
     };
     let mut asked_for = locked.iter().filter(|(name, _)| *name != PROJECT_ITSELF);
     let missing_or_other = asked_for.find_map(|(name, asked)| match is_there(name) {
@@ -91,11 +102,31 @@ fn first_package_apart(locked: &Packages, there: &Packages) -> Option<String> {
 }
 
 fn asked_for_by(locked: &Packages, name: &str, package: &Value) -> Vec<String> {
-    let others = OTHERS_IT_ASKS_FOR.iter().filter_map(|key| package.get(key));
-    let others = others.filter_map(Value::as_object).flat_map(Map::keys);
+    let others = OTHERS_IT_ASKS_FOR.iter();
     others
+        .flat_map(|key| names_under(package, key))
         .filter_map(|other| nearest(locked, name, other))
         .collect()
+}
+
+fn cannot_do_without(locked: &Packages, name: &str, package: &Value) -> Vec<String> {
+    let is_optional_beside_it = |other: &str| {
+        let about = package.get(ABOUT_THOSE_BESIDE_IT);
+        about
+            .and_then(|about| about.get(other))
+            .is_some_and(|it| says(it, OPTIONAL))
+    };
+    let beside_it = names_under(package, NEEDS_BESIDE_IT);
+    names_under(package, NEEDS)
+        .chain(beside_it.filter(|other| !is_optional_beside_it(other)))
+        .filter(|other| !names_under(package, CAN_DO_WITHOUT).any(|it| it == *other))
+        .filter_map(|other| nearest(locked, name, other))
+        .collect()
+}
+
+fn names_under<'a>(package: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
+    let names = package.get(key).and_then(Value::as_object);
+    names.into_iter().flat_map(Map::keys).map(String::as_str)
 }
 
 fn nearest(locked: &Packages, asked_from: &str, name: &str) -> Option<String> {
@@ -116,12 +147,34 @@ fn nearest(locked: &Packages, asked_from: &str, name: &str) -> Option<String> {
     }
 }
 
-fn is_surely_made_for_this_machine(package: &Value) -> bool {
+fn is_optional(package: &Value) -> bool {
+    MAY_BE_LEFT_OUT.iter().any(|key| says(package, key))
+}
+
+fn is_surely_installed_here(locked: &Packages, name: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut to_see = vec![name.to_owned()];
+    while let Some(name) = to_see.pop() {
+        let Some(package) = locked.get(&name).filter(|it| is_optional(it)) else {
+            continue;
+        };
+        if !nothing_keeps_it_out(package) {
+            return false;
+        }
+        let needed = cannot_do_without(locked, &name, package);
+        if seen.insert(name) {
+            to_see.extend(needed);
+        }
+    }
+    true
+}
+
+fn nothing_keeps_it_out(package: &Value) -> bool {
     let fits = |(key, here): (&str, &str)| {
         let names = package.get(key).and_then(Value::as_array);
         names.is_none_or(|names| is_among(names, here))
     };
-    package.get(C_LIBRARY).is_none() && MADE_FOR.into_iter().all(fits)
+    MAY_KEEP_IT_OUT.iter().all(|key| package.get(key).is_none()) && MADE_FOR.into_iter().all(fits)
 }
 
 fn is_among(names: &[Value], here: &str) -> bool {
@@ -250,6 +303,8 @@ mod tests {
             (json!({"os": [format!("!{}", super::SYSTEM)]}), false),
             (json!({"cpu": ["made-up"]}), false),
             (json!({"libc": ["musl"]}), false),
+            (json!({"engines": {"node": ">=99"}}), false),
+            (json!({"hasInstallScript": true}), false),
         ] {
             let mut locked = locked_by_npm();
             locked[""]["optionalDependencies"]["new"] = json!("1");
@@ -268,6 +323,56 @@ mod tests {
             why.ends_with("node_modules/a/node_modules/new is missing"),
             "{why}"
         );
+    }
+
+    #[test]
+    fn an_optional_package_goes_with_one_it_cannot_do_without() {
+        let there = npm(&installed_by_npm());
+        for (asks, is_missed) in [
+            (json!({"dependencies": {"native": "1"}}), false),
+            (json!({"peerDependencies": {"native": "1"}}), false),
+            (
+                json!({"peerDependencies": {"native": "1"}, "peerDependenciesMeta": {"native": {"optional": true}}}),
+                true,
+            ),
+            (json!({"optionalDependencies": {"native": "1"}}), true),
+            (
+                json!({"dependencies": {"native": "1"}, "optionalDependencies": {"native": "1"}}),
+                true,
+            ),
+            (json!({"dependencies": {"plain": "1"}}), true),
+        ] {
+            let mut locked = locked_by_npm();
+            locked[""]["optionalDependencies"]["new"] = json!("1");
+            let mut new = asks.clone();
+            new["version"] = json!("1.0.0");
+            new["optional"] = json!(true);
+            locked["node_modules/new"] = new;
+            locked["node_modules/native"] =
+                json!({"version": "1.0.0", "optional": true, "hasInstallScript": true});
+            locked["node_modules/plain"] =
+                json!({"version": "1.0.0", "optional": true, "dependencies": {"new": "1"}});
+            let why = why_not(&npm(&locked), &there);
+            assert_eq!(why.is_some(), is_missed, "{asks}: {why:?}");
+        }
+    }
+
+    #[test]
+    fn an_optional_package_that_npm_noted_as_left_out_is_missed_only_once_it_is_another() {
+        let new = json!({"version": "1.0.0", "optional": true, "os": [super::SYSTEM], "cpu": [super::PROCESSOR]});
+        let mut locked = locked_by_npm();
+        locked[""]["optionalDependencies"]["new"] = json!("1");
+        locked["node_modules/new"] = new.clone();
+        let mut there = installed_by_npm();
+        there["node_modules/new"] = new;
+        there["node_modules/new"]["ideallyInert"] = json!(true);
+        assert_eq!(why_not(&npm(&locked), &npm(&there)), None);
+        locked["node_modules/new"]["version"] = json!("1.1.0");
+        let why = why_not(&npm(&locked), &npm(&there)).unwrap();
+        assert!(why.ends_with("node_modules/new is missing"), "{why}");
+        locked["node_modules/new"] = json!({"version": "1.0.0"});
+        let why = why_not(&npm(&locked), &npm(&there)).unwrap();
+        assert!(why.ends_with("node_modules/new is missing"), "{why}");
     }
 
     #[test]
