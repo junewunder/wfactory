@@ -655,6 +655,28 @@ fn editing_a_generated_folder_conflicts_with_the_ban_but_running_its_generator_d
 }
 
 #[test]
+fn a_command_that_says_when_a_ban_applies_does_not_conflict_with_running_it() {
+    let (_, json) = conflicts(&[
+        (
+            "AGENTS.md",
+            "`gen/` is overwritten when `make gen` runs and must never be edited. Running `npm install` before `make setup` is not allowed.",
+        ),
+        (
+            ".cursor/rules/web.mdc",
+            "Edit `gen/`. Run `make gen`. Run `npm install`. Run `make setup`.",
+        ),
+        ("gen/routes.ts", ""),
+    ]);
+    assert_eq!(
+        pairs(&json["conflicts"]),
+        [
+            ["gen/", "AGENTS.md", ".cursor/rules/web.mdc"],
+            ["npm install", "AGENTS.md", ".cursor/rules/web.mdc"],
+        ]
+    );
+}
+
+#[test]
 fn a_ban_on_a_folder_forbids_the_folder_and_not_the_command_that_writes_it() {
     let (_, json) = conflicts(&[
         (

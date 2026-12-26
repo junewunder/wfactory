@@ -39,9 +39,9 @@ const TURNS_AWAY: [&str; 28] = [
     "so", "except", "outside", "but", "besides", "than", "instead", "rather", "once", "where",
     "then", "only", "just", "that", "which", "what", "by", "whether",
 ];
-const SEPARATES_CLAUSES: [&str; 15] = [
-    "unless", "until", "before", "after", "when", "if", "while", "because", "since", "so", "but",
-    "once", "where", "then", "whether",
+const SEPARATES_CLAUSES: [&str; 13] = [
+    "unless", "until", "when", "if", "while", "because", "since", "so", "but", "once", "where",
+    "then", "whether",
 ];
 const ASKS_FOR_IT: [&str; 15] = [
     "skip", "skipping", "forget", "omit", "miss", "hesitate", "ignore", "bypass", "need", "fail",
@@ -155,6 +155,15 @@ const NAMES_ANYTHING: [&str; 7] = [
     "artifacts",
 ];
 const NAMES_OR_DOES: [&str; 3] = ["calls", "targets", "packages"];
+const MADE: [&str; 7] = [
+    "written",
+    "generated",
+    "created",
+    "produced",
+    "built",
+    "made",
+    "set",
+];
 const SAYS_WHERE_OR_WHEN: [&str; 6] = ["here", "there", "anywhere", "ever", "again", "anymore"];
 const CAREFUL: [&str; 6] = ["care", "careful", "sure", "certain", "cautious", "mindful"];
 const ADVISES: [&str; 8] = [
@@ -470,13 +479,18 @@ impl Sentence<'_> {
             .any(|earlier| self.ban_at(earlier).is_some() && self.tells_which(earlier).is_none())
     }
 
-    fn tells_which(&self, ban: usize) -> Option<usize> {
+    fn verb_begins(&self, ban: usize) -> usize {
         let mut verb = ban;
         while STANDS_BEFORE_A_VERB.contains(&self.word_before(verb))
             || says_how(self.word_before(verb))
         {
             verb -= 1;
         }
+        verb
+    }
+
+    fn tells_which(&self, ban: usize) -> Option<usize> {
+        let verb = self.verb_begins(ban);
         let before = self.word_before(verb);
         if TELLS_WHICH.contains(&before) {
             let pronoun = verb - 1;
@@ -675,10 +689,7 @@ impl Sentence<'_> {
         let command = self.name_begins(span);
         let before = self.word_before(command);
         if before == "by" {
-            return matches!(
-                self.word_before(command - 1),
-                "written" | "generated" | "created" | "produced" | "built" | "made" | "set"
-            );
+            return MADE.contains(&self.word_before(command - 1));
         }
         let describes_a_name =
             matches!(before, "that" | "which") && self.is_said_of_a_name(command - 1);
@@ -808,7 +819,34 @@ impl Sentence<'_> {
         })
     }
 
-    fn before(&self, until: usize) -> Vec<usize> {
+    fn intervening_clause(&self, ban: usize) -> Option<usize> {
+        let mut earlier = (self.clause_begins(ban)..ban).rev();
+        let last = earlier.find(|at| self.span(*at).is_some())?;
+        let clause = earlier.find(|at| {
+            let word = self.word(*at);
+            SEPARATES_CLAUSES.contains(&word) || SAYS_WHEN.contains(&word)
+        })?;
+        let word = self.word(clause);
+        if matches!(word, "so" | "but" | "then") {
+            return None;
+        }
+        let subject =
+            earlier.find(|at| self.span(*at).is_some() && !self.tells_who_makes_them(*at))?;
+        let verb = self.verb_begins(ban);
+        let join = self.word_before(verb);
+        let (at, first_verb) = self.verb_after(subject);
+        let shares_a_subject =
+            (JOINS.contains(&join) || join == "but") && at < clause && !goes_on(first_verb);
+        let describes_an_action = self.word_before(self.name_begins(subject)).ends_with("ing")
+            || MADE.contains(&first_verb);
+        let says_when = SAYS_WHEN.contains(&word)
+            || (matches!(word, "if" | "when" | "unless")
+                && (self.verb_after(last).0 < verb || PEOPLE.contains(&self.word(clause + 1))));
+        (shares_a_subject || (describes_an_action && says_when)).then_some(clause)
+    }
+
+    fn before(&self, ban: usize) -> Vec<usize> {
+        let until = self.intervening_clause(ban).unwrap_or(ban);
         let mut governed = Vec::new();
         let mut nearest = until;
         let mut joined = false;
@@ -961,6 +999,58 @@ mod tests {
             ("Use `pnpm` but `npm` isn't allowed.", &["npm"]),
             ("Use `pnpm` when `npm` is forbidden.", &["npm"]),
             ("Use `pnpm` if `npm` is banned.", &["npm"]),
+            (
+                "`gen/` is overwritten when `make gen` runs and must never be edited.",
+                &["gen/"],
+            ),
+            (
+                "Files in `gen/` are rebuilt when you run `make gen` and must not be edited.",
+                &["gen/"],
+            ),
+            (
+                "`gen/` is written by `make gen` when `schema/` changes and must never be edited.",
+                &["gen/"],
+            ),
+            (
+                "Files in `gen/` created when you run `make gen` must not be edited.",
+                &["gen/"],
+            ),
+            (
+                "`pnpm-lock.yaml` changes after `pnpm install` runs and should not be edited.",
+                &["pnpm-lock.yaml"],
+            ),
+            (
+                "`gen/` is rebuilt if `make gen` runs but must not be edited.",
+                &["gen/"],
+            ),
+            (
+                "`gen/` is rebuilt when `make gen` runs or is forbidden in the release.",
+                &["gen/"],
+            ),
+            (
+                "`pnpm` is supported but `npm` is deprecated and must not be used.",
+                &["npm"],
+            ),
+            (
+                "Use `pnpm` for builds because `npm` is deprecated and is not allowed.",
+                &["npm"],
+            ),
+            (
+                "Run `make check` because `gen/` is rebuilt when `make gen` runs and must not be edited.",
+                &["gen/"],
+            ),
+            (
+                "Running `npm install` before `make setup` is not allowed.",
+                &["npm install"],
+            ),
+            (
+                "Running `make deploy` after `make test` fails is forbidden.",
+                &["make deploy"],
+            ),
+            (
+                "Running `make deploy` if `make test` fails is forbidden.",
+                &["make deploy"],
+            ),
             (
                 "`gen/` is written by `make gen` and must never be edited.",
                 &["gen/"],
