@@ -147,10 +147,11 @@ impl World {
 
     fn shown(&self, changes: &Value) -> Value {
         let mut pull_request = json!({
-            "id": "PR_7", "number": 7, "url": URL, "title": "Mend the lamp", "state": "OPEN",
-            "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+            "id": "PR_7", "number": 7, "url": URL, "title": "Mend the lamp", "body": "",
+            "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
             "reviewDecision": null, "headRefOid": self.head(), "headRefName": BRANCH,
-            "baseRefName": "main", "author": user("ada"), "reviewRequests": page(&[]),
+            "baseRefName": "main", "baseRef": {"target": {"oid": "b1"}}, "author": user("ada"),
+            "reviewRequests": page(&[]),
             "latestOpinionatedReviews": page(&[]), "reviewThreads": page(&[]),
             "commits": {"nodes": []},
         });
