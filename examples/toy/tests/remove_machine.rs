@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use test_services::{MadeOnce, command_in_world, until_the_digest_of_can_be_kept};
 
 const TOY: &str = env!("CARGO_BIN_EXE_toy");
 const WF: &str = env!("CARGO_BIN_EXE_toy-wf");
@@ -40,6 +40,27 @@ fn success(ran: Output) -> String {
 
 impl World {
     fn new() -> Self {
+        static TOY_CACHE: MadeOnce = MadeOnce::new();
+        let world = Self::empty();
+        TOY_CACHE
+            .put_in(&world.at("home/.cache"), |cache| {
+                until_the_digest_of_can_be_kept(Path::new(TOY)).unwrap();
+                let aside = Self::empty();
+                success(
+                    aside
+                        .command(TOY, "")
+                        .env("XDG_CACHE_HOME", cache)
+                        .env("WF_STATE_DIR", aside.at("state"))
+                        .args(["tracker", "add", "one"])
+                        .output()
+                        .unwrap(),
+                );
+            })
+            .unwrap();
+        world
+    }
+
+    fn empty() -> Self {
         let world = Self(tempfile::tempdir().unwrap());
         fs::create_dir(world.at("home")).unwrap();
         world
@@ -99,8 +120,30 @@ impl World {
 }
 
 #[test]
-fn after_three_repositories_the_two_left_keep_every_byte_and_the_home_is_as_it_began() {
+fn a_temporary_home_reuses_the_toy_digest_and_removes_its_own_copy() {
     let world = World::new();
+    world.repository("first", None);
+    let log = rusqlite::Connection::open(world.at("first/.wf/log.db")).unwrap();
+    let hashed: bool = log
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM event WHERE name = 'build.hashed')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        !hashed,
+        "seed each home with the cached digest so toy only hashes itself once"
+    );
+    let cache = world.at("home/.cache/wf/builds");
+    assert!(cache.is_dir());
+    success(world.run(WF, "", REMOVE));
+    assert!(!cache.exists());
+}
+
+#[test]
+fn after_three_repositories_the_two_left_keep_every_byte_and_the_home_is_as_it_began() {
+    let world = World::empty();
     let home = world.at("home");
     let cache = format!(
         ".cache/wf/wf-1.2-x86_64-unknown-linux-musl-{}",
@@ -329,7 +372,7 @@ fn a_deleted_repositorys_timers_are_listed_disabled_and_removed_by_store() {
 
 #[test]
 fn an_empty_home_is_empty_again_including_the_folders() {
-    let world = World::new();
+    let world = World::empty();
     let home = world.at("home");
     let original = files(&home);
     world.repository("first", None);
