@@ -10,11 +10,14 @@ use std::time::Duration;
 
 use lane::Clock;
 use newer_build::MovedStore;
+use os::{JobName, Os};
 use serde_json::{Value, json};
-use test_services::command_in_world;
+use test_services::{MadeOnce, command_in_world};
+use uuid::Uuid;
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 const GROUND_RULES: &str = "Count with the factory's tools rather than by hand.";
+const ENDS_WITHIN: Duration = Duration::from_secs(15);
 const MORE_GROUND_RULES_ENV: &str = "TOOL_FACTORY_MORE_GROUND_RULES";
 
 struct Checkout {
@@ -22,19 +25,70 @@ struct Checkout {
     root: PathBuf,
 }
 
+struct Job {
+    id: u64,
+    state: String,
+    name: String,
+    tag: Option<String>,
+}
+
+fn makes_a_checkout_with_a_store(folder: &Path) {
+    let root = folder.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+    std::fs::write(root.join("notes.txt"), "one two\nthree\nfour five six\n").unwrap();
+    let state_dir = root.join(".wf");
+    std::fs::create_dir(&state_dir).unwrap();
+    store::Store::open(&state_dir.join("state.db"), Uuid::now_v7()).unwrap();
+}
+
+fn factory_in(root: &Path) -> Command {
+    let mut command = command_in_world(FACTORY, root);
+    command
+        .current_dir(root)
+        .env_remove("WF_STATE_DIR")
+        .env_remove("WF_UNIT")
+        .env_remove("WF_ATTEMPT")
+        .env_remove("WF_EFFECT")
+        .env_remove("T3CODE_THREAD_ID")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env_remove("TOOL_NO_DESCRIPTION");
+    command
+}
+
 impl Checkout {
     fn new() -> Checkout {
+        static MADE: MadeOnce = MadeOnce::new();
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("repo");
-        std::fs::create_dir_all(&root).unwrap();
-        let init = Command::new("git")
-            .args(["init", "-q", "-b", "main"])
-            .current_dir(&root)
-            .output()
+        MADE.put_in(dir.path(), makes_a_checkout_with_a_store)
             .unwrap();
-        assert!(init.status.success(), "{init:?}");
-        std::fs::write(root.join("notes.txt"), "one two\nthree\nfour five six\n").unwrap();
-        Checkout { _dir: dir, root }
+        let root = dir.path().join("repo");
+        let checkout = Checkout { _dir: dir, root };
+        checkout.has_a_store_id_no_other_has();
+        checkout
+    }
+
+    fn has_a_store_id_no_other_has(&self) {
+        let changed = self
+            .database()
+            .unwrap()
+            .execute(
+                "UPDATE meta SET value = ?1 WHERE key = 'store_id'",
+                [Uuid::now_v7().to_string()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1, "two checkouts of one id share their services");
+    }
+
+    fn database(&self) -> rusqlite::Result<rusqlite::Connection> {
+        let mut database = rusqlite::Connection::open(self.state_dir().join("state.db"))?;
+        database.busy_handler(Some(os::retry_while_busy))?;
+        Ok(database)
     }
 
     fn state_dir(&self) -> PathBuf {
@@ -46,40 +100,35 @@ impl Checkout {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = command_in_world(FACTORY, &self.root);
-        command
-            .args(args)
-            .current_dir(&self.root)
-            .env_remove("WF_STATE_DIR")
-            .env_remove("WF_UNIT")
-            .env_remove("WF_ATTEMPT")
-            .env_remove("WF_EFFECT")
-            .env_remove("T3CODE_THREAD_ID")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("TOOL_NO_DESCRIPTION");
+        let mut command = factory_in(&self.root);
+        command.args(args);
         command
     }
 
-    fn jobs(&self) -> Vec<Value> {
-        if !self.state_dir().join("state.db").exists() {
-            return Vec::new();
-        }
-        let listed = self.factory(&["--json", "job", "list"]);
-        assert!(listed.status.success(), "{listed:?}");
-        serde_json::from_slice::<Value>(&listed.stdout)
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .clone()
+    fn jobs(&self) -> Vec<Job> {
+        self.jobs_on_record().unwrap()
+    }
+
+    fn jobs_on_record(&self) -> rusqlite::Result<Vec<Job>> {
+        self.database()?
+            .prepare("SELECT id, state, name, tag FROM job ORDER BY id")?
+            .query_map([], |row| {
+                Ok(Job {
+                    id: row.get::<_, i64>(0)?.unsigned_abs(),
+                    state: row.get(1)?,
+                    name: row.get(2)?,
+                    tag: row.get(3)?,
+                })
+            })?
+            .collect()
     }
 
     fn job_state(&self, id: u64) -> String {
-        let job = self
-            .jobs()
+        self.jobs()
             .into_iter()
-            .find(|job| job["id"] == id)
-            .unwrap_or_else(|| panic!("no job {id}"));
-        job["state"].as_str().unwrap().to_owned()
+            .find(|job| job.id == id)
+            .unwrap_or_else(|| panic!("no job {id}"))
+            .state
     }
 
     fn mcp(&self) -> Mcp {
@@ -150,14 +199,26 @@ fn initialized(mut command: Command, dir: &Path) -> Mcp {
     mcp
 }
 
+impl Checkout {
+    fn services_left(&self, service_manager: &impl Os) -> Vec<JobName> {
+        let jobs = self.jobs_on_record().unwrap_or_default();
+        let of_this_store = jobs
+            .first()
+            .and_then(|job| Some(job.name.rsplit_once('-')?.0));
+        of_this_store.map_or_else(Vec::new, |store| {
+            service_manager
+                .names(&format!("{store}-"))
+                .unwrap_or_default()
+        })
+    }
+}
+
 impl Drop for Checkout {
     fn drop(&mut self) {
-        for job in self.jobs() {
-            let id = job["id"].to_string();
-            self.factory(&["job", "stop", &id]);
-            self.factory(&["job", "wait", &id, "--timeout", "15s"]);
+        let service_manager = os::Systemd::new().admitting_apart_in(&self.root);
+        for service in self.services_left(&service_manager) {
+            let _ = service_manager.forget(&service, Some(ENDS_WITHIN));
         }
-        self.factory(&["job", "sweep"]);
     }
 }
 
@@ -521,15 +582,7 @@ fn a_session_with_no_unit_gets_a_verdict_on_its_checkout_and_a_pass_stands_until
         assert!(!refused, "{text}");
         after_naming(&checkout.root, &text)
     };
-    let ids = || -> Vec<u64> {
-        let mut ids: Vec<u64> = checkout
-            .jobs()
-            .iter()
-            .map(|job| job["id"].as_u64().unwrap())
-            .collect();
-        ids.sort_unstable();
-        ids
-    };
+    let ids = || -> Vec<u64> { checkout.jobs().iter().map(|job| job.id).collect() };
     let first = has_notes();
     assert!(first.starts_with("the check has_notes passed."), "{first}");
     assert!(first.trim_end().ends_with("four five six"), "{first}");
@@ -825,8 +878,8 @@ fn an_owners_session_starts_a_job_in_its_checkout_and_the_job_outlives_a_crashin
     );
     let tags: Vec<String> = checkout
         .jobs()
-        .iter()
-        .map(|job| job["tag"].as_str().unwrap().to_owned())
+        .into_iter()
+        .map(|job| job.tag.unwrap())
         .collect();
     assert!(
         tags.iter()
@@ -1222,19 +1275,17 @@ impl Closed {
     }
 }
 
-fn running_jobs(checkout: &Checkout) -> i64 {
-    rusqlite::Connection::open(checkout.state_dir().join("state.db"))
+fn running_jobs(database: &rusqlite::Connection) -> i64 {
+    database
+        .prepare_cached("SELECT COUNT(*) FROM job WHERE state IN ('launching', 'running')")
         .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM job WHERE state IN ('launching', 'running')",
-            [],
-            |row| row.get(0),
-        )
+        .query_row([], |row| row.get(0))
         .unwrap()
 }
 
 fn closed(checkout: &Checkout, mcp: &mut Mcp, how: Closes) -> Closed {
-    assert_ne!(running_jobs(checkout), 0);
+    let database = checkout.database().unwrap();
+    assert_ne!(running_jobs(&database), 0);
     let began = os::call_began();
     match how {
         Closes::ByASignal => {
@@ -1249,7 +1300,7 @@ fn closed(checkout: &Checkout, mcp: &mut Mcp, how: Closes) -> Closed {
     let mut asked_to_stop_after = None;
     loop {
         let ended = mcp.child.try_wait().unwrap();
-        if asked_to_stop_after.is_none() && running_jobs(checkout) == 0 {
+        if asked_to_stop_after.is_none() && running_jobs(&database) == 0 {
             asked_to_stop_after = Some(began.elapsed());
         }
         if let Some(status) = ended {
@@ -1302,7 +1353,8 @@ fn closes_in_time_during(tool: &str, arguments: &Value) {
                 mcp.started_job("count_slowly");
             }
             mcp.send_at_once(&[(tool, arguments.clone())]);
-            wait_for("a job to run", || running_jobs(&checkout) == 1);
+            let database = checkout.database().unwrap();
+            wait_for("a job to run", || running_jobs(&database) == 1);
             std::thread::sleep(Duration::from_millis(300));
             closed(&checkout, &mut mcp, how)
         });
@@ -1982,7 +2034,7 @@ fn a_check_that_needs_an_install_names_the_job_and_runs_on_the_same_files_once_i
             && said.contains("run `sh -c 'mkdir -p installed && cp packages.lock installed/'` in"),
         "{said}"
     );
-    assert!(checkout.jobs().is_empty(), "{:?}", checkout.jobs());
+    assert_eq!(checkout.jobs().len(), 0);
 
     let mut mcp = mcp_from(command(&["mcp"]), &checkout.root, None);
     let (refused, told) = mcp.call("run_check", json!({"check": "types"}));
@@ -1990,7 +2042,7 @@ fn a_check_that_needs_an_install_names_the_job_and_runs_on_the_same_files_once_i
         !refused && told.contains("start the job install with start_job"),
         "{told}"
     );
-    assert!(checkout.jobs().is_empty(), "{:?}", checkout.jobs());
+    assert_eq!(checkout.jobs().len(), 0);
     let (_, started) = mcp.call("start_job", json!({"name": "install"}));
     assert!(
         started.contains("started the job install as job 1"),
