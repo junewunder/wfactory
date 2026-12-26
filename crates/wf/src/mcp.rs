@@ -125,6 +125,7 @@ pub struct Server<'a> {
     pub prepare: Option<Prepare>,
     pub starting: lane::Starting,
     pub instructions_unheard: bool,
+    pub reads_github: bool,
     pub copies: FilesCopies,
     pub moves: Option<crate::own_build::Moves>,
     pub proving: Proving,
@@ -677,6 +678,7 @@ impl<'a> Server<'a> {
             prepare: self.prepare,
             starting: self.starting.clone(),
             instructions_unheard: std::mem::take(&mut self.instructions_unheard),
+            reads_github: self.reads_github,
             copies: self.copies.clone(),
             moves: None,
             proving: self.proving.clone(),
@@ -725,6 +727,27 @@ mod tests {
     use crate::describe::{OwnersSession, wf_tools};
 
     #[test]
+    fn a_session_off_github_is_neither_told_of_github_read_nor_offered_it() {
+        let state = tempfile::tempdir().unwrap();
+        let os = test_services::Scripted::new();
+        for reads_github in [true, false] {
+            let mut server = serving(
+                lane_session(Submitter::Session, Vec::new()),
+                state.path(),
+                &os,
+            );
+            server.reads_github = reads_github;
+            assert_eq!(server.offers(lane::GITHUB_READ_TOOL), reads_github);
+            let told = server.instructions().text;
+            assert_eq!(
+                told.contains(lane::GITHUB_READ_TOOL),
+                reads_github,
+                "{told}"
+            );
+        }
+    }
+
+    #[test]
     fn every_harness_tool_is_described_in_each_kind_of_session_that_offers_it() {
         let state = tempfile::tempdir().unwrap();
         let os = test_services::Scripted::new();
@@ -751,6 +774,7 @@ mod tests {
                 has_checks_by_eye: false,
                 has_jobs: true,
                 has_dev_servers: true,
+                reads_github: true,
                 proves_new_tests: true,
                 offers_reviews: true,
                 hands_over: kind == "an owner's session that can take",
@@ -809,6 +833,7 @@ mod tests {
             has_checks_by_eye: false,
             has_jobs: true,
             has_dev_servers: true,
+            reads_github: true,
             proves_new_tests: true,
             offers_reviews: true,
             hands_over: true,
