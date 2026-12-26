@@ -4,10 +4,11 @@ mod support;
 
 use jiff::SignedDuration;
 use lane::{
-    AllNeededAsk, CheckTarget, FollowedWith, Judged, ListedTargets, MustRunTests, NO_TEST_RAN,
-    OnTheseFiles, OwnerCheck, OwnerCheckRun, Repo, RunAsk, TESTS_NOT_COUNTED,
+    AllNeededAsk, BeforeAsk, CheckTarget, FilesCopies, FollowedWith, Judged, ListedTargets,
+    MustRunTests, NO_TEST_RAN, OnTheseFiles, OwnerCheck, OwnerCheckRun, Repo, Restart, RunAsk,
+    TESTS_NOT_COUNTED, TargetsOf,
 };
-use os::{JobSpec, Observed};
+use os::{JobSpec, Observed, RunsWithInput};
 use support::owner_session::{GATE, NOTES, OwnerSession, RUNNING, passed, reused};
 use support::{Harness, exited, run_check};
 
@@ -377,7 +378,8 @@ fn a_check_that_runs_only_on_a_target_is_called_for_by_no_change_and_never_runs_
     let mut check = run_check(GATE, GATE);
     check.command.push(String::from(lane::TARGET_PLACE));
     check.must_run_tests = MustRunTests::Never;
-    let on_files = OwnerCheck::from(check).on_a_listed_target(ListedTargets::matching("*.txt"));
+    let of = TargetsOf::Check(String::from(GATE));
+    let on_files = OwnerCheck::from(check).on_a_listed_target(ListedTargets::matching(of, "*.txt"));
     session.scope = session.scope.clone().with_checks([on_files]);
     session.writes("notes.txt", "changed\n");
     let repo = Repo::new(&harness.root);
@@ -399,4 +401,179 @@ fn a_check_that_runs_only_on_a_target_is_called_for_by_no_change_and_never_runs_
     assert_eq!(session.started(), 0);
     let (job, _) = passed(&on(&mut session, "notes.txt"));
     assert_eq!(reused(&on(&mut session, "notes.txt")), job);
+}
+
+struct Listing(tempfile::TempDir);
+
+impl Listing {
+    fn of_good() -> Listing {
+        let listing = Listing(tempfile::tempdir().unwrap());
+        listing.now_prints(GOOD);
+        listing
+    }
+
+    fn now_prints(&self, target: &str) {
+        std::fs::write(self.0.path().join("targets"), format!("{target}\n")).unwrap();
+    }
+
+    fn now_fails(&self) {
+        std::fs::remove_file(self.0.path().join("targets")).unwrap();
+    }
+
+    fn times(&self) -> usize {
+        let times = std::fs::read_to_string(self.0.path().join("times"));
+        times.unwrap_or_default().lines().count()
+    }
+
+    fn check(&self) -> OwnerCheck {
+        let mut check = run_check(GATE, GATE);
+        check.command.push(String::from(lane::TARGET_PLACE));
+        check.must_run_tests = MustRunTests::Never;
+        let folder = self.0.path().to_str().unwrap();
+        let script = "echo listed >> \"$1/times\"; cat \"$1/targets\"";
+        let command = ["sh", "-c", script, "sh", folder].map(String::from);
+        OwnerCheck::from(check).on_a_listed_target(ListedTargets::printed_by(
+            TargetsOf::Check(String::from(GATE)),
+            command.to_vec(),
+            &RunsWithInput::default(),
+        ))
+    }
+
+    fn session<'a>(&self, harness: &'a Harness) -> OwnerSession<'a> {
+        let mut session = session(harness);
+        session.scope = session.scope.clone().with_checks([self.check()]);
+        session
+    }
+}
+
+fn asks_with(
+    session: &mut OwnerSession<'_>,
+    wait: SignedDuration,
+    restart: Restart,
+) -> Result<OwnerCheckRun, String> {
+    let ask = RunAsk {
+        check: String::from(GATE),
+        wait,
+        restart,
+    };
+    session.with_runner(|scope, runner, checks, unanswered| {
+        scope
+            .run_check_on(runner, &ask, Some(GOOD), checks, unanswered)
+            .map(|answer| answer.run)
+            .map_err(|error| error.to_string())
+    })
+}
+
+fn goes_on_for_a_while(harness: &Harness) {
+    harness.check_does(&format!("{GATE} {GOOD}"), |_| {
+        vec![RUNNING, RUNNING, RUNNING, RUNNING, RUNNING, exited(0)]
+    });
+}
+
+#[test]
+fn a_run_under_way_is_heard_though_its_target_can_no_longer_be_listed() {
+    for no_longer_lists_it in [Listing::now_fails, |listing: &Listing| {
+        listing.now_prints(BAD);
+    }] {
+        let harness = Harness::new();
+        goes_on_for_a_while(&harness);
+        let listing = Listing::of_good();
+        let mut session = listing.session(&harness);
+        let first = asks_with(
+            &mut session,
+            SignedDuration::ZERO,
+            Restart::WhenFilesChanged,
+        )
+        .unwrap();
+        assert_eq!(first.verdict(), "running");
+        no_longer_lists_it(&listing);
+        let again = asks_with(
+            &mut session,
+            SignedDuration::ZERO,
+            Restart::WhenFilesChanged,
+        )
+        .unwrap();
+        assert_eq!((again.verdict(), again.job()), ("running", first.job()));
+        session.writes(NOTES, "changed while it runs\n");
+        let heard = asks_with(&mut session, LONG, Restart::Never).unwrap();
+        assert_eq!((heard.verdict(), heard.job()), ("pass", first.job()));
+        assert_eq!((listing.times(), session.started()), (1, 1));
+    }
+}
+
+#[test]
+fn a_run_is_not_stopped_for_a_new_one_whose_target_cannot_be_listed() {
+    for restart in [Restart::Always, Restart::WhenFilesChanged] {
+        let harness = Harness::new();
+        goes_on_for_a_while(&harness);
+        let listing = Listing::of_good();
+        let mut session = listing.session(&harness);
+        let first = asks_with(&mut session, SignedDuration::ZERO, restart).unwrap();
+        let job = first.job().unwrap();
+        session.writes(NOTES, "changed while it runs\n");
+        listing.now_fails();
+        let unread = asks_with(&mut session, LONG, restart).unwrap();
+        assert_eq!((unread.verdict(), unread.job()), ("no_verdict", None));
+        let words = unread.in_words();
+        assert!(
+            words.contains("No such file") && words.contains(&format!("job {job}, was left")),
+            "{words}"
+        );
+        listing.now_prints(BAD);
+        let refused = asks_with(&mut session, LONG, restart).unwrap_err();
+        assert!(refused.contains("restart false to hear it"), "{refused}");
+        let heard = asks_with(&mut session, LONG, Restart::Never).unwrap();
+        assert_eq!((heard.verdict(), heard.job()), ("pass", Some(job)));
+        assert_eq!(session.started(), 1);
+
+        listing.now_prints(GOOD);
+        let anew = asks_with(&mut session, LONG, restart).unwrap();
+        assert_ne!(passed(&anew).0, job);
+    }
+}
+
+#[test]
+fn a_failure_on_a_listed_target_is_compared_with_its_pass_without_listing_again() {
+    let harness = Harness::new();
+    let does = |code| harness.check_does(&format!("{GATE} {GOOD}"), move |_| vec![exited(code)]);
+    does(0);
+    let listing = Listing::of_good();
+    let mut session = listing.session(&harness);
+    let (pass, _) = passed(&on(&mut session, GOOD));
+    harness.clock.advance(SignedDuration::from_secs(1));
+    does(1);
+    session.writes(NOTES, "changed again\n");
+    let OwnerCheckRun::Ended(failed) = on(&mut session, GOOD) else {
+        panic!("the check did not end");
+    };
+    assert_eq!(listing.times(), 2);
+    listing.now_fails();
+    let repo = Repo::new(&harness.root);
+    let since = session
+        .scope
+        .since_its_pass(&mut harness.store(), &repo, &failed)
+        .unwrap();
+    assert_eq!(since.job, Some(pass));
+    assert_eq!(listing.times(), 2);
+}
+
+#[test]
+fn a_check_that_runs_only_on_a_target_is_refused_by_failed_before() {
+    let harness = Harness::new();
+    let listing = Listing::of_good();
+    let mut session = listing.session(&harness);
+    let repo = Repo::new(&harness.root);
+    let ask = BeforeAsk {
+        check: String::from(GATE),
+        wait: LONG,
+        restart: false,
+    };
+    let mut copies = FilesCopies::new();
+    let refused = session.with_runner(|scope, runner, checks, unanswered| {
+        let followed = (&*checks, &mut copies, unanswered);
+        let compared = scope.run_before_the_change(runner, &repo, &ask, followed, None);
+        compared.unwrap_err().to_string()
+    });
+    assert!(refused.contains("runs only on a target"), "{refused}");
+    assert_eq!(session.started(), 0);
 }

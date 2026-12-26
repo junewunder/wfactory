@@ -298,6 +298,7 @@ impl Factory {
         OwnersSession {
             takes_units: self.programs.kinds().next().is_some(),
             has_checks: !self.owner_checks.is_empty(),
+            has_whole_checks: self.owner_checks.iter().any(lane::OwnerCheck::runs_whole),
             has_checks_by_eye: !self.checks_by_eye.is_empty(),
             has_jobs: !self.owner_jobs.is_empty()
                 || self.owner_checks.iter().any(|check| check.fix().is_some()),

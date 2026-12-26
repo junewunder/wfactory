@@ -181,7 +181,7 @@ impl Factory {
                 Served::Owner(owner) => owner.ids.holder(),
             },
         };
-        let script_runs = os::RunsWithInput::default();
+        let script_runs = self.runs_ended_with_the_session.clone();
         let scripts = self.script_tools_in(checkout, &script_runs);
         self.tell_servers_of_gone_checkouts_to_stop(
             checkout,

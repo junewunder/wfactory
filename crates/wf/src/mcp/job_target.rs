@@ -175,7 +175,10 @@ mod tests {
         }
         .into();
         let targets = [
-            TakesATarget::listed("test", ListedTargets::matching("packages/*")),
+            TakesATarget::listed(
+                "test",
+                ListedTargets::matching(lane::TargetsOf::Job(String::from("test")), "packages/*"),
+            ),
             plain,
         ];
         let with_a_place = [String::from("make"), String::from(lane::TARGET_PLACE)];

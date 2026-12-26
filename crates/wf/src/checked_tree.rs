@@ -9,6 +9,7 @@ use lane::{
 };
 
 const NO_CHECKS: &str = "this factory names no check, so nothing can say that these files are good: add one to its program with Factory::owner_check";
+const ONLY_ON_TARGETS: &str = "every check of this factory runs only on a target, and none of those can judge a whole tree, so nothing can say that these files are good: add a check without targets to wf.toml, or to the factory's program with Factory::owner_check";
 
 #[derive(Clone, Copy)]
 pub struct TreeToCheck<'a> {
@@ -51,6 +52,10 @@ pub struct TreeChecked {
 
 pub(crate) fn scope_of(tree: &Path, scope: &OwnerScope) -> anyhow::Result<OwnerScope> {
     anyhow::ensure!(!scope.may_run.is_empty(), NO_CHECKS);
+    anyhow::ensure!(
+        scope.may_run.iter().any(OwnerCheck::runs_whole),
+        ONLY_ON_TARGETS
+    );
     let on_exact_files = scope
         .may_run
         .iter()
@@ -243,8 +248,8 @@ mod tests {
 
     use jiff::{SignedDuration, Timestamp};
     use lane::{
-        CheckRunner, MustRunTests, OwnerChecks, OwnerScope, Repo, RunCheck, Unanswered,
-        VirtualClock,
+        CheckRunner, ListedTargets, MustRunTests, OwnerCheck, OwnerChecks, OwnerScope, Repo,
+        RunCheck, TargetsOf, Unanswered, VirtualClock,
     };
     use os::{End, How, Observed};
     use test_services::Scripted;
@@ -419,6 +424,23 @@ mod tests {
         let checks = vec![String::from("lit")];
         assert_eq!(tree.is_checked(&commit), TreeVerdict::Passed { checks });
         assert_eq!(tree.os.starts().len(), 1);
+    }
+
+    #[test]
+    fn a_tree_is_not_judged_by_checks_that_run_only_on_a_target() {
+        let tree = Tree::new();
+        let whole = tree.scope.may_run[0].clone();
+        let of = TargetsOf::Check(String::from("unit"));
+        let on_targets = whole
+            .clone()
+            .on_a_listed_target(ListedTargets::matching(of, "packages/*"));
+        let with = |checks: Vec<OwnerCheck>| {
+            let scope = tree.scope.clone().with_checks(checks);
+            scope_of(&tree.path(), &scope).map(|scope| scope.may_run.len())
+        };
+        let why = with(vec![on_targets.clone()]).unwrap_err().to_string();
+        assert!(why.contains("runs only on a target"), "{why}");
+        assert_eq!(with(vec![on_targets, whole]).unwrap(), 2);
     }
 
     #[test]

@@ -1,4 +1,7 @@
+use std::cell::Cell;
 use std::path::Path;
+
+use jobs::JobId;
 
 use crate::Error;
 use crate::check::RunCheck;
@@ -78,11 +81,7 @@ impl ToRun {
                 takes: listed.in_words(checkout),
             });
         };
-        match listed.pick(checkout, target) {
-            Ok(picked) => Ok(ToRun::on_a_part(whole, target, &[picked])),
-            Err(NoTarget::Refused(why)) => Err(Error::CheckTargetRefused { name, why }),
-            Err(NoTarget::Unread(why)) => Err(Error::CheckTargetsUnread { name, why }),
-        }
+        Ok(ToRun::on_a_part(whole, target, &[target.to_owned()]))
     }
 
     fn on_a_part(whole: RunCheck, target: &str, more: &[String]) -> ToRun {
@@ -101,6 +100,44 @@ impl ToRun {
 
     pub(super) fn target(&self) -> Option<String> {
         self.part.as_ref().map(|part| part.target.clone())
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct NotYetListed<'a>(Cell<Option<&'a ListedTargets>>);
+
+impl<'a> NotYetListed<'a> {
+    pub(super) fn of(check: &'a OwnerCheck) -> NotYetListed<'a> {
+        NotYetListed(Cell::new(check.listed_targets()))
+    }
+
+    pub(super) fn lists_it_before_a_start(
+        &self,
+        to_run: &ToRun,
+        checkout: &Path,
+        run_that_stands: Option<JobId>,
+    ) -> Result<bool, Error> {
+        let Some((listed, part)) = self.0.take().zip(to_run.part.as_ref()) else {
+            return Ok(false);
+        };
+        let name = to_run.check.name.clone();
+        let with_the_run_that_stands = |why: String| match run_that_stands {
+            Some(job) => format!(
+                "{why}. Its earlier run on that target, job {job}, was left as it is: call run_check with restart false to hear it"
+            ),
+            None => why,
+        };
+        match listed.pick(checkout, &part.target) {
+            Ok(_) => Ok(true),
+            Err(NoTarget::Refused(why)) => Err(Error::CheckTargetRefused {
+                name,
+                why: with_the_run_that_stands(why),
+            }),
+            Err(NoTarget::Unread(why)) => Err(Error::CheckTargetsUnread {
+                name,
+                why: with_the_run_that_stands(why),
+            }),
+        }
     }
 }
 

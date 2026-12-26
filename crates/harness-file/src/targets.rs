@@ -14,6 +14,8 @@ const WRITE_TARGETS: &str = "write a glob of folders or files from the top of th
 const WRITE_THE_PLACE: &str = "write \"{target}\" where the target belongs, such as command = [\"npm\", \"test\", \"-w\", \"{target}\"], or take targets out";
 const GIVE_IT_TO_THE_SCRIPT: &str = "give it to the script as an argument, such as command = [\"sh\", \"-c\", \"cd \\\"$1\\\" && make test\", \"sh\", \"{target}\"]";
 const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh", "ash", "fish"];
+const ENDS_THE_OPTIONS: &[&str] = &["-", "--"];
+const LONG_OPTIONS_WITH_A_VALUE: &[&str] = &["--rcfile", "--init-file"];
 const ONLY_IN_A_SCRIPT: &[char] = &[
     ';', '&', '|', '$', '`', '(', ')', '<', '>', '"', '\'', '\\', '{', '}',
 ];
@@ -95,14 +97,30 @@ fn is_the_script_of_a_shell(before: &[String]) -> bool {
         let name = Path::new(word).file_name();
         name.is_some_and(|name| SHELLS.iter().any(|shell| name == *shell))
     };
-    let options = before.iter().rev().take_while(|word| word.starts_with('-'));
-    let takes_a_script = options
-        .clone()
-        .any(|option| !option.starts_with("--") && option.contains('c'));
+    let Some(shell) = before.iter().position(is_a_shell) else {
+        return false;
+    };
+    let mut takes_a_script = false;
+    let mut words = before[shell + 1..].iter().peekable();
+    while let Some(word) = words.next() {
+        if ENDS_THE_OPTIONS.contains(&word.as_str()) {
+            return takes_a_script && words.next().is_none();
+        }
+        let is_an_option = |word: &str| word.starts_with(['-', '+']);
+        if !is_an_option(word) {
+            return false;
+        }
+        let is_long = word.starts_with("--");
+        takes_a_script |= word.starts_with('-') && !is_long && word.contains('c');
+        let takes_a_value = match is_long {
+            true => LONG_OPTIONS_WITH_A_VALUE.contains(&word.as_str()),
+            false => word.contains(['o', 'O']),
+        };
+        if takes_a_value {
+            words.next_if(|value| !is_an_option(value));
+        }
+    }
     takes_a_script
-        && before[..before.len() - options.count()]
-            .iter()
-            .any(is_a_shell)
 }
 
 fn matching(entry: &Entry<'_>, pattern: &str, found: &mut Found<'_>) -> Option<Targets> {

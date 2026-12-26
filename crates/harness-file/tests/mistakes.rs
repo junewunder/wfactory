@@ -628,6 +628,11 @@ fn a_place_for_a_target_where_its_characters_would_be_read_as_a_script_is_told()
             in_a_script,
         ),
         ("[\"bash\", \"-c\", \"-e\", \"{target}\"]", in_a_script),
+        ("[\"sh\", \"-c\", \"--\", \"{target}\"]", in_a_script),
+        (
+            "[\"bash\", \"-eo\", \"pipefail\", \"-c\", \"{target}\"]",
+            in_a_script,
+        ),
         ("[\"python3\", \"-c\", \"open('{target}')\"]", in_a_script),
         (
             "[\"{target}\"]",
@@ -645,6 +650,8 @@ fn a_place_for_a_target_where_its_characters_would_be_read_as_a_script_is_told()
         "[\"sh\", \"-c\", \"make \\\"$1\\\"\", \"sh\", \"{target}\"]",
         "[\"sh\", \"{target}\"]",
         "[\"eslint\", \"-c\", \"{target}\"]",
+        "[\"bash\", \"scripts/go-test.sh\", \"-race\", \"{target}\"]",
+        "[\"sh\", \"-c\", \"eslint \\\"$@\\\"\", \"sh\", \"-c\", \"{target}\"]",
     ] {
         assert_told(
             &check(&format!(

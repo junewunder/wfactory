@@ -353,6 +353,7 @@ pub struct WfTool {
 pub struct OwnersSession {
     pub takes_units: bool,
     pub has_checks: bool,
+    pub has_whole_checks: bool,
     pub has_checks_by_eye: bool,
     pub has_jobs: bool,
     pub has_dev_servers: bool,

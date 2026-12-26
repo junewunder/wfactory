@@ -429,7 +429,9 @@ pub use crate::left_out::{
     LineLeftOut, LinesLeftOut, MergeSide, MergeToRead, SettledBefore, settled_by_resolvers,
 };
 pub use crate::left_to_ci::{LeftToCi, OfCi};
-pub use crate::listed_targets::{ListedTargets, NoTarget, TARGET_PLACE, has_a_place_for_a_target};
+pub use crate::listed_targets::{
+    ListedTargets, NoTarget, TARGET_PLACE, TargetsOf, has_a_place_for_a_target,
+};
 pub use crate::look_outside::{FoundOutside, LookOutside, LookedForLanding};
 pub use crate::looks::{FailedLook, LOOKS_FILE, Looks, looks};
 pub use crate::lost_tools::{REVIEW_STANDS, SESSION_STANDS, TOOL_SERVER_ENDS};

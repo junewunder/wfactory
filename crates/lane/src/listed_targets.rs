@@ -20,6 +20,12 @@ const ERROR_KEPT: usize = 2 * 1024;
 const SHELL: &str = "sh";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetsOf {
+    Check(String),
+    Job(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Rule {
     Matching(String),
     PrintedBy(Vec<String>),
@@ -27,13 +33,15 @@ enum Rule {
 
 #[derive(Debug, Clone)]
 pub struct ListedTargets {
+    of: TargetsOf,
     rule: Rule,
+    runs: RunsWithInput,
     examples: Arc<OnceLock<Vec<String>>>,
 }
 
 impl PartialEq for ListedTargets {
     fn eq(&self, other: &ListedTargets) -> bool {
-        self.rule == other.rule
+        self.of == other.of && self.rule == other.rule
     }
 }
 
@@ -46,17 +54,24 @@ pub enum NoTarget {
 }
 
 impl ListedTargets {
-    pub fn matching(pattern: impl Into<String>) -> ListedTargets {
-        ListedTargets::by(Rule::Matching(pattern.into()))
-    }
-
-    pub fn printed_by(command: Vec<String>) -> ListedTargets {
-        ListedTargets::by(Rule::PrintedBy(command))
-    }
-
-    fn by(rule: Rule) -> ListedTargets {
+    pub fn matching(of: TargetsOf, pattern: impl Into<String>) -> ListedTargets {
         ListedTargets {
-            rule,
+            of,
+            rule: Rule::Matching(pattern.into()),
+            runs: RunsWithInput::default(),
+            examples: Arc::default(),
+        }
+    }
+
+    pub fn printed_by(
+        of: TargetsOf,
+        command: Vec<String>,
+        ended_with_the_session: &RunsWithInput,
+    ) -> ListedTargets {
+        ListedTargets {
+            of,
+            rule: Rule::PrintedBy(command),
+            runs: ended_with_the_session.clone(),
             examples: Arc::default(),
         }
     }
@@ -75,7 +90,17 @@ impl ListedTargets {
     pub fn in_words(&self, checkout: &Path) -> String {
         let examples = self.examples.get_or_init(|| {
             let listed = self.list(checkout, PRINTS_EXAMPLES_WITHIN);
-            let mut examples = listed.unwrap_or_default();
+            let mut examples = listed.unwrap_or_else(|why| {
+                let (check, job_name) = self.of.names();
+                tracing::warn!(
+                    name: "targets.examples_left_out",
+                    check,
+                    job_name,
+                    why,
+                    "targets.examples_left_out"
+                );
+                Vec::new()
+            });
             examples.truncate(NAMED_AT_MOST);
             examples
         });
@@ -110,14 +135,34 @@ impl ListedTargets {
     }
 
     fn list(&self, checkout: &Path, limit: Duration) -> Result<Vec<String>, String> {
-        let mut targets = match &self.rule {
-            Rule::Matching(pattern) => {
-                matched(pattern, checkout).map_err(|error| error.to_string())?
-            }
-            Rule::PrintedBy(command) => printed(command, checkout, limit)?,
+        let (check, job_name) = self.of.names();
+        let (pattern, command) = match &self.rule {
+            Rule::Matching(pattern) => (Some(pattern.as_str()), None),
+            Rule::PrintedBy(command) => (None, Some(shell_join(command))),
         };
+        let span = tracing::info_span!("list_targets", check, job_name, pattern, command);
+        let _entered = span.enter();
+        let listed = match &self.rule {
+            Rule::Matching(pattern) => {
+                matched(pattern, checkout).map_err(|error| error.to_string())
+            }
+            Rule::PrintedBy(command) => printed(&self.runs, command, checkout, limit),
+        };
+        let mut targets = listed.inspect_err(|why| {
+            tracing::warn!(name: "targets.not_listed", why, "targets.not_listed");
+        })?;
         targets.retain(|target| !target.is_empty() && !target.starts_with(READS_AS_AN_OPTION));
+        tracing::info!(name: "targets.listed", count = targets.len(), "targets.listed");
         Ok(targets.into_iter().collect())
+    }
+}
+
+impl TargetsOf {
+    fn names(&self) -> (Option<&str>, Option<&str>) {
+        match self {
+            TargetsOf::Check(check) => (Some(check), None),
+            TargetsOf::Job(job) => (None, Some(job)),
+        }
     }
 }
 
@@ -157,12 +202,13 @@ fn matched(pattern: &str, checkout: &Path) -> Result<BTreeSet<String>, Error> {
 }
 
 fn printed(
+    runs: &RunsWithInput,
     command: &[String],
     checkout: &Path,
     limit: Duration,
 ) -> Result<BTreeSet<String>, String> {
     let shown = shell_join(command);
-    let ran = RunsWithInput::default()
+    let ran = runs
         .run(&WithInput {
             program: &PathBuf::from(SHELL),
             dir: checkout,
@@ -255,6 +301,16 @@ mod tests {
         words.iter().map(ToString::to_string).collect()
     }
 
+    fn matching(pattern: &str) -> ListedTargets {
+        ListedTargets::matching(TargetsOf::Check(String::from("unit")), pattern)
+    }
+
+    fn printed_by(script: &str) -> ListedTargets {
+        let of = TargetsOf::Job(String::from("sweep"));
+        let command = words(&["sh", "-c", script]);
+        ListedTargets::printed_by(of, command, &RunsWithInput::default())
+    }
+
     fn checkout() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let git = Git::limited_to(DEFAULT_GIT_LIMIT);
@@ -282,7 +338,7 @@ mod tests {
     #[test]
     fn a_glob_lists_the_folders_and_files_that_git_does_not_ignore() {
         let dir = checkout();
-        let listed = |pattern| list(&ListedTargets::matching(pattern), dir.path());
+        let listed = |pattern| list(&matching(pattern), dir.path());
         assert_eq!(
             listed("packages/*"),
             ["packages/api", "packages/two words", "packages/web"]
@@ -294,15 +350,17 @@ mod tests {
     #[test]
     fn a_command_lists_one_target_a_line_as_it_stands() {
         let dir = checkout();
-        let printed = |script: &str| ListedTargets::printed_by(words(&["sh", "-c", script]));
         assert_eq!(
             list(
-                &printed("printf 'b c\\n\\n$(touch x)\\r\\n-q\\n'"),
+                &printed_by("printf 'b c\\n\\n$(touch x)\\r\\n-q\\n'"),
                 dir.path()
             ),
             ["$(touch x)", "b c"]
         );
-        assert_eq!(list(&printed("cat; ls packages/api"), dir.path()), ["a.ts"]);
+        assert_eq!(
+            list(&printed_by("cat; ls packages/api"), dir.path()),
+            ["a.ts"]
+        );
     }
 
     #[test]
@@ -316,7 +374,7 @@ mod tests {
             ("exit 1", "failed (exit 1) and printed no error"),
             ("kill -9 $$", "ended by signal 9"),
         ] {
-            let targets = ListedTargets::printed_by(words(&["sh", "-c", script]));
+            let targets = printed_by(script);
             let Err(NoTarget::Unread(why)) = targets.pick(dir.path(), "api") else {
                 panic!("{script} gave targets");
             };
@@ -324,6 +382,7 @@ mod tests {
             assert_eq!(targets.in_words(dir.path()), targets.rule_in_words());
         }
         let slow = printed(
+            &RunsWithInput::default(),
             &words(&["sleep", "30"]),
             dir.path(),
             Duration::from_millis(50),
@@ -334,7 +393,7 @@ mod tests {
     #[test]
     fn an_unknown_target_is_refused_with_the_closest_few() {
         let dir = checkout();
-        let targets = ListedTargets::matching("packages/*");
+        let targets = matching("packages/*");
         let refused = |asked| match targets.pick(dir.path(), asked) {
             Err(NoTarget::Refused(why)) => why,
             other => panic!("{asked} gave {other:?}"),
@@ -353,7 +412,7 @@ mod tests {
             targets.pick(dir.path(), "packages/two words"),
             Ok(String::from("packages/two words"))
         );
-        let none = ListedTargets::matching("apps/*").pick(dir.path(), "apps/a");
+        let none = matching("apps/*").pick(dir.path(), "apps/a");
         assert!(matches!(none, Err(NoTarget::Refused(why)) if why.contains("there is none here")));
     }
 
@@ -363,7 +422,7 @@ mod tests {
         for n in 0..300 {
             std::fs::write(dir.path().join(format!("packages/p{n:03}")), "").unwrap();
         }
-        let said = ListedTargets::matching("packages/*").in_words(dir.path());
+        let said = matching("packages/*").in_words(dir.path());
         assert!(said.contains("`packages/*`"), "{said}");
         assert_eq!(said.matches("\"packages/").count(), 3, "{said}");
     }

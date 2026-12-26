@@ -1375,6 +1375,7 @@ field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
 field lane::error::Error::NotATreeToCheck::trees: String
 field lane::error::Error::NotAWorkTreeOfThisRepository::path: std::path::PathBuf
 field lane::error::Error::NotAWorkTreeOfThisRepository::why: String
+field lane::error::Error::NotComparedOnATarget::name: String
 field lane::error::Error::NotLandable::checked: String
 field lane::error::Error::NotLandable::clean: bool
 field lane::error::Error::NotLandable::head: String
@@ -7614,6 +7615,7 @@ variant lane::error::Error::NotALogin {}
 variant lane::error::Error::NotAPictureToAttach {}
 variant lane::error::Error::NotATreeToCheck {}
 variant lane::error::Error::NotAWorkTreeOfThisRepository {}
+variant lane::error::Error::NotComparedOnATarget {}
 variant lane::error::Error::NotHeldByHand
 variant lane::error::Error::NotLandable {}
 variant lane::error::Error::NotMayRun {}

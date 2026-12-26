@@ -14,14 +14,15 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     name: FAILED_BEFORE_TOOL,
     says: "Say which failures of a check that failed here were there before the change, without stashing anything.",
     lanes_sessions: false,
-    owners_sessions: |owners| owners.has_checks,
+    owners_sessions: |owners| owners.has_whole_checks,
     waits: true,
     beside: Beside::CallsThatWait,
     place: |_| Place::AfterTheFactorys,
     offer: |server| match &server.session {
         Served::Lane(_) => None,
         Served::Owner(owner) => {
-            (!owner.scope.may_run.is_empty()).then(|| tool(names_to_offer(&owner.scope)))
+            let compared = with_whole_checks_alone(&owner.scope);
+            (!compared.may_run.is_empty()).then(|| tool(names_to_offer(&compared)))
         }
     },
     call: |server, arguments| server.failed_before(arguments),
@@ -37,6 +38,11 @@ struct FailedBeforeArgs {
     restart: bool,
     #[serde(default)]
     directory: Option<PathBuf>,
+}
+
+fn with_whole_checks_alone(scope: &OwnerScope) -> OwnerScope {
+    let whole = scope.may_run.iter().filter(|check| check.runs_whole());
+    scope.clone().with_checks(whole.cloned())
 }
 
 fn tool(checks: Option<Vec<String>>) -> Value {
@@ -87,7 +93,7 @@ impl Server<'_> {
         let (scope, repo) = (owner.scope.clone(), owner.repo.clone());
         let shape = format!(
             "{FAILED_BEFORE_TOOL} takes check, one of: {}; wait_seconds, from 0 to {}; restart, true or false; and directory, a work tree",
-            scope.check_names().join(", "),
+            with_whole_checks_alone(&scope).check_names().join(", "),
             MAX_CHECK_WAIT.as_secs()
         );
         let args: FailedBeforeArgs = match serde_json::from_value(arguments) {

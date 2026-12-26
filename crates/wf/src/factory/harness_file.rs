@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use harness_file::{Command, HarnessFile, Runs, Targets};
-use lane::{ListedTargets, shell_join};
+use lane::{ListedTargets, TargetsOf, shell_join};
 
 pub(super) use harness_file::FILE;
 
@@ -239,9 +239,11 @@ impl Factory {
     fn with_the_checks_and_jobs_of(self, read: HarnessFile, file: &Path) -> (Factory, OfTheFile) {
         let (first_check, first_job) = (self.owner_checks.len(), self.owner_jobs.len());
         let first_target = self.job_targets.len();
+        let runs_ended = self.runs_ended_with_the_session.clone();
         let with_checks = read.checks.into_iter().fold(self, |factory, check| {
             let command = command_with_its_env(&check.runs);
-            let targets = listed_targets(&check.runs);
+            let of = TargetsOf::Check(check.name.clone());
+            let targets = listed_targets(of, &check.runs, &runs_ended);
             let check = lane::OwnerCheck::from(lane::RunCheck {
                 name: check.name,
                 command,
@@ -260,7 +262,8 @@ impl Factory {
         });
         let with_both = read.jobs.into_iter().fold(with_checks, |factory, job| {
             let command = command_with_its_env(&job.runs);
-            let targets = listed_targets(&job.runs);
+            let of = TargetsOf::Job(job.name.clone());
+            let targets = listed_targets(of, &job.runs, &runs_ended);
             let takes = targets.map(|targets| TakesATarget::listed(&job.name, targets));
             let mut factory = factory.owner_job(lane::Run {
                 name: job.name,
@@ -444,10 +447,16 @@ fn serves_a_session_wf_started(args: &McpArgs) -> bool {
     !args.install && (args.unit.is_some() || args.review.is_some())
 }
 
-fn listed_targets(runs: &Runs) -> Option<ListedTargets> {
+fn listed_targets(
+    of: TargetsOf,
+    runs: &Runs,
+    ended_with_the_session: &os::RunsWithInput,
+) -> Option<ListedTargets> {
     Some(match runs.targets.as_ref()? {
-        Targets::Matching(pattern) => ListedTargets::matching(pattern),
-        Targets::PrintedBy(command) => ListedTargets::printed_by(with_the_env_of(runs, command)),
+        Targets::Matching(pattern) => ListedTargets::matching(of, pattern),
+        Targets::PrintedBy(command) => {
+            ListedTargets::printed_by(of, with_the_env_of(runs, command), ended_with_the_session)
+        }
     })
 }
 
