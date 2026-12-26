@@ -6,6 +6,7 @@ use tracker::{Acting, RepairNoted, log_repair_noted};
 
 use crate::hand_over::{is_a_units, view};
 use crate::pull_request::{PrSaid, Viewed, comment_of_link, may_be_read_later, said_of_open};
+use crate::remarks_heard::without_wfs_mark;
 use crate::stack_lander::{comment_on, fail_on_head, failed_on_the_branch};
 use crate::{Cx, Error, Gh, Merges, Repo, Stop};
 
@@ -80,6 +81,9 @@ fn comments(gh: &Gh, dir: &Path, number: u64) -> Result<Vec<Comment>, Error> {
     let mut comments: Vec<Comment> = serde_json::Deserializer::from_str(&shown)
         .into_iter()
         .collect::<Result<_, _>>()?;
+    for comment in &mut comments {
+        comment.text = without_wfs_mark(&comment.text).to_owned();
+    }
     comments.retain(|comment| {
         is_a_repair_note(&comment.text) || failed_on_the_branch(&comment.text).is_some()
     });

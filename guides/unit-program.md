@@ -20,6 +20,7 @@ paths = [
     "crates/lane/src/pictures.rs",
     "crates/lane/src/pull_request.rs",
     "crates/lane/src/red_at_base.rs",
+    "crates/lane/src/remarks_heard.rs",
     "crates/lane/src/repair_again.rs",
     "crates/lane/src/repair_note.rs",
     "crates/lane/src/resolver.rs",

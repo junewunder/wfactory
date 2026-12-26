@@ -22,6 +22,10 @@ use crate::git::{AUTHOR, Ran, Tool, ToolError, failed_running, ran_with_limit};
 use crate::github::Backoff;
 use crate::labels_from::LabelsFrom;
 use crate::latest_checks::{holding_a_landing, latest_of};
+use crate::remarks_heard::{
+    Hearing, REMARKS_QUIET_FOR, ToldRemark, heard_in_arg, more_may_follow, remarks_shown, unheard,
+    without_wfs_mark, written_by_wf,
+};
 use crate::repair_note::{is_a_repair_note, shown_to_the_repair};
 use crate::resolver::{CleanMerge, Resolver, mend_a_clean_merge, number_after_the_base};
 use crate::review::{REVIEW_STEP, ReviewAsk, Reviewed};
@@ -237,6 +241,7 @@ pub struct PullRequest {
     pub base_moved: BaseMoved,
     pub conflict_rounds: u32,
     pub resolvers: Vec<Resolver>,
+    pub remarks_send_it_back: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -454,6 +459,9 @@ pub enum PrSaid {
     ChangesRequested {
         reviews: Vec<String>,
     },
+    Remarks {
+        links: Vec<String>,
+    },
     ChecksPassed,
     HoldsLostCommits,
 }
@@ -646,6 +654,21 @@ pub fn ask_github(
             .map_err(|error| error.to_string())?
             .map(|_| PrSaid::HoldsLostCommits);
     }
+    if matches!(said, None | Some(PrSaid::ChecksPassed))
+        && let Some(heard) = heard_in_arg(arg)
+    {
+        let unheard = unheard(gh, dir, number, &heard).map_err(|error| error.to_string())?;
+        if more_may_follow(&unheard, gh.clock.now()) {
+            return Ok(tracker::Probing::GoesOn {
+                why: more_remarks_may_follow(number, unheard.len()),
+            });
+        }
+        if !unheard.is_empty() {
+            said = Some(PrSaid::Remarks {
+                links: unheard.into_iter().map(|remark| remark.url).collect(),
+            });
+        }
+    }
     match said {
         Some(PrSaid::Moved { head: reported }) if behind(&git, dir, &reported, head) => {
             Ok(tracker::Probing::GoesOn {
@@ -684,6 +707,16 @@ pub fn ask_github(
             })
         }
     }
+}
+
+fn more_remarks_may_follow(number: u64, unheard: usize) -> String {
+    let remarks = match unheard {
+        1 => String::from("a new remark"),
+        many => format!("{many} new remarks"),
+    };
+    format!(
+        "pull request #{number} has {remarks}; a session gets all of them at once when none has followed for {REMARKS_QUIET_FOR:#}"
+    )
 }
 
 fn only_a_person_moves(viewed: &Viewed) -> bool {
@@ -998,6 +1031,7 @@ enum MergeEnded {
     Merged { commit: String },
     Moved { head: String },
     Queued,
+    RemarkUnheard,
     Conflicts,
     Undecided { why: String },
     AwaitsAReview,
@@ -1235,6 +1269,11 @@ impl Cx<'_> {
         });
         let pull_request = left_to_the_project.as_ref().unwrap_or(pull_request);
         let branch = self.pull_request_branch()?;
+        let mut hearing = self.hears_remarks(
+            &branch,
+            pull_request.remarks_send_it_back,
+            pull_request.merges == Merges::StackLander,
+        )?;
         let input = OpenInput {
             commit: checked.commit(),
             branch: &branch,
@@ -1282,7 +1321,7 @@ impl Cx<'_> {
                 && let Some(pushed) = ungated.take()
             {
                 if let Some(commit) = self.merged_already(&opened, &pushed)? {
-                    return self.landed(&opened, &commit, gated.as_deref());
+                    return self.landed(&opened, &commit, gated.as_deref(), hearing.as_ref());
                 }
                 let gate =
                     self.with_what_failed(workspace, &Candidate::of(pushed.clone()), &gate)?;
@@ -1303,13 +1342,19 @@ impl Cx<'_> {
             }
             let said = match findings.take() {
                 Some(found) => found,
-                None => match self.wait_on_pull_request(&opened, &head, merges, again)? {
+                None => match self.wait_on_pull_request(
+                    &opened,
+                    &head,
+                    merges,
+                    again,
+                    hearing.as_ref(),
+                )? {
                     PrSaid::Conflicts { .. } if self.in_a_stack(&opened, &head, merges)? => {
                         again += 1;
                         continue;
                     }
                     PrSaid::Merged { commit } => {
-                        return self.landed(&opened, &commit, gated.as_deref());
+                        return self.landed(&opened, &commit, gated.as_deref(), hearing.as_ref());
                     }
                     PrSaid::Closed { comment } => {
                         return Ok(self
@@ -1331,7 +1376,12 @@ impl Cx<'_> {
                         &pull_request.resolvers,
                     )? {
                         BaseSeen::MergedAlready { commit } => {
-                            return self.landed(&opened, &commit, gated.as_deref());
+                            return self.landed(
+                                &opened,
+                                &commit,
+                                gated.as_deref(),
+                                hearing.as_ref(),
+                            );
                         }
                         BaseSeen::Conflicts => Fix::Said(PrSaid::CONFLICTS_ALONE),
                         BaseSeen::MergedIn { merged } => {
@@ -1364,9 +1414,20 @@ impl Cx<'_> {
                             continue;
                         }
                         BaseSeen::Contained => {
-                            match self.merge(&opened, &head, method, pull_request.merges)? {
+                            match self.merge(
+                                &opened,
+                                &head,
+                                method,
+                                pull_request.merges,
+                                hearing.as_ref(),
+                            )? {
                                 MergeEnded::Merged { commit } => {
-                                    return self.landed(&opened, &commit, gated.as_deref());
+                                    return self.landed(
+                                        &opened,
+                                        &commit,
+                                        gated.as_deref(),
+                                        hearing.as_ref(),
+                                    );
                                 }
                                 MergeEnded::Moved { head: moved } => {
                                     head = moved;
@@ -1397,7 +1458,7 @@ impl Cx<'_> {
                                     }
                                     continue;
                                 }
-                                MergeEnded::AwaitsAReview => {
+                                MergeEnded::AwaitsAReview | MergeEnded::RemarkUnheard => {
                                     again += 1;
                                     continue;
                                 }
@@ -1415,7 +1476,7 @@ impl Cx<'_> {
                 },
             };
             if let Some(commit) = self.merged_already(&opened, &head)? {
-                return self.landed(&opened, &commit, gated.as_deref());
+                return self.landed(&opened, &commit, gated.as_deref(), hearing.as_ref());
             }
             if matches!(said, Fix::Said(PrSaid::HoldsLostCommits)) {
                 self.refuse_if_the_pull_request_brings_back(workspace, &head, None)?;
@@ -1425,13 +1486,22 @@ impl Cx<'_> {
                 );
                 return Ok(self.hand_back(Cause::brings_back(), why));
             }
+            let mut remarks = Vec::new();
+            if let (Some(hearing), Fix::Said(_)) = (&mut hearing, &said) {
+                remarks = self.reads_remarks(opened.number, &head, hearing)?;
+            }
+            let only_remarks_ask = matches!(said, Fix::Said(PrSaid::Remarks { .. }));
+            if only_remarks_ask && remarks.is_empty() {
+                again += 1;
+                continue;
+            }
             let conflicts_with_the_base = matches!(said, Fix::Said(PrSaid::Conflicts { .. }));
             let fails_on_the_base = matches!(&said, Fix::Said(said) if said.fails_on_the_base());
             let merge_base_branch = conflicts_with_the_base || fails_on_the_base;
             if conflicts_with_the_base {
                 if conflicts == pull_request.conflict_rounds {
                     if let Fix::Said(said) = &said {
-                        self.keep_what_failed(workspace, &opened, &head, said)?;
+                        self.keep_what_failed(workspace, &opened, &head, said, &remarks)?;
                     }
                     self.refuse_if_the_pull_request_brings_back(workspace, &head, None)?;
                     return Ok(self.give_up(
@@ -1448,7 +1518,7 @@ impl Cx<'_> {
             {
                 if moved_bases == self.moved_base_rounds {
                     self.refuse_if_the_pull_request_brings_back(workspace, &head, None)?;
-                    let found = self.findings(workspace, &opened, &head, said)?;
+                    let found = self.findings(workspace, &opened, &head, said, &remarks)?;
                     return Ok(self.give_up(
                         Cause::MovedBaseRounds,
                         failed_on_each_moved_base(
@@ -1473,7 +1543,7 @@ impl Cx<'_> {
             } else {
                 if fixes == rounds {
                     if let Fix::Said(said) = &said {
-                        self.keep_what_failed(workspace, &opened, &head, said)?;
+                        self.keep_what_failed(workspace, &opened, &head, said, &remarks)?;
                     }
                     self.refuse_if_the_pull_request_brings_back(
                         workspace,
@@ -1523,7 +1593,7 @@ impl Cx<'_> {
                 }
             };
             match &said {
-                Fix::Findings(_) => {}
+                Fix::Findings(_) | Fix::Said(PrSaid::Remarks { .. }) => {}
                 Fix::Said(_) if merge_base_branch => {
                     more_than_the_gate_stands_against = Some(head.clone());
                 }
@@ -1546,7 +1616,7 @@ impl Cx<'_> {
                 },
                 Fix::MadeAgain(found) => found,
                 Fix::Said(said @ PrSaid::Conflicts { .. })
-                    if synced.conflicted.is_empty() && notes.is_empty() =>
+                    if synced.conflicted.is_empty() && notes.is_empty() && remarks.is_empty() =>
                 {
                     if synced.head == head {
                         let why = format!(
@@ -1555,7 +1625,7 @@ impl Cx<'_> {
                         );
                         return Ok(self.cant(EndedBy::ConflictNotFound, why));
                     }
-                    self.keep_what_failed(workspace, &opened, &head, &said)?;
+                    self.keep_what_failed(workspace, &opened, &head, &said, &remarks)?;
                     head = self.push_fix(
                         workspace,
                         &opened,
@@ -1568,13 +1638,17 @@ impl Cx<'_> {
                     continue;
                 }
                 Fix::Said(PrSaid::Conflicts { failed })
-                    if failed.is_empty() && !synced.conflicted.is_empty() =>
+                    if failed.is_empty() && !synced.conflicted.is_empty() && remarks.is_empty() =>
                 {
                     conflict_findings(&synced)
                 }
-                Fix::Said(PrSaid::Conflicts { failed }) if failed.is_empty() => String::new(),
+                Fix::Said(PrSaid::Conflicts { failed })
+                    if failed.is_empty() && remarks.is_empty() =>
+                {
+                    String::new()
+                }
                 Fix::Said(said) => {
-                    let found = self.findings(workspace, &opened, &head, &said)?;
+                    let found = self.findings(workspace, &opened, &head, &said, &remarks)?;
                     let mut parts = Vec::new();
                     if fails_on_the_base && !found.is_empty() {
                         parts.push(String::from(STACK_FINDINGS));
@@ -1588,13 +1662,23 @@ impl Cx<'_> {
                     parts.join("\n\n")
                 }
             };
+            if let Some(hearing) = &hearing {
+                let to_settle = remarks_shown(&hearing.to_settle);
+                if !found.contains(&to_settle) {
+                    found = format!("{found}\n\n{to_settle}");
+                }
+            }
             if !notes.is_empty() {
                 let notes = shown_to_the_repair(&notes);
                 found = match found.is_empty() {
                     true => notes,
                     false => format!("{found}\n\n{notes}"),
                 };
-            } else if fails_on_the_base && synced.conflicted.is_empty() && synced.head != head {
+            } else if fails_on_the_base
+                && synced.conflicted.is_empty()
+                && synced.head != head
+                && remarks.is_empty()
+            {
                 let merged = Candidate::of(synced.head.clone());
                 let joined = self.joined_by_what_failed(workspace, &merged, &gate)?;
                 if let Some(joined) =
@@ -1707,7 +1791,11 @@ impl Cx<'_> {
             let only_the_gate_was_against_it = refused.is_none()
                 && gate_failed_on.is_some()
                 && more_than_the_gate_stands_against.as_deref() != Some(checked.commit());
-            if !a_session_corrected_it && !merged_the_base_in && !only_the_gate_was_against_it {
+            let something_still_stands_against_it = !a_session_corrected_it
+                && !merged_the_base_in
+                && !only_the_gate_was_against_it
+                && !only_remarks_ask;
+            if something_still_stands_against_it {
                 tracing::info!(
                     name: "pull_request.fix_changed_nothing",
                     unit = self.unit.id.0,
@@ -1811,6 +1899,11 @@ impl Cx<'_> {
                 &mut findings,
             )?;
             unpushed_fix = None;
+            if findings.is_none()
+                && let Some(hearing) = &mut hearing
+            {
+                self.settles_remarks(hearing)?;
+            }
             if head == checked.commit() {
                 if findings.is_none() && pull_request.has_checks() {
                     gated = Some(head.clone());
@@ -1948,6 +2041,7 @@ impl Cx<'_> {
             for red in red_at_base {
                 body.push_str(&format!("\n- {}", red.describe()));
             }
+            let body = written_by_wf(&body);
             cx.settings
                 .gh
                 .run(
@@ -2017,8 +2111,12 @@ impl Cx<'_> {
         head: &str,
         merges: Merges,
         again: u32,
+        hearing: Option<&Hearing>,
     ) -> Result<PrSaid, Stop> {
         let mut arg = pr_arg(opened.number, head, self.unit.id, self.attempt);
+        if let Some(hearing) = hearing {
+            arg.push_str(&hearing.in_arg());
+        }
         if again > 0 {
             arg.push_str(&format!(".again{again}"));
         }
@@ -2097,6 +2195,7 @@ impl Cx<'_> {
         opened: &Opened,
         commit: &str,
         gated: Option<&str>,
+        hearing: Option<&Hearing>,
     ) -> Result<Outcome, Stop> {
         let input = LandedInput {
             number: opened.number,
@@ -2104,6 +2203,9 @@ impl Cx<'_> {
         };
         let landed: LandedResult = self.step(PULL_REQUEST_LANDED_STEP, &input, |cx, _| {
             cx.require_merge_on_base(opened.number, commit)?;
+            if let Some(hearing) = hearing {
+                cx.hears_no_more_remarks(hearing);
+            }
             Ok(LandedResult::Compared {
                 commit: commit.to_owned(),
                 files: MergedFiles::compared(&cx.git(), &cx.repo.root, commit, gated),
@@ -2413,6 +2515,7 @@ impl Cx<'_> {
         head: &str,
         method: MergeMethod,
         merges: Merges,
+        hearing: Option<&Hearing>,
     ) -> Result<MergeEnded, Stop> {
         let input = MergeInput {
             number: opened.number,
@@ -2446,6 +2549,11 @@ impl Cx<'_> {
                 _ => head,
             };
             cx.refuse_to_bring_back(&root, newest)?;
+            if let Some(hearing) = hearing
+                && !unheard(gh, &root, opened.number, &hearing.heard)?.is_empty()
+            {
+                return Ok(MergeEnded::RemarkUnheard);
+            }
             let ran = if merges == Merges::StackLander {
                 None
             } else {
@@ -2611,6 +2719,7 @@ impl Cx<'_> {
         opened: &Opened,
         head: &str,
         said: &PrSaid,
+        remarks: &[ToldRemark],
     ) -> Result<String, Stop> {
         let input = FindingsInput {
             number: opened.number,
@@ -2618,7 +2727,12 @@ impl Cx<'_> {
             said,
         };
         self.step(PULL_REQUEST_FINDINGS_STEP, &input, |cx, _| {
-            cx.read_findings(workspace, opened, head, said)
+            let found = cx.read_findings(workspace, opened, head, said)?;
+            Ok(match (found.is_empty(), remarks.is_empty()) {
+                (_, true) => found,
+                (true, false) => remarks_shown(remarks),
+                (false, false) => format!("{found}\n\n{}", remarks_shown(remarks)),
+            })
         })
     }
 
@@ -2628,9 +2742,10 @@ impl Cx<'_> {
         opened: &Opened,
         head: &str,
         said: &PrSaid,
+        remarks: &[ToldRemark],
     ) -> Result<(), Stop> {
         if self.runs_again.is_some() && !said.failed_checks().is_empty() {
-            self.findings(workspace, opened, head, said)?;
+            self.findings(workspace, opened, head, said, remarks)?;
         }
         Ok(())
     }
@@ -2694,6 +2809,10 @@ impl Cx<'_> {
                         .join("\n")
                 )
             }
+            PrSaid::Remarks { .. } => format!(
+                "Remarks were made on this pull request ({}). Do what each asks. One that asks for no change needs none.",
+                opened.url
+            ),
             other => format!("{other:?}"),
         })
     }
@@ -2715,7 +2834,7 @@ fn linked_comment(gh: &Gh, dir: &Path, number: u64, comment: &str) -> Result<Str
             "the comment it links to is left out: another account wrote or edited it",
         ));
     }
-    Ok(said.text.trim_end().to_owned())
+    Ok(without_wfs_mark(&said.text).to_owned())
 }
 
 fn comments_on_lines(gh: &Gh, dir: &Path, number: u64, head: &str) -> Result<String, Error> {

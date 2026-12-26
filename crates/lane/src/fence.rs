@@ -10,6 +10,7 @@ use crate::ending::EndedBy;
 use crate::fork::{Head, UnitHeads};
 use crate::git::{AUTHOR, Git};
 use crate::pull_request::{LISTED_FOR_A_BRANCH, Listed, is_ancestor, open_for};
+use crate::remarks_heard::written_by_wf;
 use crate::{Error, Gh, Repo};
 
 pub const YOUNG_CLAIM: SignedDuration = SignedDuration::from_mins(15);
@@ -1296,8 +1297,9 @@ impl Site<'_> {
             return Ok(false);
         }
         let number = recorded.number.to_string();
-        self.gh
-            .run(&self.repo.root, &["pr", "close", &number, "--comment", why])?;
+        let why = written_by_wf(why);
+        let args = ["pr", "close", &number, "--comment", &why];
+        self.gh.run(&self.repo.root, &args)?;
         Ok(true)
     }
 }

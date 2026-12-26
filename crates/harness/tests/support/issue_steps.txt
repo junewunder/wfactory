@@ -19,6 +19,7 @@ gather updates.json
 review
 check post-checks-status
 observe unit_usage
+pull_request_remarks_heard
 pull_request
 wait
 pull_request_landed

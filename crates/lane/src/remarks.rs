@@ -25,6 +25,7 @@ pub struct Remark {
     pub url: String,
     pub author: Option<RemarkAuthor>,
     pub at: Timestamp,
+    pub edited_at: Option<Timestamp>,
     pub text: String,
     pub place: RemarkPlace,
 }
@@ -127,6 +128,7 @@ struct Written {
     url: String,
     body: String,
     created_at: Timestamp,
+    last_edited_at: Option<Timestamp>,
     author: Option<Account>,
     state: Option<String>,
 }
@@ -178,6 +180,7 @@ impl Written {
                 login: account.login,
             }),
             at: self.created_at,
+            edited_at: self.last_edited_at,
             text: self.body,
             place,
         }
@@ -286,8 +289,8 @@ impl Reading<'_> {
         let query = format!(
             "query=query Remarks($owner:String!,$name:String!,$number:Int!,$reviews:String,$comments:String,$threads:String){{\
              repository(owner:$owner,name:$name){{pullRequest(number:$number){{id isCrossRepository \
-             reviews(first:100,after:$reviews,{SENT_REVIEWS}){{{NEXT_PAGE} nodes{{id url body createdAt:submittedAt {AUTHOR}}}}} \
-             comments(first:100,after:$comments){{{NEXT_PAGE} nodes{{id url body createdAt {AUTHOR}}}}} \
+             reviews(first:100,after:$reviews,{SENT_REVIEWS}){{{NEXT_PAGE} nodes{{id url body createdAt:submittedAt lastEditedAt {AUTHOR}}}}} \
+             comments(first:100,after:$comments){{{NEXT_PAGE} nodes{{id url body createdAt lastEditedAt {AUTHOR}}}}} \
              reviewThreads(first:100,after:$threads){{{NEXT_PAGE} nodes{{id isResolved isOutdated path line originalLine subjectType {}}}}}}}}}}}",
             comments_of_a_thread("")
         );
@@ -332,7 +335,7 @@ impl Reading<'_> {
 
 fn comments_of_a_thread(after: &str) -> String {
     format!(
-        "comments(first:100 {after}){{{NEXT_PAGE} nodes{{id url body createdAt state {AUTHOR}}}}}"
+        "comments(first:100 {after}){{{NEXT_PAGE} nodes{{id url body createdAt lastEditedAt state {AUTHOR}}}}}"
     )
 }
 

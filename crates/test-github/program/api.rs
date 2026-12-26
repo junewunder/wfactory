@@ -16,6 +16,7 @@ const CHECKS_OF_A_COMMIT: &str = "object(oid:$commit)";
 const IN_THE_MERGE_QUEUE: &str = "isInMergeQueue";
 const MERGED_PULL_REQUESTS: &str = "query MergedPullRequests(";
 const EARLIER_LABELINGS: &str = "query IssueLabelings(";
+const REMARKS: &str = "query Remarks(";
 const ONLY_THE_VIEWER: &str = "{viewer{login __typename}}";
 
 pub fn answers(github: &GitHub, path: &str, words: &Words) -> Answer {
@@ -160,6 +161,9 @@ fn graphql(github: &GitHub, words: &Words) -> Answer {
     if asked.contains(MERGED_PULL_REQUESTS) {
         return merged_pull_requests(github, &asked);
     }
+    if asked.contains(REMARKS) {
+        return remarks(github, words.field("number"));
+    }
     if asked.contains(CHECKS_OF_A_COMMIT) {
         return checks_of(github, words.field("commit"));
     }
@@ -205,6 +209,46 @@ fn merged_pull_requests(github: &GitHub, asked: &str) -> Answer {
         ))),
         None => Ok(()),
     }
+}
+
+fn remarks(github: &GitHub, number: &str) -> Answer {
+    let pull_request = PullRequest::new(github, number);
+    let viewer = github.viewer()?;
+    let by_the_viewer = |id: &str, text: &str| -> Answer<String> {
+        Ok(format!(
+            r#"{{"id":"{id}","url":"{}#{id}","body":{},"createdAt":"{}","author":{viewer}}}"#,
+            pull_request.url()?,
+            quoted(text),
+            github.now()?,
+        ))
+    };
+    let made = |kind: &str| -> Answer<Vec<String>> {
+        let made = github.files_in(&pull_request.file(kind))?;
+        made.iter().map(|one| github.needed(one)).collect()
+    };
+    let mut comments = made("remarks-comments")?;
+    let said = pull_request.text("said")?;
+    if !said.is_empty() {
+        comments.push(by_the_viewer("IC_wf_said", &said)?);
+    }
+    for posted in github.files_in(&format!("comments_on-{number}"))? {
+        let id = last_part(&posted);
+        let text = github.needed(&format!("comments/{id}"))?;
+        comments.push(by_the_viewer(&format!("IC_wf_{id}"), &text)?);
+    }
+    let page = |nodes: Vec<String>| {
+        format!(
+            r#"{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}"#,
+            nodes.join(",")
+        )
+    };
+    says(format!(
+        r#"{{"data":{{"repository":{{"pullRequest":{{"id":"PR_wf_{number}","isCrossRepository":{},"reviews":{},"comments":{},"reviewThreads":{}}}}}}}}}"#,
+        pull_request.is_from_a_fork(),
+        page(made("remarks-reviews")?),
+        page(comments),
+        page(made("remarks-threads")?),
+    ))
 }
 
 fn checks_of(github: &GitHub, commit: &str) -> Answer {

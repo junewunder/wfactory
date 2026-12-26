@@ -322,6 +322,7 @@ pub fn pull_request(
         base_moved: wf::BaseMoved::MergesAsChecked,
         conflict_rounds: wf::CONFLICT_ROUNDS,
         resolvers: resolvers()?,
+        remarks_send_it_back: true,
     })
 }
 

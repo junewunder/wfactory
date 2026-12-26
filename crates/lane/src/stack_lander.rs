@@ -24,6 +24,7 @@ use crate::pull_request::{
     LOG_TAIL_CHARS, Standing, Viewed, comment_of_link, is_ancestor,
     push_refused_for_a_moved_branch, said_of_open, shares_a_commit, tail, unmerged,
 };
+use crate::remarks_heard::{HeardOnBranches, unheard, written_by_wf};
 use crate::resolver::{CleanMerge, Merge, NotWritten, Resolver, Settlement, mend_a_clean_merge};
 use crate::stack_check::{StackCheck, stack_check};
 use crate::stack_toolchain::{Looked, Toolchain};
@@ -1227,6 +1228,34 @@ impl StackLander {
         }
     }
 
+    fn unheard_on(&self, one: &Finished, heard: &HeardOnBranches) -> Result<usize, Error> {
+        match heard.if_it_listens(&one.head_ref_name) {
+            Some(heard) => Ok(unheard(&self.gh, &self.repo.root, one.number(), &heard)?.len()),
+            None => Ok(0),
+        }
+    }
+
+    fn without_unheard_remarks(
+        &self,
+        finished: Vec<Finished>,
+    ) -> Result<(Vec<Finished>, Vec<Finished>), Error> {
+        let (mut heard_all, mut others) = (Vec::new(), Vec::new());
+        if finished.is_empty() {
+            return Ok((heard_all, others));
+        }
+        let heard = HeardOnBranches::read(&self.git, &self.repo)?;
+        for one in finished {
+            match self.unheard_on(&one, &heard)? {
+                0 => heard_all.push(one),
+                remarks => {
+                    tracing::info!(name: "stack_lander.remarks_unheard", pull_request = one.number(), head = one.head(), remarks, "stack_lander.remarks_unheard");
+                    others.push(one);
+                }
+            }
+        }
+        Ok((heard_all, others))
+    }
+
     fn next_to_try(&mut self) -> Result<Vec<Finished>, Error> {
         let (finished, not_finished) = self.finished_and_not()?;
         let open = finished.iter().chain(&not_finished);
@@ -1254,8 +1283,10 @@ impl StackLander {
             }
             conflicts.first_the_settled(&mut open);
         }
-        let (finished, not_finished): (Vec<_>, Vec<_>) =
+        let (finished, mut not_finished): (Vec<_>, Vec<_>) =
             open.into_iter().partition(|one| self.may_land(one));
+        let (finished, unheard) = self.without_unheard_remarks(finished)?;
+        not_finished.extend(unheard);
         let now = (self.read_clock)();
         self.readiness
             .saw(&finished, &not_finished, &self.gate_status, now);
@@ -1977,7 +2008,7 @@ impl StackLander {
 
 pub(crate) fn comment_on(gh: &Gh, root: &Path, number: u64, body: &str) -> Result<String, Error> {
     let comments = format!("repos/{{owner}}/{{repo}}/issues/{number}/comments");
-    let body = format!("body={body}");
+    let body = format!("body={}", written_by_wf(body));
     let link = gh.run(root, &["api", &comments, "-f", &body, "--jq", ".html_url"])?;
     if comment_of_link(&link).is_none() {
         return Err(Error::GhAnswer {
