@@ -87,7 +87,8 @@ impl StackLander {
                 return Ok(self.they_fail_only_sometimes(stack, names));
             }
             Gated::Stopped { why } => return Ok(Split::NoVerdict { why }),
-            Gated::NoVerdict { .. } | Gated::DiskFull { .. } => return Ok(Split::Halve),
+            Gated::DiskFull { .. } => return Ok(Split::CheckWholeAgain),
+            Gated::NoVerdict { .. } => return Ok(Split::Halve),
         }
         Ok(match self.branch_passes_tests(&stack.base, names, gate)? {
             Base::Passes => Split::Sort(Some(FailedTests {

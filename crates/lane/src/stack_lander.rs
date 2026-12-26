@@ -1023,7 +1023,11 @@ impl StackLander {
                             self.failed_alone_in_the_sort.insert(one.key(), failed);
                         }
                     }
-                    Gated::NoVerdict { .. } | Gated::DiskFull { .. } => {}
+                    Gated::DiskFull { .. } => {
+                        to_add.push(added);
+                        continue;
+                    }
+                    Gated::NoVerdict { .. } => {}
                 }
             }
             if added.len() > 1 {
@@ -1830,6 +1834,9 @@ impl StackLander {
                 Gated::DiskFull { why } => why,
                 answered => return Ok(answered),
             };
+            if !stack.on.is_empty() && self.any_left_before_the_next_check(stack) {
+                return Ok(Gated::DiskFull { why });
+            }
             if tries > DEFAULT_CHECKS_RUN_AGAIN {
                 let why = no_verdict_in(tries, &why);
                 if stack.on.is_empty() && check != StackGate::NamedTests {
