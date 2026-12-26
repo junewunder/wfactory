@@ -7,7 +7,6 @@
     "examples/py-to-rs-factory/tests/two_libraries.rs",
     "examples/question-factory/tests/questions.rs",
     "examples/synthetic/tests/rehearse.rs",
-    "examples/tool-factory/tests/take.rs",
     "examples/toy/tests/another_factory.rs",
     "examples/toy/tests/readme.rs",
     "examples/toy/tests/reports.rs",

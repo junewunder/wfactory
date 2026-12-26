@@ -11,7 +11,7 @@ pub fn register(factory: Factory) -> Factory {
         return factory;
     }
     let mut cuts = shell_run(CUT_TRAILING_SPACES, "", SignedDuration::from_mins(1));
-    cuts.command = ["sed", "-i", "-e", "s/ *$//"].map(String::from).to_vec();
+    cuts.command = ["perl", "-pi", "-e", "s/ +$//"].map(String::from).to_vec();
     let check = OwnerCheck::from(shell_check(
         NO_TRAILING_SPACES,
         "! grep -n ' $' -r . --include=*.txt",

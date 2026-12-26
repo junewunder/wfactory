@@ -264,7 +264,7 @@ impl World {
 
     fn job(&self, name: &str, tag: &str) {
         let spec = serde_json::json!({
-            "command": ["toy"], "dir": "/", "output": "/dev/null",
+            "runner": "systemd", "command": ["toy"], "dir": "/", "output": "/dev/null",
             "memory_max": null, "stop_timeout": "PT1S", "env_names": [],
         });
         self.write(&format!(

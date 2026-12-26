@@ -270,17 +270,17 @@ fn a_session_checks_starts_jobs_and_works_a_unit_where_systemd_fails_and_the_fil
 }
 
 #[test]
-fn the_shell_starts_waits_for_stops_and_counts_jobs_where_systemd_fails() {
+#[cfg_attr(not(target_os = "linux"), ignore = "starts a job under systemd")]
+fn a_job_asks_systemd_where_the_file_names_no_runner() {
     let machine = Machine::whose_systemd_fails();
     let refused = machine.told(&["job", "start", "--", "true"]);
     assert!(!refused.status.success(), "{refused:?}");
-    assert_ne!(
-        machine.systemd_calls(),
-        "",
-        "without the line it asks systemd"
-    );
-    std::fs::remove_file(machine.at("systemd-calls")).unwrap();
+    assert_ne!(machine.systemd_calls(), "");
+}
 
+#[test]
+fn the_shell_starts_waits_for_stops_and_counts_jobs_where_systemd_fails() {
+    let machine = Machine::whose_systemd_fails();
     machine.machine_file_says(SUPERVISOR);
     let ends = machine.starts(&["sh", "-c", "exit 3"]);
     let waited = machine.told(&["--json", "job", "wait", &ends, "--timeout", "60s"]);

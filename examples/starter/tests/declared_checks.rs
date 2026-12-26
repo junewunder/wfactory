@@ -12,6 +12,10 @@ fn with_the_declared_checks() -> wf::Factory {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs the memory peak systemd keeps of a job however short"
+)]
 fn the_lines_try_checks_prints_are_the_ones_compiled_here() {
     drop(with_the_declared_checks());
     let dir = tempfile::tempdir().unwrap();

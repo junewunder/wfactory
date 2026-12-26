@@ -182,7 +182,7 @@ mod tests {
             state: State::Running,
             spec: StoredSpec {
                 launched_by: None,
-                runner: None,
+                runner: Some(String::from(os::RunnerKind::Systemd.in_a_word())),
                 command: vec![String::from("make")],
                 dir: PathBuf::from("/work"),
                 output: PathBuf::from("/work/out"),

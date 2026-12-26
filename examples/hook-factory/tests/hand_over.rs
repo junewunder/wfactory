@@ -253,7 +253,7 @@ fn a_file_changed_after_a_check_passed_is_told_whoever_changed_it() {
     let changes: [(&str, &str); 5] = [
         ("echo later > one", "one"),
         ("echo later > one; git commit -qam later", "one"),
-        ("touch -d 2001-01-01 one", "one"),
+        ("touch -d 2001-01-01T00:00:00 one", "one"),
         ("rm src/a", "src/a"),
         ("git rm -q src/a; git commit -qm later", "src/a"),
     ];

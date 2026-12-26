@@ -1265,6 +1265,10 @@ fn a_kept_stack_lander_waits_for_one_started_by_hand_and_one_by_hand_is_refused(
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn the_command_the_keeper_starts_asks_the_run_it_names() {
     let fixture = Fixture::new();
     let kept_by = kept_on(&mut fixture.store(), &build('a'));

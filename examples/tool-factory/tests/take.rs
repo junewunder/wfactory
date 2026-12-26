@@ -129,8 +129,12 @@ impl Factory {
         tree
     }
 
+    fn world(&self) -> &Path {
+        self.root.parent().unwrap()
+    }
+
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = command_in_world(FACTORY, &self.root);
+        let mut command = command_in_world(FACTORY, self.world());
         command
             .args(args)
             .current_dir(&self.root)
@@ -299,7 +303,7 @@ fn mcp_with(dir: &Path, vars: &[(&str, &str)]) -> Mcp {
 }
 
 fn mcp_run_by(program: &str, args: &[&str], dir: &Path, vars: &[(&str, &str)]) -> Mcp {
-    let mut command = command_in_world(program, dir);
+    let mut command = command_in_world(program, dir.parent().unwrap());
     command
         .args(args)
         .arg("mcp")
@@ -455,6 +459,10 @@ impl Checkout {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "asks systemctl which services are left"
+)]
 fn a_test_that_panics_leaves_no_service_of_its_factorys_running_or_failed_jobs() {
     let factory = Factory::new();
     let running = factory.start_job(&["sleep", "600"]);
@@ -740,6 +748,10 @@ grep -q done notes.txt || { echo "notes.txt does not say done, only: $(cat notes
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn a_lanes_next_session_is_asked_with_the_line_the_failed_check_printed() {
     let factory = Factory::new();
     let scripted = Scripted::beside(&factory);
@@ -748,6 +760,10 @@ fn a_lanes_next_session_is_asked_with_the_line_the_failed_check_printed() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn a_wrapped_tools_exit_1_is_a_failure_whose_output_reaches_the_next_session() {
     let factory = Factory::new();
     let scripted = Scripted::beside(&factory).with_a_tool_to_wrap();
@@ -757,6 +773,10 @@ fn a_wrapped_tools_exit_1_is_a_failure_whose_output_reaches_the_next_session() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn a_wrapped_tools_exit_for_a_broken_setup_is_no_verdict_and_starts_no_second_session() {
     let (factory, id) = Factory::with_notes_to_write();
     let scripted = Scripted::beside(&factory).with_a_tool_to_wrap();
@@ -802,7 +822,7 @@ fn command_for_the_background(waiting: &str) -> String {
 }
 
 fn in_the_background(factory: &Factory, command: &str) -> Child {
-    command_in_world("sh", &factory.root)
+    command_in_world("sh", factory.world())
         .args(["-c", command])
         .current_dir(&factory.root)
         .env_remove("WF_STATE_DIR")
@@ -1199,7 +1219,7 @@ impl Codex {
             );
             pipe
         });
-        let child = command_in_world(program.to_str().unwrap(), &factory.root)
+        let child = command_in_world(program.to_str().unwrap(), factory.world())
             .args(["-c", RUNS_WHAT_IT_READS])
             .current_dir(&factory.root)
             .env("ORDERS", &orders)
@@ -1291,6 +1311,10 @@ impl Drop for Codex {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads from /proc which process started a session"
+)]
 fn how_a_job_ended_is_not_told_again_to_a_codex_session_with_no_holder_that_waited_for_it() {
     let factory = Factory::new();
     let dir = factory.root.parent().unwrap();
@@ -1449,6 +1473,10 @@ fn a_compacted_session_hears_of_its_unit_and_its_own_jobs_once_beside_its_facts_
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads from /proc which process started a session"
+)]
 fn a_session_resumed_after_its_server_died_hears_of_the_job_its_new_server_accepts() {
     let factory = Factory::new();
     let mut mcp = mcp_in(&factory.root, Some(SESSION));
@@ -1526,6 +1554,10 @@ fn a_compacted_session_hears_of_a_failed_check_unless_an_answer_already_told_it(
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn the_command_that_wakes_a_session_leaves_the_unit_to_the_lane_that_took_it_first() {
     let (factory, id) = Factory::with_notes_to_write();
     let checkout = factory.session_checkout("session");
@@ -2786,11 +2818,19 @@ fn a_take_is_not_held_with_the_setting_off_or_with_no_usage_file() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads from /proc which process started a session"
+)]
 fn a_child_started_while_its_parents_server_is_down_leaves_the_unit_to_the_parents_next_server() {
     the_unit_stays_with_the_parent_of(&[("CLAUDE_CODE_SESSION_ID", "a-child")]);
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads from /proc which process started a session"
+)]
 fn a_child_whose_server_knows_no_session_leaves_the_unit_to_the_parents_next_server_too() {
     the_unit_stays_with_the_parent_of(&[]);
 }

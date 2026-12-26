@@ -22,16 +22,10 @@ const A_MAC_RUNS: [(&str, &str); 7] = [
     ("crates/mining/", KEEPS_FILES_THERE),
     ("examples/tool-factory/tests/", SERVES_TOOLS_THERE),
 ];
-const MAY_STILL_BE_ENTERED: [(&str, &str); 2] = [
-    (
-        "examples/tool-factory/tests/pull_request_news.rs",
-        "each of its tests waits for the look at GitHub that only systemd-run starts",
-    ),
-    (
-        "examples/tool-factory/tests/take.rs",
-        "its sessions take units beside lanes that run under systemd",
-    ),
-];
+const MAY_STILL_BE_ENTERED: [(&str, &str); 1] = [(
+    "examples/tool-factory/tests/pull_request_news.rs",
+    "each of its tests waits for the look at GitHub that only systemd-run starts",
+)];
 const STARTS_JOBS_THERE: &str = "wf starts and follows jobs on a Mac with this code";
 const KEEPS_FILES_THERE: &str = "wf keeps and reads its records on a Mac with this code";
 const SERVES_TOOLS_THERE: &str = "wf serves its tools without lanes on a Mac";
@@ -170,6 +164,7 @@ mod tests {
             "a/tests/lanes.rs",
             "crates/os/tests/new.rs",
             "examples/tool-factory/tests/script_tools.rs",
+            "examples/tool-factory/tests/pull_request_news.rs",
             "examples/tool-factory/tests/take.rs",
         ];
         check_against(root.path(), &there.map(String::from).into())
@@ -209,6 +204,7 @@ mod tests {
                 "examples/tool-factory/tests/script_tools.rs",
                 SERVES_TOOLS_THERE,
             ),
+            ("examples/tool-factory/tests/take.rs", SERVES_TOOLS_THERE),
         ] {
             let told = refused(&format!("\"needs flock\" = [\"{file}\"]")).unwrap_or_default();
             for part in [file, why, LEAVE_OUT_ONE_TEST] {
@@ -216,7 +212,7 @@ mod tests {
             }
         }
         assert_eq!(
-            refused("\"runs lanes\" = [\"examples/tool-factory/tests/take.rs\"]"),
+            refused("\"runs lanes\" = [\"examples/tool-factory/tests/pull_request_news.rs\"]"),
             None
         );
     }

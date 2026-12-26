@@ -192,8 +192,8 @@ fn a_file_that_changed_while_the_script_ran_leaves_nothing_under_either_state() 
         "mkdir notes/new; echo new > notes/new/x.md; rm -r notes/new",
         "echo new > other.md; rm other.md",
         "echo '# more' >> tools/list.toml",
-        "sed -i s/20s/30s/ tools/list.toml",
-        "sed -i s/20s/30s/ tools/list.toml; sed -i s/30s/20s/ tools/list.toml",
+        "sed s/20s/30s/ tools/list.toml > new; mv new tools/list.toml",
+        "sed s/20s/30s/ tools/list.toml > new; cat new > tools/list.toml; sed s/30s/20s/ new > tools/list.toml",
         "echo '# more' >> tools/list.sh",
     ] {
         let here = Here::new();

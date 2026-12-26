@@ -1160,6 +1160,10 @@ fn part_of_a_name_a_pasted_log_and_what_no_person_typed_bring_nothing() {
 const HANGING_AT_ONCE: usize = 8;
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc what a hook left running"
+)]
 fn a_look_for_guides_that_hangs_ends_at_the_hooks_limit_and_is_logged() {
     let path = std::env::var("PATH").unwrap();
     let at_once: Vec<(World, Child)> = (0..HANGING_AT_ONCE)

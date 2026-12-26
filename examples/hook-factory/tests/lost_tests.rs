@@ -166,15 +166,15 @@ fn an_edit_that_ignores_a_test_names_it_once_and_an_edit_beside_an_ignored_one_s
 fn a_shell_call_is_seen_like_an_edit_also_where_it_does_not_name_the_file() {
     for command in [
         "python3 -c \"import re; p='tests/one.rs'; s=open(p).read(); open(p,'w').write('#[ignore]\\n'+s)\"",
-        "sed -i '1i #[ignore]' tests/one.rs",
+        "sed -i.old '1s/^/#[ignore] /' tests/one.rs",
         "sh ../strip.sh",
-        "for f in tests/on*.rs; do sed -i '1i #[ignore]' \"$f\"; done",
+        "for f in tests/on*.rs; do sed -i.old '1s/^/#[ignore] /' \"$f\"; done",
         "sh ../strip.sh && git commit -qam 'Ignore a'",
     ] {
         let world = World::new();
         std::fs::write(
             world.dir.path().join("strip.sh"),
-            "sed -i '1i #[ignore]' tests/one.rs\n",
+            "sed -i.old '1s/^/#[ignore] /' tests/one.rs\n",
         )
         .unwrap();
         names(
@@ -187,8 +187,8 @@ fn a_shell_call_is_seen_like_an_edit_also_where_it_does_not_name_the_file() {
 
 #[test]
 fn a_script_wf_leaves_unread_or_that_names_no_file_plainly_is_compared_all_the_same() {
-    let strips = "sed -i '1i #[ignore]' tests/one.rs\n";
-    let by_a_search = "for f in $(ls tests/on*); do sed -i '1i #[ignore]' \"$f\"; done\n";
+    let strips = "sed -i.old '1s/^/#[ignore] /' tests/one.rs\n";
+    let by_a_search = "for f in $(ls tests/on*); do sed -i.old '1s/^/#[ignore] /' \"$f\"; done\n";
     for (script, is_committed) in [(strips, true), (by_a_search, false)] {
         let world = World::new();
         world.write("strip.sh", script);
@@ -254,7 +254,7 @@ fn a_whole_checkout_may_go_and_what_else_the_call_loses_is_still_named() {
         "rm -rf ../clone && git init -q ../clone",
     ] {
         let world = World::new();
-        world.sh("git clone -q . ../clone && sed -i '1i // changed' ../clone/tests/one.rs");
+        world.sh("git clone -q . ../clone && echo '// changed' >> ../clone/tests/one.rs");
         assert_eq!(world.runs(command), None, "{command}");
         world.log();
         world.sh("rm -rf ../clone && git clone -q . ../clone");

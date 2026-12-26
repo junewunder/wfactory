@@ -218,6 +218,10 @@ fn a_running_job_is_listed_and_shown_with_what_its_earlier_good_runs_took() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs the memory peak systemd keeps of a job however short"
+)]
 fn a_commands_earlier_runs_are_found_by_the_command_and_counted_as_the_next_start_counts_it() {
     let mut factory = Factory::new();
     let asks = |factory: &Factory, command: &[&str]| {
@@ -792,6 +796,10 @@ fn a_tests_job_starts_while_another_process_holds_the_machines_admission_lock() 
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "sets a machine apart by its XDG_RUNTIME_DIR"
+)]
 fn real_jobs_come_and_go_unseen_by_a_test_whose_own_jobs_wait_for_each_other() {
     let machine = StandInMachine::with_one_place();
     let world = tempfile::tempdir().unwrap();
@@ -1161,6 +1169,10 @@ impl Drop for Shell {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "needs the memory peak systemd keeps of a job however short"
+)]
 fn a_run_exits_with_its_commands_own_code_and_the_next_is_admitted_by_its_peak() {
     let factory = Factory::new();
     let run = || {
@@ -1225,6 +1237,10 @@ fn a_run_with_no_room_says_why_once_on_stderr_without_a_flag_while_it_waits() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads how systemd names a program it could not run"
+)]
 fn a_run_of_a_program_that_never_ran_exits_127_or_126_and_ends_by_saying_why() {
     let factory = Factory::new();
     let script = factory.state_dir().join("script");
@@ -1526,6 +1542,10 @@ fn a_held_slot_keeps_out_another_factorys_job_until_the_release_and_never_the_ho
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "follows the holder of a slot through /proc"
+)]
 fn a_hold_ends_with_its_holder_and_at_its_limit_and_the_next_one_waits_for_that() {
     let mut holder = Holder::of_a_slot_of_one();
     let [first, second] = [Factory::new(), Factory::new()];

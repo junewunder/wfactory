@@ -190,6 +190,10 @@ fn where_a_server_follows_in_the_background_the_job_line_goes_before_the_heavy_p
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds in /proc which job a process runs in"
+)]
 fn nothing_is_refused_inside_a_job() {
     let world = World::new();
     assert!(world.refusal("cargo build").is_some());

@@ -243,7 +243,7 @@ fn a_rebased_commit_leads_to_the_session_that_wrote_it_and_an_amended_one_to_bot
     assert_eq!(world.of("HEAD")["known"], false);
 
     world.runs(TWO, "echo x > two2; git add .; git commit -qm two; echo y > new2; git commit -qa --fixup HEAD~3");
-    let squashes = "GIT_EDITOR='sed -i 1s/^/Reworded/' GIT_SEQUENCE_EDITOR='sed -i 1s/pick/reword/' git rebase -q -i --autosquash side";
+    let squashes = "GIT_EDITOR='sed -i.old 1s/^/Reworded/' GIT_SEQUENCE_EDITOR='sed -i.old 1s/pick/reword/' git rebase -q -i --autosquash side";
     world.runs(TWO, squashes);
     let subjects = sh(&world.at("repo"), "git log --format=%s side..");
     assert_eq!(subjects, "two\nhand\nwrite3\nwrite2\nRewordedwrite1");

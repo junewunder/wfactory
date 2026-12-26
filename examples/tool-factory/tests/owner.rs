@@ -47,8 +47,15 @@ fn makes_a_checkout_with_a_store(folder: &Path) {
     store::Store::open(&state_dir.join("state.db"), Uuid::now_v7()).unwrap();
 }
 
+fn world_of(checkout: &Path) -> &Path {
+    checkout
+        .ancestors()
+        .find(|folder| folder.join("repo").is_dir())
+        .unwrap()
+}
+
 fn factory_in(root: &Path) -> Command {
-    let mut command = command_in_world(FACTORY, root);
+    let mut command = command_in_world(FACTORY, world_of(root));
     command
         .current_dir(root)
         .env_remove("WF_STATE_DIR")
@@ -145,7 +152,7 @@ fn mcp_of_session(dir: &Path, session: Option<&str>) -> Mcp {
 }
 
 fn mcp_started_as(name: &Path, dir: &Path, session: Option<&str>) -> Mcp {
-    let mut command = command_in_world(FACTORY, dir);
+    let mut command = command_in_world(FACTORY, world_of(dir));
     command.arg0(name).arg("mcp");
     mcp_from(command, dir, session)
 }
@@ -353,22 +360,32 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[test]
-fn a_tool_with_a_blank_description_is_refused_by_name_when_mcp_or_a_lane_starts() {
-    let checkout = Checkout::new();
-    for args in [&["mcp"][..], &["lane", "--name", "a", "--until-empty"]] {
-        let refused = checkout
-            .command(args)
-            .env("TOOL_NO_DESCRIPTION", "1")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(!refused.status.success(), "{args:?}: {refused:?}");
-        let stderr = String::from_utf8_lossy(&refused.stderr);
-        assert!(
-            stderr.contains("\"undescribed\" has no description"),
-            "{args:?}: {stderr}"
-        );
-    }
+fn a_tool_with_a_blank_description_is_refused_by_name_when_mcp_starts() {
+    refuses_a_tool_with_a_blank_description(&["mcp"]);
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
+fn a_tool_with_a_blank_description_is_refused_by_name_when_a_lane_starts() {
+    refuses_a_tool_with_a_blank_description(&["lane", "--name", "a", "--until-empty"]);
+}
+
+fn refuses_a_tool_with_a_blank_description(args: &[&str]) {
+    let refused = Checkout::new()
+        .command(args)
+        .env("TOOL_NO_DESCRIPTION", "1")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("\"undescribed\" has no description"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -451,7 +468,7 @@ fn ground_rules_too_long_for_an_app_fail_the_install_and_are_still_served_whole_
     );
     assert!(!checkout.root.join(".mcp.json").exists());
 
-    let mut command = command_in_world(FACTORY, &checkout.root);
+    let mut command = command_in_world(FACTORY, world_of(&checkout.root));
     command.arg("mcp").env(MORE_GROUND_RULES_ENV, &rules);
     let mcp = mcp_from(command, &checkout.root, None);
     assert!(mcp.instructions.contains(GROUND_RULES));
@@ -628,7 +645,8 @@ fn a_check_asked_for_two_folders_down_runs_at_the_checkouts_top() {
         serde_json::from_str(&std::fs::read_to_string(checkout.root.join(".mcp.json")).unwrap())
             .unwrap();
     let entry = &file["mcpServers"]["wf"];
-    let mut command = command_in_world(entry["command"].as_str().unwrap(), &checkout.root);
+    let mut command =
+        command_in_world(entry["command"].as_str().unwrap(), world_of(&checkout.root));
     command.args(
         entry["args"]
             .as_array()
@@ -660,7 +678,8 @@ fn words(list: &Value) -> Vec<&str> {
 }
 
 fn started_by_codex(entry: &Value, checkout: &Checkout) -> Mcp {
-    let mut command = command_in_world(entry["command"].as_str().unwrap(), &checkout.root);
+    let mut command =
+        command_in_world(entry["command"].as_str().unwrap(), world_of(&checkout.root));
     let of_the_tests_world: Vec<_> = command
         .get_envs()
         .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
@@ -701,8 +720,16 @@ fn a_session_opened_in_codex_starts_a_job_and_finds_it_again_through_the_variabl
     let logged = checkout.factory(&["--json", "log", "--name", "mcp.owner_session_started"]);
     let logged: Vec<Value> = serde_json::from_slice(&logged.stdout).unwrap();
     assert_eq!(logged[0]["fields"]["holder"], "t3-thread-a-thread");
+}
 
-    let mut without = entry;
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "finds the systemd user manager through a variable"
+)]
+fn a_session_opened_in_codex_starts_no_job_without_the_variables_its_entry_names() {
+    let checkout = Checkout::new();
+    let mut without = codex_entry(&checkout);
     without.as_object_mut().unwrap().remove("env_vars");
     let mut mcp = started_by_codex(&without, &checkout);
     let (_, text) = mcp.call("start_job", json!({"name": "count_notes"}));
@@ -765,7 +792,10 @@ fn cursor_opencode_and_gemini_cli_each_start_the_server_from_the_entry_in_their_
 
     let cursor = &settings(".cursor/mcp.json")["mcpServers"]["wf"];
     let top = checkout.root.to_str().unwrap();
-    let mut command = command_in_world(cursor["command"].as_str().unwrap(), &checkout.root);
+    let mut command = command_in_world(
+        cursor["command"].as_str().unwrap(),
+        world_of(&checkout.root),
+    );
     command.args(
         words(&cursor["args"])
             .iter()
@@ -775,14 +805,17 @@ fn cursor_opencode_and_gemini_cli_each_start_the_server_from_the_entry_in_their_
 
     let opencode = &settings("opencode.json")["mcp"]["wf"];
     let start = words(&opencode["command"]);
-    let mut command = command_in_world(start[0], &checkout.root);
+    let mut command = command_in_world(start[0], world_of(&checkout.root));
     command.args(&start[1..]);
     mcp_from(command, &below, None).end_session();
     let limit = opencode["timeout"].as_u64().unwrap() / 1000;
     assert_longer_than_every_wait(&checkout, "OpenCode", limit);
 
     let gemini = &settings(".gemini/settings.json")["mcpServers"]["wf"];
-    let mut command = command_in_world(gemini["command"].as_str().unwrap(), &checkout.root);
+    let mut command = command_in_world(
+        gemini["command"].as_str().unwrap(),
+        world_of(&checkout.root),
+    );
     command.args(words(&gemini["args"]));
     for (name, value) in gemini["env"].as_object().unwrap() {
         assert_eq!(value, &json!(format!("${name}")));
@@ -949,7 +982,7 @@ fn a_job_a_killed_owners_server_left_running_is_stopped_at_its_limit_without_it(
 fn a_state_dir_given_to_an_owners_session_is_the_one_it_names() {
     let checkout = Checkout::new();
     let elsewhere = checkout.root.join("elsewhere");
-    let mut child = command_in_world(FACTORY, &checkout.root)
+    let mut child = command_in_world(FACTORY, world_of(&checkout.root))
         .arg("mcp")
         .current_dir(&checkout.root)
         .env("WF_STATE_DIR", &elsewhere)
@@ -1000,7 +1033,7 @@ fn opened_before_the_build(checkout: &Checkout) -> Mcp {
         ),
     )
     .unwrap();
-    let mut command = command_in_world("sh", &checkout.root);
+    let mut command = command_in_world("sh", world_of(&checkout.root));
     command.arg("examples/tool-factory/mcp.sh").env(
         "PATH",
         format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
@@ -1035,6 +1068,10 @@ fn assert_carries_the_unheard_instructions(first: &Value) {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "builds behind flock and setsid, which macOS lacks"
+)]
 fn a_session_opened_before_the_build_gets_the_real_tools_on_its_connection_and_its_instructions_once()
  {
     let checkout = Checkout::new();
@@ -1059,6 +1096,10 @@ fn a_session_opened_before_the_build_gets_the_real_tools_on_its_connection_and_i
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "builds behind flock and setsid, which macOS lacks"
+)]
 fn a_newer_build_that_takes_over_before_the_first_answer_tells_the_instructions_not_heard_yet() {
     let checkout = Checkout::new();
     let mut mcp = opened_before_the_build(&checkout);
@@ -1377,12 +1418,6 @@ fn a_check_two_sessions_wait_for_is_one_job_that_outlives_the_first_and_stops_wi
     let notes = checkout.root.join("notes.txt");
     let pipe = checkout.root.with_file_name("notes-pipe");
     makes_a_pipe(&pipe);
-    let kept_by_the_machine_not_the_repository = "/admission*\n";
-    std::fs::write(
-        checkout.root.join(".git/info/exclude"),
-        kept_by_the_machine_not_the_repository,
-    )
-    .unwrap();
     let look = json!({"check": "has_notes", "wait_seconds": 0});
     let asks = |mcp: &mut Mcp, whose: &str| {
         let (refused, text) = mcp.call("run_check", look.clone());
@@ -1405,6 +1440,8 @@ fn a_check_two_sessions_wait_for_is_one_job_that_outlives_the_first_and_stops_wi
     std::fs::remove_file(&notes).unwrap();
     std::fs::write(&notes, "two notes\n").unwrap();
     std::fs::write(&pipe, "read once\n").unwrap();
+    let ended = checkout.factory(&["job", "wait", "1", "--timeout", "30s"]);
+    assert!(ended.status.success(), "{ended:?}");
     let (refused, text) = second.call("run_check", json!({"check": "has_notes"}));
     assert!(!refused, "{text}");
     assert!(
@@ -1457,7 +1494,7 @@ fn a_job_still_being_launched_as_its_session_closes_is_stopped_once_it_starts() 
         let launches = checkout.root.parent().unwrap().join("launches");
         std::fs::create_dir_all(&launches).unwrap();
         os::write_program(launches.join("systemd-run"), STARTS_LATE).unwrap();
-        let mut command = command_in_world(FACTORY, &checkout.root);
+        let mut command = command_in_world(FACTORY, world_of(&checkout.root));
         command
             .arg("mcp")
             .env("PATH", format!("{}:{path}", launches.display()))
@@ -1520,7 +1557,7 @@ fn a_transcript_slow_to_read_holds_up_neither_the_end_nor_the_next_server_and_is
         let transcript = folder.join(format!("{session}.jsonl"));
         makes_a_pipe(&transcript);
         let serves = || {
-            let mut command = command_in_world(FACTORY, &checkout.root);
+            let mut command = command_in_world(FACTORY, world_of(&checkout.root));
             command.arg("mcp").env("CLAUDE_CONFIG_DIR", &config);
             mcp_from(command, &checkout.root, Some(session))
         };
@@ -1759,7 +1796,7 @@ fn with_a_failing_file_in_both_trees(checkout: &Checkout, elsewhere: &Path) -> P
 }
 
 fn mcp_with_a_fix(checkout: &Checkout) -> Mcp {
-    let mut command = command_in_world(FACTORY, &checkout.root);
+    let mut command = command_in_world(FACTORY, world_of(&checkout.root));
     command.arg("mcp").env("TOOL_FACTORY_FIXES_A_CHECK", "1");
     mcp_from(command, &checkout.root, None)
 }
@@ -2119,13 +2156,13 @@ fn of_this_process(checkout: &Checkout, session: &str) -> Mcp {
 }
 
 fn of_an_app_below(checkout: &Checkout) -> Command {
-    let mut command = command_in_world("sh", &checkout.root);
+    let mut command = command_in_world("sh", world_of(&checkout.root));
     command.args(["-c", ENDS_WITH_ITS_SERVER, "sh", FACTORY, "mcp"]);
     command
 }
 
 fn of_an_app_apart(checkout: &Checkout, script: &str) -> Command {
-    let mut command = command_in_world("setsid", &checkout.root);
+    let mut command = command_in_world("setsid", world_of(&checkout.root));
     command.args(["-f", "sh", "-c", script, "sh", FACTORY, "mcp"]);
     command
 }
@@ -2202,7 +2239,7 @@ impl Drop for Detached {
 }
 
 fn app_apart_recorded_by_its_hook_alone(checkout: &Checkout, session: &str) -> Detached {
-    let started = command_in_world("setsid", &checkout.root)
+    let started = command_in_world("setsid", world_of(&checkout.root))
         .args(["-f", "sh", "-c", "echo $$; exec sleep 60 >/dev/null 2>&1"])
         .stderr(Stdio::null())
         .output()
@@ -2249,7 +2286,7 @@ fn of_codex(checkout: &Checkout, hooks_say: Option<&str>) -> Mcp {
         Some(_) => "printf %s \"$EVENT\" | \"$0\" hook codex >/dev/null; \"$0\" mcp; exit",
         None => "\"$0\" mcp; exit",
     };
-    let mut command = command_in_world(&codex, &checkout.root);
+    let mut command = command_in_world(&codex, world_of(&checkout.root));
     command
         .args(["-c", script, FACTORY])
         .env(

@@ -1009,6 +1009,10 @@ fn the_entry_serves_from_its_own_checkout_at_the_top_two_folders_down_and_in_a_w
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "builds behind flock and setsid, which macOS lacks"
+)]
 fn a_session_two_folders_down_with_no_build_gets_one_made_at_the_top() {
     let launched = Launched::new();
     let below = two_folders_down(&launched.main());
@@ -1100,6 +1104,10 @@ fn the_launcher_starts_a_build_in_a_repository_with_no_state_yet() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "builds behind flock and setsid, which macOS lacks"
+)]
 fn a_first_session_with_no_state_yet_gets_the_tools_of_the_build_made_for_it() {
     let launched = Launched::new();
     launched.set("no-state");
@@ -1146,6 +1154,10 @@ fn the_launcher_starts_the_main_checkouts_build_from_a_worktree_with_none() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "builds behind flock and setsid, which macOS lacks"
+)]
 fn a_session_is_answered_while_its_factory_builds_and_the_server_then_gets_every_later_request() {
     let launched = Launched::new();
     let mut client = launched.client();
@@ -1246,6 +1258,10 @@ fn with_no_build_and_no_cargo_a_session_hears_what_is_missing_and_the_next_start
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "builds behind flock and setsid, which macOS lacks"
+)]
 fn a_failed_build_leaves_a_server_that_says_why_and_builds_again_when_asked() {
     let launched = Launched::new();
     launched.set("fails");
@@ -1280,6 +1296,10 @@ fn a_failed_build_leaves_a_server_that_says_why_and_builds_again_when_asked() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "builds behind flock and setsid, which macOS lacks"
+)]
 fn a_build_that_cannot_open_the_state_is_a_failed_one_that_says_why() {
     let launched = Launched::new();
     launched.set("cannot-open");
@@ -1293,6 +1313,10 @@ fn a_build_that_cannot_open_the_state_is_a_failed_one_that_says_why() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "builds behind flock and setsid, which macOS lacks"
+)]
 fn two_sessions_opened_together_run_one_build_and_both_hear_how_it_ended() {
     for fails in [false, true] {
         let launched = Launched::new();
@@ -1321,6 +1345,10 @@ fn two_sessions_opened_together_run_one_build_and_both_hear_how_it_ended() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "builds behind flock and setsid, which macOS lacks"
+)]
 fn the_build_goes_on_when_the_client_closes() {
     let launched = Launched::new();
     let mut client = launched.client();

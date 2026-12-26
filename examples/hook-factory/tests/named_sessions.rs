@@ -393,6 +393,10 @@ fn words_that_only_describe_a_session_or_come_from_a_program_bring_nothing() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "writes the recap of an ended session through systemd-run"
+)]
 fn an_open_session_is_marked_as_still_at_work_until_it_ends() {
     const AT_WORK: &str = "still at work";
     let world = World::new();
