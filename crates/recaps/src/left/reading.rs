@@ -82,6 +82,10 @@ impl Commit {
             files: Vec::new(),
         }
     }
+
+    pub fn is_no_longer_here(&self) -> bool {
+        self.written.is_empty()
+    }
 }
 
 pub fn path_of(bytes: &[u8]) -> PathBuf {

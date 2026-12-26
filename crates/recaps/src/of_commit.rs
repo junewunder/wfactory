@@ -7,7 +7,7 @@ use clap::{Arg, ArgMatches, Command};
 use jiff::Timestamp;
 use serde::Serialize;
 use store::Store;
-use together::{Notes, Session};
+use together::{MadeCommit, Notes, Session};
 use tracker::{Tracker, UnitId};
 use wf::Hand;
 use wf::first_look::WorkTree;
@@ -103,7 +103,7 @@ fn asked_in(hand: &Hand<'_, ()>) -> anyhow::Result<WorkTree> {
     Ok(here.unwrap_or(factorys))
 }
 
-pub fn units_of(
+fn units_of(
     hand: &Hand<'_, ()>,
     here: &WorkTree,
     commits: &[&str],
@@ -147,25 +147,69 @@ fn told(revision: &str, hand: &Hand<'_, ()>) -> anyhow::Result<Told> {
     told_of(commit, &here, &Noted::of(&notes), hand)
 }
 
+pub struct WhoMade<'n> {
+    pub units: Vec<OfUnit>,
+    pub claimed_elsewhere: BTreeSet<String>,
+    pub made: Vec<Its<'n>>,
+    came_from: Vec<(&'n Session, &'n MadeCommit)>,
+}
+
+impl WhoMade<'_> {
+    fn is_a_units(&self) -> bool {
+        !(self.units.is_empty() && self.claimed_elsewhere.is_empty())
+    }
+}
+
+pub fn who_made<'n>(
+    commit: &Commit,
+    here: &WorkTree,
+    noted: &Noted<'n>,
+    hand: &Hand<'_, ()>,
+) -> anyhow::Result<WhoMade<'n>> {
+    let made = noted.made(commit);
+    let came_from = noted.came_from(commit);
+    let mut asked_about = vec![commit.id.as_str()];
+    let written_alike = came_from
+        .iter()
+        .filter(|(_, from)| from.written.as_ref() == Some(&commit.written));
+    asked_about.extend(written_alike.map(|(_, from)| from.id.as_str()));
+    if made.is_empty() {
+        let replaced = came_from.iter().flat_map(|(_, from)| &from.replaced);
+        asked_about.extend(replaced.map(String::as_str));
+    }
+    let mut asked_already = BTreeSet::new();
+    asked_about.retain(|id| asked_already.insert(*id));
+    let (units, claimed_elsewhere) = units_of(hand, here, &asked_about)?;
+    let mut who = WhoMade {
+        units,
+        claimed_elsewhere,
+        made,
+        came_from,
+    };
+    let may_be_a_units = who.is_a_units() || commit.is_no_longer_here();
+    if may_be_a_units {
+        let came_from = &mut who.came_from;
+        came_from.retain(|(_, from)| from.its_call_was_in_that_tree);
+        who.made
+            .retain(|its| came_from.iter().any(|(session, _)| *session == its.session));
+    }
+    Ok(who)
+}
+
 pub fn told_of(
     commit: Commit,
     here: &WorkTree,
     noted: &Noted<'_>,
     hand: &Hand<'_, ()>,
 ) -> anyhow::Result<Told> {
-    let mut made = noted.made(&commit);
-    let mut came_from = noted.came_from(&commit);
-    let mut asked_about = vec![commit.id.as_str()];
-    if made.is_empty() {
-        let replaced = came_from.iter().flat_map(|(_, from)| &from.replaced);
-        asked_about.extend(replaced.map(String::as_str));
-    }
-    let (units, claimed_elsewhere) = units_of(hand, here, &asked_about)?;
-    let is_a_units = !(units.is_empty() && claimed_elsewhere.is_empty());
-    if is_a_units {
-        came_from.retain(|(_, from)| from.its_call_was_in_that_tree);
-        made.retain(|its| came_from.iter().any(|(session, _)| *session == its.session));
-    }
+    let who = who_made(&commit, here, noted, hand)?;
+    let is_a_units = who.is_a_units();
+    let WhoMade {
+        units,
+        claimed_elsewhere,
+        made,
+        came_from,
+    } = who;
     let mut replaced: BTreeMap<&str, BTreeSet<&Session>> = BTreeMap::new();
     let mut holds: BTreeMap<&Session, (bool, BTreeSet<String>)> = BTreeMap::new();
     let mut rebased_by = BTreeSet::new();

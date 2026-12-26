@@ -19,7 +19,7 @@ use crate::hand_over::quoted;
 use crate::left::noted::Noted;
 use crate::left::reading::{self, commit_at, commit_named};
 use crate::left::sessions::Sessions;
-use crate::of_commit::{OfUnit, on_one_line, told_of, units_of};
+use crate::of_commit::{OfUnit, WhoMade, on_one_line, told_of, who_made};
 
 pub fn tells_of_lines(lines: &LinesNamed, hand: &Hand<'_, ()>) -> anyhow::Result<()> {
     let why = why(lines, hand)?;
@@ -209,15 +209,24 @@ impl Asking<'_> {
             Ok(found) => PullRequests::found(found.get(id).cloned().unwrap_or_default()),
             Err(why) => PullRequests::not_known(why, &told.subject),
         };
-        let is_known = !named.0.is_empty() || !units.is_empty() || !claimed_elsewhere.is_empty();
-        if !is_known {
-            let made_into_it = pull_requests.found.iter().flatten();
-            let of_it: Vec<&str> = made_into_it
-                .filter(|one| one.was_made_into(id))
-                .flat_map(|one| &one.commits)
-                .map(String::as_str)
-                .collect();
-            (units, claimed_elsewhere) = self.made_the_commits(&of_it, &mut named)?;
+        let made_into_it: Vec<&str> = pull_requests
+            .found
+            .iter()
+            .flatten()
+            .flat_map(PullRequestOfCommit::commits_it_was_made_from)
+            .map(String::as_str)
+            .collect();
+        for id in made_into_it {
+            let who = self.who_made(id)?;
+            for its in who.made {
+                named.add(its.session, How::MadeACommitOfThePullRequest, its.perhaps);
+            }
+            for unit in who.units {
+                if units.iter().all(|known| known.id != unit.id) {
+                    units.push(unit);
+                }
+            }
+            claimed_elsewhere.extend(who.claimed_elsewhere);
         }
         if named.0.is_empty() && units.is_empty() && claimed_elsewhere.is_empty() {
             commit.files.retain(|held| held.path == *file);
@@ -245,24 +254,11 @@ impl Asking<'_> {
         })
     }
 
-    fn made_the_commits(
-        &self,
-        commits: &[&str],
-        named: &mut Named,
-    ) -> anyhow::Result<(Vec<OfUnit>, BTreeSet<String>)> {
-        let (there, gone): (Vec<&str>, Vec<&str>) = commits
-            .iter()
-            .partition(|commit| commit_at(self.here, commit).is_some());
-        let mut all: Vec<reading::Commit> = Vec::new();
-        for id in &there {
-            all.push(commit_named(self.here, id)?);
-        }
-        all.extend(gone.iter().map(|id| reading::Commit::no_longer_here(id)));
-        for commit in &all {
-            for its in self.noted.made(commit) {
-                named.add(its.session, How::MadeACommitOfThePullRequest, its.perhaps);
-            }
-        }
-        units_of(self.hand, self.here, &there)
+    fn who_made(&self, id: &str) -> anyhow::Result<WhoMade<'_>> {
+        let commit = match commit_at(self.here, id) {
+            Some(_) => commit_named(self.here, id)?,
+            None => reading::Commit::no_longer_here(id),
+        };
+        who_made(&commit, self.here, self.noted, self.hand)
     }
 }

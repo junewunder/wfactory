@@ -85,6 +85,22 @@ fn a_claim_names_its_unit_by_the_key_in_its_trailer_also_when_this_state_has_no_
     );
 }
 
+#[test]
+fn a_commit_that_is_no_longer_here_is_known_by_what_is_on_record_alone() {
+    let harness = Harness::new();
+    harness.claim("fix the greeting");
+    let gone = "1".repeat(40);
+    assert_eq!(units(&harness, &gone), UnitsOfCommit::default());
+    harness
+        .sql()
+        .execute(
+            "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks) VALUES (1, 1, ?1, ?1, 0, '{}', '[]')",
+            [&gone],
+        )
+        .unwrap();
+    assert_eq!(units(&harness, &gone), the_unit());
+}
+
 fn hands_in(harness: &Harness, claim: &Claim, file: &str) -> lane::Workspace {
     harness.plan(SessionPlan::writes(file, file));
     let mut store = harness.store();

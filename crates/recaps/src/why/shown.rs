@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use lane::PullRequestOfCommit;
+use lane::{MadeFrom, PullRequestOfCommit};
 use serde::Serialize;
 use together::Session;
 use tracker::UnitId;
@@ -100,7 +100,7 @@ impl PullRequests {
         }
     }
 
-    fn lines(&self, commit: &str) -> Vec<String> {
+    fn lines(&self) -> Vec<String> {
         let Some(found) = &self.found else {
             let why = self.not_known_because.as_deref().unwrap_or_default();
             let in_the_title = self
@@ -115,23 +115,26 @@ impl PullRequests {
         found
             .iter()
             .map(|one| {
-                let made = match one.was_made_into(commit) {
-                    true => {
+                let made = match &one.commit_made_from {
+                    Some(MadeFrom::AllItsCommits) => {
                         let all = one.commits.len() as u64 + one.commits_not_listed;
+                        let not_looked_at = match one.commits_not_listed {
+                            0 => String::new(),
+                            more => format!(", {more} of them not looked at"),
+                        };
                         format!(
-                            ", whose {} GitHub made into this one",
+                            ", whose {} GitHub made into this one{not_looked_at}",
                             counted(all, "commit")
                         )
                     }
-                    false => String::new(),
-                };
-                let not_looked_at = match one.commits_not_listed {
-                    0 => String::new(),
-                    more => format!(", {more} of them not looked at"),
+                    Some(MadeFrom::Only(before)) => {
+                        format!(", where it was {} before a rebase", short(before))
+                    }
+                    None => String::new(),
                 };
                 let open = if one.is_merged { "" } else { ", not merged" };
                 format!(
-                    "  Pull request #{}{open}{made}{not_looked_at}: {}",
+                    "  Pull request #{}{open}{made}: {}",
                     one.number,
                     on_one_line(&one.url)
                 )
@@ -253,7 +256,7 @@ impl ShownPart {
                         "  It is one of the commits to ignore, but git found no earlier line that this one came from",
                     ));
                 }
-                lines.extend(commit.pull_requests.lines(&commit.id));
+                lines.extend(commit.pull_requests.lines());
             }
         }
         for unit in &self.units {

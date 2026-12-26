@@ -451,7 +451,9 @@ pub use crate::pull_request::{
     pull_request_probes, still_reports_earlier_head, unit_of_pr_arg,
 };
 pub use crate::pull_request::{IN_A_STACK_STEP, MERGED_ALREADY_STEP, PULL_REQUEST_MERGE_STEP};
-pub use crate::pull_requests_of_commits::{PullRequestOfCommit, pull_requests_of_commits};
+pub use crate::pull_requests_of_commits::{
+    MadeFrom, PullRequestOfCommit, pull_requests_of_commits,
+};
 pub use crate::ready_first::{
     NotReady, READY_LIMIT, READY_LIMIT_AT_MOST, Readiness, Remedy, WhatToDo,
 };

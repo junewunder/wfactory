@@ -42,18 +42,6 @@ fn ids(part: &Value) -> Vec<&str> {
     sessions.map(|one| one["id"].as_str().unwrap()).collect()
 }
 
-fn pull_request(number: u64, merged_as: &str, commits: &[&str]) -> Value {
-    let nodes: Vec<Value> = commits
-        .iter()
-        .map(|id| json!({"commit": {"oid": id}}))
-        .collect();
-    json!({
-        "number": number, "url": format!("https://github.com/o/r/pull/{number}"),
-        "state": "MERGED", "mergeCommit": {"oid": merged_as},
-        "commits": {"totalCount": commits.len(), "nodes": nodes},
-    })
-}
-
 impl World {
     fn new() -> World {
         let world = World {
@@ -151,11 +139,63 @@ impl World {
             .unwrap();
     }
 
-    fn github_knows(&self, pull_requests: &[Value]) {
-        let answer = json!({"data": {"repository": {"c0": {
-            "associatedPullRequests": {"nodes": pull_requests},
-        }}}});
+    fn as_github_tells(&self, commit: &str) -> Value {
+        let asked = format!("git log -1 --format='%an%n%ae%n%aI%n%P%n%B' {commit} --");
+        let told = self.sh(&asked);
+        let [name, email, date, parents, message] =
+            told.splitn(5, '\n').collect::<Vec<_>>().try_into().unwrap();
+        json!({
+            "oid": commit, "message": message,
+            "author": {"name": name, "email": email, "date": date},
+            "parents": {"totalCount": parents.split_whitespace().count()},
+        })
+    }
+
+    fn pull_request(&self, number: u64, merged_as: &str, commits: &[&str]) -> Value {
+        let nodes: Vec<Value> = commits
+            .iter()
+            .map(|id| json!({"commit": self.as_github_tells(id)}))
+            .collect();
+        json!({
+            "number": number, "url": format!("https://github.com/o/r/pull/{number}"),
+            "state": "MERGED", "mergeCommit": {"oid": merged_as},
+            "commits": {"totalCount": commits.len(), "nodes": nodes},
+        })
+    }
+
+    fn github_knows(&self, commit: &str, pull_requests: &[Value]) {
+        let mut object = self.as_github_tells(commit);
+        object["associatedPullRequests"] = json!({"nodes": pull_requests});
+        let answer = json!({"data": {"repository": {"c0": object}}});
         std::fs::write(self.at("gh-answer"), answer.to_string()).unwrap();
+    }
+
+    fn commits(&self, range: &str) -> Vec<String> {
+        let listed = self.sh(&format!("git rev-list --reverse {range}"));
+        listed.lines().map(str::to_owned).collect()
+    }
+
+    fn squashes(&self, branch: &str, message: &str) -> String {
+        let commits = self.commits(&format!("main..{branch}"));
+        let commits: Vec<&str> = commits.iter().map(String::as_str).collect();
+        self.sh(&format!(
+            "git switch -q main; git merge -q --squash {branch}; git commit -qm '{message}'"
+        ));
+        let squashed = self.sh("git rev-parse HEAD");
+        self.github_knows(&squashed, &[self.pull_request(7, &squashed, &commits)]);
+        squashed
+    }
+
+    fn has_units(&self, titles: &[&str]) -> rusqlite::Connection {
+        let sql = rusqlite::Connection::open(self.at("state/state.db")).unwrap();
+        for (id, title) in (1_i64..).zip(titles) {
+            sql.execute(
+                "INSERT INTO unit (id, key, title, state, attempt, created_at) VALUES (?1, ?2, ?3, 'queued', 1, 0)",
+                rusqlite::params![id, format!("github:o/r#{id}"), title],
+            )
+            .unwrap();
+        }
+        sql
     }
 
     fn why(&self, place: &str) -> Output {
@@ -287,10 +327,13 @@ fn a_commit_github_made_from_several_lists_the_sessions_of_the_pull_request() {
         "{told}"
     );
 
-    world.github_knows(&[
-        pull_request(9, "later", &[&squashed]),
-        pull_request(7, &squashed, &commits),
-    ]);
+    world.github_knows(
+        &squashed,
+        &[
+            world.pull_request(9, "later", &[&squashed]),
+            world.pull_request(7, &squashed, &commits),
+        ],
+    );
     let part = world.part("file:4");
     assert_eq!(part["commit"]["id"], squashed, "{part:#}");
     assert_eq!(part["commit"]["pull_requests"]["found"][0]["number"], 7);
@@ -302,6 +345,117 @@ fn a_commit_github_made_from_several_lists_the_sessions_of_the_pull_request() {
     assert!(told.contains(says), "{told}");
     let asked = std::fs::read_to_string(world.at("gh-answer.asked")).unwrap();
     assert!(asked.contains(&squashed), "{asked}");
+}
+
+fn unit_ids(part: &Value) -> Vec<i64> {
+    let units = part["units"].as_array().unwrap().iter();
+    units.map(|unit| unit["id"].as_i64().unwrap()).collect()
+}
+
+#[test]
+fn a_squash_whose_message_ends_in_a_units_claim_still_names_the_session_beside_the_unit() {
+    let world = World::new();
+    world.has_units(&["Fold the paper"]);
+    world.sh("git switch -q -c work");
+    world.types(ONE, "count the sheets");
+    world.runs(ONE, "echo one >> file; git commit -qam one");
+    let claim = "Wf-Claim: github:o/r#1";
+    world.sh(&format!(
+        "echo two > notes; git add .; git commit -qm 'two\n\n{claim}'"
+    ));
+    world.squashes("work", &format!("Count (#7)\n\n* one\n\n* two\n\n{claim}"));
+    let part = world.part("file:4");
+    assert_eq!(unit_ids(&part), [1], "{part:#}");
+    assert_eq!(ids(&part), [ONE], "{part:#}");
+    assert_eq!(
+        part["sessions"][0]["how"],
+        "made_a_commit_of_the_pull_request"
+    );
+    assert_eq!(part["sessions"][0]["message"]["text"], "count the sheets");
+
+    let wrote = world.sh("git rev-parse work~1");
+    world.sh("git branch -q -D work; git reflog expire --expire=now --all; git gc -q --prune=now");
+    world.sh(&format!("! git cat-file -e {wrote} 2>/dev/null"));
+    let part = world.part("file:4");
+    assert_eq!((unit_ids(&part), ids(&part)), (vec![1], vec![ONE]));
+}
+
+#[test]
+fn a_squash_of_two_units_names_both_and_no_session_whose_call_only_ran_meanwhile() {
+    let world = World::new();
+    let sql = world.has_units(&["Fold the paper", "Bind the book"]);
+    let hands_in = |unit: i64, tree: &str, does: &str| {
+        let made = world.sh(&format!(
+            "cd {tree}; {does}; git add .; git commit -qm by-unit-{unit}; git rev-parse HEAD HEAD~1"
+        ));
+        let (commit, base) = made.split_once('\n').unwrap();
+        sql.execute(
+            "INSERT INTO candidate (unit, attempt, commit_sha, base, handed_at, checked, checks) VALUES (?1, 1, ?2, ?3, 0, '{}', '[]')",
+            rusqlite::params![unit, commit, base],
+        )
+        .unwrap();
+    };
+    let tree = "../state/work/unit-1-a1";
+    world.sh(&format!("git worktree add -q -b work {tree}"));
+    let commits = "git commit -q --allow-empty -m own";
+    world.call(TWO, "PreToolUse", commits);
+    hands_in(1, tree, "echo one >> file");
+    hands_in(2, tree, "echo two > notes");
+    world.sh(&format!("git worktree remove {tree}"));
+    world.sh(commits);
+    world.call(TWO, "PostToolUse", commits);
+    let noted = world.sh("grep -rh . ../state/together");
+    for commit in world.commits("main..work") {
+        assert!(noted.contains(&commit), "no session is noted for {commit}");
+    }
+
+    world.squashes("work", "Count (#7)");
+    let part = world.part("file:4");
+    assert_eq!(unit_ids(&part), [1, 2], "{part:#}");
+    assert_eq!(ids(&part), [""; 0], "{part:#}");
+    let told = world.told("file:4");
+    for unit in [
+        "By unit 1 \"Fold the paper\"",
+        "By unit 2 \"Bind the book\"",
+    ] {
+        assert!(told.contains(unit), "{told}");
+    }
+
+    std::fs::remove_file(world.at("gh-answer")).unwrap();
+    world.sh("git switch -q -c rebased main~1; git cherry-pick work~2..work");
+    let part = world.part("file:4");
+    assert_ne!(part["commit"]["id"], world.sh("git rev-parse work~1"));
+    assert_eq!(unit_ids(&part), [1], "{part:#}");
+    assert_eq!(ids(&part), [""; 0], "{part:#}");
+}
+
+#[test]
+fn a_commit_rebased_on_github_leads_to_the_one_it_was_and_not_to_the_rest_of_the_pull_request() {
+    let world = World::new();
+    world.sh("git switch -q -c work");
+    world.types(TWO, "write it down");
+    world.runs(TWO, "echo two > notes; git add .; git commit -qm two");
+    world.sh("echo hand >> file; git commit -qam hand");
+    let commits = world.commits("main..work");
+    let commits: Vec<&str> = commits.iter().map(String::as_str).collect();
+    world.sh("git switch -q main; echo x > apart; git add .; git commit -qm apart; git cherry-pick main..work");
+    let rebased = world.sh("git rev-parse HEAD");
+    world.github_knows(&rebased, &[world.pull_request(7, &rebased, &commits)]);
+
+    let part = world.part("file:4");
+    assert_eq!(part["commit"]["id"], rebased, "{part:#}");
+    assert_eq!(ids(&part), [""; 0], "{part:#}");
+    let told = world.told("file:4");
+    let says = format!(
+        "\n  Pull request #7, where it was {} before a rebase: https",
+        &commits[1][..10]
+    );
+    assert!(told.contains(&says), "{told}");
+
+    let notes = world.sh("git rev-parse HEAD~1");
+    world.github_knows(&notes, &[world.pull_request(7, &rebased, &commits)]);
+    let part = world.part("notes:1");
+    assert_eq!(ids(&part), [TWO], "{part:#}");
 }
 
 #[test]
