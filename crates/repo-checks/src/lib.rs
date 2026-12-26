@@ -1,4 +1,5 @@
 mod arguments;
+mod ci;
 mod commands;
 mod files;
 mod judge;
@@ -14,6 +15,9 @@ use std::path::Path;
 
 use serde::Serialize;
 
+pub use crate::ci::{
+    Job, NotFollowed, NotFollowedBecause, Reason, Runner, RunsHere, Step, System, Trigger, What,
+};
 pub use crate::commands::kind_of_check_run_by;
 pub use crate::lints::Lints;
 pub use crate::names::says_it_checks;
@@ -100,17 +104,29 @@ pub struct Listing {
     pub top: String,
     pub checks: Vec<Check>,
     pub not_checks: Vec<NotACheck>,
+    pub ci: Vec<Job>,
     pub not_read: Vec<NotRead>,
 }
 
 pub fn list(folder: &Path) -> anyhow::Result<Listing> {
+    list_as_on(folder, System::HERE)
+}
+
+pub fn list_as_on(folder: &Path, here: System) -> anyhow::Result<Listing> {
     let tracked = files::Files::of(folder)?;
     let found = sources::read(&tracked);
-    let (checks, not_checks) = judge::sorted(&found.entries);
+    let index = judge::Index::of(&found.entries);
+    let (checks, not_checks) = judge::sorted(&index);
+    let ci = ci::read(&tracked, &index, here);
+    let mut not_read = found.not_read;
+    not_read.extend(ci.not_read);
+    not_read.sort();
+    not_read.dedup();
     Ok(Listing {
         top: tracked.top().display().to_string(),
         checks,
         not_checks,
-        not_read: found.not_read,
+        ci: ci.jobs,
+        not_read,
     })
 }

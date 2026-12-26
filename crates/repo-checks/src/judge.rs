@@ -6,14 +6,14 @@ use crate::commands::{self, Call, Known, Reading, Where};
 use crate::sources::{Entry, Runner};
 use crate::{Called, Check, Does, Evidence, Kind, NotACheck, SaidBy, Script, names, paths};
 
-struct Index<'a> {
+pub struct Index<'a> {
     entries: &'a [Entry],
     named: BTreeMap<(Runner, &'a str), Vec<usize>>,
     homes: BTreeSet<(Runner, &'a str)>,
 }
 
 impl<'a> Index<'a> {
-    fn of(entries: &'a [Entry]) -> Index<'a> {
+    pub fn of(entries: &'a [Entry]) -> Index<'a> {
         let mut index = Index {
             entries,
             named: BTreeMap::new(),
@@ -30,6 +30,20 @@ impl<'a> Index<'a> {
             }
         }
         index
+    }
+
+    pub fn scripts_called(&self, text: &str, directory: Option<&str>) -> Vec<Called> {
+        let reading = commands::read(&[text.to_owned()], directory, self);
+        let mut seen = BTreeSet::new();
+        reading
+            .calls
+            .iter()
+            .flat_map(|call| self.called(call))
+            .filter(|at| seen.insert(*at))
+            .map(|at| &self.entries[at])
+            .filter(|entry| !entry.declared.only_called)
+            .map(called)
+            .collect()
     }
 
     fn defaults(&self, runner: Runner) -> Vec<usize> {
@@ -103,6 +117,13 @@ impl<'a> Index<'a> {
     }
 }
 
+fn called(entry: &Entry) -> Called {
+    Called {
+        command: entry.declared.command.clone(),
+        directory: paths::shown(&entry.directory),
+    }
+}
+
 impl Known for Index<'_> {
     fn has(&self, call: &Call) -> bool {
         !self.called(call).is_empty()
@@ -127,13 +148,13 @@ struct Judge<'a> {
     judged: Vec<Judged<'a>>,
 }
 
-pub fn sorted(entries: &[Entry]) -> (Vec<Check>, Vec<NotACheck>) {
-    let index = Index::of(entries);
+pub fn sorted(index: &Index<'_>) -> (Vec<Check>, Vec<NotACheck>) {
+    let entries = index.entries;
     let judged = entries
         .iter()
         .enumerate()
         .map(|(own, entry)| {
-            let reading = commands::read(&entry.declared.runs, &entry.directory, &index);
+            let reading = commands::read(&entry.declared.runs, Some(&entry.directory), index);
             let beside = entry.declared.calls.iter().map(|name| Call {
                 runner: entry.runner,
                 name: Some(name.clone()),
@@ -200,11 +221,8 @@ impl Judge<'_> {
             calls: calls
                 .iter()
                 .map(|at| self.judged[*at].entry)
-                .filter(|called| !called.declared.only_called)
-                .map(|called| Called {
-                    command: called.declared.command.clone(),
-                    directory: paths::shown(&called.directory),
-                })
+                .filter(|entry| !entry.declared.only_called)
+                .map(called)
                 .collect(),
         }
     }
