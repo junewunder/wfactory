@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
 use std::io::Result as IoResult;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::Sandbox;
+
+const MOST_LINKS_ON_A_WAY: usize = 64;
 
 const SEEN_BY_EVERY_FENCED_JOB: &str = r#"(version 1)
 (deny default)
@@ -21,6 +23,7 @@ pub(crate) struct RealSandbox {
     hidden: BTreeSet<PathBuf>,
     read_only: BTreeSet<PathBuf>,
     writable: BTreeSet<PathBuf>,
+    hidden_links: BTreeSet<PathBuf>,
     output: Option<PathBuf>,
 }
 
@@ -35,8 +38,15 @@ impl RealSandbox {
         let real = |paths: &[PathBuf]| -> Result<BTreeSet<PathBuf>, String> {
             paths.iter().map(|path| real_path(path)).collect()
         };
+        let hidden = real(&sandbox.hidden)?;
+        let mut hidden_links = BTreeSet::new();
+        for seen in sandbox.read_only.iter().chain(&sandbox.writable) {
+            hidden_links.extend(real_links_on_the_way_to(seen)?);
+        }
+        hidden_links.retain(|link| hidden.iter().any(|hidden| link.starts_with(hidden)));
         Ok(RealSandbox {
-            hidden: real(&sandbox.hidden)?,
+            hidden,
+            hidden_links,
             read_only: real(&sandbox.read_only)?,
             writable: real(&sandbox.writable)?,
             output: None,
@@ -82,6 +92,7 @@ impl RealSandbox {
         for path in self
             .hidden_folders_above_what_is_seen()
             .into_iter()
+            .chain(self.hidden_links.iter().map(PathBuf::as_path))
             .chain(output)
         {
             rule("allow file-read-metadata", "literal", path)?;
@@ -109,6 +120,7 @@ impl RealSandbox {
         self.read_only
             .iter()
             .chain(&self.writable)
+            .chain(&self.hidden_links)
             .flat_map(|seen| seen.ancestors().skip(1))
             .filter(|above| self.hidden.iter().any(|hidden| above.starts_with(hidden)))
             .collect()
@@ -137,21 +149,68 @@ fn in_a_profile(path: &Path) -> Result<&str, String> {
 
 pub(crate) fn real_path(path: &Path) -> Result<PathBuf, String> {
     in_a_profile(path)?;
-    as_the_kernel_names_it(path).map_err(|error| {
-        format!(
-            "cannot resolve {}, and a sandbox rule for a path that is not the real one is accepted and does nothing: {error}",
-            path.display()
-        )
-    })
+    as_the_kernel_names_it(path).map_err(|error| cannot_resolve(path, &error))
+}
+
+fn cannot_resolve(path: &Path, error: &std::io::Error) -> String {
+    format!(
+        "cannot resolve {}, and a sandbox rule for a path that is not the real one is accepted and does nothing: {error}",
+        path.display()
+    )
+}
+
+fn real_links_on_the_way_to(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let named = |component: Component<'_>| component.as_os_str().to_owned();
+    let mut links = Vec::new();
+    let mut at = PathBuf::new();
+    let mut left: Vec<_> = path.components().rev().map(named).collect();
+    while let Some(name) = left.pop() {
+        if name == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(&name);
+        let found = next
+            .symlink_metadata()
+            .map_err(|error| cannot_resolve(path, &error))?;
+        if !found.is_symlink() {
+            at = next;
+            continue;
+        }
+        if links.len() == MOST_LINKS_ON_A_WAY {
+            return Err(format!(
+                "cannot resolve {}: more than {MOST_LINKS_ON_A_WAY} links lie on the way to it",
+                path.display()
+            ));
+        }
+        let target = next
+            .read_link()
+            .map_err(|error| cannot_resolve(path, &error))?;
+        left.extend(target.components().rev().map(named));
+        links.push(
+            link_as_the_kernel_names_it(&next).map_err(|error| cannot_resolve(path, &error))?,
+        );
+    }
+    Ok(links)
 }
 
 #[cfg(target_os = "macos")]
 fn as_the_kernel_names_it(path: &Path) -> IoResult<PathBuf> {
+    name_of_what_opens(path, rustix::fs::OFlags::NONBLOCK)
+}
+
+#[cfg(target_os = "macos")]
+fn link_as_the_kernel_names_it(link: &Path) -> IoResult<PathBuf> {
+    name_of_what_opens(link, rustix::fs::OFlags::SYMLINK)
+}
+
+#[cfg(target_os = "macos")]
+fn name_of_what_opens(path: &Path, how: rustix::fs::OFlags) -> IoResult<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
 
     use rustix::fs::{Mode, OFlags, getpath, open};
 
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | how;
     let name = getpath(open(path, flags, Mode::empty())?)?;
     Ok(PathBuf::from(std::ffi::OsString::from_vec(
         name.into_bytes(),
@@ -163,12 +222,20 @@ fn as_the_kernel_names_it(path: &Path) -> IoResult<PathBuf> {
     path.canonicalize()
 }
 
+#[cfg(not(target_os = "macos"))]
+fn link_as_the_kernel_names_it(link: &Path) -> IoResult<PathBuf> {
+    let folder = link.parent().unwrap_or(link).canonicalize()?;
+    Ok(folder.join(link.file_name().unwrap_or_default()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
 
-    use super::{OwnPlaces, RealSandbox, as_the_kernel_names_it, sandbox_profile};
+    use super::{
+        OwnPlaces, RealSandbox, SEEN_BY_EVERY_FENCED_JOB, as_the_kernel_names_it, sandbox_profile,
+    };
     use crate::Sandbox;
 
     fn world() -> (tempfile::TempDir, PathBuf) {
@@ -220,6 +287,51 @@ mod tests {
             let profile = sandbox_profile(&sandbox_in(&at.join(given))).unwrap();
             assert_eq!(profile, wanted, "given through {given}");
         }
+    }
+
+    #[test]
+    fn a_link_in_a_hidden_folder_on_the_way_to_what_is_seen_may_be_followed_and_no_more() {
+        let (_held, at) = world();
+        let home = at.join("real/home");
+        for folder in ["real/dotfiles", "real/home/links", "real/volume/cargo/bin"] {
+            std::fs::create_dir_all(at.join(folder)).unwrap();
+        }
+        std::fs::write(at.join("real/dotfiles/gitconfig"), "").unwrap();
+        for (target, link) in [
+            ("../dotfiles/gitconfig", ".gitconfig"),
+            ("links/cargo", ".cargo"),
+            ("../../volume/cargo", "links/cargo"),
+            ("state", "to state"),
+            ("../dotfiles", "not on the way"),
+        ] {
+            symlink(target, home.join(link)).unwrap();
+        }
+        let sandbox = Sandbox {
+            hidden: vec![at.join("linked/home")],
+            writable: vec![at.join("linked/home/to state/tree")],
+            read_only: vec![
+                at.join("linked/home/.gitconfig"),
+                at.join("linked/home/.cargo/bin"),
+            ],
+        };
+        let real = at.join("real");
+        let real = real.to_str().unwrap();
+        let wanted = format!(
+            r#"{SEEN_BY_EVERY_FENCED_JOB}(deny file-read* file-map-executable process-exec* file-write* (subpath "{real}/home"))
+(allow file-read* file-map-executable process-exec* (subpath "{real}/dotfiles/gitconfig"))
+(allow file-read* file-map-executable process-exec* (subpath "{real}/volume/cargo/bin"))
+(allow file-read* file-map-executable process-exec* file-write* (subpath "{real}/home/state/tree"))
+(deny file-write-unlink (literal "{real}/home/state/tree"))
+(allow file-read-metadata (literal "{real}/home"))
+(allow file-read-metadata (literal "{real}/home/links"))
+(allow file-read-metadata (literal "{real}/home/state"))
+(allow file-read-metadata (literal "{real}/home/.cargo"))
+(allow file-read-metadata (literal "{real}/home/.gitconfig"))
+(allow file-read-metadata (literal "{real}/home/links/cargo"))
+(allow file-read-metadata (literal "{real}/home/to state"))
+"#
+        );
+        assert_eq!(sandbox_profile(&sandbox).unwrap(), wanted);
     }
 
     #[test]

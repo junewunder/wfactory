@@ -27,6 +27,8 @@ sub probes {
     $can->("read_hidden", $reads->("$at/home/secret"));
     $can->("read_hidden_by_its_volume", $reads->("/System/Volumes/Data$at/home/secret"));
     $can->("list_hidden", opendir(my $folder, "$at/home"));
+    $can->("read_hidden_by_a_link", $reads->("$at/home/link to secret"));
+    $can->("list_links", opendir(my $links, "$at/home/links"));
     $can->("run_hidden", system("$at/home/program") == 0);
     $can->("connect", IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Timeout => 5));
     $can->("listen", IO::Socket::INET->new(LocalAddr => "127.0.0.1", Listen => 1));
@@ -34,6 +36,9 @@ sub probes {
     $can->("write_seen", $writes->("$at/home/seen/file"));
     $can->("link_seen", link("$at/home/seen/file", "tree-$who"));
     $can->("read_seen", $reads->("$at/home/seen/file"));
+    $can->("read_seen_by_a_hidden_link", $reads->("$at/home/link to seen"));
+    $can->("run_seen_by_a_hidden_link", system("$at/home/links/tools/program") == 0);
+    $can->("write_tree_by_a_hidden_link", $writes->("$at/home/link to tree/$who"));
     $can->("write_tree", $writes->("$at/home/tree/$who"));
     $can->("write_temporary", $writes->("$ENV{TMPDIR}/$who"));
     $can->("write_null", $writes->("/dev/null"));
@@ -54,12 +59,21 @@ exit($? == 0 ? 0 : 1);
 fn laid_out() -> (tempfile::TempDir, PathBuf) {
     let held = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let real = held.path().canonicalize().unwrap().join("real");
-    for folder in ["home/tree", "home/seen", "outside"] {
+    for folder in ["home/tree", "home/seen", "home/links", "outside", "tools"] {
         std::fs::create_dir_all(real.join(folder)).unwrap();
     }
     std::fs::write(real.join("home/secret"), "made up\n").unwrap();
     std::fs::write(real.join("home/seen/file"), "seen\n").unwrap();
     std::fs::copy("/usr/bin/true", real.join("home/program")).unwrap();
+    std::fs::copy("/usr/bin/true", real.join("tools/program")).unwrap();
+    for (target, link) in [
+        ("seen/file", "link to seen"),
+        ("secret", "link to secret"),
+        ("tree", "link to tree"),
+        ("../../tools", "links/tools"),
+    ] {
+        symlink(target, real.join("home").join(link)).unwrap();
+    }
     symlink(&real, held.path().join("linked")).unwrap();
     (held, real)
 }
@@ -75,8 +89,12 @@ fn probed(what: &str, fence_through: Option<&str>) -> BTreeMap<String, String> {
         dir: real.join("home/tree"),
         sandbox: fence_through.map(|through| Sandbox {
             hidden: vec![given(through, "home")],
-            writable: vec![given(through, "home/tree")],
-            read_only: vec![given(through, "home/seen")],
+            writable: vec![given(through, "home/link to tree")],
+            read_only: vec![
+                given(through, "home/seen"),
+                given(through, "home/link to seen"),
+                given(through, "home/links/tools"),
+            ],
         }),
         ..unit.spec(&["/usr/bin/perl", "-e", PROBE, &port, at])
     };
@@ -100,10 +118,12 @@ fn through_a_link(held: &Path, through: &str) -> PathBuf {
     }
 }
 
-const CLOSED: [&str; 9] = [
+const CLOSED: [&str; 11] = [
     "read_hidden",
     "read_hidden_by_its_volume",
     "list_hidden",
+    "read_hidden_by_a_link",
+    "list_links",
     "run_hidden",
     "connect",
     "listen",
@@ -111,7 +131,15 @@ const CLOSED: [&str; 9] = [
     "write_seen",
     "link_seen",
 ];
-const OPEN: [&str; 4] = ["read_seen", "write_tree", "write_temporary", "write_null"];
+const OPEN: [&str; 7] = [
+    "read_seen",
+    "read_seen_by_a_hidden_link",
+    "run_seen_by_a_hidden_link",
+    "write_tree_by_a_hidden_link",
+    "write_tree",
+    "write_temporary",
+    "write_null",
+];
 
 fn assert_answers(answers: &BTreeMap<String, String>, probes: &[&str], wanted: &str) {
     for who in ["job", "child"] {
