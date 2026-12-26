@@ -1285,6 +1285,59 @@ fn a_session_closed_while_a_tool_hangs_asks_its_jobs_to_stop_and_is_gone_at_once
     closes_in_time_during("count_words", &json!({"path": "notes.txt"}));
 }
 
+#[test]
+fn a_check_two_sessions_wait_for_is_one_job_that_outlives_the_first_and_stops_with_the_last() {
+    let checkout = Checkout::new();
+    let notes = checkout.root.join("notes.txt");
+    let pipe = checkout.root.with_file_name("notes-pipe");
+    makes_a_pipe(&pipe);
+    let kept_by_the_machine_not_the_repository = "/admission*\n";
+    std::fs::write(
+        checkout.root.join(".git/info/exclude"),
+        kept_by_the_machine_not_the_repository,
+    )
+    .unwrap();
+    let look = json!({"check": "has_notes", "wait_seconds": 0});
+    let asks = |mcp: &mut Mcp, whose: &str| {
+        let (refused, text) = mcp.call("run_check", look.clone());
+        assert!(!refused && text.contains("is still running: "), "{text}");
+        assert!(text.contains(whose), "{text}");
+    };
+    let both = || {
+        std::fs::remove_file(&notes).unwrap();
+        std::os::unix::fs::symlink(&pipe, &notes).unwrap();
+        let (mut first, mut second) = (checkout.mcp(), checkout.mcp());
+        asks(&mut first, "or when this session ends");
+        asks(&mut second, "or once no session waits for it");
+        (first, second)
+    };
+    let (first, mut second) = both();
+    assert_eq!(checkout.jobs().len(), 1);
+    first.end_session();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(checkout.job_state(1), "running");
+    std::fs::remove_file(&notes).unwrap();
+    std::fs::write(&notes, "two notes\n").unwrap();
+    std::fs::write(&pipe, "read once\n").unwrap();
+    let (refused, text) = second.call("run_check", json!({"check": "has_notes"}));
+    assert!(!refused, "{text}");
+    assert!(
+        text.contains("the check has_notes passed.")
+            && text.contains(" Full output for job 1 is in "),
+        "{text}"
+    );
+    second.end_session();
+
+    let (first, second) = both();
+    assert_eq!(checkout.jobs().len(), 2);
+    first.end_session();
+    assert_eq!(checkout.job_state(2), "running");
+    second.end_session();
+    wait_for("the job to stop with the last session", || {
+        checkout.job_state(2) != "running"
+    });
+}
+
 const STARTS_LATE: &str = r#"#!/bin/sh
 case "$*" in *"sleep 30"*) ;; *) exec "$REAL_SYSTEMD_RUN" "$@" ;; esac
 touch "$LAUNCHES/asked"

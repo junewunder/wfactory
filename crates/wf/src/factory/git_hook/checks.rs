@@ -8,6 +8,7 @@ use super::{AskedByGit, refusal};
 use crate::cli::GitHook;
 use crate::commands::open_store_as_it_stands;
 use crate::factory::Factory;
+use crate::factory::harness_file::FILE;
 use crate::guard::at_git::GitAct;
 use crate::hook::Answer;
 use crate::hook::hearing::{Ask, Asking};
@@ -28,7 +29,26 @@ struct Left {
 impl Factory {
     pub(super) fn left_unchecked(&self, asked: &AskedByGit) -> Answer {
         let is_a_push = matches!(asked.act, GitAct::Push { .. });
-        if is_a_push || self.owner_checks.is_empty() || asked.is_judged_by_a_units_checks() {
+        if is_a_push || asked.is_judged_by_a_units_checks() {
+            return Answer::Nothing;
+        }
+        let of_the_factory = self.left_unchecked_of_those_known(asked);
+        let Err(why) = self.refused_file() else {
+            return of_the_factory;
+        };
+        let unread = format!(
+            "Whether its staged files passed the checks of {FILE} could not be looked up: {}.",
+            in_one_line(&why)
+        );
+        match of_the_factory {
+            Answer::Refusal(words) => Answer::Refusal(format!("{words}\n{unread}")),
+            Answer::ForAgent(words) => Answer::ForAgent(format!("{words}\n{unread}")),
+            _ => Answer::ForAgent(unread),
+        }
+    }
+
+    fn left_unchecked_of_those_known(&self, asked: &AskedByGit) -> Answer {
+        if self.owner_checks.is_empty() {
             return Answer::Nothing;
         }
         let scope = OwnerScope::new(asked.folder.clone(), Vec::new(), None)

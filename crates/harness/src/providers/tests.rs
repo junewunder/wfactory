@@ -7,6 +7,7 @@ mod earlier_findings;
 mod effort;
 mod gate_shown;
 mod guides;
+mod review_guides;
 mod second_arm;
 #[path = "../../../lane/tests/support/mod.rs"]
 pub(crate) mod support;

@@ -21,8 +21,10 @@ mod check;
 mod check_again;
 mod check_answer;
 mod check_by_eye;
+mod check_wait;
 mod checks_ran;
 mod claim_hold;
+mod claim_part;
 mod claude;
 mod claude_calls;
 mod clean;
@@ -240,11 +242,13 @@ pub use crate::check_by_eye::{
     AnswerByEye, CheckByEye, NeededByEye, SAW_COMMAND, SaidByAPerson, SeenOnTheseFiles,
     WhatToLookAt,
 };
+pub use crate::check_wait::SharedRun;
 pub use crate::checks_ran::{CheckRan, RanAs, checks_ran};
 pub use crate::claim_hold::{
     CLAIM_HOLD_DIR, ClaimHold, ClaimHolds, ClaimsHeld, LAST_LOOK_TAKES, OutsideHours,
     THE_MOVE_TAKES, claim_holds, claims_last_held_at,
 };
+pub use crate::claim_part::ClaimStands;
 pub use crate::claude::{
     BASH_COMMAND_CHARS, CLAUDE_SIGN_IN_ENV, CONFIG_DIR_VAR, ClaudeCode, KeptCall, KeptTranscript,
     LIMIT_PHRASES, LIMIT_WORDS_CHARS, PROJECTS_DIR, PermissionMode, READ_TOOLS, TOOL_INPUT_CHARS,
@@ -361,11 +365,11 @@ pub use crate::old_outputs::cut_old_outputs;
 pub use crate::on_no_branch::sessions_work_on_no_branch;
 pub use crate::open_failure::RUN_AGAIN_STEP;
 pub use crate::outage::{OUTAGE_FILE, github_outage, outage_file, unanswered_in};
-pub use crate::owner::{OwnerJobTag, OwnerScope};
+pub use crate::owner::{OwnerJobTag, OwnerScope, StoppedOrLeft};
 pub use crate::owner_calls::{CallsWanted, OwnersServer, UnitsSpan, UnitsSpans};
 pub use crate::owner_check::{
     ALL_NEEDED, AllNeededAsk, AllNeededRun, CheckTarget, EarlierRun, NeededWait, OwnerCheckRun,
-    OwnerChecks, RunNotCounted,
+    OwnerChecks, RunNotCounted, RunToHear,
 };
 pub use crate::pictures::{
     Download, NotKept, PICTURE_BYTES_AT_MOST, PICTURES_AT_MOST, PICTURES_DIR, PICTURES_LEFT_OUT,

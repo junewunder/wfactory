@@ -71,7 +71,7 @@ pub fn tests_run(
     commit: &str,
     outputs: &[String],
 ) -> anyhow::Result<Vec<TestRun>> {
-    let changes = Changes::of(dir, git::changes_between(dir, base, commit)?)?;
+    let changes = Changes::of(dir, git::changes_between(dir, base, commit)?, None)?;
     if changes.added.is_empty() {
         return Ok(Vec::new());
     }

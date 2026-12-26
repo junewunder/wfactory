@@ -7,7 +7,8 @@ use anyhow::Context;
 use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
 use lane::{
-    CheckRunner, Clock, Judged, OwnerCheckRun, OwnerChecks, OwnerScope, RunAsk, Unanswered,
+    CheckRunner, Clock, Judged, OwnerCheckRun, OwnerChecks, OwnerScope, RunAsk, SharedRun,
+    StoppedOrLeft, Unanswered,
 };
 use serde::Serialize;
 
@@ -103,12 +104,8 @@ impl Factory {
             )
         });
         if let Some(signal) = signal {
-            let stopped = scope.stop_started(&mut runner)?;
-            out.show(&CalledOff {
-                check: args.check.clone(),
-                signal,
-                stopped,
-            })?;
+            let ended = scope.stop_or_leave_started(&mut runner)?;
+            out.show(&CalledOff::of(&args.check, signal, run.job(), ended))?;
             return Ok(ended_by_signal(signal));
         }
         let mut answered = Answered::of(&args.check, &run);
@@ -165,8 +162,9 @@ fn run_to_its_end(
             scope.run_check_telling(runner, &ask, &mut checks, &mut unanswered, &|started| {
                 shown.set(out.show(&Began {
                     check: args.check.clone(),
-                    job: started.id,
-                    output: started.spec.output.clone(),
+                    job: started.job.id,
+                    output: started.job.spec.output.clone(),
+                    started_by: started.shared.map(SharedRun::whose),
                 }));
             })?;
         shown.replace(Ok(()))?;
@@ -182,16 +180,20 @@ struct Began {
     check: String,
     job: JobId,
     output: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_by: Option<String>,
 }
 
 impl Render for Began {
     fn human(&self) -> String {
-        format!(
-            "started the check {} as job {}\noutput: {}",
-            self.check,
-            self.job,
-            self.output.display()
-        )
+        let began = match &self.started_by {
+            Some(whose) => format!(
+                "waiting for the check {} that {whose} runs on the same files as job {}",
+                self.check, self.job
+            ),
+            None => format!("started the check {} as job {}", self.check, self.job),
+        };
+        format!("{began}\noutput: {}", self.output.display())
     }
 }
 
@@ -200,13 +202,36 @@ struct CalledOff {
     check: String,
     signal: i32,
     stopped: Vec<JobId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left: Option<JobId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    already_ending: Option<JobId>,
+}
+
+impl CalledOff {
+    fn of(check: &str, signal: i32, waited_for: Option<JobId>, ended: StoppedOrLeft) -> CalledOff {
+        let is_left = |job: &JobId| ended.left_to_others.contains(job);
+        CalledOff {
+            check: check.to_owned(),
+            signal,
+            left: waited_for.filter(is_left),
+            already_ending: waited_for.filter(|job| !is_left(job) && !ended.stopped.contains(job)),
+            stopped: ended.stopped,
+        }
+    }
 }
 
 impl Render for CalledOff {
     fn human(&self) -> String {
-        let what = match self.stopped.first() {
-            Some(job) => format!("stopped it: job {job} ends with no verdict"),
-            None => String::from("ended its wait for room: nothing was started"),
+        let what = match (self.stopped.first(), self.left, self.already_ending) {
+            (Some(job), _, _) => format!("stopped it: job {job} ends with no verdict"),
+            (None, Some(job), _) => {
+                format!("ended its wait: job {job} goes on for another session")
+            }
+            (None, None, Some(job)) => {
+                format!("ended its wait: job {job} had already ended or was already being stopped")
+            }
+            (None, None, None) => String::from("ended its wait for room: nothing was started"),
         };
         format!("the check {}: signal {} {what}", self.check, self.signal)
     }
@@ -263,5 +288,48 @@ impl Answered {
 impl Render for Answered {
     fn human(&self) -> String {
         self.in_words.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jobs::JobId;
+    use lane::StoppedOrLeft;
+
+    use super::CalledOff;
+    use crate::output::Render;
+
+    #[test]
+    fn a_check_called_off_says_its_job_goes_on_only_when_it_was_left_to_another_session() {
+        let job = JobId(7);
+        let ended = |stopped: &[JobId], left_to_others: &[JobId]| StoppedOrLeft {
+            stopped: stopped.to_vec(),
+            left_to_others: left_to_others.to_vec(),
+        };
+        for (waited_for, ended, says) in [
+            (
+                Some(job),
+                ended(&[job], &[]),
+                "stopped it: job 7 ends with no verdict",
+            ),
+            (
+                Some(job),
+                ended(&[], &[job]),
+                "ended its wait: job 7 goes on for another session",
+            ),
+            (
+                Some(job),
+                ended(&[], &[]),
+                "ended its wait: job 7 had already ended or was already being stopped",
+            ),
+            (
+                None,
+                ended(&[], &[]),
+                "ended its wait for room: nothing was started",
+            ),
+        ] {
+            let said = CalledOff::of("gate", 2, waited_for, ended).human();
+            assert_eq!(said, format!("the check gate: signal 2 {says}"));
+        }
     }
 }

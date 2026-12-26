@@ -89,7 +89,7 @@ impl Factory {
         state_dir: &Path,
         now: Timestamp,
     ) -> Option<LastChecked> {
-        let (manifest, _) = self.built_from.as_ref()?;
+        let (manifest, _) = self.crate_built_from()?;
         LastChecked::behind(top, manifest, state_dir, now)
     }
 
@@ -100,10 +100,10 @@ impl Factory {
         state_dir: &Path,
         limit: Duration,
     ) -> Option<AsksForAnother> {
-        let (manifest, _) = self.built_from.as_ref()?;
+        let (manifest, _) = self.crate_built_from()?;
         let asks = || Asks {
             factory: self.name.clone(),
-            manifest: manifest.clone(),
+            manifest: manifest.to_owned(),
             remote: self.remote.clone(),
             branch: self.branch.clone(),
         };

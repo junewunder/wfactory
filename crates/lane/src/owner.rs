@@ -1,13 +1,16 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, JobId, Jobs, NoRoom, Request};
+use jobs::{Job, JobId, Jobs, NoRoom, Request, load_job};
 use machines::Machine;
 use machines::job::State;
 use os::Os;
+use rusqlite::Connection;
 use store::Store;
 
 use crate::check_by_eye::CheckByEye;
+use crate::check_wait::{Leaves, Placed};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::deciding_files::DecidingFiles;
@@ -20,6 +23,7 @@ use crate::tree_asked::tree_mark;
 use crate::{Error, JOBS_DIR};
 
 pub const OWNER_SESSION_ENDED: &str = "the owner's session that started it has ended";
+const LAST_SESSION_THAT_WAITED_ENDED: &str = "the last session that waited for it has ended";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerJobTag {
@@ -138,6 +142,21 @@ pub struct OwnerScope {
     pub deciding_files: Option<DecidingFiles>,
     pub by_eye: Vec<CheckByEye>,
     pub starts_jobs_here: bool,
+}
+
+struct Reached {
+    tag: OwnerJobTag,
+    job: Job,
+    places: Vec<Placed>,
+}
+
+impl Reached {
+    fn in_each_place(self) -> impl Iterator<Item = (OwnerJobTag, Job)> {
+        let job = self.job;
+        self.places
+            .into_iter()
+            .map(move |placed| (placed.tag, job.clone()))
+    }
 }
 
 pub(crate) struct EarlierRuns {
@@ -290,7 +309,7 @@ impl OwnerScope {
         let span = tracing::info_span!("start_job", owner_session = self.server, job_name = name);
         let _entered = span.enter();
         let now = runner.clock.now();
-        let earlier = self.earlier_runs(&mut runner.jobs(), now, offered, &run)?;
+        let earlier = self.earlier_runs((runner.store, runner.os), now, offered, &run)?;
         if let Some(job) = earlier.live {
             return Ok(JobStart::Started {
                 name: run.name,
@@ -305,21 +324,28 @@ impl OwnerScope {
 
     pub(crate) fn earlier_runs(
         &self,
-        jobs: &mut Jobs<'_>,
+        (store, os): (&mut Store, &dyn Os),
         now: Timestamp,
         offered: usize,
         run: &Run,
     ) -> Result<EarlierRuns, Error> {
+        let found = self.started_or_left(store.sql()?)?;
+        let last_run = found
+            .iter()
+            .filter(|Reached { tag, job, .. }| {
+                tag.server == self.server
+                    && self.offer_of(tag, job).map(|(at, _)| at) == Some(offered)
+            })
+            .map(|reached| reached.tag.run)
+            .max();
         let mut earlier = EarlierRuns {
             live: None,
-            last_run: 0,
+            last_run: last_run.unwrap_or(0),
         };
-        for (tag, job) in self.started(jobs)? {
+        let mut jobs = Jobs::new(store, os);
+        for (tag, job) in found.into_iter().flat_map(Reached::in_each_place) {
             if self.offer_of(&tag, &job).map(|(at, _)| at) != Some(offered) {
                 continue;
-            }
-            if tag.server == self.server {
-                earlier.last_run = earlier.last_run.max(tag.run);
             }
             if earlier.live.is_some() || job.spec.command != run.command {
                 continue;
@@ -360,6 +386,27 @@ impl OwnerScope {
         (called, run): (&str, &Run),
         budget: Budget,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        let launched = self.begin_once(
+            runner,
+            dir,
+            (offered, nth),
+            (called, run),
+            (budget, |_: &mut CheckRunner<'_>| Ok(())),
+        )?;
+        Ok(launched.map(|(job, ())| job))
+    }
+
+    pub(crate) fn begin_once<Held>(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        dir: &Path,
+        (offered, nth): (usize, u32),
+        (called, run): (&str, &Run),
+        (budget, ready): (
+            Budget,
+            impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
+        ),
+    ) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
         let tag = OwnerJobTag {
             server: self.server.clone(),
             holder: self.holder.clone(),
@@ -368,8 +415,8 @@ impl OwnerScope {
             run: nth,
             limit_ms: i64::try_from(run.time_limit.as_millis()).unwrap_or(i64::MAX),
         };
-        let launched = launch(runner, dir, run, tag.to_string(), budget)?;
-        if let Ok(job) = &launched
+        let launched = launch(runner, dir, run, tag.to_string(), (budget, ready))?;
+        if let Ok((job, _)) = &launched
             && why_never_started(job).is_none()
         {
             tracing::info!(
@@ -383,21 +430,42 @@ impl OwnerScope {
         Ok(launched)
     }
 
-    pub(crate) fn started(&self, jobs: &Jobs<'_>) -> Result<Vec<(OwnerJobTag, Job)>, Error> {
+    pub(crate) fn started_with(&self, tag: &OwnerJobTag) -> bool {
+        self.is_ours(&tag.server) || (self.holder.is_some() && tag.holder == self.holder)
+    }
+
+    pub(crate) fn is_ours(&self, server: &str) -> bool {
+        server == self.server || self.took_over_from.iter().any(|before| before == server)
+    }
+
+    pub(crate) fn started(&self, sql: &Connection) -> Result<Vec<(OwnerJobTag, Job)>, Error> {
+        Ok(self
+            .started_or_left(sql)?
+            .into_iter()
+            .flat_map(Reached::in_each_place)
+            .collect())
+    }
+
+    fn started_or_left(&self, sql: &Connection) -> Result<Vec<Reached>, Error> {
         let mut started = Vec::new();
+        let waits = self.own_waits(sql)?;
         let prefix = match &self.holder {
             None if self.took_over_from.is_empty() => OwnerJobTag::of_server(&self.server),
             None | Some(_) => String::from(OwnerJobTag::PREFIX),
         };
-        for job in jobs.tagged_from(&prefix)? {
+        let mut found = jobs::jobs_tagged_from(sql, &prefix)?;
+        let listed: BTreeSet<JobId> = found.iter().map(|job| job.id).collect();
+        for joined in waits.jobs().filter(|job| !listed.contains(job)) {
+            found.push(load_job(sql, joined)?);
+        }
+        for job in found {
             let Some(tag) = job.tag.as_deref().and_then(OwnerJobTag::parse) else {
                 continue;
             };
-            let ours = tag.server == self.server || self.took_over_from.contains(&tag.server);
+            let ours = self.is_ours(&tag.server) || waits.began_by(self, job.id);
             let taken_over = !ours
-                && self.holder.is_some()
-                && tag.holder == self.holder
-                && !job.state.is_final();
+                && !job.state.is_final()
+                && (waits.hold(job.id) || (self.holder.is_some() && tag.holder == self.holder));
             if ours || taken_over {
                 if taken_over {
                     tracing::debug!(
@@ -408,7 +476,8 @@ impl OwnerScope {
                         "job.taken_over_by_owner_session"
                     );
                 }
-                started.push((tag, job));
+                let places = waits.places(&tag, &job);
+                started.push(Reached { tag, job, places });
             }
         }
         Ok(started)
@@ -421,18 +490,21 @@ impl OwnerScope {
         wait: SignedDuration,
         unanswered: &mut Unanswered,
     ) -> Result<JobNow, Error> {
-        let started = self.started(&runner.jobs())?;
+        let started = self.started_or_left(runner.store.sql()?)?;
         let not_ours = || Error::NotStartedBySession {
             job: id.0,
             started: crate::session_jobs::job_list(
-                &started.iter().map(|(_, job)| job.id).collect::<Vec<_>>(),
+                &started.iter().map(|one| one.job.id).collect::<Vec<_>>(),
             ),
         };
-        let Some((tag, job)) = started.iter().find(|(_, job)| job.id == id) else {
+        let Some(Reached { tag, job, .. }) = started.iter().find(|one| one.job.id == id) else {
             return Err(not_ours());
         };
         let run = match self.offer_of(tag, job) {
-            Some((_, run)) => run,
+            Some((_, run)) => Run {
+                time_limit: tag.time_limit(),
+                ..run
+            },
             None => Run {
                 name: job.spec.command.join(" "),
                 command: job.spec.command.clone(),
@@ -461,8 +533,8 @@ impl OwnerScope {
 
     pub fn running(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
         let mut running = Vec::new();
-        for (_, job) in self.started(&runner.jobs())? {
-            if job.state.is_final() {
+        for (_, job) in self.started(runner.store.sql()?)? {
+            if job.state.is_final() || running.contains(&job.id) {
                 continue;
             }
             let now = runner.clock.now();
@@ -472,6 +544,18 @@ impl OwnerScope {
             }
         }
         Ok(running)
+    }
+
+    pub fn stop_or_leave_started(
+        &self,
+        runner: &mut CheckRunner<'_>,
+    ) -> Result<StoppedOrLeft, Error> {
+        self.stop_or_leave_those(
+            |job| !job.state.is_final(),
+            runner.store,
+            runner.os,
+            runner.clock,
+        )
     }
 
     pub fn stop_started(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
@@ -484,46 +568,59 @@ impl OwnerScope {
         os: &dyn Os,
         clock: &dyn Clock,
     ) -> Result<Vec<JobId>, Error> {
-        self.stop_those(|job| !job.state.is_final(), store, os, clock)
+        let ended = self.stop_or_leave_those(|job| !job.state.is_final(), store, os, clock)?;
+        Ok(ended.stopped)
     }
 
-    fn stop_those(
+    fn stop_or_leave_those(
         &self,
         wanted: impl Fn(&Job) -> bool,
         store: &mut Store,
         os: &dyn Os,
         clock: &dyn Clock,
-    ) -> Result<Vec<JobId>, Error> {
-        let mut stopped = Vec::new();
-        for (_, job) in self.started(&Jobs::new(store, os))? {
+    ) -> Result<StoppedOrLeft, Error> {
+        let mut ended = StoppedOrLeft::default();
+        for Reached { tag, job, .. } in self.started_or_left(store.sql()?)? {
             if !wanted(&job) {
                 continue;
             }
             let now = clock.now();
             let job = Jobs::new(store, os).observe(job.id, now)?;
             if OwnerScope::live(&job) {
-                let after =
-                    Jobs::new(store, os).stop(job.id, SESSION_ACTOR, OWNER_SESSION_ENDED, now)?;
-                stopped.extend(after.asked.then_some(job.id));
+                let every = (Leaves::EveryCheckout, OWNER_SESSION_ENDED);
+                if self.leaves_it_to_others(store, job.id, every, now)? {
+                    ended.left_to_others.push(job.id);
+                    continue;
+                }
+                let why = match self.started_with(&tag) {
+                    true => OWNER_SESSION_ENDED,
+                    false => LAST_SESSION_THAT_WAITED_ENDED,
+                };
+                let after = Jobs::new(store, os).stop(job.id, SESSION_ACTOR, why, now)?;
+                ended.stopped.extend(after.asked.then_some(job.id));
             }
         }
-        Ok(stopped)
+        Ok(ended)
     }
 
     pub fn stop_what_the_ended_server_still_started(
         &self,
         runner: &mut CheckRunner<'_>,
     ) -> Result<Vec<JobId>, Error> {
-        let mut stopped =
-            self.stop_those(OwnerScope::live, runner.store, runner.os, runner.clock)?;
+        let mut stopped = self
+            .stop_or_leave_those(OwnerScope::live, runner.store, runner.os, runner.clock)?
+            .stopped;
         let now = runner.clock.now();
-        let jobs = Jobs::new(runner.store, runner.os);
         let mut starting = Vec::new();
-        for (_, job) in self.started(&jobs)? {
-            if jobs.may_still_start(&job, now)? {
+        for Reached { job, .. } in self.started_or_left(runner.store.sql()?)? {
+            let every = (Leaves::EveryCheckout, OWNER_SESSION_ENDED);
+            if runner.jobs().may_still_start(&job, now)?
+                && !self.leaves_it_to_others(runner.store, job.id, every, now)?
+            {
                 starting.push(job.id);
             }
         }
+        let jobs = Jobs::new(runner.store, runner.os);
         let waited = Stopwatch::start(runner.clock);
         loop {
             let mut not_there_yet = Vec::new();
@@ -578,6 +675,12 @@ impl OwnerScope {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoppedOrLeft {
+    pub stopped: Vec<JobId>,
+    pub left_to_others: Vec<JobId>,
+}
+
 fn log_stopped_left(server: &str, job: JobId) {
     tracing::info!(
         name: "job.stopped_left_by_owner_session",
@@ -587,13 +690,16 @@ fn log_stopped_left(server: &str, job: JobId) {
     );
 }
 
-fn launch(
+fn launch<Held>(
     runner: &mut CheckRunner<'_>,
     dir: &Path,
     run: &Run,
     tag: String,
-    budget: Budget,
-) -> Result<Result<Job, Box<NoRoom>>, Error> {
+    (budget, ready): (
+        Budget,
+        impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
+    ),
+) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
     let output_dir = runner.state_dir.join(JOBS_DIR);
     std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
         what: "create",
@@ -619,7 +725,7 @@ fn launch(
         time_limit: Some(run.time_limit),
         tag: Some(tag),
     };
-    runner.launch_within(&request, budget, |_| Ok(()))
+    runner.launch_holding(&request, budget, ready)
 }
 
 #[cfg(test)]

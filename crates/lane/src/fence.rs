@@ -5,6 +5,7 @@ use serde::Deserialize;
 use store::Store;
 use tracker::{Claim, Fence, FencePullRequest, Tracker};
 
+use crate::claim_part::{ClaimStands, part, shown_login, telling, told_in};
 use crate::ending::EndedBy;
 use crate::git::{AUTHOR, Git};
 use crate::pull_request::{LISTED_FOR_A_BRANCH, is_ancestor, open_for};
@@ -403,10 +404,20 @@ pub struct Closing {
     pub number: u64,
     pub from: ClosingFrom,
     pub opened: Timestamp,
+    pub holder: Option<String>,
+    pub stands: Option<ClaimStands>,
 }
 
 impl Closing {
     fn viewed(viewed: ClosingViewed, repo: &str, opened: Timestamp) -> Closing {
+        let told = told_in(viewed.body.as_deref().unwrap_or_default()).unwrap_or_default();
+        let author = viewed.author.and_then(|author| shown_login(&author.login));
+        let in_review = (!viewed.is_draft).then_some(ClaimStands::WaitsForReview);
+        let (holder, stands) = match (is_in(&viewed.url, repo), viewed.is_cross_repository) {
+            (false, _) => (None, None),
+            (true, true) => (author, told.stands.or(in_review)),
+            (true, false) => (told.login.or(author), told.stands.or(in_review)),
+        };
         let from = if !is_in(&viewed.url, repo) {
             ClosingFrom::AnotherRepository
         } else if viewed.is_cross_repository {
@@ -421,6 +432,8 @@ impl Closing {
             number: viewed.number,
             from,
             opened,
+            holder,
+            stands,
         }
     }
 
@@ -484,8 +497,13 @@ pub fn held_elsewhere(key: &str, closing: &Closing, now: Timestamp) -> String {
             "close that pull request to let the issue go"
         }
     };
+    let holder = closing.holder.as_deref().unwrap_or("someone");
+    let held = match closing.stands {
+        Some(stands) => format!("{holder} holds it ({stands})"),
+        None => format!("{holder} is working it"),
+    };
     format!(
-        "{key} already has an open {} that closes it, so someone is working it: take another issue, or {way_out}",
+        "{key} already has an open {} that closes it, so {held}: take another issue, or {way_out}",
         closing.named(now)
     )
 }
@@ -535,8 +553,13 @@ struct ClosingRef {
 #[derive(Deserialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 enum PullState {
-    Open,
-    Closed { merged: bool },
+    Open {
+        #[serde(default)]
+        body: Option<String>,
+    },
+    Closed {
+        merged: bool,
+    },
 }
 
 #[derive(Deserialize)]
@@ -556,6 +579,18 @@ struct ClosingViewed {
     head_ref_name: String,
     is_cross_repository: bool,
     created_at: String,
+    #[serde(default)]
+    is_draft: bool,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    author: Option<Author>,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    #[serde(default)]
+    login: String,
 }
 
 fn gh_answer(asked: &str, answer: &str, why: impl ToString) -> Error {
@@ -616,7 +651,7 @@ impl Site<'_> {
                     "view",
                     &closing.url,
                     "--json",
-                    "number,url,state,headRefName,isCrossRepository,createdAt",
+                    "number,url,state,headRefName,isCrossRepository,createdAt,isDraft,body,author",
                 ],
             );
             let shown = match repository_of(&closing.url).filter(|_| !ours) {
@@ -977,9 +1012,23 @@ impl Site<'_> {
                 url: open.url,
             }));
         }
+        let login = self.gh.impatient().signed_in_login(root);
+        if let Err(error) = &login {
+            tracing::warn!(
+                name: "fence.login_unknown",
+                unit = fence.unit.0,
+                why = %error,
+                "fence.login_unknown"
+            );
+        }
         let body = format!(
-            "{}\n\nwf took this issue: while this draft is open, no other machine's lane or session takes it. Closing it lets the issue go.",
-            closes_line(&fence.repo, fence.issue)
+            "{}\n\n{}",
+            closes_line(&fence.repo, fence.issue),
+            part(
+                login.ok().as_deref(),
+                self.gh.factory.as_deref(),
+                ClaimStands::BeingWorked
+            )
         );
         self.gh.run(
             root,
@@ -1045,10 +1094,13 @@ impl Site<'_> {
                     why,
                 });
             }
-            if matches!(state, PullState::Closed { .. }) {
+            let PullState::Open { body } = state else {
                 return Ok(Hold::LetGo {
                     why: draft_closed(&key, recorded, false),
                 });
+            };
+            if telling(&body.unwrap_or_default(), ClaimStands::BeingWorked).is_some() {
+                self.tell_where_it_stands(unit.id, recorded.number, ClaimStands::BeingWorked);
             }
             return Ok(Hold::Held);
         }
@@ -1102,7 +1154,7 @@ impl Site<'_> {
         if self.holds(key, fence)?.is_err() {
             return Ok(false);
         }
-        if !matches!(self.pull_state(recorded.number)?, PullState::Open) {
+        if !matches!(self.pull_state(recorded.number)?, PullState::Open { .. }) {
             return Ok(false);
         }
         let number = recorded.number.to_string();

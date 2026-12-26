@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Job, JobId, Jobs, NoRoom, load_job};
+use jobs::{Job, JobId, NoRoom, load_job};
+use os::Os;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use store::Store;
@@ -15,16 +16,17 @@ use crate::Error;
 use crate::already_passed::{EarlierPass, OnFiles, VerdictsOnFiles};
 use crate::check::{Judged, RunCheck, limit_ms, memory_cap};
 use crate::check_answer::check_and_target;
+use crate::check_wait::{Leaves, SharedRun, hold_starts};
 use crate::command::Run;
 use crate::each_package::{package_asked_for, packages_in};
 use crate::files_here::{a_commit_can_hold, files_as_they_stand, git_tree_of};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::needed_checks::{FilesOfRun, OnTheseFiles, OwnerCheck};
-use crate::owner::{EarlierRuns, OwnerScope};
+use crate::owner::{EarlierRuns, OwnerJobTag, OwnerScope};
 use crate::ready_first::{NotReady, Readiness};
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tests_ran::MustRunTests;
-use crate::tools::{Budget, CheckRunner, RunAsk, Unanswered};
+use crate::tools::{Budget, CheckRunner, RESTARTED, RunAsk, Unanswered};
 use crate::tree_asked::tree_mark;
 use crate::unsteady::unsteady_among;
 use crate::what_failed::what_failed;
@@ -70,7 +72,7 @@ impl CheckedFiles {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct OfferedIn {
     offered: usize,
     command: Vec<String>,
@@ -79,7 +81,7 @@ struct OfferedIn {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerChecks {
-    unreported: BTreeMap<JobId, OfferedIn>,
+    unreported: BTreeSet<(JobId, OfferedIn)>,
     set_aside: BTreeMap<CheckedFiles, BTreeSet<JobId>>,
 }
 
@@ -183,9 +185,40 @@ impl OwnerChecks {
     fn unreported_run_of(&self, asked: &OfferedIn) -> Option<JobId> {
         self.unreported
             .iter()
-            .find(|(_, of)| *of == asked)
+            .find(|(_, of)| of == asked)
             .map(|(job, _)| *job)
     }
+
+    fn is_to_hear(&self, job: JobId, tree: &str) -> bool {
+        self.unreported
+            .iter()
+            .any(|(to_hear, of)| *to_hear == job && of.tree == tree)
+    }
+
+    fn hears_no_more_of(&mut self, job: JobId, tree: &str) {
+        self.unreported
+            .retain(|(to_hear, of)| *to_hear != job || of.tree != tree);
+    }
+
+    fn given_up_on(&self, check: &RunCheck, tree: &str) -> BTreeSet<JobId> {
+        self.set_aside
+            .get(&CheckedFiles::of(check, tree))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn gives_up_on(&mut self, check: &RunCheck, tree: &str, job: JobId) {
+        self.set_aside
+            .entry(CheckedFiles::of(check, tree))
+            .or_default()
+            .insert(job);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RunToHear<'a> {
+    pub job: &'a Job,
+    pub shared: Option<&'a SharedRun>,
 }
 
 struct PassFor {
@@ -211,6 +244,7 @@ pub enum OwnerCheckRun {
         time_limit: SignedDuration,
         output: PathBuf,
         output_tail: String,
+        shared: Option<Box<SharedRun>>,
     },
     WaitingForRoom {
         check: String,
@@ -228,6 +262,24 @@ fn the_same(target: Option<&str>) -> &'static str {
     match target {
         Some(_) => "the same check and target",
         None => "the same check",
+    }
+}
+
+fn how_long_it_goes_on(
+    since: Timestamp,
+    ran: SignedDuration,
+    time_limit: SignedDuration,
+    shared: Option<&SharedRun>,
+) -> String {
+    let ran = whole_seconds(ran);
+    match shared {
+        Some(shared) => format!(
+            "{} started it at {since}, {ran:#} ago, and it is stopped at its limit of {time_limit:#}, or once no session waits for it",
+            shared.whose()
+        ),
+        None => format!(
+            "it started at {since}, {ran:#} ago, and is stopped at its limit of {time_limit:#}, or when this session ends"
+        ),
     }
 }
 
@@ -266,10 +318,11 @@ impl OwnerCheckRun {
                 time_limit,
                 output,
                 output_tail,
+                shared,
             } => format!(
-                "the check {} is still running: it started at {since}, {:#} ago, and is stopped at its limit of {time_limit:#}, or when this session ends. Call run_check with {} to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. Its output so far ends:\n{output_tail}",
+                "the check {} is still running: {}. Call run_check with {} to keep waiting for this run; do not poll it with sleep in Bash. Full output for job {job} is in {}. Its output so far ends:\n{output_tail}",
                 check_and_target(check, target.as_deref()),
-                whole_seconds(*ran),
+                how_long_it_goes_on(*since, *ran, *time_limit, shared.as_deref()),
                 the_same(target.as_deref()),
                 output.display()
             ),
@@ -330,7 +383,7 @@ struct Asked<'a> {
     readiness: Option<&'a Readiness>,
     offered: usize,
     budget: Budget,
-    started: &'a dyn Fn(&Job),
+    started: &'a dyn Fn(RunToHear<'_>),
 }
 
 impl OwnerScope {
@@ -404,7 +457,7 @@ impl OwnerScope {
         ask: &RunAsk,
         checks: &mut OwnerChecks,
         unanswered: &mut Unanswered,
-        started: &dyn Fn(&Job),
+        started: &dyn Fn(RunToHear<'_>),
     ) -> Result<OwnerCheckRun, Error> {
         self.run_part_telling(runner, (ask, None), checks, unanswered, started)
     }
@@ -415,7 +468,7 @@ impl OwnerScope {
         (ask, target): (&RunAsk, Option<&str>),
         checks: &mut OwnerChecks,
         unanswered: &mut Unanswered,
-        started: &dyn Fn(&Job),
+        started: &dyn Fn(RunToHear<'_>),
     ) -> Result<OwnerCheckRun, Error> {
         let (index, check) = self.check_asked_for(&ask.check)?;
         self.run_offered(
@@ -433,7 +486,7 @@ impl OwnerScope {
         (index, check): (usize, &OwnerCheck),
         (ask, target): (&RunAsk, Option<&str>),
         (checks, unanswered): (&mut OwnerChecks, &mut Unanswered),
-        started: &dyn Fn(&Job),
+        started: &dyn Fn(RunToHear<'_>),
     ) -> Result<OwnerCheckRun, Error> {
         let span = tracing::info_span!(
             "owner_check",
@@ -464,14 +517,14 @@ impl OwnerScope {
 
     pub(crate) fn runs_so_far(
         &self,
-        jobs: &mut Jobs<'_>,
+        within: (&mut Store, &dyn Os),
         now: Timestamp,
         offered: usize,
         check: &RunCheck,
         checks: &OwnerChecks,
     ) -> Result<RunsSoFar, Error> {
         Ok(RunsSoFar {
-            earlier: self.earlier_runs(jobs, now, offered, &Run::from(check))?,
+            earlier: self.earlier_runs(within, now, offered, &Run::from(check))?,
             unreported: checks.unreported_run_of(&self.offered_here(offered, check)),
         })
     }
@@ -495,16 +548,25 @@ impl OwnerScope {
         let check = &asked.to_run.check;
         let run = Run::from(check);
         let now = runner.clock.now();
-        let so_far = self.runs_so_far(&mut runner.jobs(), now, asked.offered, check, checks)?;
+        let so_far =
+            self.runs_so_far((runner.store, runner.os), now, asked.offered, check, checks)?;
         if restart {
+            let here = (Leaves::ThisCheckout, RESTARTED);
             if let Some(job) = so_far.earlier.live {
-                runner.stop_to_restart(job)?;
+                let found = load_job(runner.store.sql()?, job)?;
+                runner.jobs().refuse_one_under_another_runner(&found)?;
+                if !self.leaves_it_to_others(runner.store, job, here, now)? {
+                    runner.stop_to_restart(job)?;
+                }
             }
             for job in [so_far.earlier.live, so_far.unreported]
                 .into_iter()
                 .flatten()
             {
-                checks.unreported.remove(&job);
+                if let Some(files) = RanOn::kept(runner.store, job)?.started_on {
+                    checks.gives_up_on(check, &files, job);
+                }
+                checks.hears_no_more_of(job, &tree_mark(&self.checkout));
                 unanswered.ran.remove(&job);
             }
         } else if let Some(job) = so_far.to_hear() {
@@ -537,19 +599,43 @@ impl OwnerScope {
             });
         }
         let nth = so_far.earlier.last_run + 1;
-        match self.begin(
+        let to_join = started_on.as_deref().filter(|_| !restart);
+        let given_up = to_join.map(|files| checks.given_up_on(check, files));
+        let mut joined = None;
+        let mut tries = 0;
+        let begun = self.begin_once(
             runner,
-            (asked.offered, &check.name),
-            &run,
-            nth,
-            asked.budget,
-        )? {
-            Ok(job) => {
+            &self.checkout,
+            (asked.offered, nth),
+            (&check.name, &run),
+            (asked.budget, |runner: &mut CheckRunner<'_>| {
+                tries += 1;
+                let held = hold_starts(runner.state_dir)?;
+                let Some((files, given_up)) = to_join.zip(given_up.as_ref()) else {
+                    return Ok(held);
+                };
+                let Some(job) = self.join_a_run(runner, check, files, (given_up, tries > 1))?
+                else {
+                    return Ok(held);
+                };
+                let job = joined.insert(job).id.0;
+                Err(Error::JoinedARun { job })
+            }),
+        );
+        if let Some(job) = joined {
+            self.begins_to_hear(asked, &job, checks);
+            return self.follow_check(runner, asked, job.id, checks, unanswered);
+        }
+        match begun? {
+            Ok((job, starts_held)) => {
+                let started_on = started_on.filter(|files| {
+                    tries == 1 || self.tree_of(&self.checkout).as_ref() == Some(files)
+                });
                 self.keep_start(runner, check, job.id, started_on.as_deref())?;
-                checks
-                    .unreported
-                    .insert(job.id, self.offered_here(asked.offered, check));
-                (asked.started)(&job);
+                let now = runner.clock.now();
+                self.wait_for_run(runner.store, job.id, now)?;
+                drop(starts_held);
+                self.begins_to_hear(asked, &job, checks);
                 self.follow_check(runner, asked, job.id, checks, unanswered)
             }
             Err(no_room) => Ok(OwnerCheckRun::WaitingForRoom {
@@ -558,6 +644,17 @@ impl OwnerScope {
                 no_room,
             }),
         }
+    }
+
+    fn begins_to_hear(&self, asked: &Asked<'_>, job: &Job, checks: &mut OwnerChecks) {
+        checks.unreported.insert((
+            job.id,
+            self.offered_here(asked.offered, &asked.to_run.check),
+        ));
+        (asked.started)(RunToHear {
+            job,
+            shared: self.shared_run(job).as_ref(),
+        });
     }
 
     fn follow_check(
@@ -569,7 +666,18 @@ impl OwnerScope {
         unanswered: &mut Unanswered,
     ) -> Result<OwnerCheckRun, Error> {
         let check = &asked.to_run.check;
-        let run = Run::from(check);
+        let now = runner.clock.now();
+        self.wait_for_run(runner.store, id, now)?;
+        let followed = load_job(runner.store.sql()?, id)?;
+        let shared = self.shared_run(&followed).map(Box::new);
+        let run = Run {
+            time_limit: followed
+                .tag
+                .as_deref()
+                .and_then(OwnerJobTag::parse)
+                .map_or(check.time_limit, |tag| tag.time_limit()),
+            ..Run::from(check)
+        };
         let (ran, judged, output_tail) =
             match follow_job(runner, &run, id, asked.budget, unanswered)? {
                 JobNow::Ended {
@@ -588,7 +696,7 @@ impl OwnerScope {
                 } => {
                     checks
                         .unreported
-                        .insert(id, self.offered_here(asked.offered, check));
+                        .insert((id, self.offered_here(asked.offered, check)));
                     return Ok(OwnerCheckRun::Running {
                         check: name,
                         target: asked.to_run.target(),
@@ -598,26 +706,36 @@ impl OwnerScope {
                         time_limit,
                         output,
                         output_tail,
+                        shared,
                     });
                 }
             };
         let job = load_job(runner.store.sql()?, id)?;
         let (judged, tests_ran) = check.judged_by_tests_ran(judged, &job.spec.output)?;
         let kept = self.keep_end(runner, check, &job, &judged)?;
+        let now = runner.clock.now();
+        self.told_the_end(runner.store, id, now)?;
         unanswered.ran.remove(&id);
-        checks.unreported.remove(&id);
+        checks.hears_no_more_of(id, &tree_mark(&self.checkout));
+        let elsewhere = shared.as_ref().is_some_and(|run| run.elsewhere.is_some());
+        let shared = shared.map(|mut run| {
+            run.files_changed_there = elsewhere && kept.ended_on != kept.started_on;
+            run
+        });
         Ok(OwnerCheckRun::Ended(FinishedCheck {
             check: check.name.clone(),
             target: asked.to_run.target(),
             job: id,
             what_failed: what_failed(&judged, &ran.output)?.map(Box::new),
             unsteady: unsteady_among(runner.store, check, &judged, &ran.output, None),
-            reuse: (judged == Judged::Pass).then(|| kept.reuse()),
+            reuse: (judged == Judged::Pass)
+                .then(|| kept.reuse_on(self.tree_of(&self.checkout).as_deref())),
             judged,
             ran: SignedDuration::from_millis(ran.ms),
             output: ran.output,
             output_tail,
             tests_ran,
+            shared,
         }))
     }
 
@@ -723,6 +841,14 @@ impl RanOn {
             )
             .optional()?
             .unwrap_or_default())
+    }
+
+    fn reuse_on(&self, files_now: Option<&str>) -> Reuse {
+        match (&self.started_on, files_now) {
+            (Some(started_on), Some(now)) if started_on == now => self.reuse(),
+            (Some(_), Some(_)) => Reuse::FilesChanged,
+            _ => Reuse::FilesUnknown,
+        }
     }
 
     pub(crate) fn reuse(&self) -> Reuse {

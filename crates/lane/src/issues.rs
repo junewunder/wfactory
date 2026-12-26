@@ -738,7 +738,8 @@ impl Issues {
             Some(unit) => crate::unit_branch(take.store, unit.id)?,
             None => tracker::branch_from_key(key),
         };
-        let gh = self.gh.impatient();
+        let mut gh = self.gh.impatient();
+        gh.factory = gh.factory.or_else(|| take.gh.factory.clone());
         let site = crate::fence::Site {
             gh: &gh,
             ..take.site()

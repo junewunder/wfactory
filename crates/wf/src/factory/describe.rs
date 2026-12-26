@@ -583,13 +583,10 @@ impl Factory {
     fn setup_shown(&self, unprinted: &Unprinted) -> Setup {
         let env: BTreeSet<&String> = self.env.iter().map(|(name, _)| name).collect();
         Setup {
-            built_from: self
-                .built_from
-                .as_ref()
-                .map(|(manifest, binary)| BuiltFrom {
-                    manifest: unprinted.setting(manifest),
-                    binary: unprinted.setting(binary),
-                }),
+            built_from: self.crate_built_from().map(|(manifest, binary)| BuiltFrom {
+                manifest: unprinted.setting(manifest),
+                binary: unprinted.setting(binary),
+            }),
             requires: self
                 .required_programs()
                 .into_iter()
@@ -621,6 +618,13 @@ impl Factory {
                 .collect(),
             prepares_work_trees: self.prepare.is_some(),
             deciding_files: self.deciding_files.as_ref().map(|files| {
+                files
+                    .patterns()
+                    .iter()
+                    .map(|pattern| unprinted.setting(pattern))
+                    .collect()
+            }),
+            test_files: self.test_files.as_ref().map(|files| {
                 files
                     .patterns()
                     .iter()

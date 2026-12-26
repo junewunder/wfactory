@@ -133,6 +133,7 @@ impl Factory {
             }),
             "questions_take_defaults_after" => by_factory(&self.questions_take_defaults_after),
             "reads_replies_with" => self.reads_replies_with.is_some(),
+            "reads_wf_toml" => self.harness_file.is_some(),
             "refuses_commits_left_unchecked" => self.refuses_commits_left_unchecked,
             "refuses_up_when" => !self.refuses_up_when.is_empty(),
             "softens_guard" => self.guards.softens_any(),
@@ -176,6 +177,7 @@ impl Factory {
             "stack_lander_takes_passes_of" => !self.stack_lander_same_check.is_empty(),
             "stack_lander_waits_for_company" => by_factory(&self.stack_lander_waits_for_company),
             "start_line" => !self.start_lines.is_empty(),
+            "test_files" => self.test_files.is_some(),
             "tells_of_named_issues" => self.tells_of_named_issues,
             "tells_the_person_what_was_checked" => self
                 .hooks
@@ -291,6 +293,7 @@ mod tests {
         ("reads_replies_with", |f| {
             f.reads_replies_with(|_| Ok(tracker::Replies::default()))
         }),
+        ("reads_wf_toml", Factory::reads_wf_toml),
         ("refuses_up_when", |f| f.refuses_up_when(|| None)),
         ("softens_guard", |f| f.softens_guard("no-fold")),
         ("watches_guard", |f| f.watches_guard("no-fold")),
@@ -338,6 +341,9 @@ mod tests {
         }),
         ("prepare", |f| f.prepare(|_| Ok(()))),
         ("proves_new_tests", Factory::proves_new_tests),
+        ("test_files", |f| {
+            f.test_files(proof::TestFiles::new(["fold/**"]).unwrap())
+        }),
         ("offers_reviews", |f| {
             f.offers_reviews(crate::FreshReviewer::new("Look for lamps."))
         }),

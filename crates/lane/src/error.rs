@@ -48,6 +48,8 @@ pub enum Error {
     Cache(cache::Error),
     #[error(transparent)]
     BuildUnread(#[from] os::BuildUnread),
+    #[error("job {job} runs the same check on the same files, and this session waits for that one")]
+    JoinedARun { job: i64 },
     #[error("the state database: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("cannot write a step's record as JSON: {0}")]

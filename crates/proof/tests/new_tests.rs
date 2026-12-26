@@ -35,6 +35,7 @@ fn asked(fixture: &Fixture, script: &str) -> anyhow::Result<Vec<Added>> {
         &fixture.root(),
         &NewTests {
             base: "base",
+            test_files: None,
             command: &["sh", "-c", &script].map(OsString::from),
             show: |_| Ok(()),
         },
@@ -257,10 +258,12 @@ fn the_tests_a_tree_adds_are_counted_from_git_alone() {
     let tree = fixture.git(&["rev-parse", "HEAD^{tree}"]);
     for (base, tests) in [("base", 2), ("HEAD", 0)] {
         assert_eq!(
-            tests_added(&fixture.root(), base, &tree).unwrap(),
+            tests_added(&fixture.root(), base, &tree, None).unwrap(),
             TestsAdded {
                 base: fixture.git(&["rev-parse", base]),
                 tests,
+                read_from_results: Vec::new(),
+                with_no_reader: Vec::new(),
             }
         );
     }

@@ -349,7 +349,7 @@ impl<'a> Roles<'a> {
     }
 }
 
-fn can_be_a_login(name: &str) -> bool {
+pub(crate) fn can_be_a_login(name: &str) -> bool {
     name.chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }

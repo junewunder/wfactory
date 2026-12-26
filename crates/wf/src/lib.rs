@@ -138,6 +138,7 @@ pub use lane::{
 };
 pub use machines::unit::{Event as UnitEvent, State as UnitState};
 pub use os::executable;
+pub use proof::TestFiles;
 pub use serde_json::{Value, json};
 pub use store::Revision;
 pub use tracker::Wait as TakeWait;
@@ -166,6 +167,9 @@ const REVISION_IN_TESTS: &str = "0123456789abcdef0123456789abcdef01234567";
 
 pub fn plain_main(revision: Revision) -> ExitCode {
     revision.names_this_program();
+    if let Some(factory) = Factory::of_this_checkouts_file() {
+        return factory.main(revision);
+    }
     let cli = match meant::matches(Cli::command(), Cli::command, std::env::args_os())
         .and_then(|matches| Cli::from_arg_matches(&matches))
     {
@@ -176,24 +180,28 @@ pub fn plain_main(revision: Revision) -> ExitCode {
         Ok(acting) => acting,
         Err(refused) => return exit_code(Err(refused)),
     };
-    exit_code(run_command(
-        &cli.global,
-        &cli.command,
-        |state_dir, clock, out| {
-            commands::execute(
-                &cli.command,
-                state_dir,
-                clock,
-                jobs::DEFAULT_MEMORY_RESERVE,
-                &commands::FactoryKnows {
-                    machine_file: Some(&jobs::machine_file()),
-                    ..commands::FactoryKnows::default()
-                },
-                &acting,
-                out,
-            )
-        },
-    ))
+    exit_code(run_as_plain_wf(&cli.global, &cli.command, &acting))
+}
+
+fn run_as_plain_wf(
+    global: &Global,
+    command: &Command,
+    acting: &tracker::Acting,
+) -> anyhow::Result<ExitCode> {
+    run_command(global, command, |state_dir, clock, out| {
+        commands::execute(
+            command,
+            state_dir,
+            clock,
+            jobs::DEFAULT_MEMORY_RESERVE,
+            &commands::FactoryKnows {
+                machine_file: Some(&jobs::machine_file()),
+                ..commands::FactoryKnows::default()
+            },
+            acting,
+            out,
+        )
+    })
 }
 
 pub fn add_unit(state_dir: &Path, title: &str, body: &str, kind: &str) -> anyhow::Result<i64> {

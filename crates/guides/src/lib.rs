@@ -5,7 +5,9 @@ mod asked;
 mod checkout;
 mod command;
 mod correction;
+mod covering;
 mod cues;
+mod default_branch;
 mod document;
 mod examples;
 mod given;
@@ -30,6 +32,7 @@ use wf::hook::Handler;
 
 pub use crate::ask::Docs;
 pub use crate::checkout::{InCheckout, in_checkout};
+pub use crate::covering::{Change, Covering, ForFiles, for_changed, for_commit, for_files};
 pub use crate::cues::failed::for_a_failure;
 pub use crate::given::{EveryGuide, ForUnits, Given, WithInstructions};
 pub use crate::guide::{BODY_MAX_WORDS, Guide};

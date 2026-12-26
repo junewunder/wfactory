@@ -132,6 +132,7 @@ mod tests {
     use super::CheckAnswer;
     use crate::already_passed::EarlierPass;
     use crate::check::Judged;
+    use crate::check_wait::SharedRun;
     use crate::finished_check::{FinishedCheck, Reuse};
     use crate::owner_check::{EarlierRun, OwnerCheckRun};
     use crate::ready_first::{NotReady, WhatToDo};
@@ -187,7 +188,17 @@ mod tests {
             unsteady: Vec::new(),
             output_tail: String::from("the check gate passed."),
             reuse,
+            shared: None,
         }
+    }
+
+    fn shared() -> Box<SharedRun> {
+        Box::new(SharedRun {
+            started_by: String::from("claude-session-1"),
+            since: AT,
+            elsewhere: Some("/other".into()),
+            files_changed_there: true,
+        })
     }
 
     fn no_room() -> Box<NoRoom> {
@@ -291,6 +302,7 @@ mod tests {
             .map(|judged| {
                 OwnerCheckRun::Ended(FinishedCheck {
                     target: target(),
+                    shared: Some(shared()),
                     ..finished(judged, None)
                 })
             })
@@ -316,6 +328,18 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: String::new(),
+                shared: None,
+            },
+            OwnerCheckRun::Running {
+                check: check(),
+                target: target(),
+                job: JOB,
+                since: AT,
+                ran: RAN,
+                time_limit: RAN,
+                output: "/out".into(),
+                output_tail: String::new(),
+                shared: Some(shared()),
             },
             OwnerCheckRun::WaitingForRoom {
                 check: check(),
@@ -389,6 +413,7 @@ mod tests {
                 time_limit: RAN,
                 output: "/out".into(),
                 output_tail: printed(),
+                shared: Some(shared()),
             }
             .in_words(),
         ]);

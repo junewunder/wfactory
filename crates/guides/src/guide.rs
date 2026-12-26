@@ -162,6 +162,20 @@ impl Guide {
         read
     }
 
+    pub(crate) fn every_area_in(file: &Path, text: &str) -> Result<Vec<Guide>, Vec<String>> {
+        let (common, written) = Guide::as_written(file, text, Keeper::Repo)?;
+        let areas = written
+            .into_iter()
+            .enumerate()
+            .map(|(area, written)| Guide {
+                called_for_by: written.called_for_by,
+                from: written.from,
+                area,
+                ..common.clone()
+            });
+        Ok(areas.collect())
+    }
+
     pub(crate) fn is_one(file: &Path, text: &str) -> bool {
         Guide::as_written(file, text, Keeper::Repo).is_ok()
     }

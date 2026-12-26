@@ -3,17 +3,22 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 
-use super::Factory;
+use super::{Built, Factory};
 use crate::commands::{DATABASE_FILE, open_store};
 use crate::install::{App, CODEX_FOLDER};
 use crate::output::Output;
 
 impl Factory {
     pub(super) fn install(&self) -> anyhow::Result<crate::install::Install> {
-        let Some((manifest, bin)) = &self.built_from else {
-            anyhow::bail!(
+        let (manifest, bin) = match &self.built {
+            Built::From { manifest, bin } => (manifest, bin),
+            Built::NotHere => anyhow::bail!(
+                "this harness is the repository's {}, run by a wf that was not built here, so there is no crate to install, start or update it from: that needs a factory in a Rust crate, which can keep the file with Factory::reads_wf_toml",
+                harness_file::FILE
+            ),
+            Built::NotSaid => anyhow::bail!(
                 "the factory does not say how it is built: add .built_from(manifest, env!(\"CARGO_BIN_NAME\")) with its Cargo.toml relative to the repo's top, such as .built_from(\"harness/Cargo.toml\", env!(\"CARGO_BIN_NAME\"))"
-            );
+            ),
         };
         let mut install = crate::install::Install::new(&self.name, manifest, bin)?;
         install.remote.clone_from(&self.remote);
