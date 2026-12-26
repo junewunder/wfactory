@@ -39,6 +39,7 @@ mod command;
 mod commit_title;
 mod company;
 mod deciding_files;
+mod dev_server;
 mod divergence;
 mod draft_close;
 mod each_package;
@@ -277,6 +278,10 @@ pub use crate::company::{
     landing_limit, waits_for_company,
 };
 pub use crate::deciding_files::DecidingFiles;
+pub use crate::dev_server::{
+    DEV_COMMAND, DevServer, DevServerNow, DevServerRun, DevServers, StartedDevServer,
+    StoppedDevServer,
+};
 pub use crate::each_package::{DIRECTORY_PLACE, EachPackage, PACKAGE_PLACE, PackagesUnread};
 pub use crate::entries::{
     ASSEMBLING_DIR, BUILDS_DIR, DEFAULT_BUILDS_KEPT_UNUSED, ENTRIES_DIR, Entries, EntryRow,
@@ -496,7 +501,7 @@ pub use crate::taken_by::{
 pub use crate::tests_ran::{MustRunTests, NO_TEST_RAN, TESTS_NOT_COUNTED, TestsRan};
 pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
-    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, FAILED_BEFORE_TOOL,
+    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, DEV_SERVER_TOOL, FAILED_BEFORE_TOOL,
     GITHUB_READ_TOOL, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
     PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, REVIEW_TOOL, RUN_CHECK_TOOL, RunAsk,
     SESSION_ACTOR, SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope,

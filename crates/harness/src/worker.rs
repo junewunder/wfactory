@@ -54,6 +54,7 @@ const NEVER_HIDDEN: &[&str] = &[
     lane::FAILED_BEFORE_TOOL,
     lane::HAND_OVER_TOOL,
     lane::REVIEW_TOOL,
+    lane::DEV_SERVER_TOOL,
     lane::FINDINGS_TOOL,
 ];
 

@@ -132,6 +132,7 @@ fn tool_answer(factory: &Factory, dir: &Path, call: &Value) -> String {
         harness_tools: crate::mcp::HARNESS_TOOLS,
         tools: &[],
         job_targets: &[],
+        dev_servers: &[],
         passed_env: std::collections::BTreeMap::new(),
         memory_reserve: 0,
         machine_file: None,

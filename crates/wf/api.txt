@@ -1180,6 +1180,8 @@ field lane::error::Error::Corrupt::value: String
 field lane::error::Error::CorruptCandidate::candidate: i64
 field lane::error::Error::CorruptCandidate::column: &'static str
 field lane::error::Error::CorruptCandidate::value: String
+field lane::error::Error::DevServerStillStops::job: i64
+field lane::error::Error::DevServerStillStops::name: String
 field lane::error::Error::FenceKeptMoving::branch: String
 field lane::error::Error::FenceKeptMoving::rounds: u32
 field lane::error::Error::FenceKeptMoving::why: String
@@ -1237,6 +1239,8 @@ field lane::error::Error::NoSuchFinding::number: i64
 field lane::error::Error::NoSuchPackage::name: String
 field lane::error::Error::NoSuchPackage::names: String
 field lane::error::Error::NoSuchReview::review: i64
+field lane::error::Error::NotADevServer::name: String
+field lane::error::Error::NotADevServer::names: String
 field lane::error::Error::NotAPictureToAttach::file: std::path::PathBuf
 field lane::error::Error::NotAPictureToAttach::why: String
 field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
@@ -2526,6 +2530,11 @@ fn Cx::workspace_at_tip(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn Cx::workspace_to_land(&mut self) -> Result<Workspace, Stop>, in impl Cx<'_>
 fn DecidingFiles::new(impl IntoIterator<Item = impl Into<String>>) -> Result<DecidingFiles, lane::error::Error>, in impl DecidingFiles
 fn DecidingFiles::patterns(&self) -> &[String], in impl DecidingFiles
+fn DevServer::command(&self) -> &[String], in impl DevServer
+fn DevServer::memory_max(&self) -> u64, in impl DevServer
+fn DevServer::name(&self) -> &str, in impl DevServer
+fn DevServer::new(&str, impl IntoIterator<Item = impl Into<String>>, u64) -> DevServer, in impl DevServer
+fn DevServer::refused(&self) -> Option<String>, in impl DevServer
 fn EachPackage::of_cargo() -> EachPackage, in impl EachPackage
 fn EachPackage::of_javascript() -> EachPackage, in impl EachPackage
 fn EachPackage::pass_holds_by_its_files(self) -> EachPackage, in impl EachPackage
@@ -2542,6 +2551,7 @@ fn Factory::command(self, clap::Command, CommandFn) -> Factory, in impl Factory
 fn Factory::command_with_exit_code(self, clap::Command, u8, ExitCodeFn) -> Factory, in impl Factory
 fn Factory::deciding_files(self, DecidingFiles) -> Factory, in impl Factory
 fn Factory::deletes_landed_remote_branches_every(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::dev_server(self, DevServer) -> Factory, in impl Factory
 fn Factory::drops_guard(self, &str) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
@@ -3516,6 +3526,7 @@ impl Clone for ClaudeCode
 impl Clone for Codex
 impl Clone for CommitTree
 impl Clone for DecidingFiles
+impl Clone for DevServer
 impl Clone for EachPackage
 impl Clone for EarlierText
 impl Clone for Effort
@@ -4144,6 +4155,7 @@ impl Eq for Child
 impl Eq for ClaudeCode
 impl Eq for CommitTree
 impl Eq for DecidingFiles
+impl Eq for DevServer
 impl Eq for EachPackage
 impl Eq for EarlierText
 impl Eq for Effort
@@ -4642,6 +4654,7 @@ impl PartialEq for Child
 impl PartialEq for ClaudeCode
 impl PartialEq for CommitTree
 impl PartialEq for DecidingFiles
+impl PartialEq for DevServer
 impl PartialEq for EachPackage
 impl PartialEq for EarlierText
 impl PartialEq for Effort
@@ -5447,6 +5460,7 @@ impl std::fmt::Debug for ClaudeCode
 impl std::fmt::Debug for Codex
 impl std::fmt::Debug for CommitTree
 impl std::fmt::Debug for DecidingFiles
+impl std::fmt::Debug for DevServer
 impl std::fmt::Debug for EachPackage
 impl std::fmt::Debug for EarlierText
 impl std::fmt::Debug for Effort
@@ -6105,6 +6119,7 @@ struct Codex, open
 struct CommitTree<'c>, open
 struct Cx<'a>
 struct DecidingFiles
+struct DevServer
 struct EachPackage
 struct EarlierText, open
 struct EndValue
@@ -6922,6 +6937,7 @@ variant lane::error::Error::ClaimHoldIllegal()
 variant lane::error::Error::ClaimsAlreadyHeld
 variant lane::error::Error::Corrupt {}
 variant lane::error::Error::CorruptCandidate {}
+variant lane::error::Error::DevServerStillStops {}
 variant lane::error::Error::FenceKeptMoving {}
 variant lane::error::Error::FenceLetGo {}
 variant lane::error::Error::FenceLost {}
@@ -6966,6 +6982,7 @@ variant lane::error::Error::NoSuchCheckByEye {}
 variant lane::error::Error::NoSuchFinding {}
 variant lane::error::Error::NoSuchPackage {}
 variant lane::error::Error::NoSuchReview {}
+variant lane::error::Error::NotADevServer {}
 variant lane::error::Error::NotAPictureToAttach {}
 variant lane::error::Error::NotATreeToCheck {}
 variant lane::error::Error::NotHeldByHand

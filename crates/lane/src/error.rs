@@ -390,6 +390,12 @@ pub enum Error {
         "the fix {fix} was not started: it is given files, and this change touches none that it takes and the check {check} covers. If the check failed on a file outside the change, look at its output"
     )]
     NoFileToFix { fix: String, check: String },
+    #[error("{name:?} is not a dev server this factory names: name one of {names}")]
+    NotADevServer { name: String, names: String },
+    #[error(
+        "the dev server {name} was not started: its last run, job {job}, was told to stop and has not ended yet. Ask again in a moment"
+    )]
+    DevServerStillStops { name: String, job: i64 },
     #[error("job {job} was not started by this session: the jobs it started are {started}")]
     NotStartedBySession { job: i64, started: String },
     #[error(

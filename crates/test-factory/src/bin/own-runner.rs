@@ -6,7 +6,7 @@ use guards::heavy::{self, Heavy};
 use os::{HeldFolder, JobName, JobRunner, JobSpec, Observed};
 use test_services::Scripted;
 use wf::hook::Limits;
-use wf::{Cx, Factory, Outcome, Run, Script, SignedDuration, Stop, Unit};
+use wf::{Cx, DevServer, Factory, Outcome, Run, Script, SignedDuration, Stop, Unit};
 
 const STARTS_ENV: &str = "WF_TEST_STARTS";
 const PROCESS_OF_A_JOB_ENV: &str = "WF_TEST_PROCESS_OF_A_JOB";
@@ -15,6 +15,7 @@ const SUPERVISES_ENV: &str = "WF_TEST_SUPERVISES_ITS_JOBS";
 const HAS_NO_MANAGER_ENV: &str = "WF_TEST_HAS_NO_MANAGER";
 const GUARD_THAT_ASKS_THE_RUNNER: &str = "killing";
 const BUILD_FOLDER: &str = "the-build-folder";
+const DEV_SERVER_ENV: &str = "WF_TEST_DEV_SERVER";
 const RUNNER: &str = "the runner of this test";
 
 const FAILED: os::End = os::End {
@@ -118,6 +119,10 @@ fn main() -> ExitCode {
         stops: limit,
         session_ends: limit,
     });
+    let factory = match std::env::var(DEV_SERVER_ENV) {
+        Ok(script) => factory.dev_server(DevServer::new("web", ["sh", "-c", &script], 1 << 30)),
+        Err(_) => factory,
+    };
     guards::all()
         .into_iter()
         .filter(|guard| guard.name == GUARD_THAT_ASKS_THE_RUNNER)
