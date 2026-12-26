@@ -97,6 +97,7 @@ machines! {
     pub mod memory_hold;
     pub mod github;
     pub mod draft_close;
+    pub mod claim_request;
     pub mod approach;
     pub mod seat;
     pub mod provider;
