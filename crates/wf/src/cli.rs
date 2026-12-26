@@ -414,6 +414,17 @@ pub enum FactoryCommand {
     )]
     Saw(SawArgs),
     #[command(
+        about = "List what reviews of this branch found and nobody settled yet, with what the session said of each and the last answer to that",
+        after_help = "The findings are those of reviews that sessions with no unit asked for with ask_review, in the checkout or work tree you stand in and on its branch. A commit leaves them. One is open, claimed_fixed or disputed until a later review or a person settles it.\n\nWith --json it prints one object with findings, each with number, review (the review that found it), file, finding, state, claim (what the session said last: claim, reason and at, or null) and answer (the last answer: review, null for a person, reason and at, or null)."
+    )]
+    ReviewFindings,
+    #[command(
+        name = lane::SETTLE_FINDING,
+        about = "Settle one finding of a review a session asked for, by its number and with a sentence on why",
+        after_help = "review-findings lists the numbers. A settled finding stays settled, and later reviews are not asked about it.\n\nIt is for a person in a terminal. Where a variable is set that an agent app sets for what it starts, such as CLAUDECODE or CODEX_THREAD_ID, it keeps nothing, names the variable and exits 1. That stops a session that follows its instructions, not one that clears its environment.\n\nWith --json it prints the finding, as review-findings lists one."
+    )]
+    SettleFinding(crate::review_findings::SettleFindingArgs),
+    #[command(
         about = "Run one of the factory's checks on this checkout, wait for it, and answer pass or fail",
         after_help = format!("It runs a check the factory names with Factory::owner_check, as the tool run_check does in a session with no unit: at the top of the checkout you stand in, on the files as they are, as a job under the check's own time limit. A name the factory does not have is refused with those it has.\n\nIt waits up to {patience:#} for room on the machine, prints the job and its output file as soon as it starts, and prints the verdict when it ends, with the end of the output unless it passed. If the latest pass or fail of the check on exactly these files, uncommitted ones included and ignored ones left out, is a pass, it starts nothing and names that run.\n\nExits 0 when the check passed, now or earlier on these files, 1 when it failed, and {no_verdict} when it gave no verdict or could not be run: the last line says why. Ctrl-C, SIGTERM or SIGHUP stops the check and exits 128 plus the signal.\n\nThe verdict is kept for every session: needed-checks and verified read it on the files as they stand, and checks --at HEAD once a commit holds those files.\n\nWith --json it prints one line when a job starts, with check, job and output, and one at the end, with check, verdict (pass, fail, no_verdict, already_passed or waiting_for_room), job, exit_code and in_words.", patience = crate::job_run::PATIENCE, no_verdict = crate::factory::NO_VERDICT_EXIT)
     )]

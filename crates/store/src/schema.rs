@@ -1797,6 +1797,61 @@ END;
 ",
         then: None,
     },
+    Migration {
+        name: "review_finding",
+        sql: "
+ALTER TABLE asked_review ADD COLUMN work_tree TEXT CHECK (work_tree IS NULL OR length(work_tree) > 0);
+ALTER TABLE asked_review ADD COLUMN branch TEXT CHECK ((branch IS NULL) = (work_tree IS NULL) AND (branch IS NULL OR length(branch) > 0));
+ALTER TABLE asked_review ADD COLUMN given TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(given));
+ALTER TABLE asked_review ADD COLUMN handed TEXT CHECK (handed IS NULL OR (json_valid(handed) AND verdict IS NOT NULL));
+CREATE INDEX asked_review_by_place ON asked_review(work_tree, branch);
+DROP TRIGGER asked_review_keeps_its_start;
+CREATE TRIGGER asked_review_keeps_its_start BEFORE UPDATE OF id, session, change_is_for, files, commit_read, diffed_from, copy, started_at, work_tree, branch, given ON asked_review
+BEGIN
+  SELECT RAISE(ABORT, 'a review keeps the files it was started on: a new review is a new row');
+END;
+DROP TRIGGER asked_review_ends_once;
+CREATE TRIGGER asked_review_ends_once BEFORE UPDATE OF state, verdict, said, handed_in_at, why, ended_at, handed ON asked_review
+WHEN OLD.ended_at IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a review ends once: its verdict is never rewritten');
+END;
+CREATE TABLE review_finding (
+  id INTEGER PRIMARY KEY,
+  review INTEGER NOT NULL REFERENCES asked_review(id),
+  file TEXT NOT NULL CHECK (length(file) > 0),
+  finding TEXT NOT NULL CHECK (length(finding) > 0),
+  state TEXT NOT NULL CHECK (state IN ('open', 'claimed_fixed', 'disputed', 'settled')),
+  claimed TEXT CHECK (claimed IS NULL OR claimed IN ('fixed', 'disputed')),
+  claim TEXT CHECK (claim IS NULL OR length(claim) > 0),
+  claimed_at INTEGER,
+  by_review INTEGER REFERENCES asked_review(id),
+  answer TEXT CHECK (answer IS NULL OR length(answer) > 0),
+  answered_at INTEGER,
+  CHECK ((claimed IS NULL) = (claim IS NULL) AND (claimed IS NULL) = (claimed_at IS NULL)),
+  CHECK ((answer IS NULL) = (answered_at IS NULL)),
+  CHECK (by_review IS NULL OR answer IS NOT NULL),
+  CHECK (state NOT IN ('claimed_fixed', 'disputed') OR claimed IS NOT NULL),
+  CHECK (state != 'settled' OR answer IS NOT NULL)
+) STRICT;
+CREATE INDEX review_finding_by_review ON review_finding(review);
+CREATE TRIGGER review_finding_starts_open BEFORE INSERT ON review_finding
+WHEN NEW.state != 'open' OR NEW.claimed IS NOT NULL OR NEW.answer IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a finding starts open: it is claimed and answered later');
+END;
+CREATE TRIGGER review_finding_keeps_its_words BEFORE UPDATE OF id, review, file, finding ON review_finding
+BEGIN
+  SELECT RAISE(ABORT, 'a finding keeps its number and its words: what a later review finds is a new row');
+END;
+CREATE TRIGGER review_finding_is_settled_once BEFORE UPDATE ON review_finding
+WHEN OLD.state = 'settled'
+BEGIN
+  SELECT RAISE(ABORT, 'a settled finding stays settled: what a later review finds is a new row');
+END;
+",
+        then: None,
+    },
 ];
 
 const fn version_after(migrations: &[Migration]) -> i64 {
@@ -4372,5 +4427,40 @@ mod tests {
         conn.execute("UPDATE asked_review SET told_at = 4", [])
             .unwrap();
         conn.execute(&begin("c2"), []).unwrap();
+    }
+
+    #[test]
+    fn a_finding_starts_open_keeps_its_words_and_is_settled_once_with_an_answer() {
+        let (_dir, conn) = fresh();
+        conn.execute(
+            "INSERT INTO asked_review (session, change_is_for, files, commit_read, diffed_from, copy, started_at, state, work_tree, branch)
+             VALUES ('s1', 'a greeting', ?1, ?1, ?1, 'c1', 1, 'reading', 'tree', 'greets')",
+            params!["a".repeat(40)],
+        )
+        .unwrap();
+        let add = |state: &str| {
+            format!(
+                "INSERT INTO review_finding (review, file, finding, state) VALUES (1, 'a.txt', 'greets nobody', '{state}')"
+            )
+        };
+        assert!(refused(&conn, &add("settled")).contains("starts open"));
+        conn.execute(&add("open"), []).unwrap();
+        for (update, why) in [
+            ("SET finding = 'x'", "keeps its number and its words"),
+            ("SET state = 'claimed_fixed'", "CHECK"),
+            ("SET state = 'settled'", "CHECK"),
+        ] {
+            let update = format!("UPDATE review_finding {update}");
+            assert!(refused(&conn, &update).contains(why), "{update}");
+        }
+        conn.execute(
+            "UPDATE review_finding SET state = 'settled', answer = 'it greets', answered_at = 2",
+            [],
+        )
+        .unwrap();
+        assert!(
+            refused(&conn, "UPDATE review_finding SET state = 'open'").contains("stays settled")
+        );
+        assert!(refused(&conn, "UPDATE asked_review SET branch = 'x'").contains("keeps the files"));
     }
 }

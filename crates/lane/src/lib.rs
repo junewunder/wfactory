@@ -119,6 +119,7 @@ mod repair_note;
 mod resolver;
 mod restart;
 mod review;
+mod review_findings;
 mod reviewed_before;
 mod roles;
 mod run;
@@ -394,6 +395,10 @@ pub use crate::review::{
     AnotherApproach, DIFF_IN_PROMPT_MAX, NOT_AT_THE_CANDIDATE, REVIEW_DIFF, REVIEW_FOOTER,
     REVIEW_STEP, REVIEW_TOOLS_FOOTER, REVIEWS_DIR, ReviewAsk, ReviewChoice, ReviewEnded, Reviewed,
     Reviewer, change_section, log_review_ended, review_prompt,
+};
+pub use crate::review_findings::{
+    ClaimKind, FINDINGS_TOOL, FindingAnswer, FindingClaim, FindingStands, FoundInReview,
+    LastAnswer, ReviewFinding, SETTLE_FINDING, SessionsClaim, findings_in_words, settle_finding,
 };
 pub use crate::reviewed_before::{FixRound, SINCE_REVIEW_DIFF};
 pub use crate::roles::{AccountRole, May, ROLES_KEPT, Roles};

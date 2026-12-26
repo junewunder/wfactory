@@ -66,6 +66,7 @@ pub const HARNESS_TOOLS: &[HarnessTool] = &[
     start_job::JOB,
     crate::new_tests::TOOL,
     crate::asked_review::TOOL,
+    crate::review_findings::TOOL,
     crate::needed_checks::TOOL,
     crate::failed_before::TOOL,
     crate::verified::TOOL,

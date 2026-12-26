@@ -53,6 +53,7 @@ mod panics;
 mod repo_checks_view;
 pub mod report;
 mod restore;
+mod review_findings;
 mod room;
 mod run_copy;
 mod run_image;

@@ -1170,6 +1170,12 @@ field lane::error::Error::FenceKeptMoving::rounds: u32
 field lane::error::Error::FenceKeptMoving::why: String
 field lane::error::Error::FenceLetGo::why: String
 field lane::error::Error::FenceLost::why: String
+field lane::error::Error::FindingAnsweredTwice::number: i64
+field lane::error::Error::FindingIsSettled::number: i64
+field lane::error::Error::FindingNotGiven::given: String
+field lane::error::Error::FindingNotGiven::number: i64
+field lane::error::Error::FindingWithoutReason::number: i64
+field lane::error::Error::FindingsNotAnswered::left: String
 field lane::error::Error::GhAnswer::answer: String
 field lane::error::Error::GhAnswer::asked: String
 field lane::error::Error::GhAnswer::why: String
@@ -1193,11 +1199,14 @@ field lane::error::Error::MergeMissingFromBase::commit: String
 field lane::error::Error::MergeMissingFromBase::looks: u32
 field lane::error::Error::MergeMissingFromBase::number: u64
 field lane::error::Error::NameTaken::holder: String
+field lane::error::Error::NoFindingToClaim::here: String
+field lane::error::Error::NoFindingToClaim::number: i64
 field lane::error::Error::NoScopeNamed::named: String
 field lane::error::Error::NoScopeNamed::names: String
 field lane::error::Error::NoSharedScope::names: String
 field lane::error::Error::NoSuchCheckByEye::name: String
 field lane::error::Error::NoSuchCheckByEye::names: String
+field lane::error::Error::NoSuchFinding::number: i64
 field lane::error::Error::NoSuchReview::review: i64
 field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
 field lane::error::Error::NotATreeToCheck::trees: String
@@ -6752,6 +6761,7 @@ variant lane::error::Error::BadReadPattern {}
 variant lane::error::Error::BadResolverPattern {}
 variant lane::error::Error::BadScopeName {}
 variant lane::error::Error::BadSeenPath {}
+variant lane::error::Error::BlankFinding
 variant lane::error::Error::BringsBack {}
 variant lane::error::Error::BuildUnread()
 variant lane::error::Error::BuildUsesItself {}
@@ -6769,6 +6779,12 @@ variant lane::error::Error::CorruptCandidate {}
 variant lane::error::Error::FenceKeptMoving {}
 variant lane::error::Error::FenceLetGo {}
 variant lane::error::Error::FenceLost {}
+variant lane::error::Error::FindingAnsweredTwice {}
+variant lane::error::Error::FindingIsSettled {}
+variant lane::error::Error::FindingNotGiven {}
+variant lane::error::Error::FindingWithoutReason {}
+variant lane::error::Error::FindingsNotAnswered {}
+variant lane::error::Error::FixAsksForNothing
 variant lane::error::Error::FixWithoutFindings
 variant lane::error::Error::GhAnswer {}
 variant lane::error::Error::InUse {}
@@ -6789,10 +6805,12 @@ variant lane::error::Error::MeasuresAwayFromItsBranch {}
 variant lane::error::Error::MergeMissingFromBase {}
 variant lane::error::Error::MovedOn
 variant lane::error::Error::NameTaken {}
+variant lane::error::Error::NoFindingToClaim {}
 variant lane::error::Error::NoLandingToWorkIn
 variant lane::error::Error::NoScopeNamed {}
 variant lane::error::Error::NoSharedScope {}
 variant lane::error::Error::NoSuchCheckByEye {}
+variant lane::error::Error::NoSuchFinding {}
 variant lane::error::Error::NoSuchReview {}
 variant lane::error::Error::NotATreeToCheck {}
 variant lane::error::Error::NotHeldByHand
@@ -6804,6 +6822,7 @@ variant lane::error::Error::NotStartedBySession {}
 variant lane::error::Error::NotThisStepsOutcome {}
 variant lane::error::Error::NothingSaidOfWhatWasSeen
 variant lane::error::Error::OwnersCheckoutOnTheUnitsBranch {}
+variant lane::error::Error::PassLeavesAFindingOpen
 variant lane::error::Error::PrepareFailed {}
 variant lane::error::Error::PullRequestBranchKeptMoving {}
 variant lane::error::Error::ReviewDoesNotAsk

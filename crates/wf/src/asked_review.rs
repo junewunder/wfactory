@@ -4,13 +4,15 @@ use std::process::ExitCode;
 use clap::ValueEnum;
 use jiff::{SignedDuration, Timestamp};
 use lane::{
-    AskedReview, DEFAULT_CHECK_WAIT, Finding, HandedIn, MAX_CHECK_WAIT, REVIEW_TOOL, ReviewAsked,
-    ReviewNow, ReviewReader, Reviewed, ReviewerOffer, Settings, Worker, WorkerChoice,
+    AskedReview, DEFAULT_CHECK_WAIT, FindingAnswer, FoundInReview, HandedIn, MAX_CHECK_WAIT,
+    REVIEW_TOOL, ReviewAsked, ReviewNow, ReviewReader, Reviewed, ReviewerOffer, Settings, Worker,
+    WorkerChoice,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::mcp::{Followed, HarnessTool, Place, Served, Server};
+use crate::review_findings::after_a_review;
 use crate::tool_answer::Answer;
 
 pub const SUBMIT_REVIEW: &str = "submit-review";
@@ -100,11 +102,17 @@ pub struct SubmitReviewArgs {
     pub report: Option<String>,
     #[arg(
         long,
-        value_name = "KIND: TEXT",
+        value_name = "FILE: SENTENCE",
         conflicts_with = "report",
-        help = "For fix, once for each finding: where, what is wrong, and why. KIND is new, still_open, asked_for or further"
+        help = "For fix, once for each new finding: the file, and what is wrong and why in one sentence"
     )]
-    pub finding: Vec<Finding>,
+    pub finding: Vec<FoundInReview>,
+    #[arg(
+        long,
+        value_name = "NUMBER: ANSWER: REASON",
+        help = "Once for each earlier finding the prompt lists: its number, settled or still_open, and why"
+    )]
+    pub answer: Vec<FindingAnswer>,
 }
 
 pub fn submit_review(
@@ -115,9 +123,11 @@ pub fn submit_review(
     let handed_in = match (args.outcome, &args.report) {
         (ReviewVerdict::Pass, Some(report)) => HandedIn::Pass {
             report: report.clone(),
+            answers: args.answer.clone(),
         },
         (ReviewVerdict::Fix, None) => HandedIn::Fix {
             findings: args.finding.clone(),
+            answers: args.answer.clone(),
         },
         (ReviewVerdict::Pass, None) => {
             anyhow::bail!("pass takes --report, what you checked, and no --finding")
@@ -155,7 +165,7 @@ struct ReviewArgs {
 fn tool() -> Value {
     json!({
         "name": REVIEW_TOOL,
-        "description": "Have a fresh reviewer read this checkout's change as it stands, and get its verdict: pass, or fix with its findings. The change is everything since the branch started, uncommitted files included. The reviewer only reads, in a work tree of its own that holds the files as they stand now, so go on working meanwhile. One review runs at a time. If it is still running, call ask_review again to keep waiting: that never starts a second one. Never poll with sleep in Bash. A verdict on the files as they stand is given again without a new review. Left without change_is_for, it waits for the review under way or tells the last verdict.",
+        "description": "Have a fresh reviewer read this checkout's change as it stands, and get its verdict: pass, or fix with its findings, each with a number. The change is everything since the branch started, uncommitted files included. The reviewer only reads, in a work tree of its own that holds the files as they stand now, so go on working meanwhile. One review runs at a time. If it is still running, call ask_review again to keep waiting: that never starts a second one. Never poll with sleep in Bash. A verdict on the files as they stand is given again without a new review. Left without change_is_for, it waits for the review under way or tells the last verdict. Before you ask for another review, say with review_findings what you did about each finding of the last: the reviewer answers those first, and only a review or a person settles one.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -270,9 +280,15 @@ fn in_words(now: &ReviewNow) -> String {
         ReviewNow::Ended {
             review,
             reviewed,
+            findings,
             files_changed,
             told_before,
         } => {
+            let listed = after_a_review(review.id, findings);
+            let and_listed = match listed.is_empty() {
+                true => String::new(),
+                false => format!("\n\n{listed}"),
+            };
             let about = about(review, *files_changed);
             let again = match (told_before, files_changed) {
                 (true, false) => {
@@ -283,14 +299,19 @@ fn in_words(now: &ReviewNow) -> String {
             match reviewed {
                 Reviewed::Pass { report } => {
                     format!(
-                        "The review passed the change. {about}{again}\n\nWhat the reviewer checked:\n{report}"
+                        "The review passed the change. {about}{again}\n\nWhat the reviewer checked:\n{report}{and_listed}"
                     )
                 }
-                Reviewed::Fix { findings } => {
-                    format!("The review asks for a fix. {about}{again}\n\n{findings}")
+                Reviewed::Fix { findings: said } if findings.is_empty() => {
+                    format!(
+                        "The review asked for a fix, and nothing it found is left to settle. {about}{again}\n\nWhat it said:\n{said}"
+                    )
+                }
+                Reviewed::Fix { .. } => {
+                    format!("The review asks for a fix. {about}{again}\n\n{listed}")
                 }
                 Reviewed::AnotherApproach { why } | Reviewed::NoVerdict { why } => format!(
-                    "The review gave no verdict, so it says nothing of the change: {why}\n\nCall {REVIEW_TOOL} with change_is_for to have the files as they stand reviewed."
+                    "The review gave no verdict, so it says nothing of the change: {why}\n\nCall {REVIEW_TOOL} with change_is_for to have the files as they stand reviewed.{and_listed}"
                 ),
             }
         }

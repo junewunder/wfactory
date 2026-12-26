@@ -360,6 +360,38 @@ pub enum Error {
     #[error("the review {review} is over ({state}), so nothing was recorded: stop now")]
     ReviewIsOver { review: i64, state: &'static str },
     #[error(
+        "fix asks for something: give at least one finding, with its file and one sentence on what is wrong and why, or answer an earlier finding with still_open"
+    )]
+    FixAsksForNothing,
+    #[error(
+        "a finding needs both its file and a sentence on what is wrong and why, and one of these lacks one: nothing was recorded"
+    )]
+    BlankFinding,
+    #[error(
+        "pass says the work is right as it is, and an earlier finding is answered still_open: submit fix, or settle it"
+    )]
+    PassLeavesAFindingOpen,
+    #[error(
+        "nothing was recorded, because these earlier findings have no answer: {left}. Answer each by its number, settled or still_open with a reason, and submit again. Until then the review has no verdict"
+    )]
+    FindingsNotAnswered { left: String },
+    #[error(
+        "this review was not given a finding {number} to answer: those it was given are {given}. Nothing was recorded"
+    )]
+    FindingNotGiven { number: i64, given: String },
+    #[error("the finding {number} has two answers: give it one. Nothing was recorded")]
+    FindingAnsweredTwice { number: i64 },
+    #[error("say of the finding {number} why, in a sentence: nothing was recorded")]
+    FindingWithoutReason { number: i64 },
+    #[error("no review has a finding {number}")]
+    NoSuchFinding { number: i64 },
+    #[error("the finding {number} is settled already: nothing was recorded")]
+    FindingIsSettled { number: i64 },
+    #[error(
+        "the finding {number} is not one left to settle on this branch in this work tree: those are {here}. Nothing was recorded"
+    )]
+    NoFindingToClaim { number: i64, here: String },
+    #[error(
         "this session already submitted {first}, and the lane {acted}: a second submit is refused and nothing was recorded, so stop now"
     )]
     SubmittedAlready { first: String, acted: &'static str },

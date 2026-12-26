@@ -12,7 +12,7 @@
 "examples/py-to-rs-factory/tests/two_libraries.rs" = 71
 "examples/question-factory/tests/questions.rs" = 110
 "examples/synthetic/tests/rehearse.rs" = 53
-"examples/tool-factory/tests/asked_review.rs" = 17
+"examples/tool-factory/tests/asked_review.rs" = 20
 "examples/tool-factory/tests/mcp.rs" = 9
 "examples/tool-factory/tests/new_tests.rs" = 13
 "examples/tool-factory/tests/owner.rs" = 39
