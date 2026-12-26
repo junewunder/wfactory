@@ -2,12 +2,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
+use lane::CLAUDE_SESSION_VAR;
 use serde::Serialize;
 use serde_json::Value;
-use wf::report::shell::{
-    FilesWritten, Place, RanIn, SEARCHES, everything_ran_in_the_past_with_folders_as_named,
-    read_command,
-};
+use wf::report::shell::{FilesWritten, Place, RanIn, SEARCHES, Scope, Variables, read_command};
 use wf::report::{BASH_TOOL, GREP_TOOL, READ_TOOL};
 
 use super::MOST_READ_TO_PICK_UP;
@@ -518,7 +516,15 @@ impl<'k> Reader<'k> {
     }
 
     fn read_in_shell(&mut self, read: &mut ReadBy, command: &str, call: &Call<'_>) {
-        let here = everything_ran_in_the_past_with_folders_as_named(command, call.folder);
+        let scope = if command.contains(CLAUDE_SESSION_VAR) {
+            Scope::from(Variables::from([(
+                CLAUDE_SESSION_VAR.to_owned(),
+                self.own.clone(),
+            )]))
+        } else {
+            Scope::default()
+        };
+        let here = scope.ran_in_the_past_with_folders_as_named(command, call.folder);
         let loops = Loops::among(&here);
         let mut leaves_a_name_open = false;
         for ran in &here {

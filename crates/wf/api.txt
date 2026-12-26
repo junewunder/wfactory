@@ -3711,6 +3711,7 @@ fn report::shell::Scope::given_to(&self, &report::shell::Simple) -> report::shel
 fn report::shell::Scope::inside(&self) -> report::shell::Scope, in impl report::shell::Scope
 fn report::shell::Scope::is_in_a_subshell(&self) -> bool, in impl report::shell::Scope
 fn report::shell::Scope::ran(&self, &report::shell::Simple) -> Option<report::shell::Ran>, in impl report::shell::Scope
+fn report::shell::Scope::ran_in_the_past_with_folders_as_named(self, &str, &std::path::Path) -> Vec<report::shell::RanIn>, in impl report::shell::Scope
 fn report::shell::Scope::script_of(&self, &report::shell::Simple) -> Option<String>, in impl report::shell::Scope
 fn report::shell::Scope::sets(&self, &report::shell::Simple) -> Vec<report::shell::Set>, in impl report::shell::Scope
 fn report::shell::Scope::value(&self, &str) -> Option<&str>, in impl report::shell::Scope
