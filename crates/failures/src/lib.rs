@@ -3,6 +3,7 @@ mod clean;
 mod excerpt;
 mod results;
 mod rustc;
+mod verdict;
 
 use std::io::BufRead;
 use std::ops::RangeInclusive;
@@ -10,6 +11,7 @@ use std::ops::RangeInclusive;
 pub use crate::clean::lines_in;
 pub use crate::excerpt::{MESSAGE_LINE_CHARS, MESSAGE_LINES};
 pub use crate::results::{Before, FoundIn, Named, Results, Told};
+pub use crate::verdict::{Verdict, verdict};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Place {
@@ -53,6 +55,7 @@ struct Shown {
 #[derive(Default)]
 struct Found {
     failures: Vec<Shown>,
+    failed_without_a_name: u64,
     printed_by_passing_tests: Vec<RangeInclusive<usize>>,
     started_and_not_finished: Vec<String>,
     tests_ran: Option<u64>,
@@ -76,14 +79,20 @@ fn formats() -> Vec<Box<dyn Format>> {
 }
 
 pub fn read(output: impl BufRead) -> std::io::Result<Option<WhatFailed>> {
-    Ok(read_whole(output)?.map(|(what_failed, _)| what_failed))
+    Ok(read_whole(output)?.map(|read| read.what_failed))
 }
 
 pub fn results(output: impl BufRead) -> std::io::Result<Option<Results>> {
-    Ok(read_whole(output)?.map(|(_, results)| results))
+    Ok(read_whole(output)?.map(|read| read.results))
 }
 
-fn read_whole(output: impl BufRead) -> std::io::Result<Option<(WhatFailed, Results)>> {
+struct Whole {
+    what_failed: WhatFailed,
+    results: Results,
+    failed_without_a_name: u64,
+}
+
+fn read_whole(output: impl BufRead) -> std::io::Result<Option<Whole>> {
     let mut formats = formats();
     let mut number = 0;
     for raw in output.split(b'\n') {
@@ -113,11 +122,12 @@ pub fn first_error(output: impl BufRead) -> std::io::Result<Option<String>> {
     Ok(None)
 }
 
-fn together(found: Vec<Found>) -> (WhatFailed, Results) {
+fn together(found: Vec<Found>) -> Whole {
     let mut shown: Vec<Shown> = Vec::new();
     let mut printed_by_passing_tests: Vec<RangeInclusive<usize>> = Vec::new();
     let mut all = WhatFailed::default();
     let mut results = Results::default();
+    let mut failed_without_a_name = 0;
     for format in found {
         let printed_by_a_test = |on: &RangeInclusive<usize>| {
             shown
@@ -138,6 +148,7 @@ fn together(found: Vec<Found>) -> (WhatFailed, Results) {
         printed_by_passing_tests.extend(format.printed_by_passing_tests);
         all.started_and_not_finished
             .extend(format.started_and_not_finished);
+        failed_without_a_name += format.failed_without_a_name;
         results.passed.extend(format.passed);
         results.ignored.extend(format.ignored);
         results.binaries_run.extend(format.binaries_run);
@@ -157,5 +168,9 @@ fn together(found: Vec<Found>) -> (WhatFailed, Results) {
         });
         all.failures.push(failure);
     }
-    (all, results)
+    Whole {
+        what_failed: all,
+        results,
+        failed_without_a_name,
+    }
 }

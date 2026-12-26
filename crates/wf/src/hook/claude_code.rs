@@ -179,6 +179,17 @@ pub fn leaves_its_command_running(call: &Call, ended: &Ended) -> bool {
     }
 }
 
+pub fn printed(answer: &Value) -> Option<String> {
+    if let Some(text) = answer.as_str() {
+        return Some(text.to_owned());
+    }
+    let streams: Vec<&str> = ["stdout", "stderr"]
+        .iter()
+        .filter_map(|stream| answer[stream].as_str())
+        .collect();
+    (!streams.is_empty()).then(|| streams.join("\n"))
+}
+
 pub fn task_left_running(ended: &Ended) -> Option<&str> {
     let Ended::Answered(answer) = ended else {
         return None;
@@ -396,6 +407,43 @@ mod tests {
         let left_running = Ended::Answered(json!({}));
         let found = app.how_it_ended(&runs(app, true), &left_running);
         assert_eq!(found, CallEnd::NotTold);
+    }
+
+    #[test]
+    fn what_a_command_printed_is_read_from_the_answer_of_each_app() {
+        let streams = json!({"stdout": "a", "stderr": "b", "interrupted": false});
+        for (app, answer, printed) in [
+            (App::ClaudeCode, streams, Some("a\nb")),
+            (App::ClaudeCode, json!({"stdout": ""}), Some("")),
+            (App::ClaudeCode, json!({"interrupted": true}), None),
+            (
+                App::Cursor,
+                json!({"exitCode": 0, "stdout": "a"}),
+                Some("a"),
+            ),
+            (
+                App::Codex,
+                json!("Exit code: 0\nWall time: 1s\nOutput:\na\nb"),
+                Some("a\nb"),
+            ),
+            (
+                App::Copilot,
+                json!({"result_type": "success", "text_result_for_llm": "a"}),
+                Some("a"),
+            ),
+            (
+                App::Gemini,
+                json!({"llmContent": "Command: x\nOutput: a\nb"}),
+                Some("Command: x\na\nb"),
+            ),
+        ] {
+            let ended = Ended::Answered(answer.clone());
+            assert_eq!(app.printed(&ended).as_deref(), printed, "{app}: {answer}");
+        }
+        assert_eq!(
+            App::ClaudeCode.printed(&Ended::Failed(String::from("a"))),
+            None
+        );
     }
 
     fn read(fields: Value) -> Option<Event> {

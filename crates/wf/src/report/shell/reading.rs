@@ -92,6 +92,7 @@ pub(super) struct Found {
     pub(super) ran_in: RanIn,
     pub(super) itself_in_step: Option<usize>,
     pub(super) exit: ExitOfTheWrapper,
+    pub(super) exit_given_instead_by: Option<String>,
     pub(super) input: Input,
     pub(super) folder_is_in_doubt: bool,
     pub(super) is_sure: bool,
@@ -250,7 +251,7 @@ pub(super) fn walk_telling_its_folder(command: &str, folder: &Path, sight: Sight
     walk_with(command, scope, Path::new(WHERE_THE_CALL_STARTS), sight)
 }
 
-fn walk_with(command: &str, scope: Scope, folder: &Path, sight: Sight<'_>) -> Walked {
+pub(super) fn walk_with(command: &str, scope: Scope, folder: &Path, sight: Sight<'_>) -> Walked {
     let mut walked = Walked::default();
     let folder = Some(folder.to_path_buf());
     Walk::of_a_shell_given(command, sight).text(command, scope, folder, &mut walked);
@@ -410,6 +411,7 @@ impl<'s> Walk<'s> {
         let mut open_loops = OpenLoops::default();
         let mut open: &[usize] = &[];
         let mut folders_outside: Vec<Option<PathBuf>> = Vec::new();
+        let mut steps_began: Vec<usize> = Vec::new();
         for (nth, step) in steps.iter().copied().enumerate() {
             let still_open = open
                 .iter()
@@ -428,6 +430,8 @@ impl<'s> Walk<'s> {
                 let opened = opening(scope.clone(), folder.clone(), walked);
                 self.opens(simple, &opened, stand, &sure, walked);
             }
+            steps_began.push(walked.found.len());
+            let mut last_began = walked.found.len();
             let mut fed_by: Vec<RanIn> = Vec::new();
             for (at, simple) in step.commands.iter().enumerate() {
                 scope.enter(simple);
@@ -455,6 +459,7 @@ impl<'s> Walk<'s> {
                     walked.found.len(),
                 ));
                 let (found_before, opened_before) = (walked.found.len(), walked.opened.len());
+                last_began = found_before;
                 let next = self.simple(simple, nth, &scope, folder.as_deref(), walked);
                 let itself = walked.found[found_before..]
                     .iter_mut()
@@ -479,6 +484,14 @@ impl<'s> Walk<'s> {
                     folder = next;
                 }
                 scope.follow(simple);
+            }
+            let last = step.commands.last().and_then(|last| scope.ran(last));
+            if let Some(last) = last
+                && let Some(first) = first_step_piped_into_the_last(&steps, nth, &sure)
+            {
+                for found in &mut walked.found[steps_began[first]..last_began] {
+                    found.exit_given_instead_by = Some(last.program.clone());
+                }
             }
         }
         folders_outside.into_iter().next().unwrap_or(folder)
@@ -564,6 +577,7 @@ impl<'s> Walk<'s> {
                 },
                 itself_in_step: Some(nth),
                 exit: read.exit,
+                exit_given_instead_by: None,
                 input: read.input.clone(),
                 folder_is_in_doubt: scope.folder_is_in_doubt,
                 is_sure: true,
@@ -900,6 +914,27 @@ impl<'s> Walk<'s> {
             self.sight.keeps_variables_in_folders && names_a_variable(&there);
         (is_named_by_a_variable || (self.sight.is_there)(&there)).then_some(there)
     }
+}
+
+fn first_step_piped_into_the_last(steps: &[Step<'_>], nth: usize, sure: &Sure) -> Option<usize> {
+    let step = steps[nth];
+    let subshell_before = step
+        .commands
+        .first()
+        .filter(|first| first.is_fed_by_a_pipe)
+        .map(|_| {
+            let deeper = |earlier: &&Step<'_>| earlier.subshells.len() > step.subshells.len();
+            nth - steps[..nth].iter().rev().take_while(deeper).count()
+        });
+    let blocks_closed = (0..step.commands.len().saturating_sub(1))
+        .filter_map(|at| sure.of_the_command((nth, at)).closes_what_opened_at)
+        .map(|(opened_in, _)| opened_in);
+    let itself = (step.commands.len() > 1).then_some(nth);
+    subshell_before
+        .into_iter()
+        .chain(blocks_closed)
+        .chain(itself)
+        .min()
 }
 
 fn names_a_variable(folder: &Path) -> bool {

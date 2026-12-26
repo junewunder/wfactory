@@ -18,6 +18,7 @@ mod sure;
 mod through;
 mod written;
 
+pub(crate) use exit::{ToldByAPipe, told_by_pipes};
 pub use exit::{ToldByExit, told_by_exit};
 pub(crate) use files_run::{FilesRun, ScriptRun, Scripts, UpTo};
 pub use loops::{Asks, Called, GoesOn, Loop};

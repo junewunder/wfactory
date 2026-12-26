@@ -65,6 +65,14 @@ pub fn exit_code(answer: &Value) -> Option<i64> {
         })
 }
 
+pub fn printed(answer: &Value) -> Option<String> {
+    let text = answer.as_str()?;
+    let after_the_head = text
+        .split_once(&format!("\n{OUTPUT_BEGINS}\n"))
+        .map(|(_, printed)| printed);
+    Some(after_the_head.unwrap_or(text).to_owned())
+}
+
 pub fn only_reads(call: &Call) -> bool {
     ONLY_READ.contains(&call.tool.as_str())
 }
