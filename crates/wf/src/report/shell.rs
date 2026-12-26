@@ -1242,6 +1242,71 @@ fn interpreter_of_its_input(program: &str, args: &[&str]) -> Option<&'static str
 }
 
 pub const SEARCHES: [&str; 6] = ["grep", "egrep", "fgrep", "zgrep", "rg", "ag"];
+pub(crate) const RIPGREP_FLAGS: Flags = flags(
+    "ABCEMTdefgjmrt",
+    &[
+        "after-context",
+        "before-context",
+        "color",
+        "colors",
+        "context",
+        "context-separator",
+        "dfa-size-limit",
+        "encoding",
+        "engine",
+        "field-context-separator",
+        "field-match-separator",
+        "file",
+        "generate",
+        "glob",
+        "hostname-bin",
+        "hyperlink-format",
+        "iglob",
+        "ignore-file",
+        "max-columns",
+        "max-count",
+        "max-depth",
+        "max-filesize",
+        "maxdepth",
+        "path-separator",
+        "pre",
+        "pre-glob",
+        "regex-size-limit",
+        "regexp",
+        "replace",
+        "sort",
+        "sortr",
+        "threads",
+        "type",
+        "type-add",
+        "type-clear",
+        "type-not",
+    ],
+);
+pub(crate) const GREP_FLAGS: Flags = flags(
+    "ABCDdefm",
+    &[
+        "after-context",
+        "before-context",
+        "binary-files",
+        "context",
+        "devices",
+        "directories",
+        "exclude",
+        "exclude-dir",
+        "exclude-from",
+        "file",
+        "group-separator",
+        "include",
+        "label",
+        "max-count",
+        "regexp",
+    ],
+);
+pub(crate) const GIVE_THE_PATTERN: &[&str] = &["e", "f", "file", "regexp"];
+pub(crate) const GREP_GOES_INTO_FOLDERS: &[&str] =
+    &["R", "dereference-recursive", "r", "recursive"];
+
 const SHORT_SEARCH_FLAGS_TAKING_A_NUMBER: [char; 7] = ['A', 'B', 'C', 'm', 'j', 'M', 'd'];
 const LONG_SEARCH_FLAGS_TAKING_A_NUMBER: [&str; 9] = [
     "--after-context",

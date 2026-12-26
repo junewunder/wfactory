@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use super::calls::{FIND, named_wholly, place, starting_folders};
-use crate::report::shell::{Flags, flags};
+use crate::report::shell::{
+    Flags, GIVE_THE_PATTERN, GREP_FLAGS, GREP_GOES_INTO_FOLDERS, RIPGREP_FLAGS, flags,
+};
 
 const PRINT_THE_NAMES_GIVEN: [&str; 5] = ["dirname", "echo", "printf", "readlink", "realpath"];
 const A_BARE_NAME: &str = "a-name-it-printed";
@@ -29,73 +31,10 @@ const FIND_PRINTS_AS_ASKED: &str = "-printf";
 const PRINT_THE_FOLDER_TOO: [&str; 2] = ["%p", "%h"];
 
 const RIPGREP: &str = "rg";
-const RIPGREP_FLAGS: Flags = flags(
-    "ABCEMTdefgjmrt",
-    &[
-        "after-context",
-        "before-context",
-        "color",
-        "colors",
-        "context",
-        "context-separator",
-        "dfa-size-limit",
-        "encoding",
-        "engine",
-        "field-context-separator",
-        "field-match-separator",
-        "file",
-        "generate",
-        "glob",
-        "hostname-bin",
-        "hyperlink-format",
-        "iglob",
-        "ignore-file",
-        "max-columns",
-        "max-count",
-        "max-depth",
-        "max-filesize",
-        "maxdepth",
-        "path-separator",
-        "pre",
-        "pre-glob",
-        "regex-size-limit",
-        "regexp",
-        "replace",
-        "sort",
-        "sortr",
-        "threads",
-        "type",
-        "type-add",
-        "type-clear",
-        "type-not",
-    ],
-);
 const GREPS: [&str; 3] = ["egrep", "fgrep", "grep"];
-const GREP_FLAGS: Flags = flags(
-    "ABCDdefm",
-    &[
-        "after-context",
-        "before-context",
-        "binary-files",
-        "context",
-        "devices",
-        "directories",
-        "exclude",
-        "exclude-dir",
-        "exclude-from",
-        "file",
-        "group-separator",
-        "include",
-        "label",
-        "max-count",
-        "regexp",
-    ],
-);
-const GIVE_THE_PATTERN: [&str; 4] = ["e", "f", "file", "regexp"];
 const LISTS_FILES_WITH_NO_PATTERN: &str = "files";
 const PRINT_NAMES_OF_FILES: [&str; 3] = ["l", "files-with-matches", "files-without-match"];
 const GREP_PRINTS_NAMES_WITHOUT_A_MATCH: &str = "L";
-const GREP_GOES_INTO_FOLDERS: [&str; 4] = ["R", "dereference-recursive", "r", "recursive"];
 
 pub fn names_printed(program: &str, args: &[String], folder: Option<&Path>) -> Option<Vec<String>> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -153,7 +92,7 @@ fn files_ripgrep_names<'a>(words: &[&'a str]) -> Option<Vec<&'a str>> {
     if !has_no_pattern && !given.has(&PRINT_NAMES_OF_FILES) {
         return None;
     }
-    if !has_no_pattern && !given.has(&GIVE_THE_PATTERN) {
+    if !has_no_pattern && !given.has(GIVE_THE_PATTERN) {
         operands = operands.split_off(operands.len().min(1));
     }
     if operands.is_empty() {
@@ -167,10 +106,10 @@ fn files_grep_names<'a>(words: &[&'a str]) -> Option<Vec<&'a str>> {
     if !given.has(&PRINT_NAMES_OF_FILES) && !given.has(&[GREP_PRINTS_NAMES_WITHOUT_A_MATCH]) {
         return None;
     }
-    if !given.has(&GIVE_THE_PATTERN) {
+    if !given.has(GIVE_THE_PATTERN) {
         operands = operands.split_off(operands.len().min(1));
     }
-    if operands.is_empty() && given.has(&GREP_GOES_INTO_FOLDERS) {
+    if operands.is_empty() && given.has(GREP_GOES_INTO_FOLDERS) {
         operands.push(HERE);
     }
     Some(operands)

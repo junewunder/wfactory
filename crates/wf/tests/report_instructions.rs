@@ -172,6 +172,7 @@ impl Past {
             .args(["report", "instructions", "--needed"])
             .args(args)
             .current_dir(&self.repo)
+            .env("HOME", &self.world)
             .env("CLAUDE_CONFIG_DIR", self.world.join("config"))
             .env_remove("WF_STATE_DIR")
             .output()
@@ -270,7 +271,7 @@ cannot tell: no code span of the part was recognised as a path or a command, so 
 #[test]
 fn a_name_that_only_stood_in_a_search_or_its_result_does_not_count() {
     let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
-    for (name, call) in [
+    let sessions = [
         ("grep", bash("grep -rn infra/ . | head")),
         ("list", bash("ls -la infra && find infra -name '*.tf'")),
         ("tool", ("Grep", json!({"pattern": "infra/"}))),
@@ -279,9 +280,24 @@ fn a_name_that_only_stood_in_a_search_or_its_result_does_not_count() {
         ("said-short", bash("git commit -am infra/")),
         ("git-list", bash("git ls-files infra/")),
         ("git-tree", bash("git ls-tree -r HEAD infra/")),
+        ("git-show-tree", bash("git show HEAD:infra/")),
+        ("git-show-folder", bash("git show HEAD:infra")),
+        (
+            "git-show-relative-folder",
+            bash("git -C infra show HEAD:../infra"),
+        ),
+        ("git-show-old-folder", bash("git show HEAD~1:infra/gone/")),
         ("git-status", bash("git status --short infra/")),
         ("git-names", bash("git diff --name-only main -- infra/")),
+        (
+            "git-show-names",
+            bash("git show --name-only HEAD -- infra/"),
+        ),
+        ("git-message", bash("git show --grep HEAD:infra/main.tf")),
+        ("git-pathspec", bash("git show -- HEAD:infra/main.tf")),
         ("rg-list", bash("rg --files infra/ | head")),
+        ("rg-elsewhere", bash("rg -g 'infra/*.tf' vpc AGENTS.md")),
+        ("rg-exclude", bash("rg -g '!infra/*.tf' vpc ./")),
         ("branch", bash("git checkout -b infra/new-vpc")),
         ("switch", bash("git switch -c infra/new-vpc")),
         ("back", bash("git checkout infra/new-vpc")),
@@ -289,11 +305,12 @@ fn a_name_that_only_stood_in_a_search_or_its_result_does_not_count() {
         ("compare", bash("git diff infra/new-vpc")),
         ("from", bash("git restore -s infra/new-vpc a.rs")),
         ("request", bash("gh pr create --head infra/new-vpc")),
-    ] {
-        past.session(name, &past.repo, &[call]);
+    ];
+    for (name, call) in &sessions {
+        past.session(name, &past.repo, std::slice::from_ref(call));
     }
     let report = past.report();
-    assert_eq!(report["sessions"], 18);
+    assert_eq!(report["sessions"], sessions.len());
     assert_eq!(
         needs(&report),
         [(String::from("Ask about `infra/`."), Some(0))]
@@ -305,7 +322,23 @@ fn a_git_or_search_command_that_opens_or_changes_a_named_file_counts() {
     let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
     let commands = [
         "rg vpc infra/",
+        "rg -g 'infra/*.tf' vpc",
+        "rg -g 'infra/*.tf' vpc .",
+        "rg -g 'infra/*.tf' vpc ./",
+        "ag vpc infra/",
+        "ag -C 3 vpc infra/",
+        "ag -C vpc infra/",
+        "ag -A vpc infra/",
+        "ag -B vpc infra/",
+        "ag --after vpc infra/",
+        "ag --before vpc infra/",
+        "ag --context 3 infra/",
+        "ag --context=3 vpc infra/",
         "git grep vpc -- infra/",
+        "git show HEAD:infra/main.tf",
+        "git show --name-only HEAD:infra/main.tf",
+        "git show HEAD~1:infra/gone.tf",
+        "git -C infra show HEAD:./main.tf",
         "git add infra/main.tf",
         "git rm infra/gone.tf",
         "git checkout infra/main.tf",
@@ -323,6 +356,136 @@ fn a_git_or_search_command_that_opens_or_changes_a_named_file_counts() {
         need(&past.report(), "Ask about `infra/`."),
         Some(commands.len() as u64)
     );
+}
+
+#[test]
+fn ripgrep_globs_count_only_under_a_searched_path() {
+    let past = Past::of(&[
+        ("AGENTS.md", "Read `crates/wf/`."),
+        ("crates/wf/lib.rs", ""),
+        ("crate/lib.rs", ""),
+    ]);
+    let crates = past.repo.join("crates");
+    let searches = [
+        "rg vpc crates -g 'crates/wf/**'".to_owned(),
+        "rg vpc crate ./crate/../crates -g 'crates/wf/**'".to_owned(),
+        format!("rg vpc {} -g 'crates/wf/**'", crates.display()),
+        "rg vpc ~/repo/crates -g 'crates/wf/**'".to_owned(),
+    ];
+    for (n, command) in searches.iter().enumerate() {
+        past.session(&format!("s{n}"), &past.repo, &[bash(command)]);
+    }
+    assert_eq!(
+        need(&past.report(), "Read `crates/wf/`."),
+        Some(searches.len() as u64)
+    );
+    past.session(
+        "elsewhere",
+        &past.repo,
+        &[bash("rg vpc crate -g 'crates/wf/**'")],
+    );
+    assert_eq!(
+        need(&past.report(), "Read `crates/wf/`."),
+        Some(searches.len() as u64)
+    );
+}
+
+#[test]
+fn git_show_reads_a_revision_path_from_the_top_even_in_a_subfolder() {
+    let past = Past::of(&[
+        ("AGENTS.md", "- Read `infra/main.tf`.\n- Check `api/`."),
+        ("infra/main.tf", ""),
+        ("api/index", ""),
+    ]);
+    past.session(
+        "one",
+        &past.repo,
+        &[bash("cd api && git show HEAD:infra/main.tf")],
+    );
+    let report = past.report();
+    assert_eq!(need(&report, "- Read `infra/main.tf`."), Some(1));
+    assert_eq!(need(&report, "- Check `api/`."), Some(0));
+}
+
+#[test]
+fn recursive_searches_without_a_path_use_the_folder_they_ran_in() {
+    let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
+    let searches = [
+        "cd infra && rg vpc",
+        "cd infra && ag vpc",
+        "cd infra && ag -C vpc",
+        "cd infra && ag -C 3 vpc",
+        "cd infra && ag -A3 vpc",
+        "cd infra && ag -iB 3 vpc",
+        "cd infra && ag --context 3",
+        "cd infra && ag -G '.*tf' vpc",
+        "cd infra && git grep vpc",
+        "cd infra && git grep vpc -- ':!*.lock'",
+        "cd infra && git grep vpc -- ':^*.lock'",
+        "cd infra && git grep vpc -- ':(exclude)*.lock'",
+        "cd infra && git grep vpc -- ':(exclude,glob)*.lock' ':!*.md'",
+        "git -C infra grep -n -e vpc",
+        "git -C infra grep --name-only vpc",
+        "git -C infra grep -f ../AGENTS.md",
+        "git -C infra grep -f../AGENTS.md",
+        "git -C infra grep -nevpc",
+        "cd infra && git grep -- -vpc",
+        "cd infra && rg -f ../AGENTS.md",
+        "cd infra && rg -f - <<< vpc",
+        "cd infra && rg --file - < ../AGENTS.md",
+        "cd infra && echo vpc | rg -f -",
+        "cd infra && echo vpc | rg --file=-",
+        "cd infra && echo vpc | grep -rf -",
+        "cd infra && rg -n -e vpc",
+        "cd infra && rg -g '*.tf' vpc | head",
+        "cd infra && grep -rn vpc",
+    ];
+    for (n, command) in searches.iter().enumerate() {
+        past.session(&format!("s{n}"), &past.repo, &[bash(command)]);
+    }
+    assert_eq!(
+        need(&past.report(), "Ask about `infra/`."),
+        Some(searches.len() as u64)
+    );
+}
+
+#[test]
+fn listing_files_or_searching_input_or_another_path_does_not_search_here() {
+    let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
+    for (n, command) in [
+        "rg --files",
+        "rg --help",
+        "rg vpc -",
+        "rg -f - -",
+        "grep -r vpc -",
+        "ag -g '.*tf'",
+        "echo vpc | ag vpc",
+        "ag vpc ../AGENTS.md",
+        "ag -C vpc ../AGENTS.md",
+        "ag --context 3 ../AGENTS.md",
+        "rg -g '!*' vpc -",
+        "rg -g '*.md' vpc ../AGENTS.md",
+        "rg -e vpc ../AGENTS.md",
+        "rg -f ../AGENTS.md ../AGENTS.md",
+        "git grep -h",
+        "git grep -e",
+        "git grep -f../AGENTS.md -- ../AGENTS.md",
+        "git grep -e vpc -- ../AGENTS.md",
+        "grep vpc",
+        "echo vpc | rg vpc",
+        "rg vpc < ../AGENTS.md",
+        "rg vpc <<< vpc",
+        "rg vpc ../AGENTS.md",
+        "git grep vpc -- ../AGENTS.md",
+        "git grep vpc -- :/AGENTS.md",
+        "git grep vpc -- :/AGENTS.md ':!*.lock'",
+    ]
+    .iter()
+    .enumerate()
+    {
+        past.session(&format!("s{n}"), &past.repo.join("infra"), &[bash(command)]);
+    }
+    assert_eq!(need(&past.report(), "Ask about `infra/`."), Some(0));
 }
 
 #[test]

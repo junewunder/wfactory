@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::report::shell::ENDS_THE_FLAGS;
+use crate::report::shell::{ENDS_THE_FLAGS, flags};
 
 const FLAGS_WITH_A_VALUE: [&str; 6] = [
     "-C",
@@ -21,10 +21,14 @@ const SEARCHES_HISTORY: [&str; 7] = [
     "whatchanged",
 ];
 const GREP: &str = "grep";
+const GREP_PATTERN: TextFlag = TextFlag {
+    letters: &['e'],
+    long: "-e",
+};
 const TAKES_ONLY_FILES: [&str; 8] = [
     "add", "am", "apply", "clean", "mv", "restore", "rm", "stage",
 ];
-const TAKES_REVISIONS_AND_FILES: [&str; 13] = [
+const TAKES_REVISIONS_AND_FILES: &[&str] = &[
     "annotate",
     "blame",
     "checkout",
@@ -37,7 +41,6 @@ const TAKES_REVISIONS_AND_FILES: [&str; 13] = [
     "stash",
     "update-index",
     "whatchanged",
-    GREP,
 ];
 const ONLY_SAYS_WHAT_IT_WOULD_DO: [&str; 2] = ["-n", "--dry-run"];
 const LISTS_CHANGED_FILES: [&str; 7] = [
@@ -135,7 +138,15 @@ impl GitWords<'_> {
         folder
     }
 
-    pub(crate) fn files_opened_or_changed(&self, is_there: impl Fn(&str) -> bool) -> Vec<String> {
+    pub(crate) fn files_opened_or_changed(
+        &self,
+        is_there: impl Fn(&str) -> bool,
+        is_folder: impl Fn(&str) -> bool,
+        from_top: impl Fn(&str) -> String,
+    ) -> Vec<String> {
+        if self.searches_files() {
+            return self.files_searched(is_there);
+        }
         let takes_only_files = TAKES_ONLY_FILES.contains(&self.name);
         if !takes_only_files && !TAKES_REVISIONS_AND_FILES.contains(&self.name) {
             return Vec::new();
@@ -159,9 +170,6 @@ impl GitWords<'_> {
         } else {
             has_any(&LISTS_CHANGED_FILES) && !has_any(&SHOWS_THE_CHANGES_TOO)
         };
-        if only_names_them {
-            return Vec::new();
-        }
         let before_no_file = FLAGS_BEFORE_NO_FILE
             .iter()
             .find(|(name, _)| *name == self.name)
@@ -170,15 +178,82 @@ impl GitWords<'_> {
         let mut files = Vec::new();
         for word in words {
             let follows = std::mem::replace(&mut previous, word);
-            if !word.starts_with('-')
-                && !before_no_file.contains(&follows)
-                && (takes_only_files || is_there(word))
+            if word.starts_with('-') || before_no_file.contains(&follows) {
+                continue;
+            }
+            if self.name == "show"
+                && let Some((revision, path)) = word.split_once(':')
+                && !revision.is_empty()
+                && !path.is_empty()
+                && !path.starts_with('/')
             {
+                if path.ends_with('/') {
+                    continue;
+                }
+                let path = if path.starts_with("./") || path.starts_with("../") {
+                    path.to_owned()
+                } else {
+                    from_top(path)
+                };
+                if !is_folder(&path) {
+                    files.push(path);
+                }
+            } else if !only_names_them && (takes_only_files || is_there(word)) {
                 files.push(word.clone());
             }
         }
-        files.extend(only_operands);
+        if !only_names_them {
+            files.extend(only_operands);
+        }
         files.retain(|file| !file.starts_with(':'));
+        files
+    }
+
+    fn files_searched(&self, is_there: impl Fn(&str) -> bool) -> Vec<String> {
+        let (before, after) = GREP_PATTERN.split_where_flags_end(self.args);
+        let words: Vec<&str> = before.iter().map(String::as_str).collect();
+        let options = flags(
+            "ABCefm",
+            &[
+                "after-context",
+                "before-context",
+                "context",
+                "max-count",
+                "max-depth",
+                "threads",
+            ],
+        );
+        let (given, operands) = options.read_among_operands(&words);
+        if given.has(&["help"]) {
+            return Vec::new();
+        }
+        let mut candidates = operands.into_iter();
+        let mut paths = after.iter().map(String::as_str);
+        if given.value(&["e", "f"]).is_none()
+            && candidates.next().is_none()
+            && paths.next().is_none()
+        {
+            return Vec::new();
+        }
+        let mut files: Vec<String> = candidates
+            .filter(|word| is_there(word))
+            .map(str::to_owned)
+            .collect();
+        files.extend(
+            paths
+                .filter(|word| *word != ENDS_THE_FLAGS && !excludes_paths(word))
+                .map(str::to_owned),
+        );
+        if files.is_empty() {
+            files.push(".".to_owned());
+        }
+        files.retain(|file| !file.starts_with(':'));
+        files.extend(
+            given
+                .values(&["f"])
+                .filter(|word| *word != "-")
+                .map(str::to_owned),
+        );
         files
     }
 
@@ -206,7 +281,7 @@ impl GitWords<'_> {
         } else if SEARCHES_HISTORY.contains(&self.name) {
             (&['S', 'G'], "--grep")
         } else if self.name == GREP {
-            (&['e'], "-e")
+            return Some(GREP_PATTERN);
         } else {
             return None;
         };
@@ -263,6 +338,15 @@ impl GitWords<'_> {
             only_operands,
         }
     }
+}
+
+fn excludes_paths(word: &str) -> bool {
+    word.starts_with(":!")
+        || word.starts_with(":^")
+        || word
+            .strip_prefix(":(")
+            .and_then(|rest| rest.split_once(')'))
+            .is_some_and(|(magic, _)| magic.split(',').any(|part| part == "exclude"))
 }
 
 struct Kept {
