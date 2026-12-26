@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::{Value, json};
+use test_services::MadeOnce;
 
 use super::{EDITED, World, answers, git, issue, succeeds};
 
@@ -10,6 +11,8 @@ const READY: &str = "wf-ready";
 const ISSUE: u64 = 42;
 const ASKED_AT: &str = "2026-02-03T04:05:06Z";
 const OWNER: &str = r#"{"login":"keeper","__typename":"User"}"#;
+
+static SMALL_STACK_GATE: MadeOnce = MadeOnce::new();
 
 pub struct GitHub {
     pub world: World,
@@ -30,7 +33,19 @@ impl GitHub {
 
     fn with_issue_in(world: World, asked: Value) -> GitHub {
         let github = GitHub { world };
-        github.remembers_a_small_stack_gate();
+        if github.world.stand_in.is_some() {
+            SMALL_STACK_GATE
+                .put_in(&github.world.at("state"), |state| {
+                    let first = GitHub {
+                        world: World::new(),
+                    };
+                    first.remembers_a_small_stack_gate();
+                    first.world.leaves_its_journal_in(state);
+                })
+                .unwrap();
+        } else {
+            github.remembers_a_small_stack_gate();
+        }
         github.answers_for(asked)
     }
 
