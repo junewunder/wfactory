@@ -45,6 +45,18 @@ impl KeptTexts {
         std::fs::write(state_dir.join(KEPT_TEXTS_FILE), serde_json::to_vec(self)?)
     }
 
+    pub fn not_kept(&self) -> String {
+        let numbers: Vec<String> = self
+            .texts
+            .iter()
+            .map(|text| format!("#{}", text.number))
+            .collect();
+        format!(
+            "{NOT_KEPT_FOR_A_TRIAL}: read {}, or work from the assignment you were given",
+            numbers.join(", ")
+        )
+    }
+
     pub fn answer(&self, kind: GithubRead, number: u64) -> Result<ToolAnswer, String> {
         let kept = self
             .texts
@@ -57,15 +69,7 @@ impl KeptTexts {
             body,
         }) = kept
         else {
-            let numbers: Vec<String> = self
-                .texts
-                .iter()
-                .map(|text| format!("#{}", text.number))
-                .collect();
-            return Err(format!(
-                "{NOT_KEPT_FOR_A_TRIAL}: read {}, or work from the assignment you were given",
-                numbers.join(", ")
-            ));
+            return Err(self.not_kept());
         };
         let of = match pull_request {
             true => format!("pull request {number}"),

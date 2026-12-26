@@ -386,7 +386,7 @@ impl CheckState {
             .unwrap_or_else(|| String::from("a check"))
     }
 
-    fn link(&self) -> Option<String> {
+    pub(crate) fn link(&self) -> Option<String> {
         self.details_url.clone().or_else(|| self.target_url.clone())
     }
 }
@@ -2987,7 +2987,7 @@ pub(crate) fn fetch_branch(
     Ok(Some(git.run(path, &["rev-parse", mirror])?))
 }
 
-fn job_of_link(link: &str) -> Option<&str> {
+pub(crate) fn job_of_link(link: &str) -> Option<&str> {
     let (_, after) = link.split_once("/job/")?;
     let job = after.split(['/', '?', '#']).next()?;
     (!job.is_empty() && job.bytes().all(|byte| byte.is_ascii_digit())).then_some(job)

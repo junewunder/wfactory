@@ -308,6 +308,14 @@ pub enum Error {
         "the log of job {job} is left out: another account started its run or its code came from a fork, so its output may hold their words"
     )]
     LogLeftOut { job: String },
+    #[error("an issue is never merged: list issues with state open, closed or all")]
+    IssuesDoNotMerge,
+    #[error("{author:?} is no GitHub login: give author one login, such as octocat")]
+    NotALogin { author: String },
+    #[error(
+        "pull request {number} changes no file {path:?}: ask with kind changes and its number alone for the files it changes"
+    )]
+    NotAChangedFile { number: u64, path: String },
     #[error("{why}")]
     BringsBack { why: String },
     #[error(

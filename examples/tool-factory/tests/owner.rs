@@ -327,7 +327,7 @@ fn an_owners_session_is_told_what_to_use_then_the_factorys_ground_rules_then_wfs
                 "Lanes may be working right now, each in a work tree of its own: leave those, the state directory {} and the git refs under refs/wf/ alone.",
                 state_dir.display()
             ),
-            "Read GitHub issues, pull requests and failed job logs with `github_read`. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.",
+            "Read GitHub with `github_read`: issues and pull requests, lists of both, a pull request's changes and failed checks, and job logs. Running `gh` in the shell bypasses the wait every factory shares when GitHub limits calls.",
             "The jobs: count_notes, count_slowly, count_too_long.",
             "The checks: has_notes. Call needed_checks to see which the change calls for, and verified for what did and did not pass on these files before you say the work is checked.",
             "",
