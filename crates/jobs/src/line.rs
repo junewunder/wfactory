@@ -255,6 +255,7 @@ fn turn(ticket: &Ticket) -> (bool, Timestamp) {
 pub(crate) enum Size {
     Declared(Expected),
     OfEarlierRuns(Expected),
+    OfAHold,
     Unknown,
 }
 
@@ -270,20 +271,22 @@ impl Size {
     pub(crate) fn declared(&self) -> Option<&Expected> {
         match self {
             Size::Declared(expected) => Some(expected),
-            Size::OfEarlierRuns(_) | Size::Unknown => None,
+            Size::OfEarlierRuns(_) | Size::OfAHold | Size::Unknown => None,
         }
     }
 
     pub(crate) fn expected(&self) -> Option<&Expected> {
         match self {
             Size::Declared(expected) | Size::OfEarlierRuns(expected) => Some(expected),
-            Size::Unknown => None,
+            Size::OfAHold | Size::Unknown => None,
         }
     }
 
     fn is_known_to_fit(&self, room: &Room) -> bool {
-        self.expected()
-            .is_some_and(|expected| room.has_memory_for(expected))
+        matches!(self, Size::OfAHold)
+            || self
+                .expected()
+                .is_some_and(|expected| room.has_memory_for(expected))
     }
 }
 

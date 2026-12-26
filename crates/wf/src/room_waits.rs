@@ -4,7 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::FIRST_IN_LINE_POLL;
+use jobs::{FIRST_IN_LINE_POLL, JobId};
 use lane::{CheckRunner, Clock, JobStart, OwnerScope, SessionScope, StartsLater, Unanswered};
 use os::{JobName, JobRunner};
 use store::Store;
@@ -16,6 +16,8 @@ use crate::takeover::WaitedBefore;
 const WAITS_LEAVE_WITHIN: Duration = Duration::from_millis(100);
 const A_START_UNDER_WAY_IS_HANDED_OVER_WITHIN: Duration = Duration::from_secs(2);
 const LEFT_TO_THE_NEXT_SERVER: &str = "a newer wf build takes this session over and waits anew";
+const ASKED_FOR_AGAIN: &str =
+    "the job was asked for again inside another hold, or inside none, and waits on as asked now";
 
 type Opens = dyn Fn() -> anyhow::Result<(Store, JobRunner)> + Send + Sync;
 
@@ -36,6 +38,18 @@ struct Heard {
     threads: usize,
 }
 
+impl Heard {
+    fn calls_off(&self, named: &Named, inside: Option<JobId>) -> Option<&'static str> {
+        let asks_otherwise = |asked: &Asked| asked.named == *named && asked.inside != inside;
+        self.over.or_else(|| {
+            self.asked
+                .iter()
+                .any(asks_otherwise)
+                .then_some(ASKED_FOR_AGAIN)
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
     pub of_step: Option<i64>,
@@ -47,6 +61,7 @@ pub struct Asked {
     pub named: Named,
     job: String,
     target: Option<String>,
+    pub inside: Option<JobId>,
     since: Timestamp,
     time_limit: SignedDuration,
     no_room: Option<String>,
@@ -124,6 +139,7 @@ pub struct ToStart {
     pub starts_in: StartsIn,
     pub job: String,
     pub target: Option<String>,
+    pub inside: Option<JobId>,
     pub more: Vec<String>,
     pub run: lane::Run,
     pub since: Timestamp,
@@ -254,6 +270,22 @@ impl RoomWaits {
             .cloned()
     }
 
+    pub fn goes_on_inside(&self, named: &Named, inside: Option<JobId>) -> bool {
+        let mut heard = self.lock();
+        let waiting = heard
+            .asked
+            .iter_mut()
+            .find(|asked| asked.named == *named && asked.answer.is_none());
+        let Some(asked) = waiting else {
+            return false;
+        };
+        asked.inside = inside;
+        asked.no_room = None;
+        drop(heard);
+        self.0.changed.notify_all();
+        true
+    }
+
     pub fn begin(&self, asks: ToStart, parts: RunnerParts) -> Result<(), String> {
         let named = asks.named();
         {
@@ -266,6 +298,7 @@ impl RoomWaits {
                 named: named.clone(),
                 job: asks.job.clone(),
                 target: asks.target.clone(),
+                inside: asks.inside,
                 since: asks.since,
                 time_limit: asks.run.time_limit,
                 no_room: None,
@@ -318,10 +351,48 @@ impl RoomWaits {
             Err(error) => return (Some(Err(format!("{error:#}"))), None),
         };
         let named = asks.named();
-        let clock = UntilOver(self);
+        let mut looked = asks.looked.clone();
+        let answer = loop {
+            let inside = self.of(&named).and_then(|asked| asked.inside);
+            let answer = self.started_inside(inside, asks, parts, (&mut store, &os), &mut looked);
+            let has_a_job = matches!(&answer, Ok(started) if started.job().is_some());
+            let called_off = self.lock().calls_off(&named, inside);
+            if has_a_job || called_off != Some(ASKED_FOR_AGAIN) {
+                break answer;
+            }
+        };
+        self.change(&named, |asked| asked.looked = looked);
+        let job = answer.as_ref().ok().and_then(JobStart::job);
+        let goes_on_in_the_next_server =
+            job.is_none() && (self.lock().over.is_some() || matches!(store.moved(), Ok(Some(_))));
+        if goes_on_in_the_next_server {
+            return (None, None);
+        }
+        let unit = job.and_then(|job| {
+            let conn = store.sql().ok()?;
+            Some(jobs::load_job(conn, job).ok()?.name)
+        });
+        (Some(answer), unit)
+    }
+
+    fn started_inside(
+        &self,
+        inside: Option<JobId>,
+        asks: &ToStart,
+        parts: &RunnerParts,
+        (store, os): (&mut Store, &JobRunner),
+        looked: &mut Unanswered,
+    ) -> Result<JobStart, String> {
+        let named = asks.named();
+        let clock = UntilCalledOff {
+            waits: self,
+            named: &named,
+            inside,
+        };
         let mut runner = CheckRunner {
-            store: &mut store,
-            os: &*os,
+            store,
+            inside_hold: inside,
+            os: &**os,
             clock: &clock,
             state_dir: &parts.state_dir,
             passed_env: &parts.passed_env,
@@ -340,25 +411,11 @@ impl RoomWaits {
                 let no_room = no_room.to_string();
                 self.change(&named, |asked| asked.no_room = Some(no_room));
             },
-            withdrawn: &|| self.lock().over.map(str::to_owned),
+            withdrawn: &|| self.lock().calls_off(&named, inside).map(str::to_owned),
         };
-        let mut looked = asks.looked.clone();
-        let answer = asks
-            .starts_in
-            .start(&mut runner, (&asks.job, &asks.more), &later, &mut looked)
-            .map_err(|error| error.to_string());
-        self.change(&named, |asked| asked.looked = looked);
-        let job = answer.as_ref().ok().and_then(JobStart::job);
-        let goes_on_in_the_next_server =
-            job.is_none() && (self.lock().over.is_some() || matches!(store.moved(), Ok(Some(_))));
-        if goes_on_in_the_next_server {
-            return (None, None);
-        }
-        let unit = job.and_then(|job| {
-            let conn = store.sql().ok()?;
-            Some(jobs::load_job(conn, job).ok()?.name)
-        });
-        (Some(answer), unit)
+        asks.starts_in
+            .start(&mut runner, (&asks.job, &asks.more), &later, looked)
+            .map_err(|error| error.to_string())
     }
 
     fn next_number(&self, named: &Named, job: &str, last_run: u32) -> u32 {
@@ -410,6 +467,7 @@ impl RoomWaits {
             .map(|asked| WaitedBefore {
                 job: asked.job.clone(),
                 target: asked.target.clone(),
+                inside: asked.inside.map(|hold| hold.0),
                 of_step: asked.named.of_step,
                 since: asked.since,
             })
@@ -417,9 +475,13 @@ impl RoomWaits {
     }
 }
 
-struct UntilOver<'w>(&'w RoomWaits);
+struct UntilCalledOff<'w> {
+    waits: &'w RoomWaits,
+    named: &'w Named,
+    inside: Option<JobId>,
+}
 
-impl Clock for UntilOver<'_> {
+impl Clock for UntilCalledOff<'_> {
     fn now(&self) -> Timestamp {
         SystemClock.now()
     }
@@ -429,16 +491,19 @@ impl Clock for UntilOver<'_> {
     }
 
     fn sleep(&self, duration: SignedDuration) {
-        let shared = &self.0.0;
+        let shared = &self.waits.0;
         let _ = shared
             .changed
-            .wait_timeout_while(self.0.lock(), duration.unsigned_abs(), |heard| {
-                heard.over.is_none()
+            .wait_timeout_while(self.waits.lock(), duration.unsigned_abs(), |heard| {
+                heard.calls_off(self.named, self.inside).is_none()
             })
             .unwrap_or_else(PoisonError::into_inner);
     }
 
     fn is_called_off(&self) -> bool {
-        self.0.lock().over.is_some()
+        self.waits
+            .lock()
+            .calls_off(self.named, self.inside)
+            .is_some()
     }
 }

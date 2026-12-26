@@ -688,6 +688,20 @@ pub enum Command {
         )]
         detached: bool,
     },
+    #[command(
+        hide = true,
+        name = crate::job::HOLD_FOR_PROCESS,
+        about = "Run until a process ends, as the job of a hold",
+        after_help = "Started by job hold, not by hand."
+    )]
+    HoldForProcess {
+        #[arg(help = "The id of the process that holds the slot")]
+        process: u32,
+        #[arg(
+            help = "When the hold was asked for, in milliseconds since 1970: a process with that id that started later is another one"
+        )]
+        since_ms: i64,
+    },
 }
 
 impl Command {
@@ -722,6 +736,7 @@ impl Command {
             Command::Machines => "machines",
             Command::StateDir => "state-dir",
             Command::SuperviseJob { .. } => os::SUPERVISE_JOB,
+            Command::HoldForProcess { .. } => crate::job::HOLD_FOR_PROCESS,
         }
     }
 }

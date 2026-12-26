@@ -166,6 +166,23 @@ fn a_server_that_is_busy_with_another_call_starts_the_job_that_waits() {
 }
 
 #[test]
+fn a_job_that_waits_is_asked_for_again_inside_a_hold_and_starts_or_is_refused_as_that_call_says() {
+    let state = tempfile::tempdir().unwrap();
+    let os = full_machine();
+    let mut server = session(state.path(), &os, minutes(30));
+    start(&mut server, json!({"name": "build"}));
+    let inside = server
+        .start_job(json!({"name": "build", "inside": 9}))
+        .within_limit();
+    assert!(
+        inside.refused && inside.text.contains("job 9: no such job"),
+        "{}",
+        inside.text
+    );
+    assert!(os.starts().is_empty());
+}
+
+#[test]
 fn jobs_of_one_name_on_two_targets_wait_apart_and_both_start() {
     let state = tempfile::tempdir().unwrap();
     let os = full_machine();

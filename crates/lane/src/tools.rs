@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use jobs::{Ending, Job, JobId, Jobs, MAX_ROOM_POLL, NoRoom, Policy, Request, WaitForRoom};
+use jobs::{
+    Ending, Job, JobId, Jobs, MAX_ROOM_POLL, NoRoom, Policy, Request, TakesSlots, WaitForRoom,
+};
 use machines::Machine;
 use machines::job::State;
 use os::Os;
@@ -229,6 +231,7 @@ pub(crate) fn fence_step(
 
 pub struct CheckRunner<'a> {
     pub store: &'a mut Store,
+    pub inside_hold: Option<JobId>,
     pub os: &'a dyn Os,
     pub clock: &'a dyn Clock,
     pub state_dir: &'a Path,
@@ -260,7 +263,12 @@ impl CheckRunner<'_> {
             machine_file: self.machine_file.map(Path::to_path_buf),
             ..Policy::default()
         };
-        Jobs::new(self.store, self.os).with_policy(policy)
+        let takes_slots = self
+            .inside_hold
+            .map_or(TakesSlots::WhileItRuns, TakesSlots::InsideHold);
+        Jobs::new(self.store, self.os)
+            .with_policy(policy)
+            .taking_slots(takes_slots)
     }
 
     pub(crate) fn launch_within<'p>(

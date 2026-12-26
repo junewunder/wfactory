@@ -65,6 +65,7 @@ impl<R: Runner> Unit<R> {
 
     pub fn spec(&self, command: &[&str]) -> JobSpec {
         JobSpec {
+            slot_use: Default::default(),
             cpu_weight: None,
             sandbox: None,
             name: self.name.clone(),

@@ -14,6 +14,15 @@ pub(super) fn parse_overseer(text: &str) -> Result<String, String> {
     Ok(text.trim().to_owned())
 }
 
+pub(super) fn parse_reason(text: &str) -> Result<String, String> {
+    if text.trim().is_empty() || text.chars().any(char::is_control) {
+        return Err(format!(
+            "{text:?} is no reason: give one line that is not blank, such as \"testing the login page\""
+        ));
+    }
+    Ok(text.trim().to_owned())
+}
+
 pub(super) fn calls_left(text: &str) -> Result<crate::session_end::CallsLeft, String> {
     serde_json::from_str(text)
         .map_err(|error| format!("not what a session's tool server leaves to copy: {error}"))

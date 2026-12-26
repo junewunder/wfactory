@@ -80,6 +80,7 @@ impl Factory {
         let settings = self.settings("run-check", Vec::new());
         let passed_env = self.passed_env();
         let mut runner = CheckRunner {
+            inside_hold: None,
             store: &mut store,
             os: &*os,
             clock: &clock,

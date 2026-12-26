@@ -266,6 +266,10 @@ fn run_command(
         os::supervise_job(folder, *detached)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::HoldForProcess { process, since_ms } = command {
+        job::hold_while_it_runs(*process, Timestamp::from_millisecond(*since_ms)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Command::Report(ReportCommand::Instructions(asked)) = command {
         let out = Output::of(global.json);
         commands::show_instructions(global.state_dir.as_deref(), asked, now(), out)?;

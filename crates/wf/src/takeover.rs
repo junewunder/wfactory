@@ -25,6 +25,8 @@ pub struct StartedBefore {
 pub struct WaitedBefore {
     pub job: String,
     pub target: Option<String>,
+    #[serde(default)]
+    pub inside: Option<i64>,
     pub of_step: Option<i64>,
     pub since: Timestamp,
 }
@@ -194,6 +196,7 @@ mod tests {
             waited: vec![WaitedBefore {
                 job: String::from("test"),
                 target: Some(String::from("-p small --lib")),
+                inside: Some(5),
                 of_step: Some(3),
                 since: Timestamp::UNIX_EPOCH,
             }],

@@ -417,6 +417,7 @@ impl Server<'_> {
 
     pub(crate) fn runner(&mut self) -> CheckRunner<'_> {
         CheckRunner {
+            inside_hold: None,
             store: &mut self.store,
             os: self.os,
             clock: self.clock,

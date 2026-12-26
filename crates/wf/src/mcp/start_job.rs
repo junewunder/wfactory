@@ -58,6 +58,8 @@ struct StartJobArgs {
     #[serde(default)]
     target: Option<String>,
     #[serde(default)]
+    inside: Option<i64>,
+    #[serde(default)]
     directory: Option<PathBuf>,
 }
 
@@ -134,6 +136,7 @@ impl Server<'_> {
                 starts_in,
                 job: args.name,
                 target: args.target,
+                inside: args.inside.map(jobs::JobId),
                 more,
                 run,
                 since: self.clock.now(),
@@ -143,7 +146,13 @@ impl Server<'_> {
         }
         self.lending_what_it_follows(|server, followed| {
             let started = (args.name.as_str(), more.as_slice());
-            server.begin_job(started, held, holding.as_ref(), &mut followed.unanswered)
+            server.begin_job(
+                started,
+                args.inside.map(jobs::JobId),
+                held,
+                holding.as_ref(),
+                &mut followed.unanswered,
+            )
         })
         .map_or_else(|error| Answer::refused(error.to_string()), Answer::ok)
     }
@@ -151,31 +160,55 @@ impl Server<'_> {
     fn begin_job(
         &mut self,
         (name, more): (&str, &[String]),
+        inside_hold: Option<jobs::JobId>,
         held: Option<SessionScope>,
         holding: Option<&SessionScope>,
         unanswered: &mut Unanswered,
     ) -> Result<String, lane::Error> {
         let wait = DEFAULT_CHECK_WAIT;
         if let Some(held) = held {
-            let started = held.start_job_with(&mut self.runner(), name, more, wait, unanswered)?;
+            let started = held.start_job_with(
+                &mut self.runner_inside(inside_hold),
+                name,
+                more,
+                wait,
+                unanswered,
+            )?;
             return Ok(started.in_taken_unit_words(&self.background_wait(&started, holding)));
         }
         match &self.session {
             Served::Lane(scope) => {
                 let scope = scope.clone();
-                let started =
-                    scope.start_job_with(&mut self.runner(), name, more, wait, unanswered)?;
+                let started = scope.start_job_with(
+                    &mut self.runner_inside(inside_hold),
+                    name,
+                    more,
+                    wait,
+                    unanswered,
+                )?;
                 Ok(started.in_words())
             }
             Served::Owner(owner) => {
                 let scope = owner.scope.clone();
-                let started =
-                    scope.start_job_with(&mut self.runner(), name, more, wait, unanswered)?;
+                let started = scope.start_job_with(
+                    &mut self.runner_inside(inside_hold),
+                    name,
+                    more,
+                    wait,
+                    unanswered,
+                )?;
                 if let lane::JobStart::Started { name, job, .. } = &started {
                     self.remember_started(name, *job);
                 }
                 Ok(started.in_owner_words(&self.background_wait(&started, holding)))
             }
+        }
+    }
+
+    fn runner_inside(&mut self, inside_hold: Option<jobs::JobId>) -> lane::CheckRunner<'_> {
+        lane::CheckRunner {
+            inside_hold,
+            ..self.runner()
         }
     }
 
@@ -189,9 +222,11 @@ impl Server<'_> {
         let is_answered = |asked: &Asked| asked.answer.is_some();
         let waits_already = waits.of(&named).filter(|asked| !is_answered(asked));
         let asked = match waits_already {
-            Some(asked) => Some(asked),
-            None => {
-                if let Err(why) = waits.begin(asks, self.runner_parts()) {
+            Some(asked) if asked.inside == asks.inside => Some(asked),
+            _ => {
+                if !waits.goes_on_inside(&named, asks.inside)
+                    && let Err(why) = waits.begin(asks, self.runner_parts())
+                {
                     return Answer::refused(why);
                 }
                 waits.wait_until(&named, ANSWERS_THAT_IT_WAITS_AFTER, is_answered);
@@ -295,6 +330,7 @@ impl Server<'_> {
             starts_in,
             job: before.job.clone(),
             target: before.target.clone(),
+            inside: before.inside.map(jobs::JobId),
             more,
             run,
             since: before.since,
@@ -327,7 +363,8 @@ impl Server<'_> {
             };
         }
         let started = self.lending_what_it_follows(|server, followed| {
-            let (runner, unanswered) = (&mut server.runner(), &mut followed.unanswered);
+            let runner = &mut server.runner_inside(args.inside.map(jobs::JobId));
+            let unanswered = &mut followed.unanswered;
             scope.start_fix(runner, &repo, name, DEFAULT_CHECK_WAIT, unanswered)
         });
         let started = match started {
@@ -581,7 +618,8 @@ pub(super) fn listed_runs(runs: &[lane::Run]) -> String {
         .join("; ")
 }
 
-fn start_job_tool(description: String, names: Vec<&str>, targets: &[JobTarget]) -> Value {
+fn start_job_tool(description: String, runs: &[&lane::Run], targets: &[JobTarget]) -> Value {
+    let names: Vec<&str> = runs.iter().map(|run| run.name.as_str()).collect();
     let offered: Vec<JobTarget> = targets
         .iter()
         .filter(|target| names.contains(&target.job.as_str()))
@@ -591,10 +629,16 @@ fn start_job_tool(description: String, names: Vec<&str>, targets: &[JobTarget]) 
         description,
         json!({ "type": "string", "enum": names, "description": "Which job to start" }),
         &offered,
+        runs.iter().any(|run| !run.slots.is_empty()),
     )
 }
 
-fn named_job_tool(description: String, name: Value, targets: &[JobTarget]) -> Value {
+fn named_job_tool(
+    description: String,
+    name: Value,
+    targets: &[JobTarget],
+    may_take_a_slot: bool,
+) -> Value {
     let mut tool = json!({
         "name": START_JOB_TOOL,
         "description": description,
@@ -613,6 +657,12 @@ fn named_job_tool(description: String, name: Value, targets: &[JobTarget]) -> Va
         tool["inputSchema"]["properties"]["target"] = json!({
             "type": "string",
             "description": format!("What the job runs on. {} Any other job takes none.", described.join(" "))
+        });
+    }
+    if may_take_a_slot {
+        tool["inputSchema"]["properties"]["inside"] = json!({
+            "type": "integer",
+            "description": "The id of a hold this session has on a slot, as job hold printed: the job takes that slot without waiting for it"
         });
     }
     tool
@@ -655,6 +705,7 @@ fn taking_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
         ),
         json!({ "type": "string", "description": "Which job to start" }),
         targets,
+        true,
     );
     with_a_directory_for_fixes(tool, scope)
 }
@@ -664,12 +715,14 @@ fn owners_start_job_tool(scope: &OwnerScope, targets: &[JobTarget]) -> Value {
         [] => String::new(),
         runs => format!(" Jobs: {}.", listed_runs(runs)),
     };
+    let fixes = scope.fixes().map(|fix| &fix.run);
+    let runs: Vec<&lane::Run> = scope.may_start.iter().chain(fixes).collect();
     let tool = start_job_tool(
         format!(
             "Start one of the jobs this session may start, in this checkout, as a job of its own under its time limit, so it waits for memory and slots. Answers with its id once it has started. If there is no room, it answers after a few seconds with what the job waits for, and wf starts the job by itself once there is room: call job with its name to see how it stands. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends.{jobs}{}",
             fixes_words(scope)
         ),
-        scope.names_to_start(),
+        &runs,
         targets,
     );
     with_a_directory_for_fixes(tool, scope)
@@ -712,7 +765,7 @@ fn lanes_start_job_tool(scope: &SessionScope, targets: &[JobTarget]) -> Value {
             "Start one of the jobs this session may start, in the work tree, as a job of its own under its time limit, and answer with its id once it has started, or what it still waits for. Refuses at once if the state directory has too little disk space. A job of that name still running is not started again: you get its id. The job is stopped when this session ends, unless the session submits waits on it: then it keeps running, the session ends, and the next session continues it with how the job ended. Jobs: {}.",
             listed_runs(&scope.ask.may_start)
         ),
-        scope.job_names(),
+        &scope.ask.may_start.iter().collect::<Vec<_>>(),
         targets,
     )
 }
@@ -766,6 +819,34 @@ mod tests {
             panic!("{command}");
         };
         (ids, timeout)
+    }
+
+    #[test]
+    fn start_job_offers_a_hold_only_beside_a_job_that_names_a_slot_and_refuses_an_unknown_one() {
+        for slots in [vec![], vec![String::from("phone")]] {
+            let state = tempfile::tempdir().unwrap();
+            let os = every_job_runs();
+            let mut session = owner_session(false);
+            if let Served::Owner(owner) = &mut session {
+                owner.scope.may_start = vec![Run {
+                    name: String::from("install"),
+                    slots: slots.clone(),
+                    ..job()
+                }];
+                let tool = super::owners_start_job_tool(&owner.scope, &[]);
+                let offered = tool["inputSchema"]["properties"].get("inside").is_some();
+                assert_eq!(offered, !slots.is_empty());
+            }
+            let mut server = serving(session, state.path(), &os);
+            let asked = json!({"name": "install", "inside": 9});
+            let answer = server.start_job(asked).within_limit();
+            assert!(answer.refused, "{}", answer.text);
+            assert!(
+                answer.text.contains("job 9: no such job"),
+                "{}",
+                answer.text
+            );
+        }
     }
 
     #[test]

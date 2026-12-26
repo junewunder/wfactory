@@ -171,6 +171,7 @@ enum os::service::InstallError, unnamed
 enum os::service::Installed, unnamed
 enum os::service::Lingering, unnamed
 enum os::services::ServiceState, unnamed
+enum os::slot_use::SlotUse, unnamed
 enum report::SessionKey, open
 enum report::Step, open
 enum report::shell::GoesOn
@@ -972,8 +973,12 @@ field jobs::error::Error::BadSlot::0: String
 field jobs::error::Error::Corrupt::column: &'static str
 field jobs::error::Error::Corrupt::id: JobId
 field jobs::error::Error::Corrupt::value: String
+field jobs::error::Error::HoldOver::0: JobId
 field jobs::error::Error::Illegal::0: machines::Illegal
 field jobs::error::Error::Json::0: serde_json::Error
+field jobs::error::Error::NoHold::0: JobId
+field jobs::error::Error::NoLimitToHold::file: std::path::PathBuf
+field jobs::error::Error::NoLimitToHold::slot: String
 field jobs::error::Error::NoRoom::0: Box<jobs::types::NoRoom>
 field jobs::error::Error::NoSuchJob::0: JobId
 field jobs::error::Error::NotReserved::0: String
@@ -985,6 +990,10 @@ field jobs::error::Error::UnderAnotherRunner::id: JobId
 field jobs::error::Error::UnderAnotherRunner::under: jobs::runner::UnderAnotherRunner
 field jobs::error::Error::Unreachable::0: os::Unreachable
 field jobs::error::Error::Withdrawn::0: String
+field jobs::hold::SlotHold::held_for: os::slot_use::HeldFor
+field jobs::hold::SlotHold::inside: Vec<os::name::JobName>
+field jobs::hold::SlotHold::job: os::name::JobName
+field jobs::hold::SlotHold::since: Option<jiff::Timestamp>
 field jobs::limit_for_a_while::EndsByItself::limit: jobs::machine_change::Limit
 field jobs::limit_for_a_while::EndsByItself::then: Option<u64>
 field jobs::limit_for_a_while::EndsByItself::until: jiff::Timestamp
@@ -1064,6 +1073,7 @@ field jobs::types::Room::slots: Vec<jobs::types::Slot>
 field jobs::types::Room::unseen: Option<String>
 field jobs::types::Slot::capacity: Option<u32>
 field jobs::types::Slot::held_by: Vec<os::name::JobName>
+field jobs::types::Slot::holds: Vec<jobs::hold::SlotHold>
 field jobs::types::Slot::name: String
 field jobs::wait::Lacks::disk: bool
 field jobs::wait::Lacks::memory: Option<u64>
@@ -1497,6 +1507,7 @@ field os::JobSpec::memory_needed: Option<u64>
 field os::JobSpec::name: os::name::JobName
 field os::JobSpec::output: std::path::PathBuf
 field os::JobSpec::sandbox: Option<os::Sandbox>
+field os::JobSpec::slot_use: os::slot_use::SlotUse
 field os::JobSpec::slots: Vec<String>
 field os::JobSpec::stop_timeout: std::time::Duration
 field os::JobSpec::time_limit: Option<std::time::Duration>
@@ -1596,6 +1607,7 @@ field os::promised::Promised::launched_at: Option<jiff::Timestamp>
 field os::promised::Promised::memory_needed: Option<u64>
 field os::promised::Promised::name: os::name::JobName
 field os::promised::Promised::peak: Option<os::held::HeldPeak>
+field os::promised::Promised::slot_use: os::slot_use::SlotUse
 field os::promised::Promised::slots: Vec<String>
 field os::promised::Promised::started: bool
 field os::promised::Promised::with_files: os::held::WithFiles
@@ -1623,6 +1635,11 @@ field os::services::ServiceSeen::restarts: u32
 field os::services::ServiceSeen::started_at: Option<jiff::Timestamp>
 field os::services::ServiceSeen::state: os::services::ServiceState
 field os::services::ServiceSeen::waited_to_restart: std::time::Duration
+field os::slot_use::HeldFor::pid: u32
+field os::slot_use::HeldFor::program: String
+field os::slot_use::HeldFor::why: String
+field os::slot_use::SlotUse::Holds::0: os::slot_use::HeldFor
+field os::slot_use::SlotUse::Inside::0: os::name::JobName
 field os::surroundings::JobPath::added: Vec<std::path::PathBuf>
 field os::surroundings::JobPath::path: Option<String>
 field os::timer::TimedCommand::at: jiff::Timestamp
@@ -3200,6 +3217,7 @@ fn issue_in_output(&str, &str) -> Result<Issue, lane::error::Error>
 fn issue_key(&str, u64) -> String
 fn jobs::disk::DiskSpace::needs_owner(&self) -> bool, in impl jobs::disk::DiskSpace
 fn jobs::disk::DiskSpace::refuses(&self) -> bool, in impl jobs::disk::DiskSpace
+fn jobs::hold::SlotHold::in_words(&self) -> String, in impl jobs::hold::SlotHold
 fn jobs::machine::MachineLimits::cpu_weight_of_a_merge_check(&self) -> Option<u32>, in impl jobs::machine::MachineLimits
 fn jobs::machine_change::Limit::in_words(&self, u64) -> String, in impl jobs::machine_change::Limit
 fn jobs::machine_change::Limit::parse_value(&self, &str) -> Result<u64, String>, in impl jobs::machine_change::Limit
@@ -3720,6 +3738,7 @@ impl Clone for hook::Moment
 impl Clone for hook::StartedBy
 impl Clone for hook::Step
 impl Clone for jobs::disk::DiskSpace
+impl Clone for jobs::hold::SlotHold
 impl Clone for jobs::limit_for_a_while::EndsByItself
 impl Clone for jobs::line::PlaceFor
 impl Clone for jobs::line::Standing
@@ -3837,6 +3856,8 @@ impl Clone for os::service::Lingering
 impl Clone for os::service::Service
 impl Clone for os::services::ServiceSeen
 impl Clone for os::services::ServiceState
+impl Clone for os::slot_use::HeldFor
+impl Clone for os::slot_use::SlotUse
 impl Clone for os::surroundings::JobPath
 impl Clone for os::timer::TimedCommand
 impl Clone for report::BeforeFirstEdit
@@ -4135,6 +4156,7 @@ impl Default for lane::taken_by::Handover
 impl Default for lane::usage::RateLimits
 impl Default for lane::work::Watched
 impl Default for logdb::read::Filter
+impl Default for os::slot_use::SlotUse
 impl Default for report::Sources
 impl Default for report::checkout::CheckoutFolders
 impl Default for report::shell::FilesWritten
@@ -4330,6 +4352,7 @@ impl Eq for hook::Limits
 impl Eq for hook::StartedBy
 impl Eq for hook::Step
 impl Eq for jobs::disk::DiskSpace
+impl Eq for jobs::hold::SlotHold
 impl Eq for jobs::limit_for_a_while::EndsByItself
 impl Eq for jobs::line::PlaceFor
 impl Eq for jobs::line::Standing
@@ -4442,6 +4465,8 @@ impl Eq for os::service::Lingering
 impl Eq for os::service::Service
 impl Eq for os::services::ServiceSeen
 impl Eq for os::services::ServiceState
+impl Eq for os::slot_use::HeldFor
+impl Eq for os::slot_use::SlotUse
 impl Eq for os::surroundings::JobPath
 impl Eq for os::timer::TimedCommand
 impl Eq for report::LoggedCall
@@ -4837,6 +4862,7 @@ impl PartialEq for hook::Moment
 impl PartialEq for hook::StartedBy
 impl PartialEq for hook::Step
 impl PartialEq for jobs::disk::DiskSpace
+impl PartialEq for jobs::hold::SlotHold
 impl PartialEq for jobs::limit_for_a_while::EndsByItself
 impl PartialEq for jobs::line::PlaceFor
 impl PartialEq for jobs::line::Standing
@@ -4952,6 +4978,8 @@ impl PartialEq for os::service::Lingering
 impl PartialEq for os::service::Service
 impl PartialEq for os::services::ServiceSeen
 impl PartialEq for os::services::ServiceState
+impl PartialEq for os::slot_use::HeldFor
+impl PartialEq for os::slot_use::SlotUse
 impl PartialEq for os::surroundings::JobPath
 impl PartialEq for os::timer::TimedCommand
 impl PartialEq for report::BeforeFirstEdit
@@ -5216,6 +5244,7 @@ impl serde::Deserialize for os::manager_calls::SlowManager
 impl serde::Deserialize for os::manager_calls::UnitsHeld
 impl serde::Deserialize for os::name::JobName
 impl serde::Deserialize for os::process::Process
+impl serde::Deserialize for os::slot_use::HeldFor
 impl serde::Deserialize for tracker::check_by_eye::AskedByEye
 impl serde::Deserialize for tracker::grants::Grantable
 impl serde::Deserialize for tracker::plan::PlanEntry
@@ -5311,6 +5340,7 @@ impl serde::Serialize for Woke
 impl serde::Serialize for WorkerChoice
 impl serde::Serialize for Workspace
 impl serde::Serialize for jobs::disk::DiskSpace
+impl serde::Serialize for jobs::hold::SlotHold
 impl serde::Serialize for jobs::limit_for_a_while::EndsByItself
 impl serde::Serialize for jobs::line::PlaceFor
 impl serde::Serialize for jobs::line::Standing
@@ -5354,6 +5384,8 @@ impl serde::Serialize for os::process::Process
 impl serde::Serialize for os::promised::Curve
 impl serde::Serialize for os::promised::Promised
 impl serde::Serialize for os::service::Lingering
+impl serde::Serialize for os::slot_use::HeldFor
+impl serde::Serialize for os::slot_use::SlotUse
 impl serde::Serialize for report::BeforeFirstEdit
 impl serde::Serialize for report::KindReport
 impl serde::Serialize for report::Recurring
@@ -5667,6 +5699,7 @@ impl std::fmt::Debug for hook::StartedBy
 impl std::fmt::Debug for hook::Step
 impl std::fmt::Debug for jobs::disk::DiskSpace
 impl std::fmt::Debug for jobs::error::Error
+impl std::fmt::Debug for jobs::hold::SlotHold
 impl std::fmt::Debug for jobs::limit_for_a_while::EndsByItself
 impl std::fmt::Debug for jobs::line::PlaceFor
 impl std::fmt::Debug for jobs::line::Standing
@@ -5793,6 +5826,8 @@ impl std::fmt::Debug for os::service::Lingering
 impl std::fmt::Debug for os::service::Service
 impl std::fmt::Debug for os::services::ServiceSeen
 impl std::fmt::Debug for os::services::ServiceState
+impl std::fmt::Debug for os::slot_use::HeldFor
+impl std::fmt::Debug for os::slot_use::SlotUse
 impl std::fmt::Debug for os::surroundings::JobPath
 impl std::fmt::Debug for os::timer::TimedCommand
 impl std::fmt::Debug for report::BeforeFirstEdit
@@ -6030,6 +6065,7 @@ impl std::fmt::Display for os::name::JobName
 impl std::fmt::Display for os::promised::Curve
 impl std::fmt::Display for os::promised::NotAdmitted
 impl std::fmt::Display for os::service::InstallError
+impl std::fmt::Display for os::slot_use::HeldFor
 impl std::fmt::Display for store::Moved
 impl std::fmt::Display for store::error::Error
 impl std::fmt::Display for tracker::branch_turns::TurnId
@@ -6284,6 +6320,7 @@ struct hook::KeptForSession, open
 struct hook::Limits, open
 struct hook::StateDir
 struct hook::Step, open
+struct jobs::hold::SlotHold, unnamed
 struct jobs::limit_for_a_while::EndsByItself, unnamed
 struct jobs::line::PlaceFor, unnamed
 struct jobs::line::Standing, unnamed
@@ -6376,6 +6413,7 @@ struct os::reservation::Reservation, unnamed
 struct os::reservation::Reserved, unnamed
 struct os::service::Service, unnamed
 struct os::services::ServiceSeen, unnamed
+struct os::slot_use::HeldFor, unnamed
 struct os::surroundings::JobPath, unnamed
 struct os::timer::TimedCommand, unnamed
 struct report::BeforeFirstEdit, open
@@ -6907,8 +6945,11 @@ variant jobs::error::Error::BadMachineFile()
 variant jobs::error::Error::BadName()
 variant jobs::error::Error::BadSlot()
 variant jobs::error::Error::Corrupt {}
+variant jobs::error::Error::HoldOver()
 variant jobs::error::Error::Illegal()
 variant jobs::error::Error::Json()
+variant jobs::error::Error::NoHold()
+variant jobs::error::Error::NoLimitToHold {}
 variant jobs::error::Error::NoRoom()
 variant jobs::error::Error::NoSuchJob()
 variant jobs::error::Error::NotReserved()
@@ -7184,6 +7225,9 @@ variant os::services::ServiceState::Down
 variant os::services::ServiceState::GivenUp
 variant os::services::ServiceState::Runs
 variant os::services::ServiceState::WaitsToRestart
+variant os::slot_use::SlotUse::Holds()
+variant os::slot_use::SlotUse::Inside()
+variant os::slot_use::SlotUse::WhileItRuns
 variant report::SessionKey::OfOwner {}, open
 variant report::SessionKey::OfSubagent {}, open
 variant report::SessionKey::OfTranscript {}, open

@@ -5,8 +5,8 @@ use jiff::{SignedDuration, Timestamp};
 use jobs::{
     EndsByItself, FOUND_ROOM_EVENT, HeldForACheck, JobId, Jobs, LAUNCHED_EVENT,
     LEFT_WITHOUT_ROOM_EVENT, Limit, MARGIN_FLOOR, PlaceFor, Promise, REFUSED_EVENT, RETURNS_HELD,
-    Room, Slot, UnderAnotherRunner, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT, bytes_in_words,
-    until_then_in_words,
+    Room, Slot, SlotHold, UnderAnotherRunner, WAIT_HEARD_WITHIN, WAITS_FOR_ROOM_EVENT,
+    bytes_in_words, until_then_in_words,
 };
 use os::{ADMISSION_DIR_ENV, Admits, Cores, JobName, Memory, Processes, ProcessesUnread};
 use serde::Serialize;
@@ -364,6 +364,24 @@ struct SlotShown {
 }
 
 impl RoomShown {
+    fn holds_in_words(&self) -> impl Iterator<Item = String> {
+        let of_a_slot = |slot: &Slot| {
+            let in_words = |hold: &SlotHold| {
+                let inside: Vec<&str> = hold.inside.iter().map(JobName::as_str).collect();
+                let beside = if inside.is_empty() {
+                    String::new()
+                } else {
+                    format!("; inside it: {}", inside.join(", "))
+                };
+                format!("{}: {} {}{beside}", slot.name, hold.job, hold.in_words())
+            };
+            slot.holds.iter().map(in_words).collect::<Vec<_>>()
+        };
+        self.slots
+            .iter()
+            .flat_map(move |shown| of_a_slot(&shown.slot))
+    }
+
     pub fn new(
         room: Room,
         cores: Cores,
@@ -740,6 +758,7 @@ impl Render for RoomShown {
                 ]);
             }
             lines.push(table(&rows));
+            lines.extend(self.holds_in_words());
         }
         lines.join("\n")
     }
@@ -803,6 +822,7 @@ mod tests {
                 name: String::from("full-check"),
                 capacity: Some(3),
                 held_by,
+                holds: Vec::new(),
             }],
             line: Vec::new(),
             unseen: None,
@@ -844,6 +864,7 @@ mod tests {
                        seen: (Option<u64>, Option<u64>, Option<Timestamp>)| {
             let (peak, earlier_peak, launched_at) = seen;
             let service = Promised {
+                slot_use: Default::default(),
                 name: JobName::new(format!("wf-1-{id}")).unwrap(),
                 started: true,
                 memory_needed: Some(needed),
@@ -928,11 +949,13 @@ mod tests {
                     name: String::from("heavy"),
                     capacity: Some(2),
                     held_by: vec![JobName::new("wf-1-4").unwrap()],
+                    holds: Vec::new(),
                 },
                 Slot {
                     name: String::from("gpu"),
                     capacity: None,
                     held_by: Vec::new(),
+                    holds: Vec::new(),
                 },
             ],
             line: vec![
@@ -1060,6 +1083,7 @@ gpu    unset, admits all  -         0"#
     fn a_job_whose_control_group_cannot_be_read_is_shown_with_its_files_and_why() {
         let launched = Timestamp::from_second(1_800_000_000).unwrap();
         let service = Promised {
+            slot_use: Default::default(),
             name: JobName::new("wf-1-1").unwrap(),
             started: true,
             memory_needed: Some(GIB),
@@ -1108,6 +1132,7 @@ gpu    unset, admits all  -         0"#
     fn a_job_whose_return_to_its_peak_is_not_held_says_how_much_and_why() {
         let launched = Timestamp::from_second(1_800_000_000).unwrap();
         let service = |id: i64| Promised {
+            slot_use: Default::default(),
             name: JobName::new(format!("wf-1-{id}")).unwrap(),
             started: true,
             memory_needed: Some(GIB),
@@ -1228,6 +1253,7 @@ gpu    unset, admits all  -         0"#
                     name: String::from("heavy"),
                     capacity: Some(1),
                     held_by: vec![JobName::new("wf-1-4").unwrap()],
+                    holds: Vec::new(),
                 }],
                 line,
                 unseen: unseen.map(str::to_owned),

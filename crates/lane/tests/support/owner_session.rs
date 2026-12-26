@@ -90,6 +90,7 @@ impl<'a> OwnerSession<'a> {
         let mut store = self.harness.store();
         let env = BTreeMap::new();
         let mut runner = CheckRunner {
+            inside_hold: None,
             store: &mut store,
             os,
             clock: &*self.harness.clock,
