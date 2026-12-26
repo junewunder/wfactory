@@ -2476,6 +2476,7 @@ dependencies = [
  "test-services",
  "toml",
  "wait4",
+ "yaml_serde",
 ]
 
 [[package]]
