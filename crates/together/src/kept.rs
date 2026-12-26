@@ -7,7 +7,7 @@ use anyhow::Context;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::on_disk::changed_at;
+use crate::on_disk::{changed_at, look_at};
 
 pub const DIR: &str = "together";
 const KEPT: &str = ".json";
@@ -15,6 +15,7 @@ const LOCK: &str = "lock";
 const LOCK_OF_MOVES: &str = "move-out.lock";
 const OWNER_ONLY: u32 = 0o700;
 
+#[derive(Clone)]
 pub struct Folder {
     state_dir: PathBuf,
     dir: PathBuf,
@@ -77,6 +78,14 @@ impl Folder {
     }
 
     pub fn read_all<T: DeserializeOwned>(&self, folder: &str) -> anyhow::Result<Vec<T>> {
+        self.read_all_written_since(folder, i64::MIN)
+    }
+
+    pub fn read_all_written_since<T: DeserializeOwned>(
+        &self,
+        folder: &str,
+        since: i64,
+    ) -> anyhow::Result<Vec<T>> {
         let dir = self.path(folder);
         let unread = || format!("cannot list {}", dir.display());
         let entries = match dir.read_dir() {
@@ -85,8 +94,12 @@ impl Folder {
         };
         let mut all = Vec::new();
         for entry in entries {
-            let name = entry.with_context(unread)?.file_name();
-            if let Some(name) = name.to_str().filter(|name| name.ends_with(KEPT)) {
+            let entry = entry.with_context(unread)?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str().filter(|name| name.ends_with(KEPT)) else {
+                continue;
+            };
+            if look_at(&entry.path())?.is_some_and(|there| changed_at(&there) >= since) {
                 all.extend(self.read(&format!("{folder}/{name}"))?);
             }
         }

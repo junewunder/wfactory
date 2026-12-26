@@ -3,19 +3,26 @@
 mod asked;
 mod beside;
 mod calls;
+mod cause;
+mod changed_elsewhere;
 mod command;
 mod git;
 mod index;
 mod kept;
+mod known;
 mod look;
 mod move_out;
+mod moves;
 mod note;
 mod on_disk;
+mod own_call;
 mod path_text;
 mod place;
 mod same_issue;
 mod shared;
+mod state_text;
 mod whose;
+mod words;
 
 use std::sync::{Mutex, PoisonError};
 
@@ -26,7 +33,7 @@ use wf::{Factory, Hand};
 
 use crate::calls::{Calls, Which};
 use crate::kept::Folder;
-use crate::look::Looker;
+use crate::look::{Looker, SeenAfterACall};
 
 pub use crate::asked::{first_asked, transcript_of};
 pub use crate::beside::{Beside, Claim, Compared};
@@ -56,6 +63,17 @@ pub fn register(factory: Factory) -> Factory {
             move_out::has_news_for,
             Handler::WithoutStore(move_out::tell_of_the_new_folder),
         )
+}
+
+pub fn tells_of_changes_elsewhere(factory: Factory) -> Factory {
+    if factory.has_hook(changed_elsewhere::NAME) {
+        return factory;
+    }
+    register(factory).on_hook_where(
+        changed_elsewhere::NAME,
+        changed_elsewhere::is_concerned_by,
+        changed_elsewhere::HANDLER,
+    )
 }
 
 pub fn may_change_files(app: App, call: &Call) -> bool {
@@ -142,7 +160,7 @@ fn keep(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<Answer> {
     Ok(Answer::Nothing)
 }
 
-type Seen = Result<Vec<Changed>, String>;
+type Seen = Result<SeenAfterACall, String>;
 
 static LOOKED: Mutex<Option<(Event, Seen)>> = Mutex::new(None);
 
@@ -150,12 +168,15 @@ pub fn changed_by_this_call<S>(event: &Event, hand: &Hand<'_, S>) -> anyhow::Res
     if is_of_a_lane(event) {
         return Ok(Vec::new());
     }
-    look_once_after_this_call(event, hand)
+    Ok(look_once_after_this_call(event, hand)?.changed)
 }
 
-fn look_once_after_this_call<S>(event: &Event, hand: &Hand<'_, S>) -> anyhow::Result<Vec<Changed>> {
+fn look_once_after_this_call<S>(
+    event: &Event,
+    hand: &Hand<'_, S>,
+) -> anyhow::Result<SeenAfterACall> {
     let Moment::AfterTool { call, ended } = &event.moment else {
-        return Ok(Vec::new());
+        return Ok(SeenAfterACall::default());
     };
     let mut looked = LOOKED.lock().unwrap_or_else(PoisonError::into_inner);
     let seen = match looked.take() {
@@ -171,19 +192,20 @@ fn after<S>(
     call: &Call,
     ended: &Ended,
     hand: &Hand<'_, S>,
-) -> anyhow::Result<Vec<Changed>> {
+) -> anyhow::Result<SeenAfterACall> {
     let folder = Folder::of(hand.state_dir());
     let read = command::files_read(event, call, ended);
     let may_change = may_change_files(event.app, call);
     if read.is_empty() && !may_change {
-        return Ok(Vec::new());
+        return Ok(SeenAfterACall::default());
     }
     let locked = folder.lock()?;
     if !read.is_empty() {
+        let read = read.into_keys().collect();
         note::add_reads(&locked, &Session::of(event), read, hand.now())?;
     }
     if !may_change {
-        return Ok(Vec::new());
+        return Ok(SeenAfterACall::default());
     }
     Looker::after_a_call(&locked, event, (call, ended))
 }

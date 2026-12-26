@@ -1,0 +1,5 @@
+stateDiagram-v2
+    [*] --> current
+    current --> current: read_or_edit
+    current --> outdated: tell_of_change
+    outdated --> current: read_or_edit

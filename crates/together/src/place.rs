@@ -7,6 +7,7 @@ use jiff::Timestamp;
 
 use crate::calls::Calls;
 use crate::kept::{DIR, Folder};
+use crate::known::KnownFiles;
 use crate::move_out::Move;
 use crate::note::{Notes, Session};
 use crate::shared::{Heard, SHARED};
@@ -14,7 +15,7 @@ use crate::shared::{Heard, SHARED};
 pub const CHANGED_FILES: Place = Place {
     name: "changed-files",
     path: DIR,
-    holds: "the paths of the files each session changed and read, when, a SHA-256 of what it changed, and after which of its calls the work tree was looked at, and of which files it was told that another session changed them too; a change no call was running for is in no note, and one a detached process made later counts for the session whose call ran then; and which files of a session were moved to a work tree of their own, until it is told where",
+    holds: "the paths of the files each session changed and read, when, a SHA-256 of what it changed and, where it is told of changes made elsewhere, of what it read, and after which of its calls the work tree was looked at, and of which files it was told that another session changed them too; a change no call was running for is in no note, and one a detached process made later counts for the session whose call ran then; and which files of a session were moved to a work tree of their own, until it is told where",
     typed_by_a_person: false,
     count,
     remove,
@@ -36,13 +37,19 @@ fn by_session(state_dir: &Path) -> anyhow::Result<BTreeMap<Session, Held>> {
             .or_insert_with(|| nothing_yet_of(&session));
         held.bytes += bytes;
     }
-    for heard in Heard::all(&folder)? {
-        let path = folder.path(&heard.session.file_in(SHARED));
-        let sessions = vec![heard.session.id.clone()];
+    let known = KnownFiles::sessions(&folder)?
+        .into_iter()
+        .map(|session| (KnownFiles::file_of(&session), session));
+    let heard = Heard::all(&folder)?
+        .into_iter()
+        .map(|heard| (heard.session.file_in(SHARED), heard.session));
+    for (file, session) in known.chain(heard) {
+        let path = folder.path(&file);
+        let sessions = vec![session.id.clone()];
         let Some(held) = Held::of_file(&path, sessions, None)? else {
             continue;
         };
-        match found.entry(heard.session) {
+        match found.entry(session) {
             Entry::Vacant(none) => {
                 none.insert(held);
             }
@@ -51,6 +58,7 @@ fn by_session(state_dir: &Path) -> anyhow::Result<BTreeMap<Session, Held>> {
                 note.bytes += held.bytes;
                 note.first = note.first.into_iter().chain(held.first).min();
                 note.last = note.last.max(held.last);
+                note.whole_file = None;
             }
         }
     }

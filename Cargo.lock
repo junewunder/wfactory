@@ -1910,6 +1910,7 @@ dependencies = [
  "sha2",
  "shell-cases",
  "store",
+ "strum",
  "tempfile",
  "tracing",
  "tracker",

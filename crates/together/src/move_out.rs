@@ -15,10 +15,10 @@ use machines::Machine;
 use machines::move_out::{Event, State};
 use serde::{Deserialize, Serialize};
 
-use crate::calls::{as_word, from_word};
 use crate::kept::{Folder, Locked};
 use crate::note::Session;
 use crate::path_text::{self, AnyPath};
+use crate::state_text;
 
 use self::there::There;
 
@@ -51,7 +51,7 @@ pub struct Move {
     pub commit: String,
     pub files: Vec<MovedFile>,
     pub stays: Vec<Stays>,
-    #[serde(serialize_with = "as_word", deserialize_with = "from_word")]
+    #[serde(with = "state_text")]
     pub state: State,
     pub told_subagents: Vec<String>,
 }

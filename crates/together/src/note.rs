@@ -8,6 +8,7 @@ use wf::hook::{App, Event};
 
 use crate::calls::Calls;
 use crate::kept::{Folder, Locked, as_file_name};
+use crate::known::KnownFiles;
 use crate::move_out::Move;
 use crate::path_text;
 use crate::shared::Heard;
@@ -62,6 +63,8 @@ pub struct Changed {
     #[serde(default)]
     pub mode: Option<u32>,
     pub whose: Whose,
+    #[serde(default)]
+    pub most_likely: Option<Session>,
     #[serde(default)]
     pub named_by_its_call: bool,
     #[serde(default)]
@@ -139,6 +142,13 @@ impl Changed {
         self.work_tree.join(&self.path)
     }
 
+    pub(crate) fn is_by(&self, session: &Session, noted_for: &Session) -> bool {
+        match &self.whose {
+            Whose::OneOf(_) => self.most_likely.as_ref() == Some(session),
+            Whose::Its | Whose::PerhapsIts => session == noted_for,
+        }
+    }
+
     pub(crate) fn versions(&self) -> impl Iterator<Item = Version> {
         let last = Version {
             at: self.at,
@@ -151,6 +161,7 @@ impl Changed {
         self.whose == other.whose
             && self.named_by_its_call == other.named_by_its_call
             && self.likely == other.likely
+            && self.most_likely == other.most_likely
     }
 
     fn followed_by(&self, next: Changed) -> Changed {
@@ -217,6 +228,12 @@ impl Note {
 }
 
 impl Notes {
+    pub(crate) fn in_folder(folder: &Folder) -> Notes {
+        Notes {
+            folder: folder.clone(),
+        }
+    }
+
     pub fn in_state(state_dir: &Path) -> Notes {
         Notes {
             folder: Folder::of(state_dir),
@@ -232,7 +249,11 @@ impl Notes {
     }
 
     pub fn all(&self) -> anyhow::Result<Vec<Note>> {
-        let mut notes: Vec<Note> = self.folder.read_all(NOTES)?;
+        self.written_since(i64::MIN)
+    }
+
+    pub(crate) fn written_since(&self, since: i64) -> anyhow::Result<Vec<Note>> {
+        let mut notes: Vec<Note> = self.folder.read_all_written_since(NOTES, since)?;
         notes.sort_by(|one: &Note, other: &Note| one.session.cmp(&other.session));
         Ok(notes)
     }
@@ -245,7 +266,8 @@ impl Notes {
         Calls::forget_those_of(&locked, session)?;
         Move::forget_those_of(&locked, session)?;
         let had_notices = Heard::forget(&locked, session)?;
-        Ok(locked.remove(&session.file())? || had_notices)
+        let knew_files = locked.remove(&KnownFiles::file_of(session))?;
+        Ok(locked.remove(&session.file())? || had_notices || knew_files)
     }
 }
 

@@ -14,11 +14,15 @@ use crate::git::{self, Baseline, Heads, KnownFile, Listed, Since};
 use crate::kept::{Folder, Locked};
 use crate::note::{self, Changed, Content, Found, LookedAfter, Session};
 use crate::on_disk::{Budget, Seen, changed_at, look_at};
+use crate::own_call::Began;
 use crate::path_text::AnyPath;
-use crate::whose::{When, was_named, whose};
+use crate::whose::{Could, When, how_likely, was_named};
 
-const OPENS_AT_MOST_FILES: usize = 2_000;
-const OPENS_AT_MOST_BYTES: u64 = 64 << 20;
+#[derive(Debug, Clone, Default)]
+pub struct SeenAfterACall {
+    pub changed: Vec<Changed>,
+    pub began: Option<Began>,
+}
 
 pub struct Looker<'a> {
     locked: &'a Locked<'a>,
@@ -60,7 +64,7 @@ impl Looker<'_> {
         locked: &Locked<'_>,
         event: &Event,
         (call, how): (&Call, &Ended),
-    ) -> anyhow::Result<Vec<Changed>> {
+    ) -> anyhow::Result<SeenAfterACall> {
         let mut calls = Calls::read(locked)?;
         let ended = locked.time_files_get_now()?;
         let noted = calls.answer(event, (call, how), ended)?;
@@ -69,7 +73,7 @@ impl Looker<'_> {
             None => place_of(event, call).map(|place| place.tree),
         };
         let Some(tree) = tree else {
-            return Ok(Vec::new());
+            return Ok(SeenAfterACall::default());
         };
         let known = git::baseline_of(locked, &tree)?;
         if noted.is_none() {
@@ -88,19 +92,26 @@ impl Looker<'_> {
         }
         calls.write(locked)?;
         let nth = noted.unwrap_or(calls.0.len() - 1);
-        let began = calls.0.get(nth).map_or(ended, |noted| noted.began);
         let top = tree.folder().to_path_buf();
+        let began = calls.0.get(nth).map(|noted| Began {
+            at: noted.began,
+            work_tree: top.clone(),
+            log_bytes: noted.heads_before.log_bytes.unwrap_or_default(),
+        });
         Looker {
             locked,
             tree,
             known,
         }
         .look(&mut calls)?;
-        let began = as_time(began)?;
+        let began_at = as_time(began.as_ref().map_or(ended, |began| began.at))?;
         let mut note = note::read_or_empty(locked, &Session::of(event))?;
         note.changed
-            .retain(|changed| changed.work_tree == top && changed.at >= began);
-        Ok(note.changed)
+            .retain(|changed| changed.work_tree == top && changed.at >= began_at);
+        Ok(SeenAfterACall {
+            changed: note.changed,
+            began,
+        })
     }
 
     fn look(self, calls: &mut Calls) -> anyhow::Result<()> {
@@ -132,11 +143,7 @@ impl Looker<'_> {
                 .or(first_call)
                 .unwrap_or(at),
         };
-        let mut budget = Budget {
-            files: OPENS_AT_MOST_FILES,
-            bytes: OPENS_AT_MOST_BYTES,
-            opened: 0,
-        };
+        let mut budget = Budget::of_one_look();
         let mut files = Vec::new();
         let mut found: BTreeMap<Session, Found> = BTreeMap::new();
         for (path, candidate) in candidates {
@@ -169,23 +176,23 @@ impl Looker<'_> {
                     (Some(_), Some(sha256)) => Content::Sha256(sha256.clone()),
                     (Some(_), None) => Content::NotRead,
                 };
-                for credit in whose(&here, &path, when) {
-                    let named_by_its_call = was_named(&here, &credit.session, &path, when);
-                    found
-                        .entry(credit.session)
-                        .or_default()
-                        .changed
-                        .push(Changed {
-                            work_tree: self.tree.folder().to_path_buf(),
-                            path: path.clone(),
-                            at: as_time(when.time())?,
-                            content: content.clone(),
-                            mode: seen.map(|seen| seen.mode),
-                            whose: credit.whose,
-                            named_by_its_call,
-                            likely: credit.likely,
-                            earlier: Vec::new(),
-                        });
+                let could = Could::have_changed(&here, &path, when);
+                let mut likely = how_likely(&here, &path, when);
+                for (session, whose) in could.whose() {
+                    let named_by_its_call = was_named(&here, &session, &path, when);
+                    let likely = likely.remove(&session).unwrap_or_default();
+                    found.entry(session).or_default().changed.push(Changed {
+                        work_tree: self.tree.folder().to_path_buf(),
+                        path: path.clone(),
+                        at: as_time(when.time())?,
+                        content: content.clone(),
+                        mode: seen.map(|seen| seen.mode),
+                        whose,
+                        named_by_its_call,
+                        likely,
+                        most_likely: could.most_likely().cloned(),
+                        earlier: Vec::new(),
+                    });
                 }
             }
             if candidate.is_uncommitted {
