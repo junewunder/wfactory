@@ -42,7 +42,7 @@ pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
 pub use through::UV_TAKES_A_VALUE;
 pub(crate) use through::{FILLED_IN_LATER, Flags, commands_find_runs, flags, typed};
 pub use well_known::is_well_known;
-pub(crate) use written::files_written_seen;
+pub(crate) use written::written_in_order;
 pub use written::{
     FilesWritten, RanAndWrote, WrittenAround, everything_ran_with_the_files_it_wrote,
     files_written, files_written_around,
@@ -396,7 +396,7 @@ impl Lexer {
         }
         self.is_cut_off |= end >= self.chars.len();
         end = end.min(self.chars.len());
-        let text = escapes::decoded(&self.chars[start..end]);
+        let text = escapes::decoded(&self.chars[start..end], true);
         self.at = (end + 1).min(self.chars.len());
         let word = self.word();
         word.text.push_str(&text);

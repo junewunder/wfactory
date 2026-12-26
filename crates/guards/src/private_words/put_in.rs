@@ -93,9 +93,14 @@ impl Language {
 
 fn up_to(delimiter: char, letters: &mut Peekable<Chars<'_>>) -> String {
     let mut text = String::new();
+    read_up_to(delimiter, letters, &mut text);
+    text
+}
+
+fn read_up_to(delimiter: char, letters: &mut Peekable<Chars<'_>>, text: &mut String) -> bool {
     while let Some(letter) = letters.next() {
         if letter == delimiter {
-            break;
+            return true;
         }
         if letter != '\\' {
             text.push(letter);
@@ -107,7 +112,7 @@ fn up_to(delimiter: char, letters: &mut Peekable<Chars<'_>>) -> String {
         }
         text.extend(escaped);
     }
-    text
+    false
 }
 
 fn skip_the_command(letters: &mut Peekable<Chars<'_>>) {
@@ -189,9 +194,36 @@ impl PutIn {
         }
     }
 
+    pub fn takes_awk_assignments(&mut self, options: &[(&str, String)]) {
+        for (flag, assignment) in options {
+            if matches!(*flag, "-v" | "--assign")
+                && let Some((_, value)) = assignment.split_once('=')
+            {
+                self.takes_a_line(Language::Awk, value);
+            }
+        }
+    }
+
     fn by_awk(&mut self, mut letters: Peekable<Chars<'_>>) {
-        while letters.any(|letter| letter == '"') {
-            self.takes_a_line(Language::Awk, &up_to('"', &mut letters));
+        let mut can_start_pattern = true;
+        while let Some(letter) = letters.next() {
+            match letter {
+                '#' => {
+                    up_to('\n', &mut letters);
+                    can_start_pattern = true;
+                }
+                '"' | '/' if letter == '"' || can_start_pattern => {
+                    let mut text = String::new();
+                    self.is_understood &= read_up_to(letter, &mut letters, &mut text);
+                    if letter == '"' {
+                        self.takes_a_line(Language::Awk, &text);
+                    }
+                    can_start_pattern = false;
+                }
+                '\n' => can_start_pattern = true,
+                space if space.is_whitespace() => {}
+                _ => can_start_pattern = !letter.is_alphanumeric() && !"_)]".contains(letter),
+            }
         }
     }
 
@@ -271,6 +303,8 @@ mod tests {
             (Language::Sed, "s/a/\\o057b/"),
             (Language::Sed, "1r other"),
             (Language::Awk, "{print \"\\057b\"}"),
+            (Language::Awk, r#"{print "unpaired}"#),
+            (Language::Awk, r#"/unpaired {print "text"}"#),
             (Language::Perl, "s/a/\\x{2f}b/"),
         ] {
             assert!(!language.put_in_by(script).is_understood, "{script}");

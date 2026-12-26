@@ -1,8 +1,6 @@
 use std::process::Command;
 
 use test_services::MadeOnce;
-use wf::guard::where_it_is_or_would_be;
-use wf::report::shell::{everything_ran_from, files_written};
 
 use super::*;
 use crate::git::answers::Answers;
@@ -102,20 +100,7 @@ impl World {
     }
 
     fn call(&self, command: &str) -> Call {
-        let folder = self.folder();
-        Call {
-            moment: Moment::BeforeItRuns,
-            command: command.to_owned(),
-            its_scripts: String::new(),
-            ran: everything_ran_from(command, &folder),
-            written: files_written(command, &folder)
-                .named
-                .iter()
-                .map(|file| where_it_is_or_would_be(&folder.join(file)))
-                .collect(),
-            index: None,
-            stops_by: None,
-        }
+        Call::in_folder(command, &self.folder())
     }
 
     fn finds(&self, command: &str) -> Option<Found> {
@@ -793,6 +778,14 @@ fn a_known_test_value_passes_and_another_token_on_the_same_line_does_not() {
     world.write("a", &format!("[\"{MADE_UP}\", \"{}\"]\n", token()));
     let found = looked(&world.call(commit), Known::KNOWN).unwrap().unwrap();
     assert_eq!(found.answer, Answer::Refuse);
+}
+
+#[test]
+fn an_unnamed_write_is_reported_even_when_another_file_is_named() {
+    let world = World::new();
+    let told = world
+        .is_not_fully_read("touch new && sed -i 's/one/two/' *.md && git add . && git commit -m x");
+    assert!(told.contains("which files this call writes"), "{told}");
 }
 
 #[test]

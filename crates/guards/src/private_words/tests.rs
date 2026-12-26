@@ -2,8 +2,7 @@ use std::cell::OnceCell;
 use std::process::Command;
 
 use test_services::MadeOnce;
-use wf::guard::where_it_is_or_would_be;
-use wf::report::shell::{everything_ran_from, files_written};
+use wf::report::shell::everything_ran_from;
 
 use super::*;
 use crate::git::answers::Answers;
@@ -100,20 +99,7 @@ impl World {
     }
 
     fn call(&self, command: &str) -> Call {
-        let folder = self.folder();
-        Call {
-            moment: Moment::BeforeItRuns,
-            command: command.to_owned(),
-            its_scripts: String::new(),
-            ran: everything_ran_from(command, &folder),
-            written: files_written(command, &folder)
-                .named
-                .iter()
-                .map(|file| where_it_is_or_would_be(&folder.join(file)))
-                .collect(),
-            index: None,
-            stops_by: None,
-        }
+        Call::in_folder(command, &self.folder())
     }
 
     fn lists(&self) -> Lists {
@@ -555,6 +541,56 @@ fn an_empty_file_and_a_link_are_read_by_their_path_and_where_they_point() {
     world.git(&["push", "-q"]);
     world.write("ann/__init__.py", "one\n");
     world.passes("git commit -am x");
+}
+
+#[test]
+fn what_printf_and_echo_write_after_a_nul_is_still_read() {
+    let world = World::new();
+    for writes in [
+        r"printf 'one\0\nquill-desk\n'",
+        r"printf '%b' 'one\x00\tquill-desk'",
+        r"echo -e 'one\0\tquill-desk'",
+    ] {
+        world.refuses(
+            &format!("{writes} > new && git add new && git commit -m x"),
+            "\"quill-desk\" in this call itself",
+        );
+    }
+    world.passes(r"echo $'one\0\nquill-desk' > new && git add new && git commit -m x");
+}
+
+#[test]
+fn awk_writes_assigned_values_and_strings_after_quoted_patterns() {
+    let world = World::new();
+    for writes in [
+        "awk -v h=quill-desk '{print h}' tracked",
+        r"awk -vh='on\tquill-desk' -v n=2 'BEGIN {print h,n}'",
+        "gawk --assign=h=quill-desk -e 'BEGIN {print h}'",
+        r#"awk '/"/ {print "quill-desk"}' tracked"#,
+        r#"awk '$0 ~ /a\/"b/ {print "quill-desk"}' tracked"#,
+        r#"awk '{print $1 / 2, "quill-desk"}' tracked"#,
+    ] {
+        world.refuses(
+            &format!("{writes} > new && git add new && git commit -m x"),
+            "\"quill-desk\" in this call itself",
+        );
+    }
+    world.passes(
+        r#"awk -v ann=clean '/"quill-desk"/ {print ann}' > new && git add new && git commit -m x"#,
+    );
+}
+
+#[test]
+fn files_known_only_to_the_shell_are_said_to_be_unread_before_sending() {
+    let world = World::new();
+    for command in [
+        "sed -i 's/one/on quill-desk/' *.md && git commit -am x && git push",
+        "for f in a b; do sed -i 's/one/on quill-desk/' $f; done && git commit -am x",
+        "sed -i 's/one/on quill-desk/' *.md && gh issue create -t a -F body.md",
+    ] {
+        world.is_not_looked_through(command);
+    }
+    world.passes("git commit -am x && sed -i 's/one/on quill-desk/' *.md");
 }
 
 #[test]

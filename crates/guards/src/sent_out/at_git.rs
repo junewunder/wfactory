@@ -21,6 +21,7 @@ pub fn each_text_git_sends(
         its_scripts: String::new(),
         ran: Vec::new(),
         written: Vec::new(),
+        something_not_named: false,
         index,
         stops_by,
     };

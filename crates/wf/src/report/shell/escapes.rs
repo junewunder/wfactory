@@ -7,10 +7,10 @@ const KEPT_OF_A_CONTROL_CHARACTER: u32 = 0x1f;
 
 pub fn with_escapes_undone(text: &str) -> String {
     let letters: Vec<char> = text.chars().collect();
-    decoded(&letters)
+    decoded(&letters, false)
 }
 
-pub(super) fn decoded(quoted: &[char]) -> String {
+pub(super) fn decoded(quoted: &[char], ends_at_nul: bool) -> String {
     let mut bytes = Vec::new();
     let mut rest = quoted.iter().peekable();
     while let Some(c) = rest.next() {
@@ -20,7 +20,7 @@ pub(super) fn decoded(quoted: &[char]) -> String {
             Given::Letter(*c)
         };
         match given {
-            Given::Byte(0) | Given::Letter('\0') => break,
+            Given::Byte(0) | Given::Letter('\0') if ends_at_nul => break,
             Given::Byte(byte) => bytes.push(byte),
             Given::Letter(letter) => push(&mut bytes, letter),
             Given::AsWritten(letter) => {
@@ -106,7 +106,7 @@ fn number(
 
 #[cfg(test)]
 mod tests {
-    use super::decoded;
+    use super::{decoded, with_escapes_undone};
 
     #[test]
     fn an_escape_in_dollar_quotes_is_what_bash_makes_of_it() {
@@ -121,7 +121,19 @@ mod tests {
             (r"kept\0dropped", "kept"),
         ] {
             let quoted: Vec<char> = quoted.chars().collect();
-            assert_eq!(decoded(&quoted), wanted, "{quoted:?}");
+            assert_eq!(decoded(&quoted, true), wanted, "{quoted:?}");
+        }
+    }
+
+    #[test]
+    fn a_printed_nul_is_written_and_only_ends_a_dollar_quoted_word() {
+        for text in [r"a\0\tb", r"a\x00\tb", r"a\u0000\tb"] {
+            assert_eq!(with_escapes_undone(text), "a\0\tb", "{text}");
+            assert_eq!(
+                decoded(&text.chars().collect::<Vec<_>>(), true),
+                "a",
+                "{text}"
+            );
         }
     }
 }

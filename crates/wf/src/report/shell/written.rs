@@ -243,11 +243,7 @@ pub struct FilesWritten {
 }
 
 pub fn files_written(command: &str, folder: &Path) -> FilesWritten {
-    files_written_seen(command, folder, Sight::of_the_call_alone())
-}
-
-pub(crate) fn files_written_seen(command: &str, folder: &Path, sight: Sight<'_>) -> FilesWritten {
-    written_in_order(command, folder, sight, |_| false).before
+    files_written_around(command, folder, |_| false).before
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -342,7 +338,7 @@ pub fn everything_ran_with_the_files_it_wrote(command: &str, folder: &Path) -> V
     all
 }
 
-fn written_in_order(
+pub(crate) fn written_in_order(
     command: &str,
     folder: &Path,
     sight: Sight<'_>,
