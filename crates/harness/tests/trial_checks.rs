@@ -66,7 +66,7 @@ exit 0"#,
   {then}
 fi"#
     ));
-    std::fs::remove_file(world.at("calls")).unwrap();
+    std::fs::write(world.at("calls"), "").unwrap();
     case
 }
 

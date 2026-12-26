@@ -77,6 +77,11 @@ fi"#
         Some("--locked xtask check"),
         "the merge check still runs everything"
     );
+    let kept = std::fs::read_to_string(steps_file()).unwrap();
+    let landing: Vec<&str> = kept.lines().rev().take(2).collect();
+    let journal = factory.journal();
+    let landed: Vec<&str> = journal.iter().rev().take(2).map(String::as_str).collect();
+    assert_eq!(landed, landing, "{STEPS_CHANGED}");
     let way = &factory.logged("handover.way")[0];
     assert_eq!(
         (&way["unit"], &way["checked_by"]),
@@ -91,109 +96,66 @@ fi"#
 }
 
 #[test]
-fn a_session_that_ran_no_test_and_says_nothing_is_asked_again_and_one_that_says_why_goes_on() {
-    let factory = Factory::whose_sessions(&format!(
-        r#"if [ -f {EDITED} ]; then
-  chooses '{{"targets":[],"why":"only the wording of a guide"}}'
-else
-  echo HELLO > {EDITED}
-fi"#
-    ));
-    factory.works();
-    let prompts = factory.prompts_of("work");
-    assert_eq!(prompts.len(), 2, "asked once more, and then not again");
-    assert!(prompts[0].contains("call choose_tests"), "{}", prompts[0]);
-    assert!(!prompts[0].contains("was not checked"), "{}", prompts[0]);
-    assert!(
-        prompts[1].contains("did not say which tests it needs"),
-        "{}",
-        prompts[1]
-    );
-    assert_eq!(factory.checks(), ["xtask quick"]);
-    let body = factory.github.pull_request_body();
-    assert!(body.contains("only the wording of a guide"), "{body}");
-    let said: Vec<Value> = factory
-        .logged("handover.chosen")
-        .iter()
-        .map(|event| event["said_which"].clone())
-        .collect();
-    assert_eq!(
-        said.iter().filter(|which| **which == json!(false)).count(),
-        1
-    );
-}
-
-#[test]
-fn a_later_session_that_changes_the_files_and_stays_silent_is_not_checked_with_an_earlier_choice() {
-    let factory = Factory::whose_sessions(&format!(
-        r#"if grep -q 'did not say which tests it needs' "$WF_PROMPT_FILE"; then
-  chooses '{{"targets":["-p greets --test loud"],"why":"the greeting is loud now"}}'
+fn a_silent_session_is_asked_again_not_checked_by_an_earlier_choice_and_what_the_base_fails_too_is_not_the_units()
+ {
+    let factory = Factory::whose_tests_and_sessions(
+        r#"*"--test quiet"*) echo 'failed test: tests/quiet.rs: whispers'; exit 1 ;;"#,
+        &format!(
+            r#"if grep -q 'did not say which tests it needs' "$WF_PROMPT_FILE"; then
+  chooses '{{"targets":["-p greets --test new","-p greets --test quiet"],"why":"one is new"}}'
 elif [ -f {EDITED} ]; then
   echo HELLO > {EDITED}
 else
   echo hello > {EDITED}
   chooses '{{"targets":[],"why":"only the wording of a guide"}}'
 fi"#
-    ));
+        ),
+    );
+    factory.xtask_takes_several_targets();
     factory
         .github
         .world
         .next_review_finds("the greeting must be loud");
-    factory.works();
-    let prompts = factory.prompts_of("work");
-    assert_eq!(prompts.len(), 3, "the silent session is followed by one");
-    assert!(
-        prompts[2].contains("did not say which tests it needs"),
-        "{}",
-        prompts[2]
-    );
-    assert_eq!(
-        factory.checks(),
-        [
-            "xtask quick",
-            "xtask quick",
-            "xtask test -p greets --test loud"
-        ],
-        "nothing is checked for the session that chose nothing"
-    );
-    let body = factory.github.pull_request_body();
-    assert!(body.contains("the greeting is loud now"), "{body}");
-    assert!(!body.contains("only the wording of a guide"), "{body}");
-}
-
-#[test]
-fn a_new_test_file_chosen_beside_a_test_the_base_fails_too_does_not_make_that_failure_the_units() {
-    let factory = Factory::whose_tests_and_sessions(
-        r#"*"--test quiet"*) echo 'failed test: tests/quiet.rs: whispers'; exit 1 ;;"#,
-        &format!(
-            r#"echo HELLO > {EDITED}
-chooses '{{"targets":["-p greets --test new","-p greets --test quiet"],"why":"one is new"}}'"#
-        ),
-    );
-    factory.xtask_takes_several_targets();
     let mut lane = factory.runs(&["lane", "--name", "t", "--once"]);
     lane.env("WFACTORY_RED_BASE", "compare");
     succeeds(lane);
-    assert_eq!(
-        factory.prompts_of("work").len(),
-        1,
-        "the base fails that test too, so nothing is sent back"
-    );
+    let prompts = factory.prompts_of("work");
+    let [first, repair, asked_again] = &prompts[..] else {
+        panic!(
+            "one is asked again after the silent session, and nothing is sent back for a test the base fails too: {prompts:#?}"
+        );
+    };
+    assert!(first.contains("call choose_tests"), "{first}");
+    assert!(!first.contains("was not checked"), "{first}");
+    let asks = "did not say which tests it needs";
+    assert!(!repair.contains(asks), "{repair}");
+    assert!(asked_again.contains(asks), "{asked_again}");
     assert_eq!(
         factory.checks(),
-        [
-            "xtask quick",
-            "xtask test -p greets --test new -p greets --test quiet",
-            "xtask test -p greets --test new -p greets --test quiet",
-        ],
-        "one job runs both, and one at the base"
+        [QUICK, QUICK, NEW_AND_QUIET, NEW_AND_QUIET],
+        "nothing is checked for the silent session, and one job runs both tests, and one at the base"
     );
+    let told_the_reviews: Vec<bool> = factory
+        .prompts_of("review")
+        .iter()
+        .map(|review| review.contains("only the wording of a guide"))
+        .collect();
+    assert_eq!(told_the_reviews, [true, false]);
     let body = factory.github.pull_request_body();
     assert!(body.contains("one is new"), "{body}");
+    assert!(!body.contains("only the wording of a guide"), "{body}");
+    let said: Vec<Value> = factory
+        .logged("handover.chosen")
+        .iter()
+        .map(|event| event["said_which"].clone())
+        .collect();
+    let silent = said.iter().filter(|which| **which == json!(false));
+    assert_eq!(silent.count(), 1, "{said:?}");
 }
 
 #[test]
-fn a_readme_command_without_its_entry_is_sent_back_by_the_readmes_own_test_that_nobody_chose() {
+fn a_readme_command_without_its_entry_is_sent_back_by_a_test_nobody_chose_with_the_failure_50_kb_before_its_end()
+ {
     const ENTRIES: &str = "examples/toy/tests/readme.rs";
     const SAYS: &str = "README.md has a command this test has no entry for: toy greet";
     let factory = Factory::whose_tests_and_sessions(
@@ -201,7 +163,12 @@ fn a_readme_command_without_its_entry_is_sent_back_by_the_readmes_own_test_that_
             r#"*"--test quiet") exit 0 ;;
   *"--test readme")
     if grep -qs 'toy greet' {ENTRIES}; then exit 0; fi
-    echo '{SAYS}'; echo 'failed test: {ENTRIES}: every_command'; exit 1 ;;"#
+    echo 'error: {SAYS}'
+    echo ' --> {ENTRIES}:3:18'
+    echo
+    echo 'failed test: {ENTRIES}: every_command'
+    yes 'and more' | head -n 6000
+    exit 1 ;;"#
         ),
         &format!(
             r#"echo HELLO > {EDITED}
@@ -217,7 +184,9 @@ chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'
     factory.works();
     let prompts = factory.prompts_of("work");
     assert_eq!(prompts.len(), 2, "sent back once: {prompts:?}");
-    assert!(prompts[1].contains(SAYS), "{}", prompts[1]);
+    for told in [&format!("error: {SAYS} at {ENTRIES}:3"), "and more"] {
+        assert!(prompts[1].contains(told), "{told}: {}", prompts[1]);
+    }
     let each_round = [
         "xtask quick",
         "xtask test -p greets --test quiet",
@@ -235,35 +204,6 @@ chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'
     );
 }
 
-#[test]
-fn a_repair_is_told_the_failure_itself_when_50_kb_were_printed_after_it() {
-    let failure = "error: greets quietly";
-    let factory = Factory::whose_tests_and_sessions(
-        &format!(
-            r#"*"--test loud") if ! grep -q HELLO {EDITED}; then
-    echo '{failure}'
-    echo ' --> src/lib.rs:3:18'
-    echo
-    yes 'and more' | head -n 6000
-    exit 1
-  fi ;;"#
-        ),
-        &format!(
-            r#"if [ -f {EDITED} ]; then echo HELLO > {EDITED}; else echo hello > {EDITED}; fi
-chooses '{{"targets":["-p greets --test loud"],"why":"the greeting is loud"}}'"#
-        ),
-    );
-    factory.works();
-    let prompts = factory.prompts_of("work");
-    let [_, repair] = &prompts[..] else {
-        panic!("one session and its repair: {prompts:?}");
-    };
-    assert!(
-        repair.contains(&format!("{failure} at src/lib.rs:3")) && repair.contains("and more"),
-        "{repair}"
-    );
-}
-
 const BESIDE: [&str; 5] = [
     "-p toy --test up",
     "-p tool-factory --test take",
@@ -275,57 +215,13 @@ const BESIDE: [&str; 5] = [
 const CALLS_FOR_GUIDES: &str = "guides-and-their-text-called-for";
 const TELLS_THE_REVIEW: &str = "guides-the-review-is-told-of";
 const RUNS_THEM_TOGETHER: &str = "tests_beside_wf_and_lane";
-const TAKES_SEVERAL: (&str, &str) = ("xtask/src/test_run/targets.rs", "pub struct Targets;\n");
 const QUICK: &str = "xtask quick";
 const QUIET: &str = "xtask test -p greets --test quiet";
+const NEW_AND_QUIET: &str = "xtask test -p greets --test new -p greets --test quiet";
 const LOUD: &str = "xtask test -p greets --test loud";
 
 fn together() -> String {
     format!("xtask test {}", BESIDE.join(" "))
-}
-
-fn changes_wf(also: &str) -> Factory {
-    Factory::whose_tests_and_sessions(
-        r#"*"xtask test"*) exit 0 ;;"#,
-        &format!(
-            r#"echo HELLO > {EDITED}
-mkdir -p crates/wf/src
-echo 'fn greets() {{}}' > crates/wf/src/greets.rs
-{also}
-chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'"#
-        ),
-    )
-}
-
-#[test]
-fn code_of_wf_calls_for_the_tests_beside_it_once_together_or_each_alone_under_an_older_xtask() {
-    let runs_them = format!("runs_check {RUNS_THEM_TOGETHER}");
-    let ran_by_the_session = changes_wf(&runs_them);
-    ran_by_the_session.github.lands_on_main(&[TAKES_SEVERAL]);
-    ran_by_the_session.works();
-    assert_eq!(
-        ran_by_the_session.checks(),
-        [&together(), QUICK, QUIET],
-        "the gate takes the pass its session had on the same files"
-    );
-
-    let changes_what_follow_ups_judges = "echo /made-up >> .gitignore";
-    let left_to_the_gate = changes_wf(changes_what_follow_ups_judges);
-    left_to_the_gate.github.lands_on_main(&[TAKES_SEVERAL]);
-    left_to_the_gate.works();
-    assert_eq!(left_to_the_gate.checks(), [QUICK, QUIET, &together()]);
-    lists_follow_ups_once(&left_to_the_gate);
-
-    let older = changes_wf(&format!("{changes_what_follow_ups_judges}\n{runs_them}"));
-    older.works();
-    let each_alone = BESIDE.map(|target| format!("xtask test {target}"));
-    let quick_and_quiet = [QUICK, QUIET].map(String::from);
-    assert_eq!(
-        older.checks(),
-        [&quick_and_quiet[..], &each_alone].concat(),
-        "a session is not offered a check this xtask cannot run"
-    );
-    lists_follow_ups_once(&older);
 }
 
 fn lists_follow_ups_once(factory: &Factory) {
@@ -337,7 +233,8 @@ fn lists_follow_ups_once(factory: &Factory) {
 }
 
 #[test]
-fn a_test_beside_wf_that_failed_the_merge_check_runs_only_among_the_five_in_the_repair() {
+fn code_of_wf_calls_for_the_tests_beside_it_once_together_also_in_the_repair_of_one_that_failed_the_merge_check()
+ {
     let factory = Factory::whose_tests_and_sessions(
         &format!(
             r#"*"--test quiet" | *"--test own_runner") exit 0 ;;
@@ -348,6 +245,7 @@ fn a_test_beside_wf_that_failed_the_merge_check_runs_only_among_the_five_in_the_
         &format!(
             r#"mkdir -p crates/wf/src
 echo 'fn greets() {{}}' > crates/wf/src/greets.rs
+echo /judged-by-follow-ups > .gitignore
 if grep -q 'What the pull request needs' "$WF_PROMPT_FILE"; then
   echo HELLO > {EDITED}
   runs_check {RUNS_THEM_TOGETHER}
@@ -358,8 +256,10 @@ else
 fi"#
         ),
     );
-    factory.github.lands_on_main(&[TAKES_SEVERAL]);
+    factory.xtask_takes_several_targets();
     factory.works();
+    assert_eq!(factory.checks(), [QUICK, QUIET, &together()]);
+    lists_follow_ups_once(&factory);
     factory.merge_check();
     std::fs::remove_file(factory.github.world.at("calls")).unwrap();
     factory.works();
@@ -455,13 +355,13 @@ chooses '{{"targets":["-p greets --test quiet"],"why":"the greeting is quiet"}}'
     }
 }
 
-#[test]
-fn the_steps_of_an_issue_from_claim_to_landing_are_the_ones_units_in_flight_have_journaled() {
-    let factory = Factory::whose_session_says_hello();
-    factory.works();
-    factory.lands();
-    let steps = factory.journal().join("\n") + "\n";
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(STEPS);
+fn steps_file() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(STEPS)
+}
+
+fn are_the_steps_units_in_flight_have_journaled(steps: &[String]) {
+    let steps = steps.join("\n") + "\n";
+    let file = steps_file();
     if std::env::var_os("WF_UPDATE_SNAPSHOTS").is_some() {
         std::fs::write(&file, &steps).unwrap();
     }
@@ -473,11 +373,15 @@ fn the_steps_of_an_issue_from_claim_to_landing_are_the_ones_units_in_flight_have
 }
 
 #[test]
-fn a_finished_unit_whose_journal_lacks_a_step_added_since_carries_on_and_lands() {
+fn an_issue_takes_the_steps_units_in_flight_have_journaled_and_one_without_those_added_since_lands()
+{
     let factory = Factory::whose_session_says_hello();
     factory.works();
+    let mut steps = factory.journal();
     let added_since = [CALLS_FOR_GUIDES, RUNS_THEM_TOGETHER, TELLS_THE_REVIEW];
     factory.was_worked_by_a_build_without(&added_since);
+    let carried = factory.journal();
+    assert_eq!(carried.len(), steps.len() - added_since.len());
     let said = answers(factory.runs(&["--json", "up", "--dry-run"]));
     let in_flight = said["in_flight"].as_array().unwrap();
     assert_eq!(in_flight.len(), 1, "{said:#}");
@@ -485,8 +389,9 @@ fn a_finished_unit_whose_journal_lacks_a_step_added_since_carries_on_and_lands()
     factory.lands();
     assert_eq!(factory.github.unit()["unit"]["attempt"], 1);
     assert_eq!(factory.prompts_of("work").len(), 1);
-    for left_out in added_since {
-        let step = format!("observe {left_out}");
-        assert!(!factory.journal().contains(&step), "{step}");
-    }
+    let landed = factory.journal();
+    let (before, landing) = landed.split_at(carried.len());
+    assert_eq!(before, carried, "no step is taken again or added");
+    steps.extend_from_slice(landing);
+    are_the_steps_units_in_flight_have_journaled(&steps);
 }

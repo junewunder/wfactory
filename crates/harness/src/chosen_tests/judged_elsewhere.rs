@@ -424,7 +424,8 @@ mod tests {
     use mining::{READ_EVENTS, READ_SPANS, Writer};
 
     use super::*;
-    use crate::chosen_tests::HOW;
+    use crate::chosen_tests::{Chosen, Gate, HOW, Target};
+    use crate::red_base::RedBase;
     use crate::rules::{HeldBy, LIST};
 
     fn root() -> std::path::PathBuf {
@@ -577,6 +578,58 @@ mod tests {
             );
             tree.goes_back()?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_tests_beside_wf_run_once_in_one_job_or_each_alone_under_an_older_xtask()
+    -> Result<(), String> {
+        const QUIET: &str = "-p greets --test quiet";
+        let tree = Tree::with(BEFORE)?;
+        let runs = |tree: &Tree| -> Result<(String, String), String> {
+            tree.writes("crates/wf/src/new_tests.rs", "fn b() {}\n")?;
+            tree.writes(".gitignore", "/judged-by-follow-ups\n")?;
+            let commit = tree.commits()?;
+            let run_as = RunAs::default();
+            let brought = brought_by(tree.path(), &tree.since, &commit, &run_as, |_| false)?;
+            let follow_ups = "-p wfactory --test follow_ups";
+            assert!(!brought.judging.iter().any(|test| test == follow_ups));
+            let chosen = Chosen {
+                targets: vec![Target {
+                    target: QUIET.to_owned(),
+                    file: String::new(),
+                }],
+                why: String::from("the greeting is quiet"),
+                brought: Vec::new(),
+                beside: brought.beside,
+                in_one_job: takes_several_targets(tree.path()),
+            };
+            let gate = Gate::of(&chosen, &RedBase::Strict, &run_as);
+            Ok((gate.command(), chosen.below("Done.")))
+        };
+        let each_alone = BROKEN_BY_IT.map(|target| format!("cargo xtask test {target}"));
+        let (older, told) = runs(&tree)?;
+        assert_eq!(
+            older,
+            format!(
+                "cargo xtask quick && cargo xtask test {QUIET} && {}",
+                each_alone.join(" && ")
+            )
+        );
+        assert_eq!(told.matches("follow_ups").count(), 1, "{told}");
+        assert!(!runs_beside_together(tree.path(), &RunAs::default()));
+
+        tree.goes_back()?;
+        tree.writes("xtask/src/test_run/targets.rs", "")?;
+        let (together, _) = runs(&tree)?;
+        assert_eq!(
+            together,
+            format!(
+                "cargo xtask quick && cargo xtask test {QUIET} && cargo xtask test {}",
+                beside_together()
+            )
+        );
+        assert!(runs_beside_together(tree.path(), &RunAs::default()));
         Ok(())
     }
 
