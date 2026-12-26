@@ -3,6 +3,7 @@ cue = "This work may change a step of a unit's program."
 paths = [
     "crates/harness/src/issue_work.rs",
     "crates/harness/src/issue_work/**",
+    "crates/lane/src/add_unit.rs",
     "crates/lane/src/blame.rs",
     "crates/lane/src/build.rs",
     "crates/lane/src/check.rs",
@@ -13,6 +14,7 @@ paths = [
     "crates/lane/src/land.rs",
     "crates/lane/src/lost_tools.rs",
     "crates/lane/src/measure.rs",
+    "crates/lane/src/missing_check_program.rs",
     "crates/lane/src/observe.rs",
     "crates/lane/src/open_failure.rs",
     "crates/lane/src/pictures.rs",

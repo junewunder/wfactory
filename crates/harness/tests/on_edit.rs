@@ -343,6 +343,8 @@ const EACH_GUIDE: &[About] = &[
         given_for: &[
             "crates/harness/src/issue_work.rs",
             "crates/harness/src/issue_work/rounds.rs",
+            "crates/lane/src/add_unit.rs",
+            "crates/lane/src/missing_check_program.rs",
             "crates/lane/src/observe.rs",
         ],
         not_for: &["crates/harness/src/rules.rs", "crates/lane/src/clock.rs"],

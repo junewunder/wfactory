@@ -73,6 +73,54 @@ fn every_guide_of_this_repo_is_whole_and_built_in_and_about_paths_that_exist() {
     }
 }
 
+const LANE: &str = "crates/lane/src";
+const CALLS_A_STEP: [&str; 4] = [".step(", ".step::<", ".step_in_store(", ".step_in_store::<"];
+const READS_FINISHED_STEPS: &str = "crates/lane/src/attempt_steps.rs";
+
+fn files_that_call_a_step(root: &Path, folder: &str, found: &mut BTreeSet<String>) {
+    for entry in std::fs::read_dir(root.join(folder)).unwrap() {
+        let entry = entry.unwrap();
+        let path = format!("{folder}/{}", entry.file_name().to_str().unwrap());
+        if entry.file_type().unwrap().is_dir() {
+            files_that_call_a_step(root, &path, found);
+        } else if path.ends_with(".rs") {
+            let text = std::fs::read_to_string(entry.path()).unwrap();
+            if CALLS_A_STEP.iter().any(|call| text.contains(call)) {
+                found.insert(path);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_guide_on_a_units_program_is_about_each_file_of_the_lane_that_runs_a_step() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut run_a_step = BTreeSet::new();
+    files_that_call_a_step(&root, LANE, &mut run_a_step);
+    assert!(
+        run_a_step.remove(READS_FINISHED_STEPS),
+        "{READS_FINISHED_STEPS} no longer calls anything named step: take READS_FINISHED_STEPS out of this test"
+    );
+    let guide = GUIDES.iter().find(|guide| guide.name == "unit-program");
+    let about: BTreeSet<String> = guide
+        .unwrap()
+        .called_for_by("paths")
+        .iter()
+        .filter(|path| path.starts_with(LANE))
+        .cloned()
+        .collect();
+    let missing: Vec<&String> = run_a_step.difference(&about).collect();
+    assert!(
+        missing.is_empty(),
+        "Add each file to paths in guides/unit-program.md, so a session that edits its step gets the guide: {missing:?}"
+    );
+    let without_a_step: Vec<&String> = about.difference(&run_a_step).collect();
+    assert!(
+        without_a_step.is_empty(),
+        "Take each file out of paths in guides/unit-program.md, since it runs no step: {without_a_step:?}"
+    );
+}
+
 #[test]
 fn a_guide_is_held_out_by_the_name_of_one_there_is_and_until_a_named_issue_closes() {
     for held in HELD_OUT {
