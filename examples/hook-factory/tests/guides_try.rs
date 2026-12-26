@@ -223,6 +223,17 @@ impl World {
         std::fs::write(file, text).unwrap();
     }
 
+    fn log(&self, events: impl FnOnce()) {
+        let state = self.dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let (layer, guard) = logdb::open(&wf::log_path(&state), String::from("fixture"), |error| {
+            panic!("{error}")
+        })
+        .unwrap();
+        test_log::captured_by(layer, events);
+        drop(guard);
+    }
+
     fn logged(&self, name: &str) -> usize {
         logdb::Reader::open(&self.dir.path().join("state/log.db"), None)
             .unwrap()
@@ -314,6 +325,7 @@ fn every_kind_of_guide() -> World {
         ),
         ("apps/b/AGENTS.md", String::from("Mind the live service.\n")),
         ("CLAUDE.md", String::from("Top.")),
+        (".gitignore", String::from("target/\n*.log\n!kept.log\n")),
         ("apps/a/src/x.rs", String::new()),
         ("apps/b/src/x.rs", String::new()),
         ("shared/x.rs", String::new()),
@@ -334,6 +346,7 @@ fn what_it_prints_for_an_edit_is_what_the_hook_gives_a_new_session_in_every_fixt
         "apps/a/../b/src/x.rs",
         "dist/x",
         "README.md",
+        "shared/target/x.rs",
         outside.to_str().unwrap(),
     ]
     .into_iter()
@@ -348,7 +361,7 @@ fn what_it_prints_for_an_edit_is_what_the_hook_gives_a_new_session_in_every_fixt
             given += 1;
         }
     }
-    assert_eq!(given, 7);
+    assert_eq!(given, 8);
 }
 
 #[test]
@@ -367,13 +380,22 @@ fn what_it_prints_for_a_request_or_a_command_is_what_the_hook_gives_too() {
         assert_eq!(world.tried(&["--request", prompt])["text"], from_the_hook);
         assert_eq!(from_the_hook.is_empty(), nth != 0, "{prompt}");
     }
+    world.put("shared/tracked.log", "");
+    world.put("shared/target/old.rs", "");
     world.git(&["add", "."]);
+    world.git(&["add", "-f", "shared/tracked.log"]);
     world.git(&["commit", "-qm", "first"]);
     for (nth, command) in [
         "echo a > shared/x.rs",
         "touch apps/a/src/y.rs apps/b/src/y.rs",
         "rm apps/b/src/x.rs",
         "cat shared/x.rs",
+        "echo a > shared/x.log",
+        "mkdir -p target/shared && echo a > target/shared/x.rs",
+        "rm -r shared/target",
+        "echo a > shared/kept.log",
+        "echo a > shared/tracked.log",
+        "echo a > shared/y.log && echo a > apps/a/src/z.rs",
     ]
     .into_iter()
     .enumerate()
@@ -381,7 +403,11 @@ fn what_it_prints_for_a_request_or_a_command_is_what_the_hook_gives_too() {
         let tried = world.tried(&["--command", command]);
         let from_the_hook = world.hook_gives_for_a_command(&format!("c{nth}"), command);
         assert_eq!(tried["text"], from_the_hook, "{command}");
-        assert_eq!(from_the_hook.is_empty(), nth == 3, "{command}");
+        assert_eq!(
+            from_the_hook.is_empty(),
+            (3..=6).contains(&nth),
+            "{command}"
+        );
     }
 }
 
@@ -419,6 +445,18 @@ fn each_other_guide_with_such_a_cue_is_named_with_why_it_did_not_come() {
         [
             "the words of \"python3 fix.py\" name no file here that it changes, and what a script changes shows only once it ran"
         ]
+    );
+    let ignored = ["--command", "echo a > shared/x.log"];
+    assert_eq!(
+        why(&ignored, "top"),
+        [
+            "its paths are src/** in apps/a, which does not match shared/x.log",
+            "git ignores shared/x.log, and a command that changes an ignored file brings nothing"
+        ]
+    );
+    assert_eq!(
+        why(&ignored, "releases"),
+        ["its paths are dist/**, which does not match shared/x.log"]
     );
     let shown = world.says(&["--request", "hello"]);
     assert!(shown.starts_with("A new session would get nothing.\n\nNot given:\n  "));
@@ -620,13 +658,7 @@ fn a_session_from_before_the_time_asked_for_is_not_counted() {
 #[test]
 fn a_lanes_session_counts_for_what_can_reach_a_lane_and_a_reviewer_for_nothing() {
     let world = ten_sessions();
-    let state = world.dir.path().join("state");
-    std::fs::create_dir_all(&state).unwrap();
-    let (layer, guard) = logdb::open(&wf::log_path(&state), String::from("fixture"), |error| {
-        panic!("{error}")
-    })
-    .unwrap();
-    test_log::captured_by(layer, || {
+    world.log(|| {
         let work = |unit: i64| world.root().join(format!(".wf/work/unit-{unit}-a1"));
         let input = json!({"file_path": work(3).join("some/a.rs")}).to_string();
         tracing::debug!(
@@ -646,7 +678,6 @@ fn a_lanes_session_counts_for_what_can_reach_a_lane_and_a_reviewer_for_nothing()
             "review.tool"
         );
     });
-    drop(guard);
     let tried = world.tried(&LAST_30_DAYS);
     assert_eq!(tried["sessions_of_lanes"], 2);
     let counted = |guide: &str| {
@@ -655,4 +686,129 @@ fn a_lanes_session_counts_for_what_can_reach_a_lane_and_a_reviewer_for_nothing()
     };
     assert_eq!(counted("some"), json!([4, 12]));
     assert_eq!(counted("said"), json!([1, 10]));
+}
+
+#[test]
+fn a_lanes_session_whose_log_cut_a_call_short_is_counted_apart_where_that_call_could_matter() {
+    let world = ten_sessions();
+    let changes: Vec<Value> = (0..9)
+        .map(|nth| json!({"path": world.root().join(format!("some/{nth}.rs")), "kind": "update"}))
+        .collect();
+    let cut = |whole: String, chars: usize| -> String {
+        assert!(whole.chars().count() > chars);
+        whole.chars().take(chars).collect()
+    };
+    let edits = cut(json!(changes).to_string(), lane::TOOL_INPUT_CHARS);
+    let command = cut(
+        format!("echo {} > some/a.rs", "x".repeat(lane::BASH_COMMAND_CHARS)),
+        lane::BASH_COMMAND_CHARS,
+    );
+    let whole = json!({"file_path": world.root().join("some/a.rs")}).to_string();
+    let refused = Some("no-edits");
+    world.log(|| {
+        for (unit, tool, input, refused) in [
+            (3, "Edit", &edits, None),
+            (4, "Bash", &command, None),
+            (5, "Edit", &edits, None),
+            (5, "Edit", &whole, None),
+            (6, "Edit", &edits, refused),
+        ] {
+            let session = format!("lane-{unit}");
+            tracing::debug!(
+                name: "session.tool",
+                unit, attempt = 1, session, n = 0, tool, input, refused,
+                "session.tool"
+            );
+        }
+    });
+    let tried = world.tried(&LAST_30_DAYS);
+    assert_eq!(tried["sessions_of_lanes"], 4);
+    assert_eq!(tried["calls_cut_short"], 4);
+    let counted = |guide: &str| {
+        let row = row(&tried, guide);
+        json!([
+            row["came_to"],
+            row["sessions"],
+            row["sessions_not_read_whole"]
+        ])
+    };
+    assert_eq!(counted("some"), json!([4, 13, 1]));
+    assert_eq!(counted("counterpart"), json!([2, 12, 2]));
+    assert_eq!(counted("said"), json!([1, 10, 0]));
+}
+
+#[test]
+fn a_guide_that_only_a_cut_edit_could_have_brought_is_not_marked_as_coming_to_none() {
+    let world = World::of(&[("guides/some.md", guide("paths = [\"some/**\"]", "Some."))]);
+    let path = world.root().join("some").join("x".repeat(300));
+    let input: String = json!([{"path": path, "kind": "add"}])
+        .to_string()
+        .chars()
+        .take(lane::TOOL_INPUT_CHARS)
+        .collect();
+    world.log(|| {
+        tracing::debug!(
+            name: "session.tool",
+            unit = 3, attempt = 1, session = "cut", n = 0, tool = "Edit", input,
+            "session.tool"
+        );
+    });
+    let tried = world.tried(&LAST_30_DAYS);
+    let some = row(&tried, "some");
+    assert_eq!(
+        json!([
+            some["came_to"],
+            some["sessions"],
+            some["sessions_not_read_whole"],
+            some["mark"]
+        ]),
+        json!([0, 0, 1, null])
+    );
+}
+
+#[test]
+fn a_past_command_that_changed_only_ignored_files_calls_for_nothing_and_an_edit_of_one_does() {
+    let world = World::of(&[
+        ("guides/some.md", guide("paths = [\"some/**\"]", "Some.")),
+        (
+            "guides/counterpart.md",
+            guide(
+                "finished = { changed = [\"some/**\"], untouched = [\"other/**\"] }",
+                "Both?",
+            ),
+        ),
+        (".gitignore", String::from("out/\n*.log\n")),
+    ]);
+    std::os::unix::fs::symlink("other", world.root().join("linked")).unwrap();
+    world.session("redirected", &[runs("echo a > some/x.log")]);
+    world.session(
+        "removed",
+        &[runs("rm -rf some/out"), runs("rm -f some/out/x")],
+    );
+    world.session(
+        "after-one-git-refuses",
+        &[runs("touch linked/x some/a.log some/b.log")],
+    );
+    let tried = world.tried(&LAST_30_DAYS);
+    for guide in ["some", "counterpart"] {
+        let row = row(&tried, guide);
+        assert_eq!(
+            json!([row["came_to"], row["sessions"]]),
+            json!([0, 3]),
+            "{row}"
+        );
+    }
+    world.session("edited", &[edits("some/x.log")]);
+    world.session("named-both", &[runs("touch some/x.log some/x.rs")]);
+    let tried = world.tried(&LAST_30_DAYS);
+    let some = row(&tried, "some");
+    assert_eq!(json!([some["came_to"], some["sessions"]]), json!([2, 5]));
+    let mut matched: Vec<&str> = some["examples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|came| came["matched"].as_str().unwrap())
+        .collect();
+    matched.sort_unstable();
+    assert_eq!(matched, ["some/x.log", "some/x.rs"]);
 }

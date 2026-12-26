@@ -14,14 +14,17 @@ pub const KIND: Kind = Kind {
     may_call: |event| !called_for(event).is_empty(),
     called_for: |event| Ok(called_for(event)),
     reaches_a_lane: true,
+    is_called_for_by_edits: true,
     judge,
 };
 
 fn judge(guide: &Guide, heard: &Heard) -> Judged {
     let globs = guide.called_for_by(KIND.key);
-    let changed = match heard {
-        Heard::Edit(path) => std::slice::from_ref(path),
-        Heard::Command { changes, .. } => changes,
+    let (changed, ignored) = match heard {
+        Heard::Edit(path) => (std::slice::from_ref(path), [].as_slice()),
+        Heard::Command {
+            changes, ignored, ..
+        } => (changes.as_slice(), ignored.as_slice()),
         Heard::Request(_) | Heard::Finish { .. } => return Judged::HasNoSuchCue,
     };
     if globs.is_empty() {
@@ -32,13 +35,22 @@ fn judge(guide: &Guide, heard: &Heard) -> Judged {
     {
         return Judged::Calls(By::Path(path.clone()));
     }
+    if !ignored.is_empty()
+        && let Some(path) = ignored.iter().find(|path| what_it_is_about(guide)(path))
+    {
+        return Judged::DoesNot(format!(
+            "git ignores {}, and a command that changes an ignored file brings nothing",
+            path.display()
+        ));
+    }
     Judged::DoesNot(match heard {
-        Heard::Command { text, .. } if changed.is_empty() => format!(
+        Heard::Command { text, .. } if changed.is_empty() && ignored.is_empty() => format!(
             "the words of {text:?} name no file here that it changes, and what a script changes shows only once it ran"
         ),
         _ => {
             let changed: Vec<_> = changed
                 .iter()
+                .chain(ignored)
                 .map(|path| path.display().to_string())
                 .collect();
             let folder = match guide.folder() {
@@ -129,6 +141,7 @@ pub fn called_for_by_changes(top: &Path, changed: &[&Path]) -> Vec<Called> {
     let heard = Heard::Command {
         text: String::new(),
         changes: changed.iter().map(|path| path.to_path_buf()).collect(),
+        ignored: Vec::new(),
     };
     those_called_for(checkout::above(top, changed.iter().copied()), |guide| {
         judge(guide, &heard)

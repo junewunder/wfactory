@@ -14,6 +14,7 @@ pub const KIND: Kind = Kind {
     may_call,
     called_for,
     reaches_a_lane: false,
+    is_called_for_by_edits: false,
     judge,
 };
 

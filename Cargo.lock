@@ -685,6 +685,7 @@ dependencies = [
  "guards",
  "guides",
  "jobs",
+ "lane",
  "logdb",
  "os",
  "recaps",

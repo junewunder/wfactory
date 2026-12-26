@@ -17,6 +17,7 @@ pub struct Kind {
     pub may_call: fn(&Event) -> bool,
     pub called_for: fn(&Event) -> anyhow::Result<Vec<Called>>,
     pub reaches_a_lane: bool,
+    pub is_called_for_by_edits: bool,
     pub judge: fn(&Guide, &Heard) -> Judged,
 }
 
@@ -25,6 +26,7 @@ pub enum Heard {
     Command {
         text: String,
         changes: Vec<PathBuf>,
+        ignored: Vec<PathBuf>,
     },
     Request(Typed),
     Finish {
@@ -75,10 +77,21 @@ pub fn can_be_judged(guide: &Guide) -> bool {
 }
 
 pub fn reaches_a_lane(guide: &Guide) -> bool {
+    guide.finished.is_some() || has_a_cue_of(guide, |kind| kind.reaches_a_lane)
+}
+
+pub fn an_edit_may_call(guide: &Guide) -> bool {
+    guide.finished.is_some() || has_a_cue_of(guide, |kind| kind.is_called_for_by_edits)
+}
+
+pub fn a_command_of_a_lane_may_call(guide: &Guide) -> bool {
     guide.finished.is_some()
-        || KINDS
-            .iter()
-            .any(|kind| kind.reaches_a_lane && !guide.called_for_by(kind.key).is_empty())
+}
+
+fn has_a_cue_of(guide: &Guide, is_wanted: impl Fn(&Kind) -> bool) -> bool {
+    KINDS
+        .iter()
+        .any(|kind| is_wanted(kind) && !guide.called_for_by(kind.key).is_empty())
 }
 
 fn those_called_for(

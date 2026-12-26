@@ -1,9 +1,11 @@
+mod ignored;
 mod past;
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use wf::Hand;
+use wf::first_look::WorkTree;
 use wf::hook::{App, Call, Ended, Event, Moment};
 use wf::report::shell::files_written;
 use wf::report::{BASH_TOOL, EDIT_TOOLS};
@@ -14,6 +16,7 @@ use crate::cues::{self, By, Called, Heard, Judged, Typed};
 use crate::given::{self, ForUnits, Had};
 use crate::guide::Guide;
 
+use self::ignored::{Ignored, Named};
 pub use self::past::show as over_past_sessions;
 
 pub const SOMETHING_IS_WRONG: &str =
@@ -127,17 +130,38 @@ fn runs<U: ForUnits>(command: String, folder: &Path, root: &Path) -> anyhow::Res
     let mut called = given::called_for_in_an_opened_session::<U>(&before)?;
     called.extend(given::called_for_in_an_opened_session::<U>(&after)?);
     let written = files_written(&command, folder);
-    let files = written.named.iter().chain(&written.only_removed);
-    let here = in_our_trees(folder, files.map(PathBuf::as_path).collect());
-    let top = here
-        .first()
-        .map_or(root, |(tree, _)| tree.folder())
-        .to_path_buf();
-    let changes: Vec<PathBuf> = here
+    let here: Vec<(WorkTree, Named)> = written
+        .named
+        .iter()
+        .flat_map(|file| {
+            let is_only_removed = written.only_removed.contains(file);
+            let named = move |(tree, path)| {
+                let named = Named {
+                    path,
+                    is_only_removed,
+                };
+                (tree, named)
+            };
+            in_our_trees(folder, vec![file]).into_iter().map(named)
+        })
+        .collect();
+    let first = here.first().map(|(tree, _)| tree.clone());
+    let top = first.as_ref().map_or(root, WorkTree::folder).to_path_buf();
+    let named: Vec<Named> = here
         .into_iter()
         .filter(|(tree, _)| tree.folder() == top)
-        .map(|(_, path)| path)
+        .map(|(_, named)| named)
         .collect();
+    let (ignored, changes) = match first {
+        Some(tree) => {
+            let mut ignored = Ignored::by(tree);
+            ignored.look_up(&named)?;
+            named.into_iter().partition(|named| ignored.holds(named))
+        }
+        None => (Vec::new(), named),
+    };
+    let paths = |all: Vec<Named>| all.into_iter().map(|named| named.path).collect();
+    let (ignored, changes): (Vec<PathBuf>, Vec<PathBuf>) = (paths(ignored), paths(changes));
     if !changes.is_empty() {
         let changed: Vec<&Path> = changes.iter().map(PathBuf::as_path).collect();
         called.extend(given::called_for_by_changes::<U>(&after, &top, &changed)?);
@@ -147,6 +171,7 @@ fn runs<U: ForUnits>(command: String, folder: &Path, root: &Path) -> anyhow::Res
         heard: Heard::Command {
             text: command,
             changes,
+            ignored,
         },
         top,
         not_here: None,

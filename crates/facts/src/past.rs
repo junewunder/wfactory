@@ -91,12 +91,19 @@ pub struct PastRequest {
     pub at: Timestamp,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutShort {
+    Command,
+    Edit,
+    RefusedAnyway,
+}
+
 pub struct PastSession {
     pub id: String,
     pub of: Of,
     pub calls: Vec<PastCall>,
     pub requests: Vec<PastRequest>,
-    pub cut_short: usize,
+    pub cut_short: Vec<CutShort>,
     pub broken_lines: u64,
     pub not_read: Option<anyhow::Error>,
 }
@@ -108,7 +115,7 @@ impl PastSession {
             of,
             calls: Vec::new(),
             requests: Vec::new(),
-            cut_short: 0,
+            cut_short: Vec::new(),
             broken_lines: 0,
             not_read: None,
         }
@@ -345,7 +352,13 @@ fn in_the_log(
             session.of = Of::ALane;
         }
         let Some(calls) = calls_of(logged) else {
-            session.cut_short += 1;
+            session.cut_short.push(if told.refused {
+                CutShort::RefusedAnyway
+            } else if logged.tool == BASH_TOOL {
+                CutShort::Command
+            } else {
+                CutShort::Edit
+            });
             continue;
         };
         let step = u32::try_from(attempt).ok().map(|attempt| Step {

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 use facts::past::{
-    End, Known, Logged, Of, PastCall, PastSession, checkouts_then, each_session, known,
+    CutShort, End, Known, Logged, Of, PastCall, PastSession, checkouts_then, each_session, known,
 };
 use jiff::{SignedDuration, Timestamp};
 use secrets::Secrets;
@@ -16,8 +16,9 @@ use wf::hook::{Event, Step};
 use wf::report::one_line;
 use wf::report::shell::files_written;
 
+use super::ignored::{Ignored, Named};
 use super::{SOMETHING_IS_WRONG, named, shown, with};
-use crate::checkout::{InCheckout, in_checkout};
+use crate::checkout::{InCheckout, in_checkout, tree_around};
 use crate::cues::{self, Heard, Judged, Typed};
 use crate::guide::Guide;
 
@@ -85,6 +86,7 @@ pub fn show(name: Option<&str>, since: SignedDuration, hand: &Hand<'_>) -> anyho
         .collect();
     let logged = Logged::read(hand.state_dir())?;
     let checkouts = checkouts_then(hand, &logged)?;
+    let mut ignored = Ignored::by(tree_around(root)?);
     let mut sessions = Sessions::default();
     sessions.forgotten = each_session(hand, &logged, since, |session| {
         match session.of {
@@ -92,8 +94,8 @@ pub fn show(name: Option<&str>, since: SignedDuration, hand: &Hand<'_>) -> anyho
             Of::ALane => sessions.of_lanes += 1,
             Of::AReviewer => return Ok(()),
         }
-        sessions.cut_short += session.cut_short;
-        let moments = moments_of(&session, &checkouts);
+        sessions.cut_short += session.cut_short.len();
+        let moments = moments_of(&session, &checkouts, &mut ignored)?;
         for tally in &mut tallies {
             tally.count(&session, &moments);
         }
@@ -139,13 +141,29 @@ fn those_named<'g>(name: Option<&str>, guides: &'g [Guide]) -> anyhow::Result<Ve
     Ok(asked)
 }
 
-fn moments_of(session: &PastSession, checkouts: &CheckoutsThen) -> Vec<Moment> {
+fn moments_of(
+    session: &PastSession,
+    checkouts: &CheckoutsThen,
+    ignored: &mut Ignored,
+) -> anyhow::Result<Vec<Moment>> {
     let in_a_lane = session.of != Of::SomeoneOpened;
+    let did: Vec<Vec<Did>> = session
+        .calls
+        .iter()
+        .map(|past| {
+            past.asked_as
+                .iter()
+                .flat_map(|event| done_at(event, past, in_a_lane, checkouts))
+                .collect()
+        })
+        .collect();
+    ignored.look_up(did.iter().flatten().flat_map(Did::named_by_a_command))?;
     let mut moments = Vec::new();
     let mut requests = session.requests.iter().peekable();
     let mut calls_of: HashMap<Option<&str>, usize> = HashMap::new();
     let mut edited: HashSet<PathBuf> = HashSet::new();
     let mut changed: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+    let mut did = did.into_iter();
     for nth in 0..=session.calls.len() {
         while let Some(request) = requests.next_if(|request| request.calls_before <= nth) {
             moments.push(Moment {
@@ -165,24 +183,23 @@ fn moments_of(session: &PastSession, checkouts: &CheckoutsThen) -> Vec<Moment> {
             .and_then(|event| event.subagent.as_deref());
         let call = calls_of.entry(subagent).or_default();
         *call += 1;
-        for event in &past.asked_as {
-            for (heard, tops) in heard_at(event, past, in_a_lane, checkouts) {
-                for (top, path) in tops {
-                    changed.entry(top).or_default().insert(path);
-                }
-                if let Heard::Edit(path) = &heard
-                    && !edited.insert(path.clone())
-                {
-                    continue;
-                }
-                moments.push(Moment {
-                    heard,
-                    when: When::Call,
-                    call: *call,
-                    by_a_subagent: subagent.is_some(),
-                    at: past.at,
-                });
+        for did in did.next().unwrap_or_default() {
+            let (top, paths, heard) = did.heard(in_a_lane, ignored);
+            if !paths.is_empty() {
+                changed.entry(top).or_default().extend(paths);
             }
+            if let Heard::Edit(path) = &heard
+                && !edited.insert(path.clone())
+            {
+                continue;
+            }
+            moments.push(Moment {
+                heard,
+                when: When::Call,
+                call: *call,
+                by_a_subagent: subagent.is_some(),
+                at: past.at,
+            });
         }
     }
     let everywhere: Vec<PathBuf> = changed.values().flatten().cloned().collect();
@@ -196,17 +213,55 @@ fn moments_of(session: &PastSession, checkouts: &CheckoutsThen) -> Vec<Moment> {
         by_a_subagent: false,
         at: session.calls.iter().filter_map(|call| call.at).max(),
     }));
-    moments
+    Ok(moments)
 }
 
-type InCheckouts = Vec<(PathBuf, PathBuf)>;
+enum Did {
+    Edited {
+        top: PathBuf,
+        path: PathBuf,
+    },
+    Ran {
+        command: String,
+        top: PathBuf,
+        named: Vec<Named>,
+    },
+}
 
-fn heard_at(
-    event: &Event,
-    past: &PastCall,
-    in_a_lane: bool,
-    checkouts: &CheckoutsThen,
-) -> Vec<(Heard, InCheckouts)> {
+impl Did {
+    fn named_by_a_command(&self) -> &[Named] {
+        match self {
+            Did::Edited { .. } => &[],
+            Did::Ran { named, .. } => named,
+        }
+    }
+
+    fn heard(self, in_a_lane: bool, ignored: &Ignored) -> (PathBuf, Vec<PathBuf>, Heard) {
+        match self {
+            Did::Edited { top, path } => (top, vec![path.clone()], Heard::Edit(path)),
+            Did::Ran {
+                command,
+                top,
+                named,
+            } => {
+                let seen_by_git = named.into_iter().filter(|named| !ignored.holds(named));
+                let changed: Vec<PathBuf> = seen_by_git.map(|named| named.path).collect();
+                let heard = Heard::Command {
+                    text: command,
+                    changes: if in_a_lane {
+                        Vec::new()
+                    } else {
+                        changed.clone()
+                    },
+                    ignored: Vec::new(),
+                };
+                (top, changed, heard)
+            }
+        }
+    }
+}
+
+fn done_at(event: &Event, past: &PastCall, in_a_lane: bool, checkouts: &CheckoutsThen) -> Vec<Did> {
     let placed = |file: &Path| {
         let file = event.folder.join(file);
         let top = checkouts.around(file.parent()?)?;
@@ -229,26 +284,32 @@ fn heard_at(
                 .into_iter()
                 .filter(|_| was_made)
                 .filter_map(placed)
-                .map(|(top, path)| (Heard::Edit(path.clone()), vec![(top, path)]))
+                .map(|(top, path)| Did::Edited { top, path })
                 .collect()
         }
         Some(Known::Command(command)) => {
             let written = files_written(command, &event.folder);
-            let files = written.named.iter().chain(&written.only_removed);
-            let mut changed: InCheckouts = files.filter_map(|file| placed(file)).collect();
-            if let Some((first, _)) = changed.first().cloned() {
-                changed.retain(|(top, _)| *top == first);
-            }
-            let changes = if in_a_lane {
-                Vec::new()
-            } else {
-                changed.iter().map(|(_, path)| path.clone()).collect()
-            };
-            let heard = Heard::Command {
-                text: command.to_owned(),
-                changes,
-            };
-            vec![(heard, changed)]
+            let mut here = written
+                .named
+                .iter()
+                .filter_map(|file| {
+                    let (top, path) = placed(file)?;
+                    let named = Named {
+                        path,
+                        is_only_removed: written.only_removed.contains(file),
+                    };
+                    Some((top, named))
+                })
+                .peekable();
+            let top = here.peek().map(|(top, _)| top.clone()).unwrap_or_default();
+            vec![Did::Ran {
+                command: command.to_owned(),
+                named: here
+                    .filter(|(its, _)| *its == top)
+                    .map(|(_, named)| named)
+                    .collect(),
+                top,
+            }]
         }
         None => Vec::new(),
     }
@@ -290,9 +351,19 @@ impl<'g> Tally<'g> {
                 at: moment.at,
                 matched: shown(&by).unwrap_or_default(),
             }),
-            None if session.not_read.is_some() || session.broken_lines > 0 => self.not_read += 1,
+            None if self.may_have_come_unread(session) => self.not_read += 1,
             None => self.others += 1,
         }
+    }
+
+    fn may_have_come_unread(&self, session: &PastSession) -> bool {
+        session.not_read.is_some()
+            || session.broken_lines > 0
+            || session.cut_short.iter().any(|cut| match cut {
+                CutShort::Command => cues::a_command_of_a_lane_may_call(self.guide),
+                CutShort::Edit => cues::an_edit_may_call(self.guide),
+                CutShort::RefusedAnyway => false,
+            })
     }
 
     fn sessions(&self) -> usize {

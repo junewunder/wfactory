@@ -126,7 +126,7 @@ impl<'g> Tried<'g> {
             Of::SomeoneOpened => self.sessions_opened += 1,
             Of::ALane | Of::AReviewer => self.sessions_of_lanes += 1,
         }
-        self.cut_short += session.cut_short;
+        self.cut_short += session.cut_short.len();
         self.broken_lines += session.broken_lines;
         self.calls += session.calls.len();
         for PastCall {
