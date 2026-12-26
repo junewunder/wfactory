@@ -6,10 +6,12 @@ mod calls;
 mod cause;
 mod changed_elsewhere;
 mod command;
+mod commits_made;
 mod git;
 mod index;
 mod kept;
 mod known;
+mod logs;
 mod look;
 mod move_out;
 mod moves;
@@ -47,11 +49,12 @@ pub use crate::git::{
 pub use crate::kept::as_file_name;
 pub use crate::move_out::{MOVED_OUT, move_out_command};
 pub use crate::note::{
-    Changed, Committed, Content, Likely, LookedAfter, Made, Note, Notes, Read, Session, Version,
-    Whose,
+    Changed, Committed, Content, Likely, LookedAfter, Made, MadeCommit, Note, Notes, Read, Session,
+    Version, Whose, WorkOf,
 };
 pub use crate::on_disk::content_of;
 pub use crate::others::{Left, Others, Worked};
+pub use crate::path_text::AnyPath;
 pub use crate::place::CHANGED_FILES;
 pub use crate::same_issue::{SAME_ISSUE, register_same_issue};
 pub use crate::shared::{SHARED_FILES, tells_of_shared_files};

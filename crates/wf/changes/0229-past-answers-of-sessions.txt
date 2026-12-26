@@ -1,0 +1,2 @@
+What changed: In a factory that calls recaps::register_hook, the tool past_answers also finds what a person answered in the sessions they opened, and the calls they refused with a reason. Only a session someone opened gets these, in a part of their own after the answers given to units. A lane's session, and a factory that keeps no recaps, gets what it got before. Factory::past_answers_search_sessions lets a factory search a place of its own instead.
+What to do: Nothing.

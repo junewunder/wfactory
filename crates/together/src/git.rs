@@ -1,7 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Seek, Write};
-use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -18,7 +17,7 @@ use crate::path_text::AnyPath;
 
 pub const AUTHOR_AND_SUBJECT: &str = "%an%x1f%ae%x1f%at%x1f%s";
 const BEGINS_A_COMMIT: u8 = 1;
-const BETWEEN_PARTS: char = '\u{1f}';
+pub const BETWEEN_PARTS: char = '\u{1f}';
 const LOG_OF_HEAD: &str = "logs/HEAD";
 const HEAD_LINE: &[u8] = b"# branch.oid ";
 const NO_COMMIT_YET: &[u8] = b"(initial)";
@@ -57,6 +56,7 @@ pub struct KnownFile {
     pub sha256: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Listed {
     pub path: PathBuf,
     pub is_new: bool,
@@ -66,7 +66,14 @@ pub struct Listed {
 pub struct CommittedHere {
     pub commits: Vec<Commit>,
     pub files: Vec<Listed>,
-    pub written: HashMap<String, String>,
+}
+
+#[derive(Default)]
+pub struct CommitsRead(HashMap<String, CommitRead>);
+
+pub struct CommitRead {
+    pub author_and_subject: String,
+    pub files: Vec<Listed>,
 }
 
 pub struct Status {
@@ -172,72 +179,133 @@ pub struct Since<'a> {
     pub head: Option<&'a str>,
 }
 
-pub fn committed_here(
-    tree: &WorkTree,
-    since: &Since<'_>,
-    head: Option<&str>,
-) -> anyhow::Result<CommittedHere> {
-    let mut commits = Vec::new();
-    let answer = match log_of_head(tree)? {
-        Some(log) => {
-            let added = log
-                .get(since.log_bytes.unwrap_or_default()..)
-                .unwrap_or_default();
-            let made = commits_made_in(added);
-            if made.is_empty() {
-                return Ok(CommittedHere::default());
-            }
-            commits = commits_that_stand_in(added);
-            files_of(tree, &made)?
-        }
-        None => match (since.head, head) {
-            (then, now) if then == now => return Ok(CommittedHere::default()),
-            (_, None) => return Ok(CommittedHere::default()),
-            (Some(then), Some(now)) => {
+#[derive(Default)]
+pub struct MadeHere {
+    commits: Vec<Commit>,
+    ids: Vec<String>,
+    between: Option<(String, String)>,
+}
+
+impl MadeHere {
+    pub fn since(
+        tree: &WorkTree,
+        since: &Since<'_>,
+        head: Option<&str>,
+    ) -> anyhow::Result<MadeHere> {
+        let Some(log) = log_of_head(tree)? else {
+            let head = head.filter(|_| since.head != head);
+            return Ok(match (since.head, head) {
+                (_, None) => MadeHere::default(),
+                (Some(then), Some(now)) => MadeHere {
+                    between: Some((then.to_owned(), now.to_owned())),
+                    ..MadeHere::default()
+                },
+                (None, Some(now)) => MadeHere {
+                    ids: vec![now.to_owned()],
+                    ..MadeHere::default()
+                },
+            });
+        };
+        let added = log
+            .get(since.log_bytes.unwrap_or_default()..)
+            .unwrap_or_default();
+        Ok(MadeHere {
+            commits: commits_that_stand_in(added),
+            ids: commits_made_in(added),
+            between: None,
+        })
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.ids.iter().map(String::as_str)
+    }
+
+    pub fn with_files(self, tree: &WorkTree, read: &CommitsRead) -> anyhow::Result<CommittedHere> {
+        let files = match &self.between {
+            Some((then, now)) => {
                 let mut asked = COMMITTED_FILES.to_vec();
-                asked.extend([then, now]);
-                tree.git(&asked, None, None)?
+                asked.extend([then.as_str(), now]);
+                files_between(&tree.git(&asked, None, None)?)
             }
-            (None, Some(now)) => files_of(tree, &[now.to_owned()])?,
-        },
-    };
-    Ok(CommittedHere {
-        commits,
-        ..listed_in(&answer)
+            None => {
+                let commits = self.ids.iter().filter_map(|id| read.get(id));
+                commits.flat_map(|commit| &commit.files).cloned().collect()
+            }
+        };
+        Ok(CommittedHere {
+            commits: self.commits,
+            files,
+        })
+    }
+}
+
+fn listed<'a>(status: &[u8], rest: &mut impl Iterator<Item = &'a [u8]>) -> Option<Listed> {
+    Some(Listed {
+        path: path_from(rest.next()?),
+        is_new: status.contains(&b'A'),
     })
 }
 
-fn listed_in(answer: &[u8]) -> CommittedHere {
+fn files_between(answer: &[u8]) -> Vec<Listed> {
     let mut parts = answer
         .split(|byte| *byte == 0)
         .filter(|part| !part.is_empty());
-    let mut committed = CommittedHere::default();
-    while let Some(part) = parts.next() {
-        if let Some(head) = part.strip_prefix(&[BEGINS_A_COMMIT]) {
-            let head = String::from_utf8_lossy(head);
-            if let Some((id, rest)) = head.split_once(BETWEEN_PARTS) {
-                let written = kept_when_rewritten(rest);
-                committed.written.insert(id.to_owned(), written);
-            }
-        } else if let Some(path) = parts.next() {
-            committed.files.push(Listed {
-                path: path_from(path),
-                is_new: part.contains(&b'A'),
-            });
-        }
+    let mut files = Vec::new();
+    while let Some(status) = parts.next() {
+        files.extend(listed(status, &mut parts));
     }
-    committed
+    files
+}
+
+impl CommitsRead {
+    pub fn of(tree: &WorkTree, commits: &BTreeSet<&str>) -> anyhow::Result<CommitsRead> {
+        if commits.is_empty() {
+            return Ok(CommitsRead::default());
+        }
+        let commits: Vec<&str> = commits.iter().copied().collect();
+        Ok(CommitsRead::in_the_answer(&files_of(tree, &commits)?))
+    }
+
+    pub fn get(&self, commit: &str) -> Option<&CommitRead> {
+        self.0.get(commit)
+    }
+
+    fn in_the_answer(answer: &[u8]) -> CommitsRead {
+        let mut parts = answer
+            .split(|byte| *byte == 0)
+            .filter(|part| !part.is_empty());
+        let mut read = CommitsRead::default();
+        let mut last = None;
+        while let Some(part) = parts.next() {
+            if let Some(head) = part.strip_prefix(&[BEGINS_A_COMMIT]) {
+                let head = String::from_utf8_lossy(head);
+                let Some((id, author_and_subject)) = head.split_once(BETWEEN_PARTS) else {
+                    continue;
+                };
+                let commit = CommitRead {
+                    author_and_subject: author_and_subject.to_owned(),
+                    files: Vec::new(),
+                };
+                read.0.insert(id.to_owned(), commit);
+                last = Some(id.to_owned());
+            } else if let Some(listed) = listed(part, &mut parts)
+                && let Some(commit) = last.as_ref().and_then(|last| read.0.get_mut(last))
+            {
+                commit.files.push(listed);
+            }
+        }
+        read
+    }
 }
 
 pub fn files_committed_in(tree: &WorkTree, commits: &[Commit]) -> anyhow::Result<Vec<PathBuf>> {
     if commits.is_empty() {
         return Ok(Vec::new());
     }
-    let ids: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
-    let answer = files_of(tree, &ids)?;
-    Ok(listed_in(&answer)
-        .files
-        .into_iter()
+    let ids = commits.iter().map(|commit| commit.id.as_str()).collect();
+    let read = CommitsRead::of(tree, &ids)?.0.into_values();
+    Ok(read
+        .flat_map(|commit| commit.files)
         .map(|listed| listed.path)
         .collect())
 }
@@ -250,16 +318,17 @@ const COMMITS_WITH_FILES: [&str; 8] = [
     "--no-abbrev",
     "--no-renames",
     "--no-show-signature",
-    "--format=//%ct %at",
+    "--format=//%H %ct %at",
 ];
-const BEFORE_A_COMMITS_TIMES: &[u8] = b"//";
+const BEFORE_A_COMMIT: &[u8] = b"//";
 const OF_A_SUBMODULE: &[u8] = b"160000";
 const NOT_THERE: &[u8] = b"000000";
 
 pub struct FileOfACommit {
+    pub commit: String,
     pub committed_at: i64,
     pub authored_at: i64,
-    path: PathBuf,
+    pub path: PathBuf,
     blob: Blob,
 }
 
@@ -316,12 +385,7 @@ pub fn uncommitted_among(
     if status.head.is_none() || still.is_empty() {
         return Ok(still);
     }
-    let since = format!("--max-age={}", changed_since.as_second());
-    let mut asked = COMMITS_WITH_FILES.to_vec();
-    asked.extend([&since, "HEAD", "--"]);
-    asked.extend(&named);
-    let answer = tree.git(&asked, None, None)?;
-    for commit in files_of_commits(&answer)? {
+    for commit in commits_that_changed(tree, "HEAD", &named, changed_since.as_second())? {
         if let Some(file) = still.iter_mut().find(|file| file.path == commit.path) {
             file.commits.push(commit);
         }
@@ -329,9 +393,22 @@ pub fn uncommitted_among(
     Ok(still)
 }
 
+pub fn commits_that_changed(
+    tree: &WorkTree,
+    from: &str,
+    files: &[&str],
+    since_second: i64,
+) -> anyhow::Result<Vec<FileOfACommit>> {
+    let since = format!("--max-age={since_second}");
+    let mut asked = COMMITS_WITH_FILES.to_vec();
+    asked.extend([&since, from, "--"]);
+    asked.extend(files);
+    files_of_commits(&tree.git(&asked, None, None)?)
+}
+
 fn files_of_commits(answer: &[u8]) -> anyhow::Result<Vec<FileOfACommit>> {
     let mut files = Vec::new();
-    let mut times = None;
+    let mut commit: Option<(String, i64, i64)> = None;
     let mut parts = answer.split(|byte| *byte == 0);
     while let Some(part) = parts.next() {
         let part = part.trim_ascii_start();
@@ -339,19 +416,22 @@ fn files_of_commits(answer: &[u8]) -> anyhow::Result<Vec<FileOfACommit>> {
             let part = String::from_utf8_lossy(part);
             format!("cannot read git's line on a commit {part:?}")
         };
-        if let Some(line) = part.strip_prefix(BEFORE_A_COMMITS_TIMES) {
+        if let Some(line) = part.strip_prefix(BEFORE_A_COMMIT) {
             let line = String::from_utf8_lossy(line);
-            let (committed, authored) = line.trim().split_once(' ').with_context(unread)?;
-            times = Some((
-                committed.parse().with_context(unread)?,
-                authored.parse().with_context(unread)?,
+            let mut words = line.trim().split(' ');
+            let mut word = || words.next().with_context(unread);
+            commit = Some((
+                word()?.to_owned(),
+                word()?.parse().with_context(unread)?,
+                word()?.parse().with_context(unread)?,
             ));
         } else if let Some(line) = part.strip_prefix(b":") {
             let mut fields = line.split(|byte| *byte == b' ').skip(1);
             let (mode, blob) = fields.next().zip(fields.nth(1)).with_context(unread)?;
             let path = parts.next().with_context(unread)?;
-            let (committed_at, authored_at) = times.with_context(unread)?;
+            let (commit, committed_at, authored_at) = commit.clone().with_context(unread)?;
             files.push(FileOfACommit {
+                commit,
                 committed_at,
                 authored_at,
                 path: path_from(path),
@@ -366,7 +446,7 @@ fn files_of_commits(answer: &[u8]) -> anyhow::Result<Vec<FileOfACommit>> {
     Ok(files)
 }
 
-fn files_of(tree: &WorkTree, commits: &[String]) -> anyhow::Result<Vec<u8>> {
+fn files_of(tree: &WorkTree, commits: &[&str]) -> anyhow::Result<Vec<u8>> {
     let mut input = tempfile::tempfile().context("cannot make a file of commits for git")?;
     input
         .write_all(format!("{}\n", commits.join("\n")).as_bytes())
@@ -462,17 +542,6 @@ fn moves_in(log: &[u8]) -> impl Iterator<Item = (usize, Moved, String)> {
 pub fn moves_of_head(tree: &WorkTree) -> anyhow::Result<Vec<Moved>> {
     let log = log_of_head(tree)?.unwrap_or_default();
     Ok(moves_in(&log).map(|(_, moved, _)| moved).collect())
-}
-
-pub fn commits_logged_in(
-    tree: &WorkTree,
-    bytes: &Range<usize>,
-) -> anyhow::Result<Vec<(usize, Moved)>> {
-    let log = log_of_head(tree)?.unwrap_or_default();
-    Ok(moves_in(&log)
-        .filter(|(begins, _, why)| bytes.contains(begins) && makes_a_commit(why))
-        .map(|(begins, moved, _)| (begins, moved))
-        .collect())
 }
 
 pub fn last_commit_of(tree: &WorkTree, path: &Path) -> anyhow::Result<Option<Timestamp>> {

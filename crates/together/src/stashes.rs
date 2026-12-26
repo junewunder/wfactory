@@ -112,12 +112,7 @@ pub fn made_since_the_last_look(
                 .collect();
             for (session, whose) in makers(&could, |call| call.puts_a_stash) {
                 let id = id.clone();
-                let made = Made {
-                    id,
-                    at,
-                    whose,
-                    written: None,
-                };
+                let made = Made { id, at, whose };
                 found.push((session, made));
             }
         }

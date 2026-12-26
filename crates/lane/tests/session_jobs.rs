@@ -643,6 +643,19 @@ fn waits_then_asks(kind: &str) {
     } else {
         ("--resume", arg_after(&sessions[0], "--session-id").unwrap())
     };
+    if named {
+        let kept_under_the_apps_own_id: i64 = harness
+            .store()
+            .sql()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM effect WHERE kind = ?1 AND json_extract(result, ?2) = ?3",
+                [lane::SESSION_STEP, lane::APPS_OWN_ID_IN_A_RESULT, native],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(kept_under_the_apps_own_id > 0);
+    }
     assert_eq!(arg_after(&sessions[1], resume), Some(id));
     assert_eq!(
         arg_after(&sessions[2], resume),

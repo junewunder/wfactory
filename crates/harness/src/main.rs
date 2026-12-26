@@ -210,6 +210,7 @@ impl facts::Keeping for Keeping {
         follow_ups::FOLLOW_UPS,
         readings::READINGS,
         recaps::RECAPS,
+        recaps::WORDS,
         together::CHANGED_FILES,
     ];
 }

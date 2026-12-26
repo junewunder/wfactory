@@ -394,6 +394,7 @@ dependencies = [
  "machines",
  "rusqlite",
  "same-features",
+ "secrets",
  "serde",
  "serde_json",
  "sha2",
@@ -410,6 +411,7 @@ name = "facts-factory"
 version = "0.1.0"
 dependencies = [
  "facts",
+ "lane",
  "logdb",
  "rusqlite",
  "same-features",
@@ -691,12 +693,14 @@ version = "0.1.0"
 dependencies = [
  "guards",
  "guides",
+ "jiff",
  "jobs",
  "lane",
  "logdb",
  "os",
  "recaps",
  "rusqlite",
+ "rustix",
  "same-features",
  "serde_json",
  "store",

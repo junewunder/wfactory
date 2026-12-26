@@ -247,7 +247,7 @@ impl Reading {
             | What::Tokens { .. }
             | What::Compaction
             | What::Interruption
-            | What::ProviderError => {}
+            | What::ProviderError { .. } => {}
         }
     }
 }

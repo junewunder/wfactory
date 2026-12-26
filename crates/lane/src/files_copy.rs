@@ -4,11 +4,13 @@ mod trial;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::{Job, JobId, NoRoom};
 use machines::Machine;
 use serde::{Deserialize, Serialize};
+use store::Store;
 use tracker::UnitId;
 
 use crate::asked_review::{ReviewReader, settle_reviews_left};
@@ -21,7 +23,7 @@ use crate::session_build::prepare_tree;
 use crate::session_jobs::{JobNow, follow_job};
 use crate::tools::{
     Budget, CheckRunner, FAILED_BEFORE_TOOL, NEW_TESTS_TOOL, RunIn, SessionScope, Unanswered,
-    resolve,
+    resolve, unless_begun_meanwhile,
 };
 use crate::work::{NameGuard, SessionCopyTag, hold, name_free, name_lock};
 use crate::workspace::{hold_trees, remove_work_tree};
@@ -73,8 +75,20 @@ impl HeldCopy {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct FilesCopies(Arc<Mutex<Copies>>);
+
 #[derive(Debug, Default)]
-pub struct FilesCopies(pub(crate) BTreeMap<JobId, HeldCopy>);
+struct Copies {
+    held: BTreeMap<JobId, HeldCopy>,
+    read: BTreeMap<JobId, ReadCopy>,
+}
+
+#[derive(Debug)]
+struct ReadCopy {
+    files: String,
+    answer: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilesToCopy {
@@ -104,9 +118,12 @@ pub struct CopyAsk<'a> {
     pub wait: SignedDuration,
 }
 
+type StillWanted<'a> = &'a dyn Fn(&Store) -> Result<(), Error>;
+
 #[derive(Debug)]
 pub(crate) enum CopyStart {
     Started(Box<Job>),
+    Joined(JobId),
     WaitingForRoom { no_room: Box<NoRoom> },
     NotPrepared { why: String },
 }
@@ -308,12 +325,44 @@ impl FilesCopies {
         FilesCopies::default()
     }
 
+    fn lock(&self) -> MutexGuard<'_, Copies> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.lock().held.is_empty()
+    }
+
+    pub(crate) fn holds(&self, job: JobId) -> bool {
+        self.lock().held.contains_key(&job)
+    }
+
+    pub(crate) fn hold(&self, job: JobId, copy: HeldCopy) {
+        self.lock().held.insert(job, copy);
+    }
+
+    pub(crate) fn holds_no_more(&self, job: JobId) -> Option<HeldCopy> {
+        self.lock().held.remove(&job)
+    }
+
+    fn read(&self, job: JobId, files: String, answer: Option<String>) {
+        self.lock().read.insert(job, ReadCopy { files, answer });
+    }
+
+    fn answer_read(&self, job: JobId) -> Option<String> {
+        self.lock().read.get(&job)?.answer.clone()
+    }
+
+    fn files_of(&self, job: JobId) -> Option<String> {
+        let copies = self.lock();
+        let held = copies.held.get(&job).map(|held| &held.made_for.files);
+        held.or_else(|| Some(&copies.read.get(&job)?.files))
+            .cloned()
     }
 
     fn made_for(&self, asked: &str) -> Option<JobId> {
-        self.0
+        self.lock()
+            .held
             .iter()
             .find(|(_, held)| held.made_for.asked == asked)
             .map(|(job, _)| *job)
@@ -412,7 +461,19 @@ impl CopiedFor {
         runner: &mut CheckRunner<'_>,
         tree: PathBuf,
         (called, run): (&str, &Run),
-        budget: Budget,
+        (budget, still_wanted): (Budget, StillWanted<'_>),
+    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        unless_begun_meanwhile(|| {
+            self.begin_numbered(runner, &tree, (called, run), (budget, still_wanted))
+        })
+    }
+
+    fn begin_numbered(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        tree: &Path,
+        (called, run): (&str, &Run),
+        (budget, still_wanted): (Budget, StillWanted<'_>),
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         match self {
             CopiedFor::Owner(owner) => {
@@ -424,7 +485,13 @@ impl CopiedFor {
                     .map(|(tag, _)| tag.run)
                     .max();
                 let nth = last.unwrap_or(0) + 1;
-                owner.begin_in(runner, &tree, (offered, nth), (called, run), budget)
+                owner.begin_in(
+                    runner,
+                    tree,
+                    (offered, nth),
+                    (called, run),
+                    (budget, still_wanted),
+                )
             }
             CopiedFor::Unit(session) => {
                 let last = self
@@ -439,8 +506,9 @@ impl CopiedFor {
                     effect: session.effect,
                     run: last.unwrap_or(0) + 1,
                 };
-                let began =
-                    session.start_run(runner, run, tag.to_string(), budget, RunIn::Copy(tree))?;
+                let copy = RunIn::Copy(tree.to_path_buf());
+                let tag = tag.to_string();
+                let began = session.start_run_if(runner, run, tag, (budget, still_wanted), copy)?;
                 session.log_if_started(called, &began);
                 Ok(began)
             }
@@ -486,7 +554,7 @@ impl CopiedFor {
                 copy: copy.clone(),
                 made_for,
             };
-            copies.0.insert(job.id, held);
+            copies.hold(job.id, held);
             return Ok(Some(job.id));
         }
         Ok(None)
@@ -500,8 +568,8 @@ impl CopiedFor {
         unanswered: &mut Unanswered,
     ) -> Result<(), Error> {
         runner.stop_to_restart(job)?;
-        copies.0.remove(&job);
-        unanswered.ran.remove(&job);
+        copies.holds_no_more(job);
+        unanswered.times_no_more(job);
         Ok(())
     }
 
@@ -526,11 +594,7 @@ impl CopiedFor {
         unanswered: &mut Unanswered,
     ) -> Result<CopyRun, Error> {
         let now = follow_job(runner, run, job, (budget, AnswersAt::TheEnd), unanswered)?;
-        let files = copies
-            .0
-            .get(&job)
-            .map(|held| held.made_for.files.clone())
-            .unwrap_or_default();
+        let files = copies.files_of(job).unwrap_or_default();
         let (ran, output_tail) = match now {
             JobNow::Ended {
                 ran, output_tail, ..
@@ -567,13 +631,15 @@ impl CopiedFor {
         job: JobId,
         unanswered: &mut Unanswered,
     ) -> Result<Option<String>, Error> {
-        unanswered.ran.remove(&job);
-        let Some(held) = copies.0.remove(&job) else {
-            return Ok(None);
+        unanswered.times_no_more(job);
+        let Some(held) = copies.holds_no_more(job) else {
+            return Ok(copies.answer_read(job));
         };
         let answer = held.copy.answer();
         held.copy.remove_or_warn(self.files_in());
-        answer
+        let answer = answer?;
+        copies.read(job, held.made_for.files, answer.clone());
+        Ok(answer)
     }
 
     pub fn run_in_a_copy(
@@ -590,6 +656,9 @@ impl CopiedFor {
         match self.start_copy(runner, copies, CopyOf::Files(files), ask, budget)? {
             CopyStart::Started(job) => {
                 self.follow_copy_within(runner, copies, job.id, (ask.run, budget), unanswered)
+            }
+            CopyStart::Joined(job) => {
+                self.follow_copy_within(runner, copies, job, (ask.run, budget), unanswered)
             }
             CopyStart::WaitingForRoom { no_room } => Ok(CopyRun::WaitingForRoom { no_room }),
             CopyStart::NotPrepared { why } => Ok(CopyRun::NotPrepared { why }),
@@ -616,9 +685,13 @@ impl CopiedFor {
                 },
             },
         };
-        match self.start_in(runner, (&held, of), ask.run, budget) {
+        let not_made_meanwhile = |_: &Store| match copies.made_for(ask.asked) {
+            Some(job) => Err(Error::JoinedARun { job: job.0 }),
+            None => Ok(()),
+        };
+        match self.start_in(runner, (&held, of), ask.run, (budget, &not_made_meanwhile)) {
             Ok(Ok(job)) => {
-                copies.0.insert(job.id, held);
+                copies.hold(job.id, held);
                 Ok(CopyStart::Started(Box::new(job)))
             }
             Ok(Err(no_room)) => {
@@ -629,6 +702,7 @@ impl CopiedFor {
                 held.copy.remove_or_warn(self.files_in());
                 match error {
                     Error::PrepareFailed { why, .. } => Ok(CopyStart::NotPrepared { why }),
+                    Error::JoinedARun { job } => Ok(CopyStart::Joined(JobId(job))),
                     other => Err(other),
                 }
             }
@@ -640,12 +714,12 @@ impl CopiedFor {
         runner: &mut CheckRunner<'_>,
         (held, of): (&HeldCopy, CopyOf<'_>),
         run: &Run,
-        budget: Budget,
+        within: (Budget, StillWanted<'_>),
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         self.write_copy(held, of)?;
         let tree = held.copy.tree();
         prepare_tree(runner, self.files_in(), &tree, &held.copy.kept())?;
-        self.begin_in(runner, tree, (of.asked_with(), run), budget)
+        self.begin_in(runner, tree, (of.asked_with(), run), within)
     }
 
     fn write_copy(&self, held: &HeldCopy, of: CopyOf<'_>) -> Result<(), Error> {

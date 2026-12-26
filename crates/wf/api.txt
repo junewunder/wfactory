@@ -27,6 +27,7 @@ const ONLY_MAY_RUN_DIFFERS: &str
 const PLAIN_WF_RUNS_NO_PROBES: &str
 const PROBES_FUNCTION: &str
 const QUEUE_KIND: &str
+const SET_BY_AN_AGENT_APP: &[&str]
 const SHARED_SCOPE: &str
 const Submitter::ALL: [Submitter; _], in impl Submitter
 const first_look::HANDLER: hook::Handler
@@ -956,6 +957,8 @@ field hook::Event::step: Option<hook::Step>
 field hook::Event::subagent: Option<String>
 field hook::Handler::WithStore::0: fn(&hook::Event, &mut Hand<'_>) -> anyhow::Result<hook::Answer>
 field hook::Handler::WithoutStore::0: fn(&hook::Event, &Hand<'_, ()>) -> anyhow::Result<hook::Answer>
+field hook::Handler::WithoutStoreAndHearsRefusals::answers: fn(&hook::Event, &Hand<'_, ()>) -> anyhow::Result<hook::Answer>
+field hook::Handler::WithoutStoreAndHearsRefusals::call_was_refused: fn(&hook::Event, &Hand<'_, ()>) -> anyhow::Result<()>
 field hook::KeptForSession::dir: std::path::PathBuf
 field hook::KeptForSession::file: std::path::PathBuf
 field hook::Limits::after_tool: jiff::SignedDuration
@@ -2701,7 +2704,7 @@ fn Factory::job_variables(self, JobVariables) -> Factory, in impl Factory
 fn Factory::keeps_its_build_current(self, KeepsCurrent) -> Factory, in impl Factory
 fn Factory::keeps_the_choice_of_worker(self, &str) -> Factory, in impl Factory
 fn Factory::lander(self, Lander) -> Factory, in impl Factory
-fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> Factory, in impl Factory
+fn Factory::lane(self, &str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + Send + Sync + 'static) -> Factory, in impl Factory
 fn Factory::lease(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::left_to_ci(self, LeftToCi) -> Factory, in impl Factory
 fn Factory::looks_at_jobs_every(self, jiff::SignedDuration) -> Factory, in impl Factory
@@ -2725,6 +2728,7 @@ fn Factory::on_hook_where(self, &str, hook::Concerns, hook::Handler) -> Factory,
 fn Factory::owner_check(self, impl Into<OwnerCheck>) -> Factory, in impl Factory
 fn Factory::owner_job(self, Run) -> Factory, in impl Factory
 fn Factory::owner_lease(self, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::past_answers_search_sessions(self, SearchesSessions) -> Factory, in impl Factory
 fn Factory::pause_below(self, u32) -> Factory, in impl Factory
 fn Factory::prepare(self, Prepare) -> Factory, in impl Factory
 fn Factory::probe<Said: Into<Probing> + 'static>(self, &str, jiff::SignedDuration, fn(&str) -> Result<Said, String>) -> Factory, in impl Factory
@@ -2911,7 +2915,7 @@ fn LaneKind::issue_queue(&self) -> Option<IssueQueue>, in impl LaneKind
 fn LaneKind::issue_to_claim(&self, &Unit, &std::path::Path) -> Result<Option<String>, String>, in impl LaneKind
 fn LaneKind::issues(&str, IssueQueue) -> LaneKind, in impl LaneKind
 fn LaneKind::name(&self) -> &str, in impl LaneKind
-fn LaneKind::new(&str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> LaneKind, in impl LaneKind
+fn LaneKind::new(&str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + Send + Sync + 'static) -> LaneKind, in impl LaneKind
 fn LaneKind::queue() -> LaneKind, in impl LaneKind
 fn LaneKind::queued(&str, &[&str]) -> LaneKind, in impl LaneKind
 fn LaneKind::take(&self, &mut Take<'_>) -> Result<Took, TakeFailed>, in impl LaneKind
@@ -3032,6 +3036,8 @@ fn Scopes::unit_scope_names(&self) -> Vec<String>, in impl Scopes
 fn SessionRef::id(&self) -> &str, in impl SessionRef
 fn SessionStart::id(&self) -> &str, in impl SessionStart
 fn SessionTool::reads(self, impl IntoIterator<Item = impl Into<String>>) -> SessionTool, in impl SessionTool
+fn Sought::count_in(&self, &str) -> usize, in impl Sought
+fn Sought::new(&str) -> Sought, in impl Sought
 fn Standing::for_the_owner(&self) -> String, in impl Standing
 fn Standing::waits_on_the_owner(&self) -> bool, in impl Standing
 fn Stands::ended(&self) -> bool, in impl Stands
@@ -3325,6 +3331,7 @@ fn hook::App::removed_files(self, &hook::Call) -> Vec<&std::path::Path>, in impl
 fn hook::App::session_process(self) -> Option<os::process::Process>, in impl hook::App
 fn hook::App::shell_command(self, &hook::Call) -> Option<&str>, in impl hook::App
 fn hook::Event::agent_can_be_told_now(&self) -> bool, in impl hook::Event
+fn hook::Event::ends_every_call_of(&self, Option<&str>) -> bool, in impl hook::Event
 fn hook::KeptForSession::in_folder(&std::path::Path, &str, &str) -> hook::KeptForSession, in impl hook::KeptForSession
 fn hook::KeptForSession::lock(&self) -> anyhow::Result<std::fs::File>, in impl hook::KeptForSession
 fn hook::KeptForSession::read<T: Default + serde::de::DeserializeOwned>(&self) -> anyhow::Result<T>, in impl hook::KeptForSession
@@ -3578,6 +3585,7 @@ fn secrets::Secrets::hide(&self, &str) -> String, in impl secrets::Secrets
 fn secrets::Secrets::hide_in(&self, &mut serde_json::Value), in impl secrets::Secrets
 fn secrets::Secrets::hide_listed(&self, &str) -> String, in impl secrets::Secrets
 fn sent_prompt_path(&std::path::Path, UnitId, u32, u32) -> std::path::PathBuf
+fn set_by_an_agent_app(impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<&'static str>
 fn shell_join(&[String]) -> String
 fn since_micros(jiff::Timestamp, Option<jiff::SignedDuration>) -> anyhow::Result<Option<i64>>
 fn start::Start::folder(&self) -> &std::path::Path, in impl start::Start
@@ -3804,6 +3812,7 @@ impl Clone for SessionRef
 impl Clone for SessionStart
 impl Clone for SessionTool
 impl Clone for SincePass
+impl Clone for Sought
 impl Clone for Standing
 impl Clone for Stands
 impl Clone for Started
@@ -4453,6 +4462,7 @@ impl Eq for SessionEnv
 impl Eq for SessionRef
 impl Eq for SessionStart
 impl Eq for SincePass
+impl Eq for Sought
 impl Eq for Standing
 impl Eq for Stands
 impl Eq for Started
@@ -4973,6 +4983,7 @@ impl PartialEq for SessionEnv
 impl PartialEq for SessionRef
 impl PartialEq for SessionStart
 impl PartialEq for SincePass
+impl PartialEq for Sought
 impl PartialEq for Standing
 impl PartialEq for Stands
 impl PartialEq for Started
@@ -5819,6 +5830,7 @@ impl std::fmt::Debug for SessionRef
 impl std::fmt::Debug for SessionStart
 impl std::fmt::Debug for SessionTool
 impl std::fmt::Debug for SincePass
+impl std::fmt::Debug for Sought
 impl std::fmt::Debug for Standing
 impl std::fmt::Debug for Stands
 impl std::fmt::Debug for Started
@@ -6488,6 +6500,7 @@ struct SessionOnACopy<'a>, open
 struct SessionRef
 struct SessionTool, open
 struct SincePass, open
+struct Sought
 struct Stage<'a>, open
 struct Standing, open
 struct Started, open
@@ -6794,6 +6807,7 @@ type ProbeFn = fn(&str) -> Result<Option<String>, String>
 type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
+type SearchesSessions = fn(&std::path::Path, &Sought) -> anyhow::Result<Vec<String>>
 type guard::Compares = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Advice>>
 type guard::FollowsCommands = fn(&guard::Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<guard::ToLog>>
 type guard::LooksAfter = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::WhatRan>>
@@ -7161,6 +7175,7 @@ variant hook::Ended::Answered(), open
 variant hook::Ended::Failed(), open
 variant hook::Handler::WithStore(), open
 variant hook::Handler::WithoutStore(), open
+variant hook::Handler::WithoutStoreAndHearsRefusals {}, open
 variant hook::Moment::AfterTool {}, open
 variant hook::Moment::BeforeTool(), open
 variant hook::Moment::PromptSent {}, open
@@ -7233,6 +7248,7 @@ variant lane::error::Error::BadReadiness {}
 variant lane::error::Error::BadResolverPattern {}
 variant lane::error::Error::BadScopeName {}
 variant lane::error::Error::BadSeenPath {}
+variant lane::error::Error::BegunMeanwhile
 variant lane::error::Error::BlankFinding
 variant lane::error::Error::BringsBack {}
 variant lane::error::Error::BuildUnread()

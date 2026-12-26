@@ -18,7 +18,6 @@ const MOST_WAITS_FOR_ITS_SUBMIT: usize = 10;
 const SUBAGENTS_DIR: &str = "subagents";
 const SUBAGENTS_FILE_PREFIX: &str = "agent-";
 const ABOUT_A_SUBAGENT_EXTENSION: &str = "meta.json";
-const SUBAGENTS_TYPE_FIELD: &str = "agentType";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubagentCalls {
@@ -192,7 +191,7 @@ fn add_calls_of_subagents(
         );
         if !calls.is_empty() {
             copied.of_subagents.push(SubagentCalls {
-                agent_type: type_of_subagent(&path),
+                agent_type: about_subagent(&path).and_then(|about| about.agent_type),
                 id,
                 calls,
             });
@@ -200,9 +199,10 @@ fn add_calls_of_subagents(
     }
 }
 
-struct SubagentFile {
-    id: String,
-    path: PathBuf,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentFile {
+    pub id: String,
+    pub path: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,7 +224,7 @@ pub fn subagent_transcripts(projects: &Path, session: &str) -> SubagentTranscrip
         found: files
             .into_iter()
             .map(|SubagentFile { id, path }| SubagentTranscript {
-                agent_type: type_of_subagent(&path),
+                agent_type: about_subagent(&path).and_then(|about| about.agent_type),
                 id,
                 path,
             })
@@ -233,13 +233,22 @@ pub fn subagent_transcripts(projects: &Path, session: &str) -> SubagentTranscrip
     }
 }
 
-#[derive(Default)]
-struct SubagentFiles {
-    files: Vec<SubagentFile>,
-    not_listed: Vec<SubagentNotCopied>,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubagentFiles {
+    pub files: Vec<SubagentFile>,
+    pub not_listed: Vec<SubagentNotCopied>,
 }
 
-fn subagent_files(projects: &Path, session: &str) -> SubagentFiles {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AboutSubagent {
+    pub agent_type: Option<String>,
+    pub description: Option<String>,
+    pub started_by_call: Option<String>,
+    pub started_by_agent: Option<String>,
+    pub depth: u64,
+}
+
+pub fn subagent_files(projects: &Path, session: &str) -> SubagentFiles {
     let mut found = SubagentFiles::default();
     let mut folders: Vec<PathBuf> = std::fs::read_dir(projects)
         .into_iter()
@@ -282,10 +291,17 @@ fn subagent_of(path: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn type_of_subagent(transcript: &Path) -> Option<String> {
+pub fn about_subagent(transcript: &Path) -> Option<AboutSubagent> {
     let about = std::fs::read(transcript.with_extension(ABOUT_A_SUBAGENT_EXTENSION)).ok()?;
     let about: Value = serde_json::from_slice(&about).ok()?;
-    about[SUBAGENTS_TYPE_FIELD].as_str().map(str::to_owned)
+    let told = |field: &str| about[field].as_str().map(str::to_owned);
+    Some(AboutSubagent {
+        agent_type: told("agentType"),
+        description: told("description"),
+        started_by_call: told("toolUseId"),
+        started_by_agent: told("parentAgentId"),
+        depth: about["spawnDepth"].as_u64().unwrap_or(1),
+    })
 }
 
 fn ends_with_its_submit(copied: &Copied) -> bool {

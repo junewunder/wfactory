@@ -2,6 +2,7 @@ use std::fmt::{self, Display};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use jobs::JobId;
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 use store::Store;
 use tracker::{Claim, HeldByLevel, NotTaken, Probe, Probes, Tracker, Unit, UnitId, Wait};
 
-use crate::mcp::{HarnessTool, Place, Served, Server};
+use crate::mcp::{Beside, HarnessTool, Place, Served, Server};
 use crate::tool_answer::Answer;
 
 pub(crate) const TOOL: HarnessTool = HarnessTool {
@@ -25,6 +26,7 @@ pub(crate) const TOOL: HarnessTool = HarnessTool {
     lanes_sessions: false,
     owners_sessions: |owners| owners.takes_units,
     waits: true,
+    beside: Beside::CallsThatWait,
     place: |_| Place::BeforeTheFactorys,
     offer: |server| server.taking().map(|_| take_tool()),
     call: |server, arguments| server.take(arguments),
@@ -42,6 +44,9 @@ pub const WAITS_NEEDS_THE_LOCK: &str = "waits is refused: only the server that h
 
 const AN_ANSWER_IS_FRESH_FOR: SignedDuration = SignedDuration::from_secs(5);
 
+const LOOKS_WHETHER_IT_WAS_TOLD_EVERY: Duration = Duration::from_millis(100);
+
+#[derive(Clone)]
 pub struct Taking {
     pub holder: Option<String>,
     pub lease: SignedDuration,
@@ -51,12 +56,13 @@ pub struct Taking {
     pub no_program: Option<String>,
     pub kinds: Vec<LaneKind>,
     pub repo: Repo,
-    pub git_limit: std::time::Duration,
+    pub git_limit: Duration,
     pub gh: Gh,
     pub held_while_paused: Option<LanesPlan>,
     pub probes: Vec<Probe>,
 }
 
+#[derive(Clone)]
 pub struct LanesPlan {
     pub plan: Plan,
     pub settings: Settings,
@@ -219,10 +225,6 @@ fn held_for_usage(named: &str, why: &str) -> String {
     format!(
         "unit {named} is not taken: this factory holds an owner's take while its lanes are paused for the plan's usage. {why}. Call take again then, or sooner if a new reading leaves room"
     )
-}
-
-fn std_duration(wait: SignedDuration) -> std::time::Duration {
-    std::time::Duration::from_millis(u64::try_from(wait.as_millis()).unwrap_or(0))
 }
 
 fn take_tool() -> Value {
@@ -457,7 +459,7 @@ impl Server<'_> {
             (Some(claim), _) => self.follow(claim, &patience),
             (None, None) => match self
                 .handover()
-                .map(|handover| handover.unheard_ending(std_duration(wait)))
+                .map(|handover| self.unheard_ending(&patience, &handover))
             {
                 Some(Some(how)) => Answer::ok(how),
                 Some(None) | None => Answer::refused(self.no_unit_words()),
@@ -473,6 +475,30 @@ impl Server<'_> {
                 }
             },
         }
+    }
+
+    fn wait_while(
+        &self,
+        patience: &Patience,
+        handover: &Handover,
+        still: impl Fn(&Handing) -> bool,
+    ) -> Handing {
+        let mut left = Duration::try_from(patience.left(self.clock)).unwrap_or_default();
+        loop {
+            let slice = left.min(LOOKS_WHETHER_IT_WAS_TOLD_EVERY);
+            let now = self.lets_others_answer_during(|| handover.wait_while(&still, slice));
+            left -= slice;
+            if left.is_zero() || self.clock.is_called_off() || !still(&now) {
+                return now;
+            }
+        }
+    }
+
+    fn unheard_ending(&self, patience: &Patience, handover: &Handover) -> Option<String> {
+        self.wait_while(patience, handover, |handing| {
+            matches!(handing, Handing::Running { .. })
+        });
+        handover.unheard_ending(Duration::ZERO)
     }
 
     fn follow(&mut self, mut claim: Claim, patience: &Patience) -> Answer {
@@ -511,13 +537,10 @@ impl Server<'_> {
         let Some(taking) = self.taking() else {
             return Ok(());
         };
-        taking.handover.wait_while(
-            |handing| {
-                matches!(handing, Handing::Running { unit, attempt, .. }
-                    if (*unit, *attempt) == (claim.unit.id, claim.attempt))
-            },
-            std_duration(patience.left(self.clock)),
-        );
+        self.wait_while(patience, &taking.handover, |handing| {
+            matches!(handing, Handing::Running { unit, attempt, .. }
+                if (*unit, *attempt) == (claim.unit.id, claim.attempt))
+        });
         taking
             .handover
             .set(Handing::running(claim.unit.id, claim.attempt));
@@ -735,21 +758,19 @@ impl Server<'_> {
             return String::from(TAKE_A_UNIT_FIRST);
         };
         let target = (claim.unit.id, claim.attempt);
-        let now = taking.handover.wait_while(
-            |handing| match handing {
-                Handing::Prompt(prompted) => {
-                    (prompted.unit.id, prompted.attempt) != target || Some(prompted.effect) == after
-                }
-                Handing::Ended { unit, attempt, .. } => (*unit, *attempt) != target,
-                Handing::Running {
-                    unit,
-                    attempt,
-                    out_of_reach: Some(out_of_reach),
-                } => (*unit, *attempt) != target || !out_of_reach.is_still_out_of_reach_of(self.os),
-                Handing::Running { .. } | Handing::Nothing => true,
-            },
-            std_duration(wait),
-        );
+        let patience = Patience::start(self.clock, wait);
+        let now = self.wait_while(&patience, &taking.handover, |handing| match handing {
+            Handing::Prompt(prompted) => {
+                (prompted.unit.id, prompted.attempt) != target || Some(prompted.effect) == after
+            }
+            Handing::Ended { unit, attempt, .. } => (*unit, *attempt) != target,
+            Handing::Running {
+                unit,
+                attempt,
+                out_of_reach: Some(out_of_reach),
+            } => (*unit, *attempt) != target || !out_of_reach.is_still_out_of_reach_of(self.os),
+            Handing::Running { .. } | Handing::Nothing => true,
+        });
         match now {
             Handing::Prompt(prompted)
                 if (prompted.unit.id, prompted.attempt) == target
@@ -846,6 +867,7 @@ impl Server<'_> {
         if outcome == Submitted::Waits {
             return match self.submit_owners_waits(&scope, args.job.as_ref(), &args.report) {
                 Ok(job) => {
+                    self.lets_calls_that_wait_begin();
                     let answer = self.progress(&claim, wait, Some(scope.effect));
                     let wakes = self
                         .wakes_when_it_ends(&claim, scope.effect, job)
@@ -889,6 +911,7 @@ impl Server<'_> {
         ) {
             return Answer::refused(error.to_string());
         }
+        self.lets_calls_that_wait_begin();
         Answer::ok(self.progress(&claim, wait, Some(scope.effect)))
     }
 

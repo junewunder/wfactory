@@ -124,8 +124,8 @@ impl Server<'_> {
         let Served::Owner(owner) = &self.session else {
             return lanes_store_moved_answer(moved);
         };
-        let (of_the_checkout, left_running): (Vec<&StartedHere>, Vec<&StartedHere>) = owner
-            .started
+        let started = owner.started.all();
+        let (of_the_checkout, left_running): (Vec<&StartedHere>, Vec<&StartedHere>) = started
             .iter()
             .filter(|started| started.may_still_run(self.os))
             .partition(|started| owner.scope.is_run_of_the_checkout(&started.run));

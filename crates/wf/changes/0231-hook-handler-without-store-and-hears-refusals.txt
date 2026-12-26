@@ -1,0 +1,2 @@
+What changed: hook::Handler::WithoutStoreAndHearsRefusals is a new variant. It holds two functions: answers, which is asked as that of WithoutStore is, and call_was_refused, which wf calls after it answered a moment before a tool with a refusal, whichever guard or handler refused.
+What to do: a factory that matches every variant of hook::Handler handles this one too. Use it for a handler that keeps something about a call before the call runs, and drop that in call_was_refused, since a refused call has no moment after it.

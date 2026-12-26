@@ -187,6 +187,7 @@ mod tries;
 mod unapproved;
 mod undo;
 mod unfinished_checks;
+mod unit_of_commit;
 mod unit_refs;
 mod unit_time;
 mod unlanded;
@@ -284,7 +285,10 @@ pub use crate::claude::{
     latest_stream_json_call, limit_ended_by, mcp_config, parse_kept_transcript, parse_stream_json,
     project_dir_name, rate_limits_of, transcript_files,
 };
-pub use crate::claude_calls::{SubagentTranscript, SubagentTranscripts, subagent_transcripts};
+pub use crate::claude_calls::{
+    AboutSubagent, SubagentFile, SubagentFiles, SubagentTranscript, SubagentTranscripts,
+    about_subagent, subagent_files, subagent_transcripts,
+};
 pub use crate::clean::{Clean, Cleared, InTheWay, Left, Stays, WouldGo};
 pub use crate::clock::{Clock, OnSleep, SavedClock, SharedClock, Stopwatch, VirtualClock};
 pub use crate::closed_issues::{ClosedBy, FoundClosed};
@@ -483,12 +487,12 @@ pub use crate::script::Script;
 pub use crate::sent_back::{SentBack, SentBackFor};
 pub use crate::server_readiness::{Readiness as ServerReadiness, ReadyWhen};
 pub use crate::session::{
-    Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink, SESSION_STEP, Said,
-    SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall, Transcript,
-    WF_ATTEMPT, WF_BASE_OF, WF_EFFECT, WF_PROMPT_FILE, WF_REVIEW, WF_STARTED_OUTSIDE_A_UNIT,
-    WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice, fresh_session_id, log_session_ended,
-    prompt_with_footer, prompt_with_tools_footer, sent_prompt_path, shell_join,
-    unit_of_sent_prompt,
+    APPS_OWN_ID_IN_A_RESULT, Ask, Candidate, FOOTER, PROMPTS_DIR, PreviousAttempt, ProviderLink,
+    SESSION_STEP, Said, SessionEnded, SessionEnv, SessionRef, SessionStart, TOOLS_FOOTER, ToolCall,
+    Transcript, WF_ATTEMPT, WF_BASE_OF, WF_EFFECT, WF_PROMPT_FILE, WF_REVIEW,
+    WF_STARTED_OUTSIDE_A_UNIT, WF_STATE_DIR, WF_SUBMIT, WF_UNIT, Worker, WorkerChoice,
+    fresh_session_id, log_session_ended, prompt_with_footer, prompt_with_tools_footer,
+    sent_prompt_path, shell_join, unit_of_sent_prompt,
 };
 pub use crate::session_build::WrittenBy;
 pub use crate::session_entries::{CANNOT_READ_ITS_SESSIONS, SaidOrDid, SessionEntry};
@@ -555,6 +559,7 @@ pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
 pub use crate::unfinished_checks::{CheckInTree, UnfinishedChecks};
+pub use crate::unit_of_commit::{UnitsOfCommit, units_of_commit};
 pub use crate::unit_time::{
     Piece, Stretch, TimedStep, UnitTime, WaitedFor, covers, is_over, timed_steps,
 };

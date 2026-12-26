@@ -381,16 +381,17 @@ impl Asked {
     }
 }
 
+pub fn plain_question(title: &str) -> String {
+    title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '?' | '.' | '!' | ':'))
+        .to_lowercase()
+}
+
 pub fn same_question(one: &str, other: &str) -> bool {
-    fn plain(title: &str) -> String {
-        title
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '?' | '.' | '!' | ':'))
-            .to_lowercase()
-    }
-    plain(one) == plain(other)
+    plain_question(one) == plain_question(other)
 }
 
 pub fn ask_in_session(
@@ -454,12 +455,35 @@ pub(crate) fn open_questions_of(conn: &Connection, unit: UnitId) -> Result<Vec<Q
     rows.into_iter().map(QuestionRow::into_question).collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sought(Vec<String>);
+
+impl Sought {
+    pub fn new(words: &str) -> Sought {
+        Sought(
+            words
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .map(str::to_lowercase)
+                .collect(),
+        )
+    }
+
+    pub fn count_in(&self, text: &str) -> usize {
+        let text = text.to_lowercase();
+        let said: BTreeSet<&str> = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        self.0
+            .iter()
+            .filter(|word| said.contains(word.as_str()))
+            .count()
+    }
+}
+
 pub fn past_answers(conn: &Connection, words: &str) -> Result<Vec<Question>, Error> {
-    let words: Vec<String> = words
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
-        .collect();
+    let sought = Sought::new(words);
     let rows: Vec<QuestionRow> = conn
         .prepare_cached(&format!(
             "SELECT {QUESTION_COLUMNS} FROM question WHERE resolved_at IS NOT NULL ORDER BY resolved_at DESC, id DESC"
@@ -477,15 +501,8 @@ pub fn past_answers(conn: &Connection, words: &str) -> Result<Vec<Question>, Err
             ) => note.as_str(),
             None => "",
         };
-        let text = format!("{} {} {note}", question.title, question.detail).to_lowercase();
-        let said: BTreeSet<&str> = text
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .collect();
-        let matched = words
-            .iter()
-            .filter(|word| said.contains(word.as_str()))
-            .count();
+        let text = format!("{} {} {note}", question.title, question.detail);
+        let matched = sought.count_in(&text);
         if matched > 0 {
             found.push((matched, question));
         }

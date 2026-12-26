@@ -455,7 +455,7 @@ impl OwnerScope {
                 not_counted.push(run.clone());
             }
             checks.hears_no_more_of(job.id, &here);
-            unanswered.ran.remove(&job.id);
+            unanswered.times_no_more(job.id);
             cleared = true;
             if !run.left_to_others && !has_stopped(runner, job.id, budget)? {
                 return Ok(InTheWay::Stopping(run));

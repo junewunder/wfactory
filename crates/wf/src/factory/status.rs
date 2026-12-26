@@ -106,7 +106,10 @@ impl Factory {
                 &mut store,
                 &os,
                 now,
-                |choice| self.worker_for(choice),
+                |choice| {
+                    self.worker_for(choice)
+                        .map(|worker| worker as &dyn lane::Worker)
+                },
                 OUTSIDE_LIMIT.saturating_sub(began.elapsed()),
             )
         })?;

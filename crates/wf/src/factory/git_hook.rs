@@ -22,7 +22,7 @@ use crate::output;
 
 pub const REFUSES_EXIT: u8 = 77;
 const INDEX_ENV: &str = "GIT_INDEX_FILE";
-const SET_BY_AN_AGENT_APP: &[&str] = &[
+pub const SET_BY_AN_AGENT_APP: &[&str] = &[
     lane::WF_UNIT,
     lane::WF_REVIEW,
     lane::CLAUDE_SESSION_VAR,
@@ -38,7 +38,7 @@ const SET_BY_AN_AGENT_APP: &[&str] = &[
 ];
 const ENDING_DESCENDANTS: Duration = Duration::from_millis(250);
 
-pub(super) fn set_by_an_agent_app(
+pub fn set_by_an_agent_app(
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Option<&'static str> {
     SET_BY_AN_AGENT_APP

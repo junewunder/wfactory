@@ -485,6 +485,55 @@ fn a_session_that_calls_again_for_a_check_still_goes_before_one_that_asked_after
 }
 
 #[test]
+fn a_call_that_waits_for_room_joins_the_run_another_call_of_its_session_began_meanwhile() {
+    let harness = Arc::new(Harness::new());
+    let claim = harness.claim("fix the greeting");
+    harness.os.set_available(Memory::Known { bytes: 5 * GIB });
+    harness.check_ends(
+        "big-build",
+        vec![Observed::Running {
+            pid: 9,
+            memory_in_use: None,
+        }],
+    );
+    let effect = open_session(
+        &harness,
+        &claim,
+        &asked(vec![RunCheck {
+            memory_needed: Some(10 * GIB),
+            ..check("build", "big-build", SignedDuration::from_mins(30))
+        }]),
+    );
+    let mut unanswered = Unanswered::new();
+    let other_call = Mutex::new(Some((claim.clone(), unanswered.clone())));
+    let hooked = Arc::downgrade(&harness);
+    harness.clock.on_sleep(move |_| {
+        let (Some(harness), Some((claim, mut unanswered))) =
+            (hooked.upgrade(), other_call.lock().unwrap().take())
+        else {
+            return;
+        };
+        harness.os.set_available(Memory::Known { bytes: 64 * GIB });
+        let begun = run(&harness, &claim, effect, &wait("build", 0), &mut unanswered).unwrap();
+        assert!(matches!(begun, CheckRun::Running { .. }), "{begun:?}");
+    });
+    let joined = run(
+        &harness,
+        &claim,
+        effect,
+        &wait("build", 120),
+        &mut unanswered,
+    )
+    .unwrap();
+    let began = runs(&harness);
+    assert_eq!(began.len(), 1, "{began:?}");
+    assert!(
+        matches!(joined, CheckRun::Running { job, .. } if job == began[0].id),
+        "{joined:?}"
+    );
+}
+
+#[test]
 fn a_check_asked_for_with_no_wait_is_refused_once_and_is_no_wait_for_room() {
     let harness = Harness::new();
     let claim = harness.claim("fix the greeting");

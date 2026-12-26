@@ -1,10 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use wf::first_look::{WorkTree, work_tree_holding};
 use wf::hook::{Call, Ended, Event};
 use wf::report::shell::git::GitWords;
-use wf::report::shell::{Pipeline, Ran, Scope, Variables, everything_ran, only_reads, pipelines};
+use wf::report::shell::{
+    Pipeline, Ran, Scope, Variables, everything_ran, everything_ran_from, only_reads, pipelines,
+};
 
 const HOME: &str = "~/";
 const WAITS: &str = "sleep";
@@ -70,19 +74,41 @@ pub fn place_of(event: &Event, call: &Call) -> Option<Place> {
 }
 
 pub fn puts_a_stash(event: &Event, call: &Call) -> bool {
-    runs_git_that(makes_a_stash, event, call)
-}
-
-pub fn asks_for_a_commit(event: &Event, call: &Call) -> bool {
-    runs_git_that(makes_a_commit, event, call)
-}
-
-fn runs_git_that(does: fn(&[String]) -> bool, event: &Event, call: &Call) -> bool {
     event.app.shell_command(call).is_some_and(|command| {
         everything_ran(&pipelines(command), Variables::default())
             .iter()
-            .any(|ran| ran.program == "git" && does(&ran.args))
+            .any(|ran| ran.program == "git" && makes_a_stash(&ran.args))
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitsIn {
+    Tree(String),
+    SomewhereNotKnown,
+}
+
+pub fn asks_for_commits_in(event: &Event, call: &Call) -> BTreeSet<CommitsIn> {
+    let command = event.app.shell_command(call);
+    command.map_or_else(BTreeSet::new, |text| commits_asked_in(text, &event.folder))
+}
+
+fn commits_asked_in(command: &str, folder: &Path) -> BTreeSet<CommitsIn> {
+    everything_ran_from(command, folder)
+        .into_iter()
+        .filter(|found| found.ran.program == "git" && makes_a_commit(&found.ran.args))
+        .map(|found| {
+            let words = GitWords::of(&found.ran.args);
+            found
+                .folder
+                .map(|folder| words.folder_acted_in(&folder))
+                .filter(|there| there.is_dir())
+                .and_then(|there| WorkTree::around(&there))
+                .map_or(CommitsIn::SomewhereNotKnown, |tree| {
+                    CommitsIn::Tree(tree.top)
+                })
+        })
+        .collect()
 }
 
 fn verb_and_the_word_after(args: &[String]) -> Option<(&str, Option<&str>)> {
@@ -223,7 +249,9 @@ mod tests {
 
     use shell_cases::SHELL_CASES;
 
-    use super::{WhenRead, files_named, makes_a_commit, makes_a_stash};
+    use super::{
+        CommitsIn, WhenRead, commits_asked_in, files_named, makes_a_commit, makes_a_stash,
+    };
 
     #[test]
     fn only_a_git_stash_that_puts_work_away_makes_one() {
@@ -260,6 +288,42 @@ mod tests {
         }
         for command in ["status", "log commit", "-C commit status", "stash"] {
             assert!(!makes(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_commit_is_asked_for_in_the_work_tree_git_would_act_in_or_somewhere_not_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().canonicalize().unwrap();
+        for tree in ["repo/.git", "repo/in", "other/.git"] {
+            std::fs::create_dir_all(at.join(tree)).unwrap();
+        }
+        let tree = |name: &str| CommitsIn::Tree(at.join(name).to_str().unwrap().to_owned());
+        for (command, asked) in [
+            ("git commit -m a", vec![tree("repo")]),
+            ("cd in && git commit -m a", vec![tree("repo")]),
+            ("git -C ../other commit -m a", vec![tree("other")]),
+            ("cd ../other; make; git commit -m a", vec![tree("other")]),
+            (
+                "sh -c 'cd ../other && git commit -m a'",
+                vec![tree("other")],
+            ),
+            (
+                "git -C ../other commit -m a; git commit -m b",
+                vec![tree("other"), tree("repo")],
+            ),
+            (
+                "git worktree add ../new; git -C ../new commit -m a",
+                vec![CommitsIn::SomewhereNotKnown],
+            ),
+            (
+                "git -C \"$there\" commit -m a",
+                vec![CommitsIn::SomewhereNotKnown],
+            ),
+            ("sh ship.sh; git status", vec![]),
+        ] {
+            let found = commits_asked_in(command, &at.join("repo"));
+            assert_eq!(Vec::from_iter(found), asked, "{command}");
         }
     }
 

@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::holders::Holders;
 use super::{Held, Place};
+use crate::search::SEARCH_INDEX;
 
 #[derive(Debug, Clone)]
 pub(crate) enum Which {
@@ -147,6 +148,10 @@ impl Kept {
     }
 }
 
+fn goes_unmarked(place: &Place, which: &Which) -> bool {
+    matches!(which, Which::SilentSince(_)) && place.name == SEARCH_INDEX.name
+}
+
 pub(crate) fn forget(
     state_dir: &Path,
     places: impl Iterator<Item = &'static Place>,
@@ -196,6 +201,7 @@ pub(crate) fn forget(
         Which::Named(asked) => asked.clone(),
         Which::SilentSince(_) | Which::Every => going
             .iter()
+            .filter(|(place, _)| !goes_unmarked(place, which))
             .flat_map(|(_, held)| held)
             .flat_map(|held| held.sessions.iter().cloned())
             .collect(),
@@ -229,9 +235,9 @@ pub(crate) fn forget(
     };
     forgetting.forget(forgot.sessions.iter().map(String::as_str), *now)?;
     let forgotten = forgetting.forgotten();
-    let goes = |held: &Held| {
+    let goes_from = |place: &Place, held: &Held| {
         !stays(held)
-            && if held.sessions.is_empty() {
+            && if held.sessions.is_empty() || goes_unmarked(place, which) {
                 kept.is_asked_for(held, which, forgotten)
             } else {
                 held.sessions.iter().any(|session| forgotten.has(session))
@@ -239,7 +245,7 @@ pub(crate) fn forget(
     };
     let mut unfinished = Vec::new();
     for (place, _) in &going {
-        if let Err(error) = (place.remove)(state_dir, &goes) {
+        if let Err(error) = (place.remove)(state_dir, &|held| goes_from(place, held)) {
             unfinished.push(format!("{}: {error:#}", place.name));
         }
     }

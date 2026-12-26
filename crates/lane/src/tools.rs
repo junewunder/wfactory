@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
@@ -30,7 +31,7 @@ use crate::keyed::{
 };
 use crate::review::ReviewStep;
 use crate::session::{Ask, SessionStart, WF_ATTEMPT, WF_STATE_DIR, WF_UNIT, fresh_session_id};
-use crate::session_build::Ready;
+use crate::session_build::{BuildsOfCalls, Ready};
 use crate::session_time::CheckCall;
 use crate::submit::Submitter;
 use crate::unsteady::unsteady_among;
@@ -356,16 +357,41 @@ impl CheckRunner<'_> {
 
 const CALLED_OFF: &str = "its caller was told to stop waiting";
 
+pub(crate) fn not_begun_meanwhile(store: &Store, tag: &str) -> Result<(), Error> {
+    let begun = jobs::jobs_tagged_from(store.sql()?, tag)?
+        .into_iter()
+        .any(|job| job.tag.as_deref() == Some(tag));
+    match begun {
+        true => Err(Error::BegunMeanwhile),
+        false => Ok(()),
+    }
+}
+
+pub(crate) fn unless_begun_meanwhile<T>(
+    mut begin: impl FnMut() -> Result<T, Error>,
+) -> Result<T, Error> {
+    loop {
+        match begin() {
+            Err(Error::BegunMeanwhile) => {}
+            answered => return answered,
+        }
+    }
+}
+
 pub fn no_room_within(patience: SignedDuration) -> String {
     format!("no room within the {patience:#} its caller waits")
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Unanswered {
+#[derive(Debug, Clone, Default)]
+pub struct Unanswered(Arc<Mutex<Followed>>);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Followed {
     open: BTreeSet<JobId>,
-    pub(crate) ran: BTreeMap<JobId, Stopwatch>,
-    pub(crate) looks: BTreeMap<JobId, LastLook>,
+    ran: BTreeMap<JobId, Stopwatch>,
+    looks: BTreeMap<JobId, LastLook>,
     early_failures: BTreeMap<JobId, EarlyFailure>,
+    builds: BuildsOfCalls,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -448,15 +474,20 @@ impl Unanswered {
         Unanswered::default()
     }
 
-    pub(crate) fn forget(&mut self, job: JobId) {
-        self.open.remove(&job);
-        self.ran.remove(&job);
-        self.looks.remove(&job);
-        self.early_failures.remove(&job);
+    fn lock(&self) -> MutexGuard<'_, Followed> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn forget(&self, job: JobId) {
+        let mut followed = self.lock();
+        followed.open.remove(&job);
+        followed.ran.remove(&job);
+        followed.looks.remove(&job);
+        followed.early_failures.remove(&job);
     }
 
     pub(crate) fn early_failure_of(
-        &mut self,
+        &self,
         job: &Job,
         clock: &dyn Clock,
         (answers_at, left): (AnswersAt, SignedDuration),
@@ -464,18 +495,65 @@ impl Unanswered {
         if answers_at == AnswersAt::TheEnd || job.state == State::Stopping {
             return Ok(None);
         }
-        self.early_failures
+        self.lock()
+            .early_failures
             .entry(job.id)
             .or_insert_with(|| EarlyFailure::start(clock))
             .find_to_tell(&job.spec.output, clock, left.is_zero())
     }
 
-    pub(crate) fn looks_for_no_early_failure_of(&mut self, job: JobId) {
-        self.early_failures.remove(&job);
+    pub(crate) fn looks_for_no_early_failure_of(&self, job: JobId) {
+        self.lock().early_failures.remove(&job);
     }
 
     pub fn has_a_check_under_way(&self) -> bool {
-        !self.open.is_empty()
+        !self.lock().open.is_empty()
+    }
+
+    pub fn follows_nothing(&self) -> bool {
+        *self.lock() == Followed::default()
+    }
+
+    pub(crate) fn with_builds<T>(&self, change: impl FnOnce(&mut BuildsOfCalls) -> T) -> T {
+        change(&mut self.lock().builds)
+    }
+
+    fn is_open(&self, check_run: JobId) -> bool {
+        self.lock().open.contains(&check_run)
+    }
+
+    fn opens(&self, check_run: JobId) {
+        self.lock().open.insert(check_run);
+    }
+
+    fn closes(&self, check_run: JobId) {
+        let mut followed = self.lock();
+        followed.open.remove(&check_run);
+        followed.ran.remove(&check_run);
+    }
+
+    pub(crate) fn times_no_more(&self, job: JobId) {
+        self.lock().ran.remove(&job);
+    }
+
+    pub(crate) fn time_run(
+        &self,
+        (clock, os): (&dyn Clock, &dyn os::Os),
+        job: &Job,
+    ) -> SignedDuration {
+        self.lock()
+            .ran
+            .entry(job.id)
+            .or_insert_with(|| Stopwatch::of_a_job(clock, os, job))
+            .elapsed(clock)
+    }
+
+    pub(crate) fn last_look_at(&self, job: JobId) -> Option<LastLook> {
+        self.lock().looks.remove(&job)
+    }
+
+    pub(crate) fn looked_at(&self, job: JobId, look: LastLook) {
+        self.lock().looks.insert(job, look);
     }
 }
 
@@ -547,6 +625,10 @@ pub enum CheckRun {
         build: String,
         by: crate::session_build::WrittenBy,
     },
+    WaitingForBuildPlace {
+        check: String,
+        build: String,
+    },
     NotRun {
         check: String,
         why: String,
@@ -608,6 +690,9 @@ impl CheckRun {
             CheckRun::WaitingForBuild { check, build, by } => format!(
                 "the check {check} has not started: the build {build} it uses is being built by {by} for another step, and one key is built once. Call run_check with the same check to keep waiting."
             ),
+            CheckRun::WaitingForBuildPlace { check, build } => format!(
+                "the check {check} has not started: the builds of this session start one at a time, and another call has yet to start the build {build}. Call run_check with the same check to keep waiting."
+            ),
             CheckRun::NotRun { check, why } => {
                 format!("the check {check} gave no verdict and did not run: {why}")
             }
@@ -623,6 +708,7 @@ impl CheckRun {
             CheckRun::WaitingForRoom { .. } => "waiting_for_room",
             CheckRun::WaitingForKept { .. } => "waiting_for_kept",
             CheckRun::WaitingForBuild { .. } => "waiting_for_build",
+            CheckRun::WaitingForBuildPlace { .. } => "waiting_for_build_place",
             CheckRun::NotRun { .. } => "no_verdict",
         }
     }
@@ -676,7 +762,10 @@ impl SessionScope {
         );
         let _entered = span.enter();
         let call = CheckCall::begin(runner.store, self.effect, ask.wait, runner.clock.now())?;
-        let answer = self.run_or_follow(runner, (index, check), ask, unanswered);
+        let budget = Budget::start(runner.clock, ask.wait);
+        let answer = unless_begun_meanwhile(|| {
+            self.run_or_follow(runner, (index, check), (ask, budget), unanswered)
+        });
         call.end(runner.store, runner.clock.now());
         answer
     }
@@ -685,11 +774,10 @@ impl SessionScope {
         &self,
         runner: &mut CheckRunner<'_>,
         (index, check): (usize, &RunCheck),
-        ask: &RunAsk,
+        (ask, budget): (&RunAsk, Budget),
         unanswered: &mut Unanswered,
     ) -> Result<CheckRun, Error> {
         let restart = ask.restart == Restart::Always;
-        let budget = Budget::start(runner.clock, ask.wait);
         let prefix = CheckRunTag::of_check(self.unit.id, self.attempt, self.effect, index);
         let mut last_run = 0;
         let mut latest: Option<Job> = None;
@@ -711,7 +799,7 @@ impl SessionScope {
         if !restart
             && in_flight.is_none()
             && let Some(job) = latest
-            && unanswered.open.contains(&job.id)
+            && unanswered.is_open(job.id)
         {
             let answer = follow(runner, check, job.id, budget, unanswered)?;
             let answer = self.ended_on_tree(runner, check, answer)?;
@@ -733,8 +821,7 @@ impl SessionScope {
             found => {
                 if let Some(job) = found {
                     runner.stop_to_restart(job.id)?;
-                    unanswered.open.remove(&job.id);
-                    unanswered.ran.remove(&job.id);
+                    unanswered.closes(job.id);
                 }
                 let tag = CheckRunTag {
                     unit: self.unit.id,
@@ -786,8 +873,7 @@ impl SessionScope {
                                 }
                             };
                             let answer = self.answered(answer, unanswered);
-                            unanswered.open.remove(&still.id);
-                            unanswered.ran.remove(&still.id);
+                            unanswered.closes(still.id);
                             return Ok(answer);
                         }
                         match self.keyed_tree(runner, &place, keyed, &placed, &tag.to_string())? {
@@ -968,17 +1054,17 @@ impl SessionScope {
     fn answered(&self, answer: CheckRun, unanswered: &mut Unanswered) -> CheckRun {
         match &answer {
             CheckRun::Running { job, .. } => {
-                unanswered.open.insert(*job);
+                unanswered.opens(*job);
             }
             CheckRun::Ended(finished) => {
-                unanswered.open.remove(&finished.job);
-                unanswered.ran.remove(&finished.job);
+                unanswered.closes(finished.job);
             }
             CheckRun::AlreadyPassed { .. }
             | CheckRun::WaitingForRoom { .. }
             | CheckRun::WaitingForKept { .. }
             | CheckRun::Building { .. }
             | CheckRun::WaitingForBuild { .. }
+            | CheckRun::WaitingForBuildPlace { .. }
             | CheckRun::NotRun { .. } => {}
         }
         let job = match &answer {
@@ -988,6 +1074,7 @@ impl SessionScope {
             CheckRun::WaitingForBuild { by, .. } => by.job().map(|job| job.0),
             CheckRun::WaitingForRoom { .. }
             | CheckRun::WaitingForKept { .. }
+            | CheckRun::WaitingForBuildPlace { .. }
             | CheckRun::NotRun { .. } => None,
         };
         let check = match &answer {
@@ -998,6 +1085,7 @@ impl SessionScope {
             | CheckRun::WaitingForKept { check, .. }
             | CheckRun::Building { check, .. }
             | CheckRun::WaitingForBuild { check, .. }
+            | CheckRun::WaitingForBuildPlace { check, .. }
             | CheckRun::NotRun { check, .. } => check.clone(),
         };
         tracing::info!(
@@ -1103,6 +1191,20 @@ impl SessionScope {
         patience: impl Into<Patience<'p>>,
         run_in: RunIn,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        self.start_run_if(runner, run, tag, (patience, |_: &Store| Ok(())), run_in)
+    }
+
+    pub(crate) fn start_run_if<'p>(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        run: &Run,
+        tag: String,
+        (patience, still_wanted): (
+            impl Into<Patience<'p>>,
+            impl Fn(&Store) -> Result<(), Error>,
+        ),
+        run_in: RunIn,
+    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         let output_dir = runner.state_dir.join(JOBS_DIR);
         std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
             what: "create",
@@ -1137,12 +1239,16 @@ impl SessionScope {
             slots: run.slots.clone(),
             stop_timeout: runner.stop_timeout,
             time_limit: Some(run.time_limit),
-            tag: Some(tag),
+            tag: Some(tag.clone()),
         };
         let patience = patience.into();
-        runner.launch_within(&request, patience, |store| match patience.later {
-            Some(_) => self.still_open_and_not_submitted(store),
-            None => self.still_open(store),
+        runner.launch_within(&request, patience, |store| {
+            still_wanted(store)?;
+            not_begun_meanwhile(store, &tag)?;
+            match patience.later {
+                Some(_) => self.still_open_and_not_submitted(store),
+                None => self.still_open(store),
+            }
         })
     }
 }
@@ -1163,11 +1269,7 @@ fn follow(
         }
         runner.jobs().refuse_one_under_another_runner(&job)?;
         let (clock, os) = (runner.clock, runner.os);
-        let ran = unanswered
-            .ran
-            .entry(id)
-            .or_insert_with(|| Stopwatch::of_a_job(clock, os, &job))
-            .elapsed(clock);
+        let ran = unanswered.time_run((clock, os), &job);
         if job.state != State::Stopping && ran > check.time_limit {
             runner.jobs().stop_past_limit(
                 id,
@@ -1195,11 +1297,7 @@ fn running(
     unanswered: &mut Unanswered,
 ) -> Result<CheckRun, Error> {
     let (clock, os) = (runner.clock, runner.os);
-    let ran = unanswered
-        .ran
-        .entry(job.id)
-        .or_insert_with(|| Stopwatch::of_a_job(clock, os, job))
-        .elapsed(clock);
+    let ran = unanswered.time_run((clock, os), job);
     Ok(CheckRun::Running {
         check: check.name.clone(),
         job: job.id,

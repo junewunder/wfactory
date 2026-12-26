@@ -34,17 +34,6 @@ pub(crate) struct LastLook {
     used: Duration,
 }
 
-impl Unanswered {
-    pub fn keep_later_looks_of(&mut self, elsewhere: &Unanswered) {
-        for (job, look) in &elsewhere.looks {
-            let is_later = self.looks.get(job).is_none_or(|kept| kept.at < look.at);
-            if is_later {
-                self.looks.insert(*job, *look);
-            }
-        }
-    }
-}
-
 impl HowItGoes {
     pub(crate) fn look(
         runner: &mut CheckRunner<'_>,
@@ -87,7 +76,7 @@ impl ProcessorTime {
         unanswered: &mut Unanswered,
         now: Timestamp,
     ) -> ProcessorTime {
-        let last = unanswered.looks.remove(&job.id);
+        let last = unanswered.last_look_at(job.id);
         let used = match os.cpu_used(&job.name) {
             Ok(Some(used)) => used,
             Ok(None) => {
@@ -101,7 +90,7 @@ impl ProcessorTime {
                 };
             }
         };
-        unanswered.looks.insert(job.id, LastLook { at: now, used });
+        unanswered.looked_at(job.id, LastLook { at: now, used });
         match last.and_then(|last| Some((last.at, used.checked_sub(last.used)?))) {
             Some((at, used)) => ProcessorTime::SinceTheLastLook {
                 used,

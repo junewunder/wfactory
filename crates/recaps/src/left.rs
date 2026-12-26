@@ -1,8 +1,8 @@
 mod at_a_stop;
 mod in_a_file;
 mod landed;
-mod noted;
-mod reading;
+pub mod noted;
+pub mod reading;
 mod sessions;
 mod shown;
 
@@ -20,6 +20,7 @@ use wf::first_look::WorkTree;
 pub use self::at_a_stop::{EveryKind, Kind, LEAVING, ToldOf, tells_a_session_what_it_leaves};
 use self::landed::Landed;
 use self::noted::{Its, Noted};
+pub(crate) use self::reading::names_of_stashes;
 use self::reading::{
     Commit, FileLeft, Stash, Tree, commit_at, commits_on_no_remote, stashes, trees_of,
 };

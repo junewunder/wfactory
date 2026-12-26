@@ -109,7 +109,7 @@ impl<'a> Reading<'a> {
             | What::Answer { .. }
             | What::Compaction
             | What::Interruption
-            | What::ProviderError => {}
+            | What::ProviderError { .. } => {}
         }
     }
 
@@ -117,6 +117,7 @@ impl<'a> Reading<'a> {
         Some(match what {
             What::Answer {
                 ends_the_turn: true,
+                ..
             } => Ended::AfterAnAnswer,
             What::Result {
                 call: Some(call),
@@ -124,7 +125,7 @@ impl<'a> Reading<'a> {
                 ..
             } if matches!(self.awaited.get(call), Some(Awaited::Submit)) => Ended::AfterAnAnswer,
             What::Interruption => Ended::Interrupted,
-            What::ProviderError => Ended::OnAProviderError,
+            What::ProviderError { .. } => Ended::OnAProviderError,
             What::Message {
                 from: Sender::App, ..
             }

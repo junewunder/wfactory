@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
@@ -5,9 +6,11 @@ use machines::Machine;
 use machines::agent_call::{Event as Change, State};
 use os::Process;
 use serde::{Deserialize, Serialize};
+use wf::first_look::WorkTree;
 use wf::hook::{App, Call, Ended, Event};
 
-use crate::command::{Edits, asks_for_a_commit, place_of, puts_a_stash};
+use crate::command::{CommitsIn, Edits, asks_for_commits_in, place_of, puts_a_stash};
+use crate::commits_made::note_new_commits;
 use crate::git::{Heads, baseline_of};
 use crate::index;
 use crate::kept::{Folder, Locked};
@@ -40,7 +43,9 @@ pub struct NotedCall {
     #[serde(default)]
     pub puts_a_stash: bool,
     #[serde(default)]
-    pub asks_for_a_commit: bool,
+    pub asks_for_commits_in: BTreeSet<CommitsIn>,
+    #[serde(default)]
+    pub repositories: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -87,6 +92,14 @@ impl NotedCall {
         Ok(())
     }
 
+    pub fn without_what_was_there_before(&self) -> NotedCall {
+        NotedCall {
+            gone_before: None,
+            stashes_before: None,
+            ..self.clone()
+        }
+    }
+
     fn is_of(&self, event: &Event) -> bool {
         self.session == Session::of(event) && self.subagent == event.subagent
     }
@@ -112,6 +125,15 @@ impl NotedCall {
 fn process_of(app: App) -> Option<(u32, i64)> {
     app.session_process()
         .map(|process| (process.pid, process.started))
+}
+
+pub fn trees_to_watch(event: &Event, tree: &WorkTree) -> Vec<WorkTree> {
+    let around_the_session =
+        WorkTree::around(&event.folder).filter(|own| own.repository != tree.repository);
+    [Some(tree.clone()), around_the_session]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 fn as_kept(only: Option<Edits>) -> (Option<Vec<AnyPath>>, Vec<AnyPath>) {
@@ -147,6 +169,12 @@ impl Calls {
                 other.moves(Change::BeginAnother, began)?;
             }
         }
+        let trees = trees_to_watch(event, &place.tree);
+        if place.only.is_none() {
+            for tree in &trees {
+                note_new_commits(&locked, tree, &mut calls)?;
+            }
+        }
         let gone_before = match &place.only {
             Some(_) => Some(Vec::new()),
             None => index::gone(&place.tree, baseline_of(&locked, &place.tree)?.as_ref())?,
@@ -155,6 +183,7 @@ impl Calls {
             Some(_) => None,
             None => Some(StashesBefore::now(&place.tree)?),
         };
+        let repositories = trees.into_iter().map(|tree| tree.repository).collect();
         let (only_files, removes) = as_kept(place.only);
         calls.0.push(NotedCall {
             id: call.id.clone(),
@@ -171,7 +200,8 @@ impl Calls {
             gone_before,
             stashes_before,
             puts_a_stash: puts_a_stash(event, call),
-            asks_for_a_commit: asks_for_a_commit(event, call),
+            asks_for_commits_in: asks_for_commits_in(event, call),
+            repositories,
         });
         calls.write(&locked)
     }
@@ -200,17 +230,19 @@ impl Calls {
         &mut self,
         event: &Event,
         (call, ended): (&Call, &Ended),
-        (work_tree, only): (String, Option<Edits>),
+        (work_tree, only): (&WorkTree, Option<Edits>),
         (after, heads_before, stashes_before): (i64, Heads, Option<StashesBefore>),
         at: i64,
     ) -> anyhow::Result<()> {
+        let trees = trees_to_watch(event, work_tree);
+        let repositories = trees.into_iter().map(|tree| tree.repository).collect();
         let (only_files, removes) = as_kept(only);
         let mut noted = NotedCall {
             id: call.id.clone(),
             session: Session::of(event),
             subagent: event.subagent.clone(),
             process: process_of(event.app),
-            work_tree,
+            work_tree: work_tree.top.clone(),
             only_files,
             removes,
             state: State::INITIAL,
@@ -220,7 +252,8 @@ impl Calls {
             heads_before,
             stashes_before,
             puts_a_stash: puts_a_stash(event, call),
-            asks_for_a_commit: asks_for_a_commit(event, call),
+            asks_for_commits_in: asks_for_commits_in(event, call),
+            repositories,
         };
         let in_doubt = if event.app.leaves_its_command_running(call, ended) {
             Change::LeaveRunning

@@ -17,10 +17,12 @@ jobs.workspace = true
 lane.workspace = true
 logdb.workspace = true
 machines.workspace = true
+secrets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 store.workspace = true
+tempfile.workspace = true
 tracing.workspace = true
 tracker.workspace = true
 uuid.workspace = true
@@ -30,4 +32,3 @@ wf.workspace = true
 rusqlite.workspace = true
 same-features.workspace = true
 store = { workspace = true, features = ["older-stores"] }
-tempfile.workspace = true
