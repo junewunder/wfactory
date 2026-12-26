@@ -205,7 +205,9 @@ impl World {
             root: &self.here(),
             gh: &self.gh,
             state_dir: &self.state(),
+            default_branch: &wf::DefaultBranch::default(),
             starting: &Starting::of(lane::Repo::new(self.here())),
+            session: None,
             record: CheckRecord::none(),
         };
         issue(&checkout, &asked.parse().unwrap(), None).unwrap()
