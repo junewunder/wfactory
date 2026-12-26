@@ -2,7 +2,10 @@ use std::path::Path;
 
 use wf::report::shell::{Ran, RanIn};
 
-use super::places::{ProjectsPlaces, is_an_environments_program};
+use super::places::{
+    NAME_THE_ACTIVE_ENVIRONMENT, ProjectsPlaces, is_an_environment_pip_is_given,
+    is_an_environments_program, tells_of_an_environment,
+};
 use crate::tool_words::{CARGO, NPM, Tool, UV, Words, behind_python};
 
 const FETCHES: [&str; 2] = ["curl", "wget"];
@@ -264,22 +267,27 @@ pub fn for_the_machine(found: &RanIn, project: &ProjectsPlaces) -> Option<Instal
             let words = read(&PIP, args)?;
             let typed = found.program_as_typed.as_str();
             let is_found_on_the_path = !typed.contains('/');
-            let is_active = || {
-                project.puts_an_environment_first(set("PATH"), found)
-                    || ["VIRTUAL_ENV", "CONDA_DEFAULT_ENV"]
-                        .into_iter()
-                        .any(|name| set(name).is_some())
+            let entered: Vec<bool> = NAME_THE_ACTIVE_ENVIRONMENT
+                .into_iter()
+                .filter_map(|name| Some(tells_of_an_environment(name, set(name)?)))
+                .collect();
+            let is_active =
+                project.puts_an_environment_first(set("PATH"), found) || entered.contains(&true);
+            let python = words.values(&["--python"]).last();
+            let is_in_an_environment = match python {
+                Some(python) => is_an_environment_pip_is_given(python),
+                None => is_an_environments_program(typed) || (is_found_on_the_path && is_active),
             };
-            let is_in_an_environment = is_an_environments_program(typed)
-                || words.values(&["--python"]).next().is_some()
-                || (is_found_on_the_path && is_active());
             let folders: Vec<&str> = words.values(&FOLDERS_PIP_IS_GIVEN).collect();
             if begins_with_one_of(&words, &["install"]) && !is_in_an_environment && !holds(&folders)
             {
                 return Some(Install {
                     named: String::from("pip install outside an environment"),
                     kind: Kind::Python,
-                    goes_into_an_active_environment: is_found_on_the_path,
+                    goes_into_an_active_environment: is_found_on_the_path
+                        && !found.is_run_by_sudo
+                        && python.is_none()
+                        && entered.is_empty(),
                 });
             }
             None

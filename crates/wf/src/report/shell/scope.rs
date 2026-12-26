@@ -1,17 +1,32 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::through::{ExitOfTheWrapper, HeldScript, Wrapped, script_held_by, wrapped_by};
-use super::{InlineScript, SEARCHES, Simple, Word, git, is_keyword, is_variable_name, paths_among};
+use super::through::{ExitOfTheWrapper, HeldScript, SUDO, Wrapped, script_held_by, wrapped_by};
+use super::{
+    InlineScript, SEARCHES, Simple, Word, git, is_keyword, is_variable_name, normal, paths_among,
+};
 
 const SH_SPLITS_AT: [char; 3] = [' ', '\t', '\n'];
 const FOLDER_OF_THE_SHELL: &str = "PWD";
 pub(super) const HOME: &str = "HOME";
 const VIRTUAL_ENV: &str = "VIRTUAL_ENV";
+const VIRTUAL_ENV_LEFT_AS_WRITTEN: &str = "$VIRTUAL_ENV";
 const CONDA_DEFAULT_ENV: &str = "CONDA_DEFAULT_ENV";
+const CONDAS_OWN_ENVIRONMENT: &str = "base";
 const ENVIRONMENTS_KEEP_PROGRAMS_IN: [&str; 2] = ["bin", "Scripts"];
+const ENTERS_AN_ENVIRONMENT: [&str; 7] = [
+    "activate",
+    "activate.csh",
+    "activate.fish",
+    "activate.nu",
+    "activate.ps1",
+    "Activate.ps1",
+    "activate.xsh",
+];
+const SUDO_SETS_ANEW: [&str; 3] = ["PATH", VIRTUAL_ENV, CONDA_DEFAULT_ENV];
+const HOME_AS_WRITTEN: [&str; 3] = ["~", "$HOME", "${HOME}"];
 const EXPORT: &str = "export";
 const DECLARES: [&str; 5] = [EXPORT, "declare", "local", "readonly", "typeset"];
 const SETS_THE_FIRST_IT_NAMES: [&str; 2] = ["for", "select"];
@@ -107,6 +122,8 @@ pub struct Scope {
     outside: Vec<Outside>,
     scripts_around: usize,
     tells_its_folder: bool,
+    stands_in: Option<PathBuf>,
+    is_run_by_sudo: bool,
     pub(super) doubtful: BTreeSet<String>,
     pub(super) folder_is_in_doubt: bool,
     pub(super) filled_in_later: Vec<String>,
@@ -158,6 +175,7 @@ pub(super) struct SimpleRead {
     pub(super) exit: ExitOfTheWrapper,
     pub(super) input: Input,
     pub(super) filled_in_later: Option<String>,
+    pub(super) is_run_by_sudo: bool,
     before_the_program: Vec<String>,
     sets: Vec<Setting>,
     held: Held,
@@ -251,6 +269,7 @@ impl Scope {
 
     pub(super) fn stands_in(&mut self, folder: Option<&Path>, is_in_doubt: bool) {
         self.folder_is_in_doubt = is_in_doubt;
+        self.stands_in = folder.filter(|_| !is_in_doubt).map(Path::to_path_buf);
         if !self.tells_its_folder {
             return;
         }
@@ -278,6 +297,7 @@ impl Scope {
         let mut inside = Scope {
             held: read.held,
             scripts_around: self.scripts_around + 1,
+            is_run_by_sudo: read.is_run_by_sudo,
             ..self.inside()
         };
         inside.filled_in_later.extend(read.filled_in_later);
@@ -377,6 +397,7 @@ impl Scope {
             exit: ExitOfTheWrapper::IsItsOwn,
             input: self.input_of(simple),
             filled_in_later: None,
+            is_run_by_sudo: self.is_run_by_sudo,
             before_the_program: Vec::new(),
             sets: Vec::new(),
             held: self.held.clone(),
@@ -418,6 +439,12 @@ impl Scope {
                     }
                     reading.filled_in_later =
                         through.filled_in_later.or(reading.filled_in_later.take());
+                    if program == SUDO {
+                        reading.is_run_by_sudo = true;
+                        for name in SUDO_SETS_ANEW {
+                            reading.held.remove(name);
+                        }
+                    }
                     reading.before_the_program.push(typed);
                     let taken = through.taken_by_the_wrapper.iter();
                     reading.before_the_program.extend(
@@ -444,7 +471,9 @@ impl Scope {
                     lasts: true,
                     ..Setting::default()
                 }));
-                reading.sets.extend(ran.environment_it_enters_or_leaves());
+                reading
+                    .sets
+                    .extend(ran.environment_it_enters_or_leaves(self.stands_in.as_deref()));
             }
         }
         reading
@@ -474,6 +503,37 @@ impl Scope {
             args,
             program,
         }
+    }
+}
+
+fn environment_entered_by(script: &str) -> Option<&Path> {
+    let script = Path::new(script);
+    let programs = script.parent()?;
+    let is_one_of = |path: &Path, names: &[&str]| {
+        names
+            .iter()
+            .any(|name| path.file_name() == Some(name.as_ref()))
+    };
+    (is_one_of(script, &ENTERS_AN_ENVIRONMENT)
+        && is_one_of(programs, &ENVIRONMENTS_KEEP_PROGRAMS_IN))
+    .then(|| programs.parent())?
+}
+
+fn as_the_shell_holds_it(environment: &Path, folder: Option<&Path>) -> String {
+    let below_home = HOME_AS_WRITTEN
+        .iter()
+        .find_map(|home| environment.strip_prefix(home).ok());
+    let there = match (below_home, folder) {
+        (Some(_), _) => environment.to_path_buf(),
+        (None, Some(folder)) => normal(&folder.join(environment)),
+        (None, None) => environment.to_path_buf(),
+    };
+    let is_the_same_from_any_folder = below_home.is_some() || there.is_absolute();
+    let filled_in = below_home.unwrap_or(&there).to_string_lossy();
+    if is_the_same_from_any_folder && !filled_in.contains(['$', '`', '~']) {
+        there.to_string_lossy().into_owned()
+    } else {
+        VIRTUAL_ENV_LEFT_AS_WRITTEN.to_owned()
     }
 }
 
@@ -796,33 +856,28 @@ impl Ran {
             .find(|arg| *arg == "-" || !arg.starts_with('-'))
     }
 
-    fn environment_it_enters_or_leaves(&self) -> Option<Setting> {
+    fn environment_it_enters_or_leaves(&self, folder: Option<&Path>) -> Option<Setting> {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         let (name, entered) = match (self.program.as_str(), args.as_slice()) {
-            ("." | "source", [script, ..]) => {
-                let (folder, _) = script.rsplit_once("/activate")?;
-                let around = ENVIRONMENTS_KEEP_PROGRAMS_IN
-                    .iter()
-                    .find_map(|programs| folder.strip_suffix(programs))?;
-                let around = around.strip_suffix('/').unwrap_or(around);
-                let around = if around.is_empty() { "." } else { around };
-                (VIRTUAL_ENV, Some(around))
+            ("." | "source", [script, given @ ..]) => {
+                let around = environment_entered_by(script)?;
+                match given {
+                    [named, ..] => (CONDA_DEFAULT_ENV, Some((*named).to_owned())),
+                    [] => (VIRTUAL_ENV, Some(as_the_shell_holds_it(around, folder))),
+                }
             }
             ("deactivate", _) => (VIRTUAL_ENV, None),
-            ("conda" | "mamba" | "micromamba", ["activate", environment, ..]) => {
-                (CONDA_DEFAULT_ENV, Some(*environment))
+            ("conda" | "mamba" | "micromamba", ["activate", given @ ..]) => {
+                let named = given.iter().find(|word| !word.starts_with('-'));
+                let named = named.copied().unwrap_or(CONDAS_OWN_ENVIRONMENT);
+                (CONDA_DEFAULT_ENV, Some(named.to_owned()))
             }
             ("conda" | "mamba" | "micromamba", ["deactivate", ..]) => (CONDA_DEFAULT_ENV, None),
             _ => return None,
         };
         Some(Setting {
             name: name.to_owned(),
-            value: entered.map(|text| {
-                vec![Value {
-                    text: text.to_owned(),
-                    quoted: true,
-                }]
-            }),
+            value: entered.map(|text| vec![Value { text, quoted: true }]),
             exported: true,
             lasts: true,
             ..Setting::default()

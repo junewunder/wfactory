@@ -57,9 +57,19 @@ impl World {
     }
 
     fn hears(&self, run: &str, mode: &str, set: Option<(&str, &str)>) -> Option<(String, String)> {
+        self.hears_in("repo", run, mode, set)
+    }
+
+    fn hears_in(
+        &self,
+        folder: &str,
+        run: &str,
+        mode: &str,
+        set: Option<(&str, &str)>,
+    ) -> Option<(String, String)> {
         let input = json!({
             "session_id": "0193b3c4-machine-install",
-            "cwd": self.at("repo"),
+            "cwd": self.at(folder),
             "hook_event_name": "PreToolUse",
             "permission_mode": mode,
             "tool_name": "Bash",
@@ -148,11 +158,33 @@ fn what_stays_in_the_project_or_only_looks_passes() {
 }
 
 #[test]
+fn a_session_in_the_home_folder_is_asked_also_where_that_is_a_checkout() {
+    let world = World::new();
+    for is_a_checkout in [false, true] {
+        if is_a_checkout {
+            std::fs::create_dir(world.at("home/.git")).unwrap();
+        }
+        for run in [
+            "cargo install --root ~/.local x",
+            "cargo install --root ~/.cargo x",
+            "npm install --prefix ~/.local -g a",
+        ] {
+            let said = world.hears_in("home", run, "default", None);
+            assert!(said.is_some(), "{run}, a checkout: {is_a_checkout}");
+        }
+    }
+}
+
+#[test]
 fn an_environment_the_session_runs_in_takes_a_pip_install_and_no_other() {
     let world = World::new();
     let active = Some(("VIRTUAL_ENV", "/srv/a/.venv"));
     assert_eq!(world.hears("pip install x", "default", active), None);
-    for run in ["/usr/bin/pip install x", "npm install -g x"] {
+    for run in [
+        "/usr/bin/pip install x",
+        "sudo pip install x",
+        "npm install -g x",
+    ] {
         assert!(world.hears(run, "default", active).is_some(), "{run}");
     }
 }

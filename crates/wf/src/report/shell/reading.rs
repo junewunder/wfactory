@@ -25,6 +25,7 @@ pub(super) const MOVES_THE_SHELL: [&str; 3] = ["cd", "pushd", "popd"];
 pub struct RanIn {
     pub ran: Ran,
     pub program_as_typed: String,
+    pub is_run_by_sudo: bool,
     pub folder: Option<PathBuf>,
     pub place: Place,
     pub redirected_into: Vec<String>,
@@ -536,6 +537,7 @@ impl<'s> Walk<'s> {
                 ran_in: RanIn {
                     ran: ran.clone(),
                     program_as_typed: read.typed.clone(),
+                    is_run_by_sudo: read.is_run_by_sudo,
                     folder: its_folder.clone(),
                     place: self.around.place.clone(),
                     redirected_into: scope.redirected_into(simple),
@@ -904,6 +906,67 @@ mod tests {
             .into_iter()
             .map(|part| part.because)
             .collect()
+    }
+
+    #[test]
+    fn a_python_environment_is_held_as_the_folder_it_is_from_anywhere() {
+        for (command, removed) in [
+            (
+                ". .venv/bin/activate && cd /tmp && rm $VIRTUAL_ENV",
+                "/w/.venv",
+            ),
+            ("source ../a/Scripts/activate.fish; rm $VIRTUAL_ENV", "/a"),
+            (". bin/activate; rm $VIRTUAL_ENV", "/w"),
+            (". /a/bin/activate; rm $VIRTUAL_ENV", "/a"),
+            (". ~/a/bin/activate; rm $VIRTUAL_ENV", "~/a"),
+            (". \"$HOME/a/bin/activate\"; rm $VIRTUAL_ENV", "$HOME/a"),
+            (
+                "cd $A; . .venv/bin/activate; rm $VIRTUAL_ENV",
+                "$VIRTUAL_ENV",
+            ),
+            (". $(pwd)/a/bin/activate; rm $VIRTUAL_ENV", "$VIRTUAL_ENV"),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/w"));
+            let last = ran.iter().find(|found| found.ran.program == "rm").unwrap();
+            assert_eq!(last.ran.args, [removed], "{command}");
+            assert_eq!(last.variables["VIRTUAL_ENV"], removed, "{command}");
+        }
+    }
+
+    #[test]
+    fn only_the_scripts_of_a_python_environment_enter_one() {
+        for (command, name, held) in [
+            (". bin/activate-hermit", "VIRTUAL_ENV", None),
+            (". ./sbin/activate", "VIRTUAL_ENV", None),
+            (". ./activate", "VIRTUAL_ENV", None),
+            (". a/bin/activate/b", "VIRTUAL_ENV", None),
+            (". a/bin/activate; deactivate", "VIRTUAL_ENV", None),
+            (". /c/bin/activate a", "CONDA_DEFAULT_ENV", Some("a")),
+            ("conda activate --stack a", "CONDA_DEFAULT_ENV", Some("a")),
+            ("conda activate", "CONDA_DEFAULT_ENV", Some("base")),
+        ] {
+            let ran = everything_ran_from(&format!("{command}; ls"), Path::new("/w"));
+            let last = ran.last().unwrap();
+            let told = last.variables.get(name).map(String::as_str);
+            assert_eq!(told, held, "{command}");
+        }
+    }
+
+    #[test]
+    fn sudo_leaves_the_environment_outside_and_is_told_for_all_it_runs() {
+        for (command, is_run_by_sudo, held) in [
+            (". /a/bin/activate; ls", false, Some("/a")),
+            (". /a/bin/activate; sudo ls", true, None),
+            (". /a/bin/activate; sudo -E nice sh -c 'ls'", true, None),
+            ("sudo sh -c '. /a/bin/activate; ls'", true, Some("/a")),
+            (". /a/bin/activate; sudo true; ls", false, Some("/a")),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/w"));
+            let last = ran.iter().find(|found| found.ran.program == "ls").unwrap();
+            assert_eq!(last.is_run_by_sudo, is_run_by_sudo, "{command}");
+            let told = last.variables.get("VIRTUAL_ENV").map(String::as_str);
+            assert_eq!(told, held, "{command}");
+        }
     }
 
     #[test]

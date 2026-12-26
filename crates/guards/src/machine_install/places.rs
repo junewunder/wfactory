@@ -40,9 +40,33 @@ const SET_IN_A_CONTAINER: [&str; 3] = ["container", "REMOTE_CONTAINERS", "CODESP
 const SET_IN_A_CI_RUN: [&str; 3] = ["CI", "GITHUB_ACTIONS", "BUILDKITE"];
 const SAYS_NO: [&str; 3] = ["", "0", "false"];
 const CONDAS_OWN: &str = "base";
+const CONDA_IS_INSTALLED_AS: [&str; 6] = [
+    "conda",
+    "miniconda",
+    "anaconda",
+    "miniforge",
+    "mambaforge",
+    "micromamba",
+];
+const HOLDS_NAMED_ENVIRONMENTS: &str = "envs";
+const VIRTUAL_ENV: &str = "VIRTUAL_ENV";
+const CONDA_DEFAULT_ENV: &str = "CONDA_DEFAULT_ENV";
+pub const NAME_THE_ACTIVE_ENVIRONMENT: [&str; 2] = [VIRTUAL_ENV, CONDA_DEFAULT_ENV];
+const PROGRAMS_OF_THE_PERSON: [&str; 9] = [
+    ".local",
+    ".cargo",
+    ".npm-global",
+    ".nvm",
+    ".volta",
+    ".bun",
+    ".deno",
+    ".pyenv",
+    ".asdf",
+];
 
 pub struct ProjectsPlaces {
     top: PathBuf,
+    home: Option<PathBuf>,
 }
 
 impl ProjectsPlaces {
@@ -50,7 +74,23 @@ impl ProjectsPlaces {
         let folder = where_it_is_or_would_be(folder);
         ProjectsPlaces {
             top: checkout_around(&folder).unwrap_or(folder),
+            home: std::env::home_dir(),
         }
+    }
+
+    fn is_below(&self, top: &Path, place: &Path) -> bool {
+        let really = where_it_is_or_would_be(place);
+        let Some(home) = &self.home else {
+            return really.starts_with(top);
+        };
+        let is_the_persons = PROGRAMS_OF_THE_PERSON.iter().any(|folder| {
+            let own = home.join(folder);
+            let own_really = where_it_is_or_would_be(&own);
+            let is_a_project_kept_there = top != own_really && top.starts_with(&own_really);
+            (place.starts_with(&own) || really.starts_with(&own_really)) && !is_a_project_kept_there
+        });
+        let holds_the_home = where_it_is_or_would_be(home).starts_with(top);
+        really.starts_with(top) && !holds_the_home && !is_the_persons
     }
 
     pub fn holds(&self, word: &str, found: &RanIn) -> bool {
@@ -79,10 +119,11 @@ impl ProjectsPlaces {
         !named.is_empty()
             && named.iter().all(|place| {
                 let place = without_dots(place);
-                let really = where_it_is_or_would_be(&place);
                 is_temporary(&place)
-                    || really.starts_with(&self.top)
-                    || checkout.as_ref().is_some_and(|top| really.starts_with(top))
+                    || self.is_below(&self.top, &place)
+                    || checkout
+                        .as_ref()
+                        .is_some_and(|top| self.is_below(top, &place))
             })
     }
 
@@ -117,9 +158,13 @@ pub fn is_an_environments_program(typed: &str) -> bool {
         return false;
     };
     let around = &typed[..at];
+    if is_named_below_envs(Path::new(around)) {
+        return true;
+    }
     let home = std::env::home_dir().map(|home| home.join(".local"));
     let is_the_machines = (around.is_empty() && typed.starts_with('/'))
         || typed.starts_with("$(")
+        || is_condas_own(Path::new(around))
         || OF_THE_MACHINE_OR_THE_PERSON
             .iter()
             .any(|folder| Path::new(around).starts_with(folder))
@@ -128,6 +173,40 @@ pub fn is_an_environments_program(typed: &str) -> bool {
             .iter()
             .any(|folder| typed.contains(folder));
     !is_the_machines
+}
+
+pub fn is_an_environment_pip_is_given(python: &str) -> bool {
+    let is_a_program = Path::new(python)
+        .file_name()
+        .and_then(|name| name.to_str()?.strip_prefix("python"))
+        .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    if is_a_program {
+        return is_an_environments_program(python);
+    }
+    is_an_environments_program(&format!("{}/bin/python", python.trim_end_matches('/')))
+}
+
+fn is_named_below_envs(folder: &Path) -> bool {
+    folder
+        .parent()
+        .is_some_and(|around| around.ends_with(HOLDS_NAMED_ENVIRONMENTS))
+}
+
+fn is_condas_own(folder: &Path) -> bool {
+    let name = folder.file_name().and_then(|name| name.to_str());
+    let is_a_version = |c: char| c.is_ascii_digit() || c == '.' || c == '-';
+    !is_named_below_envs(folder)
+        && name.is_some_and(|name| {
+            CONDA_IS_INSTALLED_AS.contains(&name.trim_end_matches(is_a_version))
+        })
+}
+
+pub fn tells_of_an_environment(name: &str, value: &str) -> bool {
+    let is_condas_name = name == CONDA_DEFAULT_ENV;
+    let is_a_path = !is_condas_name || value.contains('/');
+    !SAYS_NO.contains(&value)
+        && !(is_condas_name && value == CONDAS_OWN)
+        && !(is_a_path && is_condas_own(Path::new(value)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,11 +231,12 @@ impl Surroundings {
             .iter()
             .any(|file| is_there(Path::new(file)))
             || SET_IN_A_CONTAINER.iter().any(&is_set);
-        let in_conda = variable("CONDA_DEFAULT_ENV")
-            .is_some_and(|name| !name.is_empty() && name != CONDAS_OWN);
         Surroundings {
             are_a_persons_machine: !is_a_container && !SET_IN_A_CI_RUN.iter().any(&is_set),
-            have_a_python_environment: is_set(&"VIRTUAL_ENV") || in_conda,
+            have_a_python_environment: NAME_THE_ACTIVE_ENVIRONMENT.into_iter().any(|name| {
+                variable(name)
+                    .is_some_and(|value| tells_of_an_environment(name, &value.to_string_lossy()))
+            }),
         }
     }
 }

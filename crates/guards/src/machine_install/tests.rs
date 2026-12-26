@@ -3,7 +3,9 @@ use std::path::Path;
 
 use wf::report::shell::everything_ran_from;
 
-use super::places::{ProjectsPlaces, Surroundings, is_an_environments_program};
+use super::places::{
+    ProjectsPlaces, Surroundings, is_an_environment_pip_is_given, is_an_environments_program,
+};
 use super::words::{for_the_machine, projects_way};
 use super::*;
 
@@ -41,6 +43,35 @@ fn a_root_counts_as_the_projects_when_it_lies_in_its_checkout() {
 }
 
 #[test]
+fn the_home_folder_and_the_persons_program_folders_are_no_project() {
+    let home = std::env::home_dir().unwrap();
+    let above = home.parent().unwrap().to_path_buf();
+    for folder in [
+        home.clone(),
+        home.join(".local"),
+        home.join(".cargo"),
+        above,
+    ] {
+        for command in [
+            "cargo install --root ~/.local x",
+            "cargo install --root ~/.cargo x",
+            "cargo install --root \"$HOME/.local\" x",
+            "npm install --prefix ~/.local -g a",
+            "pip install --target ~/.local/lib/a x",
+        ] {
+            let found = found(command, &folder);
+            assert_eq!(found.len(), 1, "{command} in {}", folder.display());
+        }
+    }
+    let kept_there = home.join(".local/share/an-example-project");
+    assert_eq!(found("cargo install --root tools x", &kept_there), []);
+    assert_eq!(
+        found("cargo install --root ~/.local x", &kept_there).len(),
+        1
+    );
+}
+
+#[test]
 fn a_program_belongs_to_an_environment_by_where_it_is_and_not_by_its_name() {
     for typed in [
         ".venv/bin/pip",
@@ -49,6 +80,9 @@ fn a_program_belongs_to_an_environment_by_where_it_is_and_not_by_its_name() {
         "$VENV/bin/pip",
         ".venv/Scripts/pip",
         "bin/pip",
+        "~/miniconda3/envs/a/bin/pip",
+        "/opt/conda/envs/conda/bin/python",
+        "/opt/homebrew/Caskroom/miniconda/base/envs/a/bin/pip",
     ] {
         assert!(is_an_environments_program(typed), "{typed}");
     }
@@ -62,8 +96,35 @@ fn a_program_belongs_to_an_environment_by_where_it_is_and_not_by_its_name() {
         "/home/a/.pyenv/shims/pip",
         "/home/a/.pyenv/versions/3.12.1/bin/pip",
         "$(brew --prefix)/bin/pip",
+        "~/miniconda3/bin/pip",
+        "~/anaconda3/bin/python",
+        "/opt/conda/bin/pip",
+        "/opt/miniconda3-24.1/bin/pip",
+        "/opt/homebrew/Caskroom/miniconda/base/bin/pip",
     ] {
         assert!(!is_an_environments_program(typed), "{typed}");
+    }
+}
+
+#[test]
+fn the_python_given_to_pip_is_judged_by_where_it_lies() {
+    for (python, is_an_environment) in [
+        (".venv", true),
+        (".venv/", true),
+        (".venv/bin/python", true),
+        ("/srv/a/.venv/bin/python3.12", true),
+        ("python3", false),
+        ("/usr/bin/python3", false),
+        ("/usr", false),
+        ("/", false),
+        ("~/miniconda3", false),
+        ("$(which python3)", false),
+    ] {
+        assert_eq!(
+            is_an_environment_pip_is_given(python),
+            is_an_environment,
+            "{python}"
+        );
     }
 }
 
@@ -74,6 +135,10 @@ fn an_active_environment_takes_only_a_pip_found_on_the_path() {
         ("pip install x", true),
         ("python3 -m pip install x", true),
         ("/usr/bin/pip install x", false),
+        ("sudo pip install x", false),
+        ("sudo sh -c 'pip install x'", false),
+        ("pip --python /usr/bin/python3 install x", false),
+        ("conda activate base && pip install x", false),
         ("pipx install x", false),
         ("npm install -g x", false),
     ] {
@@ -120,6 +185,10 @@ fn a_ci_run_and_a_container_are_no_persons_machine() {
         ("VIRTUAL_ENV", "/a/.venv", true),
         ("CONDA_DEFAULT_ENV", "a", true),
         ("CONDA_DEFAULT_ENV", "base", false),
+        ("CONDA_DEFAULT_ENV", "", false),
+        ("CONDA_DEFAULT_ENV", "conda", true),
+        ("CONDA_DEFAULT_ENV", "/opt/conda", false),
+        ("VIRTUAL_ENV", "/opt/conda", false),
         ("VIRTUAL_ENV", "", false),
     ] {
         let around = around(&[(name, value)], "");

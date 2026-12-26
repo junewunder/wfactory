@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use wf::report::shell::Ran;
 
 const ENDS_THE_FLAGS: &str = "--";
-const RUNS_A_MODULE: &str = "-m";
+const TAKES_THE_NEXT_WORD_OF_PYTHON: &str = "--check-hash-based-pycs";
 const PYTHON: &str = "python";
 const DRY_RUN: &str = "--dry-run";
 const SAYS_NO: &str = "false";
@@ -218,10 +218,89 @@ impl<'a> Words<'a> {
 }
 
 pub fn behind_python(ran: &Ran) -> (&str, &[String]) {
-    match ran.args.as_slice() {
-        [flag, module, rest @ ..] if flag == RUNS_A_MODULE && ran.program.starts_with(PYTHON) => {
-            (module, rest)
+    ran.program
+        .starts_with(PYTHON)
+        .then(|| module_run_with(&ran.args))
+        .flatten()
+        .unwrap_or((&ran.program, &ran.args))
+}
+
+fn module_run_with(args: &[String]) -> Option<(&str, &[String])> {
+    let mut rest = args;
+    loop {
+        let (option, after) = rest.split_first()?;
+        rest = after;
+        if option == TAKES_THE_NEXT_WORD_OF_PYTHON {
+            rest = rest.get(1..)?;
+        } else if option.starts_with("--") && option != ENDS_THE_FLAGS {
+            continue;
+        } else {
+            let letters = option
+                .strip_prefix('-')
+                .filter(|_| option != ENDS_THE_FLAGS)?;
+            let Some(at) = letters.find(['c', 'm', 'W', 'X']) else {
+                if letters.is_empty() {
+                    return None;
+                }
+                continue;
+            };
+            let (letter, attached) = letters[at..].split_at(1);
+            match (letter, attached) {
+                ("c", _) => return None,
+                ("m", "") => {
+                    let (module, args) = rest.split_first()?;
+                    return Some((module, args));
+                }
+                ("m", module) => return Some((module, rest)),
+                (_, "") => rest = rest.get(1..)?,
+                _ => {}
+            }
         }
-        args => (&ran.program, args),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use wf::report::shell::everything_ran_from;
+
+    use super::behind_python;
+
+    #[test]
+    fn a_module_is_found_behind_the_options_of_python() {
+        for (command, program, args) in [
+            ("python3 -m pip install x", "pip", vec!["install", "x"]),
+            ("python3 -I -m pip install", "pip", vec!["install"]),
+            ("python -Im pip install", "pip", vec!["install"]),
+            ("python -mpip install", "pip", vec!["install"]),
+            ("python3 -W ignore -X dev -u -m pip", "pip", vec![]),
+            ("python3 -Wignore -m pip", "pip", vec![]),
+            (
+                "python3 --check-hash-based-pycs always -m pip",
+                "pip",
+                vec![],
+            ),
+            ("python3 a.py -m pip", "python3", vec!["a.py", "-m", "pip"]),
+            (
+                "python3 -c a -m pip",
+                "python3",
+                vec!["-c", "a", "-m", "pip"],
+            ),
+            ("python3 - -m pip", "python3", vec!["-", "-m", "pip"]),
+            ("python3 -m", "python3", vec!["-m"]),
+            ("node -m pip", "node", vec!["-m", "pip"]),
+        ] {
+            let ran = everything_ran_from(command, Path::new("/"));
+            let (found, given) = behind_python(&ran[0].ran);
+            assert_eq!(
+                (found, given),
+                (
+                    program,
+                    &args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>()[..]
+                ),
+                "{command}"
+            );
+        }
     }
 }
