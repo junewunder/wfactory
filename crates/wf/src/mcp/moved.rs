@@ -121,22 +121,28 @@ impl Server<'_> {
     }
 
     pub(super) fn store_moved_answer(&self, moved: store::Moved) -> String {
-        let (left_running, reached_by_the_next): (Vec<&StartedHere>, bool) = match &self.session {
-            Served::Owner(owner) => (
-                owner
-                    .started
-                    .iter()
-                    .filter(|started| started.may_still_run(self.os))
-                    .collect(),
-                owner.scope.holder.is_some(),
-            ),
-            Served::Lane(_) => return lanes_store_moved_answer(moved),
+        let Served::Owner(owner) = &self.session else {
+            return lanes_store_moved_answer(moved);
         };
+        let (of_the_checkout, left_running): (Vec<&StartedHere>, Vec<&StartedHere>) = owner
+            .started
+            .iter()
+            .filter(|started| started.may_still_run(self.os))
+            .partition(|started| owner.scope.is_run_of_the_checkout(&started.run));
+        let reached_by_the_next = owner.scope.holder.is_some();
         let waited = self
             .room_waits
             .as_ref()
             .map(crate::room_waits::RoomWaits::waiting)
             .unwrap_or_default();
-        store_moved_answer(moved, &left_running, reached_by_the_next, &waited)
+        let mut answer = store_moved_answer(moved, &left_running, reached_by_the_next, &waited);
+        if !of_the_checkout.is_empty() {
+            let runs: Vec<&str> = of_the_checkout.iter().map(|one| one.run.as_str()).collect();
+            answer.push_str(&format!(
+                " These jobs belong to this checkout and keep running, whichever server answers next: {}. Call `job` with a name to follow one.",
+                runs.join(", ")
+            ));
+        }
+        answer
     }
 }

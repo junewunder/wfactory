@@ -66,6 +66,9 @@ const EXAMPLES: &[(&str, Sets)] = &[
     ("owner_jobs", |f| {
         f.owner_job(lane::Run::from(&check("fold")))
     }),
+    ("checkout_jobs", |f| {
+        f.checkout_job(lane::Run::from(&check("fold")))
+    }),
     ("dev_servers", |f| {
         f.dev_server(lane::DevServer::new("fold", ["fold"], 1 << 30))
     }),
@@ -516,6 +519,7 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
         .lane("outside", |_| Ok(lane::Took::Nothing(tracker::Wait::Empty)))
         .owner_check(check("folded"))
         .owner_job(lane::Run::from(&check("press")))
+        .checkout_job(lane::Run::from(&check("load")))
         .job_target(target("press"))
         .job_target(target("only_in_a_program"))
         .tool(tool("fold_map", "Fold a map. Use it often."))
@@ -559,8 +563,9 @@ fn what_a_factory_declares_is_said_with_its_command_limit_interval_and_first_sen
     assert_eq!(
         said["jobs"],
         json!([
-            {"job": "press", "command": "run-press", "time_limit": "7m", "target": "a map."},
-            {"job": "only_in_a_program", "command": null, "time_limit": null, "target": "a map."},
+            {"job": "press", "command": "run-press", "time_limit": "7m", "target": "a map.", "belongs_to_the_checkout": false},
+            {"job": "load", "command": "run-load", "time_limit": "7m", "target": null, "belongs_to_the_checkout": true},
+            {"job": "only_in_a_program", "command": null, "time_limit": null, "target": "a map.", "belongs_to_the_checkout": false},
         ])
     );
     assert_eq!(said["tools"]["list"][0]["says"], "Fold a map.");

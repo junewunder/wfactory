@@ -107,6 +107,7 @@ impl Factory {
     fn makes_the_call(&self, method: &str) -> Option<bool> {
         Some(match method {
             "check_by_eye" => !self.checks_by_eye.is_empty(),
+            "checkout_job" => !self.checkout_jobs.is_empty(),
             "dev_server" => !self.dev_servers.is_empty(),
             "left_to_ci" => !self.left_to_ci.is_empty(),
             "deciding_files" => self.deciding_files.is_some(),
@@ -260,6 +261,9 @@ mod tests {
         ("check_by_eye", |f| f.check_by_eye(by_eye())),
         ("deletes_landed_remote_branches_every", |f| {
             f.deletes_landed_remote_branches_every(SignedDuration::from_hours(1))
+        }),
+        ("checkout_job", |f| {
+            f.checkout_job(lane::Run::from(&check()))
         }),
         ("dev_server", |f| {
             f.dev_server(lane::DevServer::new("web", ["serve"], 1))

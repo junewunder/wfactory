@@ -933,6 +933,7 @@ impl Factory {
             self.owner_jobs.clone(),
             holder.clone().filter(|_| holds_the_lock),
         )
+        .with_jobs_of_the_checkout(self.checkout_jobs.clone())
         .with_checks(self.owner_checks.clone())
         .with_deciding_files(self.deciding_files.clone())
         .with_checks_by_eye(self.checks_by_eye.clone())

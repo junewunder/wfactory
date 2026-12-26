@@ -159,8 +159,13 @@ struct Session {
 
 impl Session {
     fn opened_in(world: &World) -> Session {
+        Session::called(world, SESSION, "repo")
+    }
+
+    fn called(world: &World, id: &str, checkout: &str) -> Session {
         let mut server = world
-            .factory(&[], &["mcp"])
+            .factory(&[("CLAUDE_CODE_SESSION_ID", id)], &["mcp"])
+            .current_dir(world.at(checkout))
             .env("WF_TEST_ROOM_ONCE_THERE_IS", world.at("room"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -175,6 +180,12 @@ impl Session {
     }
 
     fn calls(&mut self, tool: &str, arguments: &Value) -> String {
+        let (refused, said) = self.hears_of(tool, arguments);
+        assert!(!refused, "{said}");
+        said
+    }
+
+    fn hears_of(&mut self, tool: &str, arguments: &Value) -> (bool, String) {
         let call = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -185,11 +196,8 @@ impl Session {
         let mut line = String::new();
         self.hears.read_line(&mut line).unwrap();
         let answer: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(answer["result"]["isError"], false, "{answer}");
-        answer["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        let said = answer["result"]["content"][0]["text"].as_str().unwrap();
+        (answer["result"]["isError"] == true, said.to_owned())
     }
 
     fn ends(mut self) {
@@ -257,6 +265,64 @@ fn a_wait_for_room_ends_with_its_session_and_starts_nothing() {
         waiting_in_job_room(&world).is_empty()
     });
     assert!(world.starts().is_empty());
+}
+
+#[test]
+fn a_later_session_finds_the_checkouts_job_by_name_and_one_in_another_work_tree_does_not() {
+    let world = World::new();
+    let commit = ["commit", "-q", "--allow-empty", "-m", "first"];
+    for args in [&commit[..], &["worktree", "add", "-q", "../tree"]] {
+        let ran = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(args)
+            .current_dir(world.at("repo"))
+            .status()
+            .unwrap();
+        assert!(ran.success());
+    }
+    std::fs::write(world.at("room"), "").unwrap();
+    let load = json!({"name": "load"});
+    let look = json!({"name": "load", "wait_seconds": 0});
+    let mut first = Session::opened_in(&world);
+    let plain = first.calls("start_job", &json!({"name": "build"}));
+    assert!(plain.contains("as job 1."), "{plain}");
+    let started = first.calls("start_job", &load);
+    assert!(started.contains("as job 2."), "{started}");
+    first.ends();
+
+    let mut later = Session::called(&world, "0193b3c4-later", "repo");
+    let found = later.calls("job", &look);
+    assert!(
+        found.starts_with("the job load (job 2) is still running"),
+        "{found}"
+    );
+    let again = later.calls("start_job", &load);
+    assert!(again.starts_with("not started again"), "{again}");
+    let (refused, said) = later.hears_of("job", &json!({"name": "build", "wait_seconds": 0}));
+    assert!(refused, "{said}");
+    later.ends();
+
+    let mut elsewhere = Session::called(&world, "0193b3c4-elsewhere", "tree");
+    let (refused, said) = elsewhere.hears_of("job", &look);
+    assert!(refused, "{said}");
+    let own = elsewhere.calls("start_job", &load);
+    assert!(own.starts_with("started the job load as job 3"), "{own}");
+    elsewhere.ends();
+    assert_eq!(
+        world.starts(),
+        [
+            "asked-by-the-tool-server",
+            "asked-for-the-checkout",
+            "asked-for-the-checkout"
+        ]
+    );
+    let state = |job: &str| -> Value {
+        let shown = world.told(&["--json", "job", "observe", job], None);
+        let shown: Value = serde_json::from_slice(&shown.stdout).unwrap();
+        shown["state"].clone()
+    };
+    assert_ne!(state("1"), "running", "the plain job ends with its session");
+    assert_eq!([state("2"), state("3")], ["running", "running"]);
 }
 
 #[test]

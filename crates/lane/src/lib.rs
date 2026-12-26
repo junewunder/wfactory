@@ -455,7 +455,7 @@ pub use crate::session::{
 pub use crate::session_build::WrittenBy;
 pub use crate::session_entries::{CANNOT_READ_ITS_SESSIONS, SaidOrDid, SessionEntry};
 pub use crate::session_jobs::{
-    BACKGROUND_WAIT, Began, JobNow, JobStart, background_wait, background_wait_then_take,
+    BACKGROUND_WAIT, Began, JobNow, JobOf, JobStart, background_wait, background_wait_then_take,
     how_it_ended, ran_in_words,
 };
 pub use crate::session_time::{session_past_its_limit, whole_session_limit};

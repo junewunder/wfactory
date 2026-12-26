@@ -295,3 +295,31 @@ fn the_server_that_takes_over_finds_by_name_what_a_taken_unit_started_after_a_wa
     );
     assert_eq!(os.starts().len(), 4, "looking starts nothing again");
 }
+
+#[test]
+fn sessions_that_wait_for_room_for_one_job_of_the_checkout_start_it_once() {
+    let state = tempfile::tempdir().unwrap();
+    let os = full_machine();
+    let mut servers: Vec<Server<'_>> = (0..4)
+        .map(|_| {
+            let mut server = session(state.path(), &os, minutes(30));
+            if let Served::Owner(owner) = &mut server.session {
+                owner.scope.server = lane::OwnerScope::new("/repo".into(), Vec::new(), None).server;
+                owner.scope.jobs_of_the_checkout = [String::from("build")].into();
+            }
+            server
+        })
+        .collect();
+    for server in &mut servers {
+        let waits = start(server, json!({"name": "build"}));
+        assert!(waits.contains(" waits for room since "), "{waits}");
+    }
+    frees_memory(&os);
+    for server in &mut servers {
+        let waits = server.room_waits.clone().unwrap();
+        until("each wait to end", || waits.waiting().is_empty());
+        let found = stands(server, "build");
+        assert!(found.contains("the job build (job 1)"), "{found}");
+    }
+    assert_eq!(commands(&os), ["build"]);
+}

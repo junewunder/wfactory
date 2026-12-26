@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use store::Store;
 
 use crate::check_by_eye::CheckByEye;
-use crate::check_wait::{Leaves, Placed};
+use crate::check_wait::{Leaves, Placed, hold_starts};
 use crate::clock::{Clock, Stopwatch};
 use crate::command::Run;
 use crate::deciding_files::DecidingFiles;
@@ -35,6 +35,7 @@ pub struct OwnerJobTag {
     pub holder: Option<String>,
     pub tree: Option<String>,
     pub fixes: Option<String>,
+    pub of_checkout_as: Option<String>,
     pub offered: usize,
     pub run: u32,
     pub limit_ms: i64,
@@ -49,12 +50,17 @@ impl OwnerJobTag {
         let (holder, rest) = match rest.strip_prefix('h') {
             Some(rest) => {
                 let (holder, rest) = rest.split_once('.')?;
-                (Some(holder_from_hex(holder)?), rest)
+                (Some(text_from_hex(holder)?), rest)
             }
             None => (None, rest),
         };
         let (tree, rest) = hex_after('w', rest)?;
         let (fixes, rest) = hex_after('f', rest)?;
+        let (of_checkout_as, rest) = hex_after('c', rest)?;
+        let of_checkout_as = match of_checkout_as {
+            Some(run) => Some(text_from_hex(&run)?),
+            None => None,
+        };
         let rest = rest.strip_prefix('j')?;
         let (offered, rest) = rest.split_once(".r")?;
         let (run, limit_ms) = rest.split_once(".l")?;
@@ -65,6 +71,7 @@ impl OwnerJobTag {
             holder,
             tree,
             fixes,
+            of_checkout_as,
             offered: offered.parse().ok()?,
             run: run.parse().ok()?,
             limit_ms: limit_ms.parse().ok()?,
@@ -94,7 +101,7 @@ impl std::fmt::Display for OwnerJobTag {
         let holder = self
             .holder
             .as_deref()
-            .map_or_else(String::new, |holder| format!("h{}.", holder_in_hex(holder)));
+            .map_or_else(String::new, |holder| format!("h{}.", text_in_hex(holder)));
         let tree = self
             .tree
             .as_deref()
@@ -103,9 +110,13 @@ impl std::fmt::Display for OwnerJobTag {
             .fixes
             .as_deref()
             .map_or_else(String::new, |files| format!("f{files}."));
+        let of_checkout = self
+            .of_checkout_as
+            .as_deref()
+            .map_or_else(String::new, |run| format!("c{}.", text_in_hex(run)));
         write!(
             f,
-            "{}{}.{holder}{tree}{fixes}j{}.r{}.l{}",
+            "{}{}.{holder}{tree}{fixes}{of_checkout}j{}.r{}.l{}",
             OwnerJobTag::PREFIX,
             self.server,
             self.offered,
@@ -124,11 +135,11 @@ fn hex_after(mark: char, rest: &str) -> Option<(Option<String>, &str)> {
     is_hex.then(|| (Some(hex.to_owned()), rest))
 }
 
-fn holder_in_hex(holder: &str) -> String {
-    holder.bytes().map(|byte| format!("{byte:02x}")).collect()
+fn text_in_hex(text: &str) -> String {
+    text.bytes().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn holder_from_hex(hex: &str) -> Option<String> {
+fn text_from_hex(hex: &str) -> Option<String> {
     if hex.is_empty() || !hex.len().is_multiple_of(2) {
         return None;
     }
@@ -150,6 +161,7 @@ pub struct OwnerScope {
     pub holder: Option<String>,
     pub checkout: PathBuf,
     pub may_start: Vec<Run>,
+    pub jobs_of_the_checkout: BTreeSet<String>,
     pub may_run: Vec<OwnerCheck>,
     pub deciding_files: Option<DecidingFiles>,
     pub by_eye: Vec<CheckByEye>,
@@ -189,11 +201,19 @@ impl OwnerScope {
             holder,
             checkout,
             may_start,
+            jobs_of_the_checkout: BTreeSet::new(),
             may_run: Vec::new(),
             deciding_files: None,
             by_eye: Vec::new(),
             left_to_ci: Vec::new(),
             starts_jobs_here: true,
+        }
+    }
+
+    pub fn with_jobs_of_the_checkout(self, names: BTreeSet<String>) -> OwnerScope {
+        OwnerScope {
+            jobs_of_the_checkout: names,
+            ..self
         }
     }
 
@@ -291,6 +311,20 @@ impl OwnerScope {
             return None;
         }
         let command = &job.spec.command;
+        if let Some(name) = &tag.of_checkout_as {
+            let (offered, run) = self
+                .may_start
+                .iter()
+                .enumerate()
+                .filter(|(_, run)| is_a_run_of(&run.name, name))
+                .max_by_key(|(_, run)| run.name.len())?;
+            let run = Run {
+                name: name.clone(),
+                command: command.clone(),
+                ..run.clone()
+            };
+            return Some((offered, run));
+        }
         if tag.fixes.is_some() {
             return self.fix_started_as(tag, command);
         }
@@ -376,8 +410,72 @@ impl OwnerScope {
         }
         let nth = within.numbered_after(earlier.last_run);
         let patience = within.patience(runner.clock, &run);
-        let launched = self.begin(runner, (offered, name), &run, nth, patience)?;
+        let of_checkout = self.jobs_of_the_checkout.contains(name);
+        let mut found = None;
+        let launched = self.begin_once(
+            runner,
+            &self.checkout,
+            (offered, nth),
+            (name, &run),
+            (patience, |runner: &mut CheckRunner<'_>| {
+                if !of_checkout {
+                    return Ok(None);
+                }
+                let held = hold_starts(runner.state_dir)?;
+                let now = runner.clock.now();
+                let earlier = self.earlier_runs((runner.store, runner.os), now, offered, &run)?;
+                match earlier.live {
+                    Some(job) => {
+                        found = Some(job);
+                        Err(Error::RunsInTheCheckout {
+                            name: run.name.clone(),
+                            job: job.0,
+                        })
+                    }
+                    None => Ok(Some(held)),
+                }
+            }),
+        );
+        if let Some(job) = found {
+            let job = load_job(runner.store.sql()?, job)?;
+            return JobStart::of_running(runner, run.name, &job, unanswered);
+        }
+        let launched = launched?.map(|(job, _held)| job);
         JobStart::of_launch(runner, run.name, launched)
+    }
+
+    pub fn latest_of_the_checkout_as(
+        &self,
+        store: &Store,
+        name: &str,
+    ) -> Result<BTreeMap<String, JobId>, Error> {
+        let sql = store.sql()?;
+        let mut on_any_target = BTreeMap::new();
+        for job in jobs::jobs_tagged_from(sql, OwnerJobTag::PREFIX)? {
+            let Some(tag) = job.tag.as_deref().and_then(OwnerJobTag::parse) else {
+                continue;
+            };
+            if !self.has_as_the_checkouts(&tag, &job) || jobs::never_started(sql, job.id)? {
+                continue;
+            }
+            if let Some(run) = tag.of_checkout_as.filter(|run| is_a_run_of(name, run)) {
+                on_any_target.insert(run, job.id);
+            }
+        }
+        Ok(match on_any_target.remove_entry(name) {
+            Some(exactly) => BTreeMap::from([exactly]),
+            None => on_any_target,
+        })
+    }
+
+    pub fn is_run_of_the_checkout(&self, run: &str) -> bool {
+        self.jobs_of_the_checkout
+            .iter()
+            .any(|job| is_a_run_of(job, run))
+    }
+
+    pub(crate) fn has_as_the_checkouts(&self, tag: &OwnerJobTag, job: &Job) -> bool {
+        tag.of_checkout_as.is_some() && self.is_of_this_tree(tag, job)
     }
 
     pub(crate) fn earlier_runs(
@@ -406,7 +504,11 @@ impl OwnerScope {
             if self.offer_of(&tag, &job).map(|(at, _)| at) != Some(offered) {
                 continue;
             }
-            if earlier.live.is_some() || (!is_a_fix && job.spec.command != run.command) {
+            let is_the_same_run = match &tag.of_checkout_as {
+                Some(name) => *name == run.name,
+                None => is_a_fix || job.spec.command == run.command,
+            };
+            if earlier.live.is_some() || !is_the_same_run {
                 continue;
             }
             if (is_a_fix || self.offers_a_check_at(offered)) && !self.is_of_this_tree(&tag, &job) {
@@ -418,23 +520,6 @@ impl OwnerScope {
             }
         }
         Ok(earlier)
-    }
-
-    pub(crate) fn begin<'p>(
-        &self,
-        runner: &mut CheckRunner<'_>,
-        (offered, called): (usize, &str),
-        run: &Run,
-        nth: u32,
-        patience: impl Into<Patience<'p>>,
-    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
-        self.begin_in(
-            runner,
-            &self.checkout,
-            (offered, nth),
-            (called, run),
-            patience,
-        )
     }
 
     pub(crate) fn begin_in<'p>(
@@ -466,11 +551,18 @@ impl OwnerScope {
             impl FnMut(&mut CheckRunner<'_>) -> Result<Held, Error>,
         ),
     ) -> Result<Result<(Job, Held), Box<NoRoom>>, Error> {
+        let of_checkout_as = self
+            .may_start
+            .get(offered)
+            .filter(|offer| self.jobs_of_the_checkout.contains(&offer.name))
+            .map(|_| run.name.clone());
+        let is_of_a_tree = of_checkout_as.is_some() || self.offers_a_check_at(offered);
         let tag = OwnerJobTag {
             server: self.server.clone(),
             holder: self.holder.clone(),
-            tree: self.offers_a_check_at(offered).then(|| tree_mark(dir)),
+            tree: is_of_a_tree.then(|| tree_mark(dir)),
             fixes: None,
+            of_checkout_as,
             offered,
             run: nth,
             limit_ms: limit_in_ms(run),
@@ -491,6 +583,7 @@ impl OwnerScope {
             holder: self.holder.clone(),
             tree: Some(tree_mark(&self.checkout)),
             fixes: Some(started_on.to_owned()),
+            of_checkout_as: None,
             offered,
             run: nth,
             limit_ms: limit_in_ms(run),
@@ -551,7 +644,9 @@ impl OwnerScope {
         let mut started = Vec::new();
         let waits = self.own_waits(sql)?;
         let prefix = match &self.holder {
-            None if self.took_over_from.is_empty() => OwnerJobTag::of_server(&self.server),
+            None if self.took_over_from.is_empty() && self.may_start.is_empty() => {
+                OwnerJobTag::of_server(&self.server)
+            }
             None | Some(_) => String::from(OwnerJobTag::PREFIX),
         };
         let mut found = jobs::jobs_tagged_from(sql, &prefix)?;
@@ -563,6 +658,13 @@ impl OwnerScope {
             let Some(tag) = job.tag.as_deref().and_then(OwnerJobTag::parse) else {
                 continue;
             };
+            if tag.of_checkout_as.is_some() {
+                if self.is_of_this_tree(&tag, &job) {
+                    let places = waits.places(&tag, &job);
+                    started.push(Reached { tag, job, places });
+                }
+                continue;
+            }
             let ours = self.is_ours(&tag.server) || waits.began_by(self, job.id);
             let taken_over = !ours
                 && !job.state.is_final()
@@ -607,7 +709,10 @@ impl OwnerScope {
                 ..run
             },
             None => Run {
-                name: job.spec.command.join(" "),
+                name: tag
+                    .of_checkout_as
+                    .clone()
+                    .unwrap_or_else(|| job.spec.command.join(" ")),
                 command: job.spec.command.clone(),
                 time_limit: tag.time_limit(),
                 memory_max: None,
@@ -634,8 +739,9 @@ impl OwnerScope {
 
     pub fn running(&self, runner: &mut CheckRunner<'_>) -> Result<Vec<JobId>, Error> {
         let mut running = Vec::new();
-        for (_, job) in self.started(runner.store.sql()?)? {
-            if job.state.is_final() || running.contains(&job.id) {
+        for (tag, job) in self.started(runner.store.sql()?)? {
+            let is_anothers = tag.of_checkout_as.is_some() && !self.started_with(&tag);
+            if is_anothers || job.state.is_final() || running.contains(&job.id) {
                 continue;
             }
             let now = runner.clock.now();
@@ -682,7 +788,7 @@ impl OwnerScope {
     ) -> Result<StoppedOrLeft, Error> {
         let mut ended = StoppedOrLeft::default();
         for Reached { tag, job, .. } in self.started_or_left(store.sql()?)? {
-            if !wanted(&job) {
+            if tag.of_checkout_as.is_some() || !wanted(&job) {
                 continue;
             }
             let now = clock.now();
@@ -713,7 +819,10 @@ impl OwnerScope {
             .stopped;
         let now = runner.clock.now();
         let mut starting = Vec::new();
-        for Reached { job, .. } in self.started_or_left(runner.store.sql()?)? {
+        for Reached { tag, job, .. } in self.started_or_left(runner.store.sql()?)? {
+            if tag.of_checkout_as.is_some() {
+                continue;
+            }
             let every = (Leaves::EveryCheckout, OWNER_SESSION_ENDED);
             if runner.jobs().may_still_start(&job, now)?
                 && !self.leaves_it_to_others(runner.store, job.id, every, now)?
@@ -774,6 +883,11 @@ impl OwnerScope {
         }
         Ok(stopped)
     }
+}
+
+fn is_a_run_of(job: &str, run: &str) -> bool {
+    run.strip_prefix(job)
+        .is_some_and(|target| target.is_empty() || target.starts_with(' '))
 }
 
 fn limit_in_ms(run: &Run) -> i64 {
@@ -848,6 +962,7 @@ mod tests {
             holder: None,
             tree: None,
             fixes: None,
+            of_checkout_as: None,
             offered: 2,
             run: 3,
             limit_ms: 60_000,
@@ -904,6 +1019,17 @@ mod tests {
                 assert_eq!(OwnerJobTag::parse(&shown), Some(of_a_tree), "{shown}");
             }
         }
+        let of_the_checkout = OwnerJobTag {
+            holder: Some(String::from("t3-thread-a1")),
+            tree: Some(tree_mark(Path::new("/repo"))),
+            of_checkout_as: Some(String::from("load 'one.j2 file'")),
+            ..tag.clone()
+        };
+        assert_eq!(
+            OwnerJobTag::parse(&of_the_checkout.to_string()),
+            Some(of_the_checkout)
+        );
+        assert!(OwnerJobTag::parse("o0193abcdef.czz.j2.r3.l60000").is_none());
         assert!(OwnerJobTag::parse("o0193abcdef.w.j2.r3.l60000").is_none());
         assert!(OwnerJobTag::parse("o0193abcdef.wxyz.j2.r3.l60000").is_none());
         assert!(OwnerJobTag::parse("o0193abcdef.fxyz.j2.r3.l60000").is_none());
