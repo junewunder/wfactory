@@ -1,0 +1,5 @@
+main { max-width: 90rem; }
+.beside { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 0.8rem; }
+figure { margin: 0.5rem 0 0; }
+figcaption { margin-bottom: 0.3rem; }
+img, video { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); }

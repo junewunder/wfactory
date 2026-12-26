@@ -6,6 +6,7 @@ mod already_passed;
 mod ask_owner;
 mod asked_review;
 mod at_down;
+mod attached_pictures;
 mod attempt_steps;
 mod base_commits;
 mod base_on_remote;
@@ -200,6 +201,10 @@ pub use crate::asked_review::{
     AskedReview, HandedIn, ReviewAsked, ReviewNow, ReviewReader, ReviewerOffer, hand_in_review,
 };
 pub use crate::at_down::{AtDown, UnitAtDown, units_at_down};
+pub use crate::attached_pictures::{
+    ATTACH_PICTURE_COMMAND, ATTACHED_PICTURES_DIR, ATTACHED_PICTURES_KEPT_FOR, AttachedPicture,
+    PictureToAttach, TakenWhen,
+};
 pub use crate::attempt_steps::{
     AttemptStep, StepKind, StepOutput, last_attempt_steps, last_failed_check,
 };

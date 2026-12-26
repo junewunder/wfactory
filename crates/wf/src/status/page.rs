@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -10,11 +9,11 @@ use store::Store;
 use tracker::{Above, Tracker, UnitId};
 
 use super::{AskedLine, Fault, FolderLine, LaneLine, SessionLine, Status, StuckLine, WaitingLine};
+use crate::html_page::{Html, replace_whole};
 use crate::output::Render;
 
 pub const LANDED_ON_THE_PAGE: SignedDuration = SignedDuration::from_hours(24);
 const COMMIT_SHOWN: usize = 12;
-const READ_AND_WRITTEN_AS_THE_UMASK_ALLOWS: u32 = 0o666;
 const HEAD: &str = concat!(
     "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n",
     "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n",
@@ -36,34 +35,6 @@ fn capitalized(words: &str) -> String {
         .next()
         .map(|first| first.to_uppercase().chain(letters).collect())
         .unwrap_or_default()
-}
-
-#[derive(Default)]
-struct Html(String);
-
-impl Html {
-    fn markup(&mut self, markup: &'static str) -> &mut Html {
-        self.0.push_str(markup);
-        self
-    }
-
-    fn text(&mut self, text: &str) -> &mut Html {
-        for letter in text.chars() {
-            match letter {
-                '&' => self.0.push_str("&amp;"),
-                '<' => self.0.push_str("&lt;"),
-                '>' => self.0.push_str("&gt;"),
-                '"' => self.0.push_str("&quot;"),
-                '\'' => self.0.push_str("&#39;"),
-                letter => self.0.push(letter),
-            }
-        }
-        self
-    }
-
-    fn quiet(&mut self, text: &str) -> &mut Html {
-        self.markup("<p class=\"quiet\">").text(text).markup("</p>")
-    }
 }
 
 pub struct Page<'a> {
@@ -844,25 +815,7 @@ impl Render for PageWritten {
 
 pub fn write(page: &Page<'_>, to: &Path) -> anyhow::Result<PageWritten> {
     let cannot = || format!("cannot write the status page to {}", to.display());
-    let path = std::fs::canonicalize(to).unwrap_or_else(|_| to.to_owned());
-    let directory = path
-        .parent()
-        .filter(|directory| !directory.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let partial = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(
-            READ_AND_WRITTEN_AS_THE_UMASK_ALLOWS,
-        ))
-        .tempfile_in(directory)
-        .with_context(cannot)?;
-    if let Ok(before) = std::fs::metadata(&path) {
-        partial
-            .as_file()
-            .set_permissions(before.permissions())
-            .with_context(cannot)?;
-    }
-    std::fs::write(partial.path(), page.html()).with_context(cannot)?;
-    partial.persist(&path).with_context(cannot)?;
+    let path = replace_whole(to, &page.html()).with_context(cannot)?;
     tracing::info!(name: "status.page_written", page = %path.display(), "status.page_written");
     Ok(PageWritten {
         page: path,

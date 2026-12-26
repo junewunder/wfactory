@@ -113,6 +113,19 @@ pub enum Error {
         if names.is_empty() { "none" } else { names }
     )]
     NoSuchCheckByEye { name: String, names: String },
+    #[error("{} was not attached: {why}", file.display())]
+    NotAPictureToAttach { file: PathBuf, why: String },
+    #[error("nothing was attached: say in a line what the picture shows")]
+    NothingSaidOfWhatItShows,
+    #[error(
+        "nothing was attached: no change in {} calls for the check {check:?}, which covers {covers}, so there is nothing a picture could show after it. Attach it in the checkout or work tree that holds the change, or as one from before",
+        checkout.display()
+    )]
+    NoChangeToShowAfter {
+        check: String,
+        covers: String,
+        checkout: PathBuf,
+    },
     #[error("say in a sentence what you saw: the next session reads it")]
     NothingSaidOfWhatWasSeen,
     #[error(

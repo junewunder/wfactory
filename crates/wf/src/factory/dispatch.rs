@@ -318,11 +318,11 @@ impl Factory {
                     self.moves_to_another_wf(args, state_dir, clock, out)
                 })
             }
-            FactoryCommand::NeededChecks => crate::run_where(
+            FactoryCommand::NeededChecks(args) => crate::run_where(
                 no_state,
                 &cli.global,
                 "needed-checks",
-                |state_dir, clock, out| self.needed_checks(state_dir, clock, out),
+                |state_dir, clock, out| self.needed_checks(args, state_dir, clock, out),
             ),
             FactoryCommand::Verified { pull_request } => crate::run_where(
                 no_state,
@@ -335,6 +335,11 @@ impl Factory {
                     self.saw(args, state_dir, clock, out)
                 })
             }
+            FactoryCommand::AttachPicture(args) => crate::run(
+                &cli.global,
+                lane::ATTACH_PICTURE_COMMAND,
+                |state_dir, clock, out| self.attach_picture(args, state_dir, clock, out),
+            ),
             FactoryCommand::RunCheck(args) => {
                 let ran = crate::run(&cli.global, "run-check", |state_dir, _, out| {
                     self.run_check(args, state_dir, out)

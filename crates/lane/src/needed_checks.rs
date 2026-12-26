@@ -241,7 +241,7 @@ pub(crate) fn called_for_in_words(by: &[String]) -> String {
 }
 
 pub(crate) struct ChangeHere {
-    since: String,
+    pub(crate) since: String,
     pub(crate) files: String,
     changed: Vec<String>,
 }
@@ -395,7 +395,7 @@ impl OwnerScope {
         known: &OwnerChecks,
     ) -> Result<(NeededChecks, String), Error> {
         let change = self.change_here(repo)?;
-        let by_eye = self.needed_by_eye(store, &change)?;
+        let by_eye = self.needed_by_eye(store, repo, &change)?;
         let ends = (change.since.as_str(), git_tree_of(&change.files));
         let calls = calls_of(&self.may_run, &self.checkout, ends, &change.changed)?;
         let covered: BTreeSet<&str> = calls
