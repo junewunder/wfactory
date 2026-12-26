@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::declaration::Example;
 use super::fixture::Fixture;
-use super::{LeftOut, Refused, ScriptTool, ScriptTools, name_of};
+use super::{LeftOut, Refused, ScriptTool, ScriptTools};
 use crate::cli::TryToolsArgs;
 use crate::job::{ended_by_signal, interrupted_by};
 use crate::output::{Output, Render};
@@ -172,7 +172,7 @@ pub(crate) fn try_tools(
     let left_out: Vec<String> = found
         .left_out
         .iter()
-        .filter(|left| wanted(&name_of(&left.file)) || is_a_whole_folder(left))
+        .filter(|left| left.tool.as_deref().is_none_or(wanted))
         .map(LeftOut::to_string)
         .collect();
     let passed = interrupted_by.is_none()
@@ -246,16 +246,14 @@ fn show_line(tried: &TriedExample, out: Output) -> anyhow::Result<()> {
 }
 
 fn refuse_unknown(names: &[String], found: &ScriptTools) -> anyhow::Result<()> {
-    let left_out = found
-        .left_out
-        .iter()
-        .filter(|left| !is_a_whole_folder(left));
-    let known: Vec<String> = found
+    let left_out = found.left_out.iter().filter_map(|left| left.tool.clone());
+    let mut known: Vec<String> = found
         .scripts
         .iter()
         .map(|tool| tool.name.clone())
-        .chain(left_out.map(|left| name_of(&left.file)))
+        .chain(left_out)
         .collect();
+    known.dedup();
     for name in names {
         ensure!(
             known.contains(name),
@@ -264,10 +262,6 @@ fn refuse_unknown(names: &[String], found: &ScriptTools) -> anyhow::Result<()> {
         );
     }
     Ok(())
-}
-
-fn is_a_whole_folder(left: &LeftOut) -> bool {
-    !super::is_a_declaration(&left.file)
 }
 
 fn start_of(said: &str) -> String {

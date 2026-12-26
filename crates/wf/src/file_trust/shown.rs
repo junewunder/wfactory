@@ -1,12 +1,35 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use harness_file::{Command, FILE, HarnessFile, Runs};
+use harness_file::{Command, FILE, HarnessFile, Runs, Tool};
+use jiff::SignedDuration;
 use serde::Serialize;
 
 use super::{FileTrust, Stands, WhyHeldBack};
 use crate::output::Render;
+use crate::script_tools::Declaration;
 
-type Entries<'f> = BTreeMap<(&'static str, &'f str), &'f Runs>;
+type Entries<'f> = BTreeMap<(&'static str, &'f str), Entry<'f>>;
+
+#[derive(PartialEq, Eq)]
+enum Entry<'f> {
+    Runs(&'f Runs),
+    Tool {
+        command: &'f Command,
+        time_limit: Option<SignedDuration>,
+    },
+    FolderOfTools,
+}
+
+impl Entry<'_> {
+    fn of_a_tool(tool: &Tool) -> Entry<'_> {
+        let declared = Declaration::read(tool.declaration()).ok();
+        Entry::Tool {
+            command: &tool.command,
+            time_limit: declared.and_then(|it| SignedDuration::try_from(it.time_limit).ok()),
+        }
+    }
+}
 
 #[derive(Serialize)]
 #[serde(transparent)]
@@ -36,18 +59,42 @@ fn over_lines(text: &str) -> String {
 
 fn entries(file: &HarnessFile) -> Entries<'_> {
     let checks = file.checks.iter();
-    let checks = checks.map(|check| (("check", check.name.as_str()), &check.runs));
+    let checks = checks.map(|check| (("check", check.name.as_str()), Entry::Runs(&check.runs)));
     let jobs = file.jobs.iter();
-    let jobs = jobs.map(|job| (("job", job.name.as_str()), &job.runs));
-    checks.chain(jobs).collect()
+    let jobs = jobs.map(|job| (("job", job.name.as_str()), Entry::Runs(&job.runs)));
+    let tools = file.tools.iter();
+    let tools = tools.map(|tool| (("tool", tool.name.as_str()), Entry::of_a_tool(tool)));
+    let folder = file.tool_folder.as_deref().and_then(Path::to_str);
+    let folder = folder.map(|folder| (("tools", folder), Entry::FolderOfTools));
+    checks.chain(jobs).chain(tools).chain(folder).collect()
 }
 
-fn what_runs(runs: &Runs) -> String {
-    let command = match &runs.command {
+fn command_line(command: &Command) -> String {
+    let command = match command {
         Command::Shell(line) => over_lines(line),
         Command::Words(words) => over_lines(&lane::shell_join(words)),
     };
-    let mut shown = format!("  runs:    {command}\n");
+    format!("  runs:    {command}\n")
+}
+
+fn what_runs(entry: &Entry<'_>) -> String {
+    match entry {
+        Entry::Runs(runs) => what_a_run_runs(runs),
+        Entry::Tool {
+            command,
+            time_limit,
+        } => {
+            let limits = time_limit.map(|limit| format!("  limits:  {limit:#}\n"));
+            command_line(command) + &limits.unwrap_or_default()
+        }
+        Entry::FolderOfTools => String::from(
+            "  runs:    each script of this folder with a declaration beside it, now or later\n",
+        ),
+    }
+}
+
+fn what_a_run_runs(runs: &Runs) -> String {
+    let mut shown = command_line(&runs.command);
     for (name, value) in &runs.env {
         shown.push_str(&format!("  with:    {name}={}\n", over_lines(value)));
     }
@@ -183,6 +230,21 @@ mod tests {
         assert_eq!(
             shown,
             "check a\n  runs:    true\\u{1b}[2K\\rmake \\u{202e} lint\n         | check b\n  with:    PATH=/made-up\n         | LAMP=on\n  limits:  1m\n"
+        );
+    }
+
+    #[test]
+    fn tools_are_shown_with_what_they_run_and_a_new_folder_of_them_is_named() {
+        let before =
+            file("[tool.say]\ncommand = \"one\"\ndescription = \"Say it\"\ntime = \"20s\"\n");
+        let shown = "tool say\n  runs:    one\n  limits:  20s\n";
+        assert_eq!(every_command(&before), shown);
+        let now = file(
+            "tools = \"lookups\"\n[tool.say]\ncommand = [\"two\"]\ndescription = \"Say it\"\ntime = \"20s\"\n",
+        );
+        assert_eq!(
+            what_changed(&before, &now),
+            "tool say is another command now:\n  runs:    two\n  limits:  20s\n  and was:\n  runs:    one\n  limits:  20s\n\ntools lookups is new:\n  runs:    each script of this folder with a declaration beside it, now or later\n"
         );
     }
 

@@ -91,7 +91,7 @@ impl Factory {
         crate::run(&global, TRUST, |_, _, _| {
             trust.accept(&text)?;
             out.show(&Said(String::from(
-                "Accepted. A session that is open already has the checks and jobs once it is started again.",
+                "Accepted. A session that is open already has the checks, jobs and tools once it is started again.",
             )))?;
             Ok(ExitCode::SUCCESS)
         })

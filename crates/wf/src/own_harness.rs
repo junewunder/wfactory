@@ -13,7 +13,7 @@ use crate::logging::{
     STATE_DIR_NAME, find_state_dir, git_toplevel, main_checkout, main_checkout_of,
 };
 use crate::output::{Output, Render};
-pub(crate) use share::{in_the_file, is_the_same_name, named_in_both};
+pub(crate) use share::{in_the_file, is_the_same_name, named_in_both, tools_in_both};
 
 const FOLDER: &str = "private";
 const GUIDES: &str = "guides";
@@ -98,11 +98,17 @@ pub struct PrivateEntries {
     pub file: PathBuf,
     pub checks: Vec<String>,
     pub jobs: Vec<String>,
+    pub tools: Vec<String>,
     pub guides: Vec<String>,
 }
 
 impl PrivateEntries {
-    pub(crate) fn of(file: &Path, checks: &[String], jobs: &[String]) -> PrivateEntries {
+    pub(crate) fn of(
+        file: &Path,
+        checks: &[String],
+        jobs: &[String],
+        tools: &[String],
+    ) -> PrivateEntries {
         let guides = file
             .parent()
             .map(|folder| guides_in(&folder.join(GUIDES)))
@@ -111,6 +117,7 @@ impl PrivateEntries {
             file: file.to_owned(),
             checks: checks.to_vec(),
             jobs: jobs.to_vec(),
+            tools: tools.to_vec(),
             guides: guides
                 .iter()
                 .filter_map(|guide| Some(guide.file_stem()?.to_string_lossy().into_owned()))
@@ -125,6 +132,7 @@ impl PrivateEntries {
         let named: Vec<String> = [
             of("checks", &self.checks),
             of("jobs", &self.jobs),
+            of("tools", &self.tools),
             of("guides", &self.guides),
         ]
         .into_iter()
@@ -322,7 +330,7 @@ impl Render for PrivateSetup {
     fn human(&self) -> String {
         let file = self.file.display();
         let mut text = if self.file_is_new {
-            format!("wrote {file}: put your checks and jobs there\n")
+            format!("wrote {file}: put your checks, jobs and tools there\n")
         } else {
             format!("{file} stays as it is\n")
         };
@@ -382,7 +390,7 @@ mod tests {
     #[test]
     fn the_first_private_file_is_one_the_reader_takes_with_its_examples_too() {
         let empty = HarnessFile::parse(super::FIRST_FILE).unwrap();
-        assert_eq!(empty, HarnessFile::default());
+        assert!(empty.checks.is_empty() && empty.jobs.is_empty() && empty.tools.is_empty());
         let uncommented = super::FIRST_FILE.replace("# ", "");
         let read = HarnessFile::parse(&uncommented).unwrap();
         assert_eq!((read.checks.len(), read.jobs.len()), (1, 1));
