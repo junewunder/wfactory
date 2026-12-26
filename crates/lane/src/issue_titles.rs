@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::github::{hold_github, write_github};
 use crate::issue_queue::{ASKED_AT_ONCE, Record, records};
@@ -31,8 +31,7 @@ impl<'a> Titles<'a> {
             return Titles { issues, file: None };
         }
         let file = issues.gh.backoff.file().map(|file| {
-            let mut key = Sha256::new();
-            key.update(issues.gh.program.as_os_str().as_encoded_bytes());
+            let mut key = issues.gh.sign_in_key();
             for part in [issues.repo(), &format!("{:?}", issues.gh.words_from)] {
                 key.update([0]);
                 key.update(part);

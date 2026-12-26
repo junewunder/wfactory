@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
 use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
 
 use jiff::Timestamp;
+use sha2::{Digest, Sha256};
 
 use crate::git::{Git, RanBytes, Tool, ToolError, ran_bytes, ran_with_limit};
 use crate::pull_request::Gh;
@@ -37,15 +40,19 @@ fn sign_in_failed(why: &'static str) -> ToolError {
     crate::gather::tool_failure(|| ToolError::SignIn { why })
 }
 
-fn refused_token(ran: &RanBytes) -> bool {
-    if ran.code == Some(0) {
-        return false;
-    }
-    let error = String::from_utf8_lossy(&ran.stderr).to_ascii_lowercase();
-    ran.code == Some(4)
-        || error.contains("http 401")
-        || error.contains("401 unauthorized")
-        || error.contains("bad credentials")
+fn token_env(token: &str) -> [(&'static str, &str); 2] {
+    [("GH_TOKEN", token), ("GH_ENTERPRISE_TOKEN", token)]
+}
+
+const REFUSALS: [&str; 3] = ["http 401", "401 unauthorized", "bad credentials"];
+
+fn refusal_in(stderr: &[u8]) -> bool {
+    let error = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    REFUSALS.iter().any(|message| error.contains(message))
+}
+
+fn refused_token(code: Option<i32>, refusal: bool) -> bool {
+    code == Some(4) || (code != Some(0) && refusal)
 }
 
 fn hide_token(output: &mut [u8], token: &[u8]) {
@@ -57,10 +64,66 @@ fn hide_token(output: &mut [u8], token: &[u8]) {
     }
 }
 
+fn forward(
+    mut pipe: impl Read,
+    mut to: impl Write,
+    token: &[u8],
+    look_for_refusal: bool,
+) -> io::Result<bool> {
+    let mut pending = Vec::new();
+    let mut recent = Vec::new();
+    let mut refused = false;
+    let mut chunk = [0; 8192];
+    loop {
+        let n = pipe.read(&mut chunk)?;
+        if n == 0 {
+            to.write_all(&pending)?;
+            to.flush()?;
+            return Ok(refused);
+        }
+        if look_for_refusal && !refused {
+            recent.extend_from_slice(&chunk[..n]);
+            refused = refusal_in(&recent);
+            let keep = REFUSALS.iter().map(|s| s.len()).max().unwrap_or_default();
+            recent.drain(..recent.len().saturating_sub(keep));
+        }
+        pending.extend_from_slice(&chunk[..n]);
+        hide_token(&mut pending, token);
+        let partial = (1..token.len())
+            .rev()
+            .find(|&n| pending.ends_with(&token[..n]))
+            .unwrap_or_default();
+        let ready = pending.len() - partial;
+        to.write_all(&pending[..ready])?;
+        to.flush()?;
+        pending.drain(..ready);
+    }
+}
+
+fn invalid_settings() -> ToolError {
+    sign_in_failed(
+        "cannot read the settings for this factory. Give factory or session a command such as [\"get-token\", \"read\"]",
+    )
+}
+
 impl Gh {
+    pub(crate) fn sign_in_key(&self) -> Sha256 {
+        let mut key = Sha256::new();
+        key.update(self.program.as_os_str().as_encoded_bytes());
+        if let Some(command) = &self.token_command {
+            key.update([0]);
+            key.update(command.len().to_le_bytes());
+            for word in command {
+                key.update(word.len().to_le_bytes());
+                key.update(word);
+            }
+        }
+        key
+    }
+
     fn token(&self, command: &[String]) -> Result<String, ToolError> {
         let failed = || sign_in_failed("the command must print one token and exit successfully");
-        let (program, args) = command.split_first().ok_or_else(failed)?;
+        let (program, args) = command.split_first().ok_or_else(invalid_settings)?;
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
         let ran = ran_bytes(
             Tool::given_no_words(Path::new(program)),
@@ -79,6 +142,18 @@ impl Gh {
         Ok(token.to_owned())
     }
 
+    fn with_fresh_token<T, E: From<ToolError>>(
+        &self,
+        command: &[String],
+        mut call: impl FnMut(&str) -> Result<Option<T>, E>,
+    ) -> Result<T, E> {
+        if let Some(answer) = call(&self.token(command)?)? {
+            return Ok(answer);
+        }
+        call(&self.token(command)?)?
+            .ok_or_else(|| sign_in_failed("GitHub refused the replacement token too").into())
+    }
+
     pub(crate) fn with_token(
         &self,
         dir: &Path,
@@ -87,46 +162,88 @@ impl Gh {
         command: &[String],
         input: Option<&[u8]>,
     ) -> Result<RanBytes, ToolError> {
-        let call = || {
-            let token = self.token(command)?;
+        self.with_fresh_token(command, |token| {
             let mut env = env.to_vec();
-            env.push(("GH_TOKEN", &token));
+            env.extend(token_env(token));
             let mut ran = ran_bytes(Tool::gh(&self.program), dir, args, self.limit, &env, input)?;
             crate::gh_log::ran(dir, args, self.about.as_deref(), ran.code);
-            if refused_token(&ran) {
+            if refused_token(ran.code, refusal_in(&ran.stderr)) {
                 return Ok(None);
             }
             hide_token(&mut ran.stdout, token.as_bytes());
             hide_token(&mut ran.stderr, token.as_bytes());
-            Ok::<_, ToolError>(Some(ran))
-        };
-        if let Some(ran) = call()? {
-            return Ok(ran);
-        }
-        call()?.ok_or_else(|| sign_in_failed("GitHub refused the replacement token too"))
+            Ok(Some(ran))
+        })
     }
 
     pub fn session_gh(
         &self,
         args: &[&str],
     ) -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
-        use std::io::{Read, Write};
+        self.session_call(args, io::stdin(), io::stdout(), io::stderr())
+    }
+
+    fn session_call(
+        &self,
+        args: &[&str],
+        mut stdin: impl Read,
+        mut stdout: impl Write + Send,
+        mut stderr: impl Write,
+    ) -> Result<ExitCode, Box<dyn std::error::Error>> {
         let command = self
             .token_command
             .as_ref()
             .ok_or_else(|| sign_in_failed("no session token command was found"))?;
+        let replay = args
+            .iter()
+            .any(|arg| matches!(*arg, "-" | "-F-") || arg.ends_with("@-") || arg.ends_with("=-"));
         let mut input = Vec::new();
-        if args.iter().any(|arg| *arg == "-" || arg.ends_with("@-")) {
-            std::io::stdin().read_to_end(&mut input)?;
+        if replay {
+            stdin.read_to_end(&mut input)?;
         }
-        let ran = self.with_token(Path::new("."), args, &[], command, Some(&input))?;
-        std::io::stdout().write_all(&ran.stdout)?;
-        std::io::stderr().write_all(&ran.stderr)?;
-        Ok(std::process::ExitCode::from(
-            ran.code
-                .and_then(|code| u8::try_from(code).ok())
-                .unwrap_or(1),
-        ))
+        self.with_fresh_token(command, |token| {
+            let mut child = Command::new(&self.program)
+                .args(args)
+                .envs(token_env(token))
+                .stdin(if replay {
+                    Stdio::piped()
+                } else {
+                    Stdio::inherit()
+                })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let forwarded = std::thread::scope(|scope| {
+                if let Some(mut pipe) = child.stdin.take() {
+                    let body = &input;
+                    scope.spawn(move || {
+                        let _ = pipe.write_all(body);
+                    });
+                }
+                let out = child
+                    .stdout
+                    .take()
+                    .ok_or_else(|| io::Error::other("no gh stdout"))?;
+                let err = child
+                    .stderr
+                    .take()
+                    .ok_or_else(|| io::Error::other("no gh stderr"))?;
+                let printed = scope.spawn(|| forward(out, &mut stdout, token.as_bytes(), false));
+                let refused = forward(err, &mut stderr, token.as_bytes(), true);
+                printed
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e))?;
+                refused
+            });
+            let code = child.wait()?.code();
+            crate::gh_log::ran(Path::new("."), args, self.about.as_deref(), code);
+            if refused_token(code, forwarded?) {
+                return Ok(None);
+            }
+            Ok(Some(ExitCode::from(
+                code.and_then(|code| u8::try_from(code).ok()).unwrap_or(1),
+            )))
+        })
     }
 
     pub fn sign_in_held(
@@ -135,6 +252,9 @@ impl Gh {
         host: &str,
         lanes_env: &BTreeMap<String, String>,
     ) -> Result<HeldSignIn, ToolError> {
+        if self.token_command.as_deref() == Some(&[]) {
+            return Err(invalid_settings());
+        }
         if self.token_command.is_some() {
             return Ok(HeldSignIn::WithNobodyLoggedIn);
         }
@@ -235,7 +355,96 @@ fn without_user(authority: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{RemoteHost, remote_host};
+    use super::{ExitCode, Gh, RemoteHost, forward, remote_host};
+
+    fn signed_in() -> Gh {
+        Gh {
+            program: "sh".into(),
+            token_command: Some(vec!["echo".into(), "synthetic-secret".into()]),
+            ..Gh::on(crate::VirtualClock::new(jiff::Timestamp::UNIX_EPOCH))
+        }
+    }
+
+    #[test]
+    fn a_session_replays_piped_input_even_with_the_dash_attached_to_a_flag() {
+        let body = b"the body\nwith binary data \xff";
+        for flag in ["--body-file=-", "-F-", "--input=-", "-", "key=@-"] {
+            let dir = tempfile::tempdir().unwrap();
+            let saved = dir.path().join("first-body");
+            let saved = saved.to_str().unwrap();
+            let mut gh = signed_in();
+            gh.token_command = Some(vec![
+                "sh".into(),
+                "-c".into(),
+                r#"if test -e "$1"; then echo fresh; else echo expired; fi"#.into(),
+                "token".into(),
+                saved.into(),
+            ]);
+            let script = r#"
+if test "$GH_TOKEN" = expired; then
+    cat > "$1"
+    echo "HTTP 401 $GH_TOKEN" >&2
+    exit 1
+fi
+test "$GH_ENTERPRISE_TOKEN" = fresh && cat
+"#;
+            let mut output = Vec::new();
+            let mut errors = Vec::new();
+            let code = gh
+                .session_call(
+                    &["-c", script, "gh", saved, flag],
+                    &body[..],
+                    &mut output,
+                    &mut errors,
+                )
+                .unwrap();
+            assert_eq!(code, ExitCode::SUCCESS, "renew the session sign-in once");
+            assert_eq!(
+                std::fs::read(saved).unwrap(),
+                body,
+                "forward stdin for {flag}"
+            );
+            assert_eq!(output, body, "replay the same stdin for {flag}");
+            assert!(!String::from_utf8_lossy(&errors).contains("expired"));
+        }
+    }
+
+    #[test]
+    fn a_session_shows_progress_and_finishes_even_after_the_factory_call_limit() {
+        let mut gh = signed_in();
+        gh.limit = std::time::Duration::from_millis(250);
+        let progress = tempfile::NamedTempFile::new().unwrap();
+        let file = progress.path().to_str().unwrap();
+        let code = gh
+            .session_call(
+                &[
+                    "-c",
+                    r#"printf watching; sleep 0.5; test -s "$1""#,
+                    "gh",
+                    file,
+                ],
+                std::io::empty(),
+                progress.as_file(),
+                std::io::sink(),
+            )
+            .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS, "show progress before gh exits");
+        assert_eq!(std::fs::read(file).unwrap(), b"watching");
+    }
+
+    #[test]
+    fn a_token_and_a_refusal_can_each_straddle_reads_from_gh() {
+        for both in [b"HTTP 401 secret".as_slice(), b"secret HTTP 401"] {
+            for split in 1..both.len() {
+                use std::io::Read;
+                let input = both[..split].chain(&both[split..]);
+                let mut shown = Vec::new();
+                assert!(forward(input, &mut shown, b"secret", true).unwrap());
+                assert!(!String::from_utf8_lossy(&shown).contains("secret"));
+                assert_eq!(shown.len(), both.len());
+            }
+        }
+    }
 
     #[test]
     fn a_remotes_host_is_read_from_every_way_git_writes_one() {

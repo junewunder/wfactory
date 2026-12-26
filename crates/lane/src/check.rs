@@ -841,7 +841,7 @@ impl Cx<'_> {
                     in_flight.seq,
                     Launch {
                         sandbox: None,
-                        command: check.command.clone(),
+                        command: check.job_command(self.gh())?,
                         dir: &workspace.path,
                         env: self.whose_job().into_iter().chain(told).collect(),
                         memory_max: check.memory_max,
@@ -860,6 +860,7 @@ impl Cx<'_> {
             .restore(&workspace.path, candidate.commit())
             .map_err(Error::from)?;
         drop(trees);
+        crate::posts_status::check_sign_in(&waited.job)?;
         let tree = self.tree_of(candidate.commit())?;
         let this_run = NotOnRecordYet {
             job: &waited.job,

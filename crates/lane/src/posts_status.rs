@@ -6,7 +6,38 @@ use crate::session::shell_join;
 const NAME: &str = "post-checks-status";
 const TIME_LIMIT: SignedDuration = SignedDuration::from_mins(3);
 
+const PUSH: &str = r#"set -e
+head=$(git rev-parse HEAD)
+git push -q origin "$head:refs/wf-checked/$head""#;
+
+pub(crate) fn check_sign_in(job: &jobs::Job) -> Result<(), crate::Error> {
+    if let [_, _, _, name, _, _, flag] = job.spec.command.as_slice()
+        && name == NAME
+        && flag == crate::GITHUB_JOB
+    {
+        crate::github::check_job_sign_in(job)?;
+    }
+    Ok(())
+}
+
 impl RunCheck {
+    pub(crate) fn job_command(&self, gh: &crate::Gh) -> Result<Vec<String>, crate::Error> {
+        let mut command = self.command.clone();
+        if gh.token_command.is_some()
+            && let [sh, flag, script, name, _] = command.as_mut_slice()
+            && sh == "sh"
+            && flag == "-c"
+            && name == NAME
+            && let Some(api) = script
+                .strip_prefix(PUSH)
+                .and_then(|rest| rest.strip_prefix("\ngh "))
+        {
+            *script = format!("{PUSH}\nexec \"$2\" \"$3\" {api}");
+            command.extend(crate::github::job_launcher()?);
+        }
+        Ok(command)
+    }
+
     pub fn posts_status(repository: &str, status: &str, description: &str) -> RunCheck {
         let fields = shell_join(&[
             String::from("-f"),
@@ -15,9 +46,7 @@ impl RunCheck {
             format!("description={description}"),
         ]);
         let script = format!(
-            r#"set -e
-head=$(git rev-parse HEAD)
-git push -q origin "$head:refs/wf-checked/$head"
+            r#"{PUSH}
 gh api --silent -X POST "repos/$1/statuses/$head" -f state=success {fields}"#
         );
         RunCheck {

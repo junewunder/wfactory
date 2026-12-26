@@ -1587,9 +1587,7 @@ impl<'a> Cx<'a> {
                 shell_join(&self.settings.submit_command),
             ),
         ]);
-        if let Some(path) = &self.settings.session_path {
-            vars.insert(String::from("PATH"), path.clone());
-        }
+        self.settings.set_session_path(&mut vars);
         let command_now = command(self)?;
         let job = self.launch_within(
             in_flight.seq,

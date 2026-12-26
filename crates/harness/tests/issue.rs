@@ -726,3 +726,26 @@ fi"#,
         "{body}"
     );
 }
+
+#[test]
+fn the_gate_status_uses_the_factory_token_only_after_git_push() {
+    let github = GitHub::with_a_ready_issue();
+    github.asks_for_a_fresh_factory_token();
+    let ssh = github.world.at("bin/ssh");
+    let original = std::fs::read_to_string(&ssh).unwrap();
+    github.world.installs(
+        "ssh",
+        &format!(
+            r#"
+case "${{GH_TOKEN:-}}:${{GH_ENTERPRISE_TOKEN:-}}" in *synthetic-factory-*) exit 1 ;; esac
+{original}"#
+        ),
+    );
+    github.works_the_issue();
+    assert!(
+        github.steps().contains(&"status"),
+        "{:#?}",
+        github.world.calls()
+    );
+    github.sent_as_factory("api --silent");
+}

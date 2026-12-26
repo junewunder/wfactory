@@ -1076,3 +1076,71 @@ fn a_gh_step_waiting_for_memory_checks_again_for_a_refusal_before_it_starts() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_remote_on_an_enterprise_server_uses_the_configured_token() {
+    let harness = Harness::new();
+    let github = FakeGithub::of(&harness);
+    let mut gh = github.gh(Duration::ZERO);
+    support::git(
+        &harness.root,
+        &[
+            "remote",
+            "add",
+            "enterprise",
+            "https://git.example.test/o/r.git",
+        ],
+    );
+    let host = gh.host_of(&harness.root, "enterprise").unwrap();
+    assert_eq!(host, "git.example.test");
+    os::write_program(
+        &gh.program,
+        r#"#!/bin/sh
+test "$GH_ENTERPRISE_TOKEN" = synthetic-enterprise || exit 1
+echo "$GH_ENTERPRISE_TOKEN" >&2
+echo "signed in on $4"
+"#,
+    )
+    .unwrap();
+    gh.token_command = Some(vec!["echo".into(), "synthetic-enterprise".into()]);
+    let ran = gh
+        .ran(&harness.root, &["api", "user", "--hostname", &host])
+        .unwrap();
+    assert_eq!(ran.code, Some(0), "provide GH_ENTERPRISE_TOKEN to gh");
+    assert_eq!(ran.stdout.trim(), "signed in on git.example.test");
+    assert!(!ran.stderr.contains("synthetic-enterprise"));
+}
+
+#[test]
+fn a_started_issue_step_refused_twice_reports_a_sign_in_error_even_on_replay() {
+    let harness = Harness::new();
+    let github = FakeGithub::of(&harness);
+    let claim = harness.claim("close an issue");
+    let mut store = harness.store();
+    let mut setup = harness.setup(&mut store, &harness.worker);
+    setup.settings.gh = github.gh(Duration::ZERO);
+    setup.settings.gh.token_command = Some(vec!["get-token".into()]);
+    let run = Issues::new(&setup.settings.gh, &harness.root, "o/r").close_step(1, "done");
+    let command = format!(
+        "{} {} {}",
+        os::executable().unwrap().display(),
+        lane::GITHUB_JOB,
+        run.command[1..].join(" ")
+    );
+    harness.check_does(&command, |_| vec![support::exited(4)]);
+    let start = |cx: &mut Cx<'_>| {
+        let workspace = cx.workspace().unwrap();
+        cx.start(&workspace, run.clone()).unwrap()
+    };
+    let started = start(&mut Cx::new(&mut setup, &claim));
+    let mut replay = Cx::new(&mut setup, &claim);
+    assert_eq!(start(&mut replay), started);
+    let waited = replay.wait_on(lane::Wait::on([started.on()]));
+    assert!(
+        matches!(
+            &waited,
+            Err(Stop::Broken(lane::Error::Tool(ToolError::SignIn { .. })))
+        ),
+        "report the GitHub sign-in failure to the program: {waited:?}"
+    );
+}

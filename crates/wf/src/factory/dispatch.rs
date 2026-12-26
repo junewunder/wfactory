@@ -23,13 +23,10 @@ impl Factory {
     pub fn main(mut self, revision: store::Revision) -> ExitCode {
         revision.names_this_program();
         crate::pinned_version::names_this_program();
-        self = match self.with_github_commands() {
-            Ok(factory) => factory,
-            Err(error) => return crate::exit_code(Err(error)),
-        };
-        if let Some(result) = self.session_gh() {
+        if let Some(result) = self.invokes_gh() {
             return crate::exit_code(result);
         }
+        self = self.with_github_commands();
         self = self.with_planned_variables(|name| std::env::var(name).ok());
         self = self.with_this_persons_private_file();
         self = match self.checked() {

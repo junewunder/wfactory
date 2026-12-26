@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use machines::unit::State;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 use tracker::{Cause, NewFence, Outside, Tracker, Wait};
 
 use crate::command::Run;
@@ -39,8 +39,7 @@ struct SharedLook {
 impl SharedLook {
     fn lock(gh: &Gh, at: &IssueRef) -> Option<Self> {
         let file = gh.backoff.file()?;
-        let mut key = Sha256::new();
-        key.update(gh.program.as_os_str().as_encoded_bytes());
+        let mut key = gh.sign_in_key();
         key.update([0]);
         key.update(at.key().to_ascii_lowercase());
         let path = file.with_added_extension(format!("held-{:x}.json", key.finalize()));
@@ -506,8 +505,7 @@ impl Issues {
         if crate::take::taking_by_key() || std::env::var_os(FRESH_ISSUES_ENV).is_some() {
             return ask();
         }
-        let mut key = Sha256::new();
-        key.update(self.gh.program.as_os_str().as_encoded_bytes());
+        let mut key = self.gh.sign_in_key();
         for part in [&self.repo, search, LISTED_FIELDS, &index.to_string()] {
             key.update([0]);
             key.update(part);

@@ -150,11 +150,16 @@ impl Cx<'_> {
         if let Some(job) = self.found_by_tag(seq)? {
             return Ok(job);
         }
+        let mut command = run.command.clone();
+        if github.is_some_and(|gh| gh.token_command.is_some()) && crate::issues::is_issue_step(run)
+        {
+            command.splice(..1, crate::github::job_launcher()?);
+        }
         self.launch_within(
             seq,
             Launch {
                 sandbox: None,
-                command: run.command.clone(),
+                command,
                 dir: &workspace.path,
                 env: self.whose_job(),
                 memory_max: run.memory_max,

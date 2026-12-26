@@ -170,6 +170,7 @@ impl Checkout {
             command.env_remove(name);
         }
         command.env("XDG_CACHE_HOME", &*HOLDS_THE_DIGEST_OF_WF);
+        command.env("XDG_CONFIG_HOME", self.dir.path().join("config"));
         command
     }
 
@@ -1369,6 +1370,26 @@ impl Checkout {
         });
         lines.collect()
     }
+}
+
+#[test]
+fn broken_github_settings_do_not_decide_checks_or_disable_guards() {
+    let checkout = Checkout::accepted(&[CHECKS_AND_JOBS, A_GUARD].concat());
+    let config = checkout.dir.path().join("config/wf");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("github.toml"), "[wf]\nfactory = [").unwrap();
+
+    let checked = checkout.wf(&["run-check", "passes"]);
+    assert!(checked.status.success(), "{checked:?}");
+    let unknown = checkout.wf(&["run-check", "missing"]);
+    assert_eq!(unknown.status.code(), Some(2), "{unknown:?}");
+    test_services::until(
+        "the guard to refuse the command despite github.toml",
+        || {
+            let heard = checkout.hears_before("pkill -f node");
+            heard["hookSpecificOutput"]["permissionDecision"] == "deny"
+        },
+    );
 }
 
 #[test]

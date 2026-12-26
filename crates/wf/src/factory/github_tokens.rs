@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -21,108 +20,158 @@ struct GithubCommands {
 }
 
 impl GithubCommands {
-    fn read(file: &Path, name: &str) -> anyhow::Result<Self> {
+    fn of(name: &str) -> Self {
+        let file = jobs::config_dir().join("wf/github.toml");
+        if file.is_absolute() {
+            Self::read(&file, name)
+        } else {
+            Self::default()
+        }
+    }
+
+    fn refused() -> Self {
+        Self {
+            factory: Some(Vec::new()),
+            session: Some(Vec::new()),
+        }
+    }
+
+    fn read(file: &Path, name: &str) -> Self {
         let text = match std::fs::read_to_string(file) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
+                return Self::default();
             }
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot read {}", file.display()));
-            }
+            Err(_) => return Self::refused(),
         };
-        let bad = || {
-            anyhow::anyhow!(
-                "in {}, use [{name}] and give factory or session a command such as [\"get-token\", \"read\"]",
-                file.display()
-            )
+        let Ok(mut tables) = toml::from_str::<toml::Table>(&text) else {
+            return Self::refused();
         };
-        let mut commands: BTreeMap<String, Self> = toml::from_str(&text).map_err(|_| bad())?;
-        let commands = commands.remove(name).unwrap_or_default();
+        let Some(table) = tables.remove(name) else {
+            return Self::default();
+        };
+        let Ok(commands) = table.try_into::<Self>() else {
+            return Self::refused();
+        };
         for command in commands.factory.iter().chain(&commands.session) {
             if command
                 .first()
                 .is_none_or(|program| program.trim().is_empty())
             {
-                return Err(bad());
+                return Self::refused();
             }
         }
-        Ok(commands)
+        commands
     }
 }
 
-fn session_command(gh: &lane::Gh, command: Option<Vec<String>>) -> Option<Vec<String>> {
-    let command = command?;
-    let via_session_path = gh.program == Path::new("gh")
-        && std::env::var_os("PATH").is_some_and(|path| {
-            std::env::split_paths(&path)
-                .find(|dir| dir.join("gh").is_file())
-                .is_some_and(|dir| {
-                    dir.parent()
-                        .is_some_and(|parent| parent.ends_with(SESSION_BIN))
-                })
-        });
-    (!via_session_path).then_some(command)
+fn session_sign_in(mut gh: lane::Gh, command: Option<Vec<String>>) -> lane::Gh {
+    gh.token_command = command;
+    if gh.token_command.is_some()
+        && gh.program == Path::new("gh")
+        && let Some(path) = std::env::var_os("PATH")
+    {
+        let mut found = std::env::split_paths(&path).filter(|dir| dir.join("gh").is_file());
+        let launcher = |dir: &Path| {
+            dir.parent()
+                .is_some_and(|parent| parent.ends_with(SESSION_BIN))
+        };
+        if found.next().is_some_and(|dir| launcher(&dir))
+            && let Some(real) = found.find(|dir| !launcher(dir))
+        {
+            gh.program = real.join("gh");
+        }
+    }
+    gh
+}
+
+fn github_job(gh: &lane::Gh, args: &[&str]) -> anyhow::Result<ExitCode> {
+    let ran = match lane::run_github_job(gh, args) {
+        Err(error @ lane::ToolError::SignIn { .. }) => {
+            return Ok(crate::exit_code_or(
+                Err(error.into()),
+                ExitCode::from(lane::GITHUB_SIGN_IN_EXIT),
+            ));
+        }
+        result => result?,
+    };
+    std::io::stdout().write_all(&ran.stdout)?;
+    std::io::stderr().write_all(&ran.stderr)?;
+    Ok(ExitCode::from(
+        ran.code
+            .and_then(|code| u8::try_from(code).ok())
+            .unwrap_or(1),
+    ))
+}
+
+fn in_session() -> bool {
+    std::env::var_os(lane::WF_UNIT).is_some() || std::env::var_os(lane::WF_REVIEW).is_some()
 }
 
 impl Factory {
-    pub(super) fn with_github_commands(mut self) -> anyhow::Result<Self> {
-        let file = jobs::config_dir().join("wf/github.toml");
-        if !file.is_absolute() {
-            return Ok(self);
-        }
-        let commands = GithubCommands::read(&file, &self.name)?;
+    pub(super) fn with_github_commands(mut self) -> Self {
+        let commands = GithubCommands::of(&self.name);
         if commands.factory.is_some() || commands.session.is_some() {
             if let Ok(dir) = std::env::var("XDG_CONFIG_HOME")
                 && Path::new(&dir).is_absolute()
             {
                 self.env.push((String::from("XDG_CONFIG_HOME"), dir));
             }
-            self.gh = self.gh.changed(|gh| lane::Gh {
-                token_command: if std::env::var_os(lane::WF_UNIT).is_some() {
-                    session_command(&gh, commands.session.clone())
+            self.gh = self.gh.changed(|gh| {
+                if in_session() {
+                    session_sign_in(gh, commands.session.clone())
                 } else {
-                    commands.factory
-                },
-                ..gh
+                    lane::Gh {
+                        token_command: commands.factory,
+                        ..gh
+                    }
+                }
             });
             self.session_token_command = commands.session;
         }
-        Ok(self)
-    }
-
-    pub(super) fn sign_in_for_command(mut self, command: &FactoryCommand) -> Self {
-        let lane = match command {
-            FactoryCommand::Mcp(args) => args.unit.is_some() || args.review.is_some(),
-            FactoryCommand::Hook(_) | FactoryCommand::GitHook(_) => {
-                std::env::var_os(lane::WF_UNIT).is_some()
-            }
-            _ => return self,
-        };
-        self.gh = self.gh.changed(|mut gh| {
-            gh.token_command = if lane {
-                session_command(&gh, self.session_token_command.clone())
-            } else {
-                None
-            };
-            gh
-        });
         self
     }
 
-    pub(super) fn session_gh(&self) -> Option<anyhow::Result<ExitCode>> {
+    pub(super) fn sign_in_for_command(mut self, command: &FactoryCommand) -> Self {
+        let session = match command {
+            FactoryCommand::Mcp(args) if args.unit.is_some() || args.review.is_some() => true,
+            FactoryCommand::Hook(_) | FactoryCommand::GitHook(_) => in_session(),
+            _ => return self,
+        };
+        let command = if session {
+            self.session_token_command.clone()
+        } else {
+            None
+        };
+        self.gh = self.gh.changed(|gh| session_sign_in(gh, command));
+        self
+    }
+
+    pub(super) fn invokes_gh(&self) -> Option<anyhow::Result<ExitCode>> {
         let mut args = std::env::args_os().skip(1);
-        if args.next()? != SESSION_GH {
+        let which = args.next()?;
+        if which != SESSION_GH && which != lane::GITHUB_JOB {
             return None;
         }
-        let gh = lane::Gh {
-            token_command: self.session_token_command.clone(),
-            ..self.gh.clone()
-        };
         let args: Vec<_> = args
             .map(|word| word.to_string_lossy().into_owned())
             .collect();
         let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let commands = GithubCommands::of(&self.name);
+        let mut gh = self.gh.clone();
+        if which == lane::GITHUB_JOB {
+            if std::env::var_os(lane::WF_UNIT).is_none()
+                || std::env::var_os(lane::WF_EFFECT).is_some()
+                || std::env::var_os(lane::WF_REVIEW).is_some()
+            {
+                return Some(Err(anyhow::anyhow!(
+                    "only a factory job uses the factory's GitHub sign-in"
+                )));
+            }
+            gh.token_command = commands.factory;
+            return Some(github_job(&gh, &args));
+        }
+        gh.token_command = commands.session;
         Some(
             gh.session_gh(&args)
                 .map_err(|error| anyhow::anyhow!("{error}")),
@@ -177,16 +226,18 @@ mod tests {
 factory = ["get-token", "write"]
 [two]
 session = ["get-token", "read"]
+[broken]
+sessoin = ["get-token", "read"]
 "#,
         )
         .unwrap();
-        let one = GithubCommands::read(&file, "one").unwrap();
+        let one = GithubCommands::read(&file, "one");
         assert_eq!(one.factory.unwrap(), ["get-token", "write"]);
         assert!(one.session.is_none());
-        let two = GithubCommands::read(&file, "two").unwrap();
+        let two = GithubCommands::read(&file, "two");
         assert!(two.factory.is_none());
         assert_eq!(two.session.unwrap(), ["get-token", "read"]);
-        let other = GithubCommands::read(&file, "other").unwrap();
+        let other = GithubCommands::read(&file, "other");
         assert!(other.factory.is_none() && other.session.is_none());
     }
 
@@ -194,13 +245,21 @@ session = ["get-token", "read"]
     fn a_bad_command_is_refused_without_printing_the_private_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("github.toml");
-        for value in ["[]", r#""synthetic-secret""#] {
+        for value in ["[]", r#""synthetic-secret""#, "["] {
             std::fs::write(&file, format!("[one]\nsession = {value}\n")).unwrap();
-            let error = GithubCommands::read(&file, "one")
-                .err()
-                .expect("reject a missing program or a literal token");
-            assert!(error.to_string().contains("get-token"));
-            assert!(!format!("{error:?}").contains("synthetic-secret"));
+            let commands = GithubCommands::read(&file, "one");
+            for token_command in [commands.factory, commands.session] {
+                let mut gh = lane::Gh::on(crate::SystemClock);
+                gh.program = dir.path().join("must-not-run");
+                gh.backoff.file = Some(dir.path().join("github.json"));
+                gh.token_command = token_command;
+                let error = gh.signed_in_login(dir.path()).unwrap_err();
+                assert!(
+                    matches!(error, lane::Error::Tool(lane::ToolError::SignIn { .. })),
+                    "{error}"
+                );
+                assert!(!format!("{error:?}").contains("synthetic-secret"));
+            }
         }
     }
 }

@@ -317,6 +317,47 @@ fn usage_read(path: &Path, used_percent: u32) -> jiff::Timestamp {
 }
 
 #[test]
+fn a_review_asked_for_by_hand_runs_gh_with_the_session_sign_in() {
+    let checkout = Checkout::with_a_change(&format!(
+        "test -z \"$GH_TOKEN\" && gh api user > \"$out/login\"\n{PASSES}"
+    ));
+    let config = checkout.told("config");
+    std::fs::create_dir_all(config.join("wf")).unwrap();
+    let token = checkout.told("token");
+    os::write_program(&token, "#!/bin/sh\necho synthetic-ticket-\"$1\"\n").unwrap();
+    std::fs::write(
+        config.join("wf/github.toml"),
+        format!(
+            "[tool-factory]\nfactory = [{token:?}, \"write\"]\nsession = [{token:?}, \"read\"]\n"
+        ),
+    )
+    .unwrap();
+    os::write_program(
+        checkout.told("gh"),
+        "#!/bin/sh\ntest \"$GH_TOKEN\" = synthetic-ticket-read && echo reader\n",
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        checkout.dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let mut mcp = Mcp::of(
+        checkout
+            .command(&["mcp"])
+            .env("XDG_CONFIG_HOME", config)
+            .env("PATH", path)
+            .env_remove("GH_TOKEN"),
+    );
+    mcp.asks(asked());
+    assert_eq!(
+        checkout.heard("login"),
+        "reader\n",
+        "use the session PATH for the reviewer's shell and give the token only to gh"
+    );
+}
+
+#[test]
 fn a_reviewer_that_asks_for_a_fix_gives_its_findings_and_the_store_has_them_with_their_tree() {
     let checkout = Checkout::with_a_change(ASKS_FOR_A_FIX);
     let before = (checkout.tree(), checkout.git(&["status", "--porcelain"]));

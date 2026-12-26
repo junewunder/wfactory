@@ -372,9 +372,9 @@ pub use crate::gather::{
 };
 pub use crate::git::{AUTHOR, GIT_PROTOCOLS_ENV, Git, ToolError, WFS_OWN_GIT, held_by_another_git};
 pub use crate::github::{
-    Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
-    REFUSALS_FORGOTTEN_AFTER, Refused, github_file, read_github, refused_for_rate_limit,
-    share_github_file,
+    Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GITHUB_JOB, GITHUB_SIGN_IN_EXIT,
+    GithubCalls, LONGEST_WAIT, PATIENCE, REFUSALS_FORGOTTEN_AFTER, Refused, github_file,
+    read_github, refused_for_rate_limit, run_github_job, share_github_file,
 };
 pub use crate::github_ask::{GithubAsk, ListedBy, WhichListed};
 pub use crate::github_repository::{github_repositories, github_repository};
@@ -756,6 +756,12 @@ pub struct Settings {
 }
 
 impl Settings {
+    fn set_session_path(&self, vars: &mut BTreeMap<String, String>) {
+        if let Some(path) = &self.session_path {
+            vars.insert(String::from("PATH"), path.clone());
+        }
+    }
+
     pub fn new(
         holder: impl Into<String>,
         submit_command: Vec<String>,
