@@ -1,6 +1,6 @@
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
@@ -18,6 +18,15 @@ use crate::hook::{App, Event, Moment, is_of_a_session_wf_started};
 const MARKS_DIR: &str = "opened-sessions";
 const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(200);
 pub const WAITS_FOR_THE_STORE: Duration = Duration::from_millis(300);
+
+static ONE_THREAD_RECORDS_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+pub fn in_turn_with_this_hooks_other_threads<T>(record: impl FnOnce() -> T) -> T {
+    let _turn = ONE_THREAD_RECORDS_AT_A_TIME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    record()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mark {
@@ -196,8 +205,10 @@ impl Opened {
             .name(String::from("opened session"))
             .spawn(move || {
                 let _entered = span.enter();
-                let recorded = os::busy_for_at_most(WAITS_FOR_THE_STORE, || {
-                    self.record_a_hook(&event.moment, &state_dir, now)
+                let recorded = in_turn_with_this_hooks_other_threads(|| {
+                    os::busy_for_at_most(WAITS_FOR_THE_STORE, || {
+                        self.record_a_hook(&event.moment, &state_dir, now)
+                    })
                 });
                 let _ = sender.send(self.or_logged(recorded));
             });

@@ -12,7 +12,7 @@ use tracker::{FirstLooks, Looked};
 use crate::commands::{DATABASE_FILE, open_store};
 use crate::hand::Hand;
 use crate::hook::{Answer, App, Event, Handler, Moment, StartedBy};
-use crate::opened::Opened;
+use crate::opened::{Opened, in_turn_with_this_hooks_other_threads};
 
 use content::Listed;
 use looked_in::LookedIn;
@@ -69,6 +69,13 @@ pub(crate) fn look_first(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<A
     }
     let set_aside = looked_in.looks_set_aside();
     if !set_aside.is_empty() {
+        keep(set_aside, opened, hand)?;
+    }
+    Ok(Answer::Nothing)
+}
+
+fn keep(set_aside: Vec<PathBuf>, opened: Opened, hand: &Hand<'_, ()>) -> anyhow::Result<()> {
+    in_turn_with_this_hooks_other_threads(|| {
         let mut store = open_store(hand.state_dir(), hand.now())?.reporting_moves();
         let session = opened.recorded_in(&mut store, hand.root().ok(), hand.now())?;
         for file in set_aside {
@@ -76,8 +83,8 @@ pub(crate) fn look_first(event: &Event, hand: &Hand<'_, ()>) -> anyhow::Result<A
             std::fs::remove_file(&file)
                 .with_context(|| format!("cannot remove {}", file.display()))?;
         }
-    }
-    Ok(Answer::Nothing)
+        Ok(())
+    })
 }
 
 pub fn changed_before<S>(
@@ -176,4 +183,112 @@ pub fn anything_was_changed_before<S>(
         &app.to_string(),
         session,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use jiff::Timestamp;
+    use lane::{Gh, SessionIds, VirtualClock};
+    use serde_json::json;
+    use tracker::Looked;
+
+    use super::keep;
+    use super::looked_in::LookedIn;
+    use super::work_tree::WorkTree;
+    use crate::commands::{DATABASE_FILE, open_store};
+    use crate::hand::{DefaultBranch, Hand};
+    use crate::hook::{App, Event};
+    use crate::mcp::ToolsOffered;
+    use crate::opened::{Opened, WAITS_FOR_THE_STORE, in_turn_with_this_hooks_other_threads};
+    use crate::output::Output;
+
+    const SESSION: &str = "s1";
+    const TREE: &str = "/repo";
+    const LONGER_THAN_A_TEST_TAKES: Duration = Duration::from_secs(60);
+
+    fn now() -> Timestamp {
+        Timestamp::from_second(1_800_000_000).unwrap()
+    }
+
+    fn hand(state_dir: &Path) -> Hand<'_, ()> {
+        Hand {
+            store: (),
+            state_dir,
+            clock: &now,
+            root: None,
+            gh: Gh::on(VirtualClock::new(now())),
+            scopes: None,
+            owner_checks: Vec::new(),
+            checks_by_eye: Vec::new(),
+            issue_queues: Vec::new(),
+            default_branch: DefaultBranch::default(),
+            memory_reserve: jobs::DEFAULT_MEMORY_RESERVE,
+            offers: ToolsOffered::default(),
+            answer_by: None,
+            guards: Vec::new(),
+            owner_jobs: Vec::new(),
+            default_worker: None,
+            stack_gates: Vec::new(),
+            out: Output::of(false),
+        }
+    }
+
+    #[test]
+    fn a_hooks_thread_that_writes_for_longer_than_the_wait_for_the_store_keeps_no_other_from_it() {
+        let state = tempfile::tempdir().unwrap();
+        let state = state.path();
+        drop(open_store(state, now()).unwrap());
+        let started = json!({
+            "hook_event_name": "SessionStart",
+            "session_id": SESSION,
+            "cwd": TREE,
+            "source": "startup",
+        });
+        let started = started.to_string();
+        let event = Arc::new(Event::read(App::ClaudeCode, started.as_bytes(), None).unwrap());
+        let ids =
+            SessionIds::of(|name| (name == lane::CLAUDE_SESSION_VAR).then(|| SESSION.to_owned()));
+        let opened = Opened::by_a_server(&ids, Path::new(TREE)).unwrap();
+        let mut looked_in = LookedIn::of(state, &event, true, now()).unwrap().unwrap();
+        let tree = WorkTree {
+            top: TREE.to_owned(),
+            repository: format!("{TREE}/.git"),
+        };
+        assert!(looked_in.is_first_in(&tree).unwrap());
+        looked_in
+            .set_aside(&Looked {
+                work_tree: TREE.to_owned(),
+                head: None,
+                found: Vec::new(),
+                may_miss_some: false,
+                at: now(),
+            })
+            .unwrap();
+        let set_aside = looked_in.looks_set_aside();
+        let beside = opened.clone();
+        let (recording, looking) = in_turn_with_this_hooks_other_threads(|| {
+            let writes = rusqlite::Connection::open(state.join(DATABASE_FILE)).unwrap();
+            writes.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let recording = opened.record_beside(&event, None, state, now()).unwrap();
+            let state = state.to_path_buf();
+            let looking = std::thread::spawn(move || {
+                os::busy_for_at_most(WAITS_FOR_THE_STORE, || {
+                    keep(set_aside, beside, &hand(&state))
+                })
+            });
+            std::thread::sleep(WAITS_FOR_THE_STORE * 2);
+            writes.execute_batch("COMMIT").unwrap();
+            (recording, looking)
+        });
+        looking.join().unwrap().unwrap();
+        assert!(recording.within(LONGER_THAN_A_TEST_TAKES).is_some());
+        let store = open_store(state, now()).unwrap();
+        let app = App::ClaudeCode.to_string();
+        let kept = tracker::first_look(store.sql().unwrap(), &app, SESSION, TREE).unwrap();
+        assert!(kept.is_some());
+    }
 }
