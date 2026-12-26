@@ -96,6 +96,17 @@ pub fn kind(name: &str) -> Option<(Kind, Vec<String>)> {
     the_one_kind(said)
 }
 
+const CHECKS_SOMETHING: &[&str] = &["check", "checks", "ci", "validate", "verify"];
+
+pub fn says_it_checks(name: &str) -> bool {
+    words(name).iter().any(|word| {
+        CHECKS_SOMETHING.contains(&word.as_str())
+            || KIND_WORDS
+                .iter()
+                .any(|(_, words)| words.contains(&word.as_str()))
+    })
+}
+
 pub fn the_one_kind(said: Vec<(Kind, String)>) -> Option<(Kind, Vec<String>)> {
     let first = said.first()?.0;
     if said.iter().any(|(kind, _)| *kind != first) {

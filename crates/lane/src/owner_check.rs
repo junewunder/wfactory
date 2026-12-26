@@ -12,14 +12,15 @@ use tracker::UnitId;
 
 use crate::Error;
 use crate::already_passed::{EarlierPass, OnFiles, VerdictsOnFiles};
-use crate::check::{Judged, RunCheck, limit_ms, memory_cap, verdict_of};
+use crate::check::{Judged, RunCheck, limit_ms, memory_cap};
 use crate::command::Run;
 use crate::files_here::{a_commit_can_hold, files_as_they_stand};
 use crate::finished_check::{FinishedCheck, Reuse};
 use crate::needed_checks::{FilesOfRun, OnTheseFiles};
 use crate::owner::{EarlierRuns, OwnerScope};
 use crate::session_jobs::{JobNow, follow_job};
-use crate::tools::{Budget, CheckRunner, RunAsk, Unanswered, ended_job};
+use crate::tools::{Budget, CheckRunner, RunAsk, Unanswered};
+use crate::tree_asked::tree_mark;
 use crate::what_failed::what_failed;
 
 pub use all_needed::{ALL_NEEDED, AllNeededAsk, AllNeededRun, NeededWait, RunNotCounted};
@@ -61,9 +62,15 @@ impl CheckedFiles {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OfferedIn {
+    offered: usize,
+    tree: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnerChecks {
-    unreported: BTreeMap<JobId, usize>,
+    unreported: BTreeMap<JobId, OfferedIn>,
     set_aside: BTreeMap<CheckedFiles, JobId>,
 }
 
@@ -115,10 +122,10 @@ impl OwnerChecks {
         Ok(())
     }
 
-    fn unreported_run_of(&self, offered: usize) -> Option<JobId> {
+    fn unreported_run_of(&self, asked: &OfferedIn) -> Option<JobId> {
         self.unreported
             .iter()
-            .find(|(_, of)| **of == offered)
+            .find(|(_, of)| *of == asked)
             .map(|(job, _)| *job)
     }
 }
@@ -286,8 +293,15 @@ impl OwnerScope {
     ) -> Result<RunsSoFar, Error> {
         Ok(RunsSoFar {
             earlier: self.earlier_runs(jobs, now, offered, &Run::from(check))?,
-            unreported: checks.unreported_run_of(offered),
+            unreported: checks.unreported_run_of(&self.offered_here(offered)),
         })
+    }
+
+    fn offered_here(&self, offered: usize) -> OfferedIn {
+        OfferedIn {
+            offered,
+            tree: tree_mark(&self.checkout),
+        }
     }
 
     fn answer_check(
@@ -339,7 +353,9 @@ impl OwnerScope {
         )? {
             Ok(job) => {
                 self.keep_start(runner, check, job.id, started_on.as_deref())?;
-                checks.unreported.insert(job.id, asked.offered);
+                checks
+                    .unreported
+                    .insert(job.id, self.offered_here(asked.offered));
                 (asked.started)(&job);
                 self.follow_check(runner, asked, job.id, checks, unanswered)
             }
@@ -360,32 +376,37 @@ impl OwnerScope {
     ) -> Result<OwnerCheckRun, Error> {
         let check = asked.check;
         let run = Run::from(check);
-        let (ran, output_tail) = match follow_job(runner, &run, id, asked.budget, unanswered)? {
-            JobNow::Ended { ran, output_tail } => (ran, output_tail),
-            JobNow::Running {
-                name,
-                job,
-                since,
-                ran,
-                time_limit,
-                output,
-                output_tail,
-            } => {
-                checks.unreported.insert(id, asked.offered);
-                return Ok(OwnerCheckRun::Running {
-                    check: name,
+        let (ran, judged, output_tail) =
+            match follow_job(runner, &run, id, asked.budget, unanswered)? {
+                JobNow::Ended {
+                    ran,
+                    judged,
+                    output_tail,
+                } => (ran, judged, output_tail),
+                JobNow::Running {
+                    name,
                     job,
                     since,
                     ran,
                     time_limit,
                     output,
                     output_tail,
-                });
-            }
-        };
+                } => {
+                    checks
+                        .unreported
+                        .insert(id, self.offered_here(asked.offered));
+                    return Ok(OwnerCheckRun::Running {
+                        check: name,
+                        job,
+                        since,
+                        ran,
+                        time_limit,
+                        output,
+                        output_tail,
+                    });
+                }
+            };
         let job = load_job(runner.store.sql()?, id)?;
-        let (ending, stopped_past_limit) = ended_job(&job, runner.store)?;
-        let judged = verdict_of(&ending, stopped_past_limit, check.time_limit);
         let kept = self.keep_end(runner, check, &job, &judged)?;
         unanswered.ran.remove(&id);
         checks.unreported.remove(&id);
@@ -401,7 +422,7 @@ impl OwnerScope {
         }))
     }
 
-    fn keep_start(
+    pub(crate) fn keep_start(
         &self,
         runner: &CheckRunner<'_>,
         check: &RunCheck,
@@ -423,7 +444,7 @@ impl OwnerScope {
         Ok(())
     }
 
-    fn keep_end(
+    pub(crate) fn keep_end(
         &self,
         runner: &CheckRunner<'_>,
         check: &RunCheck,
@@ -452,7 +473,7 @@ impl OwnerScope {
         Ok(ran_on)
     }
 
-    fn tree_of(&self, checkout: &Path) -> Option<String> {
+    pub(crate) fn tree_of(&self, checkout: &Path) -> Option<String> {
         match files_as_they_stand(checkout, &self.server) {
             Ok(tree) => Some(tree),
             Err(error) => {

@@ -178,7 +178,7 @@ impl GuardShown {
 
     fn comes_from(&self) -> String {
         match self.packs.as_slice() {
-            [] if self.by_wf => String::from("wf, beside any other guard"),
+            _ if self.by_wf => String::from("wf, beside any other guard"),
             [] => String::from("the factory's own"),
             [pack] => format!("the pack {pack}"),
             packs => format!("the packs {}", packs.join(", ")),
@@ -313,6 +313,16 @@ impl Factory {
                 }
                 Ok(ExitCode::SUCCESS)
             }
+            GuardsCommand::InstallGitHooks(args) => {
+                let install = self.install()?;
+                let here = std::env::current_dir().context("cannot read the current directory")?;
+                out.show(&if args.remove {
+                    install.remove_git_hooks(&here)?
+                } else {
+                    install.write_git_hooks(&here)?
+                })?;
+                Ok(ExitCode::SUCCESS)
+            }
         }
     }
 
@@ -376,7 +386,7 @@ impl Factory {
                 watching: way == Way::Watching && !dropped,
                 set_on_this_machine: !dropped && from.is_some() && self.is_set_here(guard, &here),
                 packs: from.map_or_else(Vec::new, |declared| declared.packs.clone()),
-                by_wf: from.is_none(),
+                by_wf: from.is_none_or(DeclaredGuard::is_of_wf),
                 new_until: from.and_then(|declared| seen.new_until(declared, now)),
                 fired_in_30_days: fired.get(&guard.name).copied().unwrap_or_default(),
                 apps: if dropped {

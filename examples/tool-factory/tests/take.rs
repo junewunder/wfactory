@@ -454,6 +454,7 @@ fn an_owners_session_takes_a_unit_its_program_checks_the_work_and_lands_it() {
             "count_words",
             "show_file",
             "needed_checks",
+            "failed_before",
             "verified",
             "github_read"
         ]
@@ -828,7 +829,7 @@ fn an_owners_session_waits_on_a_job_holding_nothing_then_takes_the_unit_again_an
     let unit = factory.unit(id);
     assert_eq!(unit["state"], "waiting");
     assert_eq!(unit["holder"], Value::Null);
-    let (refused, text) = mcp.call("take", json!({"unit": id}));
+    let (refused, text) = mcp.call("take", json!({"unit": id, "wait_seconds": 0}));
     assert!(refused, "{text}");
     assert!(
         text.contains("the wait is not over") && text.contains("once it is, take it"),
@@ -1084,7 +1085,10 @@ fn a_session_with_checks_only_is_sent_to_run_check_and_not_to_a_tool_it_does_not
     assert!(
         told.starts_with(&format!(
             "This session's check has_notes (job {job}) has been running since 20"
-        )) && told.ends_with("call run_check with check has_notes to hear how it ends."),
+        )) && told.ends_with(&format!(
+            "call run_check with check has_notes and directory {} to hear how it ends.",
+            factory.root.display()
+        )),
         "{told}"
     );
     let followed = mcp.answered("run_check", check);

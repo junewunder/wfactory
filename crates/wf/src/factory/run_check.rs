@@ -92,8 +92,8 @@ impl Factory {
             prepare: self.prepare,
             max_attempts: settings.max_attempts,
         };
-        let scope =
-            OwnerScope::new(checkout, Vec::new(), None).with_checks(self.owner_checks.clone());
+        let scope = OwnerScope::new(checkout.clone(), Vec::new(), None)
+            .with_checks(self.owner_checks.clone());
         let run = run_to_its_end(&scope, &mut runner, args, out)?;
         let signal = clock.heard().filter(|_| {
             matches!(
@@ -110,7 +110,16 @@ impl Factory {
             })?;
             return Ok(ended_by_signal(signal));
         }
-        let answered = Answered::of(&args.check, &run);
+        let mut answered = Answered::of(&args.check, &run);
+        if let OwnerCheckRun::Ended(finished) = &run
+            && let Some(before) = scope.failed_before(runner.store, &self.repo(checkout), finished)
+        {
+            answered.in_words = format!(
+                "{}\n\n{}",
+                answered.in_words.trim_end(),
+                before.in_words(None)
+            );
+        }
         out.show(&answered)?;
         Ok(ExitCode::from(answered.exit_code))
     }

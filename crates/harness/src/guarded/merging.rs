@@ -90,6 +90,7 @@ pub fn guard() -> Guard {
             ),
             next_time: String::from(TO_A_SESSION_SOMEONE_OPENED),
         })),
+        at_git: None,
     }
 }
 

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use jiff::Timestamp;
 use jobs::{Job, JobId, Jobs};
 use machines::Machine;
@@ -9,6 +11,7 @@ use tracker::{Claim, On, Tracker, UnitId};
 
 use crate::Error;
 use crate::command::{HowItRan, Ran, Run};
+use crate::files_copy::FilesCopy;
 use crate::owner::{OwnerJobTag, OwnerScope};
 use crate::session::SESSION_STEP;
 use crate::session_jobs::{ran_in_words, run_as_recorded, why_stopped};
@@ -29,6 +32,7 @@ pub struct StillRuns {
     pub job: JobId,
     pub since: Timestamp,
     pub followed_with: FollowedWith,
+    pub dir: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +93,7 @@ impl OwnerScope {
                     job: job.id,
                     since: job.launched_at,
                     followed_with,
+                    dir: job.spec.dir,
                 });
             } else if !was_told(&job) {
                 found.ended.extend(has_ended(store, &run, &job)?);
@@ -123,7 +128,7 @@ impl OwnerScope {
             let by_its_server =
                 tag.server == self.server || self.took_over_from.contains(&tag.server);
             let by_its_holder = self.holder.is_some() && tag.holder == self.holder;
-            if !(by_its_server || by_its_holder) {
+            if !(by_its_server || by_its_holder) || FilesCopy::of_an_owner_is_worked_by(&job) {
                 continue;
             }
             let (run, followed_with) = match self.offer_of(&tag, &job) {
@@ -131,7 +136,6 @@ impl OwnerScope {
                     (run, FollowedWith::RunOwnersCheck)
                 }
                 Some((_, run)) => (run, FollowedWith::Job),
-                None if tag.offered >= self.offer_of_copies() => continue,
                 None => (run_as_recorded(store.sql()?, &job)?, FollowedWith::Job),
             };
             started.push(Started {

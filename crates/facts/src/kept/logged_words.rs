@@ -44,6 +44,7 @@ pub const WORDS_IN_EVENTS: &[(&str, &[&str])] = &[
     (STARTED_BY_SESSION, &["run"]),
     ("job.waits_for_room", &["argv"]),
     ("landing.ended", &["note", "error"]),
+    ("mcp.failure_not_explained", &["why"]),
     ("mcp.message_not_given", &["why"]),
     ("observe.failed", &["why"]),
     ("os.run", &["command", "failed"]),

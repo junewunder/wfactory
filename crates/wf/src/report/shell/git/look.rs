@@ -426,8 +426,21 @@ impl Look {
         paths: &[String],
     ) -> anyhow::Result<Vec<PathBuf>> {
         let work_tree = self.work_tree()?;
-        let answer = self.bytes(&[&["clean", "--dry-run"], options].concat(), paths)?;
         let mut files = BTreeSet::new();
+        for path in self.would_clean_whole(options, paths)? {
+            files_at(work_tree, path, &mut files)?;
+        }
+        Ok(files.into_iter().collect())
+    }
+
+    pub(super) fn would_clean_whole(
+        &self,
+        options: &[&str],
+        paths: &[String],
+    ) -> anyhow::Result<Vec<PathBuf>> {
+        let work_tree = self.work_tree()?;
+        let answer = self.bytes(&[&["clean", "--dry-run"], options].concat(), paths)?;
+        let mut whole = Vec::new();
         for line in answer.split(|byte| *byte == b'\n') {
             if let Some(named) = line.strip_prefix(WOULD_REMOVE.as_bytes()) {
                 let named = self.paths_start_at.join(unquoted(named));
@@ -435,10 +448,10 @@ impl Look {
                 let inside = named.strip_prefix(work_tree).with_context(|| {
                     format!("git clean names {}, outside its work tree", named.display())
                 })?;
-                files_at(work_tree, inside.to_owned(), &mut files)?;
+                whole.push(inside.to_owned());
             }
         }
-        Ok(files.into_iter().collect())
+        Ok(whole)
     }
 }
 

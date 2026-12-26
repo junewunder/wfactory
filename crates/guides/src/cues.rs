@@ -1,3 +1,4 @@
+pub mod failed;
 pub mod finished;
 pub mod paths;
 pub mod words;
@@ -25,6 +26,7 @@ pub enum By {
     Path(PathBuf),
     Words(String),
     Question,
+    Failure(String),
 }
 
 pub const KINDS: &[Kind] = &[paths::KIND, words::KIND];

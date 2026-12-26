@@ -9,6 +9,7 @@ pub mod git;
 mod loops;
 mod options;
 mod places;
+mod printed;
 mod public;
 mod readers;
 mod reading;
@@ -33,6 +34,7 @@ pub use reading::{
 pub(crate) use reading::{Sight, ran_here, read_through, was_there};
 use scope::Item;
 pub use scope::{Ran, Scope, Set, Variables, assigned_by, program_named};
+pub(crate) use through::{FILLED_IN_LATER, Flags, commands_find_runs, flags, typed};
 pub(crate) use written::files_written_seen;
 pub use written::{FilesWritten, files_written};
 

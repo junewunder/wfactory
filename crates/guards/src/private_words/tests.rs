@@ -94,6 +94,7 @@ impl World {
                 .iter()
                 .map(|file| where_it_is_or_would_be(&folder.join(file)))
                 .collect(),
+            index: None,
             stops_by: None,
         }
     }

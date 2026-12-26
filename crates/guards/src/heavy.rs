@@ -79,6 +79,7 @@ pub fn guard<H: Heavy>() -> Guard {
         looks_again: Some(weighs_it_by_earlier_runs::<H>),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Looks(says_that_it_did_not_wait::<H>)),
+        at_git: None,
     }
 }
 

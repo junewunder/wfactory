@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
+use std::time::Duration;
 
 use secrets::{ReadList, Secrets, Words};
 
@@ -9,6 +10,8 @@ use crate::git::{Ran, Tool, ToolError, ran_with_limit};
 use crate::github_repository::github_repositories;
 
 pub const LIST_SETTING: &str = "wf.keptOutWords";
+const TIME_TO_NAME_THE_LISTS: Duration = Duration::from_secs(3);
+const HERE: &str = ".";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ListedWords {
@@ -61,7 +64,19 @@ fn of_those_so_far<T>(tell: impl FnOnce(&ListedSoFar) -> T) -> Option<T> {
         .map(tell)
 }
 
-pub fn hides_words_listed_in(folder: &Path) {
+pub fn hides_only_words_listed_in<'a>(folders: impl IntoIterator<Item = &'a Path>) {
+    LISTED_SO_FAR
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_default()
+        .folders
+        .insert(PathBuf::from(HERE));
+    for folder in folders {
+        hides_words_listed_in(folder);
+    }
+}
+
+fn hides_words_listed_in(folder: &Path) {
     let is_known = of_those_so_far(|so_far| so_far.folders.contains(folder));
     if is_known == Some(true) {
         return;
@@ -77,7 +92,7 @@ pub fn hides_words_listed_in(folder: &Path) {
 }
 
 pub fn without_listed_words(text: &str) -> String {
-    hides_words_listed_in(Path::new("."));
+    hides_words_listed_in(Path::new(HERE));
     of_those_so_far(|so_far| so_far.hidden.hide_listed(text)).unwrap_or_else(|| text.to_owned())
 }
 
@@ -132,7 +147,7 @@ fn whole_path(folder: &Path) -> String {
 
 fn lists_named(folder: &Path) -> Result<Vec<PathBuf>, ToolError> {
     let args = ["config", "--type=path", "--get-all", LIST_SETTING];
-    let ran = git_unlogged(folder, &args)?;
+    let ran = ran_with_limit(Tool::git(), folder, &args, TIME_TO_NAME_THE_LISTS, &[])?;
     match ran.code {
         Some(0) => Ok(ran.stdout.lines().map(PathBuf::from).collect()),
         Some(1) => Ok(Vec::new()),

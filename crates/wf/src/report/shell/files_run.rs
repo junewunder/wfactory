@@ -11,7 +11,7 @@ use super::{Ran, SHELLS, interpreter_run_by, program_named};
 pub(super) const DEEPEST_FILE_READ: usize = 3;
 pub(super) const MOST_FILES_IN_A_CALL: usize = 64;
 const LONGEST_FILE_READ: u64 = 64 * 1024;
-const READS_INTO_THIS_SHELL: [&str; 2] = [".", "source"];
+pub(super) const READS_INTO_THIS_SHELL: [&str; 2] = [".", "source"];
 const HOME: [&str; 3] = ["~", "$HOME", "${HOME}"];
 const HOLDS_ITS_PLACE: [char; 2] = ['$', '`'];
 const RUNS_A_COMMAND: [&str; 2] = ["$(", "`"];
@@ -210,12 +210,19 @@ impl FileRun {
         is_named_by_its_path.then(|| of(typed, Language::AsItsFirstLineSays))
     }
 
+    fn language_in(&self, text: &str) -> Option<Language> {
+        match self.language {
+            Language::AsItsFirstLineSays => language_of(text),
+            told => Some(told),
+        }
+    }
+
+    pub(super) fn is_in_shell(&self, text: &str) -> bool {
+        self.language_in(text) == Some(Language::Shell)
+    }
+
     pub(super) fn shell_text(&self, text: &str) -> Option<String> {
-        let language = match self.language {
-            Language::AsItsFirstLineSays => language_of(text)?,
-            told => told,
-        };
-        Some(match language {
+        Some(match self.language_in(text)? {
             Language::Python => shell_calls_of_python(text),
             Language::Shell | Language::AsItsFirstLineSays => text.to_owned(),
         })

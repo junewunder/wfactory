@@ -12,7 +12,8 @@ use crate::cli::McpArgs;
 use crate::commands::open_store;
 use crate::guard::ways::Ways;
 use crate::mcp::{
-    Ended, GuardsHere, OwnerSession, OwnerText, Served, Server, check_tools, send, unanswered,
+    Ended, Explainers, GuardsHere, OwnerSession, OwnerText, Served, Server, check_tools, send,
+    unanswered,
 };
 use crate::new_tests::Proving;
 use crate::opened::Opened;
@@ -204,6 +205,10 @@ impl Factory {
                     .collect::<Vec<_>>(),
                 hooks_count_from,
             ),
+            explainers: Explainers {
+                each: self.explains_failures.clone(),
+                surroundings: Some(self.surroundings()(state_dir.to_path_buf())),
+            },
         };
         let Served::Owner(owner) = &server.session else {
             return self.serve_lane(&mut server, read_before(held.as_deref(), handed), handed);
@@ -773,7 +778,7 @@ impl Factory {
                     };
                     let next = match &settled.settle {
                         lane::Settle::Suspended { .. } => format!(
-                            "Its work tree is kept, and this session holds no unit now. Once what it waits on has ended, call take with unit {} to go on with it, unless a lane took it first.",
+                            "Its work tree is kept, and this session holds no unit now. Once what it waits on has ended, call take with unit {} to go on with it, unless a lane took it first. Called sooner, take waits along for up to wait_seconds.",
                             settled.unit
                         ),
                         _ => String::from(
@@ -891,6 +896,7 @@ impl Factory {
             repo: self.repo(main_checkout),
             git_limit: lane::DEFAULT_GIT_LIMIT,
             gh: self.gh.clone(),
+            probes: self.probes.clone(),
         });
         Ok(OwnerSession {
             ids,

@@ -92,6 +92,7 @@ impl FactoryCommand {
             | FactoryCommand::Attend { .. }
             | FactoryCommand::Keep
             | FactoryCommand::Hook(_)
+            | FactoryCommand::GitHook(_)
             | FactoryCommand::FetchBranch
             | FactoryCommand::CopyCalls { .. }
             | FactoryCommand::RunCheck(_)

@@ -37,6 +37,7 @@ mod entries;
 mod env_files;
 mod error;
 mod failed_at;
+mod failed_before;
 mod failed_check_steps;
 mod failing_keepers;
 mod fence;
@@ -149,9 +150,11 @@ mod taken_in;
 mod text_as_of;
 mod told;
 mod tools;
+mod tree_asked;
 mod tries;
 mod unapproved;
 mod undo;
+mod unfinished_checks;
 mod unit_refs;
 mod unit_time;
 mod unlanded;
@@ -199,6 +202,7 @@ pub use crate::being_checked::{
     BEING_CHECKED_FOR, BEING_CHECKED_REFS, LEFT_TO_ITS_LANE, SAID_AGAIN_EVERY, SETTLES_CONFLICTS,
     STACK_LANDER_RUNS_REFS, stack_lander_runs,
 };
+pub use crate::brings_back::{LET_THROUGH_REFS, OWN_WORK_DIR};
 pub use crate::build::{
     BUILD_STEP, BUILDER_LOST, Build, Built, BuiltEntry, CAME_BACK_UNDER_ANOTHER_KEY, Keeps,
     PLACE_STEP, Placed, TREE_REMADE, step_writing, waits_for_builder,
@@ -246,6 +250,9 @@ pub use crate::entries::{
 pub use crate::env_files::secrets_near;
 pub use crate::error::Error;
 pub use crate::failed_at::{FailedAt, failed_at};
+pub use crate::failed_before::{
+    BeforeAsk, BeforeRun, BeforeTheChange, FailedBefore, NotRead, Unread,
+};
 pub use crate::failed_check_steps::{FailedCheckStep, failed_check_steps};
 pub use crate::failing_keepers::{
     FailingKeeper, KEEPER_RESTARTS_THAT_SHOW_A_FAILURE, KEEPER_RUNS_WELL_AFTER, failing_keepers,
@@ -266,7 +273,7 @@ pub use crate::gather::{
     GATHER_NAME_RULE, GATHERED_DIR, Gathered, IGNORES_ITSELF_AND_ALL_IT_HOLDS, gathered_dir,
     read_first_section,
 };
-pub use crate::git::{AUTHOR, GIT_PROTOCOLS_ENV, Git, ToolError, held_by_another_git};
+pub use crate::git::{AUTHOR, GIT_PROTOCOLS_ENV, Git, ToolError, WFS_OWN_GIT, held_by_another_git};
 pub use crate::github::{
     Backoff, FIRST_WAIT, GITHUB_FILE, GITHUB_FILE_ENV, GithubCalls, LONGEST_WAIT, PATIENCE,
     REFUSALS_FORGOTTEN_AFTER, Refused, github_file, read_github, refused_for_rate_limit,
@@ -298,8 +305,8 @@ pub use crate::keeper::{
     stack_named_tests_job_tag, unit_scopes_to_land,
 };
 pub use crate::kept_out::{
-    LIST_SETTING, ListedWords, hides_words_listed_in, listed_words, listed_words_but_for_addresses,
-    listed_words_of_each, without_listed_words,
+    LIST_SETTING, ListedWords, hides_only_words_listed_in, listed_words,
+    listed_words_but_for_addresses, listed_words_of_each, without_listed_words,
 };
 pub use crate::kept_texts::{KEPT_TEXTS_FILE, KeptText, KeptTexts};
 pub use crate::keyed::{
@@ -440,15 +447,18 @@ pub use crate::taken_by::{
 };
 pub use crate::text_as_of::{PullRequestAsOf, Stood, TextAsOf};
 pub use crate::tools::{
-    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, GITHUB_READ_TOOL, HAND_OVER_TOOL,
-    JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL, PAST_ANSWERS_TOOL,
-    READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR, SESSION_ENDED,
-    SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER, Unanswered,
-    VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name, session_scope,
+    ASK_OWNER_TOOL, CheckRun, CheckRunner, DEFAULT_CHECK_WAIT, FAILED_BEFORE_TOOL,
+    GITHUB_READ_TOOL, HAND_OVER_TOOL, JOB_TOOL, MAX_CHECK_WAIT, NEEDED_CHECKS_TOOL, NEW_TESTS_TOOL,
+    PAST_ANSWERS_TOOL, READ_INPUTS_TOOL, RESTARTED, RUN_CHECK_TOOL, RunAsk, SESSION_ACTOR,
+    SESSION_ENDED, SESSION_SUBMITTED, START_JOB_TOOL, SUBMIT_TOOL, SessionScope, TOOLS_SERVER,
+    Unanswered, VERIFIED_TOOL, all_served_tools, no_room_within, past_its_limit, served_name,
+    session_scope,
 };
+pub use crate::tree_asked::TreeAsked;
 pub use crate::tries::{RefusedTry, START_OVER_STEP, Try};
 pub use crate::unapproved::{Unapproved, UnapprovedIssue};
 pub use crate::undo::{LaterUnit, NotUndone, Revert, UNDO_REFS, Undoing, Undone, undo, undo_ref};
+pub use crate::unfinished_checks::{CheckInTree, UnfinishedChecks};
 pub use crate::unit_time::{
     Piece, Stretch, TimedStep, UnitTime, WaitedFor, covers, is_over, timed_steps,
 };
@@ -479,7 +489,7 @@ pub use crate::work::{
     expected_length, expected_length_under, expire_claims_of_gone_holders, expire_lapsed,
     finishes_waits, hold_keeper, hold_lander, hold_name, hold_session, hold_stack_lander,
     holder_gone, lander_gone, sees_a_lander, session_is_served, stack_lander_gone, stops_claiming,
-    tidy, too_long_kinds, usage_pause, work, work_one, work_tree_of,
+    tidy, too_long_kinds, unit_of_ref, usage_pause, work, work_one, work_tree_of,
 };
 pub use crate::workspace::{PreviousRefusal, Rebase, TreesHeld, Workspace, hold_trees};
 pub use cache::{entry_of, state_of};

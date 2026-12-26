@@ -125,7 +125,6 @@ impl LaneKind {
         &self,
         unit: &tracker::Unit,
         root: &Path,
-        gh: &Gh,
     ) -> Result<Option<String>, String> {
         if let Some(queue) = self.issues
             && unit.kind == queue.kind
@@ -139,22 +138,17 @@ impl LaneKind {
                 ));
             }
             match unit.state {
-                machines::unit::State::Queued => return Ok(Some(at.key())),
-                machines::unit::State::Stuck | machines::unit::State::Parked => {
-                    return Err(format!(
-                        "requeue or unpark unit {} before taking {} so the factory can claim it on GitHub",
-                        unit.id,
-                        at.key()
-                    ));
-                }
-                machines::unit::State::Waiting => {}
-                _ => return Ok(None),
+                machines::unit::State::Queued => Ok(Some(at.key())),
+                machines::unit::State::Stuck | machines::unit::State::Parked => Err(format!(
+                    "requeue or unpark unit {} before taking {} so the factory can claim it on GitHub",
+                    unit.id,
+                    at.key()
+                )),
+                _ => Ok(None),
             }
-            queue
-                .verify(&crate::Issues::new(gh, root, &repo), at.number)
-                .map_err(|e| e.to_string())?;
+        } else {
+            Ok(None)
         }
-        Ok(None)
     }
 
     pub fn queue() -> LaneKind {

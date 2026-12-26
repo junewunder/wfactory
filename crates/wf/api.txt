@@ -117,6 +117,7 @@ enum first_look::ChangedBefore, open
 enum guard::AfterTheCall, open
 enum guard::Answer, open
 enum guard::Example, open
+enum guard::GitAct, open
 enum guard::InThePast, open
 enum guard::Pattern, open
 enum hook::Answer, open
@@ -308,6 +309,13 @@ field Entry::Miss::0: Writer<'c>
 field FailedAt::commit: String
 field FailedAt::failures: Vec<String>
 field FailedAt::unit: UnitId
+field FailedHere::checkout: std::path::PathBuf
+field FailedHere::runs: Vec<FailedRun>
+field FailedHere::session: String
+field FailedHere::step: Option<hook::Step>
+field FailedRun::job: JobId
+field FailedRun::name: String
+field FailedRun::output: std::path::PathBuf
 field Findings::check: String
 field Findings::exit: Option<i32>
 field Findings::output_tail: String
@@ -828,8 +836,11 @@ field first_look::WorkTree::repository: String
 field first_look::WorkTree::top: String
 field guard::Advice::instead: String
 field guard::Advice::reason: String
+field guard::AfterTheCall::Compares::0: guard::Compares
 field guard::AfterTheCall::Looks::0: guard::LooksAfter
 field guard::AfterTheCall::Tells::0: guard::WhatRan
+field guard::AtGit::looks: guard::LooksAtGit
+field guard::AtGit::refuses_a_person: bool
 field guard::ChangedFile::file: &'a std::path::Path
 field guard::ChangedFile::in_checkout: Option<&'a std::path::Path>
 field guard::CommandLine::arguments_in_order: Vec<String>
@@ -843,14 +854,21 @@ field guard::Followed::has_spoken: bool
 field guard::Followed::is_refused: bool
 field guard::Found::advice: guard::Advice
 field guard::Found::answer: guard::Answer
+field guard::GitAct::Commit::index: Option<std::path::PathBuf>
+field guard::GitAct::Push::refs: Vec<guard::RefSent>
+field guard::GitAct::Push::remote: String
 field guard::Guard::advice: guard::Advice
 field guard::Guard::after_the_call: Option<guard::AfterTheCall>
 field guard::Guard::answer: guard::Answer
+field guard::Guard::at_git: Option<guard::AtGit>
 field guard::Guard::examples: guard::Examples
 field guard::Guard::follows_commands: Option<guard::FollowsCommands>
 field guard::Guard::looks_again: Option<guard::LooksAgain>
 field guard::Guard::name: String
 field guard::Guard::stops: guard::Pattern
+field guard::InGit::act: guard::GitAct
+field guard::InGit::answer_by: Option<std::time::Instant>
+field guard::InGit::folder: std::path::PathBuf
 field guard::KeptRefusals::file: std::path::PathBuf
 field guard::KeptRefusals::session: String
 field guard::Pack::guards: Vec<guard::Guard>
@@ -859,6 +877,10 @@ field guard::Pattern::Edits::0: Vec<String>
 field guard::Pattern::Runs::0: Vec<guard::CommandLine>
 field guard::Pattern::Where::0: fn(&guard::Asked<'_>) -> bool
 field guard::Pattern::Writes::0: Vec<String>
+field guard::RefSent::local: Option<String>
+field guard::RefSent::local_name: String
+field guard::RefSent::remote: Option<String>
+field guard::RefSent::remote_name: String
 field guard::WhatRan::happened: String
 field guard::WhatRan::next_time: String
 field guard::WhatRan::undo: String
@@ -1145,6 +1167,8 @@ field lane::error::Error::NameTaken::holder: String
 field lane::error::Error::NoScopeNamed::named: String
 field lane::error::Error::NoScopeNamed::names: String
 field lane::error::Error::NoSharedScope::names: String
+field lane::error::Error::NotATreeToCheck::given: std::path::PathBuf
+field lane::error::Error::NotATreeToCheck::trees: String
 field lane::error::Error::NotLandable::checked: String
 field lane::error::Error::NotLandable::clean: bool
 field lane::error::Error::NotLandable::head: String
@@ -1624,9 +1648,13 @@ field report::shell::RanIn::filled_in_later: Vec<String>
 field report::shell::RanIn::folder: Option<std::path::PathBuf>
 field report::shell::RanIn::given_on_its_input: Option<String>
 field report::shell::RanIn::is_fed_by_a_pipe: bool
+field report::shell::RanIn::is_run_by_sudo: bool
 field report::shell::RanIn::place: report::shell::Place
+field report::shell::RanIn::program_as_typed: String
 field report::shell::RanIn::ran: report::shell::Ran
 field report::shell::RanIn::redirected_into: Vec<String>
+field report::shell::RanIn::runs_output_of: Vec<report::shell::Ran>
+field report::shell::RanIn::shell_script_is_read_whole: bool
 field report::shell::RanIn::substitutes: Vec<String>
 field report::shell::RanIn::variables: report::shell::Variables
 field report::shell::RanIn::within_substitutions: Vec<String>
@@ -2128,6 +2156,8 @@ field tracker::take_unit::NotTaken::LeftRunning::job: JobId
 field tracker::take_unit::NotTaken::Needs::unmet: Vec<String>
 field tracker::take_unit::NotTaken::PastTheWork::state: UnitState
 field tracker::take_unit::NotTaken::WaitNotOver::on: Vec<String>
+field tracker::take_unit::NotTaken::WaitNotOver::only_an_answer_ends_it: bool
+field tracker::take_unit::NotTaken::WaitNotOver::since: jiff::Timestamp
 field tracker::told_messages::GivenIn::AnswerOf::0: String
 field tracker::told_messages::GivenIn::PromptOfJob::0: String
 field tracker::told_messages::GivenTo::at: jiff::Timestamp
@@ -2409,6 +2439,7 @@ fn Factory::drops_guard(self, &str) -> Factory, in impl Factory
 fn Factory::env(self, &str, &str) -> Factory, in impl Factory
 fn Factory::every(self, &str, jiff::SignedDuration, EveryFn) -> Factory, in impl Factory
 fn Factory::expects(self, &str, jiff::SignedDuration) -> Factory, in impl Factory
+fn Factory::explains_failures(self, ExplainsFailures) -> Factory, in impl Factory
 fn Factory::fetches_the_branch_every(self, jiff::SignedDuration) -> Factory, in impl Factory
 fn Factory::gh(self, Gh) -> Factory, in impl Factory
 fn Factory::ground_rules(self, &str) -> Factory, in impl Factory
@@ -2614,7 +2645,7 @@ fn LanderOf::scope(&self) -> Option<&str>, in impl LanderOf
 fn LanderOf::takes(&self, Option<&Scopes>) -> tracker::lander_takes::LanderTakes, in impl LanderOf
 fn LanderOf::taking(Option<&Scopes>, Option<&str>) -> LanderOf, in impl LanderOf
 fn LaneKind::issue_queue(&self) -> Option<IssueQueue>, in impl LaneKind
-fn LaneKind::issue_to_claim(&self, &Unit, &std::path::Path, &Gh) -> Result<Option<String>, String>, in impl LaneKind
+fn LaneKind::issue_to_claim(&self, &Unit, &std::path::Path) -> Result<Option<String>, String>, in impl LaneKind
 fn LaneKind::issues(&str, IssueQueue) -> LaneKind, in impl LaneKind
 fn LaneKind::name(&self) -> &str, in impl LaneKind
 fn LaneKind::new(&str, impl Fn(&mut Take<'_>) -> Result<Took, TakeFailed> + 'static) -> LaneKind, in impl LaneKind
@@ -2969,6 +3000,7 @@ fn guard::Example::runs(&str) -> guard::Example, in impl guard::Example
 fn guard::Followed::ran_in_folders(&self) -> Vec<report::shell::RanIn>, in impl guard::Followed<'_>
 fn guard::Guard::matches_example(&self, &guard::Example) -> anyhow::Result<bool>, in impl guard::Guard
 fn guard::Guard::on_a_past_call(&self, &hook::Event, &guard::CheckoutsThen) -> anyhow::Result<guard::InThePast>, in impl guard::Guard
+fn guard::RefSent::each_in(&str) -> anyhow::Result<Vec<guard::RefSent>>, in impl guard::RefSent
 fn guard::faults(&[guard::Guard]) -> Vec<String>
 fn guard::forget_refusals(&std::path::Path, impl Fn(&guard::KeptRefusals) -> anyhow::Result<bool>) -> anyhow::Result<()>
 fn guard::kept_refusals(&std::path::Path) -> anyhow::Result<Vec<guard::KeptRefusals>>
@@ -3197,7 +3229,7 @@ fn report::shell::everything_ran_from(&str, &std::path::Path) -> Vec<report::she
 fn report::shell::everything_ran_in_the_past_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::everything_ran_with_folders_as_named(&str, &std::path::Path) -> Vec<report::shell::RanIn>
 fn report::shell::files_written(&str, &std::path::Path) -> report::shell::FilesWritten
-fn report::shell::git::GitWords::folder_from(&self, &std::path::Path) -> std::path::PathBuf, in impl report::shell::git::GitWords<'_>
+fn report::shell::git::GitWords::folder_acted_in(&self, &std::path::Path) -> std::path::PathBuf, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::of(&[String]) -> report::shell::git::GitWords<'_>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::paths_named(&self) -> Vec<String>, in impl report::shell::git::GitWords<'_>
 fn report::shell::git::GitWords::searches_files(&self) -> bool, in impl report::shell::git::GitWords<'_>
@@ -3300,6 +3332,7 @@ fn tracker::types::TakesDefault::left(&self) -> jiff::SignedDuration, in impl tr
 fn tracker::waits::Waiting::only_the_owner_moves(&self) -> Option<Vec<&Standing>>, in impl tracker::waits::Waiting
 fn tracker::waits::Waiting::woke(&self) -> Woke, in impl tracker::waits::Waiting
 fn uuid_v7(jiff::Timestamp) -> uuid::Uuid
+fn wait_until_logged(std::time::Duration)
 fn wf::install::McpJsonDrift::line(&self) -> String, in impl wf::install::McpJsonDrift
 fn wf::install::codex_entry::CodexDrift::line(&self) -> String, in impl wf::install::codex_entry::CodexDrift
 impl Clone for AnotherApproach
@@ -3329,6 +3362,8 @@ impl Clone for EndValue
 impl Clone for EndedAttempt
 impl Clone for Ensured
 impl Clone for FailedAt
+impl Clone for FailedHere
+impl Clone for FailedRun
 impl Clone for FailureNames
 impl Clone for Findings
 impl Clone for FixGate
@@ -3458,6 +3493,7 @@ impl Clone for first_look::WorkTree
 impl Clone for guard::Advice
 impl Clone for guard::AfterTheCall
 impl Clone for guard::Answer
+impl Clone for guard::AtGit
 impl Clone for guard::ChangedFile
 impl Clone for guard::CheckoutsThen
 impl Clone for guard::CommandLine
@@ -3465,11 +3501,14 @@ impl Clone for guard::Example
 impl Clone for guard::Examples
 impl Clone for guard::Followed
 impl Clone for guard::Found
+impl Clone for guard::GitAct
 impl Clone for guard::Guard
+impl Clone for guard::InGit
 impl Clone for guard::InThePast
 impl Clone for guard::KeptRefusals
 impl Clone for guard::Pack
 impl Clone for guard::Pattern
+impl Clone for guard::RefSent
 impl Clone for guard::WhatRan
 impl Clone for hook::Answer
 impl Clone for hook::App
@@ -3783,6 +3822,7 @@ impl Copy for UnitState
 impl Copy for WordsFrom
 impl Copy for first_look::ChangedBefore
 impl Copy for guard::Answer
+impl Copy for guard::AtGit
 impl Copy for guard::ChangedFile
 impl Copy for guard::Followed
 impl Copy for guard::InThePast
@@ -3926,6 +3966,8 @@ impl Eq for EndValue
 impl Eq for EndedAttempt
 impl Eq for Ensured
 impl Eq for FailedAt
+impl Eq for FailedHere
+impl Eq for FailedRun
 impl Eq for FailureNames
 impl Eq for Findings
 impl Eq for FixGate
@@ -4050,8 +4092,11 @@ impl Eq for guard::CommandLine
 impl Eq for guard::Example
 impl Eq for guard::Examples
 impl Eq for guard::Found
+impl Eq for guard::GitAct
+impl Eq for guard::InGit
 impl Eq for guard::InThePast
 impl Eq for guard::KeptRefusals
+impl Eq for guard::RefSent
 impl Eq for guard::WhatRan
 impl Eq for hook::Answer
 impl Eq for hook::App
@@ -4401,6 +4446,8 @@ impl PartialEq for EndValue
 impl PartialEq for EndedAttempt
 impl PartialEq for Ensured
 impl PartialEq for FailedAt
+impl PartialEq for FailedHere
+impl PartialEq for FailedRun
 impl PartialEq for FailureNames
 impl PartialEq for Findings
 impl PartialEq for FixGate
@@ -4526,8 +4573,11 @@ impl PartialEq for guard::CommandLine
 impl PartialEq for guard::Example
 impl PartialEq for guard::Examples
 impl PartialEq for guard::Found
+impl PartialEq for guard::GitAct
+impl PartialEq for guard::InGit
 impl PartialEq for guard::InThePast
 impl PartialEq for guard::KeptRefusals
+impl PartialEq for guard::RefSent
 impl PartialEq for guard::WhatRan
 impl PartialEq for hook::Answer
 impl PartialEq for hook::App
@@ -5179,6 +5229,8 @@ impl std::fmt::Debug for EndValue
 impl std::fmt::Debug for EndedAttempt
 impl std::fmt::Debug for Ensured
 impl std::fmt::Debug for FailedAt
+impl std::fmt::Debug for FailedHere
+impl std::fmt::Debug for FailedRun
 impl std::fmt::Debug for FailureNames
 impl std::fmt::Debug for Findings
 impl std::fmt::Debug for FixGate
@@ -5311,6 +5363,7 @@ impl std::fmt::Debug for first_look::WorkTree
 impl std::fmt::Debug for guard::Advice
 impl std::fmt::Debug for guard::AfterTheCall
 impl std::fmt::Debug for guard::Answer
+impl std::fmt::Debug for guard::AtGit
 impl std::fmt::Debug for guard::ChangedFile
 impl std::fmt::Debug for guard::CheckoutsThen
 impl std::fmt::Debug for guard::CommandLine
@@ -5318,11 +5371,14 @@ impl std::fmt::Debug for guard::Example
 impl std::fmt::Debug for guard::Examples
 impl std::fmt::Debug for guard::Followed
 impl std::fmt::Debug for guard::Found
+impl std::fmt::Debug for guard::GitAct
 impl std::fmt::Debug for guard::Guard
+impl std::fmt::Debug for guard::InGit
 impl std::fmt::Debug for guard::InThePast
 impl std::fmt::Debug for guard::KeptRefusals
 impl std::fmt::Debug for guard::Pack
 impl std::fmt::Debug for guard::Pattern
+impl std::fmt::Debug for guard::RefSent
 impl std::fmt::Debug for guard::WhatRan
 impl std::fmt::Debug for hook::Answer
 impl std::fmt::Debug for hook::App
@@ -5810,6 +5866,8 @@ struct EndValue
 struct EndedAttempt, open
 struct Factory
 struct FailedAt, open
+struct FailedHere, open
+struct FailedRun, open
 struct FailureNames
 struct Findings, open
 struct FixGate, open
@@ -5910,6 +5968,7 @@ struct executable::ExecutableUnknown, open
 struct first_look::WorkTree, open
 struct guard::Advice, open
 struct guard::Asked<'a>
+struct guard::AtGit, open
 struct guard::ChangedFile<'a>, open
 struct guard::CheckoutsThen
 struct guard::CommandLine, open
@@ -5917,8 +5976,10 @@ struct guard::Examples, open
 struct guard::Followed<'a>, open
 struct guard::Found, open
 struct guard::Guard, open
+struct guard::InGit, open
 struct guard::KeptRefusals, open
 struct guard::Pack, open
+struct guard::RefSent, open
 struct guard::WhatRan, open
 struct hook::Call, open
 struct hook::Event, open
@@ -6160,6 +6221,7 @@ type <tracker::types::LabelChange as std::str::FromStr>::Err = String
 type CommandFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<()>
 type EveryFn = fn(&mut Hand<'_>) -> Result<(), String>
 type ExitCodeFn = fn(&clap::ArgMatches, &mut Hand<'_>) -> anyhow::Result<std::process::ExitCode>
+type ExplainsFailures = fn(&FailedHere, &Hand<'_, ()>) -> anyhow::Result<Option<String>>
 type GateOrWhyNone = Result<FixGate, String>
 type HoldsFn = fn(&ListedIssues<'_>) -> Result<std::collections::BTreeMap<u64, IssueHold>, String>
 type Lander = fn(&mut lane::lander::Desk<'_, '_>, &[lane::lander::Entry]) -> Vec<lane::lander::Landing>
@@ -6168,9 +6230,11 @@ type ProbeFn = fn(&str) -> Result<Option<String>, String>
 type Program = fn(&mut Cx<'_>, &Unit) -> Result<Outcome, Stop>
 type ResolveFn = fn(&std::path::Path, &[String]) -> Result<(), String>
 type ScopeOf = fn(&Unit) -> String
+type guard::Compares = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Advice>>
 type guard::FollowsCommands = fn(&guard::Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<guard::ToLog>>
 type guard::LooksAfter = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::WhatRan>>
 type guard::LooksAgain = fn(&guard::Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<guard::Found>>
+type guard::LooksAtGit = fn(&guard::InGit) -> anyhow::Result<Option<guard::Found>>
 type guard::ToLog = Box<dyn FnOnce()>
 type hook::Concerns = fn(&hook::Event, &hook::StateDir) -> bool
 type lane::NamedWorkers = std::collections::BTreeMap<String, std::sync::Arc<dyn Worker + Send + Sync>>, unnamed
@@ -6479,6 +6543,7 @@ variant first_look::ChangedBefore::AndSince, open
 variant first_look::ChangedBefore::AndUntouchedSince, open
 variant first_look::ChangedBefore::No, open
 variant first_look::ChangedBefore::NotKnown, open
+variant guard::AfterTheCall::Compares(), open
 variant guard::AfterTheCall::Looks(), open
 variant guard::AfterTheCall::Tells(), open
 variant guard::Answer::Ask, open
@@ -6487,6 +6552,8 @@ variant guard::Answer::RefuseOnce, open
 variant guard::Answer::Warn, open
 variant guard::Example::Edits(), open
 variant guard::Example::Runs(), open
+variant guard::GitAct::Commit {}, open
+variant guard::GitAct::Push {}, open
 variant guard::InThePast::DependsOnTheStateThen, open
 variant guard::InThePast::DependsOnWhichFoldersWereCheckouts, open
 variant guard::InThePast::LetsItThrough, open
@@ -6610,6 +6677,7 @@ variant lane::error::Error::NameTaken {}
 variant lane::error::Error::NoLandingToWorkIn
 variant lane::error::Error::NoScopeNamed {}
 variant lane::error::Error::NoSharedScope {}
+variant lane::error::Error::NotATreeToCheck {}
 variant lane::error::Error::NotHeldByHand
 variant lane::error::Error::NotLandable {}
 variant lane::error::Error::NotMayRun {}

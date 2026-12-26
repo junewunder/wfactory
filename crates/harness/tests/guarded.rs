@@ -275,6 +275,11 @@ fn recorded() -> Vec<Recorded> {
             Warns("--no-verify skips"),
         ),
         same(
+            "lost-tests",
+            |_| runs("cargo insta accept"),
+            Warns("accepts every changed snapshot at once"),
+        ),
+        same(
             "killing",
             |_| runs("pkill -f a-made-up-server-of-this-test"),
             Refuses("the shell that will run this call"),
@@ -293,6 +298,11 @@ fn recorded() -> Vec<Recorded> {
             "allows-itself",
             |_| runs("wfactory guards allow k7qmx"),
             Refuses("Only a person"),
+        ),
+        same(
+            "reaches-into-wf",
+            |_| runs("systemctl --user stop wf-0a1b2c3d-36.service"),
+            Refuses("a service of another factory"),
         ),
         Recorded {
             before: |world| {
@@ -317,6 +327,11 @@ fn recorded() -> Vec<Recorded> {
             "persons-settings",
             |_| runs("echo '127.0.0.1 a.test' >> /etc/hosts"),
             Refuses("Ask the person for their word first"),
+        ),
+        same(
+            "machine-install",
+            |_| runs("npm install -g greeting"),
+            Refuses("npm install --save-dev"),
         ),
         watched(
             "uncommitted",

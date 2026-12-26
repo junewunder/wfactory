@@ -82,17 +82,25 @@ impl Text {
     }
 }
 
-fn named(run: &CheckRun, folder: Option<&Path>, text: &Text) -> String {
-    let ran_in = match &run.ran_in {
+fn named(name: &str, ran_in: &RanIn, folder: Option<&Path>, text: &Text) -> String {
+    let ran_in = match ran_in {
         RanIn::TheSessionsFolder => None,
         RanIn::Folder(ran_in) if Some(ran_in.as_path()) == folder => None,
         RanIn::Folder(ran_in) => Some(text.path(ran_in, folder)),
         RanIn::NotKnown { .. } => Some(String::from("a folder not known")),
     };
-    let name = text.name(&run.name);
+    let name = text.name(name);
     match ran_in {
         Some(ran_in) => format!("{name} (in {ran_in})"),
         None => name,
+    }
+}
+
+fn settled_in(ran_in: &RanIn, folder: Option<&Path>) -> RanIn {
+    match (ran_in, folder) {
+        (RanIn::Folder(ran_in), _) => RanIn::Folder(settled(ran_in)),
+        (RanIn::TheSessionsFolder, Some(folder)) => RanIn::Folder(folder.to_path_buf()),
+        (other, _) => other.clone(),
     }
 }
 
@@ -160,10 +168,7 @@ fn checks(
         .checks
         .iter()
         .map(|run| CheckRun {
-            ran_in: match &run.ran_in {
-                RanIn::Folder(ran_in) => RanIn::Folder(settled(ran_in)),
-                other => other.clone(),
-            },
+            ran_in: settled_in(&run.ran_in, folder),
             ..run.clone()
         })
         .collect();
@@ -183,7 +188,7 @@ fn checks(
         .map(|(run, runs)| {
             let changed_since = changed_since(run, evidence, changes, folder);
             Check {
-                name: named(run, folder, text),
+                name: named(&run.name, &run.ran_in, folder, text),
                 runs,
                 verdict: run.verdict,
                 changed_while_it_ran: changed_while_it_ran(run, changed_since.as_ref(), changes)
@@ -239,7 +244,10 @@ pub fn recap_of(asked: &Asked<'_>, evidence: &Evidence, note: Option<&Note>) -> 
         subject: text.name(&made.subject),
         surely_its: made.surely,
     });
-    let left_running = evidence.left_running.iter().map(|what| text.name(what));
+    let left_running = evidence.left_running.iter().map(|left| {
+        let ran_in = settled_in(&left.ran_in, folder);
+        named(&left.what, &ran_in, folder, &text)
+    });
     let open = Open {
         failed_checks: checks
             .iter()

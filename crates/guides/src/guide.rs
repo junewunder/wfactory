@@ -3,14 +3,16 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::cues::failed::{self, Failed};
 use crate::cues::finished::{self, Finished};
 use crate::cues::{KINDS, paths, words};
 use crate::document::Named;
+use crate::quotes::{self, Quote};
 
 pub const BODY_MAX_WORDS: usize = 200;
 pub const INSTRUCTIONS: &str = "Instructions kept beside the code they are about.";
 pub const FENCE: &str = "+++";
-const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"] or finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] }, one or more of them, then another line +++ and the body, or from = \"docs/a.md#a-heading\" among them and no body";
+const FORM: &str = "begin it with a line +++, then cue = \"One line on when it applies.\" and paths = [\"src/**\"], words = [\"some words\"], finished = { changed = [\"web/**\"], untouched = [\"mobile/**\"] } or failed = { check = \"tests\", output = \"some text it printed\" }, one or more of them, then another line +++ and the body, or from = \"docs/a.md#a-heading\" among them and no body";
 const AREAS_FORM: &str = "write [[areas]], then paths = [\"src/**\"] and from = \"docs/a.md#a-heading\", once for each area";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -24,7 +26,11 @@ pub struct Guide {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished: Option<Finished>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<Failed>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<Quote>,
     pub body: String,
     #[serde(skip)]
     file: PathBuf,
@@ -35,8 +41,10 @@ struct Front {
     cue: String,
     reason: Option<String>,
     finished: Option<toml::Value>,
+    failed: Option<toml::Value>,
     from: Option<String>,
     areas: Option<Vec<Area>>,
+    quotes: Option<toml::Value>,
     #[serde(flatten)]
     called_for_by: BTreeMap<String, toml::Value>,
 }
@@ -152,7 +160,8 @@ impl Guide {
                 "its body has {count} words: write 1 to {BODY_MAX_WORDS}, or name a document with from"
             ));
         }
-        let has_a_cue = !front.called_for_by.is_empty() || front.finished.is_some();
+        let has_a_cue =
+            !front.called_for_by.is_empty() || front.finished.is_some() || front.failed.is_some();
         if front.areas.is_some() && (has_a_cue || front.from.is_some()) {
             faults.push(format!(
                 "beside its areas it has from or something else that calls for it: {AREAS_FORM}, and keep only cue and reason above them"
@@ -171,6 +180,12 @@ impl Guide {
         let finished = front
             .finished
             .and_then(|written| finished::read(written, &mut faults));
+        let failed = front
+            .failed
+            .and_then(|written| failed::read(written, &mut faults));
+        let quotes = front
+            .quotes
+            .map_or_else(Vec::new, |written| quotes::read(written, &mut faults));
         let written = match front.areas {
             None => vec![Written {
                 called_for_by,
@@ -188,7 +203,9 @@ impl Guide {
                 reason,
                 called_for_by: BTreeMap::new(),
                 finished,
+                failed,
                 from: None,
+                quotes,
                 body,
                 file: file.to_path_buf(),
             };
@@ -205,7 +222,9 @@ impl Guide {
             reason: None,
             called_for_by: BTreeMap::new(),
             finished: None,
+            failed: None,
             from: None,
+            quotes: Vec::new(),
             body,
             file: PathBuf::from(path),
         }
@@ -261,7 +280,10 @@ pub fn is_name(name: &str) -> bool {
 }
 
 fn every_key() -> String {
-    let keys = KINDS.iter().map(|kind| kind.key).chain([finished::KEY]);
+    let keys = KINDS
+        .iter()
+        .map(|kind| kind.key)
+        .chain([finished::KEY, failed::KEY]);
     keys.collect::<Vec<_>>().join(", ")
 }
 
@@ -273,7 +295,8 @@ fn called_for_by(
     for (key, value) in written {
         let Some(kind) = KINDS.iter().find(|kind| kind.key == key) else {
             faults.push(format!(
-                "its front matter has {key:?}, which means nothing: it takes cue, reason, from, areas, {}",
+                "its front matter has {key:?}, which means nothing: it takes cue, reason, from, areas, {}, {}",
+                quotes::KEY,
                 every_key()
             ));
             continue;
@@ -380,6 +403,42 @@ mod tests {
                 "cue = \"a\"\nfinished = { changed = [\"b\"], untouched = [\"../c\"] }",
                 "a",
                 "in untouched of finished, ",
+            ),
+            (
+                FILE,
+                "cue = \"a\"\nfailed = {}",
+                "a",
+                "names neither a check nor a text",
+            ),
+            (
+                FILE,
+                "cue = \"a\"\nfailed = { chek = \"b\", output = \"c\" }",
+                "a",
+                "names neither a check nor a text",
+            ),
+            (
+                FILE,
+                "cue = \"a\"\nfailed = { check = \"b\", output = \" \" }",
+                "a",
+                "output of failed is not one line",
+            ),
+            (
+                FILE,
+                "cue = \"a\"\nfailed = { output = \"b\\nc\" }",
+                "a",
+                "output of failed is not one line",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nquotes = [{{ file = \"a.rs\", words = \" \" }}]"),
+                "a",
+                "its quotes is not a list",
+            ),
+            (
+                FILE,
+                &format!("{FRONT}\nquotes = [{{ file = \"../a.rs\", words = \"b\" }}]"),
+                "a",
+                "in quotes, ",
             ),
             (FILE, FRONT, " ", "has 0 words"),
             (FILE, FRONT, &too_long, "has 201 words"),

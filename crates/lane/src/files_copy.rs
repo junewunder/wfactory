@@ -14,7 +14,10 @@ use crate::git::{AUTHOR, Git};
 use crate::owner::{OwnerScope, fresh_server_id};
 use crate::session_build::prepare_tree;
 use crate::session_jobs::{JobNow, follow_job};
-use crate::tools::{Budget, CheckRunner, NEW_TESTS_TOOL, RunIn, SessionScope, Unanswered, resolve};
+use crate::tools::{
+    Budget, CheckRunner, FAILED_BEFORE_TOOL, NEW_TESTS_TOOL, RunIn, SessionScope, Unanswered,
+    resolve,
+};
 use crate::work::{NameGuard, SessionCopyTag, hold, name_free, name_lock};
 use crate::workspace::{hold_trees, remove_work_tree};
 use crate::{DEFAULT_GIT_LIMIT, Error};
@@ -57,11 +60,33 @@ pub struct FilesToCopy {
     pub tree: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CopyOf<'a> {
+    Files(&'a FilesToCopy),
+    Commit(&'a str),
+}
+
+impl CopyOf<'_> {
+    fn asked_with(self) -> &'static str {
+        match self {
+            CopyOf::Files(_) => NEW_TESTS_TOOL,
+            CopyOf::Commit(_) => FAILED_BEFORE_TOOL,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyAsk<'a> {
     pub asked: &'a str,
     pub run: &'a Run,
     pub wait: SignedDuration,
+}
+
+#[derive(Debug)]
+pub(crate) enum CopyStart {
+    Started(Box<Job>),
+    WaitingForRoom { no_room: Box<NoRoom> },
+    NotPrepared { why: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +149,15 @@ impl FilesCopy {
 
     pub(crate) fn session(&self) -> Option<(UnitId, u32, i64)> {
         SessionCopyTag::session_named_in(&self.id)
+    }
+
+    pub(crate) fn of_an_owner_is_worked_by(job: &Job) -> bool {
+        let dir = &job.spec.dir;
+        dir.ends_with(TREE)
+            && dir
+                .ancestors()
+                .nth(2)
+                .is_some_and(|under| under.ends_with(OWNER_COPIES_DIR))
     }
 
     pub(crate) fn is_worked_by(&self, job: &Job) -> bool {
@@ -332,7 +366,7 @@ impl CopiedFor {
         &self,
         runner: &mut CheckRunner<'_>,
         tree: PathBuf,
-        run: &Run,
+        (called, run): (&str, &Run),
         budget: Budget,
     ) -> Result<Result<Job, Box<NoRoom>>, Error> {
         match self {
@@ -345,7 +379,7 @@ impl CopiedFor {
                     .map(|(tag, _)| tag.run)
                     .max();
                 let nth = last.unwrap_or(0) + 1;
-                owner.begin_in(runner, &tree, (offered, nth), (NEW_TESTS_TOOL, run), budget)
+                owner.begin_in(runner, &tree, (offered, nth), (called, run), budget)
             }
             CopiedFor::Unit(session) => {
                 let last = self
@@ -362,7 +396,7 @@ impl CopiedFor {
                 };
                 let began =
                     session.start_run(runner, run, tag.to_string(), budget, RunIn::Copy(tree))?;
-                session.log_if_started(NEW_TESTS_TOOL, &began);
+                session.log_if_started(called, &began);
                 Ok(began)
             }
         }
@@ -453,7 +487,9 @@ impl CopiedFor {
             .map(|held| held.made_for.files.clone())
             .unwrap_or_default();
         let (ran, output_tail) = match now {
-            JobNow::Ended { ran, output_tail } => (ran, output_tail),
+            JobNow::Ended {
+                ran, output_tail, ..
+            } => (ran, output_tail),
             JobNow::Running {
                 job,
                 since,
@@ -472,21 +508,27 @@ impl CopiedFor {
                 });
             }
         };
-        unanswered.ran.remove(&job);
-        let answer = match copies.0.remove(&job) {
-            Some(held) => {
-                let answer = held.copy.answer();
-                held.copy.remove_or_warn(self.files_in());
-                answer?
-            }
-            None => None,
-        };
         Ok(CopyRun::Ended {
             files,
             ran,
-            answer,
+            answer: self.done_with_copy(copies, job, unanswered)?,
             output_tail,
         })
+    }
+
+    pub(crate) fn done_with_copy(
+        &self,
+        copies: &mut FilesCopies,
+        job: JobId,
+        unanswered: &mut Unanswered,
+    ) -> Result<Option<String>, Error> {
+        unanswered.ran.remove(&job);
+        let Some(held) = copies.0.remove(&job) else {
+            return Ok(None);
+        };
+        let answer = held.copy.answer();
+        held.copy.remove_or_warn(self.files_in());
+        answer
     }
 
     pub fn run_in_a_copy(
@@ -500,28 +542,48 @@ impl CopiedFor {
         let span = self.span();
         let _entered = span.enter();
         let budget = Budget::start(runner.clock, ask.wait);
+        match self.start_copy(runner, copies, CopyOf::Files(files), ask, budget)? {
+            CopyStart::Started(job) => {
+                self.follow_copy_within(runner, copies, job.id, (ask.run, budget), unanswered)
+            }
+            CopyStart::WaitingForRoom { no_room } => Ok(CopyRun::WaitingForRoom { no_room }),
+            CopyStart::NotPrepared { why } => Ok(CopyRun::NotPrepared { why }),
+        }
+    }
+
+    pub(crate) fn start_copy(
+        &self,
+        runner: &mut CheckRunner<'_>,
+        copies: &mut FilesCopies,
+        of: CopyOf<'_>,
+        ask: &CopyAsk<'_>,
+        budget: Budget,
+    ) -> Result<CopyStart, Error> {
         let copy = self.fresh_copy(runner.state_dir)?;
         let held = HeldCopy {
             _held: hold(&copy.state_dir, copy.under, &copy.id)?,
             copy,
             made_for: MadeFor {
                 asked: ask.asked.to_owned(),
-                files: files.as_they_stand.clone(),
+                files: match of {
+                    CopyOf::Files(files) => files.as_they_stand.clone(),
+                    CopyOf::Commit(commit) => commit.to_owned(),
+                },
             },
         };
-        match self.start_in(runner, (&held, &files.tree), ask.run, budget) {
+        match self.start_in(runner, (&held, of), ask.run, budget) {
             Ok(Ok(job)) => {
-                copies.0.insert(job, held);
-                self.follow_copy_within(runner, copies, job, (ask.run, budget), unanswered)
+                copies.0.insert(job.id, held);
+                Ok(CopyStart::Started(Box::new(job)))
             }
             Ok(Err(no_room)) => {
                 held.copy.remove_or_warn(self.files_in());
-                Ok(CopyRun::WaitingForRoom { no_room })
+                Ok(CopyStart::WaitingForRoom { no_room })
             }
             Err(error) => {
                 held.copy.remove_or_warn(self.files_in());
                 match error {
-                    Error::PrepareFailed { why, .. } => Ok(CopyRun::NotPrepared { why }),
+                    Error::PrepareFailed { why, .. } => Ok(CopyStart::NotPrepared { why }),
                     other => Err(other),
                 }
             }
@@ -531,33 +593,40 @@ impl CopiedFor {
     fn start_in(
         &self,
         runner: &mut CheckRunner<'_>,
-        (held, files_tree): (&HeldCopy, &str),
+        (held, of): (&HeldCopy, CopyOf<'_>),
         run: &Run,
         budget: Budget,
-    ) -> Result<Result<JobId, Box<NoRoom>>, Error> {
-        self.write_copy(held, files_tree)?;
+    ) -> Result<Result<Job, Box<NoRoom>>, Error> {
+        self.write_copy(held, of)?;
         let tree = held.copy.tree();
         prepare_tree(runner, self.files_in(), &tree, &held.copy.kept())?;
-        let begun = self.begin_in(runner, tree, run, budget)?;
-        Ok(begun.map(|job| job.id))
+        self.begin_in(runner, tree, (of.asked_with(), run), budget)
     }
 
-    fn write_copy(&self, held: &HeldCopy, files_tree: &str) -> Result<(), Error> {
-        let HeldCopy { copy, made_for, .. } = held;
-        let dir = copy.dir();
-        std::fs::create_dir_all(&dir).map_err(io("create", &dir))?;
-        let path = dir.join(MADE_FOR);
-        std::fs::write(&path, serde_json::to_vec(made_for)?).map_err(io("write", &path))?;
+    fn commit_of(&self, of: CopyOf<'_>) -> Result<String, Error> {
+        let files = match of {
+            CopyOf::Files(files) => files,
+            CopyOf::Commit(commit) => return Ok(commit.to_owned()),
+        };
         let mut commit = AUTHOR.to_vec();
         commit.extend([
             "commit-tree",
-            files_tree,
+            &files.tree,
             "-p",
             "HEAD",
             "-m",
             "The checkout's files as they stood",
         ]);
-        let commit = GIT.run(self.files_in(), &commit)?;
+        Ok(GIT.run(self.files_in(), &commit)?)
+    }
+
+    fn write_copy(&self, held: &HeldCopy, of: CopyOf<'_>) -> Result<(), Error> {
+        let HeldCopy { copy, made_for, .. } = held;
+        let dir = copy.dir();
+        std::fs::create_dir_all(&dir).map_err(io("create", &dir))?;
+        let path = dir.join(MADE_FOR);
+        std::fs::write(&path, serde_json::to_vec(made_for)?).map_err(io("write", &path))?;
+        let commit = self.commit_of(of)?;
         let trees = hold_trees(&copy.state_dir)?;
         let tree = copy.tree().to_string_lossy().into_owned();
         GIT.run(

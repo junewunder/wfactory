@@ -123,6 +123,7 @@ fn no_forced_push() -> Guard {
         looks_again: None,
         follows_commands: None,
         after_the_call: None,
+        at_git: None,
     }
 }
 
@@ -393,14 +394,39 @@ fn a_script_that_ran_already_is_told_of_with_its_line() {
         way: Way::Strict,
     }];
     let event = Arc::new(event);
-    let look: fn(LooksAfter, &Asked<'_>) -> anyhow::Result<Option<WhatRan>> =
+    let look: fn(LooksBack, &Asked<'_>) -> anyhow::Result<Option<Spoken>> =
         |_, _| panic!("it looks after the call");
-    let judged = Judging::of_a_call_that_ran(&guards, &event, look, LONG_ENOUGH).judged();
+    let judged = Judging::of_a_call_that_ran(&guards, (&event, true), look, LONG_ENOUGH).judged();
     let hook::Answer::ForAgent(words) = judged.told_after(&event) else {
         panic!("the session is told nothing");
     };
     let wanted = "Found in a.sh:2, a script this call ran. It drops commits.";
     assert!(words.contains(wanted), "{words}");
+}
+
+#[test]
+fn only_a_shell_script_known_in_full_is_told_as_read_whole() {
+    let repository = Repository::new();
+    repository.commits("committed.sh", "rm a\n");
+    repository.has("new.sh", "rm a\n");
+    repository.has("new.py", "import os\nos.system('rm a')\n");
+    for (command, wanted) in [
+        ("bash new.sh", true),
+        ("cat > made.sh <<'E'\nrm a\nE\nbash made.sh", true),
+        ("bash committed.sh", false),
+        ("bash missing.sh", false),
+        ("python3 new.py", false),
+        ("make | tee -a new.sh; bash new.sh", false),
+    ] {
+        let event = repository.event(command);
+        let scripts = Scripts::default();
+        let asked = Asked::of(&event, None).unwrap().opening(&scripts);
+        let is_read = asked
+            .ran_in_folders()
+            .iter()
+            .any(|found| found.shell_script_is_read_whole);
+        assert_eq!(is_read, wanted, "{command}");
+    }
 }
 
 #[test]

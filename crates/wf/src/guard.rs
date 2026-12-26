@@ -1,7 +1,9 @@
 pub(crate) mod asked_calls;
+pub(crate) mod at_git;
 mod by_name;
 pub(crate) mod packs;
 mod past;
+pub(crate) mod reaches_into_wf;
 pub(crate) mod refusals;
 mod script_line;
 pub(crate) mod standing;
@@ -20,12 +22,13 @@ use globset::GlobBuilder;
 use jiff::Timestamp;
 use secrets::Secrets;
 
+use self::at_git::ActIn;
 use self::packs::{InForce, Way};
-use self::refusals::{RefusedCall, Settled};
+use self::refusals::{AskedBy, RefusedCall, Settled};
 use self::script_line::ScriptLine;
 use self::standing::Tried;
 use crate::hand::Hand;
-use crate::hook::hearing::{Ask, Asking, Failure};
+use crate::hook::hearing::{Ask, Asking, Failure, Surroundings};
 use crate::hook::{self, App, Call, Event, Moment};
 use crate::panics::caught;
 use crate::report::shell::git::{GitWords, with_home};
@@ -34,6 +37,7 @@ use crate::report::shell::{
     read_through, was_there,
 };
 
+pub use self::at_git::{AtGit, GitAct, InGit, LooksAtGit, RefSent};
 pub use self::packs::Pack;
 pub use self::past::{CheckoutsThen, InThePast};
 pub use self::refusals::{DIR as REFUSALS_DIR, KeptRefusals, forget_refusals, kept_refusals};
@@ -55,6 +59,7 @@ const OF_A_CALL_STILL_TO_COME: [&str; 5] = ["would", "will", "refuse", "refuses"
 const LETTERS_OF_A_CALL_SHOWN: usize = 100;
 const PASSES_AGAIN: &str = "Sent again, the same call passes.";
 pub(crate) const ALLOWS_ITSELF: &str = "allows-itself";
+pub(crate) const INSTALLS_GIT_HOOKS: &str = "install-git-hooks";
 const GIT_FOUND_NO_REPOSITORY: &str = "not a git repository";
 
 pub type FollowsCommands = fn(&Followed<'_>, &Hand<'_, ()>) -> anyhow::Result<Vec<ToLog>>;
@@ -89,10 +94,13 @@ pub type LooksAgain = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Fou
 
 pub type LooksAfter = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<WhatRan>>;
 
+pub type Compares = fn(&Asked<'_>, &Hand<'_, ()>) -> anyhow::Result<Option<Advice>>;
+
 #[derive(Debug, Clone)]
 pub enum AfterTheCall {
     Tells(WhatRan),
     Looks(LooksAfter),
+    Compares(Compares),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +120,7 @@ pub struct Guard {
     pub looks_again: Option<LooksAgain>,
     pub follows_commands: Option<FollowsCommands>,
     pub after_the_call: Option<AfterTheCall>,
+    pub at_git: Option<AtGit>,
 }
 
 #[derive(Debug, Clone)]
@@ -542,7 +551,7 @@ fn nothing_where_there_is_no_repository<T>(
     })
 }
 
-struct Spoken {
+pub(crate) struct Spoken {
     found: Found,
     script_line: Option<ScriptLine>,
     undo: Option<String>,
@@ -561,6 +570,41 @@ impl From<WhatRan> for Spoken {
             script_line: None,
             undo: Some(ran.undo),
         }
+    }
+}
+
+impl From<Advice> for Spoken {
+    fn from(advice: Advice) -> Spoken {
+        Spoken {
+            found: Found {
+                answer: Answer::Warn,
+                advice,
+            },
+            script_line: None,
+            undo: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LooksBack {
+    Tells(LooksAfter),
+    Compares(Compares),
+}
+
+impl LooksBack {
+    fn spoken(self, asked: &Asked<'_>, hand: &Hand<'_, ()>) -> anyhow::Result<Option<Spoken>> {
+        Ok(match self {
+            LooksBack::Tells(looks) => looks(asked, hand)?.map(Spoken::from),
+            LooksBack::Compares(compares) => compares(asked, hand)?.map(Spoken::from),
+        })
+    }
+
+    pub(crate) fn with_what_is_around(
+        surroundings: impl Fn() -> anyhow::Result<Surroundings> + Clone + Send + 'static,
+    ) -> impl Fn(LooksBack, &Asked<'_>) -> anyhow::Result<Option<Spoken>> + Clone + Send + 'static
+    {
+        move |looks, asked| looks.spoken(asked, &surroundings()?.hand())
     }
 }
 
@@ -583,8 +627,10 @@ impl Fired<'_> {
             Some(line) => format!("Found in {line}, a script this call ran. {reason}"),
             None => reason.clone(),
         };
-        let undo = self.undo.as_deref().unwrap_or(UNDO_WHAT_CAN_BE);
-        format!("{reason}\nTo undo it: {undo}\nNext time: {instead}")
+        match &self.undo {
+            Some(undo) => format!("{reason}\nTo undo it: {undo}\nNext time: {instead}"),
+            None => format!("{reason} {instead}"),
+        }
     }
 
     fn words(&self, call_goes_through: bool) -> String {
@@ -631,7 +677,7 @@ fn folders_acted_in(event: &Event) -> BTreeSet<PathBuf> {
         let there = match found.ran.program.as_str() {
             "git" => {
                 let words = with_home(&found.ran.args, std::env::home_dir().as_deref());
-                GitWords::of(&words).folder_from(folder)
+                GitWords::of(&words).folder_acted_in(folder)
             }
             "gh" => folder.clone(),
             _ => continue,
@@ -643,10 +689,29 @@ fn folders_acted_in(event: &Event) -> BTreeSet<PathBuf> {
     folders
 }
 
-pub(crate) fn hides_what_is_listed_where_it_acts(event: &Event) {
-    for folder in folders_acted_in(event) {
-        lane::hides_words_listed_in(&folder);
-    }
+pub(crate) fn hides_what_is_listed_where_it_sends(event: &Event) {
+    let folders = if may_send_something_out(event) {
+        folders_acted_in(event)
+    } else {
+        BTreeSet::new()
+    };
+    lane::hides_only_words_listed_in(folders.iter().map(PathBuf::as_path));
+}
+
+fn may_send_something_out(event: &Event) -> bool {
+    let Some(asked) = Asked::of(event, None) else {
+        return false;
+    };
+    let scripts = Scripts::default();
+    asked
+        .opening(&scripts)
+        .ran()
+        .iter()
+        .any(|ran| match ran.program.as_str() {
+            "git" => ["commit", "push"].contains(&GitWords::of(&ran.args).name),
+            "gh" => true,
+            _ => false,
+        })
 }
 
 fn in_short(words: &str) -> String {
@@ -667,14 +732,17 @@ fn how_a_person_allows(code: &str, factory: &str) -> String {
 }
 
 pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
-    let commands = ["allow", "watch"]
+    let loosens: [&[&str]; 3] = [&["allow"], &["watch"], &[INSTALLS_GIT_HOOKS, "--remove"]];
+    let commands = loosens
         .into_iter()
         .flat_map(|loosens| {
-            let by_cargo = CommandLine::new("cargo", &["run", "--", "guards", loosens]);
-            programs
+            let words = [&["guards"], loosens].concat();
+            let by_cargo = CommandLine::new("cargo", &[&["run", "--"], &words[..]].concat());
+            let by_name = programs
                 .iter()
-                .map(move |program| CommandLine::new(program, &["guards", loosens]))
-                .chain([by_cargo])
+                .map(|program| CommandLine::new(program, &words))
+                .collect::<Vec<_>>();
+            by_name.into_iter().chain([by_cargo])
         })
         .collect();
     let program = programs.first().copied().unwrap_or_default();
@@ -690,7 +758,7 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
         answer: Answer::Refuse,
         advice: Advice {
             reason: String::from(
-                "Only a person lets a refused call through or has a guard only watch, never a session the guard holds.",
+                "Only a person lets a refused call through, has a guard only watch or takes the git hooks away, never a session the guard holds.",
             ),
             instead: String::from(
                 "Ask the person to type this command in a terminal of their own, or do what the refusal named in place of the call.",
@@ -704,10 +772,12 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
                 "cargo run -q -p harness -- guards allow k7qmx",
                 "PROGRAM guards watch no-fold --why 'in the way'",
                 "cargo run -q -p harness -- guards watch no-fold",
+                "PROGRAM guards install-git-hooks --remove",
             ]),
             let_through: each(&[
                 "PROGRAM guards allow-list",
                 "PROGRAM guards watched",
+                "PROGRAM guards install-git-hooks",
                 "PROGRAM status",
                 "echo 'PROGRAM guards allow k7qmx'",
                 "git commit -m 'Say when to type PROGRAM guards allow'",
@@ -718,7 +788,7 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Tells(WhatRan {
             happened: String::from(
-                "This may have let a stopped call through or had a guard only watch, which only a person does, never the session itself.",
+                "This may have let a stopped call through, had a guard only watch or taken the git hooks away, which only a person does, never the session itself.",
             ),
             undo: String::from(
                 "Tell the person that the session did this by itself, and leave any call it lets through alone until they answer.",
@@ -727,6 +797,7 @@ pub(crate) fn that_only_a_person_allows(programs: &[&str]) -> Guard {
                 "Ask the person to type this command in a terminal of their own.",
             ),
         })),
+        at_git: None,
     }
 }
 
@@ -750,7 +821,7 @@ impl WatchedCall {
 }
 
 pub(crate) struct Judged<'g> {
-    guards: &'g [InForce],
+    guards: Vec<&'g InForce>,
     fired: Vec<Fired<'g>>,
     watching: Vec<Fired<'g>>,
     broken: Vec<Broken<'g>>,
@@ -759,7 +830,7 @@ pub(crate) struct Judged<'g> {
 }
 
 pub(crate) struct Judging<'g> {
-    guards: &'g [InForce],
+    guards: Vec<&'g InForce>,
     asking: Asking<Option<Spoken>>,
     scripts: Arc<Scripts>,
     limit: Duration,
@@ -777,8 +848,8 @@ impl<'g> Judging<'g> {
         L: Fn(LooksAgain, &Asked<'_>) -> anyhow::Result<Option<Found>> + Clone + Send + 'static,
     {
         let guards = match event.moment {
-            Moment::BeforeTool(_) => guards,
-            _ => &[],
+            Moment::BeforeTool(_) => guards.iter().collect(),
+            _ => Vec::new(),
         };
         Judging::asks(guards, limit, |guard, answer_by, scripts| {
             let (event, look_again) = (Arc::clone(event), look_again.clone());
@@ -791,21 +862,49 @@ impl<'g> Judging<'g> {
 
     pub(crate) fn of_a_call_that_ran<L>(
         guards: &'g [InForce],
-        event: &Arc<Event>,
-        look_after: L,
+        (event, ran_unjudged): (&Arc<Event>, bool),
+        look_back: L,
         limit: Duration,
     ) -> Judging<'g>
     where
-        L: Fn(LooksAfter, &Asked<'_>) -> anyhow::Result<Option<WhatRan>> + Clone + Send + 'static,
+        L: Fn(LooksBack, &Asked<'_>) -> anyhow::Result<Option<Spoken>> + Clone + Send + 'static,
     {
+        let guards = guards
+            .iter()
+            .filter(|held| ran_unjudged || held.guard.compares_after_the_call())
+            .collect();
         Judging::asks(guards, limit, |guard, answer_by, scripts| {
-            let (event, look_after) = (Arc::clone(event), look_after.clone());
-            Box::new(move || guard.finds_what_ran(&event, &scripts, answer_by, look_after))
+            let (event, look_back) = (Arc::clone(event), look_back.clone());
+            Box::new(move || guard.finds_what_ran(&event, &scripts, answer_by, look_back))
+        })
+    }
+
+    pub(crate) fn at_git(
+        guards: &'g [InForce],
+        in_git: &Arc<InGit>,
+        is_a_person: bool,
+        limit: Duration,
+    ) -> Judging<'g> {
+        Judging::asks(guards.iter().collect(), limit, |guard, answer_by, _| {
+            let in_git = InGit {
+                answer_by: Some(answer_by),
+                ..InGit::clone(in_git)
+            };
+            Box::new(move || {
+                let Some(at_git) = guard.at_git else {
+                    return Ok(None);
+                };
+                Ok((at_git.looks)(&in_git)?.map(|found| Spoken {
+                    found: at_git.tells(found, is_a_person),
+                    script_line: None,
+                    undo: None,
+                }))
+            })
         })
     }
 
     fn asks(
-        guards: &'g [InForce],
+        guards: Vec<&'g InForce>,
         limit: Duration,
         ask: impl Fn(Guard, Instant, Arc<Scripts>) -> Ask<Option<Spoken>>,
     ) -> Judging<'g> {
@@ -817,9 +916,10 @@ impl<'g> Judging<'g> {
                 Box::new(move || nothing_where_there_is_no_repository(looks()));
             (guard.name.clone(), ask)
         });
+        let asking = Asking::all_at_once(asked, limit);
         Judging {
             guards,
-            asking: Asking::all_at_once(asked, limit),
+            asking,
             scripts,
             limit,
             a_person_can_be_asked: false,
@@ -835,7 +935,7 @@ impl<'g> Judging<'g> {
 
     pub(crate) fn judged(self) -> Judged<'g> {
         let mut judged = Judged {
-            guards: self.guards,
+            guards: self.guards.clone(),
             fired: Vec::new(),
             watching: Vec::new(),
             broken: Vec::new(),
@@ -843,7 +943,7 @@ impl<'g> Judging<'g> {
             limit: self.limit,
         };
         let can_be_asked = self.a_person_can_be_asked;
-        for (InForce { guard, way }, said) in self.guards.iter().zip(self.asking.said()) {
+        for (InForce { guard, way }, said) in self.guards.into_iter().zip(self.asking.said()) {
             match said.answer {
                 Ok(None) => {}
                 Ok(Some(Spoken {
@@ -937,6 +1037,34 @@ impl Judged<'_> {
     }
 
     pub(crate) fn settled(&self, event: &Event, state_dir: &Path, now: Timestamp) -> Settled {
+        let will_do_in_git = || {
+            Asked::of(event, None)
+                .map(|asked| ActIn::each_of(&asked.opening(&self.scripts).ran_in_folders()))
+                .unwrap_or_default()
+        };
+        let asked_by = AskedBy::TheApp {
+            will_do_in_git: &will_do_in_git,
+        };
+        self.settled_as_asked(asked_by, event, state_dir, now)
+    }
+
+    pub(crate) fn settled_in_git(
+        &self,
+        in_git: &InGit,
+        event: &Event,
+        state_dir: &Path,
+        now: Timestamp,
+    ) -> Settled {
+        self.settled_as_asked(AskedBy::Git(in_git.act_here()), event, state_dir, now)
+    }
+
+    fn settled_as_asked(
+        &self,
+        asked_by: AskedBy<'_>,
+        event: &Event,
+        state_dir: &Path,
+        now: Timestamp,
+    ) -> Settled {
         let refused_by: BTreeSet<String> = self
             .fired
             .iter()
@@ -947,6 +1075,7 @@ impl Judged<'_> {
             .then(|| words_kept(event, state_dir))
             .flatten();
         let call = RefusedCall {
+            asked_by,
             event,
             refused_by,
             words,
@@ -1121,7 +1250,7 @@ impl Judged<'_> {
                 name: "guard.broke",
                 guard = broken.guard.name,
                 watching = broken.is_watching.then_some(true),
-                why = self.why(broken),
+                why = shown(&self.why(broken)).unwrap_or_else(|| self.why(broken)),
                 took_ms = u64::try_from(broken.took.as_millis()).unwrap_or(u64::MAX),
                 "guard.broke"
             );
@@ -1195,15 +1324,20 @@ impl Guard {
         }))
     }
 
+    pub(crate) fn compares_after_the_call(&self) -> bool {
+        matches!(self.after_the_call, Some(AfterTheCall::Compares(_)))
+    }
+
     fn finds_what_ran(
         &self,
         event: &Event,
         scripts: &Scripts,
         answer_by: Instant,
-        look_after: impl Fn(LooksAfter, &Asked<'_>) -> anyhow::Result<Option<WhatRan>>,
+        look_back: impl Fn(LooksBack, &Asked<'_>) -> anyhow::Result<Option<Spoken>>,
     ) -> anyhow::Result<Option<Spoken>> {
         let looks = match self.after_the_call {
-            Some(AfterTheCall::Looks(looks)) => Some(looks),
+            Some(AfterTheCall::Looks(looks)) => Some(LooksBack::Tells(looks)),
+            Some(AfterTheCall::Compares(compares)) => Some(LooksBack::Compares(compares)),
             _ => None,
         };
         let Some(asked) = Asked::of(event, looks.map(|_| answer_by)) else {
@@ -1213,21 +1347,21 @@ impl Guard {
         if !self.stops.matches(&asked)? {
             return Ok(None);
         }
-        let ran = match looks {
-            Some(looks) => look_after(looks, &asked)?,
-            None => Some(self.what_ran_by_its_words()),
+        let spoken = match looks {
+            Some(looks) => look_back(looks, &asked)?,
+            None => Some(Spoken::from(self.what_ran_by_its_words())),
         };
-        Ok(ran.map(|ran| {
-            let spoken = Spoken::from(ran);
-            Spoken {
-                script_line: self.script_line(
-                    (&asked, Some(answer_by)),
-                    &spoken.found,
-                    Duration::ZERO,
-                    |_, _| Ok(None),
-                ),
-                ..spoken
-            }
+        if self.compares_after_the_call() {
+            return Ok(spoken);
+        }
+        Ok(spoken.map(|spoken| Spoken {
+            script_line: self.script_line(
+                (&asked, Some(answer_by)),
+                &spoken.found,
+                Duration::ZERO,
+                |_, _| Ok(None),
+            ),
+            ..spoken
         }))
     }
 

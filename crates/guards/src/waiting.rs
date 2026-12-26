@@ -67,6 +67,7 @@ pub fn guard() -> Guard {
         looks_again: Some(names_the_wait_that_works),
         follows_commands: None,
         after_the_call: Some(AfterTheCall::Looks(says_how_to_wait)),
+        at_git: None,
     }
 }
 

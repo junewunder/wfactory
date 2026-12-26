@@ -154,6 +154,7 @@ pub struct Git<'s> {
 }
 
 pub const GIT_PROTOCOLS_ENV: &str = "GIT_ALLOW_PROTOCOL";
+pub const WFS_OWN_GIT: &str = "WF_ITS_OWN_GIT";
 
 pub const AUTHOR: [&str; 6] = [
     "-c",
@@ -205,6 +206,7 @@ impl Git<'_> {
     ) -> Result<Ran, ToolError> {
         let mut env = env.to_vec();
         env.push(("GIT_TERMINAL_PROMPT", "0"));
+        env.push((WFS_OWN_GIT, "1"));
         let ran = ran_with_limit(Tool::git(), dir, args, self.limit, &env)?;
         tracing::debug!(name: "git.run", args = shown(args), dir = %dir.display(), code = ran.code, "git.run");
         Ok(ran)
@@ -237,6 +239,7 @@ impl Git<'_> {
     ) -> Result<Vec<u8>, ToolError> {
         let mut env = env.to_vec();
         env.push(("GIT_TERMINAL_PROMPT", "0"));
+        env.push((WFS_OWN_GIT, "1"));
         let ran = ran_bytes(Tool::git(), dir, args, self.limit, &env, input)?;
         tracing::debug!(name: "git.run", args = shown(args), dir = %dir.display(), code = ran.code, "git.run");
         if ran.code == Some(0) {
@@ -437,10 +440,19 @@ pub fn held_by_another_git(stderr: &str) -> bool {
     stderr.contains(".lock': File exists")
         || stderr.contains("cannot lock ref")
         || pruned_while_being_added(stderr)
+        || read_while_being_added(stderr)
 }
 
 fn pruned_while_being_added(stderr: &str) -> bool {
     stderr.contains("/locked' for writing: No such file or directory")
+}
+
+fn read_while_being_added(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        line.contains("failed to read ")
+            && line.contains("/worktrees/")
+            && line.contains("/commondir: ")
+    })
 }
 
 const MESSAGE: &str = "-m";
@@ -741,5 +753,28 @@ mod tests {
         assert!(!held_by_another_git(
             "CONFLICT (content): Merge conflict in greeting.txt"
         ));
+    }
+
+    #[test]
+    fn a_fetch_that_meets_a_work_tree_another_git_is_adding_is_told_to_try_again() {
+        let made = tempfile::tempdir().unwrap();
+        let at = |name: &str| made.path().join(name);
+        let origin = at("origin");
+        std::fs::create_dir(&origin).unwrap();
+        git(&origin, &["init", "-q", "-b", "main"]);
+        let lands = |content: &str| {
+            std::fs::write(origin.join("greeting.txt"), content).unwrap();
+            assert!(GIT.commit_all(&origin, content).unwrap());
+        };
+        lands("first");
+        git(made.path(), &["clone", "-q", "origin", "clone"]);
+        let clone = at("clone");
+        git(&clone, &["worktree", "add", "-q", "--detach", "../added"]);
+        let opened_and_not_written_yet = clone.join(".git/worktrees/added/commondir");
+        std::fs::write(opened_and_not_written_yet, "").unwrap();
+        lands("second");
+        let fetched = GIT.ran_once(&clone, &["fetch", "-q", "origin"]).unwrap();
+        assert_ne!(fetched.code, Some(0));
+        assert!(held_by_another_git(&fetched.stderr), "{}", fetched.stderr);
     }
 }

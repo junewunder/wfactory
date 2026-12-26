@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git;
 use crate::new_tests::is_rust;
-use crate::rust_source::{TestFunction, test_functions};
+use crate::tests_seen::{Moved, TestAt, TestsCompared, tests_seen};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestChanges {
@@ -21,54 +21,6 @@ pub struct RemovedFile {
     pub tests: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TestAt {
-    pub file: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Moved {
-    pub from: TestAt,
-    pub to: TestAt,
-}
-
-struct Found {
-    at: TestAt,
-    function: TestFunction,
-}
-
-impl Found {
-    fn all_in(file: &str, source: &str) -> Vec<Found> {
-        test_functions(source)
-            .into_iter()
-            .map(|function| Found {
-                at: TestAt {
-                    file: file.to_owned(),
-                    name: function.name.clone(),
-                },
-                function,
-            })
-            .collect()
-    }
-
-    fn own_name(&self) -> &str {
-        self.at
-            .name
-            .rsplit_once("::")
-            .map_or(self.at.name.as_str(), |(_, own)| own)
-    }
-}
-
-const LIKEST_FIRST: [fn(&Found, &Found) -> bool; 6] = [
-    |old, new| old.at == new.at && old.function == new.function,
-    |old, new| old.at == new.at && old.function.code == new.function.code,
-    |old, new| old.at == new.at,
-    |old, new| old.function.code == new.function.code,
-    |old, new| old.at.name == new.at.name,
-    |old, new| old.own_name() == new.own_name(),
-];
-
 pub fn test_changes(dir: &Path, base: &str, candidate: &str) -> anyhow::Result<TestChanges> {
     let mut changes = TestChanges::default();
     let (mut old, mut new) = (Vec::new(), Vec::new());
@@ -83,9 +35,9 @@ pub fn test_changes(dir: &Path, base: &str, candidate: &str) -> anyhow::Result<T
                 .with_context(|| format!("cannot read {file}"))?;
             anyhow::Ok(content.map(|content| String::from_utf8_lossy(&content).into_owned()))
         };
-        let before = Found::all_in(&file, &source(&change.base)?.unwrap_or_default());
+        let before = tests_seen(&file, &source(&change.base)?.unwrap_or_default());
         match source(&change.candidate)? {
-            Some(after) => new.extend(Found::all_in(&file, &after)),
+            Some(after) => new.extend(tests_seen(&file, &after)),
             None if before.is_empty() => {}
             None => changes.removed_files.push(RemovedFile {
                 file: file.into_owned(),
@@ -94,26 +46,13 @@ pub fn test_changes(dir: &Path, base: &str, candidate: &str) -> anyhow::Result<T
         }
         old.extend(before);
     }
-    for alike in LIKEST_FIRST {
-        let mut unpaired = Vec::new();
-        for test in old {
-            let Some(at) = new.iter().position(|new| alike(&test, new)) else {
-                unpaired.push(test);
-                continue;
-            };
-            let now = new.remove(at);
-            if now.function.ignored && !test.function.ignored {
-                changes.newly_ignored.push(now.at.clone());
-            }
-            if now.at != test.at {
-                changes.moved.push(Moved {
-                    from: test.at,
-                    to: now.at,
-                });
-            }
-        }
-        old = unpaired;
-    }
-    changes.removed = old.into_iter().map(|test| test.at).collect();
+    let compared = TestsCompared::between(old, new);
+    changes.newly_ignored = compared
+        .switched_off
+        .into_iter()
+        .map(|switched_off| switched_off.at)
+        .collect();
+    changes.moved = compared.moved;
+    changes.removed = compared.removed;
     Ok(changes)
 }

@@ -73,6 +73,7 @@ pub fn guard() -> Guard {
         looks_again: Some(looks),
         follows_commands: Some(learns_what_is_private),
         after_the_call: Some(AfterTheCall::Looks(looks_after)),
+        at_git: None,
     }
 }
 

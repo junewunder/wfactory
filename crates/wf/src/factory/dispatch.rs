@@ -333,6 +333,7 @@ impl Factory {
                 return crate::exit_code_or(ran, ExitCode::from(NO_VERDICT_EXIT));
             }
             FactoryCommand::Hook(args) => return self.answer_hook(args, &cli.global),
+            FactoryCommand::GitHook(args) => return self.answer_git_hook(args, &cli.global),
             FactoryCommand::FetchBranch => crate::run(&cli.global, FETCH_BRANCH, |_, clock, _| {
                 self.fetch_the_branch(clock)
             }),

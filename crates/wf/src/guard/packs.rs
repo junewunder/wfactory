@@ -12,6 +12,7 @@ use super::{Answer, Guard};
 
 const SEEN_FILE: &str = "guard-packs.json";
 const SEEN_LOCK: &str = "guard-packs.lock";
+pub(crate) const OF_WF: &str = "wf";
 pub(crate) const IS_NEW_FOR: SignedDuration = SignedDuration::from_hours(14 * 24);
 
 #[derive(Debug, Clone)]
@@ -82,6 +83,13 @@ impl Declared {
             }
         }
         self.choose();
+    }
+
+    pub fn add_those_of_wf(&mut self) {
+        self.add_pack(Pack {
+            name: OF_WF.to_owned(),
+            guards: vec![super::reaches_into_wf::guard()],
+        });
     }
 
     pub fn drop_one(&mut self, name: &str) {
@@ -182,7 +190,7 @@ impl Declared {
     }
 
     pub fn has_a_pack(&self) -> bool {
-        !self.packs.is_empty()
+        self.packs.iter().any(|pack| pack != OF_WF)
     }
 
     pub fn drops_any(&self) -> bool {
@@ -295,6 +303,10 @@ impl Declared {
 }
 
 impl DeclaredGuard {
+    pub fn is_of_wf(&self) -> bool {
+        self.packs == [OF_WF]
+    }
+
     pub fn is_of_a_pack(&self) -> bool {
         !self.packs.is_empty()
     }
@@ -397,6 +409,7 @@ mod tests {
             looks_again: None,
             follows_commands: None,
             after_the_call: None,
+            at_git: None,
         }
     }
 

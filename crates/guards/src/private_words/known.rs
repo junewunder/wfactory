@@ -124,7 +124,7 @@ fn folder_it_acts_in(found: &RanIn) -> Option<PathBuf> {
         return Some(folder.clone());
     }
     let words = with_home(&found.ran.args, std::env::home_dir().as_deref());
-    Some(GitWords::of(&words).folder_from(folder))
+    Some(GitWords::of(&words).folder_acted_in(folder))
 }
 
 impl Known {

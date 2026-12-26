@@ -63,6 +63,7 @@ const TAKES_A_MESSAGE: Flags = Flags {
     ],
 };
 const PICKS_LINES: [&str; 3] = ["-p", "--patch", "--interactive"];
+const INDEX_ENV: &str = "GIT_INDEX_FILE";
 const WHOLE_MESSAGE: &str = "--format=%B";
 const FIRST_LINE: &str = "--format=%s";
 
@@ -334,6 +335,14 @@ impl Sending<'_> {
         Ok(())
     }
 
+    fn git_reading<'t>(&self, top: &'t Path, args: &[&str], content: &Content) -> Git<'t> {
+        let git = Git::new(top, args);
+        match &self.call.index {
+            Some(index) if *content == Content::Index => git.env(INDEX_ENV, index),
+            _ => git,
+        }
+    }
+
     pub(super) fn added(
         &mut self,
         top: &Path,
@@ -362,7 +371,9 @@ impl Sending<'_> {
             let stops_by = self.call.stops_by;
             let args = diff(other, content);
             let mut lines = AddedLines::of(&mut take, is_wanted, &|_| true);
-            let how_far = Git::new(top, &args).each_line(stops_by, |line| lines.line(line))?;
+            let how_far = self
+                .git_reading(top, &args, content)
+                .each_line(stops_by, |line| lines.line(line))?;
             lines.tell();
             if how_far == HowFar::UntilTheTimeWasUp {
                 self.leaves_out("the time was up before every changed file was read");
@@ -370,6 +381,8 @@ impl Sending<'_> {
             }
             new_to_each.push(new);
         }
+        let args = diff(base, content);
+        let git = self.git_reading(top, &args, content);
         let tell = &mut *self.take;
         let mut take = |text: Text| {
             let Place::File { path, .. } = &text.place else {
@@ -409,10 +422,8 @@ impl Sending<'_> {
                 });
             }
         };
-        let args = diff(base, content);
         let mut lines = AddedLines::of(&mut take, is_wanted, &|_| true).in_commit(commit);
-        let how_far =
-            Git::new(top, &args).each_line(self.call.stops_by, |line| lines.line(line))?;
+        let how_far = git.each_line(self.call.stops_by, |line| lines.line(line))?;
         lines.tell();
         if how_far == HowFar::UntilTheTimeWasUp {
             self.leaves_out("the time was up before every changed file was read");

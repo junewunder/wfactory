@@ -15,12 +15,14 @@ mod disk_usage;
 mod every_machine;
 mod factories_here;
 mod factory;
+mod failed_before;
 pub mod first_look;
 pub mod guard;
 mod hand;
 pub mod hook;
 mod hosts;
 mod install;
+mod instructions_needed;
 mod instructions_view;
 mod issue_needs;
 mod job;
@@ -88,8 +90,11 @@ pub use crate::commands::{DATABASE_FILE, PLAIN_WF_RUNS_NO_PROBES, since_micros, 
 pub use crate::factory::{DEFAULT_MODEL, Factory, Rehearsed, Stage, SystemClock};
 pub use crate::hand::Hand;
 pub use crate::install::Install;
-pub use crate::logging::log_path;
-pub use crate::mcp::{Checkout, JobTarget, SessionTool, ToolFn, ToolScope, harness_tools};
+pub use crate::logging::{log_path, wait_until_logged};
+pub use crate::mcp::{
+    Checkout, ExplainsFailures, FailedHere, FailedRun, JobTarget, SessionTool, ToolFn, ToolScope,
+    harness_tools,
+};
 pub use crate::own_build::KeepsCurrent;
 pub use crate::run_copy::{Holds, RunCopy};
 pub use crate::schedule::{CommandFn, EveryFn, ExitCodeFn, Handler, PROBES_FUNCTION};
@@ -242,7 +247,8 @@ fn run_command(
         return Ok(ExitCode::SUCCESS);
     }
     if let Command::Report(ReportCommand::Instructions(asked)) = command {
-        Output::of(global.json).show(&instructions::list(&asked.checkout)?)?;
+        let out = Output::of(global.json);
+        commands::show_instructions(global.state_dir.as_deref(), asked, now(), out)?;
         return Ok(ExitCode::SUCCESS);
     }
     run_where(command.where_no_state_is(), global, command.name(), execute)

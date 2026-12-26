@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::io::BufRead;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use lane::CheckAnswer;
+use lane::{CheckAnswer, CheckInTree};
 use serde_json::Value;
 use wf::report::{BASH_TOOL, EDIT_TOOLS, shell};
 
@@ -16,7 +16,10 @@ use crate::read::read;
 pub const CLAUDE_CODE: &str = "claude-code";
 
 enum Awaited {
-    Check(String),
+    Check {
+        name: String,
+        directory: Option<PathBuf>,
+    },
     InShell(Vec<InShell>),
     Submit,
 }
@@ -42,9 +45,11 @@ pub(crate) fn edits(tool: &str, command: Option<&str>, directory: Option<&Path>)
             && command.is_some_and(|command| shell::writes_file(command, directory)))
 }
 
-pub(crate) fn check_asked_for(tool: &str, input: &Value) -> Option<String> {
-    (tool == lane::served_name(lane::RUN_CHECK_TOOL))
-        .then(|| input["check"].as_str().unwrap_or_default().to_owned())
+fn check_asked_for(tool: &str, input: &Value) -> Option<Awaited> {
+    (tool == lane::served_name(lane::RUN_CHECK_TOOL)).then(|| Awaited::Check {
+        name: input["check"].as_str().unwrap_or_default().to_owned(),
+        directory: input["directory"].as_str().map(PathBuf::from),
+    })
 }
 
 impl<'a> Reading<'a> {
@@ -149,7 +154,11 @@ impl<'a> Reading<'a> {
     fn leave_unanswered(&mut self) {
         for (_, awaited) in self.awaited.drain() {
             match awaited {
-                Awaited::Check(name) => self.checks.asked(&name, None),
+                Awaited::Check { name, directory } => {
+                    let trees = &self.checks.still_running;
+                    let tree = trees.tree_asked_about(directory.as_deref());
+                    self.checks.asked(CheckInTree { check: name, tree }, None);
+                }
                 Awaited::InShell(runs) => {
                     for run in runs {
                         self.checks.ended(run.outcome(None));
@@ -168,7 +177,7 @@ impl<'a> Reading<'a> {
             .map(|command| self.named.run_by(command, cwd))
             .filter(|runs| !runs.is_empty());
         let awaited = if let Some(check) = check_asked_for(tool, input) {
-            Awaited::Check(check)
+            check
         } else if let Some(runs) = in_shell {
             Awaited::InShell(runs)
         } else if tool == lane::served_name(lane::SUBMIT_TOOL) {
@@ -184,20 +193,27 @@ impl<'a> Reading<'a> {
 
     fn answered(&mut self, awaited: Awaited, failed: bool, exit: Option<i32>, said: &str) {
         match awaited {
-            Awaited::Check(name) if !failed && name == lane::ALL_NEEDED => {
-                for (check, answer) in CheckAnswer::each_in_words(said) {
-                    self.checks.asked(check, CheckAnswer::in_words(answer));
+            Awaited::Check { name, directory } if !failed => {
+                let trees = &mut self.checks.still_running;
+                let tree = trees.tree_answered_about(directory.as_deref(), said);
+                let answers = match name == lane::ALL_NEEDED {
+                    true => CheckAnswer::each_in_words(said),
+                    false => vec![(name.as_str(), said)],
+                };
+                for (check, answer) in answers {
+                    let of = CheckInTree {
+                        check: check.to_owned(),
+                        tree: tree.clone(),
+                    };
+                    self.checks.asked(of, CheckAnswer::in_words(answer));
                 }
-            }
-            Awaited::Check(name) if !failed => {
-                self.checks.asked(&name, CheckAnswer::in_words(said));
             }
             Awaited::InShell(runs) => {
                 for run in runs {
                     self.checks.ended(run.outcome(exit));
                 }
             }
-            Awaited::Check(_) | Awaited::Submit => {}
+            Awaited::Check { .. } | Awaited::Submit => {}
         }
     }
 

@@ -1,7 +1,10 @@
 use lane::{GITHUB_READ_TOOL, PAST_ANSWERS_TOOL};
+use os::Process;
 use serde_json::Value;
 
 use super::{Served, Server};
+use crate::hook::App;
+use crate::opened::Opened;
 use crate::tool_answer::Answer;
 
 const ANSWER_ANY_CONVERSATION: [&str; 2] = [GITHUB_READ_TOOL, PAST_ANSWERS_TOOL];
@@ -40,6 +43,19 @@ impl AnotherConversation {
 }
 
 impl Server<'_> {
+    pub(super) fn session_open_in_the_app<'s>(
+        &'s self,
+        params: &'s Value,
+    ) -> Option<(App, &'s str, Option<Process>)> {
+        if let Some(thread) = codex_thread_of(params) {
+            return Some((App::Codex, thread, Process::parent()));
+        }
+        match &self.session {
+            Served::Owner(owner) => owner.opened.as_ref().map(Opened::names),
+            Served::Lane(_) => None,
+        }
+    }
+
     pub(super) fn named_first_by(&self, call: &Value) -> Option<String> {
         let Served::Owner(owner) = &self.session else {
             return None;

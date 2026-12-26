@@ -11,6 +11,7 @@ use wf::{SessionTool, ToolFn};
 use crate::checkout::{self, InCheckout, in_checkout};
 use crate::cues::{paths, words};
 use crate::guide::{BODY_MAX_WORDS, FENCE, Guide, is_name};
+use crate::quotes::on_one_line;
 
 const TOOL: &str = "keep_correction";
 const WORDS_IN_A_NAME: usize = 6;
@@ -102,10 +103,6 @@ fn said(answer: &Option<String>) -> Option<String> {
         .as_deref()
         .map(on_one_line)
         .filter(|answer| !answer.is_empty())
-}
-
-fn on_one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn write_guide(root: &Path, given: &Correction, reason: String) -> Result<String, String> {

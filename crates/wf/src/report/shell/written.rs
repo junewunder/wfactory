@@ -40,6 +40,8 @@ const RM: Options = Options(&[
     "verbose/v",
     "/P",
 ]);
+const UNLINK: Options = Options(&[]);
+const TRUNCATE: Options = Options(&["no-create/c", "io-blocks/o", "reference/r=", "size/s="]);
 const TOUCH: Options = Options(&[
     "/a",
     "no-create/c",
@@ -426,13 +428,9 @@ impl<'a> Writes<'a> {
         };
         match program.as_str() {
             "tee" => self.each_operand(TEE, &args, at),
-            "rm" => {
-                if let Some(words) = self.read(RM, &args) {
-                    for operand in words.operands() {
-                        self.remove(operand, at);
-                    }
-                }
-            }
+            "rm" => self.each_removed(RM, &args, at),
+            "unlink" => self.each_removed(UNLINK, &args, at),
+            "truncate" => self.each_operand(TRUNCATE, &args, at),
             "touch" => self.each_operand(TOUCH, &args, at),
             "mkdir" => {
                 for arg in &args {
@@ -612,6 +610,14 @@ impl<'a> Writes<'a> {
         if let Some(words) = self.read(options, args) {
             for operand in words.operands() {
                 self.write(operand, at);
+            }
+        }
+    }
+
+    fn each_removed(&mut self, options: Options, args: &[String], at: &At) {
+        if let Some(words) = self.read(options, args) {
+            for operand in words.operands() {
+                self.remove(operand, at);
             }
         }
     }

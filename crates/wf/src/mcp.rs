@@ -1,6 +1,7 @@
 mod ask_owner;
 mod conversation;
 mod factory_tool;
+mod failed_run;
 mod github_read;
 mod hand_over;
 mod harness_tool;
@@ -36,6 +37,7 @@ use crate::new_tests::Proving;
 
 pub use self::conversation::CallNamingTheSession;
 pub use self::factory_tool::{Checkout, SessionTool, ToolFn, ToolScope, check_tools};
+pub use self::failed_run::{Explainers, ExplainsFailures, FailedHere, FailedRun};
 pub use self::harness_tool::{HarnessTool, Place};
 pub(crate) use self::instructions::holds_line;
 pub use self::instructions::{
@@ -62,6 +64,7 @@ pub const HARNESS_TOOLS: &[HarnessTool] = &[
     start_job::JOB,
     crate::new_tests::TOOL,
     crate::needed_checks::TOOL,
+    crate::failed_before::TOOL,
     crate::verified::TOOL,
     hand_over::TOOL,
     github_read::TOOL,
@@ -104,6 +107,7 @@ pub struct Server<'a> {
     pub proving: Proving,
     pub panics: ToolPanics,
     pub guards: GuardsHere,
+    pub explainers: Explainers,
 }
 
 struct RpcError {
@@ -362,8 +366,11 @@ impl Server<'_> {
         let answer = another
             .as_ref()
             .and_then(|another| another.refusal_of(&name))
-            .unwrap_or_else(|| self.answer_of(&name, arguments))
-            .within_limit();
+            .unwrap_or_else(|| self.answer_of(&name, arguments));
+        let explained = answer
+            .failed()
+            .and_then(|failed| self.explained(params, failed));
+        let answer = answer.ending_with(explained).within_limit();
         if !answer.refused && another.is_none() {
             self.note_a_wanted_call(&name);
         }

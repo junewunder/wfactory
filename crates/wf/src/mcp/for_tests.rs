@@ -82,6 +82,7 @@ pub(crate) fn owner_session(takes: bool) -> Served {
             git_limit: Duration::from_secs(1),
             gh: Gh::on(lane::VirtualClock::new(Timestamp::UNIX_EPOCH)),
             held_while_paused: None,
+            probes: Vec::new(),
         }),
         started: Vec::new(),
         checks: lane::OwnerChecks::new(),
@@ -151,6 +152,7 @@ pub(crate) fn serving<'a>(
         },
         panics: super::ToolPanics::default(),
         guards: super::GuardsHere::default(),
+        explainers: super::Explainers::default(),
     }
 }
 

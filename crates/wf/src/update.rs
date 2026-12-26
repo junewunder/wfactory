@@ -16,6 +16,7 @@ use crate::checks::short;
 use crate::output::Render;
 use crate::wf_source::{Manifests, PACKAGE, Pin, Source};
 pub use earlier::Earlier;
+pub(crate) use moving::UPDATES_DIR;
 pub use moving::{Interrupted, Moving};
 pub use queued::Queue;
 

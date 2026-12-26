@@ -525,6 +525,66 @@ fn a_verdict_of_another_job_is_not_joined_to_the_run_answered_as_still_running()
     }
 }
 
+const FIRST: &str = "/not/there";
+const SECOND: &str = "/second";
+
+fn asks_in(session: Transcript, tree: &str, check: &str, said: &str) -> Transcript {
+    let mut input = json!({"check": check});
+    if tree != FIRST {
+        input["directory"] = json!(tree);
+    }
+    let said = format!("About the work tree {tree}.\n{said}");
+    session.wf("run_check", input, &said)
+}
+
+fn gate_runs(job: u32, since: usize) -> String {
+    format!(
+        "the check gate is still running: it started at {}, 1s ago, and is stopped at its limit of 30m. Full output for job {job} is in /out. Its output so far ends:\n",
+        at(since)
+    )
+}
+
+#[test]
+fn a_check_of_another_work_tree_is_told_with_that_tree() {
+    let passed = "the check gate passed. It ran 1s. Full output for job 3 is in /out.";
+    let needed = format!("Checks this change calls for: 1. All of them passed\n- {passed}");
+    for (check, said) in [("gate", passed), (lane::ALL_NEEDED, needed.as_str())] {
+        let there = asks_in(Transcript::new(), SECOND, check, said);
+        let told = "- gate (in /second): passed, and no change was seen since";
+        has(&there.later(), told);
+        let failed = "the check gate failed: exit 1. It ran 1s.";
+        let both = asks_in(there, FIRST, "gate", failed).later();
+        has(&both, told);
+        has(&both, "- gate: failed, and no change was seen since");
+    }
+}
+
+#[test]
+fn runs_of_one_check_on_two_work_trees_at_once_are_followed_apart() {
+    let both = || {
+        let first = asks_in(Transcript::new(), FIRST, "gate", &gate_runs(1, 0));
+        asks_in(first, SECOND, "gate", &gate_runs(2, 2))
+    };
+    let still = both().recap(Made::FromItsTranscript, None);
+    let still_told = still.to_string();
+    for run in ["check gate", "check gate (in /second)"] {
+        assert!(
+            still.open.end_not_seen.shown.iter().any(|left| left == run),
+            "{still_told}"
+        );
+    }
+
+    let ended = "the check gate passed. It ran 10s. Full output for job 1 is in /out.\nok";
+    let first_ended = asks_in(both().until(20).edits("a.rs"), FIRST, "gate", ended);
+    let recap = first_ended.recap(Made::FromItsTranscript, None);
+    has(&recap.to_string(), "- gate: passed, then 1 file changed");
+    assert_eq!(recap.open.end_not_seen.shown, ["check gate (in /second)"]);
+
+    let unanswered = both().calls("mcp__wf__run_check", json!({"check": "gate"}));
+    let recap = unanswered.recap(Made::FromItsTranscript, None);
+    assert_eq!(recap.open.end_not_seen.shown.len(), 2);
+}
+
 #[test]
 fn a_call_for_every_needed_check_is_told_as_the_checks_it_ran() {
     let said = "Checks this change calls for: 3. Not all of them passed\n- the check lint passed. It ran 1s. Full output for job 3 is in /out.\n- the check gate failed: exit 1. It ran 2s. Full output for job 4 is in /out.\n- left, in this order: slow.\n\nFrom the output of gate:\nbroken";
