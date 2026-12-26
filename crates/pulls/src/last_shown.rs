@@ -82,6 +82,7 @@ mod tests {
             in_the_way: Vec::new(),
             not_in_the_way: Vec::new(),
             not_known: Vec::new(),
+            description: None,
             left_out: LeftOut::default(),
         }
     }

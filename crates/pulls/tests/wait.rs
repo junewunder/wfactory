@@ -37,9 +37,9 @@ fn write(root: &Path, name: &str, answer: &Value) {
 
 fn shows(root: &Path, changes: &[(&str, Value)]) {
     let mut pull_request = json!({
-        "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp",
+        "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Fix the lamp", "body": "",
         "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-        "reviewDecision": null, "headRefOid": "c1", "headRefName": BRANCH, "baseRefName": "main",
+        "reviewDecision": null, "headRefOid": "c1", "headRefName": BRANCH, "baseRefName": "main", "baseRef": null,
         "author": user("ada"), "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]),
         "reviewThreads": page(&[]), "commits": checks(&[check("build", None)]),
     });

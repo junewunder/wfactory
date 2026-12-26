@@ -10,7 +10,7 @@ use crate::text::one_line;
 const HEADS: &str = "refs/heads/";
 const USUAL_REMOTES: [&str; 2] = ["upstream", "origin"];
 const CHOSEN_BY_GH: &str = "base";
-const FETCH: [&str; 5] = [
+pub const FETCH: [&str; 5] = [
     "fetch",
     "--quiet",
     "--no-tags",
@@ -97,7 +97,7 @@ fn entries(raw: &[u8]) -> Vec<(Option<String>, Entry)> {
     read
 }
 
-fn remote_of(root: &Path) -> anyhow::Result<String> {
+pub fn remote_of(root: &Path) -> anyhow::Result<String> {
     let remotes = answer_of_git(root, &["remote"])?.context(
         "this repository has no remote, so there is no base to compare with: add one with git remote add",
     )?;
@@ -131,6 +131,21 @@ fn default_branch_of(root: &Path, remote: &str) -> anyhow::Result<Option<String>
             .strip_prefix(&format!("refs/remotes/{remote}/"))
             .map(str::to_owned)
     }))
+}
+
+pub fn between(git: &Git<'_>, root: &Path, from: &str, to: &str) -> anyhow::Result<Vec<Entry>> {
+    let args = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        from,
+        to,
+    ];
+    let raw = git.bytes(root, &args, None)?;
+    Ok(entries(&raw).into_iter().map(|(_, entry)| entry).collect())
 }
 
 impl Local {
@@ -217,18 +232,7 @@ impl Local {
     }
 
     pub fn between(&self, from: &str, to: &str) -> anyhow::Result<Vec<Entry>> {
-        let args = [
-            "diff-tree",
-            "-r",
-            "-z",
-            "--raw",
-            "--no-abbrev",
-            "--no-renames",
-            from,
-            to,
-        ];
-        let raw = self.git.bytes(&self.root, &args, None)?;
-        Ok(entries(&raw).into_iter().map(|(_, entry)| entry).collect())
+        between(&self.git, &self.root, from, to)
     }
 
     pub fn by_commit(&self, commits: &[AddedCommit]) -> anyhow::Result<Vec<(String, Entry)>> {

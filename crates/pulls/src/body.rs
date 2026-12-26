@@ -18,6 +18,9 @@ const CLOSING: Marks = Marks {
     ends: "<!-- /wf:closes -->",
 };
 const MARKS: [&str; 2] = ["<!-- wf:", "<!-- /wf:"];
+const WRITTEN_FOR: &str = "<!-- wf:written-for ";
+const FORKED_AT: &str = " from ";
+const LETTERS_OF_A_COMMIT: [usize; 2] = [40, 64];
 const LETTERS_OF_A_DIGEST: usize = 12;
 
 struct Marks {
@@ -37,6 +40,12 @@ pub struct Part {
 pub struct Merged {
     pub body: String,
     pub left_as_they_were: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenFor {
+    pub commit: String,
+    pub fork_point: String,
 }
 
 struct TextOfWf {
@@ -120,6 +129,53 @@ pub fn outside_the_checked_part(body: &str) -> String {
         Ok(Some(part)) => format!("{}\n\n{}", &body[..part.start], &body[part.end..]),
         Ok(None) | Err(_) => body.to_owned(),
     }
+}
+
+impl WrittenFor {
+    fn line(&self) -> String {
+        format!(
+            "{WRITTEN_FOR}{}{FORKED_AT}{}{STARTS_END}",
+            self.commit, self.fork_point
+        )
+    }
+
+    fn read_in(part: &str) -> Option<WrittenFor> {
+        let (_, rest) = part.split_once(WRITTEN_FOR)?;
+        let (commit, fork_point) = rest.split_once(STARTS_END)?.0.split_once(FORKED_AT)?;
+        let is_a_commit = |named: &str| {
+            LETTERS_OF_A_COMMIT.contains(&named.len())
+                && named.bytes().all(|byte| byte.is_ascii_hexdigit())
+        };
+        (is_a_commit(commit) && is_a_commit(fork_point)).then(|| WrittenFor {
+            commit: commit.to_owned(),
+            fork_point: fork_point.to_owned(),
+        })
+    }
+}
+
+pub fn written_for(body: &str) -> Option<WrittenFor> {
+    let part = checked_part(body).ok()??;
+    WrittenFor::read_in(&body[part])
+}
+
+fn checked_block(checked: &str, written: Option<&WrittenFor>) -> String {
+    let checked = checked.replace("<!--", "<! --");
+    let written = written.map(|written| format!("{}\n\n", written.line()));
+    format!(
+        "{CHECKED_STARTS}\n\n{}{}\n\n{CHECKED_ENDS}",
+        written.unwrap_or_default(),
+        checked.trim()
+    )
+}
+
+pub fn with_the_checks_renewed(existing: &str, checked: &str) -> anyhow::Result<Option<String>> {
+    let Some(part) = checked_part(existing)? else {
+        return Ok(None);
+    };
+    let block = checked_block(checked, written_for(existing).as_ref());
+    let mut body = existing.to_owned();
+    body.replace_range(part, &block);
+    Ok(Some(body))
 }
 
 fn put(body: &mut String, at: usize, block: &str) {
@@ -228,7 +284,12 @@ impl Merged {
     }
 }
 
-pub fn merged(existing: &str, parts: &[Part], checked: &str) -> anyhow::Result<Merged> {
+pub fn merged(
+    existing: &str,
+    parts: &[Part],
+    checked: &str,
+    written: Option<&WrittenFor>,
+) -> anyhow::Result<Merged> {
     let mut merged = Merged {
         body: existing.replace("\r\n", "\n").trim().to_owned(),
         left_as_they_were: Vec::new(),
@@ -241,8 +302,7 @@ pub fn merged(existing: &str, parts: &[Part], checked: &str) -> anyhow::Result<M
             .count();
         merged.set(part, earlier)?;
     }
-    let checked = checked.replace("<!--", "<! --");
-    let block = format!("{CHECKED_STARTS}\n\n{}\n\n{CHECKED_ENDS}", checked.trim());
+    let block = checked_block(checked, written);
     match checked_part(&merged.body)? {
         Some(part) => merged.body.replace_range(part, &block),
         None => {
@@ -268,8 +328,13 @@ mod tests {
 
     #[test]
     fn a_text_wf_wrote_is_renewed_and_one_a_person_touched_is_left() {
-        let first = merged("", &[part("What", "Old"), part("Why", "Since")], "red")
-            .unwrap_or_else(|_| unreachable!());
+        let first = merged(
+            "",
+            &[part("What", "Old"), part("Why", "Since")],
+            "red",
+            None,
+        )
+        .unwrap_or_else(|_| unreachable!());
         let touched = first
             .body
             .replace("Since", "Since\n\nA person's word")
@@ -279,6 +344,7 @@ mod tests {
             &touched,
             &[part("What", "## New\n\nNew"), part("Why", "Now")],
             "green",
+            None,
         )
         .unwrap_or_else(|_| unreachable!());
         assert_eq!(again.left_as_they_were, ["Why"]);
@@ -288,7 +354,7 @@ mod tests {
         for gone in ["Old", "red", "Now", "\r"] {
             assert!(!again.body.contains(gone), "{gone}: {}", again.body);
         }
-        let third = merged(&again.body, &[part("What", "Last")], "green")
+        let third = merged(&again.body, &[part("What", "Last")], "green", None)
             .unwrap_or_else(|_| unreachable!());
         assert!(!third.body.contains("New"), "{}", third.body);
         assert_eq!(third.body.matches("## What").count(), 1);
@@ -298,7 +364,7 @@ mod tests {
     fn an_unfilled_template_is_filled_and_a_filled_one_is_left() {
         let body = "## What\n\n<!-- say it -->\n\n## Why\n- [ ] tests\n\n## How\n\nBy hand";
         let parts = [part("What", "It"), part("Why", "So"), part("How", "No")];
-        let filled = merged(body, &parts, "green").unwrap_or_else(|_| unreachable!());
+        let filled = merged(body, &parts, "green", None).unwrap_or_else(|_| unreachable!());
         assert_eq!(filled.left_as_they_were, ["How"]);
         let order: Vec<Option<usize>> = [
             "## What",
@@ -324,7 +390,7 @@ mod tests {
 
     #[test]
     fn a_description_with_half_of_the_markers_is_refused() {
-        let refused = merged(&format!("a\n{CHECKED_STARTS}\nb"), &[], "green");
+        let refused = merged(&format!("a\n{CHECKED_STARTS}\nb"), &[], "green", None);
         assert!(refused.is_err_and(|why| why.to_string().contains("markers")));
     }
 }

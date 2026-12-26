@@ -118,9 +118,9 @@ impl World {
 
     fn stands_in(&self, folder: &Path, changes: &Value) {
         let mut stands = json!({
-            "id": "PR_7", "number": 7, "url": URL, "title": "Fix the lamp",
+            "id": "PR_7", "number": 7, "url": URL, "title": "Fix the lamp", "body": "",
             "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-            "reviewDecision": null, "headRefOid": "c1", "headRefName": "fix-lamp", "baseRefName": "main",
+            "reviewDecision": null, "headRefOid": "c1", "headRefName": "fix-lamp", "baseRefName": "main", "baseRef": null,
             "author": {"__typename": "User", "login": "ada"},
             "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]), "reviewThreads": page(&[]),
             "commits": {"nodes": []},

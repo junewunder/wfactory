@@ -6,7 +6,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use wf::Checkout;
 
+use crate::body::written_for;
 use crate::branch::{NUMBER, pull_request_meant};
+use crate::change::moved_on::{OfDescription, since_the_description};
 use crate::judged::{Shown, judge};
 use crate::last_shown::LastShown;
 use crate::reading::{Read, read, required_checks};
@@ -22,7 +24,7 @@ pub struct Show {
 
 impl Verb for Show {
     const NAME: &'static str = "show";
-    const ABOUT: &'static str = "List everything that keeps a pull request from merging, and whose turn each thing is: the author, a named reviewer or a check";
+    const ABOUT: &'static str = "List everything that keeps a pull request from merging, and whose turn each thing is: the author, a named reviewer or a check. It also says when the change is no longer the one that wf wrote the description for, with the files that came and went";
 
     fn properties() -> Value {
         json!({"number": {"type": "integer", "minimum": 1, "description": NUMBER}})
@@ -46,7 +48,16 @@ impl Verb for Show {
 
 pub fn shown(checkout: &Checkout<'_>, number: Option<u64>) -> anyhow::Result<Shown> {
     let number = pull_request_meant(checkout, number)?;
-    let (_, shown) = read_and_judged(checkout.gh, checkout.root, number)?;
+    let (read, mut shown) = read_and_judged(checkout.gh, checkout.root, number)?;
+    if let Some(written) = written_for(&read.facts.body).filter(|_| read.is_open()) {
+        let base = read.facts.base_ref.as_ref().map(|base| &*base.target.oid);
+        shown.description = since_the_description(checkout.root, &written, base, &shown.head);
+        if let Some(OfDescription::MovedOn(moved_on)) = &mut shown.description
+            && shown.title.is_none()
+        {
+            shown.left_out.check_and_file_names += moved_on.leaves_out_the_names();
+        }
+    }
     Ok(shown)
 }
 

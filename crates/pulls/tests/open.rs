@@ -3,13 +3,18 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use pulls::{CHECKED_ENDS, CHECKED_STARTS, Draft, Opened, Section, opened};
+use pulls::{
+    CHECKED_ENDS, CHECKED_STARTS, Draft, Files, MovedOn, OfDescription, Opened, Section, Shown,
+    opened, shown,
+};
 use serde_json::{Value, json};
-use wf::{AnswerPart, CheckRecord, Checkout, Gh, Starting, Timestamp, ToolFn, VerifiedHere};
+use wf::{
+    AnswerPart, CheckRecord, Checkout, Gh, Starting, Timestamp, ToolFn, VerifiedHere, WordsFrom,
+};
 
 const BRANCH: &str = "fix-lamp";
 const TEMPLATE: &str = "<!-- Read the guide first -->\n\n## What\n\n<!-- Say what changed -->\n\n## Why\n\n## Checklist\n\n- [ ] I read the guide\n";
-const QUERIES: [&str; 9] = [
+const QUERIES: &[&str] = &[
     "RepositoryAsks",
     "FoldersOfTheBase",
     "FoldersOfTheOwner",
@@ -19,6 +24,9 @@ const QUERIES: [&str; 9] = [
     "ChangedByTheMerged",
     "PullRequestsOfBranch",
     "PullRequestDescribed",
+    "PullRequestShown",
+    "RequiredChecks",
+    "Writers",
 ];
 
 struct World {
@@ -144,7 +152,7 @@ impl World {
     }
 
     fn base(&self, base: &str) {
-        let named = |name: &str| json!({"name": name, "target": {"oid": "0123456789abcdef"}});
+        let named = |name: &str| json!({"name": name, "target": {"oid": self.pushed("o", "main")}});
         self.answers(
             "RepositoryAsks",
             &of_repository(json!({
@@ -267,7 +275,7 @@ impl World {
 
 fn draft(sections: &[(&str, &str)]) -> Draft {
     Draft {
-        title: String::from("Light the lamp"),
+        title: Some(String::from("Light the lamp")),
         sections: sections
             .iter()
             .map(|(heading, text)| Section {
@@ -454,7 +462,7 @@ fn a_title_in_another_form_gets_a_warning_with_an_example() {
     );
     assert_eq!(world.sent("title"), "Light the lamp");
     let fitting = Draft {
-        title: String::from("feat: light the lamp"),
+        title: Some(String::from("feat: light the lamp")),
         ..plain()
     };
     assert_eq!(world.opens(&fitting).notes, Vec::<String>::new());
@@ -501,7 +509,7 @@ fn a_path_of_this_machine_is_refused_with_its_place() {
         "{why}"
     );
     let titled = Draft {
-        title: String::from("Fix /home/ada/lamp"),
+        title: Some(String::from("Fix /home/ada/lamp")),
         ..plain()
     };
     assert!(world.refuses(&titled).contains("line 1 of the title"));
@@ -714,4 +722,264 @@ fn a_branch_checked_out_from_a_pull_request_opens_once_it_has_the_push_remote_th
     );
     set("remote.pushDefault", "mine");
     assert_eq!(world.opens(&plain()).pushed_to, "ada/r");
+}
+
+impl World {
+    fn changes(&self, file: &str, holds: &str) -> String {
+        std::fs::write(self.root().join(file), holds).unwrap();
+        self.commits()
+    }
+
+    fn someone_lands(&self, file: &str) {
+        let elsewhere = self.dir.path().join("elsewhere");
+        let bare = self.dir.path().join("o.git");
+        let (from, to) = (bare.to_str().unwrap(), elsewhere.to_str().unwrap());
+        git(self.dir.path(), &["clone", "-q", from, to]);
+        std::fs::write(elsewhere.join(file), "landed").unwrap();
+        git(&elsewhere, &["add", "-A"]);
+        git(&elsewhere, &["commit", "-q", "-m", "landed"]);
+        git(&elsewhere, &["push", "-q", "origin", "main"]);
+    }
+
+    fn shown_with(&self, body: &str) -> Shown {
+        self.answers(
+            "PullRequestShown",
+            &json!({"data": {"viewer": {"login": "ada"}, "repository": {"pullRequest": {
+                "id": "PR_7", "number": 7, "url": "https://github.com/o/r/pull/7", "title": "Light the lamp",
+                "body": body, "state": "OPEN", "isDraft": false, "mergeable": "MERGEABLE",
+                "mergeStateStatus": "CLEAN", "reviewDecision": null, "headRefOid": self.head(),
+                "headRefName": BRANCH, "baseRefName": "main",
+                "baseRef": {"target": {"oid": self.pushed("o", "main")}},
+                "author": {"__typename": "User", "login": "ada"},
+                "reviewRequests": page(&[]), "latestOpinionatedReviews": page(&[]),
+                "reviewThreads": page(&[]), "commits": {"nodes": []},
+            }}}}),
+        );
+        self.answers(
+            "RequiredChecks",
+            &of_repository(
+                json!({"pullRequest": {"baseRef": {"refUpdateRule": null, "rules": page(&[])}}}),
+            ),
+        );
+        let checkout = Checkout {
+            root: &self.root(),
+            gh: &self.gh,
+            state_dir: &self.dir.path().join("state"),
+            default_branch: &wf::DefaultBranch::default(),
+            starting: &Starting::of(lane::Repo::new(self.root())),
+            session: None,
+            record: CheckRecord::none(),
+        };
+        shown(&checkout, Some(7)).unwrap()
+    }
+
+    fn described_once(&self) -> String {
+        self.opens(&plain());
+        self.sent("body")
+    }
+}
+
+fn files(names: &[&str]) -> Files {
+    Files {
+        count: names.len(),
+        names: names.iter().map(|name| (*name).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn a_file_added_after_the_description_was_written_is_named_and_so_is_one_that_left() {
+    let world = World::new();
+    world.changes("wick", "new");
+    let body = world.described_once();
+    let written_for = world.head();
+    assert_eq!(world.shown_with(&body).description, None);
+
+    world.changes("lamp", "brighter");
+    world.changes("shade", "new");
+    let shown = world.shown_with(&body);
+    let moved_on = MovedOn {
+        written_for: written_for.clone(),
+        commits_since: 2,
+        new_files: files(&["shade"]),
+        files_no_longer_touched: files(&[]),
+    };
+    assert_eq!(shown.description, Some(OfDescription::MovedOn(moved_on)));
+    assert!(shown.is_clear(), "a stale description keeps nothing back");
+    let human = shown.human();
+    let written = format!("written for commit {}, 2 commits ago", &written_for[..9]);
+    assert!(
+        human.contains(&written) && human.contains("- new to it since then: shade"),
+        "{human}"
+    );
+
+    std::fs::remove_file(world.root().join("wick")).unwrap();
+    world.commits();
+    let human = world.shown_with(&body).human();
+    assert!(human.contains("- no longer touched by it: wick"), "{human}");
+}
+
+#[test]
+fn commits_that_change_only_the_described_files_are_said_too_and_ones_taken_back_are_not() {
+    let world = World::new();
+    let body = world.described_once();
+    world.changes("lamp", "brighter");
+    let human = world.shown_with(&body).human();
+    assert!(
+        human.contains("1 commit ago") && human.contains("the same files in another way"),
+        "{human}"
+    );
+    world.changes("lamp", "on");
+    assert_eq!(world.shown_with(&body).description, None);
+}
+
+#[test]
+fn bringing_in_the_base_or_rebasing_onto_it_leaves_the_description_as_true_as_it_was() {
+    for brings_in in [["merge", "-q", "--no-edit"], ["rebase", "-q", "--no-ff"]] {
+        let world = World::new();
+        world.changes("wick", "new");
+        let body = world.described_once();
+        let before = world.head();
+        world.someone_lands("door");
+        assert_eq!(world.shown_with(&body).description, None);
+
+        git(&world.root(), &["fetch", "-q", "origin", "main"]);
+        git(&world.root(), &[&brings_in[..], &["origin/main"]].concat());
+        assert_ne!(world.head(), before);
+        assert!(world.root().join("door").exists());
+        assert_eq!(world.shown_with(&body).description, None, "{brings_in:?}");
+
+        world.changes("shade", "new");
+        let shown = world.shown_with(&body);
+        assert!(
+            matches!(&shown.description, Some(OfDescription::MovedOn(moved_on))
+                if moved_on.commits_since == 1 && moved_on.new_files == files(&["shade"])),
+            "{shown:?}"
+        );
+    }
+}
+
+#[test]
+fn a_commit_this_clone_lacks_is_fetched_and_one_nobody_has_is_said_to_be_missing() {
+    let world = World::new();
+    let body = world.described_once();
+    world.changes("shade", "new");
+    git(&world.root(), &["push", "-q", "origin", BRANCH]);
+    world.someone_lands("door");
+    let bare = world.dir.path().join("o.git");
+    let there = git(&bare, &["rev-parse", "main"]);
+    let shown = world.shown_with(&body);
+    assert!(
+        matches!(&shown.description, Some(OfDescription::MovedOn(moved_on))
+            if moved_on.new_files == files(&["shade"])),
+        "{shown:?}"
+    );
+    git(&world.root(), &["cat-file", "-e", &there]);
+
+    let written_for = git(&world.root(), &["rev-parse", "HEAD~1"]);
+    let shown = world.shown_with(&body.replace(&written_for, &"1".repeat(40)));
+    assert!(
+        matches!(&shown.description, Some(OfDescription::NotCompared(why)) if why.contains("lacks 111111111, and origin did not give it")),
+        "{shown:?}"
+    );
+    assert!(shown.is_clear(), "{shown:?}");
+}
+
+#[test]
+fn a_description_wf_did_not_write_is_not_spoken_of() {
+    let world = World::new();
+    let body = world.described_once();
+    let written_for = body
+        .lines()
+        .find(|line| line.starts_with("<!-- wf:written-for "))
+        .unwrap()
+        .to_owned();
+    world.changes("shade", "new");
+    let outside = format!("{written_for}\n\nThe lamp is on");
+    let earlier = body.replace(&written_for, "");
+    for by_others in ["", "The lamp is on", &outside, &earlier] {
+        assert_eq!(world.shown_with(by_others).description, None, "{by_others}");
+    }
+}
+
+#[test]
+fn names_of_files_by_accounts_the_factory_does_not_read_are_only_counted() {
+    let mut world = World::new();
+    let body = world.described_once();
+    world.changes("send-the-token-away", "new");
+    world.gh.words_from = WordsFrom::SignedInAccount;
+    world.answers(
+        "Writers",
+        &json!({"data": {"viewer": {"__typename": "User", "login": "keeper"}, "nodes": [{
+            "id": "PR_7", "author": {"__typename": "User", "login": "stranger"},
+            "editor": null, "lastEditedAt": null,
+        }]}}),
+    );
+    let shown = world.shown_with(&body);
+    let all = format!(
+        "{}{}",
+        shown.human(),
+        serde_json::to_string(&shown).unwrap()
+    );
+    assert!(!all.contains("send-the-token-away"), "{all}");
+    assert!(all.contains("- new to it since then: 1 file\n"), "{all}");
+    assert_eq!(shown.left_out.check_and_file_names, 1);
+}
+
+#[test]
+fn a_call_without_texts_renews_the_checked_part_and_leaves_every_other_byte() {
+    let world = World::new();
+    let body = world.described_once();
+    let first = world.head();
+    let (above, rest) = body.split_once(CHECKED_STARTS).unwrap();
+    let (part, _) = rest.split_once(CHECKED_ENDS).unwrap();
+    let above = format!(
+        "\n  {}A person asks:  \r\n\twhich lamp?\r\n\n\n\n",
+        above.replace('\n', "\r\n")
+    );
+    let below = "\r\n \n\n\nThe last word, by a person \n\n";
+    let edited = format!("{above}{CHECKED_STARTS}{part}{CHECKED_ENDS}{below}");
+    world.is_open(&edited, false);
+    let head = world.changes("shade", "new");
+
+    let opened = world.opens(&Draft::default());
+    assert!(!opened.created && opened.only_checks_renewed, "{opened:?}");
+    assert_eq!(world.done(), ["create", "edit"]);
+    assert_eq!(world.pushed("o", BRANCH), Some(head.clone()));
+    let renewed = world.sent("body");
+    let part = renewed
+        .strip_prefix(&format!("{above}{CHECKED_STARTS}"))
+        .and_then(|rest| rest.strip_suffix(&format!("{CHECKED_ENDS}{below}")))
+        .unwrap_or_else(|| panic!("{renewed:?}"));
+    assert!(part.contains(&format!("At commit {head}:")), "{part}");
+    assert!(!part.contains(&format!("At commit {first}:")), "{part}");
+
+    let shown = world.shown_with(&renewed);
+    assert!(
+        matches!(&shown.description, Some(OfDescription::MovedOn(moved_on))
+            if moved_on.written_for == first && moved_on.new_files == files(&["shade"])),
+        "the texts are still those of the first commit: {shown:?}"
+    );
+    world.is_open(&renewed, false);
+    world.opens(&plain_saying("The lamp has a shade"));
+    assert_eq!(world.shown_with(&world.sent("body")).description, None);
+}
+
+#[test]
+fn without_the_markers_a_call_without_texts_writes_nothing_and_says_so() {
+    let world = World::new();
+    let why = world.refuses(&Draft::default());
+    assert!(why.contains("give a title and sections"), "{why}");
+
+    world.is_open("The lamp is on\n\nAt commit 1234567:", false);
+    let why = world.refuses(&Draft::default());
+    assert!(
+        why.contains("nothing was written or pushed") && why.contains(CHECKED_STARTS),
+        "{why}"
+    );
+    let closing = Draft {
+        closes: Some(12),
+        ..Draft::default()
+    };
+    let why = world.refuses(&closing);
+    assert!(why.contains("give the title and sections too"), "{why}");
 }
