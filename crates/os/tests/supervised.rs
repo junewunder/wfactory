@@ -685,13 +685,17 @@ fn log_of(unit: &Unit) -> String {
     std::fs::read_to_string(jobs.join(unit.name.as_str()).join("supervisor.log")).unwrap()
 }
 
-const LEAVES_TWO_IN_A_SESSION_OF_THEIR_OWN: &str =
-    "(setsid sh -c 'sleep 300 & echo left-$!; echo left-$$; exec sleep 300' &)";
+const IN_A_NEW_SESSION: &str = if cfg!(target_os = "linux") {
+    "setsid"
+} else {
+    "perl -MPOSIX -e 'setsid; exec @ARGV'"
+};
+const LEAVES_TWO: &str = "sh -c 'sleep 300 & echo left-$!; echo left-$$; exec sleep 300'";
 const WAITS_FOR_BOTH: &str =
     test_services::wait_in_sh!(until "[ $(grep -c left- job.out) = 2 ]", "both to say their pids");
 
 fn started_leaving_two(unit: &Unit, then: &str) -> Vec<u32> {
-    let script = format!("{LEAVES_TWO_IN_A_SESSION_OF_THEIR_OWN}; {WAITS_FOR_BOTH}; {then}");
+    let script = format!("({IN_A_NEW_SESSION} {LEAVES_TWO} &); {WAITS_FOR_BOTH}; {then}");
     unit.start(&["sh", "-c", &script]);
     pids_said(unit, 2)
 }
@@ -718,7 +722,7 @@ fn what_left_the_process_group_and_lost_its_parent_is_gone_once_a_job_ended_by_i
 fn a_child_that_ignores_its_stop_is_killed_at_the_timeout_and_the_job_reads_as_stopped() {
     let unit = Unit::new("escapedignores");
     let ignores = "trap \"\" TERM; echo left-$$; while :; do sleep 0.1; done";
-    let script = format!("(setsid sh -c '{ignores}' &); exec sleep 300");
+    let script = format!("({IN_A_NEW_SESSION} sh -c '{ignores}' &); exec sleep 300");
     let spec = JobSpec {
         stop_timeout: Duration::from_secs(2),
         ..unit.spec(&["sh", "-c", &script])
@@ -747,13 +751,14 @@ fn started_one_inside_another(then: &str) -> (Unit, Unit, Vec<u32>) {
     );
     let program = std::env::args().next().unwrap();
     let mut spec = outer.spec(&["sh", "-c", &script, &program]);
-    let leaves_one =
-        "(setsid sh -c 'echo left-$$; exec sleep 300' &); echo left-$$; exec sleep 300";
+    let leaves_one = format!(
+        "({IN_A_NEW_SESSION} sh -c 'echo left-$$; exec sleep 300' &); echo left-$$; exec sleep 300"
+    );
     for (name, value) in [
         (STARTS_A_JOB_IN, outer.dir.path().to_str().unwrap()),
         (STARTS_IT_NAMED, inner.name.as_str()),
         (STARTS_IT_BY, SUPERVISOR),
-        (STARTS_THE_SCRIPT, leaves_one),
+        (STARTS_THE_SCRIPT, leaves_one.as_str()),
     ] {
         spec.env.insert(name.to_owned(), value.to_owned());
     }
@@ -834,6 +839,10 @@ fn a_job_started_from_inside_a_job_goes_on_after_that_job_ended_by_itself() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads the files a process holds open from /proc"
+)]
 fn what_closed_the_jobs_file_and_lost_its_parent_after_a_look_saw_it_is_gone_too() {
     let unit = Unit::new("escapedseen");
     let closes_the_file = "for file in /proc/$$/fd/*; do case $(readlink $file) in *given-to-the-job) eval \"exec ${file##*/}<&-\";; esac; done";
@@ -856,8 +865,9 @@ fn what_closed_the_jobs_file_and_lost_its_parent_after_a_look_saw_it_is_gone_too
 fn what_a_daemon_leaves_by_forking_while_the_job_ends_is_gone_too() {
     let units = [10, 20, 30, 40].map(|after_ms| {
         let unit = Unit::new(&format!("forksat{after_ms}"));
-        let script =
-            format!("setsid sh -c 'sleep 0.0{after_ms}; sleep 300 & echo left-$!; exit' &");
+        let script = format!(
+            "{IN_A_NEW_SESSION} sh -c 'sleep 0.0{after_ms}; sleep 300 & echo left-$!; exit' &"
+        );
         unit.start(&["sh", "-c", &script]);
         unit
     });

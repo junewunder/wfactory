@@ -755,6 +755,10 @@ impl Lanes {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "starts the factory through GNU timeout"
+)]
 fn what_sessions_were_asked_said_and_read_of_jobs_is_in_no_file_but_the_store_once_forgotten() {
     let github = GitHub::with_a_ready_issue();
     let world = &github.world;
@@ -827,6 +831,10 @@ echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"job","argu
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "starts the factory through GNU timeout"
+)]
 fn a_question_stays_while_its_unit_waits_and_leaves_with_answer_and_split_once_it_ended() {
     let asks = format!("outcome=needs\nreport='which greeting, {MARK}?'");
     let lanes = Lanes::whose_session_calls(&[], &asks);
@@ -910,6 +918,10 @@ fn a_split_into_pieces_of(mark: &str) -> Value {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "starts the factory through GNU timeout"
+)]
 fn a_split_leaves_with_its_session_also_when_github_refused_a_piece() {
     let lanes = Lanes::whose_session_calls(&[a_split_into_pieces_of(MARK)], "");
     lanes.refuses_the_write(2);
@@ -1381,6 +1393,10 @@ fn what_a_session_said_of_a_merge_conflict_leaves_the_log_and_its_jobs_output() 
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "starts the factory through GNU timeout"
+)]
 fn a_forgotten_reading_leaves_its_folder_and_the_readings_say_so() {
     let lanes = Lanes::whose_sessions_hand_in("");
     let world = &lanes.github.world;
@@ -1633,6 +1649,10 @@ fn starts_the_test_marked(mark: &str) -> Value {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "starts the factory through GNU timeout"
+)]
 fn targets_sessions_gave_jobs_a_filed_defect_and_a_report_handed_back_leave_with_them() {
     let lanes = Lanes {
         github: a_world_with_tests_marked(&[MARK, OTHERS_MARK]),

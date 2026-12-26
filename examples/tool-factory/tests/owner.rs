@@ -1442,6 +1442,10 @@ fn is_active(service: &str) -> bool {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "puts a program in place of systemd-run"
+)]
 fn a_job_still_being_launched_as_its_session_closes_is_stopped_once_it_starts() {
     let path = std::env::var("PATH").unwrap();
     let real = std::env::split_paths(&path)
@@ -2157,6 +2161,7 @@ fn has_stopped(checkout: &Checkout, job: u64) {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "opens a terminal with setsid")]
 fn another_session_id_beside_the_threads_running_session_is_enough_to_know_a_child() {
     let checkout = Checkout::new();
     let apart = of_an_app_apart(&checkout, RUNS_ON_AFTER_ITS_SERVER);
@@ -2327,6 +2332,7 @@ fn children_that_start_while_their_parents_server_is_down_leave_its_job_to_the_n
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "opens a terminal with setsid")]
 fn a_parents_next_servers_are_no_children_of_a_child_its_hook_alone_recorded_also_after_a_clear() {
     let checkout = Checkout::new();
     let mut first = of_this_process(&checkout, PARENT);
@@ -2353,6 +2359,7 @@ fn a_parents_next_servers_are_no_children_of_a_child_its_hook_alone_recorded_als
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "opens a terminal with setsid")]
 fn a_thread_whose_conversation_gets_a_new_id_in_a_new_process_is_no_child() {
     let checkout = Checkout::new();
     let apart = || of_an_app_apart(&checkout, ENDS_WITH_ITS_SERVER);

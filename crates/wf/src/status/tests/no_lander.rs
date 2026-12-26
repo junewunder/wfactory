@@ -26,6 +26,7 @@ fn waiting(shown: &Status) -> Vec<(Option<&str>, Vec<UnitId>)> {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads who holds a lock from /proc")]
 fn units_that_wait_to_land_with_no_lander_wait_on_the_owner_until_one_runs() {
     let db = Db::new();
     let mut store = db.store();
@@ -75,6 +76,7 @@ fn units_that_wait_to_land_with_no_lander_wait_on_the_owner_until_one_runs() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads who holds a lock from /proc")]
 fn a_lander_of_another_branch_or_scope_does_not_hide_a_unit_that_waits() {
     let db = Db::new();
     let mut store = db.store();
@@ -112,6 +114,7 @@ fn a_lander_of_another_branch_or_scope_does_not_hide_a_unit_that_waits() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads who holds a lock from /proc")]
 fn an_open_run_starts_its_landers_so_only_one_left_down_waits_on_the_owner() {
     let db = Db::new();
     let mut store = db.store();

@@ -102,6 +102,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "needs setsid, which macOS lacks")]
     fn a_process_that_outlives_the_command_does_not_hold_the_output_open() {
         let began = os::call_began();
         assert_eq!(kept_of("setsid sleep 30 & echo said"), "said\n");
@@ -109,6 +110,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "needs setsid, which macOS lacks")]
     fn a_process_that_never_stops_writing_does_not_keep_the_relay_reading() {
         let output = kept_of("echo said; setsid yes &");
         assert!(output.starts_with("said\n"));

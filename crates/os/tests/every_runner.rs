@@ -11,6 +11,7 @@ use support::{Runner, Unit, random_hex, until_output};
 
 macro_rules! on_every_runner {
     ($($case:ident,)+) => {
+        #[cfg(target_os = "linux")]
         mod systemd {
             $(#[test]
             fn $case() {

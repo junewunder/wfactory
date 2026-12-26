@@ -507,6 +507,10 @@ fn a_state_directory_of_another_repository_or_with_no_state_in_it_is_left() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads the systemd service that starts at login"
+)]
 fn the_service_that_starts_at_login_is_stopped_and_disabled_and_its_file_goes() {
     let world = World::new(&[]);
     world.answers(&["tracker", "add", "one"]);

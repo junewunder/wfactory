@@ -207,6 +207,10 @@ fn one_recheck_wastes_the_pass_on_the_first_head_and_only_one_sync_merges_the_ba
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "starts the factory through GNU timeout"
+)]
 fn a_failed_gate_then_a_fix_lands_without_waste_even_after_resuming_the_attempt() {
     let github = support::github::GitHub::with_a_ready_issue();
     github.world.gate_needs_lines(2);

@@ -188,6 +188,7 @@ fn check_out(root: &Path, commit: &str, tree: &Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::files::tests::Checkout;
+    #[cfg(target_os = "linux")]
     use crate::test_run::Named;
     use crate::test_run::managers::Managers;
     use crate::test_run::pool::{self, Shape};

@@ -90,6 +90,9 @@ fn prefix_of(name: &str) -> String {
 }
 
 fn services_left(prefix: &str) -> String {
+    if cfg!(not(target_os = "linux")) {
+        return String::new();
+    }
     let listed = Command::new("systemctl")
         .args(["--user", "list-units", "--all", "--plain", "--no-legend"])
         .arg(format!("{prefix}*"))
@@ -1629,6 +1632,7 @@ fn started_in_a_shell_with_a_token(factory: &Factory, path: &str, args: &[&str])
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts a job under systemd")]
 fn a_passed_variable_reaches_the_job_and_only_its_name_is_in_the_log_the_store_and_the_command_line()
  {
     let mut factory = Factory::new();

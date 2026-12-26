@@ -318,6 +318,7 @@ fn the_shell_starts_waits_for_stops_and_counts_jobs_where_systemd_fails() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts a job under systemd")]
 fn a_job_left_under_systemd_when_the_file_changed_is_named_as_that_and_never_called_lost() {
     let machine = Machine::new();
     let systemd = StandIn::install(&machine.programs).unwrap();
@@ -368,6 +369,7 @@ fn a_job_left_under_systemd_when_the_file_changed_is_named_as_that_and_never_cal
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts a job under systemd")]
 fn an_open_session_starts_its_next_jobs_under_the_runner_the_changed_file_names() {
     let machine = Machine::new();
     let systemd = StandIn::install(&machine.programs).unwrap();
@@ -394,6 +396,7 @@ fn an_open_session_starts_its_next_jobs_under_the_runner_the_changed_file_names(
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "starts a job under systemd")]
 fn a_session_hears_which_runner_its_units_check_was_left_under_and_goes_on_once_the_line_is_back() {
     let machine = Machine::new();
     let _systemd = StandIn::install(&machine.programs).unwrap();

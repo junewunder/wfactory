@@ -242,6 +242,10 @@ fn an_owners_session_is_told_the_rule_and_offered_one_tool_and_one_job_but_no_ta
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "runs a lane, a lander or up under systemd"
+)]
 fn a_factory_that_works_no_unit_serves_its_tools_and_starts_without_claude() {
     let world = World::new();
     let bin = world.dir.path().join("no-claude");

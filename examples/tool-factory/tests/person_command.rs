@@ -14,6 +14,10 @@ use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::{Value, json};
 use test_services::{command_in_world, until};
 
+#[cfg(target_os = "linux")]
+const KEPT_FROM_CHILDREN: OpenptFlags = OpenptFlags::CLOEXEC;
+#[cfg(not(target_os = "linux"))]
+const KEPT_FROM_CHILDREN: OpenptFlags = OpenptFlags::empty();
 const FACTORY: &str = env!("CARGO_BIN_EXE_tool-factory");
 const SET_BY_SESSIONS: &[&str] = &[
     "WF_STATE_DIR",
@@ -110,8 +114,7 @@ impl Checkout {
     }
 
     fn terminal(&self, line: &str) -> Terminal {
-        let master =
-            openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).unwrap();
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | KEPT_FROM_CHILDREN).unwrap();
         grantpt(&master).unwrap();
         unlockpt(&master).unwrap();
         let name = ptsname(&master, Vec::new()).unwrap();

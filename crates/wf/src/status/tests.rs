@@ -5654,6 +5654,7 @@ fn until(what: &str, mut happened: impl FnMut() -> bool) {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "reads who holds a lock from /proc")]
 fn of_two_jobs_on_one_build_folder_the_second_is_a_fault_when_it_hangs_and_not_while_it_waits() {
     use os::Os;
 

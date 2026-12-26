@@ -307,6 +307,7 @@ fn word_is_brought_once_at_the_next_call_also_when_many_run_at_once() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "opens a terminal with setsid")]
 fn a_command_run_inside_a_session_is_signed_with_it_and_never_as_a_person() {
     let world = World::new();
     world.starts("two");
@@ -340,6 +341,7 @@ fn a_command_run_inside_a_session_is_signed_with_it_and_never_as_a_person() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "opens a terminal with setsid")]
 fn a_command_typed_in_a_terminal_is_said_to_come_from_one() {
     let world = World::new();
     world.starts("two");
@@ -351,6 +353,7 @@ fn a_command_typed_in_a_terminal_is_said_to_come_from_one() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "opens a terminal with setsid")]
 fn a_command_with_any_sign_of_an_agent_app_is_not_said_to_come_from_a_terminal() {
     let world = World::new();
     world.starts("two");
@@ -364,6 +367,7 @@ fn a_command_with_any_sign_of_an_agent_app_is_not_said_to_come_from_a_terminal()
 }
 
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "opens a terminal with setsid")]
 fn a_call_that_never_ran_signs_nothing_a_person_or_another_agent_leaves() {
     let world = World::new();
     world.starts("two");

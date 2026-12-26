@@ -14,6 +14,7 @@ use support::{GIB, Machine, Runner, now};
 
 macro_rules! on_every_runner {
     ($($case:ident,)+) => {
+        #[cfg(target_os = "linux")]
         mod systemd {
             $(#[test]
             fn $case() {
@@ -199,10 +200,22 @@ fn launches_in_a_process_of_its_own<R: Runner>(machine: &Machine<R>, factory: &s
         .unwrap()
 }
 
+#[cfg(target_os = "linux")]
 fn has_open(process: &Child, file: &Path) -> bool {
     let open = std::fs::read_dir(format!("/proc/{}/fd", process.id())).unwrap();
     open.filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok())
         .any(|path| path == file)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn has_open(process: &Child, file: &Path) -> bool {
+    std::process::Command::new("lsof")
+        .args(["-a", "-p", &process.id().to_string(), "--"])
+        .arg(file)
+        .output()
+        .unwrap()
+        .status
+        .success()
 }
 
 fn two_processes_that_launch_at_the_same_moment_are_admitted_one_after_the_other<R: Runner>() {
