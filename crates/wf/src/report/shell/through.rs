@@ -299,10 +299,15 @@ impl<'a> Given<'a> {
 
 impl Flags {
     fn read<'a>(&self, words: &[&'a str]) -> Given<'a> {
+        self.read_flags(words, false)
+    }
+
+    fn read_flags<'a>(&self, words: &[&'a str], lone_dash_is_operand: bool) -> Given<'a> {
         let mut flags = Vec::new();
         let mut taken = 0;
         while let Some(word) = words.get(taken).copied()
             && word.starts_with('-')
+            && !(lone_dash_is_operand && word == "-")
         {
             taken += 1;
             if word == ENDS_THE_FLAGS {
@@ -323,7 +328,7 @@ impl Flags {
         let mut operands = Vec::new();
         let mut rest = words;
         loop {
-            let given = self.read(rest);
+            let given = self.read_flags(rest, true);
             let (read, after) = rest.split_at(given.taken);
             flags.extend(given.flags);
             if read.last() == Some(&ENDS_THE_FLAGS) {

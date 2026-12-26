@@ -141,6 +141,7 @@ impl GitWords<'_> {
     pub(crate) fn files_opened_or_changed(
         &self,
         is_there: impl Fn(&str) -> bool,
+        is_folder: impl Fn(&str) -> bool,
         from_top: impl Fn(&str) -> String,
     ) -> Vec<String> {
         if self.searches_files() {
@@ -186,10 +187,16 @@ impl GitWords<'_> {
                 && !path.is_empty()
                 && !path.starts_with('/')
             {
-                if path.starts_with("./") || path.starts_with("../") {
-                    files.push(path.to_owned());
+                if path.ends_with('/') {
+                    continue;
+                }
+                let path = if path.starts_with("./") || path.starts_with("../") {
+                    path.to_owned()
                 } else {
-                    files.push(from_top(path));
+                    from_top(path)
+                };
+                if !is_folder(&path) {
+                    files.push(path);
                 }
             } else if !only_names_them && (takes_only_files || is_there(word)) {
                 files.push(word.clone());
@@ -234,7 +241,7 @@ impl GitWords<'_> {
             .collect();
         files.extend(
             paths
-                .filter(|word| *word != ENDS_THE_FLAGS)
+                .filter(|word| *word != ENDS_THE_FLAGS && !excludes_paths(word))
                 .map(str::to_owned),
         );
         if files.is_empty() {
@@ -331,6 +338,15 @@ impl GitWords<'_> {
             only_operands,
         }
     }
+}
+
+fn excludes_paths(word: &str) -> bool {
+    word.starts_with(":!")
+        || word.starts_with(":^")
+        || word
+            .strip_prefix(":(")
+            .and_then(|rest| rest.split_once(')'))
+            .is_some_and(|(magic, _)| magic.split(',').any(|part| part == "exclude"))
 }
 
 struct Kept {

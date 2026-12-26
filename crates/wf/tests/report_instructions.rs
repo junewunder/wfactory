@@ -279,6 +279,13 @@ fn a_name_that_only_stood_in_a_search_or_its_result_does_not_count() {
         ("said-short", bash("git commit -am infra/")),
         ("git-list", bash("git ls-files infra/")),
         ("git-tree", bash("git ls-tree -r HEAD infra/")),
+        ("git-show-tree", bash("git show HEAD:infra/")),
+        ("git-show-folder", bash("git show HEAD:infra")),
+        (
+            "git-show-relative-folder",
+            bash("git -C infra show HEAD:../infra"),
+        ),
+        ("git-show-old-folder", bash("git show HEAD~1:infra/gone/")),
         ("git-status", bash("git status --short infra/")),
         ("git-names", bash("git diff --name-only main -- infra/")),
         (
@@ -288,6 +295,8 @@ fn a_name_that_only_stood_in_a_search_or_its_result_does_not_count() {
         ("git-message", bash("git show --grep HEAD:infra/main.tf")),
         ("git-pathspec", bash("git show -- HEAD:infra/main.tf")),
         ("rg-list", bash("rg --files infra/ | head")),
+        ("rg-elsewhere", bash("rg -g 'infra/*.tf' vpc AGENTS.md")),
+        ("rg-exclude", bash("rg -g '!infra/*.tf' vpc ./")),
         ("branch", bash("git checkout -b infra/new-vpc")),
         ("switch", bash("git switch -c infra/new-vpc")),
         ("back", bash("git checkout infra/new-vpc")),
@@ -314,6 +323,8 @@ fn a_git_or_search_command_that_opens_or_changes_a_named_file_counts() {
         "rg vpc infra/",
         "rg -g 'infra/*.tf' vpc",
         "rg -g 'infra/*.tf' vpc .",
+        "rg -g 'infra/*.tf' vpc ./",
+        "ag vpc infra/",
         "git grep vpc -- infra/",
         "git show HEAD:infra/main.tf",
         "git show --name-only HEAD:infra/main.tf",
@@ -339,6 +350,37 @@ fn a_git_or_search_command_that_opens_or_changes_a_named_file_counts() {
 }
 
 #[test]
+fn ripgrep_globs_count_only_under_a_searched_path() {
+    let past = Past::of(&[
+        ("AGENTS.md", "Read `crates/wf/`."),
+        ("crates/wf/lib.rs", ""),
+        ("crate/lib.rs", ""),
+    ]);
+    let crates = past.repo.join("crates");
+    let searches = [
+        "rg vpc crates -g 'crates/wf/**'".to_owned(),
+        "rg vpc crate ./crate/../crates -g 'crates/wf/**'".to_owned(),
+        format!("rg vpc {} -g 'crates/wf/**'", crates.display()),
+    ];
+    for (n, command) in searches.iter().enumerate() {
+        past.session(&format!("s{n}"), &past.repo, &[bash(command)]);
+    }
+    assert_eq!(
+        need(&past.report(), "Read `crates/wf/`."),
+        Some(searches.len() as u64)
+    );
+    past.session(
+        "elsewhere",
+        &past.repo,
+        &[bash("rg vpc crate -g 'crates/wf/**'")],
+    );
+    assert_eq!(
+        need(&past.report(), "Read `crates/wf/`."),
+        Some(searches.len() as u64)
+    );
+}
+
+#[test]
 fn git_show_reads_a_revision_path_from_the_top_even_in_a_subfolder() {
     let past = Past::of(&[
         ("AGENTS.md", "- Read `infra/main.tf`.\n- Check `api/`."),
@@ -360,7 +402,13 @@ fn recursive_searches_without_a_path_use_the_folder_they_ran_in() {
     let past = Past::of(&[("AGENTS.md", "Ask about `infra/`."), ("infra/main.tf", "")]);
     let searches = [
         "cd infra && rg vpc",
+        "cd infra && ag vpc",
+        "cd infra && ag -G '.*tf' vpc",
         "cd infra && git grep vpc",
+        "cd infra && git grep vpc -- ':!*.lock'",
+        "cd infra && git grep vpc -- ':^*.lock'",
+        "cd infra && git grep vpc -- ':(exclude)*.lock'",
+        "cd infra && git grep vpc -- ':(exclude,glob)*.lock' ':!*.md'",
         "git -C infra grep -n -e vpc",
         "git -C infra grep --name-only vpc",
         "git -C infra grep -f ../AGENTS.md",
@@ -368,6 +416,11 @@ fn recursive_searches_without_a_path_use_the_folder_they_ran_in() {
         "git -C infra grep -nevpc",
         "cd infra && git grep -- -vpc",
         "cd infra && rg -f ../AGENTS.md",
+        "cd infra && rg -f - <<< vpc",
+        "cd infra && rg --file - < ../AGENTS.md",
+        "cd infra && echo vpc | rg -f -",
+        "cd infra && echo vpc | rg --file=-",
+        "cd infra && echo vpc | grep -rf -",
         "cd infra && rg -n -e vpc",
         "cd infra && rg -g '*.tf' vpc | head",
         "cd infra && grep -rn vpc",
@@ -388,6 +441,11 @@ fn listing_files_or_searching_input_or_another_path_does_not_search_here() {
         "rg --files",
         "rg --help",
         "rg vpc -",
+        "rg -f - -",
+        "grep -r vpc -",
+        "ag -g '.*tf'",
+        "echo vpc | ag vpc",
+        "ag vpc ../AGENTS.md",
         "rg -g '!*' vpc -",
         "rg -g '*.md' vpc ../AGENTS.md",
         "rg -e vpc ../AGENTS.md",
@@ -403,6 +461,7 @@ fn listing_files_or_searching_input_or_another_path_does_not_search_here() {
         "rg vpc ../AGENTS.md",
         "git grep vpc -- ../AGENTS.md",
         "git grep vpc -- :/AGENTS.md",
+        "git grep vpc -- :/AGENTS.md ':!*.lock'",
     ]
     .iter()
     .enumerate()

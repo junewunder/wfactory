@@ -18,6 +18,21 @@ const ONLY_NAMES_FILES: [&str; 20] = [
     "find", "ls", "printf", "readlink", "realpath", "stat", "test", "tree",
 ];
 const SEARCHES_THAT_ONLY_LIST_FILES: [(&str, &str); 2] = [("rg", "--files"), ("ag", "-g")];
+const AG_FLAGS: shell::Flags = shell::flags(
+    "ABCGgm",
+    &[
+        "after",
+        "before",
+        "context",
+        "depth",
+        "file-search-regex",
+        "ignore",
+        "ignore-dir",
+        "max-count",
+        "path-to-ignore",
+        "workers",
+    ],
+);
 const NAMES_BRANCHES_TOO: [&str; 2] = ["gh", "glab"];
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -90,9 +105,21 @@ fn only_names_files(program: &str, args: &[String]) -> bool {
             .any(|(search, flag)| *search == program && args.iter().any(|arg| arg == flag))
 }
 
-fn searched_paths(ran: &shell::Ran, has_input: bool) -> Option<Vec<String>> {
+fn glob_under_a_searched_path(glob: &str, files: &[&str], folder: &Path) -> bool {
+    if !glob.contains('/') || glob.starts_with('!') {
+        return false;
+    }
+    let resolve = |path: &str| shell::normal(&folder.join(path));
+    let path = resolve(glob);
+    files
+        .iter()
+        .any(|file| *file != "-" && path.starts_with(resolve(file)))
+}
+
+fn searched_paths(ran: &shell::Ran, folder: Option<&Path>, has_input: bool) -> Option<Vec<String>> {
     let options = match ran.program.as_str() {
         "rg" => shell::RIPGREP_FLAGS,
+        "ag" => AG_FLAGS,
         "grep" | "egrep" | "fgrep" => shell::GREP_FLAGS,
         _ => return None,
     };
@@ -101,33 +128,35 @@ fn searched_paths(ran: &shell::Ran, has_input: bool) -> Option<Vec<String>> {
     let (flags, operands) = options.read_among_operands(&words);
     let mut paths = ran.read_from.clone();
     let ripgrep = ran.program == "rg";
+    let ag = ran.program == "ag";
     if flags.has(&["help", "version", "V"])
         || (ripgrep && flags.has(&["h", "files", "type-list", "generate"]))
+        || (ag && flags.has(&["g", "h", "list-file-types"]))
     {
         return Some(paths);
     }
-    let files = if flags.value(shell::GIVE_THE_PATTERN).is_some() {
+    let mut files = if flags.value(shell::GIVE_THE_PATTERN).is_some() {
         operands.as_slice()
     } else if let Some((_, files)) = operands.split_first() {
         files
     } else {
         return Some(paths);
     };
-    let searches_here = if ripgrep {
-        !has_input && ran.read_from.is_empty()
+    let searches_here = if ripgrep || ag {
+        (!has_input && ran.read_from.is_empty())
+            || (ripgrep && flags.values(&["f", "file"]).any(|file| file == "-"))
     } else {
         flags.has(shell::GREP_GOES_INTO_FOLDERS)
     };
-    let implicit =
-        files.is_empty() && searches_here && !ran.paths_named.iter().any(|path| path == "-");
-    if implicit {
-        paths.push(".".to_owned());
+    if files.is_empty() && searches_here {
+        files = &["."];
     }
-    if ripgrep && (implicit || files.contains(&".")) {
+    if ripgrep {
+        let folder = folder.unwrap_or(Path::new("/"));
         let globs = flags.values(&["g", "glob", "iglob"]);
         paths.extend(
             globs
-                .filter(|glob| glob.contains('/') && !glob.starts_with('!'))
+                .filter(|glob| glob_under_a_searched_path(glob, files, folder))
                 .map(str::to_owned),
         );
     }
@@ -232,11 +261,13 @@ impl Seen<'_> {
             let args = with_home(&ran.args, self.places.home.as_deref());
             let words = GitWords::of(&args);
             folder = words.folder_from(folder.as_deref());
-            let is_there = |path: &str| self.is_there(folder.as_deref(), path);
+            let is_there = |path: &str| self.in_any_checkout(folder.as_deref(), path, Path::exists);
+            let is_folder =
+                |path: &str| self.in_any_checkout(folder.as_deref(), path, Path::is_dir);
             let from_top = |path: &str| self.path_from_top(folder.as_deref(), path);
-            paths.extend(words.files_opened_or_changed(is_there, from_top));
+            paths.extend(words.files_opened_or_changed(is_there, is_folder, from_top));
             paths.extend(ran.read_from.iter().cloned());
-        } else if let Some(searched) = searched_paths(&ran, has_input) {
+        } else if let Some(searched) = searched_paths(&ran, folder.as_deref(), has_input) {
             paths = searched;
         } else if !only_names_files {
             paths.extend(ran.reads());
@@ -245,7 +276,7 @@ impl Seen<'_> {
                 let named = ran.paths_named.iter().filter(|path| {
                     path.contains(['/', '.'])
                         && (!NAMES_BRANCHES_TOO.contains(&program)
-                            || self.is_there(folder.as_deref(), path))
+                            || self.in_any_checkout(folder.as_deref(), path, Path::exists))
                 });
                 paths.extend(named.chain(&ran.read_from).cloned());
             }
@@ -269,6 +300,7 @@ impl Seen<'_> {
         }
         let args: Vec<&str> = ran.args.iter().map(String::as_str).collect();
         if !only_names_files
+            && program != "ag"
             && !shell::only_reads(program, &args)
             && let Some(folder) = &folder
         {
@@ -286,13 +318,18 @@ impl Seen<'_> {
         path.to_owned()
     }
 
-    fn is_there(&self, folder: Option<&Path>, path: &str) -> bool {
+    fn in_any_checkout(
+        &self,
+        folder: Option<&Path>,
+        path: &str,
+        matches: fn(&Path) -> bool,
+    ) -> bool {
         let path = folder.unwrap_or(Path::new("/")).join(path);
         let within = || self.checkouts.iter().find_map(|top| inside(top, &path));
-        path.exists()
+        matches(&path)
             || within().is_some_and(|path| {
                 let mut tops = self.places.checkouts.iter();
-                tops.any(|top| top.join(&path).exists())
+                tops.any(|top| matches(&top.join(&path)))
             })
     }
 
